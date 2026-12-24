@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -76,7 +92,7 @@ func TestOCRDetectAndRecognize_WarpsCrop(t *testing.T) {
 		boxes:   []pdf.OCRBox{box},
 		texts:   []pdf.OCRText{{Text: "x", Confidence: 0.9}},
 	}
-	got := p.ocrDetectAndRecognize(t.Context(), page, cap, 0, "warp")
+	got := p.ocrDetectAndRecognize(t.Context(), page, cap, 0, "warp", pdf.DlaScale)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 text box, got %d", len(got))
 	}
@@ -171,7 +187,7 @@ func TestOCRMergeChars_WarpsEmptyBoxCrop(t *testing.T) {
 		boxes:   []pdf.OCRBox{box},
 		texts:   []pdf.OCRText{{Text: "x", Confidence: 0.9}},
 	}
-	got := p.ocrMergeChars(t.Context(), page, chars, cap, 0)
+	got := p.ocrMergeChars(t.Context(), page, chars, cap, 0, pdf.DlaScale)
 	if len(got) == 0 {
 		t.Fatal("expected at least one text box from the merge path")
 	}
@@ -209,3 +225,5 @@ func max4(a, b, c, d float64) float64 {
 	}
 	return m
 }
+
+func (*captureAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

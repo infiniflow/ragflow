@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   TimelineContent,
   TimelineHeader,
@@ -12,6 +28,7 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import { cn } from '@/lib/utils';
+import { formatTime } from '@/utils/date';
 import { isEmpty } from 'lodash';
 import { Operator } from '../constant';
 import { JsonViewer } from '../form/components/json-viewer';
@@ -33,6 +50,22 @@ type IToolIcon =
   | Operator.QueritSearch
   | Operator.KeenableSearch
   | Operator.YouComSearch
+  | Operator.PerplexitySearch
+  | Operator.SofyaSearch
+  | Operator.Search1APISearch
+  | Operator.Search1APICrawl
+  | Operator.SearchApiSearch
+  | Operator.TinyFishSearch
+  | Operator.OctenSearch
+  | Operator.ExaSearch
+  | Operator.GainflowSearch
+  | Operator.SpecStreamSearch
+  | Operator.SpecStreamExtract
+  | Operator.AnySearchSearch
+  | Operator.AnySearchDiscover
+  | Operator.AnySearchExtract
+  | Operator.OneCLIRequest
+  | Operator.Datacircle
   | Operator.Wikipedia
   | Operator.YahooFinance
   | Operator.WenCai
@@ -83,7 +116,7 @@ const ToolTimelineItem = ({
           <TimelineItem
             key={'tool_' + idx}
             step={idx}
-            className="group-data-[orientation=vertical]/timeline:ms-10 group-data-[orientation=vertical]/timeline:not-last:pb-8"
+            className="min-w-0 group-data-[orientation=vertical]/timeline:ms-10 group-data-[orientation=vertical]/timeline:not-last:pb-8"
           >
             <TimelineHeader>
               <TimelineSeparator
@@ -113,7 +146,7 @@ const ToolTimelineItem = ({
                   <div className="absolute inset-0 z-10 flex items-center justify-center ">
                     <div
                       className={cn('rounded-full w-6 h-6', {
-                        ' border-muted-foreground border-2 border-t-transparent animate-spin ':
+                        ' border-text-secondary border-2 border-t-transparent animate-spin ':
                           idx >= filteredTools.length - 1 &&
                           tool.result === '...' &&
                           sendLoading,
@@ -161,16 +194,22 @@ const ToolTimelineItem = ({
                           </span>
                         )}
                         <span className="text-text-secondary text-xs">
-                          {/* 0:00*/}
+                          {tool.timestamp ? formatTime(tool.timestamp) : ''}
+                          {tool.timestamp && ' | '}
                           {tool.elapsed_time?.toString().slice(0, 6) || ''}
                           {tool.elapsed_time ? 's' : ''}
                         </span>
                         <span
                           className={cn(
-                            'border-background  -end-1 -top-1 size-2 rounded-full bg-state--success',
+                            'border-background  -end-1 -top-1 size-2 rounded-full',
+                            tool.status === 'error'
+                              ? 'bg-state--error'
+                              : 'bg-state--success',
                           )}
                         >
-                          <span className="sr-only">Online</span>
+                          <span className="sr-only">
+                            {tool.status === 'error' ? 'Error' : 'Online'}
+                          </span>
                         </span>
                       </div>
                     </AccordionTrigger>
@@ -181,12 +220,16 @@ const ToolTimelineItem = ({
                             data={tool.result}
                             title="content"
                           ></JsonViewer>
+                          <JsonViewer
+                            data={tool.arguments}
+                            title="Arguments"
+                          ></JsonViewer>
                         </div>
                       </AccordionContent>
                     )}
                     {isShare && !isEmpty(tool.arguments) && (
                       <AccordionContent>
-                        <div className="space-y-2 bg-muted p-2">
+                        <div className="space-y-2 bg-bg-card p-2">
                           {tool &&
                             tool.arguments &&
                             Object.entries(tool.arguments).length &&
@@ -196,8 +239,10 @@ const ToolTimelineItem = ({
                                   <div className="text-sm font-medium leading-none">
                                     {key}
                                   </div>
-                                  <div className="text-sm text-muted-foreground mt-1">
-                                    {val as string}
+                                  <div className="min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-text-secondary mt-1">
+                                    {typeof val === 'string'
+                                      ? val
+                                      : JSON.stringify(val)}
                                   </div>
                                 </div>
                               );

@@ -52,12 +52,12 @@ var wencaiQueryTypes = map[string]struct{}{
 	"foreign_exchange": {},
 }
 
-// wencaiParams mirrors Python WenCaiParam. Query is model-provided runtime
-// input; top_n and query_type are Canvas node configuration.
+// wencaiParams holds the WenCai query parameters. Query is model-provided
+// runtime input; top_n and query_type are Canvas node configuration.
 type wencaiParams struct {
-	Query     string `json:"query"`
-	TopN      int    `json:"top_n"`
-	QueryType string `json:"query_type"`
+	Query     string `json:"query" doc:"The question/conditions to select stocks." required:"true"`
+	TopN      int    `json:"top_n" schema:"-"`
+	QueryType string `json:"query_type" schema:"-"`
 }
 
 type wencaiEnvelope struct {
@@ -65,10 +65,8 @@ type wencaiEnvelope struct {
 	Error  string `json:"_ERROR,omitempty"`
 }
 
-// WencaiTool implements the behavior currently exposed by Python WenCai.
-// The Python integration has its upstream request disabled and returns an
-// empty report for both empty and non-empty queries, so the Go tool does the
-// same without reporting a false unsupported error.
+// WencaiTool returns an empty report for both empty and non-empty queries
+// (upstream request disabled) without reporting a false unsupported error.
 type WencaiTool struct {
 	defaults wencaiParams
 }
@@ -92,17 +90,7 @@ func newWencaiTool(defaults wencaiParams) *WencaiTool {
 // Info exposes only Python meta.parameters. Node configuration does not
 // belong in the model-emitted function-call schema.
 func (w *WencaiTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	return &schema.ToolInfo{
-		Name: wencaiToolName,
-		Desc: strings.TrimSpace(wencaiToolDescription),
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"query": {
-				Type:     schema.String,
-				Desc:     "The question/conditions to select stocks.",
-				Required: true,
-			},
-		}),
-	}, nil
+	return BuildToolInfo(wencaiToolName, strings.TrimSpace(wencaiToolDescription), wencaiParams{})
 }
 
 // InvokableRun matches the current Python invocation result: valid arguments

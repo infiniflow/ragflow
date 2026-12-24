@@ -1,52 +1,33 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { ParseDocumentType } from '@/components/layout-recognize-form-field';
-import {
-  ModelTreeSelectFormField,
-  ModelTypeMap,
-} from '@/components/model-tree-select';
-import {
-  SelectWithSearch,
-  SelectWithSearchFlagOptionType,
-} from '@/components/originui/select-with-search';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
-import { isEmpty } from 'lodash';
-import { useEffect, useMemo } from 'react';
-import { useFormContext, useWatch } from 'react-hook-form';
+import { SpreadsheetExtensionFields } from '@/ee/components/spreadsheet-extension-fields';
 import { useTranslation } from 'react-i18next';
-import { useOwnerTenantId } from '../../context';
-import { FileType } from '../../constant/pipeline';
-import {
-  FlattenMediaToTextFormField,
-  ParserMethodFormField,
-} from './common-form-fields';
+import { useResourceTenantId } from '../../context';
+import { TcadpFormFields } from './common-form-fields';
 import { CommonProps } from './interface';
-import { buildFieldNameWithPrefix, isForeignParseMethod } from './utils';
-
-const tableResultTypeOptions: SelectWithSearchFlagOptionType[] = [
-  { label: 'Markdown', value: '0' },
-  { label: 'HTML', value: '1' },
-];
-
-const markdownImageResponseTypeOptions: SelectWithSearchFlagOptionType[] = [
-  { label: 'URL', value: '0' },
-  { label: 'Text', value: '1' },
-];
+import { buildFieldNameWithPrefix } from './utils';
 
 export function SpreadsheetFormFields({ prefix }: CommonProps) {
   const { t } = useTranslation();
-  const form = useFormContext();
-  const ownerTenantId = useOwnerTenantId();
-
-  const parseMethodName = buildFieldNameWithPrefix('parse_method', prefix);
-
-  const parseMethod = useWatch({
-    name: parseMethodName,
-  });
-  const flattenMediaToText = useWatch({
-    name: buildFieldNameWithPrefix('flatten_media_to_text', prefix),
-  });
-
-  // Spreadsheet only supports DeepDOC and TCADPParser
-  const optionsWithoutLLM = [
+  const resourceTenantId = useResourceTenantId();
+  const parserMethodOptions = [
     { label: ParseDocumentType.DeepDOC, value: ParseDocumentType.DeepDOC },
     {
       label: ParseDocumentType.TCADPParser,
@@ -54,102 +35,21 @@ export function SpreadsheetFormFields({ prefix }: CommonProps) {
     },
   ];
 
-  const tcadpOptionsShown = useMemo(() => {
-    return (
-      !isEmpty(parseMethod) && parseMethod === ParseDocumentType.TCADPParser
-    );
-  }, [parseMethod]);
-
-  useEffect(() => {
-    const current = form.getValues(parseMethodName);
-    // On a file-type switch the field remounts and react-hook-form re-seeds it
-    // from the node's saved form data, so it can hold another file type's
-    // static parse method (e.g. ocr) — reset it to DeepDOC in that case too.
-    if (
-      isEmpty(current) ||
-      isForeignParseMethod(FileType.Spreadsheet, current)
-    ) {
-      form.setValue(parseMethodName, ParseDocumentType.DeepDOC, {
-        shouldValidate: true,
-        shouldDirty: true,
-      });
-    }
-  }, [form, parseMethodName]);
-
-  // Set default values for TCADP options when TCADP is selected
-  useEffect(() => {
-    if (tcadpOptionsShown) {
-      const tableResultTypeName = buildFieldNameWithPrefix(
-        'table_result_type',
-        prefix,
-      );
-      const markdownImageResponseTypeName = buildFieldNameWithPrefix(
-        'markdown_image_response_type',
-        prefix,
-      );
-
-      if (isEmpty(form.getValues(tableResultTypeName))) {
-        form.setValue(tableResultTypeName, '1', {
-          shouldValidate: true,
-          shouldDirty: true,
-        });
-      }
-      if (isEmpty(form.getValues(markdownImageResponseTypeName))) {
-        form.setValue(markdownImageResponseTypeName, '1', {
-          shouldValidate: true,
-          shouldDirty: true,
-        });
-      }
-    }
-  }, [tcadpOptionsShown, form, prefix]);
-
   return (
     <>
-      <ParserMethodFormField
+      <RAGFlowFormItem
+        name={buildFieldNameWithPrefix('parse_method', prefix)}
+        label={t('flow.parserMethod')}
+        className="space-y-0"
+        labelClassName="pb-2"
+      >
+        <SelectWithSearch options={parserMethodOptions} />
+      </RAGFlowFormItem>
+      <TcadpFormFields prefix={prefix} />
+      <SpreadsheetExtensionFields
         prefix={prefix}
-        optionsWithoutLLM={optionsWithoutLLM}
-      ></ParserMethodFormField>
-      <FlattenMediaToTextFormField prefix={prefix} />
-      {!flattenMediaToText && (
-        <ModelTreeSelectFormField
-          name={buildFieldNameWithPrefix('vlm.llm_id', prefix)}
-          label={t('chat.model')}
-          modelTypes={ModelTypeMap.img2txt_id}
-          allowClear
-          ownerTenantId={ownerTenantId}
-        />
-      )}
-      {tcadpOptionsShown && (
-        <>
-          <RAGFlowFormItem
-            name={buildFieldNameWithPrefix('table_result_type', prefix)}
-            label={t('flow.tableResultType') || '表格返回形式'}
-          >
-            {(field) => (
-              <SelectWithSearch
-                value={field.value}
-                onChange={field.onChange}
-                options={tableResultTypeOptions}
-              ></SelectWithSearch>
-            )}
-          </RAGFlowFormItem>
-          <RAGFlowFormItem
-            name={buildFieldNameWithPrefix(
-              'markdown_image_response_type',
-              prefix,
-            )}
-            label={t('flow.markdownImageResponseType') || '图片返回形式'}
-          >
-            {(field) => (
-              <SelectWithSearch
-                value={field.value}
-                onChange={field.onChange}
-                options={markdownImageResponseTypeOptions}
-              ></SelectWithSearch>
-            )}
-          </RAGFlowFormItem>
-        </>
-      )}
+        resourceTenantId={resourceTenantId}
+      />
     </>
   );
 }

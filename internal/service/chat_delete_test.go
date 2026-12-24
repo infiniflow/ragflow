@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -9,19 +26,22 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 func setupChatDeleteServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
 
-	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+	if err := db.AutoMigrate(&entity.Chat{}, &entity.UserTenant{}); err != nil {
 		t.Fatalf("failed to migrate test schema: %v", err)
 	}
 
@@ -60,10 +80,10 @@ func TestChatServiceDeleteChatRejectsNonOwner(t *testing.T) {
 	createChatDeleteServiceTestChat(t, db, "chat-1", "tenant-1")
 
 	svc := NewChatService()
-	ctx := t.Context()
-	err := svc.DeleteChat(ctx, "user-1", "chat-1")
-	if err == nil || err.Error() != "no authorization" {
-		t.Fatalf("expected no authorization, got %v", err)
+	ctx := serviceTestContext(t, "user-1", "tenant-1")
+	err := svc.DeleteChat(ctx, "chat-1")
+	if !errors.Is(err, permission.ErrPermissionDenied) {
+		t.Fatalf("expected permission denied, got %v", err)
 	}
 
 	chat, getErr := svc.chatDAO.GetByID(ctx, dao.DB, "chat-1")
@@ -82,8 +102,8 @@ func TestChatServiceBulkDeleteChatsDeleteAllOnlyDeletesOwnedChats(t *testing.T) 
 	createChatDeleteServiceTestChat(t, db, "chat-3", "tenant-2")
 
 	svc := NewChatService()
-	ctx := t.Context()
-	result, err := svc.BulkDeleteChats(ctx, "user-1", &BulkDeleteChatsRequest{DeleteAll: true})
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	result, err := svc.BulkDeleteChats(ctx, &BulkDeleteChatsRequest{DeleteAll: true})
 	if err != nil {
 		t.Fatalf("BulkDeleteChats failed: %v", err)
 	}
@@ -123,8 +143,8 @@ func TestChatServiceBulkDeleteChatsReturnsPartialSuccessErrors(t *testing.T) {
 	createChatDeleteServiceTestChat(t, db, "chat-2", "tenant-2")
 
 	svc := NewChatService()
-	ctx := t.Context()
-	result, err := svc.BulkDeleteChats(ctx, "user-1", &BulkDeleteChatsRequest{
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	result, err := svc.BulkDeleteChats(ctx, &BulkDeleteChatsRequest{
 		IDs: []string{"chat-1", "chat-2", "chat-1"},
 	})
 	if err != nil {

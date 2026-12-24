@@ -14,18 +14,14 @@
 //  limitations under the License.
 //
 
-// memory_message_service.go — real MemorySaver port.
+// memory_message_service.go — real MemorySaver implementation.
 //
-// Port of api.db.joint_services.memory_message_service.queue_save_to_memory_task
-// from the Python runtime.
+// queue_save_to_memory_task has this contract:
 //
-// Python signature (api/db/joint_services/memory_message_service.py:344):
-//
-//	async def queue_save_to_memory_task(
+//	queue_save_to_memory_task(
 //	    memory_ids: list[str],
 //	    message_dict: dict,
-//	) -> tuple[list[str], list[dict]]
-//	# (not_found_memory, failed_memory)
+//	) -> (not_found_memory, failed_memory)
 //
 // Go equivalent:
 //
@@ -34,7 +30,7 @@
 //	    Failed   []MemoryFailure
 //	}
 //
-//	func (s *MemoryMessageService) QueueSaveToMemoryTask(
+//	func (s *MemoryMessageService) queueSaveToMemoryTask(
 //	    ctx context.Context,
 //	    memoryIDs []string,
 //	    msg MemoryMessage,
@@ -46,31 +42,34 @@
 //
 //  1. For each memory id: look up the Memory (via MemoryService).
 //  2. Generate a raw_message_id from Redis auto-increment (namespace "memory").
-//  3. Build the raw_message envelope (mirrors Python:344-386).
-//  4. Call embed_and_save on the memory + [raw_message].
-//  5. Insert a Task row in the task table for the async extractor.
-//  6. Return not-found + failed lists.
+//  3. Build the raw_message envelope.
+//  4. Insert the UI Task and durable MemoryTask rows atomically.
+//  5. Call embed_and_save on the memory + [raw_message].
+//  6. Activate the task and publish a task-id wake-up for the async extractor.
+//  7. Return not-found + failed lists.
 package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
-	redisengine "ragflow/internal/engine/redis"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
-	models "ragflow/internal/entity/models"
-	"ragflow/internal/utility"
+	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
+
+	"gorm.io/gorm"
 )
 
-// MemoryMessage is the wire shape for QueueSaveToMemoryTask. It
-// mirrors the Python `message_dict` built in
-// agent/component/message.py:_save_to_memory:
+// MemoryMessage is the message payload used to queue memory persistence:
 //
 //	{
 //	  "user_id":        str,
@@ -85,6 +84,190 @@ type MemoryMessage struct {
 	SessionID     string
 	UserInput     string
 	AgentResponse string
+	// CreatedAt is the server-local time. OriginalConversationAt preserves a
+	// supplied RFC3339 timestamp for extraction.
+	CreatedAt              string
+	OriginalConversationAt string
+	// Turns carries a whole session in one task: every turn with its own time, so
+	// extraction sees the session the way hindsight's retain batch does instead of
+	// one isolated exchange at a time. When empty the single UserInput/AgentResponse
+	// pair above is the batch of one.
+	Turns []MemoryTurn
+	// anchorAt keeps the exact reference time for a live write or a task
+	// carrying a server-local timestamp without an offset.
+	anchorAt time.Time
+}
+
+// MemoryTurn is one exchange inside a batched session submission. Its CreatedAt
+// is the turn's own clock, which is what the extractor anchors relative dates to.
+type MemoryTurn struct {
+	UserInput              string
+	AgentResponse          string
+	CreatedAt              string
+	OriginalConversationAt string
+}
+
+// turns returns the message as a list of turns, so callers that predate batching
+// keep working without a second code path.
+func (m MemoryMessage) turns() []MemoryTurn {
+	if len(m.Turns) > 0 {
+		return m.Turns
+	}
+	if m.UserInput == "" && m.AgentResponse == "" {
+		return nil
+	}
+	return []MemoryTurn{{
+		UserInput: m.UserInput, AgentResponse: m.AgentResponse,
+		CreatedAt: m.CreatedAt, OriginalConversationAt: m.OriginalConversationAt,
+	}}
+}
+
+type memoryConversationClock struct {
+	at       time.Time
+	original string
+	valid    bool
+}
+
+func parseMemoryConversationClock(local, original string) memoryConversationClock {
+	if original != "" {
+		if at, err := time.Parse(time.RFC3339Nano, original); err == nil && isValidMemoryTime(at) && isValidMemoryTime(at.In(time.Local)) {
+			return memoryConversationClock{at: at, original: original, valid: true}
+		}
+	}
+	at, err := time.ParseInLocation(memoryTimeLayout, local, time.Local)
+	return memoryConversationClock{at: at, valid: err == nil && isValidMemoryTime(at)}
+}
+
+// lastTurnAt compares actual instants, which can sort differently from their
+// original wall-clock times. A batch without timed turns uses the request time.
+func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+	var last memoryConversationClock
+	for _, turn := range m.Turns {
+		clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt)
+		if clock.valid && (!last.valid || clock.at.After(last.at)) {
+			last = clock
+		}
+	}
+	if last.valid {
+		return last
+	}
+	if m.OriginalConversationAt == "" && !m.anchorAt.IsZero() {
+		return memoryConversationClock{at: m.anchorAt, valid: true}
+	}
+	return parseMemoryConversationClock(m.CreatedAt, m.OriginalConversationAt)
+}
+
+const memoryConversationTimePrefix = "Conversation time: "
+
+// renderTranscript renders every turn with its own timestamp, the same shape a
+// single turn gets. A turn without a time keeps its text and says nothing about
+// when it happened, so the extractor cannot invent a date for it.
+func renderTranscript(turns []MemoryTurn) string {
+	lines := make([]string, 0, len(turns)*3)
+	for _, turn := range turns {
+		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
+			lines = append(lines, memoryConversationTimePrefix+when)
+		}
+		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
+	}
+	return strings.Join(lines, "\n")
+}
+
+const (
+	// memoryTranscriptMessageType is the message_type of a transcript chunk.
+	// Like observation and topic it is a derived row type: not a configurable
+	// pipeline, never a consolidation source, never evidence for a fact search.
+	memoryTranscriptMessageType = "memory_transcript"
+)
+
+// splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks,
+// at line boundaries. A chunk that ends mid-turn costs the reader the turn's
+// referent; only a single line longer than a whole chunk is cut inside itself,
+// and then on a rune boundary so a multi-byte character is never split.
+func splitTranscriptChunks(content string, budget int) []string {
+	content = strings.TrimSpace(content)
+	if content == "" || budget <= 0 {
+		return nil
+	}
+	if utf8.RuneCountInString(content) <= budget {
+		return []string{content}
+	}
+	var chunks []string
+	var builder strings.Builder
+	var chunkRunes int
+	for _, line := range strings.Split(content, "\n") {
+		lineRunes := utf8.RuneCountInString(line)
+		if chunkRunes > 0 && lineRunes >= budget-chunkRunes {
+			chunks = append(chunks, builder.String())
+			builder.Reset()
+			chunkRunes = 0
+		}
+		for lineRunes > budget {
+			cut := memoryRunePrefixEnd(line, budget)
+			chunks = append(chunks, line[:cut])
+			line = line[cut:]
+			lineRunes -= budget
+		}
+		if chunkRunes > 0 {
+			builder.WriteString("\n")
+			chunkRunes++
+		}
+		builder.WriteString(line)
+		chunkRunes += lineRunes
+	}
+	if builder.Len() > 0 {
+		chunks = append(chunks, builder.String())
+	}
+	return chunks
+}
+
+// buildTranscriptMessages stores the conversation itself in retrieval-sized
+// chunks, alongside the whole-session raw row.
+//
+// The raw row is the conversation at session granularity (160k+ characters), so
+// it can only reach a page whole and then costs a page's entire budget. The
+// chunks are what the transcript channel reads: measured on BEAM, three
+// transcript rows on the page lifted summarization from 0.666 to 0.831, and
+// chunk-sized rows are what makes that affordable rather than a one-off.
+func buildTranscriptMessages(
+	ctx context.Context, kv *kvrocks.Client, sourceID int64, memoryID string, msg MemoryMessage, windowChars int,
+) []map[string]any {
+	content := renderTranscript(msg.turns())
+	chunks := splitTranscriptChunks(content, windowChars)
+	if len(chunks) == 0 {
+		return nil
+	}
+	// A session that fits in one chunk still gets its row. Skipping it used to
+	// look harmless — the whole-session raw row holds the same text — but the
+	// two rows have different message types, and the transcript channel reads
+	// only `memory_transcript`: every session shorter than the chunk size was
+	// therefore invisible to it. Measured on LoComo conv-26, whose sessions run
+	// 1.5-3k characters: four of nineteen sessions had no transcript row at all,
+	// and they were exactly the ones a question about the early conversation
+	// needed.
+	now := memoryReferenceTime(msg)
+	validAt := now.Format(memoryTimeLayout)
+	messages := make([]map[string]any, 0, len(chunks))
+	for _, chunk := range chunks {
+		messages = append(messages, map[string]any{
+			"message_id":     generateRawMessageID(ctx, kv),
+			"message_type":   memoryTranscriptMessageType,
+			"source_id":      sourceID,
+			"memory_id":      memoryID,
+			"user_id":        msg.UserID,
+			"agent_id":       msg.AgentID,
+			"session_id":     msg.SessionID,
+			"content":        chunk,
+			"valid_at":       validAt,
+			"mentioned_at":   validAt,
+			"invalid_at":     nil,
+			"forget_at":      nil,
+			"status":         true,
+			"valid_at_flt":   float64(now.Unix()),
+			"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
+		})
+	}
+	return messages
 }
 
 // MemoryFailure describes one memory that failed to save.
@@ -103,23 +286,96 @@ type QueueSaveResult struct {
 // MemoryMessageService is the Go port of
 // api.db.joint_services.memory_message_service.
 type MemoryMessageService struct {
-	memories *MemoryService
-	taskDAO  *dao.TaskDAO
+	memories      *MemoryService
+	taskDAO       *dao.TaskDAO
+	memoryTaskDAO *dao.MemoryTaskDAO
+	taskPublisher TaskPublisher
+	// db is inherited from the owning MemoryService at construction so the
+	// embedding failover can flip a gp- group member without touching the
+	// package-level dao.DB singleton (the arch test forbids it here).
+	db         *gorm.DB
+	resumeTask func(context.Context, *entity.MemoryTask, string) error
+	// tierResolver maps a tenant to its ingestion queue tier so memory
+	// wake-ups land on the same priority lane as document ingestion for that
+	// tenant. Injected (defaults to defaultTierResolver) rather than read from
+	// a package global, keeping the memory module free of global state.
+	tierResolver tierResolver
+	// kvrocksClient mints raw-message ids via Redis auto-increment. It is
+	// injected at construction (inherited from the owning MemoryService) rather
+	// than read from a package global, so the memory module holds no mutable
+	// package-level state and has no init-order race. A nil client falls back
+	// to wall-clock ids.
+	kvrocksClient *kvrocks.Client
+	// memoryConfigFn resolves a memory's config (owner tenant, etc.) for the
+	// reconciler. Injected (defaults to s.memories.getMemoryConfig) so the
+	// reconciler can cache per-pass lookups and stay testable without a live
+	// MemoryService.
+	memoryConfigFn func(context.Context, string) (*CreateMemoryResponse, error)
+	// consolidationChat answers the observation-induction prompt with the
+	// memory's chat model. Injected so the consolidation worker can be tested
+	// without a provider; the constructor wires chatForConsolidation.
+	consolidationChat memoryConsolidationChat
+	// triageTarget resolves the memory's decision model. Injected so tests can
+	// exercise triage without a provider; a nil value falls back to
+	// memoryDecisionTarget, which reads the memory's configured model.
+	triageTarget func(ctx context.Context, mem *CreateMemoryResponse) (*modelTarget, error)
+	// triageJudge asks the decision model about one row. Injected for the same
+	// reason; a nil value falls back to judgeRow, which calls Decide.
+	triageJudge func(ctx context.Context, target *modelTarget, row consolidationSourceRow, candidates []consolidationObservation) (*triageDecision, error)
+	// mergeChat answers the one-pair "merge or keep" question that catches a
+	// restatement the merge prompt did not tie to an existing observation. The
+	// constructor wires chatForConsolidationVerify.
+	mergeChat memoryConsolidationChat
+	// saveMessages stores rows in the message index. Injected so tests can run
+	// the consolidation worker without resolving an embedding provider; the
+	// constructor wires embedAndSaveMessages.
+	saveMessages func(context.Context, *CreateMemoryResponse, []map[string]any) error
 }
 
 // NewMemoryMessageService constructs a service bound to the
 // supplied MemoryService. Caller is expected to register this as
 // the default MemorySaver in the Message component via
 // `component.SetMemorySaver(...)` at boot.
+//
+// The kvrocks client used to mint raw-message ids is inherited from the
+// supplied MemoryService (which receives it via WithMemoryKvrocks at the
+// composition root), so the memory module carries no package-level global.
+// When the MemoryService has no client bound, ids fall back to wall-clock
+// values — acceptable for local/test paths.
 func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
-	return &MemoryMessageService{
-		memories: memories,
-		taskDAO:  dao.NewTaskDAO(),
+	var mq engine.MessageQueue
+	var kv *kvrocks.Client
+	if memories != nil {
+		mq = memories.mqEngine
+		kv = memories.kvrocksClient
 	}
+	var db *gorm.DB
+	if memories != nil {
+		db = memories.db
+	}
+	svc := &MemoryMessageService{
+		memories:      memories,
+		db:            db,
+		taskDAO:       dao.NewTaskDAO(),
+		memoryTaskDAO: dao.NewMemoryTaskDAO(),
+		taskPublisher: NewMessageQueueTaskPublisherWithEngine(mq),
+		tierResolver:  defaultTierResolver,
+		kvrocksClient: kv,
+		memoryConfigFn: func(ctx context.Context, memoryID string) (*CreateMemoryResponse, error) {
+			if memories == nil {
+				return nil, errors.New("memory: nil MemoryService")
+			}
+			return memories.getMemoryConfig(ctx, memoryID)
+		},
+	}
+	svc.consolidationChat = svc.chatForConsolidation
+	svc.mergeChat = svc.chatForConsolidationVerify
+	svc.saveMessages = svc.embedAndSaveMessages
+	return svc
 }
 
-// QueueSaveToMemoryTask runs the memory-persistence flow for the
-// supplied memory_ids + message. See package comment for the
+// queueSaveToMemoryTask runs the memory-persistence flow for the
+// permission-filtered memory IDs and message. See the package comment for the
 // step-by-step contract. The function is synchronous — the Python
 // async version awaits `embed_and_save` and Redis calls; this Go port does the
 // same work synchronously from the HTTP request path.
@@ -128,7 +384,7 @@ func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
 // the per-memory outcomes. The outer error is reserved for
 // call-level failures (e.g. invalid input); per-memory failures
 // go into Failed, mirroring the Python tuple shape.
-func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memoryIDs []string, msg MemoryMessage) (*QueueSaveResult, error) {
+func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memoryIDs []string, msg MemoryMessage) (*QueueSaveResult, error) {
 	if len(memoryIDs) == 0 {
 		return &QueueSaveResult{}, nil
 	}
@@ -138,53 +394,210 @@ func (s *MemoryMessageService) QueueSaveToMemoryTask(ctx context.Context, memory
 	if s == nil || s.memories == nil {
 		return nil, errors.New("memory: nil MemoryMessageService or memory dependency")
 	}
+	if !msg.lastTurnAt().valid {
+		msg.anchorAt = memoryNow()
+	}
 
+	ingest := s.memories.effectiveIngestConfig()
+	save := s.saveMessages
+	if save == nil {
+		save = s.embedAndSaveMessages
+	}
 	res := &QueueSaveResult{}
 	for _, memoryID := range memoryIDs {
 		// (1) Look up the memory (no access control — trusted internal queue processing).
 		mem, err := s.memories.getMemoryConfig(ctx, memoryID)
 		if err != nil {
-			res.NotFound = append(res.NotFound, memoryID)
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				res.NotFound = append(res.NotFound, memoryID)
+			} else {
+				res.Failed = append(res.Failed, MemoryFailure{
+					MemoryID: memoryID,
+					FailMsg:  err.Error(),
+				})
+			}
 			continue
 		}
 		// (2) + (3) build the raw_message envelope. The Go port
 		// keeps the same field set as Python:344-386 so the
 		// downstream extractor can consume the row without
 		// schema changes.
-		rawMessageID := generateRawMessageID(ctx)
+		rawMessageID := generateRawMessageID(ctx, s.kvrocksClient)
 		rawMessage := buildRawMessage(rawMessageID, memoryID, msg)
-
-		if err := s.embedAndSave(ctx, mem, rawMessage); err != nil {
-			res.Failed = append(res.Failed, MemoryFailure{
-				MemoryID: memoryID,
-				FailMsg:  err.Error(),
-			})
-			continue
-		}
-
-		task := buildTaskRow(rawMessageID, memoryID)
-		if err := s.insertTask(ctx, task); err != nil {
+		task, memoryTask := buildMemoryTaskRecords(rawMessageID, memoryID, msg)
+		if err := s.insertMemoryTask(ctx, task, memoryTask); err != nil {
 			res.Failed = append(res.Failed, MemoryFailure{
 				MemoryID: memoryID,
 				FailMsg:  fmt.Sprintf("task insert: %s", err.Error()),
 			})
 			continue
 		}
-		if err = queueMemoryTask(ctx, fmt.Sprint(task["id"]), memoryID, mem.TenantID, rawMessageID, msg); err != nil {
-			res.Failed = append(res.Failed, MemoryFailure{
-				MemoryID: memoryID,
-				FailMsg:  err.Error(),
-			})
+
+		if err := s.prepareMemorySource(ctx, memoryTask, func(writeCtx context.Context) error {
+			if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
+				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, ingest.WindowChars)
+				if len(transcripts) > 0 {
+					if err := save(writeCtx, mem, transcripts); err != nil {
+						common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+					}
+				}
+			}
+			return save(writeCtx, mem, []map[string]any{rawMessage})
+		}); err != nil {
+			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: err.Error()})
+			continue
+		}
+
+		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, mem.TenantID, task.ID); err != nil {
+			common.Warn(fmt.Sprintf("memory: initial task wake-up failed; reconciler will retry: %v", err))
 		}
 	}
 	return res, nil
 }
 
+// resolveMemoryTenant caches both tenant IDs and the default-lane fallback
+// for one scan. A failed lookup must not strand an already runnable task.
+func (s *MemoryMessageService) resolveMemoryTenant(ctx context.Context, memoryID string, cache map[string]string) string {
+	if tenantID, ok := cache[memoryID]; ok {
+		return tenantID
+	}
+	tenantID := ""
+	if mem, memErr := s.memoryConfigFn(ctx, memoryID); memErr != nil {
+		common.Warn(fmt.Sprintf("memory: reconcile could not resolve tenant for memory %s (lookup failed: %v); publishing to default lane", memoryID, memErr))
+	} else if mem != nil {
+		tenantID = mem.TenantID
+	}
+	cache[memoryID] = tenantID
+	return tenantID
+}
+
+// ReconcileMemoryTasks publishes wake-ups for due, unleased durable memory
+// tasks. Publishing is idempotent because workers must claim the DB lease
+// before executing any stage.
+func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit int) error {
+	if s == nil {
+		return errors.New("memory: nil MemoryMessageService")
+	}
+	if s.memories == nil || s.memoryTaskDAO == nil {
+		return errors.New("memory: nil memory service dependency")
+	}
+	if s.taskPublisher == nil {
+		return errors.New("memory task publisher is not initialized")
+	}
+
+	tasks, err := s.memoryTaskDAO.ListDue(ctx, s.memories.db, memoryNow(), limit)
+	if err != nil {
+		return fmt.Errorf("memory: list due tasks: %w", err)
+	}
+	var reconcileErr error
+	// Per-pass cache so repeated tasks for the same memory look the config up
+	// once, not once per task.
+	tenantByMemory := make(map[string]string)
+	for _, task := range tasks {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(reconcileErr, ctxErr)
+		}
+		if task.State == entity.MemoryTaskStatePreparing {
+			ready, err := s.recoverMemorySource(ctx, task, tenantByMemory)
+			if err != nil {
+				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: check source for %s: %w", task.TaskID, err))
+			}
+			if !ready {
+				continue
+			}
+		}
+		tenantID := s.resolveMemoryTenant(ctx, task.MemoryID, tenantByMemory)
+		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, tenantID, task.TaskID); err != nil {
+			reconcileErr = errors.Join(reconcileErr, err)
+		}
+	}
+	return reconcileErr
+}
+
+// Only stale states without a durable task need compensation. Lost
+// notifications for existing tasks are handled by the faster task scan.
+const memoryConsolidationStaleAfter = 5 * time.Minute
+
+const (
+	// Back off legacy orphan states. Active tasks use memoryTaskRetryDelay.
+	memoryConsolidationRetryBase = 30 * time.Second
+	memoryConsolidationRetryMax  = 30 * time.Minute
+	// memoryConsolidationQueuePerPass bounds how many passes one reconcile
+	// cycle may queue, so a backlog drains steadily instead of in a burst that
+	// takes the whole worker pool away from extraction.
+	memoryConsolidationQueuePerPass = 4
+)
+
+// consolidationRetryDelay is the backoff before attempt+1.
+func consolidationRetryDelay(attempts int) time.Duration {
+	if attempts <= 0 {
+		return 0
+	}
+	delay := memoryConsolidationRetryBase
+	for i := 1; i < attempts; i++ {
+		delay *= 2
+		if delay >= memoryConsolidationRetryMax {
+			return memoryConsolidationRetryMax
+		}
+	}
+	if delay > memoryConsolidationRetryMax {
+		return memoryConsolidationRetryMax
+	}
+	return delay
+}
+
+// ReconcileMemoryConsolidations re-queues consolidation for memories whose state
+// row has been waiting: no extraction asked for a pass (or the ask was lost), and
+// no durable task is active. It is the counterpart of ReconcileMemoryTasks: that
+// one republishes due task wake-ups, this one notices rows that never got a task.
+func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context, limit int) error {
+	if s == nil || s.memories == nil || s.memories.db == nil || s.memoryTaskDAO == nil {
+		return errors.New("memory: nil memory service dependency")
+	}
+	now := memoryNow()
+	stale, err := dao.NewMemoryConsolidationDAO().ListStale(ctx, s.memories.db, now.Add(-memoryConsolidationStaleAfter), limit)
+	if err != nil {
+		return fmt.Errorf("memory: list stale consolidations: %w", err)
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	queued, attempts := 0, 0
+	var reconcileErr error
+	for _, state := range stale {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return errors.Join(reconcileErr, ctxErr)
+		}
+		if attempts >= memoryConsolidationQueuePerPass {
+			break
+		}
+		if state == nil || state.MemoryID == "" {
+			continue
+		}
+		created, err := s.recoverConsolidation(ctx, state.MemoryID, consolidationRecovery)
+		if err != nil {
+			attempts++
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: recover consolidation %s: %w", state.MemoryID, err))
+		} else if created {
+			attempts++
+			queued++
+		}
+	}
+	if queued > 0 {
+		common.Info(fmt.Sprintf("memory: reconciliation queued %d consolidation pass(es) out of %d stale state(s)", queued, len(stale)))
+	}
+	return reconcileErr
+}
+
 // generateRawMessageID returns the Redis auto-increment id used by the Python
-// side (`REDIS_CONN.generate_auto_increment_id(namespace="memory")`).
-func generateRawMessageID(ctx context.Context) int64 {
-	if redisClient := redisengine.Get(); redisClient != nil {
-		if id := redisClient.GenerateAutoIncrementID(ctx, "id_generator", "memory", 1, nil); id > 0 {
+// side (`REDIS_CONN.generate_auto_increment_id(namespace="memory")`). When kv
+// is nil it falls back to a wall-clock id, so callers that do not configure a
+// kvrocks client (local/test paths) still produce a unique-enough id. The
+// client is passed in explicitly rather than read from a package global, which
+// keeps the memory module free of mutable package-level state and its init race.
+func generateRawMessageID(ctx context.Context, kv *kvrocks.Client) int64 {
+	if kv != nil {
+		if id := kv.GenerateAutoIncrementID(ctx, "id_generator", "memory", 1, nil); id > 0 {
 			return id
 		}
 	}
@@ -203,8 +616,16 @@ func buildRawMessage(
 	memoryID string,
 	msg MemoryMessage,
 ) map[string]any {
-	content := fmt.Sprintf("User Input: %s\nAgent Response: %s",
-		msg.UserInput, msg.AgentResponse)
+	// A batched session keeps every turn's own timestamp in the stored content,
+	// so the raw row stays readable and a re-extraction anchors the same way the
+	// first pass did.
+	content := renderTranscript(msg.turns())
+	// valid_at is stamped as server-local wall clock, not UTC. A turn that says
+	// when it happened keeps its own time so imported history lands in the right
+	// window; only a live turn falls back to the moment it was written. A batch
+	// is anchored to its newest turn.
+	now := memoryReferenceTime(msg)
+	validAt := now.Format(memoryTimeLayout)
 	return map[string]any{
 		"message_id":   rawMessageID,
 		"message_type": "raw",
@@ -214,175 +635,240 @@ func buildRawMessage(
 		"agent_id":     msg.AgentID,
 		"session_id":   msg.SessionID,
 		"content":      content,
-		// valid_at is stamped as server-local wall clock, not UTC.
-		"valid_at":   memoryNow().Format(memoryTimeLayout),
-		"invalid_at": nil,
-		"forget_at":  nil,
-		"status":     true,
+		"valid_at":     validAt,
+		// A raw turn is mentioned and valid at the same instant, so the reading
+		// side can treat every row uniformly.
+		"mentioned_at": validAt,
+		"invalid_at":   nil,
+		"forget_at":    nil,
+		"status":       true,
+		// A raw turn is valid from the moment it happened and never expires, so
+		// the windowing pass can find it by time like any other row.
+		"valid_at_flt":   float64(now.Unix()),
+		"invalid_at_flt": float64(memoryOpenEndEpochSeconds),
 	}
 }
 
-// buildTaskRow constructs the Task row the async extractor polls.
-func buildTaskRow(rawMessageID int64, memoryID string) map[string]any {
-	return map[string]any{
-		"id":           newUUIDString(),
-		"doc_id":       memoryID,
-		"task_type":    "memory",
-		"progress":     0.0,
-		"progress_msg": "",
-		"begin_at":     time.Now(),
-		"digest":       fmt.Sprintf("%d", rawMessageID),
-	}
-}
+// memorySourcePreparationKey identifies extraction tasks created under the
+// preparing protocol. Older pending tasks can predate their raw document.
+const memorySourcePreparationKey = "source_preparation"
 
-func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemoryResponse, rawMessage map[string]any) error {
-	return s.embedAndSaveMessages(ctx, mem, []map[string]any{rawMessage})
+// buildMemoryTaskRecords constructs the UI projection and authoritative
+// execution record that are inserted atomically before publishing a wake-up.
+func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessage) (*entity.Task, *entity.MemoryTask) {
+	taskID := newUUIDString()
+	progressMsg := ""
+	digest := fmt.Sprintf("%d", rawMessageID)
+	beginAt := memoryNow()
+	task := &entity.Task{
+		ID:          taskID,
+		DocID:       memoryID,
+		TaskType:    common.TaskTypeMemory,
+		Progress:    0,
+		ProgressMsg: &progressMsg,
+		BeginAt:     &beginAt,
+		Digest:      &digest,
+	}
+	clock := msg.lastTurnAt()
+	if !clock.valid {
+		clock.at = memoryNow()
+	}
+	input := entity.JSONMap{
+		memorySourcePreparationKey: true,
+		"user_id":                  msg.UserID,
+		"agent_id":                 msg.AgentID,
+		"session_id":               msg.SessionID,
+		"user_input":               msg.UserInput,
+		"agent_response":           msg.AgentResponse,
+		// The extraction worker resolves relative dates against this value.
+		// A turn that says when it happened must carry that time through,
+		// otherwise an imported 2024 turn is extracted against today's clock
+		// and every "March 29" comes back as the current year.
+		"conversation_at": clock.at.In(time.Local).Format(memoryTimeLayout),
+	}
+	if clock.original != "" {
+		input["original_conversation_at"] = clock.original
+	} else {
+		input["conversation_at_unix"] = clock.at.Unix()
+	}
+	// A session batch travels with the task: the worker extracts the turns as one
+	// conversation, which is what lets a later turn refine an earlier one instead
+	// of producing two unrelated facts.
+	// Any turn list travels as `turns`, including a one-element messages array:
+	// for that payload shape the top-level user_input / agent_response are
+	// empty, so requiring more than one turn dropped the only turn the caller
+	// sent and extraction saw an empty conversation.
+	if turns := msg.turns(); len(turns) > 0 {
+		encoded := make([]map[string]any, 0, len(turns))
+		for _, turn := range turns {
+			turnInput := map[string]any{
+				"user_input":      turn.UserInput,
+				"agent_response":  turn.AgentResponse,
+				"conversation_at": turn.CreatedAt,
+			}
+			if turn.OriginalConversationAt != "" {
+				turnInput["original_conversation_at"] = turn.OriginalConversationAt
+			}
+			encoded = append(encoded, turnInput)
+		}
+		input["turns"] = encoded
+	}
+	expires := beginAt.Add(memoryTaskLeaseTTL)
+	memoryTask := &entity.MemoryTask{
+		TaskID:         taskID,
+		MemoryID:       memoryID,
+		SourceID:       rawMessageID,
+		Input:          input,
+		State:          entity.MemoryTaskStatePreparing,
+		LeaseOwner:     newUUIDString(),
+		LeaseExpiresAt: &expires,
+		LastError:      "",
+	}
+	return task, memoryTask
 }
 
 // embedAndSaveMessages embeds every message's content with the memory's
 // embedding model and inserts the batch into the memory's chunk store,
-// creating the index on first use. Mirrors Python embed_and_save.
+// creating the index on first use.
 func (s *MemoryMessageService) embedAndSaveMessages(ctx context.Context, mem *CreateMemoryResponse, messages []map[string]any) error {
+	_, err := s.embedAndSaveMessagesWithVectors(ctx, mem, messages)
+	return err
+}
+
+// embedAndSaveMessagesWithVectors also returns the vectors it wrote, so the
+// graph writer can draw a batch's semantic links without a second embedding
+// call — the vectors are exactly what the rows were indexed with.
+func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Context, mem *CreateMemoryResponse, messages []map[string]any) ([][]float64, error) {
 	if mem == nil {
-		return errors.New("memory not found")
+		return nil, errors.New("memory not found")
 	}
 	if s == nil || s.memories == nil || s.memories.docEngine == nil {
-		return errors.New("message store is not initialized")
+		return nil, errors.New("message store is not initialized")
 	}
 	if len(messages) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	contents := make([]string, len(messages))
 	for i, message := range messages {
 		contents[i], _ = message["content"].(string)
 	}
-	driver, modelName, apiConfig, maxTokens, err := NewModelProviderService().ResolveModelConfig(ctx, mem.TenantID, entity.ModelTypeEmbedding, mem.EmbdID)
+	// Group failover: a gp- reference whose member fails the embedding call
+	// flips inactive and retries on the next member; a request-level
+	// rejection (4xx without 408/429) fails identically on every member and
+	// does not flip.
+	var embeddings []models.EmbeddingData
+	err := dao.InvokeWithGroupFailover(ctx, s.db, mem.TenantID, entity.ModelTypeEmbedding, mem.EmbdID,
+		func(ctx context.Context) (*models.EmbeddingModel, error) {
+			return NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, mem.TenantID), mem.EmbdID)
+		}, nil,
+		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
+			if err := memoryTaskContextError(ctx); err != nil {
+				return err
+			}
+			// Embed inside the model's window: memory contents are caller-supplied and
+			// unbounded, and the provider answers 400/20015 instead of truncating them.
+			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil)
+			if invErr != nil {
+				return fmt.Errorf("embed model: %w", invErr)
+			}
+			if len(embeds) != len(messages) {
+				return fmt.Errorf("embedding response count %d does not match message count %d", len(embeds), len(messages))
+			}
+			embeddings = embeds
+			return nil
+		}, func(m *models.EmbeddingModel) string { return m.ModelID }, AuxChatFailoverCanRetry)
 	if err != nil {
-		return err
-	}
-	embeddingModel := models.NewEmbeddingModel(driver, &modelName, apiConfig, maxTokens)
-	embeddings, err := embeddingModel.ModelDriver.Embed(ctx, embeddingModel.ModelName, models.EmbedRequest{Texts: contents}, embeddingModel.APIConfig, &models.EmbeddingConfig{Dimension: 0}, nil)
-	if err != nil {
-		return err
-	}
-	if len(embeddings) != len(messages) {
-		return fmt.Errorf("embedding response count %d does not match message count %d", len(embeddings), len(messages))
+		return nil, err
 	}
 
 	vectorDim := 0
 	for i, message := range messages {
 		vector := embeddings[i].Embedding
 		if len(vector) == 0 {
-			return errors.New("embedding response is empty")
+			return nil, errors.New("embedding response is empty")
 		}
 		vectorDim = len(vector)
-		message[fmt.Sprintf("q_%d_vec", len(vector))] = vector
+		message[common.VectorColumnName(len(vector))] = vector
 		if id, ok := message["id"].(string); !ok || id == "" {
 			message["id"] = fmt.Sprintf("%s_%v", message["memory_id"], message["message_id"])
 		}
 		message["doc_id"] = message["memory_id"]
 	}
 
-	indexName := memoryIndexName(mem.TenantID)
-	exists, err := s.memories.docEngine.ChunkStoreExists(ctx, indexName, mem.ID)
-	if err != nil {
-		return fmt.Errorf("check message index: %w", err)
+	indexName := MemoryIndexName(mem.TenantID)
+	// Always run the create path: on an existing store it reconciles the vector
+	// column and the observation columns, which is how a memory created before
+	// observation consolidation gains them.
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
 	}
-	if !exists {
-		if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, ""); err != nil {
-			return fmt.Errorf("create message index: %w", err)
-		}
+	if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, "", ""); err != nil {
+		return nil, fmt.Errorf("create message index: %w", err)
 	}
 	docs := make([]map[string]interface{}, len(messages))
 	for i, message := range messages {
 		docs[i] = mapStringAny(message)
 	}
-	if _, err := s.memories.docEngine.InsertChunks(ctx, docs, indexName, mem.ID); err != nil {
-		return fmt.Errorf("insert message into memory: %w", err)
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := s.memories.docEngine.InsertChunks(ctx, docs, indexName, mem.ID, ""); err != nil {
+		return nil, fmt.Errorf("insert message into memory: %w", err)
 	}
 
-	return nil
+	vectors := make([][]float64, len(embeddings))
+	for i := range embeddings {
+		vectors[i] = embeddings[i].Embedding
+	}
+	return vectors, nil
 }
 
-func (s *MemoryMessageService) insertTask(ctx context.Context, row map[string]any) error {
+// insertMemoryTask persists both task records atomically.
+func (s *MemoryMessageService) insertMemoryTask(ctx context.Context, task *entity.Task, memoryTask *entity.MemoryTask) error {
 	if s == nil {
 		return errors.New("nil MemoryMessageService")
 	}
-	if s.taskDAO == nil {
-		s.taskDAO = dao.NewTaskDAO()
-	}
-	return s.taskDAO.Create(ctx, dao.DB, taskFromRow(row))
+	return s.memoryTaskDAO.CreateWithTask(ctx, s.memories.db, task, memoryTask)
 }
 
 // newUUIDString is a thin wrapper so we can swap in a real UUID
 // generator later without changing call sites. Avoids an
 // import-cycle with internal/uuid at the package boundary.
 func newUUIDString() string {
-	return utility.GenerateUUID()
+	return common.GenerateUUID()
 }
 
-func taskFromRow(row map[string]any) *entity.Task {
-	digest := fmt.Sprint(row["digest"])
-	progressMsg := fmt.Sprint(row["progress_msg"])
-	beginAt, _ := row["begin_at"].(time.Time)
-	if beginAt.IsZero() {
-		now := time.Now()
-		beginAt = now
+// publishMemoryTaskWakeup publishes only the durable task identity, routed to
+// the tenant's ingestion tier so memory wake-ups share the same priority lanes
+// as that tenant's document ingestion. Workers load all execution input and
+// checkpoints from memory_task.
+func publishMemoryTaskWakeup(ctx context.Context, publisher TaskPublisher, resolver tierResolver, tenantID, taskID string) error {
+	if publisher == nil {
+		return errors.New("memory task publisher is not initialized")
 	}
-	return &entity.Task{
-		ID:          fmt.Sprint(row["id"]),
-		DocID:       fmt.Sprint(row["doc_id"]),
-		TaskType:    fmt.Sprint(row["task_type"]),
-		Progress:    0,
-		ProgressMsg: &progressMsg,
-		BeginAt:     &beginAt,
-		Digest:      &digest,
+	if resolver == nil {
+		resolver = defaultTierResolver
 	}
-}
-
-// queueMemoryTask publishes a memory-extraction task to NATS (tasks.RAGFLOW).
-// taskID is the durable task row's id (buildTaskRow) and the sole identity on
-// the envelope; the payload carries only business parameters — memory_id,
-// source_id, and the dialogue to extract. Identity is deliberately NOT
-// duplicated into the payload so the consumer never has two ids that could
-// disagree (the envelope TaskID is authoritative end to end).
-func queueMemoryTask(ctx context.Context, taskID, memoryID, tenantID string, rawMessageID int64, msg MemoryMessage) error {
-	message := map[string]any{
-		"memory_id": memoryID,
-		"tenant_id": tenantID,
-		"source_id": rawMessageID,
-		"message_dict": map[string]any{
-			"user_id":        msg.UserID,
-			"agent_id":       msg.AgentID,
-			"session_id":     msg.SessionID,
-			"user_input":     msg.UserInput,
-			"agent_response": msg.AgentResponse,
-		},
-	}
-	// Publish the memory-extraction task to NATS (tasks.RAGFLOW) so it is
-	// consumed by the Ingestor's shared consumer + worker pool, dispatched by
-	// TaskType=="memory" in processMessage. This keeps Go out of the Python
-	// te.*.common Redis stream entirely, removing the cross-consumer
-	// contention that previously stole Python dataflow tasks.
-	mq := engine.GetMessageQueueEngine()
-	if mq == nil {
-		return errors.New("can't access message queue engine")
-	}
-	payload, err := json.Marshal(message)
+	tier, err := resolver(ctx, tenantID)
 	if err != nil {
-		return fmt.Errorf("marshal memory task payload: %w", err)
+		// A tier resolution failure must not strand a memory task: fall back to
+		// the default lane so the reconciler can still retry it. A transient
+		// outage never downgrades a tenant's priority — it only risks briefly
+		// elevating a lower-priority wake-up to the default lane.
+		common.Warn(fmt.Sprintf("memory: tier resolution for tenant %s failed (%v); using default lane", tenantID, err))
+		tier = common.DefaultTier()
+	}
+	subject, err := common.SubjectForTier(tier)
+	if err != nil {
+		common.Warn(fmt.Sprintf("memory: invalid tier %q for tenant %s; using default subject", tier, tenantID))
+		subject = common.DefaultTierSubject()
 	}
 	taskMessage := common.TaskMessage{
 		TaskID:   taskID,
 		TaskType: common.TaskTypeMemory,
-		Payload:  payload,
 	}
-	tmPayload, err := json.Marshal(taskMessage)
-	if err != nil {
-		return fmt.Errorf("marshal memory task message: %w", err)
-	}
-	if err = mq.PublishTask(common.TaskSubject, tmPayload); err != nil {
+	if err := publisher.PublishTaskMessage(subject, taskMessage); err != nil {
 		return fmt.Errorf("publish memory task %s: %w", taskID, err)
 	}
 	return nil
@@ -390,8 +876,6 @@ func queueMemoryTask(ctx context.Context, taskID, memoryID, tenantID string, raw
 
 func mapStringAny(in map[string]any) map[string]interface{} {
 	out := make(map[string]interface{}, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }

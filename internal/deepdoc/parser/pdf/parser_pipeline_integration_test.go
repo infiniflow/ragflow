@@ -1,13 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && manual
 
 package pdf
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/json"
-	"image"
-	_ "image/png"
 	"os"
 	"path/filepath"
 	"ragflow/internal/common"
@@ -15,6 +27,7 @@ import (
 	"testing"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/parser/tableutil"
 )
 
 // ── golden-file helpers ────────────────────────────────────────────────────
@@ -99,7 +112,7 @@ func TestIntegration_SectionsText(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -142,7 +155,7 @@ func TestIntegration_SectionsCount(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -168,7 +181,7 @@ func TestIntegration_TableStructure(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -215,45 +228,6 @@ func TestIntegration_TableStructure(t *testing.T) {
 	}
 }
 
-// TestIntegration_TableImageB64 verifies table ImageB64 is valid base64 PNG.
-func TestIntegration_TableImageB64(t *testing.T) {
-	client := mustConnectInProcessAnalyzer(t)
-	data := mustReadPDF(t, "06_table_content.pdf")
-
-	cfg := pdf.DefaultParserConfig()
-	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	if len(result.Tables) == 0 {
-		t.Skip("DLA did not detect any tables in fixture — skipping image check")
-	}
-
-	for i, tbl := range result.Tables {
-		if tbl.ImageB64 == "" {
-			t.Errorf("table[%d] ImageB64 is empty", i)
-			continue
-		}
-		// Verify base64 decodable.
-		raw, err := base64.StdEncoding.DecodeString(tbl.ImageB64)
-		if err != nil {
-			t.Errorf("table[%d] ImageB64: not valid base64: %v", i, err)
-			continue
-		}
-		// Verify it's a valid image.
-		img, _, err := image.Decode(bytes.NewReader(raw))
-		if err != nil {
-			t.Errorf("table[%d] ImageB64: not a valid image: %v", i, err)
-			continue
-		}
-		b := img.Bounds()
-		if b.Dx() <= 0 || b.Dy() <= 0 {
-			t.Errorf("table[%d] ImageB64: zero-size image %dx%d", i, b.Dx(), b.Dy())
-		}
-	}
-}
-
 // TestIntegration_LayoutTypes verifies DLA labels boxes with expected types.
 func TestIntegration_LayoutTypes(t *testing.T) {
 	client := mustConnectInProcessAnalyzer(t)
@@ -261,7 +235,7 @@ func TestIntegration_LayoutTypes(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -505,7 +479,7 @@ func TestIntegration_TableAlign(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -545,7 +519,7 @@ func TestIntegration_GarbageLayout(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -575,7 +549,7 @@ func TestIntegration_MultiChunk(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -604,7 +578,7 @@ func TestIntegration_NoRegression(t *testing.T) {
 			data := mustReadPDF(t, name)
 			cfg := pdf.DefaultParserConfig()
 			p := NewParser(cfg)
-			result, err := p.Parse(t.Context(), data, client)
+			result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
@@ -630,7 +604,7 @@ func TestIntegration_TableRotation(t *testing.T) {
 		data := mustReadPDF(t, "rotate_0.pdf")
 		cfg := pdf.DefaultParserConfig()
 		p := NewParser(cfg)
-		result, err := p.Parse(t.Context(), data, client)
+		result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -648,7 +622,7 @@ func TestIntegration_TableRotation(t *testing.T) {
 		// spaces post-rotation).  Character extraction and rotation are
 		// verified via the lyt.CharsToBoxes path.
 		p := NewParser(cfg)
-		result, err := p.Parse(t.Context(), data, client)
+		result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -667,7 +641,7 @@ func TestIntegration_WordSpacing(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -700,7 +674,7 @@ func TestE2E_ParseAndPostProcess(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(t.Context(), data, mock)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(mock))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -718,4 +692,74 @@ func TestE2E_ParseAndPostProcess(t *testing.T) {
 
 	figs := result.Figures()
 	t.Logf("figures: %d", len(figs))
+}
+
+func TestManualAN0590TableRows(t *testing.T) {
+	path := os.Getenv("AN0590_PDF")
+	if path == "" {
+		t.Skip("AN0590_PDF required")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := NewEngine(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	cfg := pdf.DefaultParserConfig()
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), engine, mustConnectInProcessAnalyzer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	functions, registers := 0, 0
+	for _, s := range result.Sections {
+		if s.LayoutType == pdf.LayoutTypeTable && strings.Contains(s.Text, ">SIMA6<") {
+			registers++
+			td, err := tableutil.ParseTableHTML(s.Text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(td.Grid) != 4 {
+				t.Fatalf("register rows = %d, want 4", len(td.Grid))
+			}
+			for _, row := range td.Grid {
+				if len(row) != 9 {
+					t.Fatalf("register columns = %d, want 9", len(row))
+				}
+			}
+		}
+		if s.LayoutType != pdf.LayoutTypeTable || !strings.Contains(s.Text, "函数名") {
+			continue
+		}
+		functions++
+		td, err := tableutil.ParseTableHTML(s.Text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(td.Grid) != 6 {
+			t.Fatalf("function rows = %d, want 6", len(td.Grid))
+		}
+		want := []string{"函数名", "功能", "Buffer_data", "WriteAddr", "NumByteToWrite", "输出"}
+		if strings.Contains(s.Text, "I2C_EEPROM_BufferRead") {
+			want[2], want[3], want[4] = "Receive_buffer", "ReadAddr", "NumByteToRead"
+		}
+		for r, row := range td.Grid {
+			var text strings.Builder
+			for _, cell := range row {
+				text.WriteString(cell.Text)
+			}
+			if !strings.Contains(text.String(), want[r]) {
+				t.Errorf("row %d = %q, want %q", r, text.String(), want[r])
+			}
+		}
+		t.Log(s.Text)
+	}
+	if functions != 3 {
+		t.Fatalf("function tables = %d, want 3", functions)
+	}
+	if registers != 1 {
+		t.Fatalf("register tables = %d, want 1", registers)
+	}
 }

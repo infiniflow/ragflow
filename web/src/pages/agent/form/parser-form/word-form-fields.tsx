@@ -1,39 +1,26 @@
-import {
-  ModelTreeSelectFormField,
-  ModelTypeMap,
-} from '@/components/model-tree-select';
-import { useWatch } from 'react-hook-form';
-import { useTranslation } from 'react-i18next';
-import { useOwnerTenantId } from '../../context';
-import {
-  FlattenMediaToTextFormField,
-  OutputFormatFormFieldProps,
-  RemoveHeaderFooterFormField,
-  RmdirFormField,
-} from './common-form-fields';
-import { buildFieldNameWithPrefix } from './utils';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
 
-export function WordFormFields({ prefix }: OutputFormatFormFieldProps) {
-  const { t } = useTranslation();
-  const ownerTenantId = useOwnerTenantId();
-  const flattenMediaToText = useWatch({
-    name: buildFieldNameWithPrefix('flatten_media_to_text', prefix),
-  });
+import { RemoveHeaderFooterFormField } from './common-form-fields';
+import { CommonProps } from './interface';
 
+export function WordFormFields({ prefix }: CommonProps) {
   return (
     <>
-      <RmdirFormField prefix={prefix} />
       <RemoveHeaderFooterFormField prefix={prefix} />
-      <FlattenMediaToTextFormField prefix={prefix} />
-      {!flattenMediaToText && (
-        <ModelTreeSelectFormField
-          name={buildFieldNameWithPrefix('vlm.llm_id', prefix)}
-          label={t('chat.model')}
-          modelTypes={ModelTypeMap.img2txt_id}
-          allowClear
-          ownerTenantId={ownerTenantId}
-        />
-      )}
     </>
   );
 }

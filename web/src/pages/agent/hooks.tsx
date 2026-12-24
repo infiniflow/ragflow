@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Connection, Edge, getOutgoers } from '@xyflow/react';
 import React, { useCallback, useEffect } from 'react';
 // import { shallow } from 'zustand/shallow';
@@ -6,9 +22,11 @@ import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import { get, lowerFirst, omit } from 'lodash';
 import { UseFormReturn } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { Operator, RestrictedUpstreamMap } from './constant';
+import { NodeHandleId, Operator, RestrictedUpstreamMap } from './constant';
+import { useIsPipeline } from './hooks/use-is-pipeline';
 import useGraphStore, { RFState } from './store';
 import { buildCategorizeObjectFromList, replaceIdWithText } from './utils';
+import { isValidPipelineConnection } from './utils/pipeline-connection';
 
 const selector = (state: RFState) => ({
   nodes: state.nodes,
@@ -128,6 +146,8 @@ export const useHandleFormValuesChange = (
 export const useValidateConnection = () => {
   const { getOperatorTypeFromId, getParentIdById, edges, nodes } =
     useGraphStore((state) => state);
+  const isPipeline = useIsPipeline();
+  const restrictPipelineTopology = isPipeline;
 
   const isSameNodeChild = useCallback(
     (connection: Connection | Edge) => {
@@ -168,6 +188,15 @@ export const useValidateConnection = () => {
       // node cannot connect to itself
       const isSelfConnected = connection.target === connection.source;
 
+      // With ConnectionMode.Loose a drag can start on a target handle and
+      // land on another target handle; xyflow then reports the flipped
+      // connection (drop node as source, still carrying the "end" handle id).
+      // Such a ghost edge can never resolve its source handle, so reject any
+      // connection whose handle ids violate the start/end convention.
+      const isHandleDirectionValid =
+        connection.sourceHandle !== NodeHandleId.End &&
+        connection.targetHandle !== NodeHandleId.Start;
+
       // limit the connection between two nodes to only one connection line in one direction
       // const hasLine = edges.some(
       //   (x) => x.source === connection.source && x.target === connection.target,
@@ -175,14 +204,31 @@ export const useValidateConnection = () => {
 
       const ret =
         !isSelfConnected &&
-        RestrictedUpstreamMap[
-          getOperatorTypeFromId(connection.source) as Operator
-        ]?.every((x) => x !== getOperatorTypeFromId(connection.target)) &&
+        isHandleDirectionValid &&
+        // An operator absent from the map carries no upstream restrictions;
+        // don't let `?.` short-circuit the whole chain to falsy for it.
+        (
+          RestrictedUpstreamMap[
+            getOperatorTypeFromId(
+              connection.source,
+            ) as keyof typeof RestrictedUpstreamMap
+          ] ?? []
+        ).every((x) => x !== getOperatorTypeFromId(connection.target)) &&
         isSameNodeChild(connection) &&
-        hasCanvasCycle(connection);
+        hasCanvasCycle(connection) &&
+        (!restrictPipelineTopology ||
+          isValidPipelineConnection(
+            getOperatorTypeFromId(connection.source) as Operator,
+            getOperatorTypeFromId(connection.target) as Operator,
+          ));
       return ret;
     },
-    [getOperatorTypeFromId, hasCanvasCycle, isSameNodeChild],
+    [
+      getOperatorTypeFromId,
+      hasCanvasCycle,
+      isSameNodeChild,
+      restrictPipelineTopology,
+    ],
   );
 
   return isValidConnection;

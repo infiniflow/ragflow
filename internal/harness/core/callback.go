@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -175,7 +191,7 @@ func SetRunLocalValue(ctx context.Context, key string, val any) error {
 	if rc == nil || rc.Session == nil {
 		return errNotInAgentExec
 	}
-	rc.Session.Values[key] = val
+	rc.Session.setValue(key, val)
 	return nil
 }
 
@@ -184,7 +200,7 @@ func GetRunLocalValue(ctx context.Context, key string) (any, bool, error) {
 	if rc == nil || rc.Session == nil {
 		return nil, false, errNotInAgentExec
 	}
-	v, ok := rc.Session.Values[key]
+	v, ok := rc.Session.getValue(key)
 	return v, ok, nil
 }
 
@@ -193,25 +209,29 @@ func DeleteRunLocalValue(ctx context.Context, key string) error {
 	if rc == nil || rc.Session == nil {
 		return errNotInAgentExec
 	}
-	delete(rc.Session.Values, key)
+	rc.Session.deleteValue(key)
 	return nil
 }
 
 func SendEvent(ctx context.Context, event *AgentEvent) error {
 	ec := getChatModelExecCtx(ctx)
-	if ec == nil || ec.generator == nil {
+	if !ec.canSend() {
 		return errNotInAgentExec
 	}
-	ec.send(event)
+	if !ec.send(event) {
+		return errAgentEventTypeMismatch
+	}
 	return nil
 }
 
 func TypedSendEvent[M MessageType](ctx context.Context, event *TypedAgentEvent[M]) error {
 	ec := getReActExecCtx[M](ctx)
-	if ec == nil || ec.generator == nil {
+	if !ec.canSend() {
 		return errNotInAgentExec
 	}
-	ec.send(event)
+	if !ec.send(event) {
+		return errAgentEventTypeMismatch
+	}
 	return nil
 }
 
@@ -220,6 +240,7 @@ type AgentExecError struct{ Message string }
 func (e *AgentExecError) Error() string { return e.Message }
 
 var errNotInAgentExec = &AgentExecError{Message: "must be called within ReActAgent Run/Resume"}
+var errAgentEventTypeMismatch = &AgentExecError{Message: "event type does not match the active ReAct agent"}
 
 // checkGobEncodability probes whether the value can be gob-encoded as part of
 // a map[string]any, which is exactly how session values are serialized during

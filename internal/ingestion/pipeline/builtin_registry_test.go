@@ -1,10 +1,137 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+	"testing/fstest"
 )
+
+// The canvas keys its rendering off data.label: the node icon, the form drawer
+// it opens (FormConfigMap[label]) and single-step debugging all look the label
+// up as an operator name. The instance id belongs in node.id and data.name, so a
+// label of "Compiler:memory_facts" leaves the node unrenderable — the drawer
+// falls back to the empty enterprise stub — even though the node carries valid
+// params. Keep every shipped graph node's label equal to its component_name.
+func TestBuiltinPipelineGraphLabelsAreOperatorNames(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatalf("DefaultRegistry: %v", err)
+	}
+
+	for _, ref := range registry.AllRefs() {
+		t.Run(ref, func(t *testing.T) {
+			dsl, err := LoadBuiltinDSL(ref)
+			if err != nil {
+				t.Fatalf("LoadBuiltinDSL(%q): %v", ref, err)
+			}
+			var root struct {
+				Graph struct {
+					Nodes []struct {
+						ID   string `json:"id"`
+						Data struct {
+							Label string `json:"label"`
+							Name  string `json:"name"`
+						} `json:"data"`
+					} `json:"nodes"`
+				} `json:"graph"`
+				Components map[string]struct {
+					Obj struct {
+						ComponentName string `json:"component_name"`
+					} `json:"obj"`
+				} `json:"components"`
+			}
+			if err := json.Unmarshal([]byte(dsl), &root); err != nil {
+				t.Fatalf("decode DSL: %v", err)
+			}
+			if len(root.Graph.Nodes) == 0 {
+				t.Fatal("template has no canvas nodes")
+			}
+
+			for _, node := range root.Graph.Nodes {
+				if strings.Contains(node.Data.Label, ":") {
+					t.Errorf("node %q label %q is an instance id, want the operator name", node.ID, node.Data.Label)
+				}
+				component, ok := root.Components[node.ID]
+				if !ok {
+					// Nodes the engine ignores (notes, placeholders) have no
+					// component entry and no operator form either.
+					continue
+				}
+				if component.Obj.ComponentName != node.Data.Label {
+					t.Errorf("node %q label %q != component_name %q", node.ID, node.Data.Label, component.Obj.ComponentName)
+				}
+			}
+		})
+	}
+}
+
+func TestRegistryIncludesEnrichmentPipelines(t *testing.T) {
+	registry, err := DefaultRegistry()
+	if err != nil {
+		t.Fatalf("DefaultRegistry: %v", err)
+	}
+	listed := make(map[string]string)
+	for _, meta := range registry.List().BuiltinPipelines {
+		listed[meta.ParserID] = meta.Title
+	}
+	for _, tc := range []struct {
+		id      string
+		title   string
+		chunker string
+	}{
+		{"outline", "Outline", "TitleChunker:WideResultsTeach"},
+		{"summary", "Summary", "TokenChunker:ModernPetsKneel"},
+		{"enriched", "Enriched", "TokenChunker:BumpyStarsPress"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			if listed[tc.id] != tc.title {
+				t.Errorf("listed title = %q, want %q", listed[tc.id], tc.title)
+			}
+			if !registry.IsValid(tc.id) {
+				t.Fatalf("parser_id %q is not valid", tc.id)
+			}
+			dsl, err := LoadBuiltinDSL(tc.id)
+			if err != nil {
+				t.Fatalf("LoadBuiltinDSL: %v", err)
+			}
+			var root map[string]any
+			if err := json.Unmarshal([]byte(dsl), &root); err != nil {
+				t.Fatalf("decode DSL: %v", err)
+			}
+			components := root["components"].(map[string]any)
+			if len(components) != 5 || components[tc.chunker] == nil {
+				t.Fatalf("pipeline lost its original component chain: %#v", components)
+			}
+			graph := root["graph"].(map[string]any)
+			if len(graph["nodes"].([]any)) != 5 || len(graph["edges"].([]any)) != 4 {
+				t.Fatal("pipeline lost its canvas nodes or connections")
+			}
+			if _, err := NewPipelineFromDSL([]byte(dsl), "builtin-"+tc.id); err != nil {
+				t.Fatalf("build pipeline: %v", err)
+			}
+		})
+	}
+}
 
 func TestRegistryLoadsSummaries(t *testing.T) {
 	dir := t.TempDir()
@@ -70,7 +197,7 @@ func TestRegistryCanonicalOrderAppendsUnknownTemplates(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	for _, id := range []string{"email", "book", "general", "qa", "manual", "table", "paper", "laws", "presentation", "picture", "one", "audio", "custom"} {
+	for _, id := range []string{"email", "book", "general", "qa", "manual", "table", "paper", "laws", "presentation", "picture", "one", "audio", "enriched", "summary", "outline", "custom"} {
 		mustWrite("ingestion_pipeline_"+id+".json", `{"title":{"en":"`+id+`"},"dsl":{"components":{}}}`)
 	}
 
@@ -78,7 +205,7 @@ func TestRegistryCanonicalOrderAppendsUnknownTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRegistryFromDir: %v", err)
 	}
-	want := []string{"general", "qa", "manual", "table", "paper", "book", "laws", "presentation", "picture", "one", "audio", "email", "custom"}
+	want := []string{"general", "qa", "manual", "table", "paper", "book", "laws", "presentation", "picture", "one", "audio", "email", "outline", "summary", "enriched", "custom"}
 	if got := r.Refs(); len(got) != len(want) {
 		t.Fatalf("Refs() length = %d, want %d (%#v)", len(got), len(want), want)
 	} else {
@@ -264,5 +391,132 @@ func TestLoadBuiltinDSL_UnknownFails(t *testing.T) {
 	_, err := LoadBuiltinDSL("nonexistent")
 	if err == nil {
 		t.Fatal("LoadBuiltinDSL(nonexistent) = nil, want error")
+	}
+}
+
+func TestRegistryDiscoversTemplatesWithEditionSuffix(t *testing.T) {
+	registry, err := NewRegistryFromFS(fstest.MapFS{
+		"ingestion_pipeline_general.json":  {Data: []byte(`{"title":{"en":"General"},"dsl":{"components":{}}}`)},
+		"ingestion_pipeline_zeta_ee.json":  {Data: []byte(`{"title":{"en":"Zeta"},"dsl":{"components":{}}}`)},
+		"ingestion_pipeline_alpha_ee.json": {Data: []byte(`{"title":{"en":"Alpha"},"description":{"en":"Additional pipeline"},"dsl":{"components":{"File":{}}}}`)},
+		"ingestion_pipeline_book.json":     {Data: []byte(`{"title":{"en":"Book"},"dsl":{"components":{}}}`)},
+	}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"general", "book", "alpha", "zeta"}
+	if got := registry.Refs(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Refs() = %v, want %v", got, want)
+	}
+	list := registry.List()
+	if list.Total != 4 || len(list.BuiltinPipelines) != 4 {
+		t.Fatalf("List() = %#v", list)
+	}
+	wantMeta := BuiltinPipelineMeta{ParserID: "alpha", Title: "Alpha", Description: "Additional pipeline", Filename: "ingestion_pipeline_alpha_ee.json", Kind: BuiltinPipelineKindParsing}
+	if got := list.BuiltinPipelines[2]; !reflect.DeepEqual(*got, wantMeta) {
+		t.Fatalf("listed metadata = %#v, want %#v", got, wantMeta)
+	}
+	got, ok := registry.Get("alpha")
+	if !ok {
+		t.Fatal("normalized parser_id alpha is not registered")
+	}
+	if _, ok := got.DSL["components"].(map[string]any)["File"]; !ok {
+		t.Fatalf("additional template lost DSL: %#v", got.DSL)
+	}
+	if registry.IsValid("alpha_ee") {
+		t.Fatal("edition suffix leaked into the public parser_id")
+	}
+}
+
+func TestRegistryRejectsDuplicateNormalizedParserIDs(t *testing.T) {
+	for _, ref := range []string{"general", "extra"} {
+		t.Run(ref, func(t *testing.T) {
+			_, err := NewRegistryFromFS(fstest.MapFS{
+				"ingestion_pipeline_" + ref + ".json":    {Data: []byte(`{"title":{"en":"Original"},"dsl":{"components":{}}}`)},
+				"ingestion_pipeline_" + ref + "_ee.json": {Data: []byte(`{"title":{"en":"Replacement"},"dsl":{"components":{}}}`)},
+			}, ".")
+			if err == nil {
+				t.Fatal("two files defining the same parser_id were accepted")
+			}
+		})
+	}
+}
+
+// TestNewRegistryFromFSReadsNestedDirectory pins that the registry addresses its
+// fs.FS with slash-separated paths. io/fs never accepts an OS-specific
+// separator, so building the lookup path with filepath.Join made every builtin
+// template unreadable on Windows ("open template\ingestion_pipeline_general.json:
+// file does not exist") and DefaultRegistry/LoadBuiltinDSL failed for the whole
+// set, not just for one file.
+func TestNewRegistryFromFSReadsNestedDirectory(t *testing.T) {
+	files := fstest.MapFS{
+		"template/ingestion_pipeline_general.json": {
+			Data: []byte(`{"title":{"en":"General"},"dsl":{"components":{}}}`),
+		},
+	}
+	r, err := NewRegistryFromFS(files, "template")
+	if err != nil {
+		t.Fatalf("NewRegistryFromFS: %v", err)
+	}
+	if _, ok := r.Get("general"); !ok {
+		t.Fatal("nested builtin template was not loaded")
+	}
+}
+
+// TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface pins the family split:
+// a memory pipeline (memory_pipeline_*.json) is a builtin template the catalog
+// lists and the DSL loader resolves by id, but it is not a parsing method —
+// accepting it as a parser_id would bind a document to a pipeline that never
+// parses a file, because its entry component is MemoryMessage and it declares no
+// file family for the declared-family check to fail against.
+func TestRegistryKeepsMemoryPipelinesOutOfTheDatasetSurface(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"ingestion_pipeline_general.json": `{"title":{"en":"General"},"dsl":{"components":{"File":{}}}}`,
+		"memory_pipeline_facts.json":      `{"title":{"en":"Memory Facts"},"dsl":{"components":{"MemoryMessage:memory_facts":{}}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	r, err := NewRegistryFromDir(dir)
+	if err != nil {
+		t.Fatalf("NewRegistryFromDir: %v", err)
+	}
+	tpl, ok := r.Get("facts")
+	if !ok || tpl == nil || len(tpl.DSL) == 0 {
+		t.Fatalf("Get(facts) = (%v, %v), want the memory template with its DSL", tpl, ok)
+	}
+	if tpl.Kind != BuiltinPipelineKindMemory {
+		t.Fatalf("Get(facts).Kind = %q, want %q", tpl.Kind, BuiltinPipelineKindMemory)
+	}
+	if parser, ok := r.DatasetTemplate("general"); !ok || parser.Kind != BuiltinPipelineKindParsing {
+		t.Fatalf("DatasetTemplate(general) = (%v, %v), want the parsing template", parser, ok)
+	}
+	if _, ok := r.DatasetTemplate("facts"); ok {
+		t.Fatal("DatasetTemplate(facts) resolved a memory pipeline, want refusal")
+	}
+	if r.IsValid("facts") {
+		t.Fatal("IsValid(facts) = true, want false: a memory pipeline is not a dataset parser")
+	}
+	if refs := r.Refs(); len(refs) != 1 || refs[0] != "general" {
+		t.Fatalf("Refs() = %#v, want the dataset template only", refs)
+	}
+	if all := r.AllRefs(); len(all) != 2 {
+		t.Fatalf("AllRefs() = %#v, want both families", all)
+	}
+	// The catalog keeps both: the builtin pipeline UI opens a memory pipeline as
+	// a canvas, so dropping it here makes it unreachable.
+	list := r.List()
+	if list.Total != 2 || len(list.BuiltinPipelines) != 2 {
+		t.Fatalf("List() = %#v, want both families", list)
+	}
+	kinds := map[string]string{}
+	for _, item := range list.BuiltinPipelines {
+		kinds[item.ParserID] = item.Kind
+	}
+	if kinds["general"] != BuiltinPipelineKindParsing || kinds["facts"] != BuiltinPipelineKindMemory {
+		t.Fatalf("List() kinds = %#v, want general=parser facts=memory", kinds)
 	}
 }

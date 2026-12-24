@@ -29,6 +29,7 @@ class Chunk(Base):
     def __init__(self, rag, res_dict):
         self.id = ""
         self.content = ""
+        self.image_id = ""
         self.important_keywords = []
         self.tag_kwd = []
         self.questions = []
@@ -44,9 +45,14 @@ class Chunk(Base):
         self.vector_similarity = 0.0
         self.term_similarity = 0.0
         self.positions = []
-        self.doc_type = ""
+        doc_type = res_dict.get("doc_type_kwd")
+        self.doc_type = doc_type if isinstance(doc_type, str) else ""
+        optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions")
+        # Retrieval also sends mom_id for ordinary text chunks.
+        if res_dict.get("source_image_id"):
+            optional_fields += ("source_image_id", "mom_id")
         for k in list(res_dict.keys()):
-            if k not in self.__dict__:
+            if k not in self.__dict__ and k not in optional_fields:
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 

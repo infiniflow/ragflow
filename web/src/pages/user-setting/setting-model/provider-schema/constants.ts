@@ -48,6 +48,27 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.NewAPI,
   LLMFactory.RAGcon,
   LLMFactory.SoMark,
+  LLMFactory.HostingerRouter,
+  LLMFactory.Synap,
+  LLMFactory.MartLLM,
+  LLMFactory.Wiro,
+  LLMFactory.Crusoe,
+  LLMFactory.Onomeo,
+  LLMFactory.HopBase,
+  LLMFactory.GreenNode,
+  LLMFactory.Morse,
+  LLMFactory.Scaleway,
+  LLMFactory.TeamoRouter,
+  LLMFactory.Straitly,
+  LLMFactory.Sarvam,
+  LLMFactory.AtmoRouter,
+  LLMFactory.UncensoredLabs,
+  LLMFactory.Lunomi,
+  LLMFactory.RuAPI,
+  LLMFactory.Vuto,
+  LLMFactory.Infer,
+  LLMFactory.AMDTokenLab,
+  LLMFactory.BF16,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,
@@ -72,4 +93,18 @@ export const LIST_MODEL_FIELD_NAMES = new Set<string>([
   'model_type',
   'max_tokens',
   'is_tools',
+]);
+
+/**
+ * Endpoint fields whose placeholder comes from the provider catalog.
+ *
+ * A provider that declares a display-only `url_hint` in `GET /providers`
+ * (see `conf/models/*.json`) shows that URL as the input placeholder
+ * instead of the generic i18n hint. The catalog wins so that the example
+ * URL lives next to the provider definition rather than in a locale file.
+ */
+export const URL_HINT_FIELD_NAMES = new Set<string>([
+  'base_url',
+  'mineru_apiserver',
+  'paddleocr_api_url',
 ]);

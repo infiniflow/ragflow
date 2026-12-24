@@ -1,7 +1,9 @@
+//
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
@@ -10,11 +12,13 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package chunker
 
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -33,14 +37,13 @@ func TestTokenChunker_TextPath_StripsParserTags(t *testing.T) {
 		t.Fatalf("NewTokenChunker: %v", err)
 	}
 	out, err := c.Invoke(context.Background(), nil, map[string]any{
-		"name":          "doc.txt",
-		"output_format": "text",
-		"text":          "First line with tag@@123## inside.\nSecond line with tag@@456## inside.",
+		"name": "doc.txt",
+		"json": []map[string]any{{"text": "First line with tag@@123## inside.\nSecond line with tag@@456## inside.", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -74,7 +77,7 @@ func TestTokenChunker_JSONPath_StripsParserTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}

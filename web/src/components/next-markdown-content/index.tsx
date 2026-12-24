@@ -17,7 +17,10 @@
 import Image, { AuthenticatedImg } from '@/components/image';
 import SvgIcon from '@/components/svg-icon';
 import { SafeImg } from '@/components/safe-img';
-import { MarkdownRemarkPlugins } from '@/constants/markdown-remark-plugins';
+import {
+  MarkdownRemarkPlugins,
+  MarkdownRemarkPluginsLite,
+} from '@/constants/markdown-remark-plugins';
 import { IReferenceChunk, IReferenceObject } from '@/interfaces/database/chat';
 import { getExtension } from '@/utils/document-util';
 import { supportsSourceLocate } from '@/utils/source-locate';
@@ -37,17 +40,24 @@ import { useTranslation } from 'react-i18next';
 import 'katex/dist/katex.min.css'; // `rehype-katex` does not import the CSS for you
 
 import {
+  buildCitationDisplayMap,
   currentReg,
+  decodeAngleBracketEntities,
   escapeUnmatchedAngleBrackets,
   parseCitationIndex,
   preprocessLaTeX,
   replaceRetrievingToSection,
   replaceTextByOldReg,
   replaceThinkToSection,
+  resolveCitationChunk,
   unescapeAngleBrackets,
 } from '@/utils/chat';
-import { citationMarkerReg } from '@/utils/citation-utils';
+import {
+  citationWholeMarkerReg,
+  type CitationKey,
+} from '@/utils/citation-utils';
 import { getDirAttribute } from '@/utils/text-direction';
+import * as HoverCardPrimitive from '@radix-ui/react-hover-card';
 
 import { useFetchDocumentThumbnailsByIds } from '@/hooks/use-document-request';
 import { useLoadingPause } from '@/hooks/use-loading-pause';
@@ -66,23 +76,24 @@ import {
 import message from '../ui/message';
 import styles from './index.module.less';
 
-const getChunkIndex = (match: string) => parseCitationIndex(match);
+const getChunkKey = (match: string) => parseCitationIndex(match);
 
 const isArtifactUrl = (url?: string) =>
   Boolean(url && url.includes('/api/v1/documents/artifact/'));
 
-const fetchArtifactBlob = async (url: string): Promise<Blob> => {
-  const response = await request(url, {
+const fetchArtifactResponse = (url: string) =>
+  request(url, {
     method: 'GET',
     responseType: 'blob',
   });
 
-  return response.data as Blob;
-};
+const fetchArtifactBlob = async (url: string): Promise<Blob> =>
+  (await fetchArtifactResponse(url)).data as Blob;
 
 const getArtifactName = (url?: string, fallback?: string) =>
   fallback || url?.split('/').pop()?.split('?')[0] || 'artifact';
 
+/** Downloads attachment responses and previews other artifact blobs. */
 function ArtifactLink({
   href,
   className,
@@ -96,7 +107,19 @@ function ArtifactLink({
     async (e: React.MouseEvent<HTMLAnchorElement>) => {
       e.preventDefault();
       try {
-        const blob = await fetchArtifactBlob(href);
+        const response = await fetchArtifactResponse(href);
+        const blob = response.data as Blob;
+        const contentDisposition = response.response.headers.get(
+          'content-disposition',
+        );
+        if (
+          typeof contentDisposition === 'string' &&
+          /^\s*attachment(?:;|$)/i.test(contentDisposition)
+        ) {
+          downloadFileFromBlob(blob, getArtifactName(href));
+          return;
+        }
+
         const objectUrl = URL.createObjectURL(blob);
         window.open(objectUrl, '_blank', 'noopener,noreferrer');
         window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60 * 1000);
@@ -177,17 +200,86 @@ function ArtifactImage({
     </span>
   );
 }
+
+// The renderers are declared at module scope so their element types stay
+// stable across MarkdownContent re-renders. An inline component object
+// recreates every renderer on each render, which makes React unmount and
+// remount the whole markdown subtree — ArtifactImage's blob effect then runs
+// again and revokes the object URL it just loaded, refetching the image on
+// every streaming frame.
+const MarkdownParagraph = ({ children, ...props }: any) => (
+  <p {...props}>{children}</p>
+);
+
+const MarkdownAnchor = ({ href, children, ...props }: any) => {
+  if (isArtifactUrl(href)) {
+    return (
+      <ArtifactLink href={href} className={styles.artifactDownload}>
+        {children}
+      </ArtifactLink>
+    );
+  }
+  return (
+    <a href={href} {...omit(props, 'node')}>
+      {children}
+    </a>
+  );
+};
+
+const MarkdownImage = ({ src, alt, title }: any) => {
+  const { t } = useTranslation();
+  if (isArtifactUrl(src)) {
+    return (
+      <ArtifactImage
+        src={src}
+        alt={alt || ''}
+        downloadLabel={t('common.download')}
+      />
+    );
+  }
+  return <SafeImg src={src} alt={alt} title={title} />;
+};
+
+const MarkdownCode = (props: any) => {
+  const { children, className, ...rest } = props;
+  const restProps = omit(rest, 'node');
+  const match = /language-(\w+)/.exec(className || '');
+  // Code content is literal for react-markdown, so the &lt;/&gt; entities
+  // restored by unescapeAngleBrackets survive parsing; decode them back.
+  const codeText = decodeAngleBracketEntities(String(children));
+  return match ? (
+    <SyntaxHighlighter
+      {...restProps}
+      PreTag="div"
+      language={match[1]}
+      wrapLongLines
+    >
+      {codeText.replace(/\n$/, '')}
+    </SyntaxHighlighter>
+  ) : (
+    <code {...restProps} className={classNames(className, 'text-wrap')}>
+      {codeText}
+    </code>
+  );
+};
+
 // TODO: The display of the table is inconsistent with the display previously placed in the MessageItem.
 function MarkdownContent({
   reference,
   clickDocumentButton,
   content,
   loading,
+  disableMath = false,
 }: {
   content: string;
   loading: boolean;
   reference?: IReferenceObject;
   clickDocumentButton?: (documentId: string, chunk: IReferenceChunk) => void;
+  /**
+   * When true, disables LaTeX math rendering (remark-math + rehype-katex).
+   * Use this for user-generated content where `$` should be treated as literal text.
+   */
+  disableMath?: boolean;
 }) {
   const { t } = useTranslation();
   const { setDocumentIds, data: fileThumbnails } =
@@ -214,9 +306,22 @@ function MarkdownContent({
         (value: string) => replaceThinkToSection(value, thinkSummary),
         replaceRetrievingToSection,
         preprocessLaTeX,
+        // Entity decoding can expose a line-leading > after the first escape.
+        escapeUnmatchedAngleBrackets,
       )(nextText),
     );
   }, [content, loading, t]);
+
+  // Scope the display numbering to the whole message: each text node only
+  // sees its own markers, so a per-node map restarts at 0 every time and
+  // every distinct [ID:xxx] in a long answer renders as [1]. Building once
+  // from the rendered source (which keeps [n]/[ID:xxx] markers through the
+  // sanitize/latex/section pipeline) makes the numbers unique across the
+  // message while the tooltip still resolves chunks by the marker itself.
+  const citationDisplayMap = useMemo(
+    () => buildCitationDisplayMap(contentWithCursor),
+    [contentWithCursor],
+  );
 
   useEffect(() => {
     const docAggs = reference?.doc_aggs;
@@ -236,6 +341,12 @@ function MarkdownContent({
           return;
         }
         if (!documentUrl) return;
+        // Web page documents carry their own url; opening the internal
+        // /document route for them lands on an empty page.
+        if (/^https?:\/\//i.test(documentUrl)) {
+          window.open(documentUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
         window.open(
           `/document/${documentId}?ext=${fileExtension}&resource=${'document'}`,
           '_blank',
@@ -262,9 +373,10 @@ function MarkdownContent({
   };
 
   const getReferenceInfo = useCallback(
-    (chunkIndex: number) => {
-      const chunks = reference?.chunks ?? {};
-      const chunkItem = chunks[chunkIndex];
+    (chunkKey: CitationKey) => {
+      // The marker itself selects the chunk: a numeric key indexes the
+      // payload, an agent [ID:<chunkId>] key matches the chunk's own id.
+      const chunkItem = resolveCitationChunk(reference?.chunks, chunkKey);
 
       const documentList = Object.values(reference?.doc_aggs ?? {});
       const document = documentList.find(
@@ -290,7 +402,7 @@ function MarkdownContent({
   );
 
   const renderPopoverContent = useCallback(
-    (chunkIndex: number) => {
+    (chunkKey: CitationKey) => {
       const {
         documentUrl,
         fileThumbnail,
@@ -299,21 +411,29 @@ function MarkdownContent({
         chunkItem,
         documentId,
         document,
-      } = getReferenceInfo(chunkIndex);
+      } = getReferenceInfo(chunkKey);
+
+      // The citation chip already gates on the chunk being found; this narrows
+      // chunkItem for the handlers below.
+      if (!chunkItem) {
+        return null;
+      }
 
       return (
-        <div key={chunkItem?.id} className="flex gap-2">
+        <div key={chunkItem.id} className="flex gap-2">
           {imageId && (
             <HoverCard>
               <HoverCardTrigger>
                 <Image
                   id={imageId}
+                  documentId={documentId}
                   className={styles.referenceChunkImage}
                 ></Image>
               </HoverCardTrigger>
               <HoverCardContent>
                 <Image
                   id={imageId}
+                  documentId={documentId}
                   className={cn(styles.referenceImagePreview)}
                 ></Image>
               </HoverCardContent>
@@ -349,7 +469,19 @@ function MarkdownContent({
                     fileExtension,
                     documentUrl,
                   )}
-                  className="text-ellipsis text-wrap"
+                  className={classNames('text-ellipsis text-wrap', {
+                    // Only show the link affordance (hover underline) when the
+                    // document is actually actionable: either it has an
+                    // external url, or the source can be located AND a handler
+                    // is provided to do so. Otherwise the underline misleads
+                    // users into thinking the citation can be previewed.
+                    'hover:no-underline cursor-default':
+                      !documentUrl &&
+                      !(
+                        supportsSourceLocate(fileExtension) &&
+                        clickDocumentButton
+                      ),
+                  })}
                 >
                   {document?.doc_name}
                 </Button>
@@ -359,46 +491,82 @@ function MarkdownContent({
         </div>
       );
     },
-    [getReferenceInfo, handleDocumentButtonClick],
+    [getReferenceInfo, handleDocumentButtonClick, clickDocumentButton],
   );
 
   const renderReference = useCallback(
     (text: string) => {
-      const replacedText = reactStringReplace(text, currentReg, (match, i) => {
-        const chunkIndex = getChunkIndex(match);
+      // Chip numbers follow each unique marker's first occurrence in the
+      // full message (citationDisplayMap), so the same citation always
+      // renders as the same [N] chip and distinct citations get distinct
+      // numbers across paragraphs and list items. That numbering is
+      // display-only: the chunk behind a marker is resolved from the marker
+      // itself (position for numeric markers, chunk id for agent
+      // [ID:<chunkId>] markers), never from the display position — the
+      // payload ships in retrieval order, which is unrelated to the order
+      // the answer cites passages in.
+      const replacedText = reactStringReplace(
+        text,
+        citationWholeMarkerReg,
+        (match) => {
+          const chunkKey = getChunkKey(match);
+          const displayIndex = citationDisplayMap.get(chunkKey) ?? 0;
+          const chunkItem = resolveCitationChunk(reference?.chunks, chunkKey);
+          // The reference lands at message_end, after the answer stream, so an
+          // unresolved marker keeps its chip while loading. Afterwards it
+          // stays as literal text rather than pointing at the wrong chunk.
+          if (!chunkItem && !loading) {
+            return match;
+          }
 
-        return (
-          <HoverCard key={i}>
-            <HoverCardTrigger>
-              <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
-                {t('common.figure')} {chunkIndex + 1}
-              </bdi>
-            </HoverCardTrigger>
-            <HoverCardContent className="max-w-3xl">
-              {renderPopoverContent(chunkIndex)}
-            </HoverCardContent>
-          </HoverCard>
-        );
-      });
+          return (
+            <HoverCard key={`${String(chunkKey)}-${displayIndex}`}>
+              <HoverCardTrigger>
+                <bdi className="text-text-secondary bg-bg-card rounded-2xl px-1 mx-1 text-nowrap inline-block">
+                  [{displayIndex + 1}]
+                </bdi>
+              </HoverCardTrigger>
+              {chunkItem && (
+                <HoverCardPrimitive.Portal>
+                  <HoverCardContent className="max-w-3xl">
+                    {renderPopoverContent(chunkKey)}
+                  </HoverCardContent>
+                </HoverCardPrimitive.Portal>
+              )}
+            </HoverCard>
+          );
+        },
+      );
 
       return replacedText;
     },
-    [renderPopoverContent, t],
+    [citationDisplayMap, loading, reference?.chunks, renderPopoverContent],
   );
 
-  const dir = getDirAttribute(content.replace(citationMarkerReg, ''));
+  const MarkdownCustomTypography = useCallback(
+    ({ children }: { children: string }) => renderReference(children),
+    [renderReference],
+  );
+
+  const dir = getDirAttribute(content?.replace(currentReg, ''));
   const showLoadingDots = useLoadingPause(loading, content);
 
   return (
     <div dir={dir} className={styles.markdownContentWrapper}>
       <Markdown
-        rehypePlugins={[
-          rehypeRaw,
-          RehypeSanitizeAssistantMarkdown,
-          rehypeWrapReference,
-          rehypeKatex,
-        ]}
-        remarkPlugins={MarkdownRemarkPlugins}
+        rehypePlugins={
+          disableMath
+            ? [rehypeRaw, RehypeSanitizeAssistantMarkdown, rehypeWrapReference]
+            : [
+                rehypeRaw,
+                RehypeSanitizeAssistantMarkdown,
+                rehypeWrapReference,
+                rehypeKatex,
+              ]
+        }
+        remarkPlugins={
+          disableMath ? MarkdownRemarkPluginsLite : MarkdownRemarkPlugins
+        }
         urlTransform={(url, key) => {
           if (
             key === 'src' &&
@@ -410,57 +578,11 @@ function MarkdownContent({
         }}
         components={
           {
-            p: ({ children, ...props }: any) => <p {...props}>{children}</p>,
-            'custom-typography': ({ children }: { children: string }) =>
-              renderReference(children),
-            a({ href, children, ...props }: any) {
-              if (isArtifactUrl(href)) {
-                return (
-                  <ArtifactLink href={href} className={styles.artifactDownload}>
-                    {children}
-                  </ArtifactLink>
-                );
-              }
-              return (
-                <a href={href} {...omit(props, 'node')}>
-                  {children}
-                </a>
-              );
-            },
-            img({ src, alt, title }: any) {
-              if (isArtifactUrl(src)) {
-                return (
-                  <ArtifactImage
-                    src={src}
-                    alt={alt || ''}
-                    downloadLabel={t('common.download')}
-                  />
-                );
-              }
-              return <SafeImg src={src} alt={alt} title={title} />;
-            },
-            code(props: any) {
-              const { children, className, ...rest } = props;
-              const restProps = omit(rest, 'node');
-              const match = /language-(\w+)/.exec(className || '');
-              return match ? (
-                <SyntaxHighlighter
-                  {...restProps}
-                  PreTag="div"
-                  language={match[1]}
-                  wrapLongLines
-                >
-                  {String(children).replace(/\n$/, '')}
-                </SyntaxHighlighter>
-              ) : (
-                <code
-                  {...restProps}
-                  className={classNames(className, 'text-wrap')}
-                >
-                  {children}
-                </code>
-              );
-            },
+            p: MarkdownParagraph,
+            'custom-typography': MarkdownCustomTypography,
+            a: MarkdownAnchor,
+            img: MarkdownImage,
+            code: MarkdownCode,
           } as any
         }
       >

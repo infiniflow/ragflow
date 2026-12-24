@@ -23,22 +23,26 @@
 // owns the registered component implementations; both read/write
 // CanvasState through this package.
 //
-// Concurrency: a single sync.RWMutex guards every map in CanvasState
-// (plan §2.5 — "start simple"). Helper methods (GetVar / SetVar /
-// ReadVars / Snapshot / etc.) lock internally; callers should not
-// acquire OutputsLock unless they have a specific reason to extend a
-// critical section.
+// Concurrency: a single sync.RWMutex guards every map in CanvasState.
+// Helper methods (GetVar / SetVar / ReadVars / Snapshot / etc.) lock
+// internally; callers should not access the exported map fields directly from
+// concurrent run paths.
 package runtime
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"ragflow/internal/entity"
 
 	"github.com/cloudwego/eino/compose"
 )
@@ -46,7 +50,7 @@ import (
 // CanvasState is the per-run shared state bag that all components read/write
 // through eino's StatePreHandler / StatePostHandler (compose/state.go).
 //
-// Fields mirror Python agent/canvas.py:43-95 with these mappings:
+// Field semantics:
 //   - Outputs     : cpn_id -> param_name -> resolved value (variable source)
 //   - Sys         : sys.* namespace (query, user_id, conversation_turns, files)
 //   - Env         : env.* namespace (deployment-time constants)
@@ -96,8 +100,7 @@ func NewCanvasState(runID, sessionID string) *CanvasState {
 }
 
 // EnsureSysDate fills sys.date with the current local timestamp when it
-// is missing or blank. Python canvas initializes the same variable with
-// "%Y-%m-%d %H:%M:%S"; keep that wire format for DSL compatibility.
+// is missing or blank, using the "YYYY-MM-DD HH:MM:SS" DSL wire format.
 func (s *CanvasState) EnsureSysDate() {
 	if s == nil {
 		return
@@ -111,6 +114,30 @@ func (s *CanvasState) EnsureSysDate() {
 		return
 	}
 	s.Sys["date"] = time.Now().Format("2006-01-02 15:04:05")
+}
+
+// SeedIdentity writes the trusted caller identity into Sys. Both the normal
+// run bootstrap (service layer) and the single-component debug endpoint
+// (handler layer) call it so components depending on sys.user_id /
+// sys.tenant_id — in particular the retrieval authorization check — see the
+// same identity contract. Empty values are skipped so a missing caller
+// tenant does not materialize an empty-string key. The caller owns the
+// source of the values; request-supplied fields must never reach here.
+func (s *CanvasState) SeedIdentity(userID, tenantID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sys == nil {
+		s.Sys = make(map[string]any)
+	}
+	if userID != "" {
+		s.Sys["user_id"] = userID
+	}
+	if tenantID != "" {
+		s.Sys["tenant_id"] = tenantID
+	}
 }
 
 // init registers CanvasState with eino's internal type registry so
@@ -147,7 +174,7 @@ type canvasStateJSON struct {
 
 // MarshalJSON serialises the CanvasState for eino's StatePre/Post
 // handler chain (which JSON-encodes the state on every node boundary
-// when a StateSerializer is wired) and for Redis-backed CheckPointStore
+// when a StateSerializer is wired) and for Kvrocks-backed CheckPointStore
 // payloads.
 //
 // Eino's interrupt path hit "failed to marshal state: unknown
@@ -184,8 +211,7 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 		SessionID:          s.SessionID,
 	}
 	// Use SafeJSONMarshal to handle non-serializable values (funcs,
-	// channels) that may have leaked into state maps. Mirrors the
-	// Python PR #14210 _serialize_default fallback in Graph.__str__.
+	// channels) that may have leaked into state maps.
 	return SafeJSONMarshal(snap)
 }
 
@@ -196,20 +222,14 @@ func (s *CanvasState) MarshalJSON() ([]byte, error) {
 // pointer (nodes may poll it concurrently with unmarshal completion).
 func (s *CanvasState) UnmarshalJSON(b []byte) error {
 	var snap canvasStateJSON
-	if err := json.Unmarshal(b, &snap); err != nil {
+	if err := UnmarshalCheckpointJSON(b, &snap); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if snap.Outputs != nil {
-		s.Outputs = snap.Outputs
-	}
-	if snap.Sys != nil {
-		s.Sys = snap.Sys
-	}
-	if snap.Env != nil {
-		s.Env = snap.Env
-	}
+	s.Outputs = snap.Outputs
+	s.Sys = snap.Sys
+	s.Env = snap.Env
 	s.Path = snap.Path
 	s.History = snap.History
 	s.activeHistoryIndex = -1
@@ -217,15 +237,9 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 		s.activeHistoryIndex = *snap.ActiveHistoryIndex
 	}
 	s.Memory = snap.Memory
-	if snap.Retrieval != nil {
-		s.Retrieval = snap.Retrieval
-	}
-	if snap.Globals != nil {
-		s.Globals = snap.Globals
-	}
-	if s.CancelFlag == nil {
-		s.CancelFlag = &atomic.Bool{}
-	}
+	s.Retrieval = snap.Retrieval
+	s.Globals = snap.Globals
+	s.ensureInitializedLocked()
 	s.CancelFlag.Store(snap.CancelFlag)
 	s.RunID = snap.RunID
 	s.SessionID = snap.SessionID
@@ -234,7 +248,7 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 
 // GetVar resolves a variable reference to its current value.
 //
-// Supported forms (matches plan §2.5 + agent/canvas.py:168-239):
+// Supported forms:
 //
 //	"cpn_id@param"        — Outputs[cpn_id][param]
 //	"cpn_id@param.path"   — dot-path traversal on Outputs[cpn_id][param]
@@ -243,8 +257,8 @@ func (s *CanvasState) UnmarshalJSON(b []byte) error {
 //	"item"                — iteration alias (nil if unset)
 //	"index"               — iteration alias (nil if unset)
 //
-// An unknown cpn_id returns (nil, nil) — mirrors Python's "treat as literal"
-// fallback (canvas.py:494-495).
+// An unknown cpn_id returns (nil, nil) so callers can treat it as a literal
+// fallback when appropriate.
 func (s *CanvasState) GetVar(ref string) (any, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("canvas: empty variable reference")
@@ -255,12 +269,12 @@ func (s *CanvasState) GetVar(ref string) (any, error) {
 }
 
 // SetVar writes Outputs[cpnID][param] = v. Nested keys separated by "." are
-// auto-created (mirrors Python's set_variable_param_value at
-// canvas.py:261-271). The lock is held for the entire walk to keep
+// auto-created. The lock is held for the entire walk to keep
 // "walk + assign" atomic under concurrent writers.
 func (s *CanvasState) SetVar(cpnID, param string, v any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureInitializedLocked()
 	setVarLocked(s.Outputs, cpnID, param, v)
 }
 
@@ -327,6 +341,42 @@ func (s *CanvasState) SnapshotNamespaces() (sys map[string]any, env map[string]a
 		globals[k] = v
 	}
 	return sys, env, globals
+}
+
+// MergeNamespaces adds the supplied values to the three shared namespaces.
+// Existing keys are preserved unless replaced by an incoming value.
+func (s *CanvasState) MergeNamespaces(sys, env, globals map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureInitializedLocked()
+	maps.Copy(s.Sys, sys)
+	maps.Copy(s.Env, env)
+	maps.Copy(s.Globals, globals)
+}
+
+// ReplaceNamespaces replaces the three shared namespaces with defensive
+// copies of the supplied maps.
+func (s *CanvasState) ReplaceNamespaces(sys, env, globals map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Sys = maps.Clone(sys)
+	if s.Sys == nil {
+		s.Sys = make(map[string]any)
+	}
+	s.Env = maps.Clone(env)
+	if s.Env == nil {
+		s.Env = make(map[string]any)
+	}
+	s.Globals = maps.Clone(globals)
+	if s.Globals == nil {
+		s.Globals = make(map[string]any)
+	}
 }
 
 // SetHistory replaces the conversation history with a defensive copy.
@@ -610,12 +660,34 @@ func (s *CanvasState) RecordOutput(cpnID, bucket string, payload any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureInitializedLocked()
 	b, ok := s.Outputs[cpnID]
-	if !ok {
+	if !ok || b == nil {
 		b = make(map[string]any)
 		s.Outputs[cpnID] = b
 	}
 	b[bucket] = payload
+}
+
+func (s *CanvasState) ensureInitializedLocked() {
+	if s.Outputs == nil {
+		s.Outputs = make(map[string]map[string]any)
+	}
+	if s.Sys == nil {
+		s.Sys = make(map[string]any)
+	}
+	if s.Env == nil {
+		s.Env = make(map[string]any)
+	}
+	if s.Retrieval == nil {
+		s.Retrieval = make(map[string]any)
+	}
+	if s.Globals == nil {
+		s.Globals = make(map[string]any)
+	}
+	if s.CancelFlag == nil {
+		s.CancelFlag = &atomic.Bool{}
+	}
 }
 
 // GetGlobal returns a value from the workflow-wide Globals bag. Globals is a
@@ -645,6 +717,64 @@ func (s *CanvasState) SetGlobal(key string, val any) {
 		s.Globals = make(map[string]any)
 	}
 	s.Globals[key] = val
+}
+
+// GetSys reads a value from the sys namespace.
+func (s *CanvasState) GetSys(key string) (any, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	value, ok := s.Sys[key]
+	return value, ok
+}
+
+// GetSysString reads a string value from the sys namespace.
+func (s *CanvasState) GetSysString(key string) (string, bool) {
+	value, ok := s.GetSys(key)
+	if !ok {
+		return "", false
+	}
+	text, ok := value.(string)
+	return text, ok
+}
+
+// SetSys writes a value into the sys namespace.
+func (s *CanvasState) SetSys(key string, value any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sys == nil {
+		s.Sys = make(map[string]any)
+	}
+	s.Sys[key] = value
+}
+
+// GetEnv reads a value from the env namespace.
+func (s *CanvasState) GetEnv(key string) (any, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	value, ok := s.Env[key]
+	return value, ok
+}
+
+// SetEnv writes a value into the env namespace.
+func (s *CanvasState) SetEnv(key string, value any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Env == nil {
+		s.Env = make(map[string]any)
+	}
+	s.Env[key] = value
 }
 
 // GetRetrievalChunks returns a snapshot of the chunks recorded in
@@ -683,8 +813,8 @@ func (s *CanvasState) GetRetrievalChunks() []map[string]any {
 }
 
 // GetRetrievalReference returns the run-level reference payload consumed by
-// the agent chat stream. It mirrors Python canvas.py's message_end.reference
-// shape while keeping doc_aggs as a list for the current Go frontend path.
+// the agent chat stream (message_end.reference shape, with doc_aggs as a
+// list for the frontend).
 func (s *CanvasState) GetRetrievalReference() map[string]any {
 	if s == nil {
 		return nil
@@ -741,7 +871,23 @@ func copyRetrievalDocAggs(value any) []any {
 		for key := range aggs {
 			keys = append(keys, key)
 		}
-		sort.Strings(keys)
+		// Sort by document name to keep the payload stable across runs. The
+		// document id breaks ties between sources that share a title.
+		sort.SliceStable(keys, func(i, j int) bool {
+			aggI, _ := aggs[keys[i]].(map[string]any)
+			aggJ, _ := aggs[keys[j]].(map[string]any)
+			nameI, _ := aggI["doc_name"].(string)
+			nameJ, _ := aggJ["doc_name"].(string)
+			if nameI != nameJ {
+				return nameI < nameJ
+			}
+			idI, _ := aggI["doc_id"].(string)
+			idJ, _ := aggJ["doc_id"].(string)
+			if idI != idJ {
+				return idI < idJ
+			}
+			return keys[i] < keys[j]
+		})
 		out := make([]any, 0, len(keys))
 		for _, key := range keys {
 			out = append(out, aggs[key])
@@ -771,12 +917,22 @@ func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
 		asAny = append(asAny, c)
 	}
 	s.Retrieval["chunks"] = asAny
+	delete(s.Retrieval, "agentic_search_excerpts")
 }
 
 // SetRetrievalReferences records the chunks and document aggregates emitted by
-// a canvas search component. It is the lock-safe counterpart of Python
-// Graph.add_reference for components that produce externally sourced results.
+// a canvas search component.
 func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
+	s.setRetrievalReferences(chunks, docAggs, nil)
+}
+
+// SetAgenticSearchReferences retains distinct excerpts when successive
+// keyword searches return different passages under the same chunk ID.
+func (s *CanvasState) SetAgenticSearchReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
+	s.setRetrievalReferences(chunks, docAggs, excerpts)
+}
+
+func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
 	if s == nil {
 		return
 	}
@@ -789,22 +945,49 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	if chunkValues == nil {
 		chunkValues = make([]any, 0, len(chunks))
 	}
-	seenChunkIDs := make(map[string]struct{}, len(chunkValues)+len(chunks))
-	for _, value := range chunkValues {
+	seenChunkIDs := make(map[string]int, len(chunkValues)+len(chunks))
+	for i, value := range chunkValues {
 		chunk, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			seenChunkIDs[id] = struct{}{}
+			seenChunkIDs[id] = i
 		}
 	}
+	// Excerpts can contain newlines or be prefixes of one another. Keep
+	// their boundaries across checkpoints, outside the chat references.
+	published, _ := s.Retrieval["agentic_search_excerpts"].(map[string]any)
+	if excerpts != nil && published == nil {
+		published = make(map[string]any)
+		s.Retrieval["agentic_search_excerpts"] = published
+	}
 	for _, chunk := range chunks {
+		if excerpts != nil {
+			id, _ := chunk["chunk_id"].(string)
+			if i, found := seenChunkIDs[id]; !found {
+				parts := make([]any, 0, len(excerpts[id]))
+				for _, excerpt := range excerpts[id] {
+					parts = append(parts, excerpt)
+				}
+				published[id] = parts
+			} else if parts, owned := published[id].([]any); owned {
+				existing := chunkValues[i].(map[string]any)
+				chunkValues[i], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
+			}
+		}
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
+				for i, value := range chunkValues {
+					existing, ok := value.(map[string]any)
+					if ok && retrievalReferenceIDEquals(existing, id) {
+						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
+						break
+					}
+				}
 				continue
 			}
-			seenChunkIDs[id] = struct{}{}
+			seenChunkIDs[id] = len(chunkValues)
 		}
 		chunkValues = append(chunkValues, chunk)
 	}
@@ -813,19 +996,83 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	if docAggValues == nil {
 		docAggValues = make(map[string]any, len(docAggs))
 	}
-	for _, docAgg := range docAggs {
-		docName, _ := docAgg["doc_name"].(string)
-		if docName == "" {
+	seenDocAggKeys := make(map[string]struct{}, len(docAggValues)+len(docAggs))
+	for _, item := range docAggValues {
+		existing, ok := item.(map[string]any)
+		if !ok {
 			continue
 		}
-		// Match Python Graph.add_reference: retain the first aggregate for
-		// a document name across the run-level reference set.
-		if _, exists := docAggValues[docName]; !exists {
-			docAggValues[docName] = docAgg
+		if key, ok := retrievalDocAggKey(existing); ok {
+			seenDocAggKeys[key] = struct{}{}
 		}
+	}
+	for _, docAgg := range docAggs {
+		key, ok := retrievalDocAggKey(docAgg)
+		if !ok {
+			continue
+		}
+		// Retain the first aggregate per document id. Aggregates without an
+		// id fall back to the document name, matching the previous behavior.
+		// Keying by id keeps two sources with the same title but different
+		// URLs from collapsing into one doc_agg. Existing entries are re-keyed
+		// from their fields so checkpoints written before this change also
+		// dedupe correctly.
+		if _, exists := seenDocAggKeys[key]; exists {
+			continue
+		}
+		seenDocAggKeys[key] = struct{}{}
+		docAggValues[key] = docAgg
 	}
 	s.Retrieval["chunks"] = chunkValues
 	s.Retrieval["doc_aggs"] = docAggValues
+}
+
+func mergeSearchExcerpts(existing map[string]any, parts []any, excerpts []string) (map[string]any, []any) {
+	old, _ := existing["content"].(string)
+	text := old
+	for _, excerpt := range excerpts {
+		if !slices.Contains(parts, any(excerpt)) {
+			parts = append(parts, excerpt)
+			text += "\n" + excerpt
+		}
+	}
+	if text == old {
+		return existing, parts
+	}
+	updated := maps.Clone(existing)
+	updated["content"], updated["content_with_weight"] = text, text
+	return updated, parts
+}
+
+func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
+	got, ok := retrievalReferenceID(chunk)
+	return ok && got == id
+}
+
+func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
+	incoming := entity.DecodeChunkImageRefs(src)
+	if len(incoming) == 0 {
+		return dst
+	}
+	merged := entity.DecodeChunkImageRefs(dst)
+	positions := make(map[string]int, len(merged))
+	for i, ref := range merged {
+		positions[ref.ImageID] = i
+	}
+	for _, ref := range incoming {
+		if i, ok := positions[ref.ImageID]; ok {
+			if ref.MatchRank > 0 && (merged[i].MatchRank == 0 || ref.MatchRank < merged[i].MatchRank) {
+				merged[i].MatchRank = ref.MatchRank
+			}
+			continue
+		}
+		positions[ref.ImageID] = len(merged)
+		merged = append(merged, ref)
+	}
+	// Earlier retrieval snapshots still share the original chunk map.
+	updated := maps.Clone(dst)
+	updated[entity.ChunkImageRefsKey] = merged
+	return updated
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
@@ -837,7 +1084,24 @@ func retrievalReferenceID(chunk map[string]any) (string, bool) {
 	return id, id != ""
 }
 
-// GetRetrievalDocAggs returns a shallow snapshot keyed by document name.
+// retrievalDocAggKey returns the dedupe key for a document aggregate.
+// Documents with an id are keyed by that id so same-title sources from
+// different URLs stay distinct. Aggregates without an id fall back to the
+// document name. Empty document names are skipped, matching the previous
+// behavior.
+func retrievalDocAggKey(docAgg map[string]any) (string, bool) {
+	docName, _ := docAgg["doc_name"].(string)
+	if docName == "" {
+		return "", false
+	}
+	if docID, _ := docAgg["doc_id"].(string); docID != "" {
+		return "id:" + docID, true
+	}
+	return "name:" + docName, true
+}
+
+// GetRetrievalDocAggs returns a shallow snapshot keyed by document id when
+// present, otherwise by document name.
 func (s *CanvasState) GetRetrievalDocAggs() map[string]map[string]any {
 	if s == nil {
 		return nil
@@ -849,10 +1113,19 @@ func (s *CanvasState) GetRetrievalDocAggs() map[string]map[string]any {
 		return nil
 	}
 	out := make(map[string]map[string]any, len(raw))
-	for name, item := range raw {
-		if agg, ok := item.(map[string]any); ok {
-			out[name] = agg
+	for _, item := range raw {
+		agg, ok := item.(map[string]any)
+		if !ok {
+			continue
 		}
+		key, _ := agg["doc_id"].(string)
+		if key == "" {
+			key, _ = agg["doc_name"].(string)
+		}
+		if key == "" {
+			continue
+		}
+		out[key] = agg
 	}
 	return out
 }
@@ -878,14 +1151,14 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 		}
 		return dotTraverse(outputs, tail), nil
 	default:
-		return nil, fmt.Errorf("canvas: invalid variable reference %q", ref)
+		return nil, fmt.Errorf("agent: invalid variable reference %q", ref)
 	}
 }
 
 // setVarLocked is the lock-free inner SetVar. Caller must hold s.mu.
 func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any) {
 	bucket, ok := outputs[cpnID]
-	if !ok {
+	if !ok || bucket == nil {
 		bucket = make(map[string]any)
 		outputs[cpnID] = bucket
 	}
@@ -897,7 +1170,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 			return
 		}
 		next, ok := cur[p].(map[string]any)
-		if !ok {
+		if !ok || next == nil {
 			next = make(map[string]any)
 			cur[p] = next
 		}
@@ -906,13 +1179,12 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 }
 
 // dotTraverse walks a dot-path inside a generic Go value. The path is split
-// on "." and dispatched by intermediate type, mirroring Python's
-// get_variable_param_value precedence (canvas.py:212-239):
+// on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
 //  2. string → try json.Unmarshal, then continue on the parsed value
 //  3. map[string]any → index by key
-//  4. []any → index by int (cast failure → nil)
+//  4. generic or object list → index by int (cast failure → nil)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
@@ -945,15 +1217,18 @@ func step(cur any, key string) any {
 		}
 		return nil
 	case []any:
-		var idx int
-		if _, err := fmt.Sscanf(key, "%d", &idx); err != nil {
-			return nil
-		}
-		if idx < 0 || idx >= len(v) {
-			return nil
-		}
-		return v[idx]
+		return listPathValue(v, key)
+	case []map[string]any:
+		return listPathValue(v, key)
 	default:
 		return nil
 	}
+}
+
+func listPathValue[T any](list []T, key string) any {
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 0 || idx >= len(list) {
+		return nil
+	}
+	return list[idx]
 }

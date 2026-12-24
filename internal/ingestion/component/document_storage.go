@@ -20,20 +20,31 @@ import (
 	"context"
 	"fmt"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/storage"
-
-	"gorm.io/gorm"
 )
 
 // DocumentStorageRef is the resolved backing storage location for a document.
 // It is exported so higher-level integration tests can inject doc_id resolution
 // without reaching into DAO state.
+//
+// Kind tells the reader which pair of fields is meaningful: KindObject uses
+// Bucket/Path (a key in RAGFlow's object storage), KindLocator uses
+// SourceType/Locator (bytes stay at a zero-copy source).
 type DocumentStorageRef struct {
-	Name   string
+	Name string
+	Kind storage.Kind
+
 	Bucket string
 	Path   string
+
+	SourceType string
+	Locator    string
+
+	documentLocation *string
 }
 
 // ResolveDocumentStorageOverride is the narrow test seam for doc_id-driven
@@ -49,25 +60,34 @@ func FetchBinary(ctx context.Context, bucket, path string) ([]byte, error) {
 	if storageImpl == nil {
 		return nil, fmt.Errorf("no storage backend registered")
 	}
+	// The storage layer takes ctx and honors it, so a cancellation surfaces
+	// through Get itself; no extra goroutine is needed to abort early.
+	data, err := storageImpl.Get(ctx, bucket, path)
+	if err != nil {
+		return nil, fmt.Errorf("storage.Get(%q, %q): %w", bucket, path, err)
+	}
+	return data, nil
+}
 
-	type result struct {
-		data []byte
-		err  error
+// IsLocator reports whether the document is read in place at its source.
+func (r *DocumentStorageRef) IsLocator() bool {
+	return r != nil && r.Kind == storage.KindLocator
+}
+
+// FetchRef reads the bytes a resolved document points at. Zero-copy documents
+// go through their source; every other document keeps reading object storage.
+func FetchRef(ctx context.Context, ref *DocumentStorageRef) ([]byte, error) {
+	if ref == nil {
+		return nil, fmt.Errorf("document storage reference is nil")
 	}
-	done := make(chan result, 1)
-	go func() {
-		data, err := storageImpl.Get(ctx, bucket, path)
-		done <- result{data: data, err: err}
-	}()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case r := <-done:
-		if r.err != nil {
-			return nil, fmt.Errorf("storage.Get(%q, %q): %w", bucket, path, r.err)
-		}
-		return r.data, nil
+	if ref.Kind == storage.KindLocator {
+		return storage.FetchLimited(ctx, storage.Ref{
+			Kind:       storage.KindLocator,
+			SourceType: ref.SourceType,
+			Locator:    ref.Locator,
+		}, storage.MaxFetchBytes)
 	}
+	return FetchBinary(ctx, ref.Bucket, ref.Path)
 }
 
 func resolveStorage() storage.Storage {
@@ -92,7 +112,17 @@ func ResolveDocumentStorage(ctx context.Context, db *gorm.DB, docID string) (*Do
 	if err != nil {
 		return nil, err
 	}
-	ref := &DocumentStorageRef{Name: documentNameOrID(doc)}
+	ref := &DocumentStorageRef{Name: documentNameOrID(doc), documentLocation: doc.Location}
+
+	// A document that carries a source locator is read in place. It never has
+	// an object copy, so the file-manager branch below would only find a row
+	// with an empty location.
+	if doc.SourceLocator != nil && *doc.SourceLocator != "" {
+		ref.Kind = storage.KindLocator
+		ref.SourceType = doc.SourceType
+		ref.Locator = *doc.SourceLocator
+		return ref, nil
+	}
 
 	mappings, err := dao.NewFile2DocumentDAO().GetByDocumentID(ctx, db, doc.ID)
 	if err != nil {
@@ -120,7 +150,7 @@ func ResolveDocumentStorage(ctx context.Context, db *gorm.DB, docID string) (*Do
 	return ref, nil
 }
 
-func resolveDocumentName(ctx context.Context, docID string) (string, error) {
+func resolveDocumentName(ctx context.Context, db *gorm.DB, docID string) (string, error) {
 	if ResolveDocumentStorageOverride != nil {
 		ref, err := ResolveDocumentStorageOverride(docID)
 		if err != nil {
@@ -130,7 +160,7 @@ func resolveDocumentName(ctx context.Context, docID string) (string, error) {
 			return ref.Name, nil
 		}
 	}
-	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, docID)
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, docID)
 	if err != nil {
 		return "", err
 	}

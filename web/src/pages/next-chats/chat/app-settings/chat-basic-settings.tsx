@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import { AvatarNameDescription } from '@/components/avatar-name-description';
@@ -15,12 +31,14 @@ import { useTranslate } from '@/hooks/common-hooks';
 import { prefixName } from '@/utils/form';
 import { getDirAttribute } from '@/utils/text-direction';
 import { useFormContext, useWatch } from 'react-hook-form';
+import { KnowledgeLayer } from './knowledge-layer';
 
 interface ChatBasicSettingProps {
   prefix?: string;
   option?: Record<string, any>;
   hideName?: boolean;
   collapseOpen?: boolean;
+  accessUserId?: string;
   onCollapseOpenChange?: (open: boolean) => void;
 }
 
@@ -28,6 +46,7 @@ export default function ChatBasicSetting({
   prefix = '',
   hideName = false,
   collapseOpen,
+  accessUserId,
   onCollapseOpenChange,
 }: ChatBasicSettingProps) {
   const { t } = useTranslate('chat');
@@ -51,6 +70,7 @@ export default function ChatBasicSetting({
       )}
       <LlmSettingFieldItems
         prefix={llmSettingPrefix}
+        enabledPrefix={prefix}
         llmId={prefixName(prefix, 'llm_id')}
         showCollapse
         collapseOpen={collapseOpen}
@@ -77,7 +97,9 @@ export default function ChatBasicSetting({
       />
       <KnowledgeBaseFormField
         name={prefixName(prefix, 'dataset_ids')}
+        accessUserId={accessUserId}
       ></KnowledgeBaseFormField>
+      <KnowledgeLayer prefix={prefix} />
     </div>
   );
 }

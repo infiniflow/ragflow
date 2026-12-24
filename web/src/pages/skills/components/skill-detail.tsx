@@ -421,7 +421,7 @@ const SkillDetail: React.FC<SkillDetailProps> = ({
                       key={version}
                       onClick={() => setSelectedVersion(version)}
                       disabled={versionLoading}
-                      className={`w-full flex items-center justify-between px-2 py-1.5 text-xs rounded-md transition-colors ${
+                      className={`w-full flex items-center justify-between px-2 py-1.5 text-xs rounded-xl transition-colors ${
                         selectedVersion === version
                           ? 'bg-accent-primary/10 text-accent-primary'
                           : 'hover:bg-bg-secondary text-text-secondary'

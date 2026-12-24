@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,6 +29,13 @@ import {
   PipelineAccordionOperators,
 } from './accordion-operators';
 import { HideModalContext, OnNodeCreatedContext } from './operator-item-list';
+
+// React events from this portal still bubble through the React tree, and the
+// enclosing xyflow <Handle> starts a connection drag on mousedown. Stop press
+// events here so dragging across menu items can't create a placeholder node.
+function stopPropagation(event: React.SyntheticEvent<HTMLElement>) {
+  event.stopPropagation();
+}
 
 export function InnerNextStepDropdown({
   children,
@@ -94,7 +117,9 @@ export function InnerNextStepDropdown({
     >
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent
-        onClick={(e) => e.stopPropagation()}
+        onClick={stopPropagation}
+        onMouseDown={stopPropagation}
+        onTouchStart={stopPropagation}
         className="w-[300px] font-semibold"
       >
         <DropdownMenuLabel className="text-xs text-text-primary">

@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — ListOperations (T3, plan §2.11.3 row 17).
+// Package component — ListOperations.
 //
 // ListOperations applies one of six transforms to a list pulled from
 // the canvas state. It is pure: it does not write back to state; the
@@ -29,14 +29,15 @@
 //   - filter       : keep items whose _norm(v) matches a filter rule
 //   - sort         : stable sort; reverse for desc
 //   - drop_duplicates : keep first occurrence by hashable key
-//
-// Mirrors agent/component/list_operations.py.
 package component
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"ragflow/internal/common"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -51,9 +52,6 @@ const componentNameListOperations = "ListOperations"
 // in strict-mode range errors. Invoke()'s defer/recover converts these
 // into a typed error; any other panic is re-raised unchanged so a real
 // bug in operator code is not masked as a "ListOperations: ..." error.
-//
-// Mirrors agent/component/list_operations.py:_raise_strict_range_error
-// (raises ValueError, caught by the canvas framework).
 type listOpPanic struct{ msg string }
 
 func (p *listOpPanic) Error() string { return p.msg }
@@ -67,9 +65,8 @@ func strictRangePanic(op string, n int) *listOpPanic {
 	}
 }
 
-// coerceBool mirrors Python's _is_strict accept-list. Bools pass through;
-// the strings "1", "true", "yes", "on" (any case) are accepted; everything
-// else is false. Mirrors agent/component/list_operations.py:79-82.
+// coerceBool parses the strict-mode flag: bools pass through, the strings
+// "1", "true", "yes", "on" (any case) are true, and everything else is false.
 func coerceBool(v any) bool {
 	if b, ok := v.(bool); ok {
 		return b
@@ -105,7 +102,14 @@ func (p *listOperationsParam) Update(conf map[string]any) error {
 		p.Operations = "nth"
 	}
 	p.Operations = normalizeListOperationName(p.Operations)
-	p.N = toInt(conf["n"])
+	var ok bool
+
+	p.N, ok = common.ToInt(conf["n"])
+	if !ok {
+		common.Error("n must be an integer", nil)
+		return &ParamError{Field: "n", Reason: "must be an integer"}
+	}
+
 	if v, ok := conf["strict"]; ok {
 		p.Strict = coerceBool(v)
 	}
@@ -161,12 +165,10 @@ func (p *listOperationsParam) AsDict() map[string]any {
 	}
 }
 
-// parseSortByFieldList normalises the DSL `sort_by` field. The DSL
-// takes a comma-separated string ("score" or "score,title") and the
-// Python param layer accepts the same shape (see
-// agent/component/list_operations.py:_sort). A nil/empty/whitespace
-// input collapses to nil so opSort can fall back to the legacy
-// hashableKey behaviour (sort by the lexicographically first field).
+// parseSortByFieldList normalises the DSL `sort_by` field (a
+// comma-separated string such as "score" or "score,title", or a JSON
+// array of field names). A nil/empty/whitespace input collapses to nil
+// so opSort falls back to sorting by the lexicographically first field.
 func parseSortByFieldList(v any) []string {
 	if v == nil {
 		return nil
@@ -209,31 +211,6 @@ func parseSortByFieldList(v any) []string {
 		return nil
 	}
 	return out
-}
-
-// toInt coerces a value to int. Floats are truncated; strings parsed
-// via Atoi; bools follow Python's int() semantics (true → 1, false → 0);
-// everything else falls back to 0. Mirrors Python's _coerce_n in
-// agent/component/list_operations.py:73-77.
-func toInt(v any) int {
-	switch x := v.(type) {
-	case int:
-		return x
-	case int64:
-		return int(x)
-	case float64:
-		return int(x)
-	case string:
-		var n int
-		fmt.Sscanf(x, "%d", &n)
-		return n
-	case bool:
-		if x {
-			return 1
-		}
-		return 0
-	}
-	return 0
 }
 
 // ListOperationsComponent implements the 6 list transforms.
@@ -284,7 +261,7 @@ func (l *ListOperationsComponent) Invoke(ctx context.Context, db *gorm.DB, _ map
 		panic(r)
 	}()
 
-	state, _, serr := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, serr := runtime.GetStateFromContext(ctx)
 	if serr != nil {
 		return nil, fmt.Errorf("ListOperations: %w", serr)
 	}
@@ -298,7 +275,32 @@ func (l *ListOperationsComponent) Invoke(ctx context.Context, db *gorm.DB, _ map
 	}
 	items, ok := raw.([]any)
 	if !ok {
-		return nil, fmt.Errorf("ListOperations: input is not a list (got %T)", raw)
+		// A nil value means the referenced variable was never written in
+		// this run — typically an upstream node routed around by a
+		// conditional branch. That is "no variable passed in", not a
+		// misconfiguration: operate on an empty list so the canvas run
+		// survives. Non-nil non-list values remain a hard error.
+		if raw == nil {
+			items = []any{}
+		} else {
+			rv := reflect.ValueOf(raw)
+			if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+				return nil, fmt.Errorf("ListOperations: input is not a list (got %T)", raw)
+			}
+			items = make([]any, rv.Len())
+			for i := range items {
+				items[i] = rv.Index(i).Interface()
+			}
+		}
+	}
+	// A typed nil []any satisfies the assertion above (ok=true, items=nil)
+	// and bypasses the unset-variable branch — e.g. an upstream component
+	// that wrote a never-appended `var out []any` into state. Normalize it
+	// to the same empty list so both nil forms are indistinguishable for
+	// the operators and the non-nil result contract holds structurally,
+	// not by each operator's slice-construction style.
+	if items == nil {
+		items = []any{}
 	}
 
 	var out []any
@@ -536,10 +538,9 @@ func dedupKey(v any) string {
 	return string(b)
 }
 
-// normValue is the Python _norm helper: "" for nil, else str(v).
-// Bools are rendered as "True" / "False" (Python's str() output) so
-// filter `=` comparisons match the Python DSL contract. Mirrors
-// agent/component/list_operations.py:151-153.
+// normValue formats a value for filter comparisons: "" for nil,
+// "True" / "False" for bools (matching the DSL's canonical string form),
+// and fmt.Sprintf("%v", v) otherwise.
 func normValue(v any) string {
 	if v == nil {
 		return ""
@@ -621,6 +622,14 @@ func lessKey(a, b any) bool {
 // lessScalar compares two scalar (or non-tuple) values. Numbers are
 // compared numerically; everything else via fmt.Sprintf.
 func lessScalar(a, b any) bool {
+	_, aExact := a.(json.Number)
+	_, bExact := b.(json.Number)
+	if aExact || bExact {
+		ar, br := exactSortNumber(a), exactSortNumber(b)
+		if ar != nil && br != nil {
+			return ar.Cmp(br) < 0
+		}
+	}
 	af, aok := toFloat64OK(a)
 	bf, bok := toFloat64OK(b)
 	if aok && bok {
@@ -629,18 +638,31 @@ func lessScalar(a, b any) bool {
 	return fmt.Sprintf("%v", a) < fmt.Sprintf("%v", b)
 }
 
+// exactSortNumber keeps preserved IDs distinct while comparing them with
+// ordinary numeric values. It does not rewrite the list elements.
+func exactSortNumber(value any) *big.Rat {
+	switch number := value.(type) {
+	case json.Number:
+		return runtime.ExactNumberRatio(number)
+	}
+	// Match the existing ordinary-number comparator, including native ints,
+	// so mixing a precise number with ordinary pairs keeps a consistent order.
+	number, ok := toFloat64OK(value)
+	if !ok {
+		return nil
+	}
+	return runtime.ExactNumberRatio(number)
+}
+
 // toFloat64OK is a number-without-bool helper.
 func toFloat64OK(v any) (float64, bool) {
-	if _, isBool := v.(bool); isBool {
-		return 0, false
-	}
-	switch x := v.(type) {
-	case int:
-		return float64(x), true
-	case int64:
-		return float64(x), true
-	case float64:
-		return x, true
+	// Keep the original narrow contract: only native numeric kinds are values;
+	// strings (and every other type) must fall back to lessScalar's lexical
+	// comparison. common.ToFloat parses numeric strings, so delegate only for
+	// the types this helper accepted before the convergence.
+	switch v.(type) {
+	case int, int64, float64:
+		return common.ToFloat(v)
 	}
 	return 0, false
 }

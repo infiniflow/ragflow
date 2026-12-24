@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -24,12 +25,12 @@ import (
 
 // Deduper folds a set of per-document compiled Products into the dataset-level
 // merged set. The LLM-backed implementation reuses the component's
-// GroupedDeduper + LLMMergeDecider (§11.6).
+// GroupedDeduper + LLMMergeDecider.
 //
 // Dedup folds the completed batch's products among themselves (in-memory, before
 // any engine round-trip). Decide judges whether an incoming product duplicates
 // an existing merged row found by KNN and, when so, returns the merged row
-// (mirrors Python _struct_doc_storage_dedup_batch: KNN top1 + LLM merge).
+// (mirrors _struct_doc_storage_dedup_batch: KNN top1 + LLM merge)
 type Deduper interface {
 	Dedup(ctx context.Context, rows []kccommon.Product) ([]kccommon.Product, error)
 	Decide(ctx context.Context, existing, incoming kccommon.Product, bestScore float64) (kccommon.Product, bool, error)
@@ -56,7 +57,7 @@ type MergeGroup struct {
 
 // DeduperFactory builds a per-tenant Deduper. It is invoked once per batch so
 // the LLM deps can be resolved for the owning tenant.
-type DeduperFactory func(tenant string) (Deduper, error)
+type DeduperFactory func(ctx context.Context, tenant string) (Deduper, error)
 
 // llmDeduper wraps the component's GroupedDeduper (which internally uses
 // LLMMergeDecider for duplicate-judging), scoped to the whole KB batch.
@@ -79,7 +80,7 @@ func NewLLMDeduper(chat kccommon.ChatInvoker, embed kccommon.Embedder, llmID str
 	// token-bounded sub-batches run concurrently with the rest of the pipeline
 	// (LLM-bounded), all under one concurrency limit.
 	decider.SetSubmitter(func(ctx context.Context, jobs []func() error) error {
-		return SubmitCompilerJobs(ctx, jobs)
+		return SubmitCompilerLLMJobs(ctx, jobs)
 	})
 	return &llmDeduper{group: structure.NewGroupedDeduper(decider), decider: decider, embed: embed}
 }
@@ -141,7 +142,11 @@ func (x *llmDeduper) DecideBatch(ctx context.Context, groups []MergeGroup) ([]Me
 	for i, gi := range wikiIdx {
 		wikiGroups[i] = groups[gi]
 	}
-	for i, group := range wikiMergeBatch(ctx, wikiGroups) {
+	mergedWikiGroups, err := wikiMergeBatch(ctx, wikiGroups)
+	if err != nil {
+		return nil, err
+	}
+	for i, group := range mergedWikiGroups {
 		groups[wikiIdx[i]] = group
 	}
 	if len(structGroups) == 0 {

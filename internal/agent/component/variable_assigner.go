@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAssigner (T3, plan §2.11.3 row 20).
+// Package component — VariableAssigner.
 //
 // VariableAssigner applies an ordered list of (variable, operator,
 // parameter) tuples to the shared *CanvasState. Each tuple's operator
@@ -22,7 +22,7 @@
 // operator returns an "ERROR:..." sentinel) writes the new value back to
 // the state bucket the variable ref points at.
 //
-// The eleven operators mirror agent/component/variable_assigner.py:
+// The eleven supported operators are:
 //
 //	overwrite, clear, set, append, extend, remove_first, remove_last,
 //	"+= -= *= /="
@@ -39,10 +39,12 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 
 	"gorm.io/gorm"
 )
@@ -147,7 +149,7 @@ func (v *VariableAssignerComponent) GetInputForm() map[string]any {
 // assigned is returned at outputs["assignments"]; per-item errors (if
 // any) are returned at outputs["errors"].
 func (v *VariableAssignerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("VariableAssigner: %w", err)
 	}
@@ -262,7 +264,7 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 			return map[string]any{}, ""
 		case bool:
 			return false, ""
-		case int, int64, float64, float32:
+		case int, int64, float64, float32, json.Number:
 			return 0, ""
 		}
 		return nil, ""
@@ -276,11 +278,21 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 				if v, err := state.GetVar(s); err == nil && v != nil {
 					return v, ""
 				}
-				// also try template resolution against state for {{...}}
-				if strings.Contains(s, "{{") {
+				if runtime.VarRefPattern.MatchString(s) {
 					if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
 						return resolved, ""
 					}
+				}
+			}
+			return param, ""
+		case bool:
+			// Accept yes/true and no/false spellings case-insensitively.
+			if s, ok := param.(string); ok {
+				switch strings.ToLower(s) {
+				case "yes", "true":
+					return true, ""
+				case "no", "false":
+					return false, ""
 				}
 			}
 			return param, ""
@@ -349,36 +361,31 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 		}
 		return lst[:len(lst)-1], ""
 
-	case "+=":
+	case "+=", "-=", "*=", "/=":
 		pv := resolveParamValue(state, param)
 		if !isNumberish(oldVal) || !isNumberish(pv) {
 			return nil, "ERROR:VARIABLE_NOT_NUMBER or PARAMETER_NOT_NUMBER"
 		}
-		return toFloat64(oldVal) + toFloat64(pv), ""
-
-	case "-=":
-		pv := resolveParamValue(state, param)
-		if !isNumberish(oldVal) || !isNumberish(pv) {
+		oldNumber, oldErr := toFloat64(oldVal)
+		parameterNumber, parameterErr := toFloat64(pv)
+		if oldErr != nil || parameterErr != nil {
 			return nil, "ERROR:VARIABLE_NOT_NUMBER or PARAMETER_NOT_NUMBER"
 		}
-		return toFloat64(oldVal) - toFloat64(pv), ""
-
-	case "*=":
-		pv := resolveParamValue(state, param)
-		if !isNumberish(oldVal) || !isNumberish(pv) {
-			return nil, "ERROR:VARIABLE_NOT_NUMBER or PARAMETER_NOT_NUMBER"
+		// Arithmetic retains its existing float64 semantics. The exact JSON
+		// representation is preserved only when values are stored or moved.
+		switch op {
+		case "+=":
+			return oldNumber + parameterNumber, ""
+		case "-=":
+			return oldNumber - parameterNumber, ""
+		case "*=":
+			return oldNumber * parameterNumber, ""
+		case "/=":
+			if parameterNumber == 0 {
+				return nil, "ERROR:DIVIDE_BY_ZERO"
+			}
+			return oldNumber / parameterNumber, ""
 		}
-		return toFloat64(oldVal) * toFloat64(pv), ""
-
-	case "/=":
-		pv := resolveParamValue(state, param)
-		if !isNumberish(oldVal) || !isNumberish(pv) {
-			return nil, "ERROR:VARIABLE_NOT_NUMBER or PARAMETER_NOT_NUMBER"
-		}
-		if toFloat64(pv) == 0 {
-			return nil, "ERROR:DIVIDE_BY_ZERO"
-		}
-		return toFloat64(oldVal) / toFloat64(pv), ""
 	}
 	return nil, "ERROR:UNKNOWN_OPERATOR"
 }
@@ -393,16 +400,16 @@ func operate(state *runtime.CanvasState, oldVal any, op string, param any) (any,
 func writeVar(state *runtime.CanvasState, ref string, v any) error {
 	switch {
 	case ref == "item":
-		state.Globals["__item__"] = v
+		state.SetGlobal("__item__", v)
 		return nil
 	case ref == "index":
-		state.Globals["__index__"] = v
+		state.SetGlobal("__index__", v)
 		return nil
 	case strings.HasPrefix(ref, "sys."):
-		state.Sys[strings.TrimPrefix(ref, "sys.")] = v
+		state.SetSys(strings.TrimPrefix(ref, "sys."), v)
 		return nil
 	case strings.HasPrefix(ref, "env."):
-		state.Env[strings.TrimPrefix(ref, "env.")] = v
+		state.SetEnv(strings.TrimPrefix(ref, "env."), v)
 		return nil
 	}
 	idx := strings.Index(ref, "@")
@@ -423,11 +430,9 @@ func asRefString(param any) string {
 	return ""
 }
 
-// stripVarBraces removes one or two layers of surrounding `{` `}` plus
-// whitespace from s, matching the chained .strip("{").strip("}").strip(" ").
-// strip("{").strip("}") at agent/canvas.py:196. The double-layer case
-// handles "{{cpn_1@y}}" → "cpn_1@y" so canvas.GetVar can resolve it
-// against the cpn output bucket.
+// stripVarBraces removes up to two layers of surrounding `{` `}` plus
+// whitespace from s (so "{{cpn_1@y}}" becomes "cpn_1@y" for state.GetVar
+// to resolve against the cpn output bucket).
 func stripVarBraces(s string) string {
 	s = strings.TrimSpace(s)
 	for range 2 {
@@ -441,14 +446,13 @@ func stripVarBraces(s string) string {
 }
 
 // resolveParamValue returns the value of param. Strings are looked up
-// in state first (treating them as refs); anything else is passed
-// through unchanged. The Python _canvas.get_variable_value does the
-// same after stripping the surrounding {{ }}; non-string params
-// (numbers, lists, dicts) are passed verbatim.
+// in state first (treating them as variable refs after stripping any
+// surrounding braces); non-string params (numbers, lists, dicts) are
+// passed verbatim.
 func resolveParamValue(state *runtime.CanvasState, param any) any {
 	if s, ok := param.(string); ok && s != "" {
-		// Try the parameter as a bare ref first (matches Python's
-		// canvas.get_variable_value which strips braces then splits on @).
+		// Try the parameter as a bare ref first by stripping braces before
+		// state.GetVar splits on @.
 		bare := stripVarBraces(s)
 		if v, err := state.GetVar(bare); err == nil && v != nil {
 			return v
@@ -459,10 +463,9 @@ func resolveParamValue(state *runtime.CanvasState, param any) any {
 	return param
 }
 
-// compatibleElemType mirrors the Python isinstance check used in
-// _append / _extend. The Python code uses strict isinstance; the Go
-// port relaxes this to "same Go kind" (int / float64 / string) so
-// JSON-decoded numbers from LLM output compose correctly.
+// compatibleElemType checks element type compatibility for _append /
+// _extend using goKind (int / float / string) so JSON-decoded numbers
+// from LLM output compose cleanly.
 func compatibleElemType(a, b any) bool {
 	return goKind(a) == goKind(b)
 }
@@ -471,7 +474,7 @@ func goKind(v any) string {
 	switch v.(type) {
 	case int, int64, int32:
 		return "int"
-	case float64, float32:
+	case float64, float32, json.Number:
 		return "float"
 	case string:
 		return "string"
@@ -486,37 +489,29 @@ func goKind(v any) string {
 }
 
 // isNumberish returns true for numeric values (int, float, including
-// JSON-decoded numbers). Booleans are explicitly excluded — Python's
-// numbers.Number is a superclass of int/float/complex/Decimal but
-// Python's isinstance(True, numbers.Number) is False; the spec matches
-// that.
+// JSON-decoded numbers). Booleans are explicitly excluded.
 func isNumberish(v any) bool {
 	if _, ok := v.(bool); ok {
 		return false
 	}
 	switch v.(type) {
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return true
 	}
 	return false
 }
 
-// toFloat64 converts any numeric value to float64. Callers must guard
-// with isNumberish first.
-func toFloat64(v any) float64 {
-	switch x := v.(type) {
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	case int32:
-		return float64(x)
-	case float64:
-		return x
-	case float32:
-		return float64(x)
+// toFloat64 converts numeric operands using the existing float64 arithmetic
+// contract. Callers guard with isNumberish and handle JSON conversion errors.
+func toFloat64(v any) (float64, error) {
+	if n, ok := v.(json.Number); ok {
+		if !json.Valid([]byte(n)) {
+			return 0, fmt.Errorf("invalid JSON number %q", n)
+		}
+		return n.Float64()
 	}
-	return 0
+	f, _ := common.ToFloat(v)
+	return f, nil
 }
 
 func init() {

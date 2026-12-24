@@ -1,8 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Button } from '@/components/ui/button';
 import { IDocumentInfo } from '@/interfaces/database/document';
+import { formatDate } from '@/utils/date';
 import { useTranslation } from 'react-i18next';
 import reactStringReplace from 'react-string-replace';
 import { RunningStatus, RunningStatusMap } from './constant';
+import { getDocumentProgressMessage, getDocumentRunningStatus } from './utils';
 
 interface IProps {
   record: IDocumentInfo;
@@ -21,7 +39,9 @@ function Dot({ run }: { run: RunningStatus }) {
 
 export const PopoverContent = ({ record }: IProps) => {
   const { t } = useTranslation();
-  const label = t(`knowledgeDetails.runningStatus${record.run}`);
+  // Go derives state from ingestion_status; Python reads the legacy run.
+  const run = getDocumentRunningStatus(record);
+  const label = t(`knowledgeDetails.runningStatus${run}`);
 
   const replaceText = (text: string) => {
     // Remove duplicate \n
@@ -46,7 +66,7 @@ export const PopoverContent = ({ record }: IProps) => {
     {
       key: 'process_begin_at',
       label: t('knowledgeDetails.processBeginAt'),
-      children: record.process_begin_at,
+      children: formatDate(record.process_begin_at),
     },
     {
       key: 'knowledgeDetails.process_duration',
@@ -56,14 +76,14 @@ export const PopoverContent = ({ record }: IProps) => {
     {
       key: 'progress_msg',
       label: t('knowledgeDetails.progressMsg'),
-      children: replaceText((record.progress_msg || '').trim()),
+      children: replaceText(getDocumentProgressMessage(record).trim()),
     },
   ];
 
   return (
     <section>
       <div className="flex gap-2 items-center pb-2">
-        <Dot run={record.run}></Dot> {label}
+        <Dot run={run}></Dot> {label}
       </div>
       <div className="flex flex-col max-h-[50vh] overflow-auto">
         {items.map((x, idx) => {
@@ -82,13 +102,14 @@ export const PopoverContent = ({ record }: IProps) => {
 };
 
 export function ParsingCard({ record, handleShowLog }: IProps) {
+  const run = getDocumentRunningStatus(record);
   return (
     <Button
       variant="ghost"
       size="icon-xs"
       onClick={() => handleShowLog?.(record)}
     >
-      <Dot run={record.run}></Dot>
+      <Dot run={run}></Dot>
     </Button>
   );
 }

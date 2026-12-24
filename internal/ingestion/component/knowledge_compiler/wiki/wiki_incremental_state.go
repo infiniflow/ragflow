@@ -12,12 +12,15 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package wiki
 
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -155,10 +158,8 @@ func normalizedWikiTerm(value string) string {
 }
 
 func sortedStringSet(values map[string]struct{}) []string {
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
+	if len(values) == 0 {
+		return []string{}
 	}
-	sort.Strings(result)
-	return result
+	return slices.Sorted(maps.Keys(values))
 }

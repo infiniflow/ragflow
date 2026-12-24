@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { type AxiosResponseHeaders } from 'axios';
 import { useContext, useEffect, useId } from 'react';
 import { useForm } from 'react-hook-form';
@@ -29,7 +45,7 @@ import { useAuth } from '@/hooks/auth-hooks';
 import { cn } from '@/lib/utils';
 import { Routes } from '@/routes';
 import { rsaPsw } from '@/utils';
-import authorizationUtil from '@/utils/authorization-util';
+import { adminStorage } from '@/utils/authorization-util';
 
 import { login } from '@/services/admin-service';
 
@@ -42,7 +58,7 @@ function AdminLogin() {
   const navigate = useNavigate();
   const [, setCurrentUserInfo] = useContext(CurrentUserInfoContext);
   const { t } = useTranslation('translation', { keyPrefix: 'login' });
-  const { isLogin } = useAuth();
+  const { isLogin } = useAuth(adminStorage);
 
   const loginMutation = useMutation({
     mutationKey: ['adminLogin'],
@@ -60,7 +76,6 @@ function AdminLogin() {
         const authorization = (headers as AxiosResponseHeaders)?.get(
           Authorization,
         );
-        const token = req.data.access_token;
 
         // Lift to global user info context
         setCurrentUserInfo({
@@ -68,9 +83,8 @@ function AdminLogin() {
           source: 'serverRequest',
         });
 
-        authorizationUtil.setItems({
-          Authorization: authorization as string,
-          Token: token,
+        adminStorage.saveLoginCredentials({
+          authorization: authorization as string,
           userInfo: JSON.stringify({
             ...req.data,
             name: req.data.nickname,
@@ -136,7 +150,7 @@ function AdminLogin() {
 
         <div className="absolute top-3 left-0 w-full">
           <div className="absolute mt-12 ml-12 flex items-center">
-            <img className="size-8 mr-5" src="/logo.svg" alt="logo" />
+            <img className="mr-5 size-8" src="/logo.svg" alt="logo" />
             <span className="text-xl font-bold">RAGFlow</span>
           </div>
 

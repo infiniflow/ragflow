@@ -1,34 +1,37 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { DataTableContent } from '@/components/data-table';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import FileStatusBadge from '@/components/file-status-badge';
-import { FileIcon, IconFontFill } from '@/components/icon-font';
+import { FileIcon } from '@/components/icon-font';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { Button } from '@/components/ui/button';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import {
-  ProcessingType,
-  ProcessingTypeMap,
-  RunningStatusMap,
-} from '@/constants/knowledge';
+import { ProcessingTypeMap, RunningStatusMap } from '@/constants/knowledge';
 import { useTranslate } from '@/hooks/common-hooks';
-import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { cn } from '@/lib/utils';
-import { PipelineResultSearchParams } from '@/pages/dataflow-result/constant';
-import { NavigateToDataflowResultProps } from '@/pages/dataflow-result/interface';
 import { useDataSourceInfo } from '@/pages/user-setting/data-source/constant';
+import { useGetKnowledgeSearchParams } from '@/hooks/route-hook';
 import { IDataSourceInfoMap } from '@/pages/user-setting/data-source/interface';
 import { formatDate, formatSecondsToHumanReadable } from '@/utils/date';
 import {
@@ -36,7 +39,6 @@ import {
   ColumnFiltersState,
   Row,
   SortingState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -44,21 +46,26 @@ import {
   useReactTable,
 } from '@tanstack/react-table';
 import { TFunction } from 'i18next';
-import { ArrowUpDown, ClipboardList, Eye, MonitorUp } from 'lucide-react';
-import { FC, useMemo, useState } from 'react';
+import { ArrowUpDown, Eye, MonitorUp } from 'lucide-react';
+import { FC, useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
+import {
+  ProcessingTypeViewModeMap,
+  ViewModeIconMap,
+  ViewModeLabelKeyMap,
+} from '../compilation/constants';
 import { RunningStatus } from '../dataset/constant';
-import ProcessLogModal, { ILogInfo } from '../process-log-modal';
+import type { ILogInfo } from '../process-log-modal';
+import { ProcessLogSheet } from '../process-log-sheet';
+import { PaginatedTableLayout } from '@/components/paginated-table-layout';
+import { useIngestionMessages } from '../ingestion-message-hooks';
 import { LogTabs } from './dataset-common';
 import { DocumentLog, FileLogsTableProps, IFileLogItem } from './interface';
 
 export const getFileLogsTableColumns = (
   t: TFunction<'translation', string>,
   showLog: (row: Row<IFileLogItem & DocumentLog>, active: LogTabs) => void,
-  knowledgeId: string,
-  navigateToDataflowResult: (
-    props: NavigateToDataflowResultProps,
-  ) => () => void,
   dataSourceInfo: IDataSourceInfoMap,
 ) => {
   // const { t } = useTranslate('knowledgeDetails');
@@ -208,29 +215,13 @@ export const getFileLogsTableColumns = (
           <Button
             variant="ghost"
             size="icon-sm"
+            aria-label={t('fileLogs')}
             onClick={() => {
               showLog(row, LogTabs.FILE_LOGS);
             }}
           >
             <Eye />
           </Button>
-          {row.original.pipeline_id && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={navigateToDataflowResult({
-                id: row.original.id,
-                [PipelineResultSearchParams.KnowledgeId]:
-                  row.original.kb_id || knowledgeId,
-                [PipelineResultSearchParams.DocumentId]:
-                  row.original.document_id,
-                [PipelineResultSearchParams.IsReadOnly]: 'false',
-                [PipelineResultSearchParams.Type]: 'dataflow',
-              })}
-            >
-              <ClipboardList />
-            </Button>
-          )}
         </div>
       ),
     },
@@ -241,6 +232,7 @@ export const getFileLogsTableColumns = (
 
 export const getDatasetLogsTableColumns = (
   t: TFunction<'translation', string>,
+  tRoot: TFunction<'translation', string>,
   showLog: (row: Row<IFileLogItem & DocumentLog>, active: LogTabs) => void,
 ) => {
   // const { t } = useTranslate('knowledgeDetails');
@@ -298,34 +290,25 @@ export const getDatasetLogsTableColumns = (
     {
       accessorKey: 'task_type',
       header: t('processingType'),
-      cell: ({ row }) => (
-        <div className="flex items-center gap-2 text-text-primary">
-          {(ProcessingType.knowledgeGraph === row.original.task_type ||
-            row.original.task_type === 'GraphRAG') && (
-            <IconFontFill
-              name={`knowledgegraph`}
-              className="text-text-secondary"
-            ></IconFontFill>
-          )}
-          {ProcessingType.raptor === row.original.task_type && (
-            <IconFontFill
-              name={`dataflow-01`}
-              className="text-text-secondary"
-            ></IconFontFill>
-          )}
-          {ProcessingTypeMap[row.original.task_type as ProcessingType] ||
-            row.original.task_type}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const taskType = row.original.task_type;
+        const viewMode = ProcessingTypeViewModeMap[taskType];
+        const Icon = viewMode ? ViewModeIconMap[viewMode] : undefined;
+        return (
+          <div className="flex items-center gap-2 text-text-primary">
+            {Icon && <Icon className="size-4 text-text-secondary" />}
+            {viewMode
+              ? tRoot(ViewModeLabelKeyMap[viewMode])
+              : ProcessingTypeMap[taskType as keyof typeof ProcessingTypeMap] ||
+                taskType}
+          </div>
+        );
+      },
     },
     {
       accessorKey: 'operation_status',
       header: t('status'),
       cell: ({ row }) => (
-        // <FileStatusBadge
-        //   status={row.original.status}
-        //   name={row.original.statusName}
-        // />
         <FileStatusBadge
           status={row.original.operation_status as RunningStatus}
           name={
@@ -342,6 +325,7 @@ export const getDatasetLogsTableColumns = (
           <Button
             variant="ghost"
             size="icon-sm"
+            aria-label={t('datasetLog')}
             onClick={() => {
               showLog(row, LogTabs.DATASET_LOGS);
             }}
@@ -366,40 +350,77 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [rowSelection, setRowSelection] = useState({});
   const { t } = useTranslate('knowledgeDetails');
+  const { t: tRoot } = useTranslation();
   const { t: tDatasetOverview } = useTranslate('datasetOverview');
-  const [isModalVisible, setIsModalVisible] = useState(false);
-  const { navigateToDataflowResult } = useNavigatePage();
-  const [logInfo, setLogInfo] = useState<IFileLogItem>();
-  const knowledgeId = useParams().id;
-  const showLog = (row: Row<IFileLogItem & DocumentLog>) => {
+  const [isLogSheetVisible, setIsLogSheetVisible] = useState(false);
+  const [logInfo, setLogInfo] = useState<ILogInfo>();
+  const [selectedLogID, setSelectedLogID] = useState<string>();
+  const [tableContainer, setTableContainer] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const { id: routeId } = useParams();
+  const { knowledgeId } = useGetKnowledgeSearchParams();
+  const datasetId = knowledgeId || routeId;
+  const {
+    data: messages,
+    fetchPreviousPage,
+    hasPreviousPage,
+    isFetchingPreviousPage,
+  } = useIngestionMessages(datasetId, selectedLogID, isLogSheetVisible);
+  const showLog = useCallback((row: Row<IFileLogItem & DocumentLog>) => {
     const logDetail = {
       taskId: row.original?.dsl?.task_id,
       fileName: row.original.document_name,
       source: row.original.source_from,
       task: row.original?.task_type,
-      status: row.original.status as RunningStatus,
+      // The pipeline log reports the legacy "Scheduled" ("5") for an enqueued
+      // run; render it like the file list's queue state instead.
+      status: row.original.operation_status,
       startDate: formatDate(row.original.process_begin_at),
       duration: formatSecondsToHumanReadable(
         row.original.process_duration || 0,
       ),
-      details: row.original.progress_msg,
-    } as unknown as IFileLogItem;
-    console.log('logDetail', logDetail);
+      details: row.original.progress_msg ?? '',
+    } as ILogInfo;
     setLogInfo(logDetail);
-    setIsModalVisible(true);
-  };
+    setSelectedLogID(row.original.id);
+    setIsLogSheetVisible(true);
+  }, []);
+  const hideLogSheet = useCallback(() => {
+    setIsLogSheetVisible(false);
+  }, []);
+  const sheetLogInfo = useMemo<ILogInfo | undefined>(() => {
+    if (!logInfo) {
+      return undefined;
+    }
+    return {
+      ...logInfo,
+      // Keep the seeded progress_msg visible until events arrive: blanking
+      // details unconditionally flashes an empty sheet while the messages
+      // query is still loading (mirrors the dataset page's useShowLog).
+      details: messages?.items.length ? '' : logInfo.details,
+      // An empty array is truthy, so passing it through would render a blank
+      // events pane next to the seeded details; collapse it to undefined.
+      events: messages?.items.length ? messages.items : undefined,
+      loadPreviousEvents: hasPreviousPage
+        ? () => fetchPreviousPage()
+        : undefined,
+      hasPreviousEvents: hasPreviousPage,
+      isLoadingPreviousEvents: isFetchingPreviousPage,
+    };
+  }, [
+    logInfo,
+    messages,
+    fetchPreviousPage,
+    hasPreviousPage,
+    isFetchingPreviousPage,
+  ]);
   const { dataSourceInfo } = useDataSourceInfo();
   const columns = useMemo(() => {
     return active === LogTabs.FILE_LOGS
-      ? getFileLogsTableColumns(
-          t,
-          showLog,
-          knowledgeId || '',
-          navigateToDataflowResult,
-          dataSourceInfo,
-        )
-      : getDatasetLogsTableColumns(t, showLog);
-  }, [active, t]);
+      ? getFileLogsTableColumns(t, showLog, dataSourceInfo)
+      : getDatasetLogsTableColumns(t, tRoot, showLog);
+  }, [active, dataSourceInfo, showLog, t, tRoot]);
 
   const currentPagination = useMemo(
     () => ({
@@ -432,70 +453,45 @@ const FileLogsTable: FC<FileLogsTableProps> = ({
   });
 
   return (
-    <div className="size-full flex flex-col">
-      <Table rootClassName="max-h-full mb-4">
-        <TableHeader>
-          {table.getHeaderGroups().map((headerGroup) => (
-            <TableRow key={headerGroup.id}>
-              {headerGroup.headers.map((header) => (
-                <TableHead key={header.id}>
-                  {flexRender(
-                    header.column.columnDef.header,
-                    header.getContext(),
-                  )}
-                </TableHead>
-              ))}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody className="relative min-w-[1280px] overflow-auto">
-          {table.getRowModel().rows?.length ? (
-            table.getRowModel().rows.map((row) => (
-              <TableRow
-                key={row.id}
-                data-state={row.getIsSelected() && 'selected'}
-                className="group"
-              >
-                {row.getVisibleCells().map((cell) => (
-                  <TableCell
-                    key={cell.id}
-                    className={cell.column.columnDef.meta?.cellClassName}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell colSpan={columns.length} className="h-24 text-center">
-                <Empty
-                  type={EmptyType.Data}
-                  text={tDatasetOverview('noData')}
-                />
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-
-      <div className="mt-auto flex items-center justify-end">
-        <RAGFlowPagination
-          {...{ current: pagination.current, pageSize: pagination.pageSize }}
-          total={pagination.total}
-          onChange={(page, pageSize) => setPagination({ page, pageSize })}
-        />
+    <>
+      <div ref={setTableContainer} className="flex min-h-0 flex-1 flex-col">
+        <PaginatedTableLayout
+          pagination={
+            <RAGFlowPagination
+              {...{
+                current: pagination.current,
+                pageSize: pagination.pageSize,
+              }}
+              total={pagination.total}
+              onChange={(page, pageSize) => setPagination({ page, pageSize })}
+            />
+          }
+        >
+          <DataTableContent
+            table={table}
+            columnsLength={columns.length}
+            bodyClassName="relative"
+            rowClassName="group"
+            emptyContent={
+              <Empty type={EmptyType.Data} text={tDatasetOverview('noData')} />
+            }
+            applyColumnCellClassName
+          />
+        </PaginatedTableLayout>
       </div>
 
-      {isModalVisible && (
-        <ProcessLogModal
+      {isLogSheetVisible && tableContainer && (
+        <ProcessLogSheet
           title={active === LogTabs.FILE_LOGS ? t('fileLogs') : t('datasetLog')}
-          visible={isModalVisible}
-          onCancel={() => setIsModalVisible(false)}
-          logInfo={logInfo as unknown as ILogInfo}
+          open={isLogSheetVisible}
+          onClose={hideLogSheet}
+          container={tableContainer}
+          logInfo={sheetLogInfo as ILogInfo}
+          datasetId={datasetId}
+          logId={selectedLogID}
         />
       )}
-    </div>
+    </>
   );
 };
 

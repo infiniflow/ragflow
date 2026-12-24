@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package agentcore provides graph-based workflow agents (Sequential, Parallel,
 // Loop) using the project's own StateGraph/Pregel engine.
 //
@@ -101,6 +117,7 @@ func NewSequentialGraph(ctx context.Context, cfg *SequentialConfig, cptr checkpo
 			// the underlying array with the graph's concurrent goroutines.
 			msgCopy := append([]*schema.Message(nil), s.Messages...)
 			iter := ag.Run(ctx, &AgentInput{Messages: msgCopy})
+			s.Messages = nil // Return only new messages to the append channel.
 			for {
 				ev, ok := iter.Next()
 				if !ok {
@@ -182,6 +199,7 @@ func NewParallelGraph(ctx context.Context, cfg *ParallelConfig, cptr checkpoint.
 			s := state.(*WorkflowGraphState)
 			msgCopy := s.SnapshotMessages()
 			iter := ag.Run(ctx, &AgentInput{Messages: msgCopy})
+			s.Messages = nil // Return only new messages to the append channel.
 			for {
 				ev, ok := iter.Next()
 				if !ok {
@@ -259,6 +277,7 @@ func NewLoopGraph(ctx context.Context, cfg *LoopConfig, cptr checkpoint.BaseChec
 			// the underlying array with the graph's concurrent goroutines.
 			msgCopy := append([]*schema.Message(nil), s.Messages...)
 			iter := ag.Run(ctx, &AgentInput{Messages: msgCopy})
+			s.Messages = nil // Return only new messages to the append channel.
 			for {
 				ev, ok := iter.Next()
 				if !ok {

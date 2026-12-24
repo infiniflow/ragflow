@@ -1,18 +1,24 @@
-import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
-import { Button } from '@/components/ui/button';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { GenerateStatus, GenerateType } from '@/constants/knowledge';
-import { ITraceInfo, useGenerateStatus } from '@/hooks/use-dataset-generate';
 import { IArtifact } from '@/interfaces/database/dataset';
-import { Trash2 } from 'lucide-react';
-import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { LeftPanelTab } from '../constants';
-import { CompilationUpdateButton } from '../update-button';
-import { UpdateLogSheet } from '../update-log-sheet';
-import { useWikiClear } from './hooks/use-wiki-clear';
-import { useWikiUpdate } from './hooks/use-wiki-update';
 import { WikiGraphPanel } from './wiki-graph-panel';
 import { WikiNavBar } from './wiki-nav-bar';
 
@@ -22,10 +28,6 @@ type WikiLeftPanelProps = {
   selectedArtifact: IArtifact | null;
   onSelectArtifact: (artifact: IArtifact) => void;
   onClearArtifact: () => void;
-  onClearWiki?: () => void;
-  updateSheetOpen: boolean;
-  onUpdateSheetOpenChange: (open: boolean) => void;
-  traceData?: ITraceInfo;
 };
 
 export function WikiLeftPanel({
@@ -34,83 +36,26 @@ export function WikiLeftPanel({
   selectedArtifact,
   onSelectArtifact,
   onClearArtifact,
-  onClearWiki,
-  updateSheetOpen,
-  onUpdateSheetOpenChange,
-  traceData,
 }: WikiLeftPanelProps) {
   const { t } = useTranslation();
 
-  const { open, setOpen, handleConfirm, loading } = useWikiClear({
-    onClearWiki,
-  });
-
-  const {
-    hasChanges,
-    newlyUploaded,
-    removed,
-    changed,
-    retryPageCount,
-    handleUpdate,
-    loading: updateLoading,
-  } = useWikiUpdate();
-
-  const { status } = useGenerateStatus(traceData);
-
-  const handleUpdateClick = useCallback(async () => {
-    onUpdateSheetOpenChange(true);
-    if (status === GenerateStatus.Running) {
-      return;
-    }
-    await handleUpdate();
-  }, [status, handleUpdate, onUpdateSheetOpenChange]);
-
   return (
-    <aside className="size-full flex flex-col p-5">
-      <div className="flex items-center justify-between pb-5">
-        <CompilationUpdateButton
-          traceData={traceData}
-          generateType={GenerateType.Artifact}
-          hasChanges={hasChanges}
-          newlyUploaded={newlyUploaded}
-          removed={removed}
-          changed={changed}
-          retryPageCount={retryPageCount}
-          loading={updateLoading}
-          tooltip={t('knowledgeCompilation.updateTooltip', {
-            newlyUploaded,
-            removed,
-            changed,
-            defaultValue:
-              '{{newlyUploaded}} new, {{removed}} removed, {{changed}} changed documents found. Click to compile and merge into current Wiki.',
-          })}
-          onClick={handleUpdateClick}
-        />
-        <ConfirmDeleteDialog
-          open={open}
-          onOpenChange={setOpen}
-          title={t('knowledgeCompilation.clearWikiTitle')}
-          content={{ title: t('knowledgeCompilation.clearWikiDescription') }}
-          onOk={handleConfirm}
-        >
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="ml-auto"
-            disabled={loading}
-            data-testid="wiki-clear-trigger"
-          >
-            <Trash2 className="size-[1em]" />
-          </Button>
-        </ConfirmDeleteDialog>
-      </div>
-      <Tabs value={tab} onValueChange={onTabChange} className="pb-5">
-        <TabsList className="grid grid-cols-2 w-80">
-          <TabsTrigger value={LeftPanelTab.Contents}>
-            {t('knowledgeCompilation.contents')}
+    <aside className="size-full min-w-0 flex flex-col p-5">
+      <Tabs
+        value={tab}
+        onValueChange={onTabChange}
+        className="w-full min-w-0 pb-5"
+      >
+        <TabsList className="grid w-full grid-cols-2">
+          <TabsTrigger value={LeftPanelTab.Contents} className="min-w-0 px-2">
+            <span className="min-w-0 truncate">
+              {t('knowledgeCompilation.contents')}
+            </span>
           </TabsTrigger>
-          <TabsTrigger value={LeftPanelTab.Graph}>
-            {t('knowledgeCompilation.graph')}
+          <TabsTrigger value={LeftPanelTab.Graph} className="min-w-0 px-2">
+            <span className="min-w-0 truncate">
+              {t('knowledgeCompilation.graph')}
+            </span>
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -130,15 +75,6 @@ export function WikiLeftPanel({
           />
         )}
       </div>
-
-      <UpdateLogSheet
-        open={updateSheetOpen}
-        onOpenChange={onUpdateSheetOpenChange}
-        data={traceData}
-        title={t('knowledgeCompilation.updateSheetTitle', {
-          defaultValue: 'Update Wiki',
-        })}
-      />
     </aside>
   );
 }

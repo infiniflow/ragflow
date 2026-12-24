@@ -1,12 +1,32 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
-	"log/slog"
 	"math"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"go.uber.org/zap"
+
+	"ragflow/internal/common"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 )
@@ -69,32 +89,26 @@ func GroupTSRCellsToRows(cells []pdf.TSRCell) [][]pdf.TSRCell {
 
 // ── cell text filling ──────────────────────────────────────────────────
 
-// FillCellTextFromBoxes assigns PDF text boxes to TSR grid cells, mirroring
-// Python's construct_table box→cell assignment (pdf_parser.py +
-// table_structure_recognizer.py):
+// FillCellTextFromBoxes assigns PDF text boxes to TSR grid cells:
 //
 //  1. For each box, pick the single BEST row by vertical-overlap ratio
-//     inter(box,rowStrip)/area(box) >= 0.3, tie-broken by inter/rowArea
-//     (Python find_overlapped_with_threshold on the full-width row strip).
+//     inter(box,rowStrip)/area(box) >= 0.3, tie-broken by inter/rowArea on the
+//     row strip.
 //  2. Within that row, pick the TIGHTEST column by horizontal edge/center
-//     distance, requiring vertical overlap (Python find_horizontally_tightest_fit,
-//     NO threshold). The box lands in exactly ONE cell (R,C).
-//  3. Multiple boxes mapped to the same (R,C) are concatenated (Python joins
-//     them in construct_table).
+//     distance, requiring vertical overlap (NO threshold). The box lands in
+//     exactly ONE cell (R,C).
+//  3. Multiple boxes mapped to the same (R,C) are concatenated.
 //
-// This replaces the old many-to-many 2-D cell-overlap filter
+// This avoids the flaws of a many-to-many 2-D cell-overlap filter
 // (inter(box,cell)/area(box) >= 0.3 on every cross-product cell), which
-// duplicated a straddling box into two cells (#1), dropped boxes whose 2-D
-// cell overlap was < 0.3 even though their row-vertical overlap was >= 0.3
-// (#2), and never applied the inter/cellArea tie-break (#3). All three are
-// go_bug in testdata/parity/known_diffs.json.
+// duplicated straddling boxes into two cells, dropped boxes whose 2-D cell
+// overlap was < 0.3 even though their row-vertical overlap was >= 0.3, and
+// lacked the inter/cellArea tie-break.
 //
-// The Go-only 0.85 guard (BoxMatchesCell) is retained for PRE-FILLED cells
-// only: if a cell already carries text (e.g. per-cell OCR in the rotated
-// path), a detected box overrides it only when it sits almost entirely inside
-// the cell (>= 0.85). Empty cells accept any box the row/column selection
-// picked, matching Python. See go_intentional rule
-// table-cell-fill-filled-threshold-0.85.
+// The 0.85 guard (BoxMatchesCell) is retained for PRE-FILLED cells only: if a
+// cell already carries text (e.g. per-cell OCR in the rotated path), a
+// detected box overrides it only when it sits almost entirely inside the cell
+// (>= 0.85). Empty cells accept any box the row/column selection picked.
 func FillCellTextFromBoxes(cells []pdf.TSRCell, boxes []pdf.TextBox) {
 	FillCellTextFromBoxesWithRows(cells, boxes, nil)
 }
@@ -103,17 +117,10 @@ func FillCellTextFromBoxes(cells []pdf.TSRCell, boxes []pdf.TextBox) {
 // strip X range taken from the original TSR "table row" component bboxes
 // instead of the grid column union.
 //
-// Python matches a box to a row via find_overlapped_with_threshold(box,
-// rows) where rows are the raw TSR row components (gather(".* (row|header)")
-// in pdf_parser.py:602) and overlapped_area divides by the row's own bbox.
-// Go's grid is a TSR-row × column cross-product; its cells always span the
-// full column union, so the old strip X range was wider than the row
-// component's true bbox. When TSR emits a row whose line does not cover a
-// table edge (e.g. 13_crosspage_table.pdf page 2 row 44: x0=106.9 vs the
-// grid's x0=90.8), a col-0 box straddling that row and the one above it
-// can pass the 0.3 threshold against the full-width strip while Python
-// rejects it against the true bbox — so Go assigned the box one row lower
-// than Python.
+// Using the raw TSR row component bbox prevents a col-0 box straddling two
+// rows from falsely passing the 0.3 threshold against an artificially widened
+// full-width strip when TSR emits a row line that does not cover the table
+// edge.
 //
 // rowStrips are the TSR "table row" components (data rows only — header /
 // projrowheader components are excluded by the caller). Each is matched to a
@@ -121,23 +128,22 @@ func FillCellTextFromBoxes(cells []pdf.TSRCell, boxes []pdf.TextBox) {
 // every data row regardless of whether the table has a header. Rows with no
 // matching TSR row component (e.g. header rows) keep the grid-union strip X.
 func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, rowStrips []pdf.TSRCell) {
-	slog.Debug("fillCellTextFromBoxes", "cells", len(cells), "boxes", len(boxes))
+	common.Debug("fillCellTextFromBoxes", zap.Int("cells", len(cells)), zap.Int("boxes", len(boxes)))
 	if len(cells) == 0 || len(boxes) == 0 {
 		return
 	}
 
 	// Group cells into row bands by their top coordinate. The grid is a TSR
 	// row×column cross-product, so every cell in a row shares the same Y band.
-	// A row band spans the full table width (union of its cells), matching
-	// Python's full-width "table row" components.
+	// A row band spans the full table width (union of its cells) unless
+	// narrowed by a matching TSR "table row" component.
 	//
 	// Spanning cells are folded into the nearest band by Y0 instead of opening
 	// their own band. GroupCells extends a span cell's bbox across the covered
 	// region, so its Y0 differs from the sibling cells' Y0; a separate band
 	// would span several TSR rows and the top-containment rule would swallow
-	// every covered box into it, emptying the real rows (11→6 in dell/
-	// screenshot real-PDF parity). Python assigns boxes to rows by TSR row
-	// component overlap only — spanning cells never define a row.
+	// every covered box into it, emptying the real rows. Spanning cells never
+	// define a row on their own.
 	type rowBand struct {
 		y0, y1  float64
 		stripX0 float64
@@ -189,11 +195,10 @@ func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, row
 	// extends a span cell's bbox across the covered region, so its Y0 differs
 	// from its own row's other cells; a separate band would span several TSR
 	// rows and the top-containment rule would swallow every covered box into
-	// it, emptying the real rows (dell/screenshot 11→6). Python assigns boxes
-	// to rows by TSR row component overlap only — spanning cells never define
-	// a row. The span cell stays a fill target in that band (its covered
-	// boxes' R/C labels still point at the span cell's column), but it must
-	// NOT extend the band's Y/X geometry — its bbox already covers the span.
+	// it, emptying the real rows. Spanning cells never define a row on their
+	// own; the span cell stays a fill target in that band (its covered boxes'
+	// R/C labels still point at the span cell's column), but it must NOT
+	// extend the band's Y/X geometry — its bbox already covers the span.
 	for i := range cells {
 		c := &cells[i]
 		if c.X1 <= c.X0 || c.Y1 <= c.Y0 {
@@ -213,9 +218,8 @@ func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, row
 		}
 		rows[best].cells = append(rows[best].cells, i)
 	}
-	// Stable ordering: rows top-to-bottom, cells left-to-right (matches
-	// Python's first-wins tie-breaking in find_overlapped_with_threshold /
-	// find_horizontally_tightest_fit).
+	// Stable ordering: rows top-to-bottom, cells left-to-right (first-wins
+	// tie-breaking on row/column overlap).
 	sort.Slice(rows, func(i, j int) bool { return rows[i].y0 < rows[j].y0 })
 	for ri := range rows {
 		sort.Slice(rows[ri].cells, func(a, b int) bool {
@@ -253,26 +257,19 @@ func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, row
 		}
 		// 1. Best row: prefer the row the box BEGINS in.
 		//
-		// Python's construct_table groups boxes into rows by each box's TSR
-		// row label (b["R"]) — the row the box STARTS in — not by spatial
-		// overlap (pdf_parser.py construct_table:176-192). When a label or
-		// value box spans two adjacent data rows (e.g. a Month cell merged
-		// across a pair of rows, or a Margin cell repeated across a seam),
-		// Go must place it in the UPPER row to match Python. Without this,
-		// FillCellTextFromBoxes picked the MAX-overlap row (usually the
-		// lower one) and the doubled text landed one row too low, which is
-		// the 13_crosspage_table.pdf divergence (tracked as go_bug
-		// table-crosspage-merge-seam-duplication, whose root cause is this
-		// row-selection rule, not the cross-page merge itself).
+		// Assigning by TSR row places a box that spans two adjacent data rows
+		// into the UPPER row where it starts, rather than picking the lower
+		// max-overlap row and duplicating or shifting text downward across
+		// seam-repeated cells.
 		//
 		// We therefore prefer the topmost row band whose Y range CONTAINS the
 		// box's TOP edge. Top-containment is a stronger, non-spurious signal
 		// than the 0.3 area ratio (a box whose top sits inside a band clearly
 		// belongs to that row even when its 2D overlap ratio is below 0.3, as
-		// happens for a narrow Month box whose width gives a small area
-		// ratio). Only when no band contains the top edge do we fall back to
-		// the original max-overlap (ov, ov2) rule, so single-row boxes and
-		// genuinely lower-row boxes are unchanged.
+		// happens for a narrow box whose width gives a small area ratio). Only
+		// when no band contains the top edge do we fall back to the
+		// max-overlap (ov, ov2) rule, so single-row boxes and genuinely
+		// lower-row boxes are unchanged.
 		topR := -1
 		for ri := range rows {
 			rb := &rows[ri]
@@ -298,8 +295,7 @@ func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, row
 			if a := util.Area(&strip); a > 0 {
 				ov2 = inter / a
 			}
-			// Fallback: keep the max-overlap (ov, ov2) best, mirroring
-			// Python's find_overlapped_with_threshold tuple ordering.
+			// Fallback: keep the max-overlap (ov, ov2) best.
 			if ov > bestOv || (ov == bestOv && ov2 > bestOv2) {
 				bestR, bestOv, bestOv2 = ri, ov, ov2
 			}
@@ -349,12 +345,12 @@ func FillCellTextFromBoxesWithRows(cells []pdf.TSRCell, boxes []pdf.TextBox, row
 			cells[i].Text = cellText[i]
 		}
 	}
-	slog.Debug("fillCellTextFromBoxes done", "box_cell_matches", matched, "cells_filled", matched)
+	common.Debug("fillCellTextFromBoxes done", zap.Int("box_cell_matches", matched), zap.Int("cells_filled", matched))
 }
 
-// tightestColumnDistance mirrors Python's find_horizontally_tightest_fit
-// distance metric: the minimum of the left-edge gap, right-edge gap, and
-// half the center gap. Smaller means the box sits tighter against the cell.
+// tightestColumnDistance computes the horizontal distance between a box and a
+// column cell: the minimum of the left-edge gap, right-edge gap, and half the
+// center gap. Smaller means the box sits tighter against the cell.
 func tightestColumnDistance(b *pdf.TextBox, c *pdf.TSRCell) float64 {
 	dis := math.Min(math.Abs(b.X0-c.X0), math.Abs(b.X1-c.X1))
 	if center := math.Abs((b.X0+b.X1)-(c.X0+c.X1)) / 2; center < dis {
@@ -365,21 +361,15 @@ func tightestColumnDistance(b *pdf.TextBox, c *pdf.TSRCell) float64 {
 
 // BoxMatchesCell reports whether a text box's text may be assigned to a
 // TSR cell. The threshold is two-stage:
-//   - empty cell:        inter/boxArea >= 0.3  — matches Python's
-//     find_overlapped_with_threshold default (thr=0.3), which fills cells from
-//     overlapping PDF boxes uniformly.
-//   - cell already has text: inter/boxArea >= 0.85 — Go-only guard, NOT in
-//     Python. In the rotated-table path (table_extract.go) ocrTableCells
-//     pre-fills cells with per-cell OCR text; the 0.85 bar stops a
-//     weakly-overlapping detected box from corrupting/overriding that OCR
-//     result. Python has no per-cell OCR at this stage, so it never raises the
-//     threshold. This is a deliberate go_intentional divergence: it can drop a
-//     legitimate secondary text fragment (a box overlapping 30-85%) that
-//     Python would keep.
+//   - empty cell:            inter/boxArea >= 0.3  — standard cell-fill overlap.
+//   - cell already has text: inter/boxArea >= 0.85 — stricter guard for
+//     pre-filled cells (e.g. rotated-table per-cell OCR in table_extract.go),
+//     preventing a weakly-overlapping detected box from overriding existing
+//     OCR text.
 //
 // FillCellTextFromBoxes uses only the 0.85 branch (cellIsEmpty=false) as the
 // guard for PRE-FILLED cells; for empty cells it relies on the row/column
-// selection (which already enforces >= 0.3 vertical overlap, matching Python).
+// selection (which already enforces >= 0.3 vertical overlap).
 // BoxMatchesCell remains the canonical "does this box match this exact cell"
 // primitive and is directly unit-tested.
 func BoxMatchesCell(cell pdf.TSRCell, box pdf.TextBox, cellIsEmpty bool) bool {
@@ -389,7 +379,7 @@ func BoxMatchesCell(cell pdf.TSRCell, box pdf.TextBox, cellIsEmpty bool) bool {
 		return false
 	}
 	if cellIsEmpty {
-		return inter/boxArea >= 0.3 // Python's find_overlapped_with_threshold default
+		return inter/boxArea >= 0.3
 	}
 	return inter/boxArea >= 0.85
 }
@@ -412,67 +402,157 @@ func matchRowStrip(rowStrips []pdf.TSRCell, y0 float64) (float64, float64, bool)
 	return 0, 0, false
 }
 
-// isCaptionBox checks if a text box is a table/figure caption,
-// matching Python is_caption().  Captions should not enter table cells.
-// reCaption backs IsCaptionBox and must mirror Python's start-anchored
-// is_caption: only a line BEGINNING with a caption marker counts. The English
-// alternatives are start-anchored with ^ for the same reason as
-// reTableCaptionText/reFigureCaptionText.
-var reCaption = regexp.MustCompile(`^[图表]+[ 0-9:：]{2,}|(?i)^Fig\.?\s*\d+|(?i)^Figure\s+\d+|(?i)^Table\s+\d+`)
-
+// IsCaptionBox checks if a text box is a table/figure caption. Captions should
+// not enter table cells. IsCaptionBox stays pattern-only on purpose: its
+// callers fill table cells and strip caption rows, and neither may start
+// treating a citing sentence as data. CaptionKind distinguishes standalone
+// captions from prose.
 func IsCaptionBox(text string, layoutType string) bool {
 	if strings.Contains(layoutType, "caption") {
 		return true
 	}
-	return reCaption.MatchString(strings.TrimSpace(text))
+	return captionMarkerPrefix(strings.TrimSpace(text))
 }
 
-// reTableCaptionText matches text patterns that indicate a table caption
-// (as opposed to a figure caption). Python is_caption uses re.match, which is
-// start-anchored, so a body paragraph that merely MENTIONS "Table N"
-// mid-sentence is NOT a caption. The English alternatives below are therefore
-// start-anchored with ^: an unanchored alternative wrongly classifies such a
-// paragraph as a caption and MergeCaptions then drops it (go_bug
-// table-text-interleaved-paragraph-dropped).
-var reTableCaptionText = regexp.MustCompile(`^表|(?i)^Table\s+\d+`)
+// reCJKTableCaptionText/reCJKFigureCaptionText require the 图/表 run to be
+// followed by >=2 chars from [ 0-9:：], so a body paragraph that merely STARTS
+// with 表/图 (表格是一种…, 表現方法…, 图中所示…) is not misclassified as a
+// caption that MergeCaptions would swallow into <caption> or drop. Kind is
+// split by the run's first character because findNearestParent needs a
+// table/figure kind to pick which parent to search first.
+var (
+	reCJKTableCaptionText  = regexp.MustCompile(`^表[图表]*[ 0-9:：]{2,}`)
+	reCJKFigureCaptionText = regexp.MustCompile(`^图[图表]*[ 0-9:：]{2,}`)
+)
 
-// reFigureCaptionText matches text patterns that indicate a figure caption.
-var reFigureCaptionText = regexp.MustCompile(`^图|(?i)^Fig\.?\s*\d+|(?i)^Figure\s+\d+`)
+// reEnglishTableCaptionPrefix/reEnglishFigureCaptionPrefix are start-anchored
+// so a paragraph that merely MENTIONS "Table N" mid-sentence is not a caption.
+// Start-anchoring alone still misclassifies a body sentence that BEGINS with a
+// cross-reference ("Table 1, we present …", "Table 9 reports …"):
+// MergeCaptions then moves the sentence into the table's <caption> and deletes
+// it as a standalone section. The English table marker therefore also requires
+// a caption boundary. The optional letter suffix keeps numbered captions
+// ("Table 1a. Results") that pattern-only detection recognizes.
+var (
+	reEnglishTableCaptionPrefix  = regexp.MustCompile(`(?i)^Table\s+\d+[A-Za-z]?(?:\.\d+)*`)
+	reEnglishFigureCaptionPrefix = regexp.MustCompile(`(?i)^(?:Fig\.?\s*|Figure\s+)\d+`)
+)
 
-// captionKind returns "table" if the section is a table caption,
-// "figure" if a figure caption, or "" if not a caption.
-// Matches Python's is_caption check: text patterns OR layout_type containing "caption".
+const continuationPhrase = `(?:continued(?:\s+on\s+next\s+page)?|cont(?:['’]?d|\.)?|续表|续|接上页)`
+const parenthesizedContinuation = `[(（]\s*` + continuationPhrase + `\s*[)）]`
+
+// reCaptionContinuation matches a parenthesized marker after a table number.
+var reCaptionContinuation = regexp.MustCompile(`(?i)^` + parenthesizedContinuation)
+
+// rePanelCaption matches a panel label that introduces the panel's title
+// ("Table 2 (a) Confusion matrix", "Table 1 (iv) Confusion matrix",
+// "Table 1 (12) Results"). Panels are single letters, Roman numerals, short
+// numbers, or a letter+number combination.
+var rePanelCaption = regexp.MustCompile(`^\(\s*(?:[A-Za-z]|[ivxlcdmIVXLCDM]{2,4}|\d{1,3}|[A-Za-z]\d{1,2})\s*\)`)
+
+// captionBoundary reports whether the text following an English "Table N"
+// marker starts a caption rather than continuing the sentence that cited it.
+// A caption continues with a separator (": Revenue", ". Data statistics"), a
+// title-like word ("Table 2 Performance comparison"), a parenthesised
+// continuation or panel label, or nothing; a citation continues with a comma,
+// a possessive/quote, or a lowercase word ("Table 1, we present", "Table 9
+// reports"); rejecting those keeps citing sentences as body text.
+func captionBoundary(rest string) bool {
+	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	if rest == "" {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	switch r {
+	case ':', '：', '.', '．', '。', '|', '-', '–', '—', '“', '‘':
+		return true
+	case '(':
+		return reCaptionContinuation.MatchString(rest) || rePanelCaption.MatchString(rest)
+	}
+	if unicode.IsUpper(r) || unicode.IsDigit(r) {
+		return true
+	}
+	return unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r)
+}
+
+// captionMarkerPrefix reports whether text starts with a caption marker. It is
+// the pattern-only half of caption detection, shared by IsCaptionBox.
+func captionMarkerPrefix(t string) bool {
+	return reCJKTableCaptionText.MatchString(t) || reCJKFigureCaptionText.MatchString(t) ||
+		reEnglishTableCaptionPrefix.MatchString(t) || reEnglishFigureCaptionPrefix.MatchString(t)
+}
+
+// tableCaptionText classifies a standalone line as a table caption. The English
+// branch requires captionBoundary; the CJK branch is unchanged.
+func tableCaptionText(t string) bool {
+	if reCJKTableCaptionText.MatchString(t) {
+		return true
+	}
+	loc := reEnglishTableCaptionPrefix.FindStringIndex(t)
+	return loc != nil && captionBoundary(t[loc[1]:])
+}
+
+// figureCaptionText classifies a standalone line as a figure caption. Figure
+// captions keep the historical pattern-only rule: sentence-style captions
+// ("Figure 1 shows the architecture") are common and this issue does not cover
+// them.
+func figureCaptionText(t string) bool {
+	return reCJKFigureCaptionText.MatchString(t) || reEnglishFigureCaptionPrefix.MatchString(t)
+}
+
+// tableCaptionProse reports whether text starts with an English "Table N"
+// marker whose continuation makes it a sentence that CITES the table rather
+// than a caption ("Table 1, we present …").
+func tableCaptionProse(t string) bool {
+	loc := reEnglishTableCaptionPrefix.FindStringIndex(t)
+	return loc != nil && !captionBoundary(t[loc[1]:])
+}
+
+// CaptionKind returns "table" if the section is a table caption, "figure" if a
+// figure caption, or "" if not a caption. Layout-type hints keep precedence;
+// text patterns decide unlabeled boxes.
 func CaptionKind(s pdf.Section) string {
 	lt := s.LayoutType
-	if lt == pdf.DLALabelTableCaption || (strings.Contains(lt, "caption") && reTableCaptionText.MatchString(strings.TrimSpace(s.Text))) {
-		return pdf.LayoutTypeTable
+	t := strings.TrimSpace(s.Text)
+	// A citing sentence stays body text even when the layout labelled it a
+	// caption: MergeCaptions would otherwise inject the prose into the nearest
+	// table's <caption> or delete it when no table is near. The label
+	// still decides for real captions, including ones without a marker.
+	if tableCaptionProse(t) {
+		return ""
 	}
-	if lt == pdf.DLALabelFigureCaption || strings.Contains(lt, "caption") {
+	// A layout label decides the kind even when the text does not verify, so
+	// MergeCaptions still searches the labeled parent kind first. A
+	// non-canonical label such as "table_caption" keeps the kind its name
+	// declares instead of falling through to the figure default.
+	if strings.Contains(lt, "caption") {
+		if lt == pdf.DLALabelFigureCaption || strings.Contains(lt, "figure") {
+			return pdf.LayoutTypeFigure
+		}
+		if lt == pdf.DLALabelTableCaption || strings.Contains(lt, "table") || tableCaptionText(t) {
+			return pdf.LayoutTypeTable
+		}
 		return pdf.LayoutTypeFigure
 	}
 	// DLA may label captions as "text" or other types — check text patterns.
-	t := strings.TrimSpace(s.Text)
-	if reTableCaptionText.MatchString(t) {
+	if tableCaptionText(t) {
 		return pdf.LayoutTypeTable
 	}
-	if reFigureCaptionText.MatchString(t) {
+	if figureCaptionText(t) {
 		return pdf.LayoutTypeFigure
-	}
-	// The chart/figure pattern is ambiguous (matches both) — fall back to isCaptionBox.
-	if IsCaptionBox(t, "") {
-		return pdf.LayoutTypeTable
 	}
 	return ""
 }
 
-// ── blockType: cell content classification (Python: TableStructureRecognizer.blockType) ──
+// ── blockType: cell content classification ──
 
 // Compiled once at package init.
 var blockTypePatterns = []struct {
 	re   *regexp.Regexp
 	kind string
 }{
-	// Dt (date) patterns — Python blockType lines 161-168.
+	// Dt (date) patterns.
 	{regexp.MustCompile(`^(20|19)[0-9]{2}[年/-][0-9]{1,2}[月/-][0-9]{1,2}日*$`), "Dt"},
 	{regexp.MustCompile(`^(20|19)[0-9]{2}年$`), "Dt"},
 	{regexp.MustCompile(`^(20|19)[0-9]{2}[年-][0-9]{1,2}月*$`), "Dt"},
@@ -480,22 +560,21 @@ var blockTypePatterns = []struct {
 	{regexp.MustCompile(`^第*[一二三四1-4]季度$`), "Dt"},
 	{regexp.MustCompile(`^(20|19)[0-9]{2}年*[一二三四1-4]季度$`), "Dt"},
 	{regexp.MustCompile(`^(20|19)[0-9]{2}[ABCDE]$`), "Dt"},
-	// Nu (numeric) — Python blockType line 169.
+	// Nu (numeric)
 	{regexp.MustCompile(`^[0-9.,+%/ -]+$`), "Nu"},
-	// Ca (categorical) — Python blockType line 170.
+	// Ca (categorical)
 	{regexp.MustCompile(`^[0-9A-Z/\._~-]+$`), "Ca"},
-	// En (English) — Python blockType line 171.
+	// En (English)
 	{regexp.MustCompile(`^[A-Z]*[a-z' -]+$`), "En"},
-	// NE (named entity — mixed alphanumeric) — Python blockType line 172.
+	// NE (named entity — mixed alphanumeric)
 	{regexp.MustCompile(`^[0-9.,+-]+[0-9A-Za-z/$￥%<>（）()' -]+$`), "NE"},
-	// Sg (single character) — Python blockType line 173.
+	// Sg (single character)
 	{regexp.MustCompile(`^.{1}$`), "Sg"},
 }
 
-// blockType classifies cell text into one of 9+1 types, matching Python's
-// TableStructureRecognizer.blockType.  Types: Dt (date), Nu (numeric),
-// Ca (categorical), En (English), NE (named entity), Sg (single char),
-// Tx (short text), Lx (long text), Nr (person name), Ot (other).
+// BlockType classifies cell text into one of 9+1 types:
+// Dt (date), Nu (numeric), Ca (categorical), En (English), NE (named entity),
+// Sg (single char), Tx (short text), Lx (long text), Nr (person name), Ot (other).
 func BlockType(text string) string {
 	t := strings.TrimSpace(text)
 	for _, p := range blockTypePatterns {
@@ -547,29 +626,26 @@ func containsCJK(s string) bool {
 	return false
 }
 
-// HeaderSetWithBlockType returns the set of rows that are header rows, matching
-// Python's construct_table header detection (table_structure_recognizer.py:336-348).
-// Python scores every row independently (no early stop) and, per column, counts
-// the cell toward the header when it has a geometric H OR (for numeric-dominant
-// tables) the cell is non-numeric; a numeric cell in a numeric-dominant table is
+// HeaderSetWithBlockType returns the set of rows that are header rows. Every
+// row is scored independently (no early stop) and, per column, counts the cell
+// toward the header when it has a geometric H OR (for numeric-dominant tables)
+// the cell is non-numeric; a numeric cell in a numeric-dominant table is
 // skipped entirely (it neither helps nor hurts).
 //
-// Go folds Python's geometric (box.H>0) and blockType signals into ONE per-cell
-// pass with that exact predicate, so a row is a header when more than half of its
-// columns (including skipped numeric ones, matching Python's h/cnt) satisfy it.
-// box.H is set by AnnotateTableBoxes against the header-labeled cells (Python
-// t_recognizer.py: gather(r".*header$")), not grid[0].
+// Geometric (box.H>0) and blockType signals are folded into ONE per-cell pass
+// with that predicate, so a row is a header when more than half of its
+// non-empty cells (h/cnt > 0.5, where cnt includes skipped numeric cells)
+// satisfy it. box.H is set by AnnotateTableBoxes against the header-labeled
+// cells (labels ending in "header"), not grid[0].
 //
-// A THIRD, additive signal is Go-only: a TSR cell whose Label contains "header"
-// (Python has no exact equivalent) also promotes a row via the same >0.5
-// row-majority. A row is a header if ANY signal flags it.
+// A third, additive signal promotes a row via the same >0.5 row-majority when
+// TSR cell Labels end with "header". A row is a header if ANY signal flags it.
 //
 // boxes may be nil (e.g. the test-only cell-grouping path); the geometric signal
 // is then skipped and only blockType + label are consulted.
 func HeaderSetWithBlockType(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]bool {
-	// Compute dominant block type across all cells (Python: max_type, derived
-	// from box btype with first-seen tie-breaking). Track first-seen order so
-	// the tie rule matches Python's Counter+max (first max wins on ties).
+	// Compute dominant block type across all cells. Track first-seen order so
+	// ties break deterministically (first maximum wins).
 	typeCounts := make(map[string]int)
 	order := []string{}
 	seen := make(map[string]bool)
@@ -599,8 +675,8 @@ func HeaderSetWithBlockType(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]b
 	// The boxes' R/C may have been assigned against the PRE-cleanup grid while
 	// `rows` here is POST-cleanup (CleanupOrphanColumns/Rows in ConstructTable
 	// removes empty rows/columns). So we re-derive (row, column) from geometry
-	// instead of trusting the stale R/C — matching Python, which keys the
-	// geometric H off the box itself and never re-indexes by a stale coordinate.
+	// instead of trusting the stale R/C, keeping geometric H keyed to the
+	// box's actual coordinates.
 	colHit := make(map[int]map[int]bool)
 	for i := range boxes {
 		b := boxes[i]
@@ -637,10 +713,9 @@ func HeaderSetWithBlockType(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]b
 
 	hdrs := make(map[int]bool)
 
-	// Signals 1+2 folded (Python: construct_table, 336-348). Numeric-dominant
-	// table: a numeric cell is skipped (continue); otherwise the cell counts when
-	// it has H OR is non-numeric. Non-numeric table: the predicate reduces to
-	// any(H) — the geometric signal alone.
+	// Signals 1+2 folded: for a numeric-dominant table, a numeric cell is
+	// skipped (continue); otherwise the cell counts when it has H OR is
+	// non-numeric. For a non-numeric table, the predicate reduces to H alone.
 	if maxType == "Nu" {
 		for ri, row := range rows {
 			cnt, h := 0, 0
@@ -654,7 +729,7 @@ func HeaderSetWithBlockType(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]b
 				if bt == "Nu" {
 					continue // numeric cell in a numeric table: ignored
 				}
-				if colHit[ri][ci] || bt != "Nu" {
+				if colHit[ri][ci] {
 					h++
 				}
 			}
@@ -680,8 +755,7 @@ func HeaderSetWithBlockType(rows [][]pdf.TSRCell, boxes []pdf.TextBox) map[int]b
 		}
 	}
 
-	// Signal 3: TSR label "header" (additive Go-only fallback; Python has no
-	// exact equivalent), with the same >0.5 row-majority.
+	// Signal 3: TSR label "header" with the same >0.5 row-majority.
 	for ri, row := range rows {
 		cnt, h := 0, 0
 		for _, cell := range row {

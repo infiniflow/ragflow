@@ -20,11 +20,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
+
+	"github.com/elastic/go-elasticsearch/v8"
 )
 
 // makeResponse builds a SearchResponse with `n` synthetic hits whose id
@@ -148,8 +153,8 @@ func TestSortValuesEqual(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := sortValuesEqual(tc.a, tc.b); got != tc.want {
-				t.Errorf("sortValuesEqual(%#v, %#v) = %v, want %v", tc.a, tc.b, got, tc.want)
+			if got := esoscommon.SortValuesEqual(tc.a, tc.b); got != tc.want {
+				t.Errorf("esoscommon.SortValuesEqual(%#v, %#v) = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
 	}
@@ -367,6 +372,27 @@ func TestSearchAfterPaginateLimitLargerThanBatchSize(t *testing.T) {
 	}
 }
 
+func TestBuildBoolQueryFromConditionUsesLegacyGraphFallback(t *testing.T) {
+	got := buildBoolQueryFromCondition(map[string]interface{}{"knowledge_graph_kwd": "entity"}, nil, false, false)
+	outer, ok := got["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing bool wrapper: %v", got)
+	}
+	filters, ok := outer["filter"].([]interface{})
+	if !ok || len(filters) != 1 {
+		t.Fatalf("graph filter = %#v, want one compatibility clause", outer["filter"])
+	}
+	encoded, err := json.Marshal(filters[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"type_kwd", "knowledge_graph_kwd"} {
+		if !strings.Contains(string(encoded), "\""+field+"\":\"entity\"") {
+			t.Errorf("graph filter %s does not match %s: %s", field, field, encoded)
+		}
+	}
+}
+
 // TestBuildBoolQueryFromConditionIDFilter is the regression for the
 // "id filter encoded as a nested array inside bool.should" bug.
 //
@@ -376,17 +402,45 @@ func TestSearchAfterPaginateLimitLargerThanBatchSize(t *testing.T) {
 // `should: [{...}, {...}]`. ES rejects the nested form as malformed.
 // This test pins down the flat shape for the list, string, and int
 // branches.
+//
+// The id restriction must also stay out of the top-level bool.should:
+// Search appends rank_feature clauses to that slot, and a top-level
+// minimum_should_match=1 then let any rank-feature-carrying document satisfy
+// the id scope. id is emitted as a mandatory filter clause whose nested bool
+// keeps the id/_id alternative, exactly as the Python reference does
+// (rag/utils/es_conn.py: scalar id -> term, list -> terms).
 func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
-	check := func(name string, cond map[string]interface{}, wantFields []string) {
+	check := func(name string, cond map[string]interface{}, wantFields []string, wantOp string) {
 		t.Helper()
 		got := buildBoolQueryFromCondition(cond, nil, false, false)
 		outer, ok := got["bool"].(map[string]interface{})
 		if !ok {
 			t.Fatalf("%s: missing bool wrapper: %v", name, got)
 		}
-		should, ok := outer["should"].([]interface{})
+		if _, exists := outer["should"]; exists {
+			t.Fatalf("%s: id leaked into the top-level should slot: %v", name, outer["should"])
+		}
+		if _, exists := outer["minimum_should_match"]; exists {
+			t.Fatalf("%s: top-level minimum_should_match would also bind rank_feature clauses", name)
+		}
+		filter, ok := outer["filter"].([]interface{})
+		if !ok || len(filter) != 1 {
+			t.Fatalf("%s: filter = %v, want the single id restriction", name, outer["filter"])
+		}
+		wrapper, ok := filter[0].(map[string]interface{})
 		if !ok {
-			t.Fatalf("%s: should is not []interface{}: %T", name, outer["should"])
+			t.Fatalf("%s: filter[0] is %T, want map[string]interface{}", name, filter[0])
+		}
+		inner, ok := wrapper["bool"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("%s: filter[0] carries no bool: %v", name, wrapper)
+		}
+		if inner["minimum_should_match"] != 1 {
+			t.Fatalf("%s: id bool minimum_should_match = %v, want 1", name, inner["minimum_should_match"])
+		}
+		should, ok := inner["should"].([]interface{})
+		if !ok {
+			t.Fatalf("%s: should is not []interface{}: %T", name, inner["should"])
 		}
 		if len(should) != len(wantFields) {
 			t.Fatalf("%s: should length = %d, want %d (raw=%v)", name, len(should), len(wantFields), should)
@@ -399,19 +453,13 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s: should[%d] is %T, want map[string]interface{} (nested array bug) — raw=%v", name, i, el, el)
 			}
-			if inner, ok := m["term"].(map[string]interface{}); ok {
-				for f := range inner {
-					seenFields[f] = true
-				}
-				continue
+			clause, ok := m[wantOp].(map[string]interface{})
+			if !ok {
+				t.Fatalf("%s: should[%d] = %v, want %q clause", name, i, m, wantOp)
 			}
-			if terms, ok := m["terms"].(map[string]interface{}); ok {
-				for f := range terms {
-					seenFields[f] = true
-				}
-				continue
+			for f := range clause {
+				seenFields[f] = true
 			}
-			t.Fatalf("%s: should[%d] missing term/terms: %v", name, i, m)
 		}
 		for _, want := range wantFields {
 			if !seenFields[want] {
@@ -422,15 +470,133 @@ func TestBuildBoolQueryFromConditionIDFilter(t *testing.T) {
 
 	check("list_value", map[string]interface{}{
 		"id": []interface{}{"a", "b", "c"},
-	}, []string{"id", "_id"})
+	}, []string{"id", "_id"}, "terms")
+
+	check("string_list_value", map[string]interface{}{
+		"id": []string{"a", "b", "c"},
+	}, []string{"id", "_id"}, "terms")
 
 	check("string_value", map[string]interface{}{
 		"id": "doc-42",
-	}, []string{"id", "_id"})
+	}, []string{"id", "_id"}, "term")
 
 	check("int_value", map[string]interface{}{
 		"id": 42,
-	}, []string{"id", "_id"})
+	}, []string{"id", "_id"}, "term")
+
+	// A typed []string must be handled too: callers built from typed helpers
+	// (e.g. list_chunks' ChunkScope) pass []string, and the generic loop below
+	// skips the "id" key — without this branch the query carries NO id filter
+	// and a scoped read silently fetches the whole document (an 11-chunk
+	// window returned 3.8MB instead of ~17KB).
+	check("string_slice_value", map[string]interface{}{
+		"id": []string{"a", "b", "c"},
+	}, []string{"id", "_id"}, "terms")
+}
+
+// TestMemoryIndexMessageIDFilterKeepsNumericTerms pins the graph arm's id read.
+// message_id is a long on the memory mapping and the arm hands over int64 ids,
+// so the terms values must stay numbers (a quoted string would not match) and
+// the field must not be renamed by the memory mapping.
+func TestMemoryIndexMessageIDFilterKeepsNumericTerms(t *testing.T) {
+	query := buildBoolQueryFromCondition(map[string]interface{}{
+		"memory_id":  []string{"mem-1"},
+		"message_id": []interface{}{int64(11), int64(12)},
+	}, nil, false, true)
+	boolQuery, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query = %#v, want a bool query", query)
+	}
+	clauses, ok := boolQuery["filter"].([]interface{})
+	if !ok {
+		t.Fatalf("filter = %#v", boolQuery["filter"])
+	}
+	found := false
+	for _, clause := range clauses {
+		terms := clause.(map[string]interface{})["terms"]
+		termsMap, ok := terms.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		values, ok := termsMap["message_id"].([]interface{})
+		if !ok {
+			continue
+		}
+		found = true
+		if len(values) != 2 {
+			t.Fatalf("message_id terms = %v", values)
+		}
+		for index, want := range []int64{11, 12} {
+			if got, ok := values[index].(int64); !ok || got != want {
+				t.Fatalf("message_id terms[%d] = %#v, want int64 %d", index, values[index], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no terms clause on message_id: %#v", clauses)
+	}
+}
+
+// TestRankFeatureDoesNotWidenChunkIDScope pins why id must be a filter clause:
+// Search appends rank_feature queries to bool.should, so an id restriction
+// living in that slot is satisfied by the rank feature alone once
+// minimum_should_match=1 is set, and a chunk-id-scoped read returns unrelated
+// chunks.
+func TestRankFeatureDoesNotWidenChunkIDScope(t *testing.T) {
+	var captured map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Error(err)
+			http.Error(w, "bad query", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{
+			"hits": map[string]interface{}{
+				"total": map[string]interface{}{"value": 0},
+				"hits":  []interface{}{},
+			},
+		}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &Engine{client: client}
+	if _, err := eng.Search(context.Background(), &types.SearchRequest{
+		IndexNames:  []string{"ragflow_t1"},
+		KbIDs:       []string{"kb1"},
+		Limit:       10,
+		Filter:      map[string]interface{}{"id": []string{"chunk-a"}},
+		RankFeature: map[string]float64{common.PAGERANK_FLD: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	query, ok := captured["query"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("captured body carries no query: %v", captured)
+	}
+	boolMap, ok := query["bool"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query carries no bool: %v", query)
+	}
+	if _, exists := boolMap["minimum_should_match"]; exists {
+		t.Fatalf("top-level minimum_should_match also binds the rank_feature clauses: %v", boolMap)
+	}
+	encoded, err := json.Marshal(boolMap["filter"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"id":["chunk-a"]`) {
+		t.Fatalf("id restriction is not a mandatory filter clause: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"minimum_should_match":1`) {
+		t.Fatalf("id filter lost the id/_id alternative: %s", encoded)
+	}
 }
 
 // paginationGRID mirrors the (page_size, top) grid from
@@ -458,7 +624,7 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 		"质量投诉": 3,
 	}
 
-	raw, ok := formatOrderedTagFeas(tagFeas)
+	raw, ok := esoscommon.FormatOrderedTagFeas(tagFeas)
 	if !ok {
 		t.Fatal("expected formatOrderedTagFeas to succeed")
 	}
@@ -466,21 +632,6 @@ func TestFormatOrderedTagFeas(t *testing.T) {
 	expectedJSON := `{"活动咨询":9,"服务投诉":6,"价格咨询":4,"正面评价":3,"质量投诉":3}`
 	if string(raw) != expectedJSON {
 		t.Fatalf("formatOrderedTagFeas output mismatch:\ngot:  %s\nwant: %s", string(raw), expectedJSON)
-	}
-
-	// Test json.Number and float rounding support
-	tagFeasWithJSONNumber := map[string]any{
-		"LowTag":  json.Number("3.2"),
-		"HighTag": json.Number("8.7"),
-		"MidTag":  float64(5.6),
-	}
-	rawNum, okNum := formatOrderedTagFeas(tagFeasWithJSONNumber)
-	if !okNum {
-		t.Fatal("expected formatOrderedTagFeas with json.Number to succeed")
-	}
-	expectedNumJSON := `{"HighTag":9,"MidTag":6,"LowTag":3}`
-	if string(rawNum) != expectedNumJSON {
-		t.Fatalf("formatOrderedTagFeas with json.Number mismatch:\ngot:  %s\nwant: %s", string(rawNum), expectedNumJSON)
 	}
 
 	// Verify that jsonIterator preserves the raw byte order inside docCopy
@@ -511,13 +662,86 @@ func TestBuildQueryStringQueryMinimumShouldMatchHalfUp(t *testing.T) {
 		{1.0, "100%"},
 	}
 	for _, tc := range tests {
-		query := buildQueryStringQuery(&types.MatchTextExpr{
+		query := esoscommon.BuildQueryStringQuery(&types.MatchTextExpr{
 			MatchingText: "hello",
 			ExtraOptions: map[string]interface{}{"minimum_should_match": tc.fraction},
-		}, 0.5, false, false)
+		}, false, false)
 		got := query["query_string"].(map[string]interface{})["minimum_should_match"].(string)
 		if got != tc.want {
 			t.Errorf("buildQueryStringQuery minimum_should_match for %g = %q, want %q", tc.fraction, got, tc.want)
 		}
 	}
+}
+
+// TestConvertESResponseMergesHitFields covers ES 9.x, where dense_vector
+// values live in the hit's `fields` projection instead of _source. Without
+// the merge, FetchChunkVectors reads no vector and citations score as zeros.
+func TestConvertESResponseMergesHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{"content_with_weight": "body"}
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec":  []interface{}{[]interface{}{0.1, 0.2, 0.3}},
+		"name_kwd": []interface{}{"guide.md"},
+	}
+
+	chunks := convertESResponse(&resp, "")
+
+	assertEqual(t, chunks[0]["q_3_vec"], []interface{}{0.1, 0.2, 0.3})
+	// A one-element scalar list keeps its list shape; only the extra
+	// array level around a vector is unwrapped.
+	assertEqual(t, chunks[0]["name_kwd"], []interface{}{"guide.md"})
+	assertEqual(t, chunks[0]["content_with_weight"], "body")
+	assertEqual(t, chunks[0]["id"], "h-0")
+}
+
+func TestConvertESResponseSourceWinsOverHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{
+		"q_3_vec": []interface{}{9.0, 8.0},
+	}
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec": []interface{}{[]interface{}{0.1, 0.2}},
+	}
+
+	chunks := convertESResponse(&resp, "")
+
+	assertEqual(t, chunks[0]["q_3_vec"], []interface{}{9.0, 8.0})
+}
+
+func TestConvertESResponseWithoutHitFieldsIsUnchanged(t *testing.T) {
+	resp := makeResponse(1, 7, 1)
+	resp.Hits.Hits[0].Source = map[string]interface{}{"content_with_weight": "body"}
+
+	chunks := convertESResponse(&resp, "")
+
+	if len(chunks) != 1 {
+		t.Fatalf("len(chunks) = %d, want 1", len(chunks))
+	}
+	assertEqual(t, chunks[0]["content_with_weight"], "body")
+	assertEqual(t, chunks[0]["_id"], "h-7")
+	assertEqual(t, chunks[0]["id"], "h-7")
+	assertEqual(t, chunks[0]["_score"], float64(0))
+	if _, ok := chunks[0]["fields"]; ok {
+		t.Fatalf("chunk gained a fields key: %#v", chunks[0])
+	}
+}
+
+// TestSearchAfterPaginateMergesHitFields keeps the deep-pagination path in
+// sync with convertESResponse: it has its own hit conversion, so a vector
+// search past the result window must not silently drop the vector either.
+func TestSearchAfterPaginateMergesHitFields(t *testing.T) {
+	resp := makeResponse(1, 0, 1)
+	resp.Hits.Hits[0].Fields = map[string]interface{}{
+		"q_3_vec": []interface{}{[]interface{}{0.5, 0.25}},
+	}
+	m := &mockFetcher{scripted: []SearchResponse{resp}, scriptedTotal: 1}
+
+	got, _, err := searchAfterPaginate(t.Context(), map[string]interface{}{}, 0, 1, m.fetch)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len(hits) = %d, want 1", len(got))
+	}
+	assertEqual(t, got[0]["q_3_vec"], []interface{}{0.5, 0.25})
 }

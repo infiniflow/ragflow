@@ -16,14 +16,29 @@
 
 package config
 
-import "github.com/spf13/viper"
+import (
+	"fmt"
+	"os"
+	"ragflow/internal/common"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cast"
+	"github.com/spf13/viper"
+)
 
 type SyncerConfig struct {
-	MaxConcurrentSyncs int `mapstructure:"max_concurrent_syncs"`
+	Host               string `mapstructure:"host"`
+	Port               int    `mapstructure:"port"`
+	MaxConcurrentSyncs int    `mapstructure:"max_concurrent_syncs"`
 }
 
 func (c *Config) ParseSyncerConfig(v *viper.Viper) error {
-	// Default Syncer config
+	// Default Syncer config. The packaged desktop app runs without a
+	// service_conf.yaml on some hosts, so the endpoint defaults must mirror
+	// conf/service_conf.yaml instead of remaining 0 (which disables it).
+	c.syncer.Host = "0.0.0.0"
+	c.syncer.Port = 9384
 	c.syncer.MaxConcurrentSyncs = 5
 
 	if !v.IsSet("file_syncer") {
@@ -38,9 +53,47 @@ func (c *Config) ParseSyncerConfig(v *viper.Viper) error {
 		c.syncer.MaxConcurrentSyncs = sub.GetInt("max_concurrent_syncs")
 	}
 
+	if sub.IsSet("host") {
+		c.syncer.Host = sub.GetString("host")
+	}
+
+	if sub.IsSet("port") {
+		port, err := cast.ToIntE(sub.Get("port"))
+		if err != nil {
+			return fmt.Errorf("syncer.port: %w", err)
+		}
+		c.syncer.Port = port
+	}
+
 	return nil
 }
 
 func (c *Config) GetSyncerConfig() *SyncerConfig {
 	return &c.syncer
+}
+
+func (c *Config) GetIngestorHost() (string, int, error) {
+	host := c.syncer.Host
+	port := c.syncer.Port
+	if v := strings.TrimSpace(os.Getenv(common.EnvFileSyncerHost)); v != "" {
+		host = v
+	}
+	if v := strings.TrimSpace(os.Getenv(common.EnvFileSyncerPort)); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return "", 0, fmt.Errorf("invalid syncer.port (%s) %q: %w",
+				common.EnvFileSyncerPort, v, err)
+		}
+		port = n
+	}
+	if port != 0 && (port < MinPort || port > MaxPort) {
+		return "", 0, fmt.Errorf("syncer.port %d out of range [0, %d] (0 disables the endpoint)",
+			port, MaxPort)
+	}
+
+	if port == 0 {
+		return "", 0, fmt.Errorf("syncer port is disabled (0)")
+	}
+
+	return host, port, nil
 }

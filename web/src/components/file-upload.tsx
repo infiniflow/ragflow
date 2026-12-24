@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 // https://www.diceui.com/docs/components/file-upload
 
 'use client';
@@ -14,6 +30,10 @@ import {
   FileVideoIcon,
 } from 'lucide-react';
 import * as React from 'react';
+
+import { Images } from '@/constants/common';
+import { getExtension } from '@/utils/document-util';
+import SvgIcon, { hasSvgIcon } from './svg-icon';
 
 const ROOT_NAME = 'FileUpload';
 const DROPZONE_NAME = 'FileUploadDropzone';
@@ -33,7 +53,7 @@ function useLazyRef<T>(fn: () => T) {
     ref.current = fn();
   }
 
-  return ref as React.RefObject<T>;
+  return ref as React.MutableRefObject<T>;
 }
 
 type Direction = 'ltr' | 'rtl';
@@ -1052,6 +1072,15 @@ function getFileIcon(file: File) {
     return <FileCodeIcon />;
   }
 
+  // A bundled file-type icon is more specific than the generic category icons
+  // below (and is what the rest of the app renders), so resolve it first. This
+  // is also what gives CAD files (.dwg/.dxf/.dxfb) a proper icon instead of a
+  // broken/blank one.
+  const iconName = `file-icon/${extension}`;
+  if (hasSvgIcon(iconName)) {
+    return <SvgIcon name={iconName} width={24} />;
+  }
+
   if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(extension)) {
     return <FileArchiveIcon />;
   }
@@ -1081,7 +1110,11 @@ function FileUploadItemPreview(props: FileUploadItemPreviewProps) {
     (file: File) => {
       if (render) return render(file);
 
-      if (itemContext.fileState?.file.type.startsWith('image/')) {
+      // Match raster extensions instead of the `image/` MIME prefix: CAD files
+      // arrive as `image/vnd.dwg` / `image/vnd.dxf` and cannot be decoded by
+      // <img>, so they must fall through to the file-type icon.
+      const extension = getExtension(file.name);
+      if (Images.includes(extension) || ['svg', 'avif'].includes(extension)) {
         let url = context.urlCache.get(file);
         if (!url) {
           url = URL.createObjectURL(file);
@@ -1095,7 +1128,7 @@ function FileUploadItemPreview(props: FileUploadItemPreviewProps) {
 
       return getFileIcon(file);
     },
-    [render, itemContext.fileState?.file.type, context.urlCache],
+    [render, context.urlCache],
   );
 
   if (!itemContext.fileState) return null;
@@ -1160,7 +1193,7 @@ function FileUploadItemMetadata(props: FileUploadItemMetadataProps) {
           <span
             id={itemContext.sizeId}
             className={cn(
-              'truncate text-muted-foreground text-xs',
+              'truncate text-text-secondary text-xs',
               size === 'sm' && 'text-[11px] leading-snug',
             )}
           >

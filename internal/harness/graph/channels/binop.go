@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package channels
 
 import (
@@ -6,6 +22,7 @@ import (
 
 	"ragflow/internal/harness/graph/constants"
 	"ragflow/internal/harness/graph/errors"
+	"ragflow/internal/harness/graph/types"
 )
 
 // BinaryOperator is a function that combines two values into one.
@@ -93,6 +110,16 @@ func isOverwrite(value interface{}) (bool, interface{}) {
 		return false, nil
 	}
 
+	switch ow := value.(type) {
+	case *types.Overwrite:
+		if ow == nil {
+			return false, nil
+		}
+		return true, ow.Value
+	case types.Overwrite:
+		return true, ow.Value
+	}
+
 	// Check for Overwrite type
 	type overwriter interface {
 		GetValue() interface{}
@@ -119,29 +146,32 @@ func (c *BinaryOperatorAggregate) Update(values []interface{}) (bool, error) {
 		return false, nil
 	}
 
+	var overwriteValue interface{}
+	seenOverwrite := false
+	for _, value := range values {
+		if isOver, v := isOverwrite(value); isOver {
+			if seenOverwrite {
+				return false, &errors.InvalidUpdateError{
+					Message: "Can receive only one Overwrite value per super-step.",
+				}
+			}
+			overwriteValue = v
+			seenOverwrite = true
+		}
+	}
+	if seenOverwrite {
+		c.value = overwriteValue
+		return true, nil
+	}
+
 	// Initialize with first value if empty
 	if IsMissing(c.value) {
 		c.value = values[0]
 		values = values[1:]
 	}
 
-	seenOverwrite := false
 	for _, value := range values {
-		isOver, overwriteValue := isOverwrite(value)
-		if isOver {
-			if seenOverwrite {
-				return false, &errors.InvalidUpdateError{
-					Message: "Can receive only one Overwrite value per super-step.",
-				}
-			}
-			c.value = overwriteValue
-			seenOverwrite = true
-			continue
-		}
-
-		if !seenOverwrite {
-			c.value = c.operator(c.value, value)
-		}
+		c.value = c.operator(c.value, value)
 	}
 
 	return true, nil

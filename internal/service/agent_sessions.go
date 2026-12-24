@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -21,15 +23,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"ragflow/internal/utility"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"ragflow/internal/agent/component"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
 
 const (
@@ -39,17 +41,20 @@ const (
 
 // ListAgentSessionsRequest are the parameters for ListAgentSessions.
 type ListAgentSessionsRequest struct {
-	SessionID  string
-	UserID     string
-	Page       int
-	PageSize   int
-	Keywords   string
-	FromDate   string
-	ToDate     string
-	OrderBy    string
-	Desc       bool
-	ExpUserID  string
-	IncludeDSL bool
+	SessionID        string
+	UserID           string
+	Page             int
+	PageSize         int
+	Keywords         string
+	FromDate         string
+	ToDate           string
+	OrderBy          string
+	Desc             bool
+	ExpUserID        string
+	IncludeDSL       bool
+	NoHistory        bool
+	IncludeReference bool
+	IncludePrompt    bool
 }
 
 // ListAgentSessionsResponse is the response body for ListAgentSessions.
@@ -72,27 +77,15 @@ type DeleteAgentSessionsResponse struct {
 
 // CheckCanvasAccess returns true when the user is the canvas owner or
 // holds team-level permission for the owner's tenant.
-func (s *AgentService) CheckCanvasAccess(ctx context.Context, userID, canvasID string) (bool, error) {
-	canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, canvasID)
-	if err != nil {
-		return false, err
+func (s *AgentService) CheckCanvasAccess(ctx context.Context, canvasID string) (bool, error) {
+	err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}, permission.OperationRead)
+	if errors.Is(err, permission.ErrResourceNotFound) {
+		return false, dao.ErrUserCanvasNotFound
 	}
-	if canvas.UserID == userID {
-		return true, nil
-	}
-	if canvas.Permission != string(entity.TenantPermissionTeam) {
+	if errors.Is(err, permission.ErrPermissionDenied) {
 		return false, nil
 	}
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
-	if err != nil {
-		return false, err
-	}
-	for _, tid := range tenantIDs {
-		if canvas.UserID == tid {
-			return true, nil
-		}
-	}
-	return false, nil
+	return err == nil, err
 }
 
 func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
@@ -100,7 +93,7 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 		return nil, nil
 	}
 
-	// Try flexible ISO 8601 / RFC3339 parsing first (PR #16483).
+	// Try flexible ISO 8601 / RFC3339 parsing first.
 	if strings.Contains(value, "T") {
 		parsed, err := common.ParseISO8601(value)
 		if err != nil {
@@ -127,90 +120,29 @@ func parseAgentSessionDate(value string, isEnd bool) (*time.Time, error) {
 
 func normalizeAgentSession(session *entity.API4Conversation, includeDSL bool) map[string]interface{} {
 	messages := parseAgentSessionMessages(session.Message)
-	references := parseAgentSessionReferences(session.Reference)
-
-	for _, message := range messages {
-		delete(message, "prompt")
-	}
-
-	if len(references) > 0 {
-		assistantMessages := make([]map[string]interface{}, 0)
-		for i, message := range messages {
-			role, _ := message["role"].(string)
-			if i != 0 && role != "user" {
-				assistantMessages = append(assistantMessages, message)
-			}
-		}
-
-		for i := 0; i < len(assistantMessages) && i < len(references); i++ {
-			rawChunks, _ := references[i]["chunks"].([]interface{})
-			assistantMessages[i]["reference"] = normalizeAgentReferenceChunks(rawChunks)
-		}
-	}
 
 	result := map[string]interface{}{
-		"id":            session.ID,
-		"name":          session.Name,
-		"agent_id":      session.DialogID,
-		"user_id":       session.UserID,
-		"exp_user_id":   session.ExpUserID,
-		"message":       messages,
-		"tokens":        session.Tokens,
-		"source":        session.Source,
-		"duration":      session.Duration,
-		"round":         session.Round,
-		"thumb_up":      session.ThumbUp,
-		"errors":        session.Errors,
-		"version_title": session.VersionTitle,
-		"create_time":   session.CreateTime,
-		"create_date":   session.CreateDate,
-		"update_time":   session.UpdateTime,
-		"update_date":   session.UpdateDate,
+		"agent_version_id": session.AgentVersionID,
+		"id":               session.ID,
+		"name":             session.Name,
+		"agent_id":         session.DialogID,
+		"user_id":          session.UserID,
+		"exp_user_id":      session.ExpUserID,
+		"message":          messages,
+		"tokens":           session.Tokens,
+		"source":           session.Source,
+		"duration":         session.Duration,
+		"round":            session.Round,
+		"thumb_up":         session.ThumbUp,
+		"errors":           session.Errors,
+		"version_title":    session.VersionTitle,
+		"create_time":      session.CreateTime,
+		"create_date":      session.CreateDate,
+		"update_time":      session.UpdateTime,
+		"update_date":      session.UpdateDate,
 	}
 	if includeDSL {
 		result["dsl"] = session.DSL
-	}
-	return result
-}
-
-func parseAgentSessionReferences(raw json.RawMessage) []map[string]interface{} {
-	if len(raw) == 0 {
-		return []map[string]interface{}{}
-	}
-
-	var references []map[string]interface{}
-	if err := json.Unmarshal(raw, &references); err == nil {
-		for i, reference := range references {
-			references[i] = normalizeAgentReferenceEntry(reference)
-		}
-		return references
-	}
-
-	var referenceMap map[string]interface{}
-	if err := json.Unmarshal(raw, &referenceMap); err != nil {
-		return []map[string]interface{}{}
-	}
-	if _, ok := referenceMap["chunks"]; ok {
-		return []map[string]interface{}{normalizeAgentReferenceEntry(referenceMap)}
-	}
-
-	keys := make([]string, 0, len(referenceMap))
-	for key := range referenceMap {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		left, _ := strconv.Atoi(keys[i])
-		right, _ := strconv.Atoi(keys[j])
-		return left < right
-	})
-
-	result := make([]map[string]interface{}, 0, len(keys))
-	for _, key := range keys {
-		reference, ok := referenceMap[key].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		result = append(result, normalizeAgentReferenceEntry(reference))
 	}
 	return result
 }
@@ -222,6 +154,12 @@ func parseAgentSessionMessages(raw json.RawMessage) []map[string]interface{} {
 	var messages []map[string]interface{}
 	if err := json.Unmarshal(raw, &messages); err != nil {
 		return []map[string]interface{}{}
+	}
+	for _, message := range messages {
+		if reference, ok := message["reference"].(map[string]interface{}); ok {
+			chunks, _ := reference["chunks"].([]interface{})
+			reference["chunks"] = normalizeAgentReferenceChunks(chunks)
+		}
 	}
 	return messages
 }
@@ -265,15 +203,26 @@ func normalizeAgentReferenceChunks(chunks []interface{}) []map[string]interface{
 		if !ok {
 			continue
 		}
-		result = append(result, map[string]interface{}{
-			"id":            firstNonNil(chunk["chunk_id"], chunk["id"]),
+		id := chunk["id"]
+		if id == nil || id == "" {
+			id = chunk["chunk_id"]
+		}
+		formatted := map[string]interface{}{
+			"id":            id,
 			"content":       firstNonNil(chunk["content_with_weight"], chunk["content"]),
 			"document_id":   firstNonNil(chunk["doc_id"], chunk["document_id"]),
 			"document_name": firstNonNil(chunk["docnm_kwd"], chunk["document_name"]),
 			"dataset_id":    firstNonNil(chunk["kb_id"], chunk["dataset_id"]),
 			"image_id":      firstNonNil(chunk["image_id"], chunk["img_id"]),
 			"positions":     firstNonNil(chunk["positions"], chunk["position_int"]),
-		})
+		}
+		if chunkID := chunk["chunk_id"]; chunkID != nil {
+			formatted["chunk_id"] = chunkID
+		}
+		if refs := entity.DecodeChunkImageRefs(chunk); len(refs) > 0 {
+			formatted[entity.ChunkImageRefsKey] = refs
+		}
+		result = append(result, formatted)
 	}
 	return result
 }
@@ -310,12 +259,12 @@ func checkDuplicateSessionIDs(ids []string) ([]string, []string) {
 }
 
 // ListAgentSessions returns paginated agent sessions visible to the caller.
-func (s *AgentService) ListAgentSessions(ctx context.Context, userID, _ string, agentID string, req ListAgentSessionsRequest) (*ListAgentSessionsResponse, common.ErrorCode, error) {
+func (s *AgentService) ListAgentSessions(ctx context.Context, agentID string, req ListAgentSessionsRequest) (*ListAgentSessionsResponse, common.ErrorCode, error) {
 	if agentID == "" {
 		return nil, common.CodeArgumentError, errors.New("agent_id is required")
 	}
 
-	ok, err := s.CheckCanvasAccess(ctx, userID, agentID)
+	ok, err := s.CheckCanvasAccess(ctx, agentID)
 	if err != nil {
 		// The Python agent API folds "canvas does not exist" into
 		// the same 103 access envelope as a permission mismatch
@@ -330,15 +279,25 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, userID, _ string, 
 	if !ok {
 		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResourcePermission(ctx, permission.ResourceRef{
+		Kind: permission.ResourceKindCanvas,
+		ID:   agentID,
+	}, permission.ResourcePermissionWrite); err != nil {
+		if errors.Is(err, permission.ErrPermissionDenied) {
+			req.ExpUserID = permission.UserIDFromContext(ctx)
+		} else {
+			return nil, common.CodeServerError, fmt.Errorf("failed to check access to other users' agent sessions: %w", err)
+		}
+	}
 
 	sessionDAO := dao.NewChatSessionDAO()
 
 	if req.ExpUserID != "" {
-		rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID)
+		total, rows, err := sessionDAO.ListAgentSessionNames(ctx, dao.DB, agentID, req.ExpUserID, req.Page, req.PageSize)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
-		return &ListAgentSessionsResponse{Data: rows, Total: int64(len(rows))}, common.CodeSuccess, nil
+		return &ListAgentSessionsResponse{Data: rows, Total: total}, common.CodeSuccess, nil
 	}
 
 	fromDate, err := parseAgentSessionDate(req.FromDate, false)
@@ -351,36 +310,43 @@ func (s *AgentService) ListAgentSessions(ctx context.Context, userID, _ string, 
 	}
 
 	total, sessions, err := sessionDAO.ListAgentSessions(ctx, dao.DB, dao.ListAgentSessionsParams{
-		AgentID:    agentID,
-		Page:       req.Page,
-		PageSize:   req.PageSize,
-		OrderBy:    req.OrderBy,
-		Desc:       req.Desc,
-		SessionID:  req.SessionID,
-		UserID:     req.UserID,
-		IncludeDSL: req.IncludeDSL,
-		Keywords:   req.Keywords,
-		FromDate:   fromDate,
-		ToDate:     toDate,
-		ExpUserID:  req.ExpUserID,
+		AgentID:        agentID,
+		Page:           req.Page,
+		PageSize:       req.PageSize,
+		OrderBy:        req.OrderBy,
+		Desc:           req.Desc,
+		SessionID:      req.SessionID,
+		UserID:         req.UserID,
+		NoHistory:      req.NoHistory,
+		HistoryOptions: sessionHistoryOptions(entity.ConversationHistoryOptions{IncludeReference: req.IncludeReference, IncludePrompt: req.IncludePrompt}),
+		Keywords:       req.Keywords,
+		FromDate:       fromDate,
+		ToDate:         toDate,
+		ExpUserID:      req.ExpUserID,
 	})
 	if err != nil {
+		return nil, common.CodeServerError, err
+	}
+	if err := s.loadAgentSessionVersions(ctx, agentID, sessions, req.IncludeDSL); err != nil {
 		return nil, common.CodeServerError, err
 	}
 
 	data := make([]map[string]interface{}, 0, len(sessions))
 	for _, session := range sessions {
 		data = append(data, normalizeAgentSession(session, req.IncludeDSL))
+		if req.NoHistory {
+			delete(data[len(data)-1], "message")
+		}
 	}
 	return &ListAgentSessionsResponse{Data: data, Total: total}, common.CodeSuccess, nil
 }
 
 // GetAgentSession fetches a single conversation belonging to agentID.
-func (s *AgentService) GetAgentSession(ctx context.Context, userID, agentID, sessionID string) (*entity.API4Conversation, common.ErrorCode, error) {
+func (s *AgentService) GetAgentSession(ctx context.Context, agentID, sessionID string, includeDSL bool, options ...entity.ConversationHistoryOptions) (*entity.API4Conversation, common.ErrorCode, error) {
 	if sessionID == "" {
 		return nil, common.CodeArgumentError, fmt.Errorf("session_id is required")
 	}
-	ok, err := s.CheckCanvasAccess(ctx, userID, agentID)
+	ok, err := s.CheckCanvasAccess(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, dao.ErrUserCanvasNotFound) {
 			return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
@@ -391,32 +357,60 @@ func (s *AgentService) GetAgentSession(ctx context.Context, userID, agentID, ses
 		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 	}
 
-	data, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, sessionID, agentID)
+	data, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, sessionID, agentID, sessionHistoryOptions(options...))
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to fetch session: %w", err)
 	}
 	if data == nil {
 		return nil, common.CodeNotFound, fmt.Errorf("agent session not found")
 	}
+	if data.UserID != permission.UserIDFromContext(ctx) {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckResourcePermission(ctx, permission.ResourceRef{
+			Kind: permission.ResourceKindCanvas,
+			ID:   agentID,
+		}, permission.ResourcePermissionWrite); err != nil {
+			if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) || errors.Is(err, permission.ErrMembershipNotFound) {
+				return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
+			}
+			return nil, common.CodeServerError, fmt.Errorf("failed to check access to another user's agent session: %w", err)
+		}
+	}
+	if err := s.loadAgentSessionVersions(ctx, agentID, []*entity.API4Conversation{data}, includeDSL); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	data.Message, err = json.Marshal(parseAgentSessionMessages(data.Message))
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("format session messages: %w", err)
+	}
 	return data, common.CodeSuccess, nil
 }
 
 // DeleteAgentSessionItem removes one conversation if it belongs to agentID.
-func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, userID, agentID, sessionID string) (bool, common.ErrorCode, error) {
+func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, agentID, sessionID string) (bool, common.ErrorCode, error) {
 	if sessionID == "" {
 		return false, common.CodeArgumentError, errors.New("session_id is required")
 	}
-	ok, err := s.CheckCanvasAccess(ctx, userID, agentID)
+	userID, canDeleteAll, err := checkAgentSessionDeleteAccess(ctx, agentID)
 	if err != nil {
-		if errors.Is(err, dao.ErrUserCanvasNotFound) {
-			return false, common.CodeOperatingError, errors.New("agent not found or no permission")
+		if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
+			return false, common.CodeOperatingError, errors.New("agent not found or no permission to delete sessions")
 		}
-		return false, common.CodeServerError, fmt.Errorf("failed to check agent permission: %w", err)
-	}
-	if !ok {
-		return false, common.CodeOperatingError, errors.New("agent not found or no permission")
+		return false, common.CodeServerError, fmt.Errorf("failed to check agent session deletion permission: %w", err)
 	}
 
+	conv, cerr := s.api4ConversationDAO.GetMetadataBySessionID(ctx, dao.DB, sessionID, agentID)
+	if cerr != nil {
+		return false, common.CodeServerError, cerr
+	}
+	if conv == nil {
+		return false, common.CodeSuccess, nil
+	}
+	if !canDeleteAll && conv.UserID != userID {
+		return false, common.CodeOperatingError, errors.New("you can only delete your own sessions")
+	}
+	if conv.IsEmbedWeb() {
+		return false, common.CodeForbidden, errEmbedWebSessionReadOnly
+	}
 	row, err := s.api4ConversationDAO.DeleteBySessionIDAndAgentID(ctx, dao.DB, sessionID, agentID)
 	if err != nil {
 		return false, common.CodeServerError, err
@@ -427,32 +421,36 @@ func (s *AgentService) DeleteAgentSessionItem(ctx context.Context, userID, agent
 	return true, common.CodeSuccess, nil
 }
 
-// DeleteAgentSessions removes multiple conversations owned by agentID.
-// When ids is empty and deleteAll is true, every session under agentID is
-// removed.
-func (s *AgentService) DeleteAgentSessions(ctx context.Context, userID, agentID string, ids []string, deleteAll bool) (*DeleteAgentSessionsResult, common.ErrorCode, error) {
+// DeleteAgentSessions removes selected conversations the caller may delete.
+// When ids is empty and deleteAll is true, it removes all visible sessions.
+func (s *AgentService) DeleteAgentSessions(ctx context.Context, agentID string, ids []string, deleteAll bool) (*DeleteAgentSessionsResult, common.ErrorCode, error) {
 	if agentID == "" {
 		return nil, common.CodeArgumentError, errors.New("agent_id is required")
 	}
-
-	// Owner-only by design: batch session deletion is destructive and must
-	// not be available to team members even when the canvas has team
-	// permission. CheckCanvasAccess (used elsewhere) would also allow team
-	// access, which is too permissive for this operation.
-	canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, agentID)
-	if err != nil || canvas == nil || canvas.UserID != userID {
-		return nil, common.CodeDataError, fmt.Errorf("you don't own the agent %s", agentID)
+	userID, canDeleteAll, err := checkAgentSessionDeleteAccess(ctx, agentID)
+	if err != nil {
+		if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
+			return nil, common.CodeDataError, fmt.Errorf("you don't have permission to delete sessions for agent %s", agentID)
+		}
+		return nil, common.CodeServerError, fmt.Errorf("check agent session deletion permission: %w", err)
 	}
 
+	deletingAll := len(ids) == 0 && deleteAll
 	if len(ids) == 0 {
 		if !deleteAll {
 			return &DeleteAgentSessionsResult{}, common.CodeSuccess, nil
 		}
 
-		ids, err = s.api4ConversationDAO.ListIDsByAgentID(ctx, dao.DB, agentID)
+		var listedIDs []string
+		if canDeleteAll {
+			listedIDs, err = s.api4ConversationDAO.ListIDsByAgentID(ctx, dao.DB, agentID)
+		} else {
+			listedIDs, err = s.api4ConversationDAO.ListIDsByAgentIDAndUserID(ctx, dao.DB, agentID, userID)
+		}
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
+		ids = listedIDs
 		if len(ids) == 0 {
 			return &DeleteAgentSessionsResult{}, common.CodeSuccess, nil
 		}
@@ -469,12 +467,22 @@ func (s *AgentService) DeleteAgentSessions(ctx context.Context, userID, agentID 
 			continue
 		}
 
-		conv, err := s.api4ConversationDAO.GetBySessionID(ctx, dao.DB, sessionID, agentID)
+		conv, err := s.api4ConversationDAO.GetMetadataBySessionID(ctx, dao.DB, sessionID, agentID)
 		if err != nil {
 			return nil, common.CodeServerError, err
 		}
 		if conv == nil {
 			errorsList = append(errorsList, fmt.Sprintf("The agent doesn't own the session %s", sessionID))
+			continue
+		}
+		if !canDeleteAll && conv.UserID != userID {
+			errorsList = append(errorsList, fmt.Sprintf("You can only delete your own session %s", sessionID))
+			continue
+		}
+		if conv.IsEmbedWeb() {
+			if !deletingAll {
+				errorsList = append(errorsList, fmt.Sprintf("%s: %s", errEmbedWebSessionReadOnly, sessionID))
+			}
 			continue
 		}
 
@@ -511,23 +519,16 @@ func (s *AgentService) DeleteAgentSessions(ctx context.Context, userID, agentID 
 }
 
 // ListAgentTags list agent tags
-func (s *AgentService) ListAgentTags(ctx context.Context, userID, canvasCategory string) ([]AgentTagCount, common.ErrorCode, error) {
-	tenantIDs, err := s.userTenantDAO.GetTenantIDsByUserID(ctx, dao.DB, userID)
+func (s *AgentService) ListAgentTags(ctx context.Context, canvasCategory string) ([]AgentTagCount, common.ErrorCode, error) {
+	canvasScope, err := permission.NewDatabaseChecker(dao.DB).QueryScope(ctx, permission.ScopeQuery{
+		Kind:      permission.ResourceKindCanvas,
+		Operation: permission.OperationRead,
+	})
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
-
-	ownerSet := make(map[string]struct{}, len(tenantIDs)+1)
-	ownerSet[userID] = struct{}{}
-	for _, id := range tenantIDs {
-		ownerSet[id] = struct{}{}
-	}
-	ownerIDs := make([]string, 0, len(ownerSet))
-	for id := range ownerSet {
-		ownerIDs = append(ownerIDs, id)
-	}
-
-	counts, err := s.canvasDAO.ListTags(ctx, dao.DB, ownerIDs, userID, canvasCategory)
+	query := canvasScope.Apply(dao.DB.Model(&entity.UserCanvas{}))
+	counts, err := s.canvasDAO.ListTagsByQuery(ctx, query, canvasCategory)
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -591,7 +592,7 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 	normalized := make([]string, 0, len(cleaned))
 	used := 0
 	for _, tag := range cleaned {
-		tag = utility.TruncateRunes(tag, agentTagMaxLen)
+		tag = common.TruncateRunes(tag, agentTagMaxLen)
 		key := strings.ToLower(tag)
 		if _, ok := seen[key]; ok {
 			continue
@@ -613,18 +614,13 @@ func normalizeAgentTags(rawTags interface{}) (string, error) {
 }
 
 // UpdateAgentTags normalises tags and persists them on a single canvas.
-func (s *AgentService) UpdateAgentTags(ctx context.Context, userID, canvasID string, tags interface{}) (bool, common.ErrorCode, error) {
-	ok, err := s.CheckCanvasAccess(ctx, userID, canvasID)
-	if err != nil {
-		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+func (s *AgentService) UpdateAgentTags(ctx context.Context, canvasID string, tags interface{}) (bool, common.ErrorCode, error) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID}, permission.OperationUpdate); err != nil {
+		if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
 			return false, common.CodeOperatingError, errors.New("agent not found or no permission")
 		}
 		return false, common.CodeServerError, fmt.Errorf("failed to check agent permission: %w", err)
 	}
-	if !ok {
-		return false, common.CodeOperatingError, errors.New("agent not found or no permission")
-	}
-
 	normalized, nErr := normalizeAgentTags(tags)
 	if nErr != nil {
 		return false, common.CodeBadRequest, nErr
@@ -642,41 +638,78 @@ func (s *AgentService) UpdateAgentTags(ctx context.Context, userID, canvasID str
 	return true, common.CodeSuccess, nil
 }
 
+func (s *AgentService) getAgentSessionVersion(ctx context.Context, agentID, versionID string) (*entity.UserCanvasVersion, error) {
+	version, err := s.versionDAO.GetByID(ctx, dao.DB, versionID)
+	if err != nil {
+		return nil, err
+	}
+	if version.UserCanvasID != agentID {
+		return nil, dao.ErrUserCanvasVersionNotFound
+	}
+	return version, nil
+}
+
+func (s *AgentService) loadAgentSessionVersions(ctx context.Context, agentID string, sessions []*entity.API4Conversation, includeDSL bool) error {
+	versionsByID := make(map[string]entity.UserCanvasVersion)
+	var ids []string
+	var draftSessions []*entity.API4Conversation
+	for _, session := range sessions {
+		if session.AgentVersionID == nil {
+			if includeDSL {
+				draftSessions = append(draftSessions, session)
+			}
+			continue
+		}
+		id := *session.AgentVersionID
+		if _, exists := versionsByID[id]; !exists {
+			ids = append(ids, id)
+			versionsByID[id] = entity.UserCanvasVersion{}
+		}
+	}
+	if len(draftSessions) > 0 {
+		canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, agentID)
+		if err != nil {
+			return fmt.Errorf("load agent session draft: %w", err)
+		}
+		for _, session := range draftSessions {
+			session.DSL = canvas.DSL
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	versions, err := s.versionDAO.ListSessionVersions(ctx, dao.DB, agentID, ids, includeDSL)
+	if err != nil {
+		return fmt.Errorf("load agent session versions: %w", err)
+	}
+	if len(versions) != len(ids) {
+		return dao.ErrUserCanvasVersionNotFound
+	}
+	for _, version := range versions {
+		versionsByID[version.ID] = version
+	}
+	for _, session := range sessions {
+		if session.AgentVersionID != nil {
+			version := versionsByID[*session.AgentVersionID]
+			session.DSL = version.DSL
+			session.VersionTitle = version.Title
+		}
+	}
+	return nil
+}
+
 // CreateAgentSessionRequest is the wire shape for POST
 // /api/v1/agents/:agent_id/sessions.
 type CreateAgentSessionRequest struct {
-	UserID   string
-	AgentID  string
-	Name     string
-	Source   string
-	DSL      json.RawMessage
-	Messages json.RawMessage
+	AgentID        string
+	Name           string
+	Source         string
+	DSL            json.RawMessage
+	Messages       json.RawMessage
+	AgentVersionID *string
 }
 
-// CreateAgentSession inserts a fresh conversation row tied to the
-// given agent canvas. The Phase 5 stub intentionally does NOT run
-// Canvas(dsl).reset() (Eino runtime is still unimplemented in the Go
-// port); instead it stores a minimal but well-shaped row so that
-// subsequent ListAgentSessions / GetAgentSession / chat-completion
-// stubs can return a stable id and the integration suite can verify
-// the creation + read + delete cycle without depending on a real LLM
-// run. When Eino lands, the function will gain a pre-run prologue
-// pass that calls Canvas.Reset() and stores the assistant message.
-//
-// Required columns (per the API4Conversation entity, see
-// internal/entity/api_token.go:37-52):
-//   - id          : 32-hex uuid, matches Python uuid.uuid4().hex
-//   - dialog_id   : agent canvas id
-//   - user_id     : caller's id
-//   - message     : JSON array (default []); GET path normalizes it
-//   - reference   : JSON object (default {}) so GET-side parsing
-//     does not crash on .chunks
-//   - dsl         : JSON map; copied from user_canvas.dsl if the
-//     caller did not pass one
-//   - create_time : unix-millis
-//   - update_time : unix-millis
-//   - create_date : local-time.Truncate(time.Second)
-//   - update_date : local-time.Truncate(time.Second)
+// CreateAgentSession uses the current draft unless the caller pins a saved version.
 func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentSessionRequest) (*entity.API4Conversation, common.ErrorCode, error) {
 	if req == nil {
 		return nil, common.CodeArgumentError, errors.New("create agent session: nil request")
@@ -684,69 +717,93 @@ func (s *AgentService) CreateAgentSession(ctx context.Context, req *CreateAgentS
 	if req.AgentID == "" {
 		return nil, common.CodeArgumentError, errors.New("create agent session: agent_id is required")
 	}
-	if req.UserID == "" {
-		return nil, common.CodeArgumentError, errors.New("create agent session: user_id is required")
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
 
-	ok, err := s.CheckCanvasAccess(ctx, req.UserID, req.AgentID)
-	if err != nil {
-		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: req.AgentID}, permission.OperationRun); err != nil {
+		if errors.Is(err, permission.ErrResourceNotFound) || errors.Is(err, permission.ErrPermissionDenied) {
 			return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
 		}
 		return nil, common.CodeServerError, fmt.Errorf("check canvas access: %w", err)
 	}
-	if !ok {
-		return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
+	canvas, err := s.canvasDAO.GetByID(ctx, dao.DB, req.AgentID)
+	if err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
+			return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
+		}
+		return nil, common.CodeServerError, fmt.Errorf("load canvas dsl: %w", err)
 	}
-
 	messages := req.Messages
 	if len(messages) == 0 {
 		messages = json.RawMessage(`[]`)
 	}
-	reference := json.RawMessage(`{}`)
 
-	var dsl entity.JSONMap
+	dsl := canvas.DSL
 	if len(req.DSL) > 0 {
-		_ = json.Unmarshal(req.DSL, &dsl)
-	}
-	if len(dsl) == 0 {
-		canvas, gErr := s.canvasDAO.GetByID(ctx, dao.DB, req.AgentID)
-		if gErr != nil {
-			if errors.Is(gErr, dao.ErrUserCanvasNotFound) {
-				return nil, common.CodeOperatingError, errors.New("agent not found or no permission")
-			}
-			return nil, common.CodeServerError, fmt.Errorf("load canvas dsl: %w", gErr)
+		var supplied entity.JSONMap
+		if err := json.Unmarshal(req.DSL, &supplied); err != nil || len(supplied) > 0 {
+			return nil, common.CodeArgumentError, errors.New("use agent_version_id to select a saved workflow")
 		}
-		dsl = canvas.DSL
+	}
+	var version *entity.UserCanvasVersion
+	if req.AgentVersionID != nil {
+		version, err = s.getAgentSessionVersion(ctx, req.AgentID, *req.AgentVersionID)
+		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+			return nil, common.CodeNotFound, err
+		}
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf("load agent session version: %w", err)
+		}
+		dsl = version.DSL
+	}
+	if err := validateAgentChatModels(ctx, canvas.EffectiveTenantID(), dsl); err != nil {
+		if errors.Is(err, ErrAgentStorageError) {
+			return nil, common.CodeServerError, err
+		}
+		return nil, common.CodeDataError, err
+	}
+	if err := component.ValidateDynamicEntries(dsl); err != nil {
+		return nil, common.CodeDataError, err
 	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = "session"
 	}
+	if err := common.ValidateNameRunes(name, common.NameLimit255); err != nil {
+		return nil, common.CodeDataError, err
+	}
 	var namePtr = &name
-	var sourcePtr *string
-	if req.Source != "" {
-		sourcePtr = &req.Source
+	source := strings.TrimSpace(req.Source)
+	if source == "" || source == string(entity.AgentSessionSourceChatChannel) || source == string(entity.AgentSessionSourceEmbedWeb) {
+		source = string(entity.AgentSessionSourceAgent)
 	}
 
-	id := utility.GenerateUUID()
+	id := common.GenerateUUID()
 
 	// CreateTime / UpdateTime / CreateDate / UpdateDate are filled in
 	// by entity.BaseModel.BeforeCreate when the DAO Create() call runs,
 	// so we do not set them explicitly here.
 	row := &entity.API4Conversation{
-		ID:        id,
-		Name:      namePtr,
-		DialogID:  req.AgentID,
-		UserID:    req.UserID,
-		ExpUserID: &req.UserID,
-		Message:   messages,
-		Reference: reference,
-		Source:    sourcePtr,
-		DSL:       dsl,
+		ID:             id,
+		Name:           namePtr,
+		DialogID:       req.AgentID,
+		UserID:         userID,
+		ExpUserID:      &userID,
+		Message:        messages,
+		Source:         &source,
+		DSL:            dsl,
+		AgentVersionID: req.AgentVersionID,
+	}
+	if version != nil {
+		row.VersionTitle = version.Title
 	}
 	if err := s.api4ConversationDAO.Create(ctx, dao.DB, row); err != nil {
+		if errors.Is(err, dao.ErrUserCanvasVersionNotFound) {
+			return nil, common.CodeNotFound, err
+		}
 		return nil, common.CodeServerError, fmt.Errorf("create agent session: %w", err)
 	}
 	return row, common.CodeSuccess, nil

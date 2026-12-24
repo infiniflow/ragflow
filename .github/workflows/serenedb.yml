@@ -64,23 +64,6 @@ jobs:
             sleep 5
           done
 
-      - name: Build native tokenizer library
-        run: |
-          set -euo pipefail
-          BUILDER_CONTAINER=serenedb_build_${GITHUB_RUN_ID}_$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
-          cleanup_builder() {
-            docker rm -f -v "${BUILDER_CONTAINER}" >/dev/null 2>&1 || true
-          }
-          trap cleanup_builder EXIT
-          docker run --privileged -d --name "${BUILDER_CONTAINER}" \
-            -v "${PWD}:/ragflow" \
-            -v "${PWD}/internal/binding/cpp/resource:/usr/share/infinity/resource" \
-            infiniflow/infinity_builder:ubuntu22_clang20
-          docker exec "${BUILDER_CONTAINER}" bash -c 'git config --global safe.directory "*" && cd /ragflow && ./build.sh --cpp'
-          # The builder runs as root; hand the emitted artifacts back to the runner
-          # user so the workspace stays cleanable on the next checkout/cleanup.
-          docker exec "${BUILDER_CONTAINER}" chown -R "$(id -u):$(id -g)" /ragflow/internal/binding/cpp
-
       - name: Run Go integration tests against SereneDB
         run: |
           set -euo pipefail

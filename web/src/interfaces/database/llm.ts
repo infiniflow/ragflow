@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export interface IThirdOAIModel {
   available: boolean;
   create_date: string;
@@ -46,40 +62,51 @@ export interface IAvailableProvider {
   model_types: string[];
   url: { default?: string; [key: string]: string | undefined };
   has_instance: boolean;
+  /**
+   * Display-only example endpoint from the provider catalog
+   * (`conf/models/*.json`). Rendered as the endpoint input's placeholder;
+   * never used to build requests nor to pre-fill the form.
+   */
+  url_hint?: string;
 }
 
 export interface IProviderInstance {
-  /**
-   * Usually a plain key string, but the showProviderInstance endpoint
-   * may return an object `{ api_key, ...nested }` for providers that
-   * bundle extra credentials (see the nested fields below).
-   */
-  api_key: string | Record<string, any>;
   id: string;
   instance_name: string;
   provider_id: string;
   region: string;
   status: string;
+  /** Whether the current user owns this model instance. */
+  is_owner?: boolean;
+  /** Owner of this instance, returned by the instance list endpoint. */
+  user_id?: string;
+  nickname?: string;
+  operator_permission?: number;
+  /** Whether the server has a credential configured for this instance. */
+  api_key_configured?: boolean;
+  /** Safe provider configuration values; secret values are never returned. */
+  api_key_config?: Record<string, any>;
+  /** Names of configured credential fields, without their values. */
+  credential_status?: Record<string, boolean>;
+  /** Masked credential previews; actual credential values are never returned. */
+  credential_masks?: Record<string, string>;
   /**
    * Optional: only returned by the showProviderInstance endpoint. Used
    * to pre-fill the base_url form field when opening a saved
    * instance.
    */
   base_url?: string;
-  /**
-   * Provider-specific credentials that may be returned either at the top
-   * level or nested inside `api_key`:
-   *   - group_id       → MiniMax
-   *   - api_version    → Azure OpenAI
-   *   - provider_order → OpenRouter
-   */
+  /** Safe provider-specific settings returned separately from secrets. */
   group_id?: string;
   api_version?: string;
   provider_order?: string;
 }
 export interface IAddedModel {
   model_id: string;
+  status?: string;
+  instance_status?: string;
   model_type: string[];
+  features?: string[] | null;
   name: string;
   provider_id: string;
   provider_name: string;
@@ -87,6 +114,8 @@ export interface IAddedModel {
   instance_name: string;
   tenant_id?: string;
   tenant_name?: string;
+  user_id?: string;
+  nickname?: string;
 }
 
 export interface IInstanceModel {
@@ -125,4 +154,12 @@ export interface IDefaultModel {
   model_name: string;
   model_provider: string;
   model_type: string;
+  tenant_id?: string;
 }
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * `IProviderInstance` now types the `user_id` / `nickname` owner fields the
+ * instance list endpoint already returns, so the instance cards can show the
+ * owner of shared instances. Preserve this when merging from upstream.
+ */

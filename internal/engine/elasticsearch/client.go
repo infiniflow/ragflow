@@ -21,14 +21,18 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
 	"time"
 
+	"github.com/cenkalti/backoff/v5"
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 )
@@ -42,34 +46,37 @@ type Engine struct {
 // NewEngine creates an Elasticsearch engine
 func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engine, error) {
 	// Create ES client
-	client, err := elasticsearch.NewClient(elasticsearch.Config{
+	clientConfig := elasticsearch.Config{
 		Addresses: []string{esConfig.Hosts},
 		Username:  esConfig.Username,
 		Password:  esConfig.Password,
 		Transport: &http.Transport{
-			MaxIdleConnsPerHost:   10,
+			MaxIdleConns:          1000,
+			MaxIdleConnsPerHost:   300,
+			MaxConnsPerHost:       500,
+			IdleConnTimeout:       60 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
 			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+			ForceAttemptHTTP2:     true,
 		},
-	})
+	}
+	client, err := elasticsearch.NewClient(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Elasticsearch client: %w", err)
 	}
 
-	// Check connection
+	// The startup probe owns its backoff; preserve SDK retries for runtime requests.
+	clientConfig.DisableRetry = true
+	probe, err := elasticsearch.NewClient(clientConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create Elasticsearch readiness client: %w", err)
+	}
+	if err := waitForElasticsearch(ctx, probe); err != nil {
+		return nil, err
+	}
+
 	newCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-
-	req := esapi.InfoRequest{}
-	res, err := req.Do(newCtx, client)
-	if err != nil {
-		return nil, fmt.Errorf("failed to ping Elasticsearch: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.IsError() {
-		return nil, fmt.Errorf("elasticsearch returned error: %s", res.Status())
-	}
 
 	engine := &Engine{
 		client: client,
@@ -85,8 +92,53 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 	if err = engine.CreateIndexTemplate(newCtx, "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", 2); err != nil {
 		return nil, fmt.Errorf("failed to create doc_meta index template: %w", err)
 	}
+	engine.EnsureMetadataFieldMappings(newCtx)
 
 	return engine, nil
+}
+
+// waitForElasticsearch retries only the read-only readiness request, not index setup.
+func waitForElasticsearch(ctx context.Context, client *elasticsearch.Client) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+
+	delay := backoff.NewExponentialBackOff()
+	delay.MaxInterval = 5 * time.Second
+	var lastErr error
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
+		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		res, err := (esapi.InfoRequest{}).Do(attemptCtx, client)
+		if err != nil {
+			lastErr = fmt.Errorf("failed to ping Elasticsearch: %w", err)
+			var networkErr net.Error
+			if errors.As(err, &networkErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return struct{}{}, lastErr
+			}
+			return struct{}{}, backoff.Permanent(lastErr)
+		}
+		defer res.Body.Close()
+		if !res.IsError() {
+			return struct{}{}, nil
+		}
+		lastErr = fmt.Errorf("elasticsearch returned error: %s", res.Status())
+		switch res.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return struct{}{}, lastErr
+		default:
+			return struct{}{}, backoff.Permanent(lastErr)
+		}
+	}, backoff.WithBackOff(delay), backoff.WithMaxElapsedTime(2*time.Minute),
+		backoff.WithNotify(func(_ error, wait time.Duration) {
+			common.Warn(fmt.Sprintf("Elasticsearch is not ready; retrying in %s", wait.Round(time.Millisecond)))
+		}))
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("Elasticsearch readiness failed: %w (last error: %v)", ctx.Err(), lastErr)
+		}
+		return fmt.Errorf("Elasticsearch readiness failed: %w", err)
+	}
+	return nil
 }
 
 // GetType returns the engine type

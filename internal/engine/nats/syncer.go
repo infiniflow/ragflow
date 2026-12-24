@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package nats
@@ -68,12 +68,34 @@ func (n *NatsEngine) initSyncerStreamLocked() error {
 		Retention:  jetstream.WorkQueuePolicy,
 		Storage:    jetstream.FileStorage,
 		Discard:    jetstream.DiscardNew,
-		MaxMsgs:    1024 * 128,
-		MaxBytes:   1024 * 1024 * 64,
+		MaxMsgs:    1024 * 1024,
+		MaxBytes:   1024 * 1024 * 1024,
 		Duplicates: 10 * time.Minute,
 	})
 	if err != nil {
-		return fmt.Errorf("syncer: create stream: %w", err)
+		if !isStreamExistsErr(err) {
+			return fmt.Errorf("syncer: create stream: %w", err)
+		}
+		stream, err = n.jetStream.Stream(ctx, syncerStreamName)
+		if err != nil {
+			return fmt.Errorf("syncer: get existing stream: %w", err)
+		}
+		// Reconcile an existing stream created under older settings with the
+		// current config (DiscardNew + larger MaxMsgs/MaxBytes). CreateStream
+		// never touches an already-existing stream, so UpdateStream is required.
+		stream, err = n.jetStream.UpdateStream(ctx, jetstream.StreamConfig{
+			Name:       syncerStreamName,
+			Subjects:   []string{syncerSubjectPattern},
+			Retention:  jetstream.WorkQueuePolicy,
+			Storage:    jetstream.FileStorage,
+			Discard:    jetstream.DiscardNew,
+			MaxMsgs:    1024 * 1024,
+			MaxBytes:   1024 * 1024 * 1024,
+			Duplicates: 10 * time.Minute,
+		})
+		if err != nil {
+			return fmt.Errorf("syncer: update existing stream: %w", err)
+		}
 	}
 	n.syncerStream = stream
 	return nil

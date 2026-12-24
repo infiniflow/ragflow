@@ -7,6 +7,12 @@
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package tool implements minimal implementations of the Trino DSN
 // helpers referenced by exesql_trino_test.go. The real
@@ -23,8 +29,7 @@
 //     (matches what trino-go-client v0.333.0 expects).
 //
 //   - splitTrinoCatalogSchema(db string) (cat, sch string)
-//     Splits a `<db>` argument into a Trino `(catalog, schema)` pair.
-//     Python `exesql.py:167-176` five quirks are honoured:
+//     Splits a `<db>` argument into a Trino `(catalog, schema)` pair:
 //     1. empty password over TLS is preferred (do not embed it)
 //     2. TRINO_USE_TLS=1 flips the scheme to https
 //     3. default port is 8080 when zero
@@ -33,8 +38,7 @@
 //     catalog separator, remainder (if any) is the schema
 //
 // These implementations are intentionally minimal — they satisfy
-// the test contract (splitTrinoCatalogSchema, DSN prefix) without
-// claiming feature parity with the Python side. The "happy path"
+// the test contract (splitTrinoCatalogSchema, DSN prefix). The "happy path"
 // DSN shape test (TestExeSQL_TrinoDSN_HappyPath_BasicShape) uses
 // these to validate the wiring; richer provider-specific behaviour
 // (auth plugins, custom certs, …) is out of scope.
@@ -56,8 +60,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 	if db == "" {
 		return "", ""
 	}
-	// Honour both `.` and `/` as catalog separators (Python
-	// exesql.py:175-176 supports both). The first occurrence wins.
+	// Honour both `.` and `/` as catalog separators; the first occurrence wins.
 	for _, sep := range []string{".", "/"} {
 		if i := strings.Index(db, sep); i >= 0 {
 			return db[:i], db[i+1:]
@@ -66,9 +69,7 @@ func splitTrinoCatalogSchema(db string) (catalog, schema string) {
 	return db, "default"
 }
 
-// trinoDSN builds a Trino DSN from the project's exesql connection
-// params. Honours the Python-side quirks documented in
-// design doc §10.1 + gap analysis §11.4.1 row 5c.
+// trinoDSN builds a Trino DSN from the project's exesql connection params.
 func trinoDSN(p exesqlConnParams) string {
 	scheme := "http"
 	if common.GetEnv(common.EnvTrinoUseTls) != "" {

@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — DataOperations (T3, plan §2.11.3 row 16).
+// Package component — DataOperations.
 //
 // DataOperations applies one of seven dict/list transforms to a list
 // of dicts pulled from the canvas state. It is pure: no state writes;
@@ -23,18 +23,14 @@
 // Operations:
 //   - select_keys     : keep only the listed keys per dict
 //   - literal_eval    : walk input_objects; try to parse JSON-like
-//     string leaves (the Go port uses json.Unmarshal
-//     as a stand-in for Python's ast.literal_eval —
-//     tuples/sets are NOT supported, matching the
-//     JSON-shaped LLM output the canvas typically
-//     consumes).
+//     string leaves with json.Unmarshal (tuples/sets are NOT
+//     supported, matching the JSON-shaped LLM output the canvas
+//     typically consumes).
 //   - combine         : merge all input dicts into one
 //   - filter_values   : keep dicts matching all rules
 //   - append_or_update: apply updates [{key, value}] per dict
 //   - remove_keys     : drop the listed keys per dict
 //   - rename_keys     : rename per [{old_key, new_key}] per dict
-//
-// Mirrors agent/component/data_operations.py.
 package component
 
 import (
@@ -166,6 +162,9 @@ type DataOperationsComponent struct {
 // NewDataOperationsComponent constructs a DataOperations from the
 // DSL param map.
 func NewDataOperationsComponent(params map[string]any) (Component, error) {
+	if err := validateDataOperationsParams(componentNameDataOperations, params, false); err != nil {
+		return nil, runtime.NewUserFacingError(err.Error())
+	}
 	p := &dataOperationsParam{}
 	if err := p.Update(params); err != nil {
 		return nil, fmt.Errorf("DataOperations: param update: %w", err)
@@ -185,7 +184,7 @@ func (d *DataOperationsComponent) Name() string { return d.name }
 // Invoke loads input_objects from the configured query refs, then
 // dispatches to the operation-specific helper.
 func (d *DataOperationsComponent) Invoke(ctx context.Context, db *gorm.DB, _ map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("DataOperations: %w", err)
 	}
@@ -397,7 +396,7 @@ func (d *DataOperationsComponent) opCombine(items []map[string]any) map[string]a
 				}
 			default:
 				if vl, ok := v.([]any); ok {
-					out[k] = []any{ex, vl}
+					out[k] = append([]any{ex}, vl...)
 				} else {
 					out[k] = []any{ex, v}
 				}
@@ -444,7 +443,7 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 	target := normValue(rule["value"])
 	// Try to resolve {{...}} in target via state.
 	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
-		if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
+		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
 			target = resolved
 		}
 	}

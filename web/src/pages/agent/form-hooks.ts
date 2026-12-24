@@ -1,42 +1,30 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useTranslate } from '@/hooks/common-hooks';
-import { useCallback, useMemo } from 'react';
-import { Operator, RestrictedUpstreamMap } from './constant';
-import useGraphStore from './store';
+import { useMemo } from 'react';
 
-export const useBuildFormSelectOptions = (
-  operatorName: Operator,
-  selfId?: string, // exclude the current node
-) => {
-  const nodes = useGraphStore((state) => state.nodes);
-
-  const buildCategorizeToOptions = useCallback(
-    (toList: string[]) => {
-      const excludedNodes: Operator[] = [
-        Operator.Note,
-        ...(RestrictedUpstreamMap[operatorName] ?? []),
-      ];
-      return nodes
-        .filter(
-          (x) =>
-            excludedNodes.every((y) => y !== x.data.label) &&
-            x.id !== selfId &&
-            !toList.some((y) => y === x.id), // filter out selected values ​​in other to fields from the current drop-down box options
-        )
-        .map((x) => ({ label: x.data.name, value: x.id }));
-    },
-    [nodes, operatorName, selfId],
-  );
-
-  return buildCategorizeToOptions;
-};
-
+/** Builds Google Scholar sort options with API-supported values and translated labels. */
 export const useBuildSortOptions = () => {
   const { t } = useTranslate('flow');
 
   const options = useMemo(() => {
-    return ['data', 'relevance'].map((x) => ({
+    return ['date', 'relevance'].map((x) => ({
       value: x,
-      label: t(x),
+      label: x === 'date' ? t(x, { defaultValue: 'Date' }) : t(x),
     }));
   }, [t]);
   return options;

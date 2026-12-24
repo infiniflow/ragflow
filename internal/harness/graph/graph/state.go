@@ -1,8 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package graph provides graph building capabilities for LangGraph Go.
 package graph
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -185,12 +202,8 @@ var reducers = map[string]types.ReducerFunc{
 		if currentMap, ok := current.(map[string]interface{}); ok {
 			if updateMap, ok := update.(map[string]interface{}); ok {
 				result := make(map[string]interface{}, len(currentMap)+len(updateMap))
-				for k, v := range currentMap {
-					result[k] = v
-				}
-				for k, v := range updateMap {
-					result[k] = v
-				}
+				maps.Copy(result, currentMap)
+				maps.Copy(result, updateMap)
 				return result
 			}
 		}

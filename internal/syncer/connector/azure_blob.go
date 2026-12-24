@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"ragflow/internal/common"
+	"ragflow/internal/utility"
 	"sort"
 	"strings"
 	"time"
@@ -30,8 +32,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
-
-	"ragflow/internal/utility"
 )
 
 const (
@@ -42,9 +42,9 @@ const (
 )
 
 // azureAssertURLSafe is the SSRF guard used for caller-supplied endpoint URLs.
-// It is an indirection over utility.AssertURLSafe so unit tests can substitute
+// It is an indirection over common.AssertURLSafe so unit tests can substitute
 // a stub without touching the shared global guard.
-var azureAssertURLSafe = utility.AssertURLSafe
+var azureAssertURLSafe = common.AssertURLSafe
 
 // azureBlobTextExtensions mirrors the extension set used by the OneDrive
 // family of file sources in the blob connector.
@@ -101,8 +101,7 @@ type AzureBlobStorageConnector struct {
 	validateContainer func(ctx context.Context) error
 }
 
-// NewAzureBlobStorageConnector creates an Azure Blob connector from
-// Python-compatible config.
+// NewAzureBlobStorageConnector creates an Azure Blob connector from connector config.
 func NewAzureBlobStorageConnector(config map[string]any) (*AzureBlobStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), azureBlobDefaultBatchSize)
@@ -408,12 +407,12 @@ func (c *AzureBlobStorageConnector) sourceDocument(name string, object azureBlob
 		return SourceDocument{}, false
 	}
 	fetch := azureBlobFetchReference{Name: name}
-	fetchKey, _ := json.Marshal(fetch)
+	fetchKey := utility.MustJSON(fetch)
 	return SourceDocument{
 		SourceID:           name,
 		SemanticIdentifier: name,
 		Extension:          azureBlobExtension(name),
-		FetchRef:           &FetchReference{Key: string(fetchKey), SizeHint: object.Size},
+		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: object.Size},
 		UpdatedAt:          object.LastModified,
 		SizeBytes:          object.Size,
 		Metadata: map[string]any{
@@ -631,9 +630,8 @@ func azureBlobETag(rawETag string) string {
 	return strings.Trim(strings.TrimSpace(rawETag), `"`)
 }
 
+// truncateAzureBlobMessage caps msg by runes: a byte cut can split a
+// multi-byte character.
 func truncateAzureBlobMessage(msg string) string {
-	if len(msg) > azureBlobErrorMessageLimit {
-		return msg[:azureBlobErrorMessageLimit]
-	}
-	return msg
+	return common.TruncateRunes(msg, azureBlobErrorMessageLimit)
 }

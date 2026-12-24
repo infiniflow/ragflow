@@ -20,15 +20,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	einotool "github.com/cloudwego/eino/components/tool"
+	"gorm.io/gorm"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/agent/runtime"
@@ -125,6 +130,20 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 		inputKey  string
 	}{
 		{
+			name:      "AnySearchExtract",
+			toolName:  "AnySearchExtract",
+			params:    map[string]any{"api_key": "stored-key", "url": "", "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "url",
+		},
+		{
+			name:      "AnySearchSearch",
+			toolName:  "AnySearchSearch",
+			params:    map[string]any{"api_key": "stored-key", "top_n": float64(3), "zone": "intl", "language": "en", "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "ArXiv",
 			toolName:  "ArXiv",
 			params:    map[string]any{"top_n": float64(3), "sort_by": "relevance", "outputs": map[string]any{"json": map[string]any{}}},
@@ -139,9 +158,23 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "query",
 		},
 		{
+			name:      "Datacircle",
+			toolName:  "Datacircle",
+			params:    map[string]any{"api": "Employee email", "sort": "price", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "KeenableSearch",
 			toolName:  "KeenableSearch",
 			params:    map[string]any{"api_key": "stored-key", "mode": "realtime", "top_n": float64(3), "outputs": map[string]any{"json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "SofyaSearch",
+			toolName:  "SofyaSearch",
+			params:    map[string]any{"api_key": "stored-key", "search_depth": "snippets", "top_n": float64(3), "outputs": map[string]any{"json": map[string]any{}}},
 			outputKey: "json",
 			inputKey:  "query",
 		},
@@ -208,6 +241,69 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "query",
 		},
 		{
+			name:      "ExaSearch",
+			toolName:  "ExaSearch",
+			params:    map[string]any{"api_key": "stored-key", "search_type": "lite", "include_domains": []any{"ragflow.io", "github.com"}, "exclude_domains": []any{}, "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "GainflowSearch",
+			toolName:  "GainflowSearch",
+			params:    map[string]any{"api_key": "stored-key", "freshness": "week", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "OctenSearch",
+			toolName:  "OctenSearch",
+			params:    map[string]any{"api_key": "stored-key", "time_range": "week", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "PerplexitySearch",
+			toolName:  "PerplexitySearch",
+			params:    map[string]any{"api_key": "stored-key", "search_type": "fast", "search_recency_filter": "week", "search_domain_filter": "ragflow.io, docs.perplexity.ai", "country": "us", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "Search1APICrawl",
+			toolName:  "Search1APICrawl",
+			params:    map[string]any{"api_key": "stored-key", "url": "{begin@url}", "outputs": map[string]any{"json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "url",
+		},
+		{
+			name:      "Search1APISearch",
+			toolName:  "Search1APISearch",
+			params:    map[string]any{"api_key": "stored-key", "channel": "news", "search_service": "reuters", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "SearchApiSearch",
+			toolName:  "SearchApiSearch",
+			params:    map[string]any{"api_key": "stored-key", "time_period": "last_week", "country": "us", "language": "en", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "SpecStreamExtract",
+			toolName:  "SpecStreamExtract",
+			params:    map[string]any{"api_key": "stored-key", "url": "{begin@url}", "outputs": map[string]any{"json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "url",
+		},
+		{
+			name:      "SpecStreamSearch",
+			toolName:  "SpecStreamSearch",
+			params:    map[string]any{"api_key": "stored-key", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "SearXNG",
 			toolName:  "SearXNG",
 			params:    map[string]any{"top_n": "10", "searxng_url": "https://searx.example.com", "outputs": map[string]any{"json": map[string]any{}}},
@@ -236,6 +332,13 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "stock_code",
 		},
 		{
+			name:      "YouComSearch",
+			toolName:  "YouComSearch",
+			params:    map[string]any{"api_key": "stored-key", "freshness": "week", "top_n": float64(3), "outputs": map[string]any{"json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
 			name:      "TavilyExtract",
 			toolName:  "TavilyExtract",
 			params:    map[string]any{"api_key": "stored-key", "extract_depth": "advanced", "format": "text", "outputs": map[string]any{"json": map[string]any{}}},
@@ -246,6 +349,13 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			name:      "TavilySearch",
 			toolName:  "TavilySearch",
 			params:    map[string]any{"api_key": "stored-key", "search_depth": "advanced", "max_results": float64(3), "outputs": map[string]any{"json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "query",
+		},
+		{
+			name:      "TinyFishSearch",
+			toolName:  "TinyFishSearch",
+			params:    map[string]any{"api_key": "stored-key", "domain_type": "news", "location": "US", "language": "en", "top_n": float64(3), "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
 			outputKey: "json",
 			inputKey:  "query",
 		},
@@ -290,7 +400,7 @@ func TestToolBackedComponentWenCaiInvoke(t *testing.T) {
 }
 
 func TestToolBackedComponentRegisteredBuildWorkflow(t *testing.T) {
-	for _, componentName := range []string{"ArXiv", "BGPT", "DuckDuckGo", "Email", "Google", "GoogleScholar", "KeenableSearch", "PubMed", "QueritContents", "QueritSearch", "SearXNG", "WenCai", "TavilyExtract", "TavilySearch", "Wikipedia", "YahooFinance"} {
+	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
 		t.Run(componentName, func(t *testing.T) {
 			c := &canvas.Canvas{
 				Components: map[string]canvas.CanvasComponent{
@@ -437,10 +547,432 @@ func TestToolBackedComponentGitHubIntegration(t *testing.T) {
 	}
 }
 
+func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		writer.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(body), `"tag":"x.y"`) {
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"code":-1,"message":"Invalid tag: x.y.","request_id":"00000000000000000000000000000015"}`))
+			return
+		}
+		_, _ = writer.Write([]byte(`{"code":0,"request_id":"0000000000000000000000000000000d","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	helper := agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	anySearch := agenttool.NewAnySearchToolWith(helper, "")
+	component := &ToolBackedComponent{name: "AnySearchSearch", tool: anySearch, spec: anySearch.ComponentSpec()}
+
+	state := runtime.NewCanvasState("run-anysearch", "task-anysearch")
+	out, err := component.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{
+		"queries": []any{map[string]any{"query": "good"}, map[string]any{"query": "bad", "tag": "x.y"}},
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if failure, exists := out["_ERROR"]; exists {
+		t.Fatalf("partial failure set _ERROR %q, which would drop the successful query's references", failure)
+	}
+	records, _ := out["json"].([]any)
+	if len(records) != 2 {
+		t.Fatalf("json output = %#v, want both per-query records", out["json"])
+	}
+	if failed, _ := records[1].(map[string]any); !strings.Contains(failed["_ERROR"].(string), "Invalid tag: x.y.") || failed["request_id"] != "00000000000000000000000000000015" {
+		t.Fatalf("failed record = %#v, want its own vendor error and request id", records[1])
+	}
+	rendered, _ := out["formalized_content"].(string)
+	if !strings.Contains(rendered, "RAG engine") || !strings.Contains(rendered, "Error: anysearch: HTTP 400") {
+		t.Fatalf("formalized_content = %q", rendered)
+	}
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 1 || chunks[0]["document_name"] != "RAGFlow" {
+		t.Fatalf("recorded references = %#v, want the successful query's hit", chunks)
+	}
+
+	allFailed := runtime.NewCanvasState("run-anysearch-failed", "task-anysearch-failed")
+	out, err = component.Invoke(runtime.WithState(t.Context(), allFailed), nil, map[string]any{
+		"queries": []any{map[string]any{"query": "a", "tag": "x.y"}, map[string]any{"query": "b", "tag": "x.y"}},
+	})
+	if err != nil {
+		t.Fatalf("Invoke(all failed): %v", err)
+	}
+	if failure, _ := out["_ERROR"].(string); failure == "" {
+		t.Fatalf("all queries failed but outputs = %#v", out)
+	}
+	if len(allFailed.GetRetrievalChunks()) != 0 {
+		t.Fatalf("error path recorded references: %#v", allFailed.GetRetrievalChunks())
+	}
+}
+
+// TestToolBackedComponentAnySearchRealCanvasRun compiles and runs a real
+// Begin -> AnySearchSearch workflow. It proves that a standalone tool node
+// receives the workflow query through the canvas runtime, and that its results
+// and references land in the run state.
+func TestToolBackedComponentAnySearchRealCanvasRun(t *testing.T) {
+	type searchRequest struct {
+		Query  string `json:"query"`
+		Format string `json:"format"`
+	}
+	var requests atomic.Int32
+	var gotRequest atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		var sent searchRequest
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+			t.Errorf("decode AnySearch request: %v", err)
+			http.Error(writer, "invalid request", http.StatusBadRequest)
+			return
+		}
+		gotRequest.Store(sent)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"code":0,"request_id":"00000000000000000000000000000016","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	helper := agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	anySearch := agenttool.NewAnySearchToolWith(helper, "")
+	factory := func(name string, params map[string]any) (runtime.Component, error) {
+		if name == "AnySearchSearch" {
+			return &ToolBackedComponent{name: name, tool: anySearch, spec: anySearch.ComponentSpec()}, nil
+		}
+		return New(name, params)
+	}
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin_0": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"search_0"},
+			},
+			"search_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "AnySearchSearch", Params: map[string]any{
+					"query":   "{sys.query}",
+					"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
+				}},
+				Upstream: []string{"begin_0"},
+			},
+		},
+		Path: []string{"begin_0", "search_0"},
+	}
+
+	state := runtime.NewCanvasState("run-anysearch-canvas", "task-anysearch-canvas")
+	ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), state)
+	compiled, err := canvas.Compile(ctx, c)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if _, err = compiled.Workflow.Invoke(ctx, map[string]any{"query": "canvas nonce query", "format": "markdown"}); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("%d upstream requests, want exactly 1", n)
+	}
+	if sent, _ := gotRequest.Load().(searchRequest); sent != (searchRequest{Query: "canvas nonce query", Format: "markdown"}) {
+		t.Fatalf("the tool node sent %#v, want the workflow query and Markdown format", sent)
+	}
+	records, err := state.GetVar("search_0@json")
+	if err != nil {
+		t.Fatalf("search_0@json: %v", err)
+	}
+	if list, ok := records.([]any); !ok || len(list) != 1 {
+		t.Fatalf("search_0@json = %#v, want one per-query record", records)
+	}
+	if chunks := state.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["document_name"] != "RAGFlow" {
+		t.Fatalf("recorded references = %#v", chunks)
+	}
+}
+
+// TestToolBackedComponentAnySearchKeepsEveryReferenceOfALargeBatch guards the
+// run state's per-id dedupe: 5 queries of 10 distinct results must all survive.
+func TestToolBackedComponentAnySearchKeepsEveryReferenceOfALargeBatch(t *testing.T) {
+	var records []any
+	for q := 0; q < 5; q++ {
+		var results []any
+		for r := 0; r < 10; r++ {
+			results = append(results, map[string]any{
+				"title":   fmt.Sprintf("Result %d-%d", q, r),
+				"url":     fmt.Sprintf("https://example.com/%d/%d", q, r),
+				"content": fmt.Sprintf("distinct page text number %d-%d", q, r),
+			})
+		}
+		records = append(records, map[string]any{"index": float64(q), "query": fmt.Sprintf("q%d", q), "results": results})
+	}
+	envelope := map[string]any{"queries": records}
+	anySearch := agenttool.NewAnySearchTool()
+
+	chunks, docAggs := anySearch.BuildReferences(t.Context(), envelope)
+	if len(chunks) != 50 || len(docAggs) != 50 {
+		t.Fatalf("built %d chunks / %d docs, want 50 / 50", len(chunks), len(docAggs))
+	}
+	state := runtime.NewCanvasState("run-anysearch-ids", "task-anysearch-ids")
+	state.SetRetrievalReferences(chunks, docAggs)
+	if got := len(state.GetRetrievalChunks()); got != 50 {
+		t.Fatalf("the run state kept %d of 50 references: ids collide and the state dedupes on id", got)
+	}
+	ids := map[string]bool{}
+	for _, chunk := range chunks {
+		id, _ := chunk["id"].(string)
+		if id == "" || ids[id] {
+			t.Fatalf("chunk id %q is empty or repeated", id)
+		}
+		ids[id] = true
+	}
+}
+
+// TestToolBackedComponentAnySearchKeepsReferencesWhoseOldHashesCollided uses two
+// results that an 8-digit hash bucket maps to the same id (44273655): the run
+// state dedupes on id, so with that bucket the second reference was dropped.
+func TestToolBackedComponentAnySearchKeepsReferencesWhoseOldHashesCollided(t *testing.T) {
+	envelope := map[string]any{"queries": []any{map[string]any{"index": float64(0), "query": "q", "results": []any{
+		map[string]any{"title": "First", "url": "https://example.com/page", "content": "collision probe 9995"},
+		map[string]any{"title": "Second", "url": "https://example.com/page", "content": "collision probe 27050"},
+	}}}}
+
+	chunks, docAggs := agenttool.NewAnySearchTool().BuildReferences(t.Context(), envelope)
+	if len(chunks) != 2 || len(docAggs) != 2 {
+		t.Fatalf("built %d chunks / %d docs, want 2 / 2", len(chunks), len(docAggs))
+	}
+	if chunks[0]["id"] == chunks[1]["id"] {
+		t.Fatalf("distinct results share the id %v", chunks[0]["id"])
+	}
+	state := runtime.NewCanvasState("run-anysearch-collision", "task-anysearch-collision")
+	state.SetRetrievalReferences(chunks, docAggs)
+	if got := len(state.GetRetrievalChunks()); got != 2 {
+		t.Fatalf("the run state kept %d of 2 references", got)
+	}
+}
+
+// anySearchExtractFixture is a fake AnySearch /v1/extract endpoint that records
+// how often it was called and which url it was asked for.
+type anySearchExtractFixture struct {
+	requests atomic.Int32
+	lastURL  atomic.Value
+	helper   *agenttool.HTTPHelper
+}
+
+func newAnySearchExtractFixture(t *testing.T) *anySearchExtractFixture {
+	t.Helper()
+	fixture := &anySearchExtractFixture{}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		fixture.requests.Add(1)
+		body, _ := io.ReadAll(request.Body)
+		var sent struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(body, &sent)
+		fixture.lastURL.Store(sent.URL)
+		writer.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(sent.URL, "/bad"):
+			writer.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = writer.Write([]byte(`{"code":-1,"message":"Unable to extract content from the URL.","request_id":"00000000000000000000000000000008","error_code":"extract_failed"}`))
+		case strings.HasSuffix(sent.URL, "/long"):
+			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "00000000000000000000000000000017", "data": map[string]any{
+				"url": sent.URL, "title": "Long page", "content": "partial text\n\n...(content truncated)",
+			}})
+			_, _ = writer.Write(page)
+		default:
+			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "0000000000000000000000000000000d", "data": map[string]any{
+				"url": sent.URL, "title": "Example Domain", "content": "This domain is for use in documentation examples.",
+			}})
+			_, _ = writer.Write(page)
+		}
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	fixture.helper = agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	return fixture
+}
+
+func (f *anySearchExtractFixture) sentURL() string {
+	sent, _ := f.lastURL.Load().(string)
+	return sent
+}
+
+func TestToolBackedComponentAnySearchExtractPartialAndErrors(t *testing.T) {
+	fixture := newAnySearchExtractFixture(t)
+	extract := agenttool.NewAnySearchExtractToolWith(fixture.helper, "")
+	component := &ToolBackedComponent{name: "AnySearchExtract", tool: extract, spec: extract.ComponentSpec()}
+	invoke := func(pageURL string) (map[string]any, *runtime.CanvasState) {
+		t.Helper()
+		state := runtime.NewCanvasState("run-extract", "task-extract")
+		out, err := component.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"url": pageURL})
+		if err != nil {
+			t.Fatalf("Invoke(%s): %v", pageURL, err)
+		}
+		return out, state
+	}
+
+	out, state := invoke("https://example.com/")
+	if failure, exists := out["_ERROR"]; exists {
+		t.Fatalf("success set _ERROR %q", failure)
+	}
+	page, _ := out["json"].(map[string]any)
+	if page["title"] != "Example Domain" || page["truncated"] != false || page["request_id"] != "0000000000000000000000000000000d" {
+		t.Fatalf("json = %#v, want the page object", out["json"])
+	}
+	if rendered, _ := out["formalized_content"].(string); !strings.Contains(rendered, "Title: Example Domain") || !strings.Contains(rendered, "documentation examples") {
+		t.Fatalf("formalized_content = %q", out["formalized_content"])
+	}
+	if chunks := state.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["document_name"] != "Example Domain" || chunks[0]["url"] != "https://example.com/" {
+		t.Fatalf("recorded references = %#v", chunks)
+	}
+
+	out, state = invoke("https://example.com/long")
+	page, _ = out["json"].(map[string]any)
+	if _, exists := out["_ERROR"]; exists || page["truncated"] != true {
+		t.Fatalf("truncated page outputs = %#v, want a normal result flagged truncated", out)
+	}
+	if len(state.GetRetrievalChunks()) != 1 {
+		t.Fatalf("a truncated page is still a usable reference: %#v", state.GetRetrievalChunks())
+	}
+
+	out, state = invoke("https://example.com/bad")
+	if failure, _ := out["_ERROR"].(string); !strings.Contains(failure, "HTTP 422") {
+		t.Fatalf("outputs = %#v, want the vendor HTTP 422 error", out)
+	}
+	page, _ = out["json"].(map[string]any)
+	if out["formalized_content"] != "" || page == nil || page["content"] != "" || page["request_id"] != "00000000000000000000000000000008" {
+		t.Fatalf("failure outputs = %#v, want no rendered content and an empty page object", out)
+	}
+	if len(state.GetRetrievalChunks()) != 0 {
+		t.Fatalf("error path recorded references: %#v", state.GetRetrievalChunks())
+	}
+
+	before := fixture.requests.Load()
+	out, state = invoke("http://127.0.0.1:8080/")
+	if failure, _ := out["_ERROR"].(string); !strings.Contains(failure, "not a public") || fixture.requests.Load() != before {
+		t.Fatalf("outputs = %#v after %d new requests, want a client-side rejection with no request", out, fixture.requests.Load()-before)
+	}
+	if len(state.GetRetrievalChunks()) != 0 {
+		t.Fatalf("a rejected url recorded references: %#v", state.GetRetrievalChunks())
+	}
+}
+
+// TestToolBackedComponentAnySearchExtractRealCanvasRun compiles and runs a real
+// Begin -> AnySearchExtract workflow. It proves that the url reaches a
+// standalone tool node, both when it is a direct workflow input and when it is
+// a field declared on the Begin node, and that the page and its reference land
+// in the run state.
+func TestToolBackedComponentAnySearchExtractRealCanvasRun(t *testing.T) {
+	cases := []struct {
+		name        string
+		beginParams map[string]any
+		input       map[string]any
+		wantURL     string
+	}{
+		{
+			name:        "direct workflow input",
+			beginParams: map[string]any{},
+			input:       map[string]any{"query": "unrelated chat text", "url": "https://example.com/direct"},
+			wantURL:     "https://example.com/direct",
+		},
+		{
+			name:        "field declared on the Begin node",
+			beginParams: map[string]any{"inputs": map[string]any{"url": map[string]any{"name": "URL", "type": "line"}}},
+			input:       map[string]any{"query": map[string]any{"url": "https://example.com/from-begin"}},
+			wantURL:     "https://example.com/from-begin",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newAnySearchExtractFixture(t)
+			extract := agenttool.NewAnySearchExtractToolWith(fixture.helper, "")
+			factory := func(name string, params map[string]any) (runtime.Component, error) {
+				if name == "AnySearchExtract" {
+					return &ToolBackedComponent{name: name, tool: extract, spec: extract.ComponentSpec()}, nil
+				}
+				return New(name, params)
+			}
+			c := &canvas.Canvas{
+				Components: map[string]canvas.CanvasComponent{
+					"begin_0": {
+						Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: tc.beginParams},
+						Downstream: []string{"extract_0"},
+					},
+					"extract_0": {
+						Obj: canvas.CanvasComponentObj{ComponentName: "AnySearchExtract", Params: map[string]any{
+							"api_key": "",
+							"url":     "",
+							"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
+						}},
+						Upstream: []string{"begin_0"},
+					},
+				},
+				Path: []string{"begin_0", "extract_0"},
+			}
+
+			state := runtime.NewCanvasState("run-extract-canvas", "task-extract-canvas")
+			ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), state)
+			compiled, err := canvas.Compile(ctx, c)
+			if err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			if _, err = compiled.Workflow.Invoke(ctx, tc.input); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+
+			if n := fixture.requests.Load(); n != 1 {
+				t.Fatalf("%d upstream requests, want exactly 1", n)
+			}
+			if sent := fixture.sentURL(); sent != tc.wantURL {
+				t.Fatalf("the tool node extracted %q, want the workflow url %q", sent, tc.wantURL)
+			}
+			page, err := state.GetVar("extract_0@json")
+			if err != nil {
+				t.Fatalf("extract_0@json: %v", err)
+			}
+			if object, ok := page.(map[string]any); !ok || object["title"] != "Example Domain" || object["url"] != tc.wantURL {
+				t.Fatalf("extract_0@json = %#v, want the extracted page", page)
+			}
+			rendered, err := state.GetVar("extract_0@formalized_content")
+			if err != nil || !strings.Contains(rendered.(string), "URL: "+tc.wantURL) {
+				t.Fatalf("extract_0@formalized_content = %#v, %v", rendered, err)
+			}
+			if chunks := state.GetRetrievalChunks(); len(chunks) != 1 || chunks[0]["document_name"] != "Example Domain" {
+				t.Fatalf("recorded references = %#v", chunks)
+			}
+		})
+	}
+}
+
 func TestToolBackedComponentTavilyIntegration(t *testing.T) {
 	serverCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		serverCalls++
+		var body map[string]any
+		if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["include_raw_content"] != true {
+			t.Errorf("include_raw_content = %v, want true", body["include_raw_content"])
+		}
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write([]byte(`{"results":[{"title":"RAGFlow","url":"https://ragflow.io","raw_content":"RAG article","content":"fallback","score":0.8,"custom":"preserved"}]}`))
 	}))
@@ -465,7 +997,7 @@ func TestToolBackedComponentTavilyIntegration(t *testing.T) {
 	if serverCalls != 0 || len(empty["json"].([]any)) != 0 || empty["formalized_content"] != "" {
 		t.Fatalf("empty query result = %#v, server calls = %d", empty, serverCalls)
 	}
-	out, err := component.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"query": "ragflow", "api_key": "key"})
+	out, err := component.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"query": "ragflow", "api_key": "key", "include_raw_content": true})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
@@ -474,7 +1006,7 @@ func TestToolBackedComponentTavilyIntegration(t *testing.T) {
 		t.Fatalf("formalized_content = %q", rendered)
 	}
 	results, ok := out["json"].([]any)
-	if !ok || len(results) != 1 || results[0].(map[string]any)["custom"] != "preserved" {
+	if !ok || len(results) != 1 || results[0].(map[string]any)["custom"] != "preserved" || results[0].(map[string]any)["raw_content"] != "RAG article" {
 		t.Fatalf("raw json results = %#v", out["json"])
 	}
 	chunks := state.GetRetrievalChunks()
@@ -600,5 +1132,266 @@ func TestToolBackedComponentYahooFinanceIntegration(t *testing.T) {
 	}
 	if serverCalls != 2 {
 		t.Fatalf("server calls = %d, want 2", serverCalls)
+	}
+}
+
+type octenTestUpstream struct{}
+
+func (octenTestUpstream) Invoke(_ context.Context, _ *gorm.DB, _ map[string]any) (map[string]any, error) {
+	return map[string]any{"content": "retrieved chunks"}, nil
+}
+
+// runOctenWorkflow compiles and invokes c against a stub Octen API and returns
+// the queries that reached it, sorted because Iteration items run in parallel.
+func runOctenWorkflow(t *testing.T, c *canvas.Canvas, inputs map[string]any) []string {
+	t.Helper()
+	var mu sync.Mutex
+	var searched []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		var sent struct {
+			Query string `json:"query"`
+		}
+		body, _ := io.ReadAll(request.Body)
+		_ = json.Unmarshal(body, &sent)
+		mu.Lock()
+		searched = append(searched, sent.Query)
+		mu.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"code":0,"msg":"success","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","highlight":"RAG engine"}]}}`))
+	}))
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	helper := agenttool.NewHTTPHelper().WithClient(&http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		cloned := request.Clone(request.Context())
+		cloned.URL.Scheme = target.Scheme
+		cloned.URL.Host = target.Host
+		return http.DefaultTransport.RoundTrip(cloned)
+	})})
+	factory := func(name string, params map[string]any) (runtime.Component, error) {
+		switch name {
+		case "OctenSearch":
+			octen, err := agenttool.NewOctenToolWith(helper, params)
+			if err != nil {
+				return nil, err
+			}
+			return &ToolBackedComponent{name: name, tool: octen, spec: octen.ComponentSpec()}, nil
+		case "TestUpstream":
+			return octenTestUpstream{}, nil
+		}
+		return New(name, params)
+	}
+
+	state := runtime.NewCanvasState("run-octen-canvas", "task-octen-canvas")
+	ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), state)
+	compiled, err := canvas.Compile(ctx, c)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if _, err = compiled.Workflow.Invoke(ctx, inputs); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	sort.Strings(searched)
+	return append([]string(nil), searched...)
+}
+
+func searchComponent(name, query, upstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: name, Params: map[string]any{
+			"api_key": "key",
+			"query":   query,
+			"outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}},
+		}},
+		Upstream: []string{upstream},
+	}
+}
+
+func searchCanvas(name, query string, withUpstream bool) *canvas.Canvas {
+	beginDownstream, searchUpstream := "search_0", "begin"
+	components := map[string]canvas.CanvasComponent{}
+	path := []string{"begin"}
+	if withUpstream {
+		beginDownstream, searchUpstream = "upstream_0", "upstream_0"
+		components["upstream_0"] = canvas.CanvasComponent{
+			Obj:        canvas.CanvasComponentObj{ComponentName: "TestUpstream", Params: map[string]any{}},
+			Upstream:   []string{"begin"},
+			Downstream: []string{"search_0"},
+		}
+		path = append(path, "upstream_0")
+	}
+	components["begin"] = canvas.CanvasComponent{
+		Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+		Downstream: []string{beginDownstream},
+	}
+	components["search_0"] = searchComponent(name, query, searchUpstream)
+	return &canvas.Canvas{Components: components, Path: append(path, "search_0")}
+}
+
+// octenCodeSandbox stands in for the CodeExec sandbox and returns value.
+type octenCodeSandbox struct{ value string }
+
+func (s octenCodeSandbox) ExecuteCode(context.Context, agenttool.SandboxRequest) (*agenttool.SandboxResponse, error) {
+	return &agenttool.SandboxResponse{StructuredResult: map[string]any{"present": true, "value": s.value}}, nil
+}
+
+func useOctenCodeSandbox(t *testing.T, value string) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(octenCodeSandbox{value: value})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+}
+
+func octenCodeExecComponent(output string, upstream string, downstream string) canvas.CanvasComponent {
+	return canvas.CanvasComponent{
+		Obj: canvas.CanvasComponentObj{ComponentName: "CodeExec", Params: map[string]any{
+			"lang":    "python",
+			"script":  "def main():\n    return 'code output'\n",
+			"outputs": map[string]any{output: map[string]any{"type": "String"}},
+		}},
+		Upstream:   []string{upstream},
+		Downstream: []string{downstream},
+	}
+}
+
+// Inside an Iteration, a CodeExec output named item must not replace the
+// iteration value selected in Query. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesIterationItemOverUpstreamOutput(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"split_0"},
+			},
+			"split_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "StringTransform", Params: map[string]any{
+					"method": "split", "split_ref": "sys.query", "delimiters": []any{","},
+				}},
+				Upstream:   []string{"begin"},
+				Downstream: []string{"iteration_0"},
+			},
+			"iteration_0": {
+				Obj: canvas.CanvasComponentObj{ComponentName: "Parallel", Params: map[string]any{
+					"items_ref": "split_0@result",
+					"outputs":   map[string]any{"found": map[string]any{"ref": "search_0@formalized_content"}},
+				}},
+				Upstream: []string{"split_0"},
+			},
+			"iteration_start": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "IterationItem", Params: map[string]any{}},
+				Upstream:   []string{"iteration_0"},
+				Downstream: []string{"code_0"},
+			},
+			"code_0":   octenCodeExecComponent("item", "iteration_start", "search_0"),
+			"search_0": searchComponent("OctenSearch", "item", "code_0"),
+		},
+		NodeParents: map[string]string{"iteration_start": "iteration_0", "code_0": "iteration_0", "search_0": "iteration_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "alpha,beta"})
+	if want := []string{"alpha", "beta"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want the iteration items %q", got, want)
+	}
+}
+
+// CodeExec output names may contain spaces; the saved reference must still
+// resolve. Not parallel: swaps the sandbox client.
+func TestToolBackedComponentOctenSearchesOutputNameWithSpaces(t *testing.T) {
+	useOctenCodeSandbox(t, "code output")
+	c := &canvas.Canvas{
+		Components: map[string]canvas.CanvasComponent{
+			"begin": {
+				Obj:        canvas.CanvasComponentObj{ComponentName: "Begin", Params: map[string]any{}},
+				Downstream: []string{"CodeExec:Tidy"},
+			},
+			"CodeExec:Tidy": octenCodeExecComponent("search terms", "begin", "search_0"),
+			"search_0":      searchComponent("OctenSearch", "CodeExec:Tidy@search terms", "CodeExec:Tidy"),
+		},
+		Path: []string{"begin", "CodeExec:Tidy", "search_0"},
+	}
+	got := runOctenWorkflow(t, c, map[string]any{"query": "incoming question"})
+	if want := []string{"code output"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("searched %q, want %q", got, want)
+	}
+}
+
+// The incoming query and the selected variable differ, so the test shows which
+// one reaches Octen.
+func TestToolBackedComponentOctenSearchesSelectedQuery(t *testing.T) {
+	inputs := map[string]any{"query": "incoming question", "terms": "selected terms"}
+	cases := []struct {
+		name         string
+		query        string
+		withUpstream bool
+		want         []string
+	}{
+		{"Begin input selected", "begin@terms", false, []string{"selected terms"}},
+		{"sys.query behind an upstream without a query output", "sys.query", true, []string{"incoming question"}},
+		{"Begin input behind an upstream", "begin@terms", true, []string{"selected terms"}},
+		{"unset variable sends no request", "begin@missing", false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runOctenWorkflow(t, searchCanvas("OctenSearch", tc.query, tc.withUpstream), inputs); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("searched %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Capture the arguments after Canvas resolution without contacting Exa.
+type recordingExaTool struct {
+	*agenttool.ExaTool
+	query string
+}
+
+func (e *recordingExaTool) InvokableRun(_ context.Context, args string, _ ...einotool.Option) (string, error) {
+	var request struct{ Query string }
+	if err := json.Unmarshal([]byte(args), &request); err != nil {
+		return "", err
+	}
+	e.query = request.Query
+	return `{"results":[]}`, nil
+}
+
+func TestToolBackedComponentExaSearchesSelectedQuery(t *testing.T) {
+	for _, tc := range []struct {
+		ref      string
+		upstream bool
+		want     string
+	}{
+		{"begin@terms", false, "selected terms"},
+		{"sys.query", true, "incoming question"},
+		{"upstream_0@content", true, "retrieved chunks"},
+		{"begin@missing", false, ""},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			recorder := &recordingExaTool{query: "not invoked"}
+			factory := func(name string, params map[string]any) (runtime.Component, error) {
+				if name == "TestUpstream" {
+					return octenTestUpstream{}, nil
+				}
+				c, err := New(name, params)
+				if err == nil && name == "ExaSearch" {
+					node := c.(*ToolBackedComponent)
+					recorder.ExaTool = node.tool.(*agenttool.ExaTool)
+					node.tool = recorder
+				}
+				return c, err
+			}
+			ctx := runtime.WithState(canvas.WithComponentFactory(t.Context(), factory), runtime.NewCanvasState("exa", "task"))
+			compiled, err := canvas.Compile(ctx, searchCanvas("ExaSearch", tc.ref, tc.upstream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := compiled.Workflow.Invoke(ctx, map[string]any{"query": "incoming question", "terms": "selected terms"}); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.query != tc.want {
+				t.Fatalf("searched %q, want %q", recorder.query, tc.want)
+			}
+		})
 	}
 }

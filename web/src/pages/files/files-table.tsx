@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import {
@@ -5,7 +21,6 @@ import {
   ColumnFiltersState,
   SortingState,
   VisibilityState,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getSortedRowModel,
@@ -14,34 +29,29 @@ import {
 import { ArrowUpDown } from 'lucide-react';
 import * as React from 'react';
 
+import { DataTableContent } from '@/components/data-table';
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { FileIcon } from '@/components/icon-font';
+import { PaginatedTableLayout } from '@/components/paginated-table-layout';
 import { RenameDialog } from '@/components/rename-dialog';
-import { TableEmpty, TableSkeleton } from '@/components/table-skeleton';
+import { ResourceMetadata } from '@/components/resource-metadata';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import { UseRowSelectionType } from '@/hooks/logic-hooks/use-row-selection';
 import { useFetchFileList } from '@/hooks/use-file-request';
 import { IFile } from '@/interfaces/database/file-manager';
+import { cn } from '@/lib/utils';
 import { formatFileSize } from '@/utils/common-util';
 import { formatDate } from '@/utils/date';
 import { pick } from 'lodash';
-import { useMemo } from 'react';
+import { useMemo, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router';
 import { ActionCell } from './action-cell';
 import {
   UseHandleConnectToKnowledgeReturnType,
@@ -52,7 +62,6 @@ import { LinkToDatasetDialog } from './link-to-dataset-dialog';
 import { UseMoveDocumentShowType } from './use-move-file';
 import { useNavigateToOtherFolder } from './use-navigate-to-folder';
 import { isFolderType, isKnowledgeBaseType } from './util';
-import { useIsGoBackend } from '../../utils/backend-variant';
 
 type FilesTableProps = Pick<
   ReturnType<typeof useFetchFileList>,
@@ -61,6 +70,9 @@ type FilesTableProps = Pick<
   Pick<UseRowSelectionType, 'rowSelection' | 'setRowSelection'> &
   UseMoveDocumentShowType & {
     connectKnowledgeModal: UseHandleConnectToKnowledgeReturnType;
+    createTime?: string;
+    showPrivilegeModal?(record: IFile): void;
+    bulkOperateBar?: ReactNode;
   };
 
 export function FilesTable({
@@ -73,6 +85,9 @@ export function FilesTable({
   setRowSelection,
   showMoveFileModal,
   connectKnowledgeModal,
+  createTime,
+  showPrivilegeModal,
+  bulkOperateBar,
 }: FilesTableProps) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
@@ -84,7 +99,7 @@ export function FilesTable({
     keyPrefix: 'fileManager',
   });
   const navigateToOtherFolder = useNavigateToOtherFolder();
-  const navigate = useNavigate();
+  const { navigateToSkills } = useNavigatePage();
   const {
     connectToKnowledgeVisible,
     hideConnectToKnowledgeModal,
@@ -102,24 +117,11 @@ export function FilesTable({
     fileRenameLoading,
   } = useRenameCurrentFile();
 
-  // Skills are only served by the Go backend
-  const isSkillsEnabled = useIsGoBackend();
-
-  // Sort files with skills folder first, then by time
-  // Filter out the skills folder on the Python backend
+  // Sort files with the skills folder first, then by time
   const sortedFiles = useMemo(() => {
     if (!files) return [];
 
-    // Filter out skills folder if feature is disabled
-    const filteredFiles = isSkillsEnabled
-      ? files
-      : files.filter((file) => {
-          const isSkills =
-            isFolderType(file.type) && file.name.toLowerCase() === 'skills';
-          return !isSkills;
-        });
-
-    return [...filteredFiles].sort((a, b) => {
+    return [...files].sort((a, b) => {
       const aIsSkills =
         isFolderType(a.type) && a.name.toLowerCase() === 'skills';
       const bIsSkills =
@@ -132,32 +134,10 @@ export function FilesTable({
       // Then sort by create_time desc (newest first)
       return (b.create_time || 0) - (a.create_time || 0);
     });
-  }, [files, isSkillsEnabled]);
+  }, [files]);
 
   const columns: ColumnDef<IFile>[] = [
-    {
-      id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          checked={
-            table.getIsAllPageRowsSelected() ||
-            (table.getIsSomePageRowsSelected() && 'indeterminate')
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label="Select all"
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label="Select row"
-          disabled={!row.getCanSelect()}
-        />
-      ),
-      enableSorting: false,
-      enableHiding: false,
-    },
+    createSelectionColumn<IFile>(),
     {
       accessorKey: 'name',
       header: ({ column }) => {
@@ -186,7 +166,7 @@ export function FilesTable({
 
         const handleNameClick = () => {
           if (isSkillsFolder) {
-            navigate('/files/skills');
+            navigateToSkills();
           } else if (isFolder) {
             navigateToOtherFolder(id);
           }
@@ -197,8 +177,13 @@ export function FilesTable({
             <TooltipTrigger asChild>
               <Button
                 variant="static"
-                onClick={handleNameClick}
-                className="max-w-full p-0 flex justify-start gap-2 text-text-primary"
+                onClick={isFolder ? handleNameClick : undefined}
+                className={cn(
+                  'max-w-full p-0 flex justify-start gap-2 text-text-primary',
+                  // Only folders navigate; files are inert, so drop the pointer
+                  // affordance to make that distinction visible.
+                  isFolder ? 'cursor-pointer' : 'cursor-default',
+                )}
               >
                 <FileIcon name={name} type={isSkillsFolder ? 'skills' : type} />
 
@@ -281,6 +266,7 @@ export function FilesTable({
             showFileRenameModal={showFileRenameModal}
             showMoveFileModal={showMoveFileModal}
             setRowSelection={setRowSelection}
+            showPrivilegeModal={showPrivilegeModal}
           />
         );
       },
@@ -312,8 +298,7 @@ export function FilesTable({
       const type = row.original.type;
       const isSkillsFolder =
         isFolderType(type) && name.toLowerCase() === 'skills';
-      // Skills folder is not selectable when enabled (it's a special entry)
-      // When disabled, it's already filtered out
+      // The Go skills folder is not selectable because it's a special entry.
       return !isKnowledgeBaseType(row.original.source_type) && !isSkillsFolder;
     },
     state: {
@@ -327,72 +312,35 @@ export function FilesTable({
     debugTable: true,
   });
 
+  const handlePageChange = React.useCallback(
+    (page: number, pageSize: number) => {
+      setPagination({ page, pageSize });
+    },
+    [setPagination],
+  );
+
   return (
     <>
-      <div className="flex-1 min-h-0 size-full">
-        <Table rootClassName="max-h-full overflow-auto">
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => {
-                  return (
-                    <TableHead
-                      key={header.id}
-                      className={
-                        header.column.columnDef.meta?.headerCellClassName
-                      }
-                    >
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(
-                            header.column.columnDef.header,
-                            header.getContext(),
-                          )}
-                    </TableHead>
-                  );
-                })}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody className="max-h-96 overflow-y-auto">
-            {loading ? (
-              <TableSkeleton columnsLength={columns.length}></TableSkeleton>
-            ) : table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && 'selected'}
-                  className="group"
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={cell.column.columnDef.meta?.cellClassName}
-                    >
-                      {flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext(),
-                      )}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableEmpty columnsLength={columns.length}></TableEmpty>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-
-      <footer className="flex items-center justify-end pb-5 mt-4">
-        <RAGFlowPagination
-          {...pick(pagination, 'current', 'pageSize')}
-          total={total}
-          onChange={(page, pageSize) => {
-            setPagination({ page, pageSize });
-          }}
+      <PaginatedTableLayout
+        footerLeading={<ResourceMetadata createTime={createTime} />}
+        pagination={
+          <RAGFlowPagination
+            {...pick(pagination, 'current', 'pageSize')}
+            total={total}
+            onChange={handlePageChange}
+          />
+        }
+        floatingBar={bulkOperateBar}
+      >
+        <DataTableContent
+          table={table}
+          columnsLength={columns.length}
+          bodyClassName="max-h-96 overflow-y-auto"
+          loading={loading}
+          applyColumnCellClassName
+          applyColumnHeaderClassName
         />
-      </footer>
+      </PaginatedTableLayout>
 
       {connectToKnowledgeVisible && (
         <LinkToDatasetDialog

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -50,6 +66,10 @@ func TestConfluenceConnectorSyncPagesCommentsAndAttachments(t *testing.T) {
 	}
 	if !strings.Contains(string(page.Blob), "Hello Confluence") || !strings.Contains(string(page.Blob), "Comment text") {
 		t.Fatalf("page blob did not include page and comment text: %q", string(page.Blob))
+	}
+	if !strings.Contains(string(page.Blob), "Use &lt; for < and &amp; for &") ||
+		!strings.Contains(string(page.Blob), "/export?id=1&copy=2") {
+		t.Fatalf("page or comment entities decoded incorrectly: %q", page.Blob)
 	}
 	if page.Extension != ".txt" {
 		t.Fatalf("page Extension = %q", page.Extension)
@@ -165,6 +185,36 @@ func TestConfluenceConnectorPrune(t *testing.T) {
 	}
 }
 
+func TestConfluenceConnectorValidateSpace(t *testing.T) {
+	server := newConfluenceFixtureServer(t, http.StatusOK)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name    string
+		cloud   bool
+		key     string
+		wantErr bool
+	}{
+		{"cloud", true, "SPACE", false},
+		{"unknown cloud space", true, "MISSING", true},
+		{"data center", false, "SPACE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestConfluenceConnector(t, server.URL, map[string]any{
+				"is_cloud": tc.cloud, "index_mode": "space", "space": tc.key,
+			})
+			err := c.Validate(context.Background())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "invalid Confluence space key") {
+					t.Fatalf("expected invalid space key, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestConfluenceConnectorValidateMapsUnauthorized(t *testing.T) {
 	server := newConfluenceFixtureServer(t, http.StatusUnauthorized)
 	defer server.Close()
@@ -199,8 +249,9 @@ func newTestConfluenceConnector(t *testing.T, wikiBase string, overrides map[str
 
 func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Server {
 	t.Helper()
+	withConnectorLoopbackTestHook(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if validateStatus != http.StatusOK && strings.HasPrefix(r.URL.Path, "/wiki/rest/api/space") {
+		if validateStatus != http.StatusOK && r.URL.Path == "/wiki/api/v2/spaces" {
 			http.Error(w, "unauthorized", validateStatus)
 			return
 		}
@@ -209,9 +260,11 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 			return
 		}
 		switch {
-		case r.URL.Path == "/wiki/rest/api/space":
+		case r.URL.Path == "/wiki/api/v2/spaces" && r.URL.Query().Get("keys") == "MISSING":
+			writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
+		case r.URL.Path == "/wiki/api/v2/spaces", r.URL.Path == "/rest/api/space":
 			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
-		case r.URL.Path == "/wiki/rest/api/space/SPACE":
+		case r.URL.Path == "/rest/api/space/SPACE":
 			writeConfluenceJSON(t, w, map[string]any{"key": "SPACE", "name": "Engineering"})
 		case r.URL.Path == "/wiki/rest/api/content/search":
 			cql := r.URL.Query().Get("cql")
@@ -263,7 +316,7 @@ func confluenceFixturePage() map[string]any {
 		"id":    123,
 		"type":  "page",
 		"title": "Page",
-		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p>"}},
+		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p><p>Use &amp;lt; for &lt; and &amp;amp; for &amp;</p>"}},
 		"space": map[string]any{"key": "SPACE", "name": "Engineering"},
 		"ancestors": []map[string]any{
 			{"title": "Root"},
@@ -279,7 +332,7 @@ func confluenceFixtureComment() map[string]any {
 		"id":      456,
 		"type":    "comment",
 		"title":   "Comment",
-		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
+		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text: /export?id=1&amp;copy=2</p>"}},
 		"version": map[string]any{"when": "2026-01-01T11:00:00Z"},
 		"_links":  map[string]any{"webui": "/display/SPACE/Page?focusedCommentId=c1"},
 	}
@@ -345,6 +398,31 @@ func TestConfluenceCQLQuoteEscapesBackslashes(t *testing.T) {
 	}
 }
 
+// TestConfluenceCQLUpperBoundCoversWholeMinute pins the exclusive upper bound for
+// pages and attachments. CQL cannot express the seconds of the window end, so an
+// inclusive `<=` on the truncated value drops the rest of that minute and the
+// next window's lower bound skips those pages and attachments forever.
+func TestConfluenceCQLUpperBoundCoversWholeMinute(t *testing.T) {
+	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
+		"index_mode": "page",
+		"page_id":    "123",
+	})
+	end := mustTime(t, "2026-01-04T00:00:30Z")
+
+	cases := map[string]string{
+		"page":       connector.pageCQL(nil, end, false),
+		"attachment": connector.attachmentCQL("123", nil, end, false),
+	}
+	for name, cql := range cases {
+		if !strings.Contains(cql, `lastmodified < '2026-01-04 00:01'`) {
+			t.Fatalf("%s CQL = %q, want an exclusive bound at the next minute tick", name, cql)
+		}
+		if strings.Contains(cql, `lastmodified <=`) {
+			t.Fatalf("%s CQL = %q, want no inclusive upper bound", name, cql)
+		}
+	}
+}
+
 func TestConfluenceSemanticIdentifierAlwaysUsesFullPath(t *testing.T) {
 	// Every identifier carries the full hierarchical path: space, ancestors, title.
 	got := confluenceSemanticIdentifier("Engineering", []string{"Root"}, "Page")
@@ -359,5 +437,25 @@ func TestConfluenceSemanticIdentifierAlwaysUsesFullPath(t *testing.T) {
 	}
 	if unnamed := confluenceSemanticIdentifier("Space", nil, ""); unnamed != "Space / Untitled" {
 		t.Fatalf("untitled identifier = %q, want Space / Untitled", unnamed)
+	}
+}
+
+func TestConfluenceWindowKeepsWhatTheCQLAlreadyReturned(t *testing.T) {
+	// CQL accepts minute precision only, so pageCQL asks for everything from the
+	// start of the waterline minute. The previous run's upper bound is the same
+	// minute, so a page updated just before the waterline is covered by neither
+	// run unless filtering accepts the same lower bound the query sent.
+	start := mustTime(t, "2026-10-27T10:05:30Z")
+	end := mustTime(t, "2026-10-27T10:06:00Z")
+	if got := confluenceCQLTime(start); got != "2026-10-27 10:05" {
+		t.Fatalf("confluenceCQLTime(%v) = %q, want minute precision", start, got)
+	}
+	inside := mustTime(t, "2026-10-27T10:05:10Z")
+	if !inConfluenceWindow(inside, &start, end) {
+		t.Fatalf("page updated at %v was dropped although the CQL lower bound covers it", inside)
+	}
+	before := mustTime(t, "2026-10-27T10:04:59Z")
+	if inConfluenceWindow(before, &start, end) {
+		t.Fatalf("page updated at %v belongs to the previous window", before)
 	}
 }

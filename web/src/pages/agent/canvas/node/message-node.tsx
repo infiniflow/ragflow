@@ -1,12 +1,27 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { NodeCollapsible } from '@/components/collapse';
 import { IMessageNode } from '@/interfaces/database/agent';
 import { cn } from '@/lib/utils';
 import { useGetVariableLabelOrTypeByValue } from '@/pages/agent/hooks/use-get-begin-query';
-import { Handle, NodeProps, Position } from '@xyflow/react';
+import { NodeProps } from '@xyflow/react';
 import classNames from 'classnames';
 import { get } from 'lodash';
 import { memo } from 'react';
-import { NodeHandleId } from '../../constant';
 import { LabelCard } from './card';
 import { LeftEndHandle } from './handle';
 import styles from './index.module.less';
@@ -15,30 +30,14 @@ import { NodeWrapper } from './node-wrapper';
 import { ToolBar } from './toolbar';
 import { VariableDisplay } from './variable-display';
 
-function InnerMessageNode({
-  id,
-  data,
-  selected,
-  isConnectable = true,
-}: NodeProps<IMessageNode>) {
+function InnerMessageNode({ id, data, selected }: NodeProps<IMessageNode>) {
   const messages: string[] = get(data, 'form.content', []);
   const { getLabel } = useGetVariableLabelOrTypeByValue({ nodeId: id });
   return (
     <ToolBar selected={selected} id={id} label={data.label}>
       <NodeWrapper selected={selected} id={id}>
         <LeftEndHandle></LeftEndHandle>
-        {/* v1 Message/Answer nodes are routable: they have a downstream
-            too, so they need a source handle on the right with the
-            "start" id that edges' sourceHandle field references. The
-            original component only rendered a target handle, which
-            silently dropped any edge with this node as the source. */}
-        <Handle
-          type="source"
-          id={NodeHandleId.Start}
-          position={Position.Right}
-          isConnectable={isConnectable}
-          className="!bg-accent-primary !size-2"
-        />
+
         <NodeHeader
           id={id}
           name={data.name}

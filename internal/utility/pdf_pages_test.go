@@ -1,6 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
+	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -29,9 +47,11 @@ func TestNormalizePDFPages(t *testing.T) {
 		{"two disjoint ranges", f64([2]float64{1, 100}, [2]float64{400, 500}), [][]int{{1, 100}, {400, 500}}},
 		{"overlap merged", f64([2]float64{1, 200}, [2]float64{111, 333}), [][]int{{1, 333}}},
 		{"adjacent merged", f64([2]float64{1, 100}, [2]float64{101, 200}), [][]int{{1, 200}}},
+		{"overlap at max int", []any{[]any{1, math.MaxInt}, []any{2, math.MaxInt}}, [][]int{{1, math.MaxInt}}},
 		{"unsorted input sorted", f64([2]float64{400, 500}, [2]float64{1, 100}), [][]int{{1, 100}, {400, 500}}},
-		{"int accepted", []any{[]any{int(1), int(100)}}, [][]int{{1, 100}}},
+		{"int accepted", []any{[]any{1, 100}}, [][]int{{1, 100}}},
 		{"int64 accepted", []any{[]any{int64(1), int64(100)}}, [][]int{{1, 100}}},
+		{"JSON numbers", []any{[]any{json.Number("1"), json.Number("3.0")}}, [][]int{{1, 3}}},
 		{"single page range", f64([2]float64{5, 5}), [][]int{{5, 5}}},
 	}
 	for _, c := range validCases {
@@ -78,7 +98,14 @@ func TestNormalizePDFPages(t *testing.T) {
 		{"mixed valid and invalid", f64([2]float64{1, 10}, [2]float64{9, 2}, [2]float64{20, 30})},
 		{"wrong arity", []any{[]any{float64(1)}}},
 		{"non-numeric", []any{[]any{"a", "b"}}},
-		{"non-integral float", f64([2]float64{1.5, 3})},
+		{"fractional start", f64([2]float64{1.5, 3})},
+		{"fractional end", f64([2]float64{1, 3.5})},
+		{"fractional JSON endpoint", []any{[]any{1, json.Number("3.5")}}},
+		{"overflowing JSON endpoint", []any{[]any{1, json.Number("1e999")}}},
+		{"boolean endpoint", []any{[]any{true, 3}}},
+		{"string endpoint", []any{[]any{1, "3"}}},
+		{"null endpoint", []any{[]any{1, nil}}},
+		{"overflowing float endpoint", f64([2]float64{1, -float64(math.MinInt)})},
 		{"all invalid", f64([2]float64{5, 3}, [2]float64{0, 2})},
 	}
 	for _, c := range invalidCases {
@@ -112,4 +139,20 @@ func TestNormalizePDFPages(t *testing.T) {
 			t.Errorf("not idempotent: once=%v twice=%v", once, twice)
 		}
 	})
+}
+
+func TestPDFPageInRanges(t *testing.T) {
+	ranges := [][]int{{2, 3}, {5, 5}}
+	var got []int
+	for page := 1; page <= 6; page++ {
+		if PDFPageInRanges(ranges, page) {
+			got = append(got, page)
+		}
+	}
+	if want := []int{2, 3, 5}; !reflect.DeepEqual(got, want) {
+		t.Errorf("pages in %v = %v, want %v", ranges, got, want)
+	}
+	if !PDFPageInRanges(nil, 7) {
+		t.Error("PDFPageInRanges(nil, 7) = false, want true: empty ranges select every page")
+	}
 }

@@ -1,44 +1,96 @@
-# README
+# Go Docker deployment
+
+This guide documents the Go implementation of RAGFlow. Use `docker/.env`, `docker/docker-compose.yml`, `Dockerfile`, and `docker/entrypoint.sh` for a Go deployment.
+
+The OSS image runs all services in one `bin/ragflow_server` process. It migrates
+the database, starts Admin and initializes the superuser, starts API, then runs
+Ingestor, Syncer and Chatter in parallel. The entrypoint renders configuration,
+starts nginx, and forwards server options unchanged. No service selection flags
+are needed. Stop the container to stop all services.
+
+DeepDoc inference runs in-process; the OSS server does not launch a standalone
+DeepDoc service. For inbound channel webhooks, publish the configured listener
+ports on the RAGFlow container.
 
 <details open>
-<summary></b>📗 Table of Contents</b></summary>
+<summary><b>📗 Table of Contents</b></summary>
 
 - 🐳 [Docker Compose](#-docker-compose)
 - 🐬 [Docker environment variables](#-docker-environment-variables)
 - 🐋 [Service configuration](#-service-configuration)
 - 📋 [Setup Examples](#-setup-examples)
+  - [openGauss DataVec document engine](#opengauss-datavec-document-engine)
 
 </details>
 
 ## 🐳 Docker Compose
 
 - **docker-compose.yml**
-  Sets up environment for RAGFlow and its dependencies.
+  Starts the Go RAGFlow container together with the selected dependencies.
 - **docker-compose-base.yml**
-  Sets up environment for RAGFlow's dependencies: Elasticsearch/[Infinity](https://github.com/infiniflow/infinity), MySQL, MinIO, and Redis.
+  Defines the dependency services. The default Go profile uses Elasticsearch, MySQL, MinIO, Kvrocks, NATS, and ClickHouse. Other document engines and metadata databases are selected through `.env`.
 
-> [!CAUTION]
-> We do not actively maintain **docker-compose-CN-oc9.yml**, **docker-compose-macos.yml**, so use them at your own risk. However, you are welcome to file a pull request to improve any of them.
+> **Note:** `docker-compose-macos.yml` are not the Go deployment entry points. Use `docker-compose.yml` on a Linux x86-64 host; macOS is temporarily not supported by the Go backend.
+
+### Quick start
+
+Run the Go release deployment from the repository checkout:
+
+Before first startup, replace `ADMIN_DEFAULT_PASSWORD` in `docker/.env` with a
+deployment-specific secret if the Admin Service can be reached by other hosts.
+The checked-in value is `admin`, and Docker publishes the Admin port `9381` on
+the host by default. Restrict access to that port to trusted administrators.
+The password setting is used only when the first superuser is created; changing
+it later does not change an existing account's password.
+
+```bash
+# Enter the Docker deployment directory.
+cd ragflow/docker
+# Check out the Go v1.1.0 release tag.
+git checkout v1.1.0
+# Start the Go services and their dependencies in the background.
+docker compose -f docker-compose.yml up -d
+```
+
+If you use the default Elasticsearch document engine on Linux, set `vm.max_map_count` to at least `262144` on the Docker host:
+
+```bash
+sudo sysctl -w vm.max_map_count=262144
+```
+
+This change is temporary. To preserve it after a reboot, add `vm.max_map_count=262144` to `/etc/sysctl.conf`.
+
+The `v1.1.0-rc1` tag and later release tags use the Go implementation. The server runs migrations and initializes the superuser before starting its services. Open `http://localhost` after the HTTP health check succeeds.
+
+For local image builds, use the [Go image build guide](../docs/develop/build_docker_image.mdx).
+
+Verify the deployment with:
+
+```bash
+docker ps
+docker logs --tail 100 ragflow-cpu
+curl -f http://localhost/api/v1/system/healthz
+```
+
+If `SVR_WEB_HTTP_PORT` is not `80`, append the configured port to the URL. In the RAGFlow open-source 1.0 release, DeepDoc layout analysis, OCR, and table recognition use CPU inference.
 
 ## 🐬 Docker environment variables
 
-The [.env](./.env) file contains important environment variables for Docker.
+The [.env](./.env) file is the user-facing environment file for the Go deployment. Compose also loads shared defaults from [.env](./.env) for included dependency definitions. When a dependency setting exists in both files, keep the credentials and published ports consistent.
 
 ### Metadata database
 
 - `DB_TYPE`
-  The business metadata database type. Defaults to `mysql`. Supported values include `mysql`, `postgres`, `gaussdb`, and `oceanbase`.
+  The business metadata database type. Defaults to `mysql`. Set it to `oceanbase` when connecting to OceanBase through its MySQL-compatible protocol.
 - `COMPOSE_PROFILES`
   The Docker Compose profiles to enable. By default it contains `${DOC_ENGINE},${DEVICE},metadata-${METADATA_DB_PROFILE}`.
 - `METADATA_DB_PROFILE`
-  Defaults to `mysql`, preserving the in-cluster MySQL service. Set it to `gaussdb` together with `DB_TYPE=gaussdb` to use an external GaussDB metadata database without starting MySQL.
-- `GAUSSDB_METADATA_HOST`, `GAUSSDB_METADATA_PORT`, `GAUSSDB_METADATA_USER`, `GAUSSDB_METADATA_PASSWORD`, `GAUSSDB_METADATA_DBNAME`, `GAUSSDB_METADATA_SCHEMA`
-  External GaussDB metadata database connection settings, used when `DB_TYPE=gaussdb`. Set `METADATA_DB_PROFILE=gaussdb` to keep the in-cluster MySQL service disabled.
+  Defaults to `mysql`, preserving the in-cluster MySQL service.
 
 ### Elasticsearch
 
 - `STACK_VERSION`
-  The version of Elasticsearch. Defaults to `8.11.3`
+  The version of Elasticsearch. Defaults to `8.19.4`
 - `ES_PORT`
   The port used to expose the Elasticsearch service to the host machine, allowing **external** access to the service running inside the Docker container.  Defaults to `1200`.
 - `ELASTIC_PASSWORD`
@@ -47,25 +99,21 @@ The [.env](./.env) file contains important environment variables for Docker.
 ### Kibana
 
 - `KIBANA_PORT`
-  The port used to expose the Kibana service to the host machine, allowing **external** access to the service running inside the Docker container. Defaults to `6601`.
-- `KIBANA_USER`
-  The username for Kibana. Defaults to `rag_flow`.
-- `KIBANA_PASSWORD`
-  The password for Kibana. Defaults to `infini_rag_flow`.
+  The port used to expose the optional Kibana service to the host machine. Defaults to `6601`. Follow the enablement notes in `.env` before adding the `kibana` profile.
 
 ### Resource management
 
 - `MEM_LIMIT`
-  The maximum amount of the memory, in bytes, that *a specific* Docker container can use while running. Defaults to `8073741824`.
+  The maximum memory available to each Compose service that applies this limit. It is a per-container upper limit, not the minimum host memory, the total memory reserved by RAGFlow, or a guarantee that every container consumes this amount. The default is `8073741824` bytes, approximately `7.52 GiB` (`8.07 GB`).
 
 ### MySQL
 
 - `MYSQL_PASSWORD`
   The password for MySQL. Required only when `DB_TYPE=mysql` starts the in-cluster MySQL metadata database.
 - `MYSQL_PORT`
-  The port to connect to MySQL from RAGFlow container. Defaults to `3306`. Change this if you use an external MySQL.
-- `EXPOSE_MYSQL_PORT`
-  The port used to expose the MySQL service to the host machine, allowing **external** access to the MySQL database running inside the Docker container. Defaults to `5455`.
+  The MySQL port published on the Docker host. Defaults to `3306`. RAGFlow containers connect to MySQL on port `3306`.
+- `MYSQL_MAX_PACKET`
+  The maximum MySQL communication packet size in bytes. Defaults to `1073741824` bytes (`1 GiB`). Keep the MySQL server's `max_allowed_packet` setting compatible when using an external database.
 
 ### MinIO
 
@@ -78,37 +126,58 @@ The [.env](./.env) file contains important environment variables for Docker.
 - `MINIO_PASSWORD`
   The password for MinIO.
 
-### Redis
+### Kvrocks
 
-- `REDIS_PORT`
-  The port used to expose the Redis service to the host machine, allowing **external** access to the Redis service running inside the Docker container. Defaults to `6379`.
+The Go services use Kvrocks as their Redis-compatible cache. NATS JetStream provides the message queue.
+
+- `KVROCKS_HOST`
+  The hostname used by the Go services. Keep the default `kvrocks` for the Compose deployment.
+- `KVROCKS_PORT`
+  The host-published Kvrocks port. Defaults to `6379`.
 - `REDIS_PASSWORD`
-  The password for Redis.
+  The password shared with the Kvrocks service.
+
+### NATS
+
+The Go services use NATS JetStream for ingestion, synchronization, memory, and knowledge-compilation messages.
+
+- `NATS_HOST`
+  The NATS hostname used inside the Compose network. Defaults to `nats`.
+- `NATS_PORT`
+  The NATS client port published on the Docker host. Defaults to `4222`. RAGFlow containers connect to NATS on port `4222`.
+- `NATS_MONITORING_PORT`
+  The NATS monitoring port published on the Docker host. Defaults to `8222`.
+
+### ClickHouse
+
+- `CLICKHOUSE_TCP_PORT`
+  The ClickHouse native TCP port published on the Docker host. Defaults to `9900`. RAGFlow containers connect to ClickHouse on port `9000`.
+- `CLICKHOUSE_HTTP_PORT`
+  The ClickHouse HTTP port published on the Docker host. Defaults to `8123`.
 
 ### RAGFlow
 
 - `SVR_HTTP_PORT`
-  The port used to expose RAGFlow's HTTP API service to the host machine, allowing **external** access to the service running inside the Docker container. Defaults to `9380`.
+  The target Go API port published by Compose. Defaults to `9380`; Nginx proxies normal web API requests to this service.
+- `ADMIN_SVR_HTTP_PORT`
+  The target Go Admin port published by Compose. Defaults to `9381`.
+- `SVR_WEB_HTTP_PORT`, `SVR_WEB_HTTPS_PORT`
+  The public Nginx ports. Defaults to `80` and `443`.
 - `RAGFLOW_IMAGE`
-  The Docker image edition. Defaults to `infiniflow/ragflow:v0.27.1`. The RAGFlow Docker image does not include embedding models.
+  The Go Docker image used by `docker-compose.yml`. Use an official Go image tag documented in its release notes, or use the locally built `ragflow:go-local` tag. The RAGFlow Docker image does not include embedding models.
+- `RAGFLOW_CONNECTOR_KEY`
+  The key that encrypts the credentials of data source connectors in the database. Use 32 random bytes in standard base64, for example the output of `openssl rand -base64 32`. Not set by default, and then credentials are stored as plaintext. When the key is set, the database migration encrypts the credentials that are already stored. If the key is lost, stored credentials cannot be read: enter them again through the connector update API, or delete and re-create the connector.
 
+### Local embedding service
 
-> [!TIP]
-> If you cannot download the RAGFlow Docker image, try the following mirrors.
->
-> - For the `nightly` edition:
->   - `RAGFLOW_IMAGE=swr.cn-north-4.myhuaweicloud.com/infiniflow/ragflow:nightly` or,
->   - `RAGFLOW_IMAGE=registry.cn-hangzhou.aliyuncs.com/infiniflow/ragflow:nightly`.
+The optional `tei-cpu` and `tei-gpu` profiles start a local text-embeddings-inference service. Its memory requirement depends on the model, runtime backend, precision, batch-token limit, and concurrency. The `tei-cpu` profile uses system RAM; the `tei-gpu` profile primarily uses GPU memory and also consumes system RAM. Verify model loading and peak request usage on the target hardware, and leave additional host memory for RAGFlow, the document engine, databases, and operating system.
+
 
 ### DeepDoc (in-process)
 
-DeepDoc layout analysis (DLA), OCR (text detection/recognition), and table
-structure recognition (TSR) run **in-process** inside the RAGFlow server using
-ONNX Runtime — there is no separate DeepDoc service to deploy. ONNX Runtime is
-statically linked into the server binary (resolved at runtime via dlopen(NULL);
-no `libonnxruntime.so` is required) and the models are loaded at runtime;
-`DEEPDOC_MODEL_DIR` overrides the default model directory, which falls back to
-the `ragflow_deps/download_deps.py` snapshot.
+DeepDoc layout analysis (DLA), OCR (text detection/recognition), and table structure recognition (TSR) run **in-process** inside the RAGFlow server using ONNX Runtime — there is no separate DeepDoc service to deploy. ONNX Runtime is statically linked into the server binary (resolved at runtime via dlopen(NULL); no `libonnxruntime.so` is required) and the models are loaded at runtime; `DEEPDOC_MODEL_DIR` overrides the default model directory. `Dockerfile` copies the required model assets into `/ragflow/internal/rag/res/deepdoc`.
+
+In the RAGFlow open-source 1.0 release, DeepDoc uses CPU inference.
 
 ### Timezone
 
@@ -120,81 +189,36 @@ the `ragflow_deps/download_deps.py` snapshot.
 - `HF_ENDPOINT`
   The mirror site for huggingface.co. It is disabled by default. You can uncomment this line if you have limited access to the primary Hugging Face domain.
 
-### MacOS
-
-- `MACOS`
-  Optimizations for macOS. It is disabled by default. You can uncomment this line if your OS is macOS.
-
-### Maximum file size
-
-- `MAX_CONTENT_LENGTH`
-  The maximum file size for each uploaded file, in bytes. You can uncomment this line if you wish to change the 128M file size limit. After making the change, ensure you update `client_max_body_size` in nginx/nginx.conf correspondingly.
-
-### Doc bulk size
-
-- `DOC_BULK_SIZE`
-  The number of document chunks processed in a single batch during document parsing. Defaults to `4`.
-
 ### Embedding batch size
 
-- `EMBEDDING_BATCH_SIZE`
-  The number of text chunks processed in a single batch during embedding vectorization. Defaults to `16`.
-
-### OceanBase prerequisites
-
-Before setting `DOC_ENGINE=oceanbase`, make sure the host OS allows the file descriptor and core dump limits OceanBase expects.
-
-1. Set host limits:
-
-   ```bash
-   sudo tee /etc/security/limits.d/99-oceanbase.conf >/dev/null <<'EOF'
-   root soft nofile 655350
-   root hard nofile 655350
-   * soft nofile 655350
-   * hard nofile 655350
-   * soft core unlimited
-   * hard core unlimited
-   EOF
-   ```
-
-2. Make sure PAM limits are enabled:
-
-   ```bash
-   grep -E 'pam_limits\.so' /etc/pam.d/common-session /etc/pam.d/common-session-noninteractive
-   ```
-
-   If missing, add them:
-
-   ```bash
-   echo 'session required pam_limits.so' | sudo tee -a /etc/pam.d/common-session
-   echo 'session required pam_limits.so' | sudo tee -a /etc/pam.d/common-session-noninteractive
-   ```
-
-3. Log out and log back in, or reboot.
-
-4. Verify the effective limit:
-
-   ```bash
-   ulimit -n
-   ```
-
-   Expected: `655350`, or at least `20000`.
+- `TOKENIZER_EMBEDDING_BATCH_SIZE`
+  An optional positive integer that overrides the number of text chunks sent in each embedding request. When it is not set, RAGFlow uses the embedding model's batch size, or `16` if the model does not provide one. Larger values can increase memory usage and may exceed the model provider's request limit; increase it gradually and verify parsing on representative documents.
 
 ## 🐋 Service configuration
 
-[service_conf.yaml.template](./service_conf.yaml.template) specifies the system-level configuration for RAGFlow and is used by its API server and task executor. In a dockerized setup, the generated `service_conf.yaml` file is automatically created from this template (replacing all environment variables by their values).
+[service_conf.yaml.template](./service_conf.yaml.template) specifies the system-level configuration for the Go API, Admin, Ingestor, and Syncer services. In a dockerized setup, the generated `service_conf.yaml` file is automatically created from this template by expanding `$NAME`, `${NAME}`, and `${NAME:-default}` placeholders. Other template text, including YAML quotes and comments, is copied verbatim.
 
-- `ragflow`
+Service ports in the template are fixed connection ports. The port variables in
+`.env`, such as `OCEANBASE_PORT`, `SEEKDB_PORT`, and `VB_PORT`, control published
+host ports in Compose. For an external service on a different port, edit its
+port in `service_conf.yaml.template` directly.
+
+- `api`
   - `host`: The API server's IP address inside the Docker container. Defaults to `0.0.0.0`.
   - `http_port`: The API server's serving port inside the Docker container. Defaults to `9380`.
+
+- `admin`
+  - `host`: The Admin server's IP address inside the Docker container. Defaults to `0.0.0.0`.
+  - `http_port`: The Admin server's serving port inside the Docker container. Defaults to `9381`.
 
 - `mysql`
   - `name`: The MySQL database name. Defaults to `rag_flow`.
   - `user`: The username for MySQL.
   - `password`: The password for MySQL.
   - `port`: The MySQL serving port inside the Docker container. Defaults to `3306`.
-  - `max_connections`: The maximum number of concurrent connections to the MySQL database. Defaults to `100`.
-  - `stale_timeout`: Timeout in seconds.
+  - `max_connections`: The maximum number of concurrent connections in the MySQL connection pool. Defaults to `900`.
+  - `stale_timeout`: The connection stale timeout in seconds. Defaults to `300`.
+  - `max_allowed_packet`: The maximum communication packet size. Defaults to `1073741824` bytes (`1 GiB`).
 
 - `minio`
   - `user`: The username for MinIO.
@@ -209,15 +233,6 @@ Before setting `DOC_ENGINE=oceanbase`, make sure the host OS allows the file des
     - `password`: The password for OceanBase.
     - `host`: The hostname of the OceanBase service.
     - `port`: The port of OceanBase.
-
-- `gaussdb`
-  - `host`: The hostname or IP address of the GaussDB instance.
-  - `port`: The GaussDB port.
-  - `database`: The GaussDB database name. Defaults to `postgres`.
-  - `user`: The username for GaussDB.
-  - `password`: The password for GaussDB.
-  - `schema`: Optional schema used by the DocEngine. Defaults to `public`.
-  - RAGFlow does not start or manage GaussDB; set `DOC_ENGINE=gaussdb` only after preparing a GaussDB instance.
 
 - `oss`
   - `access_key`: The access key ID used to authenticate requests to the OSS service.
@@ -236,36 +251,6 @@ Before setting `DOC_ENGINE=oceanbase`, make sure the host OS allows the file des
   - `signature_version`: Optional. The version of the signature to use for authenticating requests. Common versions include `v4`.
   - `addressing_style`: Optional. The style of addressing to use for the S3 endpoint. This can be `path` or `virtual`.
   - `prefix_path`: Optional. A prefix path to prepend to file names in the S3 bucket, which can help organize files within the bucket.
-
-- `oauth`
-  The OAuth configuration for signing up or signing in to RAGFlow using a third-party account.
-  - `<channel>`: Custom channel ID.
-    - `type`: Authentication type, options include `oauth2`, `oidc`, `github`. Default is `oauth2`, when `issuer` parameter is provided, defaults to `oidc`.
-    - `icon`: Icon ID, options include `github`, `sso`, default is `sso`.
-    - `display_name`: Channel name, defaults to the Title Case format of the channel ID.
-    - `client_id`: Required, unique identifier assigned to the client application.
-    - `client_secret`: Required, secret key for the client application, used for communication with the authentication server.
-    - `authorization_url`: Base URL for obtaining user authorization.
-    - `token_url`: URL for exchanging authorization code and obtaining access token.
-    - `userinfo_url`: URL for obtaining user information (username, email, etc.).
-    - `issuer`: Base URL of the identity provider. OIDC clients can dynamically obtain the identity provider's metadata (`authorization_url`, `token_url`, `userinfo_url`) through `issuer`.
-    - `scope`: Requested permission scope, a space-separated string. For example, `openid profile email`.
-    - `redirect_uri`: Required, URI to which the authorization server redirects during the authentication flow to return results. Must match the callback URI registered with the authentication server. Format: `https://your-app.com/api/v1/auth/oauth/<channel>/callback`. For local configuration, you can directly use `http://127.0.0.1:80/api/v1/auth/oauth/<channel>/callback`.
-
-- `user_default_llm`
-  The default LLM to use for a new RAGFlow user. It is disabled by default. To enable this feature, uncomment the corresponding lines in **service_conf.yaml.template**.
-  - `factory`: The LLM supplier. Available options:
-    - `"OpenAI"`
-    - `"DeepSeek"`
-    - `"Moonshot"`
-    - `"Tongyi-Qianwen"`
-    - `"VolcEngine"`
-    - `"ZHIPU-AI"`
-  - `api_key`: The API key for the specified LLM. You will need to apply for your model API key online.
-
-> [!TIP]
-> If you do not set the default LLM here, configure the default LLM on the **Settings** page in the RAGFlow UI.
-
 
 ## 📋 Setup Examples
 
@@ -289,6 +274,9 @@ If you want your instance to be available under `https`, follow these steps:
    # CentOS/RHEL
    sudo yum install certbot
 
+   # openSUSE
+   sudo zypper install certbot
+
    # Obtain certificates (replace with your actual domain)
    sudo certbot certonly --standalone -d your-ragflow-domain.com
    ```
@@ -299,10 +287,10 @@ If you want your instance to be available under `https`, follow these steps:
    - Private key: `/etc/letsencrypt/live/your-ragflow-domain.com/privkey.pem`
 
 3. **Update docker-compose.yml**
-   Add the certificate volumes to the `ragflow` service in your `docker-compose.yml`:
+   Add the certificate volumes to the `ragflow-cpu` service in `docker-compose.yml`:
    ```yaml
    services:
-     ragflow:
+     ragflow-cpu:
        # ...existing configuration...
        volumes:
          # SSL certificates
@@ -319,17 +307,16 @@ If you want your instance to be available under `https`, follow these steps:
 
 5. **Restart the services**
    ```bash
-   docker-compose down
-   docker-compose up -d
+   docker compose -f docker-compose.yml down
+   docker compose -f docker-compose.yml up -d
    ```
 
 
-> [!IMPORTANT]
-> - Ensure your domain's DNS A record points to your server's IP address
-> - Stop any services running on ports 80/443 before obtaining certificates with `--standalone`
+> ⚠️ **Important：**
+> - Ensure your domain's DNS A record points to your server's IP address.
+> - Stop any services running on ports 80/443 before obtaining certificates with `--standalone`.
 
-> [!TIP]
-> For development or testing, you can use self-signed certificates, but browsers will show security warnings.
+> 💡 **Tip：** For development or testing, you can use self-signed certificates, but browsers will show security warnings.
 
 #### Alternative: Using existing certificates
 
@@ -339,3 +326,55 @@ If you already have SSL certificates from another provider:
 2. Update the volume paths in `docker-compose.yml` to point to your certificate files
 3. Ensure the certificate file contains the full certificate chain
 4. Follow steps 4-5 from the Let's Encrypt guide above
+
+### openGauss DataVec document engine
+
+Use a RAGFlow image that includes the openGauss adapter. For an unreleased
+checkout, build the Go image and set `RAGFLOW_IMAGE` to its tag in `docker/.env`.
+Set `DOC_ENGINE=opengauss` in the same file. For deployment, export
+`OPENGAUSS_PASSWORD` from your shell or secret manager before starting Compose.
+Move any existing `OPENGAUSS_*` settings out of the shared `docker/.env`, which
+Compose passes to other services. RAGFlow and the bundled database load their
+connection defaults from `docker/opengauss/compose.env`.
+
+```bash
+cd docker
+docker compose up -d
+```
+
+Compose pulls the official `opengauss/opengauss-server:7.0.0-RC3.B025` image.
+Its amd64 build uses AVX-512DQ and AVX-512VL for HNSW vector inserts.
+The database container checks both CPU features in its entrypoint and exits if
+either is missing. With `restart: unless-stopped`, Compose may restart it.
+Check `docker compose logs opengauss` for the failure message.
+On an affected amd64 host, use an external DataVec instance or enable arm64
+container emulation and export
+`OPENGAUSS_PLATFORM=linux/arm64` before the first startup.
+This setting applies only to the database container.
+
+On first start the initialization script creates an A-compatible UTF8 database and
+grants the RAGFlow login access to its schema. RAGFlow waits for the database
+to become healthy. The database listens inside the Compose network and stores
+its data in the `opengauss_data` volume. Before first startup, set
+`OPENGAUSS_PASSWORD` to a unique password that meets the openGauss password
+policy. For example, `openssl rand -hex 12` prefixed with `Og1!` produces
+a suitable password. If first-time initialization fails, correct the settings
+and recreate only the newly initialized, unused openGauss volume. For an
+existing deployment, rotate the database login password and update the
+application configuration together.
+[Official image and tags](https://hub.docker.com/r/opengauss/opengauss-server/tags)
+
+To use an **external openGauss instance**, keep `DOC_ENGINE=opengauss` and set
+`COMPOSE_PROFILES=${DEVICE},metadata-${METADATA_DB_PROFILE}` in `docker/.env`.
+Configure the external host, port, database, schema, login and password using
+the exported `OPENGAUSS_*` settings. Set `OPENGAUSS_SSL_MODE=verify-full` and configure
+trust for the server certificate. The external instance needs the `vector`
+type, the `bm25` and `hnsw` access methods, and a writable schema in an
+A-compatible UTF8 database. `DB_TYPE` independently selects the application
+metadata database in both deployments.
+
+The engine stores chunks and memory messages in the configured schema. It
+ranks tokenized text with DataVec BM25 and uses HNSW for cosine search.
+Chat SQL supports single-table reports scoped to authorized datasets. Queries
+with joins, subqueries or common table expressions fall back to retrieval.
+For data indexed by the older Python adapter, re-index into the new schema.

@@ -16,10 +16,11 @@
 
 package chunker
 
-// Cross-language golden parity: Python is the reference implementation, and
-// every case under testdata/parity/cases is run through both sides.
-// testdata/parity/golden holds what Python produced; this test asserts the Go
-// port reproduces it.
+// Golden parity against frozen Python fixtures: testdata/parity/golden holds
+// the output the former Python implementation produced for every case under
+// testdata/parity/cases, and this test asserts the Go port reproduces it. The
+// Python reference implementation has been removed, so the fixtures are
+// frozen and there is no longer a generator to regenerate them.
 //
 // Unit tier (no build tag) on purpose. The chunker package builds and passes
 // under CGO_ENABLED=0: the only native-backed file is pdfcrop_cgo.go, and its
@@ -27,10 +28,6 @@ package chunker
 // exactly what happens here, since the harness passes no *gorm.DB and so no
 // engine is ever resolved. Running without CGO therefore costs no coverage;
 // the single field it cannot populate is ChunkDoc.Image (a base64 preview).
-//
-// Regenerate the golden files with:
-//
-//	python internal/ingestion/component/chunker/tool-py/capture_golden.py --all
 
 import (
 	"context"
@@ -46,6 +43,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/ingestion/component/schema"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -55,7 +53,6 @@ const (
 	parityGoldenDir = "testdata/parity/golden"
 	goSnapshotDir   = "testdata/parity/go_snapshot"
 	knownDiffsPath  = "testdata/parity/known_diffs.json"
-	captureCmd      = "python internal/ingestion/component/chunker/tool-py/capture_golden.py --all"
 	kindExtraFields = "extra_fields"
 	kindChunkCount  = "chunk_count"
 	kindChunkText   = "chunk_text"
@@ -81,7 +78,7 @@ type parityCase struct {
 	Input     map[string]any `json:"input"`
 }
 
-// goldenResult is what capture_golden.py recorded for a case.
+// goldenResult is what the former Python implementation recorded for a case.
 type goldenResult struct {
 	CaseID string           `json:"case_id"`
 	Chunks []map[string]any `json:"chunks"`
@@ -197,7 +194,7 @@ func loadGolden(t *testing.T, caseID string) goldenResult {
 	if err != nil {
 		// Never skip on a missing baseline: an absent golden file means the
 		// case is unverified, which is a failure, not a pass.
-		t.Fatalf("missing golden file %s — capture it with:\n\t%s\n(%v)", path, captureCmd, err)
+		t.Fatalf("missing golden file %s — parity fixtures are frozen from the removed Python implementation. New behavior belongs in a regular Go test; for a committed case, restore the golden from git history (%v)", path, err)
 	}
 	var g goldenResult
 	if err := json.Unmarshal(raw, &g); err != nil {
@@ -230,7 +227,7 @@ func invokeChunker(t *testing.T, tc parityCase) []map[string]any {
 	if msg, ok := out["_ERROR"].(string); ok && msg != "" {
 		t.Fatalf("Go returned _ERROR while Python succeeded: %s", msg)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	return chunks
 }
 
@@ -246,7 +243,7 @@ func invokeChunker(t *testing.T, tc parityCase) []map[string]any {
 //
 // Deriving both sets per case rather than hardcoding an ignore list matters:
 // the Go-only field set is not constant across components (TokenChunker emits
-// ck_type/tk_nums/id, TitleChunker emits only id), so a fixed list would both
+// tk_nums/id, TitleChunker emits only id), so a fixed list would both
 // over- and under-match.
 func compareChunks(t *testing.T, want, got []map[string]any, allowedExtra map[string]string) {
 	t.Helper()
@@ -392,9 +389,9 @@ func extraFieldsToStrip(rules []diffRule) map[string]bool {
 // used for go_snapshot files. Go's json encoder sorts map keys, so two runs
 // with equal content produce byte-identical output.
 //
-// The Go-only decorative fields declared in known_diffs.json (id, ck_type,
+// The Go-only decorative fields declared in known_diffs.json (id,
 // tk_nums) are stripped first: `id` is non-deterministic (derived from a
-// per-run doc id), and `ck_type`/`tk_nums` are Go-internal metadata already
+// per-run doc id), and `tk_nums` are Go-internal metadata already
 // covered by the extra_fields allow-list. Snapshotting them would make the
 // ratchet non-reproducible across runs, defeating its purpose.
 func serializeChunks(caseID string, chunks []map[string]any, strip map[string]bool) string {

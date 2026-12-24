@@ -29,6 +29,8 @@
 package runtime
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,6 +44,7 @@ func TestContainsJinjaSyntax_PlainReference(t *testing.T) {
 		"hello {{name}}",
 		"{{a.b}}",
 		"{{ cpn_0@content }}",
+		"{{ cpn_0@content }} | literal pipe",
 		"no refs at all",
 		"",
 	}
@@ -188,6 +191,122 @@ func TestResolveTemplateAuto_FilterFallsToGonja(t *testing.T) {
 	}
 	if got != "AUTO" {
 		t.Errorf("output = %q, want \"AUTO\" (filter applied via gonja path)", got)
+	}
+}
+
+func TestResolveTemplateAutoResolvesSysAndEnvNamespaces(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.MergeNamespaces(
+		map[string]any{"query": "rag"},
+		map[string]any{"max_tokens": 32},
+		nil,
+	)
+
+	got, err := ResolveTemplateAuto("{{sys.query}} | literal pipe", state)
+	if err != nil {
+		t.Fatalf("ResolveTemplateAuto with literal pipe: %v", err)
+	}
+	if want := "rag | literal pipe"; got != want {
+		t.Fatalf("ResolveTemplateAuto with literal pipe = %q, want %q", got, want)
+	}
+
+	got, err = ResolveTemplateAuto("{{ sys.query | upper }} / {{ env.max_tokens }}", state)
+	if err != nil {
+		t.Fatalf("ResolveTemplateAuto with Jinja filter: %v", err)
+	}
+	if want := "RAG / 32"; got != want {
+		t.Fatalf("ResolveTemplateAuto with Jinja filter = %q, want %q", got, want)
+	}
+}
+
+func TestResolveTemplateAutoIterationAliases(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.SetGlobal("__item__", "rail")
+	state.SetGlobal("__index__", 0)
+	state.SetGlobal("unrelated", "private")
+
+	for _, tc := range []struct{ template, want string }{
+		{"route-{{item}}-{{index}}{# label #}", "route-rail-0"},
+		{"route-{{ item | upper }}-{{ index }}", "route-RAIL-0"},
+		{"{{ unrelated }}{{ __item__ }}{{ __index__ }}{# internal keys #}", ""},
+	} {
+		got, err := ResolveTemplateAuto(tc.template, state)
+		if err != nil {
+			t.Fatalf("ResolveTemplateAuto(%q): %v", tc.template, err)
+		}
+		if got != tc.want {
+			t.Errorf("ResolveTemplateAuto(%q) = %q, want %q", tc.template, got, tc.want)
+		}
+	}
+}
+
+func TestResolveTemplateAutoIterationAliasScope(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	state.SetVar("item", "content", "source")
+	state.SetVar("index", "content", "position")
+
+	got, err := ResolveTemplateAuto("{{ item.content | upper }}-{{ index.content }}", state)
+	if err != nil || got != "SOURCE-position" {
+		t.Fatalf("outside iteration: got %q, err %v", got, err)
+	}
+
+	state.SetGlobal("__item__", "bus")
+	state.SetGlobal("__index__", 1)
+	got, err = ResolveTemplateAuto("{{ item | upper }}-{{ index }}", state)
+	if err != nil || got != "BUS-1" {
+		t.Fatalf("inside iteration: got %q, err %v", got, err)
+	}
+}
+
+// TestResolveTemplateAuto_NoFileAccess: canvas templates are written by
+// ordinary users, so no statement or filter may read the server's files.
+func TestResolveTemplateAuto_NoFileAccess(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(file, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fileset resolves its pattern against the working directory.
+	relDir, err := filepath.Rel(wd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("run-1", "task-1")
+	state.SetVar("cpn_0", "path", file)
+
+	for _, tpl := range []string{
+		`{% include "` + file + `" %}`,
+		`{% include cpn_0.path %}`,
+		`{% extends "` + file + `" %}`,
+		`{% import "` + file + `" as m %}`,
+		`{% import cpn_0.path as m %}`,
+		`{% from "` + file + `" import m %}`,
+		`{{ "` + file + `" | file }}`,
+		`{{ cpn_0.path | file }}`,
+		`{{ "` + relDir + `/*" | fileset }}`,
+		`{% filter file %}` + file + `{% endfilter %}`,
+	} {
+		got, err := ResolveTemplateAuto(tpl, state)
+		if err == nil {
+			t.Errorf("ResolveTemplateAuto(%q): got %q, want an error", tpl, got)
+		}
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "secret.txt") {
+			t.Errorf("ResolveTemplateAuto(%q) read the filesystem: %q", tpl, got)
+		}
+	}
+
+	// map reports a missing filter in its output rather than as an error.
+	if got, _ := ResolveTemplateAuto(`{{ ["`+file+`"] | map("file") | join }}`, state); strings.Contains(got, "SECRET") {
+		t.Errorf("map(\"file\") read the filesystem: %q", got)
+	}
+
+	got, err := ResolveTemplateAuto(`{% include "`+file+`" ignore missing %}ok`, state)
+	if err != nil || got != "ok" {
+		t.Errorf("include ignore missing: got %q, err %v, want \"ok\"", got, err)
 	}
 }
 

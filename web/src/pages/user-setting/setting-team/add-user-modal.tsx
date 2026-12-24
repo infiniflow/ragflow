@@ -66,7 +66,7 @@ const AddingUserModal = ({
       onOpenChange={(open) => !open && hideModal?.()}
       onOk={form.handleSubmit(handleOk)}
       confirmLoading={loading}
-      okText={t('common.ok')}
+      okText={t('common.save')}
       cancelText={t('common.cancel')}
     >
       <Form {...form}>

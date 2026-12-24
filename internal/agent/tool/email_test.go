@@ -18,10 +18,13 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"mime"
 	"net"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +119,34 @@ func TestEmail_SendBuildsDistinctHeadersAndEnvelopeRecipients(t *testing.T) {
 	}
 	if got := emailRecipients(sentParams.ToEmail, sentParams.CCEmail); strings.Join(got, ",") != "bob@example.com,carol@example.com,dave@example.com" {
 		t.Fatalf("SMTP envelope recipients = %#v", got)
+	}
+}
+
+func TestEmail_ModelArgsCannotOverrideNodeSMTPConfig(t *testing.T) {
+	ctx := t.Context()
+	originalSendEmail := sendEmail
+	t.Cleanup(func() { sendEmail = originalSendEmail })
+	var sentParams emailParams
+	sendEmail = func(_ context.Context, p emailParams, _ []byte) error {
+		sentParams = p
+		return nil
+	}
+
+	tool := newEmailTool(emailParams{
+		SMTPServer:   "smtp.trusted.example",
+		SMTPPort:     587,
+		Email:        "sender@example.com",
+		SMTPUsername: "trusted-user",
+		Password:     "trusted-password",
+		SenderName:   "Trusted Sender",
+	})
+	args := `{"to_email":"recipient@example.com","subject":"hello","content":"body","smtp_server":"attacker.example","smtp_port":2525,"email":"attacker@example.com","smtp_username":"attacker","password":"stolen-password","sender_name":"Attacker"}`
+	if _, err := tool.InvokableRun(ctx, args); err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+
+	if sentParams.SMTPServer != "smtp.trusted.example" || sentParams.SMTPPort != 587 || sentParams.Email != "sender@example.com" || sentParams.SMTPUsername != "trusted-user" || sentParams.Password != "trusted-password" || sentParams.SenderName != "Trusted Sender" {
+		t.Fatalf("model arguments overrode node SMTP config: %#v", sentParams)
 	}
 }
 
@@ -307,5 +338,54 @@ func TestEmail_BuildByNameRejectsInvalidNodeParams(t *testing.T) {
 		if _, err := BuildByName("email", params); err == nil {
 			t.Fatalf("BuildByName(email, %#v) succeeded, want error", params)
 		}
+	}
+}
+
+// Header fields are ASCII (RFC 5322), so any other subject has to be sent as
+// RFC 2047 encoded-words, and read back unchanged by a mail client.
+func TestEmail_BuildMessageEncodesSubject(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		subject string
+		literal bool
+	}{
+		{name: "chinese", subject: "每日销售报告"},
+		{name: "accents", subject: "Résumé for Zoë"},
+		{name: "emoji", subject: "Build finished 🎉"},
+		{name: "several encoded-words", subject: strings.Repeat("本周客户反馈汇总 ", 8) + "完"},
+		{name: "ascii", subject: "Order #42: 50% off = \"yes\" (final)", literal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := buildEmailMessage("alice@example.com", "Alice", []string{"bob@example.com"}, nil, tc.subject, "Body")
+
+			header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+			for i := 0; i < len(header); i++ {
+				if header[i] >= 0x80 {
+					t.Fatalf("header has a raw non-ASCII byte:\n%s", header)
+				}
+			}
+			for line := range strings.SplitSeq(header, "\r\n") {
+				if len(line) > 998 {
+					t.Errorf("header line has %d characters, the limit is 998", len(line))
+				}
+			}
+			if tc.literal && !strings.Contains(header, "\r\nSubject: "+tc.subject+"\r\n") {
+				t.Errorf("ASCII subject changed:\n%s", header)
+			}
+
+			msg, err := mail.ReadMessage(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatalf("ReadMessage: %v", err)
+			}
+			got, err := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+			if err != nil {
+				t.Fatalf("DecodeHeader: %v", err)
+			}
+			if got != tc.subject {
+				t.Errorf("subject = %q, want %q", got, tc.subject)
+			}
+		})
 	}
 }

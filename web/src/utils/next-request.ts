@@ -16,13 +16,15 @@
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
+import { ResponseCode } from '@/constants/response';
+import { handleEnterpriseResponseError } from '@/ee/utils/response-private';
 import i18n from '@/locales/config';
 import authorizationUtil, {
   getAuthorization,
   redirectToLogin,
 } from '@/utils/authorization-util';
 import notification from '@/utils/notification';
-import axios from 'axios';
+import axios, { AxiosResponse } from 'axios';
 import { convertTheKeysOfTheObjectToSnake, isFormData } from './common-util';
 import { setCachedLlmList } from './llm-cache';
 import { addTenantParams } from './llm-util';
@@ -66,9 +68,9 @@ export type ResultCode =
   | 504;
 
 const errorHandler = (error: {
-  response: Response;
+  response: AxiosResponse<{ message?: string }>;
   message: string;
-}): Response => {
+}): AxiosResponse => {
   const { response } = error;
   if (error.message === FAILED_TO_FETCH) {
     notification.error({
@@ -78,15 +80,16 @@ const errorHandler = (error: {
   } else {
     if (response && response.status) {
       const errorText =
-        RetcodeMessage[response.status as ResultCode] || response.statusText;
-      const { status, url } = response;
+        response.data?.message ||
+        RetcodeMessage[response.status as ResultCode] ||
+        response.statusText;
       notification.error({
-        message: `${i18n.t('message.requestError')} ${status}: ${url}`,
+        message: i18n.t('message.requestError'),
         description: errorText,
       });
     }
   }
-  return response ?? { data: { code: 1999 } };
+  return response ?? ({ data: { code: 1999 } } as AxiosResponse);
 };
 
 // avoid duplicate 401 redirects
@@ -156,12 +159,20 @@ request.interceptors.response.use(
         authorizationUtil.removeAll();
         redirectToLogin();
       }
-    } else if (data?.code !== 0 && !skipErrorNotification) {
-      notification.error({
+    } else if (data?.code === ResponseCode.Warning && !skipErrorNotification) {
+      notification.warning({
         message: `${i18n.t('message.hint')} : ${data?.code}`,
         description: data?.message,
         duration: 3,
       });
+    } else if (data?.code !== 0 && !skipErrorNotification) {
+      if (!(await handleEnterpriseResponseError(data, response.config))) {
+        notification.error({
+          message: `${i18n.t('message.hint')} : ${data?.code}`,
+          description: data?.message,
+          duration: 3,
+        });
+      }
     }
     return response;
   },

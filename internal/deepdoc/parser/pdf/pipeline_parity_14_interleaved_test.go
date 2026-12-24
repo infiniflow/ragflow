@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && manual
 
 package pdf
@@ -22,7 +38,7 @@ import (
 // NaiveVerticalMerge before cell fill, and a strictly-NESTED re-detected box
 // ('Hardware' fully inside 'Software Hardware') was CONCATENATED by
 // mergeTwoBoxes into 'Software Hardware Hardware'; Python keeps the longer
-// box only. Fixed by dedupNestedBoxes (table_extract.go), which drops a box
+// box only. Fixed by dedupTableBoxes (table_extract.go), which drops a box
 // strictly nested inside another box whose trimmed text contains it, before
 // the merge.
 //
@@ -59,12 +75,11 @@ func TestPipelineParity14TextTableInterleaved(t *testing.T) {
 
 	// Register the replay TableBuilder so Go builds its grid from Python's
 	// replayed TSR intermediates (not a fresh analysis).
-	RegisterReplayTableBuilder()
 	cfg := pdf.DefaultParserConfig()
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dlaDir, tsrDir, ocrDir, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +151,7 @@ func TestPipelineParity14TextTableInterleaved(t *testing.T) {
 			ex = fmt.Sprintf("e.g. %q vs Python %q", dup[0].goVal, dup[0].pyVal)
 		}
 		t.Errorf("table-cell-fill-pre-vs-post-merge-order regression: %d Go cells contain a duplicated token from overlapping-box concatenation, gridSim=%.1f%% (%s). "+
-			"Go must merge overlapping OCR boxes before cell fill, matching Python's construct_table order.",
+			"Duplicate OCR fragments must be removed before cell assignment.",
 			len(dup), gridSim, ex)
 	}
 }

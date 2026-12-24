@@ -22,17 +22,31 @@ import { Trash2 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
-interface EditTagsProps {
+interface EditTagsProps extends Pick<
+  React.HTMLAttributes<HTMLElement>,
+  'id' | 'aria-describedby' | 'aria-invalid'
+> {
   value?: string[];
   onChange?: (tags: string[]) => void;
   disabled?: boolean;
+  placeholder?: string;
   addButtonTestId?: string;
   inputTestId?: string;
 }
 
 const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
   function EditTag(
-    { value = [], onChange, disabled, addButtonTestId, inputTestId },
+    {
+      value = [],
+      onChange,
+      disabled,
+      placeholder,
+      addButtonTestId,
+      inputTestId,
+      id,
+      'aria-describedby': describedBy,
+      'aria-invalid': invalid,
+    },
     ref,
   ) {
     const [inputVisible, setInputVisible] = useState(false);
@@ -60,10 +74,15 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
 
     const handleInputConfirm = () => {
       if (inputValue && value) {
+        const seenTags = new Set(value);
         const newTags = inputValue
           .split(';')
           .map((tag) => tag.trim())
-          .filter((tag) => tag && !value.includes(tag));
+          .filter((tag) => {
+            if (!tag || seenTags.has(tag)) return false;
+            seenTags.add(tag);
+            return true;
+          });
         onChange?.([...value, ...newTags]);
       }
       setInputVisible(false);
@@ -89,10 +108,8 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
                   <Button
                     variant="delete"
                     size="icon-xs"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleClose(tag);
-                    }}
+                    type="button"
+                    onClick={() => handleClose(tag)}
                   >
                     <Trash2 className="size-[1em]" />
                   </Button>
@@ -104,16 +121,23 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
       );
     };
 
+    const controlProps = {
+      id,
+      'aria-describedby': describedBy,
+      'aria-invalid': invalid,
+    };
     const tagChild = value?.map(forMap);
 
     return (
       <div ref={ref}>
         {inputVisible && (
           <Input
+            {...controlProps}
             ref={inputRef}
             type="text"
             className="h-8 bg-bg-card mb-1"
             value={inputValue}
+            placeholder={placeholder}
             onChange={handleInputChange}
             onBlur={handleInputConfirm}
             disabled={disabled}
@@ -133,8 +157,10 @@ const EditTag = React.forwardRef<HTMLDivElement, EditTagsProps>(
 
           {!inputVisible && !disabled && (
             <Button
+              {...controlProps}
               variant="outline"
               size="icon"
+              type="button"
               onClick={showInput}
               disabled={disabled}
               data-testid={addButtonTestId}

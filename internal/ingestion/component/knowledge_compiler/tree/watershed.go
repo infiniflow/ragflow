@@ -1,11 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // watershed is the sole clustering method used by the RAPTOR tree.
 //
-// It is the algorithm historically named "AHC" in the Python raptor
-// implementation (raptor.py::_get_clusters_ahc, logged as "RAPTOR seq-clus");
+// It is the algorithm historically named "AHC" in the original
+// RAPTOR implementation;
 // the name "watershed" reflects what the code actually does, which is not
 // agglomerative hierarchical clustering.
-//
-// See PORT_PLAN.md §3.3 and the M6 validation gate (缺口 C).
 package tree
 
 import (
@@ -18,7 +32,7 @@ import (
 // watershed clustering. It is the average chunk count per level-0 cluster: the
 // expected number of level-0 clusters is close to len(embeddings)/DefaultTreeOrder,
 // so the recursion depth is roughly log_DefaultTreeOrder(len(embeddings)). 4
-// (ratio 25) is close to the Python raptor "cluster_percentile" default of 30.
+// (ratio 25) is close to the raptor "cluster_percentile" default of 30.
 const DefaultTreeOrder = 4
 
 // MinTreeOrder and MaxTreeOrder bound the integer tree_order parameter.
@@ -50,8 +64,9 @@ func watershed(embeddings [][]float64, treeOrder int) ([]int, error) {
 	case n == 1:
 		return []int{0}, nil
 	case n == 2:
-		// One adjacent pair: the Python reference always splits two points into
-		// two clusters, so the recursion terminates with one-point leaves.
+		// One adjacent pair: the reference implementation always splits two
+		// points into two clusters, so the recursion terminates with one-point
+		// leaves.
 		return []int{0, 1}, nil
 	}
 

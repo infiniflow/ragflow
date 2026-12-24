@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { MemoriesFormField } from '@/components/memories-form-field';
 import { BlockButton, Button } from '@/components/ui/button';
 import {
@@ -8,7 +24,7 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form';
-import { RAGFlowSelect } from '@/components/ui/select';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { Switch } from '@/components/ui/switch';
 import { WebHookResponseStatusFormField } from '@/components/webhook-response-status';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -123,7 +139,7 @@ function MessageForm({ node }: INextOperatorForm) {
                 render={({ field }) => (
                   <FormItem className="flex-1">
                     <FormControl>
-                      <RAGFlowSelect
+                      <SelectWithSearch
                         options={Object.keys(ExportFileType).map(
                           (key: string) => {
                             return {
@@ -136,10 +152,9 @@ function MessageForm({ node }: INextOperatorForm) {
                           },
                         )}
                         {...field}
-                        onValueChange={field.onChange}
                         placeholder={t('common.selectPlaceholder')}
                         allowClear
-                      ></RAGFlowSelect>
+                      ></SelectWithSearch>
                     </FormControl>
                   </FormItem>
                 )}
@@ -164,7 +179,7 @@ function MessageForm({ node }: INextOperatorForm) {
             </FormItem>
           </>
         )}
-        <MemoriesFormField label={t('flow.saveToMemory')}></MemoriesFormField>
+        <MemoriesFormField label={t('flow.saveToMemory')} />
         <UserIdFormField></UserIdFormField>
       </FormWrapper>
     </Form>

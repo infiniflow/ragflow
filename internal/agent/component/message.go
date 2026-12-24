@@ -23,8 +23,7 @@
 // Capabilities:
 //   - output_format rendering (html / Markdown / plain) via render.go
 //   - auto_play → TTS engine dispatch via internal/agent/audio
-//   - download extraction from inputs (the {doc_id, filename,
-//     mime_type} walk from Python's _extract_downloads)
+//   - download extraction from inputs ({doc_id, filename, mime_type} entries)
 //   - memory_save persistence via the registered MemorySaver
 //     (default stub returns ErrMemoryServiceMissing until a real
 //     implementation is wired at boot)
@@ -32,12 +31,15 @@ package component
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/audio"
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/compliance"
 
 	"gorm.io/gorm"
 )
@@ -59,6 +61,7 @@ type MessageComponent struct {
 	voice        string
 	lang         string
 	memoryIDs    []string
+	memorySave   bool
 	userID       string
 }
 
@@ -72,8 +75,8 @@ type MessageComponent struct {
 //     (true → "gtts", string → that engine name)
 //   - "voice"         (string) — TTS voice hint
 //   - "lang"          (string) — TTS language tag
-//   - "memory_ids"    ([]string | []any) — list of memory
-//     stores to persist into when memory_save=true
+//   - "memory_ids"    ([]string | []any) — stores to persist into
+//   - "memory_save"   (bool) — whether to persist to those stores (defaults to true)
 //
 // At least one of text/content must produce a non-empty string;
 // otherwise the node emits an empty content (it is the canvas
@@ -96,6 +99,7 @@ func NewMessageComponent(params map[string]any) (Component, error) {
 		voice:        voice,
 		lang:         lang,
 		memoryIDs:    memIDs,
+		memorySave:   messageMemorySave(params["memory_save"], true),
 		userID:       userID,
 	}, nil
 }
@@ -123,8 +127,7 @@ func extractAudioConfig(params map[string]any) (audio.Engine, string, string) {
 
 // extractMessageText reads text / content from params in the v1 / v2
 // order documented on NewMessageComponent. Returns the empty string
-// when neither key is present or the value is not a string-shaped
-// scalar.
+// when neither key is present or content has no string entries.
 func extractMessageText(params map[string]any) string {
 	if v, ok := params["text"].(string); ok {
 		return v
@@ -134,15 +137,15 @@ func extractMessageText(params map[string]any) string {
 		case string:
 			return x
 		case []string:
-			if len(x) > 0 {
-				return x[0]
-			}
+			return strings.Join(x, "")
 		case []any:
-			if len(x) > 0 {
-				if s, ok := x[0].(string); ok {
-					return s
+			content := make([]string, 0, len(x))
+			for _, item := range x {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					content = append(content, s)
 				}
 			}
+			return strings.Join(content, "")
 		}
 	}
 	return ""
@@ -164,15 +167,14 @@ func (m *MessageComponent) Name() string { return m.name }
 //   - auto_play: when m.autoPlay is non-empty, dispatches the
 //     resolved content through the registered audio.Synthesizer
 //     and surfaces base64 audio under outputs["audio"]
-//   - memory_save: when true, calls the registered MemorySaver
-//     with the resolved content (errors are surfaced but not fatal
-//     so a missing memory service does not break the message)
+//   - memory_save: with memory IDs and saving enabled, calls the
+//     registered MemorySaver with the resolved content
 //
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
 // the orchestrator wants to override the DSL-declared value.
 func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Message: %w", err)
 	}
@@ -180,18 +182,28 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		return nil, fmt.Errorf("Message: nil canvas state")
 	}
 
-	text := extractMessageText(inputs)
-	if text == "" {
+	// A configured Message template is authoritative. The canvas edge also
+	// carries the upstream output map, whose generic `content` field must not
+	// override an explicit attachment/result selection. An explicit runtime
+	// `text` input remains an override for callers that use the component
+	// dynamically.
+	text, hasRuntimeText := "", false
+	if _, ok := inputs["text"]; ok {
+		text, hasRuntimeText = extractMessageText(inputs), true
+	}
+	if !hasRuntimeText && m.text != "" {
 		text = m.text
 	}
+	if text == "" && !hasRuntimeText {
+		text = extractMessageText(inputs)
+	}
 	if text == "" {
-		text = fallbackMessageText(inputs)
+		text = formalizedContentFallback(inputs)
 	}
 
 	// A direct Agent→Message edge stores a lazy DeferredStream in the Agent
 	// output. Message is the owner of that stream: opening it here preserves
-	// Python's partial(async_generator) execution order and makes this node the
-	// only visible SSE producer.
+	// execution order and makes this node the only visible SSE producer.
 	resolved, streamed, streamErr := m.resolveDeferredTemplate(ctx, text, state)
 	if streamErr != nil {
 		return nil, streamErr
@@ -232,26 +244,31 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// only an exact copy of content already streamed by an upstream Agent, so a
 	// Message node that intentionally transforms the answer is still visible.
 	if rendered != "" && !streamed {
-		runtime.EmitCanvasMessage(ctx, rendered)
+		presented := rendered
+		if create := runtime.MessageSplitterFromContext(ctx); create != nil {
+			// Only split model substitutions, never template literals or stored outputs.
+			presented = presentModelContent(create, state, text, format, rendered)
+		}
+		runtime.EmitCanvasMessage(ctx, presented)
 	}
 
-	// Python's Message output schema always contains downloads, including an
-	// empty list. Keeping the key is also important for the full terminal
-	// output recorded in Canvas history between conversation turns.
+	// Always include `downloads` (even when empty) in the output schema so
+	// the full terminal output recorded in Canvas history remains consistent
+	// across conversation turns.
 	out := map[string]any{
 		"content":   rendered,
 		"downloads": downloads,
 	}
+	safeResolved := compliance.FilterText(ctx, resolved)
+	safeRendered := compliance.FilterText(ctx, rendered)
 
-	// File export (the "Download file type" selector). Python's
-	// _convert_content receives the resolved, un-rendered content and
-	// converts it via pypandoc/pandas; each format writer owns its own
-	// markdown handling. Exporting the format-rendered string instead
-	// would double-process the body (html export would ship the escaped
-	// text as literal content). Failures are logged, never fatal —
-	// mirroring Python's try/except around the conversion.
+	// File export (the "Download file type" selector): pass the resolved,
+	// un-rendered content to exportMessageAttachment so each format writer owns
+	// its own markdown handling. Exporting the format-rendered string instead
+	// would double-process the body (html export would ship the escaped text as
+	// literal content). Failures are logged, never fatal.
 	if exportFmt := messageExportFormat(string(format)); exportFmt != "" && resolved != "" {
-		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, resolved)
+		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, safeResolved)
 		if exportErr != nil {
 			common.Error("Message: export attachment failed", exportErr)
 		} else if attachment != nil {
@@ -285,7 +302,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		synth := audio.GetSynthesizer()
 		resp, ttsErr := synth.Synthesize(ctx, audio.SynthesizeRequest{
 			Engine: engine,
-			Text:   rendered,
+			Text:   safeRendered,
 			Voice:  voice,
 			Lang:   lang,
 		})
@@ -309,24 +326,20 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// surface under outputs["memory_error"] so the message still
 	// flows.
 	//
-	// The effective memory IDs come from inputs (runtime override)
-	// or fall back to the DSL-declared m.memoryIDs. This matches
-	// the Python Message component, which saves whenever
-	// memory_ids is non-empty.
+	// Runtime inputs can override the DSL memory IDs and save toggle.
 	memIDs := extractMemoryIDs(inputs)
 	if len(memIDs) == 0 {
 		memIDs = m.memoryIDs
 	}
-	if len(memIDs) > 0 {
-		userID := stringFromStateSys(state, "user_id")
-		if userID == "" {
-			userID = m.userID
-		}
+	if len(memIDs) > 0 && messageMemorySave(inputs["memory_save"], m.memorySave) {
+		userID := m.userID
 		// If userID is a canvas variable reference (e.g. "{cpn@user_id}"),
-		// resolve it against the current state. Mirrors Python's
-		// agent/component/message.py:569-571.
+		// resolve it against the current state.
 		if userID != "" && runtime.VarRefPattern.MatchString(userID) {
 			userID = runtime.ResolveTemplateForDisplay(userID, state)
+		}
+		if userID == "" {
+			userID = stringFromStateSys(state, "user_id")
 		}
 		saver := GetMemorySaver()
 		saveErr := saver.Save(ctx, MemorySaveRequest{
@@ -335,7 +348,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 			AgentID:       memoryAgentID(state),
 			SessionID:     memorySessionID(state),
 			UserInput:     stringFromStateSys(state, "query"),
-			AgentResponse: rendered,
+			AgentResponse: safeRendered,
 		})
 		if saveErr != nil {
 			out["memory_error"] = saveErr.Error()
@@ -369,9 +382,35 @@ func memorySessionID(state *runtime.CanvasState) string {
 	return state.RunID
 }
 
+func splitModelReference(create func(string) runtime.MessageContentSplitter, state *runtime.CanvasState, ref, value string) string {
+	split := create(ref)
+	if split == nil {
+		return value
+	}
+	id, _, _ := strings.Cut(ref, "@")
+	thought, _ := state.GetVar(id + "@thinking")
+	thinking, _ := thought.(string)
+	return split(value, thinking, true)
+}
+
+func presentModelContent(create func(string) runtime.MessageContentSplitter, state *runtime.CanvasState, text string, format OutputFormat, rendered string) string {
+	changed := false
+	visible := runtime.VarRefPattern.ReplaceAllStringFunc(text, func(match string) string {
+		ref := runtime.VarRefPattern.FindStringSubmatch(match)[1]
+		value := runtime.ResolveTemplateForDisplay(match, state)
+		answer := splitModelReference(create, state, ref, value)
+		changed = changed || answer != value
+		return answer
+	})
+	if !changed {
+		return rendered
+	}
+	return Render(RenderRequest{Format: format, Text: visible})
+}
+
 // resolveDeferredTemplate resolves a Message template while consuming any
 // lazy Agent stream it references. It returns the complete visible text and a
-// flag indicating whether a DeferredStream was opened.
+// flag indicating whether the template was presented incrementally.
 func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text string, state *runtime.CanvasState) (string, bool, error) {
 	matches := runtime.VarRefPattern.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
@@ -383,64 +422,145 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 	// values here and then emitting the fully rendered string in Invoke would
 	// produce duplicate SSE message events for every non-deferred template.
 	hasDeferred := false
+	shared := false
 	for _, match := range matches {
 		ref := text[match[2]:match[3]]
 		value, _ := state.GetVar(ref)
-		if runtime.IsDeferredStream(value) {
+		if value == nil {
+			if nodeID, _, ok := strings.Cut(ref, "@"); ok {
+				value, _ = state.GetVar(nodeID + "@content")
+			}
+		}
+		if deferred, ok := value.(*runtime.DeferredStream); ok && deferred != nil && deferred.Open != nil {
 			hasDeferred = true
-			break
+			if deferred.Shared {
+				shared = true
+				break
+			}
 		}
 	}
 	if !hasDeferred {
+		if _, err := runtime.ResolveTemplate(text, state); err != nil && !optionalMissingAttachmentRefs(text, state) {
+			return "", false, err
+		}
 		return runtime.ResolveTemplateForDisplay(text, state), false, nil
 	}
+	// Parallel templates share one model call, but each Message owns its
+	// presentation. Let Invoke emit each fully rendered template once.
+	emitText := func(s string) {
+		if !shared {
+			runtime.EmitCanvasMessageEvent(ctx, s, false, false)
+		}
+	}
+	create := runtime.MessageSplitterFromContext(ctx)
 	var out strings.Builder
 	last := 0
-	streamed := false
 	for _, match := range matches {
 		start, end := match[0], match[1]
 		refStart, refEnd := match[2], match[3]
 		literal := text[last:start]
 		if literal != "" {
-			runtime.EmitCanvasMessageEvent(ctx, literal, false, false)
+			emitText(literal)
 			out.WriteString(literal)
 		}
 		ref := text[refStart:refEnd]
+		deferredNodeID := ""
 		value, _ := state.GetVar(ref)
+		if value == nil {
+			if nodeID, _, ok := strings.Cut(ref, "@"); ok {
+				deferredNodeID = nodeID
+				value, _ = state.GetVar(deferredNodeID + "@content")
+			}
+		}
 		deferred, ok := value.(*runtime.DeferredStream)
 		if !ok || deferred == nil || deferred.Open == nil {
 			resolved := runtime.ResolveTemplateForDisplay(text[start:end], state)
-			runtime.EmitCanvasMessageEvent(ctx, resolved, false, false)
+			if !shared && create != nil {
+				emitText(splitModelReference(create, state, ref, resolved))
+			} else {
+				emitText(resolved)
+			}
 			out.WriteString(resolved)
 			last = end
 			continue
 		}
 
-		streamed = true
 		inThinking := false
 		visible := strings.Builder{}
-		result, err := deferred.Open(ctx, func(contentDelta, reasoningDelta string) {
-			if reasoningDelta != "" {
-				if !inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", true, false)
-					inThinking = true
-				}
-				runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
+		var sink runtime.AgentDeltaSink
+		var split runtime.MessageContentSplitter
+		if !shared && deferredNodeID == "" {
+			if create != nil {
+				split = create(ref)
 			}
-			if contentDelta != "" {
-				if inThinking {
-					runtime.EmitCanvasMessageEvent(ctx, "", false, true)
-					inThinking = false
+			sink = func(contentDelta, reasoningDelta string) {
+				if split != nil {
+					visible.WriteString(contentDelta)
+					if answer := split(contentDelta, reasoningDelta, false); answer != "" {
+						emitText(answer)
+					}
+					return
 				}
-				runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
-				visible.WriteString(contentDelta)
+				if reasoningDelta != "" {
+					if !inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", true, false)
+						inThinking = true
+					}
+					runtime.EmitCanvasMessageEvent(ctx, reasoningDelta, false, false)
+				}
+				if contentDelta != "" {
+					if inThinking {
+						runtime.EmitCanvasMessageEvent(ctx, "", false, true)
+						inThinking = false
+					}
+					runtime.EmitCanvasMessageEvent(ctx, contentDelta, false, false)
+					visible.WriteString(contentDelta)
+				}
 			}
-		})
+		}
+		result, err := deferred.Open(ctx, sink)
+		if split != nil {
+			if tail := split("", "", true); tail != "" {
+				emitText(tail)
+			}
+		}
 		if inThinking {
 			runtime.EmitCanvasMessageEvent(ctx, "", false, true)
 		}
+		targetNodeID := deferredNodeID
+		if targetNodeID == "" && strings.Contains(ref, "@") {
+			targetNodeID, _, _ = strings.Cut(ref, "@")
+		}
+		if targetNodeID != "" && result != nil {
+			// Keep the deferred handle discoverable by readers of other fields
+			// until all those fields are available.
+			for key, output := range result {
+				if key != "content" {
+					state.SetVar(targetNodeID, key, output)
+				}
+			}
+			if content, ok := result["content"]; ok {
+				state.SetVar(targetNodeID, "content", content)
+			}
+		}
 		if err != nil {
-			return "", true, fmt.Errorf("Message: consume deferred Agent stream: %w", err)
+			if targetNodeID != "" {
+				state.SetVar(targetNodeID, "content", "**ERROR**: "+runtime.MarkdownSafeErrorText(err))
+				runtime.CompleteDeferredNode(ctx, targetNodeID, err)
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return "", true, &runtime.DeferredStreamError{Err: err}
+			}
+			// Eino reuses nested graph errors, discarding outer wrappers; keep
+			// ordinary stream failures as text so the deferred marker survives.
+			return "", true, &runtime.DeferredStreamError{Text: "**ERROR**: " + runtime.MarkdownSafeErrorText(err)}
+		}
+		if resultErr, _ := result["_ERROR"].(string); strings.TrimSpace(resultErr) != "" {
+			if targetNodeID != "" {
+				state.SetVar(targetNodeID, "content", resultErr)
+				runtime.CompleteDeferredNode(ctx, targetNodeID, errors.New(resultErr))
+			}
+			return "", true, &runtime.DeferredStreamError{Text: resultErr}
 		}
 		finalText := visible.String()
 		if result != nil {
@@ -448,26 +568,63 @@ func (m *MessageComponent) resolveDeferredTemplate(ctx context.Context, text str
 				finalText = completedContent
 			}
 		}
-		if strings.Contains(ref, "@") {
-			parts := strings.SplitN(ref, "@", 2)
-			state.SetVar(parts[0], parts[1], finalText)
-			runtime.CompleteDeferredNode(ctx, parts[0])
+		if targetNodeID != "" {
+			runtime.CompleteDeferredNode(ctx, targetNodeID, nil)
 		}
-		out.WriteString(finalText)
+		resolved := runtime.ResolveTemplateForDisplay(text[start:end], state)
+		if strings.HasSuffix(ref, "@content") {
+			resolved = finalText
+		}
+		if sink == nil {
+			emitText(resolved)
+		}
+		out.WriteString(resolved)
 		last = end
 	}
 	if last < len(text) {
 		tail := text[last:]
-		runtime.EmitCanvasMessageEvent(ctx, tail, false, false)
+		emitText(tail)
 		out.WriteString(tail)
 	}
-	return out.String(), streamed, nil
+	if _, err := runtime.ResolveTemplate(text, state); err != nil && !optionalMissingAttachmentRefs(text, state) {
+		return "", !shared, err
+	}
+	return out.String(), !shared, nil
+}
+
+// Attachment outputs are optional side-channel values. A Message that asks
+// for an attachment must still be able to emit an empty text body when the
+// upstream branch produced no file; ordinary missing references remain hard
+// errors.
+func optionalMissingAttachmentRefs(text string, state *runtime.CanvasState) bool {
+	for _, ref := range runtime.ExtractRefs(text) {
+		value, err := state.GetVar(ref)
+		if err != nil || value != nil {
+			continue
+		}
+		if !strings.HasSuffix(ref, "@attachment") && !strings.HasSuffix(ref, "@attachments") {
+			return false
+		}
+	}
+	return true
 }
 
 // extractMemoryIDs normalises a memory_ids value from inputs /
 // params. Accepts []string and []any[string].
 func extractMemoryIDs(inputs map[string]any) []string {
 	return extractMemoryIDsFromAny(inputs["memory_ids"])
+}
+
+func messageMemorySave(value any, fallback bool) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return parsed
+		}
+	}
+	return fallback
 }
 
 // extractMemoryIDsFromAny normalises a memory_ids value from any
@@ -489,44 +646,14 @@ func extractMemoryIDsFromAny(v any) []string {
 	return nil
 }
 
-func fallbackMessageText(inputs map[string]any) string {
+func formalizedContentFallback(inputs map[string]any) string {
 	if inputs == nil {
 		return ""
 	}
 	if text, _ := inputs["formalized_content"].(string); strings.TrimSpace(text) != "" {
 		return text
 	}
-
-	var only string
-	count := 0
-	for key, value := range inputs {
-		if isMessageInfraInput(key) {
-			continue
-		}
-		text, ok := value.(string)
-		if !ok || strings.TrimSpace(text) == "" {
-			continue
-		}
-		only = text
-		count++
-		if count > 1 {
-			return ""
-		}
-	}
-	if count == 1 {
-		return only
-	}
 	return ""
-}
-
-func isMessageInfraInput(key string) bool {
-	switch key {
-	case "state", "__cpn_id__", "__legacy_noop__", "_created_time", "_elapsed_time",
-		"output_format", "voice", "lang", "auto_play", "memory_save", "memory_ids", "user_id", "stream":
-		return true
-	default:
-		return false
-	}
 }
 
 // stringFromStateSys reads a sys-level state value. Returns ""
@@ -536,7 +663,7 @@ func stringFromStateSys(state *runtime.CanvasState, key string) string {
 	if state == nil {
 		return ""
 	}
-	if v, ok := state.Sys[key]; ok {
+	if v, ok := state.GetSys(key); ok {
 		if s, ok := v.(string); ok {
 			return s
 		}
@@ -545,8 +672,8 @@ func stringFromStateSys(state *runtime.CanvasState, key string) string {
 }
 
 // Stream resolves the message and emits the content chunk. The outer
-// Agent SSE handler owns the final [DONE] frame, matching Python's
-// agent_api.py rather than leaking a component-local done marker.
+// Agent SSE handler owns the final [DONE] frame rather than leaking a
+// component-local done marker.
 func (m *MessageComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	ch := make(chan map[string]any, 16)
 	go func() {
@@ -575,8 +702,8 @@ func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
 		"text":          "Template string with {{...}} references; resolved against the canvas state.",
 		"stream":        "When true, the resolved content is delivered as an SSE stream.",
-		"memory_save":   "When true, persist the message via the registered MemorySaver (default stub returns ErrMemoryServiceMissing).",
-		"memory_ids":    "List of memory-store IDs to persist into (used when memory_save=true).",
+		"memory_save":   "Whether to save to memory_ids. A runtime value overrides the node setting, which defaults to true.",
+		"memory_ids":    "List of memory-store IDs to persist into when saving is enabled.",
 		"output_format": "'html' | 'markdown' | 'plain' rendering; file formats (markdown/md, html, docx, xlsx, pdf) additionally export the content as a downloadable attachment.",
 		"auto_play":     "When truthy, dispatch the resolved text through the audio.Synthesizer.",
 		"voice":         "TTS voice hint (engine-specific).",
@@ -597,5 +724,11 @@ func (m *MessageComponent) Outputs() map[string]string {
 }
 
 func init() {
-	Register(componentNameMessage, NewMessageComponent)
+	Register(componentNameMessage, func(params map[string]any) (Component, error) {
+		// DSL factories run before execution; direct callers may supply text at Invoke.
+		if err := validateMessageContent(params); err != nil {
+			return nil, runtime.NewUserFacingError(fmt.Sprintf("[Message] %s", err))
+		}
+		return NewMessageComponent(params)
+	})
 }

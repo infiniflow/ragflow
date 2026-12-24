@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package component
@@ -11,7 +27,7 @@ import (
 	"testing"
 
 	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 
 	"gorm.io/gorm"
 )
@@ -29,11 +45,11 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 	pdfVisionPromptLoader = func(name string) (string, error) {
 		return "Describe page {{ page }}.", nil
 	}
-	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, *modelModule.APIConfig, error) {
+	pdfVisionModelResolver = func(ctx context.Context, db *gorm.DB, tenantID string, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 		if tenantID != "tenant-vision" || modelID != "CustomVLM" {
 			t.Fatalf("resolver got tenant/model %q/%q", tenantID, modelID)
 		}
-		return nil, "fixture-vlm", nil, nil
+		return nil, "fixture-vlm", "", nil, nil
 	}
 
 	var callCount atomic.Int32
@@ -61,11 +77,9 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 		t.Fatalf("ReadFile(%s): %v", path, err)
 	}
 
-	param := schema.ParserParam{}.Defaults()
 	setups := defaultSetups()
 	setups["pdf"]["parse_method"] = "CustomVLM"
-	setups["pdf"]["output_format"] = "json"
-	c := &ParserComponent{Param: param, Setups: setups}
+	c := &ParserComponent{setups: setups}
 
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"binary":    data,
@@ -89,7 +103,8 @@ func TestDispatch_PDFVisionJSON_RealPDFFixture(t *testing.T) {
 		t.Fatalf("vision call count = %d, want %d", got, pageCount)
 	}
 
-	jsonItems, ok := out["json"].([]map[string]any)
+	jsonDocs, ok := out["json"].([]parser.DocItem)
+	jsonItems := parser.ItemsToMaps(jsonDocs)
 	if !ok || len(jsonItems) == 0 {
 		t.Fatalf("json payload missing or empty: %T", out["json"])
 	}

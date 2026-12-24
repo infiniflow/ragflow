@@ -1,23 +1,22 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,8 +30,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	md "github.com/JohannesKaufmann/html-to-markdown"
 )
 
 const (
@@ -376,7 +373,7 @@ func addMoodleToken(fileURL, token string) string {
 }
 
 func moodleHTMLToMarkdown(html string) (string, error) {
-	converter := md.NewConverter("", true, &md.Options{EmDelimiter: "*"})
+	converter := newMarkdownConverter()
 	out, err := converter.ConvertString(html)
 	if err != nil {
 		return "", fmt.Errorf("Moodle HTML to Markdown conversion failed: %w", err)
@@ -498,9 +495,6 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 	if module.Instance == nil {
 		return nil, nil
 	}
-	if !includeMoodleModule(request, module.windowTimestamp()) {
-		return nil, nil
-	}
 	discussions, err := c.getForumDiscussions(ctx, *module.Instance)
 	if err != nil {
 		return nil, err
@@ -508,8 +502,17 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 	if len(discussions) == 0 {
 		return nil, nil
 	}
-	markdown := []string{"# " + module.Name + "\n"}
 	latest := moodleMaxTimestamp(module.TimeCreated, module.TimeModified)
+	if !request.FromBeginning {
+		latest = module.windowTimestamp()
+	}
+	for _, discussion := range discussions {
+		latest = max(latest, derefInt64(discussion.TimeModified))
+	}
+	if !includeMoodleModule(request, latest) {
+		return nil, nil
+	}
+	markdown := []string{"# " + module.Name + "\n"}
 	discussionMetadata := make([]map[string]any, 0, len(discussions))
 	for _, discussion := range discussions {
 		body, err := moodleHTMLToMarkdown(discussion.Message)
@@ -517,7 +520,6 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 			return nil, err
 		}
 		markdown = append(markdown, fmt.Sprintf("## %s\n\n%s\n\n---\n", discussion.Name, body))
-		latest = maxInt64(latest, derefInt64(discussion.TimeModified))
 		discussionMetadata = append(discussionMetadata, map[string]any{
 			"id":            discussion.ID,
 			"name":          discussion.Name,
@@ -588,8 +590,8 @@ func (c *MoodleConnector) bookDocument(ctx context.Context, request SyncRequest,
 	}
 	latest := moodleMaxTimestamp(module.TimeCreated, module.TimeModified)
 	for _, content := range module.Contents {
-		latest = maxInt64(latest, derefInt64(content.TimeCreated))
-		latest = maxInt64(latest, derefInt64(content.TimeModified))
+		latest = max(latest, derefInt64(content.TimeCreated))
+		latest = max(latest, derefInt64(content.TimeModified))
 	}
 	if !includeMoodleModule(request, latest) {
 		return nil, nil
@@ -840,7 +842,7 @@ func moodleSlimDocIDForModule(module moodleModule) string {
 func (m moodleModule) windowTimestamp() int64 {
 	ts := moodleMaxTimestamp(m.TimeCreated, m.TimeModified)
 	for _, content := range m.Contents {
-		ts = maxInt64(ts, derefInt64(content.TimeModified))
+		ts = max(ts, derefInt64(content.TimeModified))
 	}
 	return ts
 }
@@ -853,13 +855,6 @@ func moodleMaxTimestamp(values ...*int64) int64 {
 		}
 	}
 	return latest
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func derefInt64(value *int64) int64 {
@@ -888,166 +883,44 @@ func capitalizeMoodleType(mtype string) string {
 // ---------------------------------------------------------------------------
 
 func validateMoodleURLForSSRF(rawURL string) error {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return &ConnectorValidationError{Message: "Moodle URL must include a hostname."}
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return &ConnectorValidationError{Message: fmt.Sprintf("Unsupported URL scheme for Moodle connector: %q. Only http/https are allowed.", parsed.Scheme)}
-	}
-	hostname := parsed.Hostname()
-	if hostname == "" {
-		return &ConnectorValidationError{Message: "Moodle URL must include a hostname."}
-	}
-	if strings.EqualFold(hostname, "localhost") {
-		return &ConnectorValidationError{Message: fmt.Sprintf("Moodle URL hostname %q is not allowed (localhost is blocked).", hostname)}
-	}
-	addrs, err := net.LookupIP(hostname)
-	if err != nil {
-		// Resolution failure is not an SSRF condition by itself; the
-		// per-request check surfaces it if it matters.
-		return nil
-	}
-	if restAPISSRFAllowLoopback {
-		allLoopback := true
-		for _, addr := range addrs {
-			if !addr.IsLoopback() {
-				allLoopback = false
-				break
-			}
-		}
-		if allLoopback {
-			return nil
-		}
-		// Not all loopback — fall through to normal validation.
-	}
-	for _, addr := range addrs {
-		if !restAPIIPIsGlobal(restAPIEffectiveIP(addr)) {
-			return &ConnectorValidationError{Message: fmt.Sprintf(
-				"Moodle URL %q resolves to disallowed address %s (localhost, private, link-local, reserved, or multicast addresses are blocked).",
-				rawURL, addr)}
-		}
-	}
-	return nil
+	return validateConnectorURL(rawURL)
 }
 
 // moodleAssertURLSafe validates a per-request URL for SSRF, HTTPS, and
 // same-origin policy. It returns the hostname and first validated IP so the
 // caller can pin DNS for the actual dial.
 func moodleAssertURLSafe(ctx context.Context, rawURL, originURL string) (string, net.IP, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "", nil, fmt.Errorf("Moodle URL is missing a host.")
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", nil, fmt.Errorf("Disallowed URL scheme: %q. Only [http https] are allowed.", parsed.Scheme)
-	}
-	hostname := parsed.Hostname()
-	if hostname == "" {
-		return "", nil, fmt.Errorf("Moodle URL is missing a host.")
-	}
 	// Reject cross-origin targets: every request must go to the configured
 	// Moodle host.
 	if originURL != "" {
 		if origin, err := url.Parse(originURL); err == nil && origin.Hostname() != "" {
-			if !strings.EqualFold(hostname, origin.Hostname()) {
-				return "", nil, fmt.Errorf("Moodle URL host %q does not match configured origin %q.", hostname, origin.Hostname())
+			parsed, err := url.Parse(rawURL)
+			if err != nil {
+				return "", nil, fmt.Errorf("Moodle URL is missing a host.")
+			}
+			if !strings.EqualFold(parsed.Hostname(), origin.Hostname()) {
+				return "", nil, fmt.Errorf("Moodle URL host %q does not match configured origin %q.", parsed.Hostname(), origin.Hostname())
 			}
 		}
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
-	if err != nil {
-		return "", nil, fmt.Errorf("Could not resolve hostname %q: %w", hostname, err)
-	}
-	if len(addrs) == 0 {
-		return "", nil, fmt.Errorf("Hostname %q resolved to no addresses.", hostname)
-	}
-	if restAPISSRFAllowLoopback {
-		allLoopback := true
-		for _, addr := range addrs {
-			if !addr.IP.IsLoopback() {
-				allLoopback = false
-				break
-			}
-		}
-		if allLoopback {
-			return hostname, addrs[0].IP, nil
-		}
-		// Not all loopback — fall through to normal validation.
-	}
-	var first net.IP
-	for _, addr := range addrs {
-		if !restAPIIPIsGlobal(restAPIEffectiveIP(addr.IP)) {
-			return "", nil, fmt.Errorf("Moodle URL resolves to a non-public address (%s), which is not allowed.", addr.IP)
-		}
-		if first == nil {
-			first = addr.IP
-		}
-	}
-	if first == nil {
-		return "", nil, fmt.Errorf("Hostname %q resolved to no addresses.", hostname)
-	}
-	return hostname, first, nil
+	return assertConnectorURLSafe(rawURL)
 }
 
 // moodleHTTPDo sends an HTTP request with DNS-pinned transport and manual
 // redirect handling. Each hop is independently validated for SSRF, HTTPS, and
 // same-origin policy, preventing DNS rebinding and redirect-based bypasses.
 func (c *MoodleConnector) moodleHTTPDo(ctx context.Context, method, rawURL string, body []byte, headers map[string]string) (*http.Response, error) {
-	currentURL := rawURL
-	currentMethod := method
-	currentBody := body
-	for hop := 0; hop <= moodleMaxRedirects; hop++ {
-		hostname, pinIP, err := moodleAssertURLSafe(ctx, currentURL, c.moodleURL)
-		if err != nil {
-			return nil, err
-		}
-		transport := newRestAPIPinnedTransport(hostname, pinIP)
-		client := &http.Client{
-			Transport: transport,
-			Timeout:   moodleRequestTimeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
-		var bodyReader io.Reader
-		if currentBody != nil {
-			bodyReader = bytes.NewReader(currentBody)
-		}
-		req, err := http.NewRequestWithContext(ctx, currentMethod, currentURL, bodyReader)
-		if err != nil {
-			transport.CloseIdleConnections()
-			return nil, err
-		}
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			transport.CloseIdleConnections()
-			return nil, err
-		}
-		if !restAPIIsRedirect(resp.StatusCode) {
-			resp.Body = &restAPICloseIdleBody{body: resp.Body, transport: transport}
-			return resp, nil
-		}
-		location := resp.Header.Get("Location")
-		resp.Body.Close()
-		transport.CloseIdleConnections()
-		if location == "" {
-			return nil, fmt.Errorf("Moodle redirect with empty Location header")
-		}
-		nextURL, err := restAPIResolveURL(currentURL, location)
-		if err != nil {
-			return nil, err
-		}
-		currentURL = nextURL
-		if resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther {
-			currentMethod = http.MethodGet
-			currentBody = nil
-		}
-	}
-	return nil, fmt.Errorf("Moodle request stopped after %d redirects", moodleMaxRedirects)
+	return connectorRequest(ctx, connectorRequestOptions{
+		Method:       method,
+		RawURL:       rawURL,
+		Body:         body,
+		Headers:      headers,
+		Timeout:      moodleRequestTimeout,
+		MaxRedirects: moodleMaxRedirects,
+		Validate: func(raw string) (string, net.IP, error) {
+			return moodleAssertURLSafe(context.Background(), raw, c.moodleURL)
+		},
+	})
 }
 
 // moodleRedactedURL strips query and fragment from a URL so that tokens or

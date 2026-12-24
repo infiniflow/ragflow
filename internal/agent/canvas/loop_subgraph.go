@@ -36,7 +36,9 @@ package canvas
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"slices"
 	"strings"
 
@@ -53,6 +55,8 @@ type loopExpansion struct {
 	ShouldQuit workflowx.LoopCondition[map[string]any]
 	MaxIters   int
 	Members    map[string]bool // cpn_ids consumed by the sub-graph; caller skips these in the main pass.
+	snapshot   func(context.Context) ([]byte, error)
+	restore    func(context.Context, []byte) error
 }
 
 // buildLoopExpansion constructs the sub-workflow + termination condition
@@ -72,34 +76,38 @@ type loopExpansion struct {
 // sub-graph, not the outer graph).
 func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExpansion, error) {
 	if c == nil {
-		return nil, fmt.Errorf("canvas: nil canvas")
+		return nil, fmt.Errorf("agent: nil canvas")
 	}
 	if loopID == "" {
-		return nil, fmt.Errorf("canvas: buildLoopExpansion: empty loopID")
+		return nil, fmt.Errorf("agent: buildLoopExpansion: empty loopID")
 	}
 	if _, ok := c.Components[loopID]; !ok {
-		return nil, fmt.Errorf("canvas: buildLoopExpansion: unknown cpn %q", loopID)
+		return nil, fmt.Errorf("agent: buildLoopExpansion: unknown cpn %q", loopID)
 	}
 
 	loopComp := c.Components[loopID]
+	// Loop expansion bypasses normal node construction; validate its params here.
+	if _, err := buildNodeBody(ctx, loopID, "Loop", "", loopComp.Obj.Params); err != nil {
+		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
+	}
 
 	members := collectLoopMembers(c, loopID)
 
 	initValues, err := resolveInitialVariables(loopComp.Obj.Params)
 	if err != nil {
-		return nil, fmt.Errorf("canvas: loop %q: %w", loopID, err)
+		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
 	}
 
 	shouldQuit, err := translateLoopCondition(loopID, loopComp.Obj.Params)
 	if err != nil {
-		return nil, fmt.Errorf("canvas: loop %q: %w", loopID, err)
+		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
 	}
 
 	maxIters := readMaxLoopCount(loopComp.Obj.Params)
 
 	sub, err := buildSubWorkflow(ctx, c, members, loopID, initValues)
 	if err != nil {
-		return nil, fmt.Errorf("canvas: loop %q: %w", loopID, err)
+		return nil, fmt.Errorf("agent: loop %q: %w", loopID, err)
 	}
 
 	return &loopExpansion{
@@ -107,6 +115,12 @@ func buildLoopExpansion(ctx context.Context, c *Canvas, loopID string) (*loopExp
 		ShouldQuit: shouldQuit,
 		MaxIters:   maxIters,
 		Members:    members,
+		snapshot: func(ctx context.Context) ([]byte, error) {
+			return snapshotLoopVariables(ctx, loopID)
+		},
+		restore: func(ctx context.Context, data []byte) error {
+			return restoreLoopVariables(ctx, loopID, data)
+		},
 	}, nil
 }
 
@@ -189,17 +203,16 @@ func buildSubWorkflow(
 	// variables (number→0, string→"") because Go's typed zero
 	// values are non-nil when stored back through SetVar.
 	//
-	// input_mode dispatch (per agent/component/loop.py:60-77):
+	// input_mode dispatch:
 	//   "constant"  → use the literal value from the DSL
 	//   "variable"  → dereference the value as a state ref via
 	//                 state.GetVar; store the resolved value
-	//                 (or nil if the ref is unresolvable — mirrors
-	//                 Python's "treat as literal" fallback)
+	//                 (or nil if the ref is unresolvable)
 	//   "" (zero)   → use the type-derived zero value (resolved at
 	//                 build time by resolveLoopVarValue)
 	initNode := sub.AddLambdaNode(loopInitKey,
 		compose.InvokableLambda(func(ctx context.Context, in map[string]any) (map[string]any, error) {
-			state, _, err := GetStateFromContext[*CanvasState](ctx)
+			state, err := GetStateFromContext(ctx)
 			if err != nil || state == nil {
 				return in, nil
 			}
@@ -213,7 +226,7 @@ func buildSubWorkflow(
 					ref, _ := spec.Value.(string)
 					resolved, err := state.GetVar(ref)
 					if err != nil {
-						return nil, fmt.Errorf("canvas: loop %q init: variable %q ref %q: %w", loopID, k, ref, err)
+						return nil, fmt.Errorf("agent: loop %q init: variable %q ref %q: %w", loopID, k, ref, err)
 					}
 					v = resolved
 				}
@@ -239,14 +252,10 @@ func buildSubWorkflow(
 	for cpnID := range members {
 		name := c.Components[cpnID].Obj.ComponentName
 		if name == "" {
-			return nil, fmt.Errorf("canvas: loop %q member %q has empty component_name", loopID, cpnID)
+			return nil, fmt.Errorf("agent: loop %q member %q has empty component_name", loopID, cpnID)
 		}
-		deferToMessage := directMessageDownstream(c, cpnID)
-		nodeOpts := runtime.ComponentExecutionOptions{
-			DeferAgentToMessage:        deferToMessage,
-			SuppressAgentMessageEvents: strings.EqualFold(name, "Agent") && !deferToMessage,
-		}
-		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].Obj.Params, nodeOpts)
+		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
+		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -264,20 +273,9 @@ func buildSubWorkflow(
 	for cpnID := range members {
 		upstreams := c.Components[cpnID].Upstream
 		first := true
-		for _, up := range upstreams {
-			if up == loopID {
-				// Upstream is the parent Loop; in the sub-graph the
-				// data source is the synthetic init node.
-				if first {
-					nodes[cpnID].AddInput(loopInitKey)
-					first = false
-				} else {
-					nodes[cpnID].AddDependency(loopInitKey)
-				}
-				continue
-			}
+		wireMember := func(up string) {
 			if !members[up] {
-				continue
+				return
 			}
 			if first {
 				nodes[cpnID].AddInput(up)
@@ -286,10 +284,31 @@ func buildSubWorkflow(
 				nodes[cpnID].AddDependency(up)
 			}
 		}
+		for _, up := range upstreams {
+			if up == loopID {
+				if first {
+					nodes[cpnID].AddInput(loopInitKey)
+					first = false
+				} else {
+					nodes[cpnID].AddDependency(loopInitKey)
+				}
+				continue
+			}
+			if messageEdgeIsOrderingOnly(c, up) {
+				continue
+			}
+			wireMember(up)
+		}
+		for _, up := range upstreams {
+			if !members[up] || !messageEdgeIsOrderingOnly(c, up) {
+				continue
+			}
+			nodes[cpnID].AddDependency(up)
+		}
 		if first {
-			// No in-subgraph upstream: wire from init (this happens
-			// for body entries whose only upstream in the DSL is the
-			// Loop itself).
+			// No in-subgraph data upstream. The loop input stays the
+			// data source, including when the only body predecessor is
+			// a Message. That edge only orders execution.
 			nodes[cpnID].AddInput(loopInitKey)
 		}
 	}
@@ -339,6 +358,29 @@ func buildSubWorkflow(
 	return sub, nil
 }
 
+func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
+	state, err := GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return nil, err
+	}
+	return json.Marshal(state.Snapshot()[loopID])
+}
+
+func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {
+	state, err := GetStateFromContext(ctx)
+	if err != nil || state == nil {
+		return err
+	}
+	var values map[string]any
+	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
+		return err
+	}
+	for name, value := range values {
+		state.SetVar(loopID, name, value)
+	}
+	return nil
+}
+
 func subCanvasForMembers(c *Canvas, members map[string]bool) *Canvas {
 	if c == nil {
 		return nil
@@ -373,8 +415,8 @@ type initVarSpec struct {
 	InputMode string
 }
 
-// resolveInitialVariables applies the input_mode dispatch from
-// agent/component/loop.py:60-77 to a list of loop_variable entries.
+// resolveInitialVariables applies input_mode dispatch to a list of
+// loop_variable entries:
 //
 //	input_mode == "variable"  → returns the ref string in Value
 //	                            (the init lambda dereferences it at
@@ -452,8 +494,7 @@ func resolveLoopVarValue(inputMode string, value, typ any) (any, error) {
 	return zeroValueForType(typ), nil
 }
 
-// zeroValueForType implements the type→zero mapping from
-// agent/component/loop.py:65-76:
+// zeroValueForType maps a DSL loop-variable type name to its zero value:
 //
 //	number  → 0
 //	string  → ""
@@ -529,13 +570,13 @@ func translateLoopCondition(loopID string, params map[string]any) (workflowx.Loo
 		// and other DSL variables. The workflowx lambda passes the
 		// loop's outer context into this closure, so
 		// canvas.GetStateFromContext works.
-		state, _, err := GetStateFromContext[*CanvasState](ctx)
+		state, err := GetStateFromContext(ctx)
 		if err != nil || state == nil {
 			return false, fmt.Errorf("loop %q: condition eval: no canvas state in context", loopID)
 		}
 		if len(conditions) == 0 {
 			// No conditions mean the loop only stops at max count
-			// — never quit on conditions. Mirrors Python fallback.
+			// — never quit on conditions.
 			return false, nil
 		}
 		// Vacuous starting value: true for AND, false for OR.
@@ -562,10 +603,9 @@ type loopConditionSpec struct {
 	InputMode string // "constant" or "variable"
 }
 
-// evalOneLoopCondition resolves a single condition entry. Mirrors
-// loopitem.py:128-142. Variable lookup is by full cpn_id path
-// ("loopID.varName" for loop variables, or whatever ref the DSL
-// supplies for state-level refs).
+// evalOneLoopCondition resolves and evaluates a single condition entry.
+// Variable lookup is by full cpn_id path ("loopID.varName" for loop
+// variables, or whatever ref the DSL supplies for state-level refs).
 func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionSpec) (bool, error) {
 	// Resolve the right-hand side value.
 	var rhs any
@@ -598,10 +638,10 @@ func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionS
 	return evaluateCondition(got, spec.Operator, rhs)
 }
 
-// evaluateCondition is the type-dispatched operator logic that mirrors
-// loopitem.py:48-122. The operator set is the union of operators used
-// across all type branches — at runtime only the branches matching
-// the dynamic type of `var` are reachable.
+// evaluateCondition applies type-dispatched comparison operators. The
+// operator set is the union of operators used across all type branches —
+// at runtime only the branches matching the dynamic type of `varVal` are
+// reachable.
 func evaluateCondition(varVal any, op string, value any) (bool, error) {
 	switch v := varVal.(type) {
 	case nil:
@@ -623,6 +663,12 @@ func evaluateCondition(varVal any, op string, value any) (bool, error) {
 		return evalNumberOp(float64(v), op, value)
 	case float64:
 		return evalNumberOp(v, op, value)
+	case json.Number:
+		n, ok := common.ToFloat(v)
+		if !ok {
+			return false, fmt.Errorf("invalid loop condition number %q", v)
+		}
+		return evalNumberOp(n, op, value)
 	case map[string]any:
 		return evalDictOp(v, op, value)
 	case []any:
@@ -675,7 +721,7 @@ func evalBoolOp(b bool, op string, value any) (bool, error) {
 }
 
 func evalNumberOp(n float64, op string, value any) (bool, error) {
-	cmp, ok := toFloat(value)
+	cmp, ok := common.ToFloat(value)
 	if !ok && !isNilOp(op) {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
 	}
@@ -713,9 +759,9 @@ func evalDictOp(m map[string]any, op string, _ any) (bool, error) {
 func evalListOp(lst []any, op string, value any) (bool, error) {
 	switch op {
 	case "contains":
-		return slices.Contains(lst, value), nil
+		return slices.ContainsFunc(lst, func(item any) bool { return loopElementEqual(item, value) }), nil
 	case "not contains":
-		return !slices.Contains(lst, value), nil
+		return !slices.ContainsFunc(lst, func(item any) bool { return loopElementEqual(item, value) }), nil
 	case "is":
 		return listEqual(lst, value), nil
 	case "is not":
@@ -737,27 +783,24 @@ func listEqual(lst []any, value any) bool {
 		return false
 	}
 	for i := range lst {
-		if lst[i] != other[i] {
+		if !loopElementEqual(lst[i], other[i]) {
 			return false
 		}
 	}
 	return true
 }
 
-func toFloat(v any) (float64, bool) {
-	switch x := v.(type) {
-	case float64:
-		return x, true
-	case float32:
-		return float64(x), true
-	case int:
-		return float64(x), true
-	case int32:
-		return float64(x), true
-	case int64:
-		return float64(x), true
+// loopElementEqual keeps ordinary element equality while recognizing the numeric
+// values newly preserved by checkpoint restore. Compare their exact ratios so
+// an adjacent ID cannot become equal by rounding through float64.
+func loopElementEqual(a, b any) bool {
+	_, aPreserved := a.(json.Number)
+	_, bPreserved := b.(json.Number)
+	if aPreserved || bPreserved {
+		ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
+		return ar != nil && br != nil && ar.Cmp(br) == 0
 	}
-	return 0, false
+	return a == b
 }
 
 func isNilOp(op string) bool {

@@ -1,6 +1,3 @@
-//go:build integration
-// +build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +13,9 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
+// +build integration
 
 package component
 
@@ -74,7 +74,7 @@ func TestMatchAndTagChunk_AsymmetricLength(t *testing.T) {
 
 	// 800-word long technical chunk containing the reference example words
 	longBody := strings.Repeat("RAGFlow is an advanced system that integrates vector database and retrieval architecture engine into scalable workflows. ", 40)
-	chunk := map[string]any{"content_with_weight": longBody}
+	chunk := map[string]any{"text": longBody}
 
 	matched := matchAndTagChunk(chunk, idx, tok, 5)
 	if matched == nil {
@@ -87,8 +87,8 @@ func TestMatchAndTagChunk_AsymmetricLength(t *testing.T) {
 		t.Fatalf("expected positive scores for RAG and VectorDB, got: %v", matched.TagWeights)
 	}
 	for tag, score := range matched.TagWeights {
-		if score < 1 || score > 10 {
-			t.Fatalf("tag %s score %d is outside [1, 10]", tag, score)
+		if score <= 0 || score > 10 {
+			t.Fatalf("tag %s score %v is outside (0, 10]", tag, score)
 		}
 	}
 }
@@ -107,7 +107,7 @@ func TestMatchAndTagChunk_TopKWeighted(t *testing.T) {
 
 	// Chunk has high overlap with AI example, slight overlap with Finance
 	chunk := map[string]any{
-		"content_with_weight": "machine learning artificial intelligence deep neural networks banking financial",
+		"text": "machine learning artificial intelligence deep neural networks banking financial",
 	}
 
 	matched := matchAndTagChunk(chunk, idx, tok, 5)
@@ -117,7 +117,7 @@ func TestMatchAndTagChunk_TopKWeighted(t *testing.T) {
 	aiScore := matched.TagWeights["AI"]
 	finScore := matched.TagWeights["Finance"]
 	if aiScore <= finScore {
-		t.Fatalf("expected AI score (%d) > Finance score (%d)", aiScore, finScore)
+		t.Fatalf("expected AI score (%v) > Finance score (%v)", aiScore, finScore)
 	}
 }
 
@@ -135,13 +135,13 @@ func TestMatchAndTagChunk_DuplicateTagsDedup(t *testing.T) {
 		t.Fatalf("expected 2 unique tags in example, got %v", idx.examples[0].Tags)
 	}
 
-	chunk := map[string]any{"content_with_weight": "natural language processing text analysis"}
+	chunk := map[string]any{"text": "natural language processing text analysis"}
 	matched := matchAndTagChunk(chunk, idx, tok, 5)
 	if matched == nil {
 		t.Fatal("expected non-nil match")
 	}
-	if matched.TagWeights["NLP"] < 1 || matched.TagWeights["NLP"] > 10 {
-		t.Fatalf("invalid score for NLP: %d", matched.TagWeights["NLP"])
+	if matched.TagWeights["NLP"] <= 0 || matched.TagWeights["NLP"] > 10 {
+		t.Fatalf("invalid score for NLP: %v", matched.TagWeights["NLP"])
 	}
 }
 
@@ -157,7 +157,7 @@ func TestMatchAndTagChunk_AllEmptyTags(t *testing.T) {
 		t.Fatalf("expected nil index when all tags are empty, got %v", idx)
 	}
 
-	chunk := map[string]any{"content_with_weight": "some text without tags"}
+	chunk := map[string]any{"text": "some text without tags"}
 	matched := matchAndTagChunk(chunk, idx, tok, 5)
 	if matched != nil {
 		t.Fatalf("expected nil match when index is nil, got %v", matched)
@@ -175,7 +175,7 @@ func TestMatchAndTagChunk_DeterministicTieBreak(t *testing.T) {
 		t.Fatal("expected non-nil index")
 	}
 
-	chunk := map[string]any{"content_with_weight": "shared keyword match document"}
+	chunk := map[string]any{"text": "shared keyword match document"}
 	// Ask for top 2 out of 3 equal-scoring tags
 	matched := matchAndTagChunk(chunk, idx, tok, 2)
 	if matched == nil {
@@ -214,8 +214,8 @@ func TestMatchAndTagChunk_TitleFallback(t *testing.T) {
 	if matched.TagWeights["BiddingDoc"] <= 0 || matched.TagWeights["Engineering"] <= 0 {
 		t.Fatalf("expected BiddingDoc and Engineering tags matched, got: %v", matched.TagWeights)
 	}
-	if chunk["tag_kwd"] == nil {
-		t.Fatal("expected tag_kwd to be populated on chunk")
+	if _, ok := chunk["tag_kwd"]; ok {
+		t.Fatal("tag_kwd must not be written onto the tagged chunk")
 	}
 }
 
@@ -235,7 +235,7 @@ func BenchmarkMatchAndTagChunk_5000Examples(b *testing.B) {
 	}
 
 	chunk := map[string]any{
-		"content_with_weight": "This is a detailed chunk talking about sample content document 42 with keywords topic42 and subtopic42 for domain categorization in practice.",
+		"text": "This is a detailed chunk talking about sample content document 42 with keywords topic42 and subtopic42 for domain categorization in practice.",
 	}
 
 	b.ReportAllocs()

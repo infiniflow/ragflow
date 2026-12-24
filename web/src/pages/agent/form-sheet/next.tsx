@@ -1,4 +1,23 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { Button } from '@/components/ui/button';
+import { EnterpriseOperatorForm } from '@/ee/pages/agent/form/enterprise-operator-form';
+import { ParserFormContent } from '@/ee/components/pipeline-operator-content';
 import {
   Sheet,
   SheetContent,
@@ -29,11 +48,11 @@ interface IProps {
   hideSingleDebugDrawer: IModalProps<any>['hideModal'];
   showSingleDebugDrawer: IModalProps<any>['showModal'];
   chatVisible: boolean;
+  readOnly?: boolean;
 }
 
-const EmptyContent = () => <div></div>;
 const SandboxQuickstartUrl =
-  'https://github.com/infiniflow/ragflow/blob/main/docs/guides/agent/agent_quickstarts/sandbox_quickstart.md';
+  'https://github.com/infiniflow/ragflow/blob/main/docs/administrator/configurations/sandbox_quickstart.md';
 
 const openSandboxQuickstart: MouseEventHandler<HTMLButtonElement> = (e) => {
   e.stopPropagation();
@@ -48,12 +67,14 @@ const FormSheet = ({
   chatVisible,
   hideSingleDebugDrawer,
   showSingleDebugDrawer,
+  readOnly = false,
 }: IModalProps<any> & IProps) => {
   const operatorName: Operator = node?.data.label as Operator;
-  const { clickedToolId, getAgentToolById } = useGraphStore();
+  const { clickedToolId, getAgentToolById, nodes, edges } = useGraphStore();
 
+  const formNode = withChunkerImageDefaults(node, nodes, edges);
   const currentFormMap = FormConfigMap[operatorName];
-  const OperatorForm = currentFormMap?.component ?? EmptyContent;
+  const OperatorForm = currentFormMap?.component ?? EnterpriseOperatorForm;
   const isMcp = useIsMcp(operatorName);
   const { t } = useTranslate('flow');
   const { component_name: toolComponentName } = (getAgentToolById(
@@ -79,8 +100,10 @@ const FormSheet = ({
               <OperatorIcon
                 name={toolComponentName || operatorName}
               ></OperatorIcon>
-              <TitleInput node={node}></TitleInput>
-              {needsSingleStepDebugging(operatorName) && (
+              <TitleInput node={node} readOnly={readOnly}></TitleInput>
+              {/* Single-step debugging saves the graph before running, so it
+                  must stay hidden on a read-only canvas. */}
+              {!readOnly && needsSingleStepDebugging(operatorName) && (
                 <RunTooltip>
                   <Button
                     variant="ghost"
@@ -126,9 +149,32 @@ const FormSheet = ({
 
         <section className="pt-4 overflow-auto flex-1">
           {visible && (
-            <AgentFormContext.Provider value={node}>
-              <OperatorForm node={node} key={node?.id}></OperatorForm>
-            </AgentFormContext.Provider>
+            // fieldset disabled natively covers every button-type control
+            // (input, select trigger, switch, checkbox, segmented, buttons);
+            // pointer-events-none additionally blocks mouse interaction with
+            // non-native controls like the Radix slider. min-w-0 overrides the
+            // fieldset's default min-width: min-content so the sheet keeps its
+            // horizontal layout. Store write-back is separately gated in
+            // useWatchFormChange, so no change can leave the local form state.
+            <fieldset
+              disabled={readOnly || undefined}
+              className={cn('border-0 p-0 m-0 min-w-0', {
+                'pointer-events-none': readOnly,
+              })}
+            >
+              <AgentFormContext.Provider value={node}>
+                <ParserFormContent node={node}>
+                  <OperatorForm
+                    node={formNode}
+                    key={
+                      formNode?.data.form?.image_strategy === undefined
+                        ? node?.id
+                        : node?.id + '-images'
+                    }
+                  ></OperatorForm>
+                </ParserFormContent>
+              </AgentFormContext.Provider>
+            </fieldset>
           )}
         </section>
       </SheetContent>

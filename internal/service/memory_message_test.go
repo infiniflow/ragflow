@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -6,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,8 +33,11 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/testutil"
 )
 
 func TestIsMessageDocumentNotFound(t *testing.T) {
@@ -32,20 +52,20 @@ func TestIsMessageDocumentNotFound(t *testing.T) {
 
 func TestMemoryIndexNameMatchesPythonPrefix(t *testing.T) {
 	t.Setenv(common.EnvESIndexPrefix, "")
-	if got := memoryIndexName("tenant-1"); got != "memory_tenant-1" {
-		t.Fatalf("memoryIndexName() = %q", got)
+	if got := MemoryIndexName("tenant-1"); got != "memory_tenant-1" {
+		t.Fatalf("MemoryIndexName() = %q", got)
 	}
 	t.Setenv(common.EnvESIndexPrefix, "legacy")
-	if got := memoryIndexName("tenant-1"); got != "memory_legacy_tenant-1" {
-		t.Fatalf("memoryIndexName() with prefix = %q", got)
+	if got := MemoryIndexName("tenant-1"); got != "memory_legacy_tenant-1" {
+		t.Fatalf("MemoryIndexName() with prefix = %q", got)
 	}
 }
 
 // The FusionExpr weight slots are [text, vector], and keywords_similarity_weight is the
-// text weight, so it belongs in slot 0. Both this and Python's
-// api/db/joint_services/memory_message_service.py emitted the pair reversed, which handed
-// every memory search the inverse of the requested hybrid balance. The weights below are
-// asymmetric on purpose: an even split cannot tell the two orders apart.
+// text weight, so it belongs in slot 0. The earlier implementation emitted the pair
+// reversed, which handed every memory search the inverse of the requested hybrid
+// balance. The weights below are asymmetric on purpose: an even split cannot tell the
+// two orders apart.
 func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 	for _, keywordsSimilarityWeight := range []float64{0.7, 0.9, 0.2} {
 		weights := memoryFusionWeights(keywordsSimilarityWeight)
@@ -76,8 +96,7 @@ func TestMemoryFusionWeightsPutTheKeywordWeightInTheTextSlot(t *testing.T) {
 
 // The slot test above deliberately accepts any numeric rendering, so nothing there
 // would notice a quiet return to %g. This pins the other half: the strings below are
-// what Python's :g emits for the same inputs in
-// api/db/joint_services/memory_message_service.py, so a regression that reintroduces
+// the :g-formatted values for the same inputs, so a regression that reintroduces
 // 0.30000000000000004 on the Go side turns this red. 0.1234567 is here because it is
 // the case that actually exercises the six-digit rounding.
 func TestMemoryFusionWeightsMatchesPythonFormatting(t *testing.T) {
@@ -113,13 +132,13 @@ func TestValidateMemorySearchModels(t *testing.T) {
 	}
 }
 
-func TestRequireMemoryAccessReturnsCanceledContext(t *testing.T) {
+func TestMemoryWithAccessReturnsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	err := ctx.Err()
-	if _, gotErr := NewMemoryService().requireMemoryAccess(ctx, "user-1", "memory-1"); !errors.Is(gotErr, err) {
-		t.Fatalf("requireMemoryAccess error = %v, want %v", gotErr, err)
+	if _, gotErr := NewMemoryService(dao.DB, engine.Get()).memoryWithAccess(ctx, "memory-1", permission.OperationRead); !errors.Is(gotErr, err) {
+		t.Fatalf("memoryWithAccess error = %v, want %v", gotErr, err)
 	}
 }
 
@@ -134,6 +153,9 @@ type memoryMessageDocEngine struct {
 	updateID    string
 }
 
+func (e *memoryMessageDocEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
+	return map[string]interface{}{"id": "present"}, nil
+}
 func (e *memoryMessageDocEngine) Search(ctx context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
 	e.searchReq = req
 	if e.searchResp != nil {
@@ -164,7 +186,7 @@ func (e *memoryMessageDocEngine) GetType() string {
 func setupMemoryMessageTestDB(t *testing.T) {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -175,6 +197,9 @@ func setupMemoryMessageTestDB(t *testing.T) {
 		&entity.TenantModelProvider{},
 		&entity.TenantModelInstance{},
 		&entity.TenantModel{},
+		&entity.Task{},
+		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 	); err != nil {
 		t.Fatalf("failed to migrate memory test tables: %v", err)
 	}
@@ -186,6 +211,132 @@ func setupMemoryMessageTestDB(t *testing.T) {
 	})
 }
 
+func TestListMemoryFiltersUsesAccessibleMemoryAggregates(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	if err := dao.DB.Create(&[]*entity.User{
+		{ID: "user-1", Nickname: "Owner"},
+		{ID: "user-2", Nickname: "Alpha"},
+	}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	status := "1"
+	if err := dao.DB.Create(&entity.UserTenant{
+		ID: "ut-1", UserID: "user-1", TenantID: "user-2", Role: "normal", InvitedBy: "user-2", Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("seed user tenant: %v", err)
+	}
+	for _, memory := range []*entity.Memory{
+		{ID: "mem-1", Name: "one", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeFacts, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+		{ID: "mem-2", Name: "two", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+		{ID: "mem-3", Name: "three", TenantID: "user-1", MemoryType: dao.MemoryTypeFacts, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO)},
+	} {
+		if err := dao.DB.Create(memory).Error; err != nil {
+			t.Fatalf("seed memory: %v", err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	filters, err := NewMemoryService(dao.DB, engine.Get()).ListMemoryFilters(ctx)
+	if err != nil {
+		t.Fatalf("ListMemoryFilters: %v", err)
+	}
+	if filters.Total != 3 {
+		t.Fatalf("unexpected owner aggregate: %+v", filters)
+	}
+	if got, want := filters.Filter.Owner, []MemoryFilterOption{
+		{ID: "user-1", Label: "Owner", Count: 3},
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner filter = %+v, want %+v", got, want)
+	}
+	if got, want := filters.Filter.MemoryType, []MemoryFilterOption{
+		{ID: "raw", Label: "raw", Count: 2},
+		{ID: "memory_facts", Label: "memory_facts", Count: 2},
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("memory type filter = %+v, want %+v", got, want)
+	}
+	if got, want := filters.Filter.StorageType, []MemoryFilterOption{
+		{ID: "table", Label: "table", Count: 2},
+		{ID: "graph", Label: "graph", Count: 1},
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("storage type filter = %+v, want %+v", got, want)
+	}
+
+	refreshed, err := NewMemoryService(dao.DB, engine.Get()).ListMemoryFilters(ctx)
+	if err != nil {
+		t.Fatalf("ListMemoryFilters refresh: %v", err)
+	}
+	if !reflect.DeepEqual(refreshed, filters) {
+		t.Fatalf("refreshed filters = %+v, want %+v", refreshed, filters)
+	}
+}
+
+func TestListMemoryFiltersKeepsCanonicalFacetOrder(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	if err := dao.DB.Create(&[]*entity.User{
+		{ID: "user-1", Nickname: "Owner"},
+		{ID: "user-2", Nickname: "Zeta"},
+	}).Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	status := "1"
+	if err := dao.DB.Create(&entity.UserTenant{
+		ID: "ut-1", UserID: "user-1", TenantID: "user-2", Role: "normal", InvitedBy: "user-2", Status: &status,
+	}).Error; err != nil {
+		t.Fatalf("seed user tenant: %v", err)
+	}
+	oldest, middle, newest := int64(100), int64(200), int64(300)
+	for _, memory := range []*entity.Memory{
+		{ID: "mem-facts-oldest", Name: "facts oldest", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeFacts, StorageType: "graph", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &oldest}},
+		{ID: "mem-raw-middle", Name: "raw middle", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw, StorageType: "alpha", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &middle}},
+		{ID: "mem-facts-newest", Name: "facts newest", TenantID: "user-1", MemoryType: dao.MemoryTypeRaw | dao.MemoryTypeFacts, StorageType: "table", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionMe), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
+		{ID: "mem-facts-shared", Name: "shared noncanonical storage", TenantID: "user-1", MemoryType: dao.MemoryTypeFacts, StorageType: "zeta", EmbdID: "embd", LLMID: "llm", Permissions: string(entity.TenantPermissionTeam), ForgettingPolicy: string(ForgettingPolicyFIFO), BaseModel: entity.BaseModel{CreateTime: &newest}},
+	} {
+		if err := dao.DB.Create(memory).Error; err != nil {
+			t.Fatalf("seed memory: %v", err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	filters, err := NewMemoryService(dao.DB, engine.Get()).ListMemoryFilters(ctx)
+	if err != nil {
+		t.Fatalf("ListMemoryFilters: %v", err)
+	}
+	if got, want := filters.Filter.Owner, []MemoryFilterOption{
+		{ID: "user-1", Label: "Owner", Count: 4},
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner filter = %+v, want %+v", got, want)
+	}
+	gotTypes := make([]string, 0, len(filters.Filter.MemoryType))
+	for _, option := range filters.Filter.MemoryType {
+		gotTypes = append(gotTypes, option.ID)
+	}
+	if want := []string{"raw", "memory_facts"}; !slices.Equal(gotTypes, want) {
+		t.Fatalf("memory type facet order = %v, want %v", gotTypes, want)
+	}
+	gotStorage := make([]string, 0, len(filters.Filter.StorageType))
+	for _, option := range filters.Filter.StorageType {
+		gotStorage = append(gotStorage, option.ID)
+	}
+	if want := []string{"table", "graph", "alpha", "zeta"}; !slices.Equal(gotStorage, want) {
+		t.Fatalf("storage type facet order = %v, want %v", gotStorage, want)
+	}
+
+	bumped := int64(400)
+	if err := dao.DB.Model(&entity.Memory{ID: "mem-facts-newest"}).Update("update_time", bumped).Error; err != nil {
+		t.Fatalf("bump update_time: %v", err)
+	}
+	refreshed, err := NewMemoryService(dao.DB, engine.Get()).ListMemoryFilters(ctx)
+	if err != nil {
+		t.Fatalf("ListMemoryFilters refresh: %v", err)
+	}
+	if !reflect.DeepEqual(refreshed, filters) {
+		t.Fatalf("refreshed filters = %+v, want %+v", refreshed, filters)
+	}
+}
+
+// TestForgetMessageKeepsCompanionFieldForNonOceanBaseEngines pins the
+// forget_at companion column behavior for engines that store it as a plain
+// nullable field.
 func TestForgetMessageKeepsCompanionFieldForNonOceanBaseEngines(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
@@ -217,13 +368,15 @@ func TestForgetMessageKeepsCompanionFieldForNonOceanBaseEngines(t *testing.T) {
 		{engineType: "infinity", wantForgetAtCompanion: true},
 		{engineType: "oceanbase", wantForgetAtCompanion: false},
 		{engineType: "seekdb", wantForgetAtCompanion: false},
+		// Vastbase memory tables carry forget_at but no forget_at_flt column.
+		{engineType: "vastbase", wantForgetAtCompanion: false},
 	} {
 		t.Run(test.engineType, func(t *testing.T) {
 			docEngine := &memoryMessageDocEngine{engineType: test.engineType}
-			service := NewMemoryService()
+			service := NewMemoryService(dao.DB, engine.Get())
 			service.docEngine = docEngine
 
-			if err := service.ForgetMessage(t.Context(), "user-1", "memory-1", 42); err != nil {
+			if err := service.ForgetMessage(serviceTestContext(t, "user-1", "user-1"), "memory-1", 42); err != nil {
 				t.Fatalf("ForgetMessage() error = %v", err)
 			}
 			if docEngine.updateCond["id"] != "memory-1_42" {
@@ -250,7 +403,7 @@ func TestForgetMessageKeepsCompanionFieldForNonOceanBaseEngines(t *testing.T) {
 	}
 }
 
-func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
+func TestUpdateMemoryManagerRequiresShareToChangePermissions(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
 	status := "1"
@@ -277,10 +430,12 @@ func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed user tenant: %v", err)
 	}
+	ctx := serviceTestContext(t, "member-1", "owner-1", "owner-1")
+	grantServiceTestResource(t, "owner-1", "memory", "mem-team", "member-1", testResourcePermissionRead|testResourcePermissionWrite|permission.ResourcePermissionManage)
 
-	svc := NewMemoryService()
+	svc := NewMemoryService(dao.DB, engine.Get())
 	samePermission := " TEAM "
-	if _, err := svc.UpdateMemory(t.Context(), "member-1", "mem-team", &UpdateMemoryRequest{
+	if _, err := svc.UpdateMemory(ctx, "mem-team", &UpdateMemoryRequest{
 		Description: sptr("member edit"),
 		Permissions: &samePermission,
 	}); err != nil {
@@ -288,95 +443,18 @@ func TestUpdateMemoryTeamMemberCannotChangePermissions(t *testing.T) {
 	}
 
 	nextPermission := "me"
-	if _, err := svc.UpdateMemory(t.Context(), "member-1", "mem-team", &UpdateMemoryRequest{
+	_, err := svc.UpdateMemory(ctx, "mem-team", &UpdateMemoryRequest{
 		Permissions: &nextPermission,
-	}); err == nil {
+	})
+	if serviceTestShareEnabled() && err != nil {
+		t.Fatalf("UpdateMemory permission change error = %v", err)
+	}
+	if !serviceTestShareEnabled() && err == nil {
 		t.Fatal("UpdateMemory permission change error = nil, want error")
 	}
 }
 
-func TestUpdateMemoryTeamMemberResolvesModelsAgainstOwnerTenant(t *testing.T) {
-	setupMemoryMessageTestDB(t)
-
-	status := "1"
-	if err := dao.DB.Create(&entity.Memory{
-		ID:          "mem-model",
-		Name:        "Shared model memory",
-		TenantID:    "owner-1",
-		MemoryType:  dao.MemoryTypeRaw,
-		StorageType: "table",
-		EmbdID:      "old-embd",
-		LLMID:       "old-llm",
-		Permissions: string(entity.TenantPermissionTeam),
-		MemorySize:  MemorySizeLimit,
-	}).Error; err != nil {
-		t.Fatalf("seed memory: %v", err)
-	}
-	if err := dao.DB.Create(&entity.UserTenant{
-		ID:        "ut-model",
-		UserID:    "member-1",
-		TenantID:  "owner-1",
-		Role:      "normal",
-		InvitedBy: "owner-1",
-		Status:    &status,
-	}).Error; err != nil {
-		t.Fatalf("seed user tenant: %v", err)
-	}
-
-	for _, row := range []struct {
-		providerID string
-		tenantID   string
-		modelID    string
-	}{
-		{providerID: "provider-owner", tenantID: "owner-1", modelID: "tenant-llm-owner"},
-		{providerID: "provider-member", tenantID: "member-1", modelID: "tenant-llm-member"},
-	} {
-		if err := dao.DB.Create(&entity.TenantModelProvider{
-			ID:           row.providerID,
-			ProviderName: "OpenAI",
-			TenantID:     row.tenantID,
-		}).Error; err != nil {
-			t.Fatalf("seed provider %s: %v", row.providerID, err)
-		}
-		instanceID := row.providerID + "-default"
-		if err := dao.DB.Create(&entity.TenantModelInstance{
-			ID:           instanceID,
-			InstanceName: "default",
-			ProviderID:   row.providerID,
-			APIKey:       "test-key",
-			Status:       "active",
-		}).Error; err != nil {
-			t.Fatalf("seed instance %s: %v", instanceID, err)
-		}
-		if err := dao.DB.Create(&entity.TenantModel{
-			ID:         row.modelID,
-			ModelName:  "gpt-4o",
-			ProviderID: row.providerID,
-			InstanceID: instanceID,
-			ModelType:  int(entity.ModelTypeChat),
-			Status:     "active",
-		}).Error; err != nil {
-			t.Fatalf("seed model %s: %v", row.modelID, err)
-		}
-	}
-
-	llmID := "gpt-4o@default@OpenAI"
-	if _, err := NewMemoryService().UpdateMemory(t.Context(), "member-1", "mem-model", &UpdateMemoryRequest{
-		LLMID: &llmID,
-	}); err != nil {
-		t.Fatalf("UpdateMemory model error = %v", err)
-	}
-
-	updated, err := dao.NewMemoryDAO().GetByID(t.Context(), dao.DB, "mem-model")
-	if err != nil {
-		t.Fatalf("get updated memory: %v", err)
-	}
-	if updated.TenantLLMID == nil || *updated.TenantLLMID != "tenant-llm-owner" {
-		t.Fatalf("tenant_llm_id = %v, want tenant-llm-owner", updated.TenantLLMID)
-	}
-}
-
-func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
+func TestListMemoriesUsesAuthoritativeModelIDForDisplayName(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
 	if err := dao.DB.Create(&entity.User{ID: "user-1", Nickname: "Owner"}).Error; err != nil {
@@ -418,26 +496,22 @@ func TestListMemoriesUsesTenantModelIDForDisplayName(t *testing.T) {
 		t.Fatalf("seed embedding model: %v", err)
 	}
 
-	tenantLLMID := "tenant-llm-1"
-	tenantEmbdID := "tenant-embd-1"
 	if err := dao.DB.Create(&entity.Memory{
 		ID:               "mem-with-tenant-models",
 		Name:             "With tenant models",
 		TenantID:         "user-1",
 		MemoryType:       dao.MemoryTypeRaw,
 		StorageType:      "table",
-		LLMID:            "gpt-4o@OpenAI",
-		TenantLLMID:      &tenantLLMID,
-		EmbdID:           "text-embedding-3-small@OpenAI",
-		TenantEmbdID:     &tenantEmbdID,
+		LLMID:            "tenant-llm-1",
+		EmbdID:           "tenant-embd-1",
 		Permissions:      string(TenantPermissionMe),
 		ForgettingPolicy: string(ForgettingPolicyFIFO),
 	}).Error; err != nil {
 		t.Fatalf("seed memory: %v", err)
 	}
 
-	ctx := t.Context()
-	resp, err := NewMemoryService().ListMemories(ctx, "user-1", []string{"user-1"}, nil, "", "", 1, 10)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -473,8 +547,8 @@ func TestListMemoriesFallsBackToRawModelIDWithoutTenantModelID(t *testing.T) {
 		t.Fatalf("seed memory: %v", err)
 	}
 
-	ctx := t.Context()
-	resp, err := NewMemoryService().ListMemories(ctx, "user-1", []string{"user-1"}, nil, "", "", 1, 10)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"user-1"}, nil, "", "", 1, 10, "", 0)
 	if err != nil {
 		t.Fatalf("ListMemories: %v", err)
 	}
@@ -487,6 +561,116 @@ func TestListMemoriesFallsBackToRawModelIDWithoutTenantModelID(t *testing.T) {
 	}
 	if got, want := memory["embd_id"], "raw-embd"; got != want {
 		t.Fatalf("embd_id = %v, want %v", got, want)
+	}
+}
+
+// Filtering by owner_ids does not bypass the memory permission scope.
+func TestListMemoriesOwnerFilterDoesNotBypassPermissions(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+
+	for _, u := range []*entity.User{
+		{ID: "user-1", Nickname: "Caller"},
+		{ID: "owner-2", Nickname: "Foreign owner"},
+	} {
+		if err := dao.DB.Create(u).Error; err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+	}
+	if err := dao.DB.Create(&entity.Memory{
+		ID:               "mem-foreign-team",
+		Name:             "Foreign team memory",
+		UserID:           "owner-2",
+		TenantID:         "tenant-2",
+		MemoryType:       dao.MemoryTypeRaw,
+		StorageType:      "table",
+		EmbdID:           "embd",
+		LLMID:            "llm",
+		Permissions:      string(TenantPermissionTeam),
+		ForgettingPolicy: string(ForgettingPolicyFIFO),
+	}).Error; err != nil {
+		t.Fatalf("seed memory: %v", err)
+	}
+
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(serviceTestContext(t, "user-1", "user-1"), []string{"owner-2"}, nil, "", "", 1, 10, "", 0)
+	if err != nil {
+		t.Fatalf("ListMemories: %v", err)
+	}
+	if resp.TotalCount != 0 || len(resp.MemoryList) != 0 {
+		t.Fatalf("foreign tenant filter must return no memories, got total=%d list=%v", resp.TotalCount, resp.MemoryList)
+	}
+}
+
+// The owner_ids filter is a resource-owner user ID filter, independent of the
+// tenant boundary used by permission checks.
+func TestListMemoriesFiltersByResourceOwnerUserID(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+
+	for _, u := range []*entity.User{
+		{ID: "user-1", Nickname: "Caller"},
+		{ID: "owner-2", Nickname: "Joined owner"},
+		{ID: "owner-3", Nickname: "Foreign owner"},
+	} {
+		if err := dao.DB.Create(u).Error; err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+	}
+	if err := dao.DB.Create(&entity.UserTenant{
+		ID:       "ut-user-1-tenant-2",
+		UserID:   "user-1",
+		TenantID: "tenant-2",
+		Role:     "normal",
+		Status:   sptr("1"),
+	}).Error; err != nil {
+		t.Fatalf("seed user_tenant: %v", err)
+	}
+	for _, m := range []*entity.Memory{
+		{
+			ID:               "mem-joined-team",
+			Name:             "Joined team memory",
+			UserID:           "owner-2",
+			TenantID:         "tenant-2",
+			MemoryType:       dao.MemoryTypeRaw,
+			StorageType:      "table",
+			EmbdID:           "embd",
+			LLMID:            "llm",
+			Permissions:      string(TenantPermissionTeam),
+			ForgettingPolicy: string(ForgettingPolicyFIFO),
+		},
+		{
+			ID:               "mem-foreign-team",
+			Name:             "Foreign team memory",
+			UserID:           "owner-3",
+			TenantID:         "tenant-3",
+			MemoryType:       dao.MemoryTypeRaw,
+			StorageType:      "table",
+			EmbdID:           "embd",
+			LLMID:            "llm",
+			Permissions:      string(TenantPermissionTeam),
+			ForgettingPolicy: string(ForgettingPolicyFIFO),
+		},
+	} {
+		if err := dao.DB.Create(m).Error; err != nil {
+			t.Fatalf("seed memory %s: %v", m.ID, err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "user-1", "tenant-2", "tenant-2")
+	grantServiceTestResource(t, "tenant-2", "memory", "mem-joined-team", "user-1", testResourcePermissionRead)
+
+	resp, err := NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2"}, nil, "", "", 1, 10, "", 0)
+	if err != nil {
+		t.Fatalf("ListMemories: %v", err)
+	}
+	if resp.TotalCount != 1 || len(resp.MemoryList) != 1 || resp.MemoryList[0]["id"] != "mem-joined-team" {
+		t.Fatalf("owner_ids must return only the matching owner, got total=%d list=%v", resp.TotalCount, resp.MemoryList)
+	}
+
+	resp, err = NewMemoryService(dao.DB, engine.Get()).ListMemories(ctx, []string{"owner-2", "owner-3"}, nil, "", "", 1, 10, "", 0)
+	if err != nil {
+		t.Fatalf("ListMemories: %v", err)
+	}
+	if resp.TotalCount != 1 || len(resp.MemoryList) != 1 || resp.MemoryList[0]["id"] != "mem-joined-team" {
+		t.Fatalf("mixed owner filter must retain only accessible matching owners, got total=%d list=%v", resp.TotalCount, resp.MemoryList)
 	}
 }
 
@@ -524,7 +708,7 @@ func seedMemoryMessages(t *testing.T) {
 	}
 }
 
-func TestSaveAgentMessageBypassesRequestAccessFilter(t *testing.T) {
+func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 	setupMemoryMessageTestDB(t)
 
 	if err := dao.DB.Create(&entity.Memory{
@@ -541,7 +725,7 @@ func TestSaveAgentMessageBypassesRequestAccessFilter(t *testing.T) {
 		t.Fatalf("seed memory: %v", err)
 	}
 
-	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO()}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB}
 	msg := MemoryMessage{
 		AgentID:       "agent-1",
 		SessionID:     "session-1",
@@ -549,26 +733,32 @@ func TestSaveAgentMessageBypassesRequestAccessFilter(t *testing.T) {
 		AgentResponse: "hello",
 	}
 
-	ok, detail, err := svc.AddMessage(t.Context(), "", []string{"mem-owned"}, msg)
-	if err != nil {
-		t.Fatalf("AddMessage: %v", err)
-	}
-	if ok || detail != "Memory not found." {
-		t.Fatalf("AddMessage with empty current user = (%v, %q), want permission-filtered not found", ok, detail)
+	ok, detail, err := svc.AddMessage(t.Context(), []string{"mem-owned"}, msg)
+	if ok || !errors.Is(err, permission.ErrUnauthenticated) {
+		t.Fatalf("AddMessage with empty current user = (%v, %q, %v), want unauthenticated error", ok, detail, err)
 	}
 
-	ok, detail, err = svc.saveAgentMessage(t.Context(), []string{"mem-owned"}, msg)
+	ok, detail, err = svc.saveAgentMessage(serviceTestContext(t, "user-2", "user-2"), []string{"mem-owned"}, msg)
 	if err != nil {
-		t.Fatalf("saveAgentMessage: %v", err)
+		t.Fatalf("saveAgentMessage as outsider: %v", err)
+	}
+	if ok || detail != "Memory not found." {
+		t.Fatalf("saveAgentMessage as outsider = (%v, %q), want hidden memory not found", ok, detail)
+	}
+
+	ok, detail, err = svc.saveAgentMessage(serviceTestContext(t, "user-1", "user-1"), []string{"mem-owned"}, msg)
+	if err != nil {
+		t.Fatalf("saveAgentMessage as owner: %v", err)
 	}
 	if ok {
-		t.Fatal("saveAgentMessage unexpectedly succeeded without a message store")
-	}
-	if strings.Contains(detail, "Memory not found") {
-		t.Fatalf("saveAgentMessage was filtered by request user: %q", detail)
+		t.Fatal("saveAgentMessage as owner unexpectedly succeeded without a message store")
 	}
 	if !strings.Contains(detail, "message store is not initialized") {
-		t.Fatalf("saveAgentMessage detail = %q, want message-store failure after memory lookup", detail)
+		t.Fatalf("saveAgentMessage as owner detail = %q, want message-store failure after memory lookup", detail)
+	}
+	var work entity.MemoryTask
+	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStateFailed || work.AttemptCount != 0 {
+		t.Fatalf("failed raw write %+v %v", work, err)
 	}
 }
 
@@ -577,6 +767,7 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	seedMemoryMessages(t)
 
 	docEngine := &memoryMessageDocEngine{
+		engineType: "infinity",
 		searchResp: &enginetypes.SearchResult{
 			Total: 1,
 			Chunks: []map[string]interface{}{
@@ -595,9 +786,9 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 			},
 		},
 	}
-	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), docEngine: docEngine}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
 
-	got, code, err := svc.GetMessages(t.Context(), []string{"mem-owned", "mem-other"}, "user-1", "agent-1", "session-1", 3)
+	got, code, err := svc.GetMessages(serviceTestContext(t, "user-1", "user-1"), []string{"mem-owned", "mem-other"}, "agent-1", "session-1", 3)
 	if err != nil {
 		t.Fatalf("GetMessages error: %v", err)
 	}
@@ -615,8 +806,16 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	if req == nil {
 		t.Fatal("expected doc engine search request")
 	}
-	if !reflect.DeepEqual(req.IndexNames, []string{"memory_user-1"}) {
-		t.Fatalf("IndexNames = %v, want [memory_user-1]", req.IndexNames)
+	// The per-memory index name gains a `_<memoryID>` suffix on infinity
+	// (see memorySearchIndexNames). The service now reads the engine type from
+	// the injected doc engine rather than the process-global engine type, so
+	// derive the expectation from the injected docEngine's type.
+	wantIndexName := "memory_user-1"
+	if docEngine.GetType() == "infinity" {
+		wantIndexName = "memory_user-1_mem-owned"
+	}
+	if !reflect.DeepEqual(req.IndexNames, []string{wantIndexName}) {
+		t.Fatalf("IndexNames = %v, want [%s]", req.IndexNames, wantIndexName)
 	}
 	if len(req.KbIDs) != 0 {
 		t.Fatalf("KbIDs = %v, want empty for memory message search", req.KbIDs)
@@ -632,6 +831,27 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	}
 	if req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortDesc {
 		t.Fatalf("unexpected order by: %+v", req.OrderBy)
+	}
+	if req.Filter["status"] != 1 {
+		t.Fatalf("status filter = %v, want 1", req.Filter["status"])
+	}
+	// The recent feed carries only active, non-forgotten non-derived rows:
+	// entity, link, topic, and transcript rows stay excluded.
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("first exclusion = %#v, want exists forget_at", exclusions[0])
+	}
+	derived, ok := exclusions[1].(map[string]interface{})
+	if !ok {
+		t.Fatalf("second exclusion = %#v", exclusions[1])
+	}
+	if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
+		memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType, memoryTranscriptMessageType,
+	}) {
+		t.Fatalf("second exclusion = %#v, want the derived row types", derived)
 	}
 }
 
@@ -657,7 +877,7 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 			},
 		},
 	}
-	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), docEngine: docEngine}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
 	filter := map[string]interface{}{
 		"memory_id":  []string{"mem-owned", "mem-other"},
 		"agent_id":   "agent-1",
@@ -671,7 +891,7 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 		"top_n":                      5,
 	}
 
-	got, code, err := svc.SearchMessage(t.Context(), "user-1", filter, params)
+	got, code, err := svc.SearchMessage(serviceTestContext(t, "user-1", "user-1"), filter, params)
 	if err != nil {
 		t.Fatalf("SearchMessage error: %v", err)
 	}
@@ -701,6 +921,60 @@ func TestSearchMessageFiltersAccessibleMemoryAndDefaultsStatus(t *testing.T) {
 	if req.Limit != 5 {
 		t.Fatalf("Limit = %d, want 5", req.Limit)
 	}
+	// Two independent exclusions: forgotten messages, and the derived rows a
+	// recall that named no message type must not answer with (graph scaffolding,
+	// the session topic sequence and the transcript chunks). They stay separate elements because
+	// must_not negates a condition as a whole.
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 2 {
+		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("first exclusion = %#v, want exists forget_at", exclusions[0])
+	}
+	if derived, ok := exclusions[1].(map[string]interface{}); !ok {
+		t.Fatalf("second exclusion = %#v", exclusions[1])
+	} else if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
+		memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType, memoryTranscriptMessageType,
+	}) {
+		t.Fatalf("second exclusion = %#v, want the derived row types", derived)
+	}
+}
+
+// TestSearchMessageKeepsForgottenExclusionWithTypedRecall covers the recall that
+// names a message type: the scaffolding exclusion no longer applies, but the
+// forgotten-message exclusion must survive on its own.
+func TestSearchMessageKeepsForgottenExclusionWithTypedRecall(t *testing.T) {
+	setupMemoryMessageTestDB(t)
+	seedMemoryMessages(t)
+
+	docEngine := &memoryMessageDocEngine{searchResp: &enginetypes.SearchResult{}}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
+	filter := map[string]interface{}{
+		"memory_id":    []string{"mem-owned"},
+		"message_type": "raw",
+	}
+	params := map[string]interface{}{"query": "", "top_n": 5, "similarity_threshold": 0.2, "keywords_similarity_weight": 0.7}
+	if _, code, err := svc.SearchMessage(serviceTestContext(t, "user-1", "user-1"), filter, params); err != nil {
+		t.Fatalf("SearchMessage error: %v", err)
+	} else if code != common.CodeSuccess {
+		t.Fatalf("code = %v, want %v", code, common.CodeSuccess)
+	}
+
+	req := docEngine.searchReq
+	if req == nil {
+		t.Fatal("expected doc engine search request")
+	}
+	if !reflect.DeepEqual(req.Filter["message_type"], []string{"raw"}) {
+		t.Fatalf("message_type filter = %#v, want [raw]", req.Filter["message_type"])
+	}
+	exclusions, ok := req.Filter["must_not"].([]interface{})
+	if !ok || len(exclusions) != 1 {
+		t.Fatalf("must_not = %#v, want the forgotten exclusion only", req.Filter["must_not"])
+	}
+	if forget, ok := exclusions[0].(map[string]interface{}); !ok || forget["exists"] != "forget_at" {
+		t.Fatalf("exclusion = %#v, want exists forget_at", exclusions[0])
+	}
 }
 
 func TestUpdateMessageUpdatesStatusByMessageDocID(t *testing.T) {
@@ -708,9 +982,9 @@ func TestUpdateMessageUpdatesStatusByMessageDocID(t *testing.T) {
 	seedMemoryMessages(t)
 
 	docEngine := &memoryMessageDocEngine{}
-	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), docEngine: docEngine}
+	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
 
-	ok, err := svc.UpdateMessage(t.Context(), "user-1", "mem-owned", 42, true)
+	ok, err := svc.UpdateMessageStatus(serviceTestContext(t, "user-1", "user-1"), "mem-owned", 42, true)
 	if err != nil {
 		t.Fatalf("UpdateMessage error: %v", err)
 	}
@@ -728,5 +1002,132 @@ func TestUpdateMessageUpdatesStatusByMessageDocID(t *testing.T) {
 	}
 	if docEngine.updateValue["status"] != 1 {
 		t.Fatalf("status update = %+v, want status 1", docEngine.updateValue)
+	}
+}
+
+type missingMessageEngine struct {
+	memoryMessageDocEngine
+	getErr error
+}
+
+func (e *missingMessageEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
+	return nil, e.getErr
+}
+func TestUpdateMessageRejectsMissingAndFailedReads(t *testing.T) {
+	for _, readErr := range []error{nil, enginetypes.ErrDocumentNotFound, errors.New("database unavailable")} {
+		setupMemoryMessageTestDB(t)
+		seedMemoryMessages(t)
+		e := &missingMessageEngine{getErr: readErr}
+		svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: e}
+		ok, err := svc.UpdateMessageStatus(serviceTestContext(t, "user-1", "user-1"), "mem-owned", 42, true)
+		if ok || err == nil || e.updateCond != nil {
+			t.Fatalf("ok=%v error=%v update=%v", ok, err, e.updateCond)
+		}
+		var missing *ResourceNotFoundError
+		if readErr != nil && !errors.Is(readErr, enginetypes.ErrDocumentNotFound) {
+			if !errors.Is(err, readErr) {
+				t.Fatal(err)
+			}
+		} else if !errors.As(err, &missing) {
+			t.Fatalf("expected missing, got%v", err)
+		}
+	}
+}
+
+func TestMemorySearchRejectsInvalidSimilarityBeforeStorage(t *testing.T) {
+	for _, field := range []string{"similarity_threshold", "keywords_similarity_weight"} {
+		for _, value := range []interface{}{-0.1, 1.1, "invalid", math.NaN(), math.Inf(1), nil} {
+			_, code, err := (&MemoryService{}).SearchMessage(t.Context(), nil, map[string]interface{}{field: value})
+			if code != common.CodeArgumentError || err == nil {
+				t.Fatalf("%s=%v code=%v err=%v", field, value, code, err)
+			}
+		}
+	}
+}
+
+// The engine query behind the extract list only sorts by valid_at, so facts
+// sharing a second-granularity valid_at — the common case, since extraction
+// stamps them with the conversation time — come back in storage order, which
+// reshuffles whenever a document is rewritten (e.g. an enable/disable toggle).
+// This pins the ported Python fix (PR #21246): each message's extracts are
+// re-ordered in place by the combined key (valid_at desc, message_id asc).
+func TestSortMemoryExtractMessagesOrdersByValidAtThenMessageID(t *testing.T) {
+	t.Run("newest valid_at first, ties broken by message_id ascending", func(t *testing.T) {
+		extracts := []map[string]interface{}{
+			{"id": "extract-1", "message_id": 12, "valid_at": "2026-08-12 10:00:00"},
+			{"id": "extract-2", "message_id": 13, "valid_at": "2026-08-13 09:00:00"},
+			{"id": "extract-3", "message_id": 11, "valid_at": "2026-08-12 10:00:00"},
+		}
+		sortMemoryExtractMessages(extracts)
+		want := []string{"extract-2", "extract-3", "extract-1"}
+		for i, id := range want {
+			if extracts[i]["id"] != id {
+				t.Fatalf("position %d = %v, want %s (full order: %v)", i, extracts[i]["id"], id, ids(extracts))
+			}
+		}
+	})
+
+	t.Run("string ids compare numerically and missing valid_at sorts oldest", func(t *testing.T) {
+		// Infinity returns message_id as a string; a lexicographic tie-break
+		// would order "10" before "9". valid_at can be missing entirely; its
+		// empty key must lose to every real timestamp.
+		extracts := []map[string]interface{}{
+			{"id": "a", "message_id": "10", "valid_at": "2026-08-12 10:00:00"},
+			{"id": "b", "message_id": "9", "valid_at": "2026-08-12 10:00:00"},
+			{"id": "c", "message_id": "11", "valid_at": "2026-08-12 10:00:00"},
+			{"id": "d", "message_id": "12"},
+		}
+		sortMemoryExtractMessages(extracts)
+		want := []string{"b", "a", "c", "d"}
+		for i, id := range want {
+			if extracts[i]["id"] != id {
+				t.Fatalf("position %d = %v, want %s (full order: %v)", i, extracts[i]["id"], id, ids(extracts))
+			}
+		}
+	})
+
+	t.Run("groups sort independently", func(t *testing.T) {
+		first := []map[string]interface{}{
+			{"id": "first-old", "message_id": 2, "valid_at": "2026-08-01 00:00:00"},
+			{"id": "first-new", "message_id": 3, "valid_at": "2026-08-02 00:00:00"},
+		}
+		second := []map[string]interface{}{
+			{"id": "second-old", "message_id": 5, "valid_at": "2026-08-05 00:00:00"},
+			{"id": "second-new", "message_id": 6, "valid_at": "2026-08-06 00:00:00"},
+		}
+		sortMemoryExtractMessages(first)
+		sortMemoryExtractMessages(second)
+		if ids(first)[0] != "first-new" || ids(second)[0] != "second-new" {
+			t.Fatalf("groups interfered: first=%v second=%v", ids(first), ids(second))
+		}
+	})
+}
+
+func ids(extracts []map[string]interface{}) []string {
+	out := make([]string, 0, len(extracts))
+	for _, extract := range extracts {
+		out = append(out, fmt.Sprint(extract["id"]))
+	}
+	return out
+}
+
+// TestMemoryDerivedTypeRequested pins the filter that keeps a derived-row read
+// off the recall path: asking for topic rows must not run four-arm fusion, while
+// asking for facts must.
+func TestMemoryDerivedTypeRequested(t *testing.T) {
+	if !memoryDerivedTypeRequested([]string{memoryTopicsMessageType}) {
+		t.Fatal("topics is a derived type and must bypass recall")
+	}
+	if !memoryDerivedTypeRequested([]string{"memory_facts", memoryTranscriptMessageType}) {
+		t.Fatal("mixed facts + transcript must bypass recall")
+	}
+	if !memoryDerivedTypeRequested([]string{memoryEntityMessageType}) || !memoryDerivedTypeRequested([]string{memoryLinkMessageType}) {
+		t.Fatal("entity and link must bypass recall")
+	}
+	if memoryDerivedTypeRequested([]string{"memory_facts", "raw"}) {
+		t.Fatal("facts + raw must still use the recall arms")
+	}
+	if memoryDerivedTypeRequested(nil) {
+		t.Fatal("no requested type is not a derived request")
 	}
 }

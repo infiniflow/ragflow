@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package summarization provides a middleware that automatically summarizes
 // conversation history when token/message thresholds are exceeded.
 // Uses Compactor for safe message splitting, Supersede for removing stale
@@ -9,7 +25,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/harness/core"
 	"ragflow/internal/harness/core/schema"
 )
@@ -205,7 +223,7 @@ func (m *middleware[M]) generateSummary(ctx context.Context, msgs []M) (string, 
 		}
 		lastErr = err
 		if attempt < maxAttempts {
-			time.Sleep(time.Duration(100*(1<<uint(attempt))) * time.Millisecond)
+			time.Sleep(common.ExponentialBackoff(100*time.Millisecond, time.Minute, attempt+1))
 		}
 	}
 	return fmt.Sprintf("(%d messages)", len(msgs)), lastErr
@@ -275,13 +293,12 @@ func truncateText(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
 	}
-	// Slice on a rune boundary; [:maxLen] indexes bytes and can split a
-	// multi-byte UTF-8 character, producing invalid output in the summary.
-	runes := []rune(s)
-	if maxLen > len(runes) {
+	// Slicing on a byte boundary can split a multi-byte rune and produce
+	// invalid output in the summary; truncate on a rune boundary instead.
+	if maxLen > utf8.RuneCountInString(s) {
 		return s
 	}
-	return string(runes[:maxLen]) + "..."
+	return common.TruncateRunes(s, maxLen) + "..."
 }
 
 func buildSummaryPrompt[M core.MessageType](content string) M {

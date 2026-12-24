@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { KeyInput } from '@/components/key-input';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,8 +32,11 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { RAGFlowSelect, RAGFlowSelectOptionType } from '@/components/ui/select';
-import { Switch } from '@/components/ui/switch';
+import {
+  SelectWithSearch,
+  SelectWithSearchOptionType,
+} from '@/components/originui/select-with-search';
+import { SwitchFormField } from '@/components/switch-form-field';
 import { useTranslate } from '@/hooks/common-hooks';
 import { IModalProps } from '@/interfaces/common';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -44,23 +63,38 @@ function ParameterForm({
   submit,
 }: ModalFormProps) {
   const { t } = useTranslate('flow');
-  const FormSchema = z.object({
-    type: z.string(),
-    key: z
-      .string()
-      .trim()
-      .min(1)
-      .refine(
-        (value) =>
-          !value || !otherThanCurrentQuery.some((x) => x.key === value),
-        { message: 'The key cannot be repeated!' },
-      ),
-    optional: z.boolean(),
-    name: z.string().trim().min(1),
-    options: z
-      .array(z.object({ value: z.string().or(z.boolean()).or(z.number()) }))
-      .optional(),
-  });
+  const FormSchema = z
+    .object({
+      type: z.string(),
+      key: z
+        .string()
+        .trim()
+        .min(1)
+        .refine(
+          (value) =>
+            !value || !otherThanCurrentQuery.some((x) => x.key === value),
+          { message: 'The key cannot be repeated!' },
+        ),
+      optional: z.boolean(),
+      name: z.string().trim().min(1),
+      options: z
+        .array(z.object({ value: z.string().or(z.boolean()).or(z.number()) }))
+        .optional(),
+    })
+    .superRefine((data, ctx) => {
+      if (data.type !== BeginQueryType.Options) {
+        return;
+      }
+      data.options?.forEach((option, index) => {
+        if (typeof option.value === 'string' && !option.value.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['options', index, 'value'],
+            message: 'The option cannot be empty!',
+          });
+        }
+      });
+    });
 
   const form = useForm<z.infer<typeof FormSchema>>({
     resolver: zodResolver(FormSchema),
@@ -75,7 +109,7 @@ function ParameterForm({
   });
 
   const options = useMemo(() => {
-    return Object.values(BeginQueryType).reduce<RAGFlowSelectOptionType[]>(
+    return Object.values(BeginQueryType).reduce<SelectWithSearchOptionType[]>(
       (pre, cur) => {
         const Icon = BeginQueryTypeIconMap[cur];
 
@@ -140,7 +174,7 @@ function ParameterForm({
             <FormItem>
               <FormLabel>{t('type')}</FormLabel>
               <FormControl>
-                <RAGFlowSelect {...field} options={options} />
+                <SelectWithSearch {...field} options={options} />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -176,22 +210,7 @@ function ParameterForm({
             </FormItem>
           )}
         />
-        <FormField
-          name="optional"
-          control={form.control}
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t('optional')}</FormLabel>
-              <FormControl>
-                <Switch
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+        <SwitchFormField name="optional" label={t('optional')} />
         {type === BeginQueryType.Options && (
           <BeginDynamicOptions></BeginDynamicOptions>
         )}

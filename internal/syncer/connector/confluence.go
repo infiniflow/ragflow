@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -70,7 +70,7 @@ type ConfluenceConnector struct {
 	getCurrentUser func(ctx context.Context, userID string) (string, error)
 }
 
-// NewConfluenceConnector creates a Confluence connector from Python-compatible config.
+// NewConfluenceConnector creates a Confluence connector from connector config.
 func NewConfluenceConnector(config map[string]any) (*ConfluenceConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	wikiBase := strings.TrimRight(strings.TrimSpace(stringConfig(config["wiki_base"])), "/")
@@ -113,6 +113,9 @@ func (c *ConfluenceConnector) Validate(ctx context.Context) error {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return fmt.Errorf("Confluence wiki_base must use HTTP or HTTPS")
 	}
+	if err := validateConnectorURL(c.wikiBase); err != nil {
+		return err
+	}
 	if c.accessToken == "" {
 		return fmt.Errorf("Confluence access token is required")
 	}
@@ -134,14 +137,26 @@ func (c *ConfluenceConnector) Validate(ctx context.Context) error {
 		return fmt.Errorf("Confluence page_id is required when index_mode is page")
 	}
 
-	var spaces confluenceSearchResponse
-	if err := c.getJSON(ctx, "rest/api/space?limit=1", &spaces); err != nil {
+	spacesPath := "rest/api/space?limit=1"
+	if c.isCloud {
+		spacesPath = "api/v2/spaces?limit=1"
+		if c.indexMode == "space" {
+			spacesPath += "&keys=" + url.QueryEscape(c.space)
+		}
+	}
+	var spaces struct {
+		Results []confluenceSpace `json:"results"`
+	}
+	if err := c.getJSON(ctx, spacesPath, &spaces); err != nil {
 		return confluenceValidationError(err)
 	}
 	if len(spaces.Results) == 0 {
+		if c.isCloud && c.indexMode == "space" {
+			return fmt.Errorf("invalid Confluence space key provided")
+		}
 		return fmt.Errorf("no Confluence spaces found")
 	}
-	if c.indexMode == "space" {
+	if !c.isCloud && c.indexMode == "space" {
 		var space confluenceSpace
 		if err := c.getJSON(ctx, "rest/api/space/"+url.PathEscape(c.space), &space); err != nil {
 			return fmt.Errorf("invalid Confluence space key provided: %w", confluenceValidationError(err))
@@ -419,17 +434,19 @@ func (c *ConfluenceConnector) do(ctx context.Context, method, rawURL string) ([]
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, resolved, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
+	headers := map[string]string{"Accept": "application/json"}
 	if c.isCloud || c.username != "" {
-		req.SetBasicAuth(c.username, c.accessToken)
+		headers["Authorization"] = "Basic " + basicAuthHeader(c.username, c.accessToken)
 	} else {
-		req.Header.Set("Authorization", "Bearer "+c.accessToken)
+		headers["Authorization"] = "Bearer " + c.accessToken
 	}
-	res, err := c.client.Do(req)
+	res, err := connectorRequest(ctx, connectorRequestOptions{
+		Method:  method,
+		RawURL:  resolved,
+		Headers: headers,
+		Timeout: confluenceRequestTimeout,
+		Base:    c.client,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -506,22 +523,31 @@ func (c *ConfluenceConnector) basePageCQL() string {
 
 func (c *ConfluenceConnector) pageCQL(start *time.Time, end time.Time, fromBeginning bool) string {
 	query := c.basePageCQL()
-	if !fromBeginning && start != nil && !start.IsZero() {
-		query += " and lastmodified >= '" + confluenceCQLTime(*start) + "'"
+	if !fromBeginning {
+		if lower := confluenceQueryLowerBound(start); lower != nil {
+			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
+		}
 	}
 	if !end.IsZero() {
-		query += " and lastmodified <= '" + confluenceCQLTime(end) + "'"
+		// CQL timestamps carry minute granularity, so an inclusive `<=` on the
+		// truncated end drops everything updated in the rest of that minute and
+		// the next window's lower bound skips it for good. Bound with an
+		// exclusive comparison against the next minute tick; inConfluenceWindow
+		// drops the rows that lie past the window end.
+		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
 	}
 	return query + " order by lastmodified asc"
 }
 
 func (c *ConfluenceConnector) attachmentCQL(pageID string, start *time.Time, end time.Time, fromBeginning bool) string {
 	query := fmt.Sprintf("type=attachment and container='%s'", confluenceCQLQuote(pageID))
-	if !fromBeginning && start != nil && !start.IsZero() {
-		query += " and lastmodified >= '" + confluenceCQLTime(*start) + "'"
+	if !fromBeginning {
+		if lower := confluenceQueryLowerBound(start); lower != nil {
+			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
+		}
 	}
 	if !end.IsZero() {
-		query += " and lastmodified <= '" + confluenceCQLTime(end) + "'"
+		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
 	}
 	return query + " order by lastmodified asc"
 }
@@ -822,10 +848,24 @@ func inConfluenceWindow(updatedAt time.Time, start *time.Time, end time.Time) bo
 	if !end.IsZero() && updatedAt.After(end) {
 		return false
 	}
-	if start != nil && !updatedAt.After(*start) {
+	if lower := confluenceQueryLowerBound(start); lower != nil && updatedAt.Before(*lower) {
 		return false
 	}
 	return true
+}
+
+// confluenceQueryLowerBound is the `lastmodified >=` bound both CQL builders
+// emit. CQL only accepts minute precision, so a waterline inside a minute is
+// queried from the start of that minute. Page filtering has to use the same
+// bound: filtering at the unbuffered start drops rows the server already
+// returned, and since the previous run's upper bound is the very same minute,
+// a page updated between floor(start) and start is covered by neither run.
+func confluenceQueryLowerBound(start *time.Time) *time.Time {
+	if start == nil || start.IsZero() {
+		return nil
+	}
+	floor := start.UTC().Truncate(time.Minute)
+	return &floor
 }
 
 func parseConfluenceTime(value string) time.Time {
@@ -880,7 +920,7 @@ func confluenceHTMLText(raw string) string {
 			}
 		}
 		if node.Type == xhtml.TextNode {
-			text := strings.TrimSpace(html.UnescapeString(node.Data))
+			text := strings.TrimSpace(node.Data)
 			if text != "" {
 				if buffer.Len() > 0 {
 					buffer.WriteByte(' ')

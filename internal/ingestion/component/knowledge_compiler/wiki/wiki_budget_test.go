@@ -1,15 +1,74 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/utility"
 )
+
+func TestPackWikiRefineSources_PreservesSourceFormatting(t *testing.T) {
+	chunks := []common.Chunk{
+		{ID: "first", Text: " source one "},
+		{Content: "source two"},
+		{ID: "empty", Text: " "},
+		{ID: "last", Content: "source three"},
+	}
+	for _, ids := range [][]string{nil, {"last", "chunk-2", "missing", "empty", "first"}} {
+		var batches []string
+		for _, batch := range common.PackBatches(wikiRefineSourceBlocks(chunks, ids), 40, refineByteTokenizer{}) {
+			batches = append(batches, joinWikiRefineSources(batch))
+		}
+		if got, want := strings.Join(batches, ""), buildSourceContext(chunks, ids); got != want {
+			t.Fatalf("ids=%v: packed source = %q, want %q", ids, got, want)
+		}
+		for _, batch := range batches {
+			if len(batch) > 40 {
+				t.Fatalf("batch exceeds rendered-source budget: %q", batch)
+			}
+		}
+	}
+}
+
+func TestWikiRefineBudget_ReservesOutputAndFraming(t *testing.T) {
+	p := refinePipeline()
+	p.deps.ModelMaxOutput = 512
+	p.deps.ModelContextLen = 2048
+	p.deps.Tokenizer = refineByteTokenizer{}
+	budget, output := p.wikiRefineTokenBudget()
+	if output != 512 || budget != 2048-512-wikiRefineSafetyTokens {
+		t.Fatalf("budget/output = %d/%d", budget, output)
+	}
+	req := common.ChatRequest{SystemPrompt: "s", UserPrompt: strings.Repeat("x", budget-2)}
+	if err := p.checkWikiRefineBudget(req); err != nil {
+		t.Fatalf("exact input boundary rejected: %v", err)
+	}
+	req.UserPrompt += "x"
+	assertRefineBudgetError(t, p.checkWikiRefineBudget(req))
+}
 
 func TestWikiTargetPageCount_Clamp(t *testing.T) {
 	cases := []struct {
@@ -119,38 +178,42 @@ func TestAllocatePlanQuotas_LargestRemainderOrdered(t *testing.T) {
 		{Claims: make([]wikiClaim, 1)},
 	}
 	quotas = allocatePlanQuotas(batches, 10)
-	if quotas[0] != 7 || quotas[1] != 2 || quotas[2] != 1 {
-		t.Fatalf("quotas = %v, want [7 2 1]", quotas)
+	if quotas[0] != 6 || quotas[1] != 2 || quotas[2] != 2 {
+		t.Fatalf("quotas = %v, want [6 2 2]", quotas)
 	}
 }
 
-func TestAllocatePlanQuotas_ZeroForOverflowingBatches(t *testing.T) {
-	// More batches than target: some batches must get a zero quota and none may
-	// exceed the target.
+func TestAllocatePlanQuotas_EveryBatchGetsPage(t *testing.T) {
 	target := 4
 	batches := make([]wikiExtract, 8)
 	for i := range batches {
-		batches[i] = wikiExtract{Entities: []wikiEntity{{Name: "e"}}}
+		batches[i] = wikiExtract{Entities: []wikiEntity{{Name: fmt.Sprintf("e%d", i)}}}
 	}
-	quotas := allocatePlanQuotas(batches, target)
+	// Fold to the budget cap first; every retained batch then gets >= 1 page.
+	folded := foldPlanBatchesToCap(batches, target)
+	if len(folded) != target {
+		t.Fatalf("folded batches = %d, want %d", len(folded), target)
+	}
+	quotas := allocatePlanQuotas(folded, target)
 	sum := 0
-	zero := 0
 	for _, q := range quotas {
 		sum += q
-		if q == 0 {
-			zero++
+		if q < 1 {
+			t.Fatalf("quota %d < 1: %v", q, quotas)
 		}
 	}
 	if sum != target {
 		t.Fatalf("quota sum = %d, want %d", sum, target)
 	}
-	if zero == 0 {
-		t.Fatalf("expected at least one zero quota with %d batches > target %d", len(batches), target)
-	}
-	for _, q := range quotas {
-		if q > target {
-			t.Fatalf("quota %d exceeds target %d", q, target)
+	// All identities survive the fold.
+	seen := map[string]bool{}
+	for _, b := range folded {
+		for _, e := range b.Entities {
+			seen[e.Name] = true
 		}
+	}
+	if len(seen) != 8 {
+		t.Fatalf("folded identities = %d, want 8", len(seen))
 	}
 }
 
@@ -165,7 +228,7 @@ func TestTruncatePlanPagesByCap_SelectsByMentionCount(t *testing.T) {
 		{Slug: "entity/low", Title: "Low", EntityNames: []string{"Low"}, Priority: 1},
 		{Slug: "entity/high", Title: "High", EntityNames: []string{"High"}, Priority: 2},
 	}
-	kept, excluded := truncatePlanPagesByCap(pages, 1, reduced)
+	kept, excluded := foldPlanPagesByCap(pages, 1, reduced)
 	if excluded != 1 {
 		t.Fatalf("excluded = %d, want 1", excluded)
 	}
@@ -179,7 +242,7 @@ func TestTruncatePlanPagesByCap_NoCapNoDrop(t *testing.T) {
 		{Slug: "a", Priority: 1},
 		{Slug: "b", Priority: 2},
 	}
-	kept, excluded := truncatePlanPagesByCap(pages, 5, wikiExtract{})
+	kept, excluded := foldPlanPagesByCap(pages, 5, wikiExtract{})
 	if excluded != 0 || len(kept) != 2 {
 		t.Fatalf("got kept=%d excluded=%d, want 2/0", len(kept), excluded)
 	}
@@ -197,7 +260,7 @@ func TestTruncatePlanPagesByCap_PreservesInputOrder(t *testing.T) {
 		{Slug: "z", Title: "Z", EntityNames: []string{"X"}, Priority: 2},
 		{Slug: "a", Title: "A", EntityNames: []string{"Y"}, Priority: 1},
 	}
-	kept, _ := truncatePlanPagesByCap(pages, 5, reduced)
+	kept, _ := foldPlanPagesByCap(pages, 5, reduced)
 	if len(kept) != 2 || kept[0].Slug != "z" || kept[1].Slug != "a" {
 		t.Fatalf("kept = %#v, want input order [z a]", kept)
 	}
@@ -209,10 +272,7 @@ func TestTruncatePlanPagesByCap_PreservesInputOrder(t *testing.T) {
 // "at most N page entries" values placed in the planner prompts must never
 // exceed Max. This prevents the truncated-JSON risk from re-appearing.
 func TestRunPlan_PromptMaxPagesNeverExceedsCap(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		for _, j := range jobs {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -222,7 +282,7 @@ func TestRunPlan_PromptMaxPagesNeverExceedsCap(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	var mu sync.Mutex
 	var maxPagesSeen []int
@@ -235,9 +295,11 @@ func TestRunPlan_PromptMaxPagesNeverExceedsCap(t *testing.T) {
 		entities = append(entities, wikiEntity{Name: "Ent " + itoa(i) + big})
 	}
 	p := &wikiPipeline{
-		ctx: context.Background(),
+		ctx:   context.Background(),
+		param: topicModeParam(),
 		deps: common.Deps{
 			ModelContextLen: 1024,
+			Embed:           reconcileEmbedStub{},
 			Chat: chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 				if n := extractMaxPages(req.UserPrompt); n >= 0 {
 					mu.Lock()
@@ -250,6 +312,7 @@ func TestRunPlan_PromptMaxPagesNeverExceedsCap(t *testing.T) {
 		reduced: wikiExtract{Entities: entities},
 		docID:   "doc-1",
 	}
+	p.deps.BatchSubmitter = submitter
 	if _, err := p.runPlan(); err != nil {
 		t.Fatalf("runPlan err = %v", err)
 	}
@@ -324,17 +387,14 @@ func TestMergePlanCandidates_FallbackOnlyUsesApprovedItems(t *testing.T) {
 // recorded. This is the P0 acceptance criterion that the final page count never
 // exceeds max_page_count after slug dedup + global cap.
 func TestRunPlan_TruncatesToGlobalHardCap(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		for _, j := range jobs {
 			if err := j(); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}
 
 	// Planner returns 30 pages. With one entity and ModelContextLen unset,
 	// target = clamp(8, 1//3, 60) = 8, and max = min(capacity=62, 16, 16) = 16.
@@ -352,15 +412,18 @@ func TestRunPlan_TruncatesToGlobalHardCap(t *testing.T) {
 	}
 	payload := map[string]any{"pages": pages}
 	p := &wikiPipeline{
-		ctx: context.Background(),
+		ctx:   context.Background(),
+		param: topicModeParam(),
 		deps: common.Deps{
-			Chat: reconcileChatStub{resp: mustJSON(payload)},
+			Embed: reconcileEmbedStub{},
+			Chat:  reconcileChatStub{resp: utility.MustJSON(payload)},
 		},
 		reduced: wikiExtract{
 			Entities: []wikiEntity{{Name: "Entity", SourceChunkIDs: []string{"c1"}}},
 		},
 		docID: "doc-1",
 	}
+	p.deps.BatchSubmitter = submitter
 	plan, err := p.runPlan()
 	if err != nil {
 		t.Fatalf("runPlan err = %v", err)
@@ -416,10 +479,7 @@ func (batchPlanChatStub) Chat(_ context.Context, req common.ChatRequest) (*commo
 // This exercises the P1 invariant that jobs write only their own index and the
 // merge reads slots in order.
 func TestRunPlan_ParallelBatchesMergeInOrder(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		var wg sync.WaitGroup
 		for i, j := range jobs {
 			i, j := i, j
@@ -434,48 +494,64 @@ func TestRunPlan_ParallelBatchesMergeInOrder(t *testing.T) {
 		}
 		wg.Wait()
 		return ctx.Err()
-	})
+	}
 
-	// Three entities sized so Alpha+Beta pack into batch1 and Gamma falls into
-	// batch2 (token budget 3500).
-	big := strings.Repeat("x", 7000)
 	p := &wikiPipeline{
-		ctx: context.Background(),
+		ctx:   context.Background(),
+		param: topicModeParam(),
 		deps: common.Deps{
-			Chat: batchPlanChatStub{},
+			Embed: topicOrderEmbedStub{},
+			Chat:  batchPlanChatStub{},
 		},
 		reduced: wikiExtract{
 			Entities: []wikiEntity{
-				{Name: "Alpha" + big},
+				{Name: "Alpha"},
 				{Name: "Beta"},
-				{Name: "Gamma" + big},
+				{Name: "Gamma"},
 			},
 		},
 		docID: "doc-1",
 	}
+	p.deps.BatchSubmitter = submitter
 	plan, err := p.runPlan()
 	if err != nil {
 		t.Fatalf("runPlan err = %v", err)
 	}
-	// Batch1 (Alpha) must appear before batch2 (Gamma) in the merged plan.
-	if len(plan.Pages) < 2 {
-		t.Fatalf("plan pages = %d, want >= 2", len(plan.Pages))
+	if len(plan.Pages) != 3 {
+		t.Fatalf("plan pages = %d, want 3", len(plan.Pages))
 	}
-	if plan.Pages[0].Title != "Alpha" {
-		t.Fatalf("merged pages[0].Title = %q, want Alpha (batch order preserved)", plan.Pages[0].Title)
-	}
-	if plan.Pages[1].Title != "Gamma" {
-		t.Fatalf("merged pages[1].Title = %q, want Gamma", plan.Pages[1].Title)
+	for i, want := range []string{"Alpha", "Beta", "Gamma"} {
+		if plan.Pages[i].Title != want {
+			t.Fatalf("merged pages[%d].Title = %q, want %q (deterministic community order)", i, plan.Pages[i].Title, want)
+		}
 	}
 }
+
+type topicOrderEmbedStub struct{}
+
+func (topicOrderEmbedStub) Encode(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		switch {
+		case strings.Contains(text, "Alpha"):
+			out[i] = []float32{1, 0, 0}
+		case strings.Contains(text, "Beta"):
+			out[i] = []float32{0, 1, 0}
+		case strings.Contains(text, "Gamma"):
+			out[i] = []float32{0, 0, 1}
+		default:
+			out[i] = []float32{0.5, 0.5, 0.5}
+		}
+	}
+	return out, nil
+}
+
+func (topicOrderEmbedStub) Dimensions() int { return 3 }
 
 // TestRunPlan_ParallelBatchesFirstError verifies the P1 error model: the first
 // batch error is returned after all submitted jobs settle.
 func TestRunPlan_ParallelBatchesFirstError(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		var wg sync.WaitGroup
 		errs := make(chan error, len(jobs))
 		for _, j := range jobs {
@@ -494,14 +570,16 @@ func TestRunPlan_ParallelBatchesFirstError(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	big := strings.Repeat("x", 7000)
 	boom := errors.New("planning failed")
 	p := &wikiPipeline{
-		ctx: context.Background(),
+		ctx:   common.WithRetryDelay(context.Background(), time.Millisecond),
+		param: topicModeParam(),
 		deps: common.Deps{
-			Chat: failPlanChatStub{err: boom},
+			Embed: reconcileEmbedStub{},
+			Chat:  failPlanChatStub{err: boom},
 		},
 		reduced: wikiExtract{
 			Entities: []wikiEntity{
@@ -512,6 +590,7 @@ func TestRunPlan_ParallelBatchesFirstError(t *testing.T) {
 		},
 		docID: "doc-1",
 	}
+	p.deps.BatchSubmitter = submitter
 	if _, err := p.runPlan(); err != boom {
 		t.Fatalf("runPlan err = %v, want boom", err)
 	}
@@ -529,10 +608,7 @@ func (f failPlanChatStub) Chat(_ context.Context, _ common.ChatRequest) (*common
 // TestRunPlan_CancelledCtxAborts verifies that a cancelled context aborts the
 // planning fan-out and surfaces the context error.
 func TestRunPlan_CancelledCtxAborts(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		for _, j := range jobs {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -542,15 +618,17 @@ func TestRunPlan_CancelledCtxAborts(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	big := strings.Repeat("x", 7000)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	p := &wikiPipeline{
-		ctx: ctx,
+		ctx:   ctx,
+		param: topicModeParam(),
 		deps: common.Deps{
-			Chat: batchPlanChatStub{},
+			Embed: reconcileEmbedStub{},
+			Chat:  batchPlanChatStub{},
 		},
 		reduced: wikiExtract{
 			Entities: []wikiEntity{
@@ -561,7 +639,103 @@ func TestRunPlan_CancelledCtxAborts(t *testing.T) {
 		},
 		docID: "doc-1",
 	}
+	p.deps.BatchSubmitter = submitter
 	if _, err := p.runPlan(); err == nil {
 		t.Fatalf("runPlan err = nil, want context cancelled")
+	}
+}
+
+func topicModeParam() common.Param {
+	return common.Param{Plan: true}
+}
+
+func TestEnsureWikiPlanCoversIdentitiesBackfillsAliasesAndMissing(t *testing.T) {
+	reduced := wikiExtract{
+		Entities: []wikiEntity{
+			{Name: "Alpha", Aliases: []string{"A1"}, SourceChunkIDs: []string{"c1"}},
+			{Name: "Beta", SourceChunkIDs: []string{"c2"}},
+		},
+		Concepts: []wikiConcept{{Term: "Gamma", SourceChunkIDs: []string{"c3"}}},
+	}
+	pages := []wikiPlanPage{{
+		Slug:        "entity/alpha",
+		Title:       "Alpha",
+		PageType:    "entity",
+		Topic:       "General",
+		EntityNames: []string{"A1"},
+		Priority:    1,
+	}}
+	got, backfilled := ensureWikiPlanCoversIdentities(pages, reduced)
+	if backfilled == 0 {
+		t.Fatal("expected identities to be backfilled")
+	}
+	if len(got[0].EntityNames) != 2 || !slices.Contains(got[0].EntityNames, "Alpha") || !slices.Contains(got[0].EntityNames, "A1") {
+		t.Fatalf("alias page EntityNames = %#v, want canonical Alpha added alongside alias A1", got[0].EntityNames)
+	}
+	covered := map[string]bool{}
+	for _, p := range got {
+		for _, n := range p.EntityNames {
+			covered[normKey(n)] = true
+		}
+	}
+	for _, want := range []string{"alpha", "beta", "gamma"} {
+		if !covered[want] {
+			t.Fatalf("identity %q missing from pages %#v", want, got)
+		}
+	}
+}
+
+func TestFoldPlanPagesByCapFoldsIdentitiesIntoKeptPage(t *testing.T) {
+	reduced := wikiExtract{
+		Entities: []wikiEntity{
+			{Name: "High", SourceChunkIDs: []string{"a", "b", "c"}},
+			{Name: "Low", SourceChunkIDs: []string{"a"}},
+		},
+	}
+	pages := []wikiPlanPage{
+		{Slug: "entity/low", Title: "Low", PageType: "entity", Topic: "T1", EntityNames: []string{"Low"}, RelatedKB: []string{"entity/x"}, Priority: 1},
+		{Slug: "entity/high", Title: "High", PageType: "entity", Topic: "T1", EntityNames: []string{"High"}, Priority: 2},
+	}
+	kept, folded := foldPlanPagesByCap(pages, 1, reduced)
+	if folded != 1 || len(kept) != 1 {
+		t.Fatalf("folded=%d kept=%d, want 1/1", folded, len(kept))
+	}
+	if kept[0].Slug != "entity/high" {
+		t.Fatalf("kept slug = %q, want entity/high", kept[0].Slug)
+	}
+	if !slices.Contains(kept[0].EntityNames, "Low") || !slices.Contains(kept[0].EntityNames, "High") {
+		t.Fatalf("folded EntityNames = %#v, want both Low and High", kept[0].EntityNames)
+	}
+	if !slices.Contains(kept[0].RelatedKB, "entity/x") {
+		t.Fatalf("folded RelatedKB = %#v, want entity/x preserved", kept[0].RelatedKB)
+	}
+}
+
+func TestFoldPlanBatchesToCapPreservesAllIdentities(t *testing.T) {
+	batches := make([]wikiExtract, 5)
+	for i := range batches {
+		batches[i] = wikiExtract{Entities: []wikiEntity{{Name: fmt.Sprintf("e%d", i)}}}
+	}
+	folded := foldPlanBatchesToCap(batches, 2)
+	if len(folded) != 2 {
+		t.Fatalf("folded len = %d, want 2", len(folded))
+	}
+	seen := map[string]bool{}
+	for _, b := range folded {
+		for _, e := range b.Entities {
+			seen[e.Name] = true
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("identities after fold = %v, want all 5", seen)
+	}
+}
+
+func TestEstimateTextTokensHandlesASCIIAndCJK(t *testing.T) {
+	if got := estimateTextTokens("abcdefgh"); got != 2 {
+		t.Fatalf("estimateTextTokens(ascii) = %d, want 2", got)
+	}
+	if got := estimateTextTokens("中文测试"); got != 4 {
+		t.Fatalf("estimateTextTokens(cjk) = %d, want 4", got)
 	}
 }

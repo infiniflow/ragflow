@@ -12,11 +12,13 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,7 +39,7 @@ import (
 // sweeper reclaimed it). The caller must abort without writing.
 var ErrClaimTokenMismatch = errors.New("knowledge_compile: claim token mismatch")
 
-// notifySubject is the Option E wake-up channel (§11.4): publishers push a
+// notifySubject is the NATS wake-up channel: publishers push a
 // {dataset_id} payload here after appending to a KB's backlog; workers
 // subscribe to wake promptly. It carries no routing payload — MySQL is the
 // scheduling truth.
@@ -50,24 +52,28 @@ const (
 	DatasetStatePending   = entity.DatasetStatePending
 	DatasetStateRunning   = entity.DatasetStateRunning
 	DatasetStateCompleted = entity.DatasetStateCompleted
+	DatasetStateFailed    = entity.DatasetStateFailed
 )
 
-// BacklogEntry is one scheduling unit appended to a KB's backlog (Option E
-// §11.4). It carries the doc id plus the original event kind so the consumer
+// BacklogEntry is one scheduling unit appended to a KB's backlog.
+// It carries the doc id plus the original event kind so the consumer
 // can re-apply the same tombstone handling as the broker-based design without
 // re-reading the queue. The backlog is an ordered log; the last event for a
-// given doc (by append order) wins, so no sequence number is needed.
+// given doc (by queue position) wins.
 //
 // Variants records the compile types (tree/structure/wiki/mindmap) produced by
 // the doc-level compile for this doc, so the consumer can group a claimed batch
 // into per-variant sub-batches and dispatch each to its own dataset-level
-// compile path. It is empty (nil) for deleted events and for events published
-// before this field existed; the consumer treats a nil/empty Variants as
-// "unknown/legacy" and falls back to the legacy unified path.
+// compile path. TaskTypes preserves the original frontend-facing category for
+// each template, so structure sub-kinds such as Graph, Timeline, and PageIndex
+// can be logged separately. Both fields are empty (nil) for events published
+// before they existed; the consumer falls back to the legacy unified path when
+// the fields are absent.
 type BacklogEntry struct {
 	DocID     string   `json:"doc_id"`
 	EventType string   `json:"event_type"`
 	Variants  []string `json:"variants,omitempty"`
+	TaskTypes []string `json:"task_types,omitempty"`
 }
 
 // ClaimResult is returned by Scheduler.Claim: the KB's tenant plus the closed
@@ -79,24 +85,24 @@ type ClaimResult struct {
 	Token     string
 }
 
-// Publisher is the producer-side role (Option E §11.4). It appends a document
+// Publisher is the producer-side role. It appends a document
 // event to the dataset's durable backlog and wakes idle workers. MySQL is the
 // system of record; NATS notify is only a best-effort wake-up. Publish is the
 // single producer entry point so a publisher never forgets to Notify after
 // enqueue (the two are now one atomic call site).
 type Publisher interface {
 	// Provision ensures the backing store (table + notify subject) exists.
-	Provision(ctx context.Context) error
 
 	// Publish records one doc event in the dataset's durable backlog and wakes
 	// idle workers. It is transactional so concurrent publishers do not clobber
 	// each other's backlog, and it always pairs the append with a notify.
 	// variants carries the doc-level compile types (tree/structure/wiki/mindmap)
-	// for completed events; it is nil for deleted events.
-	Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants []string) error
+	// for completed events; taskTypes carries the frontend-facing categories for
+	// those templates, including the products removed by deleted events.
+	Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error
 }
 
-// Claimer is the consumer-side role (Option E §11.5). A cluster of competing
+// Claimer is the consumer-side role. A cluster of competing
 // workers claims closed batches (backlog -> inflight, a move not a copy) per
 // dataset, keeps the lease alive while processing, and acks when done. The claim
 // is per-KB, so the same dataset is serialized by its single live lease.
@@ -123,6 +129,12 @@ type Claimer interface {
 	// live, so a stale worker whose lease was reclaimed cannot overwrite the
 	// status of the worker that took over.
 	SetError(ctx context.Context, datasetID, token, errMsg string) error
+	// FailClaim records a failed batch attempt, requeues the claimed inflight
+	// entries into backlog, and applies exponential retry backoff. When the
+	// durable attempt count reaches maxAttempts the dataset is marked failed and
+	// automatic retries stop. It returns the attempt number and whether the
+	// failure is terminal.
+	FailClaim(ctx context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (attempt int, terminal bool, err error)
 	// UpdateProgress records the current batch phase and progress while the
 	// claim is live. Updates from a stale worker are ignored by token.
 	UpdateProgress(ctx context.Context, datasetID, token string, progress float64, phase, message string) error
@@ -163,34 +175,6 @@ func newScheduler(db *gorm.DB, mq engine.MessageQueue, holder string, ttl time.D
 	return &mysqlScheduler{db: db, mq: mq, holder: holder, leaseTTL: ttl, claimBatchSize: defaultClaimBatch}
 }
 
-// ---- JSON helpers (the *_doc_ids columns are TEXT holding []BacklogEntry) ----
-
-func marshalEntries(es []BacklogEntry) string {
-	if len(es) == 0 {
-		return "[]"
-	}
-	b, _ := json.Marshal(es)
-	return string(b)
-}
-
-func parseEntries(s string) []BacklogEntry {
-	if s == "" || s == "[]" {
-		return nil
-	}
-	var es []BacklogEntry
-	if err := json.Unmarshal([]byte(s), &es); err != nil || len(es) == 0 {
-		return nil
-	}
-	return es
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
 // ---- MySQL-backed scheduler ----
 
 type mysqlScheduler struct {
@@ -205,19 +189,55 @@ type mysqlScheduler struct {
 // an explicit size (the previous batchSize argument).
 const defaultClaimBatch = 32
 
-func (s *mysqlScheduler) Provision(ctx context.Context) error {
-	if s.db == nil {
+// appendQueueEntries requires the caller to hold the dataset scheduling row
+// lock. Positions preserve append order without deduplicating document events.
+func appendQueueEntries(tx *gorm.DB, table, datasetID string, entries []entity.KnowledgeCompileEntry) error {
+	if len(entries) == 0 {
 		return nil
 	}
-	return s.db.WithContext(ctx).AutoMigrate(&entity.KnowledgeCompileDataset{})
+	var lastPosition int64
+	if err := tx.Table(table).Where("dataset_id = ?", datasetID).
+		Select("COALESCE(MAX(queue_position), 0)").Scan(&lastPosition).Error; err != nil {
+		return err
+	}
+	for i := range entries {
+		entries[i].DatasetID = datasetID
+		entries[i].QueuePosition = lastPosition + int64(i) + 1
+	}
+	return tx.Table(table).CreateInBatches(&entries, defaultClaimBatch).Error
+}
+
+// requeueInflight appends the inflight queue after the existing backlog, as
+// cancellation and lease recovery do. The caller holds the dataset row lock.
+func requeueInflight(tx *gorm.DB, datasetID string) (int64, error) {
+	backlogTable := (entity.KnowledgeCompileBacklog{}).TableName()
+	inflightTable := (entity.KnowledgeCompileInflight{}).TableName()
+	var lastPosition int64
+	if err := tx.Table(backlogTable).Where("dataset_id = ?", datasetID).
+		Select("COALESCE(MAX(queue_position), 0)").Scan(&lastPosition).Error; err != nil {
+		return 0, err
+	}
+	// Both table names are fixed entity names. Copying within SQL also bounds
+	// memory when recovering an unusually large inflight queue.
+	res := tx.Exec("INSERT INTO "+backlogTable+
+		" (dataset_id, doc_id, queue_position, event_type, variants, task_types) "+
+		"SELECT dataset_id, doc_id, queue_position + ?, event_type, variants, task_types FROM "+inflightTable+
+		" WHERE dataset_id = ?", lastPosition, datasetID)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if err := tx.Where("dataset_id = ?", datasetID).Delete(&entity.KnowledgeCompileInflight{}).Error; err != nil {
+		return 0, err
+	}
+	return res.RowsAffected, nil
 }
 
 // Publish appends one doc event to the dataset's durable backlog and wakes idle
 // workers. The append is transactional (concurrent publishers do not clobber
 // each other's backlog), and the notify is always paired with the append so a
 // producer never needs a separate Notify call.
-func (s *mysqlScheduler) Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants []string) error {
-	return s.publishEntry(ctx, tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants})
+func (s *mysqlScheduler) Publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {
+	return s.publishEntry(ctx, tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants, TaskTypes: taskTypes})
 }
 
 // loadRow fetches the dataset scheduling row (no lock). Returns nil (no error)
@@ -233,8 +253,8 @@ func (s *mysqlScheduler) loadRow(ctx context.Context, datasetID string) (*entity
 	return &row, nil
 }
 
-func (s *mysqlScheduler) publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants []string) error {
-	return s.publishEntry(ctx, tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants})
+func (s *mysqlScheduler) publish(ctx context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {
+	return s.publishEntry(ctx, tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants, TaskTypes: taskTypes})
 }
 
 func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID string, entry BacklogEntry) error {
@@ -253,10 +273,8 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		// dataset_id find it (M19: a raw-string Where alone leaves DatasetID
 		// blank on the created row).
 		row := entity.KnowledgeCompileDataset{
-			DatasetID:      datasetID,
-			TenantID:       tenantID,
-			BacklogDocIDs:  "[]",
-			InflightDocIDs: "[]",
+			DatasetID: datasetID,
+			TenantID:  tenantID,
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("dataset_id = ?", datasetID).
@@ -266,9 +284,14 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		if row.TenantID == "" {
 			row.TenantID = tenantID
 		}
-		backlog := parseEntries(row.BacklogDocIDs)
-		backlog = append(backlog, entry)
-		row.BacklogDocIDs = marshalEntries(backlog)
+		if row.State == DatasetStateFailed {
+			row.RetryCount = 0
+			row.ErrorMsg = ""
+		}
+		if err := appendQueueEntries(tx, (entity.KnowledgeCompileBacklog{}).TableName(), datasetID,
+			[]entity.KnowledgeCompileEntry{{DocID: entry.DocID, EventType: entry.EventType, Variants: entry.Variants, TaskTypes: entry.TaskTypes}}); err != nil {
+			return err
+		}
 		// Surface a pending state unless a worker is already running (a live lease
 		// means the consumer is mid-merge on this KB; a pending transition would
 		// wrongly hide that). completed -> pending when new work arrives.
@@ -308,9 +331,7 @@ func (s *mysqlScheduler) WithDatasetLock(ctx context.Context, datasetID string, 
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row := entity.KnowledgeCompileDataset{
-			DatasetID:      datasetID,
-			BacklogDocIDs:  "[]",
-			InflightDocIDs: "[]",
+			DatasetID: datasetID,
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("dataset_id = ?", datasetID).
@@ -336,20 +357,38 @@ func (s *mysqlScheduler) claimRow(ctx context.Context, tx *gorm.DB, datasetID st
 		return ClaimResult{}, false, err
 	}
 	now := time.Now()
-	liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-	if liveLease {
-		return ClaimResult{}, false, nil // a live lease means some worker is already processing this KB
+	if row.State == DatasetStateFailed {
+		return ClaimResult{}, false, nil // retry budget exhausted; wait for new work
 	}
-	backlog := parseEntries(row.BacklogDocIDs)
+	if row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now) {
+		return ClaimResult{}, false, nil // live lease or retry backoff window
+	}
+	var backlog []entity.KnowledgeCompileEntry
+	if err := tx.Table((entity.KnowledgeCompileBacklog{}).TableName()).
+		Where("dataset_id = ?", datasetID).Order("queue_position ASC").
+		Limit(s.claimBatchSize).Find(&backlog).Error; err != nil {
+		return ClaimResult{}, false, err
+	}
 	if len(backlog) == 0 {
 		return ClaimResult{}, false, nil
 	}
-	n := minInt(s.claimBatchSize, len(backlog))
-	batch := backlog[:n]
-	inflight := parseEntries(row.InflightDocIDs)
-	inflight = append(inflight, batch...)
-	row.BacklogDocIDs = marshalEntries(backlog[n:])
-	row.InflightDocIDs = marshalEntries(inflight)
+	positions := make([]int64, len(backlog))
+	batch := make([]BacklogEntry, len(backlog))
+	for i, entry := range backlog {
+		positions[i] = entry.QueuePosition
+		batch[i] = BacklogEntry{DocID: entry.DocID, EventType: entry.EventType, Variants: entry.Variants, TaskTypes: entry.TaskTypes}
+	}
+	if err := appendQueueEntries(tx, (entity.KnowledgeCompileInflight{}).TableName(), datasetID, backlog); err != nil {
+		return ClaimResult{}, false, err
+	}
+	if err := tx.Where("dataset_id = ? AND queue_position IN ?", datasetID, positions).
+		Delete(&entity.KnowledgeCompileBacklog{}).Error; err != nil {
+		return ClaimResult{}, false, err
+	}
+	var remaining int64
+	if err := tx.Model(&entity.KnowledgeCompileBacklog{}).Where("dataset_id = ?", datasetID).Count(&remaining).Error; err != nil {
+		return ClaimResult{}, false, err
+	}
 	row.ClaimOwner = s.holder
 	row.ClaimToken = generateHolder()
 	exp := now.Add(s.leaseTTL)
@@ -366,7 +405,7 @@ func (s *mysqlScheduler) claimRow(ctx context.Context, tx *gorm.DB, datasetID st
 		zap.String("dataset_id", row.DatasetID),
 		zap.String("tenant_id", row.TenantID),
 		zap.Int("batch_size", len(batch)),
-		zap.Int("backlog_remaining", len(backlog)-n),
+		zap.Int64("backlog_remaining", remaining),
 		zap.String("token", row.ClaimToken),
 		zap.Any("batch", batch))
 	return ClaimResult{DatasetID: row.DatasetID, TenantID: row.TenantID, Entries: batch, Token: row.ClaimToken}, true, nil
@@ -406,15 +445,31 @@ func (s *mysqlScheduler) Ack(ctx context.Context, datasetID, token string, batch
 		if row.ClaimToken != token {
 			return ErrClaimTokenMismatch
 		}
-		inflight := parseEntries(row.InflightDocIDs)
-		inflight = removeEntries(inflight, batch)
-		row.InflightDocIDs = marshalEntries(inflight)
-		if len(inflight) == 0 {
+		if len(batch) > 0 {
+			pairs := make([][]interface{}, len(batch))
+			for i, entry := range batch {
+				pairs[i] = []interface{}{entry.DocID, entry.EventType}
+			}
+			if err := tx.Where("dataset_id = ? AND (doc_id, event_type) IN ?", datasetID, pairs).
+				Delete(&entity.KnowledgeCompileInflight{}).Error; err != nil {
+				return err
+			}
+		}
+		var inflight int64
+		if err := tx.Model(&entity.KnowledgeCompileInflight{}).Where("dataset_id = ?", datasetID).Count(&inflight).Error; err != nil {
+			return err
+		}
+		if inflight == 0 {
 			row.ClaimOwner = ""
 			row.ClaimToken = ""
 			row.ClaimExpiresAt = nil
 		}
-		remaining = len(parseEntries(row.BacklogDocIDs))
+		row.RetryCount = 0
+		var backlog int64
+		if err := tx.Model(&entity.KnowledgeCompileBacklog{}).Where("dataset_id = ?", datasetID).Count(&backlog).Error; err != nil {
+			return err
+		}
+		remaining = int(backlog)
 		// Backlog still has work -> pending; drained to empty -> completed.
 		if remaining > 0 {
 			row.State = DatasetStatePending
@@ -470,14 +525,72 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 	return nil
 }
 
-const progressMessageMaxLength = 3000
-
-func timestampProgressMessage(message string) string {
-	if message == "" {
-		return ""
+// FailClaim releases a failed claim back into the backlog, increments the
+// durable retry counter and applies exponential backoff. When maxAttempts is
+// reached the dataset is marked failed and no longer claimed automatically.
+func (s *mysqlScheduler) FailClaim(ctx context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (int, bool, error) {
+	if s.db == nil {
+		return 0, false, nil
 	}
-	return time.Now().Format("15:04:05") + " " + message
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	if retryBackoff < 0 {
+		retryBackoff = 0
+	}
+	var attempt int
+	var terminal bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row entity.KnowledgeCompileDataset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("dataset_id = ?", datasetID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrClaimTokenMismatch
+			}
+			return err
+		}
+		if row.ClaimToken != token {
+			return ErrClaimTokenMismatch
+		}
+		if _, err := requeueInflight(tx, datasetID); err != nil {
+			return err
+		}
+		row.RetryCount++
+		attempt = row.RetryCount
+		terminal = attempt >= maxAttempts
+		row.ClaimOwner = ""
+		row.ClaimToken = ""
+		if len(errMsg) > 4000 {
+			errMsg = errMsg[:4000]
+		}
+		row.ErrorMsg = errMsg
+		if terminal {
+			row.State = DatasetStateFailed
+			row.ClaimExpiresAt = nil
+			row.CurrentPhase = "failed"
+		} else {
+			row.State = DatasetStatePending
+			backoff := retryBackoff
+			for i := 1; i < attempt && backoff > 0; i++ {
+				backoff *= 2
+				if backoff > 10*time.Minute {
+					backoff = 10 * time.Minute
+					break
+				}
+			}
+			expires := time.Now().Add(backoff)
+			row.ClaimExpiresAt = &expires
+			row.CurrentPhase = "retry_wait"
+		}
+		return tx.Save(&row).Error
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return attempt, terminal, nil
 }
+
+const progressMessageMaxLength = 3000
 
 func appendProgressMessage(previous, message string) string {
 	if message == "" {
@@ -543,20 +656,19 @@ func (s *mysqlScheduler) CancelInflight(ctx context.Context, datasetID, token st
 			}
 			return err
 		}
-		// No live lease (idle or already drained) → nothing to cancel.
-		now := time.Now()
-		liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-		if !liveLease {
+		// A token identifies a claim even after its lease lapsed: the worker
+		// may still be running and could pass the write-lock token check. Clear
+		// it whenever one is set, not only while the lease is live, so a stale
+		// worker cannot repopulate the store after the rebuild clears it.
+		if row.ClaimToken == "" {
 			return nil
 		}
-		inflight := parseEntries(row.InflightDocIDs)
-		backlog := parseEntries(row.BacklogDocIDs)
-		backlog = append(backlog, inflight...)
-		row.InflightDocIDs = "[]"
+		if _, err := requeueInflight(tx, datasetID); err != nil {
+			return err
+		}
 		row.ClaimOwner = ""
 		row.ClaimToken = ""
 		row.ClaimExpiresAt = nil
-		row.BacklogDocIDs = marshalEntries(backlog)
 		row.State = DatasetStatePending
 		return tx.Save(&row).Error
 	})
@@ -597,10 +709,14 @@ func (s *mysqlScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error
 	}
 	var res ClaimResult
 	var acquired bool
+	// Candidate reads precede the dataset lock. Read committed ensures the
+	// queue reads after that lock see events committed while it was acquired.
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		// 1) a ready dataset (backlog, no live lease) — claim it directly.
-		if id, ok := s.findClaimableID(ctx, tx, now); ok {
+		if id, ok, err := s.findClaimableID(ctx, tx, now); err != nil {
+			return err
+		} else if ok {
 			cr, ok, e := s.claimRow(ctx, tx, id)
 			if e != nil {
 				return e
@@ -620,7 +736,7 @@ func (s *mysqlScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error
 			return nil
 		}
 		return nil
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return ClaimResult{}, false, err
 	}
@@ -628,19 +744,18 @@ func (s *mysqlScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error
 }
 
 // findClaimableID returns one dataset id with non-empty backlog and no live
-// lease, or ok=false when none exists. It runs inside caller's transaction so
-// the returned id is still locked when the caller claims it.
-func (s *mysqlScheduler) findClaimableID(ctx context.Context, tx *gorm.DB, now time.Time) (string, bool) {
+// lease, or ok=false when none exists. claimRow locks and rechecks the selected
+// dataset before moving any queue entries.
+func (s *mysqlScheduler) findClaimableID(ctx context.Context, tx *gorm.DB, now time.Time) (string, bool, error) {
 	var id string
+	backlog := tx.Model(&entity.KnowledgeCompileBacklog{}).Select("1").
+		Where("dataset_id = knowledge_compile_docs.dataset_id")
 	err := tx.Model(&entity.KnowledgeCompileDataset{}).
-		Where("(claim_expires_at IS NULL OR claim_expires_at <= ?) AND backlog_doc_ids <> '[]' AND backlog_doc_ids <> '' AND backlog_doc_ids IS NOT NULL", now).
+		Where("(claim_expires_at IS NULL OR claim_expires_at <= ?) AND state <> ? AND EXISTS (?)", now, DatasetStateFailed, backlog).
 		Order("priority DESC, updated_at ASC").
 		Limit(1).
 		Pluck("dataset_id", &id).Error
-	if err != nil || id == "" {
-		return "", false
-	}
-	return id, true
+	return id, id != "", err
 }
 
 // reclaimOne moves one expired inflight batch back to backlog (crash recovery)
@@ -649,8 +764,10 @@ func (s *mysqlScheduler) findClaimableID(ctx context.Context, tx *gorm.DB, now t
 // caller claims it.
 func (s *mysqlScheduler) reclaimOne(ctx context.Context, tx *gorm.DB, now time.Time) (string, bool, error) {
 	var rows []entity.KnowledgeCompileDataset
+	inflight := tx.Model(&entity.KnowledgeCompileInflight{}).Select("1").
+		Where("dataset_id = knowledge_compile_docs.dataset_id")
 	if err := tx.Model(&entity.KnowledgeCompileDataset{}).
-		Where("claim_expires_at IS NOT NULL AND claim_expires_at <= ? AND inflight_doc_ids <> '[]' AND inflight_doc_ids <> ''", now).
+		Where("claim_expires_at IS NOT NULL AND claim_expires_at <= ? AND EXISTS (?)", now, inflight).
 		Find(&rows).Error; err != nil {
 		return "", false, err
 	}
@@ -666,14 +783,13 @@ func (s *mysqlScheduler) reclaimOne(ctx context.Context, tx *gorm.DB, now time.T
 		if cur.ClaimExpiresAt != nil && cur.ClaimExpiresAt.After(now) {
 			continue
 		}
-		inflight := parseEntries(cur.InflightDocIDs)
-		if len(inflight) == 0 {
+		reclaimed, err := requeueInflight(tx, cur.DatasetID)
+		if err != nil {
+			return "", false, err
+		}
+		if reclaimed == 0 {
 			continue
 		}
-		backlog := parseEntries(cur.BacklogDocIDs)
-		backlog = append(backlog, inflight...)
-		cur.BacklogDocIDs = marshalEntries(backlog)
-		cur.InflightDocIDs = "[]"
 		cur.ClaimOwner = ""
 		cur.ClaimToken = ""
 		cur.ClaimExpiresAt = nil
@@ -684,7 +800,7 @@ func (s *mysqlScheduler) reclaimOne(ctx context.Context, tx *gorm.DB, now time.T
 		common.Warn("knowledge_compile: reclaimed expired inflight lease",
 			zap.String("dataset_id", cur.DatasetID),
 			zap.String("tenant_id", cur.TenantID),
-			zap.Int("reclaimed_entries", len(inflight)))
+			zap.Int64("reclaimed_entries", reclaimed))
 		return cur.DatasetID, true, nil
 	}
 	return "", false, nil
@@ -755,6 +871,7 @@ type fakeRow struct {
 	progress     float64
 	currentPhase string
 	progressMsg  string
+	retryCount   int
 	// writeMu serializes per-dataset writer side effects and rebuilds, mirroring
 	// the MySQL scheduler's WithDatasetLock row lock.
 	writeMu sync.Mutex
@@ -780,11 +897,9 @@ func NewFakeScheduler() *FakeScheduler {
 	}
 }
 
-func (f *FakeScheduler) Provision(_ context.Context) error { return nil }
-
 // Publish appends one doc event and pushes a notify (same contract as MySQL).
-func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants []string) error {
-	return f.publishEntry(tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants})
+func (f *FakeScheduler) Publish(_ context.Context, tenantID, datasetID, docID, eventType string, variants, taskTypes []string) error {
+	return f.publishEntry(tenantID, datasetID, BacklogEntry{DocID: docID, EventType: eventType, Variants: variants, TaskTypes: taskTypes})
 }
 
 // PublishedCount returns the total number of backlog events published across
@@ -812,6 +927,10 @@ func (f *FakeScheduler) publishEntry(tenantID, datasetID string, entry BacklogEn
 		r.tenant = tenantID
 	}
 	r.backlog = append(r.backlog, entry)
+	if r.state == DatasetStateFailed {
+		r.retryCount = 0
+		r.errorMsg = ""
+	}
 	// Mirror the MySQL scheduler: surface pending unless a worker is running.
 	if r.state != DatasetStateRunning {
 		r.state = DatasetStatePending
@@ -831,14 +950,16 @@ func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult,
 		return ClaimResult{}, false, nil
 	}
 	now := time.Now()
-	live := r.owner != "" && r.expires != nil && r.expires.After(now)
-	if live {
+	if r.state == DatasetStateFailed {
+		return ClaimResult{}, false, nil
+	}
+	if r.expires != nil && r.expires.After(now) {
 		return ClaimResult{}, false, nil
 	}
 	if len(r.backlog) == 0 {
 		return ClaimResult{}, false, nil
 	}
-	n := minInt(defaultClaimBatch, len(r.backlog))
+	n := min(defaultClaimBatch, len(r.backlog))
 	batch := append([]BacklogEntry{}, r.backlog[:n]...)
 	r.inflight = append(r.inflight, batch...)
 	r.backlog = append([]BacklogEntry{}, r.backlog[n:]...)
@@ -868,6 +989,7 @@ func (f *FakeScheduler) Ack(_ context.Context, datasetID, token string, batch []
 	if len(r.inflight) == 0 {
 		r.owner, r.token, r.expires = "", "", nil
 	}
+	r.retryCount = 0
 	// Mirror the MySQL scheduler: backlog still has work -> pending; drained -> completed.
 	if len(r.backlog) > 0 {
 		r.state = DatasetStatePending
@@ -898,6 +1020,44 @@ func (f *FakeScheduler) SetError(_ context.Context, datasetID, token, errMsg str
 	}
 	r.errorMsg = errMsg
 	return nil
+}
+
+func (f *FakeScheduler) FailClaim(_ context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (int, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.rows[datasetID]
+	if !ok || r.token != token {
+		return 0, false, ErrClaimTokenMismatch
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	r.backlog = append(r.backlog, r.inflight...)
+	r.inflight = nil
+	r.owner, r.token = "", ""
+	r.retryCount++
+	attempt := r.retryCount
+	terminal := attempt >= maxAttempts
+	r.errorMsg = errMsg
+	if terminal {
+		r.state = DatasetStateFailed
+		r.expires = nil
+		r.currentPhase = "failed"
+	} else {
+		backoff := retryBackoff
+		for i := 1; i < attempt && backoff > 0; i++ {
+			backoff *= 2
+			if backoff > 10*time.Minute {
+				backoff = 10 * time.Minute
+				break
+			}
+		}
+		exp := time.Now().Add(backoff)
+		r.expires = &exp
+		r.state = DatasetStatePending
+		r.currentPhase = "retry_wait"
+	}
+	return attempt, terminal, nil
 }
 
 func (f *FakeScheduler) UpdateProgress(_ context.Context, datasetID, token string, progress float64, phase, message string) error {
@@ -989,7 +1149,7 @@ func (f *FakeScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error)
 	now := time.Now()
 	var readyID, expiredID string
 	for id, r := range f.rows {
-		if len(r.backlog) > 0 && (r.owner == "" || r.expires == nil || !r.expires.After(now)) {
+		if r.state != DatasetStateFailed && len(r.backlog) > 0 && (r.expires == nil || !r.expires.After(now)) {
 			readyID = id
 			break
 		}

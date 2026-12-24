@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -11,17 +27,16 @@ import (
 	"ragflow/internal/ingestion/testutil"
 )
 
-// TestRunTask_ContextCancelledBeforeCheckpoint: a cancelled context makes
-// runTask return true (terminal: durably recorded cancel) immediately, without
-// bumping the checkpoint or calling runDocumentTask. The task status is
-// transitioned to STOPPED so it does not stay RUNNING forever.
+// TestRunTask_ContextCancelledBeforePipeline makes a cancelled context settle
+// the task as STOPPED without entering the pipeline.
 func TestRunTask_ContextCancelledBeforeCheckpoint(t *testing.T) {
 	db := testutil.SetupTestDB(t)
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 	_, _, _, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
+	runID := "run-" + taskID
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	var runDocCalled bool
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		runDocCalled = true
@@ -32,7 +47,7 @@ func TestRunTask_ContextCancelledBeforeCheckpoint(t *testing.T) {
 	cancel()
 
 	terminal := ingestor.runTask(ctx, &entity.IngestionTask{
-		ID: taskID, DocumentID: "doc-1", DatasetID: "kb-1",
+		ID: taskID, DocumentID: "doc-1", DatasetID: "kb-1", PipelineLogID: &runID,
 	})
 
 	if !terminal {
@@ -42,13 +57,14 @@ func TestRunTask_ContextCancelledBeforeCheckpoint(t *testing.T) {
 		t.Fatal("expected runDocumentTask to be skipped on cancelled ctx")
 	}
 	testCtx := t.Context()
-	// Checkpoint must not have been bumped — no log row should exist.
-	logs, err := dao.NewIngestionTaskLogDAO().ListLogsByTaskID(testCtx, db, taskID)
+	// Cancellation is terminal for the bound run even when it happens before
+	// pipeline execution begins.
+	logs, err := dao.NewIngestionTaskLogDAO().ListLogsByPipelineLogID(testCtx, db, "run-"+taskID)
 	if err != nil {
 		t.Fatalf("list logs: %v", err)
 	}
-	if len(logs) != 0 {
-		t.Fatalf("expected 0 checkpoint rows (ctx cancelled before checkpoint), got %d", len(logs))
+	if len(logs) != 1 || logs[0].EventType != dao.EventTypeTerminal || logs[0].Message != "Task stopped by user." {
+		t.Fatalf("terminal events = %+v, want one stopped event", logs)
 	}
 	// Task must be STOPPED, not left in RUNNING.
 	task, err := dao.NewIngestionTaskDAO().GetByID(testCtx, db, taskID)
@@ -60,53 +76,6 @@ func TestRunTask_ContextCancelledBeforeCheckpoint(t *testing.T) {
 	}
 }
 
-// TestRunTask_CheckpointFailureMarksFailed: a corrupted run_count value is
-// skipped by IncrementRunCount (it scans past unparseable rows). The task
-// proceeds normally and completes.
-func TestRunTask_CorruptedRunCountSkipped(t *testing.T) {
-	db := testutil.SetupTestDB(t)
-	cleanup := testutil.ReplaceDBForTest(t, db)
-	defer cleanup()
-	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
-
-	// Seed a bad checkpoint: run_count is a string, not a number.
-	if err := db.Create(&entity.IngestionTaskLog{
-		TaskID: taskID,
-		Checkpoint: entity.JSONMap{
-			"run_count": "not-a-number",
-		},
-	}).Error; err != nil {
-		t.Fatalf("insert bad log: %v", err)
-	}
-
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
-	var runDocCalled bool
-	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
-		runDocCalled = true
-		return nil
-	}
-
-	terminal := ingestor.runTask(t.Context(), &entity.IngestionTask{
-		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
-	})
-
-	if !terminal {
-		t.Fatal("expected true (terminal: completed despite corrupted run_count)")
-	}
-	if !runDocCalled {
-		t.Fatal("expected runDocumentTask to be called (bad run_count is skipped, not fatal)")
-	}
-
-	ctx := t.Context()
-	task, err := dao.NewIngestionTaskDAO().GetByID(ctx, db, taskID)
-	if err != nil {
-		t.Fatalf("load task: %v", err)
-	}
-	if task.Status != common.COMPLETED {
-		t.Fatalf("task status = %s, want COMPLETED", task.Status)
-	}
-}
-
 // TestRunTask_RunDocumentTaskFailureMarksFailed: when runDocumentTask errors,
 // runTask marks the task FAILED and returns durably-written.
 func TestRunTask_RunDocumentTaskFailureMarksFailed(t *testing.T) {
@@ -115,13 +84,15 @@ func TestRunTask_RunDocumentTaskFailureMarksFailed(t *testing.T) {
 	defer cleanup()
 	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return errors.New("boom")
 	}
 
+	runID := "run-" + taskID
 	terminal := ingestor.runTask(t.Context(), &entity.IngestionTask{
 		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: &runID,
 	})
 
 	if !terminal {
@@ -135,6 +106,13 @@ func TestRunTask_RunDocumentTaskFailureMarksFailed(t *testing.T) {
 	}
 	if task.Status != common.FAILED {
 		t.Fatalf("task status = %s, want FAILED", task.Status)
+	}
+	logs, err := dao.NewIngestionTaskLogDAO().ListLogsByPipelineLogID(ctx, db, runID)
+	if err != nil {
+		t.Fatalf("list terminal events: %v", err)
+	}
+	if len(logs) != 1 || logs[0].EventType != dao.EventTypeTerminal || logs[0].Message == "" {
+		t.Fatalf("terminal events = %+v, want one terminal event", logs)
 	}
 }
 
@@ -153,7 +131,7 @@ func TestRunTask_PipelineCancelledMarksStopped(t *testing.T) {
 		t.Fatalf("set task STOPPING: %v", err)
 	}
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return context.Canceled
 	}
@@ -186,7 +164,7 @@ func TestRunTask_ComponentTimeoutMarksFailed(t *testing.T) {
 	defer cleanup()
 	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return context.DeadlineExceeded
 	}
@@ -227,7 +205,7 @@ func TestRunTask_AlreadyCompletedAcksNotRedelivers(t *testing.T) {
 		t.Fatalf("set task COMPLETED: %v", err)
 	}
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return nil
 	}
@@ -263,7 +241,7 @@ func TestRunTask_PipelineSucceedsConcurrentStopSettlesStopped(t *testing.T) {
 	defer cleanup()
 	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, task *entity.IngestionTask) error {
 		// Simulate the user pressing Stop mid-pipeline: RUNNING->STOPPING.
 		if _, err := ingestor.ingestionTaskSvc.RequestStop(ctx, task.ID); err != nil {
@@ -274,6 +252,7 @@ func TestRunTask_PipelineSucceedsConcurrentStopSettlesStopped(t *testing.T) {
 
 	terminal := ingestor.runTask(t.Context(), &entity.IngestionTask{
 		ID: taskID, DocumentID: docID, DatasetID: "kb-1", Status: common.RUNNING,
+		PipelineLogID: testutil.StrPtr("run-" + taskID),
 	})
 
 	if !terminal {
@@ -288,6 +267,16 @@ func TestRunTask_PipelineSucceedsConcurrentStopSettlesStopped(t *testing.T) {
 	if task.Status != common.STOPPED {
 		t.Fatalf("task status = %s, want STOPPED (settled from concurrent STOPPING)", task.Status)
 	}
+
+	// The settled terminal status must also reach the authoritative run row;
+	// a pipeline that finished but was concurrently stopped is CANCEL, not DONE.
+	var run entity.PipelineOperationLog
+	if err := db.First(&run, "id = ?", "run-"+taskID).Error; err != nil {
+		t.Fatalf("load pipeline log: %v", err)
+	}
+	if run.OperationStatus != string(entity.TaskStatusCancel) {
+		t.Fatalf("run status = %q, want CANCEL (concurrent stop must not be reported as DONE)", run.OperationStatus)
+	}
 }
 
 // TestRunTask_SuccessfulCompletion: when everything succeeds, runTask returns
@@ -298,7 +287,7 @@ func TestRunTask_SuccessfulCompletion(t *testing.T) {
 	defer cleanup()
 	_, _, docID, taskID := testutil.SeedTestData(t, db, testutil.WithPipelineID("flow-1"))
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return nil
 	}

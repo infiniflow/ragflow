@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package syncer
@@ -19,6 +19,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -59,13 +60,16 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 				return "", err
 			}
 			common.Warn("prune unsupported by connector, completing as no-op", zap.String("task_id", taskContext.Task.ID), zap.Error(err))
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "Source does not support pruning")
 			return r.taskService.CompletePrune(ctx, taskContext, 0)
 		}
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not open prune source scan")
 		return "", err
 	}
 	defer session.Close()
 
 	retain := map[string]struct{}{}
+	sourceIDs := map[string]struct{}{}
 	for {
 		if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
 			return "", err
@@ -75,19 +79,56 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 			break
 		}
 		if nextErr != nil {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not read prune source batch")
 			return "", nextErr
 		}
 		for _, doc := range batch.Documents {
-			service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			sourceIDs[doc.SourceID] = struct{}{}
+			if policy := service.SyncIdentityPolicyFromContext(ctx); policy != nil {
+				docID, err := policy.Retain(ctx, doc.SourceID)
+				if err != nil {
+					return "", err
+				}
+				if docID != "" {
+					retain[docID] = struct{}{}
+				}
+			} else {
+				service.AddRetainDocumentID(retain, taskContext.Knowledgebase.ID, taskContext.Connector.ID, doc.SourceID)
+			}
 		}
 	}
 
 	if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
 		return "", err
 	}
-	removed, err := r.pruneService.DeleteStale(ctx, taskContext, retain)
+	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("Source scan found %d document IDs to retain", len(sourceIDs)))
+	removed, err := r.pruneService.DeleteStale(ctx, taskContext, retain, func(docID string, deleteErr error) {
+		message := "File " + docID + " deleted"
+		if deleteErr != nil {
+			message = "[ERROR] Could not delete file " + docID
+		}
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", message)
+	})
 	if err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("[ERROR] Prune stopped after deleting %d files", removed))
 		return "", err
 	}
-	return r.taskService.CompletePrune(ctx, taskContext, removed)
+	recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("Removed %d stale files", removed))
+	// Mirror file rows and folders are real rows in the file manager. Newer
+	// removals clean them together with the document; this sweep also heals
+	// rows earlier removals left behind (and any empty folder no file points at
+	// any more) once the stale documents are gone.
+	if taskContext.Connector.Source == "filesystem" && dao.DB != nil {
+		swept, sweepErr := dao.NewFileDAO().PruneOrphanMirrorRows(ctx, dao.DB, service.SourceType(taskContext.Connector.Source, taskContext.Connector.ID))
+		if sweepErr != nil {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not remove orphan mirror files: "+sweepErr.Error())
+		} else if swept > 0 {
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", fmt.Sprintf("Removed %d orphan mirror files", swept))
+		}
+	}
+	nextTask, err := r.taskService.CompletePrune(ctx, taskContext, removed)
+	if err != nil {
+		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "[ERROR] Could not save prune completion")
+	}
+	return nextTask, err
 }

@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package parser
 
@@ -62,7 +64,7 @@ func TestHTMLParser_ParseWithResult_UnifiedSemantics(t *testing.T) {
 			if len(res.JSON) != 1 {
 				t.Fatalf("block count = %d, want 1: %#v", len(res.JSON), res.JSON)
 			}
-			if got := res.JSON[0]["text"].(string); got != tc.Want {
+			if got := res.JSON[0].ToMap()["text"].(string); got != tc.Want {
 				t.Errorf("got %q, want %q", got, tc.Want)
 			}
 		})
@@ -90,7 +92,7 @@ func TestHTMLParser_ParseWithResult_RealisticSmoke(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 	var texts []string
-	for _, item := range res.JSON {
+	for _, item := range ItemsToMaps(res.JSON) {
 		texts = append(texts, item["text"].(string))
 	}
 	want := []string{

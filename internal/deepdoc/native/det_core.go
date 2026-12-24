@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package native
@@ -24,7 +40,6 @@ import (
 const (
 	detLimitSideLen  = 960
 	detThresh        = 0.3
-	detBoxThresh     = 0.5
 	detMaxCandidates = 1000
 	detUnclipRatio   = 1.5
 	detMinSize       = 3
@@ -32,6 +47,18 @@ const (
 	detMean0, detMean1, detMean2 = 0.485, 0.456, 0.406
 	detStd0, detStd1, detStd2    = 0.229, 0.224, 0.225
 )
+
+// detBoxThresh is the detection box confidence threshold. It is a package-level
+// variable (not a constant) so a downstream build variant can override it.
+// Override seam: a downstream build variant assigns this at init/startup,
+// before any inference runs. It is set once and never mutated during serving,
+// so concurrent inference stays race-free.
+var detBoxThresh float32 = 0.5
+
+// modelFileDet is the detection model filename. Override seam: a downstream
+// build variant assigns this at init/startup, before any inference runs. Set
+// once, never mutated during serving.
+var modelFileDet = "det.ort"
 
 // DetBox is one detected text region as a 4-point quad in original-image
 // coordinates, clockwise from top-left.
@@ -49,51 +76,53 @@ type DetResult struct {
 // at a VARIABLE input size: each page is aspect-preserved-rescaled to a round32
 // size bounded by detLimitSideLen, so the pool is keyed by the resized
 // (height, width) and distinct page sizes get distinct sessions. Sessions are
-// pooled per instance, never shared across concurrent Run calls, because
-// session.Run mutates the session's fixed-shape input/output tensors; the
+// pooled per instance, never shared across concurrent Run calls, because a
+// session's underlying ONNX handle is not safe for concurrent use; the
 // native det branch runs concurrently across the page worker pool, so a
-// naively shared single session would race.
+// naively shared single session would race. (Each Run allocates its own
+// input/output tensors and frees them before returning, so the constraint is
+// about the session handle, not any pinned buffer.)
 //
-// The set of distinct shapes is BOUNDED (detMaxShapePools). A long-running
-// server ingesting many differently-sized pages would otherwise pin a pool
-// plus cached tensors per unique (modelPath, rh, rw) forever. The shared
-// sessionPool evicts the least-recently-used shape pool (and Destroys its idle
-// sessions) once the cap is exceeded, bounding memory.
+// All page shapes now share one sentinel key, so the pool holds a single
+// key-pool of shape-agnostic sessions; detMaxShapePools bounds distinct keys
+// as a guard against future changes.
 const (
-	// detMaxShapePools caps distinct (modelPath, rh, rw) pools. Pages within a
-	// document share one size, so a modest cap covers realistic concurrency
-	// while bounding memory in long-running servers.
+	// detMaxShapePools bounds distinct key-pools. With the single sentinel key
+	// only one key-pool exists in practice; this is retained as a guard against
+	// future key changes.
 	detMaxShapePools = 24
-	// detShapePoolCap caps idle sessions retained per shape; extras are
-	// Destroyed on release instead of pooled.
-	detShapePoolCap = 4
+	// detShapePoolCap caps idle sessions retained in the (now single-key) det
+	// pool; extras are Destroyed on release instead of pooled. All page shapes
+	// share one sentinel key, so this cap must cover typical concurrent Runs
+	// rather than the old per-shape value of 4.
+	detShapePoolCap = 16
 )
+
+// detSessionKeyShape is the sentinel shape used as the pool key and session
+// creation hint. The underlying DynamicAdvancedSession is shape-agnostic: the
+// real input shape is supplied per Run via ModelInput, so all input sizes
+// share one pooled session per model.
+const detSessionKeyShape int64 = 640
 
 type detSessKey struct {
 	modelPath string
 	rh, rw    int64
 }
 
-// detSessions is the variable-shape detector pool: bounded at detMaxShapePools
-// distinct shape-pools, each retaining up to detShapePoolCap idle sessions.
+// detSessions is the variable-shape detector pool. All page shapes share one
+// sentinel key, so it retains up to detShapePoolCap idle sessions at that key.
 var detSessions = newSessionPool[detSessKey, *session](detMaxShapePools, detShapePoolCap)
 
-// getDetSession returns a reusable detector session for the given resized
-// shape plus a release func. The caller must call release exactly once. On a
-// pool miss a fresh session is created; creation errors are propagated and
-// nothing is cached.
-func getDetSession(modelPath string, rh, rw int64) (*session, func(), error) {
-	key := detSessKey{modelPath, rh, rw}
-	return detSessions.Get(key, func() (*session, error) {
-		// intraOpThreads=1 is preserved as-is for the verified det parity
-		// (mean|Δ|≈4e-5 vs the Python reference). The historical comment that
-		// this avoids competing OpenCV findContours worker threads does NOT
-		// apply to this pure-Go port, where the postprocess runs fully
-		// synchronously after RunWithOptions returns. Re-confirm parity on the
-		// det fixtures before switching to 0 (all cores) to match DLA/TSR.
+// getDetSession returns a reusable detector session plus a release func. The
+// caller must call release exactly once. All input shapes share one pooled
+// session key (the real shape is supplied per Run via ModelInput). On a pool
+// miss a fresh session is created; creation errors are propagated and nothing
+// is cached.
+func getDetSession(ctx context.Context, modelPath string) (*session, func(), error) {
+	key := detSessKey{modelPath, detSessionKeyShape, detSessionKeyShape}
+	return detSessions.Get(ctx, key, func() (*session, error) {
 		return NewSession(modelPath, "x",
-			[]int64{1, 3, rh, rw}, "sigmoid_0.tmp_0",
-			[]int64{1, 1, rh, rw}, 1)
+			[]int64{1, 3, detSessionKeyShape, detSessionKeyShape}, "sigmoid_0.tmp_0")
 	})
 }
 
@@ -102,14 +131,18 @@ func getDetSession(modelPath string, rh, rw int64) (*session, func(), error) {
 // extraction uses the pure-Go connected-components backend.
 func RunDet(ctx context.Context, modelDir string, img *Image) (DetResult, error) {
 	blob, rh, rw, sh, sw := detPreprocess(img)
-	sess, release, e := getDetSession(filepath.Join(modelDir, "det.onnx"), int64(rh), int64(rw))
+	shape := []int64{1, 3, int64(rh), int64(rw)}
+	sess, release, e := getDetSession(ctx, filepath.Join(modelDir, modelFileDet))
 	if e != nil {
 		return DetResult{}, e
 	}
 	defer release()
 
-	out, e := sess.Run(ctx, blob)
+	out, e := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if e != nil {
+		return DetResult{}, e
+	}
+	if e := checkOutputLength("det", len(out), rh*rw); e != nil {
 		return DetResult{}, e
 	}
 	// out is [1,1,rh,rw]; flatten to [rh,rw].
@@ -353,11 +386,10 @@ func getMiniBoxes(box [4]pt) [4]pt {
 }
 
 // minAreaRect computes the minimum-area enclosing rectangle of a convex
-// polygon via rotating calipers, mirroring cv2.minAreaRect + cv2.boxPoints,
-// then reorders the 4 corners the way DBPostProcess.get_mini_boxes does
-// (sorted by x, canonical clockwise from top-left). Returns the 4 corners and
-// the smaller side length (min(w,h)). It is float-precision (no integer
-// rounding) so it matches Python's cv2.minAreaRect exactly.
+// polygon via rotating calipers (equivalent to cv2.minAreaRect + cv2.boxPoints),
+// then reorders the 4 corners (sorted by x, canonical clockwise from top-left).
+// Returns the 4 corners and the smaller side length (min(w,h)) in float
+// precision without integer rounding.
 func minAreaRect(poly []pt) ([4]pt, float64) {
 	var corners [4]pt
 	n := len(poly)
@@ -425,11 +457,9 @@ func minAreaRect(poly []pt) ([4]pt, float64) {
 	return getMiniBoxes(box), math.Min(bw, bh)
 }
 
-// boxScoreFast mirrors DBPostProcess.box_score_fast: rasterize the quad into a
-// mask and return the mean of pred over that region (cv2.mean with mask). The
-// scanline fillPoly uses the quad's sub-pixel coordinates, matching Python's
-// float fillPoly more closely than OpenCV's integer-point fillPoly, so this is
-// shared by both builds for consistent thresholding.
+// boxScoreFast rasterizes the quad into a mask and returns the mean of pred
+// over that region (equivalent to cv2.mean with mask). Vertices are truncated
+// toward zero before rasterization to match integer-point fillPoly semantics.
 func boxScoreFast(pred []float32, w, h int, box [4]pt) float32 {
 	xmin := clampi(int(math.Floor(minX(box))), 0, w-1)
 	xmax := clampi(int(math.Ceil(maxX(box))), 0, w-1)
@@ -505,8 +535,7 @@ func clipDetRes(p [4][2]float32, srcH, srcW int) [4][2]float32 {
 	return out
 }
 
-// Wire emits the detect wire format matched by deepdoc/server/adapters/
-// ocr_adapter.py detect mode: {"output": [[ [ [x,y]*4, ... ] ]]}.
+// Wire emits the detect wire format: {"output": [[ [ [x,y]*4, ... ] ]]}.
 // Boxes live at output[0][0] (page -> batch -> boxes).
 func (r DetResult) Wire() string {
 	quads := make([][][2]float32, 0, len(r.Boxes))

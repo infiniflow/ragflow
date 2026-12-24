@@ -1,8 +1,28 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
 	"encoding/json"
 	"fmt"
+
+	"ragflow/internal/agent/canvas"
+	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 // ComponentParamsSchema describes the full set of user-configurable parameters
@@ -23,24 +43,34 @@ type ComponentParamsSchema struct {
 // present in the DSL JSON. It excludes the internal "outputs" key from each
 // component's params — those are wire-format definitions, not user-configurable.
 func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) {
-	var dsl struct {
-		Components map[string]struct {
-			Obj struct {
-				ComponentName string         `json:"component_name"`
-				Params        map[string]any `json:"params"`
-			} `json:"obj"`
-		} `json:"components"`
-	}
-	if err := json.Unmarshal(dslJSON, &dsl); err != nil {
+	return extractComponentParams(dslJSON, nil)
+}
+
+func extractComponentParams(dslJSON []byte, overrides map[string]any) ([]ComponentParamsSchema, error) {
+	var raw map[string]any
+	if err := json.Unmarshal(dslJSON, &raw); err != nil {
 		return nil, fmt.Errorf("ExtractAllComponentParams: decode DSL: %w", err)
 	}
-	if dsl.Components == nil {
+	components, ok := raw["components"].(map[string]any)
+	if !ok {
 		return nil, fmt.Errorf("ExtractAllComponentParams: DSL has no components")
 	}
-
+	if len(components) == 0 && len(overrides) == 0 {
+		return []ComponentParamsSchema{}, nil
+	}
+	dsl, err := canvas.DecodeFromDSL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("ExtractAllComponentParams: %w", err)
+	}
+	if _, err := validateImageNodes(dsl, overrides); err != nil {
+		return nil, err
+	}
 	extractorCount := 0
 	for cpnID, comp := range dsl.Components {
-		if isExtractorComponent(cpnID, comp.Obj.ComponentName) {
+		if cpnID != common.ComponentNameFile && !common.IsComponentKey(cpnID) {
+			return nil, fmt.Errorf("ExtractAllComponentParams: component ID %q must be <name>:<instance>; re-save the pipeline with canonical component IDs", cpnID)
+		}
+		if common.IsExtractorComponent(cpnID, comp.Obj.ComponentName) {
 			extractorCount++
 		}
 	}
@@ -55,7 +85,13 @@ func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) 
 			if k == "outputs" {
 				continue
 			}
-			params[k] = deepCopyValue(v)
+			params[k] = common.DeepCopyValue(v)
+		}
+		// Canvases saved by the -era frontend nest the Parser's
+		// per-family setups under a "setups" key; lift them so the extracted
+		// defaults (and the parser_config built from them) stay flat.
+		if common.IsParserComponent(cpnID, comp.Obj.ComponentName) {
+			params = schema.FlattenLegacyParserSetups(params)
 		}
 		out = append(out, ComponentParamsSchema{
 			CpnID:          cpnID,
@@ -64,35 +100,6 @@ func ExtractAllComponentParams(dslJSON []byte) ([]ComponentParamsSchema, error) 
 		})
 	}
 	return out, nil
-}
-
-// deepCopyValue returns a deep copy of a value that might be a nested map or slice.
-func deepCopyValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		cp := make(map[string]any, len(val))
-		for mk, mv := range val {
-			cp[mk] = deepCopyValue(mv)
-		}
-		return cp
-	case []any:
-		cp := make([]any, len(val))
-		for i, item := range val {
-			cp[i] = deepCopyValue(item)
-		}
-		return cp
-	default:
-		return v
-	}
-}
-
-// deepCopyMapStr deep-copies a map[string]any so the caller can safely mutate the result.
-func deepCopyMapStr(src map[string]any) map[string]any {
-	cp := make(map[string]any, len(src))
-	for k, v := range src {
-		cp[k] = deepCopyValue(v)
-	}
-	return cp
 }
 
 // ComponentParamsDefaults extracts component params from DSL JSON and returns
@@ -105,7 +112,7 @@ func ComponentParamsDefaults(dslJSON []byte) (map[string]map[string]any, error) 
 	}
 	out := make(map[string]map[string]any, len(schemas))
 	for _, s := range schemas {
-		out[s.CpnID] = deepCopyMapStr(s.ParamsDefaults)
+		out[s.CpnID] = common.DeepCopyValue(s.ParamsDefaults).(map[string]any)
 	}
 	return out, nil
 }

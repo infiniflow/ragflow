@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ragflow/internal/utility"
 )
 
 const (
@@ -61,7 +63,7 @@ type BoxConnector struct {
 	downloadFile    func(ctx context.Context, fileID string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewBoxConnector creates a Box connector from Python-compatible config.
+// NewBoxConnector creates a Box connector from connector config.
 func NewBoxConnector(config map[string]any) (*BoxConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	clientID, clientSecret, accessToken, refreshToken, err := boxCredentials(credentials)
@@ -448,7 +450,7 @@ func (c *BoxConnector) sourceDocument(file boxFile) (SourceDocument, bool) {
 	if file.Size != nil {
 		size = *file.Size
 	}
-	fetchKey, _ := json.Marshal(boxFetchReference{FileID: file.ID, Name: file.Name, Size: size})
+	fetchKey := utility.MustJSON(boxFetchReference{FileID: file.ID, Name: file.Name, Size: size})
 	metadata := map[string]any{
 		"file_id": file.ID,
 		"name":    file.Name,
@@ -464,7 +466,7 @@ func (c *BoxConnector) sourceDocument(file boxFile) (SourceDocument, bool) {
 		SourceID:           boxSourceID(file.ID),
 		SemanticIdentifier: boxSemanticIdentifier(file),
 		Extension:          boxExtension(file.Name),
-		FetchRef:           &FetchReference{Key: string(fetchKey), SizeHint: size},
+		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: size},
 		UpdatedAt:          file.updatedAt(),
 		SizeBytes:          size,
 		Metadata:           metadata,

@@ -1,21 +1,32 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { DataTableContent } from '@/components/data-table';
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { PaginatedTableLayout } from '@/components/paginated-table-layout';
+import { ResourceMetadata } from '@/components/resource-metadata';
 import { EmptyType } from '@/components/empty/constant';
 import Empty from '@/components/empty/empty';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal/modal';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { Switch } from '@/components/ui/switch';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
 import { RunningStatus } from '@/constants/knowledge';
 import { Pagination } from '@/interfaces/common';
 import { cn } from '@/lib/utils';
@@ -24,6 +35,7 @@ import ProcessLogModal, {
   replaceText,
 } from '@/pages/dataset/process-log-modal';
 import { MemoryOptions } from '@/pages/memories/constants';
+import { formatDate } from '@/utils/date';
 import {
   ColumnDef,
   ColumnFiltersState,
@@ -32,7 +44,6 @@ import {
   SortingState,
   VisibilityState,
   createColumnHelper,
-  flexRender,
   getCoreRowModel,
   getExpandedRowModel,
   getFilteredRowModel,
@@ -40,7 +51,6 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import dayjs from 'dayjs';
 import { t } from 'i18next';
 import { pick } from 'lodash';
 import {
@@ -55,12 +65,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { CopyToClipboard } from 'react-copy-to-clipboard';
 import { useMessageAction } from './hook';
 import { IMessageInfo } from './interface';
+import { canWriteMemory } from '@/ee/pages/memories/memory-dropdown-guard';
 
 export type MemoryTableProps = {
   messages: Array<IMessageInfo>;
   total: number;
   pagination: Pagination;
   setPagination: (params: { page: number; pageSize: number }) => void;
+  operatorPermission: number;
+  hasRoleWrite: boolean;
+  createTime?: string;
 };
 
 const columnHelper = createColumnHelper<IMessageInfo>();
@@ -124,7 +138,11 @@ export function MemoryTable({
   total,
   pagination,
   setPagination,
+  operatorPermission,
+  hasRoleWrite,
+  createTime,
 }: MemoryTableProps) {
+  const canWrite = hasRoleWrite && canWriteMemory(operatorPermission);
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
     [],
@@ -155,9 +173,7 @@ export function MemoryTable({
   const showLog = (row: Row<IMessageInfo>) => {
     const task = row.original.task;
     const logDetail = {
-      startTime: dayjs(task.create_time)
-        .locale(document.documentElement.lang)
-        .format('MM/DD/YYYY HH:mm:ss'),
+      startTime: formatDate(task.create_time),
       status: getTaskStatus(task.progress),
       details: task.progress_msg,
     } as unknown as ILogInfo;
@@ -239,16 +255,26 @@ export function MemoryTable({
       {
         accessorKey: 'valid_at',
         header: () => <span>{t('memory.messages.validDate')}</span>,
-        cell: ({ row }) => (
-          <div className="text-sm ">{row.getValue('valid_at')}</div>
-        ),
+        cell: ({ row }) => {
+          const value = row.getValue<string>('valid_at');
+          return (
+            <div className="text-sm ">
+              {value && value !== 'None' ? formatDate(value) : value}
+            </div>
+          );
+        },
       },
       {
         accessorKey: 'forget_at',
         header: () => <span>{t('memory.messages.forgetAt')}</span>,
-        cell: ({ row }) => (
-          <div className="text-sm ">{row.getValue('forget_at')}</div>
-        ),
+        cell: ({ row }) => {
+          const value = row.getValue<string>('forget_at');
+          return (
+            <div className="text-sm ">
+              {value && value !== 'None' ? formatDate(value) : value}
+            </div>
+          );
+        },
       },
       // {
       //   accessorKey: 'source_id',
@@ -263,7 +289,7 @@ export function MemoryTable({
         cell: ({ row }) => (
           <StatusSwitch
             row={row}
-            disabled={disabledRowFunc(row)}
+            disabled={!canWrite || disabledRowFunc(row)}
             onUpdate={handleClickUpdateMessageState}
           />
         ),
@@ -317,22 +343,24 @@ export function MemoryTable({
             >
               <TextSelect />
             </Button>
-            <Button
-              variant={'delete'}
-              disabled={disabledRowFunc(row)}
-              className="bg-transparent"
-              aria-label="Edit"
-              onClick={() => {
-                handleClickDeleteMessage(row.original);
-              }}
-            >
-              <Eraser />
-            </Button>
+            {canWrite && (
+              <Button
+                variant={'delete'}
+                disabled={disabledRowFunc(row)}
+                className="bg-transparent"
+                aria-label="Delete"
+                onClick={() => {
+                  handleClickDeleteMessage(row.original);
+                }}
+              >
+                <Eraser />
+              </Button>
+            )}
           </div>
         ),
       },
     ],
-    [handleClickDeleteMessage],
+    [canWrite, handleClickDeleteMessage],
   );
 
   const currentPagination = useMemo(() => {
@@ -344,6 +372,13 @@ export function MemoryTable({
   const [expanded, setExpanded] = React.useState<ExpandedState>({});
   const table = useReactTable({
     data: messages,
+    // Use the message id as the row id so a row keeps its identity when
+    // the backend reorders the list (the list is sorted by `valid_at`,
+    // and messages sharing a timestamp can be reordered after an
+    // update). Without it `row.id` falls back to the row index, so React
+    // reuses the row components - and their switch state - by position
+    // and the switch would show the state of a different message.
+    getRowId: (row) => String(row.message_id),
     columns,
     onExpandedChange: setExpanded,
     getSubRows: (row) => (row.extract as IMessageInfo[]) || undefined,
@@ -366,51 +401,34 @@ export function MemoryTable({
     rowCount: total,
   });
 
+  const handlePageChange = React.useCallback(
+    (page: number, pageSize: number) => {
+      setPagination({ page, pageSize });
+    },
+    [setPagination],
+  );
+
   return (
-    <div className="w-full">
-      <Table rootClassName="max-h-[calc(100vh-292px)]">
-        <TableHeader>
-          {table.getHeaderGroups().map((headerGroup) => (
-            <TableRow key={headerGroup.id}>
-              {headerGroup.headers.map((header) => (
-                <TableHead key={header.id}>
-                  {header.isPlaceholder
-                    ? null
-                    : flexRender(
-                        header.column.columnDef.header,
-                        header.getContext(),
-                      )}
-                </TableHead>
-              ))}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody className="relative">
-          {table.getRowModel().rows?.length ? (
-            table.getRowModel().rows.map((row) => (
-              <TableRow
-                key={row.id}
-                data-state={row.getIsSelected() && 'selected'}
-                className={cn('group', {
-                  'bg-bg-list/5': !row.getCanExpand(),
-                })}
-              >
-                {row.getVisibleCells().map((cell) => (
-                  <TableCell key={cell.id}>
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell colSpan={columns.length} className="h-24 text-center">
-                <Empty type={EmptyType.Data} />
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
+    <>
+      <PaginatedTableLayout
+        footerLeading={<ResourceMetadata createTime={createTime} />}
+        pagination={
+          <RAGFlowPagination
+            {...pick(pagination, 'current', 'pageSize')}
+            total={total}
+            onChange={handlePageChange}
+          />
+        }
+      >
+        <DataTableContent
+          table={table}
+          columnsLength={columns.length}
+          bodyClassName="relative"
+          rowClassName="group"
+          emptyContent={<Empty type={EmptyType.Data} />}
+          applyColumnCellClassName
+        />
+      </PaginatedTableLayout>
       {showDeleteDialog && (
         <ConfirmDeleteDialog
           onOk={handleDeleteMessage}
@@ -502,16 +520,6 @@ export function MemoryTable({
           logInfo={logInfo as unknown as ILogInfo}
         />
       )}
-
-      <div className="flex items-center justify-end  absolute bottom-3 right-3">
-        <RAGFlowPagination
-          {...pick(pagination, 'current', 'pageSize')}
-          total={total}
-          onChange={(page, pageSize) => {
-            setPagination({ page, pageSize });
-          }}
-        />
-      </div>
-    </div>
+    </>
   );
 }

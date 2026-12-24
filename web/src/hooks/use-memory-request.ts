@@ -15,20 +15,42 @@
  */
 
 import { IMemory } from '@/interfaces/database/memory';
+import { ModelResourceAccessUserIdContext } from '@/hooks/use-llm-request';
 import memoryService from '@/services/memory-service';
 import { useQuery } from '@tanstack/react-query';
+import { useContext } from 'react';
 
-export const enum MemoryApiAction {
+export const enum MemoryListApiAction {
   FetchMemoryList = 'fetchMemoryList',
 }
 
-export const useFetchAllMemoryList = () => {
+export const MemoryKeys = {
+  list: (accessUserId?: string) =>
+    [MemoryListApiAction.FetchMemoryList, accessUserId] as const,
+};
+
+export const useFetchAllMemoryList = (accessUserId?: string | null) => {
+  const contextAccessUserId = useContext(ModelResourceAccessUserIdContext);
+  const waitingForAccessUser =
+    accessUserId === null ||
+    (accessUserId === undefined && contextAccessUserId === null);
+  const resourceAccessUserId =
+    accessUserId === undefined
+      ? (contextAccessUserId ?? undefined)
+      : (accessUserId ?? undefined);
   const { data, isLoading, isError, refetch } = useQuery<IMemory[], Error>({
-    queryKey: [MemoryApiAction.FetchMemoryList],
+    queryKey: MemoryKeys.list(resourceAccessUserId),
+    enabled: !waitingForAccessUser,
     queryFn: async () => {
       const { data: response } = await memoryService.getMemoryList(
         {
-          params: { page_size: 100, page: 1 },
+          params: {
+            page_size: 100,
+            page: 1,
+            ...(resourceAccessUserId
+              ? { access_user_id: resourceAccessUserId }
+              : {}),
+          },
           data: {},
         },
         true,

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -23,13 +23,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"ragflow/internal/common"
 )
 
 const (
@@ -53,7 +53,7 @@ type DropboxConnector struct {
 	httpClient     *http.Client
 }
 
-// NewDropboxConnector creates a Dropbox connector from Python-compatible config.
+// NewDropboxConnector creates a Dropbox connector from connector config.
 func NewDropboxConnector(config map[string]any) (*DropboxConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &DropboxConnector{
@@ -303,19 +303,23 @@ func (s *dropboxSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	batchSize := positiveDropboxBatchSize(s.batchSize)
 	documents := make([]SourceDocument, 0, batchSize)
 	var lastAccepted dropboxFileMetadata
-	for attempts := 0; attempts < batchSize && s.index < len(s.files); attempts++ {
-		file := s.files[s.index]
-		s.index++
+	nextIndex := s.index
+	for attempts := 0; attempts < batchSize && nextIndex < len(s.files); attempts++ {
+		file := s.files[nextIndex]
+		nextIndex++
 		lastAccepted = file
 		blob, err := s.connector.downloadFile(ctx, file.downloadPath())
-		if err != nil || len(blob) == 0 {
+		if err != nil {
+			// Do not commit any part of this batch: the runner ignores a
+			// batch returned with an error and retains its previous checkpoint.
+			return SyncBatch{}, fmt.Errorf("download Dropbox file %q: %w", file.sourceID(), err)
+		}
+		if len(blob) == 0 {
 			continue
 		}
 		documents = append(documents, s.connector.buildDocument(file, blob, s.nameCounts))
 	}
-	if len(documents) == 0 {
-		return SyncBatch{Checkpoint: dropboxSyncCheckpoint(lastAccepted)}, nil
-	}
+	s.index = nextIndex
 	return SyncBatch{Documents: documents, Checkpoint: dropboxSyncCheckpoint(lastAccepted)}, nil
 }
 
@@ -560,10 +564,8 @@ func dropboxHTTPError(resp *http.Response) error {
 }
 
 func dropboxSizeThreshold() int64 {
-	if raw := strings.TrimSpace(os.Getenv("BLOB_STORAGE_SIZE_THRESHOLD")); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
-			return parsed
-		}
+	if n := common.GetEnvInt("BLOB_STORAGE_SIZE_THRESHOLD", 0); n > 0 {
+		return int64(n)
 	}
 	return defaultDropboxSizeThreshold
 }

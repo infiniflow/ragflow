@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — StringTransform (T3, plan §2.11.3 row 18).
+// Package component — StringTransform.
 //
 // StringTransform has two modes:
 //
@@ -22,18 +22,19 @@
 //	merge — substitute {{name}} placeholders in a script with values
 //	        pulled from the inputs map or the canvas state
 //
-// Mirrors agent/component/string_transform.py. The P1 port supports the
-// common {{name}} placeholder shape only; the full Jinja2 surface
-// (`{% if %}`, `{% for %}`) is deferred to a later phase per the plan.
+// Merge supports {{name}} placeholders only; full Jinja2 control flow
+// (`{% if %}`, `{% for %}`) is not implemented here.
 package component
 
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 
 	"gorm.io/gorm"
 )
@@ -45,7 +46,7 @@ type stringTransformParam struct {
 	Method     string   `json:"method"`     // "split" or "merge"
 	Script     string   `json:"script"`     // merge mode: template
 	SplitRef   string   `json:"split_ref"`  // split mode: state ref to read
-	Delimiters []string `json:"delimiters"` // split mode: literal delimiters
+	Delimiters []string `json:"delimiters"` // split: literal delimiters; merge: first delimiter joins arrays
 }
 
 // Update copies a fresh param map into the receiver.
@@ -72,6 +73,13 @@ func (p *stringTransformParam) Update(conf map[string]any) error {
 	case []string:
 		// already correct shape
 		p.Delimiters = append(p.Delimiters[:0], v...)
+	case string:
+		// the agent UI saves merge-mode delimiters as a single string;
+		// not trimmed, since "\n", "\t" and " " are valid delimiters
+		p.Delimiters = nil
+		if v != "" {
+			p.Delimiters = []string{v}
+		}
 	case nil:
 		// leave unchanged
 	default:
@@ -140,7 +148,7 @@ func (s *StringTransformComponent) Name() string { return s.name }
 // Invoke runs the configured method (split or merge) and returns
 // outputs["result"] with the transformed payload.
 func (s *StringTransformComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("StringTransform: %w", err)
 	}
@@ -245,10 +253,9 @@ func (s *StringTransformComponent) Outputs() map[string]string {
 	}
 }
 
-// doSplit runs the split method. Mirrors the Python _split helper
-// (string_transform.py:76-91): build a regex of the literal
-// delimiters, split with capture groups, keep the even-indexed
-// (non-delimiter) tokens.
+// doSplit runs the split method: build a regex of the literal delimiters,
+// collect the substrings between delimiter matches, and return them as a
+// slice of tokens.
 func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.CanvasState, inputs map[string]any) (map[string]any, error) {
 	var varValue string
 	if line, ok := inputs["line"].(string); ok && line != "" {
@@ -280,11 +287,12 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 	matches := re.FindAllStringIndex(varValue, -1)
 
 	// Walk the input string, collecting the content between delimiter
-	// matches. This mirrors Python's re.split with a capture group
-	// (which interleaves content and delimiter tokens) followed by
-	// dropping the odd-indexed (delimiter) tokens. When there are no
-	// matches, the whole input is a single content token.
-	kept := make([]string, 0, len(matches)+1)
+	// matches (equivalent to splitting with a capture group and dropping
+	// the delimiter tokens). When there are no matches, the whole input
+	// is a single content token. The result is []any, like other canvas
+	// lists, so ListOperations and the VariableAssigner list operators
+	// accept it.
+	kept := make([]any, 0, len(matches)+1)
 	prevEnd := 0
 	for _, m := range matches {
 		kept = append(kept, varValue[prevEnd:m[0]])
@@ -294,27 +302,80 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 	return map[string]any{"result": kept}, nil
 }
 
-// doMerge runs the merge method. Mirrors the Python _merge helper
-// (string_transform.py:93-112): collect {{name}} placeholders, resolve
+// doMerge runs the merge method: collect {{name}} placeholders, resolve
 // each from inputs (preferred) or canvas state, substitute, and emit
 // the resolved script.
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) map[string]any {
 	script := s.param.Script
+	formatValue := func(value any) string {
+		v := reflect.ValueOf(value)
+		if v.Kind() == reflect.Slice || v.Kind() == reflect.Array {
+			parts := make([]string, v.Len())
+			for i := range parts {
+				parts[i] = fmt.Sprintf("%v", v.Index(i).Interface())
+			}
+			return strings.Join(parts, s.param.Delimiters[0])
+		}
+		return fmt.Sprintf("%v", value)
+	}
+
+	// The declared inputs come from the authored script, which is also what
+	// Inputs() reports. Resolving that set — rather than whatever survives the
+	// runtime-ref pass — keeps a value injected below from being mistaken for an
+	// authored placeholder.
+	names := extractPlaceholders(script)
 
 	// First pass: state-level template resolution for any runtime ref
 	// syntax the canvas supports, including single-brace legacy refs and
-	// iteration aliases like {item}/{index}.
-	if resolved, err := runtime.ResolveTemplateAuto(script, state); err == nil {
+	// iteration aliases like {item}/{index}. Resolve arrays before the
+	// generic template renderer can stringify them.
+	//
+	// inserted marks the bytes this pass injected, so the placeholder pass can
+	// treat them as data and leave them alone.
+	var inserted []bool
+	if !runtime.ContainsJinjaSyntax(script) {
+		resolved := true
+		var merged strings.Builder
+		var mask []bool
+		prev := 0
+		for _, loc := range runtime.VarRefPattern.FindAllStringSubmatchIndex(script, -1) {
+			value, err := state.GetVar(script[loc[2]:loc[3]])
+			if err != nil || value == nil {
+				resolved = false
+				break
+			}
+			literal := script[prev:loc[0]]
+			merged.WriteString(literal)
+			mask = append(mask, make([]bool, len(literal))...)
+			replacement := formatValue(value)
+			merged.WriteString(replacement)
+			mask = append(mask, make([]bool, len(replacement))...)
+			for i := len(mask) - len(replacement); i < len(mask); i++ {
+				mask[i] = true
+			}
+			prev = loc[1]
+		}
+		if resolved {
+			tail := script[prev:]
+			merged.WriteString(tail)
+			mask = append(mask, make([]bool, len(tail))...)
+			script = merged.String()
+			inserted = mask
+		}
+	} else if resolved, err := runtime.ResolveTemplateAuto(script, state); err == nil {
 		script = resolved
 	}
 
 	// Second pass: {{name}} placeholders → values from inputs, then state.
-	names := extractPlaceholders(script)
 	if len(names) == 0 {
 		return map[string]any{"result": script}
 	}
+	// Resolve every name up front, then substitute in a single pass over the
+	// current script. Substituting name by name would rescan what an earlier
+	// iteration inserted: with x = "{{ y }}" and y = "bar", "{{x}} and {{y}}"
+	// would come out as "bar and bar" instead of "{{ y }} and bar".
+	replacements := make(map[string]string, len(names))
 	for _, n := range names {
-		placeholder := "{{" + n + "}}"
 		var value any
 		if v, ok := inputs[n]; ok {
 			value = v
@@ -323,9 +384,43 @@ func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.Can
 		} else {
 			value = ""
 		}
-		script = strings.ReplaceAll(script, placeholder, fmt.Sprintf("%v", value))
+		replacements[n] = formatValue(value)
 	}
-	return map[string]any{"result": script}
+	// placeholderPattern admits optional whitespace inside the braces, so the
+	// substitution honours every spelling it accepts ("{{x}}", "{{ x }}") rather
+	// than only the canonical one.
+	//
+	// Matches touching a byte injected by the first pass are left verbatim: a
+	// value is data, so "{item} {{y}}" with item = "{{ y }}" yields
+	// "{{ y }} bar" rather than "bar bar". Writing the replacement through a
+	// builder (instead of ReplaceAllString) also keeps a value's own "$1"
+	// literal, since it is data rather than a replacement template.
+	var out strings.Builder
+	prev := 0
+	for _, loc := range placeholderPattern.FindAllStringSubmatchIndex(script, -1) {
+		if overlapsInserted(inserted, loc[0], loc[1]) {
+			continue
+		}
+		out.WriteString(script[prev:loc[0]])
+		out.WriteString(replacements[script[loc[2]:loc[3]]])
+		prev = loc[1]
+	}
+	out.WriteString(script[prev:])
+	return map[string]any{"result": out.String()}
+}
+
+// overlapsInserted reports whether [start,end) touches a byte that an earlier
+// pass injected. Such spans are data and must not be re-substituted.
+func overlapsInserted(mask []bool, start, end int) bool {
+	if len(mask) == 0 {
+		return false
+	}
+	for i := start; i < end && i < len(mask); i++ {
+		if mask[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // extractPlaceholders returns the unique placeholder names appearing
@@ -338,20 +433,13 @@ func extractPlaceholders(s string) []string {
 	if len(matches) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(matches))
-	out := make([]string, 0, len(matches))
+	names := make([]string, 0, len(matches))
 	for _, m := range matches {
-		if len(m) < 2 {
-			continue
+		if len(m) >= 2 {
+			names = append(names, m[1])
 		}
-		name := m[1]
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		out = append(out, name)
 	}
-	return out
+	return common.Deduplicate(names)
 }
 
 func init() {

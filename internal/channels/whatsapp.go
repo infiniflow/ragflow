@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -23,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,18 +33,21 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
 
 	"ragflow/internal/channels/core"
+	"ragflow/internal/common"
 )
 
 const (
 	defaultGatewayBaseURL = "http://127.0.0.1:3005"
+	dockerGatewayBaseURL  = "http://host.docker.internal:3005"
 	defaultTimeout        = 30 * time.Second
 	startTimeout          = 2 * time.Minute
+	statusPollInterval    = 3 * time.Second
 	wsHandshakeTimeout    = 2 * time.Minute
 	wsReadTimeout         = 2 * time.Minute
 	wsPingInterval        = 30 * time.Second
-	defaultReconnect      = 3 * time.Second
 	messageTTL            = time.Hour
 	messageQueueSize      = 64
 	chatWorkerIdle        = 5 * time.Minute
@@ -74,20 +78,24 @@ type whatsappRuntimeSnapshot struct {
 type whatsappChannel struct {
 	account whatsappAccount
 
-	mu             sync.Mutex
-	cancel         context.CancelFunc
-	handler        core.MessageHandler
-	client         *http.Client
-	status         string
-	lastErr        string
-	qrDataURL      string
-	qrUpdatedAt    float64
-	connectedAt    float64
-	lastSnapshotAt float64
-	sessionID      string
-	eventCursor    int64
-	seen           map[string]time.Time
-	workers        map[string]*whatsappChatWorker
+	lifecycleMu         sync.Mutex
+	mu                  sync.Mutex
+	cancel              context.CancelFunc
+	runDone             chan struct{}
+	retryAttempts       int
+	handler             core.MessageHandler
+	client              *http.Client
+	allowDefaultGateway bool
+	status              string
+	lastErr             string
+	qrDataURL           string
+	qrUpdatedAt         float64
+	connectedAt         float64
+	lastSnapshotAt      float64
+	sessionID           string
+	eventCursor         int64
+	seen                map[string]time.Time
+	workers             map[string]*whatsappChatWorker
 }
 
 type whatsappChatWorker struct {
@@ -98,6 +106,9 @@ var liveWhatsAppChannels sync.Map
 
 // newWhatsAppChannel creates a WhatsApp channel instance with default runtime settings filled in.
 func newWhatsAppChannel(account whatsappAccount) *whatsappChannel {
+	account.GatewayBaseURL = strings.TrimSpace(account.GatewayBaseURL)
+	baseURL := strings.TrimRight(account.GatewayBaseURL, "/")
+	allowDefaultGateway := baseURL == "" || baseURL == defaultGatewayBaseURL || baseURL == dockerGatewayBaseURL
 	if account.GatewayBaseURL == "" {
 		account.GatewayBaseURL = defaultGatewayBaseURL
 	}
@@ -107,12 +118,18 @@ func newWhatsAppChannel(account whatsappAccount) *whatsappChannel {
 	if account.Timeout <= 0 {
 		account.Timeout = defaultTimeout
 	}
+	policy := channelURLPolicy{}
+	if allowDefaultGateway {
+		policy.localBaseURL = defaultGatewayBaseURL
+		policy.localPathPrefix = "/whatsapp/"
+	}
 	return &whatsappChannel{
-		account: account,
-		client:  &http.Client{Timeout: account.Timeout},
-		status:  "stopped",
-		seen:    map[string]time.Time{},
-		workers: map[string]*whatsappChatWorker{},
+		account:             account,
+		client:              newSafeChannelHTTPClient(account.Timeout, policy),
+		allowDefaultGateway: allowDefaultGateway,
+		status:              "stopped",
+		seen:                map[string]time.Time{},
+		workers:             map[string]*whatsappChatWorker{},
 	}
 }
 
@@ -174,27 +191,57 @@ func (c *whatsappChannel) SetMessageHandler(handler core.MessageHandler) {
 
 // Start begins the WhatsApp gateway session and event websocket loop.
 func (c *whatsappChannel) Start(ctx context.Context) error {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
 	c.mu.Lock()
 	if c.cancel != nil {
-		c.mu.Unlock()
-		return nil
+		select {
+		case <-c.runDone:
+			c.cancel()
+		default:
+			c.mu.Unlock()
+			return nil
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	c.cancel = cancel
+	c.runDone = done
 	c.status = "connecting"
 	c.lastErr = ""
 	c.mu.Unlock()
 
 	liveWhatsAppChannels.Store(c.account.AccountID, c)
-	go c.run(runCtx)
+	go func() {
+		defer close(done)
+		c.run(runCtx)
+	}()
 	return nil
 }
 
 // Stop cancels the WhatsApp event loop and asks the gateway to stop the session.
 func (c *whatsappChannel) Stop(ctx context.Context) error {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
 	c.mu.Lock()
 	cancel := c.cancel
+	done := c.runDone
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	liveWhatsAppChannels.Delete(c.account.AccountID)
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	c.mu.Lock()
 	c.cancel = nil
+	c.runDone = nil
 	c.status = "stopped"
 	c.lastErr = ""
 	c.qrDataURL = ""
@@ -207,10 +254,6 @@ func (c *whatsappChannel) Stop(ctx context.Context) error {
 	c.workers = map[string]*whatsappChatWorker{}
 	c.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-	liveWhatsAppChannels.Delete(c.account.AccountID)
 	_ = c.requestJSON(ctx, http.MethodPost, fmt.Sprintf("whatsapp/%s/stop", url.PathEscape(c.sessionKey())), map[string]any{
 		"account_id":  c.account.AccountID,
 		"session_key": c.sessionKey(),
@@ -258,18 +301,35 @@ func (c *whatsappChannel) Snapshot() *whatsappRuntimeSnapshot {
 
 // run starts the gateway session and reconnects the websocket event stream when needed.
 func (c *whatsappChannel) run(ctx context.Context) {
-	if err := c.startSession(ctx); err != nil {
-		if ctx.Err() == nil {
-			c.setError(err)
+	c.mu.Lock()
+	c.retryAttempts = 0
+	c.mu.Unlock()
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		err := c.startSession(ctx)
+		if err == nil {
+			break
 		}
-		return
+		if ctx.Err() != nil {
+			return
+		}
+		c.setError(err)
+		common.Error("whatsapp: failed to start session", err, zap.String("account_id", c.account.AccountID))
+		if !waitForContext(ctx, channelRetryDelay(attempt)) {
+			return
+		}
 	}
 
 	for ctx.Err() == nil {
 		if err := c.runEvents(ctx); err != nil && ctx.Err() == nil {
 			c.setError(err)
-			log.Printf("[whatsapp:%s] event loop error: %v", c.account.AccountID, err)
-			time.Sleep(defaultReconnect)
+			common.Error("whatsapp: event loop error", err, zap.String("account_id", c.account.AccountID))
+			c.mu.Lock()
+			c.retryAttempts++
+			delay := channelRetryDelay(c.retryAttempts)
+			c.mu.Unlock()
+			if !waitForContext(ctx, delay) {
+				return
+			}
 		}
 	}
 }
@@ -285,7 +345,7 @@ func (c *whatsappChannel) startSession(ctx context.Context) error {
 		return c.waitForStatus(ctx)
 	}
 	if statusErr := c.waitForStatus(ctx); statusErr == nil {
-		log.Printf("[whatsapp:%s] start request returned error after gateway created the session: %v", c.account.AccountID, err)
+		common.Warn("whatsapp: start request returned error after gateway created the session", zap.String("account_id", c.account.AccountID), zap.Error(err))
 		return nil
 	}
 	return err
@@ -301,24 +361,33 @@ func (c *whatsappChannel) runEvents(ctx context.Context) error {
 	if auth := c.authHeader(); auth != "" {
 		header.Set("Authorization", auth)
 	}
-	dialer := *websocket.DefaultDialer
-	dialer.HandshakeTimeout = wsHandshakeTimeout
-	conn, _, err := dialer.DialContext(ctx, wsURL, header)
+	policy := channelURLPolicy{}
+	if c.allowDefaultGateway {
+		policy.localBaseURL = defaultGatewayBaseURL
+		policy.localPathPrefix = "/whatsapp/"
+	}
+	conn, _, err := dialSafeChannelWebSocket(ctx, wsURL, header, wsHandshakeTimeout, policy)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	c.mu.Lock()
+	c.retryAttempts = 0
+	c.mu.Unlock()
 
+	pingDone := make(chan struct{})
+	defer close(pingDone)
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-pingDone:
+		}
 	}()
 	_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 	})
-	pingDone := make(chan struct{})
-	defer close(pingDone)
 	go func() {
 		ticker := time.NewTicker(wsPingInterval)
 		defer ticker.Stop()
@@ -350,25 +419,24 @@ func (c *whatsappChannel) runEvents(ctx context.Context) error {
 
 // waitForStatus waits briefly until the gateway exposes the started session status.
 func (c *whatsappChannel) waitForStatus(ctx context.Context) error {
-	deadline := time.Now().Add(startTimeout)
-	for ctx.Err() == nil {
+	waitCtx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	for waitCtx.Err() == nil {
 		var response map[string]any
-		if err := c.requestJSON(ctx, http.MethodGet, fmt.Sprintf("whatsapp/%s/status", url.PathEscape(c.sessionKey())), nil, &response); err == nil {
+		if err := c.requestJSON(waitCtx, http.MethodGet, fmt.Sprintf("whatsapp/%s/status", url.PathEscape(c.sessionKey())), nil, &response); err == nil {
 			if data, ok := response["data"].(map[string]any); ok {
 				c.applySnapshot(data)
 			}
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("WhatsApp session status did not become available within %s", startTimeout)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(defaultReconnect):
+		if !waitForContext(waitCtx, statusPollInterval) {
+			break
 		}
 	}
-	return ctx.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("WhatsApp session status did not become available within %s: %w", startTimeout, waitCtx.Err())
 }
 
 // handleWSPayload dispatches a gateway websocket payload to snapshot or event handling.
@@ -452,7 +520,7 @@ func (c *whatsappChannel) enqueueIncoming(ctx context.Context, incoming core.Inc
 		go c.runChatWorker(ctx, incoming.ChatID, worker)
 	}
 	if queueFull {
-		log.Printf("[whatsapp:%s] dropping message %s for chat %s: queue is full", c.account.AccountID, incoming.MessageID, incoming.ChatID)
+		common.Warn("whatsapp: dropping message, queue is full", zap.String("account_id", c.account.AccountID), zap.String("message_id", incoming.MessageID), zap.String("chat_id", incoming.ChatID))
 	}
 	return false
 }
@@ -506,7 +574,7 @@ func (c *whatsappChannel) handleIncoming(ctx context.Context, incoming core.Inco
 		return
 	}
 	if err := handler(ctx, incoming); err != nil {
-		log.Printf("[whatsapp:%s] message handler error: %v", c.account.AccountID, err)
+		common.Error("whatsapp: message handler error", err, zap.String("account_id", c.account.AccountID))
 	}
 }
 
@@ -575,10 +643,10 @@ func (c *whatsappChannel) requestJSONWithClient(ctx context.Context, client *htt
 		return err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("status: %d, response: %s", resp.StatusCode, string(respBody))
+		return fmt.Errorf("WhatsApp gateway returned HTTP status %d", resp.StatusCode)
 	}
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if out != nil && len(bytes.TrimSpace(respBody)) > 0 {
 		return json.Unmarshal(respBody, out)
 	}
@@ -617,7 +685,8 @@ func (c *whatsappChannel) eventsURL() (string, error) {
 	case "https":
 		base.Scheme = "wss"
 	}
-	base.Path = strings.TrimRight(base.Path, "/") + "/whatsapp/" + url.PathEscape(c.sessionKey()) + "/events/ws"
+	base.Path = strings.TrimRight(base.Path, "/") + "/whatsapp/" + c.sessionKey() + "/events/ws"
+	base.RawPath = ""
 	q := base.Query()
 	c.mu.Lock()
 	q.Set("after", strconv.FormatInt(c.eventCursor, 10))
@@ -665,7 +734,7 @@ func numeric(value any) float64 {
 	}
 }
 
-// stringPtr converts an empty string to nil for Python-compatible JSON null fields.
+// stringPtr converts an empty string to nil so JSON serialization emits null.
 func stringPtr(value string) *string {
 	if value == "" {
 		return nil
@@ -673,7 +742,7 @@ func stringPtr(value string) *string {
 	return &value
 }
 
-// floatPtr converts zero timestamps to nil for Python-compatible JSON null fields.
+// floatPtr converts zero timestamps to nil so JSON serialization emits null.
 func floatPtr(value float64) *float64 {
 	if value == 0 {
 		return nil

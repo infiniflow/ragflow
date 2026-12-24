@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -21,15 +21,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 const (
@@ -212,10 +212,30 @@ func (c *TeamsConnector) messagesPage(ctx context.Context, apiURL string) (teams
 	return page, err
 }
 
+// threadReplies returns the replies of a channel post. Replies that Graph returned
+// inline with the post are used as they are, and only the ones that did not fit are
+// fetched. A post that Graph marks with hasReplies=false needs no request at all.
+// Otherwise, for example for a post read from a page URL saved in a checkpoint
+// before the expand was added, it falls back to listing the replies.
+func (c *TeamsConnector) threadReplies(ctx context.Context, teamID, channelID string, message teamsMessage) ([]teamsMessage, error) {
+	switch {
+	case message.Replies != nil:
+		return c.collectReplies(ctx, message.RepliesNextLink, *message.Replies)
+	case message.HasReplies != nil && !*message.HasReplies:
+		return nil, nil
+	default:
+		return c.listReplies(ctx, teamID, channelID, message.ID)
+	}
+}
+
 // listReplies returns every reply of a channel message, following pages.
 func (c *TeamsConnector) listReplies(ctx context.Context, teamID, channelID, messageID string) ([]teamsMessage, error) {
-	var replies []teamsMessage
 	apiURL := teamsGraphBase + "/teams/" + url.PathEscape(teamID) + "/channels/" + url.PathEscape(channelID) + "/messages/" + url.PathEscape(messageID) + "/replies"
+	return c.collectReplies(ctx, apiURL, nil)
+}
+
+// collectReplies appends the replies on apiURL and every following page to replies.
+func (c *TeamsConnector) collectReplies(ctx context.Context, apiURL string, replies []teamsMessage) ([]teamsMessage, error) {
 	for apiURL != "" {
 		var page teamsMessagesPage
 		if err := c.getJSON(ctx, apiURL, &page); err != nil {
@@ -330,27 +350,22 @@ func (c *TeamsConnector) getJSON(ctx context.Context, apiURL string, out any) er
 	if err != nil {
 		return err
 	}
-	hostname, resolvedIP, err := utility.AssertURLSafe(apiURL)
-	if err != nil {
-		return err
-	}
-
 	var lastErr error
 	retriedUnauthorized := false
 	for attempt := 1; attempt <= teamsRetryCount; attempt++ {
 		requestCtx, cancel := context.WithTimeout(ctx, teamsRequestTimeout)
-		req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, apiURL, nil)
+		resp, err := connectorRequest(requestCtx, connectorRequestOptions{
+			Method:  http.MethodGet,
+			RawURL:  apiURL,
+			Headers: map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json"},
+			Timeout: teamsRequestTimeout,
+		})
 		if err != nil {
 			cancel()
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/json")
-
-		client := utility.PinnedHTTPClient(hostname, resolvedIP, teamsRequestTimeout)
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
+			var unsafe *connectorUnsafeURLError
+			if errors.As(err, &unsafe) {
+				return unsafe.Err
+			}
 			lastErr = err
 		} else {
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
@@ -544,7 +559,7 @@ func (s *teamsSyncSession) nextDocumentPage(ctx context.Context) ([]teamsBuffere
 		channel := s.channels[s.channelIndex]
 		requestURL := s.pageURL
 		if requestURL == "" {
-			requestURL = teamsMessagesURL(team.ID, channel.ID)
+			requestURL = teamsMessagesWithRepliesURL(team.ID, channel.ID)
 		}
 		page, err := s.connector.messagesPage(ctx, requestURL)
 		if err != nil {
@@ -606,7 +621,7 @@ func (s *teamsSyncSession) advanceTeam() {
 // Reply fetch failures propagate so the run aborts and resumes from the last
 // committed checkpoint instead of silently dropping a channel message.
 func (s *teamsSyncSession) documentForMessage(ctx context.Context, team teamsTeam, channel teamsChannel, message teamsMessage) (SourceDocument, bool, error) {
-	replies, err := s.connector.listReplies(ctx, team.ID, channel.ID, message.ID)
+	replies, err := s.connector.threadReplies(ctx, team.ID, channel.ID, message)
 	if err != nil {
 		return SourceDocument{}, false, err
 	}
@@ -767,6 +782,15 @@ func teamsMessagesURL(teamID, channelID string) string {
 	return teamsGraphBase + "/teams/" + url.PathEscape(teamID) + "/channels/" + url.PathEscape(channelID) + "/messages"
 }
 
+// teamsMessagesWithRepliesURL builds the channel messages list URL used by sync.
+// $expand=replies returns each post together with its replies, so a sync does not
+// issue a separate replies request per post. The page size is left at the Graph
+// default: a larger page multiplies the inline replies and could push a busy
+// channel's response past the getJSON body limit.
+func teamsMessagesWithRepliesURL(teamID, channelID string) string {
+	return teamsMessagesURL(teamID, channelID) + "?$expand=replies"
+}
+
 // teamsMessageID builds the stable source ID for a channel message.
 func teamsMessageID(teamID, channelID, messageID string) string {
 	return fmt.Sprintf("%s__%s__%s", teamID, channelID, messageID)
@@ -779,11 +803,15 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	thread = append(thread, replies...)
 
 	contents := []string{}
+	var plainTextIndices []int
 	contentType := "text"
 	var latest time.Time
 	for _, item := range thread {
 		text, ctype := item.bodyContent()
 		if text != "" {
+			if ctype == "text" {
+				plainTextIndices = append(plainTextIndices, len(contents))
+			}
 			contents = append(contents, text)
 		}
 		if ctype == "html" {
@@ -799,11 +827,10 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	}
 
 	joined := strings.Join(contents, "\n\n")
-	blob := []byte(joined)
 
 	snippet := strings.TrimSpace(strings.ReplaceAll(joined, "\n", " "))
-	if len(snippet) > 50 {
-		snippet = strings.TrimRight(snippet[:50], " ") + "..."
+	if cut := common.TruncateRunes(snippet, 50); cut != snippet {
+		snippet = strings.TrimRight(cut, " ") + "..."
 	}
 	semanticIdentifier := fmt.Sprintf("%s: %s", channel.DisplayName, snippet)
 	if snippet == "" {
@@ -821,7 +848,16 @@ func (m teamsMessage) toSourceDocument(team teamsTeam, channel teamsChannel, rep
 	extension := ".txt"
 	if contentType == "html" {
 		extension = ".html"
+		// Graph sets the body type per message. Escape plain text only in
+		// the HTML document, keeping the original display snippet above.
+		if len(plainTextIndices) != 0 {
+			for _, i := range plainTextIndices {
+				contents[i] = html.EscapeString(contents[i])
+			}
+			joined = strings.Join(contents, "\n\n")
+		}
 	}
+	blob := []byte(joined)
 	updatedAt := latest
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
@@ -897,6 +933,15 @@ type teamsMessage struct {
 	LastModifiedDateTime string           `json:"lastModifiedDateTime"`
 	CreatedDateTime      string           `json:"createdDateTime"`
 	WebURL               string           `json:"webUrl"`
+	// Replies is only set when the post was listed with $expand=replies. nil means
+	// the replies were not requested; an empty slice means the post has none.
+	Replies *[]teamsMessage `json:"replies,omitempty"`
+	// RepliesNextLink points at the replies that did not fit in Replies.
+	RepliesNextLink string `json:"replies@odata.nextLink,omitempty"`
+	// HasReplies is the @microsoft.graph.hasReplies instance annotation. Graph may
+	// omit an empty replies collection, so false is what tells a post without
+	// replies apart from one whose replies were not requested. nil means unknown.
+	HasReplies *bool `json:"@microsoft.graph.hasReplies,omitempty"`
 }
 
 // teamsMessageBody carries message content.

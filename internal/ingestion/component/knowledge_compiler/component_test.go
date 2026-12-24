@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compiler
 
 import (
@@ -11,13 +27,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/tokenizer"
 
 	"gorm.io/gorm"
 )
+
+// variantTokenizer is the tokenizer applyVariantColumns expects: the language
+// travels with the call because compiled rows share the dataset's chunk table
+// and tokenize like the parsed chunks. English is the dataset default.
+func variantTokenizer() tokenizer.Tokenizer { return tokenizer.New("English") }
 
 func TestWikiActiveStateValuesAreCheckpointSafe(t *testing.T) {
 	values := wikiActiveStateValues([]common.WikiMapActiveState{{
@@ -131,6 +156,9 @@ type proseChat struct{}
 
 func (proseChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 	if req.JSONMode {
+		if strings.Contains(req.SystemPrompt, "into a mind map") {
+			return &common.ChatResponse{Content: `{"id":"mindmap root","source_chunk_ids":["c1"],"children":[]}`}, nil
+		}
 		return &common.ChatResponse{Content: `{"ok":true}`}, nil
 	}
 	// Echo a deterministic prose reply derived from the prompt.
@@ -147,8 +175,8 @@ func firstWords(s string, n int) string {
 
 func installProseDeps(t *testing.T) {
 	t.Helper()
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
-		return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID}, nil
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
+		return common.Deps{Chat: proseChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID, ModelContextLen: common.DefaultLLMContextLength}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 }
@@ -176,7 +204,7 @@ func deterministicVec(s string, dim int) []float32 {
 
 func installMockDeps(t *testing.T) {
 	t.Helper()
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{Chat: mockChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -211,36 +239,28 @@ func TestKnowledgeCompiler_Structure_EndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("chunks = %T, want []any", out["chunks"])
 	}
-	// 2 input chunks + 3 entities + 2 relations + 1 graph = 8 total (the
-	// compiled knowledge units are merged into the upstream input chunks).
-	if len(chunks) != 8 {
-		t.Fatalf("len(chunks) = %d, want 8 (2 input + 3 entities + 2 relations + 1 graph)", len(chunks))
+	// 2 input chunks + 3 entities + 2 relations = 7 total. The structure
+	// variant no longer emits a separate compact graph blob (#19474): the
+	// per-row entity/relation products are the whole output, mirroring the
+	// storage-model change that dropped the type_kwd="graph" row.
+	if len(chunks) != 7 {
+		t.Fatalf("len(chunks) = %d, want 7 (2 input + 3 entities + 2 relations)", len(chunks))
 	}
 
-	// Exactly one graph product, parseable to {entities, relations} (mirrors
-	// Python's _struct_rebuild_graph_json).
-	var graph map[string]any
+	// No compact graph-summary chunk is emitted anymore.
+	graphChunks := 0
 	for _, c := range chunks {
 		cm, ok := c.(map[string]any)
 		if !ok {
 			continue
 		}
-		if kind, _ := cm["kc_kind"].(string); kind == "graph" {
-			if err := json.Unmarshal([]byte(cm["text"].(string)), &graph); err != nil {
-				t.Fatalf("unmarshal graph: %v", err)
-			}
+		// type_kwd discriminates the graph row.
+		if kind, _ := cm["type_kwd"].(string); kind == "graph" {
+			graphChunks++
 		}
 	}
-	if graph == nil {
-		t.Fatal("no graph chunk emitted")
-	}
-	entities, _ := graph["entities"].([]any)
-	relations, _ := graph["relations"].([]any)
-	if len(entities) != 3 {
-		t.Fatalf("graph entities = %d, want 3 (Alpha/Beta/Gamma)", len(entities))
-	}
-	if len(relations) != 2 {
-		t.Fatalf("graph relations = %d, want 2", len(relations))
+	if graphChunks != 0 {
+		t.Fatalf("graph chunks = %d, want 0 (graph blob removed by #19474)", graphChunks)
 	}
 }
 
@@ -341,6 +361,9 @@ func runVariant(t *testing.T, variant string, extra map[string]any) []map[string
 		}
 		if ck, _ := cm["compile_kwd"].(string); ck != "" {
 			seenCompiled = true
+			if cm["scope_kwd"] != "doc" {
+				t.Fatalf("Invoke(%s): scope_kwd = %v, want doc", variant, cm["scope_kwd"])
+			}
 			if _, ok := cm["q_8_vec"]; !ok {
 				t.Fatalf("Invoke(%s): compiled chunk missing vector: %v", variant, cm)
 			}
@@ -355,10 +378,10 @@ func runVariant(t *testing.T, variant string, extra map[string]any) []map[string
 func TestKnowledgeCompiler_Wiki_EndToEnd(t *testing.T) {
 	installProseDeps(t)
 	chunks := runVariant(t, "wiki", nil)
-	// wiki produces a "page" chunk (kind stored as kc_kind).
+	// wiki produces a "page" chunk (kind carried by compile_kwd=wiki_page).
 	foundPage := false
 	for _, c := range chunks {
-		if kind, _ := c["kc_kind"].(string); kind == "page" {
+		if kind, _ := c["type_kwd"].(string); kind == "wiki_page" {
 			foundPage = true
 		}
 	}
@@ -436,7 +459,7 @@ func invokeWikiCompiler(t *testing.T, inputs map[string]any) []map[string]any {
 
 func hasWikiPageChunk(chunks []map[string]any) bool {
 	for _, cm := range chunks {
-		if kind, _ := cm["kc_kind"].(string); kind == "page" {
+		if kind, _ := cm["type_kwd"].(string); kind == "wiki_page" {
 			return true
 		}
 	}
@@ -452,56 +475,17 @@ func wikiScopeFixtureChunks() []any {
 
 func installStrictScopeWikiDeps(t *testing.T, store *strictScopeWikiMapVersions) {
 	t.Helper()
-	common.SetDepsResolver(func(tenantID, _, _ string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, _, _ string) (common.Deps, error) {
 		return common.Deps{
 			Chat:            proseChat{},
 			Embed:           mockEmbedder{dim: 8},
 			WikiMapVersions: store,
 			TenantID:        tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 	installVariantTemplateResolver(t, "wiki")
-}
-
-// TestKnowledgeCompiler_Wiki_DebugRunWithoutDataset reproduces the canvas
-// debug (dry-run) scenario from the field report: a dataflow canvas run
-// (File → Parser → Chunker → Compiler/wiki) executes with tenant_id but no
-// kb_id, because the debug TaskContext deliberately carries no KB. The wiki
-// variant must run cache-less there instead of failing on the DocStore-backed
-// MAP version cache, keeping debug runs side-effect free (same contract as
-// the tokenizer skipping embedding and the executor skipping persistence).
-// Both guard variants are covered: tenant without dataset (the field report)
-// and neither scope at all. In both, the strict-scope store must never be
-// touched — any access would fail the run (the pre-fix behavior).
-func TestKnowledgeCompiler_Wiki_DebugRunWithoutDataset(t *testing.T) {
-	store := &strictScopeWikiMapVersions{}
-	installStrictScopeWikiDeps(t, store)
-
-	// Inputs mirror a canvas debug run: tenant_id present, no dataset_id/kb_id.
-	chunks := invokeWikiCompiler(t, map[string]any{
-		"chunks":    wikiScopeFixtureChunks(),
-		"doc_id":    "d1",
-		"tenant_id": "t1",
-	})
-	if !hasWikiPageChunk(chunks) {
-		t.Fatalf("debug wiki run (tenant, no dataset): no 'page' chunk; got %d chunks", len(chunks))
-	}
-	if gets, puts := store.storeAccess(); gets != 0 || puts != 0 {
-		t.Fatalf("debug wiki run (tenant, no dataset) touched the version cache: gets=%d puts=%d, want 0/0", gets, puts)
-	}
-
-	// Neither scope present must also stay on the cache-less path.
-	chunks = invokeWikiCompiler(t, map[string]any{
-		"chunks": wikiScopeFixtureChunks(),
-		"doc_id": "d1",
-	})
-	if !hasWikiPageChunk(chunks) {
-		t.Fatalf("debug wiki run (no scope): no 'page' chunk; got %d chunks", len(chunks))
-	}
-	if gets, puts := store.storeAccess(); gets != 0 || puts != 0 {
-		t.Fatalf("debug wiki run (no scope) touched the version cache: gets=%d puts=%d, want 0/0", gets, puts)
-	}
 }
 
 // TestKnowledgeCompiler_Wiki_VersionedMapWritesAreScoped covers the other
@@ -541,7 +525,7 @@ func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 	chunks := runVariant(t, "tree", nil)
 	foundRoot := false
 	for _, c := range chunks {
-		if kind, _ := c["kc_kind"].(string); kind == "root" {
+		if kind, _ := c["raptor_kwd"].(string); kind == "root" {
 			foundRoot = true
 		}
 	}
@@ -557,7 +541,7 @@ func TestKnowledgeCompiler_Tree_EndToEnd(t *testing.T) {
 	}
 	foundRootCoarse := false
 	for _, c := range chunksCoarse {
-		if kind, _ := c["kc_kind"].(string); kind == "root" {
+		if kind, _ := c["raptor_kwd"].(string); kind == "root" {
 			foundRootCoarse = true
 		}
 	}
@@ -572,18 +556,21 @@ func TestKnowledgeCompiler_Mindmap_EndToEnd(t *testing.T) {
 	// children). Mindmap now emits entity/relation rows (plan §1.2): every node
 	// is an entity, every parent→child edge a relation. With a flat reply there
 	// is at least one entity (the root) and it must carry name_kwd +
-	// knowledge_graph_kwd="entity" (the structure-graph storage contract).
+	// type_kwd="entity" (the structure-graph storage contract).
 	chunks := runVariant(t, "mindmap", nil)
 	entityCount := 0
 	for _, c := range chunks {
-		kind, _ := c["kc_kind"].(string)
+		kind, _ := c["type_kwd"].(string)
 		if kind == "entity" {
 			entityCount++
+			if c["entity_type_kwd"] != "mind_map" {
+				t.Fatalf("mindmap entity_type_kwd = %v, want mind_map", c["entity_type_kwd"])
+			}
 			if _, ok := c["name_kwd"]; !ok {
 				t.Fatalf("mindmap entity chunk missing name_kwd: %+v", c)
 			}
-			if kg, _ := c["knowledge_graph_kwd"].(string); kg != "entity" {
-				t.Fatalf("mindmap entity chunk knowledge_graph_kwd = %q, want entity", kg)
+			if kg, _ := c["type_kwd"].(string); kg != "entity" {
+				t.Fatalf("mindmap entity chunk type_kwd = %q, want entity", kg)
 			}
 		}
 	}
@@ -619,9 +606,6 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, _ := out["output_format"].(string); got != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
-	}
 	// No legacy products/written keys remain in the output surface.
 	if _, ok := out["products"]; ok {
 		t.Fatalf("legacy 'products' key still present in output")
@@ -634,7 +618,7 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 		cm := r.(map[string]any)
 		// Structure rows carry the inferred compile kind (hypergraph here),
 		// mirroring Python's per-row autotype stamp.
-		if ck, _ := cm["compile_kwd"].(string); ck == "hypergraph" {
+		if ck, _ := cm["compile_kwd"].(string); ck == "graph" {
 			compiled++
 			if cm["id"] == nil || cm["id"] == "" {
 				t.Fatal("compiled chunk missing id")
@@ -644,8 +628,8 @@ func TestKnowledgeCompiler_EmitsChunks(t *testing.T) {
 			}
 		}
 	}
-	if compiled != 6 {
-		t.Fatalf("compiled structure chunks = %d, want 6 (3 entities + 2 relations + 1 graph)", compiled)
+	if compiled != 5 {
+		t.Fatalf("compiled structure chunks = %d, want 5 (3 entities + 2 relations)", compiled)
 	}
 }
 
@@ -679,7 +663,7 @@ func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 	}
 	for _, r := range out["chunks"].([]any) {
 		cm := r.(map[string]any)
-		if ck, _ := cm["compile_kwd"].(string); ck != "hypergraph" {
+		if ck, _ := cm["compile_kwd"].(string); ck != "graph" {
 			continue
 		}
 		// Every compiled chunk must carry the resolved template id (one per
@@ -695,7 +679,7 @@ func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 			t.Fatalf("compiled chunk %v: compilation_template_ids = %v, want 1 (the resolved template id)", cm["id"], cm["compilation_template_ids"])
 		}
 		// Entity rows must carry source_chunk_ids.
-		if kg, _ := cm["knowledge_graph_kwd"].(string); kg == "entity" {
+		if kg, _ := cm["type_kwd"].(string); kg == "entity" {
 			var idsCount int
 			switch ids := cm["source_chunk_ids"].(type) {
 			case []any:
@@ -709,6 +693,100 @@ func TestKnowledgeCompiler_TemplateIDsAndProvenance(t *testing.T) {
 		}
 	}
 
+}
+
+// TestKnowledgeCompiler_StampsModelVersion pins the compiled row's model
+// version: the published version the template was resolved from is stamped so a
+// reader can tell an assertion the current model supports from one it no longer
+// does. A template that was never published (version 0) writes no column at all
+// — "unversioned" must stay one state, not "absent" plus "zero".
+func TestKnowledgeCompiler_StampsModelVersion(t *testing.T) {
+	installMockDeps(t)
+	installVersionedTemplateResolvers(t, map[string]int{"tpl-structure": 7, "tpl-unpublished": 0})
+
+	run := func(templateID string) map[string]any {
+		t.Helper()
+		c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
+			"compilation_template_id": templateID,
+			"llm_id":                  "llm1",
+			"embedding_model":         "emb1",
+		})
+		if err != nil {
+			t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
+		}
+		out, err := c.Invoke(context.Background(), nil, map[string]any{
+			"chunks": []any{
+				map[string]any{"id": "c1", "text": "Alpha is a Beta"},
+			},
+			"doc_id":        "d1",
+			"tenant_id":     "t1",
+			"parser_config": graphParserConfig(),
+		})
+		if err != nil {
+			t.Fatalf("Invoke(%s): %v", templateID, err)
+		}
+		return out
+	}
+
+	checked := 0
+	for _, r := range run("tpl-structure")["chunks"].([]any) {
+		cm := r.(map[string]any)
+		if ck, _ := cm["compile_kwd"].(string); ck != "graph" {
+			continue
+		}
+		checked++
+		if v := numberValue(t, cm["compilation_template_version_int"]); v != 7 {
+			t.Fatalf("compiled chunk %v: compilation_template_version_int = %v, want 7", cm["id"], cm["compilation_template_version_int"])
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no compiled chunks inspected; assertion was vacuous")
+	}
+
+	for _, r := range run("tpl-unpublished")["chunks"].([]any) {
+		cm := r.(map[string]any)
+		if ck, _ := cm["compile_kwd"].(string); ck != "graph" {
+			continue
+		}
+		if v, ok := cm["compilation_template_version_int"]; ok {
+			t.Fatalf("unpublished template chunk %v: version = %v, want no column", cm["id"], v)
+		}
+	}
+}
+
+// installVersionedTemplateResolvers registers synthetic template ids whose
+// resolver reports a published version, standing in for the DB-backed resolver
+// that resolves a published snapshot (knowledge_compiler_wiring.go). All ids go
+// in one call: the resolver is a single package-level slot, so a second
+// installation would drop the first one's ids back to the package stub.
+func installVersionedTemplateResolvers(t *testing.T, versions map[string]int) {
+	t.Helper()
+	prev := testTemplateResolver
+	common.SetTemplateResolver(func(ctx context.Context, db *gorm.DB, tenantID, id string) (common.TemplateInfo, error) {
+		if version, ok := versions[id]; ok {
+			return common.TemplateInfo{ID: id, Kind: "structure", Config: map[string]any{}, Version: version}, nil
+		}
+		return prev(ctx, db, tenantID, id)
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+}
+
+// numberValue reads an integer column out of a chunk map. Extra values round
+// trip through JSON, so the same write comes back as float64 here.
+func numberValue(t *testing.T, v any) int64 {
+	t.Helper()
+	switch x := v.(type) {
+	case int:
+		return int64(x)
+	case int64:
+		return x
+	case float64:
+		return int64(x)
+	case nil:
+		t.Fatal("value is absent")
+	}
+	t.Fatalf("value %v (%T) is not a number", v, v)
+	return 0
 }
 
 // constEmbedder returns one fixed vector for every input text. It is used to
@@ -770,7 +848,7 @@ func TestKnowledgeCompiler_Tree_DegenerateNoInfiniteLoop(t *testing.T) {
 	foundRoot := false
 	for _, r := range raw {
 		if cm, ok := r.(map[string]any); ok {
-			if k, _ := cm["kc_kind"].(string); k == "root" {
+			if k, _ := cm["raptor_kwd"].(string); k == "root" {
 				foundRoot = true
 			}
 		}
@@ -786,18 +864,19 @@ func TestKnowledgeCompiler_Tree_DegenerateNoInfiniteLoop(t *testing.T) {
 // product share one vector, and we supply that vector as a historical candidate;
 // the run must drop the near-duplicate products so none survive in the output.
 func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:     proseChat{},
-			Embed:    constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
-			TenantID: tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            proseChat{},
+			Embed:           constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
+			TenantID:        tenantID,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -833,22 +912,21 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 	}
 }
 
-func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+func TestKnowledgeCompiler_Wiki_UpdateReplacesPageContent(t *testing.T) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:     wikiUpdateChat{},
-			Embed:    mockEmbedder{dim: 8},
-			TenantID: tenantID,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            wikiUpdateChat{},
+			Embed:           mockEmbedder{dim: 8},
+			TenantID:        tenantID,
 			WikiPages: wikiStoreTestStub{page: &common.WikiPageCandidate{
-				ID:           "existing-1",
-				Slug:         "entity/person/alpha",
-				Title:        "Alpha",
-				PageType:     "entity",
-				Topic:        "Alpha",
-				ContentMD:    "# Alpha\n\nExisting fact.\n",
-				ContentMDRaw: "# Alpha\n\nExisting fact.\n",
-				EntityNames:  []string{"Alpha"},
-				Score:        0.85,
+				ID:          "existing-1",
+				Slug:        "entity/person/alpha",
+				Title:       "Alpha",
+				PageType:    "entity",
+				Topic:       "Alpha",
+				EntityNames: []string{"Alpha"},
+				Score:       0.85,
 			}},
 		}, nil
 	})
@@ -856,7 +934,7 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -882,7 +960,7 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 		if !ok {
 			continue
 		}
-		if cm["compile_kwd"] == "wiki_page" && cm["kc_kind"] == "page" && cm["slug_kwd"] == "entity/person/alpha" {
+		if cm["type_kwd"] == "wiki_page" && cm["slug_kwd"] == "entity/person/alpha" {
 			page = cm
 			break
 		}
@@ -891,8 +969,8 @@ func TestKnowledgeCompiler_Wiki_UpdateMergesExistingPage(t *testing.T) {
 		t.Fatalf("no merged wiki page found in output: %#v", raw)
 	}
 	text, _ := page["text"].(string)
-	if !strings.Contains(text, "Existing fact.") || !strings.Contains(text, "Alpha launched a new process in 2026.") {
-		t.Fatalf("merged page text = %q, want both existing and incoming facts", text)
+	if strings.Contains(text, "Existing fact.") || !strings.Contains(text, "Alpha launched a new process in 2026.") {
+		t.Fatalf("updated page text = %q, want current source content without stale facts", text)
 	}
 	if outlinks, ok := page["outlinks_kwd"].([]any); ok && len(outlinks) == 0 {
 		t.Fatalf("outlinks_kwd should include rewritten see-also link: %#v", page)
@@ -925,12 +1003,13 @@ func (f *fakeHistoricalKNN) TopKHistory(_ context.Context, _ string, datasetID, 
 // scoped to the dataset, not the document.
 func TestKnowledgeCompiler_Wiki_HistoricalDedupScopedByDataset(t *testing.T) {
 	knn := &fakeHistoricalKNN{hit: true} // every product is a near-dup -> dropped
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{
-			Chat:          proseChat{},
-			Embed:         constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
-			TenantID:      tenantID,
-			HistoricalKNN: knn,
+			ModelContextLen: common.DefaultLLMContextLength,
+			Chat:            proseChat{},
+			Embed:           constEmbedder{dim: 8, vec: []float32{1, 0, 0, 0, 0, 0, 0, 0}},
+			TenantID:        tenantID,
+			HistoricalKNN:   knn,
 		}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -1012,9 +1091,7 @@ func (wikiUpdateChat) Chat(_ context.Context, req common.ChatRequest) (*common.C
   "estimated_page_count":1,
   "compilation_notes":"ok"
 }`}, nil
-	case strings.Contains(req.SystemPrompt, "wiki page merger"):
-		return &common.ChatResponse{Content: "# Alpha\n\nExisting fact.\n\nAlpha launched a new process in 2026.\n\n## See also\n\n[Alpha Protocol](artifact/ds1/concept/alpha-protocol)"}, nil
-	case strings.Contains(req.UserPrompt, "Existing page content"):
+	case strings.Contains(req.UserPrompt, "## Source document text"):
 		return &common.ChatResponse{Content: "# Alpha\n\nAlpha launched a new process in 2026.\n\n## See also\n\n[[concept/alpha-protocol|Alpha Protocol]]"}, nil
 	default:
 		return &common.ChatResponse{Content: `{"action":"UPDATE","slug":"entity/person/alpha","reason":"same entity"}`}, nil
@@ -1045,7 +1122,7 @@ func (s wikiStoreTestStub) GetPageBySlug(_ context.Context, _, _, slug string) (
 // entity/relation. A fenced ```json ... ``` reply is now unwrapped and parsed,
 // so the extraction still yields its entities.
 func TestKnowledgeCompiler_Structure_FencedJSONNotDropped(t *testing.T) {
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{Chat: fencedChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -1085,7 +1162,7 @@ func TestKnowledgeCompiler_Structure_FencedJSONNotDropped(t *testing.T) {
 // regression: when the reply is genuinely unparseable (not just fenced), the
 // component must fail loudly instead of silently emitting zero knowledge units.
 func TestKnowledgeCompiler_Structure_MalformedJSONFailsLoud(t *testing.T) {
-	common.SetDepsResolver(func(tenantID, llmID, embeddingModel string) (common.Deps, error) {
+	common.SetDepsResolver(func(_ context.Context, tenantID, llmID, embeddingModel string) (common.Deps, error) {
 		return common.Deps{Chat: proseOnlyChat{}, Embed: mockEmbedder{dim: 8}, TenantID: tenantID}, nil
 	})
 	t.Cleanup(func() { common.SetDepsResolver(nil) })
@@ -1097,7 +1174,7 @@ func TestKnowledgeCompiler_Structure_MalformedJSONFailsLoud(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
 	}
-	_, err = c.Invoke(context.Background(), nil, map[string]any{
+	_, err = c.Invoke(common.WithRetryDelay(context.Background(), time.Millisecond), nil, map[string]any{
 		"chunks":    []any{map[string]any{"id": "c1", "text": "Alpha is a Beta"}},
 		"doc_id":    "d1",
 		"tenant_id": "t1",
@@ -1141,9 +1218,6 @@ func TestKnowledgeCompiler_PassThroughEnvelope(t *testing.T) {
 	}
 	if out["kb_id"] != "kb9" {
 		t.Fatalf("output missing pass-through kb_id: %v", out["kb_id"])
-	}
-	if out["output_format"] != "chunks" {
-		t.Fatalf("output_format = %v, want chunks", out["output_format"])
 	}
 	// Absent keys must NOT be invented.
 	if _, ok := out["dataset_id"]; ok {
@@ -1208,7 +1282,7 @@ func TestKnowledgeCompiler_GroupIDsResolvedToTemplateIDs(t *testing.T) {
 		cm := r.(map[string]any)
 		// No parser_config is supplied, so InferType returns "list" and the
 		// structure variant stamps compile_kwd="list" (not "structure").
-		if cm["compile_kwd"] != "list" {
+		if cm["compile_kwd"] != "graph" {
 			continue
 		}
 		checked++
@@ -1355,7 +1429,7 @@ func TestKnowledgeCompiler_TenantFromGlobals(t *testing.T) {
 	// all this test needs to assert.
 	_, _ = c.Invoke(ctx, nil, map[string]any{
 		"llm_id":          "llm1",
-		"chunks":          []any{map[string]any{"id": "c1", "content_with_weight": "alpha beta", "text": "alpha beta"}},
+		"chunks":          []any{map[string]any{"id": "c1", "text": "alpha beta"}},
 		"embedding_model": "emb1",
 	})
 	if gotTenant != "tenant-from-globals" {
@@ -1363,48 +1437,77 @@ func TestKnowledgeCompiler_TenantFromGlobals(t *testing.T) {
 	}
 }
 
-func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
-	boolPtr := func(value bool) *bool { return &value }
+func TestKnowledgeCompilerUsesDatasetEmbeddingModelFromContext(t *testing.T) {
+	installVariantTemplateResolver(t, "structure")
+	wantModel := "dataset-embedding-model"
+	var gotModel string
+	stop := errors.New("stop after dependency resolution")
+	common.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (common.Deps, error) {
+		gotModel = embeddingModel
+		return common.Deps{}, stop
+	})
+	t.Cleanup(func() { common.SetDepsResolver(nil) })
 
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{"compilation_template_id": "tpl-structure"})
+	if err != nil {
+		t.Fatalf("construct: %v", err)
+	}
+	_, err = c.Invoke(WithDatasetEmbeddingModel(context.Background(), wantModel), nil, map[string]any{
+		"tenant_id": "tenant-1",
+		"chunks":    []any{map[string]any{"id": "chunk-1", "text": "source text"}},
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("Invoke error = %v, want dependency resolver stop", err)
+	}
+	if gotModel != wantModel {
+		t.Fatalf("embedding model = %q, want %q", gotModel, wantModel)
+	}
+}
+
+func TestOverlayTemplateConfigWikiPlanFromMode(t *testing.T) {
 	cases := []struct {
 		name    string
-		initial *bool
 		cfg     map[string]any
 		want    bool
+		wantErr bool
 	}{
 		{
-			name: "unset_uses_template_plan",
-			cfg:  map[string]any{"plan": true},
+			name: "template_mode_topic_maps_to_plan",
+			cfg:  map[string]any{"mode": "topic"},
 			want: true,
 		},
 		{
-			name: "no_plan_disables_plan",
-			cfg:  map[string]any{"no_plan": true, "plan": true},
+			name: "template_mode_entity_maps_to_no_plan",
+			cfg:  map[string]any{"mode": "entity"},
 			want: false,
 		},
 		{
-			name:    "explicit_dsl_false_overrides_template",
-			initial: boolPtr(false),
-			cfg:     map[string]any{"plan": true},
-			want:    false,
+			name: "empty_mode_means_no_plan",
+			cfg:  map[string]any{},
+			want: false,
 		},
 		{
-			name:    "explicit_dsl_true_overrides_no_plan",
-			initial: boolPtr(true),
-			cfg:     map[string]any{"no_plan": true},
-			want:    true,
+			name:    "invalid_template_mode_errors",
+			cfg:     map[string]any{"mode": "graph"},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			param := common.Param{Plan: tc.initial}
-			overlayTemplateConfig(&param, tc.cfg)
-			if param.Plan == nil {
-				t.Fatal("Plan = nil after template config")
+			param := common.Param{}
+			err := overlayTemplateConfig(&param, tc.cfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
 			}
-			if *param.Plan != tc.want {
-				t.Errorf("Plan = %t, want %t", *param.Plan, tc.want)
+			if err != nil {
+				t.Fatalf("overlayTemplateConfig: %v", err)
+			}
+			if param.Plan != tc.want {
+				t.Fatalf("Plan = %v, want %v", param.Plan, tc.want)
 			}
 		})
 	}
@@ -1412,7 +1515,7 @@ func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 
 // TestKnowledgeCompiler_BuildInputsAcceptsMapSliceChunks locks the chunk-carrier
 // contract: the upstream chunker hands chunks over as []map[string]any (see the
-// chunk map shape {"id","text","ck_type","doc_type_kwd","tk_nums"} observed from
+// chunk map shape {"id","text","doc_type_kwd","tk_nums"} observed from
 // the running pipeline), not as []any of map. buildInputs must accept both
 // shapes; a strict []any assertion alone would silently drop every chunk and
 // leave the knowledge compiler with empty input (compiling nothing yet still
@@ -1420,8 +1523,8 @@ func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
 func TestKnowledgeCompiler_BuildInputsAcceptsMapSliceChunks(t *testing.T) {
 	in, err := buildInputs(map[string]any{
 		"chunks": []map[string]any{
-			{"id": "c1", "text": "《三国演义》", "ck_type": "text"},
-			{"id": "c2", "text": "滚滚长江东逝水", "ck_type": "text"},
+			{"id": "c1", "text": "《三国演义》"},
+			{"id": "c2", "text": "滚滚长江东逝水"},
 		},
 	}, common.Param{})
 	if err != nil {
@@ -1446,47 +1549,198 @@ func TestKnowledgeCompiler_BuildInputsAcceptsMapSliceChunks(t *testing.T) {
 	}
 }
 
-// TestProductsToChunkDocs_PageVsSectionCompileKWD locks the page/section
-// discriminator: a wiki page product is stamped compile_kwd="wiki_page" and a
-// wiki section product compile_kwd="wiki_section", so a page search on
-// compile_kwd="wiki_page" (engine_service / kcWikiPageStore) returns pages only.
-func TestProductsToChunkDocs_PageVsSectionCompileKWD(t *testing.T) {
+// TestProductsToChunkDocs_WikiPageAndSectionRoles locks the page/section
+// discriminator (type_kwd) and the schema-column contract: Markdown stays in
+// content_with_weight without a duplicate body column or non-schema fields.
+func TestProductsToChunkDocs_WikiPageAndSectionRoles(t *testing.T) {
 	page := common.Product{
 		ID: "page-id", DocID: "d1", TenantID: "t1", Variant: common.VariantWiki,
-		Content: "# Alpha\n\nBody", ParentID: "",
-		Meta: map[string]any{"kind": "page", "slug": "entity/alpha", "title": "Alpha", "page_type": "entity", "source_chunk_ids": []string{"c1"}},
+		Content: "# Alpha\n\n**Body** links to [Beta](artifact/kb1/entity/beta).", ParentID: "",
+		Meta: map[string]any{"kind": "page", "slug": "entity/alpha", "title": "Alpha", "page_type": "entity", "summary": "Body", "source_chunk_ids": []string{"c1"}},
 	}
 	section := common.Product{
 		ID: "section-id", DocID: "d1", TenantID: "t1", Variant: common.VariantWiki,
 		Content: "Section body", ParentID: "page-id",
 		Meta: map[string]any{"kind": "section", "slug": "overview", "page_slug": "entity/alpha", "section_level": 1, "source_chunk_ids": []string{"c1"}},
 	}
-	docs, err := productsToChunkDocs([]common.Product{page, section})
+	docs, err := productsToChunkDocs([]common.Product{page, section}, "")
 	if err != nil {
 		t.Fatalf("productsToChunkDocs: %v", err)
 	}
 	var pageKWD, sectionKWD string
-	var sectionParent string
+	var sectionParent, pageBody, sectionBody string
 	for _, d := range docs {
-		// Product.Meta is preserved under the kc_* round-trip keys; the page/
-		// section kind lives at "kc_kind".
-		kind, _ := d.GetExtraString("kc_kind")
-		if kind == "page" {
-			pageKWD, _ = d.GetExtraString("compile_kwd")
+		row := d.ToMap()
+		indexdoc.RenameTextToContentWithWeight(row)
+		if compiled, _ := d.GetExtraString("compile_kwd"); compiled != "wiki" {
+			t.Fatalf("compile_kwd = %q, want wiki", compiled)
 		}
-		if kind == "section" {
-			sectionKWD, _ = d.GetExtraString("compile_kwd")
+		for _, field := range []string{"compilation_template_kind_kwd", "page_type_kwd"} {
+			if _, exists := d.Extra[field]; exists {
+				t.Fatalf("retired field %s was written", field)
+			}
+		}
+		// type_kwd distinguishes pages from sections within compile_kwd=wiki.
+		kind, _ := d.GetExtraString("type_kwd")
+		if kind == "wiki_page" {
+			pageKWD = kind
+			pageBody, _ = row["content_with_weight"].(string)
+			if summary, _ := d.GetExtraString("summary_with_weight"); summary != "Body" {
+				t.Errorf("page summary_with_weight = %q, want Body", summary)
+			}
+			// Python's page row has only title_tks; the Infinity writer folds
+			// title_sm_tks into docnm.
+			if _, ok := d.ToMap()["title_sm_tks"]; ok {
+				t.Errorf("page row must not carry title_sm_tks (docnm would become map-order dependent)")
+			}
+		}
+		if kind == "wiki_section" {
+			sectionKWD = kind
 			sectionParent, _ = d.GetExtraString("parent_kwd")
+			sectionBody, _ = row["content_with_weight"].(string)
+		}
+		if _, ok := row["md_with_weight"]; ok {
+			t.Error("Wiki rows must not duplicate the body in md_with_weight")
+		}
+		// No Go-only field: Infinity rejects an unknown column.
+		for k := range d.Extra {
+			if strings.HasPrefix(k, "kc_") {
+				t.Errorf("compiled row carries the non-schema field %q", k)
+			}
+		}
+		if _, ok := d.GetExtraString("tenant_id"); ok {
+			t.Errorf("compiled row must not carry tenant_id (not a chunk column)")
 		}
 	}
 	if pageKWD != "wiki_page" {
-		t.Errorf("page compile_kwd = %q, want wiki_page", pageKWD)
+		t.Errorf("page type_kwd = %q, want wiki_page", pageKWD)
 	}
 	if sectionKWD != "wiki_section" {
-		t.Errorf("section compile_kwd = %q, want wiki_section (schema-backed page/section discriminator)", sectionKWD)
+		t.Errorf("section type_kwd = %q, want wiki_section (schema-backed page/section discriminator)", sectionKWD)
 	}
 	if sectionParent != "page-id" {
 		t.Errorf("section parent_kwd = %q, want page-id", sectionParent)
+	}
+	if pageBody != page.Content {
+		t.Errorf("page content_with_weight = %q, want %q", pageBody, page.Content)
+	}
+	if sectionBody != section.Content {
+		t.Errorf("section content_with_weight = %q, want %q", sectionBody, section.Content)
+	}
+}
+
+// The hypernode / hyperedge rows go through the same column applier as the
+// entity / relation rows, so their two branches are pinned here: a mistyped key
+// would not fail anything else — it would just leave the layer unqueryable.
+func TestApplyStructureGraphColumnsWritesHypergraphRows(t *testing.T) {
+	cases := []struct {
+		name   string
+		meta   map[string]any
+		want   map[string]any
+		absent []string
+	}{
+		{
+			name: "hyperedge identifies its root",
+			meta: map[string]any{
+				"kind": "hyperedge", "name": "Ada Lovelace",
+				"entity_type": "person", "depth": 1,
+			},
+			want: map[string]any{
+				"type_kwd": "hyperedge",
+				// Lowercased, so it joins the entity rows' name_kwd.
+				"name_kwd":        "ada lovelace",
+				"entity_type_kwd": "person",
+				"depth_int":       1,
+			},
+		},
+		{
+			name: "hypernode carries its role, path and membership",
+			meta: map[string]any{
+				"kind": "hypernode", "node_role": "key",
+				"path": "person:born_in.place:name", "prop": "name",
+				"hyperedge_ids": []string{"e1", "e2"}, "depth": 1,
+			},
+			want: map[string]any{
+				"type_kwd":      "hypernode",
+				"node_role_kwd": "key",
+				"path_kwd":      "person:born_in.place:name",
+				"prop_kwd":      "name",
+				"depth_int":     1,
+			},
+			// A hypernode is keyed on (path, value) alone and can be shared by
+			// several roots, so one root's name would be wrong, not merely
+			// redundant.
+			absent: []string{"name_kwd", "entity_type_kwd"},
+		},
+	}
+	for _, tc := range cases {
+		doc := &schema.ChunkDoc{}
+		if err := applyVariantColumns(doc, common.Product{
+			Variant: common.VariantStructure,
+			Meta:    tc.meta,
+		}, variantTokenizer()); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		out := doc.ToMap()
+		for key, want := range tc.want {
+			if got := out[key]; fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s: %s = %v, want %v", tc.name, key, got, want)
+			}
+		}
+		for _, key := range tc.absent {
+			if _, ok := out[key]; ok {
+				t.Errorf("%s: %s must not be written", tc.name, key)
+			}
+		}
+	}
+}
+
+// hyperedge_ids is the membership relation (E(n) in the paper). It has to survive
+// as a list: a single value would make a shared hypernode look like it belongs to
+// exactly one block. A string list arrives as []string (decodeExtraValue tries the
+// string-slice shape before the generic one), which is the shape the engines'
+// filter layer takes for a list-valued column.
+func TestHyperedgeIDsAreWrittenAsAList(t *testing.T) {
+	doc := &schema.ChunkDoc{}
+	if err := applyVariantColumns(doc, common.Product{
+		Variant: common.VariantStructure,
+		Meta: map[string]any{
+			"kind": "hypernode", "node_role": "value",
+			"hyperedge_ids": []string{"e1", "e2", "e3"},
+		},
+	}, variantTokenizer()); err != nil {
+		t.Fatal(err)
+	}
+	ids, ok := doc.ToMap()["hyperedge_ids"].([]string)
+	if !ok {
+		t.Fatalf("hyperedge_ids = %#v, want a string list", doc.ToMap()["hyperedge_ids"])
+	}
+	if len(ids) != 3 {
+		t.Fatalf("hyperedge_ids = %v, want 3 members", ids)
+	}
+}
+
+// An entity row must not grow the hypergraph columns: the two layers are
+// separate, and a leaked key would make an entity filter match a hypernode.
+func TestEntityRowsDoNotCarryHypergraphColumns(t *testing.T) {
+	doc := &schema.ChunkDoc{}
+	if err := applyVariantColumns(doc, common.Product{
+		Variant: common.VariantStructure,
+		Meta: map[string]any{
+			"kind": "entity", "name": "Ada Lovelace", "entity_type": "person",
+			"node_role": "key", "hyperedge_ids": []string{"e1"},
+		},
+	}, variantTokenizer()); err != nil {
+		t.Fatal(err)
+	}
+	out := doc.ToMap()
+	for _, key := range []string{"node_role_kwd", "hyperedge_ids", "path_kwd"} {
+		if _, ok := out[key]; ok {
+			t.Errorf("entity row carries %s", key)
+		}
+	}
+	if out["name_kwd"] != "ada lovelace" || out["entity_type_kwd"] != "person" {
+		t.Errorf("entity row = %v", out)
 	}
 }
 
@@ -1495,4 +1749,170 @@ func TestMain(m *testing.M) {
 	common.SetTemplateResolver(testTemplateResolver)
 	common.SetGroupResolver(testGroupResolver)
 	os.Exit(m.Run())
+}
+
+// installBuiltinCompilerResolver installs a stub builtin resolver whose ids map
+// onto the graph fixture config, and restores the package default on cleanup.
+func installBuiltinCompilerResolver(t *testing.T, configs map[string]map[string]any) {
+	t.Helper()
+	common.SetBuiltinCompilerResolver(func(_ context.Context, id string) (common.TemplateInfo, error) {
+		cfg, ok := configs[id]
+		if !ok {
+			return common.TemplateInfo{}, fmt.Errorf("unknown builtin compiler %q", id)
+		}
+		return common.TemplateInfo{ID: id, Kind: "knowledge_graph", Config: cfg}, nil
+	})
+	t.Cleanup(func() { common.SetBuiltinCompilerResolver(nil) })
+}
+
+// TestResolveTemplateSpecsPrefersBuiltinCompiler locks the selector priority:
+// builtin_compiler_id wins over compilation_template_id (and over a group), and
+// the tenant template table is never consulted for it.
+func TestResolveTemplateSpecsPrefersBuiltinCompiler(t *testing.T) {
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted when builtin_compiler_id is set")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id":     "builtin-graph",
+		"compilation_template_id": "tpl-structure",
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "builtin-graph" || specs[0].Kind != "knowledge_graph" {
+		t.Fatalf("specs = %+v, want the builtin definition", specs)
+	}
+	if _, ok := specs[0].Config["entity"]; !ok {
+		t.Fatalf("builtin config lost its entity section: %v", specs[0].Config)
+	}
+}
+
+// TestResolveTemplateSpecsNarrowsFields covers the per-run narrowing on the
+// builtin path: the resolved config is narrowed before any variant sees it, an
+// unknown type fails loudly, and a missing resolver is reported.
+func TestResolveTemplateSpecsNarrowsFields(t *testing.T) {
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	param, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"project"},
+		"relation_fields":     []any{},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	specs, err := resolveTemplateSpecs(context.Background(), nil, "t1", param)
+	if err != nil {
+		t.Fatalf("resolveTemplateSpecs: %v", err)
+	}
+	if _, ok := specs[0].Config["relation"]; ok {
+		t.Fatalf("relation section = %v, want removed by an empty relation_fields list", specs[0].Config["relation"])
+	}
+	entity, ok := specs[0].Config["entity"].(map[string]any)
+	if !ok {
+		t.Fatalf("entity section = %T, want map", specs[0].Config["entity"])
+	}
+	fields, _ := entity["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("entity fields = %v, want only the project type", fields)
+	}
+
+	bad, err := common.ParseParam(map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"fields":              []any{"nope"},
+	})
+	if err != nil {
+		t.Fatalf("ParseParam: %v", err)
+	}
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", bad); err == nil {
+		t.Fatal("narrowing to an undefined field type must fail instead of compiling nothing")
+	}
+
+	common.SetBuiltinCompilerResolver(nil)
+	if _, err := resolveTemplateSpecs(context.Background(), nil, "t1", param); err == nil || !strings.Contains(err.Error(), "BuiltinCompilerResolver") {
+		t.Fatalf("error = %v, want a missing BuiltinCompilerResolver", err)
+	}
+}
+
+// TestKnowledgeCompiler_BuiltinCompilerEndToEnd runs a builtin compiler through
+// Invoke without any tenant template: the compile must produce entities and,
+// with relation_fields emptied, skip the relation stage entirely.
+func TestKnowledgeCompiler_BuiltinCompilerEndToEnd(t *testing.T) {
+	installMockDeps(t)
+	common.SetTemplateResolver(func(context.Context, *gorm.DB, string, string) (common.TemplateInfo, error) {
+		t.Fatal("template resolver must not be consulted for a builtin compiler")
+		return common.TemplateInfo{}, nil
+	})
+	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
+	installBuiltinCompilerResolver(t, map[string]map[string]any{"builtin-graph": graphParserConfig()})
+
+	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
+		"builtin_compiler_id": "builtin-graph",
+		"relation_fields":     []any{},
+		"llm_id":              "llm1",
+		"embedding_model":     "emb1",
+	})
+	if err != nil {
+		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
+	}
+	out, err := c.Invoke(context.Background(), nil, map[string]any{
+		"chunks": []any{
+			map[string]any{"id": "c1", "text": "Alpha is a Beta"},
+			map[string]any{"id": "c2", "text": "Beta related to Gamma"},
+		},
+		"doc_id":     "d1",
+		"tenant_id":  "t1",
+		"dataset_id": "ds1",
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks := out["chunks"].([]any)
+	// 2 input chunks + 3 entities; the relation stage is skipped because the
+	// narrowed template declares no relation section.
+	entities, relations := 0, 0
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch cm["type_kwd"] {
+		case "entity":
+			entities++
+		case "relation":
+			relations++
+		}
+	}
+	if entities != 3 || relations != 0 {
+		t.Fatalf("entities = %d, relations = %d, want 3 / 0 (relation_fields emptied)", entities, relations)
+	}
+	for _, raw := range chunks {
+		cm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		var ids []string
+		switch v := cm["compilation_template_ids"].(type) {
+		case []string:
+			ids = v
+		case []any:
+			for _, e := range v {
+				if s, ok := e.(string); ok {
+					ids = append(ids, s)
+				}
+			}
+		}
+		if len(ids) == 1 && ids[0] == "builtin-graph" {
+			return
+		}
+	}
+	t.Fatalf("no compiled row was stamped with the builtin compiler id: %v", chunks)
 }

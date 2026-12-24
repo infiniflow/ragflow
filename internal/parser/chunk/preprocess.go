@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package chunk
@@ -62,6 +62,11 @@ func (o *PreprocessOperator) Prepare(chunkCtx *ChunkContext) error {
 	return nil
 }
 
+var (
+	blankLinesRe  = regexp.MustCompile(`\n{2,}`)
+	sentenceEndRe = regexp.MustCompile(`[.!?][\s]*$`)
+)
+
 func (o *PreprocessOperator) Execute(chunkCtx *ChunkContext) error {
 	text := chunkCtx.Origin
 
@@ -70,8 +75,7 @@ func (o *PreprocessOperator) Execute(chunkCtx *ChunkContext) error {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 		text = strings.ReplaceAll(text, "\r", "\n")
 		// Collapse multiple \n into one
-		re := regexp.MustCompile(`\n{2,}`)
-		text = re.ReplaceAllString(text, "\n")
+		text = blankLinesRe.ReplaceAllString(text, "\n")
 	}
 
 	if o.stripWhitespace {
@@ -99,15 +103,13 @@ func (o *PreprocessOperator) Execute(chunkCtx *ChunkContext) error {
 		var merged []string
 		var current strings.Builder
 
-		sentenceEnd := regexp.MustCompile(`[.!?][\s]*$`)
-
 		for i, line := range lines {
 			if current.Len() > 0 {
 				current.WriteString(" ")
 			}
 			current.WriteString(line)
 
-			if i == len(lines)-1 || sentenceEnd.MatchString(line) {
+			if i == len(lines)-1 || sentenceEndRe.MatchString(line) {
 				merged = append(merged, current.String())
 				current.Reset()
 			}

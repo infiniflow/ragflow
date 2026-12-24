@@ -1,9 +1,28 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -165,7 +184,7 @@ func TestGmailFingerprintStable(t *testing.T) {
 		ID: "thread-1",
 		Messages: []gmailMessage{{
 			ID: "msg-1",
-			Payload: gmailPayload{
+			Payload: gmailPart{
 				Headers: []gmailHeader{
 					{Name: "From", Value: "Alice Example <alice@example.com>"},
 					{Name: "To", Value: "Bob <bob@example.com>"},
@@ -308,7 +327,7 @@ func gmailTestThreadWithSubject(threadID, subject, date string) (gmailThread, er
 		ID: threadID,
 		Messages: []gmailMessage{{
 			ID: "msg-1",
-			Payload: gmailPayload{
+			Payload: gmailPart{
 				Headers: []gmailHeader{
 					{Name: "From", Value: "Alice Example <alice@example.com>"},
 					{Name: "To", Value: "Bob <bob@example.com>"},
@@ -330,5 +349,110 @@ func TestGmailTimeRangeQuery(t *testing.T) {
 	end := time.Unix(200, 0).UTC()
 	if got := gmailTimeRangeQuery(&start, end); got != "after:101 before:200" {
 		t.Fatalf("query = %q", got)
+	}
+}
+
+// Exercise the HTTP path: the regular fixtures bypass loadThread and therefore
+// cannot catch fields projections that remove body data before decoding.
+func TestGmailSyncRequestsCompleteMimePayload(t *testing.T) {
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested=%t", nested), func(t *testing.T) {
+			c, err := NewGmailConnector(map[string]any{"batch_size": 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.listUsers = func(context.Context) ([]string, error) { return []string{"reader@example.com"}, nil }
+			c.httpClientForUser = func(context.Context, string) (*http.Client, error) {
+				return &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					var result any
+					if strings.HasSuffix(req.URL.Path, "/threads") {
+						result = map[string]any{"threads": []map[string]string{{"id": "thread-1"}}}
+					} else {
+						payload := map[string]any{"mimeType": "text/plain", "headers": []map[string]string{{"name": "Subject", "value": "Body projection regression"}}, "body": map[string]string{"data": base64.RawURLEncoding.EncodeToString([]byte("invoice amount 125"))}}
+						if nested {
+							payload = map[string]any{"mimeType": "multipart/mixed", "headers": payload["headers"], "parts": []any{map[string]any{"mimeType": "multipart/alternative", "parts": []any{payload}}}}
+						}
+						fields := req.URL.Query().Get("fields")
+						// Model Google's documented partial-response behavior for
+						// the old narrow projection versus a complete payload.
+						switch fields {
+						case "id,messages(id,labelIds,payload(headers,parts(body(data),mimeType)))":
+							delete(payload, "body")
+							delete(payload, "mimeType")
+							if nested {
+								payload["parts"] = []any{map[string]string{"mimeType": "multipart/alternative"}}
+							}
+						case "", "id,messages(id,labelIds,payload)":
+						default:
+							t.Fatalf("fixture does not model fields %q", fields)
+						}
+						result = map[string]any{"id": "thread-1", "messages": []any{map[string]any{"id": "message-1", "payload": payload}}}
+					}
+					data, err := json.Marshal(result)
+					if err != nil {
+						return nil, err
+					}
+					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
+				})}, nil
+			}
+			session, err := c.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.Documents) != 1 || !strings.Contains(string(batch.Documents[0].Blob), "invoice amount 125") {
+				t.Fatalf("mail body missing from synced document: %+v", batch.Documents)
+			}
+		})
+	}
+}
+
+func TestGmailThreadHTMLFallback(t *testing.T) {
+	part := func(mimeType, text string) map[string]any {
+		return map[string]any{
+			"mimeType": mimeType,
+			"body":     map[string]string{"data": base64.RawURLEncoding.EncodeToString([]byte(text))},
+		}
+	}
+	html := part("text/html", "<style>p{color:red}</style><p>Tea &amp; coffee</p><script>unused()</script>")
+	plain := part("text/plain", "Plain version\n")
+	attachment := part("text/plain", "Attached file")
+	attachment["filename"] = "notes.txt"
+	htmlAttachment := part("text/html", "<p>Attached page</p>")
+	htmlAttachment["headers"] = []gmailHeader{{Name: "Content-Disposition", Value: "attachment"}}
+
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{"root HTML", html, "Tea & coffee\n"},
+		{"nested HTML and attachment", map[string]any{"mimeType": "multipart/mixed", "parts": []any{
+			map[string]any{"mimeType": "multipart/related", "parts": []any{html}}, attachment,
+		}}, "Tea & coffee\n"},
+		{"prefer plain", map[string]any{"mimeType": "multipart/alternative", "parts": []any{html, plain}}, "Plain version\n"},
+		{"empty plain", map[string]any{"mimeType": "multipart/alternative", "parts": []any{part("text/plain", " \r\n"), html}}, "Tea & coffee\n"},
+		{"HTML attachment only", map[string]any{"mimeType": "multipart/mixed", "parts": []any{htmlAttachment}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(tc.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg gmailMessage
+			if err := json.Unmarshal(data, &msg.Payload); err != nil {
+				t.Fatal(err)
+			}
+			msg.Payload.Headers = append(msg.Payload.Headers, gmailHeader{Name: "Subject", Value: "Menu"})
+			thread := gmailThread{ID: "thread-1", Messages: []gmailMessage{msg}}
+			doc, ok := thread.toSourceDocument("reader@example.com")
+			if !ok || string(doc.Blob) != tc.want+"subject: Menu\n" {
+				t.Fatalf("synced body and headers = %q, want %q", doc.Blob, tc.want+"subject: Menu\n")
+			}
+		})
 	}
 }

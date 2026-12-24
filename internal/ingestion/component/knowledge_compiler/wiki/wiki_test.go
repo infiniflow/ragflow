@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -10,6 +26,7 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/progress"
 )
 
 func TestReduceExtracts_MergesProvenance(t *testing.T) {
@@ -31,6 +48,69 @@ func TestReduceExtracts_MergesProvenance(t *testing.T) {
 	}
 	if len(reduced.Claims) != 2 {
 		t.Fatalf("claims=%d, want 2", len(reduced.Claims))
+	}
+}
+
+func TestRunPlan_EntityModeBuildsPagesFromReducedExtract(t *testing.T) {
+	p := &wikiPipeline{
+		ctx: context.Background(),
+		reduced: wikiExtract{
+			Entities: []wikiEntity{{
+				Name:           "刘备",
+				Type:           "person",
+				Aliases:        []string{"玄德"},
+				SourceChunkIDs: []string{"c1"},
+			}},
+			Concepts: []wikiConcept{{
+				Term:           "三国演义",
+				Definition:     "历史小说",
+				SourceChunkIDs: []string{"c2"},
+			}},
+			Claims: []wikiClaim{
+				{Subject: "刘备", SourceChunkIDs: []string{"c1"}},
+				{Subject: "三国演义", SourceChunkIDs: []string{"c2"}},
+			},
+			Relations: []wikiRelation{{From: "刘备", To: "三国演义", Type: "appears_in"}},
+			Topics: []wikiTopic{
+				{Path: "历史/人物", SourceChunkIDs: []string{"c1"}},
+				{Path: "历史/作品", SourceChunkIDs: []string{"c2"}},
+			},
+		},
+		docID: "doc-1",
+	}
+
+	plan, err := p.runPlan()
+	if err != nil {
+		t.Fatalf("runPlan err = %v", err)
+	}
+	if len(plan.Pages) != 2 {
+		t.Fatalf("plan pages = %d, want 2", len(plan.Pages))
+	}
+	bySlug := make(map[string]wikiPlanPage, len(plan.Pages))
+	for _, page := range plan.Pages {
+		bySlug[page.Slug] = page
+	}
+
+	entityPage, ok := bySlug["entity/person/刘备"]
+	if !ok {
+		t.Fatalf("entity page missing: %#v", plan.Pages)
+	}
+	if entityPage.Title != "刘备" || entityPage.PageType != "entity" || entityPage.Topic != "历史/人物" {
+		t.Fatalf("entity page metadata = %#v", entityPage)
+	}
+	if !slices.Equal(entityPage.EntityNames, []string{"刘备", "玄德"}) {
+		t.Fatalf("entity page names = %#v", entityPage.EntityNames)
+	}
+	if !slices.Equal(entityPage.RelatedKB, []string{"concept/三国演义"}) {
+		t.Fatalf("entity related pages = %#v", entityPage.RelatedKB)
+	}
+
+	conceptPage, ok := bySlug["concept/三国演义"]
+	if !ok {
+		t.Fatalf("concept page missing: %#v", plan.Pages)
+	}
+	if conceptPage.Topic != "历史/作品" || !slices.Equal(conceptPage.RelatedKB, []string{"entity/person/刘备"}) {
+		t.Fatalf("concept page metadata = %#v", conceptPage)
 	}
 }
 
@@ -87,25 +167,8 @@ func TestWikiTemplateCustomRulesFallsBackToGuideline(t *testing.T) {
 	}
 }
 
-func TestPackWikiPlanBatches_SplitsLargeInput(t *testing.T) {
-	reduced := wikiExtract{
-		Entities: []wikiEntity{
-			{Name: strings.Repeat("a", 1000)},
-			{Name: strings.Repeat("b", 1000)},
-			{Name: strings.Repeat("c", 1000)},
-		},
-	}
-	batches := packWikiPlanBatches(reduced, 1)
-	if len(batches) < 2 {
-		t.Fatalf("expected multiple batches, got %d", len(batches))
-	}
-}
-
 func TestRunMapBatches_PreservesBatchOrderWithSubmitter(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		var wg sync.WaitGroup
 		errs := make(chan error, len(jobs))
 		for _, job := range jobs {
@@ -124,14 +187,14 @@ func TestRunMapBatches_PreservesBatchOrderWithSubmitter(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	batches := [][]common.Chunk{
 		{{ID: "slow", Text: "slow"}},
 		{{ID: "fast-1", Text: "fast-1"}},
 		{{ID: "fast-2", Text: "fast-2"}},
 	}
-	got, err := runMapBatches(context.Background(), batches, func(batch []common.Chunk) (wikiExtract, error) {
+	got, err := runMapBatches(context.Background(), submitter, batches, progress.Window{}, func(batch []common.Chunk) (wikiExtract, error) {
 		if batch[0].ID == "slow" {
 			time.Sleep(25 * time.Millisecond)
 		}
@@ -550,26 +613,11 @@ func TestReconcilePlanPage_LowScoreSkipsLLM(t *testing.T) {
 	}
 }
 
-func TestMergeWikiPageContent_PreservesShortExistingPage(t *testing.T) {
-	p := &wikiPipeline{
-		ctx: context.Background(),
-		deps: common.Deps{
-			Chat: reconcileChatStub{resp: "# Alpha\n\nAlpha launched a new process in 2026.\n"},
-		},
-	}
-	merged, err := p.mergeWikiPageContent(
-		"# Alpha\n\nExisting fact.\n",
-		"# Alpha\n\nAlpha launched a new process in 2026.\n",
-		"entity/alpha",
-	)
-	if err != nil {
-		t.Fatalf("mergeWikiPageContent err = %v", err)
-	}
-	if !strings.Contains(merged, "Existing fact.") {
-		t.Fatalf("merged page dropped existing content: %q", merged)
-	}
-	if !strings.Contains(merged, "Alpha launched a new process in 2026.") {
-		t.Fatalf("merged page dropped incoming content: %q", merged)
+func TestDeduplicateMarkdownBlocksKeepsCodeFencesIntact(t *testing.T) {
+	input := "# Alpha\n\nRepeated fact.\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```\n\n```text\nline one\n\nline two\n```"
+	want := "# Alpha\n\nRepeated fact.\n\n```text\nline one\n\nline two\n```"
+	if got := common.DeduplicateMarkdownBlocks(input); got != want {
+		t.Fatalf("DeduplicateMarkdownBlocks() = %q, want %q", got, want)
 	}
 }
 
@@ -659,5 +707,176 @@ func TestEntityPageSlugIncludesType(t *testing.T) {
 func TestCosine32RejectsDifferentDimensions(t *testing.T) {
 	if got := cosine32([]float32{1}, []float32{1, 1}); got != 0 {
 		t.Fatalf("cosine32 unequal dimensions = %v, want 0", got)
+	}
+}
+
+func TestAssembleWikiPageEvidence_UnicodeWordBoundary(t *testing.T) {
+	subjects := func(plan wikiPlanPage, claims []wikiClaim) []string {
+		var out []string
+		for _, ev := range assembleWikiPageEvidence(plan, claims, nil, nil) {
+			out = append(out, ev.Subject)
+		}
+		return out
+	}
+	claims := []wikiClaim{
+		{Statement: "发布于2023年。", Subject: "华为 Mate 60", SourceChunkIDs: []string{"c1"}},
+		{Statement: "总部在深圳。", Subject: "华为（中国）", SourceChunkIDs: []string{"c2"}},
+		{Statement: "是另一家公司。", Subject: "华为公司", SourceChunkIDs: []string{"c3"}},
+		{Statement: "是一款手机。", Subject: "华为Mate手机", SourceChunkIDs: []string{"c4"}},
+		{Statement: "Alpha ships it.", Subject: "Alpha Corp", SourceChunkIDs: []string{"c5"}},
+	}
+	if got := subjects(wikiPlanPage{Title: "华为", EntityNames: []string{"华为"}}, claims); !reflect.DeepEqual(got, []string{"华为 Mate 60", "华为（中国）"}) {
+		t.Fatalf("华为 evidence subjects = %q", got)
+	}
+	if got := subjects(wikiPlanPage{Title: "Mate", EntityNames: []string{"Mate"}}, claims); !reflect.DeepEqual(got, []string{"华为 Mate 60"}) {
+		t.Fatalf("Mate evidence subjects = %q", got)
+	}
+	if got := subjects(wikiPlanPage{Title: "Alpha", EntityNames: []string{"Alpha"}}, claims); !reflect.DeepEqual(got, []string{"Alpha Corp"}) {
+		t.Fatalf("Alpha evidence subjects = %q", got)
+	}
+}
+
+func TestRenderWikiTemplateIsSinglePass(t *testing.T) {
+	out := renderWikiTemplate("<{a}> <{b}>", map[string]string{
+		"a": "{b}",
+		"b": "BODY",
+	})
+	if out != "<{b}> <BODY>" {
+		t.Fatalf("renderWikiTemplate = %q, want <{b}> <BODY>", out)
+	}
+}
+
+func TestAssembleWikiPageEvidenceMatchesAliases(t *testing.T) {
+	reduced := wikiExtract{
+		Entities: []wikiEntity{{Name: "Alpha", Aliases: []string{"A1"}, SourceChunkIDs: []string{"c1"}}},
+		Claims:   []wikiClaim{{Statement: "A1 exists", Subject: "A1", SourceChunkIDs: []string{"c1"}}},
+	}
+	evidence := assembleWikiPageEvidence(
+		wikiPlanPage{Title: "Alpha", EntityNames: []string{"Alpha"}},
+		reduced.Claims,
+		buildWikiEntityLookup(reduced.Entities),
+		buildWikiConceptLookup(reduced.Concepts),
+	)
+	if len(evidence) != 1 || evidence[0].Statement != "A1 exists" {
+		t.Fatalf("evidence = %#v, want alias-subject claim attached", evidence)
+	}
+}
+
+func TestReconcilePlanUsesBatchSubmitter(t *testing.T) {
+	submitted := 0
+	existing := &common.WikiPageCandidate{
+		Slug:        "entity/beta",
+		Title:       "Beta Existing",
+		PageType:    "entity",
+		Topic:       "T",
+		EntityNames: []string{"Beta"},
+		Score:       1,
+	}
+	p := &wikiPipeline{
+		ctx:       context.Background(),
+		tenantID:  "t1",
+		datasetID: "ds1",
+		deps: common.Deps{
+			Embed:     reconcileEmbedStub{},
+			WikiPages: wikiStoreStub{slugHit: existing},
+			BatchSubmitter: func(_ context.Context, jobs []func() error) error {
+				submitted = len(jobs)
+				for _, job := range jobs {
+					if err := job(); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		},
+	}
+	plan := wikiPlan{Pages: []wikiPlanPage{
+		{Action: "CREATE", Slug: "entity/alpha", Title: "Alpha", PageType: "entity", EntityNames: []string{"Alpha"}, Priority: 1},
+		{Action: "CREATE", Slug: "entity/beta", Title: "Beta", PageType: "entity", EntityNames: []string{"Beta"}, Priority: 2},
+	}}
+	got, err := p.reconcilePlan(plan)
+	if err != nil {
+		t.Fatalf("reconcilePlan: %v", err)
+	}
+	if submitted != 2 {
+		t.Fatalf("submitted reconcile jobs = %d, want 2", submitted)
+	}
+	var beta wikiPlanPage
+	for _, page := range got.Pages {
+		if page.Slug == "entity/beta" {
+			beta = page
+		}
+	}
+	if beta.Action != "UPDATE" || beta.Title != "Beta Existing" {
+		t.Fatalf("reconciled beta page = %+v, want UPDATE with existing title", beta)
+	}
+}
+
+func TestExpandTopicNeighborCandidatesCopiesCachedCandidateBeforeScoring(t *testing.T) {
+	cached := &common.WikiPageCandidate{Slug: "entity/neighbor", Title: "Neighbor", Score: 0.7}
+	p := &wikiPipeline{
+		ctx:           context.Background(),
+		tenantID:      "t1",
+		datasetID:     "kb1",
+		deps:          common.Deps{WikiPages: wikiStoreStub{}},
+		neighborCache: map[string]*common.WikiPageCandidate{"entity/neighbor": cached},
+	}
+	got := p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page"}, []common.WikiPageCandidate{
+		{Slug: "entity/page", Score: 0.8, RelatedKBPages: []string{"entity/neighbor"}},
+	})
+	var neighbor *common.WikiPageCandidate
+	for i := range got {
+		if got[i].Slug == "entity/neighbor" {
+			neighbor = &got[i]
+		}
+	}
+	if neighbor == nil {
+		t.Fatal("cached neighbor was not expanded")
+	}
+	if want := 0.8 * 0.95; neighbor.Score != want {
+		t.Fatalf("neighbor score = %v, want %v", neighbor.Score, want)
+	}
+	if cached.Score != 0.7 {
+		t.Fatalf("cached candidate mutated in place: score = %v, want 0.7", cached.Score)
+	}
+}
+
+func TestExpandTopicNeighborCandidatesCachesLoadedSnapshotBeforeScoring(t *testing.T) {
+	loaded := &common.WikiPageCandidate{Slug: "entity/neighbor", Title: "Neighbor", Score: 0.6}
+	p := &wikiPipeline{
+		ctx:       context.Background(),
+		tenantID:  "t1",
+		datasetID: "kb1",
+		deps:      common.Deps{WikiPages: wikiStoreStub{slugHit: loaded}},
+	}
+	findNeighbor := func(pages []common.WikiPageCandidate) *common.WikiPageCandidate {
+		for i := range pages {
+			if pages[i].Slug == "entity/neighbor" {
+				return &pages[i]
+			}
+		}
+		return nil
+	}
+	first := findNeighbor(p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page"}, []common.WikiPageCandidate{
+		{Slug: "entity/page", Score: 0.8, RelatedKBPages: []string{"entity/neighbor"}},
+	}))
+	if first == nil || first.Score != 0.8*0.95 {
+		t.Fatalf("first expansion neighbor = %#v, want score %v", first, 0.8*0.95)
+	}
+	if loaded.Score != 0.6 {
+		t.Fatalf("loaded candidate mutated in place: score = %v, want 0.6", loaded.Score)
+	}
+	stored := p.neighborCache["entity/neighbor"]
+	if stored == nil || stored == loaded || stored.Score != 0.6 {
+		t.Fatalf("neighborCache stored %#v, want an unmodified snapshot", stored)
+	}
+	second := findNeighbor(p.expandTopicNeighborCandidates(wikiPlanPage{Slug: "entity/page-2"}, []common.WikiPageCandidate{
+		{Slug: "entity/page-2", Score: 0.4, RelatedKBPages: []string{"entity/neighbor"}},
+	}))
+	if second == nil || second.Score != 0.4*0.95 {
+		t.Fatalf("second expansion neighbor = %#v, want score %v", second, 0.4*0.95)
+	}
+	if stored.Score != 0.6 || loaded.Score != 0.6 {
+		t.Fatalf("cached/loaded scores changed: cached=%v loaded=%v", stored.Score, loaded.Score)
 	}
 }

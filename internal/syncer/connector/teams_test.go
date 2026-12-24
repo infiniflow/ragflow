@@ -1,32 +1,33 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/common"
 	"strings"
 	"testing"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 func TestNewTeamsConnectorDefaults(t *testing.T) {
@@ -114,9 +115,7 @@ func TestTeamsConnectorValidateQueriesTeams(t *testing.T) {
 }
 
 func TestTeamsGetJSONReadsBodyBeforeCancel(t *testing.T) {
-	previousAllowAnyHost := utility.AllowAnyHostForTest
-	utility.AllowAnyHostForTest = true
-	t.Cleanup(func() { utility.AllowAnyHostForTest = previousAllowAnyHost })
+	t.Setenv(common.EnvAllowAnyHost, "true")
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -528,6 +527,33 @@ func TestTeamsMessageToSourceDocument(t *testing.T) {
 	}
 }
 
+func TestTeamsMixedThreadBodies(t *testing.T) {
+	text := teamsMessage{Body: teamsMessageBody{Content: "Use <branch> &lt;", ContentType: "text"}}
+	rich := teamsMessage{Body: teamsMessageBody{Content: "<p>OK &amp; done</p>", ContentType: "html"}}
+	for _, tc := range []struct {
+		name      string
+		post      teamsMessage
+		replies   []teamsMessage
+		ext, want string
+	}{
+		{"text post", text, []teamsMessage{rich}, ".html", "Use &lt;branch&gt; &amp;lt;\n\n<p>OK &amp; done</p>"},
+		{"text reply", rich, []teamsMessage{text}, ".html", "<p>OK &amp; done</p>\n\nUse &lt;branch&gt; &amp;lt;"},
+		{"text only", text, []teamsMessage{text}, ".txt", "Use <branch> &lt;\n\nUse <branch> &lt;"},
+		{"empty reply before HTML", text, []teamsMessage{{}, rich, text}, ".html",
+			"Use &lt;branch&gt; &amp;lt;\n\n<p>OK &amp; done</p>\n\nUse &lt;branch&gt; &amp;lt;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := tc.post.toSourceDocument(teamsTeam{}, teamsChannel{DisplayName: "General"}, tc.replies)
+			if doc.Extension != tc.ext || string(doc.Blob) != tc.want {
+				t.Fatalf("got %s %q, want %s %q", doc.Extension, doc.Blob, tc.ext, tc.want)
+			}
+			if !strings.Contains(doc.SemanticIdentifier, "Use <branch> &lt;") {
+				t.Fatalf("escaped display name: %q", doc.SemanticIdentifier)
+			}
+		})
+	}
+}
+
 func TestRegisterBuiltInsOpensTeams(t *testing.T) {
 	registry := NewRegistry()
 	RegisterBuiltIns(registry)
@@ -608,5 +634,237 @@ func teamsFixtureDoJSON(t *testing.T) func(ctx context.Context, apiURL string, o
 			t.Fatalf("unexpected api url %s", apiURL)
 		}
 		return nil
+	}
+}
+
+// syncTeamsDocuments runs a full sync and returns the documents in order.
+func syncTeamsDocuments(t *testing.T, connector *TeamsConnector) []SourceDocument {
+	t.Helper()
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	var docs []SourceDocument
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			return docs
+		}
+		if err != nil {
+			t.Fatalf("NextBatch failed: %v", err)
+		}
+		docs = append(docs, batch.Documents...)
+	}
+}
+
+func TestTeamsConnectorOpenSyncUsesExpandedReplies(t *testing.T) {
+	connector := newFixtureTeamsConnector()
+	var requests []string
+	connector.doJSON = func(ctx context.Context, apiURL string, out any) error {
+		requests = append(requests, apiURL)
+		switch {
+		case strings.Contains(apiURL, "/replies"):
+			t.Fatalf("replies fetched separately: %s", apiURL)
+		case strings.Contains(apiURL, "/channels/channel-1/messages"):
+			if !strings.Contains(apiURL, "$expand=replies") {
+				t.Fatalf("messages listed without $expand=replies: %s", apiURL)
+			}
+			*out.(*teamsMessagesPage) = teamsMessagesPage{
+				Value: []teamsMessage{
+					{
+						ID:                   "msg-1",
+						Body:                 teamsMessageBody{Content: "Hello from Teams", ContentType: "text"},
+						LastModifiedDateTime: "2026-01-03T00:00:00Z",
+						Replies: &[]teamsMessage{{
+							ID:                   "reply-1",
+							Body:                 teamsMessageBody{Content: "Reply one", ContentType: "text"},
+							LastModifiedDateTime: "2026-01-03T00:30:00Z",
+						}},
+					},
+					{
+						ID:                   "msg-2",
+						Body:                 teamsMessageBody{Content: "No replies here", ContentType: "text"},
+						LastModifiedDateTime: "2026-01-03T02:00:00Z",
+						Replies:              &[]teamsMessage{},
+					},
+				},
+			}
+		case strings.Contains(apiURL, "/teams/team-1/channels"):
+			*out.(*teamsChannelsPage) = teamsChannelsPage{
+				Value: []teamsChannel{{ID: "channel-1", DisplayName: "General"}},
+			}
+		case strings.Contains(apiURL, "/teams"):
+			*out.(*teamsPage) = teamsPage{Value: []teamsTeam{{ID: "team-1", DisplayName: "Engineering"}}}
+		default:
+			t.Fatalf("unexpected api url %s", apiURL)
+		}
+		return nil
+	}
+
+	docs := syncTeamsDocuments(t, connector)
+
+	if len(docs) != 2 {
+		t.Fatalf("documents len = %d, want 2", len(docs))
+	}
+	if blob := string(docs[0].Blob); blob != "Hello from Teams\n\nReply one" {
+		t.Fatalf("blob = %q", blob)
+	}
+	if blob := string(docs[1].Blob); blob != "No replies here" {
+		t.Fatalf("blob = %q", blob)
+	}
+	if !docs[0].UpdatedAt.Equal(mustTime(t, "2026-01-03T00:30:00Z")) {
+		t.Fatalf("updated at = %s, want the reply time", docs[0].UpdatedAt)
+	}
+	// One request each for the teams, the channels and the single messages page.
+	if len(requests) != 3 {
+		t.Fatalf("requests = %d (%v), want 3", len(requests), requests)
+	}
+}
+
+func TestTeamsConnectorOpenSyncFollowsExpandedRepliesNextLink(t *testing.T) {
+	const moreReplies = "https://graph.microsoft.com/v1.0/teams/team-1/channels/channel-1/messages/msg-1/replies?$skiptoken=page2"
+	connector := newFixtureTeamsConnector()
+	followed := 0
+	connector.doJSON = func(ctx context.Context, apiURL string, out any) error {
+		switch {
+		case apiURL == moreReplies:
+			followed++
+			*out.(*teamsMessagesPage) = teamsMessagesPage{
+				Value: []teamsMessage{{
+					ID:                   "reply-2",
+					Body:                 teamsMessageBody{Content: "Reply two", ContentType: "text"},
+					LastModifiedDateTime: "2026-01-03T01:00:00Z",
+				}},
+			}
+		case strings.Contains(apiURL, "/channels/channel-1/messages"):
+			*out.(*teamsMessagesPage) = teamsMessagesPage{
+				Value: []teamsMessage{{
+					ID:                   "msg-1",
+					Body:                 teamsMessageBody{Content: "Hello from Teams", ContentType: "text"},
+					LastModifiedDateTime: "2026-01-03T00:00:00Z",
+					Replies: &[]teamsMessage{{
+						ID:                   "reply-1",
+						Body:                 teamsMessageBody{Content: "Reply one", ContentType: "text"},
+						LastModifiedDateTime: "2026-01-03T00:30:00Z",
+					}},
+					RepliesNextLink: moreReplies,
+				}},
+			}
+		case strings.Contains(apiURL, "/teams/team-1/channels"):
+			*out.(*teamsChannelsPage) = teamsChannelsPage{
+				Value: []teamsChannel{{ID: "channel-1", DisplayName: "General"}},
+			}
+		case strings.Contains(apiURL, "/teams"):
+			*out.(*teamsPage) = teamsPage{Value: []teamsTeam{{ID: "team-1", DisplayName: "Engineering"}}}
+		default:
+			t.Fatalf("unexpected api url %s", apiURL)
+		}
+		return nil
+	}
+
+	docs := syncTeamsDocuments(t, connector)
+
+	if len(docs) != 1 || followed != 1 {
+		t.Fatalf("documents = %d, replies pages followed = %d, want 1 and 1", len(docs), followed)
+	}
+	if blob := string(docs[0].Blob); blob != "Hello from Teams\n\nReply one\n\nReply two" {
+		t.Fatalf("blob = %q", blob)
+	}
+	if !docs[0].UpdatedAt.Equal(mustTime(t, "2026-01-03T01:00:00Z")) {
+		t.Fatalf("updated at = %s, want the latest reply time", docs[0].UpdatedAt)
+	}
+}
+
+func TestTeamsMessagesPageDecodesExpandedReplies(t *testing.T) {
+	// Shape of a Graph response to GET .../messages?$expand=replies.
+	body := `{"value":[
+		{"id":"1","body":{"content":"post","contentType":"text"},
+		 "replies@odata.nextLink":"https://graph.microsoft.com/v1.0/next",
+		 "replies":[{"id":"2","body":{"content":"reply","contentType":"text"}}]},
+		{"id":"3","body":{"content":"quiet post","contentType":"text"},"replies":[]},
+		{"id":"4","body":{"content":"not expanded","contentType":"text"}},
+		{"id":"5","body":{"content":"annotated","contentType":"text"},"@microsoft.graph.hasReplies":false}
+	]}`
+	var page teamsMessagesPage
+	if err := json.Unmarshal([]byte(body), &page); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	expanded, quiet, notExpanded := page.Value[0], page.Value[1], page.Value[2]
+	if expanded.Replies == nil || len(*expanded.Replies) != 1 || expanded.RepliesNextLink != "https://graph.microsoft.com/v1.0/next" {
+		t.Fatalf("expanded post = %+v", expanded)
+	}
+	if quiet.Replies == nil || len(*quiet.Replies) != 0 {
+		t.Fatalf("post with no replies should decode to an empty, non-nil slice: %+v", quiet)
+	}
+	if notExpanded.Replies != nil || notExpanded.HasReplies != nil {
+		t.Fatalf("post without a replies field or annotation should leave both nil: %+v", notExpanded)
+	}
+	if annotated := page.Value[3]; annotated.Replies != nil || annotated.HasReplies == nil || *annotated.HasReplies {
+		t.Fatalf("hasReplies annotation not decoded: %+v", annotated)
+	}
+}
+
+func TestTeamsConnectorOpenSyncSkipsRepliesWhenGraphOmitsThem(t *testing.T) {
+	// Graph may leave out an empty replies collection and mark the post with
+	// @microsoft.graph.hasReplies instead. Only the post that has replies but came
+	// back without them may trigger a replies request.
+	hasReplies, noReplies := true, false
+	connector := newFixtureTeamsConnector()
+	repliesRequests := 0
+	total := 0
+	connector.doJSON = func(ctx context.Context, apiURL string, out any) error {
+		total++
+		switch {
+		case strings.Contains(apiURL, "/messages/msg-5/replies"):
+			repliesRequests++
+			*out.(*teamsMessagesPage) = teamsMessagesPage{
+				Value: []teamsMessage{{
+					ID:                   "reply-5",
+					Body:                 teamsMessageBody{Content: "Late reply", ContentType: "text"},
+					LastModifiedDateTime: "2026-01-03T05:00:00Z",
+				}},
+			}
+		case strings.Contains(apiURL, "/replies"):
+			t.Fatalf("replies requested for a post marked hasReplies=false: %s", apiURL)
+		case strings.Contains(apiURL, "/channels/channel-1/messages"):
+			page := teamsMessagesPage{}
+			for i := 1; i <= 4; i++ {
+				page.Value = append(page.Value, teamsMessage{
+					ID:                   fmt.Sprintf("msg-%d", i),
+					Body:                 teamsMessageBody{Content: fmt.Sprintf("Post %d", i), ContentType: "text"},
+					LastModifiedDateTime: "2026-01-03T00:00:00Z",
+					HasReplies:           &noReplies,
+				})
+			}
+			page.Value = append(page.Value, teamsMessage{
+				ID:                   "msg-5",
+				Body:                 teamsMessageBody{Content: "Post 5", ContentType: "text"},
+				LastModifiedDateTime: "2026-01-03T00:00:00Z",
+				HasReplies:           &hasReplies,
+			})
+			*out.(*teamsMessagesPage) = page
+		case strings.Contains(apiURL, "/teams/team-1/channels"):
+			*out.(*teamsChannelsPage) = teamsChannelsPage{
+				Value: []teamsChannel{{ID: "channel-1", DisplayName: "General"}},
+			}
+		case strings.Contains(apiURL, "/teams"):
+			*out.(*teamsPage) = teamsPage{Value: []teamsTeam{{ID: "team-1", DisplayName: "Engineering"}}}
+		default:
+			t.Fatalf("unexpected api url %s", apiURL)
+		}
+		return nil
+	}
+
+	docs := syncTeamsDocuments(t, connector)
+
+	if len(docs) != 5 {
+		t.Fatalf("documents len = %d, want 5", len(docs))
+	}
+	if blob := string(docs[4].Blob); blob != "Post 5\n\nLate reply" {
+		t.Fatalf("blob = %q", blob)
+	}
+	// Teams, channels, the messages page, and one replies request for msg-5.
+	if repliesRequests != 1 || total != 4 {
+		t.Fatalf("replies requests = %d, total requests = %d, want 1 and 4", repliesRequests, total)
 	}
 }

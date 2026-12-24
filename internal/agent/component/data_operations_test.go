@@ -87,16 +87,25 @@ func TestDataOperations_SelectKeys(t *testing.T) {
 	}
 }
 
-// TestDataOperations_Combine: merge 2 dicts; key conflict on "k":
-// first=[1], second=[2,3] → result has "k"=[1,2,3].
+// TestDataOperations_Combine merges duplicate keys for every scalar/list shape.
 func TestDataOperations_Combine(t *testing.T) {
 	c, _ := NewDataOperationsComponent(map[string]any{
 		"query":      []string{"cpn_0@d1", "cpn_1@d2"},
 		"operations": "combine",
 	})
 	state := canvas.NewCanvasState("run-2", "task-2")
-	state.Outputs["cpn_0"] = map[string]any{"d1": map[string]any{"k": []any{1}}}
-	state.Outputs["cpn_1"] = map[string]any{"d2": map[string]any{"k": []any{2, 3}}}
+	state.Outputs["cpn_0"] = map[string]any{"d1": map[string]any{
+		"scalar_list":   1,
+		"scalar_scalar": "a",
+		"list_list":     []any{2},
+		"list_scalar":   []any{4},
+	}}
+	state.Outputs["cpn_1"] = map[string]any{"d2": map[string]any{
+		"scalar_list":   []any{2, 3},
+		"scalar_scalar": "b",
+		"list_list":     []any{3, 4},
+		"list_scalar":   5,
+	}}
 	ctx := canvas.WithState(t.Context(), state)
 
 	out, err := c.Invoke(ctx, nil, nil)
@@ -107,8 +116,15 @@ func TestDataOperations_Combine(t *testing.T) {
 	if merged == nil {
 		t.Fatalf("expected map result, got %T", out["result"])
 	}
-	if got, want := merged["k"], []any{1, 2, 3}; !reflect.DeepEqual(got, want) {
-		t.Errorf("k: got %v, want %v", got, want)
+	for key, want := range map[string][]any{
+		"scalar_list":   {1, 2, 3},
+		"scalar_scalar": {"a", "b"},
+		"list_list":     {2, 3, 4},
+		"list_scalar":   {4, 5},
+	} {
+		if got := merged[key]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", key, got, want)
+		}
 	}
 }
 
@@ -218,6 +234,34 @@ func TestDataOperations_FilterValues(t *testing.T) {
 	got, _ := out["result"].([]any)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 kept dicts, got %d: %v", len(got), got)
+	}
+}
+
+// TestDataOperations_FilterValuesTemplateRefKeepsFormatting: a filter value
+// written as a {{ref}} is compared with the item value formatted the same way,
+// so a whole-number float64 reference still matches the same item number after
+// ResolveTemplate started writing non-string values as JSON.
+func TestDataOperations_FilterValuesTemplateRefKeepsFormatting(t *testing.T) {
+	c, _ := NewDataOperationsComponent(map[string]any{
+		"query":         []string{"cpn_0@items"},
+		"operations":    "filter_values",
+		"filter_values": []map[string]any{{"key": "id", "operator": "=", "value": "{{begin_0@id}}"}},
+	})
+	state := canvas.NewCanvasState("run-5b", "task-5b")
+	state.SetVar("begin_0", "id", float64(1234567))
+	state.Outputs["cpn_0"] = map[string]any{"items": []any{
+		map[string]any{"id": float64(1234567)},
+		map[string]any{"id": float64(7654321)},
+	}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 kept dict, got %d: %v", len(got), got)
 	}
 }
 

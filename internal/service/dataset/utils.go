@@ -1,39 +1,119 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service"
 )
 
-func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface{} {
-	// avatar/language/description keys are always present (null when unset),
-	// matching Python's full-row dict response.
+// pipelineVersionOutdated reports whether a dataset pinned pipeline version is
+// still the latest of its canvas. It is purely informational: a non-latest
+// version remains fully usable. BuiltIn datasets or datasets without a pinned
+// version are never outdated.
+func pipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
+	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
+		return false
+	}
+	latest, err := dao.NewUserCanvasVersionDAO().GetLatest(ctx, dao.DB, strings.TrimSpace(*pipelineID))
+	if err != nil || latest == nil {
+		return false
+	}
+	return latest.ID != *versionID
+}
+
+// pipelineVersionOutdatedBatch is the list-endpoint variant of
+// pipelineVersionOutdated. It resolves the latest version id from a precomputed
+// {canvasID: latestVersionID} map (one query for the whole page) instead of a
+// GetLatest per row. A canvas absent from the map has no versions, so a pinned
+// version there is treated as not-outdated (matches the single-row fallback,
+// which returns false when GetLatest finds nothing).
+func pipelineVersionOutdatedBatch(latestByCanvas map[string]string, pipelineID, versionID *string) bool {
+	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
+		return false
+	}
+	latestID, ok := latestByCanvas[strings.TrimSpace(*pipelineID)]
+	if !ok {
+		return false
+	}
+	return latestID != *versionID
+}
+
+// latestVersionIDsByCanvas resolves the latest version id per canvas for the
+// given knowledgebases in one query, so a dataset list page computes every
+// row's outdated flag without an N+1 of GetLatest calls. Returns nil on error
+// or when no dataset pins a pipeline, letting the mapper treat everything as
+// not-outdated.
+func latestVersionIDsByCanvas(ctx context.Context, kbs []*entity.KnowledgebaseListItem) map[string]string {
+	ids := make([]string, 0, len(kbs))
+	seen := make(map[string]struct{}, len(kbs))
+	for _, kb := range kbs {
+		if kb == nil || kb.PipelineID == nil {
+			continue
+		}
+		id := strings.TrimSpace(*kb.PipelineID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	m, err := dao.NewUserCanvasVersionDAO().LatestIDsByCanvasIDs(ctx, dao.DB, ids)
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.KnowledgebaseListItem) map[string]interface{} {
+	// avatar/language/description keys are always present (null when unset)
+	// to preserve the full-row response contract.
 	item := map[string]interface{}{
-		"id":              kb.ID,
-		"name":            kb.Name,
-		"avatar":          stringPointerValue(kb.Avatar),
-		"language":        stringPointerValue(kb.Language),
-		"description":     stringPointerValue(kb.Description),
-		"tenant_id":       kb.TenantID,
-		"permission":      kb.Permission,
-		"document_count":  kb.DocNum,
-		"token_num":       kb.TokenNum,
-		"chunk_count":     kb.ChunkNum,
-		"parser_id":       datasetParserIDForResponse(kb.ParserID),
-		"parser_config":   jsonMapValue(kb.ParserConfig),
-		"pagerank":        kb.Pagerank,
-		"embedding_model": kb.EmbdID,
-		"nickname":        kb.Nickname,
+		"id":                         kb.ID,
+		"user_id":                    kb.UserID,
+		"name":                       kb.Name,
+		"avatar":                     stringPointerValue(kb.Avatar),
+		"language":                   stringPointerValue(kb.Language),
+		"description":                stringPointerValue(kb.Description),
+		"tenant_id":                  kb.TenantID,
+		"permission":                 kb.Permission,
+		"document_count":             kb.DocNum,
+		"token_num":                  kb.TokenNum,
+		"chunk_count":                kb.ChunkNum,
+		"similarity_threshold":       kb.SimilarityThreshold,
+		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
+		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
+		"parser_config":              jsonMapValue(kb.ParserConfig),
+		"pagerank":                   kb.Pagerank,
+		"embedding_model":            kb.EmbdID,
+		"nickname":                   kb.Nickname,
 	}
 	if kb.TenantAvatar != nil {
 		item["tenant_avatar"] = *kb.TenantAvatar
@@ -41,26 +121,48 @@ func datasetListItemToMap(kb *entity.KnowledgebaseListItem) map[string]interface
 	if kb.UpdateTime != nil {
 		item["update_time"] = *kb.UpdateTime
 	}
+	if kb.PipelineID != nil {
+		item["pipeline_id"] = *kb.PipelineID
+	}
+	if kb.PipelineVersionID != nil {
+		item["pipeline_version_id"] = *kb.PipelineVersionID
+	}
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
+	item["pipeline_version_outdated"] = pipelineVersionOutdatedBatch(latestByCanvas, kb.PipelineID, kb.PipelineVersionID)
 	return item
 }
 
-func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
+func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]interface{} {
+	// embd_id is authoritative: it already holds the tenant_model row id (or
+	// gp- reference). Return it as stored without resolving it back to a
+	// display name.
 	item := map[string]interface{}{
-		"id":                       kb.ID,
-		"tenant_id":                kb.TenantID,
-		"name":                     kb.Name,
-		"embedding_model":          kb.EmbdID,
-		"permission":               kb.Permission,
-		"created_by":               kb.CreatedBy,
-		"document_count":           kb.DocNum,
-		"token_num":                kb.TokenNum,
-		"chunk_count":              kb.ChunkNum,
-		"similarity_threshold":     kb.SimilarityThreshold,
-		"vector_similarity_weight": kb.VectorSimilarityWeight,
-		"parser_id":                datasetParserIDForResponse(kb.ParserID),
-		"parser_config":            kb.ParserConfig,
-		"pagerank":                 kb.Pagerank,
-		"create_time":              kb.CreateTime,
+		"id":                         kb.ID,
+		"user_id":                    kb.UserID,
+		"tenant_id":                  kb.TenantID,
+		"name":                       kb.Name,
+		"embedding_model":            kb.EmbdID,
+		"permission":                 kb.Permission,
+		"created_by":                 kb.CreatedBy,
+		"document_count":             kb.DocNum,
+		"token_num":                  kb.TokenNum,
+		"chunk_count":                kb.ChunkNum,
+		"similarity_threshold":       kb.SimilarityThreshold,
+		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
+		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
+		"parser_config":              kb.ParserConfig,
+		"pagerank":                   kb.Pagerank,
+		"create_time":                kb.CreateTime,
+		// The dataset header shows "Updated <date> · v<version>"; the version is
+		// the dataset's own sequence, advanced by every recorded change.
+		"version": kb.Version,
+	}
+	if kb.UpdateTime != nil {
+		item["update_time"] = *kb.UpdateTime
+	}
+	if kb.UpdateDate != nil {
+		item["update_date"] = kb.UpdateDate.Format("2006-01-02 15:04:05")
 	}
 	if kb.Avatar != nil {
 		item["avatar"] = *kb.Avatar
@@ -74,6 +176,12 @@ func datasetToMap(kb *entity.Knowledgebase) map[string]interface{} {
 	if kb.PipelineID != nil {
 		item["pipeline_id"] = *kb.PipelineID
 	}
+	if kb.PipelineVersionID != nil {
+		item["pipeline_version_id"] = *kb.PipelineVersionID
+	}
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
+	item["pipeline_version_outdated"] = pipelineVersionOutdated(ctx, kb.PipelineID, kb.PipelineVersionID)
 	if kb.GraphragTaskID != nil {
 		item["graphrag_task_id"] = *kb.GraphragTaskID
 	}
@@ -164,8 +272,8 @@ func datasetStringSlice(value interface{}) []string {
 }
 
 func datasetGuessVecField(src map[string]interface{}) string {
-	for k := range src {
-		if strings.HasSuffix(k, "_vec") {
+	for k, value := range src {
+		if value != nil && common.IsVectorColumn(k) {
 			return k
 		}
 	}
@@ -224,103 +332,6 @@ func datasetAsFloatVec(v interface{}) []float64 {
 		return vec
 	}
 	return nil
-}
-
-func datasetCosSim(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-func datasetCleanEmbeddingText(s string) string {
-	re := regexp.MustCompile(`<[^>]*>`)
-	return re.ReplaceAllString(s, "")
-}
-
-func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, texts []string) ([][]float64, error) {
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	cleaned := make([]string, len(texts))
-	for i, t := range texts {
-		cleaned[i] = datasetCleanEmbeddingText(t)
-	}
-	embeddingConfig := &modelModule.EmbeddingConfig{Dimension: 0}
-	embeddings, err := embeddingModel.ModelDriver.Embed(ctx, embeddingModel.ModelName, modelModule.EmbedRequest{Texts: cleaned}, embeddingModel.APIConfig, embeddingConfig, nil)
-	if err != nil {
-		return nil, err
-	}
-	vectors := make([][]float64, len(embeddings))
-	for i, embedding := range embeddings {
-		vectors[i] = embedding.Embedding
-	}
-	return vectors, nil
-}
-
-func datasetMixVectors(titleVector, contentVector []float64, titleWeight float64) []float64 {
-	if len(titleVector) == 0 && len(contentVector) == 0 {
-		return nil
-	}
-	if len(titleVector) == 0 {
-		return contentVector
-	}
-	if len(contentVector) == 0 {
-		return titleVector
-	}
-	minLen := len(titleVector)
-	if len(contentVector) < minLen {
-		minLen = len(contentVector)
-	}
-	mixed := make([]float64, minLen)
-	for i := 0; i < minLen; i++ {
-		mixed[i] = titleWeight*titleVector[i] + (1-titleWeight)*contentVector[i]
-	}
-	return mixed
-}
-
-func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) service.EmbeddingCheckSummary {
-	if len(similarities) == 0 {
-		return service.EmbeddingCheckSummary{
-			KbID:      datasetID,
-			Model:     embeddingID,
-			Sampled:   sampled,
-			Valid:     0,
-			AvgCosSim: 0,
-			MinCosSim: 0,
-			MaxCosSim: 0,
-			MatchMode: matchMode,
-		}
-	}
-	sort.Float64s(similarities)
-	var sum float64
-	for _, v := range similarities {
-		sum += v
-	}
-	return service.EmbeddingCheckSummary{
-		KbID:      datasetID,
-		Model:     embeddingID,
-		Sampled:   sampled,
-		Valid:     len(similarities),
-		AvgCosSim: datasetRoundFloat(sum/float64(len(similarities)), 4),
-		MinCosSim: datasetRoundFloat(similarities[0], 4),
-		MaxCosSim: datasetRoundFloat(similarities[len(similarities)-1], 4),
-		MatchMode: matchMode,
-	}
-}
-
-func datasetRoundFloat(value float64, places int) float64 {
-	shift := math.Pow(10, float64(places))
-	return math.Round(value*shift) / shift
 }
 
 func datasetChunkID(chunk map[string]interface{}) string {

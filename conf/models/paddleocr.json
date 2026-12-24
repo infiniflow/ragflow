@@ -16,7 +16,7 @@
       ]
     },
     {
-      "name": "PaddleOCR-VL-1.5",
+      "name": "PaddleOCR-VL-1.8",
       "max_tokens": 16384,
       "model_types": [
         "ocr"
@@ -24,13 +24,6 @@
     },
     {
       "name": "PP-OCRv6",
-      "max_tokens": 16384,
-      "model_types": [
-        "ocr"
-      ]
-    },
-    {
-      "name": "PP-OCRv5",
       "max_tokens": 16384,
       "model_types": [
         "ocr"

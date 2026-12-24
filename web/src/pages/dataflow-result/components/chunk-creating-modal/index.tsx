@@ -1,4 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import EditTag from '@/components/edit-tag';
+import { TagFeatureItem } from '@/components/tag-feature-item';
+import {
+  transformTagFeaturesArrayToObject,
+  transformTagFeaturesObjectToArray,
+} from '@/components/tag-feature-item/utils';
+import { Button } from '@/components/ui/button';
 import Divider from '@/components/ui/divider';
 import {
   Form,
@@ -24,11 +46,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { FieldValues, FormProvider, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useDeleteChunkByIds } from '../../hooks';
-import {
-  transformTagFeaturesArrayToObject,
-  transformTagFeaturesObjectToArray,
-} from '../../utils';
-import { TagFeatureItem } from './tag-feature-item';
 
 interface kFProps {
   doc_id: string;
@@ -67,9 +84,10 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
         ...values,
         tag_feas: transformTagFeaturesArrayToObject(values.tag_feas),
         available_int: checked ? 1 : 0,
+        originalChunk: data?.data,
       });
     },
-    [checked, onOk],
+    [checked, onOk, data?.data],
   );
 
   const handleOk = form.handleSubmit(onSubmit);
@@ -144,7 +162,7 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
                     <span>{t('chunk.question')}</span>
                     <HoverCard>
                       <HoverCardTrigger asChild>
-                        <span className="text-xs mt-[-3px] text-center scale-[90%] font-thin text-primary cursor-pointer rounded-full w-[16px] h-[16px] border-muted-foreground/50 border">
+                        <span className="text-xs mt-[-3px] text-center scale-[90%] font-thin text-primary cursor-pointer rounded-full w-[16px] h-[16px] border-text-secondary/50 border">
                           ?
                         </span>
                       </HoverCardTrigger>
@@ -194,9 +212,14 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
               {t('chunk.enabled')}
               <Switch checked={checked} onCheckedChange={handleCheck} />
             </div>
-            <div className="flex items-center gap-1" onClick={handleRemove}>
+            <Button
+              variant="delete"
+              size="auto"
+              className="gap-1 p-0"
+              onClick={handleRemove}
+            >
               <Trash2 size={16} /> {t('common.delete')}
-            </div>
+            </Button>
           </Space>
         </section>
       )}

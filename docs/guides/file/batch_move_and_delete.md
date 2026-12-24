@@ -4,7 +4,7 @@ slug: /file_management/batch_move_and_delete
 sidebar_label: Batch Move and Delete
 title: Batch Move and Delete
 sidebar_custom_props: {
-  categoryIcon: LucideFolderDot
+  categoryIcon: LucideFiles
 }
 ---
 
@@ -19,11 +19,15 @@ Checkboxes are available on the left side of the file list. After you select at 
 3. Select the target folder in the directory tree.
 4. Click **Save** to save the move result.
 
+![Move selected files](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/batch_move.jpg)
+
 ## Batch Delete
 
 1. Select one or more files.
 2. Click **Delete** in the batch operation bar.
 3. Check the number of files to be deleted in the confirmation dialog.
-4. After confirming that everything is correct, submit the deletion.
+4. Confirm the deletion. This deletes the source files and their associated documents, chunks, and metadata from linked Datasets. Folder contents are deleted recursively.
 
 Some system folders, external data source files, or files from special sources cannot be selected or cannot perform certain batch operations. This is normal behavior caused by permission and source controls.
+
+![Delete selected files](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/batch_delete.jpg)

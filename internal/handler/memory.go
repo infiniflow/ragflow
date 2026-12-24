@@ -16,26 +16,44 @@
 
 // Package handler contains all HTTP request handlers
 // This file implements Memory-related API endpoint handlers
-// Each method corresponds to an API endpoint in the Python memory_api.py
 package handler
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/permission"
+	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 )
 
+const memoryFactTraceHeader = "X-RAGFlow-Fact-Trace"
+const invalidRawAgentChars = "raw_agent_chars must be a non-negative integer"
+
+var errInvalidRawAgentChars = errors.New(invalidRawAgentChars)
+
+type optionalMemoryRawAgentChars struct {
+	value *int
+}
+
+func (limit *optionalMemoryRawAgentChars) UnmarshalJSON(data []byte) error {
+	var value *int
+	if err := json.Unmarshal(data, &value); err != nil || value == nil || *value < 0 {
+		return errInvalidRawAgentChars
+	}
+	limit.value = value
+	return nil
+}
+
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
-// Each method corresponds to an API endpoint, implementing the same logic as Python memory_api.py
 type MemoryHandler struct {
 	memoryService *service.MemoryService // Reference to Memory business service layer
 }
@@ -63,7 +81,9 @@ func NewMemoryHandler(memoryService *service.MemoryService) *MemoryHandler {
 //
 // Request Parameters (JSON Body):
 //   - name (required): Memory name, max 128 characters
-//   - memory_type (required): Memory type array, supports ["raw", "semantic", "episodic", "procedural"]
+//   - memory_type (optional): Memory type array, supports ["raw", "memory_facts"];
+//     raw stores the conversation as it arrived, memory_facts compiles it into the
+//     hindsight-style fact graph. An omitted list selects the default pipeline.
 //   - embd_id (required): Embedding model ID
 //   - llm_id (required): LLM model ID
 //   - tenant_embd_id (optional): Tenant embedding model ID
@@ -71,102 +91,78 @@ func NewMemoryHandler(memoryService *service.MemoryService) *MemoryHandler {
 //
 // Response Format:
 //   - code: Status code (0=success, other=error)
-//   - message: true on success, error message on failure
+//   - message: "success" on success, error message on failure
 //   - data: Memory object on success
 //
-// Business Logic (matching Python create_memory):
-//  1. Validate user login status
+// Business Logic:
+//  1. Apply billing and application quotas
 //  2. Parse and validate request parameters
 //  3. Call service layer to create memory
 //  4. Return creation result
 func (h *MemoryHandler) CreateMemory(c *gin.Context) {
-	// Check if API timing is enabled
-	// If RAGFLOW_API_TIMING environment variable is set, request processing time will be logged
-	timingEnabled := common.GetEnv(common.EnvRAGFlowAPITiming)
-	var tStart time.Time
-	if timingEnabled != "" {
-		tStart = time.Now()
-	}
+	common.StartOperationLog(c, "create_memory")
+	defer common.FinishOperationLog(c)
 
-	// Get current logged-in user information
-	// GetUser is a context value set by the authentication middleware
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
+	user, errorCode, err := billingQuotaUser(c)
+	if err != nil {
+		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	userID := user.ID
+	if !billingEnforceApps(c, user.ID) {
+		return
+	}
 
 	// Parse JSON request body
 	var req service.CreateMemoryRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
+	if err = c.ShouldBindJSON(&req); err != nil {
+		common.RespondError(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
 	// Validate required field: name
 	if strings.TrimSpace(req.Name) == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "name is required")
+		common.RespondError(c, common.CodeArgumentError, "name is required")
 		return
 	}
 
-	// Validate required field: memory_type (must be non-empty array)
-	if len(req.MemoryType) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory type is required and must be a list")
-		return
-	}
+	// memory_type is optional: an omitted or empty list selects the default
+	// pipeline (memory_facts) inside the service, so the form can leave the
+	// selector empty without failing the create.
 
 	// Validate required field: embd_id
 	if req.EmbdID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "embedding model ID is required")
+		common.RespondError(c, common.CodeArgumentError, "embedding model ID is required")
 		return
 	}
 
 	// Validate required field: llm_id
 	if req.LLMID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "language model ID is required")
+		common.RespondError(c, common.CodeArgumentError, "language model ID is required")
 		return
 	}
 
 	// Record request parsing completion time (for timing)
-	tParsed := time.Now()
 	ctx := c.Request.Context()
 
 	// Call service layer to create memory
-	result, err := h.memoryService.CreateMemory(ctx, userID, &req)
+	result, err := h.memoryService.CreateMemory(ctx, &req)
 	if err != nil {
-		// Log error if timing is enabled
-		if timingEnabled != "" {
-			totalMs := float64(time.Since(tStart).Microseconds()) / 1000.0
-			parseMs := float64(tParsed.Sub(tStart).Microseconds()) / 1000.0
-			_ = parseMs
-			_ = totalMs
-		}
-
 		errMsg := err.Error()
 		// Determine if it's an argument error and return appropriate error code
 		if isArgumentError(errMsg) {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, errMsg)
+			common.RespondError(c, common.CodeArgumentError, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
+		common.RespondError(c, common.CodeServerError, errMsg)
 		return
 	}
 
-	// Log success if timing is enabled
-	if timingEnabled != "" {
-		totalMs := float64(time.Since(tStart).Microseconds()) / 1000.0
-		parseMs := float64(tParsed.Sub(tStart).Microseconds()) / 1000.0
-		validateAndDbMs := totalMs - parseMs
-		_ = parseMs
-		_ = validateAndDbMs
-		_ = totalMs
-	}
+	common.SetOperationResource(c, "memory_id", result.ID)
 
 	// Return success response
-	common.SuccessWithData(c, result, "success")
+	common.RespondSuccess(c, result, "success")
 }
 
 // UpdateMemory handles PUT request for updating Memory
@@ -197,53 +193,51 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 //   - Cannot update tenant_embd_id, embd_id, memory_type when memory_size > 0
 //   - When updating memory_type, system_prompt is automatically regenerated if it's the default
 func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
+	common.StartOperationLog(c, "update_memory")
+	defer common.FinishOperationLog(c)
+
 	// Get memory_id from URL path
 	memoryID := c.Param("memory_id")
 	if memoryID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory ID is required")
+		common.RespondError(c, common.CodeArgumentError, "memory ID is required")
 		return
 	}
-
-	// Get current logged-in user information
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-	userID := user.ID
 
 	// Parse JSON request body
 	var req service.UpdateMemoryRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ResponseWithCodeData(c, common.CodeBadRequest, nil, err.Error())
+		common.RespondError(c, common.CodeBadRequest, err.Error())
 		return
 	}
 
 	ctx := c.Request.Context()
 
 	// Call service layer to update memory
-	result, err := h.memoryService.UpdateMemory(ctx, userID, memoryID, &req)
+	result, err := h.memoryService.UpdateMemory(ctx, memoryID, &req)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		errMsg := err.Error()
 		// Check if it's a "not found" error
 		if strings.Contains(errMsg, "not found") {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
+			common.RespondError(c, common.CodeNotFound, errMsg)
 			return
 		}
 
 		// Check if it's an argument error
 		if isArgumentError(errMsg) {
-			common.ResponseWithCodeData(c, common.CodeArgumentError, nil, errMsg)
+			common.RespondError(c, common.CodeArgumentError, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
+		common.RespondError(c, common.CodeServerError, errMsg)
 		return
 	}
 
 	// Return success response
-	common.SuccessWithData(c, result, "success")
+	common.RespondSuccess(c, result, "success")
 }
 
 // DeleteMemory handles DELETE request for deleting Memory
@@ -258,38 +252,38 @@ func (h *MemoryHandler) UpdateMemory(c *gin.Context) {
 //  2. Delete memory record
 //  3. Delete associated message index
 func (h *MemoryHandler) DeleteMemory(c *gin.Context) {
+	common.StartOperationLog(c, "delete_memory")
+	defer common.FinishOperationLog(c)
+
 	// Get memory_id from URL path
 	memoryID := c.Param("memory_id")
 	if memoryID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory ID is required")
+		common.RespondError(c, common.CodeArgumentError, "memory ID is required")
 		return
 	}
 
-	// Get current logged-in user for access control
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 
 	// Call service layer to delete memory (with access control)
-	err := h.memoryService.DeleteMemory(ctx, user.ID, memoryID)
+	err := h.memoryService.DeleteMemory(ctx, memoryID)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		errMsg := err.Error()
 		// Check if it's a "not found" error
 		if strings.Contains(errMsg, "not found") {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
+			common.RespondError(c, common.CodeNotFound, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
+		common.RespondError(c, common.CodeServerError, errMsg)
 		return
 	}
 
 	// Return success response
-	common.SuccessNoData(c, "success")
+	common.RespondSuccess(c, nil, "success")
 }
 
 // splitQueryValues returns every value sent under the repeated query key,
@@ -317,61 +311,66 @@ func splitQueryValues(c *gin.Context, key string) []string {
 //
 // Query Parameters:
 //   - memory_type (optional): Memory type filter, supports repeated keys and comma-separated multiple types
-//   - tenant_id (optional): Tenant ID filter, supports repeated keys and comma-separated multiple IDs
+//   - owner_ids (optional): Resource owner user IDs, supports repeated keys and comma-separated IDs
 //   - storage_type (optional): Storage type filter
 //   - keywords (optional): Keyword search (fuzzy match on name)
+//   - access_user_id (optional): Also require the specified user's memory permissions
 //   - page (optional): Page number, default 1
-//   - page_size (optional): Items per page, default 50
+//   - page_size (optional): Items per page, default 30
 //
 // Response Format:
 //   - code: Status code
-//   - message: true
+//   - message: "success"
 //   - data.memory_list: Array of Memory objects
 //   - data.total_count: Total record count
 func (h *MemoryHandler) ListMemories(c *gin.Context) {
-	// Get current logged-in user information
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	if c.Query("type") == "filter" {
+		result, err := h.memoryService.ListMemoryFilters(c.Request.Context())
+		if err != nil {
+			common.RespondError(c, common.CodeServerError, err.Error())
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
 	// Parse query parameters
 	storageType := c.Query("storage_type")
 	keywords := c.Query("keywords")
-	pageStr := c.DefaultQuery("page", "1")
-	pageSizeStr := c.DefaultQuery("page_size", "50")
-
-	// Convert pagination parameters to integers
-	page, _ := strconv.Atoi(pageStr)
-	pageSize, _ := strconv.Atoi(pageSizeStr)
-
-	// Validate pagination parameters
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 50
-	}
 
 	// Parse memory_type parameter (repeated query keys and comma separation)
 	memoryTypes := splitQueryValues(c, "memory_type")
 
-	// Parse tenant_id parameter (repeated query keys and comma separation)
-	// If not specified, service will get all tenants associated with the user
-	tenantIDs := splitQueryValues(c, "tenant_id")
+	ownerIDs := splitQueryValues(c, "owner_ids")
 
 	ctx := c.Request.Context()
 
 	// Call service layer to get memory list
-	result, err := h.memoryService.ListMemories(ctx, user.ID, tenantIDs, memoryTypes, storageType, keywords, page, pageSize)
+	result, err := h.memoryService.ListMemories(ctx, ownerIDs, memoryTypes, storageType, keywords, page, pageSize, c.Query("access_user_id"), permissionFilter)
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, err.Error())
+		code := common.CodeServerError
+		if errors.Is(err, permission.ErrUnauthenticated) || errors.Is(err, permission.ErrPermissionDenied) ||
+			errors.Is(err, permission.ErrMembershipNotFound) || errors.Is(err, permission.ErrResourceNotFound) {
+			code, err = permissionresponse.Normalize(err)
+		}
+		common.RespondError(c, code, err.Error())
 		return
 	}
 
 	// Return success response
-	common.SuccessWithData(c, result, "success")
+	common.RespondSuccess(c, result, "success")
 }
 
 // GetMemoryConfig handles GET request for getting Memory configuration
@@ -383,41 +382,117 @@ func (h *MemoryHandler) ListMemories(c *gin.Context) {
 //
 // Response Format:
 //   - code: Status code
-//   - message: true
+//   - message: "success"
 //   - data: Memory object, including owner_name field
 func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 	// Get memory_id from URL path
 	memoryID := c.Param("memory_id")
 	if memoryID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory ID is required")
+		common.RespondError(c, common.CodeArgumentError, "memory ID is required")
 		return
 	}
 
-	// Get current logged-in user for access control
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
 	ctx := c.Request.Context()
 
 	// Call service layer to get memory configuration (with access control)
-	result, err := h.memoryService.GetMemoryConfig(ctx, user.ID, memoryID)
+	result, err := h.memoryService.GetMemoryConfig(ctx, memoryID)
 	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		errMsg := err.Error()
 		// Check if it's a "not found" error
 		if strings.Contains(errMsg, "not found") {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
+			common.RespondError(c, common.CodeNotFound, errMsg)
 			return
 		}
 
 		// Other errors return server error
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, errMsg)
+		common.RespondError(c, common.CodeServerError, errMsg)
 		return
 	}
 
 	// Return success response
-	common.SuccessWithData(c, result, "success")
+	common.RespondSuccess(c, result, "success")
+}
+
+// GetMemoryConsolidation handles GET /api/v1/memories/:memory_id/consolidation.
+//
+// It reports the observation consolidation state: whether a pass is pending or
+// running, when the last successful pass finished, and the last error when one
+// failed. The durable retry lives in the memory task; this endpoint only reads.
+func (h *MemoryHandler) GetMemoryConsolidation(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	result, err := h.memoryService.GetConsolidation(c.Request.Context(), memoryID)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, result, "success")
+}
+
+// TriggerMemoryConsolidation handles POST /api/v1/memories/:memory_id/consolidate.
+//
+// It queues one consolidation pass. Extraction queues the same pass after it
+// stores rows, so this is the manual entry point used when a pass failed or when
+// an operator wants the current rows folded immediately.
+func (h *MemoryHandler) TriggerMemoryConsolidation(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	result, err := h.memoryService.RequestConsolidation(c.Request.Context(), memoryID)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, result, "success")
+}
+
+// ResetMemoryConsolidation handles POST /api/v1/memories/:memory_id/consolidation/reset.
+//
+// It clears the consolidation failure mark from the memory's rows and queues a
+// pass. Without it a row a pass could not merge is skipped forever, so the UI's
+// "retry failed rows" button needs this entry point rather than a plain
+// consolidate trigger.
+func (h *MemoryHandler) ResetMemoryConsolidation(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	result, err := h.memoryService.ResetConsolidation(c.Request.Context(), memoryID)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
+		return
+	}
+	common.RespondSuccess(c, result, "success")
 }
 
 // GetMemoryMessages handles GET request for getting Memory messages
@@ -432,61 +507,44 @@ func (h *MemoryHandler) GetMemoryConfig(c *gin.Context) {
 //   - agent_id (optional): Agent ID filter, supports comma-separated multiple
 //   - keywords (optional): Keyword search
 //   - page (optional): Page number, default 1
-//   - page_size (optional): Items per page, default 50
+//   - page_size (optional): Items per page, default 30
 //
 // Response Format:
 //   - code: Status code
-//   - message: true
+//   - message: "success"
 //   - data.messages: Array of message objects
 //   - data.storage_type: Storage type
 func (h *MemoryHandler) GetMemoryMessages(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	userID := strings.TrimSpace(user.ID)
-	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
-		return
-	}
 
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
 	}
 
 	agentIDs := splitQueryValues(c, "agent_id")
 
 	keywords := strings.TrimSpace(c.DefaultQuery("keywords", ""))
-	page, err := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if err != nil || page <= 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page must be a positive integer")
-		return
-	}
-	pageSize, err := strconv.Atoi(c.DefaultQuery("page_size", "50"))
-	if err != nil || pageSize <= 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be a positive integer")
-		return
-	}
-	if pageSize > 100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "page_size must be less than or equal to 100")
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
-	data, err := h.memoryService.GetMemoryMessages(c.Request.Context(), userID, memoryID, agentIDs, keywords, page, pageSize)
+	data, err := h.memoryService.GetMemoryMessages(c.Request.Context(), memoryID, agentIDs, keywords, page, pageSize)
 	if err != nil {
-		if isMemoryServiceNotFound(err) {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
+		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error")
+		if isMemoryServiceNotFound(err) {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, data, true)
+	common.RespondSuccess(c, data, "success")
 }
 
 type messageMemoryIDs []string
@@ -512,9 +570,25 @@ type AddMessageRequest struct {
 	MemoryIDs     messageMemoryIDs `json:"memory_id" binding:"required"`
 	AgentID       string           `json:"agent_id" binding:"required"`
 	SessionID     string           `json:"session_id" binding:"required"`
-	UserInput     string           `json:"user_input" binding:"required"`
-	AgentResponse string           `json:"agent_response" binding:"required"`
+	UserInput     string           `json:"user_input"`
+	AgentResponse string           `json:"agent_response"`
 	UserID        string           `json:"user_id"`
+	// ConversationAt is when the turn happened (RFC 3339 or "2006-01-02
+	// 15:04:05"). Omit it for a live turn; supply it when importing history so
+	// extraction anchors relative dates to the conversation, not to now.
+	ConversationAt string `json:"conversation_at"`
+	// Messages submits a whole session in one call. Each turn keeps its own
+	// timestamp, and extraction sees the turns together, which is how hindsight's
+	// retain batch reads a conversation. When set, the single-turn fields above
+	// are ignored.
+	Messages []AddMessageTurnRequest `json:"messages"`
+}
+
+// AddMessageTurnRequest is one exchange inside a batched session submission.
+type AddMessageTurnRequest struct {
+	UserInput      string `json:"user_input"`
+	AgentResponse  string `json:"agent_response"`
+	ConversationAt string `json:"conversation_at"`
 }
 
 // AddMessage handles POST request for adding messages
@@ -533,26 +607,32 @@ type AddMessageRequest struct {
 //   - agent_response (required): Agent response
 //   - user_id (optional): User ID
 func (h *MemoryHandler) AddMessage(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "request_memory_message_add")
+	defer common.FinishOperationLog(c)
 
-	currentUserID := strings.TrimSpace(user.ID)
-	if currentUserID == "" {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "user_id is required")
-		return
-	}
+	currentUserID := strings.TrimSpace(permission.UserIDFromContext(c.Request.Context()))
 
 	var reqBody AddMessageRequest
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "body arguments is required")
+		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
 		return
 	}
 	if len(reqBody.MemoryIDs) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_id is required")
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
+	}
+
+	var memoryIDs []string
+	for _, value := range reqBody.MemoryIDs {
+		for id := range strings.SplitSeq(value, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				memoryIDs = append(memoryIDs, id)
+			}
+		}
+	}
+	common.SetOperationResource(c, "memory_ids", memoryIDs)
+	if len(memoryIDs) == 1 {
+		common.SetOperationResource(c, "memory_id", memoryIDs[0])
 	}
 
 	effectiveUserID := currentUserID
@@ -560,28 +640,64 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		if authViaAPIToken, ok := v.(bool); authViaAPIToken && ok {
 			effectiveUserID = strings.TrimSpace(reqBody.UserID)
 			if effectiveUserID == "" {
-				common.ResponseWithCodeData(c, common.CodeArgumentError, nil,
-					"user_id is required")
+				common.RespondError(c, common.CodeArgumentError, "user_id is required")
 				return
 			}
 		}
 	}
 
-	msg := service.MemoryMessage{
-		UserID:        effectiveUserID,
-		AgentID:       reqBody.AgentID,
-		SessionID:     reqBody.SessionID,
-		UserInput:     reqBody.UserInput,
-		AgentResponse: reqBody.AgentResponse,
+	turns := make([]service.MemoryTurn, 0, len(reqBody.Messages))
+	for index, turn := range reqBody.Messages {
+		turnAt, originalTurnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
+		if err != nil {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d]: %s", index, err.Error()))
+			return
+		}
+		if strings.TrimSpace(turn.UserInput) == "" && strings.TrimSpace(turn.AgentResponse) == "" {
+			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d] is empty", index))
+			return
+		}
+		turns = append(turns, service.MemoryTurn{
+			UserInput:              turn.UserInput,
+			AgentResponse:          turn.AgentResponse,
+			CreatedAt:              turnAt,
+			OriginalConversationAt: originalTurnAt,
+		})
 	}
-
-	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), currentUserID, []string(reqBody.MemoryIDs), msg)
-	if err != nil || !ok {
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Some messages failed to add. Detail:"+message)
+	if len(turns) == 0 && (strings.TrimSpace(reqBody.UserInput) == "" || strings.TrimSpace(reqBody.AgentResponse) == "") {
+		common.RespondError(c, common.CodeArgumentError, "user_input and agent_response are required")
 		return
 	}
 
-	common.SuccessNoData(c, message)
+	conversationAt, originalConversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+
+	msg := service.MemoryMessage{
+		UserID:                 effectiveUserID,
+		AgentID:                reqBody.AgentID,
+		SessionID:              reqBody.SessionID,
+		UserInput:              reqBody.UserInput,
+		AgentResponse:          reqBody.AgentResponse,
+		CreatedAt:              conversationAt,
+		OriginalConversationAt: originalConversationAt,
+		Turns:                  turns,
+	}
+
+	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
+	var limitErr *service.MemoryIngestLimitError
+	if errors.As(err, &limitErr) {
+		common.RespondError(c, common.CodeArgumentError, limitErr.Error())
+		return
+	}
+	if err != nil || !ok {
+		common.RespondError(c, common.CodeServerError, "Some messages failed to add. Detail:"+message)
+		return
+	}
+
+	common.RespondSuccess(c, nil, message)
 }
 
 // ForgetMessage handles DELETE request for forgetting messages.
@@ -595,30 +711,33 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 //   - memory_id: Memory ID
 //   - message_id: Message ID (integer)
 func (h *MemoryHandler) ForgetMessage(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
+	common.StartOperationLog(c, "forget_memory_message")
+	defer common.FinishOperationLog(c)
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, err.Error())
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
-	if err = h.memoryService.ForgetMessage(c.Request.Context(), user.ID, memoryID, messageID); err != nil {
+	common.SetOperationResource(c, "memory_id", memoryID)
+	common.SetOperationResource(c, "message_id", messageID)
+
+	if err = h.memoryService.ForgetMessage(c.Request.Context(), memoryID, messageID); err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
 		errMsg := err.Error()
 		if isMemoryServiceNotFound(err) {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, errMsg)
+			common.RespondError(c, common.CodeNotFound, errMsg)
 			return
 		}
 
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error:"+errMsg)
+		common.RespondError(c, common.CodeServerError, "Internal server error:"+errMsg)
 		return
 	}
 
-	common.SuccessNoData(c, true)
+	common.RespondSuccess(c, nil, "success")
 }
 
 func isMemoryServiceNotFound(err error) bool {
@@ -664,47 +783,44 @@ func parseMemoryMessagePath(memoryMessage string) (string, int64, error) {
 // Request Parameters (JSON Body):
 //   - status (required): Message status, boolean
 func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	userID := strings.TrimSpace(user.ID)
-	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
-		return
-	}
+	common.StartOperationLog(c, "update_memory_message_status")
+	defer common.FinishOperationLog(c)
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		common.ErrorWithCode(c, common.CodeArgumentError, err.Error())
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
+	common.SetOperationResource(c, "memory_id", memoryID)
+	common.SetOperationResource(c, "message_id", messageID)
+
 	var req map[string]interface{}
 	if err = json.NewDecoder(c.Request.Body).Decode(&req); err != nil {
-		common.ResponseWithHttpCodeData(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}
 
 	status, ok := req["status"].(bool)
 	if !ok {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "Status must be a boolean.")
+		common.RespondError(c, common.CodeArgumentError, "Status must be a boolean.")
 		return
 	}
 
-	ok, err = h.memoryService.UpdateMessageStatus(c.Request.Context(), userID, memoryID, messageID, status)
+	ok, err = h.memoryService.UpdateMessageStatus(c.Request.Context(), memoryID, messageID, status)
 	if err != nil || !ok {
-		if isMemoryServiceNotFound(err) {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
+		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, "Internal server error:"+err.Error())
+		if isMemoryServiceNotFound(err) {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, "Internal server error:"+err.Error())
 		return
 	}
 
-	common.SuccessNoData(c, true)
+	common.RespondSuccess(c, nil, "success")
 }
 
 // GetMessageContent handles GET request for getting message content
@@ -720,35 +836,27 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 //
 
 func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	userID := strings.TrimSpace(user.ID)
-	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
-		return
-	}
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {
-		common.ErrorWithCode(c, common.CodeArgumentError, err.Error())
+		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
-	data, err := h.memoryService.GetMessageContent(c.Request.Context(), userID, memoryID, messageID)
+	data, err := h.memoryService.GetMessageContent(c.Request.Context(), memoryID, messageID)
 	if err != nil {
-		if _, ok := err.(*service.ResourceNotFoundError); ok {
-			common.ResponseWithCodeData(c, common.CodeNotFound, nil, err.Error())
+		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		common.ResponseWithCodeData(c, common.CodeServerError, nil, err.Error())
+		if _, ok := err.(*service.ResourceNotFoundError); ok {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, data, true)
+	common.RespondSuccess(c, data, "success")
 }
 
 // SearchMessage handles GET request for searching messages
@@ -769,27 +877,17 @@ func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
 //   - session_id (optional): Session ID filter
 //   - user_id (optional): User ID filter
 func (h *MemoryHandler) SearchMessage(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	userID := strings.TrimSpace(user.ID)
-	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
-		return
-	}
 
 	memoryIDs := splitQueryValues(c, "memory_id")
 
 	query := c.Query("query")
 
-	similarityThreshold, _ := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
-	keywordsSimilarityWeight, _ := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
-	topN, _ := strconv.Atoi(c.DefaultQuery("top_n", "5"))
-	if topN <= 0 || topN > 100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "top_n must be between 1 and 100")
+	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	if !ok {
+		return
+	}
+	topN, ok := parseMemoryPageLimit(c, "top_n", 5)
+	if !ok {
 		return
 	}
 
@@ -802,21 +900,87 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 		"session_id": sessionID,
 		"user_id":    c.DefaultQuery("user_id", ""),
 	}
+	// message_type narrows the shared message index to one or more fact types
+	// (semantic/episodic/procedural) or raw conversations.
+	if messageTypes := splitQueryValues(c, "message_type"); len(messageTypes) > 0 {
+		filterDict["message_type"] = messageTypes
+	}
 
 	params := map[string]interface{}{
 		"query":                      query,
 		"similarity_threshold":       similarityThreshold,
 		"keywords_similarity_weight": keywordsSimilarityWeight,
 		"top_n":                      topN,
+		"offset":                     c.DefaultQuery("offset", "0"),
+	}
+	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to"} {
+		if value := strings.TrimSpace(c.Query(key)); value != "" {
+			params[key] = value
+		}
 	}
 
-	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), userID, filterDict, params)
+	res, code, err := h.memoryService.SearchMessage(c.Request.Context(), filterDict, params)
 	if err != nil {
-		common.ErrorWithCode(c, code, err.Error())
+		common.RespondError(c, code, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, res, true)
+	common.RespondSuccessList(c, res, "success")
+}
+
+// AnswerMemory handles POST /api/v1/memories/:memory_id/answer.
+//
+// It answers one question from one memory: the same four-arm recall a fact
+// search runs, the memory's reranker, a token budget, and one chat completion
+// grounded on the recalled rows. The rows travel back in `based_on`, so a caller
+// can show what the answer rested on, and `context_truncated` distinguishes "the
+// memory does not record it" from "the budget left it out".
+//
+// Request Body (JSON):
+//   - question (required): the question to answer
+//   - top_n (optional): rows considered, default 8, max 100
+//   - max_tokens (optional): context token budget, default 4096, minimum positive value 8
+//   - raw_agent_chars (optional): maximum characters per raw reply, default 500, 0 disables compression
+//   - include_source_snippets (optional): include source excerpts for recalled facts
+//   - agent_id, session_id, user_id (optional): scope the recalled rows
+//   - as_of, valid_at_from, valid_at_to (optional): filter rows by their validity
+//   - types (optional): restrict recall to the listed message types
+//   - query_date (optional): anchor for relative dates instead of today
+//   - llm_id (optional): answer with this chat model instead of the memory's
+//   - arms (optional): restrict recall, e.g. "semantic,bm25,graph,temporal"
+func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
+	memoryID := strings.TrimSpace(c.Param("memory_id"))
+	if memoryID == "" {
+		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	var reqBody struct {
+		service.AnswerMemoryRequest
+		RawAgentChars optionalMemoryRawAgentChars `json:"raw_agent_chars"`
+	}
+	if err := c.ShouldBindJSON(&reqBody); err != nil {
+		if errors.Is(err, errInvalidRawAgentChars) {
+			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
+			return
+		}
+		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
+		return
+	}
+	reqBody.AnswerMemoryRequest.RawAgentChars = reqBody.RawAgentChars.value
+	reqBody.FactTraceID = c.GetHeader(memoryFactTraceHeader)
+	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody.AnswerMemoryRequest)
+	if err != nil {
+		if respondPermissionErrorIf(c, err, true) {
+			return
+		}
+		if isMemoryServiceNotFound(err) {
+			common.RespondError(c, common.CodeNotFound, err.Error())
+			return
+		}
+		respondCodedError(c, err)
+		return
+	}
+	common.RespondSuccess(c, result, "success")
 }
 
 // GetMessages handles GET request for getting message list
@@ -832,39 +996,27 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 //   - session_id (optional): Session ID filter
 //   - limit (optional): Number of results to return, default 10
 func (h *MemoryHandler) GetMessages(c *gin.Context) {
-	user, errorCode, errorMessage := GetUser(c)
-	if errorCode != common.CodeSuccess {
-		common.ErrorWithCode(c, errorCode, errorMessage)
-		return
-	}
-
-	userID := strings.TrimSpace(user.ID)
-	if userID == "" {
-		common.ResponseWithCodeData(c, common.CodeAuthenticationError, nil, "user id is required")
-		return
-	}
 
 	memoryIDs := splitQueryValues(c, "memory_id")
 
 	agentID := c.DefaultQuery("agent_id", "")
 	sessionID := c.DefaultQuery("session_id", "")
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	if limit <= 0 || limit > 100 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "limit must be between 1 and 100")
+	limit, ok := parseMemoryPageLimit(c, "limit", 10)
+	if !ok {
 		return
 	}
 	if len(memoryIDs) == 0 {
-		common.ResponseWithCodeData(c, common.CodeArgumentError, nil, "memory_ids is required.")
+		common.RespondError(c, common.CodeArgumentError, "memory_ids is required.")
 		return
 	}
 
-	data, code, err := h.memoryService.GetMessages(c.Request.Context(), memoryIDs, userID, agentID, sessionID, limit)
+	data, code, err := h.memoryService.GetMessages(c.Request.Context(), memoryIDs, agentID, sessionID, limit)
 	if err != nil {
-		common.ErrorWithCode(c, code, err.Error())
+		common.RespondError(c, code, err.Error())
 		return
 	}
 
-	common.SuccessWithData(c, data, true)
+	common.RespondSuccessList(c, data, "success")
 }
 
 // isArgumentError determines if an error message is an argument error
@@ -880,7 +1032,6 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 //   - bool: true if it's an argument error, false otherwise
 func isArgumentError(msg string) bool {
 	// Define list of argument error prefixes
-	// Matches Python ArgumentException error messages
 	argumentErrorPrefixes := []string{
 		"memory name cannot be empty",  // Python: "Memory name cannot be empty or whitespace."
 		"name cannot be empty",         // ValidateName trimmed-empty case

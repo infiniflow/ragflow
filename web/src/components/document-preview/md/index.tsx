@@ -20,7 +20,8 @@ import { MarkdownRemarkPluginsLite } from '@/constants/markdown-remark-plugins';
 import { cn } from '@/lib/utils';
 import FileError from '@/pages/document-viewer/file-error';
 import request from '@/utils/request';
-import React, { useEffect, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 
 interface MdProps {
@@ -29,22 +30,77 @@ interface MdProps {
   url: string;
 }
 
-export const Md: React.FC<MdProps> = ({ url, className }) => {
+// A single very large markdown tree renders thousands of DOM nodes at once
+// and can crash the tab (same failure mode as large PDFs). Above this size
+// the document is split into top-level blocks and only the visible window is
+// mounted, the way the chunk list virtualizes its cards.
+const VIRTUALIZE_CHAR_THRESHOLD = 200_000;
+const VIRTUALIZE_BLOCK_THRESHOLD = 80;
+
+const LIST_LINE_RE = /^\s*(?:[-*+]|\d+[.)])\s/;
+const CODE_FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/;
+
+// Split at blank lines that terminate a top-level block. Blanks inside fenced
+// code, loose lists, and lazy-continued paragraphs are kept so each fragment
+// parses exactly like the corresponding region of the original document.
+export function splitMarkdownBlocks(text: string): string[] {
+  const lines = text.split('\n');
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenceChar = '';
+
+  const flush = () => {
+    if (current.length) {
+      blocks.push(current.join('\n'));
+      current = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = line.match(CODE_FENCE_RE);
+    if (fence) {
+      if (!fenceChar) {
+        fenceChar = fence[1][0];
+      } else if (line.trim().startsWith(fenceChar.repeat(3))) {
+        fenceChar = '';
+      }
+    }
+    if (!fenceChar && line.trim() === '') {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() === '') j++;
+      const next = lines[j];
+      const listBlock = current.length > 0 && LIST_LINE_RE.test(current[0]);
+      const continuesList =
+        listBlock &&
+        next !== undefined &&
+        (LIST_LINE_RE.test(next) || /^\s{2,}\S/.test(next));
+      if (!continuesList) {
+        flush();
+        continue;
+      }
+    }
+    current.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+const PROSE_CLASSES =
+  "prose max-w-none dark:prose-invert prose-headings:text-text-primary prose-p:text-text-primary prose-strong:text-text-primary prose-li:text-text-primary prose-blockquote:text-text-secondary prose-blockquote:border-border-secondary prose-a:text-accent-primary prose-a:no-underline hover:prose-a:underline prose-code:bg-bg-elevated prose-code:rounded prose-code:px-1.5 prose-code:py-0.5 prose-code:before:content-[''] prose-code:after:content-[''] prose-pre:bg-bg-elevated prose-th:bg-bg-elevated prose-th:text-text-primary prose-td:text-text-primary prose-hr:border-border-secondary";
+
+const MdContent: React.FC<MdProps> = ({ url, className }) => {
   const [content, setContent] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(url));
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!url) {
-      setContent('');
-      setError(null);
-      setLoading(false);
       return;
     }
 
     let cancelled = false;
-    setError(null);
-    setLoading(true);
 
     const fetchMarkdown = async () => {
       try {
@@ -80,10 +136,24 @@ export const Md: React.FC<MdProps> = ({ url, className }) => {
     };
   }, [url]);
 
+  const blocks = useMemo(() => {
+    if (content.length < VIRTUALIZE_CHAR_THRESHOLD) return null;
+    const parts = splitMarkdownBlocks(content);
+    return parts.length > VIRTUALIZE_BLOCK_THRESHOLD ? parts : null;
+  }, [content]);
+
+  const virtualizer = useVirtualizer({
+    count: blocks?.length ?? 0,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 80,
+    overscan: 6,
+  });
+
   if (error) return <FileError>{error}</FileError>;
 
   return (
     <div
+      ref={scrollRef}
       style={{ padding: 4, overflow: 'scroll' }}
       className={cn(
         className,
@@ -95,8 +165,33 @@ export const Md: React.FC<MdProps> = ({ url, className }) => {
           <Spin />
         </div>
       )}
-      {!loading && (
-        <article className="prose max-w-none dark:prose-invert prose-headings:text-text-primary prose-p:text-text-primary prose-strong:text-text-primary prose-li:text-text-primary prose-blockquote:text-text-secondary prose-blockquote:border-border-secondary prose-a:text-accent-primary prose-a:no-underline hover:prose-a:underline prose-code:text-text-primary prose-code:bg-bg-elevated prose-code:rounded prose-code:px-1.5 prose-code:py-0.5 prose-code:before:content-[''] prose-code:after:content-[''] prose-pre:bg-bg-elevated prose-th:bg-bg-elevated prose-th:text-text-primary prose-td:text-text-primary prose-hr:border-border-secondary">
+      {!loading && blocks && (
+        <article
+          className={PROSE_CLASSES}
+          style={{ position: 'relative', height: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map((virtualItem) => (
+            <div
+              key={virtualItem.key}
+              data-index={virtualItem.index}
+              ref={virtualizer.measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${virtualItem.start}px)`,
+              }}
+            >
+              <ReactMarkdown remarkPlugins={MarkdownRemarkPluginsLite}>
+                {blocks[virtualItem.index]}
+              </ReactMarkdown>
+            </div>
+          ))}
+        </article>
+      )}
+      {!loading && !blocks && (
+        <article className={PROSE_CLASSES}>
           <ReactMarkdown remarkPlugins={MarkdownRemarkPluginsLite}>
             {content}
           </ReactMarkdown>
@@ -106,4 +201,14 @@ export const Md: React.FC<MdProps> = ({ url, className }) => {
   );
 };
 
+export const Md: React.FC<MdProps> = (props) => (
+  <MdContent key={props.url} {...props} />
+);
+
 export default Md;
+
+// --- enterprise overlay note ---
+// Upstream-file edits in this OSS-synced file: block-level virtualization
+// (splitMarkdownBlocks + react-virtual) so large .md previews render a window
+// of blocks instead of the whole tree and crash the tab. Re-apply on upstream
+// re-sync if dropped.

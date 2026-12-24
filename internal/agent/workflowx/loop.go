@@ -19,10 +19,8 @@
 // set of helpers that build on eino's public API to add features the
 // core package does not expose directly.
 //
-// Currently the package exposes one helper, AddLoopNode, which models
-// "repeatedly execute a nested workflow until a condition is met" as
-// a normal workflow node. See the .claude/plans/eino-workflow-loop.md
-// plan for the design rationale.
+// AddLoopNode models "repeatedly execute a nested workflow until a condition
+// is met" as a normal workflow node.
 //
 // # Foundation for the canvas Loop component
 //
@@ -37,18 +35,17 @@
 //  3. translate the DSL's loop_termination_condition list into a
 //     LoopCondition[map[string]any] closure that reads the same state
 //     slots via state.GetVar on every iteration; and
-//  4. call AddLoopNode here to install a single eino node in place
-//     of what would otherwise be a Python-era Loop + LoopItem pair.
+//  4. call AddLoopNode here to install a single eino node representing
+//     the loop body and termination condition.
 //
-// The condition operators (string / bool / number / dict / list / nil)
-// and the AND/OR combiner implemented by translateLoopCondition are
-// the same set that agent/component/loopitem.py:48-122 expresses in
-// Python. The DSL's `loop_variables` initial value semantics
-// (constant / variable / zero-init-by-type) match
-// agent/component/loop.py:60-77.
+// translateLoopCondition implements the full condition operator set
+// (string / bool / number / dict / list / nil) with AND/OR combination,
+// and `loop_variables` supports constant, variable, and zero-init-by-type
+// initial values.
 package workflowx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,8 +60,7 @@ import (
 )
 
 // LoopStreamMode controls how the loop node surfaces iteration streams
-// to its downstream consumers. The first release supports two modes;
-// see the plan §"Stream support" section for the rationale.
+// to its downstream consumers.
 type LoopStreamMode string
 
 const (
@@ -150,6 +146,8 @@ type loopOptions struct {
 	enableSubCheckpoint bool
 	onStart             func(context.Context, any)
 	onFinish            func(context.Context, error)
+	snapshotState       func(context.Context) ([]byte, error)
+	restoreState        func(context.Context, []byte) error
 }
 
 // WithLoopMaxIterations caps the loop at n iterations. The cap is checked
@@ -183,6 +181,15 @@ func WithLoopLifecycleHooks(onStart func(context.Context, any), onFinish func(co
 	return func(o *loopOptions) {
 		o.onStart = onStart
 		o.onFinish = onFinish
+	}
+}
+
+// WithLoopStatePersistence preserves caller-owned state across an interrupted
+// loop execution.
+func WithLoopStatePersistence(snapshot func(context.Context) ([]byte, error), restore func(context.Context, []byte) error) LoopOption {
+	return func(o *loopOptions) {
+		o.snapshotState = snapshot
+		o.restoreState = restore
 	}
 }
 
@@ -273,7 +280,7 @@ func getLoopOptions(opts []LoopOption) *loopOptions {
 // The struct intentionally avoids a generic field for the input
 // value: storing CurrentInput as []byte (the JSON encoding produced
 // by the loop itself) sidesteps the need for callers to register
-// generic types with the schema package — see plan §"Type shape".
+// generic types with the schema package.
 type loopInterruptState struct {
 	Iteration       int               `json:"iteration"`
 	CurrentInput    []byte            `json:"current_input"`
@@ -281,6 +288,7 @@ type loopInterruptState struct {
 	SubCheckpointID string            `json:"sub_checkpoint_id"`
 	SubCheckpoints  map[string][]byte `json:"sub_checkpoints,omitempty"`
 	ReplayChunks    [][]byte          `json:"replay_chunks,omitempty"`
+	RuntimeState    []byte            `json:"runtime_state,omitempty"`
 }
 
 // AddLoopNode appends a loop node to the outer workflow `wf`. The
@@ -373,6 +381,7 @@ type loopSnapshot struct {
 	subCheckID     string
 	subCheckpoints map[string][]byte
 	replayChunks   [][]byte
+	runtimeState   []byte
 }
 
 // loadLoopSnapshot reads the loop state from the context if the
@@ -407,6 +416,7 @@ func loadLoopSnapshot[T any](ctx context.Context, defaultMode LoopStreamMode) (l
 		subCheckID:     st.SubCheckpointID,
 		subCheckpoints: cloneCheckpointMap(st.SubCheckpoints),
 		replayChunks:   cloneByteSlices(st.ReplayChunks),
+		runtimeState:   append([]byte(nil), st.RuntimeState...),
 	}, nil
 }
 
@@ -419,17 +429,41 @@ func encodeState(s loopSnapshot) ([]byte, error) {
 		SubCheckpointID: s.subCheckID,
 		SubCheckpoints:  cloneCheckpointMap(s.subCheckpoints),
 		ReplayChunks:    cloneByteSlices(s.replayChunks),
+		RuntimeState:    append([]byte(nil), s.runtimeState...),
 	})
 }
 
-// runLoopInvoke executes the loop on the invoke path. It is the
-// body of the loop lambda's Invoke handler. See the package doc and
-// plan §"Invoke path" for the documented state machine.
+func encodeInterruptState(ctx context.Context, options *loopOptions, snap loopSnapshot) ([]byte, error) {
+	if options.snapshotState != nil {
+		state, err := options.snapshotState(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("workflowx: snapshot loop state: %w", err)
+		}
+		snap.runtimeState = state
+	}
+	return encodeState(snap)
+}
+
+func restoreInterruptState(ctx context.Context, options *loopOptions, snap loopSnapshot) error {
+	if len(snap.runtimeState) == 0 || options.restoreState == nil {
+		return nil
+	}
+	if err := options.restoreState(ctx, snap.runtimeState); err != nil {
+		return fmt.Errorf("%w: restore runtime state: %w", ErrLoopResumeStateInvalid, err)
+	}
+	return nil
+}
+
+// runLoopInvoke executes the loop on the invoke path as the body of the loop
+// lambda's Invoke handler.
 func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runnable[T, T], input T, shouldQuit LoopCondition[T], options *loopOptions) (T, error) {
 	var zero T
 
 	snap, err := loadLoopSnapshot[T](ctx, options.streamMode)
 	if err != nil {
+		return zero, err
+	}
+	if err := restoreInterruptState(ctx, options, snap); err != nil {
 		return zero, err
 	}
 
@@ -475,7 +509,7 @@ func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runna
 				// resume via the standard eino
 				// ResumeWithData / BatchResumeWithData
 				// primitives.
-				state, mErr := encodeState(loopSnapshot{
+				state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
 					startIteration: iteration,
 					current:        currentJSON,
 					streamMode:     snap.streamMode,
@@ -542,8 +576,7 @@ func runLoopInvoke[T any](ctx context.Context, nodeKey string, sub compose.Runna
 // and the per-iteration sub-checkpoint ID so a resume can re-emit
 // from the interrupted iteration.
 //
-// Resume semantics are mode-specific (per plan §"Checkpoint /
-// Resume Design"):
+// Resume semantics are mode-specific:
 //
 //   - FinalOnly: only the in-flight final iteration's stream may be
 //     re-emitted. Earlier iterations' streams were never exposed to
@@ -562,6 +595,9 @@ func runLoopStream[T any](
 
 	snap, err := loadLoopSnapshot[T](ctx, options.streamMode)
 	if err != nil {
+		return nil, err
+	}
+	if err := restoreInterruptState(ctx, options, snap); err != nil {
 		return nil, err
 	}
 
@@ -626,7 +662,7 @@ func runLoopStream[T any](
 			reader, serr := sub.Stream(subCtx, current, withSubCheckpoint(options.runOpts, subCheckID, options.enableSubCheckpoint)...)
 			if serr != nil {
 				if isInterruptError(serr) {
-					state, mErr := encodeState(loopSnapshot{
+					state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
 						startIteration: iteration,
 						current:        currentJSON,
 						streamMode:     streamMode,
@@ -653,7 +689,7 @@ func runLoopStream[T any](
 			collected, cerr := readAllStream(reader)
 			if cerr != nil {
 				if isInterruptError(cerr) {
-					state, mErr := encodeState(loopSnapshot{
+					state, mErr := encodeInterruptState(ctx, options, loopSnapshot{
 						startIteration: iteration,
 						current:        currentJSON,
 						streamMode:     streamMode,
@@ -964,9 +1000,11 @@ func cloneCheckpointMap(src map[string][]byte) map[string][]byte {
 	}
 	dst := make(map[string][]byte, len(src))
 	for k, v := range src {
-		buf := make([]byte, len(v))
-		copy(buf, v)
-		dst[k] = buf
+		cloned := bytes.Clone(v)
+		if cloned == nil {
+			cloned = []byte{}
+		}
+		dst[k] = cloned
 	}
 	return dst
 }
@@ -977,9 +1015,7 @@ func cloneByteSlices(src [][]byte) [][]byte {
 	}
 	dst := make([][]byte, len(src))
 	for i, v := range src {
-		buf := make([]byte, len(v))
-		copy(buf, v)
-		dst[i] = buf
+		dst[i] = bytes.Clone(v)
 	}
 	return dst
 }

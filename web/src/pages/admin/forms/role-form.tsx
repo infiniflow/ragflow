@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useCallback, useId, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 import { listResources } from '@/services/admin-service';
 import { PERMISSION_TYPES, formMergeDefaultValues } from '../utils';
+import rolePermissions from '@/ee/pages/admin/roles/role-permissions';
 
 export interface CreateRoleFormData {
   name: string;
@@ -101,52 +118,54 @@ export const CreateRoleForm = ({
           <Label>{t('admin.resources')}</Label>
 
           <Tabs defaultValue={resourceTypes?.[0]} className="w-full mt-2">
-            <TabsList className="p-0 mb-2 gap-4 bg-transparent justify-start">
+            <TabsList>
               {resourceTypes?.map((resourceType) => (
-                <TabsTrigger
-                  key={resourceType}
-                  value={resourceType}
-                  className="text-text-secondary border-0.5 border-border-button data-[state=active]:bg-bg-card"
-                >
+                <TabsTrigger key={resourceType} value={resourceType}>
                   {t(`admin.resourceType.${resourceType.toLowerCase()}`)}
                 </TabsTrigger>
               ))}
             </TabsList>
 
-            {resourceTypes?.map((resourceType) => (
-              <TabsContent
-                key={resourceType}
-                value={resourceType}
-                className="space-y-4"
-              >
-                <Card className="border-0 bg-bg-card !shadow-none">
-                  <CardContent className="p-6">
-                    <div className="grid grid-cols-4 gap-4">
-                      {PERMISSION_TYPES.map((permissionType) => (
-                        <FormField
-                          key={permissionType}
-                          name={`permissions.${resourceType}.${permissionType}`}
-                          render={({ field }) => (
-                            <FormItem className="space-y-0 inline-flex items-center gap-2">
-                              <FormLabel>
-                                {t(`admin.permissionType.${permissionType}`)}
-                              </FormLabel>
-                              <FormControl>
-                                <Switch
-                                  {...field}
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-              </TabsContent>
-            ))}
+            {resourceTypes?.map((resourceType) => {
+              const permissionTypes =
+                rolePermissions.getRolePermissionTypes?.(resourceType) ??
+                PERMISSION_TYPES;
+
+              return (
+                <TabsContent
+                  key={resourceType}
+                  value={resourceType}
+                  className="space-y-4"
+                >
+                  <Card className="border-0 bg-bg-card !shadow-none">
+                    <CardContent className="p-6">
+                      <div className="grid grid-cols-4 gap-4">
+                        {permissionTypes.map((permissionType) => (
+                          <FormField
+                            key={permissionType}
+                            name={`permissions.${resourceType}.${permissionType}`}
+                            render={({ field }) => (
+                              <FormItem className="space-y-0 inline-flex items-center gap-2">
+                                <FormLabel>
+                                  {t(`admin.permissionType.${permissionType}`)}
+                                </FormLabel>
+                                <FormControl>
+                                  <Switch
+                                    {...field}
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                              </FormItem>
+                            )}
+                          />
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                </TabsContent>
+              );
+            })}
           </Tabs>
         </div>
       </form>

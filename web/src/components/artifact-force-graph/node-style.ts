@@ -22,6 +22,16 @@ export const ConceptNodeColor = '#4CACFF';
 export const MinNodeRadius = 4;
 export const MaxNodeRadius = 14;
 
+/**
+ * `nodeRelSize` of ForceGraph2D: it draws a node as a circle whose radius is
+ * `sqrt(nodeVal) * nodeRelSize`, not `nodeVal` itself.
+ */
+export const NodeRelSize = 1;
+
+export const NodeLabelFontSize = 2;
+/** Space between the node circle and its label, in graph coordinates. */
+export const NodeLabelGap = 1;
+
 export const DefaultLinkWidth = 1;
 export const HighlightLinkWidth = 2;
 
@@ -32,6 +42,10 @@ export const getNodeColor = (node: IArtifactGraphEntity): string => {
   if (node.type === 'concept') return ConceptNodeColor;
   return EntityNodeColor;
 };
+
+/** Radius of the circle ForceGraph draws for a node, in graph coordinates. */
+export const getDrawnNodeRadius = (radius: number): number =>
+  Math.sqrt(Math.max(0, radius)) * NodeRelSize;
 
 export const getNodeRadius = (
   node: IArtifactGraphEntity,

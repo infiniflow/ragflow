@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -29,10 +45,10 @@ func TestXLSXParser_NormalizesInvalidSheetName(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 
-	html := xlsxTableHTML(res)
+	text := spreadsheetText(res)
 	for _, want := range []string{"Name", "Amount", "Alice", "100"} {
-		if !strings.Contains(html, want) {
-			t.Fatalf("parsed table = %q, want %q", html, want)
+		if !strings.Contains(text, want) {
+			t.Fatalf("parsed rows = %q, want %q", text, want)
 		}
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "Visible:Data") {
@@ -61,23 +77,23 @@ func TestNormalizeXLSXForReadPreservesWorkbookXMLOutsideSheetName(t *testing.T) 
 	}
 }
 
-func TestXLSXParser_NormalizesEmojiSheetNameWithinUTF16Limit(t *testing.T) {
+func TestXLSXParser_NormalizesLongSheetNamesWithinUTF16Limit(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "Name")
 		mustSetCell(t, f, "Sheet1", "A2", "Alice")
 	})
-	data = xlsxWithWorkbookSheetName(t, data, strings.Repeat("😀", 31)+":")
-
 	p, err := NewXLSXParser("")
 	if err != nil {
 		t.Fatalf("NewXLSXParser: %v", err)
 	}
-	res := p.ParseWithResult(t.Context(), "emoji-sheet-name.xlsx", data)
-	if res.Err != nil {
-		t.Fatalf("ParseWithResult: %v", res.Err)
-	}
-	if !strings.Contains(xlsxTableHTML(res), "Alice") {
-		t.Fatalf("parsed table = %q, want Alice", xlsxTableHTML(res))
+	for _, name := range []string{strings.Repeat("😀", 31) + ":", "Financial statements for Alice's team"} {
+		res := p.ParseWithResult(t.Context(), "long-sheet-name.xlsx", xlsxWithWorkbookSheetName(t, data, name))
+		if res.Err != nil {
+			t.Fatalf("ParseWithResult(%q): %v", name, res.Err)
+		}
+		if text := spreadsheetText(res); !strings.Contains(text, "Alice") {
+			t.Fatalf("sheet %q: parsed rows = %q, want Alice", name, text)
+		}
 	}
 }
 
@@ -138,8 +154,8 @@ func TestXLSXParser_WarnsWhenMergedCellsCannotBeRead(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
-	if !strings.Contains(xlsxTableHTML(res), "Alice") {
-		t.Fatalf("parsed table = %q, want sheet data", xlsxTableHTML(res))
+	if !strings.Contains(spreadsheetText(res), "Alice") {
+		t.Fatalf("parsed rows = %q, want sheet data", spreadsheetText(res))
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "merged cells") {
 		t.Fatalf("warnings = %v, want merged-cells warning", res.Warnings)
@@ -161,8 +177,8 @@ func TestXLSXParser_WarnsWhenTableMetadataCannotBeRead(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
-	if !strings.Contains(xlsxTableHTML(res), "Alice") {
-		t.Fatalf("parsed table = %q, want sheet data", xlsxTableHTML(res))
+	if !strings.Contains(spreadsheetText(res), "Alice") {
+		t.Fatalf("parsed rows = %q, want sheet data", spreadsheetText(res))
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "table metadata") {
 		t.Fatalf("warnings = %v, want table-metadata warning", res.Warnings)

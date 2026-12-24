@@ -157,23 +157,27 @@ func (e *Engine) listRoot(ctx stdctx.Context, opts *ListOptions) (*Result, error
 		seen[p.Name()] = true
 	}
 
-	// Add top-level folders from files provider (file_manager)
+	// Add top-level folders from files provider (file_manager). A failure here is
+	// returned instead of dropped: a root listing that silently shows only the
+	// built-in providers looks successful while the file manager's folders are
+	// missing.
 	if fileProvider := e.getFileProvider(); fileProvider != nil {
 		filesResult, err := fileProvider.List(ctx, "", opts)
-		if err == nil {
-			for _, node := range filesResult.Nodes {
-				// Only add folders (directories), not files
-				if node.Type == NodeTypeDirectory {
-					// Skip if already added by a provider
-					if seen[node.Name] {
-						continue
-					}
-					seen[node.Name] = true
-					// Ensure path doesn't have /files/ prefix for display
-					node.Path = strings.TrimPrefix(node.Path, "files/")
-					node.Path = strings.TrimPrefix(node.Path, "/")
-					nodes = append(nodes, node)
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range filesResult.Nodes {
+			// Only add folders (directories), not files
+			if node.Type == NodeTypeDirectory {
+				// Skip if already added by a provider
+				if seen[node.Name] {
+					continue
 				}
+				seen[node.Name] = true
+				// Ensure path doesn't have /files/ prefix for display
+				node.Path = strings.TrimPrefix(node.Path, "files/")
+				node.Path = strings.TrimPrefix(node.Path, "/")
+				nodes = append(nodes, node)
 			}
 		}
 	}

@@ -17,12 +17,21 @@
 import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
+import search1apiLogo from '@/assets/search1api.png';
+import searchapiLogo from '@/assets/searchapi.png';
+import exaLogo from '@/assets/exa.png';
+import gainflowLogo from '@/assets/svg/gainflow.svg';
+import octenLogo from '@/assets/svg/octen.svg';
+import specstreamLogo from '@/assets/svg/specstream.svg';
+import onecliLogo from '@/assets/svg/onecli.svg';
+import tinyfishLogo from '@/assets/svg/tinyfish.svg';
+import anySearchLogo from '@/assets/anysearch.webp';
+import { EnterpriseOperatorIconMap } from '@/ee/components/operator-icon';
 import { cn } from '@/lib/utils';
 import {
   Columns3Cog,
   FileCode,
   FileText,
-  Globe,
   HousePlus,
   Infinity as InfinityIcon,
   LogOut,
@@ -73,10 +82,26 @@ export const SVGIconMap = {
   [Operator.SearXNG]: 'searxng',
   [Operator.KeenableSearch]: 'keenable',
   [Operator.YouComSearch]: 'youcom',
+  [Operator.PerplexitySearch]: 'perplexity',
+  [Operator.SofyaSearch]: 'sofya',
   [Operator.TavilyExtract]: 'tavily',
   [Operator.TavilySearch]: 'tavily',
   [Operator.QueritContents]: 'querit',
   [Operator.QueritSearch]: 'querit',
+  [Operator.Search1APISearch]: 'search1api',
+  [Operator.Search1APICrawl]: 'search1api',
+  [Operator.SearchApiSearch]: 'searchapi',
+  [Operator.TinyFishSearch]: 'tinyfish',
+  [Operator.OctenSearch]: 'octen',
+  [Operator.ExaSearch]: 'exa',
+  [Operator.GainflowSearch]: 'gainflow',
+  [Operator.SpecStreamSearch]: 'specstream',
+  [Operator.SpecStreamExtract]: 'specstream',
+  [Operator.AnySearchSearch]: 'anysearch',
+  [Operator.AnySearchDiscover]: 'anysearch',
+  [Operator.OneCLIRequest]: 'onecli',
+  [Operator.AnySearchExtract]: 'anysearch',
+  [Operator.Datacircle]: 'datacircle',
   [Operator.Wikipedia]: 'wikipedia',
   [Operator.YahooFinance]: 'yahoo-finance',
   [Operator.WenCai]: 'wencai',
@@ -87,15 +112,35 @@ export const LucideIconMap = {
   [Operator.Loop]: InfinityIcon,
   [Operator.ExitLoop]: LogOut,
   [Operator.DocGenerator]: FileText,
-  [Operator.Browser]: Globe,
   [Operator.Compiler]: Columns3Cog,
   [Operator.File]: LucideFile,
   [Operator.Parser]: LucideFilePlay,
   [Operator.Tokenizer]: LucideListPlus,
+  [Operator.GeneralChunker]: LucideBlocks,
   [Operator.TokenChunker]: LucideBlocks,
   [Operator.TitleChunker]: LucideHeading,
   [Operator.Extractor]: LucideFileStack,
 };
+
+function ScoredSwitchMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className={cn('size-5', className)}
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" fill="currentColor" />
+      <path
+        d="M7 12.2 10.3 15.6 17 8.4"
+        fill="none"
+        stroke="var(--bg-base, #fff)"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 const Empty = () => {
   return <div className="hidden"></div>;
@@ -123,7 +168,9 @@ class SvgErrorBoundary extends Component<{
 const OperatorIcon = ({ name, className }: IProps) => {
   const Icon = OperatorIconMap[name as keyof typeof OperatorIconMap];
   const svgIcon = SVGIconMap[name as keyof typeof SVGIconMap];
-  const LucideIcon = LucideIconMap[name as keyof typeof LucideIconMap];
+  const LucideIcon =
+    LucideIconMap[name as keyof typeof LucideIconMap] ??
+    EnterpriseOperatorIconMap[name];
 
   if (name === Operator.QueritContents || name === Operator.QueritSearch) {
     return (
@@ -133,6 +180,107 @@ const OperatorIcon = ({ name, className }: IProps) => {
         className={cn('size-5 object-contain', className)}
       />
     );
+  }
+
+  if (name === Operator.Search1APISearch || name === Operator.Search1APICrawl) {
+    return (
+      <img
+        src={search1apiLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.SearchApiSearch) {
+    return (
+      <img
+        src={searchapiLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.ExaSearch) {
+    return (
+      <img
+        src={exaLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.GainflowSearch) {
+    return (
+      <img
+        src={gainflowLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.OctenSearch) {
+    return (
+      <img
+        src={octenLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.TinyFishSearch) {
+    return (
+      <img
+        src={tinyfishLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (
+    name === Operator.SpecStreamSearch ||
+    name === Operator.SpecStreamExtract
+  ) {
+    return (
+      <img
+        src={specstreamLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (
+    name === Operator.AnySearchSearch ||
+    name === Operator.AnySearchDiscover ||
+    name === Operator.AnySearchExtract
+  ) {
+    return (
+      <img
+        src={anySearchLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.OneCLIRequest) {
+    return (
+      <img
+        src={onecliLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.ScoredSwitch) {
+    return <ScoredSwitchMark className={className} />;
   }
 
   if (name === Operator.Begin) {

@@ -14,8 +14,7 @@
 //  limitations under the License.
 //
 
-// Package runtime implements Cross-cutting helpers that replace Python's `rag/flow/base.py:ProcessBase`
-// wrapper (lines 33-63). Three call-site concerns are extracted into plain
+// Package runtime provides cross-cutting call-site helpers as plain
 // higher-order functions:
 //
 //	(a) timeout enforcement         -> WithTimeout
@@ -27,15 +26,8 @@
 // Both `internal/ingestion/pipeline` and `internal/agent/canvas` compose
 // them at the DAG-node / goroutine boundary.
 //
-// LOSSY MAPPING (plan §8 R1):
-//
-// Python `ProcessBase._invoke` is wrapped by BOTH `asyncio.wait_for` AND
-// the `@timeout` decorator — a dual-layer timeout to catch different
-// failure modes. Go's `context.WithTimeout` collapses this into a single
-// layer; `WithTimeout` covers the outer one (asyncio.wait_for equivalent).
-// The inner `@timeout` decorator has no Go equivalent and is not
-// replicated here. If a future requirement needs the inner layer,
-// `WithTimeout` can be nested at the call site.
+// WithTimeout enforces a single context.WithTimeout deadline; callers needing
+// nested timeouts can compose WithTimeout at the call site.
 package runtime
 
 import (
@@ -47,8 +39,7 @@ import (
 
 // ProgressPhase classifies a component lifecycle event emitted by
 // TrackProgress. The integer values are stable and persisted in the
-// ingestion_task_log.phase column, so they are part of the data contract
-// (see internal/ingestion/pipeline PROGRESS_LOG_RESUME_PLAN §5.1):
+// ingestion_task_log.phase column, so they are part of the data contract:
 //
 //	PhaseEnter = 0  component just started
 //	PhaseExit  = 1  component finished cleanly
@@ -67,13 +58,13 @@ const (
 // Component is the node id (cpnID) — the unique identifier of the node in
 // the DSL graph, NOT the component class name. Class names cannot
 // disambiguate multiple instances of the same class, so sinks must key on
-// Component for attribution, ordering, and GROUP BY (plan §5.1).
+// Component for attribution, ordering, and GROUP BY.
 //
 // Err is non-nil only when Phase == PhaseError.
 //
 // ProgressEvent deliberately does NOT carry the component's output:
 // resume is owned by the framework's eino checkpoint, so progress is
-// purely observational (plan §5.1 / §5.3). Keeping the event free of
+// purely observational. Keeping the event free of
 // output also avoids serializing large payloads on every event.
 //
 // Concrete sinks (ingestion task-log writer, in-memory test recorder)
@@ -104,7 +95,7 @@ func WithProgressMessageCallback(ctx context.Context, cb ProgressMessageCallback
 
 // ReportProgressMessage forwards a detailed component message when a sink is
 // attached. Components can call this without depending on the persistence
-// layer or changing the lifecycle progress contract.
+// layer or changing the lifecycle progress
 func ReportProgressMessage(ctx context.Context, component, message string) {
 	if cb, ok := ctx.Value(progressMessageCallbackKey{}).(ProgressMessageCallback); ok && cb != nil {
 		cb(component, message)
@@ -148,17 +139,13 @@ func TrackProgress(cpnID string, cb ProgressCallback, fn func() error) error {
 // first). fn receives the child context so it can honor cancellation at
 // its own yield points.
 //
-// On timeout: returns context.DeadlineExceeded (matching Python's
-// asyncio.TimeoutError semantics).
+// On timeout: returns context.DeadlineExceeded.
 // On parent cancellation: returns the parent ctx's error (typically
 // context.Canceled).
 // On fn completion within d: returns fn's error (may be nil).
 //
 // NOTES:
 //
-//   - This function implements ONLY the outer timeout layer that
-//     Python `ProcessBase` enforces via `asyncio.wait_for`. The inner
-//     `@timeout` decorator is not replicated in Go (see plan §8 R1).
 //   - fn MUST NOT retain or use the ctx past return; once fn returns
 //     the child context's cancel func is invoked by WithTimeout.
 func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Context) error) error {
@@ -187,8 +174,7 @@ func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Conte
 }
 
 // TrackElapsed records the wall-clock duration of fn and stamps the
-// output map with two synthetic keys mirroring Python `ProcessBase`
-// (base.py:42, 58):
+// output map with two synthetic keys:
 //
 //	"_created_time"  RFC3339Nano-formatted timestamp taken BEFORE fn runs.
 //	"_elapsed_time"  float64 seconds (with sub-second precision) that
@@ -196,9 +182,9 @@ func WithTimeout(ctx context.Context, d time.Duration, fn func(ctx context.Conte
 //
 // Any keys already present in fn's result map are preserved verbatim;
 // the two synthetic keys are added only if absent (fn-supplied values
-// win on conflict — fn is the authoritative source of business data).
-// This matches the Python ProcessBase convention: a component that
-// computes its own elapsed time is trusted over the helper's stopwatch.
+// win on conflict — fn is the authoritative source of business data, so
+// a component that computes its own elapsed time is trusted over the
+// helper's stopwatch).
 //
 // On error: the returned map is nil and the error is propagated
 // untouched. The "name" parameter is recorded in the error message
@@ -250,4 +236,54 @@ func ProgressCallbackFromContext(ctx context.Context) ProgressCallback {
 		return cb
 	}
 	return nil
+}
+
+// ProgressFractionCallback receives an in-flight component's completion
+// fraction (0..1) — pages parsed, chunks embedded. Unlike lifecycle events,
+// fractions are high-frequency and purely observational: they refine the
+// progress percentage between two lifecycle events and carry no persistence
+// contract. component is the node id (cpnID), the same identity
+// ProgressEvent.Component carries, so sinks key both channels identically.
+type ProgressFractionCallback func(component string, fraction float64)
+
+// progressFractionCBKey carries the run-level ProgressFractionCallback.
+type progressFractionCBKey struct{}
+
+// componentFractionReporterKey carries the per-node closure that
+// ReportComponentFraction invokes. It is pre-bound with the cpnID by
+// BindComponentFraction so components report a bare fraction and can never
+// misattribute progress to another node.
+type componentFractionReporterKey struct{}
+
+// WithProgressFractionCallback attaches a run-level fraction sink to ctx.
+// A nil callback is valid and keeps components observer-independent.
+func WithProgressFractionCallback(ctx context.Context, cb ProgressFractionCallback) context.Context {
+	return context.WithValue(ctx, progressFractionCBKey{}, cb)
+}
+
+// BindComponentFraction derives a context whose ReportComponentFraction calls
+// carry the given component id. The canvas framework (realComponentBody) is
+// the single caller, mirroring how it owns TrackProgress; when no run-level
+// callback is attached it returns ctx unchanged so headless runs pay nothing.
+func BindComponentFraction(ctx context.Context, component string) context.Context {
+	cb, _ := ctx.Value(progressFractionCBKey{}).(ProgressFractionCallback)
+	if cb == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, componentFractionReporterKey{}, func(fraction float64) {
+		cb(component, fraction)
+	})
+}
+
+// ReportComponentFraction forwards a component's in-flight completion
+// fraction to the run-level sink. Components call it from their progress
+// loops without knowing their own node id; the framework-bound closure
+// supplies the attribution. No-op when no sink is attached.
+func ReportComponentFraction(ctx context.Context, fraction float64) {
+	if ctx == nil {
+		return
+	}
+	if report, ok := ctx.Value(componentFractionReporterKey{}).(func(float64)); ok && report != nil {
+		report(fraction)
+	}
 }

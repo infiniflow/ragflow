@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package pregel provides the Pregel execution algorithm for graph processing.
 package pregel
 
@@ -50,6 +66,70 @@ type Engine struct {
 	backgroundExec      *BackgroundExecutor
 	callbacks           *CallbackManager     // lifecycle callbacks (event recording, metrics)
 	deferredCheckpoints []deferredCheckpoint // for DurabilityExit mode
+}
+
+type resumeMapContextKey struct{}
+
+func withResumeMap(ctx context.Context, config *types.RunnableConfig) context.Context {
+	if config == nil || config.Configurable == nil {
+		return ctx
+	}
+	configured, ok := config.Configurable[constants.ConfigKeyResumeMap].(map[string]any)
+	if !ok || len(configured) == 0 {
+		return ctx
+	}
+	merged := make(map[string]any)
+	if inherited, ok := ctx.Value(resumeMapContextKey{}).(map[string]any); ok {
+		for key, value := range inherited {
+			merged[key] = value
+		}
+	}
+	for key, value := range configured {
+		merged[key] = value
+	}
+	return context.WithValue(ctx, resumeMapContextKey{}, merged)
+}
+
+func resumeValuesForTask(ctx context.Context, namespace string, task *Task) []any {
+	if task == nil {
+		return nil
+	}
+	resumeMap, ok := ctx.Value(resumeMapContextKey{}).(map[string]any)
+	if !ok {
+		return nil
+	}
+	keys := make([]string, 0, 4)
+	if namespace != "" {
+		if path := TaskPathStr(task.Path); path != "" {
+			keys = append(keys, namespace+string(constants.NSSep)+path)
+		}
+		keys = append(keys, namespace+string(constants.NSSep)+task.Name)
+	}
+	if path := TaskPathStr(task.Path); path != "" {
+		keys = append(keys, path)
+	}
+	keys = append(keys, task.Name, task.ID)
+	for _, key := range keys {
+		if value, ok := resumeMap[key]; ok {
+			if values, ok := value.([]any); ok {
+				return values
+			}
+			return []any{value}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) contextForTask(ctx context.Context, task *Task) context.Context {
+	taskCtx := interrupt.WithInterruptContext(ctx)
+	var namespace string
+	if e.config != nil {
+		namespace = e.config.GetOrEmpty(constants.ConfigKeyCheckpointNS)
+	}
+	for _, value := range resumeValuesForTask(ctx, namespace, task) {
+		interrupt.AppendResumeValue(taskCtx, value)
+	}
+	return taskCtx
 }
 
 // deferredCheckpoint stores checkpoint data for deferred saving (DurabilityExit mode)
@@ -203,6 +283,7 @@ type ExecuteResult struct {
 func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-chan any, <-chan error) {
 	outputCh := make(chan any, 100)
 	errCh := make(chan error, 1)
+	ctx = withResumeMap(ctx, e.config)
 
 	go func() {
 		defer close(errCh)
@@ -287,12 +368,6 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 		graphChannels := e.getGraphChannels()
 		for name, ch := range graphChannels {
 			channelRegistry.Register(name, ch.Copy())
-		}
-
-		// Apply input to channels
-		if err := e.applyInput(channelRegistry, input); err != nil {
-			errCh <- fmt.Errorf("failed to apply input: %w", err)
-			return
 		}
 
 		// Get thread ID for checkpointing
@@ -391,7 +466,8 @@ func (e *Engine) Run(ctx context.Context, input any, mode types.StreamMode) (<-c
 				}
 			}
 		}
-		// Apply input only when no checkpoint was loaded.
+		// Fresh start: seed channels from the caller's input. On resume the
+		// checkpoint restore above already populated them.
 		if !didLoadCheckpoint {
 			if err := e.applyInput(channelRegistry, input); err != nil {
 				errCh <- fmt.Errorf("failed to apply input: %w", err)
@@ -786,7 +862,10 @@ func (e *Engine) prepareNextTasksWithMode(
 
 	// AnyPredecessor (Pregel/BSP) mode: determine next nodes from the
 	// last completed node's outgoing edges.
-	nextNodes := e.getNextNodes(ctx, lastCompletedNode, currentState)
+	nextNodes, err := e.getNextNodes(ctx, lastCompletedNode, currentState)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	for nodeName := range nextNodes {
 		node := e.getNode(nodeName)
@@ -1164,7 +1243,8 @@ func (e *Engine) executeTasksAsync(
 			retryPolicy := e.resolveRetryPolicy(t)
 
 			// Execute with async pipeline
-			resultCh := asyncPipeline.ExecuteNode(ctx, t.Name, executeFn, &RetryConfig{Policy: retryPolicy})
+			taskCtx := e.contextForTask(ctx, t)
+			resultCh := asyncPipeline.ExecuteNode(taskCtx, t.Name, executeFn, &RetryConfig{Policy: retryPolicy})
 
 			// Wait for result
 			select {
@@ -1221,6 +1301,8 @@ func (e *Engine) executeTask(
 	task *Task,
 	registry *channels.Registry,
 ) *TaskResult {
+	ctx = e.contextForTask(ctx, task)
+
 	// Read input for this task
 	input, err := e.readTaskInput(registry, task)
 	if err != nil {
@@ -1374,11 +1456,10 @@ type TaskResult struct {
 	Name   string
 	Output any
 	Err    error
-	Path   []string // Task path for deterministic ordering (like Python's task_path)
+	Path   []string // Hierarchical task path for deterministic ordering
 }
 
-// TaskPathStr generates a deterministic string representation of the task path.
-// This corresponds to Python's task_path_str function in _algo.py
+// TaskPathStr joins task path components with "/" into a deterministic ordering key.
 func TaskPathStr(path []string) string {
 	if len(path) == 0 {
 		return ""
@@ -1395,8 +1476,7 @@ func ParseTaskPath(pathStr string) []string {
 	return strings.Split(pathStr, "/")
 }
 
-// BuildTaskPath builds a task path from components.
-// Supports nested paths like Python's tuple-based paths.
+// BuildTaskPath flattens string, integer, slice, and Stringer components into a hierarchical task path.
 func BuildTaskPath(components ...any) []string {
 	path := make([]string, 0, len(components))
 	for _, comp := range components {
@@ -1439,7 +1519,7 @@ func (e *Engine) getNode(name string) *types.Node {
 	return node
 }
 
-func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[string]bool {
+func (e *Engine) getNextNodes(ctx context.Context, node string, state any) (map[string]bool, error) {
 	common.Debug("getNextNodes",
 		zap.String("node", node),
 		zap.Any("state", state))
@@ -1457,7 +1537,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[s
 		hasConditional = true
 		conditionResult, err := condEdge.Condition(ctx, state)
 		if err != nil {
-			common.Debug("conditional edge failed", zap.String("from", node), zap.Error(err))
+			return nil, fmt.Errorf("conditional edge from %q: %w", node, err)
 		}
 		conditionKey := fmt.Sprintf("%v", conditionResult)
 		targetNode, ok := condEdge.Mapping[conditionKey]
@@ -1465,7 +1545,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[s
 			continue
 		}
 		if targetNode == constants.End {
-			return nextNodes
+			return nextNodes, nil
 		}
 		nextNodes[targetNode] = true
 	}
@@ -1475,7 +1555,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[s
 		for _, edge := range e.graph.GetEdges() {
 			if edge.From == node {
 				if edge.To == constants.End {
-					return nextNodes
+					return nextNodes, nil
 				}
 				nextNodes[edge.To] = true
 			}
@@ -1513,7 +1593,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[s
 		if branch.From == node {
 			branchResult, err := branch.Condition(ctx, state)
 			if err != nil {
-				continue
+				return nil, fmt.Errorf("branch from %q: %w", node, err)
 			}
 			targets := branch.Then(branchResult)
 			for _, target := range targets {
@@ -1525,7 +1605,7 @@ func (e *Engine) getNextNodes(ctx context.Context, node string, state any) map[s
 		}
 	}
 
-	return nextNodes
+	return nextNodes, nil
 }
 
 func (e *Engine) getTriggers(node *types.Node) []string {
@@ -1563,8 +1643,7 @@ func (e *Engine) createTask(node *types.Node, state any, channels []string, trig
 	return task
 }
 
-// createTaskInfo creates a task info object for inspection/planning (for_execution=false mode).
-// This is similar to Python's prepare_next_tasks with for_execution=False.
+// createTaskInfo creates a non-executable Task descriptor (Func == nil) for state inspection and planning.
 func (e *Engine) createTaskInfo(node *types.Node, state any, channels []string, triggers []string) *Task {
 	task := &Task{
 		ID:          uuid.New().String(),
@@ -1580,8 +1659,7 @@ func (e *Engine) createTaskInfo(node *types.Node, state any, channels []string, 
 	return task
 }
 
-// PrepareNextTasksForInspection prepares tasks for inspection/planning only (for_execution=false).
-// This corresponds to Python's prepare_next_tasks with for_execution=False.
+// PrepareNextTasksForInspection builds non-executable task descriptors for the next superstep without binding node functions.
 func (e *Engine) PrepareNextTasksForInspection(
 	ctx context.Context,
 	registry *channels.Registry,

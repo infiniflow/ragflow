@@ -21,11 +21,14 @@ import { EmptyAppCard } from '@/components/empty/empty';
 import ListFilterBar from '@/components/list-filter-bar';
 import SvgIcon from '@/components/svg-icon';
 import { Button } from '@/components/ui/button';
+import {
+  SelectAllCheckbox,
+  SelectRowCheckbox,
+} from '@/components/ui/selection-checkbox';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
 import { SearchInput } from '@/components/ui/input';
-import { Segmented } from '@/components/ui/segmented';
 import { Spin } from '@/components/ui/spin';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table,
   TableBody,
@@ -40,10 +43,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { Routes } from '@/routes';
+import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
 import fileManagerService from '@/services/file-manager-service';
 import { formatFileSize } from '@/utils/common-util';
 import { formatDate } from '@/utils/date';
+import { cn } from '@/lib/utils';
 import {
   Eye,
   FolderOpen,
@@ -57,7 +61,7 @@ import {
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate } from 'react-router';
+import { useLocation } from 'react-router';
 import { CreateSpaceDialog } from './components/create-space-dialog';
 import DeleteSelectedSpacesDialog from './components/delete-selected-spaces-dialog';
 import DeleteSpaceDialog from './components/delete-space-dialog';
@@ -99,7 +103,7 @@ const formatRelative = (timestamp: number): string => {
 const SkillsPage: React.FC = () => {
   const { t } = useTranslation();
   const { pathname } = useLocation();
-  const navigate = useNavigate();
+  const { navigateToFolder } = useNavigatePage();
   const [spaces, setSpaces] = useState<Array<{ id: string; name: string }>>([]);
   const [spaceInput, setSpaceInput] = useState('');
   const [selectedSpaceId, setSelectedSpaceId] = useState<string>('');
@@ -136,6 +140,14 @@ const SkillsPage: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [spaceViewMode, setSpaceViewMode] = useState<'grid' | 'list'>('grid');
+
+  const handleViewModeChange = useCallback((value: string) => {
+    setViewMode(value as 'grid' | 'list');
+  }, []);
+
+  const handleSpaceViewModeChange = useCallback((value: string) => {
+    setSpaceViewMode(value as 'grid' | 'list');
+  }, []);
   const [detailOpen, setDetailOpen] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<Skill | null>(null);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
@@ -181,6 +193,7 @@ const SkillsPage: React.FC = () => {
     [rowSelection],
   );
   const hasSelectedSpaces = selectedSpaceCount > 0;
+  const showSpaceBulkBar = hasSelectedSpaces && spaceViewMode === 'list';
 
   const clearModalLocks = useCallback(() => {
     setDetailOpen(false);
@@ -554,6 +567,14 @@ const SkillsPage: React.FC = () => {
     );
   }, [spaces, spaceSearchString]);
 
+  const selectedFilteredSpaces = filteredSpaces.filter(
+    (space) => rowSelection[space.id],
+  );
+  const hasSelectedFilteredSpaces = selectedFilteredSpaces.length > 0;
+  const allFilteredSpacesSelected =
+    filteredSpaces.length > 0 &&
+    selectedFilteredSpaces.length === filteredSpaces.length;
+
   const displayedSkills = useMemo(() => {
     // Server-side sorting is already applied via API, no need to sort here
     return hasSearched ? searchResults : filteredSkills;
@@ -566,7 +587,7 @@ const SkillsPage: React.FC = () => {
     <div className="flex items-center gap-2">
       <span
         className="text-text-secondary cursor-pointer hover:text-text-primary"
-        onClick={() => navigate(Routes.Files)}
+        onClick={navigateToFolder()}
       >
         root
       </span>
@@ -580,7 +601,7 @@ const SkillsPage: React.FC = () => {
     <div className="flex items-center gap-2">
       <span
         className="text-text-secondary cursor-pointer hover:text-text-primary"
-        onClick={() => navigate(Routes.Files)}
+        onClick={navigateToFolder()}
       >
         root
       </span>
@@ -608,7 +629,7 @@ const SkillsPage: React.FC = () => {
     return (
       <>
         <article
-          className="size-full flex flex-col"
+          className="relative size-full flex flex-col"
           data-testid="skill-space-list"
         >
           <header className="px-5 pt-8 mb-4">
@@ -620,36 +641,25 @@ const SkillsPage: React.FC = () => {
               icon="file"
             >
               <div className="flex items-center gap-2">
-                <Segmented
+                <Tabs
                   value={spaceViewMode}
-                  onChange={(v) => setSpaceViewMode(v as 'grid' | 'list')}
-                  options={[
-                    { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                    { value: 'list', label: <List className="size-4" /> },
-                  ]}
-                />
+                  onValueChange={handleSpaceViewModeChange}
+                >
+                  <TabsList>
+                    <TabsTrigger value="grid">
+                      <LayoutGrid className="size-4" />
+                    </TabsTrigger>
+                    <TabsTrigger value="list">
+                      <List className="size-4" />
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
                 <Button onClick={() => setCreateSpaceModalOpen(true)}>
                   <Plus className="size-[1em]" />
                   {t('skills.createSpace') || 'Create Skill Space'}
                 </Button>
               </div>
             </ListFilterBar>
-
-            {hasSelectedSpaces && spaceViewMode === 'list' && (
-              <BulkOperateBar
-                className="mt-4"
-                count={selectedSpaceCount}
-                unit={t('skills.space') || 'spaces'}
-                list={[
-                  {
-                    id: 'delete',
-                    label: t('common.delete'),
-                    icon: <Trash2 className="size-4" />,
-                    onClick: handleOpenDeleteSelectedModal,
-                  },
-                ]}
-              />
-            )}
           </header>
 
           <div className="flex-1 px-5 flex flex-col overflow-hidden">
@@ -693,9 +703,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -714,22 +723,28 @@ const SkillsPage: React.FC = () => {
                   ))}
                 </CardContainer>
               ) : (
-                <div className="flex-1 overflow-auto border border-border rounded-lg">
+                <div
+                  className={cn(
+                    'flex-1 overflow-auto border border-border rounded-lg',
+                    showSpaceBulkBar && 'pb-24',
+                  )}
+                >
                   <Table>
-                    <TableHeader className="bg-bg-title sticky top-0">
+                    <TableHeader>
                       <TableRow>
                         <TableHead className="w-[50px] text-center">
-                          <Checkbox
+                          <SelectAllCheckbox
+                            visible={hasSelectedFilteredSpaces}
                             checked={
-                              filteredSpaces.length > 0 &&
-                              filteredSpaces.every(
-                                (space) => rowSelection[space.id],
-                              )
+                              allFilteredSpacesSelected ||
+                              (hasSelectedFilteredSpaces && 'indeterminate')
                             }
-                            onCheckedChange={(checked) => {
+                            onCheckedChange={() => {
+                              const shouldSelectAll =
+                                !hasSelectedFilteredSpaces;
                               const newSelection = { ...rowSelection };
                               filteredSpaces.forEach((space) => {
-                                if (checked) {
+                                if (shouldSelectAll) {
                                   newSelection[space.id] = true;
                                 } else {
                                   delete newSelection[space.id];
@@ -743,7 +758,7 @@ const SkillsPage: React.FC = () => {
                           {t('skills.spaceName') || 'Name'}
                         </TableHead>
                         <TableHead className="w-[160px]">
-                          {t('fileManager.uploadDate') || 'Upload Date'}
+                          {t('fileManager.uploadDate') || 'Uploaded at'}
                         </TableHead>
                         <TableHead className="w-[96px]">
                           {t('fileManager.size') || 'Size'}
@@ -767,7 +782,8 @@ const SkillsPage: React.FC = () => {
                             className="text-center"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <Checkbox
+                            <SelectRowCheckbox
+                              selectionActive={hasSelectedFilteredSpaces}
                               checked={!!rowSelection[space.id]}
                               onCheckedChange={(checked) => {
                                 setRowSelection((prev) => {
@@ -819,9 +835,8 @@ const SkillsPage: React.FC = () => {
                               <Pencil className="size-4" />
                             </Button>
                             <Button
-                              variant="ghost"
+                              variant="delete"
                               size="icon"
-                              className="h-8 w-8 text-text-secondary hover:text-red-500"
                               onClick={(e: React.MouseEvent) =>
                                 openDeleteSpaceModal(space, e)
                               }
@@ -857,6 +872,22 @@ const SkillsPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {showSpaceBulkBar && (
+            <BulkOperateBar
+              className="bottom-4"
+              count={selectedSpaceCount}
+              unit={t('skills.space', { defaultValue: 'spaces' })}
+              list={[
+                {
+                  id: 'delete',
+                  label: t('common.delete'),
+                  icon: <Trash2 className="size-4" />,
+                  onClick: handleOpenDeleteSelectedModal,
+                },
+              ]}
+            />
+          )}
         </article>
 
         {/* Create Space Modal */}
@@ -933,8 +964,8 @@ const SkillsPage: React.FC = () => {
               onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}
               title={
                 sortOrder === 'asc'
-                  ? t('skills.sortDesc') || 'Sort Descending'
-                  : t('skills.sortAsc') || 'Sort Ascending'
+                  ? t('skills.sortDesc', { defaultValue: 'Sort Descending' })
+                  : t('skills.sortAsc', { defaultValue: 'Sort Ascending' })
               }
             >
               {sortOrder === 'asc' ? (
@@ -961,14 +992,16 @@ const SkillsPage: React.FC = () => {
             </Button>
 
             {/* Grid/List toggle */}
-            <Segmented
-              value={viewMode}
-              onChange={(v) => setViewMode(v as 'grid' | 'list')}
-              options={[
-                { value: 'grid', label: <LayoutGrid className="size-4" /> },
-                { value: 'list', label: <List className="size-4" /> },
-              ]}
-            />
+            <Tabs value={viewMode} onValueChange={handleViewModeChange}>
+              <TabsList>
+                <TabsTrigger value="grid">
+                  <LayoutGrid className="size-4" />
+                </TabsTrigger>
+                <TabsTrigger value="list">
+                  <List className="size-4" />
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
             <TooltipProvider>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1112,9 +1145,8 @@ const SkillsPage: React.FC = () => {
                         <Eye className="size-4" />
                       </Button>
                       <Button
-                        variant="ghost"
+                        variant="delete"
                         size="icon"
-                        className="h-8 w-8 text-text-secondary hover:text-red-500"
                         onClick={(e: React.MouseEvent) => {
                           e.stopPropagation();
                           handleDelete(

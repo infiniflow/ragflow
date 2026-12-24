@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -9,7 +25,7 @@ import (
 
 // TestHTMLParser_TableProducesStructuredItems asserts the HTML table contract:
 // a <table> is emitted as exactly ONE structured doc_type_kwd:"table"/
-// ck_type:"table" item, in its original document position (not relocated to
+// layout-free structured table item, in its original document position (not relocated to
 // the end), with NO duplicate doc_type_kwd:"text" copy carrying the <table>
 // markup. Keeping the full <table>…</table> markup (not flattened) preserves
 // row/column structure for embedding/retrieval/LLM rendering, and the single
@@ -33,7 +49,7 @@ func TestHTMLParser_TableProducesStructuredItems(t *testing.T) {
 
 	var tableText string
 	tableIdx, headingIdx, trailingIdx, inlineTableCount, tableCount := -1, -1, -1, 0, 0
-	for i, it := range res.JSON {
+	for i, it := range ItemsToMaps(res.JSON) {
 		text, _ := it["text"].(string)
 		switch it["doc_type_kwd"] {
 		case "text":
@@ -47,7 +63,7 @@ func TestHTMLParser_TableProducesStructuredItems(t *testing.T) {
 				trailingIdx = i
 			}
 		case "table":
-			tableText = text
+			tableText = renderedText(it)
 			tableIdx = i
 			tableCount++
 		default:
@@ -60,9 +76,6 @@ func TestHTMLParser_TableProducesStructuredItems(t *testing.T) {
 	}
 	if tableCount != 1 {
 		t.Fatalf("structured doc_type_kwd:\"table\" item count = %d, want exactly 1", tableCount)
-	}
-	if got, want := res.JSON[tableIdx]["ck_type"], "table"; got != want {
-		t.Errorf("structured table item ck_type = %v, want %v", got, want)
 	}
 	if !strings.Contains(tableText, "<table") ||
 		!strings.Contains(tableText, "Name") ||
@@ -116,7 +129,7 @@ func TestHTMLParser_NestedTableProducesStructuredItems(t *testing.T) {
 
 	var tableText string
 	tableIdx, headingIdx, trailingIdx, inlineTableCount, tableCount := -1, -1, -1, 0, 0
-	for i, it := range res.JSON {
+	for i, it := range ItemsToMaps(res.JSON) {
 		text, _ := it["text"].(string)
 		switch it["doc_type_kwd"] {
 		case "text":
@@ -130,7 +143,7 @@ func TestHTMLParser_NestedTableProducesStructuredItems(t *testing.T) {
 				trailingIdx = i
 			}
 		case "table":
-			tableText = text
+			tableText = renderedText(it)
 			tableIdx = i
 			tableCount++
 		default:
@@ -143,9 +156,6 @@ func TestHTMLParser_NestedTableProducesStructuredItems(t *testing.T) {
 	}
 	if tableCount != 1 {
 		t.Fatalf("structured doc_type_kwd:\"table\" item count = %d, want exactly 1", tableCount)
-	}
-	if got, want := res.JSON[tableIdx]["ck_type"], "table"; got != want {
-		t.Errorf("structured nested table item ck_type = %v, want %v", got, want)
 	}
 	if !strings.Contains(tableText, "<table") ||
 		!strings.Contains(tableText, "Name") ||
@@ -202,7 +212,7 @@ func TestHTMLParser_NestedTableWithSurroundingText(t *testing.T) {
 
 	var tableText string
 	tableIdx, beforeIdx, afterIdx, inlineTableCount, tableCount := -1, -1, -1, 0, 0
-	for i, it := range res.JSON {
+	for i, it := range ItemsToMaps(res.JSON) {
 		text, _ := it["text"].(string)
 		switch it["doc_type_kwd"] {
 		case "text":
@@ -216,7 +226,7 @@ func TestHTMLParser_NestedTableWithSurroundingText(t *testing.T) {
 				afterIdx = i
 			}
 		case "table":
-			tableText = text
+			tableText = renderedText(it)
 			tableIdx = i
 			tableCount++
 		default:
@@ -282,7 +292,7 @@ func TestHTMLParser_MultipleTablesOrdering(t *testing.T) {
 
 	var tableItemIdx []int
 	titleIdx, middleIdx, endIdx := -1, -1, -1
-	for i, it := range res.JSON {
+	for i, it := range ItemsToMaps(res.JSON) {
 		text, _ := it["text"].(string)
 		switch it["doc_type_kwd"] {
 		case "text":
@@ -312,8 +322,8 @@ func TestHTMLParser_MultipleTablesOrdering(t *testing.T) {
 	if !(titleIdx < tableItemIdx[0] && tableItemIdx[0] < middleIdx && middleIdx < tableItemIdx[1] && tableItemIdx[1] < endIdx) {
 		t.Fatalf("table order wrong: tables=%v title=%d middle=%d end=%d", tableItemIdx, titleIdx, middleIdx, endIdx)
 	}
-	t1, _ := res.JSON[tableItemIdx[0]]["text"].(string)
-	t2, _ := res.JSON[tableItemIdx[1]]["text"].(string)
+	t1 := renderedText(res.JSON[tableItemIdx[0]].ToMap())
+	t2 := renderedText(res.JSON[tableItemIdx[1]].ToMap())
 	if !strings.Contains(t1, "x") || !strings.Contains(t1, "y") {
 		t.Errorf("first table item missing x/y cells: %q", t1)
 	}
@@ -356,7 +366,7 @@ func TestHTMLParser_NestedListItemsPreserved(t *testing.T) {
 
 	// Join every item's text in order to check content + order + fusion.
 	var all string
-	for _, it := range res.JSON {
+	for _, it := range ItemsToMaps(res.JSON) {
 		if txt, _ := it["text"].(string); txt != "" {
 			all += txt + "\n"
 		}
@@ -383,25 +393,24 @@ func TestHTMLParser_NestedListItemsPreserved(t *testing.T) {
 	}
 
 	// The whole top-level <ul> is emitted as ONE text item tagged
-	// ck_type:"list" (Go's "one item per block-level element" model). Guard
+	// layout:"list" (Go's "one item per block-level element" model). Guard
 	// against a regression that would drop the list tag or split it
 	// unexpectedly. Note: a list nested inside a non-list container
 	// (div/section/…) is folded into that container's single text item and
-	// therefore loses ck_type:"list" (becomes "text") — a fidelity nuance,
-	// not a collapse, since downstream chunking reads doc_type_kwd not ck_type.
+	// therefore loses layout:"list" — a fidelity nuance, not a collapse.
 	var listText string
-	for _, it := range res.JSON {
-		if it["ck_type"] == "list" {
+	for _, it := range ItemsToMaps(res.JSON) {
+		if it["layout"] == "list" {
 			listText, _ = it["text"].(string)
 			break
 		}
 	}
 	if listText == "" {
-		t.Fatalf("top-level <ul> not tagged ck_type:\"list\"; got items: %#v", res.JSON)
+		t.Fatalf("top-level <ul> not tagged layout:\"list\"; got items: %#v", res.JSON)
 	}
 	for _, want := range []string{"Item 1", "Item 2", "Sub A", "Sub B"} {
 		if !strings.Contains(listText, want) {
-			t.Errorf("ck_type:\"list\" item missing %q: %q", want, listText)
+			t.Errorf("layout:\"list\" item missing %q: %q", want, listText)
 		}
 	}
 }
@@ -413,7 +422,7 @@ func TestHTMLParser_NestedListItemsPreserved(t *testing.T) {
 // structure and the LLM / user would see broken code. This mirrors Python's
 // RAGFlowHtmlParser, which keeps pre/textarea verbatim (_PRE_TAGS in
 // deepdoc/parser/html_parser.py). Both blocks keep doc_type_kwd:"text"; <pre>
-// is tagged ck_type:"code" while <textarea> falls back to ck_type:"text"
+// is tagged layout:"code" while <textarea> has no structural layout
 // (htmlTagToCkType has no textarea case) — a labeling nuance, not a content
 // divergence. Note: the single leading newline immediately after <pre>/<textarea>
 // is dropped by the HTML parser per spec (pre/textarea eat one leading newline);
@@ -440,7 +449,7 @@ SELECT * FROM t
 	}
 
 	var preItem, textareaItem map[string]any
-	for _, it := range res.JSON {
+	for _, it := range ItemsToMaps(res.JSON) {
 		txt, _ := it["text"].(string)
 		switch {
 		case strings.Contains(txt, "def foo()"):
@@ -453,8 +462,8 @@ SELECT * FROM t
 	if preItem == nil {
 		t.Fatalf("no <pre> item found; got items: %#v", res.JSON)
 	}
-	if preItem["ck_type"] != "code" {
-		t.Errorf("<pre> item ck_type = %v, want code", preItem["ck_type"])
+	if preItem["layout"] != "code" {
+		t.Errorf("<pre> item layout = %v, want code", preItem["layout"])
 	}
 	preText, _ := preItem["text"].(string)
 	// 4-space and 8-space indents must survive verbatim (a folded path would
@@ -477,6 +486,33 @@ SELECT * FROM t
 	// 2-space indent must survive verbatim.
 	if !strings.Contains(taText, "  WHERE a = 1") {
 		t.Errorf("<textarea> lost 2-space indent (folded?): %q", taText)
+	}
+}
+
+func TestHTMLParser_PreservesNestedPreBlock(t *testing.T) {
+	const code = "    step()\n  done()\n"
+	for _, tc := range []struct {
+		name, html string
+		want       []string
+	}{
+		{"wrapped code alone", "<div><pre><code>" + code + "</code></pre></div>", []string{code}},
+		{"between prose", "<article>Run <code>this</code>:<pre><code>" + code + "</code></pre>Next.</article>", []string{"Run this:", code, "Next."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := NewHTMLParser().ParseWithResult(t.Context(), "guide.html", []byte(tc.html))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			items := ItemsToMaps(result.JSON)
+			if len(items) != len(tc.want) {
+				t.Fatalf("got %v, want %d text items", items, len(tc.want))
+			}
+			for i, want := range tc.want {
+				if items[i]["text"] != want || (want == code && items[i]["layout"] != "code") {
+					t.Errorf("item %d = %#v, want %q", i, items[i], want)
+				}
+			}
+		})
 	}
 }
 
@@ -525,14 +561,14 @@ func TestHTMLParser_AlignmentGolden(t *testing.T) {
 			// the <table> markup inlined as a "text" item. filterTableDivergence drops
 			// the table content from both sides so the comparison stays on non-table prose.
 			drop := AcceptedDivergences(doc.Meta)
-			goText := filterTableDivergence(res.JSON, drop)
+			goText := filterTableDivergence(ItemsToMaps(res.JSON), drop)
 			pyText := filterTableDivergence(doc.Items, drop)
 
 			// filterTableDivergence drops the table from the prose comparison;
 			// the table-equivalence guard below (assertTablesEquivalent) checks
 			// the table cell content still matches Python, so a collapse or
 			// dropped column on either side is caught independently.
-			assertTablesEquivalent(t, res.JSON, doc.Items)
+			assertTablesEquivalent(t, ItemsToMaps(res.JSON), doc.Items)
 
 			if ok, diff := CompareAlignment(goText, pyText, HTMLAlignOptions()); !ok {
 				t.Fatalf("html parser not aligned with Python golden:%s", diff)

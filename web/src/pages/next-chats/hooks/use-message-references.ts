@@ -1,71 +1,30 @@
-import { MessageType } from '@/constants/chat';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { IMessage, IReference } from '@/interfaces/database/chat';
-import { isEmpty } from 'lodash';
 import { useMemo } from 'react';
 import { EmptyReference } from '../utils';
 
-/**
- * Resolves the reference of every message in one pass and caches the result
- * until the message list or the conversation's reference list changes.
- *
- * Doing this per message inside the render loop (the previous
- * `buildMessageItemReference` call site) was quadratic, and — worse — handed
- * `MessageItem` a freshly allocated object on every streaming flush, which
- * defeated its `memo` and re-parsed the markdown of the whole transcript
- * ~16 times a second.
- *
- * Keyed by message object rather than by id: a question and its answer share an
- * id, so an id-keyed map could not tell them apart.
- */
-export function useMessageReferences(
-  messages: IMessage[] | undefined,
-  reference: IReference[] | undefined,
-) {
+// Key by object because a question and its answer share the same message id.
+export function useMessageReferences(messages: IMessage[] | undefined) {
   return useMemo(() => {
-    const list = messages ?? [];
-    const references = reference ?? [];
-
-    // Index of each assistant message within the answer sequence, skipping the
-    // prologue (which has no reference) and error answers. First id wins, which
-    // is what the previous `findIndex` lookup did.
-    const answerIndexById = new Map<string, number>();
-    let answerCount = 0;
-    list.forEach((message) => {
-      if (
-        message.role !== MessageType.Assistant ||
-        message.content?.startsWith('**ERROR**:')
-      ) {
-        return;
-      }
-      if (answerCount > 0 && !answerIndexById.has(message.id)) {
-        answerIndexById.set(message.id, answerCount - 1);
-      }
-      answerCount += 1;
-    });
-
     const resolved = new Map<IMessage, IReference>();
-    list.forEach((message) => {
-      if (!isEmpty(message.reference)) {
-        resolved.set(message, message.reference as IReference);
-        return;
-      }
-      // An assistant message that has not received any content yet is still
-      // being generated. Never resolve its reference from the conversation
-      // reference list — the indices only align with completed answers, so the
-      // lookup would surface a stale reference from a previous turn (or from a
-      // previously opened conversation) while the answer is streaming.
-      if (message.role === MessageType.Assistant && !message.content) {
-        resolved.set(message, EmptyReference);
-        return;
-      }
-      const answerIndex = answerIndexById.get(message.id);
-      resolved.set(
-        message,
-        (answerIndex === undefined ? undefined : references[answerIndex]) ??
-          EmptyReference,
-      );
+    (messages ?? []).forEach((message) => {
+      resolved.set(message, message.reference ?? EmptyReference);
     });
-
     return resolved;
-  }, [messages, reference]);
+  }, [messages]);
 }

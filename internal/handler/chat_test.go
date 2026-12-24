@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -12,13 +28,16 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 func setupChatHandlerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -36,15 +55,19 @@ func setupChatHandlerTestDB(t *testing.T) *gorm.DB {
 	status := string(entity.StatusValid)
 	if err = db.Create(&entity.Tenant{
 		ID:        "user-1",
-		LLMID:     "model-a",
-		EmbdID:    "embd-a",
-		ASRID:     "asr-a",
-		Img2TxtID: "img2txt-a",
-		RerankID:  "rerank-a",
 		ParserIDs: "naive",
 		Status:    &status,
 	}).Error; err != nil {
 		t.Fatalf("failed to create tenant: %v", err)
+	}
+	if err = db.Create(&entity.UserTenant{
+		ID: "owner-user-1", UserID: "user-1", TenantID: "user-1", Role: "owner", Status: &status,
+		LLMID: "model-a", EmbdID: "embd-a", ASRID: "asr-a", Img2TxtID: "img2txt-a", RerankID: "rerank-a",
+	}).Error; err != nil {
+		t.Fatalf("failed to create owner membership: %v", err)
+	}
+	if err = testsupport.PrepareEnterprisePermissionFixture(db, "user-1", "user-1"); err != nil {
+		t.Fatalf("prepare chat permission fixture: %v", err)
 	}
 
 	return db
@@ -92,8 +115,8 @@ func TestDeleteChatHandlerSuccess(t *testing.T) {
 	if resp["code"] != float64(common.CodeSuccess) {
 		t.Fatalf("expected success code, got %v", resp["code"])
 	}
-	if resp["data"] != true {
-		t.Fatalf("expected data=true, got %v", resp["data"])
+	if data, exists := resp["data"]; exists {
+		t.Fatalf("data must be omitted, got %v", data)
 	}
 }
 
@@ -174,9 +197,13 @@ func TestPatchChatHandlerSuccess(t *testing.T) {
 func TestUpdateChatHandlerRejectsNonOwner(t *testing.T) {
 	db := setupChatHandlerTestDB(t)
 	createChatHandlerTestChat(t, db, "chat-1", "tenant-2")
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-2", "tenant-2", "user-1"); err != nil {
+		t.Fatalf("prepare non-owner chat permission fixture: %v", err)
+	}
 
 	h := NewChatHandler(service.NewChatService(), service.NewUserService())
 	c, w := setupGinContextWithUser("PUT", "/api/v1/chats/chat-1", `{"name":"updated"}`)
+	setGinContextSubject(c, "user-1", "tenant-2")
 	c.Params = []gin.Param{{Key: "chat_id", Value: "chat-1"}}
 
 	h.UpdateChat(c)
@@ -189,13 +216,13 @@ func TestUpdateChatHandlerRejectsNonOwner(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if resp["code"] != float64(common.CodeAuthenticationError) {
-		t.Fatalf("expected auth error code, got %v", resp["code"])
+	if resp["code"] != float64(common.CodeForbidden) {
+		t.Fatalf("expected permission-denied code, got %v", resp["code"])
 	}
-	if resp["data"] != false {
-		t.Fatalf("expected data=false, got %v", resp["data"])
+	if resp["data"] != nil {
+		t.Fatalf("expected data=null, got %v", resp["data"])
 	}
-	if resp["message"] != "no authorization" {
+	if resp["message"] != "Permission denied" {
 		t.Fatalf("unexpected message: %v", resp["message"])
 	}
 }
@@ -218,13 +245,13 @@ func TestGetChatHandlerRejectsNonOwner(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if resp["code"] != float64(common.CodeAuthenticationError) {
-		t.Fatalf("expected auth error code 109, got %v", resp["code"])
+	if resp["code"] != float64(common.CodeNotFound) {
+		t.Fatalf("expected hidden resource code, got %v", resp["code"])
 	}
-	if resp["data"] != false {
-		t.Fatalf("expected data=false, got %v", resp["data"])
+	if resp["data"] != nil {
+		t.Fatalf("expected data=null, got %v", resp["data"])
 	}
-	if resp["message"] != "no authorization" {
+	if resp["message"] != "Resource not found" {
 		t.Fatalf("unexpected message: %v", resp["message"])
 	}
 }
@@ -247,10 +274,10 @@ func TestDeleteChatHandlerRejectsNonOwner(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if resp["code"] != float64(common.CodeAuthenticationError) {
-		t.Fatalf("expected auth error code 109, got %v", resp["code"])
+	if resp["code"] != float64(common.CodeNotFound) {
+		t.Fatalf("expected hidden resource code, got %v", resp["code"])
 	}
-	if resp["message"] != "no authorization" {
+	if resp["message"] != "Resource not found" {
 		t.Fatalf("unexpected message: %v", resp["message"])
 	}
 }

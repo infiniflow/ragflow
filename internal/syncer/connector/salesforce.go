@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -22,15 +22,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 const (
@@ -364,22 +364,24 @@ func salesforceHostAllowed(host string) bool {
 		strings.HasSuffix(host, ".lightning.force.com")
 }
 
+// salesforceAssertURLSafe validates a Salesforce request URL for SSRF and the
+// approved-host policy, returning the hostname and the IP to pin. Every hop of
+// a Salesforce request (including redirects) must stay on an approved
+// Salesforce host over HTTPS so credentials are only ever transmitted to the
+// intended provider.
+func salesforceAssertURLSafe(rawURL string) (string, net.IP, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || !salesforceHostAllowed(parsed.Hostname()) {
+		return "", nil, fmt.Errorf("Salesforce request URL must use HTTPS on an approved Salesforce host")
+	}
+	return assertConnectorURLSafe(rawURL)
+}
+
 // requestAccessToken performs the OAuth2 client-credentials exchange, validating
 // the token endpoint for SSRF, HTTPS, and the approved Salesforce host policy
 // before any credentials are transmitted.
 func (c *SalesforceConnector) requestAccessToken(ctx context.Context) (salesforceToken, error) {
 	tokenURL := c.instanceBaseURL() + "/services/oauth2/token"
-	hostname, resolvedIP, err := utility.AssertURLSafe(tokenURL)
-	if err != nil {
-		return salesforceToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Salesforce token request failed: %v", err)}
-	}
-	if !salesforceHostAllowed(hostname) {
-		return salesforceToken{}, &ConnectorMissingCredentialError{Message: "Salesforce instance_url is not an approved Salesforce host"}
-	}
-	parsedURL, err := url.Parse(tokenURL)
-	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") {
-		return salesforceToken{}, &ConnectorMissingCredentialError{Message: "Salesforce OAuth token endpoint must use HTTPS"}
-	}
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
 		"client_id":     {c.clientID},
@@ -387,20 +389,21 @@ func (c *SalesforceConnector) requestAccessToken(ctx context.Context) (salesforc
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, salesforceRequestTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return salesforceToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Salesforce token request failed: %v", err)}
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client := utility.PinnedHTTPClient(hostname, resolvedIP, salesforceRequestTimeout)
-	resp, err := client.Do(req)
+	resp, err := connectorRequest(requestCtx, connectorRequestOptions{
+		Method:   http.MethodPost,
+		RawURL:   tokenURL,
+		Body:     []byte(form.Encode()),
+		Headers:  map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+		Timeout:  salesforceRequestTimeout,
+		Validate: salesforceAssertURLSafe,
+	})
 	if err != nil {
 		return salesforceToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Salesforce token request failed: %v", err)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 400 {
-		detail := salesforceTokenErrorDetail(body)
+		detail := oauth2TokenErrorDetail(body)
 		return salesforceToken{}, &ConnectorMissingCredentialError{Message: fmt.Sprintf("Failed to acquire Salesforce access token (HTTP %d): %s", resp.StatusCode, detail)}
 	}
 	var payload struct {
@@ -422,7 +425,9 @@ func (c *SalesforceConnector) requestAccessToken(ctx context.Context) (salesforc
 	}, nil
 }
 
-func salesforceTokenErrorDetail(body []byte) string {
+// oauth2TokenErrorDetail extracts a short reason from an OAuth 2.0 token
+// endpoint error response.
+func oauth2TokenErrorDetail(body []byte) string {
 	var payload struct {
 		Error            string `json:"error"`
 		ErrorDescription string `json:"error_description"`
@@ -435,11 +440,8 @@ func salesforceTokenErrorDetail(body []byte) string {
 			return payload.Error
 		}
 	}
-	text := strings.TrimSpace(string(body))
-	if len(text) > 200 {
-		text = text[:200]
-	}
-	return text
+	// Cap by runes: a byte cut can split a multi-byte character.
+	return common.TruncateRunes(strings.TrimSpace(string(body)), 200)
 }
 
 // apiURL builds the full Salesforce REST URL for a service-relative path from
@@ -510,26 +512,15 @@ func (c *SalesforceConnector) getJSON(ctx context.Context, path string, out any)
 
 // doGet performs one authenticated GET with SSRF protection.
 func (c *SalesforceConnector) doGet(ctx context.Context, apiURL, token string) (int, []byte, error) {
-	parsed, err := url.Parse(apiURL)
-	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || !salesforceHostAllowed(parsed.Hostname()) {
-		return 0, nil, fmt.Errorf("Salesforce request URL must use HTTPS on an approved Salesforce host")
-	}
-	hostname, resolvedIP, err := utility.AssertURLSafe(apiURL)
+	resp, err := connectorRequest(ctx, connectorRequestOptions{
+		Method:   http.MethodGet,
+		RawURL:   apiURL,
+		Headers:  map[string]string{"Accept": "application/json", "Authorization": "Bearer " + token},
+		Timeout:  salesforceRequestTimeout,
+		Validate: salesforceAssertURLSafe,
+	})
 	if err != nil {
-		return 0, nil, err
-	}
-	client := utility.PinnedHTTPClient(hostname, resolvedIP, salesforceRequestTimeout)
-	requestCtx, cancel := context.WithTimeout(ctx, salesforceRequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, apiURL, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, nil, err
+		return 0, nil, connectorUnsafeErr(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && integration
 
 package infnative
@@ -47,7 +63,7 @@ func TestNativeAnalyzerUninitializedNegative(t *testing.T) {
 	}
 	modelDir := os.Getenv("MODEL_DIR")
 	if modelDir == "" {
-		modelDir = filepath.Join("..", "..", "..", "..", "rag", "res", "deepdoc")
+		modelDir = filepath.Join("..", "..", "..", "..", "internal", "rag", "res", "deepdoc")
 	}
 	if _, err := NewAnalyzer(modelDir, DefaultDropScore); err == nil {
 		t.Error("NewAnalyzer succeeded before ONNX Runtime init; expected error")
@@ -130,6 +146,18 @@ func TestNativeAnalyzerInProcess(t *testing.T) {
 	tsr, err := a.TSR(ctx, src)
 	if err != nil {
 		t.Fatalf("TSR: %v", err)
+	}
+	for _, c := range tsr {
+		if c.X1 < c.X0 || c.Y1 < c.Y0 {
+			t.Errorf("TSR cell has inverted bounds: %+v", c)
+		}
+		// The analyzer must hand consumers coordinates clamped into the
+		// source image (mirroring tsr_adapter.py); tsrPostprocess itself
+		// does not clamp, so a bottom-edge box can otherwise come back at
+		// e.g. 370.18 on a 370-tall crop.
+		if c.X0 < 0 || c.Y0 < 0 || c.X1 > w || c.Y1 > h {
+			t.Errorf("TSR cell out of image bounds (%dx%d): %+v", int(w), int(h), c)
+		}
 	}
 	t.Logf("TSR: %d cells", len(tsr))
 

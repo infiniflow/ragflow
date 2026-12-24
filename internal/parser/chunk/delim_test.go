@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package chunk
@@ -37,6 +37,14 @@ func TestHasWrappedDelimiter(t *testing.T) {
 	}
 	if !HasWrappedDelimiter("`;`") {
 		t.Fatal("wrapped single char should be true")
+	}
+}
+
+func TestParseDelimiterField(t *testing.T) {
+	got := ParseDelimiterField("\n!?;。；！？`---`")
+	want := []string{"\n", "!", "?", ";", "。", "；", "！", "？", "`---`"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseDelimiterField = %#v, want %#v", got, want)
 	}
 }
 
@@ -243,6 +251,17 @@ func TestCompileDelimiterPatternListChildrenPrefixOrder(t *testing.T) {
 	pat = CompileDelimiterPatternList([]string{"。", "###"}, true)
 	if got := pat.String(); got != `###|。` {
 		t.Errorf("pattern = %q, want %q", got, `###|。`)
+	}
+}
+
+func TestCustomDelimiterPrefixes(t *testing.T) {
+	got := CustomDelimiterPrefixes([]string{"\n", "`问：`", "`##`"})
+	want := []string{"问：", "##"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("CustomDelimiterPrefixes = %#v, want %#v", got, want)
+	}
+	if CustomDelimiterPrefixes([]string{"\n", "!"}) != nil {
+		t.Fatal("expected nil when no backtick entries")
 	}
 }
 

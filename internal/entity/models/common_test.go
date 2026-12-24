@@ -1,13 +1,53 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/common"
 	"testing"
 	"time"
 )
+
+func TestIsLLMDebugEnabled(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{value: ""},
+		{value: "false"},
+		{value: "1", want: true},
+		{value: "true", want: true},
+		{value: " TRUE ", want: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			t.Setenv(common.EnvLLMDebug, test.value)
+			if got := common.IsLLMDebugEnabled(); got != test.want {
+				t.Errorf("IsLLMDebugEnabled() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
 
 func TestBaseModelDoRequestAuthorizationHeader(t *testing.T) {
 	tests := []struct {
@@ -64,3 +104,24 @@ func TestBaseModelDoStreamRequestAllowsMissingAPIKey(t *testing.T) {
 func modelFamilyTestString(value string) *string {
 	return &value
 }
+
+// captureEmbedBodies serves an embedding endpoint that records every request
+// body and replies with respBody. Drivers that read an OpenAI-shaped response
+// can use `{"data":[{"embedding":[0.1],"index":0}]}`; Cohere needs its own
+// `{"embeddings":{"float":[[0.1]]}}` shape.
+func captureEmbedBodies(t *testing.T, respBody string) (baseURL string, bodies *[]map[string]interface{}) {
+	t.Helper()
+	captured := &[]map[string]interface{}{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]interface{}
+		_ = json.Unmarshal(raw, &body)
+		*captured = append(*captured, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(respBody))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, captured
+}
+
+const openAIShapeEmbeddingBody = `{"data":[{"embedding":[0.1],"index":0}]}`

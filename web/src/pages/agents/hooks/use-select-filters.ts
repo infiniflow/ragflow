@@ -1,17 +1,33 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FilterCollection } from '@/components/list-filter-bar/interface';
 import { AgentCategory } from '@/constants/agent';
+import { buildPermissionFilterCollection } from '@/ee/utils/permission-filter';
 import {
   useFetchAgentFilters,
   useFetchAgentTags,
 } from '@/hooks/use-agent-request';
-import { AgentListItemType } from '@/interfaces/database/agent';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-export function useSelectFilters() {
+export function useSelectFilters(canvasCategory?: string) {
   const { t } = useTranslation();
-  const { data: agentFilters } = useFetchAgentFilters();
-  const { data: tagCounts } = useFetchAgentTags();
+  const { data: agentFilters } = useFetchAgentFilters(canvasCategory);
+  const { data: tagCounts } = useFetchAgentTags(canvasCategory);
 
   const tagList = useMemo(
     () =>
@@ -23,52 +39,27 @@ export function useSelectFilters() {
     [tagCounts],
   );
 
-  const filters: FilterCollection[] = useMemo(
-    () => [
+  const filters: FilterCollection[] = useMemo(() => {
+    const permissionFilters =
+      canvasCategory === AgentCategory.AgentCanvas ||
+      canvasCategory === AgentCategory.DataflowCanvas
+        ? buildPermissionFilterCollection(agentFilters, t)
+        : [];
+
+    return [
       {
         field: 'owner',
         list: agentFilters?.owner,
         label: t('common.owner'),
       },
-      {
-        field: 'canvasCategory',
-        list: [
-          {
-            id: AgentCategory.DataflowCanvas,
-            label: t('flow.tabList.ingestionPipeline'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) => item.id === AgentCategory.DataflowCanvas,
-              )?.count ?? 0,
-          },
-          {
-            id: AgentListItemType.CompilationTemplateGroup,
-            label: t('flow.tabList.compilationOperator'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) =>
-                  item.id === AgentListItemType.CompilationTemplateGroup,
-              )?.count ?? 0,
-          },
-          {
-            id: AgentCategory.AgentCanvas,
-            label: t('flow.tabList.workflow'),
-            count:
-              agentFilters?.canvas_category.find(
-                (item) => item.id === AgentCategory.AgentCanvas,
-              )?.count ?? 0,
-          },
-        ],
-        label: t('flow.canvasCategory'),
-      },
+      ...permissionFilters,
       {
         field: 'tags',
         list: tagList,
         label: t('flow.tags'),
       },
-    ],
-    [agentFilters, tagList, t],
-  );
+    ];
+  }, [agentFilters, canvasCategory, tagList, t]);
 
   return filters;
 }

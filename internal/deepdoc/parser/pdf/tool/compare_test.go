@@ -1,10 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build manual
 
 package tool
 
 import (
-	"log/slog"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,14 +30,27 @@ import (
 // no generation, no CGO/DeepDoc dependency.  Use PY_OCR_SUFFIX to override
 // the Python variant.
 func TestBatchCompareWithPython(t *testing.T) {
-	level := slog.LevelInfo
-	if common.GetEnv(common.EnvBatchLogLevel) == "debug" {
-		level = slog.LevelDebug
+	prevLogger, prevSugar := common.Logger, common.Sugar
+	var prevLevel string
+	if common.Logger != nil {
+		prevLevel = common.GetLogLevel()
 	}
-	if common.GetEnv(common.EnvBatchLogLevel) == "warn" {
-		level = slog.LevelWarn
+	t.Cleanup(func() {
+		common.Logger = prevLogger
+		common.Sugar = prevSugar
+		if prevLogger != nil {
+			_ = common.SetLogLevel(prevLevel)
+		}
+	})
+
+	level := "info"
+	switch common.GetEnv(common.EnvBatchLogLevel) {
+	case "debug":
+		level = "debug"
+	case "warn":
+		level = "warn"
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	common.InitLogger(level, common.FileOutput{}, "")
 
 	goVariant := "ocr"
 	pyVariant := common.GetEnv(common.EnvPYOCRSuffix)

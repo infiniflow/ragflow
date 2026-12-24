@@ -1,0 +1,79 @@
+{
+  "name": "Infer",
+  "url": {
+    "default": "https://infer.flow7.org/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "infer",
+  "models": [
+    {
+      "name": "infer/claude-opus-5-5:low-cost",
+      "context_length": 1000000,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "infer/claude-sonnet-5-5:low-cost",
+      "context_length": 1000000,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "infer/claude-fable-5-2:low-cost",
+      "context_length": 1000000,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "infer/gpt-6.2-astra:low-cost",
+      "context_length": 271999,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "infer/gpt-6.2-sol:low-cost",
+      "context_length": 271999,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "infer/grok-4.7:low-cost",
+      "context_length": 199999,
+      "max_output": 450000,
+      "model_types": [
+        "chat"
+      ],
+      "tools": {
+        "support": true
+      }
+    }
+  ]
+}

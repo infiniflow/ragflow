@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/cespare/xxhash/v2"
 )
@@ -47,13 +46,22 @@ func IsCompositeModelName(modelName string) bool {
 	return !slices.Contains(parts, "")
 }
 
+var emailRe = regexp.MustCompile(`^[\w\._-]+@([\w_-]+\.)+[\w-]{2,}$`)
+
+// IsValidEmail reports whether s matches the shared email address shape used
+// by admin and service paths.
+func IsValidEmail(s string) bool {
+	return emailRe.MatchString(s)
+}
+
+var uuidCharsRe = regexp.MustCompile(`^[a-z0-9]+$`)
+
 func IsUUID(uuid string) bool {
 	// only lower case letters and numbers, length is 32
 	if len(uuid) != 32 {
 		return false
 	}
-	uuidRegex := regexp.MustCompile(`^[a-z0-9]+$`)
-	if uuidRegex.MatchString(uuid) {
+	if uuidCharsRe.MatchString(uuid) {
 		return true
 	}
 	return false
@@ -61,9 +69,9 @@ func IsUUID(uuid string) bool {
 
 // BaseModelName returns the bare model name of a (possibly composite) model
 // reference by stripping the trailing "@instance@provider" (or "@provider")
-// segments. The split is right-anchored so model names that legitimately
-// contain '@' (e.g. LM Studio quant suffixes) are preserved. Mirrors Python's
-// api/db/services/knowledgebase_service.py _base_model_name (rsplit("@", 2)[0]).
+// segments. The split is right-anchored (rsplit("@", 2)[0] semantics) so
+// model names that legitimately contain '@' (e.g. LM Studio quant suffixes)
+// are preserved.
 func BaseModelName(modelName string) string {
 	if idx := strings.LastIndex(modelName, "@"); idx > 0 {
 		base := modelName[:idx]
@@ -123,8 +131,7 @@ func FormatBytes(bytes int64) string {
 }
 
 // FormatMinimumShouldMatchPercent converts a fractional minimum_should_match
-// value to a percentage string using half-up rounding, mirroring Python's
-// common.float_utils.format_minimum_should_match_percent.
+// value to a percentage string using half-up rounding.
 func FormatMinimumShouldMatchPercent(fraction float64) string {
 	// Add a tiny epsilon so values whose true product ends in .5 but are
 	// represented slightly below it (e.g. 0.285*100 == 28.499...) still
@@ -174,28 +181,50 @@ func ParseBytesString(s string) int64 {
 	return int64(val * float64(multiplier))
 }
 
-func FormatTime(t *int64) string {
-	if t == nil {
-		return "N/A"
-	}
-	return time.UnixMilli(*t).Format("2006-01-02 15:04:05")
-}
-
 func IsValidString(v interface{}) bool {
 	str, ok := v.(string)
 	return ok && str != ""
 }
 
-// ChunkID generates a deterministic chunk identifier matching Python's:
+// ParentChunkID returns the deterministic parent row identifier. NUL
+// separators make the dataset, document, and parent-text boundaries
+// unambiguous.
+func ParentChunkID(datasetID, docID, mom, imageIdentity string) string {
+	hasher := xxhash.New()
+	_, _ = hasher.WriteString(datasetID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(docID)
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.WriteString(mom)
+	if imageIdentity != "" {
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.WriteString(imageIdentity)
+	}
+	return fmt.Sprintf("%016x", hasher.Sum64())
+}
+
+// ChunkID generates a deterministic chunk identifier from the xxHash64 digest
+// of (text + docID), formatted as 16 lowercase hex characters.
 //
-//	xxhash.xxh64((content_with_weight + str(doc_id)).encode("utf-8", "surrogatepass")).hexdigest()
-//
-// The concatenation inside the hash is text+docID (matching Python); the
-// parameter order is (docID, text) so the scope/identity argument comes first.
+// The concatenation inside the hash is text+docID, while the parameter order is
+// (docID, text) so the scope/identity argument comes first.
 // This is the single shared implementation used by the ingestion pipeline (for
 // image object keys and index document ids) and by the API (for directly
 // created chunks), so the two paths always produce the same id from the same
 // (docID, text) pair.
 func ChunkID(docID, text string) string {
 	return fmt.Sprintf("%016x", xxhash.Sum64String(text+docID))
+}
+
+// FirstNonEmpty returns the first value that is non-empty after trimming,
+// trimmed. Trimming the returned value means callers receive a normalized result
+// and need not TrimSpace again at every use site. Used as a generic
+// settings/value precedence helper across the codebase.
+func FirstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

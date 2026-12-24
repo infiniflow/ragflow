@@ -28,7 +28,9 @@ const {
   deleteMemoryMessage,
   getMessageContent,
   updateMessageState,
-  // getMemoryDetailShare,
+  getMemoryConsolidation,
+  triggerMemoryConsolidation,
+  resetMemoryConsolidation,
 } = api;
 const methods = {
   createMemory: {
@@ -36,6 +38,10 @@ const methods = {
     method: 'post',
   },
   getMemoryList: {
+    url: getMemoryList,
+    method: 'get',
+  },
+  getMemoryFilters: {
     url: getMemoryList,
     method: 'get',
   },
@@ -47,6 +53,18 @@ const methods = {
   deleteMemoryMessage: { url: deleteMemoryMessage, method: 'delete' },
   getMessageContent: { url: getMessageContent, method: 'get' },
   updateMessageState: { url: updateMessageState, method: 'put' },
+  getMemoryConsolidation: {
+    url: getMemoryConsolidation,
+    method: 'get',
+  },
+  triggerMemoryConsolidation: {
+    url: triggerMemoryConsolidation,
+    method: 'post',
+  },
+  resetMemoryConsolidation: {
+    url: resetMemoryConsolidation,
+    method: 'post',
+  },
 } as const;
 const memoryService = registerNextServer<keyof typeof methods>(methods);
 export const updateMemoryById = (id: string, data: any) => {
