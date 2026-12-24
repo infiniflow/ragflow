@@ -502,7 +502,10 @@ func (c *MoodleConnector) forumDocument(ctx context.Context, request SyncRequest
 	if len(discussions) == 0 {
 		return nil, nil
 	}
-	latest := module.windowTimestamp()
+	latest := moodleMaxTimestamp(module.TimeCreated, module.TimeModified)
+	if !request.FromBeginning {
+		latest = module.windowTimestamp()
+	}
 	for _, discussion := range discussions {
 		latest = max(latest, derefInt64(discussion.TimeModified))
 	}

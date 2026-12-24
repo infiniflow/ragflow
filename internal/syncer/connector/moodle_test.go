@@ -747,16 +747,19 @@ func TestMoodleConnectorForumWindowUsesDiscussionTime(t *testing.T) {
 		discussionTime int64
 		fromBeginning  bool
 		want           bool
+		wantUpdatedAt  int64
 	}{
-		{"new discussion in unchanged forum", 1704067200, 0, 1704240000, false, true},
-		{"course API omits module timestamps", 0, 0, 1704240000, false, true},
-		{"lower bound is excluded", 1704067200, 0, 1704153600, false, false},
-		{"upper bound is included", 1704067200, 0, 1704326400, false, true},
-		{"new discussion exceeds window", 1704240000, 0, 1704412800, false, false},
-		{"all discussions precede window", 1704067200, 0, 1704067200, false, false},
-		{"forum settings updated in window", 1704240000, 0, 1704067200, false, true},
-		{"module content updated in window", 1704067200, 1704240000, 1704067200, false, true},
-		{"full sync retains old forum", 1704067200, 0, 1704067200, true, true},
+		{"new discussion in unchanged forum", 1704067200, 0, 1704240000, false, true, 1704240000},
+		{"course API omits module timestamps", 0, 0, 1704240000, false, true, 1704240000},
+		{"lower bound is excluded", 1704067200, 0, 1704153600, false, false, 0},
+		{"upper bound is included", 1704067200, 0, 1704326400, false, true, 1704326400},
+		{"new discussion exceeds window", 1704240000, 0, 1704412800, false, false, 0},
+		{"all discussions precede window", 1704067200, 0, 1704067200, false, false, 0},
+		{"forum settings updated in window", 1704240000, 0, 1704067200, false, true, 1704240000},
+		{"module content updated in window", 1704067200, 1704240000, 1704067200, false, true, 1704240000},
+		{"full sync retains old forum", 1704067200, 0, 1704067200, true, true, 1704067200},
+		{"full sync retains module timestamp", 1704240000, 1704412800, 1704067200, true, true, 1704240000},
+		{"full sync retains discussion timestamp", 1704067200, 1704412800, 1704240000, true, true, 1704240000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withMoodleTestHooks(t)
@@ -776,11 +779,15 @@ func TestMoodleConnectorForumWindowUsesDiscussionTime(t *testing.T) {
 			})
 			connector := mustMoodleConnector(t, server.URL)
 			start := mustTime(t, "2024-01-02T00:00:00Z")
-			session, err := connector.OpenSync(context.Background(), SyncRequest{
+			request := SyncRequest{
 				WindowStart:   &start,
 				WindowEnd:     mustTime(t, "2024-01-04T00:00:00Z"),
 				FromBeginning: tc.fromBeginning,
-			})
+			}
+			if tc.fromBeginning {
+				request.WindowStart = nil
+			}
+			session, err := connector.OpenSync(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -794,7 +801,7 @@ func TestMoodleConnectorForumWindowUsesDiscussionTime(t *testing.T) {
 				if doc.SourceID != "moodle_forum_200" || (!strings.Contains(string(doc.Blob), "Updated assignment") || !strings.Contains(string(doc.Blob), "Old introduction")) {
 					t.Fatalf("forum document = %+v", doc)
 				}
-				wantTime := time.Unix(max(tc.moduleTime, tc.contentTime, tc.discussionTime), 0).UTC()
+				wantTime := time.Unix(tc.wantUpdatedAt, 0).UTC()
 				if !doc.UpdatedAt.Equal(wantTime) || batch.Checkpoint == nil || batch.Checkpoint.UpdatedAt == nil || !batch.Checkpoint.UpdatedAt.Equal(wantTime) {
 					t.Fatalf("document/checkpoint time = %v/%+v, want %v", doc.UpdatedAt, batch.Checkpoint, wantTime)
 				}
