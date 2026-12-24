@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -352,6 +353,117 @@ func TestStrictKNNVerifiesMissingVectorOnExactCandidate(t *testing.T) {
 			scores := eng.GetScores(result)
 			if zero, ok := scores["q"]; !ok || zero != 0 || scores["p"] != 0.75 {
 				t.Fatalf("unexpected scores %v", scores)
+			}
+		})
+	}
+}
+
+func TestStrictKNNMissingVectorVerificationBatchesSameDocument(t *testing.T) {
+	// A routine multi-chunk document with legacy lexical-only records should
+	// not need one network round trip for every missing vector.
+	for _, failure := range []string{"", "short total", "duplicate row", "changed document", "partial", "cancel"} {
+		name := failure
+		if name == "" {
+			name = "complete bounded batches"
+		}
+		t.Run(name, func(t *testing.T) {
+			chunks := []map[string]any{{"_index": "idx", "_id": "scored", "kb_id": "kb", "doc_id": "doc"}}
+			var batches [][]string
+			for start := 0; start < 130; start += 64 {
+				var ids []string
+				for i := start; i < min(start+64, 130); i++ {
+					id := fmt.Sprintf("chunk-%03d", i)
+					ids = append(ids, id)
+					chunks = append(chunks, map[string]any{"_index": "idx", "_id": id, "kb_id": "kb", "doc_id": "doc"})
+				}
+				batches = append(batches, ids)
+			}
+			batches = append(batches, []string{"other-a", "other-b"})
+			for _, id := range batches[3] {
+				chunks = append(chunks, map[string]any{"_index": "idx", "_id": id, "kb_id": "kb", "doc_id": "other"})
+			}
+			calls := 0
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path != "/idx/_search" || r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Fatalf("unexpected request scope %s", r.URL)
+				}
+				if calls == 1 {
+					return searchErrorResponse(200, ` {"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[{"_id":"scored","_score":0.75}]}} `), nil
+				}
+				if calls > len(batches)+1 {
+					t.Fatalf("unexpected extra request %d", calls)
+				}
+				ids := batches[calls-2]
+				doc := "doc"
+				if calls-2 == 3 {
+					doc = "other"
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				query, err := json.Marshal(body["query"])
+				termIDs, _ := json.Marshal(ids)
+				if err != nil || body["size"] != float64(len(ids)) ||
+					!strings.Contains(string(query), `"id":`+string(termIDs)) ||
+					!strings.Contains(string(query), `"kb_id":["kb"]`) ||
+					!strings.Contains(string(query), `"doc_id":"`+doc+`"`) ||
+					!strings.Contains(string(query), `"must_not":[{"range":{"available_int":{"lt":1}}}]`) ||
+					!strings.Contains(string(query), `"must_not"`) ||
+					!strings.Contains(string(query), `"exists":{"field":"q_2_vec"}`) {
+					t.Fatalf("verification batch not scoped as expected: %s", query)
+				}
+				if failure == "cancel" {
+					return nil, context.Canceled
+				}
+				var rows []map[string]any
+				// Return a different ordering from the requested IDs.
+				for i := len(ids) - 1; i >= 0; i-- {
+					id := ids[i]
+					rows = append(rows, map[string]any{"_id": id, "_index": "idx", "_source": map[string]any{"id": id, "doc_id": doc, "kb_id": "kb"}})
+				}
+				total := len(ids)
+				shards := map[string]int{"total": 1, "successful": 1, "failed": 0}
+				switch failure {
+				case "short total":
+					total--
+				case "duplicate row":
+					rows[0] = rows[1]
+				case "changed document":
+					rows[0]["_source"].(map[string]any)["doc_id"] = "changed"
+				case "partial":
+					shards["successful"], shards["failed"] = 0, 1
+				}
+				response, err := json.Marshal(map[string]any{"_shards": shards, "hits": map[string]any{"total": map[string]int{"value": total}, "hits": rows}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return searchErrorResponse(200, string(response)), nil
+			})
+
+			result, err := eng.CompleteKNNScores(t.Context(), chunks, []float64{1, 0}, len(chunks))
+			if failure != "" {
+				if err == nil || result != nil || calls != 2 {
+					t.Fatalf("failed verification must reject result and stop: calls=%d err=%v", calls, err)
+				}
+				if failure == "cancel" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation lost: %v", err)
+				}
+				return
+			}
+			if err != nil || calls != 5 {
+				t.Fatalf("132 missing vectors should need four bounded reads after KNN: calls=%d err=%v", calls, err)
+			}
+			scores := eng.GetScores(result)
+			if len(scores) != len(chunks) || scores["scored"] != 0.75 {
+				t.Fatalf("incorrect scoring: %v", scores)
+			}
+			for _, chunk := range chunks[1:] {
+				id := chunk["_id"].(string)
+				if score, ok := scores[id]; !ok || score != 0 {
+					t.Fatalf("confirmed missing vector %s has score %v present %v", id, score, ok)
+				}
 			}
 		})
 	}

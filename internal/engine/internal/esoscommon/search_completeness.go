@@ -74,18 +74,20 @@ func (r StrictKNNResponse) CompleteResult(ctx context.Context, ids []string, can
 		}
 		scored[id] = true
 	}
+	var missingIDs []string
 	for _, id := range ids {
-		if scored[id] {
-			continue
+		if !scored[id] {
+			missingIDs = append(missingIDs, id)
+			scored[id] = true
 		}
-		if err := ctx.Err(); err != nil {
+	}
+	if len(missingIDs) > 0 {
+		if err := verifyVectorsAbsent(ctx, missingIDs, candidates, vectorField, search); err != nil {
 			return nil, err
 		}
-		if err := verifyVectorAbsent(ctx, id, candidates, vectorField, search); err != nil {
-			return nil, err
+		for _, id := range missingIDs {
+			r.Hits.Hits = append(r.Hits.Hits, map[string]any{"_id": id, "_score": float64(0)})
 		}
-		r.Hits.Hits = append(r.Hits.Hits, map[string]any{"_id": id, "_score": float64(0)})
-		scored[id] = true
 	}
 	return map[string]any{"hits": map[string]any{"hits": r.Hits.Hits}}, nil
 }
@@ -120,46 +122,103 @@ func projectedVectorPresent(value any) bool {
 	}
 }
 
+// Limit each read to a small batch within one original document and index.
+const vectorAbsenceBatchSize = 64
+
+type vectorAbsenceScope struct {
+	index, kb, doc string
+}
+
 // A projected field may be absent even if the backend stores it. Confirm the
-// same authorized hit has no indexed vector rather than assuming a missing score
-// is zero. Do not try to relabel an ambiguous, changed or missing hit.
-func verifyVectorAbsent(ctx context.Context, id string, candidates []map[string]any, vectorField string, search func(context.Context, *types.SearchRequest) (*types.SearchResult, error)) error {
+// same authorized hits have no indexed vector rather than treating missing
+// scores as zero. Group only hits in the same original scope, and do not
+// relabel an ambiguous, changed or missing hit.
+func verifyVectorsAbsent(ctx context.Context, ids []string, candidates []map[string]any, vectorField string, search func(context.Context, *types.SearchRequest) (*types.SearchResult, error)) error {
 	missing := fmt.Errorf("incomplete KNN scores: missing candidate score")
-	var candidate map[string]any
-	for _, hit := range candidates {
-		if exactIdentityString(hit["_id"]) != id {
-			continue
-		}
-		if candidate != nil {
-			return missing
-		}
-		candidate = hit
-	}
-	if candidate == nil || projectedVectorPresent(candidate[vectorField]) {
-		return missing
-	}
-	index, kb, doc := exactIdentityString(candidate["_index"]), exactIdentityString(candidate["kb_id"]), exactIdentityString(candidate["doc_id"])
-	if id == "" || index == "" || kb == "" || doc == "" || vectorField == "" || search == nil {
-		return missing
-	}
-	result, err := search(ctx, &types.SearchRequest{
-		IndexNames: []string{index}, KbIDs: []string{kb},
-		Filter:       map[string]any{"id": id, "doc_id": doc, "available_int": 1, "must_not": map[string]any{"exists": vectorField}},
-		SelectFields: []string{"id", "kb_id", "doc_id"}, Limit: 1, RejectPartialResults: true,
-	})
-	if err != nil {
-		return fmt.Errorf("incomplete KNN scores: verify missing candidate vector: %w", err)
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if result == nil || result.Total != 1 || len(result.Chunks) != 1 {
+	if vectorField == "" || search == nil {
 		return missing
 	}
-	row := result.Chunks[0]
-	if exactIdentityString(row["_id"]) != id || exactIdentityString(row["_index"]) != index ||
-		exactIdentityString(row["kb_id"]) != kb || exactIdentityString(row["doc_id"]) != doc {
-		return missing
+
+	byID := make(map[string]map[string]any, len(candidates))
+	for _, hit := range candidates {
+		id := exactIdentityString(hit["_id"])
+		if _, seen := byID[id]; seen {
+			byID[id] = nil // Multiple original rows make this identity ambiguous.
+		} else {
+			byID[id] = hit
+		}
+	}
+
+	groups := make(map[vectorAbsenceScope][]string)
+	var scopes []vectorAbsenceScope
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		candidate := byID[id]
+		if id == "" || candidate == nil || projectedVectorPresent(candidate[vectorField]) {
+			return missing
+		}
+		scope := vectorAbsenceScope{
+			index: exactIdentityString(candidate["_index"]),
+			kb:    exactIdentityString(candidate["kb_id"]),
+			doc:   exactIdentityString(candidate["doc_id"]),
+		}
+		if scope.index == "" || scope.kb == "" || scope.doc == "" {
+			return missing
+		}
+		if _, seen := groups[scope]; !seen {
+			scopes = append(scopes, scope)
+		}
+		groups[scope] = append(groups[scope], id)
+	}
+
+	for _, scope := range scopes {
+		remaining := groups[scope]
+		for len(remaining) > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			n := min(len(remaining), vectorAbsenceBatchSize)
+			batch := remaining[:n]
+			remaining = remaining[n:]
+			var filterIDs any = batch
+			if n == 1 {
+				filterIDs = batch[0]
+			}
+			result, err := search(ctx, &types.SearchRequest{
+				IndexNames: []string{scope.index}, KbIDs: []string{scope.kb},
+				Filter:       map[string]any{"id": filterIDs, "doc_id": scope.doc, "available_int": 1, "must_not": map[string]any{"exists": vectorField}},
+				SelectFields: []string{"id", "kb_id", "doc_id"}, Limit: n, RejectPartialResults: true,
+			})
+			if err != nil {
+				return fmt.Errorf("incomplete KNN scores: verify missing candidate vector: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if result == nil || result.Total != int64(n) || len(result.Chunks) != n {
+				return missing
+			}
+			unconfirmed := make(map[string]bool, n)
+			for _, id := range batch {
+				unconfirmed[id] = true
+			}
+			for _, row := range result.Chunks {
+				id := exactIdentityString(row["_id"])
+				if !unconfirmed[id] || exactIdentityString(row["_index"]) != scope.index ||
+					exactIdentityString(row["kb_id"]) != scope.kb || exactIdentityString(row["doc_id"]) != scope.doc {
+					return missing
+				}
+				delete(unconfirmed, id)
+			}
+			if len(unconfirmed) != 0 {
+				return missing
+			}
+		}
 	}
 	return nil
 }
