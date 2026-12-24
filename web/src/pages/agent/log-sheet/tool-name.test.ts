@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 jest.mock('@/constants/agent', () => ({
   Operator: {
     QueritContents: 'QueritContents',
@@ -7,11 +23,14 @@ jest.mock('@/constants/agent', () => ({
     SearchApiSearch: 'SearchApiSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
+    ExaSearch: 'ExaSearch',
+    GainflowSearch: 'GainflowSearch',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
     AnySearchSearch: 'AnySearchSearch',
     AnySearchDiscover: 'AnySearchDiscover',
     AnySearchExtract: 'AnySearchExtract',
+    OneCLIRequest: 'OneCLIRequest',
   },
 }));
 
@@ -51,6 +70,20 @@ describe('getToolOperatorName', () => {
     'maps the SearchApi timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.SearchApiSearch);
+    },
+  );
+
+  it.each(['ExaSearch', 'exa_search', 'exasearch'])(
+    'maps the Exa timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.ExaSearch);
+    },
+  );
+
+  it.each(['GainflowSearch', 'gainflow_search', 'gainflowsearch'])(
+    'maps the Gainflow timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.GainflowSearch);
     },
   );
 
@@ -100,6 +133,13 @@ describe('getToolOperatorName', () => {
     'maps the AnySearch Extract timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.AnySearchExtract);
+    },
+  );
+
+  it.each(['OneCLIRequest', 'onecli_request'])(
+    'maps the OneCLI timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.OneCLIRequest);
     },
   );
 

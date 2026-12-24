@@ -46,6 +46,15 @@ describe('document image cache', () => {
       revokeObjectUrlMock as unknown as typeof URL.revokeObjectURL;
   });
 
+  it('includes the owner in the URL and keeps the preview cache key separate', () => {
+    expect(
+      buildDocumentImageUrl('kb-image', 'doc', { chunkId: 'parent/1' }),
+    ).toBe('/api/v1/documents/doc/images/kb-image?chunk_id=parent%2F1');
+    expect(buildDocumentImageUrl('kb-image', 'doc')).toBe(
+      '/api/v1/documents/doc/images/kb-image',
+    );
+  });
+
   it('serves the cached bytes until the image is evicted', async () => {
     const id = 'kb-1-chunk-evict';
     const documentId = 'doc-1';

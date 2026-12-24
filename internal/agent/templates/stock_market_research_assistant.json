@@ -191,7 +191,6 @@
                                                 "rerank_id": "",
                                                 "similarity_threshold": 0.2,
                                                 "top_n": 8,
-                                                "use_kg": false,
                                                 "rerank_candidates_count": 64
                                             }
                                         }
@@ -1000,8 +999,7 @@
                                         "rerank_id": "",
                                         "similarity_threshold": 0.2,
                                         "top_k": 1024,
-                                        "top_n": 8,
-                                        "use_kg": false
+                                        "top_n": 8
                                     },
                                     "id": "Retrieval:BrightHoursRise"
                                 }

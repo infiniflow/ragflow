@@ -186,8 +186,7 @@ func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// mcpErrorResponse maps the import / test sentinel errors to the response
-// codes Python's mcp_api emits.
+// mcpErrorResponse maps import / test sentinel errors to API response codes.
 func mcpErrorResponse(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
@@ -216,8 +215,7 @@ func mcpErrorMessage(err error) string {
 	// service wraps its sentinels as "<sentinel>: <detail>" via
 	// fmt.Errorf("%w: ...", err). Surface the detail when present so the
 	// SSRF guard's per-failure message (e.g. "URL resolves to a non-public
-	// address (...).") reaches the caller verbatim, matching what Python's
-	// _assert_mcp_url_is_safe returns.
+	// address (...).") reaches the caller verbatim.
 	switch {
 	case errors.Is(err, service.ErrMCPInvalidURL):
 		if detail := unwrapDetail(err, service.ErrMCPInvalidURL); detail != "" {
@@ -283,8 +281,7 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 
 	rawServers, hasServers := raw["mcpServers"]
 	if !hasServers {
-		// Match Python validate_request: code 101, message includes the
-		// trailing "; " separator the Python decorator emits.
+		// Return ARGUMENT_ERROR (101) with the trailing "; " separator expected by callers.
 		common.RespondError(c, common.CodeArgumentError, "required argument are missing: mcpServers; ")
 		return
 	}
@@ -301,8 +298,7 @@ func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
 
 	var timeout float64
 	if rawTimeout, ok := raw["timeout"]; ok {
-		// Ignore parse errors for timeout to match Python's get_float
-		// default-on-failure behavior; the service applies its own
+		// Ignore parse errors for timeout; the service applies its own
 		// 10 s fallback when timeout <= 0.
 		_ = json.Unmarshal(rawTimeout, &timeout)
 	}

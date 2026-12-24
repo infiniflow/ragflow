@@ -103,9 +103,8 @@ func placeholderLambda(_ context.Context, in map[string]any) (map[string]any, er
 // workflow still compiles.
 //
 // The lookup is case-insensitive: legacyNoOpNames stores keys
-// lowercase, but the DSL preserves user case (see canvas.go
-// "matches agent/component/<name>.py's class name
-// (case-insensitive)"). All callers go through this predicate so
+// lowercase, but the DSL preserves user case (matching registered
+// component names case-insensitively). All callers go through this predicate so
 // the case-normalization is in exactly one place.
 //
 // Note: the canvas package cannot import internal/agent/component
@@ -390,7 +389,7 @@ func nodeFinishedNow(ctx context.Context, state *CanvasState, cpnID, componentNa
 
 // BuildWorkflow assembles a *compose.Workflow from a Canvas DSL.
 //
-// Topology rules (per plan §1.1, §2.4):
+// Topology rules:
 //
 //   - For every cpn_id in c.Components: add a Lambda node.
 //   - For every (cpn_id, upstream) edge: cpn.AddInput(upstream).
@@ -571,12 +570,13 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if macroMembers[cpnID] {
 			continue
 		}
-		name := c.Components[cpnID].Obj.ComponentName
+		obj := c.Components[cpnID].Obj
+		name := obj.ComponentName
 		if name == "" {
 			return nil, fmt.Errorf("agent: component %q has empty component_name", cpnID)
 		}
 		nodeOpts := resolveComponentExecutionOptions(c, cpnID, name)
-		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, c.Components[cpnID].Obj.Params, nodeOpts)
+		body, err := buildNodeBodyWithOptions(ctx, cpnID, name, c.Components[cpnID].DisplayName, obj.Params, nodeOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -879,31 +879,55 @@ func messageConsumesComponent(c *Canvas, msgID, cpnID string) bool {
 	return common.ContainsFold(text, cpnID+"@")
 }
 
-func hasStructuredOutput(params map[string]any) bool {
-	if params == nil {
-		return false
-	}
-	if v, ok := params["json_output"]; ok {
-		if b, ok := v.(bool); ok && b {
+// Use the effective model inputs for presentation, independently of whether
+// the scheduler deferred the call or the response was successfully parsed.
+func (obj CanvasComponentObj) structuredMessageOutput(inputs map[string]any) bool {
+	jsonOutput, schema := obj.Params["json_output"], obj.Params["output_structure"]
+	if isLLMComponent(obj.ComponentName) {
+		if enabled, ok := inputs["json_output"].(bool); ok {
+			jsonOutput = enabled
+		}
+		if override, ok := inputs["output_structure"].(map[string]any); ok {
+			schema = override
+		}
+		// LLM post-processing accepts even an empty key set. An empty static
+		// schema alone does not disable streaming at scheduling time.
+		if m, ok := schema.(map[string]any); ok && m != nil {
 			return true
 		}
-		if s, ok := v.(string); ok && strings.EqualFold(s, "true") {
-			return true
+	} else {
+		for _, params := range []map[string]any{inputs, obj.Params} {
+			if m, _ := params["output_structure"].(map[string]any); len(m) > 0 {
+				return true
+			}
+			outputs, _ := params["outputs"].(map[string]any)
+			structured, _ := outputs["structured"].(map[string]any)
+			if len(structured) > 0 {
+				return true
+			}
 		}
 	}
-	if v, ok := params["output_structure"]; ok && v != nil {
-		switch m := v.(type) {
-		case map[string]any:
-			if len(m) > 0 {
-				return true
-			}
-		case map[string]string:
-			if len(m) > 0 {
-				return true
-			}
-		}
+	return hasStructuredOutput(jsonOutput, schema)
+}
+
+func hasStructuredOutput(jsonOutput, schema any) bool {
+	if jsonOutput == true {
+		return true
+	}
+	if s, ok := jsonOutput.(string); ok && strings.EqualFold(s, "true") {
+		return true
+	}
+	switch m := schema.(type) {
+	case map[string]any:
+		return len(m) > 0
+	case map[string]string:
+		return len(m) > 0
 	}
 	return false
+}
+
+func isLLMComponent(name string) bool {
+	return strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
 }
 
 func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runtime.ComponentExecutionOptions {
@@ -915,12 +939,12 @@ func resolveComponentExecutionOptions(c *Canvas, cpnID string, name string) runt
 		}
 	}
 	isAgent := strings.EqualFold(name, "Agent")
-	isLLM := strings.EqualFold(name, "LLM") || strings.EqualFold(name, "Generate")
+	isLLM := isLLMComponent(name)
 	deferLLM := false
 	if isLLM && deferToMessage && c != nil {
 		comp, ok := c.Components[cpnID]
 		if ok && len(comp.Downstream) == 1 && messageConsumesComponent(c, comp.Downstream[0], cpnID) {
-			if !hasStructuredOutput(comp.Obj.Params) {
+			if !hasStructuredOutput(comp.Obj.Params["json_output"], comp.Obj.Params["output_structure"]) {
 				deferLLM = true
 			}
 		}

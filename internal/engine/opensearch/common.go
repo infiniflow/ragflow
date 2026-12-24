@@ -28,8 +28,8 @@ import (
 
 // indexNotFoundError marks a search against a physical index that does not
 // exist yet (a tenant with no indexed documents). Callers that treat a
-// missing index as an empty result — mirroring Python's opensearch_conn and
-// the Elasticsearch Go engine — unwrap it via errors.As.
+// missing index as an empty result — matching the Elasticsearch Go engine —
+// unwrap it via errors.As.
 type indexNotFoundError struct {
 	index string
 }

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 // Package infnative provides an in-process DeepDoc DocAnalyzer backend.
@@ -23,6 +39,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/deepdoc/native"
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 )
 
@@ -32,16 +49,20 @@ var registeredModelDir string
 
 // NativeAnalyzer runs DeepDoc vision inference in-process. It satisfies
 // doctype.DocAnalyzer, so the PDF parser consumes it through the exact same
-// interface as the HTTP-backed Client.
-// DefaultDropScore mirrors deepdoc/vision/ocr.py's Recognizer.drop_score
-// (0.5). OCRRecognize blanks text whose score is below this threshold while
-// preserving the real score, so the in-process backend honours the exact same
-// text-blanking contract as the Python inference service.
+// interface as other DocAnalyzer backends.
+// DefaultDropScore (0.5) is the confidence threshold below which OCRRecognize
+// blanks recognized text while preserving the real score.
 const DefaultDropScore = 0.5
 
 type NativeAnalyzer struct {
 	modelDir  string
 	dropScore float64
+	// table is the table builder this analyzer exposes via Table(). It is
+	// injected at construction: the in-process backend gets the OSS 6-class
+	// builder bound to this analyzer, while the page service injects the V/H
+	// 2-class builder bound to its own 2-class TSR source. Keeping the builder
+	// on the analyzer makes DocAnalyzer.Table() the single builder entry point.
+	table deepdoctype.TableBuilder
 }
 
 var _ deepdoctype.DocAnalyzer = (*NativeAnalyzer)(nil)
@@ -51,8 +72,7 @@ var _ deepdoctype.DocAnalyzer = (*NativeAnalyzer)(nil)
 // the in-process backend cannot serve, letting the caller (the registration
 // factory) fall back to the empty analyzer instead of panicking on an
 // uninitialized ONNX environment. dropScore is the confidence threshold below
-// which recognized text is blanked (see DefaultDropScore and the Python
-// service contract).
+// which recognized text is blanked (see DefaultDropScore).
 func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	if !native.Initialized() {
 		return nil, fmt.Errorf("deepdoc native: onnxruntime not initialized")
@@ -60,7 +80,23 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 	if !common.HasModelFiles(modelDir) {
 		return nil, fmt.Errorf("deepdoc native: missing required model files in %s", modelDir)
 	}
-	return &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}, nil
+	a := &NativeAnalyzer{modelDir: modelDir, dropScore: dropScore}
+	a.table = tbl.NewDeepDocTableBuilder(a)
+	return a, nil
+}
+
+// NewAnalyzerWithTable builds a NativeAnalyzer with an injected table builder.
+// The builder is constructed by the caller and captures whatever TSR source it
+// needs (e.g. a 2-class source for the page service); it is stored on the
+// analyzer so Table() returns it. This avoids a new analyzer struct while
+// letting different deployments expose different table capability.
+func NewAnalyzerWithTable(modelDir string, dropScore float64, table deepdoctype.TableBuilder) (*NativeAnalyzer, error) {
+	a, err := NewAnalyzer(modelDir, dropScore)
+	if err != nil {
+		return nil, err
+	}
+	a.table = table
+	return a, nil
 }
 
 // Register wires this backend into the parser as the local in-process
@@ -70,9 +106,9 @@ func NewAnalyzer(modelDir string, dropScore float64) (*NativeAnalyzer, error) {
 // the running binary itself via dlopen(NULL) — no external libonnxruntime.so
 // is required. InitORT is a sync.Once, so re-entry (e.g. tests calling it
 // directly) is a no-op. dropScore is the confidence threshold used by
-// OCRRecognize to blank low-confidence text, mirroring the Python service's
-// Recognizer.drop_score. The factory returns false when the backend cannot
-// serve, so the parser degrades to the empty analyzer rather than crashing.
+// OCRRecognize to blank low-confidence text (see DefaultDropScore). The
+// factory returns false when the backend cannot serve, so the parser degrades
+// to the empty analyzer rather than crashing.
 func Register(modelDir string, dropScore float64) error {
 	registeredModelDir = modelDir
 	if err := native.InitORT(); err != nil {
@@ -156,9 +192,8 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 	}
 	labels := deepdoctype.DefaultDLALabels()
 	out := make([]deepdoctype.DLARegion, 0, len(res.Boxes))
-	// Clamp into the source image bounds (mirrors dla_adapter.py): this
-	// backend replaced the HTTP service whose adapter clamped every
-	// coordinate, and its consumers never see the raw postprocess values.
+	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
+	// downstream consumers never see out-of-bounds postprocess values.
 	for _, b := range res.ClampBoxes() {
 		label := ""
 		if b.Class >= 0 && int(b.Class) < len(labels) {
@@ -180,9 +215,8 @@ func (a *NativeAnalyzer) DLA(ctx context.Context, img image.Image) ([]deepdoctyp
 // mutated during serving.
 var tsrCellsFn = func(res native.TSRResult) []deepdoctype.TSRCell {
 	out := make([]deepdoctype.TSRCell, 0, len(res.Boxes))
-	// Clamp into the source image bounds (mirrors tsr_adapter.py): this
-	// backend replaced the HTTP service whose adapter clamped every
-	// coordinate, and its consumers never see the raw postprocess values.
+	// Clamp coordinates into the source image bounds [0, W] x [0, H] so
+	// downstream consumers never see out-of-bounds postprocess values.
 	for _, b := range res.ClampBoxes() {
 		out = append(out, deepdoctype.TSRCell{
 			X0: float64(b.X0), Y0: float64(b.Top),
@@ -191,6 +225,12 @@ var tsrCellsFn = func(res native.TSRResult) []deepdoctype.TSRCell {
 		})
 	}
 	return out
+}
+
+// Table returns the table builder bound to this in-process analyzer. The
+// analyzer retains its TSR method, satisfying the builder's narrow tsrClient.
+func (a *NativeAnalyzer) Table() deepdoctype.TableBuilder {
+	return a.table
 }
 
 // TSR recognises table structure from a cropped image.

@@ -19,8 +19,10 @@ package runtime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -53,11 +55,23 @@ func restoreCheckpointNumbers(value reflect.Value) error {
 		if number, ok := value.Interface().(json.Number); ok {
 			const maxSafeInteger = "9007199254740991" // 2^53 - 1
 			magnitude := strings.TrimPrefix(number.String(), "-")
+			// Integers beyond the safe range keep their json.Number identity
+			// (the digits are exact; float64 would round them). A literal whose
+			// MAGNITUDE exceeds float64's range — an accepted exponent such as
+			// 1e400 — belongs to the same class: ParseFloat reports a *range*
+			// error, not a syntax one, so the value must survive the restore
+			// instead of aborting the clone/loop it rides in. An Iteration item
+			// that never reads the field still clones the whole parent state,
+			// so failing here used to abort the entire item.
 			if !strings.ContainsAny(magnitude, ".eE") && (len(magnitude) > len(maxSafeInteger) || len(magnitude) == len(maxSafeInteger) && magnitude > maxSafeInteger) {
 				return nil
 			}
 			normalized, err := number.Float64()
 			if err != nil {
+				var numErr *strconv.NumError
+				if errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange) {
+					return nil
+				}
 				return fmt.Errorf("checkpoint: decode number %q: %w", number, err)
 			}
 			value.Set(reflect.ValueOf(normalized))

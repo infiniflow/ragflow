@@ -28,15 +28,14 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 )
 
-// Dataset-nav constants. These mirror Python's dataset_nav.py: nav rows live in
-// the document index with type_kwd nav_doc/nav_cluster and available_int=0
-// (invisible to the default retriever, which filters available_int=1), and the
-// tree is threaded through parent_kwd ("root" for depth-0 clusters).
+// Dataset-nav constants. Nav rows live in the document index with type_kwd
+// nav_doc/nav_cluster and available_int=0 (invisible to the default retriever,
+// which filters available_int=1), and the tree is threaded through parent_kwd
+// ("root" for depth-0 clusters).
 const (
 	navRootParent = "root"
 
@@ -45,9 +44,9 @@ const (
 	navMinSim         = 0.50 // sim >= this -> new sibling cluster
 	navMaxDepth       = 6    // max descent levels during best-cluster search
 
-	// Split thresholds (mirror Python dataset_nav._MAX_FANOUT / _MAX_DOCS_PER_CLUSTER).
-	// Shared by maybeSplitCluster and the append-path guard so an append only pays
-	// the children-search cost when the cluster is plausibly overfull.
+	// Split thresholds shared by maybeSplitCluster and the append-path guard so
+	// an append only pays the children-search cost when the cluster is plausibly
+	// overfull.
 	navMaxFanout         = 64 // max direct children before rebalance
 	navMaxDocsPerCluster = 50 // max docs per leaf cluster before split
 
@@ -66,7 +65,7 @@ const (
 
 // navNodeSelectFields are the columns every nav tree read needs: the label
 // (title_kwd, plus docnm_kwd for rows Infinity folded the label into), the
-// Python-era name column, the parent edge, the payload (description), and the
+// legacy name column, the parent edge, the payload (description), and the
 // leaf's document id.
 var navNodeSelectFields = []string{
 	"name", "title_kwd", "docnm_kwd", "parent_kwd", "depth_int",
@@ -79,17 +78,16 @@ type NavEmbedder interface {
 	Encode(ctx context.Context, tenantID string, texts []string) ([][]float32, error)
 }
 
-// NavQueryEmbedder is the optional query-side counterpart of NavEmbedder
-// (Python LLMBundle.encode_queries). It is implemented by embedders whose model
-// encodes queries and documents asymmetrically (Cohere / Voyage / Jina /
-// NVIDIA); callers embedding a SEARCH QUERY must prefer it and fall back to
-// Encode when it is absent.
+// NavQueryEmbedder is the optional query-side counterpart of NavEmbedder.
+// It is implemented by embedders whose model encodes queries and documents
+// asymmetrically (Cohere / Voyage / Jina / NVIDIA); callers embedding a SEARCH
+// QUERY must prefer it and fall back to Encode when it is absent.
 type NavQueryEmbedder interface {
 	EncodeQueries(ctx context.Context, tenantID string, texts []string) ([][]float32, error)
 }
 
 // encodeNavQuery embeds a search query, using the asymmetric query encoding
-// when the embedder provides one, mirroring Python's encode_queries split.
+// when the embedder provides one and falling back to Encode otherwise.
 func encodeNavQuery(ctx context.Context, emb NavEmbedder, tenantID string, texts []string) ([][]float32, error) {
 	if q, ok := emb.(NavQueryEmbedder); ok {
 		return q.EncodeQueries(ctx, tenantID, texts)
@@ -543,12 +541,13 @@ func (s *NavService) navNodesFromRows(rows []map[string]interface{}) []nav.NavNo
 }
 
 // navRowLabel returns the nav row's stored label: the value parent_kwd
-// references and the tree renders. Go's writer stores it in title_kwd, Python's
-// in name. Rows persisted before Infinity kept title_kwd as a column of its own
-// carry it only in docnm (see engine/infinity transformChunkFields), which reads
-// back as docnm_kwd; without that fallback the API answered the description's
-// first line as a cluster name, so the tree's child lookup by name (the frontend
-// expands with GET /navigation/<name>/children) matched no row.
+// references and the tree renders. Current rows store it in title_kwd, while
+// older rows may store it in name. Rows persisted before Infinity kept
+// title_kwd as a column of its own carry it only in docnm (see engine/infinity
+// transformChunkFields), which reads back as docnm_kwd; without that fallback
+// the API answered the description's first line as a cluster name, so the
+// tree's child lookup by name (the frontend expands with
+// GET /navigation/<name>/children) matched no row.
 func navRowLabel(row map[string]interface{}) string {
 	for _, col := range []string{"name", "title_kwd", "docnm_kwd"} {
 		if v := common.FirstEngineString(row[col]); v != "" {
@@ -558,8 +557,8 @@ func navRowLabel(row map[string]interface{}) string {
 	return ""
 }
 
-// navClusterRowKey is the key a cluster's children reference through parent_kwd:
-// Python's writer stores it in `name`, Go's in `title_kwd`.
+// navClusterRowKey is the key a cluster's children reference through parent_kwd
+// (stored in title_kwd, or legacy name).
 func navClusterRowKey(row map[string]interface{}) string {
 	return navRowLabel(row)
 }
@@ -570,8 +569,7 @@ func navDocRowKey(docID string) string { return "doc:" + docID }
 func navClusterKey(name string) string { return "cluster:" + name }
 
 // navKeywordExpressions builds the lexical search expression used by the REST
-// navigation endpoints. These are the same indexed summary fields used by the
-// Python navigation search, with a stronger weight on the main content field.
+// navigation endpoints, with a stronger weight on the main content field.
 func navKeywordExpressions(keywords string) []interface{} {
 	keywords = strings.TrimSpace(keywords)
 	if keywords == "" {
@@ -591,15 +589,15 @@ func navKeywordExpressions(keywords string) []interface{} {
 //
 // The label is title_kwd — the summary's first line: one column serves both the
 // tree and the model-facing readers (NavHit.Name), so no separate display column
-// is written. An explicit readable `name` column (Python's writer stores one)
-// wins when present.
+// is written. An explicit readable `name` column (from older rows) wins when
+// present.
 func (s *NavService) nodeFromRow(row map[string]interface{}, fallbackType string) nav.NavNode {
 	name := navRowLabel(row)
 	// A raw id (doc_id or "cluster_<hash>") is not a human-readable name; fall
 	// back to a title derived from the payload description. Cluster names are the
 	// child-lookup key (parent_kwd references them verbatim), so they must stay
 	// intact; only non-cluster (leaf) rows get the readable fallback, otherwise
-	// GET /navigation/{cluster}/children would no longer match (review Major).
+	// GET /navigation/{cluster}/children would no longer match.
 	isCluster := common.FirstEngineString(row["type_kwd"]) == "nav_cluster"
 	if !isCluster && graphIsRawID(name) {
 		name = ""
@@ -696,15 +694,12 @@ func (s *NavService) Search(ctx context.Context, tenantID, kbID, query string, e
 	// ENGINE decides what is in scope, not an in-memory pass over a fixed pool.
 	// A fixed pool cannot honor the scope-before-topK contract: a pool of any
 	// size N is exhausted by N higher-ranked out-of-scope rows, which silently
-	// drops in-scope rows that exist (Python hits the same wall — its mixed read
-	// re-checks the scope in memory after a `top_k or 10000` pool, so its typed
-	// leg is the only one that actually pushes the scope: dataset_nav.py:1371-1383,
-	// 1400, 1444-1447).
+	// drops in-scope rows that exist.
 	//
 	// Two legs are needed because a single mixed condition cannot express both
-	// keys at once: `_matches_condition` ANDs across fields, so one condition
-	// cannot mean "doc_id IN scope" for leaves and "doc_ids_kwd intersects
-	// scope" for clusters (dataset_nav.py:1374-1383 says exactly this).
+	// keys at once: filter conditions AND across fields, so one condition cannot
+	// mean "doc_id IN scope" for leaves and "doc_ids_kwd intersects scope" for
+	// clusters.
 	scope := navScopeList(allowed)
 	leaves, err := s.navScan(ctx, tenantID, kbID, navFilter(map[string]interface{}{
 		"type_kwd": []string{nav.TypeNavDoc},
@@ -733,10 +728,9 @@ func (s *NavService) Search(ctx context.Context, tenantID, kbID, query string, e
 }
 
 // navScan runs one KNN nav read behind filter, maps the rows to NavHits, and
-// re-checks the scope in memory the way Python does unconditionally
-// (dataset_nav.py:1444). The re-check is belt-and-braces on top of a pushed
-// scope filter, and trims a cluster's coverage to the scoped set. allowed may
-// be nil for an unscoped read.
+// re-checks the scope in memory as a belt-and-braces guard on top of the pushed
+// scope filter while trimming each cluster's coverage to the scoped set.
+// allowed may be nil for an unscoped read.
 func (s *NavService) navScan(ctx context.Context, tenantID, kbID string, filter map[string]interface{}, f64 []float64, limit int, allowed map[string]struct{}) ([]nav.NavHit, error) {
 	chunks, _, err := s.navSearch(ctx, tenantID, kbID,
 		filter,
@@ -771,8 +765,7 @@ func (s *NavService) navScan(ctx context.Context, tenantID, kbID string, filter 
 		if len(allowed) > 0 && len(h.DocIDs) > 0 {
 			// A scoped search must only surface in-scope documents: cut a
 			// cluster's coverage list down to the scoped set so no out-of-scope
-			// doc appears under a cluster that merely overlaps the scope
-			// (dataset_nav.py:1460-1465).
+			// doc appears under a cluster that merely overlaps the scope.
 			h.DocIDs = navIntersectScope(h.DocIDs, allowed)
 		}
 		hits = append(hits, h)
@@ -780,9 +773,8 @@ func (s *NavService) navScan(ctx context.Context, tenantID, kbID string, filter 
 	return hits, nil
 }
 
-// navScopeList renders a scope set as a sorted list for an engine filter, so the
-// term order is deterministic run to run (Python sorts its scope the same way:
-// dataset_nav.py:1381-1383).
+// navScopeList renders a scope set as a sorted list for an engine filter, so
+// the term order is deterministic from run to run.
 func navScopeList(allowed map[string]struct{}) []string {
 	out := make([]string, 0, len(allowed))
 	for d := range allowed {
@@ -792,9 +784,8 @@ func navScopeList(allowed map[string]struct{}) []string {
 	return out
 }
 
-// navScopeSet normalizes a caller's doc scope the way search_dataset_nav does
-// (dataset_nav.py:1364): trimmed, non-empty, deduped. A nil result means "no
-// restriction".
+// navScopeSet normalizes a caller's doc scope (trimmed, non-empty, deduped).
+// A nil result means "no restriction".
 func navScopeSet(docScope []string) map[string]struct{} {
 	if len(docScope) == 0 {
 		return nil
@@ -811,10 +802,10 @@ func navScopeSet(docScope []string) map[string]struct{} {
 	return out
 }
 
-// navHitInScope mirrors Python _in_nav_scope (dataset_nav.py:611): a nav_cluster
+// navHitInScope checks whether a nav hit falls within allowed: a nav_cluster
 // row belongs when it covers at least one scoped document (a non-empty coverage
 // list is the reliable discriminator — a cluster's doc_id is the kb_id, not a
-// document), a nav_doc leaf when its doc_id is in scope.
+// document), and a nav_doc leaf belongs when its doc_id is in scope.
 func navHitInScope(h nav.NavHit, allowed map[string]struct{}) bool {
 	if len(allowed) == 0 {
 		return true
@@ -844,14 +835,13 @@ func navIntersectScope(docIDs []string, allowed map[string]struct{}) []string {
 }
 
 // SummariesByDocIDs returns the nav_doc description — the document's overall
-// summary — keyed by doc_id for the given documents. It mirrors Python
-// dataset_api_service._nav_doc_summaries: it reads the nav_doc rows
-// (type_kwd=nav_doc) for the doc_ids and yields, per
-// doc, the payload description. The description wins over the row's label on
-// purpose: callers render this value to the model as the routed document's
-// <summary>, and title_kwd holds only the summary's first line (length-capped).
-// A row whose payload carries no description falls back to its readable label; a
-// document with no nav_doc row is absent from the result.
+// summary — keyed by doc_id for the given documents. It reads the nav_doc rows
+// (type_kwd=nav_doc) for the doc_ids and yields, per doc, the payload
+// description. The description wins over the row's label on purpose: callers
+// render this value to the model as the routed document's <summary>, and
+// title_kwd holds only the summary's first line (length-capped). A row whose
+// payload carries no description falls back to its readable label; a document
+// with no nav_doc row is absent from the result.
 func (s *NavService) SummariesByDocIDs(ctx context.Context, tenantID, kbID string, docIDs []string) map[string]string {
 	if len(docIDs) == 0 {
 		return map[string]string{}
@@ -1059,27 +1049,24 @@ func (s *NavService) UpsertDoc(ctx context.Context, in nav.UpsertDocInput) error
 		return err
 	}
 
-	// A similar-but-not-mergeable document opens its own cluster (Python
-	// _MIN_SIM=0.50). Where it lands follows the best match's depth:
+	// A similar-but-not-mergeable document opens its own cluster (navMinSim=0.50).
+	// Where it lands follows the best match's depth:
 	//
-	//   - a ROOT-level best match opens a ROOT-level cluster, beside it. That is
-	//     the case a fresh dataset always reaches, and it is what Python's branch
-	//     does: it attaches the new cluster to `best_parent`, which for a root
-	//     best match is the root sentinel. Hiding the new topic one level down
-	//     instead (what this branch used to do) meant a second topic never showed
-	//     up in the tree's top level.
+	//   - a ROOT-level best match opens a ROOT-level cluster beside it (attached
+	//     to navRootParent). That is the case a fresh dataset always reaches;
+	//     hiding the new topic one level down instead would prevent a second
+	//     topic from appearing at the tree's top level.
 	//   - a best match that is itself nested keeps the child semantics: the new
-	//     cluster sits one level deeper, which is what keeps a large tree from
-	//     flattening into one root per topic.
+	//     cluster sits one level deeper, which keeps a large tree from flattening
+	//     into one root per topic.
 	parent := navRootParent
 	depth := 0
 	if bestName != "" && sim >= navMinSim && bestDepth > 0 {
 		parent = bestName
 		depth = bestDepth + 1
 	}
-	// New cluster: when an LLM is configured, generate a short name + summary
-	// (Python _llm_create_summary); otherwise fall back to a deterministic name
-	// (A1, graceful without LLM).
+	// New cluster: when an LLM is configured, generate a short name + summary;
+	// otherwise fall back to a deterministic name (graceful without LLM).
 	name, summary := s.llmCreateSummary(ctx, in.TenantID, in.Summary)
 	if summary == "" {
 		summary = in.Summary
@@ -1113,11 +1100,11 @@ func (s *NavService) UpsertDoc(ctx context.Context, in nav.UpsertDocInput) error
 	if err != nil {
 		return err
 	}
-	// Always emit a nav_doc leaf under the (new) cluster, mirroring Python
-	// upsert_dataset_nav_doc (the merge branch does the same at its parent). A
-	// new root cluster that only folds the doc into doc_ids_kwd would leave the
-	// nav tree with a single cluster and no nav_doc child, so /children returns
-	// empty. The nav_doc carries a readable title + parent_kwd = the cluster name.
+	// Always emit a nav_doc leaf under the (new) cluster (the merge branch does
+	// the same at its parent). A new root cluster that only folds the doc into
+	// doc_ids_kwd would leave the nav tree with a single cluster and no nav_doc
+	// child, so /children would return empty. The nav_doc carries a readable
+	// title + parent_kwd = the cluster name.
 	docRow := map[string]interface{}{
 		"id":                              navDocID(in.TenantID, in.KbID, in.DocID),
 		"compile_kwd":                     in.CompileKind,
@@ -1145,19 +1132,17 @@ func navDocID(tenantID, kbID, docID string) string {
 	return "dataset_nav_doc_" + contentHash8(tenantID+"\x00"+kbID+"\x00"+docID)
 }
 
-// navClusterID returns the explicit stable id for a nav_cluster row (A5), a hash
-// of the canonical "dataset_nav:cluster:{kb}:{name}" key (mirroring Python
-// _nav_cluster_id).
+// navClusterID returns the explicit stable id for a nav_cluster row (A5), a
+// hash of the canonical "dataset_nav:cluster:{kb}:{name}" key.
 func navClusterID(tenantID, kbID, name string) string {
 	return "dataset_nav_cluster_" + contentHash8(tenantID+"\x00"+kbID+"\x00"+name)
 }
 
-// navClusterCondition addresses one nav cluster row by its deterministic row id,
-// the way Python's dataset_nav does (every cluster update/delete resolves
-// _nav_cluster_id and read-modify-writes that row). The label is not usable as a
-// key: it is an LLM-written name that can share words with another cluster, and
-// Infinity cannot match a multi-token value on these columns at all (see
-// engine/infinity keywordFilterCondition). The row id is always single-token.
+// navClusterCondition addresses one nav cluster row by its deterministic row
+// id. The label is not usable as a key: it is an LLM-written name that can
+// share words with another cluster, and Infinity cannot match a multi-token
+// value on these columns at all (see engine/infinity keywordFilterCondition).
+// The row id is always single-token.
 func navClusterCondition(tenantID, kbID, clusterName string) map[string]interface{} {
 	return navFilter(map[string]interface{}{
 		"id": []string{navClusterID(tenantID, kbID, clusterName)},
@@ -1346,7 +1331,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	// many nav_doc children (a leaf that accumulated more docs than the cap). The
 	// cluster's own row is only re-read below when a split is actually happening,
 	// so the common (under-threshold) append path performs a single children
-	// search instead of two (review Major).
+	// search instead of two.
 	fanout := 0
 	navDocKids := 0
 	for _, c := range children {
@@ -1379,7 +1364,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	// Rehome each child under splitA/splitB by parity of child index, and
 	// accumulate the aggregate (doc_count_int, doc_ids_kwd, vector) that each
 	// split must inherit so the replacement clusters stay searchable by KNN and
-	// can support deletion bookkeeping (review issue 5). nav_doc children carry
+	// can support deletion bookkeeping. nav_doc children carry
 	// doc_ids_kwd of their own doc; nav_cluster children carry their subtree's.
 	accA := struct {
 		count int
@@ -1434,7 +1419,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	}
 	// The original cluster may be tracked by a row id the engine assigned (not
 	// our deterministic navClusterID); delete by the search-returned id, falling
-	// back to the deterministic id, so the delete always matches (review Major).
+	// back to the deterministic id, so the delete always matches.
 	origRowID := ""
 	if len(clusterChunks) > 0 {
 		origRowID = common.FirstEngineString(clusterChunks[0]["id"])
@@ -1467,7 +1452,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 		ids   []string
 	}{{splitA, accA.count, accA.ids}, {splitB, accB.count, accB.ids}} {
 		// Distribute the original cluster's directly-held docs into each split by
-		// parity so no tracked document is lost (review Major).
+		// parity so no tracked document is lost.
 		for i, d := range origIDs {
 			if i%2 == 0 && spl.name == splitA {
 				spl.ids = common.AppendUnique(spl.ids, []string{d})
@@ -1502,8 +1487,8 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 			"content_sm_ltks":     contentSmLtks,
 		}
 		// Representative vector: if any reparented child carried a vector, use it
-		// so the split cluster participates in KNN routing. This is a heuristic
-		// stand-in for Python's k-means centroid.
+		// so the split cluster participates in KNN routing. This is a lightweight
+		// heuristic stand-in for a k-means centroid.
 		if vec := pickAnyVector(children, i2boolForTarget(spl.name, splitA)); len(vec) > 0 {
 			row[common.VectorColumnName(len(vec))] = f32ToF64Slice(vec)
 		}
@@ -1574,12 +1559,10 @@ func clusterDepth(clusterChunks []map[string]interface{}) int {
 }
 
 // mergeClusterDescription fuses one document's summary into an existing
-// cluster's description and re-embeds the cluster with the merged text
-// (mirroring Python upsert_dataset_nav_doc's merge branch: _llm_merge, then a
-// re-embed of the changed description). Nothing is written when there is no LLM
-// — Python's _llm_merge returns the existing text when chat_mdl is nil — or when
-// the model reply leaves the description unchanged, so a no-LLM deployment keeps
-// its previous behaviour.
+// cluster's description via the optional LLM and re-embeds the cluster with the
+// merged text. Nothing is written when there is no LLM or when the model reply
+// leaves the description unchanged, so a no-LLM deployment preserves the
+// existing description.
 func (s *NavService) mergeClusterDescription(ctx context.Context, de engine.DocEngine, tenantID, kbID, clusterName, docSummary string) error {
 	docSummary = strings.TrimSpace(docSummary)
 	if docSummary == "" {
@@ -1607,8 +1590,8 @@ func (s *NavService) mergeClusterDescription(ctx context.Context, de engine.DocE
 	if merged == "" || merged == oldDesc {
 		return nil
 	}
-	// Mutate the parsed payload so any extra keys a writer stored there (Python
-	// carries keywords/entities/graph_content) survive the rewrite.
+	// Mutate the parsed payload so any extra keys stored alongside description
+	// (such as keywords/entities/graph_content) survive the rewrite.
 	payload["description"] = merged
 	updates := map[string]interface{}{"content_with_weight": payloadJSONNav(payload)}
 	// The description is part of the cluster's keyword index, so its tokens are
@@ -1629,11 +1612,9 @@ func (s *NavService) mergeClusterDescription(ctx context.Context, de engine.DocE
 }
 
 // llmMergeDescription merges a set of source descriptions into one via the
-// optional LLM (temperature 0.1, mirroring Python _llm_merge). texts is
-// [existing description, new document summary]. Without an LLM — or when the
-// model reply is unusable — the existing description is returned unchanged,
-// mirroring Python's fallback (it keeps the old summary rather than
-// concatenating).
+// optional LLM (temperature 0.1). texts is [existing description, new document
+// summary]. Without an LLM — or when the model reply is unusable — the existing
+// description is returned unchanged rather than concatenating.
 func (s *NavService) llmMergeDescription(ctx context.Context, tenantID string, texts []string) string {
 	existing := ""
 	if len(texts) > 0 {
@@ -1642,8 +1623,8 @@ func (s *NavService) llmMergeDescription(ctx context.Context, tenantID string, t
 	if s.llm != nil && len(texts) > 0 {
 		merged, err := s.llm.Merge(ctx, tenantID, texts)
 		if err != nil {
-			// Keep the stored description; the warning is the only signal that the
-			// configured chat model could not be used (Python logs the same way).
+			// Keep the stored description; the warning signals that the
+			// configured chat model could not be used.
 			common.Warn("datasetnav: LLM cluster-description merge failed, keeping the existing description",
 				zap.String("tenant_id", tenantID), zap.Error(err))
 		} else if strings.TrimSpace(merged) != "" {
@@ -1739,7 +1720,7 @@ func (s *NavService) appendDocToCluster(ctx context.Context, de engine.DocEngine
 	}
 	// Use firstStringSlice (not a []interface{} assertion): the engine may return
 	// doc_ids_kwd as either []string or []interface{}, and a bare type assertion
-	// would silently clear the field on a []string (review Critical).
+	// would silently clear the field on a []string.
 	ids := make([]string, 0, 8)
 	for _, d := range firstStringSlice(chunks[0]["doc_ids_kwd"]) {
 		if d != docID {
@@ -1779,7 +1760,7 @@ func (s *NavService) appendDocToCluster(ctx context.Context, de engine.DocEngine
 	// Rebalance only when the cluster is plausibly overfull: the cluster's own
 	// doc count already exceeds the per-cluster cap, so a split is possible.
 	// Skipping the children-search on every append avoids 2N extra engine
-	// round-trips for a dataset compile (review Major). maybeSplitCluster still
+	// round-trips for a dataset compile. maybeSplitCluster still
 	// re-checks both thresholds, so fanout-only splits via the direct call path
 	// (tests, rebuild) are unaffected. A split failure aborts the batch.
 	if count <= navMaxDocsPerCluster {
@@ -1796,7 +1777,7 @@ func (s *NavService) deleteNavDoc(ctx context.Context, tenantID, kbID, docID str
 	if err != nil {
 		return "", err
 	}
-	// Restrict the delete to nav_doc rows only (review issue 8): a nav_cluster
+	// Restrict the delete to nav_doc rows only: a nav_cluster
 	// row must never be matched by a doc_id filter.
 	chunks, _, err := s.navSearch(ctx, tenantID, kbID,
 		navFilter(map[string]interface{}{"type_kwd": []string{"nav_doc"}, "doc_id": []string{docID}}),
@@ -1865,7 +1846,7 @@ func (s *NavService) findClusterContainingDoc(ctx context.Context, tenantID, kbI
 	if err != nil {
 		return "", err
 	}
-	// Page through clusters (review issue 19) so a KB with more than one page of
+	// Page through clusters so a KB with more than one page of
 	// clusters does not hide the doc's cluster past the first page.
 	const pageSize = 500
 	for offset := 0; ; offset += pageSize {
@@ -1912,7 +1893,7 @@ func (s *NavService) removeDocFromCluster(ctx context.Context, tenantID, kbID, c
 	}
 	// Use firstStringSlice (not a []interface{} assertion): the engine may return
 	// doc_ids_kwd as either []string or []interface{}, and a bare type assertion
-	// would silently clear the field on a []string (review Critical).
+	// would silently clear the field on a []string.
 	ids := make([]string, 0, 8)
 	for _, d := range firstStringSlice(chunks[0]["doc_ids_kwd"]) {
 		if d != docID {
@@ -1949,7 +1930,7 @@ func payloadJSONNav(v map[string]interface{}) string {
 
 // truncateString caps s to n runes (not bytes).
 func truncateString(s string, n int) string {
-	return utility.TruncateRunes(s, n)
+	return common.TruncateRunes(s, n)
 }
 
 // shortHash8 is a stable 8-char hash suffix for readable nav names.

@@ -224,7 +224,7 @@ func fetchMCPTools(ctx context.Context, url, serverType string, headers, variabl
 		URL:               url,
 		ServerType:        serverType,
 		Headers:           jsonMapHeaderValues(headers),
-		Variables:         jsonMapStringValues(variables),
+		Variables:         common.JSONMapStringValues(variables),
 		Timeout:           timeout,
 		AllowPrivateHosts: server.MCPAllowPrivateHosts(),
 	})
@@ -232,16 +232,6 @@ func fetchMCPTools(ctx context.Context, url, serverType string, headers, variabl
 		return nil, err
 	}
 	return toolsAsMap(tools), nil
-}
-
-func jsonMapStringValues(values entity.JSONMap) map[string]string {
-	out := map[string]string{}
-	for key, value := range values {
-		if text, ok := jsonValueString(value); ok {
-			out[key] = text
-		}
-	}
-	return out
 }
 
 func jsonMapHeaderValues(values entity.JSONMap) map[string]string {
@@ -261,7 +251,7 @@ func MCPVariablesForResponse(values entity.JSONMap) entity.JSONMap {
 		result[key] = value
 	}
 	if value, exists := result["authorization_token"]; exists {
-		if token, ok := jsonValueString(value); ok && token != "" {
+		if token, ok := common.JSONValueString(value); ok && token != "" {
 			result["authorization_token"] = maskedMCPSecret
 		}
 	}
@@ -297,53 +287,6 @@ func restoreMCPMaskedCredentials(server *entity.MCPServer, url string, headers, 
 		}
 	}
 	return nil
-}
-
-// jsonValueString renders the scalar JSON values that can occur in an MCP
-// variable map. Python's string.Template.safe_substitute stringifies these
-// values before replacing a placeholder; the original values remain in the
-// JSON map for persistence. Compound values are left unavailable because
-// there is no stable header representation for them.
-func jsonValueString(value interface{}) (string, bool) {
-	switch value := value.(type) {
-	case string:
-		return value, true
-	case json.Number:
-		return value.String(), true
-	case bool:
-		if value {
-			return "True", true
-		}
-		return "False", true
-	case nil:
-		return "None", true
-	case float64:
-		return strconv.FormatFloat(value, 'f', -1, 64), true
-	case float32:
-		return strconv.FormatFloat(float64(value), 'f', -1, 32), true
-	case int:
-		return strconv.Itoa(value), true
-	case int8:
-		return strconv.FormatInt(int64(value), 10), true
-	case int16:
-		return strconv.FormatInt(int64(value), 10), true
-	case int32:
-		return strconv.FormatInt(int64(value), 10), true
-	case int64:
-		return strconv.FormatInt(value, 10), true
-	case uint:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint8:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint16:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint32:
-		return strconv.FormatUint(uint64(value), 10), true
-	case uint64:
-		return strconv.FormatUint(value, 10), true
-	default:
-		return "", false
-	}
 }
 
 // importedMCPHeaders validates and copies the header object from an imported
@@ -735,9 +678,9 @@ func safeJSONMap(raw json.RawMessage) entity.JSONMap {
 	return value
 }
 
-// ---------- import + test (this PR's additions) ----------
+// ---------- import + test ----------
 
-// Sentinel errors mapped by the handler to Python's response codes for the
+// Sentinel errors mapped by the handler to API response codes for the
 // import / test endpoints. Per-server CRUD errors stay inside CreateMCPServer.
 var (
 	ErrMCPInvalidType = errors.New("unsupported MCP server type")
@@ -746,8 +689,7 @@ var (
 	ErrMCPTestFailed  = errors.New("MCP test failed")
 )
 
-// ImportResult is a single per-server outcome in the bulk import response,
-// matching the shape returned by Python's import_multiple.
+// ImportResult is a single per-server outcome in the bulk import response.
 type ImportResult struct {
 	Server  string `json:"server"`
 	Success bool   `json:"success"`
@@ -842,7 +784,7 @@ func (s *MCPService) ImportServers(ctx context.Context, servers map[string]map[s
 				headerVals["Authorization"] = "Bearer ${authorization_token}"
 			}
 		}
-		stringVars := jsonMapStringValues(entity.JSONMap(variables))
+		stringVars := common.JSONMapStringValues(entity.JSONMap(variables))
 
 		mcpCtx, cancel := context.WithTimeout(ctx, timeout)
 		tools, fetchErr := mcpclient.FetchTools(mcpCtx, mcpclient.FetchOptions{
@@ -961,7 +903,7 @@ func (s *MCPService) TestServer(ctx context.Context, mcpID string, req *TestServ
 			headers[k] = sv
 		}
 	}
-	vars := jsonMapStringValues(entity.JSONMap(req.Variables))
+	vars := common.JSONMapStringValues(entity.JSONMap(req.Variables))
 
 	mcpCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

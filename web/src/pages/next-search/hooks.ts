@@ -358,11 +358,18 @@ export const useSendQuestion = (
           return;
         }
         setSendingLoading(true);
-        send(askUrl, {
+        void send(askUrl, {
           kb_ids: kbIds,
           question: q,
           tenantId,
           search_id: searchId,
+        }).then((res) => {
+          if (res?.error) {
+            // A streamed failure must not leave the partial answer as the
+            // only visible result.
+            setCurrentAnswer({} as IAnswer);
+            message.error(res.error);
+          }
         });
       }
       testChunk({

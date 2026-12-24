@@ -41,8 +41,6 @@ Install the target release files and merge the required settings into its `docke
 docker compose -p docker -f docker/docker-compose.yml up -d
 ```
 
-Migration updates existing data for the target release. Do not manually change the database migration version to skip this work. See [Database Change Log](./database_change_log.md) for details.
-
 To apply migrations separately, ensure the metadata backend is ready and run `docker compose -p docker -f docker/docker-compose.yml run --rm ragflow-cpu --migrate` before starting the services.
 
 ### 3. Monitor the migration

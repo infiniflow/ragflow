@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -49,6 +50,8 @@ type pictureOCRAnalyzer struct {
 }
 
 func (*pictureOCRAnalyzer) Health() bool { return true }
+
+func (*pictureOCRAnalyzer) Table() deepdoctype.TableBuilder { return deepdoctype.NoopTableBuilder{} }
 
 func (*pictureOCRAnalyzer) DLA(context.Context, image.Image) ([]deepdoctype.DLARegion, error) {
 	return nil, nil
@@ -872,6 +875,10 @@ type unhealthyPictureOCRAnalyzer struct {
 
 func (*unhealthyPictureOCRAnalyzer) Health() bool { return false }
 
+func (*unhealthyPictureOCRAnalyzer) Table() deepdoctype.TableBuilder {
+	return deepdoctype.NoopTableBuilder{}
+}
+
 func TestMaybeDispatchImageUnhealthyOCRKeepsImage(t *testing.T) {
 	original := deepdoctype.NativeDocAnalyzerFactory
 	t.Cleanup(func() { deepdoctype.NativeDocAnalyzerFactory = original })
@@ -886,7 +893,10 @@ func TestMaybeDispatchImageUnhealthyOCRKeepsImage(t *testing.T) {
 	if !handled || len(result.JSON) != 1 || result.JSON[0].ToMap()["text"] != "" || result.JSON[0].ToMap()["image"] == "" {
 		t.Fatalf("unhealthy OCR should retain an image without text: result = %+v, handled = %v", result, handled)
 	}
-	if !strings.Contains(strings.Join(result.Warnings, "\n"), "image OCR unavailable: local OCR analyzer is unavailable") {
+	// An unhealthy analyzer fails explicitly, is downgraded to a warning at the
+	// dispatch boundary, and the image is still retained without text.
+	joined := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(joined, "image OCR unavailable") || !strings.Contains(joined, "analyzer unavailable") {
 		t.Fatalf("missing unhealthy OCR warning: %v", result.Warnings)
 	}
 }
@@ -1121,5 +1131,63 @@ func TestMaybeDispatchVideoRejectsExplicitly(t *testing.T) {
 	_, handled, err = maybeDispatchVideo(ctx, nil, utility.FileTypeVISUAL, "photo.jpg", []byte("jpeg-bytes"), inputs, defaultSetups())
 	if handled || err != nil {
 		t.Fatalf("handled = %v, err = %v, want pass-through for images", handled, err)
+	}
+}
+
+// T9: an empty instance reference failing to resolve must degrade to a warning
+// and keep the image, matching the baseline empty-ref policy.
+func TestMaybeDispatchImageEmptyRefHookErrorDegrades(t *testing.T) {
+	prev := resolveImagePageServiceHook
+	t.Cleanup(func() { resolveImagePageServiceHook = prev })
+	resolveImagePageServiceHook = func(context.Context, *gorm.DB, string, string) (deepdocpdf.PageParser, error) {
+		return nil, errors.New("inference endpoint unreachable")
+	}
+	result, handled, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil,
+		utility.FileTypeVISUAL, "photo.png", picturePNG(t), nil, defaultSetups(), false, visionSettings{})
+	if err != nil || result.Err != nil {
+		t.Fatalf("empty ref hook error must degrade to warning, got err=%v result.Err=%v", err, result.Err)
+	}
+	if !handled || len(result.JSON) != 1 {
+		t.Fatalf("handled = %v, json len = %d, want image retained", handled, len(result.JSON))
+	}
+	item := result.JSON[0].ToMap()
+	if item["text"] != "" || item["image"] == "" {
+		t.Fatalf("image item = %+v, want empty text and retained image", item)
+	}
+	joined := strings.Join(result.Warnings, "\n")
+	if !strings.Contains(joined, "image OCR unavailable") || !strings.Contains(joined, "inference endpoint unreachable") {
+		t.Fatalf("warnings = %q, want the OCR degradation warning", joined)
+	}
+}
+
+// T9: an explicit instance reference failing to resolve is a configuration
+// error and must fail the parse.
+func TestMaybeDispatchImageExplicitRefHookErrorFails(t *testing.T) {
+	prev := resolveImagePageServiceHook
+	t.Cleanup(func() { resolveImagePageServiceHook = prev })
+	resolveImagePageServiceHook = func(context.Context, *gorm.DB, string, string) (deepdocpdf.PageParser, error) {
+		return nil, errors.New("invalid instance")
+	}
+	setups := defaultSetups()
+	setups["image"]["layout_recognizer"] = "tenant-model-id"
+	_, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil,
+		utility.FileTypeVISUAL, "photo.png", picturePNG(t), nil, setups, false, visionSettings{})
+	if !errors.Is(err, errImageInstanceResolution) {
+		t.Fatalf("err = %v, want errImageInstanceResolution", err)
+	}
+}
+
+// T9 regression guard: a hook returning (nil, nil) violates its contract and
+// must fail loud instead of falling back silently.
+func TestMaybeDispatchImageNilParserFailsLoud(t *testing.T) {
+	prev := resolveImagePageServiceHook
+	t.Cleanup(func() { resolveImagePageServiceHook = prev })
+	resolveImagePageServiceHook = func(context.Context, *gorm.DB, string, string) (deepdocpdf.PageParser, error) {
+		return nil, nil
+	}
+	_, _, err := maybeDispatchImage(t.Context(), parser.NewPictureParser(), nil,
+		utility.FileTypeVISUAL, "photo.png", picturePNG(t), nil, defaultSetups(), false, visionSettings{})
+	if !errors.Is(err, errImageInstanceResolution) {
+		t.Fatalf("err = %v, want errImageInstanceResolution for (nil, nil) hook", err)
 	}
 }

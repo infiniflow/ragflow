@@ -65,9 +65,8 @@ const (
 	bedrockControlHostTmpl = "bedrock.%s.amazonaws.com"
 )
 
-// Bedrock authentication modes mirror the Python LiteLLMBase
-// dispatch in rag/llm/chat_model.py. The API key is stored as a
-// JSON blob containing one of these modes plus its required fields.
+// Bedrock authentication modes. The API key is stored as a JSON blob
+// containing one of these modes plus its required fields.
 const (
 	bedrockAuthAccessKey  = "access_key_secret"
 	bedrockAuthIAMRole    = "iam_role"
@@ -86,8 +85,8 @@ func ValidateBedrockRegion(region string) error {
 }
 
 // bedrockAssumeRoleSession identifies temporary sessions in CloudTrail
-// when iam_role mode triggers STS AssumeRole. Matches the Python
-// implementation's RoleSessionName so audit logs stay consistent.
+// when iam_role mode triggers STS AssumeRole, keeping the RoleSessionName
+// consistent across audit logs.
 const bedrockAssumeRoleSession = "BedrockSession"
 
 // BedrockModel implements ModelDriver for AWS Bedrock.
@@ -98,8 +97,7 @@ const bedrockAssumeRoleSession = "BedrockSession"
 //     API key sent as a request-scoped Bearer token.
 //   - The "api key" is a JSON blob carrying auth_mode, region, and the
 //     mode-specific credential material (access_key_secret /
-//     iam_role / assume_role / bedrock_api_key). This mirrors the
-//     Python implementation at rag/llm/chat_model.py.
+//     iam_role / assume_role / bedrock_api_key).
 //   - The streaming response uses the AWS event-stream binary framing
 //     (vnd.amazon.eventstream), not Server-Sent Events. Each frame is
 //     decoded with the aws-sdk-go-v2 eventstream package.
@@ -209,11 +207,9 @@ func resolveBedrockRegion(apiConfig *APIConfig, key *bedrockKey) (string, error)
 
 // resolveBedrockCredentials returns AWS credentials for the chosen
 // auth mode. For static keys this is a one-liner; for iam_role we
-// load the default credential chain and ask STS to assume the role,
-// matching boto3 sts_client.assume_role in rag/llm/chat_model.py.
-// For assume_role we simply expose the default chain (IRSA, instance
-// profile, etc.) — same semantics as the Python "default credential
-// chain" comment.
+// load the default credential chain and ask STS to assume the role.
+// For assume_role we expose the default credential chain (IRSA,
+// instance profile, etc.).
 func resolveBedrockCredentials(ctx context.Context, key *bedrockKey, region string) (awssdk.Credentials, error) {
 	switch key.AuthMode {
 	case bedrockAuthAccessKey:
@@ -539,9 +535,9 @@ func mapChatConfigToInference(cfg *ChatConfig) *bedrockInferenceConfig {
 }
 
 // stringContent normalises Message.Content (interface{}) into a single
-// string. Multimodal content arrays are rejected here because this PR
-// only ships the text-only chat path; image/document blocks will be
-// added in a follow-on along with vision Bedrock model routing.
+// string. Multimodal content arrays are rejected here because only the
+// text-only chat path is implemented; image/document blocks require vision
+// Bedrock model routing.
 func stringContent(content interface{}) (string, error) {
 	switch v := content.(type) {
 	case nil:
@@ -860,8 +856,8 @@ func lookupBedrockEventHeader(headers eventstream.Headers, name string) string {
 //
 //	{"delta": {"text": "..."}, "contentBlockIndex": 0}
 //
-// Other delta variants (toolUse, etc.) are ignored because text is
-// the only content type this PR ships.
+// Other delta variants (toolUse, etc.) are ignored because only text
+// deltas are handled.
 type bedrockDeltaEnvelope struct {
 	Delta struct {
 		Text string `json:"text"`

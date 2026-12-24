@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package service
 
 import (
@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -39,11 +40,12 @@ var ErrInvalidAgentWebhookCredential = errors.New("invalid agent webhook credent
 // AgentWebhookCredentialService issues and resolves bearer capabilities for
 // external Agent webhook callers.
 type AgentWebhookCredentialService struct {
-	db *gorm.DB
+	db          *gorm.DB
+	credentials *dao.AgentWebhookCredentialDAO
 }
 
 func NewAgentWebhookCredentialService(db *gorm.DB) *AgentWebhookCredentialService {
-	return &AgentWebhookCredentialService{db: db}
+	return &AgentWebhookCredentialService{db: db, credentials: dao.NewAgentWebhookCredentialDAO()}
 }
 
 // Issue creates or rotates the credential for the authenticated user and the
@@ -77,14 +79,18 @@ func (s *AgentWebhookCredentialService) Issue(ctx context.Context, canvas *entit
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	tokenHash := hashAgentWebhookCredential(token)
+	now := time.Now().Local()
+	createTime, createDate := now.UnixMilli(), now.Truncate(time.Second)
+	updateTime, updateDate := createTime, createDate
 	credential := &entity.AgentWebhookCredential{
 		ID:        common.GenerateToken(),
 		CanvasID:  canvas.ID,
 		UserID:    userID,
 		TenantID:  tenantID,
 		TokenHash: tokenHash,
+		BaseModel: entity.BaseModel{CreateTime: &createTime, CreateDate: &createDate, UpdateTime: &updateTime, UpdateDate: &updateDate},
 	}
-	if err := dao.SaveAgentWebhookCredential(ctx, s.db, credential); err != nil {
+	if err := s.credentials.Save(ctx, s.db, credential); err != nil {
 		return "", err
 	}
 	return token, nil
@@ -103,7 +109,7 @@ func (s *AgentWebhookCredentialService) Resolve(ctx context.Context, canvasID, t
 	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != token {
 		return nil, ErrInvalidAgentWebhookCredential
 	}
-	credential, err := dao.GetActiveAgentWebhookCredential(ctx, s.db, canvasID, hashAgentWebhookCredential(token))
+	credential, err := s.credentials.GetActive(ctx, s.db, canvasID, hashAgentWebhookCredential(token))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrInvalidAgentWebhookCredential
@@ -111,9 +117,9 @@ func (s *AgentWebhookCredentialService) Resolve(ctx context.Context, canvasID, t
 		return nil, fmt.Errorf("load agent webhook credential: %w", err)
 	}
 
-	var canvas entity.UserCanvas
-	if err := s.db.WithContext(ctx).Where("id = ?", canvasID).Take(&canvas).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	canvas, err := dao.NewUserCanvasDAO().GetByID(ctx, s.db, canvasID)
+	if err != nil {
+		if errors.Is(err, dao.ErrUserCanvasNotFound) {
 			return nil, ErrInvalidAgentWebhookCredential
 		}
 		return nil, fmt.Errorf("load webhook canvas: %w", err)
@@ -163,7 +169,12 @@ func (s *AgentWebhookCredentialService) Revoke(ctx context.Context, canvasID str
 	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "agent", permission.ActionRead); err != nil {
 		return err
 	}
-	return dao.RevokeAgentWebhookCredential(ctx, s.db, canvasID, userID)
+	now := time.Now().Local()
+	updateTime, updateDate := now.UnixMilli(), now.Truncate(time.Second)
+	return s.credentials.Revoke(ctx, s.db, &entity.AgentWebhookCredential{
+		CanvasID: canvasID, UserID: userID, RevokedAt: &now,
+		BaseModel: entity.BaseModel{UpdateTime: &updateTime, UpdateDate: &updateDate},
+	})
 }
 
 func hashAgentWebhookCredential(token string) string {

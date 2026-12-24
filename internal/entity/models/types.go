@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -102,7 +118,6 @@ type ChatResponse struct {
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
 // LLMBundle for accurate Langfuse reporting and run aggregation.
-// Mirrors Python's common.token_utils.usage_from_response() split.
 type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"  mapstructure:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"  mapstructure:"completion_tokens"`
@@ -181,6 +196,10 @@ type OCRFileResponse struct {
 	Warnings []string `json:"-"`
 }
 
+// FeatureTools marks a listed model as supporting tool calling. The model
+// settings page reads it from a listing's `features` to set `is_tools`.
+const FeatureTools = "is_tools"
+
 type ListModelResponse struct {
 	Name          string   `json:"name"`
 	ContextLength *int     `json:"context_length"`
@@ -194,6 +213,9 @@ type ListModelResponse struct {
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
+	// Features names the capabilities the provider's listing declares, such as
+	// FeatureTools. Empty means the listing does not say.
+	Features []string `json:"features,omitempty"`
 }
 
 type ParseFileResponse struct {
@@ -238,6 +260,9 @@ type NoulCriteria struct {
 	False any `json:"false,omitzero"`
 }
 
+// Choice asks one question whose answers are a fixed set of labels. Criteria
+// maps each label to the criteria that label must meet; the endpoint returns the
+// label it picks plus a probability per label.
 type Choice struct {
 	Instructions any `json:"instructions"`
 	Criteria     any `json:"criteria"`
@@ -268,11 +293,21 @@ func (q Score) MarshalJSON() ([]byte, error) {
 	}{Type: "score", question: question(q)})
 }
 
+// Box asks the endpoint to locate something in the state it is given.
+
 type Box struct {
-	Instructions any
+	Instructions any `json:"instructions"`
 }
 
 func (Box) isQuestion() {}
+
+func (q Box) MarshalJSON() ([]byte, error) {
+	type question Box
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		question
+	}{Type: "box", question: question(q)})
+}
 
 type DecideRequest struct {
 	State     any                 `json:"state"`
@@ -283,13 +318,30 @@ type DecideRequest struct {
 const MaxDecisionQuestions = 16
 
 type DecisionAnswer struct {
-	Type          string             `json:"type"`
-	Noul          *float64           `json:"noul,omitempty"`
-	Choice        *string            `json:"choice,omitempty"`
-	Score         *float64           `json:"score,omitempty"`
+	Type string `json:"type"`
+	// Noul is the probability the question's statement holds, for a noul answer.
+	Noul *float64 `json:"noul,omitempty"`
+	// Choice is the label the endpoint picked, for a choice answer.
+	Choice *string `json:"choice,omitempty"`
+	// Score is the numeric answer, for a score answer.
+	Score *float64 `json:"score,omitempty"`
+	// Probabilities is the per-label distribution that ranks the labels. It is
+	// what a caller reads instead of guessing from Confidence: the winning label
+	// stays the same, but the margin between labels lives here.
 	Probabilities map[string]float64 `json:"probabilities,omitempty"`
-	Confidence    *float64           `json:"confidence,omitempty"`
-	Legend        map[string]string  `json:"legend,omitempty"`
+	// Confidence is the endpoint's own confidence in its answer. It is not the
+	// winning probability, so the two are reported separately.
+	Confidence *float64 `json:"confidence,omitempty"`
+	// Legend labels the scores of a score answer.
+	Legend map[string]string `json:"legend,omitempty"`
+}
+
+// ChosenLabel returns the choice label of one answer, if the answer is a choice.
+func (a DecisionAnswer) ChosenLabel() (string, bool) {
+	if a.Choice == nil || strings.TrimSpace(*a.Choice) == "" {
+		return "", false
+	}
+	return strings.TrimSpace(*a.Choice), true
 }
 
 type DecideResponse struct {
@@ -384,7 +436,7 @@ type EmbedRequest struct {
 	Images [][]byte // for image
 	Urls   []string // for image
 	// Query selects the query-side encoding for providers that embed queries
-	// and documents differently (Python's LLMBundle.encode_queries vs encode):
+	// and documents differently:
 	// Cohere/Bedrock-Cohere input_type=search_query, Voyage input_type=query,
 	// Jina task=retrieval.query, NVIDIA input_type=query, DashScope
 	// text_type=query. Providers without an asymmetric mode ignore it.
@@ -922,8 +974,7 @@ type ToolConfig struct {
 	ToolCallSession ToolCallSession // session that executes tool calls
 	// TerminalTools names tools whose successful result is already the final
 	// answer. When a round executes one of them, the loop stops and returns
-	// that result instead of feeding it back for another model round. Mirrors
-	// Python's chat_mdl.terminal_tools short-circuit (chat_model.py:619-627).
+	// that result instead of feeding it back for another model round.
 	// Empty disables the short-circuit (existing behaviour).
 	TerminalTools map[string]struct{}
 }
@@ -1028,7 +1079,6 @@ func (m *ChatModel) validateMaxOutput(config *ChatConfig) error {
 }
 
 // BindTools registers tools for the ChatModel to call.
-// Mirrors Python's Base.bind_tools() in rag/llm/chat_model.py.
 func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 	// Serialize tools to JSON if it's a list/map.
 	toolsJSON := ""
@@ -1052,8 +1102,7 @@ func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 
 // SetTerminalTools marks the named tools as terminal: once one executes
 // successfully, the tool loop stops and returns its result as the final answer
-// rather than re-invoking the model. Mirrors Python
-// `chat_mdl.mdl.terminal_tools = {...}`. Call after BindTools.
+// rather than re-invoking the model. Call after BindTools.
 func (cm *ChatModel) SetTerminalTools(names ...string) {
 	if cm.ToolConfig == nil {
 		return

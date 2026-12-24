@@ -18,7 +18,7 @@ PROJECT_ROOT="$SCRIPT_DIR"
 # Version-keyed native-lib resolution: each native lib sits under a
 # v<version>/ subdir of the user cache (~/ragflow-native-libs/<lib>/v<version>/),
 # so a single mounted cache holds several versions at once. The version numbers
-# come from go.mod (office_oxide / pdf_oxide), environments.go (ORT) and
+# come from go.mod (office_oxide / pdf_oxide), model_assets.go (ORT) and
 # native_lib_version.sh (pdfium) — see that file for the single source of truth.
 source "${SCRIPT_DIR}/tools/scripts/native_lib_version.sh"
 # ort_stamp.sh: pure helper that computes the relative, read-only-safe ORT
@@ -54,7 +54,7 @@ NATIVE_LIBS_DIR="$(ragflow_native_libs_dir)"
 CPP_DIR="$PROJECT_ROOT/internal/binding/cpp"
 BUILD_DIR="$CPP_DIR/cmake-build-release"
 # Desktop build: the same server and CLI entry points, compiled with the
-# `desktop` tag so the cache (pebbis), message queue (JetStream) and object
+# `desktop` tag so the cache (Ratis), message queue (JetStream) and object
 # store (S3 gateway) run in-process instead of being dialed out to. It is a
 # different binary from the server build and never overwrites it.
 
@@ -168,8 +168,8 @@ fi
 INFINITY_EMBEDDED_CRATE="crates/embedded-ffi"
 INFINITY_EMBEDDED_PACKAGE="embedded-ffi"
 INFINITY_EMBEDDED_STAGE="$PROJECT_ROOT/.cache/infinity-embedded"
-# Namespace the archive's bundled zstd is renamed into so it cannot collide with
-# the copy pebble compiles into the binary.
+# Namespace the archive's bundled zstd is renamed into so it keeps calling its
+# own copy if another native library brings a C zstd implementation.
 INFINITY_EMBEDDED_SYMBOL_PREFIX="infzstd_"
 # Namespace for `rust_eh_personality`, which every Rust staticlib in the link
 # defines. Linux shares one definition via --allow-multiple-definition; ld64 has
@@ -609,7 +609,7 @@ check_ort_version_consistency() {
 
     if [ "$env_go" != "$dockerfile" ]; then
         echo -e "${RED}Error: ONNX Runtime version is inconsistent — fix before building:${NC}" >&2
-        printf '  %-10s  %s\n' "$env_go" "internal/common/environments.go:DeepDocORTVersion"
+        printf '  %-10s  %s\n' "$env_go" "internal/common/model_assets.go:DeepDocORTVersion"
         printf '  %-10s  %s\n' "$dockerfile" "dockerfile:ARG ORT_VERSION"
         exit 1
     fi
@@ -649,7 +649,7 @@ check_onnxruntime_deps() {
     local ort_version
     ort_version="$(deepdoc_ort_version "${PROJECT_ROOT}")"
     if [ -z "$ort_version" ]; then
-        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/environments.go${NC}" >&2
+        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/model_assets.go${NC}" >&2
         return 1
     fi
 
@@ -1565,13 +1565,11 @@ infinity_embedded_lib() {
 # the rest of the desktop binary. Both sides of every pair are the names as they
 # appear in the symbol table, which is what objcopy and machorename rewrite.
 #
-# The engine bundles zstd 1.5.7 (parquet's zstd feature -> zstd-sys); the desktop
-# binary gets zstd 1.4.5 from pebble (cockroachdb/pebble -> DataDog/zstd, compiled
-# by cgo). Both define ZSTD_/HUF_/HIST_/FSE_/POOL_/ZDICT_/ZBUFF_ symbols, and
-# without the rename the linker picks definitions per symbol, so one zstd could
-# allocate a context the other compresses with. Renaming covers definitions and
-# references inside this archive, so the engine keeps calling its own copy — the
-# same approach used to isolate overlapping symbols in the other Rust archives.
+# The engine bundles zstd 1.5.7 (parquet's zstd feature -> zstd-sys), defining
+# ZSTD_/HUF_/HIST_/FSE_/POOL_/ZDICT_/ZBUFF_ symbols. Renaming them covers
+# definitions and references inside this archive, so the engine keeps calling
+# its own copy even if another library in the link carries a C zstd — the same
+# approach used to isolate overlapping symbols in the other Rust archives.
 #
 # liboffice_oxide.a and libpdf_oxide.a are the other Rust staticlibs in the link
 # and also define `rust_eh_personality`. Linux tolerates that through
@@ -2253,7 +2251,7 @@ OPTIONS:
                     bin/ragflow-desktop-cli. On Linux/macOS, the embedded
                     engine comes from the versioned infinity-dev package.
                     Same entry points as the server build,
-                    compiled with the `desktop` tag so the cache (pebbis),
+                    compiled with the `desktop` tag so the cache (Ratis),
                     message queue (JetStream), object store (S3 gateway),
                     metadata store (SQLite) and document engine (embedded
                     Infinity) are the process itself. These names never collide

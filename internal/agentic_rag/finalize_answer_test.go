@@ -171,8 +171,8 @@ func TestFinalizeAnswer_StreamsThinkingAndSurvivesPastIdleTimeout(t *testing.T) 
 		t.Fatalf("Run failed: %v", err)
 	}
 	want := "MFA26060020 is a mass-production assembly order at HQ."
-	if ans != want {
-		t.Fatalf("answer = %q, want %q", ans, want)
+	if ans.Answer != want {
+		t.Fatalf("answer = %q, want %q", ans.Answer, want)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -222,8 +222,8 @@ func TestFinalizeAnswer_IdleTimeoutAbortsHungStreamAndSuppressesStaleFinal(t *te
 	if !strings.Contains(err.Error(), common.ErrTokenBudget.Error()) {
 		t.Fatalf("error = %q, want %q", err.Error(), common.ErrTokenBudget.Error())
 	}
-	if ans != "" {
-		t.Fatalf("returned answer = %q, want empty on error", ans)
+	if ans.Answer != "" {
+		t.Fatalf("returned answer = %q, want empty on error", ans.Answer)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -330,8 +330,8 @@ func TestFinalizeAnswer_UsesGenerateWhenModelDisablesStreaming(t *testing.T) {
 		t.Fatalf("Run failed: %v", err)
 	}
 	want := "MFA26060020 is a mass-production assembly order at HQ."
-	if ans != want {
-		t.Fatalf("answer = %q, want %q", ans, want)
+	if ans.Answer != want {
+		t.Fatalf("answer = %q, want %q", ans.Answer, want)
 	}
 	if contentOut.String() != want {
 		t.Fatalf("streamed content = %q, want %q", contentOut.String(), want)
@@ -389,8 +389,8 @@ func TestFinalizeAnswer_GeneratePathHonorsFinalizeTimeoutWhenModelDisablesStream
 	if got := strings.Count(err.Error(), wantTimeout); got != 1 {
 		t.Fatalf("timeout occurrence count = %d in %q, want 1", got, err.Error())
 	}
-	if ans != "" {
-		t.Fatalf("returned answer = %q, want empty on error", ans)
+	if ans.Answer != "" {
+		t.Fatalf("returned answer = %q, want empty on error", ans.Answer)
 	}
 	if contentOut.Len() != 0 {
 		t.Fatalf("OnDelta received stale content %q on failed run", contentOut.String())
@@ -434,8 +434,8 @@ func TestFinalizeAnswer_RejectsPartialContentWhenStreamCancelsSilently(t *testin
 	if !strings.Contains(err.Error(), "final answer synthesis timed out after 50ms") {
 		t.Fatalf("error = %q, want idle timeout cause", err.Error())
 	}
-	if ans != "" {
-		t.Fatalf("returned answer = %q, want empty on error", ans)
+	if ans.Answer != "" {
+		t.Fatalf("returned answer = %q, want empty on error", ans.Answer)
 	}
 	if contentOut.Len() != 0 {
 		t.Fatalf("OnDelta received stale partial content %q on failed run", contentOut.String())

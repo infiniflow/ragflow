@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 /**
  * Chat completion SSE streaming.
  *
@@ -35,6 +51,8 @@ export type ChatCompletionStreamParams = {
 };
 
 export type CompletionChunk = Partial<IAnswer> & {
+  code?: number;
+  message?: string;
   seq?: number;
   session_id?: string;
   block_id?: string;
@@ -123,17 +141,23 @@ export async function* parseCompletionEventStream(
     for (;;) {
       const chunk = await reader.read();
       if (chunk.done) return;
-      const { data, code } = JSON.parse(chunk.value.data);
+      const { data, code, message } = JSON.parse(chunk.value.data);
       if (data === true) return;
       if (!data || typeof data !== 'object' || Array.isArray(data))
         throw new Error('Invalid chat frame');
       if (code && !data.creation) {
         if (typeof data.answer !== 'string' || !data.answer)
           throw new Error('Chat request failed');
-        yield { answer: data.answer, phase: 'failed', final: true };
+        yield {
+          answer: data.answer,
+          code,
+          message,
+          phase: 'failed',
+          final: true,
+        };
         return;
       }
-      yield data;
+      yield code ? { ...data, code, message } : data;
     }
   } finally {
     void reader.cancel().catch(() => {});

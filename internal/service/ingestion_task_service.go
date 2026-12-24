@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -10,11 +26,14 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
-	"ragflow/internal/utility"
+	"ragflow/internal/service/chunkversion"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -135,8 +154,8 @@ type IngestionTaskService struct {
 	taskPublisher    TaskPublisher
 	logSettings      IngestionLogSettings
 	eventEmitter     observability.IngestionEventEmitter
-	// purgeTaskState removes the deleted task's run-scoped chunk and media
-	// cache state. Nil resolves to the process-wide implementation.
+	// purgeTaskState removes the deleted task's run-scoped media cache state.
+	// Nil resolves to the process-wide implementation.
 	purgeTaskState func(context.Context, string) error
 	tierResolver   tierResolver
 }
@@ -821,6 +840,11 @@ func (s *IngestionTaskService) Remove(ctx context.Context, taskID string, userID
 			}
 		}
 	}
+	if _, _, terminal := terminalRunSettlement(task.Status); terminal {
+		if err := s.SettleImageUploads(ctx, task); err != nil {
+			return nil, err
+		}
+	}
 	info, err := s.ingestionTaskDAO.Delete(ctx, dao.DB, taskID, userID)
 	if err != nil {
 		return nil, err
@@ -1008,6 +1032,9 @@ func (s *IngestionTaskService) createAndEnqueueWithKBCache(ctx context.Context, 
 			}
 			return s.markScheduledAfterPublish(observability.WithNatsQueue(ctx, subject), existing.ID)
 		case common.FAILED, common.STOPPED:
+			if err := s.SettleImageUploads(ctx, existing); err != nil {
+				return nil, fmt.Errorf("settle previous image uploads: %w", err)
+			}
 			boundLogID, err := s.retryWithFreshRunIdentity(ctx, existing, kbCache)
 			if err != nil {
 				return nil, fmt.Errorf("retry run identity for task %s: %w", existing.ID, err)
@@ -1503,7 +1530,7 @@ func (s *IngestionTaskService) buildOpenLogInput(ctx context.Context, task *enti
 			}
 		}
 	}
-	input.PipelineTitle = utility.TruncateRunes(input.PipelineTitle, common.PipelineTitleLimit)
+	input.PipelineTitle = common.TruncateRunes(input.PipelineTitle, common.PipelineTitleLimit)
 	return input, nil
 }
 
@@ -1691,7 +1718,7 @@ func (s *IngestionTaskService) truncateIngestionEventMessage(message string) str
 	// The marker is tiny relative to the configured limits for any practical
 	// input. Keep a defensive fallback for an unexpectedly huge rune count.
 	marker := fmt.Sprintf("… [truncated, %d chars dropped]", len(runes))
-	return utility.TruncateRunes(marker, limits.MaxMessageChars)
+	return common.TruncateRunes(marker, limits.MaxMessageChars)
 }
 
 // FinalizeStoppingTask finalizes a task left in STOPPING after its worker
@@ -1756,4 +1783,22 @@ func (s *IngestionTaskService) resetStoppedDocumentProgress(ctx context.Context,
 	if err := s.documentDAO.UpdateByID(ctx, dao.DB, task.DocumentID, updates); err != nil {
 		common.Warn(fmt.Sprintf("reset progress for stopped task %s document %s: %v", task.ID, task.DocumentID, err))
 	}
+}
+
+func (*IngestionTaskService) SettleImageUploads(ctx context.Context, task *entity.IngestionTask) error {
+	run := component.NewImageUploadRun(task, chunkcache.Client())
+	return run.Settle(ctx, func(refs []entity.ImageRefOwner) error {
+		if dao.DB == nil {
+			return errors.New("chunk image cleanup requires the dataset database")
+		}
+		tenantID, err := dao.GetTenantIDByKBID(ctx, dao.DB, task.DatasetID)
+		if err != nil {
+			return err
+		}
+		eng, index := engine.Get(), IndexName(tenantID)
+		if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+			return err
+		}
+		return chunkversion.ReclaimImageRefs(ctx, eng, index, task.DatasetID, task.DocumentID, refs)
+	})
 }

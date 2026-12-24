@@ -84,10 +84,10 @@ func chatVersion(chat *entity.Chat, defaultRef string) string {
 			delete(prompt, key)
 		}
 	}
-	return turnDigest([]any{chat.LLMID, chat.TenantLLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
+	return turnDigest([]any{chat.LLMID, defaultRef, chat.LLMSetting, chat.DecisionID,
 		slices.Compact(datasets), chat.MetaDataFilter, chat.PromptType, prompt, resolveWebSearchProvider(chat.PromptConfig) != nil, chat.Language,
 		chat.SimilarityThreshold, chat.VectorSimilarityWeight, chat.TopN, chat.TopK, chat.DoRefer,
-		chat.RerankID, chat.TenantRerankID, chat.RerankCandidatesCount})
+		chat.RerankID, chat.RerankCandidatesCount})
 }
 
 func modelMessage(msg map[string]any) map[string]any {
@@ -96,7 +96,7 @@ func modelMessage(msg map[string]any) map[string]any {
 		switch key {
 		case "prompt", "usage", "elapsed_ms", "reference", "turn_id", "turn_view", "has_turn_view", "turn_view_version",
 			"attempt_id", "client_message_id", "operation_id", "capabilities", "interaction", "phase", "status", "error_code",
-			"content_display", "metadata", "replay", "turn_replay", "saved", "released", "config_version", "active_turn_id",
+			"content_display", "metadata", "mode_fallback", "replay", "turn_replay", "saved", "released", "config_version", "active_turn_id",
 			"generation", "owner", "operations", "seq", "block_id", "delta_kind", "queue_enabled", "think_event", "creation", "turn_dataset_ids":
 			continue
 		}
@@ -127,6 +127,7 @@ type completionWriter struct {
 	blocks                       turnBlocks
 	raw                          strings.Builder
 	lastReference                map[string]any
+	modeFallback                 *chatModeFallback
 }
 
 func (w *completionWriter) send(data string) {
@@ -175,7 +176,12 @@ func (w *completionWriter) fail(err error) (map[string]any, error) {
 		}
 		data = map[string]any{"creation": creation, "error_code": code, "turn_view_version": 1}
 	}
-	w.send(marshalJSONWithSpaces(sseWrapper{Code: 500, Message: err.Error(), Data: data}))
+	responseCode := common.CodeServerError
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		responseCode = coded.Code
+	}
+	w.send(marshalJSONWithSpaces(sseWrapper{Code: int(responseCode), Message: err.Error(), Data: data}))
 	return data, err
 }
 
@@ -270,6 +276,10 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		w.execution = execution
 		events = execution.events
 	}
+	ctx = context.WithValue(ctx, reportChatModeFallbackKey{}, func(fallback *chatModeFallback) {
+		w.modeFallback = fallback
+		w.emit(map[string]any{"mode_fallback": fallback}, turnFrame{})
+	})
 	results, runErr := s.pipeline.AsyncChat(ctx, dialog, messages, w.stream != nil, kwargs)
 	var final AsyncChatResult
 	if runErr != nil {
@@ -398,6 +408,10 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		}
 		if final.Phase == turnFailed {
 			display = tail
+			// The error block is persisted in turn history. Never store raw
+			// upstream/driver error text here — it may carry connection strings,
+			// tokens, or stack details. Keep a client-safe reason only; the
+			// precise cause stays in server logs and the transient failure frame.
 			view.Blocks = append(view.Blocks, turnBlock{BlockID: "error", AttemptID: turn.AttemptID, Kind: "error", ErrorCode: turn.ErrorCode, Message: "Generation failed"})
 		}
 		if final.Phase != turnCompleted {
@@ -424,6 +438,9 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 			message["prompt"] = final.Prompt
 		}
 		attachTurnCost(message, final)
+		if w.modeFallback != nil {
+			message["mode_fallback"] = w.modeFallback
+		}
 		if len(final.ToolCallCounts) > 0 {
 			message["tool_call_counts"] = final.ToolCallCounts
 		}
@@ -550,6 +567,9 @@ func (s *ChatSessionService) saveTurn(ctx context.Context, turn *entity.ChatTurn
 
 func (w *completionWriter) complete(final AsyncChatResult, frame turnFrame, s *ChatSessionService) (map[string]any, error) {
 	data := completionPayload(final)
+	if w.modeFallback != nil {
+		data["mode_fallback"] = w.modeFallback
+	}
 	data["id"], data["session_id"] = w.messageID, w.sessionID
 	if w.chatID != "" {
 		data["chat_id"] = w.chatID

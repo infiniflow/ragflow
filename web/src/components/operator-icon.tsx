@@ -19,8 +19,11 @@ import SvgIcon from '@/components/svg-icon';
 import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
+import exaLogo from '@/assets/exa.png';
+import gainflowLogo from '@/assets/svg/gainflow.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
+import onecliLogo from '@/assets/svg/onecli.svg';
 import tinyfishLogo from '@/assets/svg/tinyfish.svg';
 import anySearchLogo from '@/assets/anysearch.webp';
 import { EnterpriseOperatorIconMap } from '@/ee/components/operator-icon';
@@ -90,10 +93,13 @@ export const SVGIconMap = {
   [Operator.SearchApiSearch]: 'searchapi',
   [Operator.TinyFishSearch]: 'tinyfish',
   [Operator.OctenSearch]: 'octen',
+  [Operator.ExaSearch]: 'exa',
+  [Operator.GainflowSearch]: 'gainflow',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
   [Operator.AnySearchDiscover]: 'anysearch',
+  [Operator.OneCLIRequest]: 'onecli',
   [Operator.AnySearchExtract]: 'anysearch',
   [Operator.Datacircle]: 'datacircle',
   [Operator.Wikipedia]: 'wikipedia',
@@ -196,6 +202,26 @@ const OperatorIcon = ({ name, className }: IProps) => {
     );
   }
 
+  if (name === Operator.ExaSearch) {
+    return (
+      <img
+        src={exaLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.GainflowSearch) {
+    return (
+      <img
+        src={gainflowLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
   if (name === Operator.OctenSearch) {
     return (
       <img
@@ -237,6 +263,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
     return (
       <img
         src={anySearchLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
+
+  if (name === Operator.OneCLIRequest) {
+    return (
+      <img
+        src={onecliLogo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />

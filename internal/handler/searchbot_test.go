@@ -333,9 +333,6 @@ func TestSearchBotsRetrieval_DefaultsApplied(t *testing.T) {
 	if svcReq.Size == nil || *svcReq.Size != 30 {
 		t.Errorf("Size = %v, want 30", nullableInt(svcReq.Size))
 	}
-	if svcReq.UseKG == nil || *svcReq.UseKG != false {
-		t.Errorf("UseKG = %v, want false", nullableBool(svcReq.UseKG))
-	}
 	if svcReq.Keyword == nil || *svcReq.Keyword != false {
 		t.Errorf("Keyword = %v, want false", nullableBool(svcReq.Keyword))
 	}

@@ -164,10 +164,10 @@ type branchRegistration struct {
 //  1. Pulls `_next` out of the parent's output map (which the
 //     statePost handler has already written to state.Outputs and
 //     the lambda has returned).
-//  2. When `_next` is a []any (list of cpn_ids — Python's Switch
-//     can route to multiple targets simultaneously), whitelisted
-//     entries are returned together with their direct branch
-//     dependencies so referenced outputs exist before invocation.
+//  2. When `_next` is a []any (list of cpn_ids — Switch can route
+//     to multiple targets simultaneously), whitelisted entries are
+//     returned together with their direct branch dependencies so
+//     referenced outputs exist before invocation.
 //  3. When `_next` is a string (single target — legacy or default
 //     path), it is validated against the whitelist and returned as
 //     a single-entry map.

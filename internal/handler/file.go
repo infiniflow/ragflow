@@ -63,9 +63,9 @@ func NewFileHandler(fileService *file.FileService, userService *service.UserServ
 	}
 }
 
-// ListFiles list files (new endpoint at /api/v1/files matching Python /files)
+// ListFiles lists files under a folder.
 // @Summary List Files
-// @Description Get list of files under a folder with filtering, pagination and sorting (matches Python /files endpoint)
+// @Description Get list of files under a folder with filtering, pagination and sorting
 // @Tags file
 // @Param parent_id query string false "parent folder ID (empty means root folder)"
 // @Param access_user_id query string false "owner user ID whose files are listed (defaults to the current user)"
@@ -146,7 +146,7 @@ func (h *FileHandler) GetParentFolder(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{"parent_folder": parentFolder}, common.CodeSuccess.Message())
 }
 
-// GetFileAncestors gets all ancestor folders of a file (matches Python /files/<file_id>/ancestors)
+// GetFileAncestors gets all ancestor folders of a file.
 // @Summary Get File Ancestors
 // @Description Get all ancestor folders in path from file to root
 // @Tags file
@@ -514,11 +514,11 @@ func (h *FileHandler) Download(c *gin.Context) {
 }
 
 // LinkToDatasets links files (or folder trees) to one or more datasets.
-// Mirrors Python POST /api/v1/files/link-to-datasets (convert).
 // @Summary Link files to datasets
 // @Description Associate files with target knowledge-base datasets, re-indexing
 // as needed. Folder inputs are expanded to their innermost files.
-// The heavy DB work runs in a goroutine; the endpoint returns immediately.
+// Conversion completes before responding and stops on request cancellation.
+// Completed document removals remain committed if a later step fails.
 // @Tags file
 // @Param request body document.LinkToDatasetsRequest true "file_ids and kb_ids"
 // @Success 200 {object} map[string]interface{}
@@ -535,16 +535,12 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 
 	var req document.LinkToDatasetsRequest
 	// Tolerate bind errors: a malformed or empty body simply leaves the fields
-	// nil, which the validate_request-style check below reports as missing
-	// arguments — matching Python's @validate_request behavior and code.
+	// nil, which the presence check below reports as missing arguments.
 	_ = c.ShouldBindJSON(&req)
 
 	common.SetOperationResource(c, "file_ids", req.FileIDs)
 	common.SetOperationResource(c, "dataset_ids", req.KbIDs)
-	// Mirror Python @validate_request("file_ids", "kb_ids"): a key absent from
-	// the body returns ARGUMENT_ERROR (101) without data and with the aggregated
-	// message. Python's check is key-presence based, so an explicit empty list
-	// is valid — e.g. kb_ids: [] in replace mode unlinks all datasets.
+	// Require both keys; empty kb_ids unlinks all datasets in default replace mode.
 	var missing []string
 	if req.FileIDs == nil {
 		missing = append(missing, "file_ids")
@@ -574,11 +570,14 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// linkToDatasetsErrorCode maps File2DocumentService sentinel errors to
-// Python-compatible response codes. File/dataset-not-found and no-authorization
-// use DATA_ERROR (102), matching Python's get_data_error_result in convert();
-// any other (internal) error is reported as a server error.
+// linkToDatasetsErrorCode maps File2DocumentService sentinel errors to API
+// response codes. File/dataset-not-found uses DATA_ERROR (102), permission
+// failures normalize via permissionresponse, and other errors return a server error.
 func linkToDatasetsErrorCode(err error) common.ErrorCode {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	switch {
 	case errors.Is(err, permission.ErrUnauthenticated), errors.Is(err, permission.ErrMembershipNotFound),
 		errors.Is(err, permission.ErrPermissionDenied), errors.Is(err, permission.ErrResourceNotFound):

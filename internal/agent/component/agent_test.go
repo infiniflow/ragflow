@@ -1488,6 +1488,83 @@ func TestAgent_CanvasSubAgentToolNamesAreUniqueAfterNormalization(t *testing.T) 
 	}
 }
 
+func TestAgenticSearchCitationScope(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	t.Cleanup(func() { agenttool.SetRetrievalService(previous) })
+	agenttool.SetRetrievalService(&fakeAgentRetrievalService{chunks: []agenttool.RetrievalChunk{
+		{ID: "c1", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle schedule"},
+		{ID: "c2", DocumentID: "d1", DocumentName: "Guide", Content: "Shuttle fares"},
+		{ID: "c3", DocumentID: "d2", DocumentName: "Map", Content: "Shuttle stops"},
+		{ID: "c4", DocumentID: "d3", DocumentName: "Child", Content: "Ferry schedule"},
+	}})
+	for _, tc := range []struct {
+		name   string
+		cite   bool
+		answer string
+	}{
+		{"disabled", false, "answer"},
+		{"no marker", true, "answer"},
+		{"selected", true, "answer [ID:c1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := &groundingStreamingInvoker{groundingTestInvoker: groundingTestInvoker{responses: []string{tc.answer}}}
+			prev := getDefaultChatInvoker()
+			t.Cleanup(func() { SetDefaultChatInvoker(prev) })
+			SetDefaultChatInvoker(inv)
+			state := runtime.NewCanvasState("run", "session")
+			state.SeedIdentity("user", "tenant")
+			withAgentRunner(t, func(ctx context.Context, _ AgentParam) (*schema.Message, error) {
+				keyword := "shuttle"
+				if subAgentDepth(ctx) > 0 {
+					keyword = "ferry"
+				}
+				search := agenttool.NewAgenticSearchTool("hybrid_search")
+				out, err := search.InvokableRun(ctx, `{"query":"route","kb_ids":["kb"],"keywords":"`+keyword+`"}`)
+				if err != nil || !strings.Contains(strings.ToLower(out), keyword) {
+					t.Fatalf("search = %q, err = %v", out, err)
+				}
+				if subAgentDepth(ctx) > 0 {
+					if sources := chunksFromState(ctx); len(sources) != 0 {
+						t.Errorf("unexpected child grounding sources: %v", sources)
+					}
+					return &schema.Message{Role: schema.Assistant, Content: "child answer"}, nil
+				}
+				child := &subAgentTool{spec: SubAgentTool{Name: "child", Param: AgentParam{ModelID: "stub", MaxRounds: 1, Cite: true}}}
+				if got, err := child.InvokableRun(ctx, `{"user_prompt":"route"}`); err != nil || got != "child answer" {
+					t.Errorf("child answer = %q, err = %v", got, err)
+				}
+				return &schema.Message{Role: schema.Assistant, Content: "answer"}, nil
+			})
+			c := NewAgentComponent(AgentParam{ModelID: "stub", Cite: tc.cite})
+			out, err := c.Invoke(runtime.WithState(t.Context(), state), nil, map[string]any{"user_prompt": "route"})
+			if err != nil || out["content"] != tc.answer {
+				t.Fatalf("answer = %v, err = %v", out, err)
+			}
+			if tc.cite {
+				if inv.calls != 1 || len(inv.lastReq.Messages) == 0 {
+					t.Fatalf("expected only parent grounding, got %d calls", inv.calls)
+				}
+				prompt := inv.lastReq.Messages[0].Content
+				if !strings.Contains(prompt, "ID: c1") || !strings.Contains(prompt, "ID: c3") || strings.Contains(prompt, "ID: c4") {
+					t.Errorf("unexpected parent grounding prompt: %s", prompt)
+				}
+			} else if inv.calls != 0 {
+				t.Errorf("unexpected grounding calls: %d", inv.calls)
+			}
+			if tc.answer == "answer" {
+				if refs := state.GetRetrievalReference(); refs != nil {
+					t.Errorf("uncited references = %v", refs)
+				}
+				return
+			}
+			chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
+			if len(chunks) != 1 || chunks[0]["id"] != "c1" || len(docs) != 1 || docs["d1"]["count"] != 1 {
+				t.Errorf("published references = %v", state.GetRetrievalReference())
+			}
+		})
+	}
+}
+
 func TestAgent_SubAgentToolInvokableRunCallsChildAgent(t *testing.T) {
 	var got AgentParam
 	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
@@ -1746,6 +1823,8 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"tinyfish", "TinyFishSearch", "tinyfish", `{"query":"` + strings.Repeat("a", 2001) + `"}`, "query must be at most"},
 		// An unknown time_range fails after the key check and before any request.
 		{"octen", "OctenSearch", "octen", `{"query":"ragflow","time_range":"bogus"}`, "time_range"},
+		// An unknown freshness fails after the key check and before any request.
+		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1775,6 +1854,63 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 			}
 			if !strings.Contains(out, tc.wantErr) {
 				t.Fatalf("output = %s, want error containing %q", out, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAgent_OneCLIToolBuildsFromCanvasToolRecord(t *testing.T) {
+	cases := map[string]map[string]any{
+		// The shape the Agent form saves: the session token sits in the tool's
+		// own params under api_key.
+		"tool record params": {
+			"tools": []any{map[string]any{
+				"component_name": "OneCLIRequest",
+				"name":           "OneCLI",
+				"params": map[string]any{
+					"api_key": "oc_agent_configured-token",
+					"api_url": "",
+				},
+			}},
+		},
+		// The Canvas alias keeps settings stored under the registry name.
+		"canonical tool_params": {
+			"tools": []any{map[string]any{"component_name": "OneCLIRequest"}},
+			"tool_params": map[string]any{
+				"onecli": map[string]any{"api_key": "oc_agent_configured-token"},
+			},
+		},
+	}
+	for name, params := range cases {
+		t.Run(name, func(t *testing.T) {
+			tools, err := buildAgentTools(t.Context(), agentParamFromMap(params))
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v", err)
+			}
+			if len(tools) != 1 {
+				t.Fatalf("len(tools) = %d, want 1", len(tools))
+			}
+			info, err := tools[0].Info(t.Context())
+			if err != nil {
+				t.Fatalf("tool.Info: %v", err)
+			}
+			if info.Name != "onecli_request" {
+				t.Fatalf("tool name = %q, want onecli_request", info.Name)
+			}
+			invokable, ok := tools[0].(einotool.InvokableTool)
+			if !ok {
+				t.Fatalf("tool %T is not invokable", tools[0])
+			}
+			// A plain http address fails after the token check and before any request.
+			out, err := invokable.InvokableRun(t.Context(), `{"url":"http://api.example.test/"}`)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			if strings.Contains(out, "session token") {
+				t.Fatalf("the configured session token was dropped: %s", out)
+			}
+			if !strings.Contains(out, "must start with https://") {
+				t.Fatalf("output = %s, want the https error", out)
 			}
 		})
 	}

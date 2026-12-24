@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package service
 
@@ -979,7 +979,7 @@ func TestMergedAgentsRespectRequestedTimestamp(t *testing.T) {
 func createAgentSessionTestConversation(t *testing.T, id, agentID, userID string, updateTime int64) {
 	t.Helper()
 	updateDate := time.UnixMilli(updateTime)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), dao.DB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), dao.DB, &entity.API4Conversation{
 		ID:       id,
 		DialogID: agentID,
 		UserID:   userID,
@@ -1105,13 +1105,19 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 	ctx := serviceTestContext(t, "user-1", "user-1")
 	if err := dao.NewAPI4ConversationDAO().UpdateHistory(ctx, dao.DB, "session-1", "canvas-1", nil, dao.ConversationHistoryUpdate{
 		Message: map[string]interface{}{"role": "assistant", "content": "answer", "reference": map[string]interface{}{
-			"chunks":   []interface{}{map[string]interface{}{"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence"}},
+			"chunks": []interface{}{
+				map[string]interface{}{
+					"chunk_id": "chunk", "doc_id": "document", "content_with_weight": "evidence",
+					"extra": map[string]interface{}{entity.ChunkImageRefsKey: []entity.ChunkImageRef{{ImageID: "dataset-image", TextOffset: 2}}},
+				},
+				map[string]interface{}{"id": "a81bbd7997f7c9f0", "chunk_id": "4230998055aafcb5", "doc_id": "4230998055aafcb5", "content": "web result"},
+			},
 			"doc_aggs": []interface{}{},
 		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, dao.ConversationHistoryOptions{IncludeReference: true})
+	session, code, err := NewAgentService().GetAgentSession(ctx, "canvas-1", "session-1", false, entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil {
 		t.Fatalf("GetAgentSession failed: %v", err)
 	}
@@ -1133,8 +1139,16 @@ func TestGetAgentSessionServiceSuccess(t *testing.T) {
 		t.Fatalf("answer reference is not an object: %v", messages[1])
 	}
 	chunks := reference["chunks"].([]interface{})
-	if len(chunks) != 1 || chunks[0].(map[string]interface{})["document_id"] != "document" || chunks[0].(map[string]interface{})["id"] != "chunk" {
+	if len(chunks) != 2 || chunks[0].(map[string]interface{})["document_id"] != "document" || chunks[0].(map[string]interface{})["id"] != "chunk" {
 		t.Fatalf("unexpected reference chunks: %v", chunks)
+	}
+	images := entity.DecodeChunkImageRefs(chunks[0].(map[string]interface{}))
+	if len(images) != 1 || images[0].ImageID != "dataset-image" || images[0].TextOffset != 2 {
+		t.Fatalf("saved chunk lost its image references: %v", images)
+	}
+	web := chunks[1].(map[string]interface{})
+	if web["id"] != "a81bbd7997f7c9f0" || web["chunk_id"] != "4230998055aafcb5" || web["document_id"] != "4230998055aafcb5" {
+		t.Fatalf("saved web reference lost a citation or document identifier: %v", web)
 	}
 	body, err := json.Marshal(session)
 	if err != nil {
@@ -3191,5 +3205,29 @@ func TestDeleteAgentSessionItem_CanvasOwnerCanDeleteAnySession(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("canvas owner should be able to delete any session of the shared agent")
+	}
+}
+
+func TestImageStrategyDraftRelease(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	svc := NewAgentService()
+	dsl := entity.JSONMap{"components": map[string]any{
+		"TokenChunker:c": map[string]any{"obj": map[string]any{"component_name": "TokenChunker", "params": map[string]any{"image_strategy": "references"}}},
+	}}
+	row, _, err := svc.CreateAgent(ctx, &CreateAgentRequest{Title: sptr("Images"), DSL: dsl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.UpdateAgent(ctx, row.ID, map[string]any{"dsl": dsl, "autosave": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []map[string]any{{"release": true, "dsl": dsl}, {"release": "true"}} {
+		if err := svc.UpdateAgent(ctx, row.ID, patch); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+			t.Errorf("released disconnected chunker with %v: %v", patch, err)
+		}
+	}
+	if _, err := svc.PublishAgent(ctx, row.ID, nil); err == nil || !strings.Contains(err.Error(), "TokenChunker:c") {
+		t.Errorf("published saved draft: %v", err)
 	}
 }

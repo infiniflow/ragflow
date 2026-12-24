@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import { cn } from '@/lib/utils';
@@ -26,13 +42,13 @@ function Calendar({
     nav: 'absolute top-0 flex w-full justify-between z-10',
     button_previous: cn(
       buttonVariants({ variant: 'ghost' }),
-      'size-9 text-muted-foreground/80 hover:text-foreground p-0',
+      'size-9 text-text-secondary/80 hover:text-foreground p-0',
     ),
     button_next: cn(
       buttonVariants({ variant: 'ghost' }),
-      'size-9 text-muted-foreground/80 hover:text-foreground p-0',
+      'size-9 text-text-secondary/80 hover:text-foreground p-0',
     ),
-    weekday: 'size-9 p-0 text-xs font-medium text-muted-foreground/80',
+    weekday: 'size-9 p-0 text-xs font-medium text-text-secondary/80',
     day_button:
       'relative flex size-9 items-center justify-center whitespace-nowrap rounded-md p-0 text-foreground group-[[data-selected]:not(.range-middle)]:[transition-property:color,background-color,border-radius,box-shadow] group-[[data-selected]:not(.range-middle)]:duration-150 group-data-disabled:pointer-events-none focus-visible:z-10 hover:not-in-data-selected:bg-accent group-data-selected:bg-primary hover:not-in-data-selected:text-foreground group-data-selected:text-primary-foreground group-data-disabled:text-foreground/30 group-data-disabled:line-through group-data-outside:text-foreground/30 group-data-selected:group-data-outside:text-primary-foreground outline-none focus-visible:ring-ring/50 focus-visible:ring-[3px] group-[.range-start:not(.range-end)]:rounded-e-none group-[.range-end:not(.range-start)]:rounded-s-none group-[.range-middle]:rounded-none group-[.range-middle]:group-data-selected:bg-accent group-[.range-middle]:group-data-selected:text-foreground',
     day: 'group size-9 px-0 py-px text-sm',
@@ -42,9 +58,9 @@ function Calendar({
     today:
       '*:after:pointer-events-none *:after:absolute *:after:bottom-1 *:after:start-1/2 *:after:z-10 *:after:size-[3px] *:after:-translate-x-1/2 *:after:rounded-full *:after:bg-primary [&[data-selected]:not(.range-middle)>*]:after:bg-background [&[data-disabled]>*]:after:bg-foreground/30 *:after:transition-colors',
     outside:
-      'text-muted-foreground data-selected:bg-accent/50 data-selected:text-muted-foreground',
+      'text-text-secondary data-selected:bg-accent/50 data-selected:text-text-secondary',
     hidden: 'invisible',
-    week_number: 'size-9 p-0 text-xs font-medium text-muted-foreground/80',
+    week_number: 'size-9 p-0 text-xs font-medium text-text-secondary/80',
   };
 
   const mergedClassNames: typeof defaultClassNames = Object.keys(

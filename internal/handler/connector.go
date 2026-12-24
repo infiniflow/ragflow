@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package handler
 
@@ -93,9 +93,8 @@ func (h *ConnectorHandler) ListConnectors(c *gin.Context) {
 	common.RespondSuccessList(c, result.Connectors, "success")
 }
 
-// connectorErrorResponse maps service sentinel errors to the response codes used
-// by the Python connector_api, and writes the JSON response. It returns true when
-// the error was handled.
+// connectorErrorResponse maps service sentinel errors to API response codes
+// and writes the JSON response. It returns true when the error was handled.
 func connectorErrorResponse(c *gin.Context, err error) bool {
 	switch {
 	case err == nil:
@@ -305,7 +304,7 @@ type testConnectorRequest struct {
 
 // TestConnector validates connector settings.
 // @Summary Test Connector
-// @Description Validate connector credentials / connection (equivalent to Python's test_connector)
+// @Description Validate connector credentials / connection
 // @Tags connector
 // @Produce json
 // @Param connector_id path string true "connector ID"

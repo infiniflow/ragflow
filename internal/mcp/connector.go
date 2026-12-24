@@ -25,18 +25,18 @@ import (
 // ServiceConnector implements the Connector interface using in-process
 // service layer calls, avoiding HTTP round-trips to self.
 type ServiceConnector struct {
-	listDatasets func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
+	listDatasets func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
 	listChats    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
-	retrieval    func(ctx context.Context, req RetrievalRequest) (string, error)
+	retrieval    func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error)
 }
 
 // NewServiceConnector creates a ServiceConnector.
 // The function arguments abstract the service dependencies so this package
 // does not import the service layer directly.
 func NewServiceConnector(
-	listDatasetsFunc func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error),
+	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error),
 	listChatsFunc func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error),
-	retrievalFunc func(ctx context.Context, req RetrievalRequest) (string, error),
+	retrievalFunc func(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error),
 ) *ServiceConnector {
 	return &ServiceConnector{
 		listDatasets: listDatasetsFunc,
@@ -45,29 +45,10 @@ func NewServiceConnector(
 	}
 }
 
-// ListDatasets fetches every page for discovery (-1), or one capped REST-sized page.
-func (c *ServiceConnector) ListDatasets(ctx context.Context, page, pageSize int, orderby string, desc bool) (string, error) {
-	var data []map[string]any
-	if pageSize == -1 {
-		for page = 1; ; page++ {
-			items, total, err := c.listDatasets(ctx, page, 100, orderby, desc)
-			if err != nil {
-				return "", err
-			}
-			data = append(data, items...)
-			if len(items) == 0 || (total > 0 && int64(len(data)) >= total) {
-				break
-			}
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-		}
-	} else {
-		var err error
-		data, _, err = c.listDatasets(ctx, page, min(pageSize, 100), orderby, desc)
-		if err != nil {
-			return "", err
-		}
+func (c *ServiceConnector) ListDatasets(ctx context.Context, page, pageSize int) (string, error) {
+	data, _, err := c.listDatasets(ctx, page, min(pageSize, 100))
+	if err != nil {
+		return "", err
 	}
 	return listText(data, false)
 }
@@ -97,6 +78,6 @@ func listText(data []map[string]any, chats bool) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-func (c *ServiceConnector) Retrieval(ctx context.Context, req RetrievalRequest) (string, error) {
+func (c *ServiceConnector) Retrieval(ctx context.Context, req RetrievalRequest) (*RetrievalOutput, error) {
 	return c.retrieval(ctx, req)
 }

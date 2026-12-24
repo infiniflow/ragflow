@@ -332,6 +332,12 @@ If you raise the multipart limit above 1 GiB, also increase `client_max_body_siz
 
 ---
 
+### How do I change the URL import timeout?
+
+RAGFlow allows 60 seconds per HTTP request when it downloads a file from a URL, including the time to read the response body. To change that timeout, set `REMOTE_FILE_DOWNLOAD_TIMEOUT=120s` in **docker/.env** and recreate the RAGFlow service. The setting accepts positive durations such as `120s` and `2m`.
+
+---
+
 ### How do I get an API key for integration with third-party applications?
 
 In the RAGFlow UI, click your avatar, open the **API** page, and copy or create an API key. Use that key to authenticate requests to the [RAGFlow HTTP API](./references/http_api_reference.md).

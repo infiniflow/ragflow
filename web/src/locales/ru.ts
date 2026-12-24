@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -927,9 +943,6 @@ export default {
       howUseId: 'Как использовать ID чата?',
       description: 'Описание ассистента',
       descriptionPlaceholder: 'Я чат-ассистент.',
-      useKnowledgeGraph: 'Использовать граф знаний',
-      useKnowledgeGraphTip:
-        'Использовать ли граф(ы) знаний в указанных базах знаний во время извлечения для многошагового вопросно-ответа. Когда включено, это будет включать итеративные поиски по сущностям, отношениям и чанкам отчетов сообществ, значительно увеличивая время извлечения.',
       keyword: 'Анализ ключевых слов',
       keywordTip: `LLM анализирует вопросы пользователя и извлекает ключевые слова для релевантности. Хорошо для длинных запросов, увеличивает время ответа.`,
       languageTip:

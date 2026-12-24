@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine/clickhouse"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -38,9 +39,10 @@ import (
 // the error text. hideBody prevents untrusted MWS responses from echoing
 // credentials through user-visible error messages.
 type APIStatusError struct {
-	Status   int
-	Body     string
-	hideBody bool
+	Status     int
+	Body       string
+	RetryAfter time.Duration
+	hideBody   bool
 }
 
 func (e *APIStatusError) Error() string {
@@ -48,6 +50,36 @@ func (e *APIStatusError) Error() string {
 		return fmt.Sprintf("API request failed with status %d", e.Status)
 	}
 	return fmt.Sprintf("API request failed with status %d: %s", e.Status, e.Body)
+}
+
+func (e *APIStatusError) HTTPStatus() int {
+	if e == nil {
+		return 0
+	}
+	return e.Status
+}
+
+func (e *APIStatusError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
+
+func retryAfterHeader(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if retryAt, err := http.ParseTime(value); err == nil {
+		if delay := retryAt.Sub(now); delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 // IsRequestRejected reports whether the request failed a local rerank token
@@ -282,7 +314,12 @@ func (b *BaseModel) doRequest(ctx context.Context, url string, apiConfig *APICon
 		if err != nil {
 			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return nil, &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	body, err = readModelResponseBody(resp.Body)
@@ -317,7 +354,12 @@ func (b *BaseModel) doGetRequest(ctx context.Context, url string, apiConfig *API
 		if err != nil {
 			return nil, fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return nil, &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return nil, &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	body, err := readModelResponseBody(resp.Body)
@@ -350,7 +392,12 @@ func (b *BaseModel) doStreamRequest(ctx context.Context, url string, apiConfig *
 		if err != nil {
 			return fmt.Errorf("API request failed with status %d; failed to read error response: %w", resp.StatusCode, err)
 		}
-		return &APIStatusError{Status: resp.StatusCode, Body: string(body), hideBody: b.hideAPIErrorBody}
+		return &APIStatusError{
+			Status:     resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: retryAfterHeader(resp.Header.Get("Retry-After"), time.Now()),
+			hideBody:   b.hideAPIErrorBody,
+		}
 	}
 
 	return handler(resp.Body)
@@ -518,9 +565,7 @@ func ParseSSEStreamTolerant[T any](r io.Reader, onEvent func(event T) error) (do
 // upstream typos do not surface as blank entries in the UI.
 //
 // Entries the catalog cannot type fall back to name-based inference
-// (InferModelTypes), mirroring Python's
-// OpenAIAPICompatible._format_model_list (rag/llm/model_meta.py) so remote
-// entries never surface type-less.
+// (InferModelTypes) so remote entries never surface type-less.
 func ParseListModel(modelList ModelList) []ListModelResponse {
 	var models []ListModelResponse
 	pm := GetProviderManager()

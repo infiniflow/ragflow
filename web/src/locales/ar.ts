@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -837,9 +853,6 @@ export default {
       howUseId: 'كيفية استخدام معرف الدردشة؟',
       description: 'وصف المساعد',
       descriptionPlaceholder: 'على سبيل المثال مساعد الدردشة للسيرة الذاتية.',
-      useKnowledgeGraph: 'استخدام الرسم البياني المعرفة',
-      useKnowledgeGraphTip:
-        'ما إذا كان سيتم استخدام الرسم البياني (الرسومات) المعرفية في قاعدة (قواعد) المعرفة المحددة أثناء الاسترداد للإجابة على الأسئلة متعددة القفزات. عند التمكين، قد يتضمن ذلك عمليات بحث متكررة عبر أجزاء تقرير الكيان والعلاقة والمجتمع، مما يؤدي إلى زيادة وقت الاسترجاع بشكل كبير.',
       keyword: 'تحليل الكلمات الرئيسية',
       keywordTip:
         'استخدم LLM لتحليل أسئلة المستخدم، واستخراج الكلمات الرئيسية التي سيتم التأكيد عليها أثناء حساب الصلة. يعمل بشكل جيد مع الاستفسارات الطويلة ولكنه سيزيد من وقت الاستجابة.',

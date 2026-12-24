@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // Gap B — `POST /api/v1/agents/<agent_id>/upload`.
 //
@@ -83,9 +83,9 @@ func (h *AgentHandler) UploadAgentFile(c *gin.Context) {
 		return
 	}
 
-	// Hard cap the body before any parsing (security review H3).
-	// Without MaxBytesReader, a 1 GB request body is fully drained
-	// into memory by ParseMultipartForm before any size check fires.
+	// Hard cap the body before any parsing. Without MaxBytesReader, a
+	// 1 GB request body is fully drained into memory by
+	// ParseMultipartForm before any size check fires.
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, uploadMaxBytes)
 	if cl := c.Request.ContentLength; cl > uploadMaxBytes {
 		common.RespondError(c, common.CodeArgumentError, "request body too large.")

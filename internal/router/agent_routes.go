@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 // Package router contains the HTTP route registration helpers used by
 // cmd/ragflow. This file is the dedicated registration site for the
@@ -115,11 +115,9 @@ func RegisterAgentCancelRoutes(g *gin.RouterGroup, h *handler.AgentHandler) {
 	g.POST("/:session_id/cancel", h.CancelSessionRun)
 }
 
-// registerAnyMethod mirrors the Python
-// `@manager.route(path, methods=["POST","GET","PUT","PATCH","DELETE","HEAD"])`
-// pattern. Gin has no Match() helper, so we register each verb
-// explicitly. The handler is identical for all six — semantics differ
-// only by c.Request.Method.
+// registerAnyMethod registers POST, GET, PUT, PATCH, DELETE, and HEAD for
+// path because Gin has no Match() helper for that fixed method subset. The
+// handler is identical for all six — semantics differ only by c.Request.Method.
 //
 // Centralising the registration here keeps RegisterAgentRoutes readable
 // when both the production trigger and the test trigger share the same

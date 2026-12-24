@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package bootstrap
 
@@ -69,10 +69,6 @@ func TestInitializeRetrievalServices(t *testing.T) {
 		if err != nil || len(chunks) != 0 {
 			t.Errorf("empty retrieval = %v, %v; want no chunks or error", chunks, err)
 		}
-		_, err = svc.Search(t.Context(), nil, runtime.RetrievalRequest{UseKG: true})
-		if !errors.Is(err, agenttool.ErrGraphRAGNotSupported) {
-			t.Errorf("GraphRAG retrieval error = %v, want NLP adapter validation", err)
-		}
 	}
 
 	// A configured memory service reaches request validation, not the missing
@@ -107,8 +103,8 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	legacyModelRef := modelName + "@default@OpenAI"
 	dataset := entity.Knowledgebase{
 		ID: "team-dataset", TenantID: owner, CreatedBy: owner, Name: "Team knowledge",
-		Permission: string(entity.TenantPermissionMe), Status: &valid, TenantEmbdID: &modelID,
-		EmbdID: legacyModelRef,
+		Permission: string(entity.TenantPermissionMe), Status: &valid,
+		EmbdID: modelID,
 	}
 	canvasTenant := member
 	if common.GetRAGFlowType() == common.EnterpriseEdition {
@@ -120,7 +116,7 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	for _, row := range []any{
 		&canvas, &teamCanvas, &dataset,
 		&entity.UserTenant{ID: "member-owner", UserID: member, TenantID: member, Role: string(permission.RoleOwner), Status: &valid},
-		&entity.UserTenant{ID: "team-owner", UserID: owner, TenantID: owner, Role: string(permission.RoleOwner), Status: &valid, TenantEmbdID: &localModelID},
+		&entity.UserTenant{ID: "team-owner", UserID: owner, TenantID: owner, Role: string(permission.RoleOwner), Status: &valid, EmbdID: localModelID},
 		&entity.UserTenant{ID: "team-member", UserID: member, TenantID: owner, Role: string(permission.RoleNormal), Status: &valid},
 		&entity.UserTenant{ID: "model-owner", UserID: modelOwner, TenantID: modelTenant, Role: string(permission.RoleOwner), Status: &valid},
 		&entity.UserTenant{ID: "model-member", UserID: member, TenantID: modelTenant, Role: string(permission.RoleNormal), Status: &valid},
@@ -172,9 +168,9 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	tool := built.(*agenttool.RetrievalTool)
 	const toolArguments = `{"query":"benefits"}`
 
-	setDatasetEmbedding := func(t *testing.T, id *string, ref string) {
+	setDatasetEmbedding := func(t *testing.T, ref string) {
 		t.Helper()
-		if err := db.Model(&dataset).Updates(map[string]any{"tenant_embd_id": id, "embd_id": ref}).Error; err != nil {
+		if err := db.Model(&dataset).Update("embd_id", ref).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,28 +212,27 @@ func TestWorkflowRetrievalUsesSharedDatasetEmbedding(t *testing.T) {
 	})
 	t.Run("authorized_dataset_but_denied_model", func(t *testing.T) {
 		// The dataset owner may read the dataset but is not a member of the
-		// model tenant. The matching legacy name must not provide a fallback.
+		// model tenant; the authoritative model id must stay cross-tenant.
 		checkRetrieval(t, teamCanvas, permission.ErrMembershipNotFound, true)
 	})
 	t.Run("missing_saved_model", func(t *testing.T) {
-		missingModelID := "missing-model"
-		setDatasetEmbedding(t, &missingModelID, legacyModelRef)
+		setDatasetEmbedding(t, "missing-model")
 		checkRetrieval(t, canvas, gorm.ErrRecordNotFound, true)
 	})
 	t.Run("saved_id_in_embd_id", func(t *testing.T) {
-		setDatasetEmbedding(t, nil, modelID)
+		setDatasetEmbedding(t, modelID)
 		checkRetrieval(t, canvas, nil, false)
 	})
 	t.Run("legacy_composite_name", func(t *testing.T) {
-		setDatasetEmbedding(t, nil, legacyModelRef)
+		setDatasetEmbedding(t, legacyModelRef)
 		checkRetrieval(t, canvas, nil, false)
 	})
 	t.Run("same_tenant", func(t *testing.T) {
-		setDatasetEmbedding(t, &localModelID, legacyModelRef)
+		setDatasetEmbedding(t, localModelID)
 		checkRetrieval(t, teamCanvas, nil, false)
 	})
 	t.Run("default_when_dataset_has_no_embedding", func(t *testing.T) {
-		setDatasetEmbedding(t, nil, "")
+		setDatasetEmbedding(t, "")
 		checkRetrieval(t, teamCanvas, nil, false)
 	})
 }

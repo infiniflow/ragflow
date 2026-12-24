@@ -140,9 +140,7 @@ export default defineConfig(async ({ mode, command }) => {
         // complete route tree unchanged.
         '@/routes': path.resolve(
           __dirname,
-          desktopTarget
-            ? './src/routes.desktop.tsx'
-            : './src/routes.tsx',
+          desktopTarget ? './src/routes.desktop.tsx' : './src/routes.tsx',
         ),
         // Mirror the backend's stub.go / *_ee.go split: OSS resolves the
         // logical seam to no-op stubs, while EE uses real src/ee files.

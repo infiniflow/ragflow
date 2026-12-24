@@ -1,5 +1,3 @@
-//go:build integration
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build integration
 
 package infinity
 
@@ -38,7 +38,7 @@ func TestSlovakChunkStoreMatchesWithAndWithoutDiacritics(t *testing.T) {
 	common.InitLogger("error", common.FileOutput{}, "infinity_language_test")
 	uri := os.Getenv("RAGFLOW_INFINITY_URI")
 	if uri == "" {
-		uri = "localhost:23817"
+		t.Skip("RAGFLOW_INFINITY_URI is not set")
 	}
 	ctx := t.Context()
 	eng, err := NewEngine(ctx, config.InfinityConfig{URI: uri, DBName: "ragflow_language_test", PostgresPort: 5432})
