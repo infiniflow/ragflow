@@ -245,6 +245,33 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 // ingestionDB is the relational handle injected at assembly time. The history
 // writers on the task path use it; nil means this ingestor has no database and
 // the history is not recorded.
+// attributionUserIDForTask resolves the user to attribute a background task's
+// model usage to. Tasks created from an authenticated request carry task.UserID;
+// tasks created without a login (e.g. system-triggered runs) fall back to the
+// tenant owner, matching the authorization fallback in
+// dispatchModelAuthorizationContext so usage attribution never changes who may
+// use a model. Returns "" when no user can be resolved (e.g. nil DB in tests).
+func attributionUserIDForTask(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) string {
+	if db == nil || task == nil {
+		return ""
+	}
+	if task.UserID != "" {
+		return task.UserID
+	}
+	if task.DatasetID == "" {
+		return ""
+	}
+	tenantID, err := dao.GetTenantIDByKBID(ctx, db, task.DatasetID)
+	if err != nil || tenantID == "" {
+		return ""
+	}
+	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
+	if err != nil || owner == nil {
+		return ""
+	}
+	return owner.UserID
+}
+
 func (e *Ingestor) ingestionDB() *gorm.DB {
 	if e == nil || e.deps == nil {
 		return nil
@@ -801,10 +828,13 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	// Attribute the run to the user who created the task: the pipeline's model
 	// resolutions and usage records (embedder, knowledge compiler) run on this
 	// context, and without an authenticated user their usage rows carry an
-	// empty user_id and user_email. WithIdentity keeps the tenant already on
-	// the context (pipeline components re-scope it per dataset downstream).
-	if task.UserID != "" {
-		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, task.UserID, permission.TenantIDFromContext(taskCtx.Ctx))
+	// empty user_id and user_email. Tasks created without a login fall back to
+	// the tenant owner — the same fallback used by model-group authorization —
+	// so attribution never changes who may use a model. WithIdentity keeps the
+	// tenant already on the context (pipeline components re-scope it per
+	// dataset downstream).
+	if userID := attributionUserIDForTask(taskCtx.Ctx, e.ingestionDB(), task); userID != "" {
+		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, userID, permission.TenantIDFromContext(taskCtx.Ctx))
 	}
 	// The ingestor name and NATS subject already ride on the root context
 	// (set in NewIngestor); here we add the worker that claimed this task so the
