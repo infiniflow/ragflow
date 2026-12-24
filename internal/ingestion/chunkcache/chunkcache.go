@@ -24,11 +24,11 @@
 // resumed run re-walks the same chunks, hits the cache, and issues no model
 // calls.
 //
-// Entry lifetime has two reclaim paths. The normal one is PurgeTask, called
-// once the task's chunks are durably indexed: from that point the cache can
-// never be re-read, so it is dropped immediately instead of occupying the
-// store. TTL is the backstop for tasks that never reach persist (failed,
-// cancelled, abandoned mid-resume) and for runs with no task scope.
+// Entries are reusable across tasks and reparses: a parser output or a
+// per-chunk model result keyed by stable content/config identity must survive
+// a cancelled task's cleanup and a successful task's persist. Lifetime is
+// bounded by TTL only; callers must not record these entries on a task
+// manifest because task cleanup owns only run-scoped media state.
 package chunkcache
 
 import (
@@ -39,7 +39,6 @@ import (
 	"github.com/cespare/xxhash/v2"
 
 	"ragflow/internal/engine/kvrocks"
-	"ragflow/internal/ingestion/component/globals"
 )
 
 // TTL bounds how long a cached per-chunk result stays useful. It matches the
@@ -47,8 +46,8 @@ import (
 // still find its cache, and one that can no longer be resumed has no reader.
 const TTL = 7 * 24 * time.Hour
 
-// keyNamespace prefixes every key this package writes, including the
-// manifests, so a live store can be inspected (or bulk-scanned) per concern.
+// keyNamespace prefixes every key this package writes, so a live store can be
+// inspected (or bulk-scanned) per concern.
 const keyNamespace = "kc"
 
 // Store is the slice of the Redis client this package needs.
@@ -123,11 +122,6 @@ func Key(kind, modelID, chunkID string, config ...string) string {
 	return fmt.Sprintf("%s:%s:%x", keyNamespace, kind, h.Sum64())
 }
 
-// manifestKey is the set listing every cache key produced for one task.
-func manifestKey(taskID string) string {
-	return fmt.Sprintf("%s:manifest:%s", keyNamespace, taskID)
-}
-
 // Get returns the cached value for key. The boolean distinguishes a miss from
 // a cached empty string; Set refuses empty values, so a hit is always
 // meaningful. Degrades to a miss when the store is unavailable.
@@ -142,79 +136,12 @@ func Get(ctx context.Context, s Store, key string) (string, bool) {
 	return v, true
 }
 
-// Set caches value under key for TTL and records key on the current task's
-// manifest so PurgeTask can reclaim it at persist time. Best-effort
-// throughout: a store outage costs a recomputation, never a failed run.
-//
-// The manifest entry is only recorded once the value write succeeded, so the
-// manifest never lists a key that does not exist. When the run carries no task
-// id the value is still cached but
-// nothing is recorded: no persist stage will ever reclaim it, so TTL is the
-// only reclaim path and a manifest would simply leak.
+// Set caches value under key for TTL. Best-effort throughout: a store outage
+// costs a recomputation, never a failed run. The entry is not added to any task
+// manifest; it remains reusable across tasks until TTL expiry.
 func Set(ctx context.Context, s Store, key, value string) bool {
 	if s == nil || key == "" || value == "" {
 		return false
 	}
-	if !s.Set(ctx, key, value, TTL) {
-		return false
-	}
-	Record(ctx, s, key)
-	return true
-}
-
-// Record adds an already-cached key to the current task manifest so a cache hit
-// during a retry is purged when the successful task finishes.
-func Record(ctx context.Context, s Store, key string) {
-	if s == nil || key == "" {
-		return
-	}
-	taskID := globals.TaskID(ctx)
-	if taskID == "" {
-		return
-	}
-	mk := manifestKey(taskID)
-	if s.SAdd(ctx, mk, key) {
-		// Bound the manifest's own lifetime: it must not outlive the entries
-		// it lists, or an abandoned task would leak one set per task forever.
-		// If the TTL cannot be applied, drop the manifest immediately rather
-		// than leave a TTL-less set that leaks one empty key per task.
-		if !s.Expire(ctx, mk, TTL) {
-			s.Delete(ctx, mk)
-		}
-	}
-}
-
-// PurgeTask drops every cache entry recorded for taskID, then the manifest
-// itself. Call it once the task's chunks are durably persisted: from that point
-// nothing can read the entries back, so holding them for the remaining TTL is
-// pure waste. A manifest read failure is returned because callers that remove
-// the task row must not make resumable cleanup look complete while Redis is
-// unavailable.
-//
-// Entries are reclaimed in one batched DeleteMany; the manifest is deleted on
-// its own (a separate Delete) only after that batch succeeds. This ordering
-// keeps the manifest intact when the entry batch fails or is only partially
-// applied (a large manifest is split across several DELs, and a later batch may
-// fail after an earlier one already removed its keys) so the task stays
-// resumable instead of orphaning surviving entries under a deleted manifest.
-// Any entry a failed batch already dropped is reclaimed by its TTL. A key that
-// has already expired is not an error (DEL reports only the count removed), so
-// a purge that races TTL eviction still completes instead of failing on a
-// vanished entry.
-func PurgeTask(ctx context.Context, s Store, taskID string) error {
-	if s == nil || taskID == "" {
-		return nil
-	}
-	mk := manifestKey(taskID)
-	keys, err := s.SMembers(ctx, mk)
-	if err != nil {
-		return fmt.Errorf("read chunk cache manifest %s: %w", mk, err)
-	}
-	if !s.DeleteMany(ctx, keys...) {
-		return fmt.Errorf("purge chunk cache entries for %s", taskID)
-	}
-	if !s.Delete(ctx, mk) {
-		return fmt.Errorf("delete chunk cache manifest %s", taskID)
-	}
-	return nil
+	return s.Set(ctx, key, value, TTL)
 }

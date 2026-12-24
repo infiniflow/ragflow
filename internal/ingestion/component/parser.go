@@ -542,7 +542,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 				bucket, _ := getString(inputs, "bucket")
 				path, _ := getString(inputs, "path")
 				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok {
-					chunkcache.Record(ctx, cacheStore, cacheKey)
 					reportParserWarnings(ctx, warnings)
 					globals.PublishGlobals(ctx, cachedOut)
 					return cachedOut, nil

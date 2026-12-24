@@ -166,9 +166,9 @@ func parserCacheImageKey(cacheKey, digest string) string {
 }
 
 // encodeParserCachePayload caches text/table/file metadata and moves image
-// bytes into chunkcache keys owned by the same cache entry. The image keys are
-// recorded in the task manifest by chunkcache.Set and expire with the same TTL,
-// so no extra MinIO objects are created for parser-cache intermediates.
+// bytes into chunkcache keys owned by the same cache entry. Entries are
+// reusable across tasks and reparses and expire by TTL; task cleanup does not
+// remove them, so no MinIO objects are created for parser-cache intermediates.
 func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, cacheKey string, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
 	fileTypeStr, _ := out["file_type"].(string)
 	if fileTypeStr == "" {
@@ -419,7 +419,6 @@ func decodeParserCachePayload(
 		if image.Size > 0 && int64(len(data)) != image.Size {
 			return decodedImage{}, false
 		}
-		chunkcache.Record(ctx, cacheStore, image.Key)
 		mime := image.MIME
 		if mime == "" {
 			mime = media.DetectImageMIME(data)

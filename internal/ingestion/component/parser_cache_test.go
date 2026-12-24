@@ -324,33 +324,6 @@ func TestParserCachePayloadDedupesIdenticalImages(t *testing.T) {
 	}
 }
 
-func TestParserCacheHitRecordsImageKeysForTaskPurge(t *testing.T) {
-	store := newMemCacheStore()
-	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("task-image"))
-	out := map[string]any{
-		"file_type": "html",
-		"json":      []parser.DocItem{parser.ImageItem{Text: "cap", Image: inline}},
-	}
-	writeCtx := cacheTaskCtx("task-write")
-	payload, err := encodeParserCachePayload(writeCtx, store, "cache-key-task", utility.FileType("html"), out, nil)
-	if err != nil {
-		t.Fatalf("encodeParserCachePayload: %v", err)
-	}
-	chunkcache.Set(writeCtx, store, "cache-key-task", string(payload))
-
-	retryCtx := cacheTaskCtx("task-retry")
-	if _, _, ok := decodeParserCachePayload(retryCtx, store, payload, "a.html", "English", "doc-1", "", ""); !ok {
-		t.Fatal("decodeParserCachePayload rejected payload")
-	}
-	chunkcache.Record(retryCtx, store, "cache-key-task")
-	if err := chunkcache.PurgeTask(retryCtx, store, "task-retry"); err != nil {
-		t.Fatalf("PurgeTask: %v", err)
-	}
-	if len(store.data) != 0 {
-		t.Fatalf("cache entries left after task purge: %v", store.data)
-	}
-}
-
 type parserCacheCountingStore struct {
 	*memCacheStore
 	gets int
