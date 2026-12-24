@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -241,6 +242,18 @@ func TestNormalizeSelectorRef(t *testing.T) {
 	for _, tc := range cases {
 		if got := normalizeSelectorRef(tc.in); got != tc.want {
 			t.Errorf("normalizeSelectorRef(%v)=%q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// Tools that keep exact numbers return json.Number, whose zero is skipped like
+// any other zero.
+func TestIsTruthy_JSONNumber(t *testing.T) {
+	for number, want := range map[json.Number]bool{
+		"0": false, "0.0": false, "0.25": true, "-1": true, "9007199254740993": true, "1e400": true,
+	} {
+		if got := isTruthy(number); got != want {
+			t.Errorf("isTruthy(json.Number(%q)) = %v, want %v", number, got, want)
 		}
 	}
 }

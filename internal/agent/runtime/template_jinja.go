@@ -32,6 +32,7 @@ package runtime
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -153,7 +154,45 @@ func stateToGonjaContext(state *CanvasState) map[string]any {
 	if index, ok := globals["__index__"]; ok {
 		ctx["index"] = index
 	}
+	for name, value := range ctx {
+		ctx[name] = jinjaValue(value)
+	}
 	return ctx
+}
+
+// jinjaValue returns value with every json.Number replaced by a Go number.
+// gonja takes a json.Number for a string, so `{{ n * 2 }}` would repeat its
+// digits and `{% if n %}` would be true for 0. The value may be shared with the
+// canvas state, so containers are copied and never changed in place.
+func jinjaValue(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		if n, err := v.Float64(); err == nil {
+			return n
+		}
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = jinjaValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = jinjaValue(item)
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = jinjaValue(item)
+		}
+		return out
+	}
+	return value
 }
 
 // flattenMap converts a nested map[string]any into a flat map

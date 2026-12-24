@@ -29,6 +29,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -339,5 +340,35 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 	// "comparing uncomparable type" panic.
 	if !reflect.DeepEqual(out["f"], []any{1, 2, 3}) {
 		t.Errorf("out[f] = %v, want [1 2 3]", out["f"])
+	}
+}
+
+// TestResolveTemplateJinja_JSONNumber: tools that keep exact numbers return
+// json.Number, which gonja would treat as a string.
+func TestResolveTemplateJinja_JSONNumber(t *testing.T) {
+	state := NewCanvasState("r1", "t1")
+	row := map[string]any{
+		"id": json.Number("9007199254740993"), "amount": json.Number("0.25"), "qty": json.Number("3"), "zero": json.Number("0"),
+	}
+	state.SetVar("sql_0", "json", []any{[]any{row}})
+	state.SetVar("sql_0", "rows", []map[string]any{row})
+
+	for template, want := range map[string]string{
+		"{% for r in sql_0.json[0] %}{{ r.amount * 2 }}{% endfor %}":                            "0.5",
+		"{% for r in sql_0.rows %}{{ r.qty * 2 }}{% endfor %}":                                  "6",
+		"{% for r in sql_0.json[0] %}{{ r.qty + 1 }}{% endfor %}":                               "4",
+		"{% for r in sql_0.json[0] %}{% if r.zero %}yes{% else %}no{% endif %}{% endfor %}":     "no",
+		"{% for r in sql_0.json[0] %}{% if r.qty == 3 %}yes{% else %}no{% endif %}{% endfor %}": "yes",
+		"{% for r in sql_0.json[0] %}{{ r.id }}{% endfor %}":                                    "9007199254740993",
+	} {
+		got, err := ResolveTemplateJinja(template, state)
+		if err != nil {
+			t.Errorf("ResolveTemplateJinja(%q): %v", template, err)
+		} else if got != want {
+			t.Errorf("ResolveTemplateJinja(%q) = %q, want %q", template, got, want)
+		}
+	}
+	if _, ok := row["amount"].(json.Number); !ok {
+		t.Errorf("state value changed to %T, want json.Number", row["amount"])
 	}
 }

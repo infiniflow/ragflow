@@ -27,6 +27,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -290,6 +291,9 @@ func isTruthy(v any) bool {
 		return x != 0
 	case float64:
 		return x != 0
+	case json.Number:
+		n, _ := x.Float64()
+		return n != 0
 	}
 	return true
 }
