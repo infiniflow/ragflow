@@ -22,6 +22,15 @@ from .chunk import Chunk
 logger = logging.getLogger(__name__)
 
 
+class _DocumentMetadata(Base):
+    def __init__(self, fields):
+        # Metadata is user data only. Even "rag" is a field, not the SDK client.
+        self.__dict__.update(fields)
+
+    def to_json(self):
+        return vars(self).copy()
+
+
 class Document(Base):
     class ParserConfig(Base):
         def __init__(self, rag, res_dict):
@@ -53,6 +62,12 @@ class Document(Base):
             if k not in self.__dict__:
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
+
+    def _update_from_dict(self, rag, res_dict):
+        fields = res_dict.get("meta_fields")
+        if isinstance(fields, dict):
+            res_dict = {**res_dict, "meta_fields": _DocumentMetadata(fields)}
+        super()._update_from_dict(rag, res_dict)
 
     def update(self, update_message: dict):
         if "meta_fields" in update_message:
