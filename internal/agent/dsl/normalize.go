@@ -296,7 +296,7 @@ func enforceHandleIds(dsl map[string]any) {
 		// Categorize category uuid may itself be "end".
 		if src, _ := m["sourceHandle"].(string); src == "end" || src == "start" {
 			sourceID, _ := m["source"].(string)
-			if !(src == "end" && categorizeSources[sourceID]) {
+			if src != "end" || !categorizeSources[sourceID] {
 				m["sourceHandle"] = "start"
 			}
 		}
@@ -368,8 +368,9 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		form := params
 		var categorizeRoutes []categorizeRoute
 		hasCategorize := false
+		runtimeDownstream := toStringSlice(comp["downstream"])
 		if name == "Categorize" {
-			if items, routes, ok := categorizeCanvasData(key, params, downstream); ok {
+			if items, routes, allowed, ok := categorizeCanvasData(key, params, runtimeDownstream); ok {
 				form = make(map[string]any, len(params)+1)
 				for k, v := range params {
 					if k != "category_description" {
@@ -377,6 +378,9 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 					}
 				}
 				form["items"] = items
+				if _, hasExplicit := explicitCategorizeCategories(params); !hasExplicit && len(allowed) > 0 {
+					form["categories"] = stringsToAny(allowed)
+				}
 				if configured, _ := params["default_category"].(string); configured == "" && len(items) > 0 {
 					if first, _ := items[0].(map[string]any)["name"].(string); first != "" {
 						form["default_category"] = first
@@ -426,7 +430,7 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 				addEdge(dst, handle, "xy-switch__", false)
 			})
 		case hasCategorize:
-			addCategorizeEdges(categorizeRoutes, downstream, func(dst, handle string) {
+			addCategorizeEdges(categorizeRoutes, runtimeDownstream, func(dst, handle string) {
 				addEdge(dst, handle, "xy-categorize__", true)
 			})
 		default:
@@ -540,11 +544,11 @@ type categorizeCategory struct {
 // the latter over the former; this projection reconciles duplicate item names,
 // preserves the effective category set and the runtime's metadata/route
 // precedence, and gives every category a distinct handle UUID.
-func categorizeCanvasData(key string, params map[string]any, downstream []string) ([]any, []categorizeRoute, bool) {
+func categorizeCanvasData(key string, params map[string]any, downstream []string) ([]any, []categorizeRoute, []string, bool) {
 	rawItems, hasItems := params["items"].([]any)
 	rawDesc, hasDesc := params["category_description"].(map[string]any)
 	if !hasItems && !hasDesc {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	byName := make(map[string]*categorizeCategory, len(rawItems)+len(rawDesc))
 	itemOrder := make([]string, 0, len(rawItems))
@@ -639,6 +643,7 @@ func categorizeCanvasData(key string, params map[string]any, downstream []string
 		}
 	}
 	effectiveNames := effectiveCategorizeNames(params, itemOrder, rawDesc)
+	allowedNames := slices.Clone(effectiveNames)
 	if configured, _ := params["default_category"].(string); configured != "" {
 		if _, ok := byName[configured]; ok {
 			found := false
@@ -693,7 +698,7 @@ func categorizeCanvasData(key string, params map[string]any, downstream []string
 			routes = append(routes, categorizeRoute{handle: handle, target: target})
 		}
 	}
-	return items, routes, true
+	return items, routes, allowedNames, true
 }
 
 // effectiveCategorizeNames mirrors the runtime's category-set selection:

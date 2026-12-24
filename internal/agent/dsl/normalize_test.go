@@ -1066,9 +1066,15 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 	if form["default_category"] != "Z" {
 		t.Fatalf("implicit default not recorded: %v", form["default_category"])
 	}
+	if categories, ok := form["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"Z", "A"}) {
+		t.Fatalf("implicit allowed order not recorded: %v", form["categories"])
+	}
 	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
 	if saved["default_category"] != "Z" {
 		t.Fatalf("saved implicit default = %v", saved["default_category"])
+	}
+	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"Z", "A"}) {
+		t.Fatalf("saved implicit allowed order = %v", saved["categories"])
 	}
 	reloaded := NormalizeForCanvas(map[string]any{"components": map[string]any{
 		"cat": map[string]any{
@@ -1082,9 +1088,13 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 	if reloadForm["default_category"] != "Z" {
 		t.Fatalf("reloaded implicit default = %v", reloadForm["default_category"])
 	}
+	reloadItems := reloadForm["items"].([]any)
+	if len(reloadItems) != 2 || reloadItems[0].(map[string]any)["name"] != "Z" || reloadItems[1].(map[string]any)["name"] != "A" {
+		t.Fatalf("reloaded item order changed: %v", reloadItems)
+	}
 	routes := categorizeEdgeRoutes(reloaded, "cat")
 	zHandle := ""
-	for _, raw := range reloadForm["items"].([]any) {
+	for _, raw := range reloadItems {
 		item := raw.(map[string]any)
 		if item["name"] == "Z" {
 			zHandle = item["uuid"].(string)
@@ -1092,6 +1102,103 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 	}
 	if zHandle == "" || !reflect.DeepEqual(routes[zHandle], []string{"a"}) {
 		t.Fatalf("reloaded Z route = %v (handle %q), routes=%v", routes[zHandle], zHandle, routes)
+	}
+}
+
+func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing.T) {
+	params := map[string]any{
+		"default_category": "Other",
+		"items": []any{
+			map[string]any{"name": "A", "uuid": "a1", "to": []any{"a"}},
+		},
+		"category_description": map[string]any{
+			"Other": map[string]any{"description": "fallback", "to": []any{"b"}},
+		},
+	}
+	components := map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a", "b"},
+			"obj":        map[string]any{"component_name": "Categorize", "params": params},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}
+	canvas := NormalizeForCanvas(map[string]any{"components": components})
+	form := findCategorizeForm(t, canvas, "cat")
+	if categories, ok := form["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
+		t.Fatalf("implicit allowed categories not preserved: %v", form["categories"])
+	}
+	items := form["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items = %v, want A plus default Other", items)
+	}
+	handles := map[string]string{}
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		handles[item["name"].(string)] = item["uuid"].(string)
+	}
+	routes := categorizeEdgeRoutes(canvas, "cat")
+	if !reflect.DeepEqual(routes[handles["A"]], []string{"a"}) || !reflect.DeepEqual(routes[handles["Other"]], []string{"b"}) {
+		t.Fatalf("routes = %v", routes)
+	}
+	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
+	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
+		t.Fatalf("saved allowed categories expanded: %v", saved["categories"])
+	}
+	savedDesc := saved["category_description"].(map[string]any)
+	if other, _ := savedDesc["Other"].(map[string]any); other == nil || !reflect.DeepEqual(other["to"], []any{"b"}) {
+		t.Fatalf("saved default route lost: %v", savedDesc)
+	}
+	reloaded := NormalizeForCanvas(map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a", "b"},
+			"obj":        map[string]any{"component_name": "Categorize", "params": saved},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}})
+	reloadForm := findCategorizeForm(t, reloaded, "cat")
+	if categories, ok := reloadForm["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
+		t.Fatalf("reloaded allowed categories changed: %v", reloadForm["categories"])
+	}
+	reloadItems := reloadForm["items"].([]any)
+	if len(reloadItems) != 2 {
+		t.Fatalf("reloaded items = %v", reloadItems)
+	}
+	reloadRoutes := categorizeEdgeRoutes(reloaded, "cat")
+	foundFallback := false
+	for _, raw := range reloadItems {
+		item := raw.(map[string]any)
+		if item["name"] == "Other" && reflect.DeepEqual(reloadRoutes[item["uuid"].(string)], []string{"b"}) {
+			foundFallback = true
+		}
+	}
+	if !foundFallback {
+		t.Fatalf("reloaded default fallback route lost: %v", reloadRoutes)
+	}
+}
+
+func TestNormalizeForCanvasCategorizeUsesOuterDownstreamOnly(t *testing.T) {
+	in := map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"b"},
+			"obj": map[string]any{
+				"component_name": "Categorize",
+				"downstream":     []any{"a", "b"},
+				"params": map[string]any{
+					"items": []any{map[string]any{"name": "X", "uuid": "u1", "to": []any{"a"}}},
+				},
+			},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+	}}
+	routes := categorizeEdgeRoutes(NormalizeForCanvas(in), "cat")
+	if _, ok := routes["u1"]; ok {
+		t.Fatalf("nested-only target was bound to category handle: %v", routes)
+	}
+	if !reflect.DeepEqual(routes["start"], []string{"b"}) {
+		t.Fatalf("fallback route = %v, want b from outer downstream", routes)
 	}
 }
 
