@@ -391,7 +391,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 		if metaFieldsData[0] != nil {
 			switch v := metaFieldsData[0].(type) {
 			case string:
-				if err := json.Unmarshal([]byte(v), &existingMetaFields); err != nil {
+				if err := common.UnmarshalJSONWithNumber([]byte(v), &existingMetaFields); err != nil {
 					common.Warn("Failed to parse meta_fields JSON", zap.String("docID", docID), zap.Error(err))
 					existingMetaFields = make(map[string]interface{})
 				}
@@ -401,7 +401,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 				if len(decoded) > 4 {
 					decoded = decoded[4:]
 				}
-				if err := json.Unmarshal(decoded, &existingMetaFields); err != nil {
+				if err := common.UnmarshalJSONWithNumber(decoded, &existingMetaFields); err != nil {
 					common.Warn("Failed to parse meta_fields JSON from []uint8", zap.String("docID", docID), zap.String("err", err.Error()))
 					existingMetaFields = make(map[string]interface{})
 				}
@@ -672,7 +672,7 @@ func parseLengthPrefixedJSON(data []byte) []map[string]interface{} {
 		jsonStart := offset + 4
 		jsonEnd := jsonStart + int(length)
 		var result map[string]interface{}
-		if err := json.Unmarshal(data[jsonStart:jsonEnd], &result); err == nil {
+		if err := common.UnmarshalJSONWithNumber(data[jsonStart:jsonEnd], &result); err == nil {
 			results = append(results, result)
 			offset = jsonEnd
 			continue

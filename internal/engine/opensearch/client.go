@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
@@ -332,7 +333,21 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 	return result, nil
 }
 
+// doSearchWithNumbers decodes the response map with json.Number values so
+// metadata documents keep exact external IDs instead of rounding via float64.
+func (e *Engine) doSearchWithNumbers(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
+	var result map[string]interface{}
+	if err := e.decodeSearchWith(ctx, indices, body, params, &result, true); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string, dst any) error {
+	return e.decodeSearchWith(ctx, indices, body, params, dst, false)
+}
+
+func (e *Engine) decodeSearchWith(ctx context.Context, indices []string, body io.Reader, params map[string]string, dst any, preserveNumbers bool) error {
 	path := "/" + strings.Join(indices, ",") + "/_search"
 	if len(indices) == 0 {
 		path = "/_search"
@@ -365,6 +380,12 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 		return fmt.Errorf("search error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
+	if preserveNumbers {
+		if err := common.UnmarshalJSONWithNumber(respBody, dst); err != nil {
+			return fmt.Errorf("failed to parse search response: %w", err)
+		}
+		return nil
+	}
 	if err := esoscommon.DecodeChunkResponse(bytes.NewReader(respBody), dst, indices); err != nil {
 		return fmt.Errorf("failed to parse search response: %w", err)
 	}

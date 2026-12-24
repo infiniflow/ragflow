@@ -502,6 +502,11 @@ func (s *ChunkSource) UnmarshalJSON(data []byte) error {
 			} else {
 				row[k] = obj
 			}
+		} else if k == "meta_fields" {
+			// Document-metadata rows carry external IDs beyond float64's exact
+			// integer range; keep json.Number while ordinary chunk fields keep
+			// the float64 representation consumers expect.
+			row[k] = v
 		} else if k != "message_id" && k != "source_id" {
 			row[k] = chunkJSONValue(v)
 		}

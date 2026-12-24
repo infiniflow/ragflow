@@ -26,6 +26,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 )
@@ -591,7 +592,7 @@ func TestOpenAI_ChatKwargs_ReasoningDrivesAgentic(t *testing.T) {
 	}
 	for _, body := range bodies {
 		var req OpenAIChatRequest
-		if err := json.Unmarshal([]byte(body), &req); err != nil {
+		if err := common.UnmarshalJSONWithNumber([]byte(body), &req); err != nil {
 			t.Fatalf("unmarshal %s: %v", body, err)
 		}
 		kwargs := openAIChatKwargs(&req, false, "")

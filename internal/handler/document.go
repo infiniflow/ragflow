@@ -963,7 +963,7 @@ func parseMetadataCondition(raw string) (map[string]interface{}, string) {
 		return nil, ""
 	}
 	var mc interface{}
-	if err := json.Unmarshal([]byte(raw), &mc); err != nil {
+	if err := common.UnmarshalJSONWithNumber([]byte(raw), &mc); err != nil {
 		return nil, fmt.Sprintf("metadata_condition must be valid JSON: %s.", raw)
 	}
 	condition, ok := mc.(map[string]interface{})
@@ -1057,7 +1057,7 @@ func parseMetadataQuery(values url.Values) (map[string][]string, error) {
 	metadata := map[string][]string{}
 	if raw := strings.TrimSpace(values.Get("metadata")); raw != "" {
 		var parsed map[string]interface{}
-		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		if err := common.UnmarshalJSONWithNumber([]byte(raw), &parsed); err != nil {
 			return nil, fmt.Errorf("metadata must be valid JSON")
 		}
 		for key, value := range parsed {
@@ -1095,7 +1095,7 @@ func interfaceToStringSlice(value interface{}) []string {
 			if item == nil {
 				continue
 			}
-			if s := strings.TrimSpace(fmt.Sprintf("%v", item)); s != "" {
+			if s := strings.TrimSpace(common.MetadataValueString(item)); s != "" {
 				out = append(out, s)
 			}
 		}
@@ -1117,7 +1117,10 @@ func interfaceToStringSlice(value interface{}) []string {
 		if value == nil {
 			return nil
 		}
-		return []string{fmt.Sprintf("%v", value)}
+		if s := strings.TrimSpace(common.MetadataValueString(value)); s != "" {
+			return []string{s}
+		}
+		return nil
 	}
 }
 
@@ -1978,6 +1981,14 @@ func (h *DocumentHandler) UpdateDatasetDocument(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	if rawMeta, ok := raw["meta_fields"]; ok && len(rawMeta) > 0 && string(rawMeta) != "null" {
+		var meta map[string]any
+		if err = common.UnmarshalJSONWithNumber(rawMeta, &meta); err != nil {
+			common.RespondError(c, common.CodeDataError, err.Error())
+			return
+		}
+		req.MetaFields = meta
+	}
 	if present["parser_config"] && req.ParserConfig != nil {
 		dropped, err := dataset.ValidateDocumentParserConfig(req.ParserConfig)
 		if len(dropped) > 0 {
@@ -2127,7 +2138,7 @@ func (h *DocumentHandler) handleBatchUpdateDocumentMetadatas(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	var rawBody map[string]interface{}
-	if err := c.ShouldBindJSON(&rawBody); err != nil {
+	if err := common.DecodeJSONWithNumber(c.Request.Body, &rawBody); err != nil {
 		common.RespondError(c, common.CodeDataError, "Invalid request payload: expected object, got "+inferJSONType(err))
 		return
 	}

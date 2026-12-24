@@ -113,7 +113,7 @@ func (c difyMetadataCondition) toMetaFilterConditions() []service.MetaFilterCond
 	for i, dc := range c.Conditions {
 		v := ""
 		if dc.Value != nil {
-			v = fmt.Sprint(dc.Value)
+			v = common.MetadataValueString(dc.Value)
 		}
 		result[i] = service.MetaFilterCondition{
 			Key:   dc.Name,
@@ -201,7 +201,7 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 			}
 		}
 	} else {
-		if err := c.ShouldBindJSON(&req); err != nil {
+		if err := common.DecodeJSONWithNumber(c.Request.Body, &req); err != nil {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid request body: "+err.Error())
 			return
 		}

@@ -17,7 +17,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"io"
 	"ragflow/internal/common"
 	"ragflow/internal/service"
@@ -60,9 +59,9 @@ func (h *OpenAIChatHandler) OpenAIChatCompletions(c *gin.Context) {
 		return
 	}
 
-	// Parse body into the typed request
+	// Parse body into the typed request, keeping metadata condition numbers exact.
 	var req service.OpenAIChatRequest
-	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+	if err := common.UnmarshalJSONWithNumber(bodyBytes, &req); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}

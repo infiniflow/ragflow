@@ -159,17 +159,30 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	case integerArrayColumns[column]:
 		return parsePgIntArray(text)
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
+		if column == "meta_fields" || kind == "metadata" {
+			return decodeJSONTextWith(text, "{", true)
+		}
 		return decodeJSONText(text, "{")
 	}
 	return value
 }
 
 func decodeJSONText(text, prefix string) any {
+	return decodeJSONTextWith(text, prefix, false)
+}
+
+func decodeJSONTextWith(text, prefix string, preserveNumbers bool) any {
 	if !strings.HasPrefix(strings.TrimSpace(text), prefix) {
 		return text
 	}
 	var decoded any
-	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+	var err error
+	if preserveNumbers {
+		err = common.UnmarshalJSONWithNumber([]byte(text), &decoded)
+	} else {
+		err = json.Unmarshal([]byte(text), &decoded)
+	}
+	if err != nil {
 		return text
 	}
 	return decoded
