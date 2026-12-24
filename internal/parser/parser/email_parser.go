@@ -495,18 +495,33 @@ func decodeCTE(raw []byte, cte string) []byte {
 }
 
 // isAttachmentPart reports whether a multipart part should be treated as
-// an attachment (Content-Disposition starts with "attachment").
+// an attachment: its Content-Disposition is "attachment", or it is a named
+// file that is not readable as body text. Apple Mail marks an attached PDF or
+// Office file "inline", and some senders write no disposition at all.
+//
+// The disposition type is read up to the first ";" so that a parameter the
+// mime package rejects, such as an unquoted filename with a space in it, does
+// not hide the attachment.
 func isAttachmentPart(part *multipart.Part) bool {
-	disp := part.Header.Get("Content-Disposition")
-	if disp == "" {
+	dispType, _, _ := strings.Cut(part.Header.Get("Content-Disposition"), ";")
+	if strings.EqualFold(strings.TrimSpace(dispType), "attachment") {
+		return true
+	}
+	partMedia, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+	switch {
+	case partMedia == "", partMedia == "text/plain", partMedia == "text/html",
+		strings.HasPrefix(partMedia, "multipart/"):
 		return false
 	}
-	dispType, _, err := mime.ParseMediaType(disp)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(dispType, "attachment")
+	return attachmentFilename(part) != defaultAttachmentName
 }
+
+// defaultAttachmentName names an attachment whose headers give no filename.
+const defaultAttachmentName = "attachment.bin"
+
+// rawFilenameRe finds the filename in a Content-Disposition that the mime
+// package cannot parse.
+var rawFilenameRe = regexp.MustCompile(`(?i);\s*filename\s*=\s*(?:"([^"]*)"|([^";]+))`)
 
 // attachmentFilename extracts a filename from the part's
 // Content-Disposition or Content-Type headers. Mail clients write a
@@ -521,6 +536,10 @@ func attachmentFilename(part *multipart.Part) string {
 		if fn := params["filename"]; fn != "" {
 			return filepath.Base(decodeHeaderWord(fn))
 		}
+	} else if m := rawFilenameRe.FindStringSubmatch(part.Header.Get("Content-Disposition")); m != nil {
+		if fn := strings.TrimSpace(m[1] + m[2]); fn != "" {
+			return filepath.Base(decodeHeaderWord(fn))
+		}
 	}
 	ct := part.Header.Get("Content-Type")
 	if ct != "" {
@@ -529,7 +548,7 @@ func attachmentFilename(part *multipart.Part) string {
 			return decodeHeaderWord(name)
 		}
 	}
-	return "attachment.bin"
+	return defaultAttachmentName
 }
 
 // decodeMailPayload attempts charset decoding using the unified DecodeToUTF8 helper.
