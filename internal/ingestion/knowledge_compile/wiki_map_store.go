@@ -35,7 +35,6 @@ import (
 const (
 	wikiMapExtractCompileKWD    = "wiki_map_extract"
 	wikiMapActiveCompileKWD     = "wiki_map_active"
-	wikiRefineResultCompileKWD  = "wiki_refine_result"
 	wikiRewriteResultCompileKWD = "wiki_rewrite_result"
 	wikiMapStoreBatchSize       = 500
 )
@@ -102,7 +101,7 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	return err
 }
 
-func (s *wikiMapVersionStore) getCachedCompilationResult(ctx context.Context, tenantID, datasetID, key, rowType, label string) ([]byte, bool, error) {
+func (s *wikiMapVersionStore) getCachedWikiResult(ctx context.Context, tenantID, datasetID, key, rowType, label string) ([]byte, bool, error) {
 	if s == nil || s.engine == nil {
 		return nil, false, fmt.Errorf("wiki %s DocStore is not initialized", label)
 	}
@@ -137,7 +136,7 @@ func (s *wikiMapVersionStore) getCachedCompilationResult(ctx context.Context, te
 	return []byte(payload), true, nil
 }
 
-func (s *wikiMapVersionStore) putCachedCompilationResult(ctx context.Context, tenantID, datasetID, documentID, key, rowType, docPrefix, scopeKWD, label string, payload []byte) error {
+func (s *wikiMapVersionStore) putCachedWikiResult(ctx context.Context, tenantID, datasetID, documentID, key, rowType, docPrefix, scopeKWD, label string, payload []byte) error {
 	if s == nil || s.engine == nil {
 		return fmt.Errorf("wiki %s DocStore is not initialized", label)
 	}
@@ -147,7 +146,7 @@ func (s *wikiMapVersionStore) putCachedCompilationResult(ctx context.Context, te
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if _, exists, err := s.getCachedCompilationResult(ctx, tenantID, datasetID, key, rowType, label); err != nil {
+	if _, exists, err := s.getCachedWikiResult(ctx, tenantID, datasetID, key, rowType, label); err != nil {
 		return err
 	} else if exists {
 		return nil
@@ -173,27 +172,19 @@ func (s *wikiMapVersionStore) putCachedCompilationResult(ctx context.Context, te
 	return nil
 }
 
-func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
-	return s.getCachedCompilationResult(ctx, tenantID, datasetID, key, wikiRefineResultCompileKWD, "REFINE cache")
-}
-
-func (s *wikiMapVersionStore) PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
-	return s.putCachedCompilationResult(ctx, tenantID, datasetID, documentID, key,
-		wikiRefineResultCompileKWD, "wiki_refine_cache:", "doc", "REFINE result", payload)
-}
-
-// GetWikiRewriteResult reads one completed dataset-level wiki page rewrite.
+// GetWikiRewriteResult reads one cached dataset-level wiki page rewrite LLM
+// response. The response is keyed by its prompt; callers apply post-processing.
 func (s *wikiMapVersionStore) GetWikiRewriteResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
-	return s.getCachedCompilationResult(ctx, tenantID, datasetID, key, wikiRewriteResultCompileKWD, "rewrite cache")
+	return s.getCachedWikiResult(ctx, tenantID, datasetID, key, wikiRewriteResultCompileKWD, "rewrite cache")
 }
 
-// PutWikiRewriteResult stores one dataset-level wiki page rewrite result.
+// PutWikiRewriteResult stores one dataset-level wiki page rewrite LLM response.
 func (s *wikiMapVersionStore) PutWikiRewriteResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
-	return s.putCachedCompilationResult(ctx, tenantID, datasetID, documentID, key,
+	return s.putCachedWikiResult(ctx, tenantID, datasetID, documentID, key,
 		wikiRewriteResultCompileKWD, "wiki_rewrite_cache:", "dataset", "Wiki rewrite result", payload)
 }
 
-func wikiPromptResultCacheKey(version string, parts ...string) string {
+func wikiLLMCacheKey(version string, parts ...string) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(version))
 	for _, part := range parts {

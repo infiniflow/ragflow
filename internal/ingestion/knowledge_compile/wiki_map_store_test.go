@@ -146,28 +146,24 @@ func (e *wikiMapStoreEngine) InsertChunks(_ context.Context, chunks []map[string
 	return nil, nil
 }
 
-func TestWikiMapVersionStorePersistsRefineResult(t *testing.T) {
+func TestWikiMapVersionStorePersistsRewriteResult(t *testing.T) {
 	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{}}
-	store := NewWikiMapVersionStoreWithVectorSizeResolver(nil, engine, nil)
-	cache, ok := store.(kccommon.WikiRefineCacheStore)
-	if !ok {
-		t.Fatal("wiki map store does not implement WikiRefineCacheStore")
+	store := &wikiMapVersionStore{engine: engine}
+	if err := store.PutWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "kb-1", "rewrite-key", []byte(`{"content":"# Alpha"}`)); err != nil {
+		t.Fatalf("PutWikiRewriteResult: %v", err)
 	}
-	if err := cache.PutWikiRefineResult(t.Context(), "tenant-1", "kb-1", "doc-1", "refine-key", []byte(`{"Content":"# Alpha"}`)); err != nil {
-		t.Fatalf("PutWikiRefineResult: %v", err)
-	}
-	payload, hit, err := cache.GetWikiRefineResult(t.Context(), "tenant-1", "kb-1", "refine-key")
+	payload, hit, err := store.GetWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "rewrite-key")
 	if err != nil || !hit {
-		t.Fatalf("GetWikiRefineResult = hit=%v err=%v", hit, err)
+		t.Fatalf("GetWikiRewriteResult = hit=%v err=%v", hit, err)
 	}
-	if string(payload) != `{"Content":"# Alpha"}` {
+	if string(payload) != `{"content":"# Alpha"}` {
 		t.Fatalf("payload = %q", payload)
 	}
-	if len(engine.inserted) != 1 || engine.inserted[0]["type_kwd"] != wikiRefineResultCompileKWD {
+	if len(engine.inserted) != 1 || engine.inserted[0]["type_kwd"] != wikiRewriteResultCompileKWD {
 		t.Fatalf("inserted rows = %#v", engine.inserted)
 	}
-	if err := cache.PutWikiRefineResult(t.Context(), "tenant-1", "kb-1", "doc-1", "refine-key", []byte(`{"Content":"changed"}`)); err != nil {
-		t.Fatalf("duplicate PutWikiRefineResult: %v", err)
+	if err := store.PutWikiRewriteResult(t.Context(), "tenant-1", "kb-1", "kb-1", "rewrite-key", []byte(`{"content":"changed"}`)); err != nil {
+		t.Fatalf("duplicate PutWikiRewriteResult: %v", err)
 	}
 	if len(engine.inserted) != 1 {
 		t.Fatalf("immutable duplicate inserted; rows = %d, want 1", len(engine.inserted))

@@ -1543,7 +1543,7 @@ func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID
 				UserPrompt:   prompt,
 				Temperature:  floatPtr(0.1),
 			}
-			cacheKey := wikiPromptResultCacheKey(wikiPageRewriteCacheSchemaVersion, tenant, datasetID, llmID, req.SystemPrompt, req.UserPrompt, "0.1")
+			cacheKey := wikiLLMCacheKey(wikiPageRewriteCacheSchemaVersion, tenant, datasetID, llmID, req.SystemPrompt, req.UserPrompt, "0.1")
 			if cache != nil {
 				if payload, hit, err := cache.GetWikiRewriteResult(ctx, tenant, datasetID, cacheKey); err != nil {
 					common.Warn("knowledge_compile: read Wiki page rewrite cache failed; recomputing",
@@ -1589,7 +1589,8 @@ func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID
 			}
 			pages[idx].Content = content
 			if cache != nil {
-				if payload, err := json.Marshal(wikiPageRewriteCacheEntry{Content: content}); err != nil {
+				// Cache the raw LLM response, not the post-processed page body.
+				if payload, err := json.Marshal(wikiPageRewriteCacheEntry{Content: response.Content}); err != nil {
 					common.Warn("knowledge_compile: encode Wiki page rewrite cache failed",
 						zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
 				} else {

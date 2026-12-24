@@ -180,7 +180,6 @@ func TestShouldReportRefineProgress(t *testing.T) {
 
 type memoryRefineCacheStore struct {
 	mu       sync.Mutex
-	results  map[string][]byte
 	payloads map[string][]byte
 }
 
@@ -210,30 +209,8 @@ func (s *memoryRefineCacheStore) PutWikiMapVersions(_ context.Context, versions 
 	return nil
 }
 
-func (s *memoryRefineCacheStore) GetWikiRefineResult(_ context.Context, _, _, key string) ([]byte, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	payload, ok := s.results[key]
-	if !ok {
-		return nil, false, nil
-	}
-	return append([]byte(nil), payload...), true, nil
-}
-
-func (s *memoryRefineCacheStore) PutWikiRefineResult(_ context.Context, _, _, _, key string, payload []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.results == nil {
-		s.results = map[string][]byte{}
-	}
-	if _, exists := s.results[key]; !exists {
-		s.results[key] = append([]byte(nil), payload...)
-	}
-	return nil
-}
-
-func TestRunRefinePageReusesCachedPageResult(t *testing.T) {
-	store := &memoryRefineCacheStore{results: map[string][]byte{}}
+func TestRunRefinePageReusesCachedLLMCall(t *testing.T) {
+	store := &memoryRefineCacheStore{}
 	calls := 0
 	p := refinePipeline()
 	p.deps.WikiMapVersions = store
@@ -248,14 +225,14 @@ func TestRunRefinePageReusesCachedPageResult(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("first refine calls = %d, want 1", calls)
 	}
-	if len(store.results) != 1 {
-		t.Fatalf("cached refine results = %d, want 1", len(store.results))
+	if len(store.payloads) != 1 {
+		t.Fatalf("cached LLM call responses = %d, want 1", len(store.payloads))
 	}
 
 	secondP := refinePipeline()
 	secondP.deps.WikiMapVersions = store
 	secondP.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
-		t.Fatal("cache hit must not call the writer LLM again")
+		t.Fatal("LLM response cache hit must not call the writer again")
 		return nil, nil
 	})
 	second, err := refineTestPage(secondP)
@@ -263,7 +240,7 @@ func TestRunRefinePageReusesCachedPageResult(t *testing.T) {
 		t.Fatalf("second refine: %v", err)
 	}
 	if second.Content != first.Content || second.ContentRaw != first.ContentRaw || !reflect.DeepEqual(second.SourceChunkIDs, first.SourceChunkIDs) {
-		t.Fatalf("cached page mismatch: first=%#v second=%#v", first, second)
+		t.Fatalf("replayed page mismatch: first=%#v second=%#v", first, second)
 	}
 }
 
@@ -678,7 +655,7 @@ func TestRunRefinePage_TruncatesOversizedSingleSourceChunk(t *testing.T) {
 }
 
 func TestRunRefinePageCacheKeyIncludesTemplatePrompt(t *testing.T) {
-	store := &memoryRefineCacheStore{results: map[string][]byte{}}
+	store := &memoryRefineCacheStore{}
 	calls := 0
 	newPipeline := func(instruction string) *wikiPipeline {
 		p := refinePipeline()
@@ -711,7 +688,7 @@ func TestRunRefinePageCacheKeyIncludesTemplatePrompt(t *testing.T) {
 }
 
 func TestRunRefinePageResumesCompletedRoundAfterInterruption(t *testing.T) {
-	store := &memoryRefineCacheStore{results: map[string][]byte{}, payloads: map[string][]byte{}}
+	store := &memoryRefineCacheStore{payloads: map[string][]byte{}}
 	chunks := []common.Chunk{
 		{ID: "c1", Text: strings.Repeat("alpha ", 1000), Meta: map[string]any{"doc_id": "doc-1"}},
 		{ID: "c2", Text: strings.Repeat("beta ", 1200), Meta: map[string]any{"doc_id": "doc-1"}},

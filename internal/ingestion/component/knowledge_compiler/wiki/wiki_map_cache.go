@@ -239,10 +239,10 @@ func wikiExtractHasContent(extract wikiExtract) bool {
 }
 
 // wikiPromptCacheScope captures the run/model settings that affect
-// LLM-generated wiki artifacts. Cache keys hash this scope together with the
-// exact rendered prompts, so an interrupted run can reuse completed PLAN and
-// reconcile responses instead of paying for a second, possibly different LLM
-// answer that would also invalidate downstream REFINE cache keys.
+// LLM-generated wiki responses. Cache keys hash this scope together with the
+// exact rendered prompts, so an interrupted run can reuse raw LLM responses
+// instead of paying for a second, possibly different answer. Callers always
+// re-run parsing and post-processing on the cached response.
 type wikiPromptCacheScope struct {
 	TenantID       string              `json:"tenant_id"`
 	DatasetID      string              `json:"dataset_id"`

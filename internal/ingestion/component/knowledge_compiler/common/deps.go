@@ -206,14 +206,6 @@ type WikiMapVersionStore interface {
 	PutWikiMapVersions(ctx context.Context, versions []WikiMapVersion) error
 }
 
-// WikiRefineCacheStore persists completed per-page REFINE results so a failed
-// or cancelled document compile can resume from the pages that already
-// finished instead of re-issuing every writer request.
-type WikiRefineCacheStore interface {
-	GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error)
-	PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error
-}
-
 // WikiMapActiveState is the mutable pointer to the chunk/hash MAP versions and
 // page plan used by the latest successful document Wiki compile. Payload is
 // owned by the wiki variant so the storage layer remains schema-independent.

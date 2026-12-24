@@ -16,8 +16,8 @@
 
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
-// wiki-style page (and supporting section products). MAP results, PLAN prompts
-// and completed REFINE pages may be reused from immutable caches.
+// wiki-style page (and supporting section products). LLM responses are reused
+// from prompt-keyed caches; derived artifacts are rebuilt deterministically.
 package wiki
 
 import (
@@ -30,7 +30,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"ragflow/internal/agent/runtime"
 	appcommon "ragflow/internal/common"
@@ -943,68 +942,6 @@ func shouldReportRefineProgress(completed, total int) bool {
 	return completed > 0 && total > 0 && (completed%wikiRefineProgressStep == 0 || completed == total)
 }
 
-const wikiRefineCacheSchemaVersion = "wiki-refine-result-v2"
-
-// wikiRefineCacheKey identifies one completed page result by every input that
-// can change its markdown: the plan entry, source/evidence, link targets,
-// template prompt, and model settings. Any change misses the cache.
-func (p *wikiPipeline) wikiRefineCacheKey(
-	planItem wikiPlanPage,
-	allPages []wikiPlanPage,
-	pageTitles map[string]string,
-	slugToPageType map[string]string,
-	fields map[string]string,
-	sourceContext string,
-	sourceChunkIDs, contextChunkIDs []string,
-	systemPrompt string,
-) string {
-	payload, err := json.Marshal(struct {
-		Version        string              `json:"version"`
-		TenantID       string              `json:"tenant_id"`
-		DatasetID      string              `json:"dataset_id"`
-		DocID          string              `json:"doc_id"`
-		TemplateID     string              `json:"template_id"`
-		LLMID          string              `json:"llm_id"`
-		Language       string              `json:"language"`
-		ChatSettings   common.ChatSettings `json:"chat_settings"`
-		ModelContext   int                 `json:"model_context"`
-		ModelMaxOutput int                 `json:"model_max_output"`
-		SystemPrompt   string              `json:"system_prompt"`
-		PlanItem       wikiPlanPage        `json:"plan_item"`
-		AllPages       []wikiPlanPage      `json:"all_pages"`
-		PageTitles     map[string]string   `json:"page_titles"`
-		SlugToPageType map[string]string   `json:"slug_to_page_type"`
-		Fields         map[string]string   `json:"fields"`
-		SourceContext  string              `json:"source_context"`
-		SourceChunks   []string            `json:"source_chunks"`
-		ContextChunks  []string            `json:"context_chunks"`
-	}{
-		Version:        wikiRefineCacheSchemaVersion,
-		TenantID:       p.tenantID,
-		DatasetID:      p.datasetID,
-		DocID:          p.docID,
-		TemplateID:     p.param.TemplateID,
-		LLMID:          p.llmID,
-		Language:       p.param.Language,
-		ChatSettings:   p.param.ChatSettings,
-		ModelContext:   p.deps.ModelContextLen,
-		ModelMaxOutput: p.deps.ModelMaxOutput,
-		SystemPrompt:   systemPrompt,
-		PlanItem:       planItem,
-		AllPages:       allPages,
-		PageTitles:     pageTitles,
-		SlugToPageType: slugToPageType,
-		Fields:         fields,
-		SourceContext:  sourceContext,
-		SourceChunks:   sourceChunkIDs,
-		ContextChunks:  contextChunkIDs,
-	})
-	if err != nil {
-		return ""
-	}
-	return appcommon.SHA256Hex(string(payload))
-}
-
 // runRefinePage generates one page result, refining a draft over source batches
 // when the complete prompt would exceed the model's input budget.
 func (p *wikiPipeline) runRefinePage(
@@ -1034,24 +971,6 @@ func (p *wikiPipeline) runRefinePage(
 		"related_kb_pages": formatWikiRelatedKB(planItem.RelatedKB, pageTitles),
 		"evidence_count":   fmt.Sprintf("%d", len(evidence)),
 		"evidence_blocks":  formatWikiEvidenceBlocks(evidence),
-	}
-	var refineCache common.WikiRefineCacheStore
-	if store, ok := p.deps.WikiMapVersions.(common.WikiRefineCacheStore); ok {
-		refineCache = store
-	}
-	cacheKey := p.wikiRefineCacheKey(planItem, allPages, pageTitles, slugToPageType, fields, sourceContext, sourceChunkIDs, contextChunkIDs, systemPrompt)
-	if refineCache != nil && cacheKey != "" {
-		if payload, hit, err := refineCache.GetWikiRefineResult(p.ctx, p.tenantID, p.datasetID, cacheKey); err != nil {
-			appcommon.Warn("wiki: load REFINE cache failed; recomputing page",
-				zap.String("slug", planItem.Slug), zap.Error(err))
-		} else if hit {
-			var cached wikiPageResult
-			if err := json.Unmarshal(payload, &cached); err == nil && cached.Slug != "" {
-				return cached, nil
-			}
-			appcommon.Warn("wiki: decode REFINE cache failed; recomputing page",
-				zap.String("slug", planItem.Slug))
-		}
 	}
 	request := func(source, draft string) common.ChatRequest {
 		fields["source_context"] = source
@@ -1189,19 +1108,6 @@ func (p *wikiPipeline) runRefinePage(
 		SourceDocIDs:   sourceDocIDs,
 		PlanGroup:      planItem.PlanGroup,
 	}
-	if refineCache != nil && cacheKey != "" {
-		if payload, err := json.Marshal(result); err != nil {
-			appcommon.Warn("wiki: encode REFINE cache failed",
-				zap.String("slug", planItem.Slug), zap.Error(err))
-		} else {
-			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), 15*time.Second)
-			defer cancel()
-			if err := refineCache.PutWikiRefineResult(saveCtx, p.tenantID, p.datasetID, p.docID, cacheKey, payload); err != nil {
-				appcommon.Warn("wiki: save REFINE cache failed; continuing",
-					zap.String("slug", planItem.Slug), zap.Error(err))
-			}
-		}
-	}
 	return result, nil
 }
 
@@ -1243,9 +1149,9 @@ func (p *wikiPipeline) runPlanBatch(batch wikiExtract, batchIndex, batchTotal, q
 	cacheKey := wikiPromptCacheKey("wiki-plan-batch-v1", p.promptCacheScope(), req.SystemPrompt, req.UserPrompt)
 	if cacheKey != "" {
 		if payload, ok := p.getCachedPromptResult(p.ctx, cacheKey); ok {
-			var plan wikiPlan
-			if err := json.Unmarshal(payload, &plan); err == nil {
-				return plan, nil
+			var raw map[string]any
+			if err := json.Unmarshal(payload, &raw); err == nil {
+				return parseWikiPlan(raw, p.docID, batch), nil
 			}
 			appcommon.Warn("wiki: decode cached PLAN batch failed; recomputing",
 				zap.String("dataset_id", p.datasetID), zap.String("doc_id", p.docID), zap.Int("batch_index", batchIndex))
@@ -1255,13 +1161,12 @@ func (p *wikiPipeline) runPlanBatch(batch wikiExtract, batchIndex, batchTotal, q
 	if err != nil {
 		return wikiPlan{}, err
 	}
-	plan := parseWikiPlan(raw, p.docID, batch)
 	if cacheKey != "" {
-		if payload, err := json.Marshal(plan); err == nil {
+		if payload, err := json.Marshal(raw); err == nil {
 			p.putCachedPromptResult(p.ctx, cacheKey, fmt.Sprintf("plan:%d", batchIndex), wikiMapHash(user), payload)
 		}
 	}
-	return plan, nil
+	return parseWikiPlan(raw, p.docID, batch), nil
 }
 
 // mergePlanCandidates merges per-batch plans into one plan. reduced is the item
@@ -1676,11 +1581,11 @@ func (p *wikiPipeline) resolveMaybePlanPage(page wikiPlanPage, candidates []comm
 	cacheKey := wikiPromptCacheKey("wiki-plan-reconcile-v1", p.promptCacheScope(), req.SystemPrompt, req.UserPrompt)
 	if cacheKey != "" {
 		if payload, ok := p.getCachedPromptResult(p.ctx, cacheKey); ok {
-			var decision wikiPlanReconcileDecision
-			if err := json.Unmarshal(payload, &decision); err == nil {
-				return applyWikiPlanReconcileDecision(candidates, decision), nil
+			var raw map[string]any
+			if err := json.Unmarshal(payload, &raw); err == nil {
+				return applyWikiPlanReconcileDecision(candidates, wikiPlanReconcileDecisionFromRaw(raw)), nil
 			}
-			appcommon.Warn("wiki: decode cached PLAN reconcile decision failed; recomputing",
+			appcommon.Warn("wiki: decode cached PLAN reconcile response failed; recomputing",
 				zap.String("dataset_id", p.datasetID), zap.String("doc_id", p.docID), zap.String("slug", page.Slug))
 		}
 	}
@@ -1688,25 +1593,28 @@ func (p *wikiPipeline) resolveMaybePlanPage(page wikiPlanPage, candidates []comm
 	if err != nil {
 		return nil, err
 	}
-	decision := wikiPlanReconcileDecision{
+	if cacheKey != "" {
+		if payload, err := json.Marshal(raw); err == nil {
+			p.putCachedPromptResult(p.ctx, cacheKey, "plan-reconcile:"+page.Slug, wikiMapHash(user), payload)
+		}
+	}
+	return applyWikiPlanReconcileDecision(candidates, wikiPlanReconcileDecisionFromRaw(raw)), nil
+}
+
+type wikiPlanReconcileDecision struct {
+	Action      string
+	Slug        string
+	Topic       string
+	EntityNames []string
+}
+
+func wikiPlanReconcileDecisionFromRaw(raw map[string]any) wikiPlanReconcileDecision {
+	return wikiPlanReconcileDecision{
 		Action:      strings.ToUpper(strings.TrimSpace(firstString(raw["action"]))),
 		Slug:        strings.TrimSpace(firstString(raw["slug"])),
 		Topic:       firstString(raw["topic"]),
 		EntityNames: parseWikiStrings(raw["entity_names"]),
 	}
-	if cacheKey != "" {
-		if payload, err := json.Marshal(decision); err == nil {
-			p.putCachedPromptResult(p.ctx, cacheKey, "plan-reconcile:"+page.Slug, wikiMapHash(user), payload)
-		}
-	}
-	return applyWikiPlanReconcileDecision(candidates, decision), nil
-}
-
-type wikiPlanReconcileDecision struct {
-	Action      string   `json:"action"`
-	Slug        string   `json:"slug"`
-	Topic       string   `json:"topic,omitempty"`
-	EntityNames []string `json:"entity_names,omitempty"`
 }
 
 func applyWikiPlanReconcileDecision(candidates []common.WikiPageCandidate, decision wikiPlanReconcileDecision) *common.WikiPageCandidate {
