@@ -67,6 +67,10 @@ const (
 	platinumDefaultArtifactBytes = 10 << 20
 	platinumMaxArtifactDepth     = 16
 	platinumMaxRangeRead         = 50 << 20
+	// platinumMaxArtifactEntries bounds the directories and files one
+	// artifact collection visits, so a wide tree of empty directories
+	// cannot turn into thousands of listing requests.
+	platinumMaxArtifactEntries = 256
 	// platinumCreateWait is how long one create request asks the API to
 	// hold the answer until the sandbox runs; the API caps it at 60 s.
 	platinumCreateWait = 60 * time.Second
@@ -81,6 +85,11 @@ const (
 	// platinumWaitSlice is the longest server-side wait for a process; the
 	// API caps one at 55 s.
 	platinumWaitSlice = 50 * time.Second
+	// platinumWaitMargin ends each server-side wait this long before the
+	// client's own deadline, so the answer is not cut off.
+	platinumWaitMargin = time.Second
+	// platinumCollectTimeout bounds reading the artifacts back.
+	platinumCollectTimeout = 2 * time.Minute
 	// A request that fails with a network error, 429 or 5xx is tried
 	// platinumAttempts times in all when it is safe to send again.
 	platinumAttempts   = 3
@@ -120,6 +129,8 @@ type PlatinumProvider struct {
 	retryBackoff time.Duration
 	// waitGrace is how long past its timeout a process is waited for.
 	waitGrace time.Duration
+	// collectTimeout bounds the whole artifact collection.
+	collectTimeout time.Duration
 
 	mu          sync.RWMutex
 	initialized bool
@@ -180,6 +191,7 @@ func newPlatinumProviderFromConfig(cfg map[string]any) *PlatinumProvider {
 		startPoll:        platinumStartPoll,
 		retryBackoff:     platinumBackoff,
 		waitGrace:        platinumWaitGrace,
+		collectTimeout:   platinumCollectTimeout,
 		instances:        make(map[string]platinumInstance),
 	}
 }
@@ -212,7 +224,22 @@ func (p *PlatinumProvider) Initialize(context.Context) error {
 	// call, a create that waits for an image build and the boot. The
 	// package's retrying HTTPClient is not used: it turns a 5xx answer
 	// into a bare error, and this provider acts on the API's codes.
-	p.client = &http.Client{Timeout: 15 * time.Minute}
+	p.client = &http.Client{
+		Timeout: 15 * time.Minute,
+		// Every redirect target must pass the endpoint rule too: Go keeps
+		// the Authorization header on a same-host redirect, also to plain
+		// HTTP. Setting CheckRedirect drops Go's limit of 10, so it is kept
+		// here.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("platinum: stopped after 10 redirects")
+			}
+			if err := checkPlatinumBaseURL(req.URL.String()); err != nil {
+				return fmt.Errorf("platinum: redirect: %w", err)
+			}
+			return nil
+		},
+	}
 	p.mu.Lock()
 	p.initialized = true
 	p.mu.Unlock()
@@ -288,8 +315,13 @@ func (p *PlatinumProvider) CreateInstance(ctx context.Context, template string) 
 	}
 	if err := p.waitRunning(startCtx, sandboxID, info); err != nil {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), platinumCallTimeout)
-		_ = p.deleteSandbox(cleanupCtx, sandboxID)
+		deleteErr := p.deleteSandbox(cleanupCtx, sandboxID)
 		cleanupCancel()
+		if deleteErr != nil {
+			// No instance is returned, so no DestroyInstance can retry:
+			// the error is the only handle left on the sandbox.
+			return nil, fmt.Errorf("%w; delete sandbox %s: %v", err, sandboxID, deleteErr)
+		}
 		return nil, err
 	}
 	p.mu.Lock()
@@ -486,7 +518,15 @@ func (p *PlatinumProvider) ExecuteCode(
 		result.Metadata["signal"] = exit.Signal
 	}
 	artifacts := make([]map[string]any, 0)
-	if err := p.collectArtifacts(ctx, sandboxPath, artifactsDir, "", &artifacts, 0); err != nil {
+	collectCtx, cancel := context.WithTimeout(ctx, p.collectTimeout)
+	entries := 0
+	err = p.collectArtifacts(collectCtx, sandboxPath, artifactsDir, "", &artifacts, &entries, 0)
+	expired := ctx.Err() == nil && errors.Is(collectCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if err != nil && expired {
+		return nil, fmt.Errorf("platinum: collecting the artifacts took longer than %s: %w", p.collectTimeout, err)
+	}
+	if err != nil {
 		return nil, err
 	}
 	result.Metadata["artifacts"] = artifacts
@@ -562,10 +602,19 @@ func (p *PlatinumProvider) wait(ctx context.Context, processPath string, deadlin
 		if remaining <= 0 {
 			return nil, errPlatinumWaitDeadline
 		}
-		slice := min(remaining, platinumWaitSlice)
+		slice := min(max(remaining-platinumWaitMargin, 0), platinumWaitSlice)
 		var exit platinumExit
 		query := "?wait_ms=" + strconv.FormatInt(slice.Milliseconds(), 10)
-		if err := p.callTimeout(ctx, slice+platinumCallTimeout, http.MethodGet, processPath+query, nil, &exit); err != nil {
+		// The status call ends at the deadline at the latest, so a slow
+		// answer cannot hold the kill back.
+		callCtx, cancel := context.WithDeadline(ctx, deadline)
+		err := p.callTimeout(callCtx, slice+platinumCallTimeout, http.MethodGet, processPath+query, nil, &exit)
+		expired := ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if err != nil {
+			if expired {
+				return nil, errPlatinumWaitDeadline
+			}
 			return nil, err
 		}
 		if !exit.Running {
@@ -583,7 +632,9 @@ type platinumFileInfo struct {
 	IsDir bool   `json:"is_dir"`
 }
 
-func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, currentDir, relativeDir string, artifacts *[]map[string]any, depth int) error {
+// collectArtifacts walks the artifacts directory. entries counts the
+// directories and files visited across the whole walk.
+func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, currentDir, relativeDir string, artifacts *[]map[string]any, entries *int, depth int) error {
 	if depth > platinumMaxArtifactDepth {
 		return fmt.Errorf("platinum: artifact directory nesting exceeds %d levels: %s", platinumMaxArtifactDepth, relativeDir)
 	}
@@ -591,16 +642,21 @@ func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, cu
 		Entries []platinumFileInfo `json:"entries"`
 	}
 	err := p.call(ctx, http.MethodGet, sandboxPath+"/files/list?path="+url.QueryEscape(currentDir), nil, &listing)
+	// A directory the code removed has no artifacts. Any other 404, such
+	// as sandbox_not_found, means the artifacts can no longer be read.
 	var apiErr *platinumAPIError
-	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && (apiErr.Code == "not_found" || apiErr.Code == "path_not_found") {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("platinum: list artifacts: %w", err)
 	}
-	entries := listing.Entries
-	slices.SortFunc(entries, func(a, b platinumFileInfo) int { return strings.Compare(a.Name, b.Name) })
-	for _, entry := range entries {
+	listed := listing.Entries
+	slices.SortFunc(listed, func(a, b platinumFileInfo) int { return strings.Compare(a.Name, b.Name) })
+	for _, entry := range listed {
+		if *entries++; *entries > platinumMaxArtifactEntries {
+			return fmt.Errorf("platinum: the artifacts directory holds more than %d entries", platinumMaxArtifactEntries)
+		}
 		name := path.Base(entry.Name)
 		if name == "." || name == ".." || name != entry.Name {
 			return fmt.Errorf("platinum: invalid artifact entry name: %s", entry.Name)
@@ -608,7 +664,7 @@ func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, cu
 		remotePath := path.Join(currentDir, name)
 		relativePath := path.Join(relativeDir, name)
 		if entry.IsDir {
-			if err := p.collectArtifacts(ctx, sandboxPath, remotePath, relativePath, artifacts, depth+1); err != nil {
+			if err := p.collectArtifacts(ctx, sandboxPath, remotePath, relativePath, artifacts, entries, depth+1); err != nil {
 				return err
 			}
 			continue
@@ -632,7 +688,9 @@ func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, cu
 		}
 		// The listing gives a symlink's own size, and a read follows it,
 		// so a size that differs from the listing is a symlink (or a file
-		// that changed after the process ended).
+		// that changed after the process ended). A link to a target of
+		// the same size still passes; it shows only a file of this
+		// disposable sandbox, which the code could copy here itself.
 		if int64(len(content)) != entry.Size {
 			return fmt.Errorf("platinum: artifact symlinks and special files are not allowed: %s", relativePath)
 		}
@@ -651,7 +709,8 @@ func (p *PlatinumProvider) collectArtifacts(ctx context.Context, sandboxPath, cu
 }
 
 // readFile reads at most limit+1 bytes of a file, so a caller can tell a
-// file over its limit. A missing file reads as empty.
+// file over its limit. A missing file, or a sandbox that is gone, is an
+// error: the output files exist from the moment the process starts.
 func (p *PlatinumProvider) readFile(ctx context.Context, sandboxPath, filePath string, limit int) ([]byte, error) {
 	callCtx, cancel := context.WithTimeout(ctx, platinumCallTimeout)
 	defer cancel()
@@ -667,9 +726,6 @@ func (p *PlatinumProvider) readFile(ctx context.Context, sandboxPath, filePath s
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
-	}
 	if resp.StatusCode >= 400 {
 		return nil, platinumErrorFrom(resp)
 	}

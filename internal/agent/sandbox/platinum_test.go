@@ -67,6 +67,16 @@ type fakePlatinum struct {
 	waits         []map[string]any
 	waitQueries   []string
 	killed        int
+	// waitDelay and listDelay hold process waits and directory listings
+	// before they are answered, without holding the fake's lock.
+	waitDelay time.Duration
+	listDelay time.Duration
+	// gone makes the file routes answer as for a deleted sandbox.
+	gone bool
+	// redirect sends health checks to this URL; followed records that a
+	// request reached /redirected.
+	redirect string
+	followed bool
 }
 
 func newFakePlatinum(t *testing.T) (*fakePlatinum, *httptest.Server) {
@@ -82,6 +92,21 @@ func exited(code int) map[string]any {
 
 func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
+	delay := time.Duration(0)
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/processes/"+platinumTestHandle) {
+		delay = f.waitDelay
+	} else if strings.HasSuffix(r.URL.Path, "/files/list") {
+		delay = f.listDelay
+	}
+	f.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.auth = r.Header.Get("Authorization")
 	f.userAgent = r.Header.Get("User-Agent")
@@ -91,7 +116,16 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &body)
 	p := r.URL.Path
 	q := r.URL.Query()
+	if f.gone && strings.Contains(p, "/files") && r.Method == http.MethodGet {
+		writeJSON(w, 404, map[string]any{"error": "sandbox not found", "code": "sandbox_not_found"})
+		return
+	}
 	switch {
+	case p == "/redirected":
+		f.followed = true
+		writeJSON(w, 200, []map[string]any{})
+	case r.Method == http.MethodGet && p == "/v1/sandboxes" && f.redirect != "":
+		http.Redirect(w, r, f.redirect, http.StatusFound)
 	case r.Method == http.MethodGet && p == "/v1/sandboxes":
 		f.requests[len(f.requests)-1] += "?" + r.URL.RawQuery
 		writeJSON(w, 200, []map[string]any{{"id": "sbx_0", "state": "running"}})
@@ -659,5 +693,138 @@ func TestPlatinumProvider_ProcessStartErrorCarriesTheAPICode(t *testing.T) {
 	}
 	if len(f.procs) != 1 {
 		t.Errorf("process starts = %d, a process start is sent once", len(f.procs))
+	}
+}
+
+func TestPlatinumProvider_RedirectToPlainHTTPIsRefused(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	// 0.0.0.0 reaches the same test server, but plain HTTP to it fails the
+	// endpoint rule, like a redirect to http:// on a public host.
+	f.redirect = "http://0.0.0.0:" + srv.URL[strings.LastIndex(srv.URL, ":")+1:] + "/redirected"
+	p := newTestPlatinumProvider(t, srv, nil)
+	err := p.HealthCheck(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "redirect") || !strings.Contains(err.Error(), "must use https") {
+		t.Errorf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.followed {
+		t.Error("the request followed a redirect to plain HTTP")
+	}
+}
+
+func TestPlatinumProvider_FailedStartReportsAFailedCleanup(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.createState = "provisioning"
+	f.pollStates = []string{"failed-start"}
+	f.deleteStatus = []int{403}
+	p := newTestPlatinumProvider(t, srv, nil)
+	_, err := p.CreateInstance(context.Background(), "python")
+	if err == nil || !strings.Contains(err.Error(), "did not start") || !strings.Contains(err.Error(), "delete sandbox sbx_1") || !strings.Contains(err.Error(), "HTTP 403") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPlatinumProvider_SlowStatusCallIsBoundedByTheDeadline(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.waitDelay = 5 * time.Second
+	f.runs = []platinumRunAnswer{{waits: []map[string]any{{"running": true, "wait_timed_out": true}}}}
+	f.mu.Unlock()
+	start := time.Now()
+	_, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 1 seconds") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("ExecuteCode returned %s after the start, past the 1 s deadline", elapsed)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.killed != 1 {
+		t.Errorf("kills = %d, want the process killed", f.killed)
+	}
+}
+
+func TestPlatinumProvider_ArtifactTraversalIsBounded(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, map[string]any{"max_artifacts": 2})
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{hook: func(f *fakePlatinum) {
+		// A wide tree of empty directories holds no file for the artifact
+		// count to stop at.
+		dir := f.mkdirs[0]
+		entries := make([]map[string]any, 0, platinumMaxArtifactEntries+50)
+		for i := range platinumMaxArtifactEntries + 50 {
+			name := fmt.Sprintf("d%04d", i)
+			entries = append(entries, map[string]any{"name": name, "is_dir": true})
+			f.listings[dir+"/"+name] = []map[string]any{}
+		}
+		f.listings[dir] = entries
+	}}}
+	f.mu.Unlock()
+	_, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err == nil || !strings.Contains(err.Error(), "more than") || !strings.Contains(err.Error(), "entries") {
+		t.Fatalf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lists := 0
+	for _, r := range f.requests {
+		if strings.HasSuffix(r, "/files/list") {
+			lists++
+		}
+	}
+	if lists > platinumMaxArtifactEntries+1 {
+		t.Errorf("directory listings = %d, want at most %d", lists, platinumMaxArtifactEntries+1)
+	}
+}
+
+func TestPlatinumProvider_ArtifactCollectionHasADeadline(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	p.collectTimeout = 200 * time.Millisecond
+	f.mu.Lock()
+	f.listDelay = 5 * time.Second
+	f.mu.Unlock()
+	start := time.Now()
+	_, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err == nil || !strings.Contains(err.Error(), "artifacts") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("artifact collection ran %s, past its deadline", elapsed)
+	}
+}
+
+func TestPlatinumProvider_SandboxLostAfterExitIsAnError(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{stdout: "lost\n", hook: func(f *fakePlatinum) { f.gone = true }}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err == nil || !strings.Contains(err.Error(), "sandbox_not_found") {
+		t.Fatalf("result = %+v, err = %v; a sandbox lost after the exit must not read as empty output", res, err)
+	}
+}
+
+func TestPlatinumProvider_MissingOutputFileIsAnError(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{hook: func(f *fakePlatinum) {
+		for path := range f.files {
+			if strings.HasSuffix(path, "/stdout") {
+				delete(f.files, path)
+			}
+		}
+	}}}
+	f.mu.Unlock()
+	if _, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil); err == nil || !strings.Contains(err.Error(), "read stdout") {
+		t.Fatalf("err = %v", err)
 	}
 }
