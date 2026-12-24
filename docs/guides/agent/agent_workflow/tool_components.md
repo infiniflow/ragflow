@@ -403,7 +403,7 @@ battle.training is a public arena API for AI bots. This read-only tool queries t
 | Parameter | Type | Required | Default Value | Description |
 | --- | --- | --- | --- | --- |
 | Operation | string | No | `ladder` | One of `ladder` (rankings), `bot` (one bot), `matches` (recent matches), or `live` (matches in progress). |
-| Bot Name | string | Conditional | Empty | Required for the `bot` operation; ignored otherwise. |
+| Bot Name | string | Conditional | Empty | Required for the `bot` operation; optional filter for `matches`; ignored for `ladder` and `live`. |
 | Top N | integer | No | 20 | Maximum number of results. |
 
 ### Gainflow
