@@ -447,6 +447,17 @@ func TestExeSQL_FormalizedContentKeepsEveryRow(t *testing.T) {
 			want: "| content |\n| --- |\n| first |\n| second |",
 		},
 		{
+			name: "failed statement after a column named content",
+			sql:  "SELECT content FROM notes; SELECT x FROM missing",
+			stage: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT content FROM notes").
+					WillReturnRows(sqlmock.NewRows([]string{"content"}).AddRow("first"))
+				mock.ExpectQuery("SELECT x FROM missing").WillReturnError(errors.New("no such table"))
+			},
+			want: "| content |\n| --- |\n| first |\n\n" +
+				"SQL Execution Failed: SELECT x FROM missing\nno such table",
+		},
+		{
 			name: "no rows in a column named content",
 			sql:  "SELECT content FROM notes",
 			stage: func(mock sqlmock.Sqlmock) {
@@ -470,7 +481,10 @@ func TestExeSQL_FormalizedContentKeepsEveryRow(t *testing.T) {
 				t.Fatalf("InvokableRun: %v", err)
 			}
 			var envelope map[string]any
-			if err = json.Unmarshal([]byte(out), &envelope); err != nil {
+			// The canvas component decodes the envelope with UseNumber.
+			decoder := json.NewDecoder(strings.NewReader(out))
+			decoder.UseNumber()
+			if err = decoder.Decode(&envelope); err != nil {
 				t.Fatalf("decode output: %v", err)
 			}
 			if got := exesql.BuildComponentOutputs(envelope)["formalized_content"]; got != tc.want {

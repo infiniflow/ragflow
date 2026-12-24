@@ -59,6 +59,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/utility/sqllex"
 )
 
@@ -174,10 +175,17 @@ type exesqlArgs struct {
 // exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
 // `Columns` lists the columns of every statement and lets the caller preserve
 // order even when `Rows` is empty.
+// `MessageRows` holds the indexes of the `Rows` that are messages, not data.
 type exesqlResult struct {
-	Columns []string         `json:"columns,omitempty"`
-	Rows    []map[string]any `json:"rows,omitempty"`
-	Error   string           `json:"_ERROR,omitempty"`
+	Columns     []string         `json:"columns,omitempty"`
+	Rows        []map[string]any `json:"rows,omitempty"`
+	MessageRows []int            `json:"message_rows,omitempty"`
+	Error       string           `json:"_ERROR,omitempty"`
+}
+
+func (r *exesqlResult) addMessage(message string) {
+	r.MessageRows = append(r.MessageRows, len(r.Rows))
+	r.Rows = append(r.Rows, map[string]any{"content": message})
 }
 
 // exesqlDialer abstracts `sql.Open` for test injection. Production code
@@ -354,32 +362,35 @@ func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 		jsonResult = append(jsonResult, rows)
 	}
 	return map[string]any{
-		"formalized_content": renderExeSQLMarkdown(columns, rows),
+		"formalized_content": renderExeSQLMarkdown(columns, rows, envelopeSlice(envelope, "message_rows")),
 		"json":               jsonResult,
 	}
 }
 
 // renderExeSQLMarkdown renders one table per run of rows with the same columns,
-// and the "content" messages exesqlExecute adds as plain text between them.
-func renderExeSQLMarkdown(columns, rows []any) string {
+// and the rows listed in messageRows as plain text between them.
+func renderExeSQLMarkdown(columns, rows, messageRows []any) string {
 	columnNames := make([]string, 0, len(columns))
 	for _, column := range columns {
 		columnNames = append(columnNames, fmt.Sprint(column))
 	}
-	// A column the query itself names "content" holds data, not messages. A lone
-	// row is still written as text: it may be the "no record" sentinel.
-	contentIsData := slices.Contains(columnNames, "content") && len(rows) > 1
+	isMessage := make(map[int]bool, len(messageRows))
+	for _, value := range messageRows {
+		if i, ok := common.ToFloat(value); ok {
+			isMessage[int(i)] = true
+		}
+	}
 
 	var builder strings.Builder
 	var header []string
-	for _, value := range rows {
+	for i, value := range rows {
 		row, ok := value.(map[string]any)
 		if !ok || len(row) == 0 {
 			continue
 		}
-		if message, exists := row["content"]; exists && len(row) == 1 && !contentIsData {
+		if isMessage[i] {
 			header = nil
-			fmt.Fprintf(&builder, "\n%v\n", message)
+			fmt.Fprintf(&builder, "\n%v\n", row["content"])
 			continue
 		}
 		names := exesqlRowColumns(columnNames, row)
@@ -429,9 +440,7 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		if err != nil {
 			// Keep going; the Python tool appends {"content": msg}
 			// and continues with the next statement.
-			res.Rows = append(res.Rows, map[string]any{
-				"content": "SQL Execution Failed: " + stmt + "\n" + err.Error(),
-			})
+			res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error())
 			continue
 		}
 		if len(res.Columns) == 0 {
@@ -450,7 +459,7 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		// nodes (VariableAggregator, Message) can match on it.
 		// Trigger on zero row data; keep any columns that the first
 		// statement populated so the schema survives.
-		res.Rows = []map[string]any{{"content": "No record in the database!"}}
+		res.addMessage("No record in the database!")
 	}
 	return res, nil
 }
