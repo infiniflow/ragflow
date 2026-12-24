@@ -559,3 +559,62 @@ func TestQAChunkerPositionsRequireSpreadsheetIdentityAndFiveFields(t *testing.T)
 		})
 	}
 }
+
+func TestQAChunkerLabelledPDF(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "问题：什么是RAG？", Positions: json.RawMessage("[[1,1,2,3,4]]"), PDFPositions: json.RawMessage("[[1,1,2,3,4]]")},
+		{Text: "回答：检索增强生成。", Positions: json.RawMessage("[[2,1,2,3,4]]"), PDFPositions: json.RawMessage("[[2,1,2,3,4]]")},
+		{Text: "问题：RAG 有什么用？"}, {Text: "回答：减少幻觉。"},
+		{Text: "Question: What, exactly?"}, {Text: "Answer: A circuit, in series."},
+		{Text: "Q: existing\tA: tab"}, {Text: "existing,csv"},
+		{TableData: mustTableData(t, "<table><tr><td>existing</td><td>table</td></tr></table>")},
+	}
+	pairs := extractQAJSON(items, "pdf", false)
+	want := [][2]string{
+		{"什么是RAG？", "检索增强生成。"},
+		{"RAG 有什么用？", "减少幻觉。"},
+		{"What, exactly?", "A circuit, in series."},
+		{"existing", "tab"},
+		{"existing", "csv"},
+		{"existing", "table"},
+	}
+	if len(pairs) != len(want) {
+		t.Fatalf("got %+v", pairs)
+	}
+	for i, pair := range pairs {
+		if rmQAPrefix(pair.Question) != want[i][0] || rmQAPrefix(pair.Answer) != want[i][1] {
+			t.Fatalf("pair %d = %+v", i, pair)
+		}
+	}
+	for _, positions := range []json.RawMessage{pairs[0].Positions, pairs[0].PDFPositions} {
+		if string(positions) != "[[1,1,2,3,4],[2,1,2,3,4]]" {
+			t.Errorf("lost positions: %s", positions)
+		}
+	}
+}
+
+func TestQAChunkerLabelledFigureOrder(t *testing.T) {
+	question := schema.ChunkDoc{Text: "Question: What is shown?"}
+	answer := schema.ChunkDoc{Text: "Answer: A circuit."}
+	first := schema.ChunkDoc{DocType: "image", Image: "1", Text: "Answer: caption, not text"}
+	second := schema.ChunkDoc{DocType: "image", Image: "2", Text: "Q: caption"}
+	for _, refs := range []bool{false, true} {
+		items := []schema.ChunkDoc{{Text: "Q: Unanswered?"}, first, question, second, answer}
+		pairs := extractQAJSON(items, "pdf", refs)
+		if len(pairs) != 1 || pairs[0].source != 2 || pairs[0].answerSource != 4 {
+			t.Fatalf("refs=%t: %+v", refs, pairs)
+		}
+	}
+	question.Figures = []schema.ChunkFigure{{Source: &first}}
+	answer.Figures = []schema.ChunkFigure{{Source: &second, Leading: true}}
+	doc := schema.ChunkDoc{Text: question.Text + "\t" + answer.Text}
+	attachLabelledFigures(&doc, []schema.ChunkDoc{question, answer}, 0)
+	if len(doc.Figures) != 2 || doc.Figures[0].Source != &first || doc.Figures[1].Source != &second {
+		t.Fatalf("figures = %+v", doc.Figures)
+	}
+	for _, fig := range doc.Figures {
+		if fig.Offset != visibleLength(question.Text) || fig.Leading {
+			t.Errorf("bad anchor %+v", fig)
+		}
+	}
+}

@@ -18,6 +18,7 @@
 //
 // Input formats and extraction strategies:
 //   - Text (txt, csv) → delimiter-based Q&A (comma or tab)
+//   - PDF            → labeled questions and answers across parser items
 //   - Markdown (md)   → heading-based Q&A
 //   - HTML table      → table-based Q&A (first two columns)
 //   - JSON            → typed spreadsheet cells first; otherwise text sections
@@ -100,6 +101,9 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
 		fileType = "csv"
 	}
+	if fileType == "" && strings.HasSuffix(strings.ToLower(upstream.Name), ".pdf") {
+		fileType = "pdf"
+	}
 	refs := c.param.prepareBody(ctx, &upstream)
 	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
 	pairs := extractQAJSON(items, fileType, refs)
@@ -108,10 +112,19 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		paired := docs
 		docs = make([]schema.ChunkDoc, 0, len(paired))
 		first := 0
-		for i, item := range items {
+		for i := 0; i < len(items); i++ {
+			item := items[i]
 			end := first
 			for end < len(pairs) && pairs[end].source == i {
 				end++
+			}
+			if end-first == 1 && pairs[first].answerSource > i {
+				last := pairs[first].answerSource
+				attachLabelledFigures(&paired[first], items[i:last+1], i)
+				docs = append(docs, paired[first])
+				first = end
+				i = last
+				continue
 			}
 			if isDocumentFigure(item) {
 				docs = append(docs, item)
@@ -217,9 +230,10 @@ func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.Ch
 }
 
 type qaPair struct {
-	source   int
-	Question string
-	Answer   string
+	source       int
+	answerSource int // separate answer item, zero for a single record
+	Question     string
+	Answer       string
 	// RowNum is the 0-based source line/record index, mapped to
 	// top_int ( beAdoc(..., row_num=i)). -1 means unset
 	RowNum int
@@ -437,12 +451,93 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
+// A new question, table or unrelated paragraph stops the search. Figures
+// belonging to an unanswered question remain available as standalone images.
+func labelledPDFPair(items []schema.ChunkDoc, start int) (qaPair, bool) {
+	q := items[start]
+	if !hasQALabel(q, true) {
+		return qaPair{}, false
+	}
+	for j := start + 1; j < len(items); j++ {
+		a := items[j]
+		if isDocumentFigure(a) {
+			if parent, _ := a.GetExtraString("parent_table_id"); parent != "" {
+				break
+			}
+			continue
+		}
+		if !hasQALabel(a, false) {
+			break
+		}
+		return qaPair{
+			source: start, answerSource: j, RowNum: -1,
+			Question: strings.TrimSpace(q.Text), Answer: strings.TrimSpace(a.Text),
+			Positions:    mergeRawPositionMatrix(q.Positions, a.Positions),
+			PDFPositions: mergePDFSourcePositions([]json.RawMessage{q.PDFPositions, a.PDFPositions}),
+		}, true
+	}
+	return qaPair{}, false
+}
+
+func hasQALabel(item schema.ChunkDoc, question bool) bool {
+	text := strings.TrimSpace(item.Text)
+	if itemDocType(item) != "text" || item.TableData != nil || strings.ContainsAny(text, "\t\n") {
+		return false
+	}
+	prefix := rmQAPrefixRe.FindString(text)
+	if prefix == "" || len(prefix) == len(text) {
+		return false
+	}
+	if _, second, ok := strings.Cut(text, ","); ok && rmQAPrefixRe.MatchString(strings.TrimSpace(second)) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimRight(prefix, " :：")) {
+	case "q", "question", "user", "问题", "问":
+		return question
+	default:
+		return !question
+	}
+}
+
+// Page-aware figure placement can attach a diagram to either block or
+// leave it unattached on a page between them. Give each diagram one owner.
+func attachLabelledFigures(doc *schema.ChunkDoc, span []schema.ChunkDoc, start int) {
+	question, _, _ := strings.Cut(doc.Text, "\t")
+	between := visibleLength(question)
+	for i, item := range span {
+		if i > 0 && i < len(span)-1 {
+			doc.Figures = append(doc.Figures, schema.ChunkFigure{Source: &span[i], Index: start + i, Offset: between})
+			continue
+		}
+		for _, fig := range item.Figures {
+			if i > 0 && !fig.Leading {
+				appendFigure(doc, fig)
+				continue
+			}
+			if i > 0 || !fig.Leading {
+				fig.Leading = false
+				fig.Offset = between
+			}
+			doc.Figures = append(doc.Figures, fig)
+		}
+	}
+}
+
 func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
-	for i, item := range items {
-		if references && isDocumentFigure(item) {
+	pdf := strings.EqualFold(fileType, "pdf")
+	for i := 0; i < len(items); i++ {
+		item := items[i]
+		if (references || pdf) && isDocumentFigure(item) {
 			continue
+		}
+		if pdf {
+			if pair, ok := labelledPDFPair(items, i); ok {
+				pairs = append(pairs, pair)
+				i = pair.answerSource
+				continue
+			}
 		}
 		var tmp []qaPair
 		td := tableDataOf(item)
