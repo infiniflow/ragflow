@@ -24,11 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
-	"go.uber.org/zap"
-
-	ragcommon "ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
@@ -39,13 +35,8 @@ import (
 )
 
 const (
-	parserCacheSchemaVersion      = "parser-output-v4"
-	parserCacheImageMarker        = "_parser_cache_image"
-	parserCacheImagePrefix        = "parser-cache-images/"
-	parserCacheMediaJobKeyPrefix  = "kc:parser-media-job:"
-	parserCacheMediaJobsSetKey    = "kc:parser-media-jobs"
-	parserCacheMediaTaskSetPrefix = "kc:parser-media-task:"
-	parserCacheMediaJobTTL        = 30 * 24 * time.Hour
+	parserCacheSchemaVersion = "parser-output-v3"
+	parserCacheImageMarker   = "_parser_cache_image"
 )
 
 type parserCacheVisionConfig struct {
@@ -77,22 +68,13 @@ type parserCacheImage struct {
 }
 
 type parserCachePayload struct {
-	Version      int                         `json:"version"`
-	FileType     string                      `json:"file_type"`
-	JSON         []map[string]any            `json:"json"`
-	File         map[string]any              `json:"file,omitempty"`
-	HasFile      bool                        `json:"has_file,omitempty"`
-	Warnings     []string                    `json:"warnings,omitempty"`
-	Images       map[string]parserCacheImage `json:"images,omitempty"`
-	CleanupJobID string                      `json:"cleanup_job_id,omitempty"`
-}
-
-type parserCacheMediaJob struct {
-	JobID      string   `json:"job_id"`
-	CacheKey   string   `json:"cache_key"`
-	DatasetID  string   `json:"dataset_id"`
-	ObjectKeys []string `json:"object_keys"`
-	ExpiresAt  int64    `json:"expires_at"`
+	Version  int                         `json:"version"`
+	FileType string                      `json:"file_type"`
+	JSON     []map[string]any            `json:"json"`
+	File     map[string]any              `json:"file,omitempty"`
+	HasFile  bool                        `json:"has_file,omitempty"`
+	Warnings []string                    `json:"warnings,omitempty"`
+	Images   map[string]parserCacheImage `json:"images,omitempty"`
 }
 
 func (c *ParserComponent) parserCacheStore() chunkcache.Store {
@@ -166,45 +148,24 @@ func parserOutputItems(out map[string]any) []parser.DocItem {
 	}
 }
 
-type pendingParserCacheImage struct {
-	data                 []byte
-	digest, format, mime string
-	size                 int64
-}
-
-func parserCacheMediaJobRecordKey(jobID string) string {
-	return parserCacheMediaJobKeyPrefix + jobID
-}
-
-func parserCacheMediaTaskSetKey(taskID string) string {
-	return parserCacheMediaTaskSetPrefix + taskID
-}
-
-func recordParserCacheMediaJobForTask(ctx context.Context, store chunkcache.Store, jobID string) {
-	if store == nil || jobID == "" {
-		return
+func parserCacheImageKey(cacheKey, digest string) string {
+	if cacheKey == "" || digest == "" {
+		return ""
 	}
-	taskID := globals.TaskID(ctx)
-	if taskID == "" {
-		return
-	}
-	key := parserCacheMediaTaskSetKey(taskID)
-	if store.SAdd(ctx, key, jobID) {
-		store.Expire(ctx, key, chunkcache.TTL)
-	}
+	return chunkcache.Key("parser-img", parserCacheSchemaVersion, cacheKey, digest)
 }
 
-// encodeParserCachePayload caches text/table/file metadata and stores parser
-// images in object storage under a per-write generation. A cleanup job records
-// those object keys: task success removes them immediately, and abandoned jobs
-// are removed by RetryParserCacheMediaCleanup after the parser-cache TTL.
-func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, cacheKey, kbID string, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
+// encodeParserCachePayload caches text/table/file metadata and moves image
+// bytes into chunkcache keys owned by the same cache entry. The image keys are
+// recorded in the task manifest by chunkcache.Set and expire with the same TTL,
+// so no extra MinIO objects are created for parser-cache intermediates.
+func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, cacheKey string, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
 	fileTypeStr, _ := out["file_type"].(string)
 	if fileTypeStr == "" {
 		fileTypeStr = string(fileType)
 	}
 	payload := parserCachePayload{
-		Version:  4,
+		Version:  3,
 		FileType: fileTypeStr,
 		Warnings: append([]string(nil), warnings...),
 	}
@@ -212,8 +173,6 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		payload.File = file
 		payload.HasFile = true
 	}
-	pending := make(map[string]pendingParserCacheImage)
-	pendingOrder := make([]string, 0)
 	items := parser.ItemsToMaps(parserOutputItems(out))
 	encodedItems := make([]map[string]any, 0, len(items))
 	for _, source := range items {
@@ -230,6 +189,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 			var (
 				data                 []byte
 				format, mime, digest string
+				size                 int64
 			)
 			if ref != nil {
 				resolved, _, err := ResolveMediaRef(ctx, item)
@@ -240,6 +200,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 				format = ref.Format
 				mime = ref.MIME
 				digest = ref.SHA256
+				size = ref.Size
 			} else {
 				decoded, detectedMIME, err := decodeParserCacheImage(imagePayload)
 				if err != nil {
@@ -268,81 +229,30 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 			if mime == "" {
 				mime = "application/octet-stream"
 			}
-			if _, seen := pending[digest]; !seen {
-				pending[digest] = pendingParserCacheImage{
-					data: data, digest: digest, format: format, mime: mime, size: int64(len(data)),
+			if size <= 0 {
+				size = int64(len(data))
+			}
+			if payload.Images == nil {
+				payload.Images = map[string]parserCacheImage{}
+			}
+			if _, stored := payload.Images[digest]; !stored {
+				if cacheStore == nil || cacheKey == "" {
+					return nil, fmt.Errorf("parser cache: cache store is unavailable for images")
 				}
-				pendingOrder = append(pendingOrder, digest)
+				key := parserCacheImageKey(cacheKey, digest)
+				if key == "" {
+					return nil, fmt.Errorf("parser cache: image cache key is empty")
+				}
+				if !chunkcache.Set(ctx, cacheStore, key, string(data)) {
+					return nil, fmt.Errorf("parser cache: persist image %s", digest[:min(12, len(digest))])
+				}
+				payload.Images[digest] = parserCacheImage{Key: key, Format: format, MIME: mime, Size: size}
 			}
 			delete(item, "image")
 			delete(item, "media_ref")
 			item[parserCacheImageMarker] = digest
 		}
 		encodedItems = append(encodedItems, item)
-	}
-	if len(pendingOrder) > 0 {
-		if cacheStore == nil || cacheKey == "" {
-			return nil, fmt.Errorf("parser cache: cache store is unavailable for images")
-		}
-		if kbID == "" {
-			return nil, fmt.Errorf("parser cache: kb_id is required to persist images")
-		}
-		objectStore := resolveStorage()
-		if objectStore == nil {
-			return nil, fmt.Errorf("parser cache: storage backend is unavailable")
-		}
-		generation := ragcommon.GenerateUUID()
-		objectKeys := make([]string, 0, len(pendingOrder))
-		payload.Images = make(map[string]parserCacheImage, len(pendingOrder))
-		for _, digest := range pendingOrder {
-			image := pending[digest]
-			key := parserCacheImagePrefix + cacheKey + "/" + generation + "/" + digest
-			objectKeys = append(objectKeys, key)
-			payload.Images[digest] = parserCacheImage{Key: key, Format: image.format, MIME: image.mime, Size: image.size}
-		}
-		jobID := generation
-		job := parserCacheMediaJob{
-			JobID:      jobID,
-			CacheKey:   cacheKey,
-			DatasetID:  kbID,
-			ObjectKeys: objectKeys,
-			ExpiresAt:  time.Now().Add(chunkcache.TTL).Unix(),
-		}
-		jobRaw, err := json.Marshal(job)
-		if err != nil {
-			return nil, fmt.Errorf("parser cache: encode media cleanup job: %w", err)
-		}
-		recordKey := parserCacheMediaJobRecordKey(jobID)
-		if !cacheStore.Set(ctx, recordKey, string(jobRaw), parserCacheMediaJobTTL) {
-			cacheStore.Delete(ctx, recordKey)
-			return nil, fmt.Errorf("parser cache: save media cleanup job")
-		}
-		if !cacheStore.SAdd(ctx, parserCacheMediaJobsSetKey, jobID) {
-			cacheStore.Delete(ctx, recordKey)
-			return nil, fmt.Errorf("parser cache: register media cleanup job")
-		}
-		cacheStore.Expire(ctx, parserCacheMediaJobsSetKey, parserCacheMediaJobTTL)
-		recordParserCacheMediaJobForTask(ctx, cacheStore, jobID)
-		uploaded := make([]string, 0, len(objectKeys))
-		removeUploaded := func() {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			for _, key := range uploaded {
-				_ = objectStore.Remove(cleanupCtx, kbID, key)
-			}
-		}
-		for i, digest := range pendingOrder {
-			image := pending[digest]
-			key := objectKeys[i]
-			if err := objectStore.Put(ctx, kbID, key, image.data); err != nil {
-				removeUploaded()
-				cacheStore.Delete(ctx, recordKey)
-				cacheStore.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-				return nil, fmt.Errorf("parser cache: persist image %s: %w", digest[:min(12, len(digest))], err)
-			}
-			uploaded = append(uploaded, key)
-		}
-		payload.CleanupJobID = jobID
 	}
 	payload.JSON = encodedItems
 	return json.Marshal(payload)
@@ -438,13 +348,13 @@ func decodeParserCachePayload(
 	ctx context.Context,
 	cacheStore chunkcache.Store,
 	raw []byte,
-	filename, lang, docID, bucket, path, kbID string,
+	filename, lang, docID, bucket, path string,
 ) (map[string]any, []string, bool) {
 	var payload parserCachePayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, false
 	}
-	if payload.Version != 4 || payload.FileType == "" || payload.JSON == nil {
+	if payload.Version != 3 || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
 	}
 	items := make([]map[string]any, 0, len(payload.JSON))
@@ -454,27 +364,25 @@ func decodeParserCachePayload(
 		}
 		item := copyStringAnyMap(source)
 		if digest, ok := item[parserCacheImageMarker].(string); ok {
-			if digest == "" || kbID == "" {
+			if digest == "" || cacheStore == nil {
 				return nil, nil, false
 			}
 			image, exists := payload.Images[digest]
 			if !exists || image.Key == "" {
 				return nil, nil, false
 			}
-			objectStore := resolveStorage()
-			if objectStore == nil {
+			value, hit := chunkcache.Get(ctx, cacheStore, image.Key)
+			if !hit {
 				return nil, nil, false
 			}
-			data, err := objectStore.Get(ctx, kbID, image.Key)
-			if err != nil {
-				return nil, nil, false
-			}
+			data := []byte(value)
 			if parserCacheImageDigest(data) != digest {
 				return nil, nil, false
 			}
 			if image.Size > 0 && int64(len(data)) != image.Size {
 				return nil, nil, false
 			}
+			chunkcache.Record(ctx, cacheStore, image.Key)
 			mime := image.MIME
 			if mime == "" {
 				mime = media.DetectImageMIME(data)
@@ -487,9 +395,6 @@ func decodeParserCachePayload(
 			item["image"] = encodeMediaDataURI(mime, data)
 		}
 		items = append(items, item)
-	}
-	if payload.CleanupJobID != "" {
-		recordParserCacheMediaJobForTask(ctx, cacheStore, payload.CleanupJobID)
 	}
 	out := map[string]any{
 		"name":      filename,
@@ -512,138 +417,4 @@ func decodeParserCachePayload(
 		out["path"] = path
 	}
 	return out, append([]string(nil), payload.Warnings...), true
-}
-
-func finalizeParserCacheMediaJob(ctx context.Context, store chunkcache.Store, jobID string) error {
-	recordKey := parserCacheMediaJobRecordKey(jobID)
-	raw, err := store.Get(ctx, recordKey)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-		return nil
-	}
-	var job parserCacheMediaJob
-	if err := json.Unmarshal([]byte(raw), &job); err != nil {
-		store.Delete(ctx, recordKey)
-		store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-		return nil
-	}
-	if job.DatasetID == "" || len(job.ObjectKeys) == 0 {
-		store.Delete(ctx, recordKey)
-		store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-		return nil
-	}
-	objectStore := resolveStorage()
-	if objectStore == nil {
-		return fmt.Errorf("parser cache media cleanup: storage backend is unavailable")
-	}
-	var firstErr error
-	for _, key := range job.ObjectKeys {
-		if key == "" {
-			continue
-		}
-		if err := objectStore.Remove(ctx, job.DatasetID, key); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		return firstErr
-	}
-	store.Delete(ctx, recordKey)
-	store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-	return nil
-}
-
-func markParserCacheMediaJobRetry(ctx context.Context, store chunkcache.Store, jobID string) {
-	recordKey := parserCacheMediaJobRecordKey(jobID)
-	raw, err := store.Get(ctx, recordKey)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		return
-	}
-	var job parserCacheMediaJob
-	if err := json.Unmarshal([]byte(raw), &job); err != nil {
-		return
-	}
-	job.ExpiresAt = time.Now().Unix()
-	updated, err := json.Marshal(job)
-	if err != nil {
-		return
-	}
-	if !store.Set(ctx, recordKey, string(updated), parserCacheMediaJobTTL) {
-		return
-	}
-	if store.SAdd(ctx, parserCacheMediaJobsSetKey, jobID) {
-		store.Expire(ctx, parserCacheMediaJobsSetKey, parserCacheMediaJobTTL)
-	}
-}
-
-// PurgeParserCacheMedia removes the parser-cache image objects associated with
-// one successful ingestion task. Failed removals stay in the global cleanup
-// set with an immediate retry deadline so the reconciler finishes them.
-func PurgeParserCacheMedia(ctx context.Context, store chunkcache.Store, taskID string) error {
-	if store == nil || taskID == "" {
-		return nil
-	}
-	taskSetKey := parserCacheMediaTaskSetKey(taskID)
-	jobIDs, err := store.SMembers(ctx, taskSetKey)
-	if err != nil {
-		return fmt.Errorf("parser cache media cleanup: read task jobs: %w", err)
-	}
-	if len(jobIDs) == 0 {
-		store.Delete(ctx, taskSetKey)
-		return nil
-	}
-	var firstErr error
-	for _, jobID := range jobIDs {
-		if jobID == "" {
-			continue
-		}
-		if err := finalizeParserCacheMediaJob(ctx, store, jobID); err != nil {
-			markParserCacheMediaJobRetry(ctx, store, jobID)
-			if firstErr == nil {
-				firstErr = fmt.Errorf("parser cache media cleanup %s: %w", jobID, err)
-			}
-			continue
-		}
-		store.SRem(ctx, taskSetKey, jobID)
-	}
-	store.Delete(ctx, taskSetKey)
-	return firstErr
-}
-
-// RetryParserCacheMediaCleanup removes parser-cache image objects whose parser
-// cache TTL has elapsed, covering failed tasks that are never retried.
-func RetryParserCacheMediaCleanup(ctx context.Context, store chunkcache.Store) {
-	if store == nil {
-		return
-	}
-	jobIDs, err := store.SMembers(ctx, parserCacheMediaJobsSetKey)
-	if err != nil {
-		ragcommon.Warn("parser cache media cleanup: read pending jobs failed", zap.Error(err))
-		return
-	}
-	now := time.Now().Unix()
-	for _, jobID := range jobIDs {
-		if jobID == "" {
-			continue
-		}
-		recordKey := parserCacheMediaJobRecordKey(jobID)
-		raw, err := store.Get(ctx, recordKey)
-		if err != nil || strings.TrimSpace(raw) == "" {
-			store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-			continue
-		}
-		var job parserCacheMediaJob
-		if err := json.Unmarshal([]byte(raw), &job); err != nil {
-			store.Delete(ctx, recordKey)
-			store.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
-			continue
-		}
-		if job.ExpiresAt > now {
-			continue
-		}
-		if err := finalizeParserCacheMediaJob(ctx, store, jobID); err != nil {
-			ragcommon.Warn("parser cache media cleanup: retry failed",
-				zap.String("job_id", jobID), zap.Error(err))
-		}
-	}
 }

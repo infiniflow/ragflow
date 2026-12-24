@@ -57,7 +57,6 @@ type Store interface {
 	Get(ctx context.Context, key string) (string, error)
 	Set(ctx context.Context, key, value string, exp time.Duration) bool
 	SAdd(ctx context.Context, key, member string) bool
-	SRem(ctx context.Context, key, member string) bool
 	SMembers(ctx context.Context, key string) ([]string, error)
 	Delete(ctx context.Context, key string) bool
 	DeleteMany(ctx context.Context, keys ...string) bool
@@ -152,14 +151,15 @@ func Get(ctx context.Context, s Store, key string) (string, bool) {
 // id the value is still cached but
 // nothing is recorded: no persist stage will ever reclaim it, so TTL is the
 // only reclaim path and a manifest would simply leak.
-func Set(ctx context.Context, s Store, key, value string) {
+func Set(ctx context.Context, s Store, key, value string) bool {
 	if s == nil || key == "" || value == "" {
-		return
+		return false
 	}
 	if !s.Set(ctx, key, value, TTL) {
-		return
+		return false
 	}
 	Record(ctx, s, key)
+	return true
 }
 
 // Record adds an already-cached key to the current task manifest so a cache hit

@@ -21,7 +21,6 @@ import (
 	"errors"
 
 	"ragflow/internal/ingestion/chunkcache"
-	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/mediacache"
 )
 
@@ -41,6 +40,5 @@ func purgeTaskStateWithBackend(ctx context.Context, backend chunkcache.Store, ta
 	return errors.Join(
 		chunkcache.PurgeTask(ctx, backend, taskID),
 		mediacache.PurgeTask(ctx, backend, taskID),
-		component.PurgeParserCacheMedia(ctx, backend, taskID),
 	)
 }
