@@ -307,3 +307,36 @@ func TestParseDeepDocConfigDefaultInferenceURL(t *testing.T) {
 		}
 	})
 }
+
+func TestParseDeepDocConfigComponents(t *testing.T) {
+	v := viper.New()
+	v.Set("deepdoc.components.dla", "  vendor_a  ")
+	v.Set("deepdoc.components.ocr_det", "vendor_b")
+	v.Set("deepdoc.components.ocr_rec", "vendor_c")
+	v.Set("deepdoc.components.table_builder", " vendor_d ")
+
+	c := &Config{}
+	if err := c.ParseDeepDocConfig(v); err != nil {
+		t.Fatalf("ParseDeepDocConfig: %v", err)
+	}
+	want := ComponentVendorSelection{
+		DLA:          "vendor_a",
+		OCRDet:       "vendor_b",
+		OCRRec:       "vendor_c",
+		TableBuilder: "vendor_d",
+	}
+	if got := c.GetDeepDocComponentVendors(); got != want {
+		t.Fatalf("GetDeepDocComponentVendors() = %+v, want %+v", got, want)
+	}
+	if got := c.GetDeepDocServerConfig().Components; got != want {
+		t.Fatalf("DeepDocConfig.Components = %+v, want %+v", got, want)
+	}
+
+	empty := &Config{}
+	if err := empty.ParseDeepDocConfig(viper.New()); err != nil {
+		t.Fatalf("ParseDeepDocConfig on empty config: %v", err)
+	}
+	if got := empty.GetDeepDocComponentVendors(); got != (ComponentVendorSelection{}) {
+		t.Fatalf("empty config components = %+v, want zero value", got)
+	}
+}

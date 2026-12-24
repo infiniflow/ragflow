@@ -18,6 +18,7 @@ package pdf
 
 import (
 	"context"
+	"errors"
 	"image"
 	"sync/atomic"
 	"testing"
@@ -134,3 +135,41 @@ func TestInferDLAAbortsOnContextCancellation(t *testing.T) {
 }
 
 func (*gatingDocAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+// T11: inferOCRRecognizeBatch propagates gate errors (context cancellation
+// while waiting for the only slot) instead of swallowing them or reaching the
+// backend. This pins the reused parser_concurrency.go:321 contract.
+func TestInferOCRRecognizeBatchGateErrorPropagates(t *testing.T) {
+	setupGate(t, 1)
+	ctx := context.Background()
+	if err := doctype.AcquireInference(ctx); err != nil {
+		t.Fatalf("pre-acquire the only slot: %v", err)
+	}
+	defer doctype.ReleaseInference()
+
+	callCtx, cancel := context.WithCancel(context.Background())
+	analyzer := &recordingBatchAnalyzer{healthy: true}
+	p := &Parser{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.inferOCRRecognizeBatch(callCtx, analyzer, []image.Image{image.NewRGBA(image.Rect(0, 0, 1, 1))})
+		done <- err
+	}()
+	select {
+	case <-done:
+		t.Fatal("inferOCRRecognizeBatch returned while the only slot was held")
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("gate error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("inferOCRRecognizeBatch did not abort after ctx cancellation")
+	}
+	if n := analyzer.callCount; n != 0 {
+		t.Fatalf("backend OCRRecognizeBatch calls = %d, want 0", n)
+	}
+}

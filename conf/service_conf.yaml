@@ -155,6 +155,11 @@ deepdoc:
   host: 'localhost'
   port: 9388
   model_dir: 'models'
+  components:
+    dla: 'deepdoc'
+    ocr_det: 'deepdoc'
+    ocr_rec: 'deepdoc'
+    table_builder: 'deepdoc'
 user_default_llm:
   default_models:
     embedding_model:
