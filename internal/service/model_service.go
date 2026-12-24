@@ -1867,7 +1867,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig)); err != nil {
 		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
 			zap.String("model", modelName), zap.Error(err))
 		return nil
