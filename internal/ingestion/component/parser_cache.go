@@ -293,21 +293,10 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		}
 		generation := ragcommon.GenerateUUID()
 		objectKeys := make([]string, 0, len(pendingOrder))
-		removeUploaded := func() {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			for _, key := range objectKeys {
-				_ = objectStore.Remove(cleanupCtx, kbID, key)
-			}
-		}
 		payload.Images = make(map[string]parserCacheImage, len(pendingOrder))
 		for _, digest := range pendingOrder {
 			image := pending[digest]
 			key := parserCacheImagePrefix + cacheKey + "/" + generation + "/" + digest
-			if err := objectStore.Put(ctx, kbID, key, image.data); err != nil {
-				removeUploaded()
-				return nil, fmt.Errorf("parser cache: persist image %s: %w", digest[:min(12, len(digest))], err)
-			}
 			objectKeys = append(objectKeys, key)
 			payload.Images[digest] = parserCacheImage{Key: key, Format: image.format, MIME: image.mime, Size: image.size}
 		}
@@ -321,22 +310,38 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		}
 		jobRaw, err := json.Marshal(job)
 		if err != nil {
-			removeUploaded()
 			return nil, fmt.Errorf("parser cache: encode media cleanup job: %w", err)
 		}
 		recordKey := parserCacheMediaJobRecordKey(jobID)
 		if !cacheStore.Set(ctx, recordKey, string(jobRaw), parserCacheMediaJobTTL) {
 			cacheStore.Delete(ctx, recordKey)
-			removeUploaded()
 			return nil, fmt.Errorf("parser cache: save media cleanup job")
 		}
 		if !cacheStore.SAdd(ctx, parserCacheMediaJobsSetKey, jobID) {
 			cacheStore.Delete(ctx, recordKey)
-			removeUploaded()
 			return nil, fmt.Errorf("parser cache: register media cleanup job")
 		}
 		cacheStore.Expire(ctx, parserCacheMediaJobsSetKey, parserCacheMediaJobTTL)
 		recordParserCacheMediaJobForTask(ctx, cacheStore, jobID)
+		uploaded := make([]string, 0, len(objectKeys))
+		removeUploaded := func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			for _, key := range uploaded {
+				_ = objectStore.Remove(cleanupCtx, kbID, key)
+			}
+		}
+		for i, digest := range pendingOrder {
+			image := pending[digest]
+			key := objectKeys[i]
+			if err := objectStore.Put(ctx, kbID, key, image.data); err != nil {
+				removeUploaded()
+				cacheStore.Delete(ctx, recordKey)
+				cacheStore.SRem(ctx, parserCacheMediaJobsSetKey, jobID)
+				return nil, fmt.Errorf("parser cache: persist image %s: %w", digest[:min(12, len(digest))], err)
+			}
+			uploaded = append(uploaded, key)
+		}
 		payload.CleanupJobID = jobID
 	}
 	payload.JSON = encodedItems
