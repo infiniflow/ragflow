@@ -416,6 +416,15 @@ const (
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
 
+	// Generic prompt-keyed LLM response cache (Kvrocks). The TTL and per-tenant
+	// entry quota are read per cache construction; an oversized single response
+	// is skipped rather than stored.
+	EnvLLMCacheTTLHours            = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntriesPerTenant = "RAGFLOW_LLM_CACHE_MAX_ENTRIES_PER_TENANT"
+	EnvLLMCacheMaxValueBytes       = "RAGFLOW_LLM_CACHE_MAX_VALUE_BYTES"
+	// Wiki MAP extract history retention for DocEngine GC.
+	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
+
 	// Typed-decision model. Unset RAGFLOW_DECISION_DIR leaves the feature off:
 	// every caller degrades to unfiltered behaviour, so a deployment without the
 	// model directory is indistinguishable from one that never had the feature.

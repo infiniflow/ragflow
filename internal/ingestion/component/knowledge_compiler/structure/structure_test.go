@@ -300,7 +300,6 @@ func testParam() common.Param {
 	p := common.Param{}.Defaults()
 	p.Variant = common.VariantStructure
 	p.SimilarityThreshold = 0.99
-	p.MaxWorkers = 1
 	return p
 }
 
