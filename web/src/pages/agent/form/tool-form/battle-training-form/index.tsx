@@ -24,12 +24,13 @@ import { FormWrapper } from '../../components/form-wrapper';
 import {
   BattleTrainingFormPartialSchema,
   BattleTrainingWidgets,
+  withBattleTrainingTopNDefault,
 } from '../../battle-training-form';
 import { useValues } from '../use-values';
 import { useWatchFormChange } from '../use-watch-change';
 
 function BattleTrainingForm() {
-  const values = useValues();
+  const values = withBattleTrainingTopNDefault(useValues());
 
   const FormSchema = useMemo(
     () => z.object(BattleTrainingFormPartialSchema),
