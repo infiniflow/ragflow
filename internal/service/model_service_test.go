@@ -548,6 +548,92 @@ func seedModelProviderServiceScope(t *testing.T, db *gorm.DB) {
 	}
 }
 
+func TestModelDeletionProtectsKnowledgebases(t *testing.T) {
+	for _, route := range []string{"provider", "instances", "models"} {
+		t.Run(route, func(t *testing.T) {
+			db := setupModelProviderServiceTestDB(t)
+			useModelProviderServiceTestDB(t, db)
+			seedModelProviderServiceScope(t, db)
+			if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := permission.WithIdentity(context.Background(), "user-1", "user-1")
+			modelID := "embedding-1"
+			deleted := string(entity.StatusInvalid)
+			for _, row := range []any{
+				&entity.TenantModel{ID: modelID, ProviderID: "provider-1", InstanceID: "instance-1", ModelName: "embed", ModelType: int(entity.ModelTypeEmbedding)},
+				&entity.Knowledgebase{ID: "kb-a", TenantID: "user-1", CreatedBy: "user-1", Name: "Manuals", EmbdID: modelID},
+				&entity.Knowledgebase{ID: "kb-b", TenantID: "user-1", CreatedBy: "user-1", Name: "Guides", TenantEmbdID: &modelID},
+				&entity.Knowledgebase{ID: "kb-c", TenantID: "user-1", Name: "Deleted", EmbdID: modelID, Status: &deleted},
+				&entity.Knowledgebase{ID: "kb-d", TenantID: "other", Name: "Other tenant", EmbdID: modelID},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := NewModelProviderService()
+			remove := func() (common.ErrorCode, error) {
+				switch route {
+				case "provider":
+					return svc.DeleteModelProvider(ctx, "provider-1")
+				case "instances":
+					return svc.DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+				default:
+					return svc.DropInstanceModels(ctx, "provider-1", "instance-1", []string{"gpt-test", "embed"})
+				}
+			}
+			code, err := remove()
+			if code != common.CodeDataError || err == nil || !strings.Contains(err.Error(), "Manuals, Guides") {
+				t.Fatalf("expected both affected datasets, got %v, %v", code, err)
+			}
+			assertModelDeletionIntact(t, db, 2)
+			if err := db.Model(&entity.Knowledgebase{}).Where("id IN ?", []string{"kb-a", "kb-b"}).
+				Updates(map[string]any{"embd_id": "replacement", "tenant_embd_id": "replacement"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if code, err := remove(); err != nil || code != common.CodeSuccess {
+				t.Fatalf("delete after reassignment: %v, %v", code, err)
+			}
+			var active int64
+			if err := db.Model(&entity.TenantModel{}).Where("status = ?", "active").Count(&active).Error; err != nil || active != 0 {
+				t.Fatalf("active models after deletion = %d, err = %v", active, err)
+			}
+		})
+	}
+}
+
+func TestModelDeletionRollsBackProviderFailure(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	if err := db.AutoMigrate(&entity.Knowledgebase{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TRIGGER reject_delete BEFORE DELETE ON tenant_model_provider BEGIN SELECT RAISE(ABORT, 'blocked delete'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := permission.WithIdentity(context.Background(), "user-1", "user-1")
+	code, err := NewModelProviderService().DeleteModelProvider(ctx, "provider-1")
+	if code != common.CodeServerError || err == nil || !strings.Contains(err.Error(), "blocked delete") {
+		t.Fatalf("expected final delete to fail, got %v, %v", code, err)
+	}
+	assertModelDeletionIntact(t, db, 1)
+}
+
+func assertModelDeletionIntact(t *testing.T, db *gorm.DB, models int64) {
+	t.Helper()
+	for row, want := range map[any]int64{&entity.TenantModelProvider{}: 1, &entity.TenantModelInstance{}: 1, &entity.TenantModel{}: models} {
+		query := db.Model(row)
+		if _, ok := row.(*entity.TenantModel); ok {
+			query = query.Where("status = ?", "active")
+		}
+		var count int64
+		if err := query.Count(&count).Error; err != nil || count != want {
+			t.Fatalf("%T count = %d, want %d, err = %v", row, count, want, err)
+		}
+	}
+}
+
 func TestBedrockAPIKeyInstancePersistsDiscoveredModelsWithoutRuntimeVerification(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)
