@@ -438,7 +438,9 @@ var (
 	reEnglishFigureCaptionPrefix = regexp.MustCompile(`(?i)^(?:Fig\.?\s*|Figure\s+)\d+`)
 )
 
-const continuationPhrase = `(?:continued(?:\s+on\s+next\s+page)?|cont(?:['’]?d|\.)?|续表|续|接上页)`
+const nextPageQualifier = `on\s+next\s+page`
+const fromPreviousPageChinese = "接上页"
+const continuationPhrase = `(?:continued(?:\s+` + nextPageQualifier + `)?|cont(?:['’]?d|\.)?|续表|续|` + fromPreviousPageChinese + `)`
 const parenthesizedContinuation = `[(（]\s*` + continuationPhrase + `\s*[)）]`
 
 // reCaptionContinuation matches a parenthesized marker after a table number.
