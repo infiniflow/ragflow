@@ -220,9 +220,8 @@ func restoredParseMarkerExpression(db *gorm.DB) string {
 	return restoredParseMarkerExists
 }
 
-// runStatusExpression is the status a row showed before restores were
-// distinguishable: the latest ingestion task's status, or the legacy run column
-// for a database written before the task table existed.
+// A running or queued parse without an ingestion task cannot resume.
+// Report it as failed so the user can start a new parse.
 func runStatusExpression(db *gorm.DB) string {
 	const taskStatus = "COALESCE(NULLIF(ingestion_task.status, ''), 'UNSTART')"
 	if !db.Migrator().HasColumn(&entity.Document{}, "run") {
@@ -231,11 +230,9 @@ func runStatusExpression(db *gorm.DB) string {
 
 	return `CASE
 		WHEN ingestion_task.id IS NOT NULL THEN ` + taskStatus + `
-		WHEN document.run = '1' THEN 'RUNNING'
 		WHEN document.run = '2' THEN 'STOPPED'
 		WHEN document.run = '3' THEN 'COMPLETED'
-		WHEN document.run = '4' THEN 'FAILED'
-		WHEN document.run = '5' THEN 'SCHEDULED'
+		WHEN document.run IN ('1', '4', '5') THEN 'FAILED'
 		ELSE 'UNSTART'
 	END`
 }
