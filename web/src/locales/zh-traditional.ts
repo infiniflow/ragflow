@@ -633,6 +633,486 @@ export default {
       metadataFieldsTip: '選擇要與每個區塊一起顯示的中繼資料欄位',
     },
     setting: {
+      modelTypes: {
+        chat: '聊天',
+        embedding: '嵌入',
+        rerank: 'Rerank',
+        sequence2text: 'ASR',
+        tts: 'TTS',
+        image2text: 'VLM',
+        ocr: 'OCR',
+        speech2text: 'ASR',
+        decision: '決策',
+        scoring: '評分',
+      },
+      somark: {
+        formatOptions: {
+          url: 'URL',
+          base64: 'Base64',
+          none: '無',
+          latex: 'LaTeX',
+          mathml: 'MathML',
+          ascii: 'ASCII',
+          html: 'HTML',
+          markdown: 'Markdown',
+          image: '圖片',
+        },
+        modelNameMessage: '請輸入模型名稱',
+        baseUrl: '基礎 URL',
+        baseUrlMessage: '請輸入基礎 URL',
+        baseUrlPlaceholder:
+          '使用 SoMark API 時，中國大陸請使用 https://somark.cn/api/v1；中國大陸以外地區（包括台灣、香港、澳門及海外）請使用 https://somark.ai/api/v1。自行架設時，請使用您部署的基礎 URL',
+        apiKey: 'API 金鑰',
+        apiKeyPlaceholder: '使用 SoMark API 時必填；自行架設時請留空',
+        verifyPassed: '已驗證',
+        verifyFailed: '驗證失敗',
+        sectionElementFormats: '元素格式',
+        imageFormat: '圖片格式',
+        formulaFormat: '公式格式',
+        tableFormat: '表格格式',
+        csFormat: '化學結構式格式',
+        sectionFeatureConfig: '功能設定',
+        enableInlineImage: '啟用內文圖片',
+        enableTableImage: '啟用表格內圖片',
+        enableImageUnderstanding: '啟用圖片理解',
+        enableTitleLevelRecognition: '啟用標題層級辨識',
+        enableTextCrossPage: '啟用文字跨頁合併',
+        enableTableCrossPage: '啟用表格跨頁合併',
+        keepHeaderFooter: '保留頁首頁尾',
+      },
+      mineru: {
+        backendOptions: {
+          pipeline: '標準 Pipeline 處理',
+          vlmTransformers: '使用 Transformers 的視覺語言模型',
+          vlmVllmEngine: '使用 vLLM 引擎的視覺語言模型',
+          vlmHttpClient: '透過 HTTP 用戶端連線的視覺語言模型',
+          vlmMlxEngine: '使用 MLX 引擎的視覺語言模型',
+          vlmVllmAsyncEngine: '使用 vLLM 非同步引擎的視覺語言模型（實驗性）',
+          vlmLmdeployEngine: '使用 LMDeploy 引擎的視覺語言模型（實驗性）',
+        },
+        modelNameRequired: '模型名稱為必填欄位',
+        apiServerRequired: 'MinerU API 伺服器設定為必填欄位',
+        serverUrlBackendLimit:
+          'MinerU 伺服器 URL 僅適用於 vlm-http-client 和 hybrid-http-client 後端',
+        apiserver: 'MinerU API 伺服器設定',
+        outputDir: 'MinerU 輸出目錄路徑',
+        backend: 'MinerU 處理後端類型',
+        serverUrl: 'MinerU 伺服器 URL 位址',
+        deleteOutput: '處理完成後刪除輸出檔案',
+        selectBackend: '選擇處理後端',
+      },
+      chatChannelDesc: {
+        clickclack: '連接 ClickClack 機器人',
+        discord: '連接 Discord 機器人',
+        dingtalk: '連接釘釘機器人',
+        feishu: '連接飛書 / Lark 機器人',
+        googlechat: '連接 Google Chat 機器人',
+        irc: '連線到 IRC 伺服器',
+        line: '連接 LINE 訊息機器人',
+        matrix: '連接 Matrix 機器人',
+        mattermost: '連接 Mattermost 機器人',
+        msteams: '連接 Microsoft Teams 機器人',
+        nextcloud_talk: '連接 Nextcloud Talk 機器人',
+        nostr: '連接 Nostr 機器人',
+        qqbot: '連接 QQ 機器人',
+        slack: '連接 Slack 機器人',
+        synology_chat: '連接 Synology Chat 機器人',
+        telegram: '連接 Telegram 機器人',
+        tlon: '連接 Tlon (Urbit) 機器人',
+        twitch: '連接 Twitch 聊天機器人',
+        wecom: '連接企業微信機器人',
+        whatsapp: '連接 WhatsApp 機器人（QR Code 配對）',
+        yuanbao: '連接騰訊元寶機器人',
+        zalo: '連接 Zalo 機器人',
+        zalouser: '連接個人 Zalo 帳戶',
+      },
+      dataSourceCategories: {
+        knowledgeAndLearning: '知識與學習',
+        fileStorage: '檔案儲存',
+        objectStorage: '物件儲存',
+        messagingAndEmail: '訊息與電子郵件',
+        developmentAndProjectManagement: '開發與專案管理',
+        businessApplications: '商業應用程式',
+        databasesAndApis: '資料庫與 API',
+        webAndSocial: '網頁與社群',
+        other: '其他',
+      },
+      jiraEmailTip: '與 Jira 帳戶／API 權杖相關聯的電子郵件。',
+      jiraTokenTip:
+        '在 https://id.atlassian.com/manage-profile/security/api-tokens 產生的 API 權杖。',
+      jiraPasswordTip: '選填：Jira Server/Data Center 環境使用的密碼。',
+      mysqlDescription: '連接 MySQL 資料庫，透過 SQL 查詢同步資料表中的資料。',
+      mysqlQueryTip:
+        '用來從資料庫擷取資料的 SQL 查詢（例如 SELECT * FROM products WHERE status = "active"）。',
+      mysqlContentColumnsTip:
+        '以逗號分隔的欄名稱，這些欄的值會合併為文件內容並進行向量化。',
+      mysqlMetadataColumnsTip:
+        '以逗號分隔的欄名稱，會儲存為文件中繼資料（不進行向量化，但可搜尋）。',
+      mysqlIdColumnTip: '作為唯一文件 ID 的欄。若未指定，將使用內容的雜湊值。',
+      mysqlTimestampColumnTip:
+        '用於增量同步的日期時間／時間戳記欄。只會擷取上次同步後有修改的資料列。',
+      mysqlFileExtensionTip:
+        '從此來源同步之文件所使用的副檔名（預設：.txt）。由於每一列會儲存為一個檔案，設為 .html 或 .md 時，請只選擇內容純為 HTML 或 Markdown 的內容欄。',
+      postgresqlDescription:
+        '連接 PostgreSQL 資料庫，透過 SQL 查詢同步資料表中的資料。',
+      postgresqlQueryTip:
+        "用來從資料庫擷取資料的 SQL 查詢（例如 SELECT * FROM products WHERE status = 'active'）。",
+      postgresqlContentColumnsTip:
+        '以逗號分隔的欄名稱，這些欄的值會合併為文件內容並進行向量化。',
+      postgresqlMetadataColumnsTip:
+        '以逗號分隔的欄名稱，會儲存為文件中繼資料（不進行向量化，但可搜尋）。',
+      postgresqlIdColumnTip:
+        '作為唯一文件 ID 的欄。若未指定，將使用內容的雜湊值。',
+      postgresqlTimestampColumnTip:
+        '用於增量同步的日期時間／時間戳記欄。只會擷取上次同步後有修改的資料列。',
+      postgresqlFileExtensionTip:
+        '從此來源同步之文件所使用的副檔名（預設：.txt）。由於每一列會儲存為一個檔案，設為 .html 或 .md 時，請只選擇內容純為 HTML 或 Markdown 的內容欄。',
+      bigqueryDescription:
+        '連接 Google BigQuery，從資料表或自訂 GoogleSQL 查詢同步資料列。',
+      bigqueryProjectIdTip: '擁有查詢工作的 GCP 專案（例如 my-gcp-project）。',
+      bigqueryLocationTip:
+        '用戶端與查詢工作的預設位置，例如 US 或 EU。留空則由 BigQuery 自動推斷。',
+      bigqueryServiceAccountJsonTip:
+        '具有 BigQuery 存取權的服務帳戶金鑰 JSON。請貼上完整的金鑰檔案內容。',
+      bigqueryDatasetIdTip:
+        '資料表模式使用的資料集 ID。未提供 SQL 查詢時，必須與資料表 ID 一併填寫。',
+      bigqueryTableIdTip:
+        '資料表模式使用的資料表 ID。未提供 SQL 查詢時，必須與資料集 ID 一併填寫。',
+      bigqueryQueryTip:
+        '自訂 GoogleSQL 查詢，優先於資料集 ID 與資料表 ID。僅支援標準 SQL。',
+      bigqueryContentColumnsTip:
+        '以逗號分隔的欄名稱，這些欄的值會合併為文件內容並進行向量化。',
+      bigqueryMetadataColumnsTip:
+        '以逗號分隔的欄名稱，會儲存為文件中繼資料（不進行向量化，但可搜尋）。',
+      bigqueryIdColumnTip:
+        '作為唯一文件 ID 的欄。若未指定，將使用內容的雜湊值。',
+      bigqueryTimestampColumnTip:
+        '用於增量同步的時間戳記、日期時間、日期或數值欄。只會擷取比上次同步更新的資料列。',
+      bigqueryMaximumBytesBilledTip:
+        '套用於每個查詢工作的硬性費用上限，單位為位元組。預設為 1 GiB。',
+      bigqueryJobTimeoutMsTip: '選填：每個查詢工作的逾時時間，單位為毫秒。',
+      rest_apiDescription:
+        '透過彈性、以設定驅動的連接器，將任何 REST API 端點連接為資料來源。',
+      xquikDescription: '使用 Xquik 搜尋 X 貼文，並將符合的貼文同步到知識庫。',
+      xquikApiKeyTip: '請建立 Xquik API 金鑰，並只將它存放在這個密碼欄位中。',
+      xquikQueryTip:
+        '可使用關鍵字、主題標籤，或 from:username 這類 X 搜尋運算子。',
+      xquikPageSizeTip:
+        '每個 API 頁面請求的貼文數上限。每則傳回的貼文會消耗 1 點 Xquik 點數。',
+      xquikMaxPagesTip: '每次同步達到此頁數後即停止，以限制 API 用量。',
+      xquikPageSizeValidation: '「每頁貼文數」必須介於 1 到 10000 之間。',
+      xquikMaxPagesValidation: '「最大頁數」必須介於 1 到 1000 之間。',
+      onedriveDescription:
+        '連接 OneDrive 或 OneDrive for Business，透過 Microsoft Graph delta 查詢為檔案和資料夾建立索引。',
+      onedriveTenantIdTip:
+        'Microsoft 365 組織的 Azure Active Directory 租用戶 ID（目錄 ID）。',
+      onedriveClientIdTip:
+        '具有 Files.Read.All 權限之 Azure AD 應用程式註冊的應用程式（用戶端）ID。',
+      onedriveClientSecretTip: '在 Azure AD 應用程式註冊中產生的用戶端密碼值。',
+      onedriveFolderPathTip:
+        '選填：用來限制索引範圍的子資料夾路徑（例如 /Documents/Reports）。留空則索引整個雲端硬碟。',
+      outlookDescription:
+        '連接 Outlook / Microsoft 365 信箱，透過 Microsoft Graph delta 查詢為郵件建立索引。',
+      outlookTenantIdTip:
+        'Microsoft 365 組織的 Azure Active Directory 租用戶 ID（目錄 ID）。',
+      outlookClientIdTip:
+        '具有 Mail.Read 權限之 Azure AD 應用程式註冊的應用程式（用戶端）ID。',
+      outlookClientSecretTip: '在 Azure AD 應用程式註冊中產生的用戶端密碼值。',
+      outlookFolderTip:
+        '要同步的郵件資料夾（例如 inbox、sentitems、archive）。預設為 inbox。',
+      outlookUserIdsTip:
+        '要同步之信箱的 UPN 或物件 ID，以逗號分隔。留空則同步租用戶中的所有信箱（需要 User.Read.All）。',
+      salesforceDescription:
+        '連接 Salesforce 組織，透過 SOQL 增量同步並為 CRM 記錄建立索引（客戶、聯絡人、商機、案例、知識文章）。',
+      salesforceInstanceUrlTip:
+        'Salesforce 組織的 URL，例如 https://your-domain.my.salesforce.com（結尾不要加斜線）。',
+      salesforceClientIdTip:
+        '已啟用 Client Credentials Flow 並具有 api 範圍之 Connected App 的 Consumer Key。',
+      salesforceClientSecretTip:
+        '用於用戶端憑證驗證之 Connected App 的 Consumer Secret。',
+      salesforceObjectsTip:
+        '要建立索引的 SObject API 名稱，以逗號分隔。預設為 Account、Contact、Opportunity、Case、Knowledge__kav。',
+      salesforceApiVersionTip:
+        'Salesforce REST API 版本（例如 v59.0）。請使用您的組織支援的版本。',
+      azure_blobDescription:
+        '將 Azure Blob Storage 容器中的 blob 索引到知識庫。支援帳戶金鑰、連接字串和 SAS 權杖驗證。未變更的 blob 會透過 ETag 指紋略過。',
+      azureBlobAuthModeTip:
+        '選擇驗證方式。帳戶金鑰和連接字串需要 container_name；SAS 權杖需要 container_url + sas_token。',
+      azureBlobAccountNameTip:
+        'Azure 儲存體帳戶名稱（例如 mystorageaccount）。使用帳戶金鑰驗證時必填。',
+      azureBlobAccountKeyTip:
+        '儲存體帳戶存取金鑰（Base64 編碼）。使用帳戶金鑰驗證時必填。',
+      azureBlobConnectionStringTip:
+        '完整的 Azure 儲存體連接字串（DefaultEndpointsProtocol=https;AccountName=...;...）。使用連接字串驗證時必填。',
+      azureBlobContainerUrlTip:
+        '容器的完整 HTTPS URL（例如 https://account.blob.core.windows.net/container）。使用 SAS 權杖驗證時必填。',
+      azureBlobSasTokenTip:
+        'SAS 查詢字串（不含開頭的「?」）。使用 SAS 權杖驗證時必填。',
+      azureBlobContainerNameTip:
+        '要建立索引的容器名稱。使用帳戶金鑰和連接字串驗證時必填。',
+      azureBlobPrefixTip:
+        '選填：blob 名稱前置詞，用來將索引範圍限制在某個虛擬資料夾（例如 documents/reports/）。留空則索引整個容器。',
+      restApiQueryParamsTip:
+        '以 key=value 組成的配對（每行一組），會作為 URL 查詢參數送出。請使用此欄位，而不要將參數直接寫在 URL 中。',
+      restApiHeadersTip:
+        '選填：JSON 物件，包含每次請求都要額外送出的 HTTP 標頭。',
+      restApiItemsPathTip:
+        '回應中項目陣列的欄位名稱或 JSONPath。留空則自動偵測（會嘗試 "items"、"results"、"data" 等）。',
+      restApiIdFieldTip:
+        '每個項目中用來建立穩定文件 ID 的欄位路徑。留空則根據內容雜湊值自動產生。',
+      restApiContentFieldsTip: '要串接為文件內容的項目欄位，以逗號分隔。',
+      restApiMetadataFieldsTip: '要儲存為中繼資料的項目欄位，以逗號分隔。',
+      restApiNextCursorPathTip:
+        'JSONPath 運算式，用來從 API 回應中取得下一頁的游標。',
+      restApiPollTimestampFieldTip:
+        '每個項目中代表最後更新時間的欄位路徑，用於增量同步。',
+      restApiRequestBodyTip:
+        '選填：POST 請求要送出的 JSON 本文，會與查詢參數及分頁一起使用。',
+      restApiRequestDelayTip:
+        '連續頁面請求之間的延遲秒數，有助於避免觸發 API 的速率限制。設為 0 則停用。',
+      restApiValidationApiKeyRequired:
+        '驗證類型為「API 金鑰（標頭）」時，API 金鑰為必填欄位。',
+      restApiValidationApiKeyHeaderNameRequired:
+        '驗證類型為「API 金鑰（標頭）」時，API 金鑰標頭名稱為必填欄位。',
+      restApiValidationBearerTokenRequired:
+        '驗證類型為「Bearer 權杖」時，Bearer 權杖為必填欄位。',
+      restApiValidationBasicUsernameRequired:
+        '驗證類型為「Basic 驗證」時，使用者名稱為必填欄位。',
+      restApiValidationBasicPasswordRequired:
+        '驗證類型為「Basic 驗證」時，密碼為必填欄位。',
+      restApiValidationTokenUrlRequired:
+        '驗證類型為「OAuth 2.0 用戶端憑證」時，權杖 URL 為必填欄位。',
+      restApiValidationClientIdRequired:
+        '驗證類型為「OAuth 2.0 用戶端憑證」時，用戶端 ID 為必填欄位。',
+      restApiValidationClientSecretRequired:
+        '驗證類型為「OAuth 2.0 用戶端憑證」時，用戶端密碼為必填欄位。',
+      restApiTokenUrlTip:
+        'OAuth 2.0 權杖端點。RAGFlow 會在此用用戶端 ID 和密碼換取存取權杖，並在權杖到期前重新請求。權杖 URL 和基礎 URL 都必須使用 HTTPS。',
+      restApiScopeTip: '選填：請求存取權杖時要求的範圍，以空格分隔。',
+      restApiTokenParamsTip:
+        '選填：額外的權杖請求參數，格式為 key=value，每行一個，例如 audience。',
+      restApiTestConnection: '測試連線',
+      restApiTestSuccess: 'REST API 連接器驗證成功。',
+      restApiTestFailed: 'REST API 連接器驗證失敗，請檢查您的設定與日誌。',
+      dataSourceTestConnection: '驗證',
+      dataSourceTestSuccess: '資料來源連線驗證成功。',
+      dataSourceTestFailed: '資料來源連線驗證失敗，請檢查您的設定與日誌。',
+      datasourceDescription: '管理您的資料來源與連線',
+      chatChannels: '聊天通道',
+      chatChannelsDescription: '管理您的聊天通道機器人與憑證',
+      channelEmptyTip: '尚未新增任何聊天通道。請從下方選擇一個來連接。',
+      availableChannels: '可用的通道',
+      availableChannelsDescription: '選擇要新增的聊天通道',
+      addChannelModalTitle: '新增 {{name}} 機器人',
+      editChannelModalTitle: '編輯 {{name}} 機器人',
+      deleteChannelModalTitle: '刪除聊天通道',
+      deleteChannelModalContent:
+        '確定要刪除這個聊天通道機器人嗎？此操作無法復原。',
+      connectDialog: '連結助理或 Agent',
+      connectDialogTitle: '將 {{name}} 連結到助理或 Agent',
+      selectDialog: '選擇助理或 Agent',
+      connectDialogTip:
+        '此通道收到的訊息將由連結的助理或 Agent 回覆。清除選擇即可中斷連結。',
+      notConnected: '未連結助理或 Agent',
+      chatChannelAssistant: '聊天助理',
+      chatChannelAgent: 'Agent',
+      chatChannelChatTab: '聊天',
+      save: '儲存',
+      search: '搜尋',
+      availableModels: '可用的模型',
+      recommended: '推薦',
+      settings: '設定',
+      account: '帳戶',
+      profilePage: '個人資料',
+      preferences: '偏好設定',
+      displayLanguage: '顯示語言',
+      workingDirectory: '工作目錄',
+      workingDirectoryDescription:
+        'RAGFlow 存放資料庫、物件儲存與日誌的位置。儲存只會記錄您的選擇：需重新啟動應用程式才會使用。',
+      workingDirectoryNoMigration:
+        '現有資料不會移動。新目錄會從空白開始，舊目錄則維持不變。',
+      workingDirectoryPick: '選擇…',
+      workingDirectorySave: '儲存',
+      workingDirectorySaved: '工作目錄已儲存',
+      workingDirectorySaveFailed: '無法儲存工作目錄',
+      workingDirectoryRestart: '已儲存。請重新啟動應用程式以使用新的工作目錄。',
+      editName: '編輯名稱',
+      editTimeZone: '編輯時區',
+      editPassword: '編輯密碼',
+      systemModelDescription: '請在開始之前完成這些設定',
+      dataSources: '資料來源',
+      usernameMaxLength: '名稱最多 {{max}} 個字元。',
+      usernameInvalidCharacters: "名稱只能包含字母、數字、空格及 . _ ' -",
+      apiKeyPlaceholder: '請輸入 API 金鑰',
+      credentialClearToRemove: '清除此欄位即可移除已儲存的憑證',
+      aimlapiGetKey: '取得 API 金鑰',
+      openaiBaseUrlPlaceholder: 'https://api.openai.com/v1',
+      anthropicBaseUrlPlaceholder: 'https://api.anthropic.com/v1',
+      siliconflowBaseUrlPlaceholder: 'https://api.siliconflow.cn/v1',
+      groupId: 'Group ID',
+      providerOrder: '供應商順序',
+      paddleocrApiUrl: 'PaddleOCR API URL',
+      paddleocrApiUrlMessage: '請輸入 PaddleOCR API URL！',
+      paddleocrApiUrlPlaceholder:
+        '例如：https://paddleocr-server.com/layout-parsing',
+      paddleocrAccessToken: 'AI Studio 存取權杖',
+      paddleocrAccessTokenMessage: 'PaddleOCR API 的存取權杖',
+      paddleocrAccessTokenPlaceholder: '您的 AI Studio 權杖',
+      paddleocrAlgorithm: 'PaddleOCR 演算法',
+      paddleocrAlgorithmMessage: '請選擇 PaddleOCR 演算法',
+      paddleocrSelectAlgorithm: '選擇演算法',
+      mineruApiserver: 'MinerU API 伺服器',
+      mineruApiserverMessage: '請輸入 MinerU API 伺服器 URL！',
+      mineruApiserverPlaceholder: '例如：http://host.docker.internal:9987',
+      unlimitedOcrServerUrl: 'Unlimited-OCR-2 伺服器 URL',
+      unlimitedOcrServerUrlMessage: '請輸入 Unlimited-OCR-2 伺服器 URL！',
+      unlimitedOcrServerUrlPlaceholder: '例如：http://127.0.0.1:18000',
+      mineruApiToken: 'MinerU API 權杖',
+      mineruApiTokenPlaceholder: '在 mineru.net API 管理頁面取得的權杖',
+      mineruApiTokenTip:
+        '設定後，RAGFlow 會使用官方的精準解析 API（/api/v4，包含 vlm）。留空則使用免登入的 Agent API。自行架設的 MinerU 伺服器不需要填寫。',
+      mineruOutputDir: 'MinerU 輸出目錄',
+      mineruOutputDirMessage: '請輸入 MinerU 輸出目錄！',
+      mineruOutputDirPlaceholder: '/tmp/mineru',
+      mineruBackend: 'MinerU 後端',
+      mineruBackendMessage: '請選擇 MinerU 後端！',
+      mineruSelectBackend: '選擇處理後端',
+      mineruServerUrl: 'MinerU 伺服器 URL',
+      mineruServerUrlMessage: '請輸入 MinerU 伺服器 URL！',
+      mineruServerUrlPlaceholder: '例如：http://your-vllm-server:30000',
+      mineruDeleteOutput: '刪除輸出檔案',
+      mineruDeleteOutputMessage: '「刪除輸出檔案」的值無效',
+      opendataloaderApiserver: 'OpenDataLoader API 伺服器',
+      opendataloaderApiserverMessage: '請輸入 OpenDataLoader API 伺服器！',
+      opendataloaderApiserverPlaceholder:
+        'http://your-opendataloader-service:9383',
+      default: '預設',
+      empty: '沒有資料',
+      docLink: '文件連結',
+      addInstance: '新增實例',
+      addInstanceText: '新增實例',
+      noInstancesConfigured: '尚未設定任何實例。',
+      editInstanceName: '編輯實例名稱',
+      models: '模型',
+      decisionModel: '決策模型',
+      decisionModelTip:
+        '用來判斷檢索到的段落是否值得提供給 LLM 的模型。不設定則不篩選檢索到的文字。',
+      scoringModel: '評分',
+      scoringModelTip:
+        'Scored Switch 的預設模型。只有以評分類型新增的模型會顯示在這裡。',
+      ocrModel: 'OCR',
+      ocrModelTip:
+        '預設的 OCR 模型。如果下拉選單中找不到模型，請前往「模型供應商」頁面，確認您的模型供應商是否支援該模型。',
+      editLlmTitle: '編輯 {{name}} 模型',
+      editModel: '編輯模型',
+      instanceName: '實例名稱',
+      instanceNameMessage: '請輸入實例名稱！',
+      instanceNameTip: '用來在同一個供應商下識別此供應商實例的唯一名稱。',
+      instanceNamePlaceholder: '請輸入實例名稱',
+      instanceNameExists: '實例名稱已存在',
+      deleteInstance: '刪除實例',
+      mwsApiUrl: 'API URL',
+      mwsApiUrlMessage: '請輸入 MWS 專案 API URL',
+      mwsApiUrlPlaceholder: 'https://gpt.mwsapis.ru/projects/<project>',
+      mwsToken: '權杖',
+      mwsTokenMessage: '請輸入 MWS 權杖',
+      mwsTokenPlaceholder: 'MWS 服務帳戶 API 金鑰',
+      'us-east-2': '美國東部 (俄亥俄州)',
+      'us-west-1': '美國西部 (加州北部)',
+      'af-south-1': '非洲 (開普敦)',
+      'ap-east-1': '亞太地區 (香港)',
+      'ap-south-2': '亞太地區 (海德拉巴)',
+      'ap-southeast-3': '亞太地區 (雅加達)',
+      'ap-southeast-5': '亞太地區 (馬來西亞)',
+      'ap-southeast-4': '亞太地區 (墨爾本)',
+      'ap-south-1': '亞太地區 (孟買)',
+      'ap-northeast-3': '亞太地區 (大阪)',
+      'ap-northeast-2': '亞太地區 (首爾)',
+      'ap-east-2': '亞太地區 (台北)',
+      'ap-southeast-7': '亞太地區 (泰國)',
+      'ca-central-1': '加拿大 (中部)',
+      'ca-west-1': '加拿大西部 (卡加利)',
+      'eu-west-1': '歐洲 (愛爾蘭)',
+      'eu-west-2': '歐洲 (倫敦)',
+      'eu-south-1': '歐洲 (米蘭)',
+      'eu-west-3': '歐洲 (巴黎)',
+      'eu-south-2': '歐洲 (西班牙)',
+      'eu-north-1': '歐洲 (斯德哥爾摩)',
+      'eu-central-2': '歐洲 (蘇黎世)',
+      'il-central-1': '以色列 (特拉維夫)',
+      'mx-central-1': '墨西哥 (中部)',
+      'me-south-1': '中東 (巴林)',
+      'me-central-1': '中東 (阿拉伯聯合大公國)',
+      'sa-east-1': '南美洲 (聖保羅)',
+      'us-gov-east-1': 'AWS GovCloud (US-East)',
+      FishAudioAKMessage: '請輸入您的 API 金鑰',
+      FishAudioRefIDMessage: '請輸入 Reference ID（留空則使用預設模型）。',
+      apiVersion: 'API 版本',
+      apiVersionMessage: '請輸入 API 版本',
+      scalewayBaseUrlPlaceholder: 'https://api.scaleway.ai/<project_id>/v1',
+      scalewayBaseUrlTip:
+        '請將 <project_id> 換成您的 Scaleway 專案 ID，或輸入專屬部署的 URL。',
+      inviteTip: '只能邀請已註冊的使用者。請先註冊帳戶再傳送邀請。',
+      mcp: 'MCP',
+      showToc: '顯示目錄',
+      hideToc: '隱藏目錄',
+      listModels: '列出模型',
+      allModels: '所有模型',
+      listModelsSearchPlaceholder: '搜尋模型…',
+      listModelsEmpty: '沒有可用的模型',
+      listModelsLoading: '正在載入模型…',
+      selectModelBeforeVerify: '請至少選取一個模型再進行驗證。',
+      selectModelBeforeSave: '請先列出並選取至少一個模型，再儲存。',
+      addCustomModel: '新增自訂模型',
+      addCustomModelTitle: '新增自訂模型',
+      batchAddModels: '新增所有模型',
+      batchRemoveModels: '移除所有模型',
+      batchVerifyModels: '驗證所有模型',
+      moreActions: '更多操作',
+      editCustomModelTitle: '編輯模型',
+      modelMaxTokens: '最大上下文長度',
+      modelFeatures: '模型功能',
+      modelFeatureToolCall: '工具呼叫',
+      modelFeatureImageSupport: '支援圖片',
+      modelFeatureImageSupportTip:
+        '只有開啟此項時，Scored Switch 才會接受圖片。',
+      modelFeatureBoxSupport: '在圖片中定位',
+      modelFeatureBoxSupportTip:
+        '只有開啟此項時，Scored Switch 才能詢問某個東西在圖片中的位置。',
+      modelFeatureYesNo: '是非題',
+      modelFeatureYesNoTip:
+        '只有開啟此項時，Scored Switch 才能提出是非題並讀取其機率。',
+      modelFeatureLevels: '有序等級',
+      modelFeatureLevelsTip:
+        '只有開啟此項時，Scored Switch 才能依有序等級為案例評分。',
+      modelFeatureFields: '欄位擷取',
+      modelFeatureFieldsTip:
+        '只有開啟此項時，Scored Switch 才能改為傳送具型別的欄位，而不是選擇分支。',
+      modelFeatureFieldText: '文字欄位',
+      modelFeatureFieldTextTip: '擷取一段文字。值可以是 null。',
+      modelFeatureFieldDate: '日期欄位',
+      modelFeatureFieldDateTip: '擷取或計算日期。',
+      modelFeatureFieldTime: '時間欄位',
+      modelFeatureFieldTimeTip: '擷取一天中的時間。',
+      modelFeatureFieldDateTime: '日期時間欄位',
+      modelFeatureFieldDateTimeTip: '擷取包含時間的日期。',
+      modelFeatureFieldDuration: '時長欄位',
+      modelFeatureFieldDurationTip: '擷取一段時間長度。',
+      modelFeatureFieldNumber: '數字欄位',
+      modelFeatureFieldNumberTip: '擷取或計算數字。',
+      modelFeatureFieldList: '清單欄位',
+      modelFeatureFieldListTip: '擷取由文字、數字或日期組成的清單。',
+      modelFeatureFieldEstimate: '估計值欄位',
+      modelFeatureFieldEstimateTip:
+        '傳回一個值，並附上中間值及由低到高的區間。',
+      modelFeatureFieldForecast: '預測欄位',
+      modelFeatureFieldForecastTip: '為未來的每一步各傳回一個估計值。',
+      modelFeatureFunctionCall: '函式呼叫',
+      modelNameRequired: '模型名稱為必填欄位',
+      modelNameDuplicate: '模型名稱已存在',
+      modelTypeRequired: '請至少選擇一種模型類型',
+      modelMaxTokensMessage: '最大 token 數必須是數字',
+      modelMaxTokensMinMessage: '最大 token 數至少須為 0',
       profile: '概述',
       avatar: '头像',
       avatarTip: '這會在你的個人主頁展示',
