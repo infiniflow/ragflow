@@ -296,6 +296,30 @@ def _exchange_google_web_oauth_code(
     return flow
 
 
+_WEB_OAUTH_PRODUCT_NAMES = {
+    "google-drive": "Google Drive",
+    "drive": "Google Drive",
+    "gmail": "Gmail",
+}
+
+
+def _web_oauth_product_name(source: str) -> str:
+    """Return the product name shown in the OAuth popup title.
+
+    ``source`` is the route's ``type`` parameter, ``"google-drive"`` or
+    ``"gmail"``. ``str.capitalize()`` lower-cases the rest of the string, so
+    ``"google-drive".capitalize()`` is ``"Google-drive"`` and the popup read
+    ``Google-google-drive Authorization`` (issue #16871). Unknown sources fall
+    back to a title-cased form instead of a hyphenated one.
+    """
+    key = (source or "").strip().lower()
+    name = _WEB_OAUTH_PRODUCT_NAMES.get(key)
+    if name:
+        return name
+    words = [word for word in key.replace("_", "-").split("-") if word]
+    return " ".join(word.capitalize() for word in words) or "Google"
+
+
 async def _render_web_oauth_popup(flow_id: str, success: bool, message: str, source="drive"):
     status = "success" if success else "error"
     auto_close = "window.close();" if success else ""
@@ -313,7 +337,7 @@ async def _render_web_oauth_popup(flow_id: str, success: bool, message: str, sou
     )
     # TODO(google-oauth): title/heading/message may need to reflect drive/gmail based on cached type
     html = WEB_OAUTH_POPUP_TEMPLATE.format(
-        title=f"Google {source.capitalize()} Authorization",
+        title=f"{_web_oauth_product_name(source)} Authorization",
         heading="Authorization complete" if success else "Authorization failed",
         message=escaped_message,
         payload_json=payload_json,
