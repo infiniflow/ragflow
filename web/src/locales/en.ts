@@ -4442,7 +4442,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       battleTrainingOperationLive: 'Live matches',
       battleTrainingBotName: 'Bot name',
       battleTrainingBotNameTip:
-        'Required for the bot operation; ignored otherwise.',
+        'Required for Bot profile; optional filter for Recent matches; ignored for Ladder and Live.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
