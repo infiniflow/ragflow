@@ -67,12 +67,15 @@ func TestWriteXLSX_ParsesTablesIntoSheets(t *testing.T) {
 	}
 }
 
-func TestWriteXLSX_PreservesEmptyColumns(t *testing.T) {
+func TestWriteXLSX_PreservesColumnPositions(t *testing.T) {
 	const content = `## Invoices
-| Invoice | | Amount |
+| Invoice \| ID | | Amount |
 |---|---|---|
 | INV-7 | | 125 |
-|| paid | 250`
+|| paid | 250
+| INV-9 | USB-A\|USB-C | 350 |
+| INV-10 | C:\parts\\| 50 |
+| INV-11 | End\|`
 
 	payload, err := WriteXLSX(content, XLSXOptions{})
 	if err != nil {
@@ -85,9 +88,12 @@ func TestWriteXLSX_PreservesEmptyColumns(t *testing.T) {
 	defer f.Close()
 
 	for cell, want := range map[string]string{
-		"A1": "Invoice", "B1": "", "C1": "Amount",
+		"A1": "Invoice | ID", "B1": "", "C1": "Amount",
 		"A2": "INV-7", "B2": "", "C2": "125",
 		"A3": "", "B3": "paid", "C3": "250",
+		"B4": "USB-A|USB-C", "C4": "350", "D4": "",
+		"B5": `C:\parts\\`, "C5": "50",
+		"B6": "End|",
 	} {
 		if got, err := f.GetCellValue("Invoices", cell); err != nil || got != want {
 			t.Errorf("Invoices!%s = %q (%v), want %q", cell, got, err, want)

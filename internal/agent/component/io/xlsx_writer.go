@@ -86,6 +86,29 @@ type xlsxTable struct {
 	rows      [][]any
 }
 
+// xlsxTableCells keeps empty columns and treats escaped pipes as cell text.
+func xlsxTableCells(line string) []string {
+	line = strings.TrimPrefix(line, "|")
+	var cells []string
+	start := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++ // Skip the escaped byte, including a second backslash.
+		case '|':
+			cells = append(cells, line[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(line) {
+		cells = append(cells, line[start:])
+	}
+	for i, cell := range cells {
+		cells[i] = strings.ReplaceAll(strings.TrimSpace(cell), `\|`, "|")
+	}
+	return cells
+}
+
 // parseMarkdownTables splits content into markdown tables. Title
 // candidates (lines starting with "table", markdown headings, or
 // containing ':') directly preceding a table name its sheet.
@@ -149,12 +172,7 @@ func parseMarkdownTables(content string) []xlsxTable {
 		var header []string
 		var rows [][]any
 		for i, line := range t.lines {
-			// Strip only the table borders. Empty cells still occupy a column.
-			line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
-			cells := strings.Split(line, "|")
-			for j := range cells {
-				cells[j] = strings.TrimSpace(cells[j])
-			}
+			cells := xlsxTableCells(line)
 			if i == 0 {
 				header = cells
 				continue
