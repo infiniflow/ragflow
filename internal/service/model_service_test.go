@@ -118,18 +118,17 @@ func TestValidateEmbeddingModel(t *testing.T) {
 			wantErr:            "embedding model is nil",
 		},
 		{
-			name:               "rejects zero dimension",
-			model:              &modelModule.Model{},
+			name:               "allows omitted dimension without catalog limits",
+			model:              &modelModule.Model{Name: "custom-embedding"},
 			requestedDimension: 0,
 			requestedBatchSize: 1,
-			wantErr:            "input dimension <= 0",
 		},
 		{
 			name:               "rejects negative dimension",
 			model:              &modelModule.Model{},
 			requestedDimension: -1,
 			requestedBatchSize: 1,
-			wantErr:            "input dimension <= 0",
+			wantErr:            "input dimension < 0",
 		},
 		{
 			name:               "rejects zero batch size",
@@ -146,18 +145,16 @@ func TestValidateEmbeddingModel(t *testing.T) {
 			wantErr:            "input batch size <= 0",
 		},
 		{
-			name:               "rejects missing max dimension",
-			model:              &modelModule.Model{MaxBatchSize: &maxBatchSize},
+			name:               "allows missing max dimension",
+			model:              &modelModule.Model{Name: "custom-embedding", MaxBatchSize: &maxBatchSize},
 			requestedDimension: 1024,
 			requestedBatchSize: 1,
-			wantErr:            "max dimension is nil",
 		},
 		{
-			name:               "rejects missing max batch size",
-			model:              &modelModule.Model{MaxDimension: &maxDimension},
+			name:               "allows missing max batch size",
+			model:              &modelModule.Model{Name: "custom-embedding", MaxDimension: &maxDimension},
 			requestedDimension: 1024,
 			requestedBatchSize: 1,
-			wantErr:            "max batch size is nil",
 		},
 		{
 			name:               "allows dimension listed in explicit options",
@@ -199,11 +196,10 @@ func TestValidateEmbeddingModel(t *testing.T) {
 			wantErr:            "max batch size",
 		},
 		{
-			name:               "rejects batch when model limit is unspecified",
+			name:               "allows batch when model limit is unspecified",
 			model:              &modelModule.Model{Name: "custom-embedding", MaxDimension: &maxDimension},
 			requestedDimension: 1024,
 			requestedBatchSize: 10000,
-			wantErr:            "max batch size is nil",
 		},
 	}
 
