@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package syncer
@@ -497,6 +497,15 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 		return syncerconnector.SyncCheckpointState{}, err
 	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
+		if state.ConfigRevision != taskContext.Connector.ConfigRevision {
+			if state.RestartCount >= r.config.MaxAnchorRestartCount {
+				return syncerconnector.SyncCheckpointState{}, fmt.Errorf("connector configuration changed beyond checkpoint restart limit")
+			}
+			state.ConfigRevision = taskContext.Connector.ConfigRevision
+			if err := r.resetCheckpointForRestart(ctx, taskContext.Task.ID, state); err != nil {
+				return syncerconnector.SyncCheckpointState{}, err
+			}
+		}
 		if state.Version == 0 {
 			state.Version = 1
 		}
@@ -507,13 +516,14 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 	}
 	// if checkpoint is not exist
 	initial := syncerconnector.SyncCheckpointState{
-		Version:       1,
-		TaskID:        taskContext.Task.ID,
-		ConnectorID:   taskContext.Connector.ID,
-		KBID:          taskContext.Knowledgebase.ID,
-		WindowStart:   windowStart,
-		WindowEnd:     windowEnd,
-		NextCommitSeq: 1,
+		Version:        1,
+		TaskID:         taskContext.Task.ID,
+		ConnectorID:    taskContext.Connector.ID,
+		ConfigRevision: taskContext.Connector.ConfigRevision,
+		KBID:           taskContext.Knowledgebase.ID,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
+		NextCommitSeq:  1,
 	}
 	if err = r.checkpoints.SaveSyncCheckpoint(ctx, taskContext.Task.ID, initial); err != nil {
 		return syncerconnector.SyncCheckpointState{}, err
@@ -692,7 +702,13 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		}
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file", message)
 	}()
-	resolved, err := r.idResolver.Resolve(ctx, taskContext.Knowledgebase.ID, taskContext.Connector.ID, sourceType, sourceDocument.SourceID)
+	identityPolicy := service.SyncIdentityPolicyFromContext(ctx)
+	var resolved service.ResolvedDocumentID
+	if identityPolicy != nil {
+		resolved, err = identityPolicy.Resolve(ctx, sourceDocument.SourceID)
+	} else {
+		resolved, err = r.idResolver.Resolve(ctx, taskContext.Knowledgebase.ID, taskContext.Connector.ID, sourceType, sourceDocument.SourceID)
+	}
 	if err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
@@ -706,7 +722,7 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 	if stored == "" {
 		stored = resolved.StoredFingerprint
 	}
-	if sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
+	if identityPolicy == nil && sourceDocument.Fingerprint != "" && stored == sourceDocument.Fingerprint && resolved.StoredLocator == sourceDocument.Locator &&
 		(resolved.StoredRevision == "" || resolved.StoredFingerprint == resolved.StoredRevision) {
 		// For a reference document the revision matches the source but the
 		// fingerprint column is the acknowledgement that file maintenance and
@@ -748,6 +764,7 @@ func (r *SyncRunner) processDocument(ctx context.Context, taskContext dao.SyncTa
 		NewID:          resolved.NewID,
 		SourceDocument: sourceDocument,
 		AutoParse:      taskContext.Connector2Kb.AutoParse != "0",
+		IdentityPolicy: identityPolicy,
 		ImportMode:     taskContext.Connector2Kb.ImportMode,
 	})
 }

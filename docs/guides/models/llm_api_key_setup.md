@@ -94,6 +94,8 @@ To add a custom model:
 
 Verify the models you plan to use with the instance's current credentials and endpoint.
 
+Verification can send actual model requests using the configured provider credentials, rather than just listing models. These requests may consume quota or incur charges; check your provider's pricing and use the search and type filters to limit batch verification to the models you need. A successful check does not guarantee every advertised capability: for example, the chat and VLM checks send a short text prompt, not an image or a tool call.
+
 1. Open **Integrations > Models**, select a provider, and open the instance you want to check.
 2. Complete the required connection fields, such as **API Key** and **Base URL**, and make sure the required models are in the instance's model list.
 3. To check one model, click the circular-arrow verification icon on its row. The button is identified as **Verify** followed by the model name.

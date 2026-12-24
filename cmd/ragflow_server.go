@@ -33,7 +33,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
-	"ragflow/internal/admin"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -45,7 +44,6 @@ import (
 	"ragflow/internal/server"
 	apipkg "ragflow/internal/server/api"
 	"ragflow/internal/server/bootstrap"
-	chatterpkg "ragflow/internal/server/chatter"
 	"ragflow/internal/server/config"
 	"ragflow/internal/server/deepdoc"
 	deepdocpkg "ragflow/internal/server/deepdoc"
@@ -60,7 +58,7 @@ import (
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
-	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -76,7 +74,6 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
 	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
 	desktop.RegisterSettingsFlag(app, args)
-	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
 	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
@@ -85,6 +82,7 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
+	modes = append(modes, editionServerModes()...)
 	modeFlags := make([]*bool, len(modes))
 	for i, mode := range modes {
 		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
@@ -472,7 +470,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		defer closeTokenizer()
 		bootstrap.SetIngestLog(serverName)
 		defer common.SyncIngestLog()
-		services = bootstrap.NewAgentServices()
+		services = bootstrap.NewAgentServices(globalConfig.GetMemoryConfig())
 	}
 	// Stop and join service work before closing any process-wide resource.
 	defer cancel()
@@ -480,7 +478,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeStandalone:
 		return standaloneRun(ctx, cancel, arguments, services)
 	case common.ServerTypeAdmin:
-		return admin.Run(ctx, serverType, serverName, arguments)
+		return runAdminServer(ctx, serverType, serverName, arguments)
 	case common.ServerTypeAPI:
 		return apipkg.Run(ctx, serverName, arguments, services)
 	case common.ServerTypeIngestion:
@@ -488,8 +486,11 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeFileSyncer:
 		return syncer.Run(ctx, serverType, serverName, cancel, arguments)
 	case common.ServerTypeChatter:
-		return chatterpkg.Run(ctx, serverType, arguments)
+		return runChatterServer(ctx, serverType, arguments)
 	default:
+		if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
+			return err
+		}
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
 }
@@ -497,14 +498,17 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	runCtx, failCause := context.WithCancelCause(ctx)
 	fail := func(err error) {
-		cancel()
+		// Record the cause before cancelling the parent: cancelling the parent
+		// first would propagate context.Canceled into runCtx and swallow the
+		// real startup error, making the sidecar exit 0 silently.
 		failCause(err)
+		cancel()
 	}
 	defer fail(nil)
 
 	var wg sync.WaitGroup
 
-	for _, mode := range []string{"admin", "api", "ingestor", "syncer", "chatter"} {
+	for _, mode := range standaloneModes() {
 		if runCtx.Err() != nil {
 			break
 		}
@@ -558,7 +562,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		var runErr error
 		switch mode {
 		case "admin":
-			runErr = admin.Run(ctx, common.ServerTypeStandalone, "standalone_admin", &serviceArgs)
+			runErr = runStandaloneAdmin(ctx, &serviceArgs)
 		case "api":
 			runErr = apipkg.Run(ctx, "standalone_api", &serviceArgs, services)
 		case "ingestor":
@@ -566,7 +570,7 @@ func startStandaloneService(ctx context.Context, fail func(error), cancel contex
 		case "syncer":
 			runErr = syncer.Run(ctx, common.ServerTypeStandalone, "standalone_syncer", cancel, &serviceArgs)
 		case "chatter":
-			runErr = chatterpkg.Run(ctx, common.ServerTypeStandalone, &serviceArgs)
+			runErr = runStandaloneChatter(ctx, &serviceArgs)
 		}
 		if runErr != nil {
 			if !(errors.Is(runErr, context.Canceled) && ctx.Err() != nil) {

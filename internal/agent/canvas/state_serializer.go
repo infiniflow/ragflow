@@ -15,8 +15,8 @@
 //
 
 // state_serializer.go implements eino's compose.Serializer interface for
-// CanvasState. See plan §2.6 — the eino Serializer signature is
-// Marshal(v any) / Unmarshal(data []byte, v any) with NO context.Context.
+// CanvasState. The eino Serializer signature is
+// Marshal(v any) / Unmarshal(data []byte, v any) with no context.Context.
 package canvas
 
 import (

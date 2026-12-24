@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -959,6 +975,80 @@ func TestSlackConnectorChannelListPagination(t *testing.T) {
 	}
 	if len(channels) != 2 || channels[0].ID != "C1" || channels[1].ID != "C2" {
 		t.Fatalf("channels = %+v", channels)
+	}
+}
+
+// TestSlackConnectorChannelListFallbackOnlyOnMissingScope verifies that the
+// public-only fallback is taken only when the token lacks the scope for private
+// channels. After any other failure of the combined listing, a public-only list
+// would drop every private channel from the prune snapshot, and the runner
+// deletes the indexed documents of the channels that are missing from it.
+func TestSlackConnectorChannelListFallbackOnlyOnMissingScope(t *testing.T) {
+	withSlackTestHooks(t)
+	cases := map[string]struct {
+		status       int
+		body         string
+		wantFallback bool
+	}{
+		"missing scope falls back to public channels": {body: `{"ok":false,"error":"missing_scope","needed":"groups:read"}`, wantFallback: true},
+		"persistent rate limit":                       {status: http.StatusTooManyRequests, body: `{"ok":false,"error":"ratelimited"}`},
+		"slack internal error":                        {body: `{"ok":false,"error":"internal_error"}`},
+		"server error with a non-JSON body":           {status: http.StatusBadGateway, body: `<html>bad gateway</html>`},
+		"truncated JSON":                              {body: `{"ok":true,"channels":[`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var publicOnlyCalls atomic.Int64
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/auth.test", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"ok":true}`))
+			})
+			mux.HandleFunc("/api/conversations.list", func(w http.ResponseWriter, r *http.Request) {
+				if r.FormValue("types") == "public_channel" {
+					if r.FormValue("limit") != "1" { // Validate probes with limit=1
+						publicOnlyCalls.Add(1)
+					}
+					w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"general","is_member":true}],"response_metadata":{"next_cursor":""}}`))
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				w.Write([]byte(tc.body))
+			})
+			mux.HandleFunc("/api/conversations.history", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"ok":true,"messages":[],"has_more":false,"response_metadata":{"next_cursor":""}}`))
+			})
+			mux.HandleFunc("/api/users.info", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(slackUserAlice()))
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			connector := mustSlackConnector(t, server.URL, nil)
+			channels, err := connector.resolvedChannels(context.Background())
+			if tc.wantFallback {
+				if err != nil {
+					t.Fatalf("resolvedChannels: %v", err)
+				}
+				if len(channels) != 1 || channels[0].ID != "C1" {
+					t.Fatalf("channels = %+v, want the public channel", channels)
+				}
+				if _, err := connector.OpenPrune(context.Background(), PruneRequest{}); err != nil {
+					t.Fatalf("OpenPrune: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("resolvedChannels = %+v, want the listing error", channels)
+			}
+			if _, err := connector.OpenPrune(context.Background(), PruneRequest{}); err == nil {
+				t.Fatal("OpenPrune returned a snapshot built from a public-only listing")
+			}
+			if got := publicOnlyCalls.Load(); got != 0 {
+				t.Fatalf("public-only listing requested %d times after a non-scope failure, want 0", got)
+			}
+		})
 	}
 }
 

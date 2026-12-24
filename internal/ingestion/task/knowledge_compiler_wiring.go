@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,12 +29,14 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	"ragflow/internal/engine/kvrocks"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
 	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
+	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/ingestion/task/indexdoc"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
@@ -50,7 +54,7 @@ import (
 // is deliberately DB-independent: it owns the compile schema but not the model
 // resolution or the storage engine. The DepsResolver seam is injected here, at
 // the task-package level, so the component never imports internal/service
-// directly (which would invert the dependency direction — see PORT_PLAN.md §4).
+// directly (which would invert the dependency direction).
 //
 // The component returns its compiled knowledge units as chunk-aligned docs merged
 // into the upstream chunk stream, so it needs no separate writer: the caller
@@ -67,6 +71,7 @@ import (
 var kcWiringDeps struct {
 	DB     *gorm.DB
 	Engine engine.DocEngine
+	KV     *kvrocks.Client
 }
 
 // InitKnowledgeCompilerDeps binds the relational handle and document engine used
@@ -75,15 +80,20 @@ var kcWiringDeps struct {
 // point passes the process-wide db and engine here instead of the wiring reading
 // kcWiringDeps.DB / kcWiringDeps.Engine directly. Call it once during server startup, before any
 // ingestion run.
-func InitKnowledgeCompilerDeps(db *gorm.DB, eng engine.DocEngine) {
+func InitKnowledgeCompilerDeps(db *gorm.DB, eng engine.DocEngine, kv ...*kvrocks.Client) {
 	kcWiringDeps.DB = db
 	kcWiringDeps.Engine = eng
+	kcWiringDeps.KV = nil
+	if len(kv) > 0 {
+		kcWiringDeps.KV = kv[0]
+	}
 }
 
 func init() {
 	kc.SetDepsResolver(newKnowledgeCompilerDepsResolver())
 	kc.SetGroupResolver(newKnowledgeCompilerGroupResolver())
 	kc.SetTemplateResolver(newKnowledgeCompilerTemplateResolver())
+	kc.SetBuiltinCompilerResolver(newKnowledgeCompilerBuiltinResolver())
 	knowledge_compile.SetWikiDirtyCompiler(compileDirtyWikiDocument)
 	// The four version recorders are installed by the build that keeps dataset
 	// history. Without them the compile batches record nothing, and the batch
@@ -298,6 +308,9 @@ func findCompilerParams(value any) map[string]any {
 	case entity.JSONMap:
 		return findCompilerParams(map[string]any(typed))
 	case map[string]any:
+		if _, hasBuiltin := typed["builtin_compiler_id"]; hasBuiltin {
+			return copyStringAnyMap(typed)
+		}
 		if _, hasGroup := typed["compilation_template_group_id"]; hasGroup {
 			return copyStringAnyMap(typed)
 		}
@@ -322,7 +335,35 @@ func findCompilerParams(value any) map[string]any {
 	return nil
 }
 
+// isWikiCompilerKind reports whether a resolved template kind selects the wiki
+// compiler. wiki_page is the legacy spelling kept in older template rows.
+func isWikiCompilerKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "wiki", "wiki_page":
+		return true
+	}
+	return false
+}
+
 func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[string]any) ([]string, error) {
+	// builtin_compiler_id wins over the template selectors, exactly as the
+	// component resolves it. It must be answered here too: otherwise an
+	// incremental wiki recompile would see "no wiki template" and clear the
+	// document's wiki rows.
+	if builtinID, ok := params["builtin_compiler_id"].(string); ok && strings.TrimSpace(builtinID) != "" {
+		builtin, err := service.BuiltinTemplateByID(strings.TrimSpace(builtinID))
+		if err != nil {
+			return nil, err
+		}
+		kind := builtin.Kind
+		if configured, ok := builtin.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
+			kind = configured
+		}
+		if !isWikiCompilerKind(kind) {
+			return nil, nil
+		}
+		return []string{builtin.ID}, nil
+	}
 	ids := make([]string, 0)
 	if templateID, ok := params["compilation_template_id"].(string); ok && strings.TrimSpace(templateID) != "" {
 		ids = append(ids, strings.TrimSpace(templateID))
@@ -351,7 +392,7 @@ func resolveWikiTemplateIDs(ctx context.Context, tenantID string, params map[str
 		if configured, ok := template.Config["kind"].(string); ok && strings.TrimSpace(configured) != "" {
 			kind = configured
 		}
-		if strings.EqualFold(strings.TrimSpace(kind), "wiki") || strings.EqualFold(strings.TrimSpace(kind), "wiki_page") {
+		if isWikiCompilerKind(kind) {
 			wikiIDs = append(wikiIDs, template.ID)
 		}
 	}
@@ -734,15 +775,13 @@ func wikiMapVectorSizeResolver(tenantID, datasetID string) func(context.Context)
 	}
 }
 
-// datasetEmbeddingID mirrors embedding binding for a compile task
-// kb.tenant_embd_id wins, else kb.embd_id, and an empty id leaves the embedder to
-// its tenant-default fallback.
+// datasetEmbeddingID returns the dataset's embedding model reference for a
+// compile task. embd_id is the authoritative column (backfilled to a
+// tenant_model row id); an empty value leaves the embedder to its tenant-default
+// fallback.
 func datasetEmbeddingID(kb *entity.Knowledgebase) string {
 	if kb == nil {
 		return ""
-	}
-	if kb.TenantEmbdID != nil && strings.TrimSpace(*kb.TenantEmbdID) != "" {
-		return *kb.TenantEmbdID
 	}
 	return kb.EmbdID
 }
@@ -808,17 +847,66 @@ func newKnowledgeCompilerGroupResolver() kc.GroupResolver {
 // returns its id, kind (which selects the Go variant via common.KindToVariant),
 // and config (the template "content"). Without it, any config carrying
 // compilation_template_id would fail loudly at runtime.
+//
+// A published model compiles from its immutable snapshot rather than from the
+// working config. That is the whole point of the version table: an edit takes
+// effect when it is published, not when it is saved, so a draft in progress
+// cannot silently change what the corpus is extracted against. Version 0 means
+// nothing has ever been published (every template that predates the model
+// lifecycle), and those still compile from the config they carry.
 func newKnowledgeCompilerTemplateResolver() kc.TemplateResolver {
 	tmplDAO := dao.NewCompilationTemplateDAO()
+	versionDAO := dao.NewCompilationTemplateVersionDAO()
 	return func(ctx context.Context, db *gorm.DB, tenantID, templateID string) (kc.TemplateInfo, error) {
 		t, err := tmplDAO.GetTemplate(ctx, db, tenantID, templateID)
 		if err != nil {
+			// Built-in templates live on disk, not in the table. A canvas node
+			// that references one by id (the memory pipeline selects
+			// memory_notes / memory_facts this way) resolves here instead of
+			// failing because the row was never materialized.
+			if builtin, berr := service.BuiltinTemplateByID(templateID); berr == nil {
+				return kc.TemplateInfo{
+					ID:     builtin.ID,
+					Kind:   builtin.Kind,
+					Config: map[string]any(builtin.Config),
+				}, nil
+			}
 			return kc.TemplateInfo{}, err
 		}
+		config := map[string]any(t.Config)
+		if t.Version > 0 {
+			snapshot, err := versionDAO.GetByVersion(ctx, db, tenantID, templateID, t.Version)
+			if err != nil {
+				return kc.TemplateInfo{}, fmt.Errorf("knowledge_compiler: load published model %s@%d: %w", templateID, t.Version, err)
+			}
+			config = map[string]any(snapshot.Config)
+		}
 		return kc.TemplateInfo{
-			ID:     t.ID,
-			Kind:   t.Kind,
-			Config: map[string]any(t.Config),
+			ID:      t.ID,
+			Kind:    t.Kind,
+			Config:  config,
+			Version: t.Version,
+		}, nil
+	}
+}
+
+// newKnowledgeCompilerBuiltinResolver builds the production
+// BuiltinCompilerResolver. A builtin_compiler_id names a compiler definition
+// shipped with the product (the YAML templates under
+// internal/ingestion/knowledge_compile/templates), so it resolves from disk and
+// never from the tenant's compilation_template table: the same saved canvas must
+// compile the same way for every tenant, and a user template that happens to
+// share the id must not shadow it.
+func newKnowledgeCompilerBuiltinResolver() kc.BuiltinCompilerResolver {
+	return func(_ context.Context, id string) (kc.TemplateInfo, error) {
+		builtin, err := service.BuiltinTemplateByID(id)
+		if err != nil {
+			return kc.TemplateInfo{}, fmt.Errorf("knowledge_compiler: unknown builtin_compiler_id %q: %w", id, err)
+		}
+		return kc.TemplateInfo{
+			ID:     builtin.ID,
+			Kind:   builtin.Kind,
+			Config: map[string]any(builtin.Config),
 		}, nil
 	}
 }
@@ -872,9 +960,19 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 		mapStore := knowledge_compile.NewWikiMapVersionStoreWithVectorSizeResolver(kcWiringDeps.DB, kcWiringDeps.Engine, func(ctx context.Context) (int, error) {
 			return embedderVectorSize(ctx, embedder)
 		})
+		chatInvoker := kc.ChatInvoker(&kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB})
+		if kcWiringDeps.KV != nil {
+			if cache := llmcache.New(kcWiringDeps.KV); cache != nil {
+				chatInvoker = kc.WithLLMCache(chatInvoker, cache, kc.LLMCacheScope{
+					TenantID:      tenantID,
+					ModelIdentity: llmCacheModelIdentity(llmID, modelInfo),
+				})
+			}
+		}
 
 		return kc.Deps{
-			Chat:            &kcChatInvoker{factory: modelFactory, tenantID: tenantID, llmID: llmID, db: kcWiringDeps.DB},
+			BatchSubmitter:  knowledge_compile.SubmitCompilerLLMJobs,
+			Chat:            chatInvoker,
 			Embed:           embedder,
 			WikiPages:       &kcWikiPageStore{docEngine: kcWiringDeps.Engine},
 			WikiMapVersions: mapStore,
@@ -885,6 +983,14 @@ func newKnowledgeCompilerDepsResolver() kc.DepsResolver {
 			ModelMaxOutput:  llmMaxOutput,
 		}, nil
 	}
+}
+
+func llmCacheModelIdentity(llmID string, info *models.ModelInfo) string {
+	parts := []string{strings.TrimSpace(llmID)}
+	if info != nil {
+		parts = append(parts, strings.TrimSpace(info.ID), strings.TrimSpace(info.Name), strings.TrimSpace(info.ProviderName), strings.TrimSpace(info.InstanceName))
+	}
+	return strings.Join(parts, "|")
 }
 
 // kcChatInvoker adapts a factory-created ChatModel to the knowledge compiler.
@@ -932,21 +1038,34 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			// external-LLM hiccup must not abort the whole knowledge compile — the reply
 			// is never cached, so each attempt issues a fresh request. Permanent
 			// configuration/model errors (auth, unknown model) are not retried.
+			rateKey := chatRateLimitKey(c.tenantID, llmID, chatModel.ModelID)
 			failureReporter := kc.RetryFailureReporter{}
 			attempt := 0
+			callCtx := ctx
+			if !req.DisableRetry {
+				budgetCtx, cancel := context.WithTimeout(ctx, kcChatTotalTimeout)
+				defer cancel()
+				callCtx = budgetCtx
+			}
 			call := func() error {
 				attempt++
+				release, acquireErr := kcChatLimiter.acquire(callCtx, rateKey)
+				if acquireErr != nil {
+					return acquireErr
+				}
+				defer release()
 				// Bound each attempt so a stalled LLM provider eventually releases its
 				// compile sub-batch. Knowledge compilation prompts can be large and some
 				// providers legitimately need several minutes to return a response.
-				attemptCtx, cancel := context.WithTimeout(ctx, kcChatAttemptTimeout)
+				attemptCtx, cancel := context.WithTimeout(callCtx, kcChatAttemptTimeout)
 				defer cancel()
 				r, err := func() (*models.ChatResponse, error) {
-					finishIO := runtime.TrackIO(ctx, "Compiler", "LLM call", "")
+					finishIO := runtime.TrackIO(callCtx, "Compiler", "LLM call", "")
 					defer finishIO()
 					return chatModel.ChatWithMessages(attemptCtx, msgs, config, nil)
 				}()
 				if err != nil {
+					kcChatLimiter.penalize(rateKey, err)
 					if !req.DisableRetry {
 						final := !appcommon.IsTransientError(err) || attempt > kcChatRetryMax
 						delay := kcChatRetryDelay
@@ -954,7 +1073,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 							delay = 0
 						}
 						if message, ok := failureReporter.FailureMessage(attempt, kcChatRetryMax+1, delay, err, final); ok {
-							runtime.ReportProgressMessage(ctx, "Compiler", message)
+							runtime.ReportProgressMessage(callCtx, "Compiler", message)
 						}
 					}
 					return err
@@ -962,7 +1081,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 				resp = r
 				if !req.DisableRetry {
 					if message, ok := failureReporter.RecoveryMessage(attempt); ok {
-						runtime.ReportProgressMessage(ctx, "Compiler", message)
+						runtime.ReportProgressMessage(callCtx, "Compiler", message)
 					}
 				}
 				return nil
@@ -970,9 +1089,9 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			if req.DisableRetry {
 				return call()
 			}
-			return appcommon.RetryWithBackoff(ctx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
+			return appcommon.RetryWithBackoff(callCtx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
 		}, func(m *models.ChatModel) string { return m.ModelID },
-		service.AuxChatFailoverCanRetry)
+		kcChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1019,17 +1138,49 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 }
 
 // kcChatRetryMax bounds how many times a transient LLM transport failure is
-// retried. Each attempt may run up to the driver's HTTP timeout, so the count
-// stays small to avoid unbounded wall-clock latency inside one compile.
-const kcChatRetryMax = 5
+// retried. Each attempt may run up to kcChatAttemptTimeout, and all attempts
+// share kcChatTotalTimeout so one stalled call cannot hold a compile worker for
+// hours. Overridable via KC_CHAT_RETRY_MAX.
+var kcChatRetryMax = envPositiveInt("KC_CHAT_RETRY_MAX", 4)
 
-// kcChatAttemptTimeout bounds a single Chat call per retry attempt. It matches
-// the non-streaming provider deadline so the knowledge-compiler adapter does
-// not cancel a valid long-running response before the provider does.
-const kcChatAttemptTimeout = 20 * time.Minute
+// kcChatFailoverCanRetry keeps rate-limit/overload errors on the current model
+// member so the shared cooldown can absorb them; retiring a healthy member from
+// a gp- group over a transient 429 only shrinks the available capacity.
+func kcChatFailoverCanRetry(err error) bool {
+	if appcommon.IsRateLimitError(err) {
+		return false
+	}
+	return service.AuxChatFailoverCanRetry(err)
+}
+
+// kcChatAttemptTimeout bounds a single Chat call per retry attempt.
+// Overridable via KC_CHAT_ATTEMPT_TIMEOUT (Go duration syntax).
+var kcChatAttemptTimeout = envDuration("KC_CHAT_ATTEMPT_TIMEOUT", 5*time.Minute)
+
+// kcChatTotalTimeout bounds the wall-clock time spent across every retry
+// attempt of one non-JSON Chat call. Overridable via KC_CHAT_TOTAL_TIMEOUT.
+var kcChatTotalTimeout = envDuration("KC_CHAT_TOTAL_TIMEOUT", 20*time.Minute)
 
 // kcChatRetryDelay is the initial exponential-backoff delay between retries.
 const kcChatRetryDelay = 2 * time.Second
+
+func envPositiveInt(key string, fallback int) int {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			return v
+		}
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
 
 // kcEmbedder adapts model resolution to the knowledge_compiler Embedder seam.
 // Vectors are returned as []float32 to match the component's product schema.
@@ -1085,10 +1236,9 @@ func (e *kcEmbedder) Encode(ctx context.Context, texts []string) ([][]float32, e
 // kcEncodeBatches slices inputs into per-provider batches: providers cap the
 // per-request input count and reject larger batches rather than chunking
 // internally. The batch size is resolved from the model's capability
-// (all_models.json batch_size, added by #17877/#17878) via
-// EmbeddingModel.ResolveBatchSize, which falls back to a conservative default.
-// Batches are fanned out on the shared compiler pool and concatenated back in
-// input order.
+// (batch_size in all_models.json) via EmbeddingModel.ResolveBatchSize, which
+// falls back to a conservative default. Batches are fanned out on the shared
+// compiler pool and concatenated back in input order.
 func kcEncodeBatches(ctx context.Context, mdl *models.EmbeddingModel, texts []string) ([][]float32, error) {
 	config := &models.EmbeddingConfig{}
 	batchSize := mdl.ResolveBatchSize()

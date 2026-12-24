@@ -33,6 +33,10 @@ import (
 	"gorm.io/gorm"
 )
 
+func syncPruneIdentityPolicy(ctx context.Context, _ SyncTaskContext) (SyncIdentityPolicy, error) {
+	return SyncIdentityPolicyFromContext(ctx), nil
+}
+
 func init() {
 	resolveModelListTenantForAccessUser = resolveCommunityModelListTenantForAccessUser
 }
@@ -367,6 +371,21 @@ func ResolveLoginTenantID(_ context.Context, _ *entity.User) (string, error) {
 	return "", nil
 }
 
+func linkExternalIdentitiesEE(*gorm.DB, context.Context, *entity.User, []string, string, string, string, string) error {
+	return nil
+}
+
+func linkExternalIdentitiesForUserEE(context.Context, *entity.User, []string) (common.ErrorCode, error) {
+	return common.CodeSuccess, nil
+}
+
+func externalIdentityErrorCode(err error) common.ErrorCode {
+	if err == nil {
+		return common.CodeSuccess
+	}
+	return common.CodeServerError
+}
+
 // defaultTierResolver keeps the community build on a single tier. All tenants
 // share the default lane, which reuses the OSS community queue (TaskSubject), so
 // an OSS split needs no rename and OSS and EE can share one NATS server. Tiering
@@ -408,16 +427,9 @@ func withAgentEventLog(ctx context.Context, _, _, _, _ string, _ map[string]any)
 }
 
 // ── mode 8 (Codex) ───────────────────────────────────────────────────────────
-// The community edition ships no mode 8 engine: internal/codexagent, the MCP
-// bridge wiring and the Codex pipeline live in the *_ee.go files. These stubs
-// keep the shared dispatch compiling, and every mode-8 request degrades to the
-// regular pipeline because codexConfigured always reports false.
-
-// ── mode 8 (Codex) ───────────────────────────────────────────────────────────
-// The community edition ships no mode 8 engine: internal/codexagent, the MCP
-// bridge wiring and the Codex pipeline live in the *_ee.go files. These stubs
-// keep the shared dispatch compiling, and every mode-8 request degrades to the
-// regular pipeline because codexConfigured always reports false.
+// The community edition ships no mode 8 engine. The app-server client, MCP
+// bridge wiring, and mode 8 pipeline live in the EE build. These stubs keep
+// the shared dispatch compiling.
 
 // SetCodexConfig ignores the mode 8 configuration in the community edition.
 func SetCodexConfig(cfg *serverconfig.CodexConfig) {}
@@ -428,23 +440,17 @@ func InstallCodexKVStore() {}
 // InstallCodexWebSearchResolver is a no-op in the community edition.
 func InstallCodexWebSearchResolver() {}
 
-// codexConfigured reports whether mode 8 can run. The community edition has no
-// Codex engine, so it is always false and the turn falls back to the pipeline.
-func codexConfigured() bool { return false }
-
 // cleanupCodexThread drops a session's Codex thread mapping. The community
 // edition never creates one, so this is a no-op.
 func cleanupCodexThread(ctx context.Context, sessionID string) {}
 
-// codexResponsesCapable reports whether the dialog model speaks the Responses
-// API. Unused in the community edition (mode 8 is never selected), but declared
-// so the shared dispatch compiles.
-func (s *ChatPipelineService) codexResponsesCapable(ctx context.Context, userID string, chat *entity.Chat) bool {
-	return false
+// selectProEngine returns an empty engine and nil fallback metadata so mode 8
+// requests use the regular CE pipeline.
+func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool) (agenticEngine, *chatModeFallback) {
+	return "", nil
 }
 
-// codexAgent runs one mode 8 turn. The community edition never reaches it:
-// codexConfigured() is false, so the dispatcher keeps the regular pipeline.
+// codexAgent runs one mode 8 turn. The community edition never dispatches to it.
 func (s *ChatPipelineService) codexAgent(
 	ctx context.Context,
 	userID string,
@@ -547,3 +553,7 @@ func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, 
 func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
+
+func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
+	return nil
+}

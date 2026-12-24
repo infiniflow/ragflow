@@ -1,10 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { DatePicker } from '@/components/ui/date-picker';
 import { Input } from '@/components/ui/input';
 import message from '@/components/ui/message';
 import { formatDate } from '@/utils/date';
-import { ColumnDef, Row, Table } from '@tanstack/react-table';
+import { ColumnDef } from '@tanstack/react-table';
 import dayjs from 'dayjs';
 import { ListChevronsDownUp, LucidePencil, Trash2 } from 'lucide-react';
 import React, { useCallback, useMemo, useState } from 'react';
@@ -137,32 +153,7 @@ export const useMetadataColumns = ({
       ...(!readOnly &&
       (MetadataType.Manage === metadataType ||
         MetadataType.UpdateSingle === metadataType)
-        ? [
-            {
-              id: 'select',
-              header: ({ table }: { table: Table<IMetaDataTableData> }) => (
-                <Checkbox
-                  checked={
-                    table.getIsAllPageRowsSelected() ||
-                    (table.getIsSomePageRowsSelected() && 'indeterminate')
-                  }
-                  onCheckedChange={(value) =>
-                    table.toggleAllPageRowsSelected(!!value)
-                  }
-                  aria-label="Select all"
-                />
-              ),
-              cell: ({ row }: { row: Row<IMetaDataTableData> }) => (
-                <Checkbox
-                  checked={row.getIsSelected()}
-                  onCheckedChange={(value) => row.toggleSelected(!!value)}
-                  aria-label="Select row"
-                />
-              ),
-              enableSorting: false,
-              enableHiding: false,
-            },
-          ]
+        ? [createSelectionColumn<IMetaDataTableData>()]
         : []),
       {
         accessorKey: 'field',

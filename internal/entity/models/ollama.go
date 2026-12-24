@@ -86,8 +86,8 @@ func buildOllamaMessages(messages []Message) []map[string]any {
 	// shared buildChatMessages path preserves the OpenAI string form used for
 	// dispatch (appendToolResults reads arguments as a string). Convert the
 	// assistant tool calls back to objects on the Ollama request path so a
-	// multi-turn tool-calling payload is not rejected. Counterpart to the
-	// response-direction fix in #22053.
+	// multi-turn tool-calling payload is not rejected (counterpart to
+	// ollamaToolCallsToOpenAI on the response path).
 	ollamaObjectArguments(apiMessages)
 	return apiMessages
 }
@@ -309,8 +309,8 @@ type ollamaChatResponse struct {
 // reads (chat_tools.go). A call whose function map is missing is skipped; one
 // whose arguments field is absent defaults to "{}" rather than "null"
 // (json.Marshal(nil)), so the tool receives an empty object instead of nil —
-// matching how the request direction normalises empty/missing arguments
-// (#22061). Shared by the non-streaming and streaming response handlers.
+// matching how the request direction normalises empty/missing arguments.
+// Shared by the non-streaming and streaming response handlers.
 func ollamaToolCallsToOpenAI(calls []map[string]any) ([]map[string]any, error) {
 	converted := make([]map[string]any, 0, len(calls))
 	for _, tc := range calls {
@@ -614,9 +614,9 @@ func (o *OllamaModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 
 	// Ollama's /api/tags returns {"models":[{"name":...,"model":...}]}, a shape
 	// that differs from the OpenAI list. Decode it into a local struct, map the
-	// names into ModelList, then enrich through the shared ParseListModel helper
-	// (issue #15853). Using a typed struct also avoids the previous unchecked
-	// type assertions, which panicked when "models" was absent or malformed.
+	// names into ModelList, then enrich through the shared ParseListModel
+	// helper. Using a typed struct also avoids unchecked type assertions that
+	// would panic when "models" is absent or malformed.
 	var result struct {
 		Models []struct {
 			Name  string `json:"name"`

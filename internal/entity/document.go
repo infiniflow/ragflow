@@ -90,10 +90,10 @@ type DocumentListItem struct {
 	UserID     string  `gorm:"column:user_id" json:"user_id"`
 	ParserID   string  `gorm:"column:parser_id" json:"parser_id"`
 	PipelineID *string `gorm:"column:pipeline_id" json:"pipeline_id,omitempty"`
-	// PipelineVersionID pins the document to a specific dataflow canvas version
-	// (design section 5 sticky snapshot). Returned by the list so the reopened
-	// change-parser dialog can show the saved pin instead of re-adopting the
-	// latest version. Omitted when the document tracks the canvas latest.
+	// PipelineVersionID pins the document to a specific dataflow canvas version.
+	// Returned by the list so the reopened change-parser dialog can show the
+	// saved pin instead of re-adopting the latest version. Omitted when the
+	// document tracks the canvas latest.
 	PipelineVersionID *string    `gorm:"column:pipeline_version_id;size:32" json:"pipeline_version_id,omitempty"`
 	PipelineName      *string    `gorm:"column:pipeline_name" json:"pipeline_name,omitempty"`
 	ParserConfig      string     `gorm:"column:parser_config" json:"parser_config"`

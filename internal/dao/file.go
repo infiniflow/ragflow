@@ -72,8 +72,8 @@ func (dao *FileDAO) GetByPfID(ctx context.Context, db *gorm.DB, tenantID, pfID s
 	return dao.getByPfID(ctx, db, tenantID, "", pfID, page, pageSize, terms, keywords, excludeSkills, visibilityScopes...)
 }
 
-func (dao *FileDAO) GetByPfIDForOwner(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool) ([]*entity.File, int64, error) {
-	return dao.getByPfID(ctx, db, tenantID, ownerUserID, pfID, page, pageSize, terms, keywords, excludeSkills)
+func (dao *FileDAO) GetByPfIDForOwner(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool, visibilityScopes ...func(*gorm.DB) *gorm.DB) ([]*entity.File, int64, error) {
+	return dao.getByPfID(ctx, db, tenantID, ownerUserID, pfID, page, pageSize, terms, keywords, excludeSkills, visibilityScopes...)
 }
 
 func (dao *FileDAO) getByPfID(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, pfID string, page, pageSize int, terms []OrderTerm, keywords string, excludeSkills bool, visibilityScopes ...func(*gorm.DB) *gorm.DB) ([]*entity.File, int64, error) {
@@ -161,7 +161,7 @@ func (dao *FileDAO) ListDescendants(ctx context.Context, db *gorm.DB, folderID s
 			}
 			var children []entity.File
 			if err := db.WithContext(ctx).Model(&entity.File{}).
-				Select("id", "parent_id", "type", "tenant_id", "user_id", "created_by", "source_type").
+				Select("id", "parent_id", "type", "tenant_id", "user_id", "created_by", "source_type", "dataset_id").
 				Where("parent_id IN ?", frontier[start:end]).
 				Find(&children).Error; err != nil {
 				return nil, err
@@ -220,17 +220,44 @@ func (dao *FileDAO) GetSubtreeIDs(ctx context.Context, db *gorm.DB, tenantID, pf
 	return ids, nil
 }
 
-// GetRootFolder gets or creates root folder for tenant
-func (dao *FileDAO) GetRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
+// FindRootFolder looks up a tenant's root folder without creating one.
+// It queries the indexed (tenant_id, name) pair with name = '/' first so
+// callers holding row locks avoid scanning every file in the tenant, and falls
+// back to the legacy parent_id = id scan only when no '/' root exists (for
+// example, a root renamed before rename guards were introduced).
+func (dao *FileDAO) FindRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
 	var file entity.File
-	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = id", tenantID).First(&file).Error
+	err := db.WithContext(ctx).
+		Where("tenant_id = ? AND name = ? AND parent_id = id", tenantID, "/").
+		Take(&file).Error
 	if err == nil {
 		return &file, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	err = db.WithContext(ctx).
+		Where("tenant_id = ? AND parent_id = id", tenantID).
+		Take(&file).Error
+	if err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+// GetRootFolder gets or creates root folder for tenant
+func (dao *FileDAO) GetRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
+	existing, err := dao.FindRootFolder(ctx, db, tenantID)
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
 
 	// Create root folder if not exists
 	fileID := common.GenerateToken()
-	file = entity.File{
+	file := entity.File{
 		ID:        fileID,
 		ParentID:  fileID,
 		UserID:    tenantID,
@@ -545,9 +572,8 @@ const DatasetFolderName = ".knowledgebase"
 // SkillsFolderName is the folder name for skills
 const SkillsFolderName = "skills"
 
-// InitDatasetDocs initializes dataset documents for tenant.
-// This matches Python's FileService.init_dataset_docs method.
-// Deduplicates duplicate entries that may have been created by
+// InitDatasetDocs initializes dataset documents for tenant and
+// deduplicates duplicate entries that may have been created by
 // concurrent race conditions (TOCTOU).
 func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, tenantID string, file2DocumentDAO *File2DocumentDAO) error {
 	var datasets []entity.Knowledgebase
@@ -579,7 +605,7 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 				}
 			}
 		}
-		if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", existing[0].ID).Update("user_id", "").Error; err != nil {
+		if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", existing[0].ID).Updates(map[string]interface{}{"user_id": "", "dataset_id": ""}).Error; err != nil {
 			return err
 		}
 		existing[0].UserID = ""
@@ -589,7 +615,7 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 	if len(existing) > 0 {
 		datasetFolder = existing[0]
 	} else {
-		datasetFolder, err = dao.newAFileFromDataset(ctx, db, tenantID, "", DatasetFolderName, rootID)
+		datasetFolder, err = dao.newAFileFromDataset(ctx, db, tenantID, "", DatasetFolderName, rootID, "")
 		if err != nil {
 			return err
 		}
@@ -601,7 +627,7 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 			ownerUserID = ds.CreatedBy
 		}
 		var datasetFolderForDataset *entity.File
-		datasetFolderForDataset, err = dao.newAFileFromDataset(ctx, db, tenantID, ownerUserID, ds.Name, datasetFolder.ID)
+		datasetFolderForDataset, err = dao.newAFileFromDataset(ctx, db, tenantID, ownerUserID, ds.Name, datasetFolder.ID, ds.ID)
 		if err != nil {
 			continue
 		}
@@ -622,23 +648,23 @@ func (dao *FileDAO) InitDatasetDocs(ctx context.Context, db *gorm.DB, rootID, te
 	return nil
 }
 
-// newAFileFromDataset creates a new file from knowledgebase, or returns the existing one.
-// Deduplicates duplicate entries that may have been created by race conditions.
-func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID string) (*entity.File, error) {
+// newAFileFromDataset resolves a dataset folder by identity, or the generated root by name.
+func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID, datasetID string) (*entity.File, error) {
 	var existingFiles []*entity.File
-	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = ? AND name = ?", tenantID, parentID, name).Order("create_time ASC").Find(&existingFiles).Error
+	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND ? = ? AND source_type = ?))", tenantID, parentID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceKnowledgebase)).Order("create_time ASC").Find(&existingFiles).Error
 	if err != nil {
 		return nil, err
 	}
 
 	if len(existingFiles) > 0 {
 		for _, existing := range existingFiles {
-			if existing.UserID == ownerUserID || (existing.UserID == tenantID && existing.CreatedBy == ownerUserID) {
-				if existing.UserID != ownerUserID {
-					if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", existing.ID).Update("user_id", ownerUserID).Error; err != nil {
+			if existing.DatasetID != nil && *existing.DatasetID == datasetID || existing.UserID == ownerUserID || (existing.UserID == tenantID && existing.CreatedBy == ownerUserID) {
+				if existing.UserID != ownerUserID || existing.DatasetID == nil {
+					if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", existing.ID).Updates(map[string]interface{}{"user_id": ownerUserID, "dataset_id": datasetID}).Error; err != nil {
 						return nil, err
 					}
 					existing.UserID = ownerUserID
+					existing.DatasetID = &datasetID
 				}
 				return existing, nil
 			}
@@ -656,6 +682,7 @@ func (dao *FileDAO) newAFileFromDataset(ctx context.Context, db *gorm.DB, tenant
 		Type:       "folder",
 		Size:       0,
 		SourceType: "knowledgebase",
+		DatasetID:  &datasetID,
 	}
 
 	if err = db.WithContext(ctx).Create(file).Error; err != nil {
@@ -759,7 +786,7 @@ func (dao *FileDAO) addFileFromKB(ctx context.Context, db *gorm.DB, doc *entity.
 		DocumentID: &doc.ID,
 	}
 
-	if err = db.WithContext(ctx).Create(f2d).Error; err != nil {
+	if err = file2DocumentDAO.Create(ctx, db, f2d); err != nil {
 		return err
 	}
 
@@ -937,7 +964,7 @@ func (dao *FileDAO) PropagateMirrorLocator(ctx context.Context, db *gorm.DB, fil
 
 // ensureMirrorFolders creates the folder rows that mirror a source document's
 // directory, and returns the folder the file row belongs to. Folders are
-// matched by (parent, name, type) so re-running a scan is idempotent.
+// matched by source provenance so local folders never acquire dataset ownership.
 func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *entity.Document, rootID, tenantID, ownerUserID string) string {
 	locator := strings.Trim(*doc.SourceLocator, "/")
 	parts := strings.Split(locator, "/")
@@ -948,18 +975,24 @@ func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *e
 	for index := 0; index < len(parts)-1; index++ {
 		name := parts[index]
 		prefix := strings.Join(parts[:index+1], "/")
+		identity := "path:" + prefix
 		var existing entity.File
 		err := db.WithContext(ctx).
-			Where("tenant_id = ? AND parent_id = ? AND name = ? AND type = ?", tenantID, parentID, name, "folder").
+			Where("tenant_id = ? AND parent_id = ? AND name = ? AND type = ? AND source_type = ? AND source_identity = ? AND source_locator = ? AND (dataset_id IS NULL OR dataset_id = ?)",
+				tenantID, parentID, name, "folder", doc.SourceType, identity, prefix, doc.KbID).
 			First(&existing).Error
 		if err == nil {
+			if existing.DatasetID == nil {
+				if err := db.WithContext(ctx).Model(&existing).Update("dataset_id", doc.KbID).Error; err != nil {
+					return parentID
+				}
+			}
 			parentID = existing.ID
 			continue
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return parentID
 		}
-		identity := "path:" + prefix
 		folderLocator := prefix
 		folder := &entity.File{
 			ID:             common.GenerateToken(),
@@ -972,6 +1005,7 @@ func (dao *FileDAO) ensureMirrorFolders(ctx context.Context, db *gorm.DB, doc *e
 			SourceType:     doc.SourceType,
 			SourceIdentity: &identity,
 			SourceLocator:  &folderLocator,
+			DatasetID:      &doc.KbID,
 		}
 		if err := db.WithContext(ctx).Create(folder).Error; err != nil {
 			return parentID

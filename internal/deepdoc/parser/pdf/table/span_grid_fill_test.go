@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -32,7 +48,7 @@ func spanGridFixture() (grid [][]pdf.TSRCell, boxes []pdf.TextBox, rowStrips []p
 		// spanning cell covering r0+r1 in c0+c1; top edge 0.3px above r0
 		{X0: 0, Y0: 0.3, X1: 100, Y1: 80, Label: "table spanning cell"},
 	}
-	grid = (&DeepDocTableBuilder{}).GroupCells(cells)
+	grid = (&DeepDocTableBuilder{}).groupCells(cells)
 	boxes = []pdf.TextBox{
 		{X0: 5, X1: 30, Top: 5, Bottom: 35, Text: "A"},     // r0 c0 area
 		{X0: 55, X1: 95, Top: 5, Bottom: 35, Text: "B"},    // r0 c1 area

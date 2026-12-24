@@ -524,8 +524,7 @@
           "retrieval_from": "dataset",
           "similarity_threshold": 0.2,
           "top_k": 512,
-          "top_n": 5,
-          "use_kg": false
+          "top_n": 5
         }
       },
       "upstream": [
@@ -3308,8 +3307,7 @@
             "retrieval_from": "dataset",
             "similarity_threshold": 0.2,
             "top_k": 512,
-            "top_n": 5,
-            "use_kg": false
+            "top_n": 5
           },
           "label": "Retrieval",
           "name": "知识检索"

@@ -27,12 +27,14 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
 	ingestionpipeline "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
@@ -80,13 +82,19 @@ func lockDocumentParse(docID string) func() {
 }
 
 // cleanupDocumentTask settles and conditionally deletes the document's task
-// before purging its run-scoped cache state. If the task starts running between
-// settlement and deletion, the conditional delete fails and no cache state is
-// removed for the new run.
+// before purging its run-scoped media cache state. Reusable parser/chunk caches
+// are not purged so a reparse after cancellation can reuse completed work. If
+// the task starts running between settlement and deletion, the conditional
+// delete fails and no cache state is removed for the new run.
 func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, terminalMessage string) error {
 	task, err := s.ingestionTaskSvc.PrepareDocumentTaskForCleanup(ctx, docID, terminalMessage)
 	if err != nil {
 		return fmt.Errorf("prepare ingestion task for document %s cleanup: %w", docID, err)
+	}
+	if task != nil {
+		if err := s.ingestionTaskSvc.SettleImageUploads(ctx, task); err != nil {
+			return fmt.Errorf("settle image uploads for document %s: %w", docID, err)
+		}
 	}
 	if err := s.deletePreparedDocumentTask(ctx, docID, task); err != nil {
 		return err
@@ -394,13 +402,17 @@ func (s *DocumentService) clearDocumentParseResults(ctx context.Context, doc *en
 	if err != nil {
 		return fmt.Errorf("resolve generated products for document %s: %w", doc.ID, err)
 	}
+	// The generated-row delete also matches hidden parents. Collect their
+	// image references before deleting any rows, then reclaim after deletion.
+	ids, imageRefs, err := s.cleanSourceImages(ctx, indexName, doc.KbID, doc.ID)
+	if err != nil {
+		return fmt.Errorf("clean source images for document %s: %w", doc.ID, err)
+	}
+	defer s.reclaimDocumentImages(ctx, indexName, doc.KbID, doc.ID, imageRefs)
 	if err := s.deleteDocumentGeneratedChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
 		return fmt.Errorf("delete generated products for document %s: %w", doc.ID, err)
 	}
-	if err := s.deleteDocumentChunkImages(ctx, indexName, doc.KbID, doc.ID); err != nil {
-		return fmt.Errorf("delete chunk images for document %s: %w", doc.ID, err)
-	}
-	if err = s.deleteSourceChunks(ctx, tenantID, doc.KbID, doc.ID); err != nil {
+	if err = s.deleteSourceChunks(ctx, indexName, doc.KbID, ids); err != nil {
 		return err
 	}
 	// The counters are cleared only once the rows are gone. Clearing them first -
@@ -826,81 +838,47 @@ func (s *DocumentService) CancelDocParse(ctx context.Context, doc *entity.Docume
 	}
 }
 
-// deleteDocumentChunkImages removes source chunk image objects in bounded
-// search batches. Repeating the operation is safe because deleting an absent
-// object is a no-op.
-func (s *DocumentService) deleteDocumentChunkImages(ctx context.Context, indexName, datasetID, documentID string) error {
-	if s.docEngine == nil {
-		return nil
-	}
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil
-	}
-
-	const pageSize = 1000
-	for offset := 0; ; offset += pageSize {
+// cleanSourceImages walks source rows once, including hidden parents. Ordinary
+// previews can be removed directly. Inline images may still belong to history.
+func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, datasetID, documentID string) ([]string, []entity.ImageRefOwner, error) {
+	var ids []string
+	var refs []entity.ImageRefOwner
+	store := storage.GetStorageFactory().GetStorage()
+	err := engine.WalkRows(ctx, s.docEngine, &enginetypes.SearchRequest{
+		IndexNames: []string{indexName}, KbIDs: []string{datasetID},
+		IncludeUnavailable: true, Limit: sourceChunkAvailabilityBatchSize,
+		SelectFields: []string{"id", "img_id", "extra", "compile_kwd", "type_kwd"},
+		Filter:       map[string]any{"doc_id": []string{documentID}},
+	}, func(rows []map[string]any) error {
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		result, err := s.docEngine.Search(batchCtx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{datasetID},
-			Offset:       offset,
-			Limit:        pageSize,
-			SelectFields: []string{"id", "img_id", "compile_kwd"},
-			Filter:       map[string]interface{}{"doc_id": documentID},
-		})
-		if err != nil {
-			cancel()
-			return err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			cancel()
-			return nil
-		}
-		for _, chunk := range result.Chunks {
-			if strings.TrimSpace(documentStoreString(chunk["compile_kwd"])) != "" {
+		defer cancel()
+		for _, row := range rows {
+			if enginetypes.IsNavigationRow(row) || strings.TrimSpace(documentStoreString(row["compile_kwd"])) != "" {
 				continue
 			}
-			imageKey, ok := chunkImageStorageKey(datasetID, chunk)
-			if !ok || !storageImpl.ObjExist(batchCtx, datasetID, imageKey) {
-				continue
+			if id := strings.TrimSpace(documentStoreString(row["id"])); id != "" {
+				ids = append(ids, id)
 			}
-			if err := storageImpl.Remove(batchCtx, datasetID, imageKey); err != nil {
-				cancel()
-				return err
+			refs = append(refs, entity.ChunkImageOwners(row)...)
+			key, ok := chunkImageStorageKey(datasetID, row)
+			if store != nil && ok && store.ObjExist(batchCtx, datasetID, key) {
+				if err := store.Remove(batchCtx, datasetID, key); err != nil {
+					return err
+				}
 			}
 		}
-		cancel()
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			return nil
-		}
-	}
+		return batchCtx.Err()
+	})
+	return ids, refs, err
 }
 
-func chunkImageStorageKey(defaultBucket string, chunk map[string]interface{}) (string, bool) {
-	imgID := firstStringField(chunk, "img_id")
-	if imgID != "" {
-		prefix := defaultBucket + "-"
-		if strings.HasPrefix(imgID, prefix) && len(imgID) > len(prefix) {
-			return strings.TrimPrefix(imgID, prefix), true
-		}
-		return imgID, true
+func chunkImageStorageKey(bucket string, chunk map[string]any) (string, bool) {
+	if id := common.FirstEngineString(chunk["img_id"]); id != "" {
+		return chunkversion.ImageObjectName(bucket, id), true
 	}
-
-	chunkID := firstStringField(chunk, "id", "_id")
-	if chunkID == "" {
-		return "", false
+	id := common.FirstEngineString(chunk["id"])
+	if id == "" {
+		id = common.FirstEngineString(chunk["_id"])
 	}
-	return chunkID, true
-}
-
-func firstStringField(m map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := m[key]; ok {
-			if s, ok := value.(string); ok {
-				return s
-			}
-		}
-	}
-	return ""
+	return id, id != ""
 }

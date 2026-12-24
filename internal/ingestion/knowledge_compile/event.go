@@ -12,9 +12,9 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
-// Package knowledge_compile implements the dataset-level post-processing consumer described in
-// docs/develop/knowledge_compile_design.md §11 (Option E).
+// Package knowledge_compile implements the dataset-level post-processing consumer.
 //
 // Pipeline (KnowledgeCompiler, per document) writes compiled chunks with
 // available_int=0. Its completion/deletion is recorded by appending a

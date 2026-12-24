@@ -305,3 +305,20 @@ class TestDocumentListSDKTypes:
         with pytest.raises(TypeError) as exception_info:
             dataset.list_documents(**params)
         assert "got an unexpected keyword argument" in str(exception_info.value), str(exception_info.value)
+
+    def test_list_documents_preserves_latest_ingestion_event(self):
+        event = {"id": 42, "component": "parser", "message": "Parsing failed", "error_code": "parse_error"}
+        rows = [
+            {"id": "failed", "ingestion_status": "FAILED", "latest_ingestion_event": event},
+            {"id": "pending", "latest_ingestion_event": None},
+            {"id": "missing"},
+        ]
+        rag = Mock()
+        rag.get.return_value.json.return_value = {"code": 0, "data": {"docs": rows}}
+
+        failed, pending, missing = DataSet(rag, {"id": "dataset"}).list_documents()
+
+        assert failed.latest_ingestion_event.message == "Parsing failed"
+        assert failed.to_json()["latest_ingestion_event"] == event
+        assert pending.latest_ingestion_event is None
+        assert missing.latest_ingestion_event is None

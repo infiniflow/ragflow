@@ -251,19 +251,17 @@ func TestResolveDecisionBackendRejectsForeignTenant(t *testing.T) {
 	}
 }
 
-// The resolved row id wins over the value the operator typed. DecisionID holds
-// the composite "name@provider@type" string, which the model lookup cannot key
-// on; TenantDecisionID holds what that string resolved to at save time.
-func TestDecisionModelIDPrefersResolvedRowID(t *testing.T) {
+// decision_id is authoritative (backfilled to a tenant_model row id or gp-
+// reference); the legacy tenant_decision_id column is no longer consulted.
+func TestDecisionModelIDUsesAuthoritativeDecisionID(t *testing.T) {
 	setupDecisionConfigDB(t)
 	db := dao.DB
 	_, _, modelID := seedDecisionModel(t, db, "tenant-1", "resolved", int(entity.ModelTypeDecision))
-	composite := "resolved@systemone@chat"
-	seedTenantDecisionDefault(t, db, "tenant-1", composite, &modelID)
+	seedTenantDecisionDefault(t, db, "tenant-1", modelID, nil)
 
 	got := decisionModelIDFor(context.Background(), decisionScope{tenantID: "tenant-1"})
 	if got != modelID {
-		t.Errorf("model id = %q, want the resolved row id %q", got, modelID)
+		t.Errorf("model id = %q, want the authoritative decision id %q", got, modelID)
 	}
 }
 
@@ -290,8 +288,7 @@ func TestDecisionBackendCacheIsScopedToTenant(t *testing.T) {
 
 	_, _, modelID := seedDecisionModel(t, db, "tenant-a", "shared", int(entity.ModelTypeDecision))
 	for _, tenantID := range []string{"tenant-a", "tenant-b"} {
-		id := modelID
-		seedTenantDecisionDefault(t, db, tenantID, "", &id)
+		seedTenantDecisionDefault(t, db, tenantID, modelID, nil)
 	}
 
 	if got := resolveDecisionBackend(withDecisionScope(context.Background(), "tenant-a", "")); got == nil {

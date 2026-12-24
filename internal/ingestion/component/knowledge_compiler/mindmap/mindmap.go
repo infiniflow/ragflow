@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package mindmap implements the "mindmap" variant of KnowledgeCompiler,
 // mirroring MindMapExtractor: the source chunks are packed into
 // token-budget batches; each batch gets one LLM call (system = the rendered
@@ -6,8 +22,8 @@
 // and shaped into the {"id","children"} mind-map tree. The tree emits as one
 // product per node with parent links.
 //
-// Per PORT_PLAN.md the Markdown source is the LLM's reply, NOT the source
-// document Markdown, so the Parser component is not reused.
+// The Markdown source is the LLM's reply, not the source document Markdown,
+// so the Parser component is not reused.
 package mindmap
 
 import (
@@ -23,36 +39,6 @@ import (
 )
 
 const mindmapJSONRetryMax = 3
-
-// batchSubmitter fans out the batch extraction jobs on the process-wide
-// knowledge-compilation pool. It is injected by the knowledge_compiler wiring
-// (component.go) so every stage shares one vCPU-sized concurrency bound; when
-// nil the batches run sequentially (the historic default).
-var batchSubmitter func(ctx context.Context, jobs []func() error) error
-
-// SetBatchSubmitter installs the shared-pool fan-out used by Run's extraction
-// stage. Pass nil to revert to serial execution.
-func SetBatchSubmitter(submit func(ctx context.Context, jobs []func() error) error) {
-	batchSubmitter = submit
-}
-
-// runBatches mirrors structure.runBatches: concurrent under the wired global
-// compiler pool, or serial when no submitter is set. The first error is
-// returned after all jobs settle; the global pool is never StopWait'd.
-func runBatches(ctx context.Context, jobs []func() error) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	if batchSubmitter != nil {
-		return batchSubmitter(ctx, jobs)
-	}
-	for _, j := range jobs {
-		if err := j(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // Run executes the mindmap variant.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
@@ -109,7 +95,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// The extraction batches are LLM-bounded, not CPU-bounded: run them on the
 	// shared global compiler pool (vCPU-sized) when a submitter is wired in,
 	// otherwise fall back to serial execution (historic default).
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return common.Outputs{}, err
 	}
 
@@ -149,8 +135,8 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 }
 
 // treeToProducts flattens the shaped mind-map tree into entity/relation Products
-// so mindmap participates in dataset-level merge exactly like graph (plan §1.2,
-// aligning with dataset_structure_merger which merges
+// so mindmap participates in dataset-level merge exactly like graph (aligning
+// with dataset_structure_merger, which merges
 // knowledge_graph_kwd IN {entity,relation} rows for structure_mindmap too).
 //
 // Mapping:

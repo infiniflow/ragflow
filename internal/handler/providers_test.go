@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
@@ -7,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -200,6 +217,37 @@ func TestTokenlanePickerUsesDiscoveredLimitsAndTools(t *testing.T) {
 	}
 }
 
+func TestTokenlanePickerDistinguishesMissingAndDisabledTools(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	for _, tt := range []struct {
+		name       string
+		parameters string
+		wantTools  bool
+	}{
+		{"unspecified inherits the catalog", "", true},
+		{"disabled overrides the catalog", `,"supported_parameters":[]`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"data":[{"id":"tokenlane/allround","architecture":{"output_modalities":["text"]}` + tt.parameters + `}]}`))
+			}))
+			defer srv.Close()
+			items, err := FetchProviderModels(t.Context(), "Tokenlane", "fixture", srv.URL+"/v1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := indexProviderModels(t, items)["tokenlane/allround"]
+			features, _ := item["features"].([]string)
+			if slices.Contains(features, modelModule.FeatureTools) != tt.wantTools {
+				t.Errorf("features = %v, want tool support %v", features, tt.wantTools)
+			}
+			if !tt.wantTools && !reflect.DeepEqual(item["extra"], map[string]any{"is_tools": false}) {
+				t.Error("draft must not re-enable tools")
+			}
+		})
+	}
+}
+
 func TestMergeProviderModelsMatchesNamesCaseInsensitively(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "gpt-4o", "model_types": []string{"chat"}, "max_tokens": 4096},
@@ -266,6 +314,31 @@ func TestMergeProviderModelsInheritsCatalogTypesOnConflict(t *testing.T) {
 	}
 	if maxTokens := merged["max_tokens"]; maxTokens != 1024 {
 		t.Errorf("max_tokens = %v, want 1024", maxTokens)
+	}
+}
+
+// A catalog model keeps its tool capability when the live listing returns the
+// same model without declaring features, so adding it from a saved instance
+// leaves Tool Call enabled.
+func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "Tool-Model", "model_types": []string{"chat"}},
+		{"name": "plain-model", "model_types": []string{"chat"}},
+		{"name": "remote-tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	for _, name := range []string{"tool-model", "remote-tool-model"} {
+		if features := got[name]["features"]; !reflect.DeepEqual(features, []string{modelModule.FeatureTools}) {
+			t.Errorf("%s features = %v, want [%s]", name, features, modelModule.FeatureTools)
+		}
+	}
+	if features, ok := got["plain-model"]["features"]; ok {
+		t.Errorf("plain-model features = %v, want none", features)
 	}
 }
 

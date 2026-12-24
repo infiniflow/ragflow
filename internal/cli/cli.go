@@ -927,8 +927,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -959,8 +957,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -990,8 +986,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -1021,8 +1015,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -1053,8 +1045,6 @@ func (c *CLI) Run() error {
 			// provider username but no password or api token
 			maxAttempts := 3
 			for attempt := 1; attempt <= maxAttempts; attempt++ {
-				fmt.Printf("Please input your password: ")
-
 				password, err := ReadPassword()
 
 				if password == "" {
@@ -1116,6 +1106,8 @@ func (c *CLI) Run() error {
 			prompt = fmt.Sprintf("RAGFlow(ingestor/%s)> ", c.Config.IngestorClientConfig.CurrentIngestorServer)
 		case SyncerMode:
 			prompt = fmt.Sprintf("RAGFlow(syncer/%s)> ", c.Config.FileSyncerClientConfig.CurrentFileSyncerServer)
+		case DeepDocMode:
+			prompt = fmt.Sprintf("RAGFlow(deepdoc/%s)> ", c.Config.DeepDocClientConfig.CurrentDeepDocServer)
 		default:
 			return fmt.Errorf("unexpected CLI mode: %s", cliConfig.CLIMode)
 		}
@@ -1220,7 +1212,7 @@ Commands (User Mode):
   CREATE KEY;                                            - Create new API key
   ADD PROVIDER 'name';                                   - Create a provider without API key
   ADD PROVIDER 'name' INSTANCE 'instance' KEY 'api_key'; - Create a provider instance with API key
-  DROP KEY 'api_key';                                    - Delete an API key
+  DROP KEY 'key_id';                                     - Delete an API key
   DELETE PROVIDER 'name';                                - Delete a provider
   SET KEY 'api_key';                                     - Set and validate API key
   SHOW KEY;                                              - Show current API key
@@ -1279,6 +1271,7 @@ For more information, see documentation.
 
 func (c *CLI) printHelp() {
 	fmt.Print(helpText)
+	fmt.Print(eeUserHelp())
 }
 
 // Cleanup performs cleanup before exit
@@ -1388,7 +1381,6 @@ Datasets syntax (full filter set):
     similarity_threshold    <float>   Minimum similarity score (0.0-1.0)
     vector_similarity_weight <float>  Weight given to vector vs text score
     keyword                 true|false  Enable keyword extraction via LLM
-    use_kg                  true|false  Enable knowledge-graph augmentation
     rerank_id               'id'      Rerank model to apply
     search_id               'id'      Apply a saved search configuration
     metadata_condition      '<json>'  Metadata filter (must be valid JSON)

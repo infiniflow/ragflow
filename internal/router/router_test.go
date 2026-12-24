@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package router
 
 import (
@@ -406,5 +424,28 @@ func TestRouterSetupRegistersDocumentImageRoutesWithBetaAuth(t *testing.T) {
 				t.Fatalf("status=%d body=%s; want beta auth middleware to handle registered route", resp.Code, resp.Body.String())
 			}
 		})
+	}
+}
+
+func TestMemoryRetrieveRoutes(t *testing.T) {
+	originalLogger := common.Logger
+	common.Logger = zap.NewNop()
+	t.Cleanup(func() { common.Logger = originalLogger })
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler()}).Setup(engine)
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPost, "/api/v1/memories/m/retrieve", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/memories/m/facts", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/internal/memories/m/retrieve", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, w.Code, tc.status)
+		}
 	}
 }

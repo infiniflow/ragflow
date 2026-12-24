@@ -127,7 +127,7 @@ func urlSafeB64Encode(data []byte) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-// GenerateSecretKey generates a 32-byte hex string (equivalent to Python's secrets.token_hex(32))
+// GenerateSecretKey generates a cryptographically random 32-byte (64-char) hex string.
 func GenerateSecretKey() (string, error) {
 	byteArray := make([]byte, 32) // 32 bytes = 256 bits
 	if _, err := rand.Read(byteArray); err != nil {

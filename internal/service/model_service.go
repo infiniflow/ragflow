@@ -1125,9 +1125,7 @@ func (m *ModelProviderService) ListProviderInstances(ctx context.Context, provid
 			extraFields = make(map[string]string)
 		}
 
-		// Emit snake_case keys to match the Python
-		// list_provider_instances response shape
-		// (provider_api_service.py:563).
+		// Emit snake_case keys expected by the provider instances API contract.
 		result = append(result, map[string]interface{}{
 			"id":                  instance.ID,
 			"user_id":             provider.UserID,
@@ -1191,8 +1189,7 @@ func (m *ModelProviderService) ShowProviderInstance(ctx context.Context, provide
 		return nil, code, normalizedErr
 	}
 
-	// Parse extra fields. Mirrors Python's:
-	//   extra_fields = json.loads(instance_obj.extra) if instance_obj.extra else {}
+	// Parse extra fields JSON, defaulting to an empty map when absent.
 	var extraFields map[string]string
 	if instance.Extra != "" {
 		if err := json.Unmarshal([]byte(instance.Extra), &extraFields); err != nil {
@@ -1506,7 +1503,7 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, pro
 	return nil
 }
 
-// verifyProviderModel mirrors Python verify_api_key's model-level verification.
+// verifyProviderModel performs model-level credential verification.
 // It tries each model and returns a map of modelName → verify status
 // ("success"/"fail") so the caller can persist the results to the database.
 // A nil error means at least one model passed verification.
@@ -1526,8 +1523,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	modelVerifyResult := make(map[string]string)
 
 	// Determine which models to verify: prefer the caller-supplied modelInfo
-	// list; fall back to the full provider model catalog.  Mirrors Python’s
-	// verify_api_key ll. 656–671.
+	// list; fall back to the full provider model catalog.
 	var modelsToVerify []*modelModule.Model
 	if len(modelInfo) > 0 {
 		for _, mi := range modelInfo {
@@ -1538,8 +1534,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			modelTypes := mi.ModelTypes
 			if len(modelTypes) == 0 {
 				// When the caller didn't supply model types, infer them from the
-				// model name using the same hint heuristics as Python's
-				// OpenAIAPICompatible._infer_model_types.
+				// model name using name-based heuristics.
 				modelTypes = modelModule.InferModelTypes(modelName)
 			}
 			modelsToVerify = append(modelsToVerify, &modelModule.Model{
@@ -1552,8 +1547,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 	}
 
 	if len(modelsToVerify) == 0 {
-		// Third fallback: try to fetch remote models via the provider's API,
-		// mirroring Python's get_model_list() fallback in verify_api_key.
+		// Third fallback: fetch remote models via the provider's API.
 		remoteModels, listErr := driver.ListModels(ctx, apiConfig)
 		if listErr == nil {
 			for _, rm := range remoteModels {
@@ -1725,8 +1719,7 @@ func extractAPIErrorMessage(err error) error {
 }
 
 // generateTestWAV creates a minimal silent WAV (16-bit mono PCM, 0.5 second,
-// 16000 Hz sample rate) as a byte slice. Mirrors Python
-// sequence2txt_model.py's _generate_test_wav: pure stdlib, no dependencies.
+// 16000 Hz sample rate) as a byte slice using pure stdlib with no dependencies.
 func generateTestWAV() []byte {
 	const (
 		sampleRate      = 16000
@@ -1762,8 +1755,7 @@ func generateTestWAV() []byte {
 	return buf
 }
 
-// verifyASRModel mirrors Python sequence2txt_model.py's check_available:
-// generates a minimal test WAV, writes it to a temp file, calls
+// verifyASRModel generates a minimal test WAV, writes it to a temp file, calls
 // TranscribeAudio, and checks the result for errors.
 func verifyASRModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	wavData := generateTestWAV()
@@ -1807,6 +1799,11 @@ func verifyOCRModel(ctx context.Context, driver modelModule.ModelDriver, modelNa
 // asks nothing else.
 const decisionProbeQuestionID = "verification"
 
+// decisionProbeChoiceID names the choice question the capability probe sends.
+// Its answer is discarded: the probe only asks whether the endpoint accepts the
+// question shape memory consolidation depends on.
+const decisionProbeChoiceID = "verification_choice"
+
 // verifyDecisionModel asks the decision endpoint the verification question.
 //
 // It goes through Decide rather than CheckConnection: CheckConnection is the
@@ -1836,6 +1833,28 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 	answer, ok := response.Answers[decisionProbeQuestionID]
 	if !ok || answer.Type != "noul" || answer.Noul == nil || math.IsNaN(*answer.Noul) || math.IsInf(*answer.Noul, 0) || *answer.Noul < 0 || *answer.Noul > 1 {
 		return fmt.Errorf("decision model returned no valid verification probability")
+	}
+	// Choice is asked as a second, non-fatal probe: memory consolidation routes
+	// on choice labels, and a deployment whose endpoint answers only noul has to
+	// know that before a consolidation pass discovers it. It is not fatal because
+	// retrieval judging only uses noul, so a noul-only endpoint is still a usable
+	// decision model.
+	choiceRequest := &modelModule.DecideRequest{
+		State: map[string]string{"passage": ""},
+		Questions: map[string]modelModule.Question{
+			decisionProbeChoiceID: modelModule.Choice{
+				Instructions: "Which relation does the passage have to the query?",
+				Criteria: map[string]string{
+					"relevant":   "The passage answers the query.",
+					"irrelevant": "The passage does not answer the query.",
+				},
+			},
+		},
+	}
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
+			zap.String("model", modelName), zap.Error(err))
+		return nil
 	}
 	return nil
 }
@@ -2061,7 +2080,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 	} else {
 		targetRecords = modelRecords
 	}
-	// Build model rank map from factory catalog (mirrors Python's model_rank_map).
+	// Build model rank map from factory catalog.
 	modelRankMap := make(map[string]int) // key: "providerName@modelName"
 	factoryRankMapping := make(map[string]int)
 	for i := range providerManager.Providers {
@@ -2104,7 +2123,7 @@ func (m *ModelProviderService) ListModelsForUserInTenant(ctx context.Context, re
 		})
 	}
 
-	// Add TEI Builtin embedding model if configured (mirrors Python).
+	// Add TEI Builtin embedding model if configured.
 	composeProfiles := common.GetEnv(common.EnvComposeProfiles)
 	teiModel := common.GetEnv(common.EnvTEIModel)
 	if strings.Contains(composeProfiles, "tei-") && teiModel != "" {
@@ -2412,8 +2431,8 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// First pass: resolve all instance IDs and collect not-found instances.
-	// Mirrors Python's drop_provider_instances which returns error immediately
-	// if any instance does not exist, without performing partial deletion.
+	// Return an error immediately if any instance does not exist, without
+	// performing partial deletion.
 	notExistInstances := make([]string, 0)
 	instanceIDs := make([]string, 0, len(instanceIDOrNames))
 	for _, idOrName := range instanceIDOrNames {
@@ -2458,8 +2477,6 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 	}
 
 	// Second pass: delete models and instances by IDs atomically.
-	// Mirrors Python's: delete_models_by_instance_ids(instance_ids)
-	//                   TenantModelInstanceService.delete_by_ids(instance_ids)
 	// Both deletes share one transaction so a failure of the instance delete
 	// cannot leave the tenant models already removed (partial deletion).
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -2980,8 +2997,8 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		existing = obj
 	}
 
-	// Compute model type bitmask. Matches Python's calculate_model_type:
-	// empty and unrecognized type names are ignored, not rejected.
+	// Compute model type bitmask: empty and unrecognized type names are
+	// ignored rather than rejected.
 	combinedType := entity.ModelType(0)
 	for _, rawType := range request.ModelTypes {
 		mt := strings.TrimSpace(rawType)
@@ -2996,12 +3013,12 @@ func (m *ModelProviderService) AddModel(ctx context.Context, request *AddModelRe
 		maxTokens = 8192
 	}
 
-	// Build extra fields. Mirrors Python's add_model_to_instance.
+	// Build extra fields for the new model row.
 	extraFields := map[string]interface{}{
 		"max_tokens": maxTokens,
 	}
 
-	// Look up factory info to populate is_tools and thinking (matches Python).
+	// Look up factory info to populate is_tools and thinking.
 	targetProvider := dao.GetModelProviderManager().FindProvider(provider.ProviderName)
 	if targetProvider != nil {
 		targetModel := dao.GetModelProviderManager().FindModel(targetProvider, modelName)

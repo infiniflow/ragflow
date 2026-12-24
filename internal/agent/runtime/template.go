@@ -16,10 +16,6 @@
 
 // runtime — {{...}} variable reference parser shared by canvas and
 // component packages.
-//
-// The regex is byte-for-byte identical to agent/component/base.py:368
-// — any drift must be coordinated with the Python regex in the same
-// line.
 package runtime
 
 import (
@@ -32,16 +28,14 @@ import (
 )
 
 // VarRefPattern matches the RAGFlow variable reference syntax.
-// Matches agent/component/base.py variable_ref_patt exactly after
-// PR #16792 (which widened cpn_id from [a-zA-Z:0-9]+ to
-// [a-zA-Z0-9_:]+ to accept underscores in frontend-emitted ids as
-// well as colons in legacy DSL ids).
+// cpn_id accepts underscores in frontend-emitted ids as well as colons
+// in legacy DSL ids.
 //
 // Pattern:
 //
 //	\{+\s*(<ref>)\s*\}+
 //	where <ref> = cpn_id@param | sys.x | env.x | item | index
-//	cpn_id = [a-zA-Z:0-9_]+   (character classes match Python's [a-zA-Z0-9_:]+)
+//	cpn_id = [a-zA-Z:0-9_]+
 //	param  = [A-Za-z0-9_.-]+
 //
 // Capture group 1 holds the bare ref without braces (e.g. "cpn_0@content",
@@ -66,12 +60,9 @@ func ExtractRefs(s string) []string {
 
 // ResolveTemplate substitutes every {{...}} in s with the current
 // state's value for that ref. Unresolvable refs (GetVar returns
-// nil) become errors — the Go port trades Python's silent
-// soft-fail (canvas.py:177-178 returns "" for None) for a
-// Go-idiomatic loud-fail so parameter binding can surface
-// misconfigured canvases early. The partial output (with "" in
-// place of the unresolved ref) is still returned so callers can
-// choose to log it.
+// nil) fail loudly so parameter binding surfaces misconfigured canvases
+// early. The partial output (with "" in place of the unresolved ref) is
+// still returned so callers can choose to log it.
 //
 // Supported forms match GetVar (cpn_id@param[.path], sys.x[.path], env.x[.path],
 // item, index).
@@ -125,14 +116,11 @@ func resolveTemplate(s string, state *CanvasState, render func(any) string) (str
 
 // ResolveTemplateForDisplay is the display-only variant of
 // ResolveTemplate. Unresolvable refs (GetVar returns nil or an
-// error) render as empty string instead of failing the call.
+// error) soft-fail to an empty string instead of failing the call.
 // Intended for Message-style template rendering where the partial
 // output is what the user ultimately sees; parameter binding
 // call sites should keep using ResolveTemplate so a misconfigured
 // ref surfaces as an error early.
-//
-// Mirrors the Python canvas.py:177-178 soft-fail ("unresolved ref
-// → empty string") for display rendering.
 func ResolveTemplateForDisplay(s string, state *CanvasState) string {
 	if state == nil || !VarRefPattern.MatchString(s) {
 		return s
@@ -150,7 +138,7 @@ func ResolveTemplateForDisplay(s string, state *CanvasState) string {
 	})
 }
 
-// stringifyDisplayValue mirrors Message._stringify_message_value in Python:
+// stringifyDisplayValue formats a value for template display:
 // strings pass through unchanged, while lists, maps, numbers, and booleans
 // use JSON syntax. In particular, a []string{"user: 1"} reference must render
 // as ["user: 1"], not Go's fmt representation [user: 1].

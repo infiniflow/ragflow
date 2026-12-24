@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -84,10 +100,8 @@ func tcadpAnyToItems(raw any) []map[string]any {
 			m := map[string]any{"text": text, "doc_type_kwd": docType, "layout": layout}
 			if page > 0 {
 				m["page_number"] = page
-				// 1-indexed 5-tuple. addPDFPositions is a passthrough so
-				// the final position_int / page_num_int carry the same
-				// 1-indexed page number the caller passes. Mirrors
-				// Python presentation.py:148-149.
+				// 1-indexed 5-tuple; addPDFPositions passes it through so
+				// position_int / page_num_int preserve the 1-indexed page number.
 				m["positions"] = []float64{float64(page), 0, 0, 0, 0}
 			}
 			return []map[string]any{m}
@@ -129,8 +143,7 @@ func tcadpAnyToItems(raw any) []map[string]any {
 // extractTCADPPage returns the 1-indexed page number carried by a raw TCADP
 // element, using the same key set collectPDFPageNumbers walks
 // (pdf_parser_remote_common.go). It returns 0 when the element has no page
-// information (e.g. spreadsheet TCADP), so callers can skip position emission
-// and remain parity-correct with Python (table.py sets no page either).
+// information (e.g. spreadsheet TCADP), so callers skip position emission.
 func extractTCADPPage(v map[string]any) int {
 	for _, key := range []string{"page_number", "page_num", "page_no", "page_index", "page_idx", "page"} {
 		if page := int(numberValue(v[key])); page > 0 {

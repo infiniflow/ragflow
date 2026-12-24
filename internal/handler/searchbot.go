@@ -60,7 +60,6 @@ type SearchBotRetrievalTestRequest struct {
 	Size                     *int                   `json:"size,omitempty"`
 	RerankCandidatesCount    *int                   `json:"rerank_candidates_count,omitempty"`
 	DocIDs                   []string               `json:"doc_ids,omitempty"`
-	UseKG                    *bool                  `json:"use_kg,omitempty"`
 	TopK                     *int                   `json:"top_k,omitempty"`
 	CrossLanguages           []string               `json:"cross_languages,omitempty"`
 	SearchID                 *string                `json:"search_id,omitempty"`
@@ -74,7 +73,7 @@ type SearchBotRetrievalTestRequest struct {
 	KeywordsSimilarityWeight *float64               `json:"keywords_similarity_weight,omitempty"`
 }
 
-// UnmarshalJSON accepts both kb_id (Python API) and kb_ids (Go compatibility).
+// UnmarshalJSON accepts both kb_id and kb_ids.
 func (r *SearchBotRetrievalTestRequest) UnmarshalJSON(data []byte) error {
 	type Alias SearchBotRetrievalTestRequest
 	aux := struct {
@@ -133,6 +132,7 @@ func (h *SearchBotHandler) SetAskService(svc *service.AskService) { h.askSvc = s
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/related-questions [post]
 func (h *SearchBotHandler) Handle(c *gin.Context) {
+	markPublicExecution(c)
 	ctx := c.Request.Context()
 
 	var req SearchBotRequest
@@ -167,6 +167,7 @@ func (h *SearchBotHandler) Handle(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/retrieval [post]
 func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_query")
 	defer common.FinishOperationLog(c)
 
@@ -247,6 +248,7 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/ask [post]
 func (h *SearchBotHandler) Ask(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_answer")
 	defer common.FinishOperationLog(c)
 
@@ -295,7 +297,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -303,6 +305,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			common.RespondError(c, common.CodeDataError, err.Error())
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig := searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)
@@ -387,6 +390,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 // @Success 200 {object} map[string]interface{}
 // @Router /api/v1/searchbots/mindmap [post]
 func (h *SearchBotHandler) MindMap(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_search_mindmap")
 	defer common.FinishOperationLog(c)
 
@@ -428,7 +432,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -436,6 +440,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig = searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)
@@ -468,7 +473,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 
 // SearchBotDetail returns the public share-page bootstrap payload for a
 // search app. The route is mounted under apiNoAuth but still requires a beta
-// token, matching Python's AUTH_BETA flow.
+// API token.
 func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 	ctx := c.Request.Context()
 	searchID := strings.TrimSpace(c.Query("search_id"))
@@ -484,6 +489,7 @@ func (h *SearchBotHandler) SearchBotDetail(c *gin.Context) {
 		return
 	}
 	setAuthIdentity(c, identity)
+	c.Request = c.Request.WithContext(permission.WithPublicExecution(c.Request.Context()))
 	ctx = c.Request.Context()
 	c.Set("auth_via_beta_token", true)
 	if h.searchSvc == nil {
@@ -552,7 +558,7 @@ func sseError(message string) string {
 	return fmt.Sprintf("data: %s\n\n", utility.MustJSON(payload))
 }
 
-// sseMarker matches Python dialog_service.py think-tag marker format:
+// sseMarker formats a think-tag SSE marker event:
 //
 //	{"answer": "", "reference": {}, "final": false, "start_to_think": true}
 func sseMarker(marker string) string {
@@ -588,9 +594,8 @@ func (w *ginSSEWriter) Write(c *gin.Context, data string) bool {
 	return !clientGone && writeErr == nil && c.Request.Context().Err() == nil
 }
 
-// toRetrievalServiceRequest maps the handler DTO to the service DTO.
-// The two structs differ in KbIDs (StringSlice → []string) and
-// MetaDataFilter (→ Filter) to maintain Python API compatibility.
+// toRetrievalServiceRequest maps the handler DTO to the service DTO,
+// converting KbIDs (StringSlice → []string) and MetaDataFilter (→ Filter).
 func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.RetrievalTestRequest {
 	return &service.RetrievalTestRequest{
 		Datasets:               common.StringSlice(h.KbIDs),
@@ -599,7 +604,6 @@ func toRetrievalServiceRequest(h *SearchBotRetrievalTestRequest) *service.Retrie
 		Size:                   h.Size,
 		RerankCandidatesCount:  h.RerankCandidatesCount,
 		DocIDs:                 h.DocIDs,
-		UseKG:                  h.UseKG,
 		TopK:                   h.TopK,
 		CrossLanguages:         h.CrossLanguages,
 		SearchID:               h.SearchID,
@@ -627,10 +631,6 @@ func applyRetrievalDefaults(req *SearchBotRetrievalTestRequest) {
 	if req.Size == nil {
 		v := common.DefaultPageSize
 		req.Size = &v
-	}
-	if req.UseKG == nil {
-		v := false
-		req.UseKG = &v
 	}
 	if req.Keyword == nil {
 		v := false

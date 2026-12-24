@@ -14,7 +14,7 @@
   "models": [
     {
       "name": "tokenlane/allround",
-      "context_length": 996147,
+      "context_length": 256000,
       "model_types": [
         "chat",
         "vision"
@@ -45,7 +45,7 @@
     },
     {
       "name": "tokenlane/decisions",
-      "context_length": 16384,
+      "context_length": 262144,
       "model_types": [
         "decision"
       ]

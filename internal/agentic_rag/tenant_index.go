@@ -95,7 +95,10 @@ func DatasetTenants(ctx context.Context, datasetIDs []string) map[string]string 
 // The engines reject an empty list, so an unresolved scope can only ever produce
 // "no results", never an unscoped read.
 func IndexNamesFor(ctx context.Context, datasetIDs []string) []string {
-	tenants := DatasetTenants(ctx, datasetIDs)
+	return indexNamesForTenants(DatasetTenants(ctx, datasetIDs), datasetIDs)
+}
+
+func indexNamesForTenants(tenants map[string]string, datasetIDs []string) []string {
 	names := make([]string, 0, len(tenants))
 	seen := make(map[string]struct{}, len(tenants))
 	for _, datasetID := range datasetIDs {

@@ -36,7 +36,7 @@ func NewRouter(handler *Handler) *Router {
 
 // Setup registers admin routes and returns the handler for the admin listener.
 func (r *Router) Setup(engine *gin.Engine) http.Handler {
-	handler := SetupEERouter(engine)
+	handler := SetupEERouter(engine, r.handler.service)
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)

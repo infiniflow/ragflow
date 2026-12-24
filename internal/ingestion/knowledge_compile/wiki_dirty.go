@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -33,9 +34,12 @@ import (
 )
 
 const (
-	wikiDirtyDebounce = 20 * time.Second
-	wikiDirtyLease    = 10 * time.Minute
-	wikiDirtyPoll     = time.Second
+	wikiDirtyDebounce     = 20 * time.Second
+	wikiDirtyLease        = 10 * time.Minute
+	wikiDirtyPoll         = time.Second
+	wikiDirtyHeartbeat    = 1 * time.Minute
+	wikiDirtyMaxAttempts  = 3
+	wikiDirtyRetryBackoff = 30 * time.Second
 )
 
 // WikiDirtyRequest describes one debounced document-level Wiki refresh.
@@ -149,6 +153,7 @@ func markWikiDocumentDirty(ctx context.Context, tenantID, datasetID, documentID 
 		row.ErrorMsg = ""
 		row.ClaimOwner = ""
 		row.ClaimExpiresAt = nil
+		row.AttemptCount = 0
 		return tx.Save(&row).Error
 	})
 }
@@ -226,29 +231,65 @@ func processWikiDirty(ctx context.Context, db *gorm.DB, owner string, row entity
 		Actor:            row.Actor,
 		AffectedChunkIDs: parseDirtyChunkIDs(row.AffectedChunkIDs),
 	}
+	// Renew the claim lease while a long document compile runs so another
+	// replica cannot claim the same dirty row after the initial lease expires.
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		ticker := time.NewTicker(wikiDirtyHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				expires := time.Now().Add(wikiDirtyLease)
+				if err := db.WithContext(ctx).
+					Model(&entity.WikiDocumentDirty{}).
+					Where("document_id = ? AND revision = ? AND claim_owner = ?", row.DocumentID, row.Revision, owner).
+					Update("claim_expires_at", expires).Error; err != nil {
+					common.Warn("wiki dirty worker: lease heartbeat failed",
+						zap.String("document_id", row.DocumentID), zap.Error(err))
+				}
+			}
+		}
+	}()
 	var err error
 	if compiler == nil {
 		err = fmt.Errorf("Wiki dirty compiler is not configured")
 	} else {
 		err = compiler(ctx, request)
 	}
+	close(stopHeartbeat)
+	<-heartbeatDone
 	if err == nil {
 		db.WithContext(ctx).Where("document_id = ? AND revision = ? AND claim_owner = ?", row.DocumentID, row.Revision, owner).
 			Delete(&entity.WikiDocumentDirty{})
 		return
 	}
+	attempt := row.AttemptCount + 1
+	terminal := attempt >= wikiDirtyMaxAttempts
+	updates := map[string]interface{}{
+		"state":            entity.WikiDirtyStatePending,
+		"claim_owner":      "",
+		"claim_expires_at": nil,
+		"error_msg":        err.Error(),
+		"attempt_count":    attempt,
+		"run_after":        time.Now().Add(wikiDirtyRetryBackoff),
+	}
+	if terminal {
+		updates["state"] = entity.WikiDirtyStateFailed
+		updates["run_after"] = time.Now()
+	}
 	common.Warn("wiki dirty worker: compile failed",
-		zap.String("document_id", row.DocumentID), zap.Uint64("revision", row.Revision), zap.Error(err))
-	next := time.Now().Add(wikiDirtyDebounce)
+		zap.String("document_id", row.DocumentID), zap.Uint64("revision", row.Revision),
+		zap.Int("attempt", attempt), zap.Int("max_attempts", wikiDirtyMaxAttempts), zap.Error(err))
 	db.WithContext(ctx).Model(&entity.WikiDocumentDirty{}).
 		Where("document_id = ? AND revision = ? AND claim_owner = ?", row.DocumentID, row.Revision, owner).
-		Updates(map[string]interface{}{
-			"state":            entity.WikiDirtyStatePending,
-			"run_after":        next,
-			"claim_owner":      "",
-			"claim_expires_at": nil,
-			"error_msg":        err.Error(),
-		})
+		Updates(updates)
 }
 
 func parseDirtyChunkIDs(raw string) []string {
