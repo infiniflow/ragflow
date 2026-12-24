@@ -95,6 +95,8 @@ func TestBattleTraining_Operations(t *testing.T) {
 		{"ladder limit", `{"operation":"ladder","limit":1}`, `"ladder":[{"bot":"alpha"`},
 		{"bot", `{"operation":"bot","bot_name":"alpha"}`, `"versions":2`},
 		{"matches", `{"operation":"matches","limit":5,"bot_name":"alpha"}`, `"id":"m1"`},
+		{"matches top_n alias", `{"operation":"matches","top_n":7}`, `"id":"m1"`},
+		{"matches limit wins", `{"operation":"matches","limit":5,"top_n":7}`, `"id":"m1"`},
 		{"live", `{"operation":"live"}`, `"status":"running"`},
 	}
 	for _, tc := range cases {
@@ -122,7 +124,7 @@ func TestBattleTraining_Operations(t *testing.T) {
 			}
 		})
 	}
-	wantPaths := []string{"/api/ladder", "/api/ladder", "/api/bots/alpha", "/api/matches?bot=alpha&limit=5", "/api/live"}
+	wantPaths := []string{"/api/ladder", "/api/ladder", "/api/bots/alpha", "/api/matches?bot=alpha&limit=5", "/api/matches?limit=7", "/api/matches?limit=5", "/api/live"}
 	if strings.Join(*paths, ",") != strings.Join(wantPaths, ",") {
 		t.Errorf("paths = %v, want %v", *paths, wantPaths)
 	}
@@ -172,13 +174,26 @@ func TestBattleTraining_CanvasAdapter(t *testing.T) {
 	tool := NewBattleTrainingTool()
 	spec := tool.ComponentSpec()
 	for _, k := range []string{"operation", "bot_name", "limit"} {
-		if _, ok := spec.Inputs[k]; !ok { t.Errorf("spec missing input %s", k) }
+		if _, ok := spec.Inputs[k]; !ok {
+			t.Errorf("spec missing input %s", k)
+		}
 	}
 	for _, k := range []string{"formalized_content", "json"} {
-		if _, ok := spec.Outputs[k]; !ok { t.Errorf("spec missing output %s", k) }
+		if _, ok := spec.Outputs[k]; !ok {
+			t.Errorf("spec missing output %s", k)
+		}
 	}
-	out := tool.BuildComponentOutputs(map[string]any{"operation": "ladder", "items": map[string]any{"ladder": []any{}, "total": 0}})
-	if out["formalized_content"] == "" || out["json"] == nil { t.Errorf("outputs=%v", out) }
-	errOut := tool.BuildComponentOutputs(map[string]any{"_ERROR": "battle_training: not found (404). Check the bot name."})
-	if !strings.Contains(errOut["formalized_content"].(string), "404") { t.Errorf("err outputs=%v", errOut) }
+	out := tool.BuildComponentOutputs(map[string]any{
+		"operation": "ladder",
+		"items":     map[string]any{"ladder": []any{}, "total": 0},
+	})
+	if out["formalized_content"] == "" || out["json"] == nil {
+		t.Errorf("outputs=%v", out)
+	}
+	errOut := tool.BuildComponentOutputs(map[string]any{
+		"_ERROR": "battle_training: not found (404). Check the bot name.",
+	})
+	if !strings.Contains(errOut["formalized_content"].(string), "404") {
+		t.Errorf("err outputs=%v", errOut)
+	}
 }

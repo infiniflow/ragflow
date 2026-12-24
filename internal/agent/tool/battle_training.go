@@ -123,58 +123,17 @@ func (b *BattleTrainingTool) BuildComponentOutputs(envelope map[string]any) map[
 
 // InvokableRun dispatches one read-only battle.training API call.
 func (b *BattleTrainingTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool.Option) (string, error) {
-	p := battleTrainingParams{
-		Operation: b.defaults.Operation,
-		BotName:   b.defaults.BotName,
-		Limit:     b.defaults.Limit,
-	}
-	if strings.TrimSpace(argsJSON) != "" {
-		var args battleTrainingParams
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return battleTrainingErrJSON(fmt.Errorf("battle_training: parse arguments: %w", err))
-		}
-		if args.Operation != "" {
-			p.Operation = args.Operation
-		}
-		if args.BotName != "" {
-			p.BotName = args.BotName
-		}
-		if args.Limit != 0 {
-			p.Limit = args.Limit
-		}
-		if args.Limit == 0 && args.TopN != 0 {
-			p.Limit = args.TopN
-		}
+	p, err := mergeBattleTrainingArgs(b.defaults, argsJSON)
+	if err != nil {
+		return battleTrainingErrJSON(err)
 	}
 	endpoint, operation, limit, err := buildBattleTrainingRequest(b.baseURL, p)
 	if err != nil {
 		return battleTrainingErrJSON(err)
 	}
-
-	resp, err := b.helper.Do(ctx, http.MethodGet, endpoint, "", "application/json", map[string]string{
-		"Accept":     "application/json",
-		"User-Agent": "ragflow-battle-training/0.1.0",
-	})
+	raw, err := b.fetchBattleTraining(ctx, endpoint)
 	if err != nil {
-		return battleTrainingErrJSON(fmt.Errorf("battle_training: request failed: %w", err))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return battleTrainingErrJSON(errors.New("battle_training: not found (404). Check the bot name."))
-	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return battleTrainingErrJSON(errors.New("battle_training: rate limit hit (429). Retry later."))
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return battleTrainingErrJSON(fmt.Errorf("battle_training: HTTP %d", resp.StatusCode))
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, battleTrainingMaxResponse+1))
-	if err != nil {
-		return battleTrainingErrJSON(fmt.Errorf("battle_training: read response: %w", err))
-	}
-	if len(raw) > battleTrainingMaxResponse {
-		return battleTrainingErrJSON(errors.New("battle_training: response too large"))
+		return battleTrainingErrJSON(err)
 	}
 	items, err := trimBattleTrainingResponse(operation, raw, limit)
 	if err != nil {
@@ -187,12 +146,87 @@ func (b *BattleTrainingTool) InvokableRun(ctx context.Context, argsJSON string, 
 	return string(output), nil
 }
 
+// mergeBattleTrainingArgs overlays model arguments on the node defaults and
+// normalizes the limit/top_n alias pair into Limit, the single field the
+// request builder reads. An explicit limit wins over top_n.
+func mergeBattleTrainingArgs(defaults battleTrainingDefaults, argsJSON string) (battleTrainingParams, error) {
+	p := battleTrainingParams{
+		Operation: defaults.Operation,
+		BotName:   defaults.BotName,
+		Limit:     defaults.Limit,
+	}
+	if strings.TrimSpace(argsJSON) == "" {
+		return p, nil
+	}
+	var args battleTrainingParams
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return p, fmt.Errorf("battle_training: parse arguments: %w", err)
+	}
+	if args.Operation != "" {
+		p.Operation = args.Operation
+	}
+	if args.BotName != "" {
+		p.BotName = args.BotName
+	}
+	if limit := args.normalizedLimit(); limit != 0 {
+		p.Limit = limit
+	}
+	p.TopN = p.Limit
+	return p, nil
+}
+
+// normalizedLimit resolves the limit/top_n alias pair: limit wins, top_n is
+// the Canvas debug form spelling of the same value.
+func (p battleTrainingParams) normalizedLimit() int {
+	if p.Limit != 0 {
+		return p.Limit
+	}
+	return p.TopN
+}
+
+// fetchBattleTraining performs the GET and returns the raw body, mapping
+// transport, status, and size failures to model-visible errors.
+func (b *BattleTrainingTool) fetchBattleTraining(ctx context.Context, endpoint string) ([]byte, error) {
+	resp, err := b.helper.Do(ctx, http.MethodGet, endpoint, "", "application/json", map[string]string{
+		"Accept":     "application/json",
+		"User-Agent": "ragflow-battle-training/0.1.0",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("battle_training: request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := battleTrainingStatusError(resp.StatusCode); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, battleTrainingMaxResponse+1))
+	if err != nil {
+		return nil, fmt.Errorf("battle_training: read response: %w", err)
+	}
+	if len(raw) > battleTrainingMaxResponse {
+		return nil, errors.New("battle_training: response too large")
+	}
+	return raw, nil
+}
+
+func battleTrainingStatusError(status int) error {
+	switch {
+	case status == http.StatusNotFound:
+		return errors.New("battle_training: not found (404). Check the bot name.")
+	case status == http.StatusTooManyRequests:
+		return errors.New("battle_training: rate limit hit (429). Retry later.")
+	case status < 200 || status >= 300:
+		return fmt.Errorf("battle_training: HTTP %d", status)
+	default:
+		return nil
+	}
+}
+
 func buildBattleTrainingRequest(baseURL string, p battleTrainingParams) (string, string, int, error) {
 	operation := strings.ToLower(strings.TrimSpace(p.Operation))
 	if operation == "" {
 		operation = "ladder"
 	}
-	limit := p.Limit
+	limit := p.normalizedLimit()
 	if limit <= 0 {
 		limit = battleTrainingDefaultLimit
 	}
