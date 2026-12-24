@@ -14,11 +14,10 @@
 //  limitations under the License.
 //
 
-// Message attachment export — the Go port of Python message.py's
-// `_convert_content`: when the Message component declares a file
+// Message attachment export: when the Message component declares a file
 // `output_format` (the "Download file type" selector in the UI), the
-// resolved content is converted to that format, uploaded to the
-// agent attachment storage, and surfaced as outputs["attachment"]
+// resolved content is converted to that format, uploaded to the agent
+// attachment storage, and surfaced as outputs["attachment"]
 // ({doc_id, format, file_name}). The front-end renders the message
 // download button from that descriptor.
 
@@ -42,10 +41,9 @@ import (
 // messageExportFormat normalizes the raw output_format value to a
 // supported export format. It returns "" when the value only selects a
 // text rendering style (plain / empty) or is not a file format, in
-// which case no attachment is exported. This deliberately deviates
-// from the Python runtime, which coerces any unrecognized non-empty
-// format to markdown: a plain rendering should not fabricate a
-// download, so only explicit file formats produce an attachment.
+// which case no attachment is exported: a plain rendering should not
+// fabricate a download, so only explicit file formats produce an
+// attachment.
 func messageExportFormat(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "markdown", "md":
@@ -67,12 +65,10 @@ func messageExportFormat(raw string) string {
 // content to the requested format, stores it via the agent attachment
 // storage, and returns the attachment descriptor consumed by the
 // front-end download button (group-button.tsx reads {doc_id, format,
-// file_name}). Each format writer owns its own markdown handling, the
-// same contract as Python's pypandoc/pandas conversion.
+// file_name}). Each format writer owns its own markdown handling.
 //
 // Errors are returned to the caller, which logs them and continues —
-// a failed export must not break the message itself (Python wraps the
-// whole conversion in try/except).
+// a failed export must not break the message itself.
 func exportMessageAttachment(ctx context.Context, format, content string) (map[string]any, error) {
 	exported := strings.TrimSpace(common.StripThinkTrailing(content))
 	if exported == "" {
@@ -127,13 +123,11 @@ func exportMessageAttachment(ctx context.Context, format, content string) (map[s
 	}, nil
 }
 
-// markdownToHTML renders markdown source to an HTML fragment, the Go
-// counterpart of pypandoc's markdown→html conversion in Python's
-// _convert_content: headings, emphasis and tables keep their structure
-// in the exported file instead of shipping as literal text. Raw HTML
-// in the source passes through (pandoc's raw_html default). On a
-// conversion error the plain content is kept rather than dropping the
-// export.
+// markdownToHTML renders markdown source to an HTML fragment so
+// headings, emphasis and tables keep their structure in the exported
+// file instead of shipping as literal text. Raw HTML in the source
+// passes through. On a conversion error the plain content is kept
+// rather than dropping the export.
 func markdownToHTML(content string) string {
 	var buf bytes.Buffer
 	md := goldmark.New(goldmark.WithExtensions(extension.Table), goldmark.WithRendererOptions(gmhtml.WithUnsafe()))

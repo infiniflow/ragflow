@@ -18,6 +18,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { Button } from '@/components/ui/button';
 import { McpOperationShell } from '@/ee/pages/user-setting/mcp/mcp-operation-shell';
 import { useDeleteMcpServer } from '@/hooks/use-mcp-request';
 import { IMcpServer } from '@/interfaces/database/mcp';
@@ -73,7 +74,9 @@ export function McpOperation({
             ),
           }}
         >
-          <Trash2 className="size-5 cursor-pointer p-1 rounded-sm hover:text-state-error hover:bg-state-error-5" />
+          <Button variant="delete" className="size-5 rounded-sm border-0 p-0">
+            <Trash2 className="size-5 p-1" />
+          </Button>
         </ConfirmDeleteDialog>
         {/* </RAGFlowTooltip> */}
       </div>

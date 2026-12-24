@@ -23,18 +23,21 @@ import (
 )
 
 type DeepDocConfig struct {
-	Name string `mapstructure:"name"`
-	Host string `mapstructure:"host"`
-	Port int    `mapstructure:"port"`
-	// DefaultInferenceURL is the startup-configured DeepDoc inference service
-	// URL used when a parse request does not name a specific instance.
-	DefaultInferenceURL string `mapstructure:"default_inference_url"`
+	Name         string `mapstructure:"name"`
+	Host         string `mapstructure:"host"`
+	Port         int    `mapstructure:"port"`
+	ModelDir     string `mapstructure:"model_dir"`
+	DLA          string `mapstructure:"dla"`
+	OCRDet       string `mapstructure:"ocr_det"`
+	OCRRec       string `mapstructure:"ocr_rec"`
+	TableBuilder string `mapstructure:"table_builder"`
 }
 
 func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 	c.deepdoc.Name = "deepdoc"
 	c.deepdoc.Host = "localhost"
 	c.deepdoc.Port = 9388
+	c.deepdoc.ModelDir = "models"
 
 	if v.IsSet("deepdoc.name") {
 		c.deepdoc.Name = v.GetString("deepdoc.name")
@@ -48,9 +51,14 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 		c.deepdoc.Port = v.GetInt("deepdoc.port")
 	}
 
-	// TrimSpace so a whitespace-only value is treated as unconfigured; the
-	// instance resolver relies on this being authoritative.
-	c.deepdoc.DefaultInferenceURL = strings.TrimSpace(v.GetString("deepdoc.default_inference_url"))
+	if v.IsSet("model_dir") {
+		c.deepdoc.ModelDir = v.GetString("deepdoc.model_dir")
+	}
+
+	c.deepdoc.DLA = strings.TrimSpace(v.GetString("deepdoc.dla"))
+	c.deepdoc.OCRDet = strings.TrimSpace(v.GetString("deepdoc.ocr_det"))
+	c.deepdoc.OCRRec = strings.TrimSpace(v.GetString("deepdoc.ocr_rec"))
+	c.deepdoc.TableBuilder = strings.TrimSpace(v.GetString("deepdoc.table_builder"))
 
 	return nil
 }
@@ -61,10 +69,4 @@ func (c *Config) GetDeepDocServerConfig() DeepDocConfig {
 
 func (c *Config) SetDeepDocServerPort(port int) {
 	c.deepdoc.Port = port
-}
-
-// GetDeepDocDefaultInferenceURL returns the startup-configured default
-// inference URL (trimmed; empty means unconfigured).
-func (c *Config) GetDeepDocDefaultInferenceURL() string {
-	return c.deepdoc.DefaultInferenceURL
 }

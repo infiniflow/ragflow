@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -10,7 +26,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -326,19 +341,28 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return errors.New(message)
 			}
 			if effectiveEmbdID != "" && tenantEmbdID == "" {
-				target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
-				if err == nil {
-					tenantEmbdID = target.ID
+				if _, isGroup := common.ParseGroupModelRef(effectiveEmbdID); isGroup {
+					// Keep the gp- reference so retrieval keeps failing over across
+					// the group; resolving it would pin one picked member.
+					tenantEmbdID = effectiveEmbdID
+				} else {
+					target, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, effectiveEmbdID)
+					if err == nil {
+						tenantEmbdID = target.ID
+					}
 				}
 			}
-			updates["embd_id"] = effectiveEmbdID
+			// embd_id is authoritative: persist the resolved row id / gp-
+			// reference there too, keeping tenant_embd_id in sync.
+			authoritativeEmbdID := service.ModelWriteRef(effectiveEmbdID, tenantEmbdID)
+			updates["embd_id"] = authoritativeEmbdID
 			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
 		}
 
-		// Design §5 fallback chains (v5.1/v5.2): when the request omits a field,
-		// fall back to the persisted (locked) binding rather than resetting to
-		// latest/nil. This is what makes the sticky snapshot (B4), the pinned-DSL
-		// parser_config rebuild (B1), and single-field PATCH (B2) correct.
+		// Fallback chain: when the request omits a field, fall back to the
+		// persisted (locked) binding rather than resetting to latest/nil. This
+		// preserves sticky version pins, pinned-DSL parser_config rebuilds, and
+		// single-field PATCH semantics.
 		canvasCtx := pipelineID
 		if canvasCtx == nil {
 			canvasCtx = lockedKB.PipelineID
@@ -384,11 +408,11 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				return resolveErr
 			}
 			isPipeline, effParserID, effPipelineID := eff.Effective()
-			// Thread the effective pipeline version (design §5): use the §5 fallback
-			// requestedVersion (explicit pin when supplied, else the persisted
-			// pinned version) so a parser_config-only PATCH (B1) rebuilds from the
-			// pinned DSL rather than the canvas latest. The binding block below
-			// re-resolves the same value (and surfaces any ownership error); a load
+			// Thread the effective pipeline version (explicit pin when supplied,
+			// else the persisted pinned version) so a parser_config-only PATCH
+			// rebuilds from the pinned DSL rather than the canvas latest. The
+			// binding block below re-resolves the same value (and surfaces any
+			// ownership error); a load
 			// failure here is best-effort for parser_config rebuild only.
 			effVersionID, _ := resolvePipelineVersionID(ctx, tx, effPipelineID, requestedVersion)
 			dslJSON, dslErr := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effVersionID)
@@ -538,9 +562,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			var membership entity.UserTenant
 			if tenantErr := tx.Where("user_id = ? AND tenant_id = ? AND status = ?", userID, lockedKB.TenantID, entity.TenantMembershipStatusJoined).Take(&membership).Error; tenantErr == nil {
 				llmID = membership.LLMID
-				if membership.TenantLLMID != nil && strings.TrimSpace(*membership.TenantLLMID) != "" {
-					llmID = strings.TrimSpace(*membership.TenantLLMID)
-				}
 			}
 			effectiveParserConfig = service.ApplyComponentScopedParserConfig(
 				effectiveParserConfig,
@@ -591,6 +612,18 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				}
 				txCode = common.CodeServerError
 				return fmt.Errorf("dataset update error. (database error): %w", err)
+			}
+			// This path writes parser_config inside its own transaction rather
+			// than through the knowledgebase DAO, so the ontology-model
+			// references the config implies are refreshed here too. Leaving
+			// them to the DAO would skip every edit made through this path, and
+			// the model library would keep counting datasets that no longer
+			// compile against the model.
+			if config, writesConfig := updates["parser_config"]; writesConfig {
+				if err = dao.ReplaceDatasetModelRefs(ctx, tx, lockedKB.ID, lockedKB.TenantID, config); err != nil {
+					txCode = common.CodeServerError
+					return fmt.Errorf("failed to index dataset compilation models: %w", err)
+				}
 			}
 		}
 
@@ -677,21 +710,22 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 // renameDatasetFolder updates an existing dataset folder in the caller's
 // transaction. Datasets without a folder do not create one during a rename.
 func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, newName string) (common.ErrorCode, error) {
-	var root entity.File
-	err := tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = id AND type = ?", kb.TenantID, "folder").
-		Take(&root).Error
+	fileDAO := dao.NewFileDAO()
+	root, err := fileDAO.FindRootFolder(ctx, tx, kb.TenantID)
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
 	}
 	if err != nil {
 		return common.CodeServerError, err
 	}
+	if root.Type != "folder" {
+		return common.CodeSuccess, nil
+	}
 
 	var kbRoot entity.File
 	err = tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = ? AND name = ?",
-			kb.TenantID, root.ID, dao.DatasetFolderName).
+		Where("tenant_id = ? AND parent_id = ? AND dataset_id = ?",
+			kb.TenantID, root.ID, "").
 		Take(&kbRoot).Error
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
@@ -702,15 +736,14 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 	if kbRoot.Type != "folder" {
 		return common.CodeDataError, errors.New("Knowledgebase root is not a folder")
 	}
-	fileDAO := dao.NewFileDAO()
 
 	entries := func() *gorm.DB {
 		return tx.WithContext(ctx).Model(&entity.File{}).
 			Where("tenant_id = ? AND parent_id = ?", kb.TenantID, kbRoot.ID)
 	}
 	var original entity.File
-	// Uploads reuse entries by tenant, parent and name, regardless of source.
-	err = entries().Where("name = ?", kb.Name).
+	// Generated folders retain their dataset identity across renames.
+	err = entries().Where("dataset_id = ?", kb.ID).
 		Take(&original).Error
 	if err != nil && !dao.IsNotFoundErr(err) {
 		return common.CodeServerError, err
@@ -745,34 +778,15 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 		err = d.docEngine.UpdateChunks(newCtx, map[string]interface{}{"exists": common.PAGERANK_FLD}, map[string]interface{}{"remove": common.PAGERANK_FLD}, update.index, update.datasetID)
 	}
 	if errors.Is(err, types.ErrIndexNotFound) {
-		// Python's docStoreConn.update logs and returns False on a missing
-		// index; the dataset-level pagerank update tolerates it.
+		// Tolerate a missing index on dataset-level pagerank updates (e.g., before
+		// any document has been indexed for this dataset).
 		return nil
 	}
 	return err
 }
 
-type datasetSyncTaskPublisher interface {
-	PublishSyncerTask(taskID string) error
-}
-
 func publishDatasetSyncerTasks(taskIDs []string) {
-	if len(taskIDs) == 0 {
-		return
-	}
-	publisher, ok := engine.GetMessageQueueEngine().(datasetSyncTaskPublisher)
-	if !ok {
-		common.Warn("syncer task publisher is not configured")
-		return
-	}
-	for _, taskID := range taskIDs {
-		if taskID == "" {
-			continue
-		}
-		if err := publisher.PublishSyncerTask(taskID); err != nil {
-			common.Warn("syncer task publish failed", zap.String("task_id", taskID), zap.Error(err))
-		}
-	}
+	service.PublishSyncerTasks(taskIDs)
 }
 
 func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx *gorm.DB, datasetID string) (*entity.Knowledgebase, common.ErrorCode, error) {

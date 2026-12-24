@@ -1,0 +1,38 @@
+name: PR Assistant
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-assistant-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  assistant:
+    name: assistant
+    if: ${{ !contains(github.event.pull_request.title, 'Merge OSS') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Check the PR title
+        run: python .github/scripts/check_pr_title.py
+
+      - name: Check the description quality
+        if: always()
+        run: python .github/scripts/check_pr_quality.py
+
+      - name: Test the PR Assistant validators
+        if: always()
+        run: |
+          python .github/scripts/test_check_pr_title.py
+          python .github/scripts/test_check_pr_quality.py

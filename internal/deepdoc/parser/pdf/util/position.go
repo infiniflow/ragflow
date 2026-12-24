@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -13,8 +29,6 @@ import (
 )
 
 // @@ page position tag regex patterns.
-//
-// Python: pdf_parser.py:1868 remove_tag, 1872 extract_positions
 
 // posTagPattern matches the full @@...## tag including coordinates.
 // Format: @@{page_range}\t{left}\t{right}\t{top}\t{bottom}##
@@ -34,8 +48,6 @@ var posTagPattern = regexp.MustCompile(`@@[0-9-]+\t[-0-9.\t]+##`)
 //
 // page_range can be a single page ("3") or a range ("0-2").
 // Pages are zero-indexed in the returned values (subtracting 1 from PDF page numbers).
-//
-// Python: pdf_parser.py:1872 extract_positions()
 //
 // Example:
 //

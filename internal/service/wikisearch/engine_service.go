@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wikisearch
 
 import (
@@ -6,8 +22,12 @@ import (
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
+	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/service/nlp"
 )
 
 // compileKWDWikiPage identifies the wiki page role.
@@ -78,6 +98,31 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 	if kw := strings.TrimSpace(keywords); kw != "" {
 		text = query + " " + kw
 	}
+	match := &types.MatchTextExpr{
+		Fields:       []string{"content_with_weight^2", "title_tks^5", "content_ltks"},
+		MatchingText: text,
+		TopN:         topN,
+	}
+	if kccommon.WikiPageUsesLexicalFields(s.engine) {
+		// Reuse the same language-aware lexical query as document retrieval.
+		// These engines use whitespace analyzers on the pre-tokenized fields.
+		language := ""
+		if dao.DB != nil {
+			if kbs, err := dao.NewKnowledgebaseDAO().GetByIDs(ctx, dao.DB, datasetIDs); err == nil {
+				language = entity.KnowledgebasesLanguage(kbs)
+			}
+		}
+		qb := nlp.GetQueryBuilder()
+		if qb == nil {
+			qb = nlp.NewQueryBuilder()
+		}
+		match, _ = qb.Question(text, "", 0, language)
+		if match == nil || strings.TrimSpace(match.MatchingText) == "" {
+			return SearchResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}, nil
+		}
+		match.Fields = []string{"title_tks^5", "title_sm_tks^2", "content_ltks^2", "content_sm_ltks"}
+		match.TopN = topN
+	}
 	req := &types.SearchRequest{
 		IndexNames: []string{tenantIndexName(tenantID)},
 		KbIDs:      datasetIDs,
@@ -94,13 +139,7 @@ func (s *engineWikiService) QueryPages(ctx context.Context, tenantID string, dat
 			"type_kwd":      compileKWDWikiPage,
 			"available_int": 1,
 		},
-		MatchExprs: []interface{}{
-			&types.MatchTextExpr{
-				Fields:       []string{"content_with_weight^2", "title_tks^5", "content_ltks"},
-				MatchingText: text,
-				TopN:         topN,
-			},
-		},
+		MatchExprs: []interface{}{match},
 	}
 	res, err := s.engine.Search(ctx, req)
 	if err != nil || res == nil || len(res.Chunks) == 0 {

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -834,7 +850,7 @@ func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := normalizeExtractorOverrides(tc.input)
+			out := normalizeExtractorOverrides(tc.input, nil)
 			tc.validate(t, out)
 		})
 	}
@@ -852,7 +868,6 @@ func compilerDSL(t *testing.T) []byte {
 						"outputs":                       map[string]any{},
 						"compilation_template_group_id": "",
 						"llm_id":                        "",
-						"plan":                          false,
 					},
 				},
 			},
@@ -939,8 +954,8 @@ func TestBuildParserConfig_CompilerRuntimeParamsSurvive(t *testing.T) {
 	if params["thinking"] != "disabled" {
 		t.Errorf("expected thinking override to survive, got %#v", params)
 	}
-	if plan, ok := params["plan"].(bool); !ok || plan {
-		t.Errorf("expected DSL default plan=false to be baked in, got %#v", params["plan"])
+	if _, hasPlan := params["plan"]; hasPlan {
+		t.Errorf("compiler DSL must not bake plan; wiki mode comes from template config, got %#v", params["plan"])
 	}
 }
 
@@ -1174,6 +1189,7 @@ var componentParamWhitelistExemptions = map[string]string{
 	"PageChunker":    "no user-editable params",
 	"Extractor":      "covered by the cpnID-prefixed dynamic whitelist",
 	"Compiler":       "covered by the cpnID-prefixed dynamic whitelist",
+	"MemoryMessage":  "no user-editable params",
 }
 
 // TestBuiltinTemplateComponentsHaveWhitelistCoverage pins the component-name

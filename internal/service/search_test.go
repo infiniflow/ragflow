@@ -284,7 +284,7 @@ func TestSearchServiceSeparatesSearchReadFromRunPermission(t *testing.T) {
 	if _, err := service.GetSearchDetail(ctx, search.ID); !errors.Is(err, permission.ErrPermissionDenied) {
 		t.Fatalf("tenant member should not be able to read another user's Search App metadata, got %v", err)
 	}
-	if _, err := service.GetDetail(ctx, search.ID); !errors.Is(err, permission.ErrPermissionDenied) {
+	if _, _, err := service.ResolveExecution(ctx, search.ID); !errors.Is(err, permission.ErrPermissionDenied) {
 		t.Fatalf("tenant member should not be able to run another user's Search App, got %v", err)
 	}
 }

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -92,18 +108,6 @@ Rules:
 - Every topic must cite a supporting chunk with source_chunk_id.
 - Return empty arrays [] for categories with no findings.
 - Return ONLY the JSON object, no markdown fences, no commentary.`
-
-const wikiReduceUserTemplate = `## Reduced input
-Document id: {doc_id}
-{
-  "entities": {entities},
-  "concepts": {concepts},
-  "claims": {claims},
-  "relations": {relations},
-  "topics": {topics}
-}
-
-Normalize duplicates, merge aliases and provenance, and return the same schema.`
 
 const wikiPlanBatchUserTemplate = `## Knowledge base context
 Document id: {doc_id}
@@ -202,6 +206,7 @@ Write in the same language as the source text. Do not translate content.
 
 # Page structure
 {template_example}
+{template_instruction}
 
 # Wikilinks
 - Use [[slug]] or [[slug|display text]] to cross-link.
@@ -218,7 +223,7 @@ Generate the complete page as a replacement. Page identity action: {action}.
 - Type: {page_type}
 
 ## Available pages (ONLY use these slugs for [[wikilinks]])
-{all_plan_slugs}
+{available_pages}
 
 ## Related KB pages (cross-link only those that are also in the available pages list above)
 {related_kb_pages}
@@ -317,13 +322,18 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 	return user, ids
 }
 
-func buildWikiRefineWriterSystem(example string) string {
+func buildWikiRefineWriterSystem(example, instruction string) string {
 	body := strings.TrimSpace(example)
 	if body == "" {
 		body = wikiRefineWriterExample
 	}
+	extra := strings.TrimSpace(instruction)
+	if extra != "" {
+		extra = "# Additional instructions\n" + extra
+	}
 	return renderWikiTemplate(wikiRefineWriterSystemTemplate, map[string]string{
-		"template_example": body,
+		"template_example":     body,
+		"template_instruction": extra,
 	})
 }
 

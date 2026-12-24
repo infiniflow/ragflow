@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package decisionhead
 
@@ -43,11 +45,11 @@ var noulOptions = []string{"false", "true"}
 // are shortened TOGETHER (never one alone, or the options stop being
 // comparable) and the head keeps at least 8 tokens. The state takes the room
 // left under max_len and a trailing [SEP] is appended before the whole thing is
-// truncated; markers past max_len are dropped (DEPLOY_CONTRACT.md §四).
+// truncated; markers past max_len are dropped.
 //
 // Every span goes through both scrub layers, so neither a literal marker nor one
 // that only appears after tokenisation can shift the marker positions, and a
-// separator cannot be injected into the structure (§3.2).
+// separator cannot be injected into the structure.
 func BuildSequence(enc tokenizer.MetaspaceEncoder, c *Contract, qtype, instructions string, optionTexts []string, state string) (Sequence, error) {
 	qtypeID, err := c.qtypeID(qtype)
 	if err != nil {

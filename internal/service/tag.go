@@ -31,14 +31,11 @@ import (
 // Knowledgebase type alias for entity.Knowledgebase
 type Knowledgebase = entity.Knowledgebase
 
-// tagSourceRefs returns the tag source files configured on the queried KBs,
-// deduplicated by (tenant, file). It mirrors Python's
-// rag/app/tag.py::label_question collecting tag_kb_ids from the queried KBs:
-// Python points at tag datasets, Go points at a tag source file (parser_config
-// tags.tag_file_id) that is indexed in memory instead of a dataset.
+// tagSourceRefs returns the tag source files configured on the queried KBs
+// (parser_config tags.tag_file_id), deduplicated by (tenant, file) and indexed
+// in memory.
 //
-// The last non-nil KB is returned so the caller can read topn_tags from it, as
-// Python does with the loop's final kb.
+// The last non-nil KB is returned so the caller can read topn_tags from it.
 func tagSourceRefs(kbs []*Knowledgebase) ([]component.TagSourceRef, *Knowledgebase) {
 	seen := make(map[string]struct{}, len(kbs))
 	refs := make([]component.TagSourceRef, 0, len(kbs))
@@ -62,7 +59,7 @@ func tagSourceRefs(kbs []*Knowledgebase) ([]component.TagSourceRef, *Knowledgeba
 	return refs, last
 }
 
-// topnTagsFromKB mirrors Python's parser_config.get("topn_tags", 3).
+// topnTagsFromKB reads parser_config["topn_tags"], defaulting to 3.
 // JSON-decoded numbers arrive as float64; also tolerate int/int64/json.Number.
 func topnTagsFromKB(kb *Knowledgebase) int {
 	topnTags := 3
@@ -84,13 +81,11 @@ func topnTagsFromKB(kb *Knowledgebase) int {
 	return topnTags
 }
 
-// LabelQuestion returns weighted tag rank features for a question, the Go
-// equivalent of Python's rag/app/tag.py::label_question. Go has no tag
-// dataset, so the vocabulary comes from the KBs' tag source files
-// (parser_config tags.tag_file_id) indexed in memory: the question is matched
-// against the file's records and the background proportions (Python's
-// all_tags_in_portion) come from TagProportions. There is no tag_kwd column to
-// aggregate - auto-tagging writes tag_feas.
+// LabelQuestion returns weighted tag rank features for a question. The
+// vocabulary comes from the KBs' tag source files (parser_config
+// tags.tag_file_id) indexed in memory: the question is matched against each
+// file's records and the background proportions come from TagProportions.
+// There is no tag_kwd column to aggregate — auto-tagging writes tag_feas.
 //
 // Logging: this runs once per retrieval, so the common no-tag-source case stays
 // at debug to avoid flooding the chat path; only a successful match is logged at

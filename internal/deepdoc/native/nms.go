@@ -20,8 +20,9 @@ package native
 
 // nms.go — generic axis-aligned bounding-box nms.
 //
-// Shared by DLA (IoU 0.45, +1) and TSR (IoU 0.2, no +1). The +1 term matches
-// deepdoc/vision/operators.py's nms; some PP-Det paths omit it.
+// Shared by DLA (IoU 0.45, plusOne=true) and TSR (IoU 0.2, plusOne=false).
+// When plusOne is true, box widths/heights include the +1 discrete-pixel term;
+// PP-Det paths like TSR omit it.
 
 import (
 	"sort"

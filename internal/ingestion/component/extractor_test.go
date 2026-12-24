@@ -2300,27 +2300,33 @@ func TestExtractor_KeywordsThenTagsSynergy(t *testing.T) {
 }
 
 func TestExtractor_LLMCacheKey(t *testing.T) {
-	k1 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1")
-	k2 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1")
+	k1 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "body")
+	k2 := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "body")
 	if k1 != k2 {
 		t.Errorf("extractorLLMCacheKey should be deterministic: %s != %s", k1, k2)
 	}
 
+	// Body isolation: an edit keeps the id but changes the body.
+	kBodyB := extractorLLMCacheKey("keywords", "modelA", "prompt1", "text1", "different body")
+	if k1 == kBodyB {
+		t.Errorf("A different body must produce a different key: %s == %s", k1, kBodyB)
+	}
+
 	// Task type isolation
-	kQuestions := extractorLLMCacheKey("questions", "modelA", "prompt1", "text1")
+	kQuestions := extractorLLMCacheKey("questions", "modelA", "prompt1", "text1", "body")
 	if k1 == kQuestions {
 		t.Errorf("Different task types must produce different keys: %s == %s", k1, kQuestions)
 	}
 
 	// Model isolation
-	kModelB := extractorLLMCacheKey("keywords", "modelB", "prompt1", "text1")
+	kModelB := extractorLLMCacheKey("keywords", "modelB", "prompt1", "text1", "body")
 	if k1 == kModelB {
 		t.Errorf("Different models must produce different keys: %s == %s", k1, kModelB)
 	}
 
 	// NUL separator collision test ("ab", "c") vs ("a", "bc")
-	kColl1 := extractorLLMCacheKey("k", "m", "ab", "c")
-	kColl2 := extractorLLMCacheKey("k", "m", "a", "bc")
+	kColl1 := extractorLLMCacheKey("k", "m", "ab", "c", "body")
+	kColl2 := extractorLLMCacheKey("k", "m", "a", "bc", "body")
 	if kColl1 == kColl2 {
 		t.Errorf("NUL separator should prevent collisions: %s == %s", kColl1, kColl2)
 	}
@@ -2393,5 +2399,24 @@ func TestUserTurnTrimmed(t *testing.T) {
 	systemOnly := []eschema.Message{{Role: eschema.System, Content: "contract"}}
 	if userTurnTrimmed("user text", systemOnly) {
 		t.Fatal("a fitted slice without a user turn must not report trimmed")
+	}
+}
+
+func TestExtractorSkipsImageDescriptions(t *testing.T) {
+	stub := withStubChatInvoker(t, stubResponse{Content: "body summary"})
+	comp, err := NewExtractorComponent(map[string]any{"llm_id": "llm-1", "summary": map[string]any{"enabled": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{"chunks": []map[string]any{
+		{"text": "body", "id": "owner"},
+		{"text": "generated description", "mom_id": "owner", "extra": map[string]any{"source_image_id": "kb-img"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := schema.ChunkCarrierToMaps(out["chunks"])
+	if !ok || len(rows) != 2 || stub.Calls() != 1 || rows[0]["summary"] != "body summary" || rows[1]["summary"] != nil || rows[1]["text"] != "generated description" {
+		t.Fatalf("calls=%d rows=%v", stub.Calls(), rows)
 	}
 }

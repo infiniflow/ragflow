@@ -103,24 +103,85 @@ const EDITABLE_FIELDS = [
   'tag_feas',
 ] as const;
 
+// Normalize one editable field to a comparable value on EITHER side (the GET
+// original chunk or the submitted form payload). Absent values map to the
+// field's empty shape so, e.g., an untagged chunk with no tag_feas key compares
+// equal to the form's submitted {}. This is the single source of truth for
+// field defaults, shared by isNoopEdit and changedEditableKeys.
+const normalizedEditableValue = (
+  field: string,
+  source: Record<string, any>,
+): unknown => {
+  switch (field) {
+    case 'content_with_weight':
+      return source.content_with_weight ?? source.content ?? '';
+    case 'important_kwd':
+      return source.important_kwd ?? source.important_keywords ?? [];
+    case 'question_kwd':
+      return source.question_kwd ?? source.questions ?? [];
+    case 'tag_kwd':
+      return source.tag_kwd ?? [];
+    case 'tag_feas':
+      return source.tag_feas ?? {};
+    case 'available_int':
+      return (
+        source.available_int ??
+        (source.available === undefined ? undefined : source.available ? 1 : 0)
+      );
+    default:
+      return source[field];
+  }
+};
+
 const isNoopEdit = (payload: any): boolean => {
   const original = payload.originalChunk;
   if (!original || payload.image_base64) {
     return false;
   }
-  const submitted = {
-    content_with_weight: payload.content ?? payload.content_with_weight ?? '',
-    important_kwd: payload.important_kwd ?? payload.important_keywords ?? [],
-    question_kwd: payload.question_kwd ?? payload.questions ?? [],
-    available_int:
-      payload.available_int ??
-      (payload.available === undefined ? undefined : payload.available ? 1 : 0),
-    tag_kwd: payload.tag_kwd ?? [],
-    tag_feas: payload.tag_feas ?? {},
-  };
-  return EDITABLE_FIELDS.every((field) =>
-    isEqual(original[field], submitted[field]),
-  );
+  return EDITABLE_FIELDS.every((field) => {
+    const a = normalizedEditableValue(field, original);
+    const b = normalizedEditableValue(field, payload);
+    return isEqual(a, b);
+  });
+};
+
+// Each editable field may arrive under its form field name or its GET-response
+// field name. Map both spellings to the originalChunk field name so the same
+// normalized value can be compared on both sides.
+const EDITABLE_FIELD_VARIANTS: Array<{
+  baseline: string;
+  keys: string[];
+}> = [
+  { baseline: 'content_with_weight', keys: ['content', 'content_with_weight'] },
+  { baseline: 'important_kwd', keys: ['important_keywords', 'important_kwd'] },
+  { baseline: 'question_kwd', keys: ['questions', 'question_kwd'] },
+  { baseline: 'available_int', keys: ['available', 'available_int'] },
+  { baseline: 'tag_kwd', keys: ['tag_kwd'] },
+  { baseline: 'tag_feas', keys: ['tag_feas'] },
+];
+
+// Return the payload keys that actually differ from originalChunk. A caller
+// that omits an unchanged field lets the backend preserve its stored value
+// (nil -> Keep) instead of freezing a stale value into the edit. Both sides
+// are normalized first, so an absent baseline (e.g. an untagged chunk has no
+// tag_feas key) compares equal to the form's empty value and is not mistaken
+// for a clear. Explicit clears still differ from a non-empty baseline.
+const changedEditableKeys = (
+  payload: Record<string, unknown>,
+  original: Record<string, unknown>,
+): Set<string> => {
+  const changed = new Set<string>();
+  for (const v of EDITABLE_FIELD_VARIANTS) {
+    // Only fields the caller actually submitted participate; an untouched
+    // field is omitted from the PATCH regardless of stored state.
+    if (!v.keys.some((k) => k in payload)) continue;
+    const before = normalizedEditableValue(v.baseline, original);
+    const after = normalizedEditableValue(v.baseline, payload);
+    if (!isEqual(before, after)) {
+      for (const k of v.keys) changed.add(k);
+    }
+  }
+  return changed;
 };
 
 export const useCreateChunk = () => {
@@ -143,8 +204,20 @@ export const useCreateChunk = () => {
       const datasetId = payload.kb_id || knowledgeId;
       // originalChunk was the baseline for the removed poll; never forward it
       // to the API, which only accepts editable fields.
-      const rest = { ...payload };
+      const rest: Record<string, unknown> = { ...payload };
       delete rest.originalChunk;
+      if (isEdit && payload.originalChunk) {
+        // Send only fields the user actually changed. Unchanged derived fields
+        // (keywords/questions/tags) must be omitted so the backend re-derives
+        // them from the new body instead of treating stale values as edits.
+        // Explicit clears stay (isEqual distinguishes [] from the old list).
+        const changed = changedEditableKeys(payload, payload.originalChunk);
+        for (const v of EDITABLE_FIELD_VARIANTS) {
+          for (const key of v.keys) {
+            if (!changed.has(key)) delete rest[key];
+          }
+        }
+      }
       const { data: resp } = await (
         isEdit ? kbService.setChunk : kbService.createChunk
       )({ ...rest, kb_id: datasetId });

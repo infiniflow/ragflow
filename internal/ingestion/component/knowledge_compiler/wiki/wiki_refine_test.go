@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -12,6 +28,7 @@ import (
 	"time"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/llmcache"
 )
 
 // refineChatStub returns per-page Markdown keyed by the page title in the
@@ -51,10 +68,7 @@ func refinePipeline() *wikiPipeline {
 }
 
 func TestRunRefine_ParallelPagesKeepPlanOrder(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		var wg sync.WaitGroup
 		for i, j := range jobs {
 			i, j := i, j
@@ -69,7 +83,7 @@ func TestRunRefine_ParallelPagesKeepPlanOrder(t *testing.T) {
 		}
 		wg.Wait()
 		return ctx.Err()
-	})
+	}
 
 	p := refinePipeline()
 	p.plan = wikiPlan{
@@ -78,6 +92,7 @@ func TestRunRefine_ParallelPagesKeepPlanOrder(t *testing.T) {
 			{Action: "CREATE", Slug: "entity/beta", Title: "Beta", PageType: "entity", Topic: "Beta", EntityNames: []string{"Beta"}, Priority: 2},
 		},
 	}
+	p.deps.BatchSubmitter = submitter
 	got, err := p.runRefine()
 	if err != nil {
 		t.Fatalf("runRefine err = %v", err)
@@ -94,11 +109,8 @@ func TestRunRefine_ParallelPagesKeepPlanOrder(t *testing.T) {
 }
 
 func TestRunRefine_FirstErrorAborts(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
 	boom := errors.New("refine failed")
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		var wg sync.WaitGroup
 		errs := make(chan error, len(jobs))
 		for _, j := range jobs {
@@ -117,7 +129,7 @@ func TestRunRefine_FirstErrorAborts(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	p := refinePipeline()
 	p.plan = wikiPlan{Pages: []wikiPlanPage{
@@ -126,16 +138,14 @@ func TestRunRefine_FirstErrorAborts(t *testing.T) {
 	p.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
 		return nil, boom
 	})
+	p.deps.BatchSubmitter = submitter
 	if _, err := p.runRefine(); err != boom {
 		t.Fatalf("runRefine err = %v, want boom", err)
 	}
 }
 
 func TestRunRefine_CancelledCtxAborts(t *testing.T) {
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
-
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		for _, j := range jobs {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -145,7 +155,7 @@ func TestRunRefine_CancelledCtxAborts(t *testing.T) {
 			}
 		}
 		return ctx.Err()
-	})
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -154,6 +164,7 @@ func TestRunRefine_CancelledCtxAborts(t *testing.T) {
 	p.plan = wikiPlan{Pages: []wikiPlanPage{
 		{Action: "CREATE", Slug: "entity/alpha", Title: "Alpha", Priority: 1},
 	}}
+	p.deps.BatchSubmitter = submitter
 	if _, err := p.runRefine(); err == nil {
 		t.Fatalf("runRefine err = nil, want context cancelled")
 	}
@@ -168,7 +179,6 @@ func TestShouldReportRefineProgress(t *testing.T) {
 	}
 }
 
-// Counting bytes makes the budget tests deterministic.
 type refineByteTokenizer struct{}
 
 func (refineByteTokenizer) NumTokens(text string) int { return len(text) }
@@ -176,7 +186,7 @@ func (refineByteTokenizer) NumTokens(text string) int { return len(text) }
 func refineTestPage(p *wikiPipeline) (wikiPageResult, error) {
 	return p.runRefinePage(wikiPlanPage{
 		Action: "CREATE", Slug: "entity/alpha", Title: "Alpha", PageType: "entity", EntityNames: []string{"Alpha"},
-	}, []string{"entity/alpha"}, map[string]string{"entity/alpha": "Alpha"}, nil,
+	}, []wikiPlanPage{{Slug: "entity/alpha", Title: "Alpha"}}, map[string]string{"entity/alpha": "Alpha"}, nil,
 		buildWikiEntityLookup(p.reduced.Entities), buildWikiConceptLookup(p.reduced.Concepts))
 }
 
@@ -236,11 +246,11 @@ func TestRunRefinePage_WithinBudgetKeepsSingleRequest(t *testing.T) {
 		evidence := assembleWikiPageEvidence(wikiPlanPage{Title: "Alpha", EntityNames: []string{"Alpha"}}, p.reduced.Claims, buildWikiEntityLookup(p.reduced.Entities), nil)
 		want := renderWikiTemplate(wikiRefineWriterUserTemplate, map[string]string{
 			"action": "CREATE", "slug": "entity/alpha", "title": "Alpha", "page_type": "entity",
-			"all_plan_slugs": "(none — this is the only page)", "related_kb_pages": formatWikiRelatedKB(nil, nil),
+			"available_pages": "(none — this is the only page)", "related_kb_pages": formatWikiRelatedKB(nil, nil),
 			"previous_draft_section": "", "source_context": buildSourceContext(p.inputs.Chunks, []string{"c1"}),
 			"evidence_count": fmt.Sprint(len(evidence)), "evidence_blocks": formatWikiEvidenceBlocks(evidence),
 		})
-		if req.UserPrompt != want || req.SystemPrompt != buildWikiRefineWriterSystem("") || req.LLMID != p.llmID || req.MaxTokens != nil {
+		if req.UserPrompt != want || req.SystemPrompt != buildWikiRefineWriterSystem("", "") || req.LLMID != p.llmID || req.MaxTokens != nil {
 			t.Fatalf("single-round request changed: %+v", req)
 		}
 		return &common.ChatResponse{Content: "# Alpha\n\nAlpha exists."}, nil
@@ -254,7 +264,7 @@ func TestRunRefinePage_WithinBudgetKeepsSingleRequest(t *testing.T) {
 }
 
 func TestRunRefinePage_RejectsInfeasibleBudgetBeforeChat(t *testing.T) {
-	for _, name := range []string{"unknown context", "output fills context", "oversized chunk", "oversized evidence", "output override"} {
+	for _, name := range []string{"unknown context", "output fills context", "oversized evidence", "output override"} {
 		t.Run(name, func(t *testing.T) {
 			p := refinePipeline()
 			p.deps.ModelContextLen = 5000
@@ -265,8 +275,6 @@ func TestRunRefinePage_RejectsInfeasibleBudgetBeforeChat(t *testing.T) {
 				p.deps.ModelContextLen = 0
 			case "output fills context":
 				p.deps.ModelMaxOutput = 5000
-			case "oversized chunk":
-				p.inputs.Chunks[0].Text = strings.Repeat("source ", 1000)
 			case "oversized evidence":
 				p.reduced.Claims[0].Statement = strings.Repeat("evidence ", 1000)
 			case "output override":
@@ -316,6 +324,7 @@ func refineSourcePipeline(count, size int) *wikiPipeline {
 	p := refinePipeline()
 	p.deps.ModelContextLen = 8192
 	p.deps.ModelMaxOutput = 4096
+	p.deps.Tokenizer = refineByteTokenizer{}
 	p.inputs.Chunks = nil
 	var ids []string
 	for i := 0; i < count; i++ {
@@ -330,14 +339,16 @@ func refineSourcePipeline(count, size int) *wikiPipeline {
 
 func TestRunRefinePage_NoTokenizerUsesConservativeBound(t *testing.T) {
 	p := refineSourcePipeline(400, 1080)
-	p.deps.ModelContextLen = 128000
+	p.deps.Tokenizer = nil
+	p.deps.ModelContextLen = 8192
 	p.deps.ModelMaxOutput = 2048
 	marker := regexp.MustCompile(`\[CHUNK_ID ([^\]]+)\]`)
 	calls, chunks := 0, 0
 	p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
 		calls++
-		if len(req.SystemPrompt)+1+len(req.UserPrompt)+2048+wikiRefineSafetyTokens > 128000 {
-			t.Fatal("nil-tokenizer path dispatched an oversized request")
+		estimated := estimateTextTokens(req.SystemPrompt+"\n"+req.UserPrompt) + 2048 + wikiRefineSafetyTokens
+		if estimated > 8192 {
+			t.Fatalf("nil-tokenizer path dispatched an oversized request: estimated=%d", estimated)
 		}
 		chunks += len(marker.FindAllStringSubmatch(req.UserPrompt, -1))
 		return &common.ChatResponse{Content: "# Alpha\n\nIntegrated evidence."}, nil
@@ -478,7 +489,7 @@ func TestRunRefinePage_LaterSourceUsesUpdatedDraft(t *testing.T) {
 	})
 	page, err := p.runRefinePage(wikiPlanPage{
 		Action: "UPDATE", Slug: "entity/alpha", Title: "Alpha", PageType: "entity", EntityNames: []string{"Alpha"},
-	}, []string{"entity/alpha"}, map[string]string{"entity/alpha": "Alpha"}, nil, buildWikiEntityLookup(p.reduced.Entities), nil)
+	}, []wikiPlanPage{{Slug: "entity/alpha", Title: "Alpha"}}, map[string]string{"entity/alpha": "Alpha"}, nil, buildWikiEntityLookup(p.reduced.Entities), nil)
 	if err != nil || calls != 2 || len(page.SourceChunkIDs) != 2 || strings.Contains(page.ContentRaw, "Stale persisted content") {
 		t.Fatalf("UPDATE result: err=%v calls=%d sources=%v", err, calls, page.SourceChunkIDs)
 	}
@@ -504,5 +515,135 @@ func TestRunRefinePage_ExhaustedAllowanceDoesNotScanSuffix(t *testing.T) {
 	assertRefineBudgetError(t, err)
 	if calls != 1 || counter.calls > 20 {
 		t.Fatalf("writer calls=%d token counts=%d, want one draft and bounded counting with 399 pending sources", calls, counter.calls)
+	}
+}
+
+func TestWikiRefineAvailableSlugLinesCapsAndPrioritizesRelated(t *testing.T) {
+	allPages := make([]wikiPlanPage, 0, 100)
+	for i := 0; i < 100; i++ {
+		allPages = append(allPages, wikiPlanPage{
+			Slug:  fmt.Sprintf("entity/e-%03d", i),
+			Title: fmt.Sprintf("E%d", i),
+			Topic: "Topic/Shared",
+		})
+	}
+	planItem := wikiPlanPage{
+		Slug:      "entity/e-050",
+		Title:     "E50",
+		Topic:     "Topic/Shared",
+		RelatedKB: []string{"entity/e-099"},
+	}
+	lines := wikiRefineAvailableSlugLines(planItem, allPages)
+	if len(lines) > 64 {
+		t.Fatalf("available lines = %d, want capped at 64", len(lines))
+	}
+	if lines[0] != "- [[entity/e-099]]" {
+		t.Fatalf("first available line = %q, want related page first", lines[0])
+	}
+	for _, line := range lines {
+		if strings.Contains(line, planItem.Slug) {
+			t.Fatalf("available lines included self slug: %q", line)
+		}
+	}
+}
+
+func TestWikiRefineSystemPromptUsesTemplateBlueprint(t *testing.T) {
+	p := refinePipeline()
+	p.param.TemplateConfig = map[string]any{
+		"example":     "CUSTOM PAGE EXAMPLE",
+		"instruction": "CUSTOM TEMPLATE INSTRUCTION",
+	}
+	var got string
+	p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+		got = req.SystemPrompt
+		return &common.ChatResponse{Content: "# Alpha\n\nAlpha exists."}, nil
+	})
+	if _, err := refineTestPage(p); err != nil {
+		t.Fatalf("refineTestPage: %v", err)
+	}
+	if !strings.Contains(got, "CUSTOM PAGE EXAMPLE") || !strings.Contains(got, "CUSTOM TEMPLATE INSTRUCTION") {
+		t.Fatalf("system prompt missing template blueprint/instruction: %q", got)
+	}
+}
+
+func TestRunRefinePage_TruncatesOversizedSingleSourceChunk(t *testing.T) {
+	p := refinePipeline()
+	p.deps.ModelContextLen = 3000
+	p.deps.ModelMaxOutput = 512
+	p.deps.Tokenizer = refineByteTokenizer{}
+	p.inputs.Chunks[0].Text = strings.Repeat("source ", 1000)
+	var prompt string
+	p.deps.Chat = chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+		if err := p.checkWikiRefineBudget(req); err != nil {
+			t.Fatalf("oversized request dispatched: %v", err)
+		}
+		prompt = req.UserPrompt
+		return &common.ChatResponse{Content: "# Alpha\n\nAlpha exists."}, nil
+	})
+	if _, err := refineTestPage(p); err != nil {
+		t.Fatalf("refineTestPage: %v", err)
+	}
+	if !strings.Contains(prompt, "[…truncated]") {
+		t.Fatalf("expected truncated source marker in prompt: %q", prompt)
+	}
+}
+
+func TestRunRefinePageResumesCompletedRoundWithLLMCache(t *testing.T) {
+	cache := llmcache.New(llmcache.NewMemoryBackend(), llmcache.WithTTL(time.Hour))
+	chunks := []common.Chunk{
+		{ID: "c1", Text: strings.Repeat("alpha ", 1000), Meta: map[string]any{"doc_id": "doc-1"}},
+		{ID: "c2", Text: strings.Repeat("beta ", 1200), Meta: map[string]any{"doc_id": "doc-1"}},
+	}
+	newPipeline := func(chat common.ChatInvoker) *wikiPipeline {
+		p := refinePipeline()
+		p.deps.WikiMapVersions = nil
+		p.deps.Chat = common.WithLLMCache(chat, cache, common.LLMCacheScope{TenantID: "t1", ModelIdentity: "llm1"})
+		p.deps.Tokenizer = refineByteTokenizer{}
+		p.deps.ModelContextLen = 9000
+		p.deps.ModelMaxOutput = 500
+		p.inputs.Chunks = chunks
+		p.reduced = wikiExtract{
+			Entities: []wikiEntity{{Name: "Alpha", SourceChunkIDs: []string{"c1", "c2"}}},
+			Claims: []wikiClaim{
+				{Statement: "Alpha exists in one", Subject: "Alpha", SourceChunkIDs: []string{"c1"}},
+				{Statement: "Alpha exists in two", Subject: "Alpha", SourceChunkIDs: []string{"c2"}},
+			},
+		}
+		return p
+	}
+	firstCalls := 0
+	firstChat := chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
+		firstCalls++
+		if firstCalls == 2 {
+			return nil, errors.New("interrupted mid-page")
+		}
+		return &common.ChatResponse{Content: "# Alpha\n\nFirst round draft.\n"}, nil
+	})
+	if _, err := refineTestPage(newPipeline(firstChat)); err == nil {
+		t.Fatal("batched refine succeeded despite second-round interruption")
+	}
+	if firstCalls != 2 {
+		t.Fatalf("first run calls = %d, want 2 batched rounds attempted", firstCalls)
+	}
+
+	retryCalls := 0
+	var retryPrompt string
+	retryChat := chatFunc(func(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+		retryCalls++
+		retryPrompt = req.UserPrompt
+		return &common.ChatResponse{Content: "# Alpha\n\nSecond round draft.\n"}, nil
+	})
+	result, err := refineTestPage(newPipeline(retryChat))
+	if err != nil {
+		t.Fatalf("retry refine: %v", err)
+	}
+	if retryCalls != 1 {
+		t.Fatalf("retry writer calls = %d, want 1 (completed round reused from cache)", retryCalls)
+	}
+	if !strings.Contains(retryPrompt, "First round draft.") {
+		t.Fatalf("retry prompt lost the cached first-round draft: %q", retryPrompt)
+	}
+	if !strings.Contains(result.Content, "Second round draft.") {
+		t.Fatalf("retry content = %q, want final round draft", result.Content)
 	}
 }

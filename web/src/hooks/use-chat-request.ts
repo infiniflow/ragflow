@@ -37,7 +37,12 @@ import chatService from '@/services/next-chat-service';
 import api from '@/utils/api';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
 import { has } from 'lodash';
 import { useCallback, useMemo, useRef } from 'react';
@@ -159,6 +164,87 @@ export const useFetchChatList = () => {
     setFilterValue,
     handleFilterSubmit,
   };
+};
+
+// Paginated chat list for pickers and other scroll-loaded views. The keys
+// share the FetchChatList / FetchChat prefixes so the existing list and detail
+// invalidations refresh them too.
+export const ChatPageKeys = {
+  list: (keywords: string) =>
+    [ChatApiAction.FetchChatList, 'page', keywords] as const,
+  targetById: (id?: string) => [ChatApiAction.FetchChat, 'target', id] as const,
+};
+
+const PickerPageSize = 30;
+
+export const useFetchChatListInfinite = (keywords: string) => {
+  const { data, fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery<{
+    chats: IDialog[];
+    total: number;
+  }>({
+    queryKey: ChatPageKeys.list(keywords),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const page = pageParam as number;
+      const { data } = await chatService.listChats(
+        {
+          params: {
+            page,
+            page_size: PickerPageSize,
+            ...(keywords ? { keywords } : {}),
+          },
+          data: {},
+        },
+        true,
+      );
+      return {
+        chats: (data?.data?.chats ?? []) as IDialog[],
+        total: data?.data?.total ?? 0,
+      };
+    },
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce(
+        (count, page) => count + page.chats.length,
+        0,
+      );
+      return loaded < lastPage.total ? allPages.length + 1 : undefined;
+    },
+  });
+
+  const chats = useMemo(
+    () => data?.pages.flatMap((page) => page.chats) ?? [],
+    [data],
+  );
+
+  return {
+    chats,
+    total: data?.pages[data.pages.length - 1]?.total ?? 0,
+    hasNextPage,
+    fetchNextPage,
+    isFetching,
+  };
+};
+
+// Resolve a chat by id for callers that only have a stored reference (e.g. a
+// selected value whose list page hasn't loaded).
+export const useFetchChatById = (id?: string) => {
+  const { data, isFetching } = useQuery<IDialog | undefined>({
+    queryKey: ChatPageKeys.targetById(id),
+    enabled: !!id,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!id) {
+        return undefined;
+      }
+      const { data } = await chatService.getChat(id);
+      return data?.data;
+    },
+  });
+
+  return { data, isFetching };
 };
 
 export interface ChatFiltersResponse {

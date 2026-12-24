@@ -40,9 +40,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/retrievalaccount"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 )
 
 // Input carries everything Run needs to spin up a one-shot ReAct conversation
@@ -75,8 +73,21 @@ type Input struct {
 	// the session created in the UI). It is injected into the retrieval tools so
 	// they search the right index without a canvas runtime.
 	TenantID string
-	// UserID identifies whose per-Tenant default models apply to this run.
+	// UserID is the caller. It identifies whose per-Tenant default models apply
+	// to this run, and it is the subject of the knowledge-layer access check:
+	// the knowledge scope is a separate set of datasets from the conversation's,
+	// so it gets its own authorization — a caller who may use the conversation's
+	// documents is not thereby allowed to read another library's compiled rows.
 	UserID string
+	// Ontology binds the knowledge layer for this turn: which published model
+	// to read, and which datasets hold its compiled rows. Nil (or an
+	// incomplete binding) leaves the turn exactly as it would run without the
+	// feature.
+	//
+	// Which of the two modes the binding runs in is not a field: it follows
+	// from DatasetIDs. With a document corpus the knowledge layer guides the
+	// reading; with none it is the answer surface (see ontology_run.go).
+	Ontology *OntologyRunConfig
 	// DatasetIDs is the conversation's bound dataset scope, decided by the
 	// session created in the UI. It is injected into the retrieval tools.
 	DatasetIDs []string
@@ -108,6 +119,8 @@ type Input struct {
 	// OnDelta, when non-nil, receives each incremental (content, reasoning)
 	// delta as it streams. When nil, deltas fall back to runtime.EmitAgentMessage.
 	OnDelta func(contentDelta, thinkingDelta string)
+	// OnTool receives tool identity and outcome, never the retrieved content.
+	OnTool func(id, name, status string)
 	// ToolCallCounts, when non-nil, is filled with the number of times each tool
 	// was invoked during this agent turn, keyed by tool name. Tools never called
 	// are omitted. Useful for per-question usage accounting.
@@ -198,11 +211,17 @@ const llmRetryMax = 1
 func agentModelRetryConfig() *adk.ModelRetryConfig {
 	return &adk.ModelRetryConfig{
 		MaxRetries: llmRetryMax,
-		ShouldRetry: func(_ context.Context, rc *adk.RetryContext) *adk.RetryDecision {
-			if rc.Err == nil || rc.OutputMessage != nil {
+		ShouldRetry: func(ctx context.Context, rc *adk.RetryContext) *adk.RetryDecision {
+			if rc == nil || rc.Err == nil || rc.OutputMessage != nil {
 				return nil // success, or partial output already delivered: accept as-is
 			}
-			if errors.Is(rc.Err, context.Canceled) || errors.Is(rc.Err, context.DeadlineExceeded) {
+			if ctx != nil && ctx.Err() != nil {
+				return nil // caller context already canceled or expired: fail fast
+			}
+			if errors.Is(rc.Err, context.Canceled) {
+				return nil
+			}
+			if errors.Is(rc.Err, context.DeadlineExceeded) {
 				// A send/transport-phase failure is transient even though it
 				// wraps a deadline ("failed to send request: Post ...:
 				// context deadline exceeded" is the endpoint being briefly
@@ -248,7 +267,13 @@ func agentModelRetryConfig() *adk.ModelRetryConfig {
 // alternative - treating the string as terminal - is what made concurrent runs
 // report "quota exhausted" while the plan still had headroom.
 func transientLLMError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
 	msg := err.Error()
+	if strings.Contains(msg, context.Canceled.Error()) {
+		return false
+	}
 	for _, marker := range []string{
 		"529", "overloaded_error", "429", "rate limit", "status 5",
 		// MiniMax's plan limits arrive as Chinese prose with no status code.
@@ -372,7 +397,7 @@ type chunkReadLedger struct {
 	// the browsecomp retry batch, 13 of the 20 evidence_in_hand failures had a
 	// gold-bearing document served to the run, only 6 of those cited it and 0
 	// shipped it — the difference between "read and silently dropped" and
-	// "never read", which a total (q1021: 458 chunks) cannot make. The
+	// "never read", which a raw chunk total alone cannot make. The
 	// identifiers are the raw fact; whether an uncited read chunk MATTERS is
 	// the auditor's judgement, not this ledger's.
 	deepIDs    map[string]struct{}
@@ -416,13 +441,11 @@ func (l *chunkReadLedger) AddShallow(n int) {
 // candidate.
 //
 // The unit is the QUERY, never the chunk. Counting serves per chunk made the
-// weight a function of how many chunks of one document a single result carried:
-// measured 2026-10-05 on q1093 of a ten-question run, the run's own latched
-// document reached 35 chunk-serves while every unread lead it was supposed to
-// consider stood at 2-4, so the census's top five was one document repeated and
-// the leads it exists to name never made the list. Counting distinct queries
-// drops that same document to 8 - still the loudest, because the run really did
-// ask about it eight times, but the inflation is gone.
+// weight a function of how many chunks of one document a single result carried,
+// letting a repeatedly latched document dominate the census while unread leads
+// stayed at low single digits. Counting distinct queries removes that
+// chunk-count inflation while still reflecting how many searches asked about
+// the document.
 type servedLedger struct {
 	mu   sync.Mutex
 	docs map[string]map[string]struct{} // document stem -> the distinct queries that served it
@@ -627,7 +650,7 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 		// so the mode-8 runner — which only has the MCP result text — classifies
 		// identically. It is a leaf because this package pulls in dao, which imports
 		// codexagent, so codexagent cannot import this one back.
-		acc := retrievalaccount.AccountToolOutput(name, out)
+		acc := AccountToolOutput(name, out)
 		t.docs.Add(acc.RetrievedDocs...)
 		if acc.DeepChunks > 0 {
 			t.chunks.AddDeep(acc.DeepChunks)
@@ -667,9 +690,29 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 	return out, err
 }
 
+// RunOutput is what one Run ships back to its caller.
+//
+// The answer alone is not enough to render a turn: the knowledge layer this run
+// read is a retrieval receipt the caller must report (which model version, which
+// assertions, how many citations resolved), and it is produced inside the run —
+// the prefetch happens before the loop, on state the caller does not hold. It
+// travels as a value rather than through the context so the receipt cannot
+// outlive the turn that produced it.
+type RunOutput struct {
+	// Answer is the final assistant content: the single deliverable this run
+	// decided to ship, already synthesized when the loop ended abnormally.
+	Answer string
+	// Digest is the knowledge layer's retrieval for this turn, or nil when the
+	// turn ran without the knowledge layer (unbound, or the prefetch failed).
+	// Nil is meaningful to the receipt: "no knowledge layer" and "an empty one"
+	// must not render the same way.
+	Digest *OntologyDigest
+}
+
 // Run executes a smart-reasoning (ReAct) turn against the given model and
-// returns the final assistant message content, streaming incremental deltas
-// through in.OnDelta (or runtime.EmitAgentMessage when OnDelta is nil).
+// returns the turn's output (the final assistant message content plus the
+// knowledge-layer receipt), streaming incremental deltas through in.OnDelta
+// (or runtime.EmitAgentMessage when OnDelta is nil).
 //
 // One call answers ONE user turn: the caller's stored conversation comes in
 // through in.Messages and the next user input arrives as the NEXT call
@@ -681,9 +724,9 @@ func (t *instrumentedTool) InvokableRun(ctx context.Context, args string, opts .
 // It uses eino ADK's adk.ChatModelAgent (NOT flow/agent/react, and never
 // adk/react.go directly), which provides the ReAct loop plus robustness
 // (retry/failover/cancel monitoring) and recoverability (checkpoint/resume).
-func Run(ctx context.Context, in Input) (string, error) {
+func Run(ctx context.Context, in Input) (RunOutput, error) {
 	if in.Model == nil {
-		return "", errNilModel
+		return RunOutput{}, errNilModel
 	}
 	if in.DocIDs != nil {
 		ctx = WithDocumentScope(ctx, in.DocIDs)
@@ -722,6 +765,10 @@ func Run(ctx context.Context, in Input) (string, error) {
 		defer forgetConversation(convKey)
 	}
 
+	// The caller may resolve the template once and share it with model setup
+	// (Input.Template); otherwise the run resolves it itself. The run still
+	// resolves rather than requiring it: a nil Template must not turn a
+	// misconfigured caller into a nil-dereference inside the loop.
 	var tmpl Template
 	if in.Template != nil {
 		tmpl = *in.Template
@@ -730,7 +777,7 @@ func Run(ctx context.Context, in Input) (string, error) {
 		tmpl, err = ResolveTemplate(in.TemplateID, nil)
 		if err != nil {
 			common.ErrorCtx(ctx, "agentic_rag: resolve template", err)
-			return "", err
+			return RunOutput{}, err
 		}
 	}
 
@@ -752,17 +799,55 @@ func Run(ctx context.Context, in Input) (string, error) {
 	// can name the documents the retrieval kept insisting on.
 	ctx = withServedLedger(ctx, in.Serves)
 
+	// The knowledge layer runs before the loop rather than as a tool the model
+	// has to remember to call: a knowledge layer consulted at the model's
+	// discretion is one that is sometimes not consulted, and the miss leaves no
+	// trace in the answer. Which mode it runs in follows from whether this turn
+	// has a document corpus at all (see resolveOntologyMode).
+	mode := resolveOntologyMode(in)
+	registry := evidenceRegistryFrom(ctx)
+	instruction := tmpl.Content
+	var digest *OntologyDigest
+	if mode != ontologyModeOff {
+		binding := ontologyBinding{
+			UserID:   in.UserID,
+			TenantID: in.TenantID,
+			Config:   *in.Ontology,
+			// The document scope is for counting which quotations may be
+			// cited, not for narrowing the knowledge search itself.
+			DocumentScope: in.DocIDs,
+			Direct:        mode == ontologyModeDirect,
+		}
+		ctx = WithOntologyBinding(ctx, binding)
+		digest = ontologyPrefetch(ctx, mode, in, binding)
+		instruction = ontologyInstruction(tmpl.Content, mode, digest, registry)
+	}
+
+	// Template tools plus the injected compiled-knowledge set (toolsForRun owns
+	// both decisions and their logging). The knowledge-layer tool is added here
+	// because it is a property of this run's ontology mode, not of the template.
 	// With no explicit tools, use the requested template. The config reloads
 	// when its mtime changes so operators can change the tool list and prompt.
 	// toolsFor (inside toolsForRun) also injects web_search from the context
 	// when the conversation has a search provider, so that tool is never
 	// declared in the template.
 	tools := toolsForRun(ctx, tmpl, in, engine.Get())
+	tools = ontologyToolsFor(ctx, tools, mode)
+
+	// The forced-retrieval gate. In the direct-answer mode the corpus tools are
+	// gone, so what must not be skipped is the knowledge layer itself — but it
+	// is forced only when the prefetch came back empty. When it returned
+	// assertions the material is already in the instruction, and forcing a call
+	// would spend a step re-fetching what the model can already read.
+	var extraRequired []string
+	if mode == ontologyModeDirect && (digest == nil || len(digest.Assertions) == 0) {
+		extraRequired = append(extraRequired, searchOntologyToolName)
+	}
 	hasCorpusSearch := false
 	for _, t := range tools {
 		info, err := t.Info(ctx)
 		if err != nil {
-			return "", fmt.Errorf("agentic_rag: retrieval tool info: %w", err)
+			return RunOutput{}, fmt.Errorf("agentic_rag: retrieval tool info: %w", err)
 		}
 		if info == nil {
 			continue
@@ -773,7 +858,13 @@ func Run(ctx context.Context, in Input) (string, error) {
 		}
 	}
 	if len(in.DatasetIDs) > 0 && !hasCorpusSearch {
-		return "", errors.New("agentic_rag: datasets configured but no corpus search tool is enabled")
+		return RunOutput{}, errors.New("agentic_rag: datasets configured but no corpus search tool is enabled")
+	}
+
+	agentModel, err := modelForTools(ctx, in.Model, tools, extraRequired...)
+	if err != nil {
+		return RunOutput{}, err
+
 	}
 
 	maxIter := agenticMaxIterations(in.MaxIterations)
@@ -815,7 +906,7 @@ func Run(ctx context.Context, in Input) (string, error) {
 					zap.Int("handles", claimHandleCount(answer)),
 					zap.Int("answer_bytes", len(answer)))
 				emit(ctx, in.OnDelta, answer, "")
-				return answer, nil
+				return RunOutput{Answer: answer, Digest: digest}, nil
 			default:
 				// The claims were judged (or proved) not to answer the question:
 				// the loop retrieves what the claims could not supply.
@@ -889,9 +980,15 @@ func Run(ctx context.Context, in Input) (string, error) {
 	)
 
 	cfg := &adk.ChatModelAgentConfig{
-		Name:          "smart-reasoning",
-		Instruction:   tmpl.Content,
-		Model:         in.Model,
+		Name: "smart-reasoning",
+		// The instruction is the template's prompt with the knowledge-layer
+		// digest appended when one was retrieved. It goes here and not into the
+		// conversation because the conversation is persisted: a digest that
+		// became a message would still be present next turn, steering an answer
+		// it has nothing to do with.
+		Instruction: instruction,
+		Model:       agentModel,
+
 		MaxIterations: maxIter,
 		// Retry transient provider failures (MiniMax 529 overload, 429, 5xx,
 		// network hiccups) with seconds-scale backoff on EVERY model call of
@@ -925,7 +1022,7 @@ func Run(ctx context.Context, in Input) (string, error) {
 
 	explorerAgent, err := adk.NewChatModelAgent(ctx, cfg)
 	if err != nil {
-		return "", err
+		return RunOutput{}, err
 	}
 
 	// explorer/auditor are driven as MANAGED SESSIONS: each turn hands over
@@ -967,7 +1064,7 @@ func Run(ctx context.Context, in Input) (string, error) {
 	for _, msg := range runMessages {
 		inputMessageIDs[adk.GetMessageID(msg)] = true
 	}
-	final, evidence, runErr := consumeAgentEvents(ctx, iter, in.OnDelta, in.ToolCallCounts, in.ToolCallErrors, in.ToolErrorSamples)
+	final, evidence, runErr := consumeAgentEvents(ctx, iter, in)
 	if runErr != nil {
 		runErr = fmt.Errorf("agentic research failed: %w", withCancellationCause(ctx, runErr))
 	}
@@ -1022,7 +1119,12 @@ func Run(ctx context.Context, in Input) (string, error) {
 		if !synthModel.StreamingDisabled() {
 			synthTimeout = max(finalizeTimeout, finalizeMaxTimeout)
 		}
-		synthCtx, synthCancel := context.WithTimeoutCause(context.WithoutCancel(ctx), synthTimeout, fmt.Errorf("final answer synthesis timed out after %s", synthTimeout))
+		recovery, stopRecovery := recoveryContext(ctx)
+		defer stopRecovery()
+		if recovery.Err() != nil {
+			return RunOutput{}, recovery.Err()
+		}
+		synthCtx, synthCancel := context.WithTimeoutCause(recovery, synthTimeout, fmt.Errorf("final answer synthesis timed out after %s", synthTimeout))
 		defer synthCancel()
 		synthCtx = tokenizer.WithUsagePhase(synthCtx, "synth")
 		synthMessages := in.Messages
@@ -1059,10 +1161,10 @@ func Run(ctx context.Context, in Input) (string, error) {
 	}
 
 	if runErr != nil {
-		return "", runErr
+		return RunOutput{}, runErr
 	}
 	emit(ctx, in.OnDelta, final, "")
-	return final, nil
+	return RunOutput{Answer: final, Digest: digest}, runErr
 }
 
 // Eino wraps ctx.Err(), which omits cancellation causes such as token exhaustion.
@@ -1078,10 +1180,7 @@ func withCancellationCause(ctx context.Context, err error) error {
 func consumeAgentEvents(
 	ctx context.Context,
 	iter *adk.AsyncIterator[*adk.AgentEvent],
-	onDelta func(contentDelta, thinkingDelta string),
-	toolCallCounts map[string]int,
-	toolCallErrors map[string]int,
-	toolErrorSamples map[string]string,
+	in Input,
 ) (string, string, error) {
 	var final string
 	var evidence strings.Builder
@@ -1089,6 +1188,20 @@ func consumeAgentEvents(
 	// the call id, so the name is captured here when the model issues the call
 	// and joined back when the result arrives.
 	toolNames := make(map[string]string)
+	noteCall := func(id, name string) {
+		if id != "" {
+			if _, seen := toolNames[id]; seen {
+				return
+			}
+			toolNames[id] = name
+		}
+		if in.ToolCallCounts != nil && name != "" {
+			in.ToolCallCounts[name]++
+		}
+		if in.OnTool != nil {
+			in.OnTool(id, name, "running")
+		}
+	}
 	// Everything the agent says goes out LIVE, but on the THINKING channel.
 	// A ReAct turn emits many messages and any of them can already be a
 	// complete deliverable (Candidate Matrix + Reasoning Chain + Final Answer)
@@ -1100,7 +1213,7 @@ func consumeAgentEvents(
 	// place that knows which deliverable is actually being shipped — the gate
 	// may adopt a different one).
 	live := func(content, reasoning string) {
-		emit(ctx, onDelta, "", content+reasoning)
+		emit(ctx, in.OnDelta, "", content+reasoning)
 	}
 	// chargeSpent bills the run's budget for the tokens spent since the last
 	// call, counted from the same RunUsage the final SSE reports — so the
@@ -1155,16 +1268,25 @@ func consumeAgentEvents(
 				// run stats (severity="warn" partials stay visible to the
 				// model but don't count as outages). One sample per tool is
 				// kept — the first root cause seen, truncated.
-				if strings.Contains(content, toolErrorMarker) && strings.Contains(content, `severity="error"`) {
-					if name := toolNames[mo.Message.ToolCallID]; name != "" && toolCallErrors != nil {
-						toolCallErrors[name]++
-						if toolErrorSamples != nil {
-							if _, ok := toolErrorSamples[name]; !ok {
-								toolErrorSamples[name] = content
+				failed := strings.Contains(content, toolErrorMarker) && strings.Contains(content, `severity="error"`)
+				if in.OnTool != nil && mo.Role == schema.Tool {
+					status := "completed"
+					if failed {
+						status = "failed"
+					}
+					in.OnTool(mo.Message.ToolCallID, toolNames[mo.Message.ToolCallID], status)
+				}
+				if failed {
+					if name := toolNames[mo.Message.ToolCallID]; name != "" && in.ToolCallErrors != nil {
+						in.ToolCallErrors[name]++
+						if in.ToolErrorSamples != nil {
+							if _, ok := in.ToolErrorSamples[name]; !ok {
+								in.ToolErrorSamples[name] = content
 							}
 						}
 					}
 				}
+				delete(toolNames, mo.Message.ToolCallID)
 				if trimmed := strings.TrimSpace(content); trimmed != "" {
 					if evidence.Len() > 0 {
 						evidence.WriteString("\n\n")
@@ -1181,17 +1303,12 @@ func consumeAgentEvents(
 			for i := range mo.Message.ToolCalls {
 				tc := &mo.Message.ToolCalls[i]
 				name := tc.Function.Name
-				if tc.ID != "" {
-					toolNames[tc.ID] = name
-				}
+				noteCall(tc.ID, name)
 				common.DebugCtx(ctx, "agentic_rag: tool call",
 					zap.String("tool", name),
 					zap.String("tool_call_id", tc.ID),
 					zap.String("args", tc.Function.Arguments),
 				)
-				if toolCallCounts != nil && name != "" {
-					toolCallCounts[name]++
-				}
 			}
 		}
 		if mo.IsStreaming {
@@ -1216,22 +1333,22 @@ func consumeAgentEvents(
 					break // io.EOF marks normal end of the stream.
 				}
 				live(chunk.Content, chunk.ReasoningContent)
+				// Report named calls as their arguments start arriving. noteCall
+				// deduplicates the same ID when the full message is assembled.
+				for _, call := range chunk.ToolCalls {
+					if call.ID != "" && call.Function.Name != "" && call.Function.Arguments != "" {
+						noteCall(call.ID, call.Function.Name)
+					}
+				}
 				chunks = append(chunks, chunk)
 			}
 			mo.MessageStream.Close()
 			merged := mergeStreamedAssistant(chunks)
-			// Streaming providers put tool-call deltas on the chunks rather
-			// than on mo.Message. Count the assembled calls once, after the
-			// deltas have been merged by index.
+			// Calls with fragmented IDs or names first become identifiable here.
 			for i := range merged.ToolCalls {
 				tc := &merged.ToolCalls[i]
 				name := tc.Function.Name
-				if tc.ID != "" {
-					toolNames[tc.ID] = name
-				}
-				if toolCallCounts != nil && name != "" {
-					toolCallCounts[name]++
-				}
+				noteCall(tc.ID, name)
 			}
 			final = merged.Content
 			continue
@@ -1297,13 +1414,11 @@ func emit(
 // detached from the run's (see context.WithoutCancel at the call site): the
 // fallback exists precisely for the case where the run's wall-clock deadline
 // expired mid-investigation, so inheriting that deadline would guarantee its
-// failure — q268 shipped a 60-char narration sentence because the final
-// synthesis call was itself killed by the budget that had just run out.
+// failure by killing the final synthesis call itself.
 //
 // A local LLM over a large evidence block can legitimately need more than the
-// default to produce its first token (#21829), so operators can raise the
-// budget with AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default
-// stays 90s.
+// default to produce its first token, so operators can raise the budget with
+// AGENTIC_FINALIZE_TIMEOUT (Go duration, e.g. "5m"); the default stays 90s.
 var finalizeTimeout = durationFromEnv("AGENTIC_FINALIZE_TIMEOUT", 90*time.Second)
 
 // finalizeMaxTimeout caps total wall-clock time for streaming synthesis while
@@ -1313,7 +1428,7 @@ var finalizeMaxTimeout = 5 * time.Minute
 // finalizeEvidenceMaxRunes caps the evidence block handed to the synthesis
 // call. Tool outputs accumulate 4KB each; without a cap a long investigation
 // turns the prompt into a mega-message that makes thinking models deliberate
-// for minutes and blow the client timeout (observed: exactly 300s on q55).
+// for minutes and exceed the client timeout.
 //
 // It is deliberately larger than the truncation the run itself used: when the
 // token ceiling fires, this block is the ONLY thing the synthesis call can
@@ -1326,8 +1441,8 @@ const finalizeEvidenceMaxRunes = 40000
 // evidence that was already retrieved and, only if it produced an answer, its
 // verification. Both are non-streaming and need a fraction of the loop's budget -
 // and a hung provider must not eat the turn. AGENTIC_CLAIM_ANSWER_TIMEOUT
-// raises it for a provider that legitimately needs longer than the 90s
-// default to start answering (#21829).
+// raises it for a provider that legitimately needs longer than the 90s default
+// to start answering.
 var claimAnswerTimeout = durationFromEnv("AGENTIC_CLAIM_ANSWER_TIMEOUT", 90*time.Second)
 
 // durationFromEnv parses one Go-duration environment variable, falling back to
@@ -1364,13 +1479,13 @@ func synthModelFor(in Input) *models.EinoChatModel {
 //
 // One call produces it, and the sufficiency judgement is made afterwards, by
 // claimVerifyPrompt, on the answer itself. Judging the page BEFORE answering was
-// measured and rejected: with no answer to commit to, the model answered "is the
-// page enough?" too harshly, refusing five questions whose facts were all on the
-// page (gap_overlap 0.86-1.00), and a refusal is what feeds the loop - q142 cost
-// 12.6k as an answer and 590,139 after a refusal, for the same 4 points. An
-// answer is also the only thing that exposes the failure this corpus produces
-// (the film's release year given as the year of the award), because a page can
-// hold the wrong-looking claim without the answer using it.
+// measured and rejected: with no answer to commit to, the model judged
+// sufficiency too harshly, refusing questions whose facts were all on the page
+// (gap_overlap 0.86-1.00), and a refusal is what feeds an expensive extra
+// investigation loop. An answer is also the only thing that exposes subtle
+// entity-attribute conflations (e.g. a film's release year given as the year of
+// an award), because a page can hold the wrong-looking claim without the answer
+// using it.
 //
 // It carries the rules the loop would otherwise hold in its system prompt: every
 // fact line must be traceable to the claim it came from via its [ID:n] handle
@@ -1868,7 +1983,7 @@ func truncateForLog(s string, max int) string {
 // cut mid-rune into invalid UTF-8. The ellipsis is caller-visible and only
 // appears when truncation actually happened.
 func truncateRunes(s string, max int) string {
-	if truncated := utility.TruncateRunes(s, max); truncated != s {
+	if truncated := common.TruncateRunes(s, max); truncated != s {
 		return truncated + "..."
 	}
 	return s

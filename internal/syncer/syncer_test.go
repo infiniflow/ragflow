@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package syncer
@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
@@ -110,15 +112,15 @@ func (s fakeStore) ListFingerprintsBySourceType(ctx context.Context, kbID, sourc
 	return s.fingerprints, nil
 }
 
-// GetFingerprintsByIDs returns configured fingerprints for requested IDs.
-func (s fakeStore) GetFingerprintsByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]string, error) {
-	result := make(map[string]string, len(ids))
+// GetSyncStatesByIDs returns configured fingerprints for requested IDs.
+func (s fakeStore) GetSyncStatesByIDs(ctx context.Context, kbID, sourceType string, ids []string) (map[string]service.SyncState, error) {
+	result := make(map[string]service.SyncState, len(ids))
 	if s.fingerprints == nil {
 		return result, nil
 	}
 	for _, id := range ids {
 		if fingerprint, ok := s.fingerprints[id]; ok {
-			result[id] = fingerprint
+			result[id] = service.SyncState{Fingerprint: fingerprint}
 		}
 	}
 	return result, nil
@@ -2015,4 +2017,866 @@ func TestTaskExecutionDeadlineCapsConnectorTimeout(t *testing.T) {
 
 func testLockLease() ConnectorLockLease {
 	return ConnectorLockLease{ExpiresAt: time.Now().Add(connectorLockTTL)}
+}
+
+// TestFetchSkippedDocumentDoesNotFailSync verifies a connector that marks one
+// document as fetch-skipped still completes the task and processes the rest.
+func TestFetchSkippedDocumentDoesNotFailSync(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: time.Now()},
+			{SourceID: "source-good", Blob: []byte("x"), UpdatedAt: time.Now()},
+		}}},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 404 not found", syncerconnector.ErrDocumentSkipped)},
+	}
+	sink := &fakeSink{}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
+	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if sink.callCount() != 1 {
+		t.Fatalf("sink calls = %d, want 1 (only the readable document)", sink.callCount())
+	}
+	var completed entity.SyncLogs
+	if err := db.First(&completed, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load completed task: %v", err)
+	}
+	if completed.Status != dao.SyncStatusDone {
+		t.Fatalf("task status = %q, want %q", completed.Status, dao.SyncStatusDone)
+	}
+}
+
+// TestFetchSkippedDocumentRidesOnTheNextTask verifies a connector that can
+// re-select failed documents lets the completion watermark advance to
+// WindowEnd while the failure rides on the next task row: the retry count
+// increments per run, the seed reaches OpenSync, and after
+// maxFetchRetryAttempts the entry is dropped so a permanently denied path
+// stops costing a fetch per task.
+func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
+	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SeedRetries: true,
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: failedAt},
+			{SourceID: "source-good", Blob: []byte("x"), UpdatedAt: failedAt},
+		}}},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 403 forbidden", syncerconnector.ErrDocumentSkipped)},
+	}
+	sink := &fakeSink{}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
+
+	taskID := "task-1"
+	for run := 1; run <= maxFetchRetryAttempts+1; run++ {
+		if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+			t.Fatalf("claim task %s: %v", taskID, err)
+		}
+		taskContext, err := taskDAO.GetTaskContext(t.Context(), taskID)
+		if err != nil {
+			t.Fatalf("load task context %s: %v", taskID, err)
+		}
+		requestsBefore := len(connector.SyncRequests)
+		outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		taskID = outcome.NextTaskID
+		if taskID == "" {
+			t.Fatalf("run %d scheduled no next task", run)
+		}
+		var next entity.SyncLogs
+		if err := db.First(&next, "id = ?", taskID).Error; err != nil {
+			t.Fatalf("load next task after run %d: %v", run, err)
+		}
+		// The watermark advances with the clock instead of being pinned to the
+		// failed document's modified time.
+		if next.PollRangeStart == nil || !next.PollRangeStart.Time().After(failedAt) {
+			t.Fatalf("run %d: next window start = %v, want after the failed mtime %v", run, next.PollRangeStart, failedAt)
+		}
+		retrySet, err := parseFetchRetrySet(next.FetchRetrySet)
+		if err != nil {
+			t.Fatalf("run %d: decode retry set: %v", run, err)
+		}
+		if run > maxFetchRetryAttempts {
+			if len(retrySet) != 0 {
+				t.Fatalf("run %d: retry set = %+v, want it dropped after %d failures", run, retrySet, maxFetchRetryAttempts)
+			}
+			continue
+		}
+		if len(retrySet) != 1 || retrySet[0].SourceID != "source-bad" {
+			t.Fatalf("run %d: retry set = %+v, want exactly source-bad", run, retrySet)
+		}
+		if retrySet[0].Failures != run {
+			t.Fatalf("run %d: failures = %d, want %d", run, retrySet[0].Failures, run)
+		}
+		// The seed must reach the connector, otherwise the advanced watermark
+		// leaves the document unselected. The request for this run carries the
+		// previous run's count.
+		request := connector.SyncRequests[requestsBefore]
+		if run == 1 {
+			if len(request.RetrySources) != 0 {
+				t.Fatalf("first run: OpenSync retry sources = %+v, want none", request.RetrySources)
+			}
+			continue
+		}
+		if len(request.RetrySources) != 1 || request.RetrySources[0].SourceID != "source-bad" {
+			t.Fatalf("run %d: OpenSync retry sources = %+v, want source-bad", run, request.RetrySources)
+		}
+		if request.RetrySources[0].Failures != run-1 {
+			t.Fatalf("run %d: seeded failures = %d, want %d", run, request.RetrySources[0].Failures, run-1)
+		}
+	}
+}
+
+// TestFetchRetrySetClearsAfterARecoveredFetch verifies the retry obligation
+// ends with the failure: a document that comes back readable leaves no entry
+// behind for the following task.
+func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
+	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SeedRetries: true,
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: failedAt},
+		}}},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 403 forbidden", syncerconnector.ErrDocumentSkipped)},
+	}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), &fakeSink{}, nil, fakeStore{})
+
+	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
+	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	var retryTask entity.SyncLogs
+	if err := db.First(&retryTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load retry task: %v", err)
+	}
+	if retryTask.FetchRetrySet == "" {
+		t.Fatalf("first run left no retry set")
+	}
+
+	delete(connector.FetchErrs, "bad")
+	connector.SyncBatches = []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+		{SourceID: "source-bad", Blob: []byte("recovered"), UpdatedAt: failedAt},
+	}}}
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", outcome.NextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("claim retry task: %v", err)
+	}
+	retryContext, err := taskDAO.GetTaskContext(t.Context(), outcome.NextTaskID)
+	if err != nil {
+		t.Fatalf("load retry task context: %v", err)
+	}
+	finalOutcome, err := coordinator.Execute(t.Context(), retryContext, testLockLease())
+	if err != nil {
+		t.Fatalf("execute retry: %v", err)
+	}
+	var finalTask entity.SyncLogs
+	if err := db.First(&finalTask, "id = ?", finalOutcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load final task: %v", err)
+	}
+	if finalTask.FetchRetrySet != "" {
+		t.Fatalf("retry set survived a successful fetch: %s", finalTask.FetchRetrySet)
+	}
+}
+
+// TestIneligibleDocumentDoesNotHoldTheWatermark verifies a document the source
+// can never deliver, such as a zero-byte file, is counted as skipped without
+// holding the completion watermark behind it. Holding it would start every
+// later poll a day before that file's modified time and re-check the whole
+// later history for as long as the file stays empty.
+func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
+	staleAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	connector := &connectormock.Connector{
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
+			{SourceID: "source-empty", FetchRef: &syncerconnector.FetchReference{Key: "empty"}, UpdatedAt: staleAt},
+			{SourceID: "source-good", Blob: []byte("x"), UpdatedAt: time.Now()},
+		}}},
+		FetchErrs: map[string]error{"empty": fmt.Errorf("%w: empty returned an empty body", syncerconnector.ErrDocumentIneligible)},
+	}
+	sink := &fakeSink{}
+	coordinator := newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{})
+	taskContext, _ := taskDAO.GetTaskContext(t.Context(), "task-1")
+	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if sink.callCount() != 1 {
+		t.Fatalf("sink calls = %d, want 1 (only the readable document)", sink.callCount())
+	}
+
+	var nextTask entity.SyncLogs
+	if err := db.First(&nextTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load next task: %v", err)
+	}
+	if nextTask.PollRangeStart == nil {
+		t.Fatalf("next task has no window start")
+	}
+	if !nextTask.PollRangeStart.Time().After(staleAt) {
+		t.Fatalf("watermark held behind an ineligible document: start = %v, want > %v", nextTask.PollRangeStart, staleAt)
+	}
+}
+
+// TestFetchSkipHoldsCheckpointBeforeSkippedBatch verifies the persisted
+// checkpoint anchor stops at the last batch before a fetch skip. The run-wide
+// skip ledger lives only in memory, so an anchor saved past a skipped document
+// would let a rescheduled run resume beyond it and age that document out of
+// the window without ever retrying its fetch; resuming from the earlier anchor
+// relists it instead.
+func TestFetchSkipHoldsCheckpointBeforeSkippedBatch(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("get context: %v", err)
+	}
+	connector := &connectormock.Connector{
+		// The third NextBatch call fails so the run aborts after the skipped
+		// batch, mirroring a reschedule after a mid-run cancellation.
+		SyncErrAt: 3,
+		SyncBatches: []syncerconnector.SyncBatch{
+			{Documents: []syncerconnector.SourceDocument{{SourceID: "source-ok", Blob: []byte("x"), UpdatedAt: time.Now()}}, Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "before-skip"}},
+			{Documents: []syncerconnector.SourceDocument{{SourceID: "source-bad", FetchRef: &syncerconnector.FetchReference{Key: "bad"}, UpdatedAt: time.Now()}}, Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "past-skip"}},
+			{Documents: []syncerconnector.SourceDocument{{SourceID: "source-late", Blob: []byte("y"), UpdatedAt: time.Now()}}, Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "after"}},
+		},
+		FetchErrs: map[string]error{"bad": fmt.Errorf("%w: 404 not found", syncerconnector.ErrDocumentSkipped)},
+	}
+	sink := &fakeSink{}
+	checkpoints := newMemorySyncCheckpointStore()
+	coordinator := newCoordinatorWithCheckpoints(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{}, checkpoints)
+
+	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err == nil {
+		t.Fatal("execute = nil error, want the aborted batch error")
+	}
+	persisted, err := checkpoints.LoadSyncCheckpoint(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("load checkpoint: %v", err)
+	}
+	if persisted == nil {
+		t.Fatal("checkpoint missing after aborted run")
+	}
+	if persisted.Checkpoint == nil || persisted.Checkpoint.Cursor != "before-skip" {
+		cursor := "<nil>"
+		if persisted.Checkpoint != nil {
+			cursor = persisted.Checkpoint.Cursor
+		}
+		t.Fatalf("persisted anchor = %s, want before-skip (the anchor must not advance past a fetch skip)", cursor)
+	}
+
+	// A rescheduled run reloads that anchor, so the skipped document is
+	// relisted and retried once its fetch recovers.
+	delete(connector.FetchErrs, "bad")
+	connector.SyncErrAt = 0
+	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err != nil {
+		t.Fatalf("retry execute: %v", err)
+	}
+	sawBad := false
+	for _, call := range sink.calls {
+		if call.SourceDocument.SourceID == "source-bad" {
+			sawBad = true
+		}
+	}
+	if !sawBad {
+		t.Fatalf("retry run never upserted source-bad; sink calls = %d", len(sink.calls))
+	}
+}
+
+// syncerWebDAVFile is one file served by syncerWebDAVServer.
+type syncerWebDAVFile struct {
+	content  string
+	modified time.Time
+	failGET  bool
+}
+
+// syncerWebDAVServer serves a flat WebDAV tree for SyncRunner integration tests.
+type syncerWebDAVServer struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	files    map[string]syncerWebDAVFile
+	getPaths []string
+}
+
+func newSyncerWebDAVServer(t *testing.T, files map[string]syncerWebDAVFile) *syncerWebDAVServer {
+	t.Helper()
+	t.Setenv("ALLOW_ANY_HOST", "1")
+	s := &syncerWebDAVServer{files: files}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "user" || pass != "pass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch r.Method {
+		case "PROPFIND":
+			var body strings.Builder
+			body.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
+			body.WriteString(`<D:response><D:href>/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+			for path, file := range s.files {
+				fmt.Fprintf(&body, `<D:response><D:href>%s</D:href><D:propstat><D:prop><D:getcontentlength>%d</D:getcontentlength><D:getlastmodified>%s</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`,
+					path, len(file.content), file.modified.UTC().Format(http.TimeFormat))
+			}
+			body.WriteString(`</D:multistatus>`)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, body.String())
+		case "GET":
+			s.getPaths = append(s.getPaths, r.URL.Path)
+			file, ok := s.files[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if file.failGET {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = io.WriteString(w, file.content)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	s.server = httptest.NewServer(handler)
+	t.Cleanup(s.server.Close)
+	return s
+}
+
+func (s *syncerWebDAVServer) setFailGET(path string, fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file := s.files[path]
+	file.failGET = fail
+	s.files[path] = file
+}
+
+func (s *syncerWebDAVServer) gets() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.getPaths...)
+}
+
+func (s *syncerWebDAVServer) resetGETs() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.getPaths = nil
+}
+
+func (s *syncerWebDAVServer) sourceID(path string) string {
+	return "webdav:" + s.server.URL + ":" + s.server.URL + path
+}
+
+func newSyncerWebDAVRegistry(t *testing.T, server *syncerWebDAVServer) *syncerconnector.Registry {
+	t.Helper()
+	return newSyncerWebDAVRegistryWithBatchSize(t, server, 10)
+}
+
+func newSyncerWebDAVRegistryWithBatchSize(t *testing.T, server *syncerWebDAVServer, batchSize int) *syncerconnector.Registry {
+	t.Helper()
+	connector, err := syncerconnector.NewWebDAVConnector(map[string]any{
+		"base_url":     server.server.URL,
+		"remote_path":  "/",
+		"batch_size":   batchSize,
+		"allow_images": false,
+		"credentials":  map[string]any{"username": "user", "password": "pass"},
+	})
+	if err != nil {
+		t.Fatalf("new webdav connector: %v", err)
+	}
+	registry := syncerconnector.NewRegistry()
+	registry.Register("webdav", func(ctx context.Context, taskContext dao.SyncTaskContext) (syncerconnector.Connector, error) {
+		return connector, nil
+	})
+	return registry
+}
+
+// TestWebDAVResumedTaskVisitsRetryAttachedBeforeCheckpoint verifies the handoff
+// the maintainer described: a resumed task carries a saved checkpoint at z.txt
+// while another run attached a retry for a.txt, which sorts before z.txt. The
+// retry must still be fetched and upserted instead of being dropped past the
+// anchor.
+func TestWebDAVResumedTaskVisitsRetryAttachedBeforeCheckpoint(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	server := newSyncerWebDAVServer(t, map[string]syncerWebDAVFile{
+		"/a.txt": {content: "alpha", modified: now.Add(-96 * time.Hour)},
+		"/z.txt": {content: "zeta", modified: now.Add(-3 * time.Hour)},
+	})
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("source", "webdav").Error; err != nil {
+		t.Fatalf("update connector source: %v", err)
+	}
+	windowStart := now.Add(-48 * time.Hour)
+	windowEnd := now.Add(-2 * time.Hour)
+	retrySet, err := encodeFetchRetrySet([]syncerconnector.RetrySource{{
+		SourceID:  server.sourceID("/a.txt"),
+		Failures:  1,
+		UpdatedAt: now.Add(-96 * time.Hour),
+	}})
+	if err != nil {
+		t.Fatalf("encode retry set: %v", err)
+	}
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"poll_range_start": &windowStart,
+		"fetch_retry_set":  retrySet,
+	}).Error; err != nil {
+		t.Fatalf("mark task running: %v", err)
+	}
+	anchor := server.sourceID("/z.txt")
+	anchorTime := now.Add(-3 * time.Hour)
+	checkpoints := newMemorySyncCheckpointStore()
+	if err := checkpoints.SaveSyncCheckpoint(t.Context(), "task-1", syncerconnector.SyncCheckpointState{
+		Version:       1,
+		TaskID:        "task-1",
+		ConnectorID:   "conn-1",
+		KBID:          "kb-1",
+		WindowStart:   &windowStart,
+		WindowEnd:     windowEnd,
+		NextCommitSeq: 2,
+		Checkpoint:    &syncerconnector.SyncCheckpoint{Cursor: anchor, SourceID: anchor, UpdatedAt: &anchorTime},
+	}); err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	sink := &fakeSink{}
+	coordinator := newCoordinatorWithCheckpoints(taskDAO, taskService, newSyncerWebDAVRegistry(t, server), sink, nil, fakeStore{}, checkpoints)
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("load task context: %v", err)
+	}
+	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err != nil {
+		t.Fatalf("execute resumed task: %v", err)
+	}
+	sawGET := false
+	for _, path := range server.gets() {
+		if path == "/a.txt" {
+			sawGET = true
+		}
+	}
+	if !sawGET {
+		t.Fatalf("GET requests = %v, want /a.txt fetched despite sorting before the checkpoint anchor", server.gets())
+	}
+	sawUpsert := false
+	for _, call := range sink.calls {
+		if call.SourceDocument.SourceID == server.sourceID("/a.txt") {
+			sawUpsert = true
+		}
+	}
+	if !sawUpsert {
+		t.Fatalf("sink never upserted a.txt; calls = %d", len(sink.calls))
+	}
+}
+
+// TestWebDAVTwoPollRetriesFailedFetchAndSkipsUnchangedFile verifies an ordinary
+// two-poll cycle with the real WebDAV connector: the next window starts at the
+// preceding WindowEnd, the failed file gets another GET after its mtime left
+// the window, and an unchanged later file gets neither a GET nor an upsert.
+func TestWebDAVTwoPollRetriesFailedFetchAndSkipsUnchangedFile(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	server := newSyncerWebDAVServer(t, map[string]syncerWebDAVFile{
+		"/old.txt":  {content: "old", modified: now.Add(-72 * time.Hour), failGET: true},
+		"/late.txt": {content: "late", modified: now.Add(-time.Hour)},
+	})
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("source", "webdav").Error; err != nil {
+		t.Fatalf("update connector source: %v", err)
+	}
+	fromBeginning := "1"
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":         dao.SyncStatusRunning,
+		"from_beginning": &fromBeginning,
+	}).Error; err != nil {
+		t.Fatalf("mark task running: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	registry := newSyncerWebDAVRegistry(t, server)
+	sink := &fakeSink{}
+	coordinator := newCoordinator(taskDAO, taskService, registry, sink, nil, fakeStore{})
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("load task context: %v", err)
+	}
+	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+	if err != nil {
+		t.Fatalf("first poll: %v", err)
+	}
+	if outcome.NextTaskID == "" {
+		t.Fatalf("first poll scheduled no next task")
+	}
+	var firstTask entity.SyncLogs
+	if err := db.First(&firstTask, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load first task: %v", err)
+	}
+	if firstTask.PollRangeEnd == nil {
+		t.Fatalf("first task poll_range_end is nil")
+	}
+	lateSourceID := server.sourceID("/late.txt")
+	lateFingerprint := ""
+	for _, call := range sink.calls {
+		if call.SourceDocument.SourceID == lateSourceID {
+			lateFingerprint = call.SourceDocument.Fingerprint
+		}
+	}
+	if lateFingerprint == "" {
+		t.Fatalf("first poll did not upsert late.txt with a fingerprint; sink calls = %d", len(sink.calls))
+	}
+	var nextTask entity.SyncLogs
+	if err := db.First(&nextTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load next task: %v", err)
+	}
+	if nextTask.PollRangeStart == nil || !nextTask.PollRangeStart.Time().Equal(firstTask.PollRangeEnd.Time()) {
+		t.Fatalf("next window start = %v, want preceding WindowEnd %v", nextTask.PollRangeStart, firstTask.PollRangeEnd)
+	}
+
+	// Second poll: the failed file has recovered, and late.txt is unchanged.
+	server.setFailGET("/old.txt", false)
+	server.resetGETs()
+	sink.calls = nil
+	storedFingerprintID := service.Hash128("kb-1:conn-1:" + lateSourceID)
+	secondCoordinator := newCoordinator(taskDAO, taskService, registry, sink, nil, fakeStore{
+		fingerprints: map[string]string{storedFingerprintID: lateFingerprint},
+	})
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", outcome.NextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("mark next task running: %v", err)
+	}
+	secondContext, err := taskDAO.GetTaskContext(t.Context(), outcome.NextTaskID)
+	if err != nil {
+		t.Fatalf("load second task context: %v", err)
+	}
+	secondOutcome, err := secondCoordinator.Execute(t.Context(), secondContext, testLockLease())
+	if err != nil {
+		t.Fatalf("second poll: %v", err)
+	}
+	secondGets := server.gets()
+	oldGET := false
+	lateGET := false
+	for _, path := range secondGets {
+		switch path {
+		case "/old.txt":
+			oldGET = true
+		case "/late.txt":
+			lateGET = true
+		}
+	}
+	if !oldGET {
+		t.Fatalf("second poll GET requests = %v, want the recovered old.txt fetched again", secondGets)
+	}
+	if lateGET {
+		t.Fatalf("second poll GET requests = %v, want no GET for unchanged late.txt", secondGets)
+	}
+	oldUpsert := false
+	lateUpsert := false
+	for _, call := range sink.calls {
+		switch call.SourceDocument.SourceID {
+		case server.sourceID("/old.txt"):
+			oldUpsert = true
+		case lateSourceID:
+			lateUpsert = true
+		}
+	}
+	if !oldUpsert {
+		t.Fatalf("second poll did not upsert recovered old.txt")
+	}
+	if lateUpsert {
+		t.Fatalf("second poll upserted unchanged late.txt")
+	}
+	var secondTask entity.SyncLogs
+	if err := db.First(&secondTask, "id = ?", outcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load second task: %v", err)
+	}
+	if secondOutcome.NextTaskID == "" {
+		t.Fatalf("second poll scheduled no next task")
+	}
+	var thirdTask entity.SyncLogs
+	if err := db.First(&thirdTask, "id = ?", secondOutcome.NextTaskID).Error; err != nil {
+		t.Fatalf("load third task: %v", err)
+	}
+	if thirdTask.PollRangeStart == nil || secondTask.PollRangeEnd == nil || !thirdTask.PollRangeStart.Time().Equal(secondTask.PollRangeEnd.Time()) {
+		t.Fatalf("third window start = %v, want second WindowEnd %v", thirdTask.PollRangeStart, secondTask.PollRangeEnd)
+	}
+}
+
+// TestWebDAVResumedOlderTaskKeepsFreshScanRetry reproduces the ordering where
+// a resumed older scan completes while a fresher scan's next task already
+// carries a pending retry for a document the older scan never visited. The
+// older task's completion must keep that retry and its failure count, and the
+// scheduled task must still fetch and upsert the recovered document.
+func TestWebDAVResumedOlderTaskKeepsFreshScanRetry(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	server := newSyncerWebDAVServer(t, map[string]syncerWebDAVFile{
+		"/a.txt": {content: "alpha", modified: now.Add(-72 * time.Hour), failGET: true},
+		"/z.txt": {content: "zeta", modified: now.Add(-3 * time.Hour)},
+	})
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-a", dao.TaskTypeSync)
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("source", "webdav").Error; err != nil {
+		t.Fatalf("update connector source: %v", err)
+	}
+	windowStart := now.Add(-48 * time.Hour)
+	windowEnd := now.Add(-2 * time.Hour)
+	anchor := server.sourceID("/z.txt")
+	anchorTime := now.Add(-3 * time.Hour)
+	checkpoints := newMemorySyncCheckpointStore()
+	if err := checkpoints.SaveSyncCheckpoint(t.Context(), "task-a", syncerconnector.SyncCheckpointState{
+		Version:       1,
+		TaskID:        "task-a",
+		ConnectorID:   "conn-1",
+		KBID:          "kb-1",
+		WindowStart:   &windowStart,
+		WindowEnd:     windowEnd,
+		NextCommitSeq: 2,
+		Checkpoint:    &syncerconnector.SyncCheckpoint{Cursor: anchor, SourceID: anchor, UpdatedAt: &anchorTime},
+	}); err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-a").Updates(map[string]any{
+		"status":           dao.SyncStatusFail,
+		"poll_range_start": &windowStart,
+	}).Error; err != nil {
+		t.Fatalf("mark task-a failed: %v", err)
+	}
+
+	// A fresh scan already completed and scheduled task-c with a.txt pending.
+	insertSyncLog(t, db, "conn-1", "kb-1", "task-c", dao.TaskTypeSync)
+	pendingRetry, err := encodeFetchRetrySet([]syncerconnector.RetrySource{{
+		SourceID:  server.sourceID("/a.txt"),
+		Failures:  1,
+		UpdatedAt: now.Add(-72 * time.Hour),
+	}})
+	if err != nil {
+		t.Fatalf("encode pending retry set: %v", err)
+	}
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-c").Updates(map[string]any{
+		"poll_range_start": &windowEnd,
+		"fetch_retry_set":  pendingRetry,
+	}).Error; err != nil {
+		t.Fatalf("seed task-c retry set: %v", err)
+	}
+
+	if err := dao.NewConnectorDAO().ResumeFailedSyncTask(t.Context(), db, "conn-1", "kb-1", "task-a"); err != nil {
+		t.Fatalf("resume failed task: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	claimed, err := taskService.Claim(t.Context(), "task-a")
+	if err != nil || !claimed {
+		t.Fatalf("claim resumed task-a = %v, err = %v", claimed, err)
+	}
+	registry := newSyncerWebDAVRegistry(t, server)
+	sink := &fakeSink{}
+	coordinator := newCoordinatorWithCheckpoints(taskDAO, taskService, registry, sink, nil, fakeStore{}, checkpoints)
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-a")
+	if err != nil {
+		t.Fatalf("load task-a context: %v", err)
+	}
+	outcome, err := coordinator.Execute(t.Context(), taskContext, testLockLease())
+	if err != nil {
+		t.Fatalf("execute resumed task-a: %v", err)
+	}
+	if outcome.NextTaskID != "task-c" {
+		t.Fatalf("next task = %q, want the existing scheduled task-c", outcome.NextTaskID)
+	}
+
+	assertPendingRetry := func(label string, raw string) {
+		t.Helper()
+		retries, err := parseFetchRetrySet(raw)
+		if err != nil {
+			t.Fatalf("%s: decode retry set: %v", label, err)
+		}
+		if len(retries) != 1 || retries[0].SourceID != server.sourceID("/a.txt") || retries[0].Failures != 1 {
+			t.Fatalf("%s: retry set = %+v, want a.txt with 1 failure", label, retries)
+		}
+	}
+	var scheduled entity.SyncLogs
+	if err := db.First(&scheduled, "id = ?", "task-c").Error; err != nil {
+		t.Fatalf("load task-c: %v", err)
+	}
+	assertPendingRetry("scheduled task-c", scheduled.FetchRetrySet)
+	var done entity.SyncLogs
+	if err := db.First(&done, "id = ?", "task-a").Error; err != nil {
+		t.Fatalf("load task-a: %v", err)
+	}
+	assertPendingRetry("completed task-a", done.FetchRetrySet)
+
+	// The recovered GET must happen when task-c runs its pending retry.
+	server.setFailGET("/a.txt", false)
+	server.resetGETs()
+	sink.calls = nil
+	claimed, err = taskService.Claim(t.Context(), "task-c")
+	if err != nil || !claimed {
+		t.Fatalf("claim task-c = %v, err = %v", claimed, err)
+	}
+	cContext, err := taskDAO.GetTaskContext(t.Context(), "task-c")
+	if err != nil {
+		t.Fatalf("load task-c context: %v", err)
+	}
+	if _, err := coordinator.Execute(t.Context(), cContext, testLockLease()); err != nil {
+		t.Fatalf("execute task-c: %v", err)
+	}
+	sawGET := false
+	for _, path := range server.gets() {
+		if path == "/a.txt" {
+			sawGET = true
+		}
+	}
+	if !sawGET {
+		t.Fatalf("GET requests = %v, want /a.txt fetched from the preserved retry", server.gets())
+	}
+	sawUpsert := false
+	for _, call := range sink.calls {
+		if call.SourceDocument.SourceID == server.sourceID("/a.txt") {
+			sawUpsert = true
+		}
+	}
+	if !sawUpsert {
+		t.Fatalf("task-c never upserted a.txt; calls = %d", len(sink.calls))
+	}
+}
+
+// TestWebDAVBatchErrorContinuesLaterBatches covers the five-batch regression:
+// the first batch of a bounded WebDAV scan fails processing, yet the runner
+// still drains and submits every later batch before returning that error. The
+// last batch must upsert its file while the checkpoint and watermark stay
+// unadvanced at the failure.
+func TestWebDAVBatchErrorContinuesLaterBatches(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	files := map[string]syncerWebDAVFile{
+		"/a.log": {content: "log", modified: now.Add(-time.Hour)},
+	}
+	for i := 1; i <= 8; i++ {
+		files[fmt.Sprintf("/t%d.txt", i)] = syncerWebDAVFile{content: "x", modified: now.Add(-time.Hour)}
+	}
+	server := newSyncerWebDAVServer(t, files)
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("source", "webdav").Error; err != nil {
+		t.Fatalf("update connector source: %v", err)
+	}
+	fromBeginning := "1"
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":         dao.SyncStatusRunning,
+		"from_beginning": &fromBeginning,
+	}).Error; err != nil {
+		t.Fatalf("mark task running: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	registry := newSyncerWebDAVRegistryWithBatchSize(t, server, 2)
+	sink := &fakeSink{errBySourceID: map[string]error{
+		server.sourceID("/a.log"): errors.New("unsupported file type"),
+	}}
+	checkpoints := newMemorySyncCheckpointStore()
+	coordinator := newCoordinatorWithCheckpoints(taskDAO, taskService, registry, sink, nil, fakeStore{}, checkpoints)
+	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("load task context: %v", err)
+	}
+	if _, err := coordinator.Execute(t.Context(), taskContext, testLockLease()); err == nil {
+		t.Fatal("execute returned nil error, want the first batch processing error")
+	}
+
+	upserted := make(map[string]bool)
+	for _, call := range sink.calls {
+		upserted[call.SourceDocument.SourceID] = true
+	}
+	for i := 1; i <= 8; i++ {
+		sourceID := server.sourceID(fmt.Sprintf("/t%d.txt", i))
+		if !upserted[sourceID] {
+			t.Fatalf("file %d was not upserted after an earlier batch failed", i)
+		}
+	}
+	persisted, err := checkpoints.LoadSyncCheckpoint(t.Context(), "task-1")
+	if err != nil {
+		t.Fatalf("load checkpoint: %v", err)
+	}
+	if persisted == nil || persisted.Checkpoint != nil {
+		anchor := "<nil>"
+		if persisted != nil && persisted.Checkpoint != nil {
+			anchor = persisted.Checkpoint.Cursor
+		}
+		t.Fatalf("persisted anchor = %s, want unadvanced after the failure", anchor)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.PollRangeEnd != nil {
+		t.Fatalf("poll_range_end = %v, want unadvanced after a failed batch", task.PollRangeEnd)
+	}
+	if task.Status != dao.SyncStatusRunning {
+		t.Fatalf("task status = %s, want running (completion must not run)", task.Status)
+	}
+	var count int64
+	if err := db.Model(&entity.SyncLogs{}).Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Count(&count).Error; err != nil {
+		t.Fatalf("count tasks: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("task count = %d, want no next task scheduled after a failed batch", count)
+	}
+}
+
+func TestSyncCheckpointConfigRevisionRestartsSameWindow(t *testing.T) {
+	for _, exhausted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("exhausted=%v", exhausted), func(t *testing.T) {
+			store := newMemorySyncCheckpointStore()
+			windowStart := time.Now().UTC().Add(-time.Hour)
+			windowEnd := windowStart.Add(30 * time.Minute)
+			state := syncerconnector.SyncCheckpointState{
+				Version: 1, TaskID: "task", ConnectorID: "connector", KBID: "kb", ConfigRevision: 1,
+				WindowStart: &windowStart, WindowEnd: windowEnd, NextCommitSeq: 4,
+				Checkpoint: &syncerconnector.SyncCheckpoint{SourceID: "old-anchor"}, Added: 3,
+			}
+			if exhausted {
+				state.RestartCount = 2
+			}
+			if err := store.SaveSyncCheckpoint(t.Context(), "task", state); err != nil {
+				t.Fatal(err)
+			}
+			runner := &SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 2}, checkpoints: store}
+			taskContext := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: entity.Connector{ID: "connector", ConfigRevision: 2}, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+			got, err := runner.prepareCheckpoint(t.Context(), taskContext, nil, time.Now().UTC())
+			if exhausted {
+				if err == nil {
+					t.Fatal("exhausted config revision restart was accepted")
+				}
+				return
+			}
+			if err != nil || got.Checkpoint != nil || got.Added != 0 || got.NextCommitSeq != 1 || got.ConfigRevision != 2 || got.RestartCount != 1 {
+				t.Fatalf("reset checkpoint=%+v, err=%v", got, err)
+			}
+			if got.WindowStart == nil || !got.WindowStart.Equal(windowStart) || !got.WindowEnd.Equal(windowEnd) {
+				t.Fatalf("config revision reset changed fixed window: %+v", got)
+			}
+			persisted, err := store.LoadSyncCheckpoint(t.Context(), "task")
+			if err != nil || persisted.ConfigRevision != 2 || persisted.Checkpoint != nil {
+				t.Fatalf("persisted checkpoint=%+v, err=%v", persisted, err)
+			}
+		})
+	}
 }

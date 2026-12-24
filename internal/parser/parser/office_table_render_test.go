@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -7,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/tableutil"
@@ -835,6 +852,29 @@ func TestXLSXParser_StripsInvisibleFormatChars(t *testing.T) {
 	}
 	if !strings.Contains(text, "<tr><td>G1</td><td>x</td></tr>") {
 		t.Fatalf("want cleaned cell text, got:\n%s", text)
+	}
+}
+
+// Excel's built-in short date formats (numFmtId 14 and 22) follow the
+// reader's locale, and excelize falls back to "mm-dd-yy". A date cell must
+// reach the index with its four-digit year in an unambiguous order.
+func TestXLSXParser_BuiltInShortDateUsesISOOrder(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Invoice date")
+		mustSetCell(t, f, "Sheet1", "B1", "Posted")
+		mustSetCell(t, f, "Sheet1", "A2", time.Date(2024, 3, 5, 0, 0, 0, 0, time.UTC))
+		mustSetCell(t, f, "Sheet1", "B2", time.Date(2024, 3, 5, 13, 45, 0, 0, time.UTC))
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", mustNewStyle(t, f, &excelize.Style{NumFmt: 14}))
+		mustSetCellStyle(t, f, "Sheet1", "B2", "B2", mustNewStyle(t, f, &excelize.Style{NumFmt: 22}))
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "t.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<tr><td>2024-03-05</td><td>2024-03-05 13:45</td></tr>") {
+		t.Fatalf("want ISO short dates, got:\n%s", text)
 	}
 }
 

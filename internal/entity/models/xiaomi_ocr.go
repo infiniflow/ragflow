@@ -1,5 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-// SPDX-License-Identifier: Apache-2.0
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package models
 
@@ -35,16 +48,8 @@ func (m *xiaomiOCRModel) NewInstance(urls map[string]string) ModelDriver {
 	return &xiaomiOCRModel{NewVllmModel(urls, m.baseModel.URLSuffix)}
 }
 
-// The shared OCR provisioner stores its configuration in the instance's API key column.
-func xiaomiOCRConfig(config *APIConfig) *APIConfig {
-	if url := ProviderJSONConfigValueFromAPIConfig(config, common.EnvXiaomiOCRServerURL); url != "" {
-		return &APIConfig{BaseURL: &url}
-	}
-	return config
-}
-
 func (m *xiaomiOCRModel) ListModels(ctx context.Context, config *APIConfig) ([]ListModelResponse, error) {
-	models, err := m.VllmModel.ListModels(ctx, xiaomiOCRConfig(config))
+	models, err := m.VllmModel.ListModels(ctx, config)
 	for i := range models {
 		models[i].ModelTypes = []string{"ocr"}
 	}
@@ -65,7 +70,6 @@ func (m *xiaomiOCRModel) OCRFile(ctx context.Context, model *string, content []b
 	if model == nil || strings.TrimSpace(*model) == "" {
 		return nil, fmt.Errorf("XiaomiOCR requires a served model name")
 	}
-	config = xiaomiOCRConfig(config)
 	endpoint, err := m.baseModel.EndpointURL(config, m.baseModel.URLSuffix.Chat)
 	if err != nil {
 		return nil, err
@@ -166,4 +170,11 @@ func (m *xiaomiOCRModel) recognizePage(ctx context.Context, endpoint, model, ima
 	total.CompletionTokens += response.Usage.CompletionTokens
 	total.TotalTokens += response.Usage.TotalTokens
 	return xiaomiOCRMarkdown(*choice.Message.Content), nil
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. The endpoint
+// comes from the instance URL or the catalog URL map; neither is a process
+// environment or localhost fallback.
+func (m *xiaomiOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	return m.baseModel.GetBaseURL(apiConfig)
 }

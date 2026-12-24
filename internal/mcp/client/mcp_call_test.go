@@ -653,3 +653,20 @@ func TestCallTool_SuppliedClientRejectsCrossOriginRedirect(t *testing.T) {
 		t.Errorf("redirect target hits=%d, want 0", got)
 	}
 }
+
+func TestParseCallResultStructured(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+		failed    bool
+	}{
+		{`{"structuredContent":{"id": 9007199254740993}}`, `{"id":9007199254740993}`, false},
+		{`{"content":[{"type":"text","text":" "}],"structuredContent":{"error":1},"isError":true}`, `{"error":1}`, true},
+		{`{"content":[{"type":"text","text":"once"}],"structuredContent":{"id":2}}`, "once", false},
+		{`{"structuredContent":null}`, "", false},
+	} {
+		got, err := parseCallResult(json.RawMessage(tc.raw))
+		if err != nil || got.Text != tc.want || got.IsError != tc.failed || got.StructuredContent == nil {
+			t.Errorf("%s: %+v %v", tc.raw, got, err)
+		}
+	}
+}

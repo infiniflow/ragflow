@@ -1,74 +1,53 @@
-// Package utility provides a Go port of the Python `markdown_to_json`
-// library's markdown-outline → nested-dict pipeline, plus the
-// list-to-key/value, merge, and tree-shaping steps that RAGFlow's
-// MindMapExtractor layers on top.
 //
-// # Provenance
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// This file reproduces two Python sources, kept byte-for-behavior where the
-// port is faithful:
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//  1. The `markdown_to_json` package (vendored in this repo at
-//     .venv/lib/python3.13/site-packages/markdown_to_json/markdown_to_json.py):
-//     - dictify            -> Dictify
-//     - CMarkASTNester.nest / _dictify_blocks / _ensure_list_singleton
-//     + dictify_list_by  -> dictifyBlocks
-//     - Renderer.stringify_dict / _valuify / _render_block /
-//     _render_generic_block / _render_List / _render_FencedCode
-//     -> valuify / renderBlockText / renderBlockAny / renderList / toBlock
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-//  2. RAGFlow's MindMapExtractor
-//     (rag/advanced_rag/knowlege_compile/mind_map_extractor.py):
-//     - _todict (+ _list_to_kv)   -> Todict
-//     - _merge                    -> MergeDicts
-//     - _be_children              -> BeChildren
-//     - _key                      -> StripStars
-//     - __call__'s final shaping  -> ShapeTree
-//     - re.sub(r"```[^\n]*", "")  -> StripFences
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// Package utility provides a markdown-outline → nested-dict pipeline
+// (adapted from markdown_to_json) plus the list-to-key/value, merge, and
+// tree-shaping steps used by RAGFlow's mindmap extractor.
 //
 // The public entry points used by the knowledge-compiler mindmap component are
 // Dictify, Todict, MergeDicts, ShapeTree, StripFences, and the Node / OMap
 // types. The remaining helpers are unexported.
 //
-// # Deviations from the Python sources
+// # Behavior and edge-case invariants
 //
-// The port is behaviorally faithful for the common mindmap output shape, but
-// the following intentional or incidental differences exist (all documented so
-// the divergences are auditable against the Python golden behavior):
-//
-//  1. (Fixed here) Closed ATX headings: Python's CommonMark strips BOTH the
-//     leading and the trailing '#' run ("## Title ##" -> "Title"). This port
-//     now strips the trailing '#' too, in headingRawText.
+//  1. Closed ATX headings: CommonMark strips both the leading and the trailing
+//     '#' run ("## Title ##" -> "Title"); headingRawText strips both.
 //
 //  2. Heading text is taken from the raw source line (goldmark's
 //     Heading.Lines) instead of goldmark's inline-parsed text, so inline
-//     emphasis markers (asterisks) survive exactly as Python's block.strings
-//     would keep them.
+//     emphasis markers (asterisks) survive until StripStars strips keys.
 //
 //  3. A list that is NOT the first child of a heading is rendered as readable
-//     flattened item text joined by "\n"; Python's _valuify falls back to
-//     str() of the nested list (a Python list literal). This is a deliberate
-//     divergence for the rare "list mid-children" case.
+//     flattened item text joined by "\n" (handling the rare "list
+//     mid-children" case without failing).
 //
 //  4. Fenced code blocks: goldmark keeps each source line's trailing newline,
-//     so the rendered block carries one extra trailing "\n" compared with
-//     Python's string_content. Minor.
+//     so the rendered block carries a trailing "\n".
 //
-//  5. Todict term keying types the preceding item as a string; if it is not a
-//     string the key becomes "" and is later dropped by BeChildren. Python
-//     would raise TypeError (unhashable) on a list term. The port is more
-//     robust.
+//  5. Todict term keying expects the preceding item to be a string; if it is
+//     not a string the key becomes "" and is later dropped by BeChildren.
 //
-//  6. BeChildren skips non-string list items instead of raising on unhashable
-//     list members (same defensive rationale as #5).
+//  6. BeChildren skips non-string list items defensively.
 //
-//  7. The fence-strip-before-parse behavior is inherited from Python
-//     (re.sub(r"```[^\n]*","") runs before parsing), so any fenced code in an
-//     LLM reply is stripped before it is parsed. Faithful to the original.
+//  7. StripFences removes fence marker lines (```[^\n]*) before parsing, so any
+//     fenced code wrapper in an LLM reply is stripped prior to parsing.
 //
 //  8. An empty merged dict degrades to a bare root node (ShapeTree returns
-//     &Node{ID:"root"}); Python's __call__ would raise IndexError on
-//     keys()[0]. The port keeps the pipeline alive.
+//     &Node{ID:"root"}) so the pipeline stays alive.
 package utility
 
 import (
@@ -80,7 +59,7 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-// kv is one ordered key/value pair; OMap mirrors Python's OrderedDict (key
+// kv is one ordered key/value pair; OMap is an insertion-ordered map (key
 // order is load-bearing for tree shape and merge order).
 type kv struct {
 	k string
@@ -116,9 +95,9 @@ type mdBlock struct {
 	items []any
 }
 
-// fenceStripRE mirrors re.sub(r"```[^\n]*", "", response): whole fence marker
-// lines (``` or ```lang) are removed before parsing.
-var fenceStripRE = regexp.MustCompile("```[^\\n]*")
+// fenceStripRE matches Markdown fence marker lines (``` or ```lang) to remove
+// before parsing.
+var fenceStripRE = regexp.MustCompile("(?m)^[ \t]*```[^\\n]*$")
 
 // StripFences removes Markdown code-fence marker lines from an LLM reply.
 func StripFences(s string) string {
@@ -235,10 +214,8 @@ func valuify(v any) any {
 	return ""
 }
 
-// renderBlockText renders one block to a string (Renderer._render_*).
-// A list appearing mid-children is rendered as its flattened item texts
-// (Python str()'s the nested list — a pathological case we render readably;
-// see deviation #3).
+// renderBlockText renders one block to a string.
+// A list appearing mid-children is rendered as its flattened item texts.
 func renderBlockText(b mdBlock) string {
 	switch b.typ {
 	case fencedBlock:
@@ -263,10 +240,9 @@ func renderBlockAny(b mdBlock) any {
 	return renderBlockText(b)
 }
 
-// Todict mirrors _todict + _list_to_kv: lists under dict keys convert to
-// key→definition pairs ([prev scalar] → sublist[0]); a list with no
-// definition sub-lists collapses to an empty dict (the bullets are dropped —
-// faithful to Python). Recurses into nested dicts.
+// Todict converts lists under dict keys to key→definition pairs
+// ([prev scalar] → sublist[0]); a list with no definition sub-lists collapses
+// to an empty dict (the bullets are dropped). Recurses into nested dicts.
 func Todict(m OMap) OMap {
 	for i := range m {
 		switch val := m[i].v.(type) {
@@ -319,11 +295,10 @@ func MergeDicts(d1, d2 OMap) OMap {
 	return d2
 }
 
-// ShapeTree mirrors __call__'s final shaping: >1 top-level keys → synthetic
+// ShapeTree builds the final mind-map tree: >1 top-level keys → synthetic
 // "root" node whose children are the dict-valued keys (with a keyset seeded
 // by those keys); exactly 1 → that key becomes the root id. An empty merged
-// dict degrades to a bare root (Python would raise IndexError on
-// keys()[0]; the Go port keeps the pipeline alive — deviation #8).
+// dict degrades to a bare root (&Node{ID:"root"}) so the pipeline stays alive.
 func ShapeTree(merged OMap) *Node {
 	if len(merged) > 1 {
 		keyset := map[string]bool{}
@@ -355,10 +330,9 @@ func ShapeTree(merged OMap) *Node {
 	return &Node{ID: "root"}
 }
 
-// BeChildren mirrors _be_children: strings/lists become leaf nodes; dict keys
-// become nested nodes. keyset is SHARED across the whole subtree walk — a key
-// already seen anywhere below is skipped (silent dedup, as in Python).
-// Non-string list items are skipped (deviation #6) rather than raising.
+// BeChildren converts strings/lists into leaf nodes and dict keys into nested
+// nodes. keyset is SHARED across the whole subtree walk — a key already seen
+// anywhere below is skipped (silent dedup). Non-string list items are skipped.
 func BeChildren(v any, keyset map[string]bool) []*Node {
 	switch t := v.(type) {
 	case string:
@@ -425,10 +399,9 @@ func toBlock(n ast.Node, src []byte) mdBlock {
 }
 
 // headingRawText renders the heading's raw source line without the ATX
-// markers, keeping inline Markdown (e.g. asterisks) intact like CommonMark's
-// block.strings (goldmark's inline text would strip emphasis). Both leading
-// and trailing '#' runs are removed (deviation #1 fixed: Python's CommonMark
-// strips the closing '#' sequence too).
+// markers, keeping inline Markdown (e.g. asterisks) intact (goldmark's inline
+// text would strip emphasis). Both leading and trailing '#' runs are removed,
+// matching CommonMark closed ATX heading handling.
 func headingRawText(n *ast.Heading, src []byte) string {
 	raw := strings.TrimSpace(rawLines(n, src, "\n"))
 	raw = strings.TrimLeft(raw, "#")

@@ -18,6 +18,15 @@
 
 package agentic_rag
 
+import (
+	"context"
+	"errors"
+
+	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
+)
+
 // The community edition ships no locate/served-unread watchdogs: they live in
 // the *_ee.go files. These stubs keep the shared agent loop compiling, and both
 // observers return "" so no reminder is ever appended to a tool result.
@@ -39,3 +48,16 @@ func (*servedUnreadWatch) observe(name string) string { return "" }
 
 // markSemanticAvailable is a no-op: the OSS watchdog has no state to record.
 func (*locateWatch) markSemanticAvailable() {}
+
+func decisionRoleDefaultModelReference(context.Context, *gorm.DB, string, *entity.UserTenant) (string, error) {
+	return "", nil
+}
+
+func authorizeDecisionModelGroupUse(context.Context, decisionScope, string) error { return nil }
+
+func authorizeDecisionModelUse(_ context.Context, scope decisionScope, provider *entity.TenantModelProvider, _ *entity.TenantModelInstance, _ *entity.TenantModel) error {
+	if provider == nil || scope.tenantID != "" && provider.TenantID != scope.tenantID {
+		return errors.New("decision model provider does not belong to the current tenant")
+	}
+	return nil
+}

@@ -121,6 +121,11 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Run Lefthook on changed files
         run: |
           set -euo pipefail
@@ -209,11 +214,6 @@ jobs:
           echo "has_web_changes=${has_web}"       >> $GITHUB_OUTPUT
           echo "has_native_deepdoc_changes=${has_native_deepdoc}" >> $GITHUB_OUTPUT
           echo "Go: ${has_go}, Web: ${has_web}, Native DeepDoc: ${has_native_deepdoc}"
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
 
       - name: Check database migration
         env:
@@ -350,7 +350,7 @@ jobs:
   ragflow_tests_infinity:
     name: ragflow_tests_infinity
     needs: ragflow_preflight
-    if: ${{ false }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && (github.event.action != 'labeled' || github.event.label.name == 'ci')) }}
     runs-on: [ "self-hosted", "ragflow-test" ]
     env:
       DOC_ENGINE: infinity
@@ -799,9 +799,19 @@ jobs:
             else
               echo "::warning::Failed to copy ragflow logs to ${LOG_DEST}; continuing"
             fi
-            echo "ragflow log" && sudo tail -n 200 docker/ragflow-logs/ragflow_server.log || true
           else
-            echo "No docker/ragflow-logs directory found; skipping log collection"
+            echo "No mounted RAGFlow log directory found"
+          fi
+          echo "RAGFlow log"
+          # Docker also captures startup errors and panics written to stderr.
+          if [[ -z "${RAGFLOW_CONTAINER:-}" ]] ||
+            ! sudo docker logs --tail 200 "${RAGFLOW_CONTAINER}" 2>&1 | tee "${ARTIFACTS_DIR}/ragflow-container.log"; then
+            LOG_FILE=docker/ragflow-logs/ragflow_standalone.log
+            if sudo test -s "${LOG_FILE}"; then
+              sudo tail -n 200 "${LOG_FILE}" || true
+            else
+              echo "::warning::No RAGFlow server or container log available"
+            fi
           fi
           sudo rm -rf docker/ragflow-logs || true
 
@@ -1298,9 +1308,18 @@ jobs:
             else
               echo "::warning::Failed to copy ragflow logs to ${LOG_DEST}; continuing"
             fi
-            echo "ragflow log" && sudo tail -n 200 docker/ragflow-logs/ragflow_server.log || true
           else
-            echo "No docker/ragflow-logs directory found; skipping log collection"
+            echo "No mounted RAGFlow log directory found"
+          fi
+          echo "RAGFlow log"
+          if [[ -z "${RAGFLOW_CONTAINER:-}" ]] ||
+            ! sudo docker logs --tail 200 "${RAGFLOW_CONTAINER}" 2>&1 | tee "${ARTIFACTS_DIR}/ragflow-container.log"; then
+            LOG_FILE=docker/ragflow-logs/ragflow_standalone.log
+            if sudo test -s "${LOG_FILE}"; then
+              sudo tail -n 200 "${LOG_FILE}" || true
+            else
+              echo "::warning::No RAGFlow server or container log available"
+            fi
           fi
           sudo rm -rf docker/ragflow-logs || true
 

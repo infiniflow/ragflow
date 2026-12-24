@@ -1,0 +1,104 @@
+[
+  {
+    "turn_view_version": 1,
+    "creation": "created",
+    "turn_id": "t1",
+    "id": "q1",
+    "attempt_id": "p1",
+    "seq": 1,
+    "phase": "running",
+    "capabilities": {
+      "steer": true,
+      "interrupt": true,
+      "ask_user": true
+    }
+  },
+  {
+    "turn_id": "t1",
+    "attempt_id": "p1",
+    "seq": 2,
+    "block_id": "r1",
+    "delta_kind": "reasoning",
+    "start_to_think": true,
+    "answer": "先核对范围。"
+  },
+  {
+    "turn_id": "t1",
+    "attempt_id": "p1",
+    "seq": 3,
+    "block_id": "b1",
+    "delta_kind": "narration",
+    "think_event": {
+      "kind": "tool_call",
+      "call_id": "c1",
+      "stage": "MCP",
+      "tool": "grep_chunks",
+      "summary": "检索合同"
+    }
+  },
+  {
+    "turn_id": "t1",
+    "attempt_id": "p1",
+    "seq": 4,
+    "block_id": "b1",
+    "delta_kind": "narration",
+    "think_event": {
+      "kind": "tool_result",
+      "call_id": "c1",
+      "tool": "grep_chunks",
+      "status": "completed",
+      "duration_ms": 83,
+      "summary": "找到 3 个片段"
+    }
+  },
+  {
+    "turn_id": "t1",
+    "attempt_id": "p1",
+    "seq": 5,
+    "block_id": "a1",
+    "delta_kind": "answer",
+    "end_to_think": true,
+    "answer": "本季度"
+  },
+  {
+    "creation": "created",
+    "turn_id": "t1",
+    "id": "q1",
+    "attempt_id": "p1",
+    "seq": 6,
+    "phase": "completed",
+    "capabilities": {
+      "steer": false,
+      "interrupt": false,
+      "ask_user": false
+    },
+    "final": true,
+    "saved": true,
+    "released": true,
+    "answer": "本季度有两项风险。",
+    "turn_view": {
+      "version": 1,
+      "turn_id": "t1",
+      "phase": "completed",
+      "elapsed_ms": 1200,
+      "blocks": [
+        {
+          "block_id": "r1",
+          "attempt_id": "p1",
+          "kind": "reasoning",
+          "text": "先核对范围。"
+        },
+        {
+          "block_id": "b1",
+          "attempt_id": "p1",
+          "kind": "tool",
+          "call_id": "c1",
+          "tool": "grep_chunks",
+          "status": "completed",
+          "duration_ms": 83,
+          "summary": "找到 3 个片段"
+        }
+      ]
+    }
+  }
+]

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -7,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	dslpkg "ragflow/internal/agent/dsl"
 )
 
 func TestExtractAllComponentParams(t *testing.T) {
@@ -389,5 +407,49 @@ func TestComponentParamsDefaults_EmptyComponents(t *testing.T) {
 	}
 	if got == nil {
 		t.Error("empty components: got nil, want non-nil empty map")
+	}
+}
+
+// A pipeline created through the API without a graph is normalized into the
+// flat {name, params} component shape before it is stored. Extraction must read
+// that shape too, or the Parser entry comes back empty, declares no file family,
+// and every upload falls back to the General pipeline.
+func TestExtractAllComponentParams_NormalizedFlatShape(t *testing.T) {
+	raw, err := fs.ReadFile(builtinTemplateFS, filepath.Join("template", "ingestion_pipeline_manual.json"))
+	if err != nil {
+		t.Fatalf("read manual template: %v", err)
+	}
+	var wrapper struct {
+		DSL map[string]any `json:"dsl"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		t.Fatalf("unmarshal template: %v", err)
+	}
+	delete(wrapper.DSL, "graph")
+
+	normalized := dslpkg.NormalizeForCanvas(wrapper.DSL)
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		t.Fatalf("marshal normalized DSL: %v", err)
+	}
+
+	schemas, err := ExtractAllComponentParams(encoded)
+	if err != nil {
+		t.Fatalf("ExtractAllComponentParams: %v", err)
+	}
+	var parser *ComponentParamsSchema
+	for i := range schemas {
+		if schemas[i].ComponentName == "Parser" {
+			parser = &schemas[i]
+			break
+		}
+	}
+	if parser == nil {
+		t.Fatal("normalized DSL lost its Parser component")
+	}
+	for _, key := range []string{"pdf", "doc"} {
+		if _, ok := parser.ParamsDefaults[key]; !ok {
+			t.Errorf("Parser params lost %q after normalization: got %v", key, parser.ParamsDefaults)
+		}
 	}
 }

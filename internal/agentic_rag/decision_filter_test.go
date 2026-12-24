@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -317,7 +318,7 @@ func TestFilterKeepsUnjudgedSegments(t *testing.T) {
 		})
 	chunks := []runtime.RetrievalChunk{{ID: "c1", Content: "text"}}
 	got := filterChunks(WithQuery(context.Background(), "q"), chunks)
-	if len(got) != 1 || got[0] != chunks[0] {
+	if !reflect.DeepEqual(got, chunks) {
 		t.Fatalf("an unjudged passage was altered or dropped: %+v", got)
 	}
 }
@@ -329,7 +330,7 @@ func TestFilterKeepsChunkUntouchedWhenNothingWasCut(t *testing.T) {
 	stubDecision(t, wholeText(), verdictsOf(true))
 	chunks := []runtime.RetrievalChunk{{ID: "c1", Content: "text", ChunkIndex: 7}}
 	got := filterChunks(WithQuery(context.Background(), "q"), chunks)
-	if len(got) != 1 || got[0] != chunks[0] {
+	if !reflect.DeepEqual(got, chunks) {
 		t.Fatalf("content = %+v, want the original chunk", got)
 	}
 }

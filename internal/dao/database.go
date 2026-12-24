@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -390,7 +391,7 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	// the historical DDL emits no DEFAULT, so columns it created carry no
 	// DB-level default while the Go model declares defaults — gorm would
 	// MODIFY each on the first Go start. Where a stored default does exist
-	// (columns created by Python's migration scripts), adopting it avoids
+	// (columns created by legacy migration scripts), adopting it avoids
 	// the same ALTER in reverse. The policies are direction-agnostic: adopt
 	// the stored default state whatever it is.
 	case "knowledgebase.parser_id":
@@ -477,7 +478,10 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 	case "compilation_template.config":
 		return "text", ""
 	case "compilation_template.is_builtin":
-		return "boolean", ""
+		// Older releases removed the DB default while the Go model declared
+		// default:false. The restore migration puts DEFAULT 0 back; adopting
+		// that literal keeps GORM from issuing a MODIFY on every start.
+		return "boolean", "0"
 	case "compilation_template.status":
 		return "char1", ""
 	// compilation_template_group.status: same default reconciliation as
@@ -682,8 +686,8 @@ func quoteMetaDSNValue(v string) string {
 const customMySQLTLSConfig = "ragflow-mysql-custom"
 
 // buildMySQLMetaDSN builds the go-sql-driver/mysql DSN for the metadata
-// database. `tls` is optional: managed MySQL offerings often require TLS
-// (issue #22714). The built-in modes are passed through verbatim; `custom`
+// database. `tls` is optional, as managed MySQL offerings often require TLS.
+// The built-in modes are passed through verbatim; `custom`
 // verifies the server certificate against a PEM CA bundle in `tls_ca_file`
 // in addition to the system roots. go-sql-driver has no
 // allowPublicKeyRetrieval option: it requests the RSA public key itself
@@ -767,6 +771,22 @@ func buildVastbaseMetaDSN(cfg config.VastbaseMetaConfig) string {
 	return strings.Join(parts, " ")
 }
 
+// ensureSyncLogFetchRetrySetColumn adds fetch_retry_set before AutoMigrate on
+// dialects whose ADD COLUMN rejects a NOT NULL column on a populated table.
+// Vastbase reports the postgres dialect and parses MySQL DDL verbatim in B
+// mode, matching the versioned step's DDL. MySQL fills an added NOT NULL text
+// column with an empty string itself, and SQLite goes through addSQLiteColumn.
+func ensureSyncLogFetchRetrySetColumn(ctx context.Context, db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.SyncLogs{}) || migrator.HasColumn(&entity.SyncLogs{}, "fetch_retry_set") {
+		return nil
+	}
+	return db.WithContext(ctx).Exec("ALTER TABLE sync_logs ADD COLUMN fetch_retry_set longtext NOT NULL DEFAULT ''").Error
+}
+
 // autoMigrateModels lists every entity AutoMigrate converges, as one source
 // for InitDB and the dialect shape tests.
 func autoMigrateModels() []interface{} {
@@ -802,6 +822,7 @@ func autoMigrateModels() []interface{} {
 		&entity.MCPServer{},
 		&entity.Memory{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 		&entity.Search{},
 		&entity.PipelineOperationLog{},
 		&entity.TimeRecord{},
@@ -827,6 +848,30 @@ func autoMigrateModels() []interface{} {
 		// from these tables at runtime, so the Go side must guarantee they exist.
 		&entity.CompilationTemplate{},
 		&entity.CompilationTemplateGroup{},
+		// Published model snapshots. Compilation reads the snapshot named by
+		// compilation_template.version, so the table has to exist before the
+		// first publish and not only when a model is restored.
+		&entity.CompilationTemplateVersion{},
+		// Which compilation models each dataset compiles against. The model
+		// library answers "what breaks if I change this" from this table, so it
+		// is created here and backfilled once from parser_config.
+		&entity.DatasetModelRef{},
+		// Action execution: the tool mapping and the audit trail. Kept out of the
+		// engine because neither is derived from the corpus — a recompile must not
+		// be able to rewrite which tool runs an action, and an audit row must
+		// outlive the row it talks about.
+		&entity.OntologyActionBinding{},
+		&entity.OntologyActionExecution{},
+		&entity.OntologyActionContractEdit{},
+		// The measured half of a model, written when a compile finishes. Kept out
+		// of the engine for the same reason as the action tables: the numbers
+		// describe a scope that may be recompiled, and a recompile must replace
+		// them rather than accumulate a second copy.
+		&entity.OntologyInsight{},
+		// A decision, unlike a measurement: dismissing a finding has to outlive
+		// the compile that produced it, or the list trains its reader to ignore
+		// it.
+		&entity.OntologyDriftDismissal{},
 		// mode 8 session -> Codex thread mapping (runtime table; see codexagent).
 		&entity.CodexThreadMap{},
 	}
@@ -953,6 +998,20 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateUserTenantDuplicates(ctx, db); err != nil {
 			return fmt.Errorf("failed to deduplicate user_tenant memberships: %w", err)
 		}
+		// The memory table's decision model columns were named after a chat model
+		// they never were. Rename them before AutoMigrate, which would otherwise
+		// add the correctly named columns empty and leave the configuration in the
+		// old ones. It runs on the handle being migrated, not the package global.
+		if err = migrateMemoryDecisionColumns(ctx, db); err != nil {
+			return fmt.Errorf("failed to rename the memory decision model columns: %w", err)
+		}
+		// A database created before version tracking runs this baseline before
+		// versioned step 000011, so AutoMigrate would add fetch_retry_set as
+		// NOT NULL without a default on a populated sync_logs table. Prepare
+		// the column with its default first on dialects that need it.
+		if err = ensureSyncLogFetchRetrySetColumn(ctx, db); err != nil {
+			return fmt.Errorf("failed to prepare sync_logs.fetch_retry_set: %w", err)
+		}
 
 		common.Info("Migrating database schema...")
 		for _, m := range dataModels {
@@ -965,14 +1024,11 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			return fmt.Errorf("failed to migrate billing schema: %w", err)
 		}
 
-		// Split the conversation message and reference payloads out of their
-		// parent tables. It has to run after AutoMigrate, which unlike
-		// RunMigrations creates the child tables this backfill writes to.
+		// The backfill needs the new message schema, and must run before
+		// ingestion conversion advances the shared migration version.
 		if err = migrateConversationHistory(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate conversation history: %w", err)
 		}
-		// Run ingestion conversion after the conversation split. It invokes the
-		// dataset cleanup last because both use the same version marker.
 		if err = migrateIngestionParserConfigs(ctx, db); err != nil {
 			return fmt.Errorf("failed to migrate ingestion parser configs: %w", err)
 		}
@@ -1003,9 +1059,6 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = BackfillDSLVersionBindings(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill DSL version bindings: %w", err)
 		}
-		if err = migrateConversationReferences(ctx, db); err != nil {
-			return fmt.Errorf("failed to move references into messages: %w", err)
-		}
 		if err = migrateResourceUserIDs(ctx, db); err != nil {
 			return fmt.Errorf("failed to backfill resource user IDs: %w", err)
 		}
@@ -1020,10 +1073,19 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 		if err = migrateLegacyLicense(ctx, db); err != nil {
 			return fmt.Errorf("failed to clean up legacy license: %w", err)
 		}
+		if err = migrateSuperuserModelProviderScope(ctx, db); err != nil {
+			return fmt.Errorf("failed to clear superuser model provider scope: %w", err)
+		}
 		common.Info("Database schema migrated successfully")
+	}
+	if err = MigrateConnectorIdentitySchema(ctx, db); err != nil {
+		return fmt.Errorf("failed to migrate connector identity schema: %w", err)
 	}
 	if err = ensureLastLoginTenantColumn(ctx, db); err != nil {
 		return fmt.Errorf("failed to ensure user.last_login_tenant: %w", err)
+	}
+	if err = MigrateChatChannelConversations(ctx, db); err != nil {
+		return err
 	}
 	if err = SeedSystemSettings(ctx, db); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
@@ -1037,15 +1099,13 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			}
 		}
 	}
+	if err = EnsureFileTenantNameIndex(ctx, db); err != nil {
+		return err
+	}
+	EnsureDocumentLowerNameIndex(ctx, db)
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
-	}
-	// Seed built-in agent templates so the Go backend can serve the
-	// "create agent from template" catalogue without relying on Python-side
-	// initialization.
-	if err = SeedCanvasTemplates(ctx, db); err != nil {
-		return fmt.Errorf("seed canvas templates: %w", err)
 	}
 	return nil
 }
@@ -1056,6 +1116,57 @@ func ensureLastLoginTenantColumn(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	return migrator.AddColumn(&entity.User{}, "LastLoginTenant")
+}
+
+const (
+	documentLowerNameIndexName = "idx_document_kb_lower_name"
+	fileTenantNameIndexName    = "idx_file_tenant_name"
+)
+
+// EnsureFileTenantNameIndex creates the composite (tenant_id, name) index on
+// file so root-folder lookups avoid scanning every file in a tenant.
+func EnsureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.File{}) ||
+		!migrator.HasColumn(&entity.File{}, "tenant_id") ||
+		!migrator.HasColumn(&entity.File{}, "name") ||
+		migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+		return nil
+	}
+	if err := db.WithContext(ctx).Exec("CREATE INDEX " + fileTenantNameIndexName + " ON file (tenant_id, name)").Error; err != nil {
+		if !migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+			return fmt.Errorf("create file tenant/name index: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnsureDocumentLowerNameIndex creates a functional index on
+// (kb_id, LOWER(name)) so NameExistsInKB stays on an index instead of scanning
+// every document in a dataset. Older database servers that do not support
+// functional key parts degrade with a warning rather than failing startup.
+func EnsureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Document{}) ||
+		!migrator.HasColumn(&entity.Document{}, "kb_id") ||
+		!migrator.HasColumn(&entity.Document{}, "name") ||
+		migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		return
+	}
+	ddl := documentLowerNameIndexDDL(db.Dialector.Name())
+	if err := db.WithContext(ctx).Exec(ddl).Error; err != nil && !migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		common.Warn("Failed to create functional document name index; NameExistsInKB will fall back to kb_id index",
+			zap.String("index", documentLowerNameIndexName),
+			zap.String("dialect", db.Dialector.Name()),
+			zap.Error(err))
+	}
+}
+
+func documentLowerNameIndexDDL(dialect string) string {
+	if dialect == "mysql" {
+		return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, (LOWER(name)))"
+	}
+	return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, LOWER(name))"
 }
 
 // GetDB get database instance
@@ -1091,12 +1202,45 @@ func migrateSQLiteStore(ctx context.Context, db *gorm.DB, models []interface{}) 
 			if migrator.HasColumn(m, field.DBName) {
 				continue
 			}
-			if err := migrator.AddColumn(m, field.DBName); err != nil {
+			if err := addSQLiteColumn(db, stmt, m, field); err != nil {
 				return fmt.Errorf("failed to add %T.%s: %w", m, field.DBName, err)
 			}
 		}
 	}
 	return nil
+}
+
+// addSQLiteColumn adds one missing column. SQLite refuses to add a NOT NULL
+// column to a table that already holds rows unless the statement carries a
+// default, and it cannot add the constraint afterwards. Such a column therefore
+// gets its type's zero value as the default, which is what MySQL fills existing
+// rows with; a column that declares its own default is added by GORM as usual.
+//
+// The type has to come from the dialect: field.DataType is GORM's abstract name
+// ("string"), and SQLite gives STRING NUMERIC affinity, so a nickname such as
+// "00123" would be stored and read back as 123.
+func addSQLiteColumn(db *gorm.DB, stmt *gorm.Statement, model interface{}, field *schema.Field) error {
+	if !field.NotNull || field.HasDefaultValue {
+		return db.Migrator().AddColumn(model, field.DBName)
+	}
+	ddl := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s DEFAULT %s",
+		stmt.Quote(stmt.Table), stmt.Quote(field.DBName),
+		db.Migrator().FullDataTypeOf(field).SQL, sqliteZeroValue(field))
+	return db.Exec(ddl).Error
+}
+
+// sqliteZeroValue renders the SQL literal an existing row takes for a newly
+// added NOT NULL column, matching the Go zero value the readers expect.
+func sqliteZeroValue(field *schema.Field) string {
+	switch field.FieldType.Kind() {
+	case reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return "0"
+	default:
+		return "''"
+	}
 }
 
 func autoMigrateSafely(ctx context.Context, db *gorm.DB, model interface{}) error {

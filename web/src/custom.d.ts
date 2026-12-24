@@ -25,3 +25,5 @@ declare module 'jsoneditor' {
   const JSONEditor: any;
   export = JSONEditor;
 }
+
+declare const __DESKTOP_TARGET__: boolean;

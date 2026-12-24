@@ -1,10 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -81,110 +98,6 @@ func TestVerifyOCRModelUsesProviderConnectionVerifier(t *testing.T) {
 	if driver.verifyCalls != 1 || driver.ocrCalls != 0 {
 		t.Fatalf("verification/OCR calls = %d/%d, want 1/0", driver.verifyCalls, driver.ocrCalls)
 	}
-}
-
-func TestMonkeyOCREnvConfig(t *testing.T) {
-	t.Setenv(common.EnvMonkeyOCRAPIServer, "http://monkeyocr:7861")
-
-	config := collectEnvConfig(monkeyOCREnvKeys, monkeyOCRDefaultConfig)
-	if config == nil {
-		t.Fatal("collectEnvConfig returned nil")
-	}
-	if config[common.EnvMonkeyOCRAPIServer] != "http://monkeyocr:7861" {
-		t.Fatalf("API server = %#v", config[common.EnvMonkeyOCRAPIServer])
-	}
-	if config[common.EnvMonkeyOCRBackend] != "vlm-engine" {
-		t.Fatalf("backend = %#v", config[common.EnvMonkeyOCRBackend])
-	}
-	if config[common.EnvMonkeyOCRDeleteOutput] != 1 {
-		t.Fatalf("delete output = %#v", config[common.EnvMonkeyOCRDeleteOutput])
-	}
-}
-
-func TestEnsureMonkeyOCRFromEnvSkipsBlankAPIServer(t *testing.T) {
-	t.Setenv(common.EnvMonkeyOCRBackend, "vlm-engine")
-	t.Setenv(common.EnvMonkeyOCRAPIServer, "")
-
-	svc := &ModelProviderService{}
-	if err := svc.ensureMonkeyOCRFromEnv(context.Background(), "tenant-id"); err != nil {
-		t.Fatalf("ensureMonkeyOCRFromEnv: %v", err)
-	}
-}
-
-func TestEnsureUnlimitedOCRFromEnvSkipsBlankServerURL(t *testing.T) {
-	t.Setenv(common.EnvUnlimitedOCRTimeout, "1800")
-	t.Setenv(common.EnvUnlimitedOCRServerURL, "")
-	t.Setenv(common.EnvUnlimitedOCRAPIServer, "")
-
-	svc := &ModelProviderService{}
-	if err := svc.ensureUnlimitedOCRFromEnv(context.Background(), "tenant-id"); err != nil {
-		t.Fatalf("ensureUnlimitedOCRFromEnv: %v", err)
-	}
-}
-
-func TestEnsureUnlimitedOCRFromEnvMapsLowercaseKeys(t *testing.T) {
-	t.Setenv(common.EnvUnlimitedOCRServerURL, "http://127.0.0.1:18000")
-	t.Setenv(common.EnvUnlimitedOCRAPIServer, "http://127.0.0.1:18000")
-	t.Setenv(common.EnvUnlimitedOCRTimeout, "900")
-
-	config := collectEnvConfig(unlimitedOCREnvKeys, unlimitedOCRDefaultConfig)
-	if config == nil {
-		t.Fatal("expected config to be non-nil")
-	}
-	providerConfig := buildUnlimitedOCRProviderConfig(config)
-	if providerConfig["unlimited_ocr_server_url"] != "http://127.0.0.1:18000" {
-		t.Fatalf("unlimited_ocr_server_url = %v", providerConfig["unlimited_ocr_server_url"])
-	}
-	if providerConfig["unlimited_ocr_apiserver"] != "http://127.0.0.1:18000" {
-		t.Fatalf("unlimited_ocr_apiserver = %v", providerConfig["unlimited_ocr_apiserver"])
-	}
-	if providerConfig["unlimited_ocr_timeout"] != "900" {
-		t.Fatalf("unlimited_ocr_timeout = %v", providerConfig["unlimited_ocr_timeout"])
-	}
-}
-
-func TestMonkeyOCRv2EnvConfig(t *testing.T) {
-	t.Setenv(common.EnvMonkeyOCRv2ServerURL, "http://monkeyocrv2:8000")
-	t.Setenv(common.EnvMonkeyOCRv2Timeout, "120")
-
-	config := collectEnvConfig(monkeyOCRv2EnvKeys, monkeyOCRv2DefaultConfig)
-	if config[common.EnvMonkeyOCRv2ServerURL] != "http://monkeyocrv2:8000" {
-		t.Fatalf("server URL = %#v", config[common.EnvMonkeyOCRv2ServerURL])
-	}
-	if config[common.EnvMonkeyOCRv2Timeout] != "120" {
-		t.Fatalf("timeout = %#v", config[common.EnvMonkeyOCRv2Timeout])
-	}
-}
-
-func TestPaddleOCREnvConfig(t *testing.T) {
-	t.Run("ignores deprecated PADDLEOCR_ALGORITHM when set alone", func(t *testing.T) {
-		t.Setenv(common.EnvPaddleOCRBaseUrl, "")
-		t.Setenv(common.EnvPaddleOCRAPIURL, "")
-		t.Setenv(common.EnvPaddleOCRAccessToken, "")
-		t.Setenv("PADDLEOCR_ALGORITHM", "PaddleOCR-VL")
-		if config := collectEnvConfig(paddleOCREnvKeys, paddleOCRDefaultConfig); config != nil {
-			t.Fatalf("collectEnvConfig = %#v, want nil", config)
-		}
-	})
-
-	t.Run("collects API URL and token without PADDLEOCR_ALGORITHM", func(t *testing.T) {
-		t.Setenv(common.EnvPaddleOCRAPIURL, "https://paddleocr.aistudio-app.com/api")
-		t.Setenv(common.EnvPaddleOCRAccessToken, "tok-123")
-
-		config := collectEnvConfig(paddleOCREnvKeys, paddleOCRDefaultConfig)
-		if config == nil {
-			t.Fatal("collectEnvConfig returned nil")
-		}
-		if config[common.EnvPaddleOCRAPIURL] != "https://paddleocr.aistudio-app.com/api" {
-			t.Fatalf("API URL = %#v", config[common.EnvPaddleOCRAPIURL])
-		}
-		if config[common.EnvPaddleOCRAccessToken] != "tok-123" {
-			t.Fatalf("access token = %#v", config[common.EnvPaddleOCRAccessToken])
-		}
-		if _, hasAlgo := config["PADDLEOCR_ALGORITHM"]; hasAlgo {
-			t.Fatalf("unexpected PADDLEOCR_ALGORITHM in config: %#v", config["PADDLEOCR_ALGORITHM"])
-		}
-	})
 }
 
 func TestValidateEmbeddingModel(t *testing.T) {
@@ -371,8 +284,10 @@ func TestVerifyProviderModelVerifiesDecisionModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verifyProviderModel() error = %v", err)
 	}
-	if driver.decideCalls != 1 {
-		t.Fatalf("Decide calls = %d, want 1", driver.decideCalls)
+	// Two probes: the noul one that verification requires, and the choice one
+	// that reports whether memory triage can run against this endpoint.
+	if driver.decideCalls != 2 {
+		t.Fatalf("Decide calls = %d, want 2 (noul probe + choice capability probe)", driver.decideCalls)
 	}
 	if driver.decidedModel != "decision-model-preview" {
 		t.Fatalf("Decide model = %q, want decision-model-preview", driver.decidedModel)
@@ -402,18 +317,61 @@ func TestVerifyProviderModelNamesUnverifiableTypes(t *testing.T) {
 	}
 }
 
-// OCR services decode the verification image before recognizing anything, so
-// an image that fails to decode fails verification of a working model.
-func TestMinimalPNGDecodes(t *testing.T) {
-	img, err := png.Decode(bytes.NewReader(minimalPNG()))
-	if err != nil {
-		t.Fatalf("decode verification image: %v", err)
-	}
-	if bounds := img.Bounds(); bounds.Dx() != 1 || bounds.Dy() != 1 {
-		t.Fatalf("verification image bounds = %v, want 1x1", bounds)
-	}
-	if r, g, b, _ := img.At(0, 0).RGBA(); r != 0xffff || g != 0xffff || b != 0xffff {
-		t.Fatalf("verification image pixel = %v, want white", img.At(0, 0))
+func TestVerifyProviderModelWithPaddleOCR(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+
+	const model = "PP-OCRv6"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/ocr/jobs":
+			if got := r.FormValue("model"); got != model {
+				t.Errorf("submitted model = %q, want %q", got, model)
+			}
+			file, header, err := r.FormFile("file")
+			if err != nil {
+				t.Errorf("read uploaded verification image: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			if header.Filename != "document.png" {
+				t.Errorf("uploaded filename = %q, want document.png", header.Filename)
+			}
+			img, err := png.Decode(file)
+			if err != nil {
+				t.Errorf("decode verification image: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			bounds := img.Bounds()
+			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+				for x := bounds.Min.X; x < bounds.Max.X; x++ {
+					if color.GrayModel.Convert(img.At(x, y)).(color.Gray).Y < 128 {
+						_, _ = fmt.Fprint(w, `{"data":{"jobId":"with-text"}}`)
+						return
+					}
+				}
+			}
+			_, _ = fmt.Fprint(w, `{"data":{"jobId":"blank"}}`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v2/ocr/jobs/"):
+			jobID := strings.TrimPrefix(r.URL.Path, "/api/v2/ocr/jobs/")
+			_, _ = fmt.Fprintf(w, `{"data":{"state":"done","resultUrl":{"jsonUrl":"http://%s/result/%s"}}}`, r.Host, jobID)
+		case r.Method == http.MethodGet && r.URL.Path == "/result/with-text":
+			_, _ = fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":["test"]}}]}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/result/blank":
+			_, _ = fmt.Fprintln(w, `{"result":{"ocrResults":[{"prunedResult":{"rec_texts":[]}}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	apiKey := fmt.Sprintf(`{"paddleocr_api_url":%q,"paddleocr_access_token":"test-token"}`, server.URL+"/api")
+	driver := modelModule.NewPaddleOCRModel(nil, modelModule.URLSuffix{OCR: "v2/ocr/jobs"})
+	result, err := verifyProviderModel(t.Context(), driver, nil, &modelModule.APIConfig{ApiKey: &apiKey},
+		[]CheckConnectionModelInfo{{ModelName: model, ModelTypes: []string{"ocr"}}})
+	if err != nil || result[model] != entity.ModelVerifySuccess {
+		t.Fatalf("verification result = %v, error = %v, want success", result, err)
 	}
 }
 
@@ -1898,27 +1856,36 @@ func TestCreateProviderInstanceUsesActiveTenantProvider(t *testing.T) {
 	}
 }
 
-func TestXiaomiOCRProvisioningUsesSelectedEndpointOnce(t *testing.T) {
+// TestListModelsDoesNotProvisionFromEnv is a regression guard for removing the
+// ensure_*_from_env path. Listing models as a tenant owner must NOT silently
+// create OCR provider instances from process environment variables: instances
+// are created explicitly through the model-provider API or UI only.
+func TestListModelsDoesNotProvisionFromEnv(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)
+	if err := db.AutoMigrate(&entity.Tenant{}); err != nil {
+		t.Fatalf("migrate tenant: %v", err)
+	}
+	if err := db.Create(&entity.Tenant{ID: "tenant-1"}).Error; err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
 	service := NewModelProviderService()
-	ctx := serviceTestContext(t, "user-1", "tenant-1")
-	t.Setenv(common.EnvXiaomiOCRAPIServer, "http://alias:8000/v1")
+	// userID == tenantID makes serviceTestContext seed an owner membership,
+	// which is required for ListModels to enter the env-provisioning block.
+	ctx := serviceTestContext(t, "tenant-1", "tenant-1")
+
 	t.Setenv(common.EnvXiaomiOCRServerURL, "http://primary:8000/v1")
-	for range 2 {
-		if err := service.ensureXiaomiOCRFromEnv(ctx, "tenant-1"); err != nil {
-			t.Fatal(err)
-		}
+	t.Setenv(common.EnvXiaomiOCRAPIServer, "http://alias:8000/v1")
+
+	if _, _, err := service.ListModelsForUserInTenant(ctx, "tenant-1", nil, "", ""); err != nil {
+		t.Fatalf("ListModelsForUserInTenant: %v", err)
 	}
-	var instances []entity.TenantModelInstance
-	if err := db.Find(&instances).Error; err != nil || len(instances) != 1 {
-		t.Fatalf("instances=%v err=%v", len(instances), err)
+
+	var providers []entity.TenantModelProvider
+	if err := db.Where("provider_name = ?", "XiaomiOCR").Find(&providers).Error; err != nil {
+		t.Fatalf("query XiaomiOCR providers: %v", err)
 	}
-	if val := modelModule.ProviderJSONConfigValue(instances[0].APIKey, common.EnvXiaomiOCRServerURL); val != "http://primary:8000/v1" {
-		t.Fatalf("provisioned endpoint=%q", val)
-	}
-	var models []entity.TenantModel
-	if err := db.Find(&models).Error; err != nil || len(models) != 1 || models[0].ModelType != int(entity.ModelTypeOCR) || models[0].ModelName != "SeerRay-Lab/Xiaomi-OCR-0" {
-		t.Fatalf("models=%v err=%v", models, err)
+	if len(providers) != 0 {
+		t.Fatalf("listing models auto-created %d XiaomiOCR provider(s) from env; want 0", len(providers))
 	}
 }

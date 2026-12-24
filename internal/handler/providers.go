@@ -59,7 +59,6 @@ type ProviderHandler struct {
 	userService          *service.UserService
 	modelProviderService *service.ModelProviderService
 	modelCallService     *service.ModelCallService
-	userTenantDAO        *dao.UserTenantDAO
 }
 
 // NewProviderHandler create provider handler
@@ -68,7 +67,6 @@ func NewProviderHandler(userService *service.UserService, modelProviderService *
 		userService:          userService,
 		modelProviderService: modelProviderService,
 		modelCallService:     modelCallService,
-		userTenantDAO:        dao.NewUserTenantDAO(),
 	}
 }
 
@@ -327,7 +325,7 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 						if m.ContextLength != nil {
 							legacyMaxTokens = *m.ContextLength
 						}
-						remoteModels = append(remoteModels, map[string]interface{}{
+						remoteModel := map[string]interface{}{
 							"name":        m.Name,
 							"model_types": m.ModelTypes,
 							// Internal merge hint, removed by mergeProviderModels.
@@ -335,7 +333,11 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 							"context_length":       m.ContextLength,
 							"max_output":           m.MaxOutput,
 							"max_tokens":           legacyMaxTokens,
-						})
+						}
+						if len(m.Features) > 0 {
+							remoteModel["features"] = m.Features
+						}
+						remoteModels = append(remoteModels, remoteModel)
 					}
 				} else if bedrockAPIKeyAuth {
 					return nil, common.NewCodedError(common.CodeServerError, err.Error())
@@ -396,9 +398,11 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 // both must collapse instead of showing up as two rows. The first spelling seen
 // wins, so a model already saved under the catalog's name keeps it.
 //
-// Remote entries override the catalog entry, with two exceptions: a remote
+// Remote entries override the catalog entry, with three exceptions: a remote
 // entry that carries no model types, or types the driver only guessed from the
-// model name (`model_types_inferred`), inherits the catalog's types; and the
+// model name (`model_types_inferred`), inherits the catalog's types; a remote
+// entry that declares no `features` inherits the catalog's, so a tool-capable
+// model stays tool-capable when the upstream listing is silent; and the
 // legacy `max_tokens` alias remains the input/context window. `max_output` is
 // kept as a separate provider generation ceiling.
 func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
@@ -438,6 +442,9 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 			}
 			if maxTokens, ok := existing["max_tokens"]; ok && maxTokens != nil {
 				m["max_tokens"] = maxTokens
+			}
+			if _, ok := m["features"]; !ok && existing["features"] != nil {
+				m["features"] = existing["features"]
 			}
 			if existingName, ok := existing["name"].(string); ok {
 				name = existingName
@@ -557,7 +564,6 @@ func (h *ProviderHandler) CreateProviderInstance(c *gin.Context) {
 
 	// If the request body only contains "instance_name", create a name-only
 	// instance without API key validation or model creation.
-	// Mirrors Python's provider_api.py:349 — set(data.keys()) == {"instance_name"}.
 	if apiKey == "" && req.BaseURL == "" && req.Region == "" && len(req.ModelInfo) == 0 {
 		code, err := h.modelProviderService.CreateNameOnlyProviderInstance(ctx, providerName, req.InstanceName)
 		if err != nil {

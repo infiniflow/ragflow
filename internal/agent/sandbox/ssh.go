@@ -16,8 +16,7 @@
 
 // SSH execution runs code on a configured remote host.
 //
-// SSHProvider runs the user's code on a remote host via SSH. The
-// Go equivalent of Python's `paramiko` library is
+// SSHProvider runs the user's code on a remote host via
 // `golang.org/x/crypto/ssh`. The provider opens a single SSH
 // client per CodeExec, creates a remote work_dir under the
 // configured base, uploads the wrapped code, runs the script
@@ -25,9 +24,8 @@
 // from the remote artifacts/ subdir, and tears the workspace
 // down on DestroyInstance.
 //
-// Wire format matches the Python provider: the script is written
-// to `<remote_work_dir>/main.py` or `main.js`, and the
-// execution command is `cd <work_dir> && <python_bin|node_bin>
+// The script is written to `<remote_work_dir>/main.py` or `main.js`,
+// and the execution command is `cd <work_dir> && <python_bin|node_bin>
 // <script_path>`. The `__RAGFLOW_RESULT__:` marker extraction
 // works identically across all providers.
 //
@@ -35,9 +33,8 @@
 // than the SFTP subsystem. This avoids the
 // `github.com/pkg/sftp` dependency and keeps the import surface
 // at just `golang.org/x/crypto/ssh` (already a transitive dep).
-// The Python side uses SFTP for some operations; the result is
-// equivalent functionally. The SFTP path is the obvious next
-// step if profiling shows exec overhead is meaningful.
+// The SFTP path is the obvious next step if profiling shows exec
+// overhead is meaningful.
 
 package sandbox
 

@@ -65,10 +65,9 @@ export function FieldCard({
             </Button>
             <Button
               type="button"
-              variant="ghost"
+              variant="delete"
               size="icon-xs"
               onClick={handleDelete}
-              className="text-text-secondary hover:text-state-error"
             >
               <Trash2 className="size-4" />
             </Button>

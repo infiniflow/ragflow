@@ -18,6 +18,7 @@ package dao
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -44,10 +45,8 @@ func setupConversationHistoryMigrationDB(t *testing.T, legacyColumns bool) *gorm
 	models := []interface{}{
 		&entity.ChatSession{},
 		&entity.ConversationMessage{},
-		&entity.ConversationReference{},
 		&entity.API4Conversation{},
 		&entity.API4ConversationMessage{},
-		&entity.API4ConversationReference{},
 		&entity.SystemSettings{},
 	}
 	if err := db.AutoMigrate(models...); err != nil {
@@ -150,26 +149,35 @@ func TestConversationMessageDetailsSchemaMigration(t *testing.T) {
 	}
 }
 
-func TestMigrateConversationHistorySplitsPayloads(t *testing.T) {
-	message := `[{"role":"user","content":"hi","id":"m1"},{"role":"assistant","content":"<think>reasoning</think>hello","id":"m2","reference":[{"chunk-0":{"content":"chunk"}}]}]`
-	reference := `[{"chunks":["a"],"doc_aggs":[]},{"chunks":["b"],"doc_aggs":[]}]`
+func TestMigrateConversationHistoryWritesReferencesDirectly(t *testing.T) {
+	message := `[
+		{"role":"assistant","content":"prologue"},
+		{"role":"user","content":"unanswered"},
+		{"role":"user","content":"hi","id":"m1"},
+		{"role":"assistant","content":"<think>reasoning</think>hello","id":"m2","reference":[{"chunk-0":{"content":"chunk"}}]},
+		{"role":"assistant","reference":{"chunks":["saved"]}},
+		{"role":"assistant","reference":null,"attachment":"file"}
+	]`
+	reference := `{"2":{"chunks":["c"]},"0":{"chunks":["a"]},"1":{"chunks":["b"]},"3":{"chunks":["surplus"]}}`
 	db := setupConversationHistoryMigrationDB(t, true)
 	insertLegacyConversation(t, db, "conversation", "c1", message, reference)
 	insertLegacyConversation(t, db, "api_4_conversation", "a1", message, reference)
+	if err := db.Callback().Raw().Before("gorm:raw").Register("test_reject_reference_table_creation", func(tx *gorm.DB) {
+		sql := tx.Statement.SQL.String()
+		if strings.HasPrefix(sql, "CREATE TABLE") && strings.Contains(sql, "conversation_reference") {
+			tx.AddError(fmt.Errorf("unexpected reference table creation: %s", sql))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := migrateConversationHistory(t.Context(), db); err != nil {
 		t.Fatalf("migrateConversationHistory: %v", err)
 	}
 
-	for _, tc := range []struct{ messageTable, referenceTable string }{
-		{conversationMessageTable, conversationReferenceTable},
-		{apiConversationMessageTable, apiConversationReferenceTable},
-	} {
-		if got := countHistoryRows(t, db, tc.messageTable); got != 2 {
-			t.Fatalf("%s: expected 2 messages, got %d", tc.messageTable, got)
-		}
-		if got := countHistoryRows(t, db, tc.referenceTable); got != 2 {
-			t.Fatalf("%s: expected 2 references, got %d", tc.referenceTable, got)
+	for _, table := range []string{conversationReferenceTable, apiConversationReferenceTable} {
+		if db.Migrator().HasTable(table) {
+			t.Fatalf("unexpected reference table %s", table)
 		}
 	}
 
@@ -177,34 +185,26 @@ func TestMigrateConversationHistorySplitsPayloads(t *testing.T) {
 		{conversationMessageTable, "c1"},
 		{apiConversationMessageTable, "a1"},
 	} {
-		var msg entity.ConversationMessage
-		if err := db.Table(tc.table).Where("conversation_id = ? AND position = ?", tc.conversationID, 1).Take(&msg).Error; err != nil {
-			t.Fatalf("load message from %s: %v", tc.table, err)
+		var rows []entity.ConversationMessage
+		if err := db.Table(tc.table).Where("conversation_id = ?", tc.conversationID).Order("position").Find(&rows).Error; err != nil {
+			t.Fatalf("load messages from %s: %v", tc.table, err)
 		}
+		wantReferences := []string{"", "", "", `{"chunks":["a"]}`, `{"chunks":["saved"]}`, `{"chunks":["c"]}`}
+		if len(rows) != len(wantReferences) {
+			t.Fatalf("%s: expected %d messages, got %d", tc.table, len(wantReferences), len(rows))
+		}
+		for i, row := range rows {
+			if row.Position != i || string(row.Reference) != wantReferences[i] {
+				t.Fatalf("%s: message %d has position %d and reference %s, want %s", tc.table, i, row.Position, row.Reference, wantReferences[i])
+			}
+		}
+		msg := rows[3]
 		if derefString(msg.Role) != "assistant" || derefString(msg.Content) != "<think>reasoning</think>hello" || derefString(msg.MessageID) != "m2" {
 			t.Fatalf("unexpected assistant message in %s: %+v", tc.table, msg)
 		}
-	}
-
-	var storedReference string
-	err := db.Table(conversationReferenceTable).Select("reference").
-		Where("conversation_id = ? AND position = ?", "c1", 1).Row().Scan(&storedReference)
-	if err != nil {
-		t.Fatalf("load reference: %v", err)
-	}
-	if storedReference != `{"chunks":["b"],"doc_aggs":[]}` {
-		t.Fatalf("unexpected reference: %s", storedReference)
-	}
-
-	// Rows backfilled from a payload carry no explicit message binding.
-	var messagePos *int
-	err = db.Table(conversationReferenceTable).Select("message_position").
-		Where("conversation_id = ? AND position = ?", "c1", 1).Row().Scan(&messagePos)
-	if err != nil {
-		t.Fatalf("load message_position: %v", err)
-	}
-	if messagePos != nil {
-		t.Fatalf("expected nil message_position, got %d", *messagePos)
+		if rows[5].Metadata != `{"attachment":"file"}` {
+			t.Fatalf("%s: unexpected metadata: %s", tc.table, rows[5].Metadata)
+		}
 	}
 
 	if got := databaseVersion(t, db); got != conversationHistoryTargetVersion {
@@ -230,8 +230,46 @@ func TestMigrateConversationHistoryIsIdempotent(t *testing.T) {
 	if got := countHistoryRows(t, db, conversationMessageTable); got != 2 {
 		t.Fatalf("expected 2 messages after rerun, got %d", got)
 	}
-	if got := countHistoryRows(t, db, conversationReferenceTable); got != 1 {
-		t.Fatalf("expected 1 reference after rerun, got %d", got)
+	var answer entity.ConversationMessage
+	if err := db.Where("conversation_id = ? AND position = ?", "c1", 1).Take(&answer).Error; err != nil {
+		t.Fatal(err)
+	}
+	if string(answer.Reference) != `{"chunks":["a"]}` {
+		t.Fatalf("reference after rerun: %s", answer.Reference)
+	}
+}
+
+func TestMigrateConversationHistoryRetriesFailedBatch(t *testing.T) {
+	db := setupConversationHistoryMigrationDB(t, true)
+	writeDatabaseVersion(t, db, modelMigrationTargetVersion)
+	message := `[{"role":"user"},{"role":"assistant"}]`
+	reference := `[{"chunks":["a"]}]`
+	for i := range conversationHistoryBatchSize + 1 {
+		insertLegacyConversation(t, db, "conversation", fmt.Sprintf("c%03d", i), message, reference)
+	}
+	insertLegacyConversation(t, db, "conversation", "invalid", message, "[")
+
+	if err := migrateConversationHistory(t.Context(), db); err == nil || !strings.Contains(err.Error(), "invalid reference payload") {
+		t.Fatalf("expected malformed reference to fail the migration, got %v", err)
+	}
+	if got := countHistoryRows(t, db, conversationMessageTable); got != 2*conversationHistoryBatchSize {
+		t.Fatalf("expected only the first batch to commit, got %d messages", got)
+	}
+	if got := databaseVersion(t, db); got != modelMigrationTargetVersion {
+		t.Fatalf("advanced migration version after failure: %s", got)
+	}
+	if err := db.Exec("UPDATE conversation SET reference = ? WHERE id = ?", reference, "invalid").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Table(conversationMessageTable).Where("role = ? AND reference = ?", "assistant", `{"chunks":["a"]}`).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != conversationHistoryBatchSize+2 {
+		t.Fatalf("expected a reference for each answer after retry, got %d", count)
 	}
 }
 
@@ -254,6 +292,35 @@ func TestMigrateConversationHistoryKeepsRowsWrittenAfterSplit(t *testing.T) {
 	}
 	if derefString(msg.Content) != "written by the runtime" {
 		t.Fatalf("expected the runtime row to win, got %q", derefString(msg.Content))
+	}
+}
+
+func TestMigrateConversationHistoryCompletesInterruptedSplit(t *testing.T) {
+	db := setupConversationHistoryMigrationDB(t, true)
+	if err := db.AutoMigrate(&entity.ConversationReference{}); err != nil {
+		t.Fatal(err)
+	}
+	message := `[{"role":"user"},{"role":"assistant"}]`
+	insertLegacyConversation(t, db, "conversation", "pending", message, `[{"chunks":["parent"]}]`)
+	insertLegacyConversation(t, db, "conversation", "split", message, `[{"chunks":["stale"]}]`)
+	if err := db.Exec("INSERT INTO conversation_message (conversation_id, position, role, content) VALUES (?, ?, ?, ?)",
+		"split", 1, "assistant", "stored answer").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO conversation_reference (conversation_id, position, message_position, reference) VALUES (?, ?, ?, ?)",
+		"split", 0, 1, `{"chunks":["child"]}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var answers []entity.ConversationMessage
+	if err := db.Where("role = ?", "assistant").Order("conversation_id").Find(&answers).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 2 || answers[0].ConversationID != "pending" || string(answers[0].Reference) != `{"chunks":["parent"]}` ||
+		answers[1].ConversationID != "split" || string(answers[1].Reference) != `{"chunks":["child"]}` || derefString(answers[1].Content) != "stored answer" {
+		t.Fatalf("unexpected migrated answers: %+v", answers)
 	}
 }
 

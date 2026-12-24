@@ -71,7 +71,7 @@ type SetModelRequest struct {
 func (h *TenantHandler) setDefaultModels(c *gin.Context, wrapModels bool) {
 	common.StartOperationLog(c, "update_default_models")
 	defer common.FinishOperationLog(c)
-	// Parse request body (same as Python get_request_json())
+	// Parse request body
 	var req SetModelRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())

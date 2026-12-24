@@ -230,7 +230,7 @@ func (p *Parser) parseUserCommand() (*Command, error) {
 	case TokenResync:
 		return p.parseAPIResyncDataset()
 	default:
-		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
+		return p.parseEEUserCommand()
 	}
 }
 
@@ -250,7 +250,7 @@ func (p *Parser) parseIngestorCommand() (*Command, error) {
 	case TokenSet:
 		return p.parseIngestorSetCommands()
 	case TokenUse:
-		return p.parseIngestorUseCommands()
+		return p.parseIngestorUse()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -273,6 +273,32 @@ func (p *Parser) parseSyncerCommand() (*Command, error) {
 		return p.parseSyncerSet()
 	case TokenUse:
 		return p.parseSyncerUse()
+	case TokenAdd:
+		return p.parseSyncerAddCommands()
+	case TokenDelete:
+		return p.parseSyncerDeleteCommands()
+	default:
+		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
+	}
+}
+
+func (p *Parser) parseDeepDocCommand() (*Command, error) {
+
+	switch p.curToken.Type {
+	case TokenPing:
+		return p.parseDeepDocPingServer()
+	case TokenList:
+		return p.parseDeepDocListCommands()
+	case TokenShow:
+		return p.parseDeepDocShowCommands()
+	case TokenSet:
+		return p.parseDeepDocSetCommands()
+	case TokenUse:
+		return p.parseDeepDocUseCommands()
+	case TokenAdd:
+		return p.parseDeepDocAddCommand()
+	case TokenDelete:
+		return p.parseDeepDocDeleteCommands()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -292,6 +318,8 @@ func (p *Parser) parseCommand(cliMode CommandLineMode) (*Command, error) {
 		return p.parseIngestorCommand()
 	case SyncerMode:
 		return p.parseSyncerCommand()
+	case DeepDocMode:
+		return p.parseDeepDocCommand()
 	case CommandMode:
 		return p.parseSingleCommand()
 	default:

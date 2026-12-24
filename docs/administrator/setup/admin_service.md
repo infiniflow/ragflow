@@ -43,6 +43,22 @@ To change the Admin listening port, set `admin.http_port` in the server configur
 
 The services share the server configuration. When changing the Admin port, also update the CLI connection address and the health check URLs below.
 
+## User management API
+
+`POST /api/v1/admin/login` returns the administrator profile in the JSON body and the session credential in the `Authorization` response header. Pass that credential in the `Authorization` header of subsequent admin requests.
+
+The `{user_id}` path parameter accepts the user's email address or the `id` returned by `GET /api/v1/admin/users`. A value containing `@` is looked up by email. All other values are looked up by user ID.
+
+| Method and path | Operation | JSON body |
+|---|---|---|
+| `PUT /api/v1/admin/users/{user_id}/status` | Enable or disable the account | `{"enabled": false}` |
+| `PUT /api/v1/admin/users/{user_id}/password` | Reset the password | `{"new_password": "<RSA-encrypted, base64-encoded password>"}` |
+| `PUT /api/v1/admin/users/{user_id}/admin` | Grant superuser privileges | |
+| `DELETE /api/v1/admin/users/{user_id}/admin` | Revoke superuser privileges | |
+| `DELETE /api/v1/admin/users/{user_id}` | Delete an inactive, non-superuser account | |
+
+The `enabled` field is required. Send the JSON boolean `true` to enable the user or `false` to disable them. Disable the account before deleting it.
+
 ## Start with Docker Compose
 
 For the Go deployment, use `docker/docker-compose.yml` and its `.env` file.

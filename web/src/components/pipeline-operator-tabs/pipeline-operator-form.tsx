@@ -27,7 +27,7 @@ import TokenChunkerForm from '@/pages/agent/form/token-chunker-form';
 import TokenizerForm from '@/pages/agent/form/tokenizer-form';
 import { memo, useCallback } from 'react';
 import { FieldErrors } from 'react-hook-form';
-import { useTranslation } from 'react-i18next';
+import { ChunkerImageForm } from '@/components/chunker-image-options';
 
 type PipelineOperatorFormProps = {
   node: RAGFlowNodeType;
@@ -38,20 +38,12 @@ type PipelineOperatorFormProps = {
   fixedFileFormats?: boolean;
 };
 
-// Derive the built-in parser name from the chunker node name, e.g.
-// "Table Chunker" -> "Table".
-function getBuiltinParserName(node: RAGFlowNodeType): string {
-  return String(node.data?.name ?? '').replace(/\s*Chunker$/, '');
-}
-
 const PipelineOperatorForm = ({
   node,
   onValuesChange,
   externalErrors,
   fixedFileFormats,
 }: PipelineOperatorFormProps) => {
-  const { t } = useTranslation();
-
   const operatorType = node.data.label;
 
   const handleValuesChange = useCallback(
@@ -151,17 +143,17 @@ const PipelineOperatorForm = ({
           externalErrors={externalErrors}
         />
       );
+    case Operator.GroupTitleChunker:
+    case Operator.HierarchyTitleChunker:
     case Operator.QAChunker:
     case Operator.OneChunker:
     case Operator.PageChunker:
-      // These chunkers have no configurable parameters — the built-in parser
-      // handles chunking internally.
       return (
-        <div className="p-4 text-sm text-text-secondary">
-          {t('knowledgeConfiguration.noConfigChunkerHint', {
-            name: getBuiltinParserName(node),
-          })}
-        </div>
+        <ChunkerImageForm
+          node={node}
+          onValuesChange={handleValuesChange}
+          externalErrors={externalErrors}
+        />
       );
     default:
       return (

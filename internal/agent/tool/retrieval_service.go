@@ -31,7 +31,6 @@ type (
 	GrepRequest            = runtime.GrepRequest
 	RetrievalService       = runtime.RetrievalService
 	MemoryRetrievalService = runtime.MemoryRetrievalService
-	KGRetrievalService     = runtime.KGRetrievalService
 	GrepService            = runtime.GrepService
 )
 
@@ -40,7 +39,6 @@ type (
 var (
 	ErrRetrievalServiceMissing       = runtime.ErrRetrievalServiceMissing
 	ErrMemoryRetrievalServiceMissing = runtime.ErrMemoryRetrievalServiceMissing
-	ErrKGRetrievalServiceMissing     = runtime.ErrKGRetrievalServiceMissing
 	ErrGrepServiceMissing            = runtime.ErrGrepServiceMissing
 	ErrRegexpNotSupported            = runtime.ErrRegexpNotSupported
 )
@@ -50,9 +48,6 @@ func GetRetrievalService() RetrievalService    { return runtime.GetRetrievalServ
 
 func SetMemoryRetrievalService(svc MemoryRetrievalService) { runtime.SetMemoryRetrievalService(svc) }
 func GetMemoryRetrievalService() MemoryRetrievalService    { return runtime.GetMemoryRetrievalService() }
-
-func SetKGRetrievalService(svc KGRetrievalService) { runtime.SetKGRetrievalService(svc) }
-func GetKGRetrievalService() KGRetrievalService    { return runtime.GetKGRetrievalService() }
 
 func SetGrepService(svc GrepService) { runtime.SetGrepService(svc) }
 func GetGrepService() GrepService    { return runtime.GetGrepService() }

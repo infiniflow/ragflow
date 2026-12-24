@@ -19,13 +19,11 @@ The document list shows each document's information and parsing progress.
 
 - **Name**: The document name. Click it to view parsing results.
 - **Uploaded at**: When the document was uploaded.
-- **Enabled**: Whether the document is included in retrieval. Disabling it keeps the document in the dataset.
 - **Chunks**: The number of chunks generated from the document.
 - **Metadata**: The number of document metadata fields. Click it to view or edit them.
 - **Parse**: The parsing method used for the document.
+- **Status**: Parsing status, progress, and log controls.
 - **Action**: Available document operations, such as renaming, downloading, and deleting.
-
-Parsing status, progress indicators, and log controls appear in a separate, unlabeled column beside **Parse**.
 
 ![Document list](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/document_list.jpg)
 
@@ -57,11 +55,11 @@ To import external content, link a configured data source to the target Dataset 
 
 Add documents from File Management
 
-Files that have already been uploaded to **File** can be added to a Dataset by connecting them to the target Dataset. Once connected, the files will be processed according to the configuration of the target Dataset. For detailed instructions, see [**File > Connect to a Dataset**](../file/link_dataset.md).
+Files already uploaded to **Library** can be added to a Dataset by connecting them to the target Dataset. Once connected, the files will be processed according to the configuration of the target Dataset. For detailed instructions, see [**Library > Connect to a Dataset**](../file/link_dataset.md).
 
 ## Parse Documents
 
-Document parsing converts source files into chunks, metadata, and other data available for retrieval. By default, documents use the current dataset configuration's parsing method. For documents that require special handling, you can also change the parsing method of a single document.
+Parsing generates chunks and metadata for retrieval. New documents inherit the Dataset's parser settings; existing documents keep their saved settings. You can change the parsing method of an individual document.
 
 ### Start Parsing
 
@@ -93,7 +91,7 @@ If parsing configuration changes or parsing results need to be updated, you can 
 - The source document was updated or replaced.
 - Existing parsing results are incorrect and need to be regenerated.
 
-Parsing again may regenerate chunks and metadata. Before operating, confirm whether old results need to be retained, overwritten, or updated according to the interface prompt.
+After changing Dataset parser settings, click **Save** and choose **Yes** to apply them to existing files before reparsing. This replaces file-specific parser settings but does not regenerate content until you run parsing. Choose **No** to keep existing settings.
 
 ### Change the Parsing Method of a Single Document
 

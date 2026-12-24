@@ -235,14 +235,14 @@ function UploadForm({
             </div>
 
             {columnMode === 'auto' && (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-text-secondary">
                 {t('knowledgeConfiguration.tableColumnModeAutoDescription')}
               </p>
             )}
 
             {columnMode === 'manual' && (
               <div className="space-y-2">
-                <p className="text-sm text-muted-foreground">
+                <p className="text-sm text-text-secondary">
                   {t('knowledgeConfiguration.tableColumnRolesTip')}
                 </p>
                 <div className="space-y-2 max-h-[200px] overflow-y-auto">

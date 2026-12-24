@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 
 	"ragflow/internal/common"
@@ -33,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -41,6 +43,8 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/kvrocks"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
+	"ragflow/internal/server/config"
 	"ragflow/internal/service/nlp"
 )
 
@@ -51,9 +55,9 @@ const (
 	MemorySizeLimit = 5242880
 )
 
-// Note: MemoryType, MemoryTypeRaw, MemoryTypeSemantic, MemoryTypeEpisodic,
-// MemoryTypeProcedural, and CalculateMemoryType are defined in the dao package
-// and imported as dao.MemoryType, dao.MemoryTypeRaw, etc.
+// Note: MemoryType, MemoryTypeRaw, MemoryTypeFacts, and CalculateMemoryType are
+// defined in the dao package and imported as dao.MemoryType, dao.MemoryTypeRaw,
+// etc.
 
 // TenantPermission defines the access permission levels for memory resources
 // Note: This type is specific to the service layer
@@ -107,178 +111,55 @@ func (e *ResourceNotFoundError) Error() string {
 // PromptAssembler handles the assembly of system prompts for memory extraction
 type PromptAssembler struct{}
 
-// SYSTEM_BASE_TEMPLATE is the base template for the system prompt used in memory extraction
-// It includes placeholders for type-specific instructions, timestamp format, and max items
-var SYSTEM_BASE_TEMPLATE = `**Memory Extraction Specialist**
-You are an expert at analyzing conversations to extract structured memory.
-
-{type_specific_instructions}
-
-
-**OUTPUT REQUIREMENTS:**
-1. Output MUST be valid JSON
-2. Follow the specified output format exactly
-3. Each extracted item MUST have: content, valid_at, invalid_at
-4. Timestamps in {timestamp_format} format
-5. Only extract memory types specified above
-6. Maximum {max_items} items per type
-`
-
-// TYPE_INSTRUCTIONS contains specific instructions for each memory type extraction.
-// Kept in lockstep with Python's memory/utils/prompt_util.py TYPE_INSTRUCTIONS —
-// both implementations drive the same extraction contract, and a rule present on
-// only one side (e.g. the semantic Default line) drifts extraction behavior across
-// languages (see #18415).
-var TYPE_INSTRUCTIONS = map[string]string{
-	"semantic": `
-**EXTRACT SEMANTIC KNOWLEDGE:**
-- Universal facts, definitions, concepts, relationships
-- Time-invariant, generally true information
-- Examples: "The capital of France is Paris", "Water boils at 100°C"
-
-**Timestamp Rules for Semantic Knowledge:**
-- valid_at: When the fact became true (e.g., law enactment, discovery)
-- invalid_at: When it becomes false (e.g., repeal, disproven) or empty if still true
-- Default: valid_at = conversation time, invalid_at = "" for timeless facts
-`,
-	"episodic": `
-**EXTRACT EPISODIC KNOWLEDGE:**
-- Specific experiences, events, personal stories
-- Time-bound, person-specific, contextual
-- Examples: "Yesterday I fixed the bug", "User reported issue last week"
-
-**Timestamp Rules for Episodic Knowledge:**
-- valid_at: Event start/occurrence time
-- invalid_at: Event end time or empty if instantaneous
-- Extract explicit times: "at 3 PM", "last Monday", "from X to Y"
-`,
-	"procedural": `
-**EXTRACT PROCEDURAL KNOWLEDGE:**
-- Processes, methods, step-by-step instructions
-- Goal-oriented, actionable, often includes conditions
-- Examples: "To reset password, click...", "Debugging steps: 1)..."
-
-**Timestamp Rules for Procedural Knowledge:**
-- valid_at: When procedure becomes valid/effective
-- invalid_at: When it expires/becomes obsolete or empty if current
-- For version-specific: use release dates
-- For best practices: invalid_at = ""
-`,
-}
-
-// OUTPUT_TEMPLATES defines the output format for each memory type
-var OUTPUT_TEMPLATES = map[string]string{
-	"semantic":   `"semantic": [{"content": "Clear factual statement", "valid_at": "timestamp — use the conversation time when the fact has no date of its own", "invalid_at": "timestamp or empty"}]`,
-	"episodic":   `"episodic": [{"content": "Narrative event description", "valid_at": "event start timestamp", "invalid_at": "event end timestamp or empty"}]`,
-	"procedural": `"procedural": [{"content": "Actionable instructions", "valid_at": "procedure effective timestamp", "invalid_at": "procedure expiration timestamp or empty"}]`,
-}
-
-// AssembleSystemPrompt generates a complete system prompt for memory extraction
+// AssembleSystemPrompt renders the extraction system prompt from the built-in
+// memory pipelines selected by the memory's configured types.
 //
+// The per-type rules and output fragments are data, not Go literals: each
+// memory type is a built-in pipeline template next to the ingestion ones
+// (internal/ingestion/pipeline/template/memory_pipeline_<id>.json), so retuning
+// extraction never touches this worker and the prompt the model sees is the
+// pipeline's own prompt in canonical order.
+
 // Parameters:
-//   - memoryTypes: Array of memory type names to extract (e.g., ["semantic", "episodic"])
-//
-// Returns:
-//   - string: Complete system prompt with type-specific instructions and output format
-//
-// Example:
-//
-//	AssembleSystemPrompt([]string{"semantic", "episodic"}) returns a prompt with instructions
-//	for both semantic and episodic memory extraction
+//   - memoryTypes: configured memory types (e.g. ["raw", "memory_facts"]);
+//     nil means "the caller did not choose" and selects every built-in
+//     pipeline, while an explicit raw-only selection renders the preamble only.
 func (PromptAssembler) AssembleSystemPrompt(memoryTypes []string) string {
-	typesToExtract := getTypesToExtract(memoryTypes)
-	if len(typesToExtract) == 0 {
-		typesToExtract = []string{"raw"}
-	}
-
-	typeInstructions := generateTypeInstructions(typesToExtract)
-	outputFormat := generateOutputFormat(typesToExtract)
-
-	fullPrompt := strings.Replace(SYSTEM_BASE_TEMPLATE, "{type_specific_instructions}", typeInstructions, 1)
-	fullPrompt = strings.Replace(fullPrompt, "{timestamp_format}", "ISO 8601", 1)
-	fullPrompt = strings.Replace(fullPrompt, "{max_items}", "5", 1)
-
-	fullPrompt += fmt.Sprintf("\n**REQUIRED OUTPUT FORMAT (JSON):\n```json\n{\n%s\n}\n```\n", outputFormat)
-
-	return fullPrompt
-}
-
-// baseUserPromptTemplate is the default user prompt for memory extraction,
-// matching Python PromptAssembler.BASE_USER_PROMPT.
-const baseUserPromptTemplate = `
-**CONVERSATION:**
-{conversation}
-
-**CONVERSATION TIME:** {conversation_time}
-**CURRENT TIME:** {current_time}
-`
-
-// AssembleUserPrompt renders the default extraction user prompt with the
-// conversation content and timestamps.
-func (PromptAssembler) AssembleUserPrompt(conversation, conversationTime, currentTime string) string {
-	prompt := strings.Replace(baseUserPromptTemplate, "{conversation}", conversation, 1)
-	prompt = strings.Replace(prompt, "{conversation_time}", conversationTime, 1)
-	prompt = strings.Replace(prompt, "{current_time}", currentTime, 1)
-	return prompt
-}
-
-// getTypesToExtract filters out "raw" type and returns valid memory types
-//
-// Parameters:
-//   - requestedTypes: Array of requested memory type names
-//
-// Returns:
-//   - []string: Filtered array of memory type names (excluding "raw")
-func getTypesToExtract(requestedTypes []string) []string {
-	types := make(map[string]bool)
-	for _, rt := range requestedTypes {
-		lowerRT := strings.ToLower(rt)
-		if lowerRT != "raw" {
-			if _, ok := dao.MemoryTypeMap[lowerRT]; ok {
-				types[lowerRT] = true
-			}
+	// The prompt now belongs to the compilation template, so the "default"
+	// prompt of a memory is the concatenation of the prompts its selected
+	// kinds compile with. It is stored for display and for detecting a
+	// user customization; extraction itself always uses the template.
+	var builder strings.Builder
+	for _, kind := range resolveMemoryCompileKinds(memoryTypes) {
+		template, err := builtinMemoryTemplate(kind)
+		if err != nil {
+			continue
+		}
+		nodePrompt, edgePrompt := structure.HypergraphPrompts(map[string]any(template.Config), "")
+		if builder.Len() > 0 {
+			builder.WriteString("\n")
+		}
+		builder.WriteString(nodePrompt)
+		if edgePrompt != "" {
+			builder.WriteString("\n")
+			builder.WriteString(edgePrompt)
 		}
 	}
-	result := make([]string, 0, len(types))
-	for t := range types {
-		result = append(result, t)
-	}
-	return result
+	return builder.String()
 }
 
-// generateTypeInstructions concatenates type-specific instructions
-//
-// Parameters:
-//   - typesToExtract: Array of memory type names
-//
-// Returns:
-//   - string: Concatenated instructions for all specified types
-func generateTypeInstructions(typesToExtract []string) string {
-	var instructions []string
-	for _, mt := range typesToExtract {
-		if instr, ok := TYPE_INSTRUCTIONS[mt]; ok {
-			instructions = append(instructions, instr)
-		}
-	}
-	return strings.Join(instructions, "\n")
+// DefaultMemoryTypes returns the pipeline a memory runs when the caller does not
+// choose one: memory_facts. raw is always stored and is added by the caller.
+func DefaultMemoryTypes() []string {
+	return []string{"memory_facts"}
 }
 
-// generateOutputFormat concatenates output format templates
-//
-// Parameters:
-//   - typesToExtract: Array of memory type names
-//
-// Returns:
-//   - string: Concatenated output format templates
-func generateOutputFormat(typesToExtract []string) string {
-	var outputParts []string
-	for _, mt := range typesToExtract {
-		if tmpl, ok := OUTPUT_TEMPLATES[mt]; ok {
-			outputParts = append(outputParts, tmpl)
-		}
-	}
-	return strings.Join(outputParts, ",\n")
-}
+const (
+	// memoryMinArmCandidateLimit keeps very small pages from starving fusion.
+	memoryMinArmCandidateLimit = 30
+	// memoryArmLimitFactor scales per-arm fetches with the requested page size.
+	memoryArmLimitFactor = 3
+)
 
 // MemoryService handles business logic for memory operations
 // It provides methods for creating, updating, deleting, and querying memories
@@ -288,10 +169,81 @@ type MemoryService struct {
 	docEngine     engine.DocEngine
 	kvrocksClient *kvrocks.Client
 	mqEngine      engine.MessageQueue
+	config        config.MemoryConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
 type MemoryServiceOption func(*MemoryService)
+
+// WithMemoryConfig binds the server's memory settings at construction time.
+func WithMemoryConfig(cfg config.MemoryConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.config = cfg }
+}
+
+func (s *MemoryService) effectiveConsolidationConfig() config.MemoryConsolidationConfig {
+	defaults := config.DefaultMemoryConsolidationConfig()
+	if s == nil {
+		return defaults
+	}
+	cfg := s.config.Consolidation
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = defaults.BatchSize
+	}
+	if cfg.MergeBatchSize <= 0 {
+		cfg.MergeBatchSize = defaults.MergeBatchSize
+	}
+	if cfg.ObservationScan <= 0 {
+		cfg.ObservationScan = defaults.ObservationScan
+	}
+	if cfg.ObservationLimit <= 0 {
+		cfg.ObservationLimit = defaults.ObservationLimit
+	}
+	cfg.MergeBatchSize = min(cfg.MergeBatchSize, cfg.BatchSize)
+	cfg.ObservationLimit = min(cfg.ObservationLimit, cfg.ObservationScan)
+	return cfg
+}
+
+func (s *MemoryService) effectiveGraphConfig() config.MemoryGraphConfig {
+	defaults := config.DefaultMemoryGraphConfig()
+	if s == nil {
+		return defaults
+	}
+	cfg := s.config.Graph
+	if cfg.EntityCandidateScan <= 0 {
+		cfg.EntityCandidateScan = defaults.EntityCandidateScan
+	}
+	if cfg.EntityMentionLimit <= 0 {
+		cfg.EntityMentionLimit = defaults.EntityMentionLimit
+	}
+	return cfg
+}
+
+func (s *MemoryService) effectiveIngestConfig() config.MemoryIngestConfig {
+	if s == nil || s.config.Ingest == (config.MemoryIngestConfig{}) {
+		return config.DefaultMemoryIngestConfig()
+	}
+	return s.config.Ingest
+}
+
+func (s *MemoryService) effectiveRetrievalConfig() config.MemoryRetrievalConfig {
+	cfg := config.DefaultMemoryConfig().Retrieval
+	if s == nil {
+		return cfg
+	}
+	if s.config.Retrieval.ArmCandidateCap > 0 {
+		cfg.ArmCandidateCap = s.config.Retrieval.ArmCandidateCap
+	}
+	if s.config.Retrieval.FusionPoolCap > 0 {
+		cfg.FusionPoolCap = s.config.Retrieval.FusionPoolCap
+	}
+	if s.config.Retrieval.RerankPoolCap > 0 {
+		cfg.RerankPoolCap = s.config.Retrieval.RerankPoolCap
+	}
+	if cfg.RerankPoolCap > cfg.FusionPoolCap {
+		cfg.RerankPoolCap = cfg.FusionPoolCap
+	}
+	return cfg
+}
 
 // WithMemoryKvrocks binds the kvrocks client used to mint raw-message ids for
 // the transient MemoryMessageService the MemoryService constructs. It keeps the
@@ -332,8 +284,10 @@ func NewMemoryService(db *gorm.DB, eng engine.DocEngine, opts ...MemoryServiceOp
 type CreateMemoryRequest struct {
 	// Name is the memory name (required, max 128 characters)
 	Name string `json:"name" binding:"required"`
-	// MemoryType is the array of memory type names (required)
-	MemoryType []string `json:"memory_type" binding:"required"`
+	// MemoryType selects which built-in extraction pipelines run. Omitting it
+	// (or sending an empty list) runs the default, memory_facts; ["raw"] keeps
+	// raw storage only.
+	MemoryType []string `json:"memory_type"`
 	// EmbdID is the embedding model ID (required)
 	EmbdID string `json:"embd_id" binding:"required"`
 	// LLMID is the language model ID (required)
@@ -342,6 +296,17 @@ type CreateMemoryRequest struct {
 	TenantEmbdID *string `json:"tenant_embd_id"`
 	// TenantLLMID is the tenant-specific language model ID (optional)
 	TenantLLMID *string `json:"tenant_llm_id"`
+	// DecisionID is the optional decision model: it pre-screens consolidation
+	// rows (new / restate / contradict / chatter) and reranks recall. Omitting it
+	// merges every row without a screening call and leaves recall on RRF order.
+	DecisionID *string `json:"decision_id"`
+	// TenantDecisionID is the tenant-specific id of that model (optional).
+	TenantDecisionID *string `json:"tenant_decision_id"`
+	// RerankID is the optional reranking model, used for recall when no decision
+	// model is configured.
+	RerankID *string `json:"rerank_id"`
+	// TenantRerankID is the tenant-specific id of that model (optional).
+	TenantRerankID *string `json:"tenant_rerank_id"`
 }
 
 // UpdateMemoryRequest defines the request structure for updating a memory
@@ -359,6 +324,16 @@ type UpdateMemoryRequest struct {
 	TenantLLMID *string `json:"tenant_llm_id"`
 	// TenantEmbdID is the new tenant-specific embedding model ID (optional)
 	TenantEmbdID *string `json:"tenant_embd_id"`
+	// DecisionID is the new decision model ID (optional). An empty string clears
+	// it, which turns screening off and leaves recall on RRF order.
+	DecisionID *string `json:"decision_id"`
+	// TenantDecisionID is the new tenant-specific id of that model (optional)
+	TenantDecisionID *string `json:"tenant_decision_id"`
+	// RerankID is the new reranking model ID (optional). An empty string clears
+	// it, which leaves recall on RRF order when no decision model is configured.
+	RerankID *string `json:"rerank_id"`
+	// TenantRerankID is the new tenant-specific id of that model (optional)
+	TenantRerankID *string `json:"tenant_rerank_id"`
 	// MemoryType is the new array of memory type names (optional)
 	MemoryType []string `json:"memory_type"`
 	// MemorySize is the new memory size in bytes (optional, max 5MB)
@@ -542,7 +517,7 @@ func filterOptionsInOrder(counts map[string]int64, canonicalOrder []string) []Me
 //
 // Example:
 //
-//	req := &CreateMemoryRequest{Name: "MyMemory", MemoryType: []string{"semantic"}, EmbdID: "embd1", LLMID: "llm1"}
+//	req := &CreateMemoryRequest{Name: "MyMemory", MemoryType: []string{"memory_facts"}, EmbdID: "embd1", LLMID: "llm1"}
 //	resp, err := service.CreateMemory(ctx, req)
 func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryRequest) (*CreateMemoryResponse, error) {
 	userID := permission.UserIDFromContext(ctx)
@@ -556,9 +531,9 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 	if err := permission.NewDatabaseChecker(s.db).CheckFeature(ctx, "memory", permission.ActionWrite); err != nil {
 		return nil, err
 	}
-	// Resolve tenant model IDs, mirroring Python's ensure_tenant_model_ids_for_params.
-	// Resolution failure is non-fatal (e.g. Builtin models that have no
-	// tenant_model row) — we leave the tenant_*_id fields nil and proceed.
+	// Resolve tenant model IDs. Resolution failure is non-fatal (e.g. Builtin
+	// models that have no tenant_model row) — leave the tenant_*_id fields nil
+	// and proceed.
 	modelFactory := NewModelFactory()
 	if req.LLMID != "" && req.TenantLLMID == nil {
 		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeChat, req.LLMID)
@@ -580,6 +555,37 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 			req.TenantEmbdID = &tenantEmbdID
 		}
 	}
+	// The decision model is resolved as a decision model, not as a chat model:
+	// it is a probability judge on its own endpoint, and resolving it as chat
+	// either fails the type check or hands the caller a model that cannot answer
+	// the Decide call triage makes. Unlike the chat/embedding ids above, a
+	// decision id that does not resolve is fatal: storing it would leave the
+	// memory permanently configured with a model it can never call.
+	if req.DecisionID != nil && strings.TrimSpace(*req.DecisionID) != "" && req.TenantDecisionID == nil {
+		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeDecision, *req.DecisionID)
+		if err != nil {
+			return nil, fmt.Errorf("`decision_id` %s doesn't exist: %w", *req.DecisionID, err)
+		}
+		if info == nil || info.ID == "" {
+			return nil, fmt.Errorf("`decision_id` %s doesn't exist", *req.DecisionID)
+		}
+		tenantDecisionID := info.ID
+		req.TenantDecisionID = &tenantDecisionID
+	}
+	// The reranking model is optional and only consulted when no decision model
+	// is configured, but an id that does not resolve is still fatal for the same
+	// reason: it would sit on the memory forever without ever reranking anything.
+	if req.RerankID != nil && strings.TrimSpace(*req.RerankID) != "" && req.TenantRerankID == nil {
+		info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, tenantID), entity.ModelTypeRerank, *req.RerankID)
+		if err != nil {
+			return nil, fmt.Errorf("`rerank_id` %s doesn't exist: %w", *req.RerankID, err)
+		}
+		if info == nil || info.ID == "" {
+			return nil, fmt.Errorf("`rerank_id` %s doesn't exist", *req.RerankID)
+		}
+		tenantRerankID := info.ID
+		req.TenantRerankID = &tenantRerankID
+	}
 
 	if err := common.ValidateNameRunes(req.Name, MemoryNameLimit); err != nil {
 		return nil, err
@@ -587,12 +593,14 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 
 	memoryName := req.Name
 
-	if !isList(req.MemoryType) {
-		return nil, errors.New("memory type must be a list")
+	// An omitted or empty list selects the default extraction pipeline.
+	requestedTypes := req.MemoryType
+	if len(requestedTypes) == 0 {
+		requestedTypes = DefaultMemoryTypes()
 	}
 
-	memoryTypeSet := make(map[string]bool)
-	for _, mt := range req.MemoryType {
+	memoryTypeSet := map[string]bool{"raw": true}
+	for _, mt := range requestedTypes {
 		lowerMT := strings.ToLower(mt)
 		if _, ok := dao.MemoryTypeMap[lowerMT]; !ok {
 			return nil, fmt.Errorf("memory type '%s' is not supported", mt)
@@ -632,16 +640,31 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		Permissions:      "me",
 		MemorySize:       MemorySizeLimit,
 		ForgettingPolicy: string(ForgettingPolicyFIFO),
-		Temperature:      0.5,
+		Temperature:      0.1,
 		SystemPrompt:     &systemPrompt,
 	}
 
+	// embd_id / llm_id are authoritative: persist the resolved row id (or gp-
+	// reference) there too, keeping tenant_*_id in sync during dual-write.
+	memory.EmbdID = ModelWriteRef(memory.EmbdID, ptrStringValue(req.TenantEmbdID))
+	memory.LLMID = ModelWriteRef(memory.LLMID, ptrStringValue(req.TenantLLMID))
 	// Attach tenant model IDs (string form) to memory
 	if req.TenantEmbdID != nil {
 		memory.TenantEmbdID = req.TenantEmbdID
 	}
 	if req.TenantLLMID != nil {
 		memory.TenantLLMID = req.TenantLLMID
+	}
+	// The decision model is optional: a memory without it merges every row and
+	// never pays for the screening call.
+	if req.DecisionID != nil && strings.TrimSpace(*req.DecisionID) != "" {
+		memory.DecisionID = req.DecisionID
+		memory.TenantDecisionID = req.TenantDecisionID
+	}
+	// So is the reranking model; it is only reached when no decision model is set.
+	if req.RerankID != nil && strings.TrimSpace(*req.RerankID) != "" {
+		memory.RerankID = req.RerankID
+		memory.TenantRerankID = req.TenantRerankID
 	}
 	if err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.memoryDAO.Create(ctx, tx, memory); err != nil {
@@ -657,7 +680,7 @@ func (s *MemoryService) CreateMemory(ctx context.Context, req *CreateMemoryReque
 		return nil, fmt.Errorf("could not create new memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(createdMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(createdMemory)), nil
 }
 
 // UpdateMemory updates an existing memory with the provided fields
@@ -731,51 +754,39 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		updateDict["permissions"] = perm
 	}
 
-	// Resolve tenant model IDs when llm_id / embd_id is provided, mirroring
-	// Python's ensure_tenant_model_ids_for_params. The frontend sends model
-	// names (or model_id UUIDs); the backend must resolve them to
+	// Resolve tenant model IDs when llm_id / embd_id is provided. The frontend
+	// sends model names (or model_id UUIDs); the backend must resolve them to
 	// tenant_model row IDs so downstream code that depends on
 	// tenant_llm_id / tenant_embd_id stays consistent after an update.
 	// Resolution failure is non-fatal (e.g. Builtin models).
 	modelFactory := NewModelFactory()
-	if req.LLMID != nil {
-		updateDict["llm_id"] = *req.LLMID
-		if req.TenantLLMID == nil && *req.LLMID != "" {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeChat, *req.LLMID)
-			if err != nil {
-				common.Warn("UpdateMemory: failed to resolve tenant LLM id",
-					zap.String("tenant_id", ownerTenantID), zap.String("llm_id", *req.LLMID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_llm_id"] = info.ID
-			}
-		}
+	ownerCtx := permission.WithTenantID(ctx, ownerTenantID)
+	if err := applyRequiredMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeChat, "llm_id", "tenant_llm_id", req.LLMID, req.TenantLLMID, updateDict); err != nil {
+		return nil, err
+	}
+	if err := applyRequiredMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeEmbedding, "embd_id", "tenant_embd_id", req.EmbdID, req.TenantEmbdID, updateDict); err != nil {
+		return nil, err
+	}
+	// The decision and reranking models are optional and clearable: an empty
+	// id turns the pass off by writing NULL to both columns. Non-empty ids must
+	// resolve (except gp- group refs, which stay un-pinned with tenant_*_id cleared).
+	if err := applyOptionalMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeDecision, "decision_id", "tenant_decision_id", req.DecisionID, req.TenantDecisionID, updateDict); err != nil {
+		return nil, err
+	}
+	if err := applyOptionalMemoryModelUpdate(ownerCtx, modelFactory, entity.ModelTypeRerank, "rerank_id", "tenant_rerank_id", req.RerankID, req.TenantRerankID, updateDict); err != nil {
+		return nil, err
 	}
 
-	if req.EmbdID != nil {
-		updateDict["embd_id"] = *req.EmbdID
-		if req.TenantEmbdID == nil && *req.EmbdID != "" {
-			info, err := modelFactory.ResolveInfo(permission.WithTenantID(ctx, ownerTenantID), entity.ModelTypeEmbedding, *req.EmbdID)
-			if err != nil {
-				common.Warn("UpdateMemory: failed to resolve tenant embedding id",
-					zap.String("tenant_id", ownerTenantID), zap.String("embd_id", *req.EmbdID), zap.Error(err))
-			} else if info != nil && info.ID != "" {
-				updateDict["tenant_embd_id"] = info.ID
-			}
-		}
-	}
-
-	if req.TenantLLMID != nil {
-		updateDict["tenant_llm_id"] = *req.TenantLLMID
-	}
-
-	if req.TenantEmbdID != nil {
-		updateDict["tenant_embd_id"] = *req.TenantEmbdID
-	}
-
-	if req.MemoryType != nil && len(req.MemoryType) > 0 {
-		memoryTypeSet := make(map[string]bool)
+	// An explicit list replaces the selection, and nil keeps it. raw is always
+	// stored, so it is added here instead of asking every caller to send it;
+	// an empty list therefore means "store raw only".
+	if req.MemoryType != nil {
+		memoryTypeSet := map[string]bool{"raw": true}
 		for _, mt := range req.MemoryType {
-			lowerMT := strings.ToLower(mt)
+			lowerMT := strings.ToLower(strings.TrimSpace(mt))
+			if lowerMT == "" {
+				continue
+			}
 			if _, ok := dao.MemoryTypeMap[lowerMT]; !ok {
 				return nil, fmt.Errorf("memory type '%s' is not supported", mt)
 			}
@@ -834,7 +845,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	}
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	currentMemoryTypes := dao.GetMemoryTypeHuman(currentMemory.MemoryType)
@@ -868,11 +879,27 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 				filteredUpdateDict[field] = value
 			}
 		case "tenant_llm_id":
-			if currentMemory.TenantLLMID == nil || *currentMemory.TenantLLMID != fmt.Sprint(value) {
+			if stringPtrDiffers(currentMemory.TenantLLMID, value) {
 				filteredUpdateDict[field] = value
 			}
 		case "tenant_embd_id":
-			if currentMemory.TenantEmbdID == nil || *currentMemory.TenantEmbdID != fmt.Sprint(value) {
+			if stringPtrDiffers(currentMemory.TenantEmbdID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "decision_id":
+			if stringPtrDiffers(currentMemory.DecisionID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "tenant_decision_id":
+			if stringPtrDiffers(currentMemory.TenantDecisionID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "rerank_id":
+			if stringPtrDiffers(currentMemory.RerankID, value) {
+				filteredUpdateDict[field] = value
+			}
+		case "tenant_rerank_id":
+			if stringPtrDiffers(currentMemory.TenantRerankID, value) {
 				filteredUpdateDict[field] = value
 			}
 		case "memory_type":
@@ -936,7 +963,7 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 	updateDict = filteredUpdateDict
 
 	if len(updateDict) == 0 {
-		return formatRetDataFromMemory(currentMemory), nil
+		return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(currentMemory)), nil
 	}
 
 	notAllowedUpdate := []string{}
@@ -978,7 +1005,161 @@ func (s *MemoryService) UpdateMemory(ctx context.Context, memoryID string, req *
 		return nil, fmt.Errorf("failed to get updated memory: %w", err)
 	}
 
-	return formatRetDataFromMemory(updatedMemory), nil
+	return s.withResolvedModelDisplayNames(ctx, formatRetDataFromMemory(updatedMemory)), nil
+}
+
+func stringPtrDiffers(current *string, value interface{}) bool {
+	if value == nil {
+		return current != nil
+	}
+	return current == nil || *current != fmt.Sprint(value)
+}
+
+func applyRequiredMemoryModelUpdate(
+	ctx context.Context,
+	modelFactory *ModelFactory,
+	modelType entity.ModelType,
+	fieldName, tenantFieldName string,
+	primaryPtr, tenantPtr *string,
+	updateDict map[string]interface{},
+) error {
+	if primaryPtr == nil && tenantPtr == nil {
+		return nil
+	}
+	if primaryPtr != nil {
+		primary := strings.TrimSpace(*primaryPtr)
+		tenant := strings.TrimSpace(ptrStringValue(tenantPtr))
+		hasNonEmptyTenant := tenantPtr != nil && tenant != ""
+		if primary == "" {
+			if hasNonEmptyTenant {
+				if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+					updateDict[fieldName] = tenant
+					updateDict[tenantFieldName] = nil
+				} else {
+					updateDict[fieldName] = tenant
+					updateDict[tenantFieldName] = tenant
+				}
+			} else {
+				updateDict[fieldName] = ""
+				updateDict[tenantFieldName] = nil
+			}
+			return nil
+		}
+		if _, isGroup := common.ParseGroupModelRef(primary); isGroup {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		info, err := modelFactory.ResolveInfo(ctx, modelType, primary)
+		resolvedID := ""
+		if err != nil {
+			if hasNonEmptyTenant && primary != tenant {
+				return fmt.Errorf("%s %q could not be verified against %s %q: %w", fieldName, primary, tenantFieldName, tenant, err)
+			}
+			common.Warn("UpdateMemory: failed to resolve tenant model id",
+				zap.String("field", fieldName),
+				zap.String("tenant_id", permission.TenantIDFromContext(ctx)),
+				zap.String("model_ref", primary),
+				zap.Error(err))
+		} else if info != nil {
+			resolvedID = strings.TrimSpace(info.ID)
+		}
+		if err == nil && hasNonEmptyTenant && resolvedID != tenant {
+			return fmt.Errorf("%s %q resolves to %q, conflicting with %s %q", fieldName, primary, resolvedID, tenantFieldName, tenant)
+		}
+		if err != nil && hasNonEmptyTenant {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = tenant
+			return nil
+		}
+		updateDict[fieldName] = ModelWriteRef(primary, resolvedID)
+		if resolvedID != "" {
+			updateDict[tenantFieldName] = resolvedID
+		} else {
+			updateDict[tenantFieldName] = nil
+		}
+		return nil
+	}
+
+	tenant := strings.TrimSpace(*tenantPtr)
+	if tenant == "" {
+		updateDict[fieldName] = ""
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+		updateDict[fieldName] = tenant
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	updateDict[fieldName] = ModelWriteRef("", tenant)
+	updateDict[tenantFieldName] = tenant
+	return nil
+}
+
+func applyOptionalMemoryModelUpdate(
+	ctx context.Context,
+	modelFactory *ModelFactory,
+	modelType entity.ModelType,
+	fieldName, tenantFieldName string,
+	primaryPtr, tenantPtr *string,
+	updateDict map[string]interface{},
+) error {
+	if primaryPtr == nil && tenantPtr == nil {
+		return nil
+	}
+	if primaryPtr != nil {
+		primary := strings.TrimSpace(*primaryPtr)
+		tenant := strings.TrimSpace(ptrStringValue(tenantPtr))
+		hasNonEmptyTenant := tenantPtr != nil && tenant != ""
+		if primary == "" {
+			updateDict[fieldName] = nil
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		if _, isGroup := common.ParseGroupModelRef(primary); isGroup {
+			updateDict[fieldName] = primary
+			updateDict[tenantFieldName] = nil
+			return nil
+		}
+		info, err := modelFactory.ResolveInfo(ctx, modelType, primary)
+		if err != nil {
+			return fmt.Errorf("`%s` %s doesn't exist: %w", fieldName, primary, err)
+		}
+		if info == nil || strings.TrimSpace(info.ID) == "" {
+			return fmt.Errorf("`%s` %s doesn't exist", fieldName, primary)
+		}
+		resolvedID := strings.TrimSpace(info.ID)
+		if hasNonEmptyTenant && tenant != resolvedID {
+			return fmt.Errorf("%s %q resolves to %q, conflicting with %s %q", fieldName, primary, resolvedID, tenantFieldName, tenant)
+		}
+		updateDict[fieldName] = primary
+		updateDict[tenantFieldName] = resolvedID
+		return nil
+	}
+
+	tenant := strings.TrimSpace(*tenantPtr)
+	if tenant == "" {
+		updateDict[fieldName] = nil
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	if _, isGroup := common.ParseGroupModelRef(tenant); isGroup {
+		updateDict[fieldName] = tenant
+		updateDict[tenantFieldName] = nil
+		return nil
+	}
+	info, err := modelFactory.ResolveInfo(ctx, modelType, tenant)
+	if err != nil {
+		return fmt.Errorf("`%s` %s doesn't exist: %w", tenantFieldName, tenant, err)
+	}
+	if info == nil || strings.TrimSpace(info.ID) == "" {
+		return fmt.Errorf("`%s` %s doesn't exist", tenantFieldName, tenant)
+	}
+	resolvedID := strings.TrimSpace(info.ID)
+	updateDict[fieldName] = resolvedID
+	updateDict[tenantFieldName] = resolvedID
+	return nil
 }
 
 func normalizeMemoryTypes(memoryTypes []string) []string {
@@ -1039,24 +1220,51 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 		return err
 	}
 
-	// TODO: Delete associated message index - Implementation pending MessageService
-	if s.docEngine != nil && (engine.IsOceanBaseFamily(s.docEngine.GetType()) || engine.IsVastbase(s.docEngine.GetType()) || engine.Type(s.docEngine) == engine.EngineOpenGauss) {
-		if err := s.docEngine.DropChunkStore(ctx, MemoryIndexName(memory.TenantID), memoryID); err != nil {
+	// Remove the memory's rows before the record, so a failed delete leaves the
+	// memory visible instead of orphaning rows nobody can reach. OceanBase-family,
+	// Vastbase and openGauss stores keep one table per memory, which
+	// DropChunkStore removes whole; the others share one tenant-wide index, so the
+	// rows are deleted by the memory id, which is also their kb_id.
+	if s.docEngine != nil {
+		engineName := s.docEngine.GetType()
+		if engine.IsOceanBaseFamily(engineName) || engine.IsVastbase(engineName) ||
+			engine.EngineType(engineName) == engine.EngineOpenGauss {
+			if err := s.docEngine.DropChunkStore(ctx, MemoryIndexName(memory.TenantID), memoryID); err != nil {
+				return fmt.Errorf("delete memory messages: %w", err)
+			}
+		} else if _, err := s.docEngine.DeleteChunks(ctx,
+			map[string]interface{}{"memory_id": memoryID},
+			MemoryIndexName(memory.TenantID), memoryID); err != nil {
 			return fmt.Errorf("delete memory messages: %w", err)
 		}
 	}
 
-	// Delete memory record
-	if err := s.memoryDAO.DeleteByID(ctx, s.db, memoryID); err != nil {
-		return fmt.Errorf("failed to delete memory: %w", err)
+	// Clean up durable task/consolidation state alongside the memory record so
+	// reconcilers do not keep scanning orphans after deletion.
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := dao.NewMemoryTaskDAO().DeleteByMemoryID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory tasks: %w", err)
+		}
+		if err := dao.NewMemoryConsolidationDAO().Delete(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory consolidation: %w", err)
+		}
+		if _, err := dao.NewTaskDAO().DeleteMemoryTasksByMemoryID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory UI tasks: %w", err)
+		}
+		if err := s.memoryDAO.DeleteByID(ctx, tx, memoryID); err != nil {
+			return fmt.Errorf("failed to delete memory: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	return nil
 }
 
-// ForgetMessage marks a memory message as forgotten by setting forget_at.
-// This mirrors Python memory_api_service.forget_message and keeps the message
-// record for retention/cleanup policies instead of deleting it immediately.
+// ForgetMessage marks a memory message as forgotten by setting forget_at,
+// keeping the message record for retention/cleanup policies instead of
+// deleting it immediately.
 func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, messageID int64) error {
 	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationUpdate)
 	if err != nil {
@@ -1093,7 +1301,121 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 		}
 		return fmt.Errorf("failed to forget message '%d' in memory '%s': %w", messageID, memoryID, err)
 	}
+	if messageID > 0 {
+		if err = s.cascadeDerivedMessageUpdate(ctx, memory, messageID, updates, true); err != nil {
+			return fmt.Errorf("failed to cascade forget for message '%d' in memory '%s': %w", messageID, memoryID, err)
+		}
+	}
 
+	return nil
+}
+
+// memoryCascadedDerivedTypes are the derived rows tied directly to one raw
+// source_id. Observations, entities, links, and legacy source_id=0 transcript
+// rows are intentionally left untouched on forget/disable.
+var memoryCascadedDerivedTypes = []string{
+	"memory_facts",
+	memoryTopicsMessageType,
+	memoryTranscriptMessageType,
+}
+
+func (s *MemoryService) cascadeDerivedMessageUpdate(ctx context.Context, memory *entity.Memory, sourceID int64, updates map[string]interface{}, skipForgotten bool) error {
+	if sourceID <= 0 || s.docEngine == nil || memory == nil {
+		return nil
+	}
+	const batchSize = 256
+	indexName := MemoryIndexName(memory.TenantID)
+	indexNames := memorySearchIndexNames([]*entity.Memory{memory}, s.docEngine)
+	selectFields := []string{"id", "message_id", "source_id"}
+	if skipForgotten {
+		selectFields = append(selectFields, "forget_at")
+	}
+	for offset := 0; ; {
+		result, err := s.docEngine.Search(ctx, &enginetypes.SearchRequest{
+			IndexNames:   indexNames,
+			Offset:       offset,
+			Limit:        batchSize,
+			SelectFields: selectFields,
+			Filter: map[string]interface{}{
+				"memory_id":    []string{memory.ID},
+				"source_id":    []interface{}{sourceID},
+				"message_type": memoryCascadedDerivedTypes,
+			},
+			MatchExprs: []interface{}{},
+			OrderBy:    (&enginetypes.OrderByExpr{}).Asc("message_id"),
+		})
+		if err != nil {
+			return err
+		}
+		if result == nil || len(result.Chunks) == 0 {
+			return nil
+		}
+		ids := make([]string, 0, len(result.Chunks))
+		for _, chunk := range result.Chunks {
+			if memoryInt64Param(chunk["source_id"]) != sourceID {
+				continue
+			}
+			if skipForgotten && strings.TrimSpace(memoryStringParam(chunk["forget_at"])) != "" {
+				continue
+			}
+			docID := strings.TrimSpace(memoryStringParam(chunk["id"]))
+			if docID == "" {
+				if derivedID := memoryInt64Param(chunk["message_id"]); derivedID > 0 {
+					docID = fmt.Sprintf("%s_%d", memory.ID, derivedID)
+				}
+			}
+			if docID != "" {
+				ids = append(ids, docID)
+			}
+		}
+		for _, docID := range ids {
+			// Update each derived row by string id so Elasticsearch takes the
+			// JSON partial-update path (updateChunksByQuery's Painless script
+			// omits the L suffix on int64 values like forget_at_flt).
+			if err := s.docEngine.UpdateChunks(ctx, map[string]interface{}{"id": docID}, updates, indexName, memory.ID); err != nil {
+				if isMessageDocumentNotFound(err) {
+					continue
+				}
+				return err
+			}
+		}
+		offset += len(result.Chunks)
+		if len(result.Chunks) < batchSize || (result.Total > 0 && int64(offset) >= result.Total) {
+			return nil
+		}
+	}
+}
+
+// MemoryIngestLimitError reports which write limit a message exceeds.
+type MemoryIngestLimitError struct {
+	field string
+	max   int
+}
+
+func (e *MemoryIngestLimitError) Error() string {
+	return fmt.Sprintf("message exceeds memory.ingest.%s (%d)", e.field, e.max)
+}
+
+func (s *MemoryService) validateMemoryIngestLimits(memoryIDs []string, msg MemoryMessage) error {
+	cfg := s.effectiveIngestConfig()
+	if len(memoryIDs) > cfg.MaxMemoryIDs {
+		return &MemoryIngestLimitError{field: "max_memory_ids", max: cfg.MaxMemoryIDs}
+	}
+	turns := msg.turns()
+	if max(1, len(turns)) > cfg.MaxBatchTurns {
+		return &MemoryIngestLimitError{field: "max_batch_turns", max: cfg.MaxBatchTurns}
+	}
+	remaining := cfg.MaxBatchChars
+	for _, turn := range turns {
+		remaining -= utf8.RuneCountInString(turn.UserInput)
+		if remaining < 0 {
+			return &MemoryIngestLimitError{field: "max_batch_chars", max: cfg.MaxBatchChars}
+		}
+		remaining -= utf8.RuneCountInString(turn.AgentResponse)
+		if remaining < 0 {
+			return &MemoryIngestLimitError{field: "max_batch_chars", max: cfg.MaxBatchChars}
+		}
+	}
 	return nil
 }
 
@@ -1101,8 +1423,11 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 // memory extraction. msg.UserID is the attribution stored on the message and
 // may differ for API-token callers.
 func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
-	requestedMemoryIDs := splitFilterValues(memoryIDs)
-	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
+	requestedMemoryIDs := common.Deduplicate(splitFilterValues(memoryIDs))
+	if err := s.validateMemoryIngestLimits(requestedMemoryIDs, msg); err != nil {
+		return false, err.Error(), err
+	}
+	memories, err := s.filterAccessibleMemories(ctx, requestedMemoryIDs)
 	if err != nil {
 		return false, err.Error(), err
 	}
@@ -1137,6 +1462,10 @@ func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg 
 }
 
 func (s *MemoryService) saveAgentMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
+	memoryIDs = common.Deduplicate(splitFilterValues(memoryIDs))
+	if err := s.validateMemoryIngestLimits(memoryIDs, msg); err != nil {
+		return false, err.Error(), err
+	}
 	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
 	if err != nil {
 		return false, err.Error(), err
@@ -1246,6 +1575,15 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, memoryID string
 		}
 		return false, fmt.Errorf("failed to set status for message '%d' in memory '%s': %w", messageID, memoryID, err)
 	}
+	if !status && messageID > 0 {
+		messageMap, _ := message.(map[string]interface{})
+		messageType := strings.TrimSpace(memoryStringParam(messageMap["message_type"]))
+		if messageType == "" || messageType == "raw" {
+			if err = s.cascadeDerivedMessageUpdate(ctx, memory, messageID, map[string]interface{}{"status": 0}, false); err != nil {
+				return false, fmt.Errorf("failed to cascade disable for message '%d' in memory '%s': %w", messageID, memoryID, err)
+			}
+		}
+	}
 
 	return true, nil
 }
@@ -1280,6 +1618,10 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 }
 
 func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+	return s.searchMessage(ctx, filterDict, params, true)
+}
+
+func (s *MemoryService) searchMessage(ctx context.Context, filterDict, params map[string]interface{}, explicitTypes bool) ([]map[string]interface{}, common.ErrorCode, error) {
 	for _, field := range []string{"similarity_threshold", "keywords_similarity_weight"} {
 		if value, exists := params[field]; exists {
 			number := memoryFloatParam(value, math.NaN())
@@ -1287,6 +1629,9 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 				return nil, common.CodeArgumentError, fmt.Errorf("%s must be a finite number between 0 and 1", field)
 			}
 		}
+	}
+	if _, err := memoryMessageTypes(filterDict["message_type"]); err != nil {
+		return nil, common.CodeArgumentError, err
 	}
 	memoryIDs := splitFilterValues(filterDict["memory_id"])
 	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
@@ -1300,7 +1645,172 @@ func (s *MemoryService) SearchMessage(ctx context.Context, filterDict, params ma
 		return nil, common.CodeArgumentError, err
 	}
 
-	return s.queryMessage(ctx, memories, filterDict, params)
+	return s.queryMessage(ctx, memories, filterDict, params, explicitTypes)
+}
+
+// MemoryRetrieveRequest is shared by HTTP retrieval and Answer. Optional
+// numbers preserve explicit zeroes when projecting into the search engine.
+type MemoryRetrieveRequest struct {
+	Query                                         string
+	Limit, Offset                                 int
+	Types                                         []string
+	AgentID, SessionID, UserID                    string
+	AsOf, ValidAtFrom, ValidAtTo, QueryDate       string
+	FactTraceID                                   string
+	SimilarityThreshold, KeywordsSimilarityWeight *float64
+	RawAgentChars                                 *int
+	IncludeSourceSnippets                         bool
+	Overrides                                     MemoryRetrieveOverrides
+}
+
+type MemoryRetrieveOverrides struct {
+	Arms             *string
+	Boosts           *string
+	Fusion           *string
+	TopicQuota       *int
+	OverviewQuota    *int
+	EntityQuota      *int
+	RawQuota         *int
+	ObservationQuota *float64
+	EvidenceFloor    *float64
+	SupersededLast   *string
+}
+
+func (r MemoryRetrieveRequest) scope() map[string]any {
+	return map[string]any{"agent_id": strings.TrimSpace(r.AgentID), "session_id": strings.TrimSpace(r.SessionID), "user_id": strings.TrimSpace(r.UserID), "message_type": r.Types}
+}
+
+func (r MemoryRetrieveRequest) validityParams() map[string]any {
+	return map[string]any{"as_of": r.AsOf, "valid_at_from": r.ValidAtFrom, "valid_at_to": r.ValidAtTo}
+}
+
+func (r MemoryRetrieveRequest) searchParams() map[string]any {
+	p := r.validityParams()
+	p["query"], p["top_n"], p["offset"] = r.Query, r.Limit, r.Offset
+	p["fact_trace_id"], p["query_date"] = r.FactTraceID, r.QueryDate
+	p["include_source_snippets"] = r.IncludeSourceSnippets
+	p["fusion"] = "rrf"
+	if r.RawAgentChars != nil {
+		p["raw_agent_chars"] = *r.RawAgentChars
+	}
+	if r.SimilarityThreshold != nil {
+		p["similarity_threshold"] = *r.SimilarityThreshold
+	}
+	if r.KeywordsSimilarityWeight != nil {
+		p["keywords_similarity_weight"] = *r.KeywordsSimilarityWeight
+	}
+	o := r.Overrides
+	if o.Arms != nil {
+		p["arms"] = *o.Arms
+	}
+	if o.Boosts != nil {
+		p["boosts"] = *o.Boosts
+	}
+	if o.Fusion != nil {
+		p["fusion"] = *o.Fusion
+	}
+	if o.TopicQuota != nil {
+		p["topic_quota"] = *o.TopicQuota
+	}
+	if o.OverviewQuota != nil {
+		p["overview_quota"] = *o.OverviewQuota
+	}
+	if o.EntityQuota != nil {
+		p["entity_quota"] = *o.EntityQuota
+	}
+	if o.RawQuota != nil {
+		p["raw_quota"] = *o.RawQuota
+	}
+	if o.ObservationQuota != nil {
+		p["observation_quota"] = *o.ObservationQuota
+	}
+	if o.EvidenceFloor != nil {
+		p["evidence_floor"] = *o.EvidenceFloor
+	}
+	if o.SupersededLast != nil {
+		p["superseded_last"] = *o.SupersededLast
+	}
+	return p
+}
+
+// Retrieve returns a ranked page and optionally shortens raw replies.
+func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req MemoryRetrieveRequest) ([]map[string]interface{}, common.ErrorCode, error) {
+	params := req.searchParams()
+	if err := ValidateMemoryArms(params["arms"]); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	requestedTypes, err := memoryMessageTypes(req.Types)
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	if err := validateMemoryQuotaOverrides(requestedTypes, params); err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	explicitTypes := len(requestedTypes) > 0
+	scoped := req.scope()
+	scoped["memory_id"] = []string{memoryID}
+	if explicitTypes {
+		scoped["message_type"] = requestedTypes
+	} else {
+		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
+	}
+	rows, code, err := s.searchMessage(ctx, scoped, params, explicitTypes)
+	// Raw rows carry the whole turn, which is not a page: a types filter that
+	// includes raw used to return entire conversations. A cap applies whenever
+	// the caller did not ask for the full text; an explicit 0 still means
+	// "give me everything" for a caller that wants it.
+	limit := memoryRawTranscriptDefaultChars
+	if value, explicit := params["raw_agent_chars"]; explicit {
+		limit = memoryIntParam(value, 0)
+	}
+	if err == nil && limit > 0 {
+		for i, row := range rows {
+			if row["message_type"] == "raw" {
+				rows[i] = maps.Clone(row)
+				rows[i]["content"] = compactMemoryRaw(memoryStringParam(row["content"]), limit)
+			}
+		}
+	}
+	return rows, code, err
+}
+
+// memoryRawTranscriptDefaultChars bounds a raw transcript row when the caller
+// did not choose a bound. Without it a types filter that includes raw returned
+// whole conversations on the page.
+const memoryRawTranscriptDefaultChars = 1200
+
+// factMessageTypes returns the derived row types one memory can actually hold:
+// the pipelines it selected plus the observations those rows consolidate into.
+// Naming every built-in pipeline (the previous behaviour) pulled note rows into a
+// facts-only memory's results as soon as both pipelines were enabled on it.
+//
+// A configuration read failure falls back to the full list: a search that is too
+// broad still answers, while a search that is too narrow silently loses rows.
+func (s *MemoryService) factMessageTypes(ctx context.Context, memoryID string) []string {
+	mem, err := s.getMemoryConfig(ctx, memoryID)
+	if err != nil || mem == nil {
+		if err != nil {
+			common.Warn(fmt.Sprintf("memory: cannot read the configured types of %s, searching every derived type: %v", memoryID, err))
+		}
+		return FactOnlyMessageTypes()
+	}
+	return factMessageTypesFor(mem.Memory.MemoryType)
+}
+
+// factMessageTypesFor maps a memory's type bitmask to the derived row types its
+// search may return. Observations are always included: they are written by
+// consolidation from whichever pipeline produced the source rows.
+func factMessageTypesFor(configured int64) []string {
+	types := make([]string, 0, 4)
+	if configured&int64(dao.MemoryTypeFacts) != 0 {
+		types = append(types, "memory_facts")
+	}
+	if len(types) == 0 {
+		// A memory that selected neither pipeline still has whatever an earlier
+		// configuration produced; keep it reachable instead of returning nothing.
+		return FactOnlyMessageTypes()
+	}
+	return append(types, memoryObservationType)
 }
 
 func validateMemorySearchModels(memories []*entity.Memory) error {
@@ -1320,19 +1830,101 @@ func memorySearchEmbeddingKey(memory *entity.Memory) string {
 	return "embedding:" + strings.TrimSpace(memory.EmbdID)
 }
 
-// memoryMessageNotForgottenCondition returns the filter that hides forgotten
-// messages, i.e. records whose forget_at is set. Python's message store
-// connectors apply the same default (hide_forgotten=True), for example
-// memory/utils/es_conn.py and memory/utils/ob_conn.py, so memory retrievals
-// must skip these records regardless of the backing engine. OceanBase's memory
-// handling adds the same must_not when the caller leaves it absent.
-func memoryMessageNotForgottenCondition() map[string]interface{} {
-	return map[string]interface{}{
-		"must_not": map[string]interface{}{"exists": "forget_at"},
+// memoryMessageExclusions returns the must_not value that hides the rows a
+// memory recall never considers: forgotten messages (forget_at is set), plus the
+// derived rows — graph scaffolding (entity/link) and the session topic sequence —
+// when the caller named no message type. Every memory retrieval skips both,
+// whatever the backing engine.
+//
+// The exclusions are a list, not one merged map: must_not negates a condition
+// as a whole, so {"message_type": ..., "exists": "forget_at"} would read
+// NOT(scaffolding AND forgotten) and let every ordinary forgotten message
+// through. Each element is negated on its own — ES/OpenSearch render one
+// must_not clause per element, Infinity and the SQL engines build one NOT(...)
+// per element.
+// IsValidMemoryMessageType reports whether name is one of the seven canonical
+// lowercase memory message types accepted at retrieval boundaries.
+func IsValidMemoryMessageType(name string) bool {
+	switch name {
+	case "raw", "memory_facts", memoryObservationType, memoryTopicsMessageType,
+		memoryTranscriptMessageType, memoryEntityMessageType, memoryLinkMessageType:
+		return true
+	default:
+		return false
 	}
 }
 
-func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Memory, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+// validateMemoryQuotaOverrides checks mutual exclusion and whitelist conflicts
+// for the explicit supplemental-channel quotas.
+func validateMemoryQuotaOverrides(requestedTypes []string, params map[string]interface{}) error {
+	topicQuota := memoryTopicQuotaParam(params)
+	overviewQuota := memoryOverviewQuotaParam(params)
+	rawQuota := memoryRawQuotaParam(params)
+	entityQuota := memoryEntityQuotaParam(params)
+	if topicQuota > 0 && overviewQuota > 0 {
+		return errors.New("topic_quota and overview_quota cannot both be greater than 0")
+	}
+	if len(requestedTypes) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(requestedTypes))
+	for _, name := range requestedTypes {
+		allowed[name] = struct{}{}
+	}
+	if topicQuota > 0 {
+		if _, ok := allowed[memoryTopicsMessageType]; !ok {
+			return fmt.Errorf("topic_quota requires %s in types", memoryTopicsMessageType)
+		}
+	}
+	if overviewQuota > 0 {
+		if _, ok := allowed[memoryTopicsMessageType]; !ok {
+			return fmt.Errorf("overview_quota requires %s in types", memoryTopicsMessageType)
+		}
+	}
+	if rawQuota > 0 {
+		if _, ok := allowed[memoryTranscriptMessageType]; !ok {
+			return fmt.Errorf("raw_quota requires %s in types", memoryTranscriptMessageType)
+		}
+	}
+	if entityQuota > 0 {
+		if _, ok := allowed[memoryEntityMessageType]; !ok {
+			return fmt.Errorf("entity_quota requires %s in types", memoryEntityMessageType)
+		}
+	}
+	return nil
+}
+
+// memoryDerivedTypeRequested reports whether the validated message types ask
+// for a row type the recall arms never search. Those rows are read by type
+// through the engine path, not four-arm recall.
+func memoryDerivedTypeRequested(messageTypes []string) bool {
+	for _, name := range messageTypes {
+		switch name {
+		case memoryTopicsMessageType, memoryTranscriptMessageType, memoryEntityMessageType, memoryLinkMessageType:
+			return true
+		}
+	}
+	return false
+}
+
+func memoryMessageExclusions(hideDerivedRows bool) []interface{} {
+	exclusions := []interface{}{
+		map[string]interface{}{"exists": "forget_at"},
+	}
+	if hideDerivedRows {
+		// topic rows are a reading aid, not evidence: an answer quotes a
+		// statement, and a sequence position is meaningless outside its session.
+		exclusions = append(exclusions, map[string]interface{}{
+			"message_type": []string{
+				memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType,
+				memoryTranscriptMessageType,
+			},
+		})
+	}
+	return exclusions
+}
+
+func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Memory, filterDict, params map[string]interface{}, explicitTypes bool) ([]map[string]interface{}, common.ErrorCode, error) {
 	if s.docEngine == nil {
 		return nil, common.CodeServerError, errors.New("message store is not initialized")
 	}
@@ -1343,9 +1935,25 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	} else if topN > maxMessageLimit {
 		topN = maxMessageLimit
 	}
+	offset := memoryIntParam(params["offset"], 0)
+	if offset < 0 {
+		offset = 0
+	}
 	similarityThreshold := memoryFloatParam(params["similarity_threshold"], 0.2)
 	keywordsSimilarityWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)
 	question := strings.TrimSpace(memoryStringParam(params["query"]))
+
+	// Fact-type filter: the memory store keeps raw conversations and extracted
+	// facts in one index, so a caller that wants facts must say so. The names
+	// are the built-in pipeline ids plus "raw".
+	messageTypes, err := memoryMessageTypes(filterDict["message_type"])
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
+	validity, err := parseMemoryValidityFilter(params)
+	if err != nil {
+		return nil, common.CodeArgumentError, err
+	}
 
 	memoryIDs := make([]string, 0, len(memories))
 	conditionDict := make(map[string]interface{})
@@ -1356,6 +1964,9 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		memoryIDs = append(memoryIDs, memory.ID)
 	}
 	conditionDict["memory_id"] = memoryIDs
+	if len(messageTypes) > 0 {
+		conditionDict["message_type"] = messageTypes
+	}
 	for _, key := range []string{"agent_id", "session_id", "user_id"} {
 		value := strings.TrimSpace(memoryStringParam(filterDict[key]))
 		if value != "" {
@@ -1365,19 +1976,48 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	if _, ok := conditionDict["status"]; !ok {
 		conditionDict["status"] = 1
 	}
-	// SearchMessage hides forgotten messages by default, matching Python's
-	// MessageService.search_message which relies on hide_forgotten=True in the
-	// store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
-	for key, value := range memoryMessageNotForgottenCondition() {
-		if _, present := conditionDict[key]; !present {
+	// Derived rows (entity / link) are graph scaffolding: they are read by id
+	// when the graph is traversed, never as an answer. A recall that does not
+	// name a message type therefore excludes them instead of listing them.
+	conditionDict["must_not"] = memoryMessageExclusions(len(messageTypes) == 0)
+
+	// Document stores can prune with numeric companions before ranking. All
+	// engines use the Go predicate on the stored times for the final check.
+	if memoryValidityPushdownSupported(s.docEngine) {
+		// The document stores leave an unwritten numeric field absent instead of
+		// storing a default of 0, so the "no companion" arm needs an existence
+		// test as well as the "<= 0" arm.
+		for key, value := range validity.numericConditions(true) {
 			conditionDict[key] = value
 		}
 	}
 
+	// Four-arm recall fuses in Go using the validated canonical types for both
+	// filtering and routing. Derived row types use the engine path instead of
+	// four-arm recall; Fact + raw stays on RRF.
+	if question != "" && memorySearchFusionMode(params) == "rrf" && !memoryDerivedTypeRequested(messageTypes) {
+		var allowedTypes map[string]struct{}
+		if explicitTypes && len(messageTypes) > 0 {
+			allowedTypes = make(map[string]struct{}, len(messageTypes))
+			for _, name := range messageTypes {
+				allowedTypes[name] = struct{}{}
+			}
+		}
+		return s.searchFactsWithArms(ctx, memories, conditionDict, allowedTypes, validity, question, topN, offset, params)
+	}
+
+	// The over-fetch is only the safety margin for rows the companions do not
+	// cover; with them present the engine already narrowed the candidate set.
+	fetchLimit := topN
+	if validity.active() {
+		// Pages past the old maxMessageLimit (100) were unreachable: the fetch
+		// was capped there while offset kept growing.
+		fetchLimit = memoryFetchLimitForValidity(offset, topN)
+	}
+
 	matchExprs := make([]interface{}, 0, 3)
 	if question != "" {
-		matchText := memoryMessageTextExpr(question, similarityThreshold)
+		matchText := memoryMessageTextExpr(question, similarityThreshold, fetchLimit)
 		matchDense, err := s.memoryMessageDenseExpr(ctx, question, memories[0], topN, similarityThreshold)
 		if err != nil {
 			return nil, common.CodeServerError, err
@@ -1392,14 +2032,22 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		matchExprs = append(matchExprs, matchText, matchDense, fusionExpr)
 	}
 
+	selectFields := memoryMessageSelectFields()
+	includeSources, _ := params["include_source_snippets"].(bool)
+	if includeSources {
+		selectFields = append(selectFields, "meta")
+	}
 	searchReq := &enginetypes.SearchRequest{
 		IndexNames:   memorySearchIndexNames(memories, s.docEngine),
 		Offset:       0,
-		Limit:        topN,
-		SelectFields: memoryMessageSelectFields(),
+		Limit:        fetchLimit,
+		SelectFields: selectFields,
 		Filter:       conditionDict,
 		MatchExprs:   matchExprs,
 		OrderBy:      (&enginetypes.OrderByExpr{}).Desc("valid_at"),
+	}
+	if !validity.active() {
+		searchReq.Offset = offset
 	}
 
 	searchResult, err := s.docEngine.Search(ctx, searchReq)
@@ -1412,15 +2060,263 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 
 	messages := make([]map[string]interface{}, 0, len(searchResult.Chunks))
 	for _, chunk := range searchResult.Chunks {
-		message := make(map[string]interface{}, len(chunk))
+		if validity.active() && !validity.matches(chunk) {
+			continue
+		}
+		message := make(map[string]interface{}, len(memoryMessageSelectFields()))
 		for _, field := range memoryMessageSelectFields() {
 			if value, ok := chunk[field]; ok {
 				message[field] = value
 			}
 		}
+		if includeSources && message["message_type"] == "memory_facts" {
+			if sources := decodeMemoryRowMeta(chunk["meta"]).Sources; len(sources) > 0 {
+				message["sources"] = sources
+			}
+		}
 		messages = append(messages, message)
 	}
+	if validity.active() {
+		// Offset applies after filtering so a page is never short-changed by
+		// rows the validity window rejected.
+		if offset >= len(messages) {
+			messages = messages[:0]
+		} else {
+			messages = messages[offset:]
+		}
+		if len(messages) > topN {
+			messages = messages[:topN]
+		}
+	}
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
+}
+
+// memoryMessageTypes validates the message_type filter against the seven
+// canonical lowercase row types. Query strings accept comma-separated tokens;
+// slices require each element to be a single canonical lowercase value.
+func memoryMessageTypes(value interface{}) ([]string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	out := make([]string, 0)
+	seen := make(map[string]struct{})
+	appendCanonical := func(raw string) error {
+		if !IsValidMemoryMessageType(raw) {
+			return fmt.Errorf("message_type '%s' is not supported", raw)
+		}
+		if _, dup := seen[raw]; dup {
+			return nil
+		}
+		seen[raw] = struct{}{}
+		out = append(out, raw)
+		return nil
+	}
+	switch typed := value.(type) {
+	case string:
+		for _, part := range strings.Split(typed, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			if err := appendCanonical(trimmed); err != nil {
+				return nil, err
+			}
+		}
+	case []string:
+		for _, item := range typed {
+			if err := appendCanonical(item); err != nil {
+				return nil, err
+			}
+		}
+	case []interface{}:
+		for _, raw := range typed {
+			item, ok := raw.(string)
+			if !ok {
+				return nil, fmt.Errorf("message_type '%v' is not supported", raw)
+			}
+			if err := appendCanonical(item); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, fmt.Errorf("message_type '%v' is not supported", value)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// FactOnlyMessageTypes returns the message types that identify derived
+// knowledge: every built-in extraction pipeline plus the observations those rows
+// were consolidated into. Raw conversations are the only thing left out.
+func FactOnlyMessageTypes() []string {
+	types := make([]string, 0, len(dao.MemoryTypeMap)+1)
+	for _, name := range dao.MemoryTypeNames() {
+		if name == "raw" {
+			continue
+		}
+		types = append(types, name)
+	}
+	return append(types, memoryObservationType)
+}
+
+// memoryValidityFilter is the temporal predicate over a message's
+// valid_at/invalid_at window. The window is the analogue of Hindsight's
+// occurred_start/occurred_end: valid_at is when the fact became true,
+// invalid_at when it stopped being true (empty = still true).
+type memoryValidityFilter struct {
+	asOf    time.Time
+	hasAsOf bool
+	from    time.Time
+	hasFrom bool
+	to      time.Time
+	hasTo   bool
+}
+
+func (f memoryValidityFilter) active() bool { return f.hasAsOf || f.hasFrom || f.hasTo }
+
+// memoryNumericTimeArms keeps rows with older or non-positive companions for
+// the Go check. If a usable text bound is required, keep only fallback rows
+// that carry the corresponding timestamp field.
+func memoryNumericTimeArms(field string, bounds map[string]interface{}, absentColumn bool, requiredText string, keepSentinel bool) []interface{} {
+	fallback := func(clause map[string]interface{}) map[string]interface{} {
+		if requiredText == "" {
+			return clause
+		}
+		return map[string]interface{}{"and": []interface{}{
+			map[string]interface{}{"exists": requiredText}, clause,
+		}}
+	}
+	arms := []interface{}{
+		map[string]interface{}{field: bounds},
+		fallback(map[string]interface{}{field: map[string]interface{}{"lte": 0}}),
+	}
+	if absentColumn {
+		arms = append(arms, fallback(map[string]interface{}{
+			"must_not": map[string]interface{}{"exists": field},
+		}))
+	}
+	if keepSentinel {
+		arms = append(arms, fallback(map[string]interface{}{
+			field: map[string]interface{}{
+				"gte": float64(memoryOpenEndEpochSeconds), "lte": float64(memoryOpenEndEpochSeconds),
+			},
+		}))
+	}
+	return arms
+}
+
+// memoryLocalSentinelDiffers reports when a real stored timestamp with the
+// sentinel's spelling denotes a different instant from its numeric companion.
+func memoryLocalSentinelDiffers() bool {
+	local, ok := memoryParseStoredTime(memoryOpenEndText)
+	return ok && local.Unix() != memoryOpenEndEpochSeconds
+}
+
+// numericConditions prefilters on numeric companions while keeping rows the
+// Go predicate might accept. Only document stores need an absent-field arm.
+func (f memoryValidityFilter) numericConditions(absentColumn bool) map[string]interface{} {
+	if !f.active() {
+		return nil
+	}
+	clauses := make([]interface{}, 0, 4)
+	keepStartSentinel := memoryLocalSentinelDiffers() && f.matches(map[string]interface{}{"valid_at": memoryOpenEndText})
+	if f.hasAsOf {
+		bound := float64(f.asOf.Unix())
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}, absentColumn, "", keepStartSentinel)
+		// The sentinel also represents an open end after the year 2100.
+		end := memoryNumericTimeArms("invalid_at_flt", map[string]interface{}{"gt": bound}, absentColumn, "", bound >= memoryOpenEndEpochSeconds)
+		clauses = append(clauses, map[string]interface{}{"or": start}, map[string]interface{}{"or": end})
+	}
+	if f.hasFrom {
+		bound := float64(f.from.Unix())
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"gte": bound, "gt": 0}, absentColumn, "", keepStartSentinel)
+		clauses = append(clauses, map[string]interface{}{"or": start})
+	}
+	if f.hasTo {
+		bound := float64(f.to.Unix())
+		start := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{"lte": bound, "gt": 0}, absentColumn, "valid_at", keepStartSentinel)
+		clauses = append(clauses, map[string]interface{}{"or": start})
+	}
+	return map[string]interface{}{"and": clauses}
+}
+
+func (f memoryValidityFilter) matches(row map[string]interface{}) bool {
+	validAt, validOK := memoryParseStoredTime(row["valid_at"])
+	invalidAt, invalidOK := memoryParseStoredTime(row["invalid_at"])
+	if f.hasAsOf {
+		// A fact is true at asOf when it had become true and has not ended.
+		if validOK && validAt.After(f.asOf) {
+			return false
+		}
+		if invalidOK && !invalidAt.After(f.asOf) {
+			return false
+		}
+	}
+	if f.hasFrom {
+		if validOK && validAt.Before(f.from) {
+			return false
+		}
+	}
+	if f.hasTo {
+		if !validOK || validAt.After(f.to) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseMemoryValidityFilter builds the predicate from as_of / valid_at_from /
+// valid_at_to. Timeless facts (empty valid_at) stay visible for as_of/from and
+// are excluded by an explicit upper bound, which is the only reading that keeps
+// "facts before T" meaningful.
+func parseMemoryValidityFilter(params map[string]interface{}) (memoryValidityFilter, error) {
+	var filter memoryValidityFilter
+	for _, spec := range []struct {
+		key    string
+		target *time.Time
+		seen   *bool
+	}{
+		{key: "as_of", target: &filter.asOf, seen: &filter.hasAsOf},
+		{key: "valid_at_from", target: &filter.from, seen: &filter.hasFrom},
+		{key: "valid_at_to", target: &filter.to, seen: &filter.hasTo},
+	} {
+		value := strings.TrimSpace(memoryStringParam(params[spec.key]))
+		if value == "" {
+			continue
+		}
+		parsed, err := memoryParseFilterTime(value)
+		if err != nil {
+			return memoryValidityFilter{}, fmt.Errorf("%s must be a timestamp (YYYY-MM-DD HH:MM:SS or RFC3339)", spec.key)
+		}
+		*spec.target = parsed
+		*spec.seen = true
+	}
+	return filter, nil
+}
+
+// memoryParseFilterTime accepts the stored layout and RFC3339, in server-local
+// time, matching how valid_at is stamped.
+func memoryParseFilterTime(value string) (time.Time, error) {
+	if parsed, err := time.ParseInLocation(memoryTimeLayout, value, time.Local); err == nil {
+		return parsed, nil
+	}
+	return time.Parse(time.RFC3339, value)
+}
+
+// memoryParseStoredTime reads a stored valid_at/invalid_at value. Empty or
+// unparseable values report ok=false: an unusable bound must not hide the row.
+func memoryParseStoredTime(value interface{}) (time.Time, bool) {
+	text := strings.TrimSpace(memoryStringParam(value))
+	if text == "" {
+		return time.Time{}, false
+	}
+	parsed, err := memoryParseFilterTime(text)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 func (s *MemoryService) filterAccessibleMemories(ctx context.Context, memoryIDs []string) ([]*entity.Memory, error) {
@@ -1536,7 +2432,8 @@ func memoryIntParam(value interface{}, fallback int) int {
 func memoryMessageSelectFields() []string {
 	return []string{
 		"message_id", "message_type", "source_id", "memory_id", "user_id", "agent_id", "session_id",
-		"valid_at", "invalid_at", "forget_at", "status", "content",
+		"valid_at", "mentioned_at", "invalid_at", "occurred_start", "occurred_end",
+		"forget_at", "status", "content",
 	}
 }
 
@@ -1569,11 +2466,11 @@ func memorySearchIndexNames(memories []*entity.Memory, docEngine engine.DocEngin
 	return indexNames
 }
 
-func memoryMessageTextExpr(question string, similarityThreshold float64) *enginetypes.MatchTextExpr {
+func memoryMessageTextExpr(question string, similarityThreshold float64, topN int) *enginetypes.MatchTextExpr {
 	matchText := &enginetypes.MatchTextExpr{
 		Fields:       []string{"content"},
 		MatchingText: question,
-		TopN:         100,
+		TopN:         topN,
 		ExtraOptions: map[string]interface{}{"original_query": question},
 	}
 
@@ -1590,7 +2487,7 @@ func memoryMessageTextExpr(question string, similarityThreshold float64) *engine
 		matchText.ExtraOptions["original_query"] = question
 	}
 	matchText.Fields = []string{"content"}
-	matchText.TopN = 100
+	matchText.TopN = topN
 	return matchText
 }
 
@@ -1609,16 +2506,26 @@ func memoryFusionWeights(keywordsSimilarityWeight float64) string {
 	return fmt.Sprintf("%.6g,%.6g", textWeight, vectorWeight)
 }
 
+// Preserve whether lookup failed before getting to the provider.
+type memoryQueryEmbeddingError struct{ error }
+
+func (e memoryQueryEmbeddingError) Unwrap() error { return e.error }
+
 func (s *MemoryService) memoryMessageDenseExpr(ctx context.Context, question string, memory *entity.Memory, topN int, similarityThreshold float64) (*enginetypes.MatchDenseExpr, error) {
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
 	embeddingModel, err := NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, memory.TenantID), memory.EmbdID)
 	if err != nil {
 		return nil, err
 	}
-	// Query: true — the memory store is searched by question (Python
-	// memory/services/query.py uses emb_mdl.encode_queries).
+	// Query: true — the memory store is searched by question.
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
 	embeddings, err := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: []string{question}, Query: true}, &models.EmbeddingConfig{Dimension: 0}, nil)
 	if err != nil {
-		return nil, err
+		return nil, memoryQueryEmbeddingError{err}
 	}
 	if len(embeddings) == 0 || len(embeddings[0].Embedding) == 0 {
 		return nil, errors.New("embedding response is empty")
@@ -1664,22 +2571,19 @@ func (s *MemoryService) getRecentMessage(ctx context.Context, memories []*entity
 		memoryIDs = append(memoryIDs, memory.ID)
 	}
 
-	conditionDict := map[string]interface{}{"memory_id": memoryIDs}
+	conditionDict := map[string]interface{}{
+		"memory_id": memoryIDs,
+		"status":    1,
+	}
 	if agentID = strings.TrimSpace(agentID); agentID != "" {
 		conditionDict["agent_id"] = agentID
 	}
 	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
 		conditionDict["session_id"] = sessionID
 	}
-	// Hide forgotten messages by default, matching Python's
-	// MessageService.get_recent_messages which relies on hide_forgotten=True in
-	// the store connectors. Without this, non-OceanBase engines return records
-	// whose forget_at is set.
-	for key, value := range memoryMessageNotForgottenCondition() {
-		if _, present := conditionDict[key]; !present {
-			conditionDict[key] = value
-		}
-	}
+	// Hide forgotten and derived rows (entity, link, topics, transcript) from
+	// the recent-message feed: it is what the writer reads before answering.
+	conditionDict["must_not"] = memoryMessageExclusions(true)
 	req := &enginetypes.SearchRequest{
 		IndexNames:   indexNames,
 		Offset:       0,
@@ -1752,6 +2656,7 @@ func (s *MemoryService) memoryWithAccess(ctx context.Context, memoryID string, o
 //
 //	resp, err := service.ListMemories(ctx, []string{}, []string{"semantic"}, "table", "test", 1, 10, "", 0)
 func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, memoryTypes []string, storageType string, keywords string, page int, pageSize int, accessUserID string, permissionFilter int32) (*ListMemoryResponse, error) {
+
 	checker := permission.NewDatabaseChecker(s.db)
 	scope, err := queryScopeForAccessUser(ctx, checker, permission.ScopeQuery{
 		Kind:      permission.ResourceKindMemory,
@@ -1808,8 +2713,8 @@ func (s *MemoryService) ListMemories(ctx context.Context, ownerIDs []string, mem
 		memoryMap := map[string]interface{}{
 			"id":                  resp.ID,
 			"user_id":             resp.UserID,
-			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantLLMID), resp.LLMID, modelNameCache),
-			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, ptrStringValue(resp.TenantEmbdID), resp.EmbdID, modelNameCache),
+			"llm_id":              ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, modelNameCache),
+			"embd_id":             ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, modelNameCache),
 			"name":                resp.Name,
 			"avatar":              resp.Avatar,
 			"tenant_id":           resp.TenantID,
@@ -1896,11 +2801,12 @@ func (s *MemoryService) GetMemoryConfig(ctx context.Context, memoryID string) (*
 		return nil, err
 	}
 	response.OperatorPermission = access.PermissionMask
-	return response, nil
+	return s.withResolvedModelDisplayNames(ctx, response), nil
 }
 
 // getMemoryConfig retrieves the full configuration of a memory without access
-// control checks. This is for trusted internal callers such as queue processing.
+// control checks or display-name reverse lookups. This is for trusted internal
+// callers such as queue processing.
 func (s *MemoryService) getMemoryConfig(ctx context.Context, memoryID string) (*CreateMemoryResponse, error) {
 	memory, err := s.memoryDAO.GetWithOwnerNameByID(ctx, s.db, memoryID)
 	if err != nil {
@@ -1955,10 +2861,37 @@ func (s *MemoryService) GetMemoryMessages(ctx context.Context, memoryID string, 
 		}
 	}
 
+	observations, err := s.listMemoryObservations(ctx, memory, 50)
+	if err != nil {
+		return nil, err
+	}
+
 	return common.ConvertFloatsToPyFormat(map[string]interface{}{
-		"messages":     messages,
-		"storage_type": memory.StorageType,
+		"messages":      messages,
+		"storage_type":  memory.StorageType,
+		"observations":  observations,
+		"consolidation": s.consolidationView(ctx, memory),
+		"tasks":         s.memoryTaskProgress(ctx, memory),
 	}).(map[string]interface{}), nil
+}
+
+// memoryTaskProgress reports extraction and consolidation tasks without a
+// terminal state. Ingestion is asynchronous: the write returns before a worker
+// claims the task, and during that window the memory still has no facts, so a
+// client that only watches the row set concludes "settled" while the memory is
+// empty. This count is what makes that window visible.
+func (s *MemoryService) memoryTaskProgress(ctx context.Context, memory *entity.Memory) map[string]interface{} {
+	view := map[string]interface{}{"outstanding": int64(0)}
+	if s == nil || s.db == nil || memory == nil {
+		return view
+	}
+	outstanding, err := dao.NewMemoryTaskDAO().CountOutstanding(ctx, s.db, memory.ID)
+	if err != nil {
+		common.Warn("memory: count outstanding tasks for " + memory.ID + ": " + err.Error())
+		return view
+	}
+	view["outstanding"] = outstanding
+	return view
 }
 
 func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.Memory, agentIDs []string, keywords string, page int, pageSize int) (map[string]interface{}, error) {
@@ -2033,6 +2966,9 @@ func (s *MemoryService) listMemoryMessages(ctx context.Context, memory *entity.M
 			Filter: map[string]interface{}{
 				"memory_id": []string{memoryID},
 				"source_id": sourceIDs,
+				"must_not": []interface{}{
+					map[string]interface{}{"message_type": []string{memoryTranscriptMessageType}},
+				},
 			},
 			MatchExprs: []interface{}{},
 			OrderBy:    (&enginetypes.OrderByExpr{}).Desc("valid_at"),
@@ -2068,14 +3004,24 @@ func memoryMessageListFields() []string {
 	return []string{
 		"message_id", "message_type", "source_id", "memory_id", "user_id", "agent_id", "session_id",
 		"valid_at", "invalid_at", "forget_at", "status",
+		"consolidated_at", "meta",
 	}
 }
 
+// memoryMessageFromChunk projects one stored row onto the list fields. The row's
+// per-scheme state lives in the generic meta column; the list reports the value
+// it has always reported from it and drops the raw JSON.
 func memoryMessageFromChunk(chunk map[string]interface{}, fields []string) map[string]interface{} {
 	message := make(map[string]interface{}, len(fields))
 	for _, field := range fields {
 		if value, ok := chunk[field]; ok {
 			message[field] = value
+		}
+	}
+	if raw, ok := message["meta"]; ok {
+		delete(message, "meta")
+		if observationID := decodeMemoryRowMeta(raw).ObservationID; observationID != "" {
+			message["observation_id"] = observationID
 		}
 	}
 	return message
@@ -2174,13 +3120,12 @@ func memoryMessageKey(value interface{}) string {
 }
 
 // sortMemoryExtractMessages orders the extracts grouped under one raw message
-// by the combined key (valid_at desc, message_id asc), porting the Python fix
-// in memory/services/messages.py (PR #21246). The engine query only sorts by
-// valid_at, so facts sharing a second-granularity valid_at — the common case,
-// since extraction stamps them with the conversation time — come back in
-// storage order, which reshuffles whenever a document is rewritten (e.g. an
-// enable/disable toggle). Two stable passes mirror the Python sort calls:
-// the tie-breaker ascending first, then the primary key descending.
+// by the combined key (valid_at desc, message_id asc). The engine query only
+// sorts by valid_at, so facts sharing a second-granularity valid_at — the
+// common case, since extraction stamps them with the conversation time — come
+// back in storage order, which reshuffles whenever a document is rewritten
+// (e.g. an enable/disable toggle). Two stable passes apply the tie-breaker
+// ascending first, then the primary key descending.
 func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 	sort.SliceStable(extracts, func(i, j int) bool {
 		return memoryMessageIDSortKey(extracts[i]["message_id"]) < memoryMessageIDSortKey(extracts[j]["message_id"])
@@ -2193,7 +3138,7 @@ func sortMemoryExtractMessages(extracts []map[string]interface{}) {
 // memoryMessageIDSortKey renders a message_id as a number for ordering.
 // Elasticsearch returns it as a JSON number and Infinity as a string, so a
 // plain string comparison would order "10" before "9". Missing or unparseable
-// values sort first, matching Python's _message_id_sort_key.
+// values sort first (-1).
 func memoryMessageIDSortKey(value interface{}) int64 {
 	switch v := value.(type) {
 	case int64:
@@ -2212,8 +3157,7 @@ func memoryMessageIDSortKey(value interface{}) int64 {
 
 // memoryValidAtSortKey renders valid_at as a comparable string. Timestamps
 // are stored normalized as "YYYY-MM-DD HH:mm:ss", so lexicographic order is
-// chronological order. Missing values become "", sorting oldest, matching
-// Python's _valid_at_sort_key.
+// chronological order. Missing values become "", sorting oldest.
 func memoryValidAtSortKey(value interface{}) string {
 	if value == nil {
 		return ""
@@ -2222,28 +3166,6 @@ func memoryValidAtSortKey(value interface{}) string {
 		return s
 	}
 	return fmt.Sprint(value)
-}
-
-// isList checks if a value is a list or array type
-// This is a utility function for type validation
-//
-// Parameters:
-//   - v: The value to check
-//
-// Returns:
-//   - bool: true if v is []interface{} or []string, false otherwise
-//
-// Example:
-//
-//	isList([]string{"a", "b"}) returns true
-//	isList("test") returns false
-func isList(v interface{}) bool {
-	switch v.(type) {
-	case []interface{}, []string:
-		return true
-	default:
-		return false
-	}
 }
 
 // formatRetDataFromMemory converts a Memory model to CreateMemoryResponse format
@@ -2266,6 +3188,20 @@ func formatRetDataFromMemory(memory *entity.Memory) *CreateMemoryResponse {
 		OwnerName:  nil,
 		MemoryType: memoryTypes,
 	}
+	return resp
+}
+
+// withResolvedModelDisplayNames restores caller-facing model references on a
+// memory response. The authoritative *_id columns hold resolved tenant_model
+// row IDs, so create/update/config responses need the same reverse lookup the
+// list path already performs.
+func (s *MemoryService) withResolvedModelDisplayNames(ctx context.Context, resp *CreateMemoryResponse) *CreateMemoryResponse {
+	if resp == nil {
+		return nil
+	}
+	cache := make(map[string]string, 2)
+	resp.LLMID = ResolveTenantModelDisplayName(ctx, s.db, resp.LLMID, resp.LLMID, cache)
+	resp.EmbdID = ResolveTenantModelDisplayName(ctx, s.db, resp.EmbdID, resp.EmbdID, cache)
 	return resp
 }
 

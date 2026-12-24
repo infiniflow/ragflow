@@ -1,11 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,14 +26,12 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	modelModule "ragflow/internal/entity/models"
-	"ragflow/internal/service"
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
-// still the latest of its canvas (design section 6.3 D1/D2/D3). It is purely
-// informational: a non-latest version remains fully usable. BuiltIn datasets or
-// datasets without a pinned version are never outdated.
+// still the latest of its canvas. It is purely informational: a non-latest
+// version remains fully usable. BuiltIn datasets or datasets without a pinned
+// version are never outdated.
 func pipelineVersionOutdated(ctx context.Context, pipelineID, versionID *string) bool {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" || versionID == nil {
 		return false
@@ -82,8 +93,8 @@ func latestVersionIDsByCanvas(ctx context.Context, kbs []*entity.KnowledgebaseLi
 }
 
 func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.KnowledgebaseListItem) map[string]interface{} {
-	// avatar/language/description keys are always present (null when unset),
-	// matching Python's full-row dict response.
+	// avatar/language/description keys are always present (null when unset)
+	// to preserve the full-row response contract.
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,
@@ -116,13 +127,16 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdatedBatch(latestByCanvas, kb.PipelineID, kb.PipelineVersionID)
 	return item
 }
 
 func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]interface{} {
+	// embd_id is authoritative: it already holds the tenant_model row id (or
+	// gp- reference). Return it as stored without resolving it back to a
+	// display name.
 	item := map[string]interface{}{
 		"id":                         kb.ID,
 		"user_id":                    kb.UserID,
@@ -165,8 +179,8 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 	if kb.PipelineVersionID != nil {
 		item["pipeline_version_id"] = *kb.PipelineVersionID
 	}
-	// Design section 6.3 (! indicator): true when a pinned version is no longer
-	// the latest of its canvas. Purely informational; never blocks parsing.
+	// True when a pinned version is no longer the latest of its canvas. Purely
+	// informational; never blocks parsing.
 	item["pipeline_version_outdated"] = pipelineVersionOutdated(ctx, kb.PipelineID, kb.PipelineVersionID)
 	if kb.GraphragTaskID != nil {
 		item["graphrag_task_id"] = *kb.GraphragTaskID
@@ -318,107 +332,6 @@ func datasetAsFloatVec(v interface{}) []float64 {
 		return vec
 	}
 	return nil
-}
-
-func datasetCosSim(a, b []float64) float64 {
-	if len(a) != len(b) || len(a) == 0 {
-		return 0
-	}
-	var dot, na, nb float64
-	for i := range a {
-		dot += a[i] * b[i]
-		na += a[i] * a[i]
-		nb += b[i] * b[i]
-	}
-	if na == 0 || nb == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(na) * math.Sqrt(nb))
-}
-
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
-
-func datasetCleanEmbeddingText(s string) string {
-	return htmlTagRe.ReplaceAllString(s, "")
-}
-
-func datasetEncodeEmbedding(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, texts []string) ([][]float64, error) {
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	cleaned := make([]string, len(texts))
-	for i, t := range texts {
-		cleaned[i] = datasetCleanEmbeddingText(t)
-	}
-	embeddingConfig := &modelModule.EmbeddingConfig{Dimension: 0}
-	// Embed inside the model's window: this path takes whatever text the API handed
-	// it, and the provider rejects an over-window input with 400/20015 instead of
-	// truncating it.
-	embeddings, err := embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: cleaned}, embeddingConfig, nil)
-	if err != nil {
-		return nil, err
-	}
-	vectors := make([][]float64, len(embeddings))
-	for i, embedding := range embeddings {
-		vectors[i] = embedding.Embedding
-	}
-	return vectors, nil
-}
-
-func datasetMixVectors(titleVector, contentVector []float64, titleWeight float64) []float64 {
-	if len(titleVector) == 0 && len(contentVector) == 0 {
-		return nil
-	}
-	if len(titleVector) == 0 {
-		return contentVector
-	}
-	if len(contentVector) == 0 {
-		return titleVector
-	}
-	minLen := len(titleVector)
-	if len(contentVector) < minLen {
-		minLen = len(contentVector)
-	}
-	mixed := make([]float64, minLen)
-	for i := 0; i < minLen; i++ {
-		mixed[i] = titleWeight*titleVector[i] + (1-titleWeight)*contentVector[i]
-	}
-	return mixed
-}
-
-func datasetEmbeddingCheckSummary(datasetID, embeddingID string, sampled int, similarities []float64, matchMode string) service.EmbeddingCheckSummary {
-	if len(similarities) == 0 {
-		return service.EmbeddingCheckSummary{
-			KbID:      datasetID,
-			Model:     embeddingID,
-			Sampled:   sampled,
-			Valid:     0,
-			AvgCosSim: 0,
-			MinCosSim: 0,
-			MaxCosSim: 0,
-			MatchMode: matchMode,
-		}
-	}
-	sort.Float64s(similarities)
-	var sum float64
-	for _, v := range similarities {
-		sum += v
-	}
-	return service.EmbeddingCheckSummary{
-		KbID:      datasetID,
-		Model:     embeddingID,
-		Sampled:   sampled,
-		Valid:     len(similarities),
-		AvgCosSim: datasetRoundFloat(sum/float64(len(similarities)), 4),
-		MinCosSim: datasetRoundFloat(similarities[0], 4),
-		MaxCosSim: datasetRoundFloat(similarities[len(similarities)-1], 4),
-		MatchMode: matchMode,
-	}
-}
-
-func datasetRoundFloat(value float64, places int) float64 {
-	shift := math.Pow(10, float64(places))
-	return math.Round(value*shift) / shift
 }
 
 func datasetChunkID(chunk map[string]interface{}) string {

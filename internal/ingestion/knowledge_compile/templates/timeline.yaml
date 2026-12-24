@@ -1,5 +1,8 @@
 kind: timeline
 display_name: List (Timeline) — Chronological events / Graph
+description: >-
+  Extracts dates, times, and associated events from document content.
+  Produces a chronological timeline linking events in sequence.
 config:
   kind: timeline
   rechunk_rules: |
