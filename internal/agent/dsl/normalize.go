@@ -268,15 +268,37 @@ func enforceHandleIds(dsl map[string]any) {
 	if len(edges) == 0 {
 		return
 	}
+	categorizeSources := make(map[string]bool)
+	if nodes, ok := graph["nodes"].([]any); ok {
+		for _, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			if node == nil {
+				continue
+			}
+			id, _ := node["id"].(string)
+			if id == "" {
+				continue
+			}
+			data, _ := node["data"].(map[string]any)
+			label, _ := data["label"].(string)
+			if node["type"] == "categorizeNode" || label == "Categorize" {
+				categorizeSources[id] = true
+			}
+		}
+	}
 	for _, e := range edges {
 		m, _ := e.(map[string]any)
 		if m == nil {
 			continue
 		}
 		// Only rewrite plain "start"/"end" conventions. Agent/tool
-		// handles carry semantic info we must not stomp.
+		// handles carry semantic info we must not stomp, and a
+		// Categorize category uuid may itself be "end".
 		if src, _ := m["sourceHandle"].(string); src == "end" || src == "start" {
-			m["sourceHandle"] = "start"
+			sourceID, _ := m["source"].(string)
+			if !(src == "end" && categorizeSources[sourceID]) {
+				m["sourceHandle"] = "start"
+			}
 		}
 		if dst, _ := m["targetHandle"].(string); dst == "start" || dst == "end" {
 			m["targetHandle"] = "end"
@@ -347,7 +369,7 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		var categorizeRoutes []categorizeRoute
 		hasCategorize := false
 		if name == "Categorize" {
-			if items, routes, ok := categorizeCanvasData(key, params); ok {
+			if items, routes, ok := categorizeCanvasData(key, params, downstream); ok {
 				form = make(map[string]any, len(params)+1)
 				for k, v := range params {
 					if k != "category_description" {
@@ -355,6 +377,11 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 					}
 				}
 				form["items"] = items
+				if configured, _ := params["default_category"].(string); configured == "" && len(items) > 0 {
+					if first, _ := items[0].(map[string]any)["name"].(string); first != "" {
+						form["default_category"] = first
+					}
+				}
 				categorizeRoutes = routes
 				hasCategorize = true
 			}
@@ -513,7 +540,7 @@ type categorizeCategory struct {
 // the latter over the former; this projection reconciles duplicate item names,
 // preserves the effective category set and the runtime's metadata/route
 // precedence, and gives every category a distinct handle UUID.
-func categorizeCanvasData(key string, params map[string]any) ([]any, []categorizeRoute, bool) {
+func categorizeCanvasData(key string, params map[string]any, downstream []string) ([]any, []categorizeRoute, bool) {
 	rawItems, hasItems := params["items"].([]any)
 	rawDesc, hasDesc := params["category_description"].(map[string]any)
 	if !hasItems && !hasDesc {
@@ -612,7 +639,34 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 		}
 	}
 	effectiveNames := effectiveCategorizeNames(params, itemOrder, rawDesc)
-	usedHandles := make(map[string]bool, len(effectiveNames))
+	if configured, _ := params["default_category"].(string); configured != "" {
+		if _, ok := byName[configured]; ok {
+			found := false
+			for _, name := range effectiveNames {
+				if name == configured {
+					found = true
+					break
+				}
+			}
+			if !found {
+				effectiveNames = append(effectiveNames, configured)
+			}
+		}
+	}
+	allowedDownstream := make(map[string]bool, len(downstream))
+	for _, dst := range downstream {
+		allowedDownstream[dst] = true
+	}
+	// Keep frontend-reserved handles out of category UUIDs; "end" is preserved
+	// via enforceHandleIds' Categorize exemption.
+	usedHandles := map[string]bool{
+		"start":          true,
+		"end_cpn_ids":    true,
+		"tool":           true,
+		"agentTop":       true,
+		"agentBottom":    true,
+		"agentException": true,
+	}
 	items := make([]any, 0, len(effectiveNames))
 	routes := make([]categorizeRoute, 0, len(effectiveNames))
 	for _, name := range effectiveNames {
@@ -629,7 +683,13 @@ func categorizeCanvasData(key string, params map[string]any) ([]any, []categoriz
 			item["examples"] = category.examples
 		}
 		items = append(items, item)
-		for _, target := range category.targets {
+		targets := category.targets
+		if len(targets) > 0 && !allowedDownstream[targets[0]] {
+			// Runtime selects only the first target and rejects it outside the
+			// registered downstream set; don't promote a later target on save.
+			targets = nil
+		}
+		for _, target := range targets {
 			routes = append(routes, categorizeRoute{handle: handle, target: target})
 		}
 	}
@@ -742,13 +802,26 @@ func categorizeExamples(v any) []any {
 }
 
 func routeTargets(v any) []string {
-	if s, ok := v.(string); ok {
-		if s == "" {
+	switch value := v.(type) {
+	case string:
+		if value == "" {
 			return nil
 		}
-		return []string{s}
+		return []string{value}
+	case []string:
+		if len(value) == 0 || value[0] == "" {
+			return nil
+		}
+		return []string{value[0]}
+	case []any:
+		if len(value) == 0 {
+			return nil
+		}
+		if first, ok := value[0].(string); ok && first != "" {
+			return []string{first}
+		}
 	}
-	return toStringSlice(v)
+	return nil
 }
 
 func routeTargetsOrUUID(entry map[string]any) []string {
