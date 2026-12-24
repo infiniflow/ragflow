@@ -15,9 +15,12 @@ constraint. Duplicate events are retained. A non-unique index on
 is stored as JSON arrays in `variants` and `task_types`.
 
 Publish, claim, acknowledgment, and recovery lock the parent dataset row and
-change queue rows in the same transaction. Positions preserve append order;
-recovery appends inflight events after the existing backlog. The dataset lease
-and claim token continue to control worker ownership. NATS only wakes workers.
+change queue rows in the same transaction. A failed merge returns its batch
+to the front of the backlog so a later enable or completion for the same
+document still wins on retry. Queue positions are signed and can reach zero
+or become negative when prepending a batch. Cancellation and expired lease
+recovery append inflight events after the existing backlog. The dataset lease
+and claim token control worker ownership. NATS only wakes workers.
 
 For an existing database, stop all services that publish or consume compilation
 events, then run `bin/ragflow_server --migrate` before restarting them. The

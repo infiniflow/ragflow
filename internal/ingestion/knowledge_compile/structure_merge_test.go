@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -837,6 +838,69 @@ func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
 			})
 			if deletedDoc != (tc.events[len(tc.events)-1].EventType == string(EventTypeDeleted)) {
 				t.Fatalf("unexpected document deletion filters: %v", eng.deleteConds)
+			}
+		})
+	}
+}
+
+// An enable arriving while the disabled document's graph is being rebuilt
+// must still win when the contributor read fails and the batch is retried.
+func TestGraphRetryPreservesNewerEnable(t *testing.T) {
+	installRecordingNav(t)
+	for name, scheduler := range map[string]interface {
+		Publisher
+		Claimer
+	}{
+		"sql":    newSQLTestScheduler(t),
+		"memory": NewFakeScheduler(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng := &structureStore{contributorErr: errors.New("contributor read failed"), fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+				{"id": "old", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"d1", "d2"}},
+				{"id": "one", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d1", "available_int": 1, "mention_count_int": 2, "content_with_weight": "first"},
+				{"id": "two", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d2", "available_int": 1, "mention_count_int": 3, "content_with_weight": "second"},
+			}}}
+			consumer := NewConsumer(scheduler, WithReader(engineReader{eng: eng}), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			consumer.claimRetryBackoff = 0
+			publish := func(event EventType) {
+				t.Helper()
+				if err := scheduler.Publish(ctx, "tenant", "kb", "d1", string(event), []string{"structure"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			claim := func() ClaimResult {
+				t.Helper()
+				batch, ok, err := scheduler.Claim(ctx, "kb")
+				if err != nil || !ok {
+					t.Fatalf("claim ok=%v, err=%v", ok, err)
+				}
+				return batch
+			}
+			// Both events precede the new enable. The retry must preserve
+			// duplicates even when the queued enable is at position one.
+			publish(EventTypeDisabled)
+			publish(EventTypeDisabled)
+			first := claim()
+			publish(EventTypeEnabled)
+			consumer.processClaim(ctx, first)
+			eng.contributorErr = nil
+			retry := claim()
+			if len(retry.Entries) != 3 {
+				t.Fatalf("missing events on retry: %v", retry.Entries)
+			}
+			consumer.processClaim(ctx, retry)
+			if _, ok, err := scheduler.Claim(ctx, "kb"); err != nil || ok {
+				t.Fatalf("retry did not drain the batch: acquired=%v err=%v", ok, err)
+			}
+			if !slices.ContainsFunc(eng.searchChunks, func(row map[string]any) bool {
+				return row["scope_kwd"] == "dataset" && row["mention_count_int"] == 5 &&
+					structureRowPayload(row)["description"] == "first\nsecond" &&
+					slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d2"})
+			}) {
+				t.Fatalf("retry %v lost graph contributions: %v", retry.Entries, eng.searchChunks)
 			}
 		})
 	}
