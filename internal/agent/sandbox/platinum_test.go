@@ -41,6 +41,9 @@ type platinumRunAnswer struct {
 	stdout, stderr string
 	waits          []map[string]any
 	hook           func(f *fakePlatinum)
+	// runFor, when set, makes the process run this long from the start
+	// answer; waits then answer by the clock instead of from waits.
+	runFor time.Duration
 }
 
 // fakePlatinum is an in-memory stand-in for the Platinum REST API.
@@ -88,6 +91,23 @@ type fakePlatinum struct {
 	shortRead bool
 	// endlessList streams the health check's answer without end.
 	endlessList bool
+	createTimes []time.Time
+	// truncateCreates is how many creates take effect but send a 2xx
+	// answer whose body ends early.
+	truncateCreates int
+	// createInProgress is how many keyed creates answer 409
+	// idempotency_in_progress before they take effect.
+	createInProgress int
+	// startDelay holds a process start before it is answered.
+	startDelay time.Duration
+	// startInProgress is how many keyed starts take effect but answer 409
+	// idempotency_in_progress; startStuck answers 409 to every keyed start.
+	startInProgress int
+	startStuck      bool
+	procStartedAt   time.Time
+	runFor          time.Duration
+	// deleteRedirect answers a sandbox DELETE with a 302 to this path.
+	deleteRedirect string
 }
 
 // dropConnection closes the connection without an answer.
@@ -113,6 +133,8 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 	delay := time.Duration(0)
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/processes/"+platinumTestHandle) {
 		delay = f.waitDelay
+	} else if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/processes") {
+		delay = f.startDelay
 	} else if strings.HasSuffix(r.URL.Path, "/files/list") {
 		delay = f.listDelay
 	}
@@ -158,6 +180,12 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && p == "/v1/sandboxes":
 		key := r.Header.Get("Idempotency-Key")
 		f.creates = append(f.creates, map[string]any{"body": body, "query": r.URL.RawQuery, "key": key})
+		f.createTimes = append(f.createTimes, time.Now())
+		if f.createInProgress > 0 && key != "" {
+			f.createInProgress--
+			writeJSON(w, 409, map[string]any{"error": "a create with this Idempotency-Key is still running", "code": "idempotency_in_progress"})
+			return
+		}
 		if len(f.createAnswers) > 0 {
 			answer := f.createAnswers[0]
 			f.createAnswers = f.createAnswers[1:]
@@ -176,6 +204,15 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 			dropConnection(w)
 			return
 		}
+		if f.truncateCreates > 0 {
+			f.truncateCreates--
+			if conn, buf, err := w.(http.Hijacker).Hijack(); err == nil {
+				_, _ = buf.WriteString("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"id\": \"" + id)
+				_ = buf.Flush()
+				_ = conn.Close()
+			}
+			return
+		}
 		writeJSON(w, 201, map[string]any{"id": id, "state": f.createState})
 	case r.Method == http.MethodGet && strings.Count(p, "/") == 3:
 		state := "running"
@@ -183,6 +220,8 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 			state, f.pollStates = f.pollStates[0], f.pollStates[1:]
 		}
 		writeJSON(w, 200, map[string]any{"id": strings.TrimPrefix(p, "/v1/sandboxes/"), "state": state})
+	case r.Method == http.MethodDelete && strings.Count(p, "/") == 3 && f.deleteRedirect != "":
+		http.Redirect(w, r, f.deleteRedirect, http.StatusFound)
 	case r.Method == http.MethodDelete && strings.Count(p, "/") == 3:
 		if len(f.deleteStatus) > 0 {
 			status := f.deleteStatus[0]
@@ -224,7 +263,12 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(content)
 	case strings.HasSuffix(p, "/processes") && r.Method == http.MethodPost:
 		key := r.Header.Get("Idempotency-Key")
+		inProgress := map[string]any{"error": "a start with this Idempotency-Key has no recorded answer yet", "code": "idempotency_in_progress"}
 		if key != "" && len(f.startKeys) > 0 && f.startKeys[len(f.startKeys)-1] == key {
+			if f.startStuck {
+				writeJSON(w, 409, inProgress)
+				return
+			}
 			writeJSON(w, 200, map[string]any{"handle": platinumTestHandle, "pid": 7, "pty": false, "replayed": true})
 			return
 		}
@@ -249,12 +293,37 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 		if run.hook != nil {
 			run.hook(f)
 		}
+		f.procStartedAt, f.runFor = time.Now(), run.runFor
+		if key != "" && (f.startStuck || f.startInProgress > 0) {
+			if f.startInProgress > 0 {
+				f.startInProgress--
+			}
+			writeJSON(w, 409, inProgress)
+			return
+		}
 		if f.dropStarts > 0 {
 			f.dropStarts--
 			dropConnection(w)
 			return
 		}
 		writeJSON(w, 201, map[string]any{"handle": platinumTestHandle, "pid": 7, "pty": false})
+	case strings.HasSuffix(p, "/processes") && r.Method == http.MethodGet:
+		procs := []map[string]any{}
+		for _, proc := range f.procs {
+			procs = append(procs, map[string]any{"handle": platinumTestHandle, "pid": 7, "cmd": proc["cmd"], "running": false})
+		}
+		writeJSON(w, 200, map[string]any{"procs": procs})
+	case strings.HasSuffix(p, "/processes/"+platinumTestHandle) && r.Method == http.MethodGet && f.runFor > 0:
+		f.waitQueries = append(f.waitQueries, r.URL.RawQuery)
+		waitMs, _ := strconv.Atoi(q.Get("wait_ms"))
+		if left := time.Until(f.procStartedAt.Add(f.runFor)); left > 0 {
+			time.Sleep(min(time.Duration(waitMs)*time.Millisecond, left))
+		}
+		if time.Now().Before(f.procStartedAt.Add(f.runFor)) {
+			writeJSON(w, 200, map[string]any{"running": true, "wait_timed_out": true})
+			return
+		}
+		writeJSON(w, 200, exited(0))
 	case strings.HasSuffix(p, "/processes/"+platinumTestHandle) && r.Method == http.MethodGet:
 		f.waitQueries = append(f.waitQueries, r.URL.RawQuery)
 		answer := f.waits[0]
@@ -890,16 +959,20 @@ func TestPlatinumProvider_LastSecondIsNotABurstOfPolls(t *testing.T) {
 	t.Parallel()
 	f, p, inst := newRunningPlatinumInstance(t, nil)
 	f.mu.Lock()
-	f.runs = []platinumRunAnswer{{waits: []map[string]any{{"running": true, "wait_timed_out": true}}}}
+	f.runs = []platinumRunAnswer{{runFor: time.Minute}}
 	f.mu.Unlock()
 	// With no grace, the whole 1 s run is inside the last second before
 	// the deadline.
+	start := time.Now()
 	if _, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("err = %v", err)
 	}
+	if elapsed := time.Since(start); elapsed < 950*time.Millisecond {
+		t.Errorf("timed out after %s, before the 1 s deadline", elapsed)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.waitQueries) > 3 {
+	if len(f.waitQueries) > 10 {
 		t.Errorf("%d status calls in the last second, want a few waits, not a burst of polls", len(f.waitQueries))
 	}
 	for _, q := range f.waitQueries {
@@ -907,6 +980,171 @@ func TestPlatinumProvider_LastSecondIsNotABurstOfPolls(t *testing.T) {
 			t.Error("a zero-length wait was sent")
 			break
 		}
+	}
+}
+
+func TestPlatinumProvider_ProcessEndingInTheLastStretchSucceeds(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{stdout: "late\n", runFor: 900 * time.Millisecond}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil)
+	if err != nil || res.Stdout != "late\n" {
+		t.Fatalf("a process that ends 0.1 s before its deadline: result = %+v, err = %v", res, err)
+	}
+}
+
+func TestPlatinumProvider_DeadlineCountsFromTheProcessStart(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	// The start answer takes 0.6 s; the process then runs 0.9 s of its 1 s.
+	f.startDelay = 600 * time.Millisecond
+	f.runs = []platinumRunAnswer{{stdout: "done\n", runFor: 900 * time.Millisecond}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil)
+	if err != nil || res.Stdout != "done\n" {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+}
+
+func TestPlatinumProvider_RedirectedDeleteIsNotADeletion(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	// Followed as a GET, this would answer 200 with the running sandbox.
+	f.deleteRedirect = "/v1/sandboxes/sbx_1"
+	f.mu.Unlock()
+	if err := p.DestroyInstance(context.Background(), inst); err == nil {
+		t.Fatal("a DELETE answered with a redirect was reported as a deletion")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(p.instances) != 1 || len(f.deleted) != 0 {
+		t.Errorf("instances = %v, deleted = %v, want the instance kept for a retry", p.instances, f.deleted)
+	}
+}
+
+func TestPlatinumProvider_SameHostRedirectWithAQueryIsFollowed(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.redirect = srv.URL + "/v1/sandboxes/?limit=1"
+	p := newTestPlatinumProvider(t, srv, nil)
+	if err := p.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("HealthCheck: %v", err)
+	}
+}
+
+func TestPlatinumProvider_KeyedCreateHonoursRetryAfter(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	pending := func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, 503, map[string]any{"error": "the image is still building; retry the create", "code": "image_build_pending", "retryable": true})
+	}
+	f.createAnswers = []func(http.ResponseWriter){pending, pending}
+	p := newTestPlatinumProvider(t, srv, nil)
+	if _, err := p.CreateInstance(context.Background(), "javascript"); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.createTimes) != 3 {
+		t.Fatalf("creates = %d, want 3", len(f.createTimes))
+	}
+	for i := 1; i < len(f.createTimes); i++ {
+		if gap := f.createTimes[i].Sub(f.createTimes[i-1]); gap < 900*time.Millisecond {
+			t.Errorf("create %d came %s after the one before, inside its Retry-After of 1 s", i+1, gap)
+		}
+	}
+}
+
+func TestPlatinumProvider_TruncatedCreateAnswerIsSentAgain(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.truncateCreates = 1
+	p := newTestPlatinumProvider(t, srv, nil)
+	inst, err := p.CreateInstance(context.Background(), "python")
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if inst.InstanceID != "sbx_1" || f.created != 1 || len(f.creates) != 2 {
+		t.Errorf("instance = %s, sandboxes made = %d, creates sent = %d", inst.InstanceID, f.created, len(f.creates))
+	}
+}
+
+func TestPlatinumProvider_MalformedAnswerIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.createAnswers = []func(http.ResponseWriter){func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(201)
+		_, _ = io.WriteString(w, "not json")
+	}}
+	p := newTestPlatinumProvider(t, srv, nil)
+	if _, err := p.CreateInstance(context.Background(), "python"); err == nil || !strings.Contains(err.Error(), "decode") {
+		t.Fatalf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.creates) != 1 {
+		t.Errorf("creates = %d, a complete but malformed answer is not sent again", len(f.creates))
+	}
+}
+
+func TestPlatinumProvider_CreateInProgressIsSentAgain(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.createInProgress = 1
+	p := newTestPlatinumProvider(t, srv, nil)
+	if _, err := p.CreateInstance(context.Background(), "python"); err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.created != 1 || len(f.creates) != 2 || f.creates[0]["key"] != f.creates[1]["key"] {
+		t.Errorf("sandboxes made = %d, creates = %v", f.created, f.creates)
+	}
+}
+
+func TestPlatinumProvider_StartInProgressIsSentAgain(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.startInProgress = 1
+	f.runs = []platinumRunAnswer{{stdout: "once\n"}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err != nil || res.Stdout != "once\n" {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.procs) != 1 {
+		t.Errorf("processes started = %d, want 1", len(f.procs))
+	}
+}
+
+func TestPlatinumProvider_StuckStartIsFoundByItsCommand(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	// Every keyed start answers 409 idempotency_in_progress, but the first
+	// one started the process, which the process list shows.
+	f.startStuck = true
+	f.runs = []platinumRunAnswer{{stdout: "found\n"}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err != nil || res.Stdout != "found\n" {
+		t.Fatalf("result = %+v, err = %v", res, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.procs) != 1 {
+		t.Errorf("processes started = %d, want 1", len(f.procs))
 	}
 }
 

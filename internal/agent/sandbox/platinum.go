@@ -71,6 +71,8 @@ const (
 	// artifact collection visits, so a wide tree of empty directories
 	// cannot turn into thousands of listing requests.
 	platinumMaxArtifactEntries = 256
+	// platinumMaxAnswer bounds a JSON answer read into memory.
+	platinumMaxAnswer = 16 << 20
 	// platinumCreateWait is how long one create request asks the API to
 	// hold the answer until the sandbox runs; the API caps it at 60 s.
 	platinumCreateWait = 60 * time.Second
@@ -88,6 +90,8 @@ const (
 	// platinumWaitMargin ends each server-side wait this long before the
 	// client's own deadline, so the answer is not cut off.
 	platinumWaitMargin = time.Second
+	// platinumMinWait is the shortest server-side wait sent.
+	platinumMinWait = 50 * time.Millisecond
 	// platinumCollectTimeout bounds reading the artifacts back.
 	platinumCollectTimeout = 2 * time.Minute
 	// A request that fails with a network error, 429 or 5xx is tried
@@ -97,9 +101,9 @@ const (
 	platinumMaxBackoff = 3 * time.Second
 )
 
-// platinumRedirect runs the interpreter with its stdout and stderr sent to
-// files: sh -c '...' interpreter script stdout-file stderr-file.
-var platinumRedirect = []string{"sh", "-c", `exec "$0" "$1" >"$2" 2>"$3"`}
+// platinumOutputRedirect runs the interpreter with its stdout and stderr
+// sent to files: sh -c '...' interpreter script stdout-file stderr-file.
+var platinumOutputRedirect = []string{"sh", "-c", `exec "$0" "$1" >"$2" 2>"$3"`}
 
 // platinumStartingStates are the sandbox states that can still become
 // running.
@@ -224,34 +228,14 @@ func (p *PlatinumProvider) Initialize(context.Context) error {
 	// call, a create that waits for an image build and the boot. The
 	// package's retrying HTTPClient is not used: it turns a 5xx answer
 	// into a bare error, and this provider acts on the API's codes.
-	p.client = &http.Client{
-		Timeout: 15 * time.Minute,
-		// Every redirect target must pass the endpoint rule too, and stay
-		// on the endpoint's host: Go keeps the Authorization header on a
-		// same-host redirect, also to plain HTTP. Setting CheckRedirect
-		// drops Go's limit of 10, so it is kept here.
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("platinum: stopped after 10 redirects")
-			}
-			if err := checkPlatinumBaseURL(req.URL.String()); err != nil {
-				return fmt.Errorf("platinum: redirect: %w", err)
-			}
-			// A 307 or 308 resends the body, which holds the user's code.
-			if req.URL.Host != via[0].URL.Host {
-				return fmt.Errorf("platinum: redirect to another host refused: %s", req.URL.Host)
-			}
-			return nil
-		},
-	}
+	p.client = &http.Client{Timeout: 15 * time.Minute, CheckRedirect: checkPlatinumRedirect}
 	p.mu.Lock()
 	p.initialized = true
 	p.mu.Unlock()
 	return nil
 }
 
-// checkPlatinumBaseURL accepts an https URL, or plain http to a loopback
-// host only: the API key travels in every request. Request paths are
+// checkPlatinumBaseURL checks the configured endpoint. Request paths are
 // appended to it, so it carries no credentials, query or fragment.
 func checkPlatinumBaseURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -261,6 +245,12 @@ func checkPlatinumBaseURL(raw string) error {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("API URL must not carry credentials, a query or a fragment")
 	}
+	return checkPlatinumScheme(u)
+}
+
+// checkPlatinumScheme accepts https, or plain http to a loopback host
+// only: the API key travels in every request.
+func checkPlatinumScheme(u *url.URL) error {
 	switch u.Scheme {
 	case "https":
 		return nil
@@ -269,7 +259,33 @@ func checkPlatinumBaseURL(raw string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("API URL must use https: %s", raw)
+	return fmt.Errorf("API URL must use https: %s", u.Redacted())
+}
+
+// errPlatinumRedirect marks a redirect the client refused to follow.
+var errPlatinumRedirect = errors.New("platinum: redirect refused")
+
+// checkPlatinumRedirect follows a redirect only for a GET or HEAD, only on
+// the endpoint's host, and only under the endpoint's scheme rule. Go turns
+// a 301, 302 or 303 of a DELETE into a GET, whose 2xx would pass for the
+// deletion; a 307 or 308 resends the body, which can hold the user's code;
+// and Go keeps the Authorization header on a same-host redirect, also to
+// plain HTTP. Setting CheckRedirect drops Go's limit of 10, so it is kept.
+func checkPlatinumRedirect(req *http.Request, via []*http.Request) error {
+	first := via[0]
+	if len(via) >= 10 {
+		return fmt.Errorf("%w: more than 10 redirects", errPlatinumRedirect)
+	}
+	if first.Method != http.MethodGet && first.Method != http.MethodHead {
+		return fmt.Errorf("%w: %s %s answered with a redirect", errPlatinumRedirect, first.Method, first.URL.Path)
+	}
+	if err := checkPlatinumScheme(req.URL); err != nil {
+		return fmt.Errorf("%w: %w", errPlatinumRedirect, err)
+	}
+	if req.URL.Host != first.URL.Host || req.URL.User != nil {
+		return fmt.Errorf("%w: redirect to another host: %s", errPlatinumRedirect, req.URL.Host)
+	}
+	return nil
 }
 
 // SupportedLanguages returns the languages of the Python and Node.js
@@ -350,8 +366,9 @@ func (p *PlatinumProvider) CreateInstance(ctx context.Context, template string) 
 
 // createSandbox sends the create request. A create that finds the
 // default Node.js image still building is answered 503 image_build_pending
-// before any sandbox exists, so it is sent again after the pause the API
-// asks for. Every attempt carries the same Idempotency-Key.
+// before any sandbox exists, and a duplicate of a create still running is
+// answered 409 idempotency_in_progress; both are sent again after the pause
+// the API asks for. Every attempt carries the same Idempotency-Key.
 func (p *PlatinumProvider) createSandbox(ctx context.Context, body map[string]any) (map[string]any, error) {
 	query := "?wait_for_state=running&wait_timeout_ms=" + strconv.Itoa(int(platinumCreateWait/time.Millisecond))
 	// With an Idempotency-Key, a create whose answer was lost is sent
@@ -364,12 +381,16 @@ func (p *PlatinumProvider) createSandbox(ctx context.Context, body map[string]an
 		// image, then until the sandbox runs.
 		err := p.callKeyed(ctx, platinumStartTimeout, http.MethodPost, "/v1/sandboxes"+query, body, &info, key)
 		var apiErr *platinumAPIError
-		if err == nil || !errors.As(err, &apiErr) || apiErr.Code != "image_build_pending" {
+		if err == nil || !errors.As(err, &apiErr) || (apiErr.Code != "image_build_pending" && apiErr.Code != "idempotency_in_progress") {
 			return info, err
 		}
+		// A duplicate of a create that is still running answers once that
+		// create has: send the same key again shortly.
 		wait := apiErr.RetryAfter
-		if wait <= 0 {
+		if wait <= 0 && apiErr.Code == "image_build_pending" {
 			wait = 10 * time.Second
+		} else if wait <= 0 {
+			wait = time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -462,27 +483,19 @@ func (p *PlatinumProvider) ExecuteCode(
 	}
 
 	started := time.Now()
-	var proc struct {
-		Handle string `json:"handle"`
-	}
 	// The output goes to files, not to the process's output buffer, which
 	// keeps the last 256 KiB of each stream: a larger burst between two
 	// reads of the buffer would be lost. Errors leave out the command: it
 	// names the user's script only, but an error may echo the request.
-	// The Idempotency-Key lets a start whose answer was lost be sent again
-	// without starting a second process.
-	if err := p.callKeyed(ctx, platinumCallTimeout, http.MethodPost, sandboxPath+"/processes", map[string]any{
-		"cmd":        append(slices.Clone(platinumRedirect), executable, scriptName, stdoutPath, stderrPath),
-		"cwd":        workDir,
-		"timeout_ms": timeout * 1000,
-	}, &proc, "ragflow-"+uuid.NewString()); err != nil {
-		return nil, fmt.Errorf("platinum: start process: %w", err)
+	cmd := append(slices.Clone(platinumOutputRedirect), executable, scriptName, stdoutPath, stderrPath)
+	handle, err := p.startProcess(ctx, sandboxPath, cmd, workDir, timeout)
+	if err != nil {
+		return nil, err
 	}
-	if proc.Handle == "" {
-		return nil, errors.New("platinum: start process: answer has no process handle")
-	}
-	processPath := sandboxPath + "/processes/" + url.PathEscape(proc.Handle)
-	exit, err := p.wait(ctx, processPath, started.Add(time.Duration(timeout)*time.Second+p.waitGrace))
+	// The sandbox times the process from its start, so the deadline counts
+	// from the start answer, not from the request.
+	processPath := sandboxPath + "/processes/" + url.PathEscape(handle)
+	exit, err := p.wait(ctx, processPath, time.Now().Add(time.Duration(timeout)*time.Second+p.waitGrace))
 	if err != nil {
 		// Kill the process on the way out; a process that already ended
 		// answers 200 as well.
@@ -496,7 +509,7 @@ func (p *PlatinumProvider) ExecuteCode(
 		}
 		if killErr != nil {
 			// The process may still run until the sandbox is deleted.
-			return nil, fmt.Errorf("%w; kill process %s: %v", err, proc.Handle, killErr)
+			return nil, fmt.Errorf("%w; kill process %s: %v", err, handle, killErr)
 		}
 		return nil, err
 	}
@@ -526,7 +539,7 @@ func (p *PlatinumProvider) ExecuteCode(
 		Metadata: map[string]any{
 			"instance_id":       inst.InstanceID,
 			"sandbox_id":        instance.sandboxID,
-			"process_handle":    proc.Handle,
+			"process_handle":    handle,
 			"language":          lang,
 			"script_path":       scriptPath,
 			"remote_work_dir":   workDir,
@@ -551,6 +564,61 @@ func (p *PlatinumProvider) ExecuteCode(
 	}
 	result.Metadata["artifacts"] = artifacts
 	return result, nil
+}
+
+// startProcess starts the managed process with an Idempotency-Key, so a
+// start whose answer was lost is sent again without a second process. A
+// duplicate that arrives while the first start has no recorded answer is
+// answered 409 idempotency_in_progress, and no second process is started:
+// it is sent again with the same key, and if the answer is still missing,
+// the process is looked up by its command, which names this execution's
+// own output files.
+func (p *PlatinumProvider) startProcess(ctx context.Context, sandboxPath string, cmd []string, workDir string, timeout int) (string, error) {
+	body := map[string]any{"cmd": cmd, "cwd": workDir, "timeout_ms": timeout * 1000}
+	key := "ragflow-" + uuid.NewString()
+	for attempt := 1; ; attempt++ {
+		var proc struct {
+			Handle string `json:"handle"`
+		}
+		err := p.callKeyed(ctx, platinumCallTimeout, http.MethodPost, sandboxPath+"/processes", body, &proc, key)
+		var apiErr *platinumAPIError
+		if errors.As(err, &apiErr) && apiErr.Code == "idempotency_in_progress" {
+			if attempt < platinumAttempts {
+				sleepCtx(ctx, backoff(p.retryBackoff, platinumMaxBackoff, attempt))
+				continue
+			}
+			if handle, found := p.findProcess(ctx, sandboxPath, cmd); found {
+				return handle, nil
+			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("platinum: start process: %w", err)
+		}
+		if proc.Handle == "" {
+			return "", errors.New("platinum: start process: answer has no process handle")
+		}
+		return proc.Handle, nil
+	}
+}
+
+// findProcess returns the handle of the sandbox's process with this
+// command, if the sandbox lists one.
+func (p *PlatinumProvider) findProcess(ctx context.Context, sandboxPath string, cmd []string) (string, bool) {
+	var list struct {
+		Procs []struct {
+			Handle string   `json:"handle"`
+			Cmd    []string `json:"cmd"`
+		} `json:"procs"`
+	}
+	if err := p.call(ctx, http.MethodGet, sandboxPath+"/processes", nil, &list); err != nil {
+		return "", false
+	}
+	for _, proc := range list.Procs {
+		if proc.Handle != "" && slices.Equal(proc.Cmd, cmd) {
+			return proc.Handle, true
+		}
+	}
+	return "", false
 }
 
 // DestroyInstance deletes the sandbox. A sandbox that is already gone
@@ -623,12 +691,10 @@ func (p *PlatinumProvider) wait(ctx context.Context, processPath string, deadlin
 			return nil, errPlatinumWaitDeadline
 		}
 		slice := min(remaining-platinumWaitMargin, platinumWaitSlice)
-		last := slice <= 0
-		if last {
-			// The last stretch before the deadline: one status call that
-			// waits out half of it, then the kill, not a loop of
-			// zero-length waits.
-			slice = remaining / 2
+		if slice < platinumMinWait {
+			// The last stretch before the deadline: waits of half what is
+			// left, never zero, until the deadline itself has passed.
+			slice = max(remaining/2, platinumMinWait)
 		}
 		var exit platinumExit
 		query := "?wait_ms=" + strconv.FormatInt(slice.Milliseconds(), 10)
@@ -649,9 +715,6 @@ func (p *PlatinumProvider) wait(ctx context.Context, processPath string, deadlin
 				return nil, errors.New("platinum: process ended without an exit status")
 			}
 			return &exit, nil
-		}
-		if last {
-			return nil, errPlatinumWaitDeadline
 		}
 	}
 }
@@ -756,7 +819,7 @@ func (p *PlatinumProvider) readFile(ctx context.Context, sandboxPath, filePath s
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode >= 300 {
 		return nil, platinumErrorFrom(resp)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
@@ -799,29 +862,54 @@ func (p *PlatinumProvider) callKeyed(ctx context.Context, timeout time.Duration,
 func (p *PlatinumProvider) do(ctx context.Context, timeout time.Duration, method, apiPath, body, contentType string, out any, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := p.sendRetrying(ctx, method, apiPath, body, contentType, key)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return platinumErrorFrom(resp)
-	}
-	if out == nil {
-		// Only the status matters; an answer body is read only so far.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	// A request that is safe to send again is sent again when its answer
+	// body breaks off: for a keyed create or start, that body holds the
+	// only handle on what the request made.
+	resend := isIdempotent(method) || key != ""
+	for attempt := 1; ; attempt++ {
+		resp, err := p.sendRetrying(ctx, method, apiPath, body, contentType, key)
+		if err != nil {
+			return err
+		}
+		// Only a 2xx is a success: a 3xx that was not followed is not one.
+		if resp.StatusCode >= 300 {
+			err := platinumErrorFrom(resp)
+			_ = resp.Body.Close()
+			return err
+		}
+		if out == nil {
+			// Only the status matters; an answer body is read only so far.
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			return nil
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, platinumMaxAnswer+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			if resend && attempt < platinumAttempts && ctx.Err() == nil && isRetryableNetError(err) {
+				sleepCtx(ctx, backoff(p.retryBackoff, platinumMaxBackoff, attempt))
+				continue
+			}
+			return fmt.Errorf("platinum: read %s answer: %w", method, err)
+		}
+		if len(raw) > platinumMaxAnswer {
+			return fmt.Errorf("platinum: %s answer exceeds %d bytes", method, platinumMaxAnswer)
+		}
+		// A complete answer that does not decode will not decode when
+		// sent again.
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("platinum: decode %s answer: %w", method, err)
+		}
 		return nil
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
-		return fmt.Errorf("platinum: decode %s answer: %w", method, err)
-	}
-	return nil
 }
 
 // sendRetrying sends a request, and sends it again after a network error,
 // 429 or 5xx when that is safe: GET, PUT and DELETE are idempotent,
 // creating a directory that exists is not an error, and a POST with an
-// Idempotency-Key is answered with the result of the first one.
+// Idempotency-Key is answered with the result of the first one. A
+// Retry-After longer than the backoff is waited out; when it does not fit
+// in the request's deadline, the answer is returned to the caller.
 func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, body, contentType, key string) (*http.Response, error) {
 	retry := isIdempotent(method) || key != "" || (method == http.MethodPost && strings.Contains(apiPath, "/files/mkdir?"))
 	for attempt := 1; ; attempt++ {
@@ -829,17 +917,30 @@ func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, bo
 		if !retry || attempt >= platinumAttempts || ctx.Err() != nil {
 			return resp, err
 		}
+		delay := backoff(p.retryBackoff, platinumMaxBackoff, attempt)
 		if err == nil {
 			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
 				return resp, nil
 			}
+			delay = max(delay, platinumRetryAfter(resp))
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay {
+				return resp, nil
+			}
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			_ = resp.Body.Close()
-		} else if !isRetryableNetError(err) {
+		} else if errors.Is(err, errPlatinumRedirect) || !isRetryableNetError(err) {
 			return nil, err
 		}
-		sleepCtx(ctx, backoff(p.retryBackoff, platinumMaxBackoff, attempt))
+		sleepCtx(ctx, delay)
 	}
+}
+
+// platinumRetryAfter reads a Retry-After given in seconds.
+func platinumRetryAfter(resp *http.Response) time.Duration {
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return 0
 }
 
 // send makes one authenticated request; the caller closes the body.
@@ -872,9 +973,7 @@ func (p *PlatinumProvider) sandboxPath(sandboxID string) string {
 func platinumErrorFrom(resp *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	apiErr := &platinumAPIError{Status: resp.StatusCode}
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-		apiErr.RetryAfter = time.Duration(s) * time.Second
-	}
+	apiErr.RetryAfter = platinumRetryAfter(resp)
 	var body map[string]any
 	if json.Unmarshal(raw, &body) == nil {
 		apiErr.Code, _ = body["code"].(string)
