@@ -250,6 +250,8 @@ func TestEmailParser_EmlReadsFilesWithUnusualDisposition(t *testing.T) {
 		{"no disposition", []string{`Content-Type: application/octet-stream; name="report.md"`}},
 		{"unquoted name with a space", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename=my report.md`}},
 		{"raw UTF-8 name", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename=отчёт.md; size=12`}},
+		{"unquoted name with quotes in it", []string{`Content-Type: text/plain`, `Content-Disposition: attachment; filename=Quarterly "Sales" notes.txt`}},
+		{"no disposition, unquoted name with a space", []string{`Content-Type: application/octet-stream; name=my report.md`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lines := []string{
