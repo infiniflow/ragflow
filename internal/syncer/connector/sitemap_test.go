@@ -663,6 +663,15 @@ func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
 		"mismatched child end tag":     `<urlset` + ns + `><url><loc>https://example.com/a</lastmod></url></urlset>`,
 		"truncated document":           `<urlset` + ns + `><url><loc>https://example.com/a</loc></url>`,
 		"unknown entity in a location": `<urlset` + ns + `><url><loc>https://example.com/a&nbsp;b</loc></url></urlset>`,
+		// Decode stops after the first root element, so these were accepted as an
+		// empty snapshot when only the root was checked.
+		"second root after an empty urlset":   `<urlset` + ns + `/><urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`,
+		"stray end tag after an empty urlset": `<urlset` + ns + `/></sitemapindex>`,
+		"text after an empty urlset":          `<urlset` + ns + `/>garbage`,
+		"unknown wrapper around urls":         `<urlset` + ns + `><group><url><loc>https://example.com/a</loc></url></group></urlset>`,
+		"unknown wrapper in a sitemapindex":   `<sitemapindex` + ns + `><group><sitemap><loc>https://example.com/child.xml</loc></sitemap></group></sitemapindex>`,
+		"url nested in a url":                 `<urlset` + ns + `><url><loc>https://example.com/a</loc><url><loc>https://example.com/b</loc></url></url></urlset>`,
+		"sitemap nested in a sitemap":         `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><sitemap><loc>https://example.com/b.xml</loc></sitemap></sitemap></sitemapindex>`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -682,6 +691,25 @@ func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
 		entries, err := connector.listEntries(t.Context(), false)
 		if err != nil || len(entries) == 0 {
 			t.Fatalf("listEntries(complete=false) = %v, %v, want the entries it could read", entries, err)
+		}
+	})
+
+	t.Run("well-formed documents with extension elements and trailing whitespace are accepted", func(t *testing.T) {
+		body := "<?xml version=\"1.0\"?>\n<!-- generated -->\n<urlset" + ns + ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">` +
+			`<url><loc>https://example.com/a</loc><image:image><image:loc>https://example.com/a.png</image:loc></image:image></url></urlset>` +
+			"\n<!-- end -->\n"
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", body}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 1 {
+			t.Fatalf("prune snapshot = %v, want the one page", got)
+		}
+	})
+
+	t.Run("valid empty urlset is an empty snapshot", func(t *testing.T) {
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("prune snapshot of an empty urlset = %v, want none", got)
 		}
 	})
 
@@ -1013,6 +1041,78 @@ func TestSitemapConnectorURLExcludeFilterPDFLinks(t *testing.T) {
 			}
 			if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, expectedSitemapSourceIDs(want...)) {
 				t.Fatalf("prune IDs = %v, want IDs of %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSitemapConnectorValidateRejectsUnreadableEmptyListing verifies that
+// Validate accepts a sitemap that really lists no pages (so prune can clear the
+// source) but not one that only looks empty because part of it could not be
+// read. Sync completes an empty listing and advances its window, so pages that
+// did not change while a child sitemap was down would never be indexed after it
+// recovers.
+func TestSitemapConnectorValidateRejectsUnreadableEmptyListing(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	const readable = `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`
+	cases := []struct {
+		name    string
+		fixture sitemapFixture
+		wantErr bool
+	}{
+		{
+			name:    "valid empty urlset",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}},
+		},
+		{
+			name:    "valid empty sitemapindex",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<sitemapindex` + ns + `></sitemapindex>`}},
+		},
+		{
+			name: "index whose only child fails to fetch",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "index whose only child has an invalid URL",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>ftp://example.com/child.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "index whose only entry has no location",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc> </loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "malformed body that the lenient parser reads as empty",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "one child fails but another lists pages",
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml",
+					`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap><sitemap><loc>https://example.com/ok.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml": {"application/xml", readable},
+			},
+		},
+		{
+			name:    "malformed body that still lists pages",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></sitemapindex>`}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, map[string]any{}, tc.fixture)
+			err := connector.Validate(t.Context())
+			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "could not be read")) {
+				t.Fatalf("Validate error = %v, want the unreadable-listing error", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate = %v, want nil", err)
 			}
 		})
 	}
