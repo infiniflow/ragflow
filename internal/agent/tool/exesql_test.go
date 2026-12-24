@@ -64,6 +64,14 @@ func sqlmockDialer(t *testing.T) (exesqlDialer, sqlmock.Sqlmock, func()) {
 	return d, mock, func() { _ = db.Close() }
 }
 
+func rejectingExeSQLTool(t *testing.T, conn exesqlConnParams) *ExeSQLTool {
+	t.Helper()
+	return NewExeSQLTool(conn).WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+		t.Fatal("dialer called for rejected SQL")
+		return nil, nil
+	})
+}
+
 func TestExeSQL_NoCredentials(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -113,11 +121,7 @@ func TestExeSQL_RejectsNonSelect(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			e := NewExeSQLTool(testConn()).
-				WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
-					t.Fatal("dialer called for rejected SQL")
-					return nil, nil
-				})
+			e := rejectingExeSQLTool(t, testConn())
 			_, err := e.InvokableRun(ctx,
 				`{"sql":`+jsonString(c.sql)+`}`)
 			if !errors.Is(err, ErrExeSQLNotSelect) {
@@ -332,11 +336,7 @@ func TestExeSQL_RejectsWriteAfterBacktickEndingWithBackslash(t *testing.T) {
 				t.Parallel()
 				conn := testConn()
 				conn.DBType = dbType
-				e := NewExeSQLTool(conn).
-					WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
-						t.Fatal("dialer called for rejected SQL")
-						return nil, nil
-					})
+				e := rejectingExeSQLTool(t, conn)
 				_, err := e.InvokableRun(ctx, `{"sql":`+jsonString(tc.sql)+`}`)
 				if !errors.Is(err, ErrExeSQLNotSelect) {
 					t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
