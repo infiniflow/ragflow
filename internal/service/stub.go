@@ -553,3 +553,7 @@ func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, 
 func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
+
+func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
+	return nil
+}
