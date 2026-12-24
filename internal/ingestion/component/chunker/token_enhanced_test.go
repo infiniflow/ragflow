@@ -607,35 +607,50 @@ func TestTokenChunkerSplitTableRoutesDOCXRowIndexFigures(t *testing.T) {
 			[]string{"r4", strings.Repeat("delta ", 12)},
 		),
 	}
-	// Grid row 3 is data row 2 ("r3").
-	figSrc := schema.ChunkDoc{
-		DocType: "image",
-		Image:   "img-bytes",
-		Extra:   map[string]json.RawMessage{"row_index": json.RawMessage("3")},
+	// Producers (docx_ir / html_parser) emit 1-based grid row_index:
+	// 1 = header, 2 = r1 (data 0), 3 = r2 (data 1), 4 = r3 (data 2), 5 = r4 (data 3).
+	cases := []struct {
+		name       string
+		rowIndex   string
+		wantMarker string
+	}{
+		{name: "header row lands on first part", rowIndex: "1", wantMarker: "<td>r1</td>"},
+		{name: "first data row", rowIndex: "2", wantMarker: "<td>r1</td>"},
+		{name: "middle data row", rowIndex: "4", wantMarker: "<td>r3</td>"},
+		{name: "last data row", rowIndex: "5", wantMarker: "<td>r4</td>"},
 	}
-	unit := schema.ChunkDoc{
-		DocType:   "table",
-		TableData: td,
-		Figures:   []schema.ChunkFigure{{Source: &figSrc, Index: 1}},
-	}
-	parts := splitTokenTable(unit, 25, "doc-1")
-	if len(parts) < 2 {
-		t.Fatalf("expected split into >=2 parts, got %d", len(parts))
-	}
-	figPart := -1
-	for i, part := range parts {
-		if len(part.Figures) > 0 {
-			if figPart != -1 {
-				t.Fatalf("figure duplicated across parts %d and %d", figPart, i)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			figSrc := schema.ChunkDoc{
+				DocType: "image",
+				Image:   "img-bytes",
+				Extra:   map[string]json.RawMessage{"row_index": json.RawMessage(tc.rowIndex)},
 			}
-			figPart = i
-		}
-	}
-	if figPart < 0 {
-		t.Fatal("figure dropped during table split")
-	}
-	if !strings.Contains(parts[figPart].Text, "<td>r3</td>") {
-		t.Fatalf("row_index=3 figure routed to part %d (%q), want part carrying r3", figPart, parts[figPart].Text)
+			unit := schema.ChunkDoc{
+				DocType:   "table",
+				TableData: td,
+				Figures:   []schema.ChunkFigure{{Source: &figSrc, Index: 1}},
+			}
+			parts := splitTokenTable(unit, 25, "doc-1")
+			if len(parts) < 3 {
+				t.Fatalf("expected split into >=3 parts, got %d", len(parts))
+			}
+			figPart := -1
+			for i, part := range parts {
+				if len(part.Figures) > 0 {
+					if figPart != -1 {
+						t.Fatalf("figure duplicated across parts %d and %d", figPart, i)
+					}
+					figPart = i
+				}
+			}
+			if figPart < 0 {
+				t.Fatal("figure dropped during table split")
+			}
+			if !strings.Contains(parts[figPart].Text, tc.wantMarker) {
+				t.Fatalf("row_index=%s figure routed to part %d (%q), want part carrying %s", tc.rowIndex, figPart, parts[figPart].Text, tc.wantMarker)
+			}
+		})
 	}
 }
 
@@ -1029,19 +1044,22 @@ func TestTokenChunkerNamedSheetTableUsesSpreadsheetPositionSlicing(t *testing.T)
 		{"<td>r2</td>", positions[2]},
 		{"<td>r3</td>", positions[3]},
 	}
-	seenRows := 0
+	seen := make(map[string]bool, len(rowLabels))
 	for i, ck := range chunks {
 		txt, _ := ck["text"].(string)
 		var dataTuples [][]float64
 		for _, rl := range rowLabels {
 			if strings.Contains(txt, rl.marker) {
+				if seen[rl.marker] {
+					t.Fatalf("chunk[%d] duplicated data row %s", i, rl.marker)
+				}
+				seen[rl.marker] = true
 				dataTuples = append(dataTuples, rl.tuple)
 			}
 		}
 		if len(dataTuples) == 0 {
 			t.Fatalf("chunk[%d] contains no expected data rows: %q", i, txt)
 		}
-		seenRows += len(dataTuples)
 		// Preview order places the first data row first, followed by the
 		// replicated header row, then any remaining data rows in this part.
 		want := append([][]float64{dataTuples[0], positions[0]}, dataTuples[1:]...)
@@ -1049,8 +1067,10 @@ func TestTokenChunkerNamedSheetTableUsesSpreadsheetPositionSlicing(t *testing.T)
 			t.Fatalf("chunk[%d] positions = %v, want %v", i, got, want)
 		}
 	}
-	if seenRows != len(rowLabels) {
-		t.Fatalf("seen %d data rows across split parts, want %d", seenRows, len(rowLabels))
+	for _, rl := range rowLabels {
+		if !seen[rl.marker] {
+			t.Fatalf("data row %s missing from split parts", rl.marker)
+		}
 	}
 }
 

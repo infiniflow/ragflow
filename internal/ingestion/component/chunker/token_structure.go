@@ -208,8 +208,9 @@ func tableDataPartWeight(part entity.TableData, headerRows int, dataRange [2]int
 	return max(1, dataRange[1]-dataRange[0])
 }
 
-// assignSplitTableFigures routes figures by 0-based row_index, falling back to
-// part 0 when row_index is absent.
+// assignSplitTableFigures routes figures by 1-based row_index (matching DOCX
+// and HTML/EPUB producers), falling back to part 0 when row_index is absent
+// or lies in the header block.
 func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkDoc, headerRows int, ranges [][2]int) {
 	if len(figures) == 0 || len(parts) == 0 {
 		return
@@ -217,8 +218,8 @@ func assignSplitTableFigures(figures []schema.ChunkFigure, parts []schema.ChunkD
 	for _, fig := range figures {
 		targetIdx := 0
 		if fig.Source != nil {
-			if row := nonNegativeIndex(fig.Source.Extra["row_index"]); row != nil {
-				dataRow := *row - headerRows
+			if row := nonNegativeIndex(fig.Source.Extra["row_index"]); row != nil && *row > 0 {
+				dataRow := *row - 1 - headerRows
 				for i, r := range ranges {
 					if dataRow >= r[0] && dataRow < r[1] {
 						targetIdx = i
