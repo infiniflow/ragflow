@@ -286,4 +286,7 @@ func TestFirstParagraphKeepsValidUTF8AtTheByteLimit(t *testing.T) {
 	if got := firstParagraph(strings.Repeat("\x80", 301)); got != "" {
 		t.Fatalf("malformed UTF-8 paragraph = %q, want empty", got)
 	}
+	if got := firstParagraph("a" + strings.Repeat("\x80", 300)); got != "a" {
+		t.Fatalf("malformed UTF-8 paragraph = %q, want the valid prefix \"a\"", got)
+	}
 }

@@ -265,9 +265,16 @@ func firstParagraph(md string) string {
 			continue
 		}
 		if len(s) > 300 {
-			end := 300
-			for end > 0 && !utf8.RuneStart(s[end]) {
-				end--
+			end := 0
+			for end < 300 {
+				r, size := utf8.DecodeRuneInString(s[end:])
+				if r == utf8.RuneError && size == 1 {
+					break
+				}
+				if end+size > 300 {
+					break
+				}
+				end += size
 			}
 			return s[:end]
 		}
