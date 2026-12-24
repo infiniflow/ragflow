@@ -1410,16 +1410,21 @@ func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing
 	}
 	reloadItems2 := reloadForm2["items"].([]any)
 	if len(reloadItems2) != 4 {
-		t.Fatalf("second reload items = %v, want A2,B,Other2,C", reloadItems2)
+		t.Fatalf("second reload items = %v, want A2,B,C,Other2", reloadItems2)
 	}
 	handles2 := map[string]string{}
+	order2 := make([]string, 0, len(reloadItems2))
 	for _, raw := range reloadItems2 {
 		item := raw.(map[string]any)
 		name := item["name"].(string)
+		order2 = append(order2, name)
 		handles2[name] = item["uuid"].(string)
 		if name == "B" && (item["description"] != "added" || !reflect.DeepEqual(item["examples"], []any{map[string]any{"value": "b"}})) {
 			t.Fatalf("second reload B metadata lost: %v", item)
 		}
+	}
+	if !reflect.DeepEqual(order2, []string{"A2", "B", "C", "Other2"}) {
+		t.Fatalf("second reload item order = %v, want A2,B,C,Other2", order2)
 	}
 	reloadRoutes2 := categorizeEdgeRoutes(reloaded2, "cat")
 	if !reflect.DeepEqual(reloadRoutes2[handles2["A2"]], []string{"a"}) ||

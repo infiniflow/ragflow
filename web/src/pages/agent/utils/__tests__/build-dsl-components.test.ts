@@ -218,6 +218,25 @@ describe('buildDslComponentsByGraph Categorize inferred metadata', () => {
       defaultUuid: 'u-other',
     });
   });
+
+  it('ignores malformed marker fields without throwing', () => {
+    const params = buildCategorizeParams({
+      items: [
+        { name: 'A', uuid: 'u-a', examples: [] },
+        { name: 'B', uuid: 'u-b', examples: [] },
+      ],
+      categories: ['A', 'B'],
+      default_category: 'A',
+      __normalize_meta: {
+        categoriesInferred: true,
+        fallbackUuids: 'not-an-array',
+        defaultUuid: 42,
+      },
+    });
+
+    expect(params.categories).toEqual(['A', 'B']);
+    expect(params.default_category).toEqual('A');
+  });
 });
 
 describe('buildDslComponentsByGraph Begin webhook params', () => {

@@ -113,13 +113,15 @@ function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
     const items = params.items || [];
     const meta = params.__normalize_meta;
     if (meta) {
-      if (meta.categoriesInferred) {
-        const fallback = new Set(meta.fallbackUuids ?? []);
+      if (meta.categoriesInferred === true) {
+        const fallback = new Set(
+          Array.isArray(meta.fallbackUuids) ? meta.fallbackUuids : [],
+        );
         params.categories = items
           .filter((item) => !fallback.has(item.uuid))
           .map((item) => item.name);
       }
-      if (meta.defaultUuid) {
+      if (typeof meta.defaultUuid === 'string' && meta.defaultUuid) {
         const defaultItem = items.find(
           (item) => item.uuid === meta.defaultUuid,
         );
