@@ -1554,6 +1554,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dateRange: 'Date range:',
       backendServiceApi: 'API server',
       createNewKey: 'Create new key',
+      createdTokenTip: 'Copy the new API key now. It will not be shown again.',
       created: 'Created',
       action: 'Action',
       embedModalTitle: 'Embed into webpage',
