@@ -515,6 +515,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		inputs["lang"] = lang
 	}
 	lang, _ := getString(inputs, "lang")
+	kbID := globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 
 	// 2. Resolve the file family from the inputs. When the family
 	//    is known, dispatchParse returns a typed parser payload.
@@ -541,7 +542,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if raw, hit := chunkcache.Get(ctx, cacheStore, cacheKey); hit {
 				bucket, _ := getString(inputs, "bucket")
 				path, _ := getString(inputs, "path")
-				if cachedOut, warnings, ok := decodeParserCachePayload([]byte(raw), filename, lang, docID, bucket, path); ok {
+				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, []byte(raw), filename, lang, docID, bucket, path, kbID); ok {
 					chunkcache.Record(ctx, cacheStore, cacheKey)
 					reportParserWarnings(ctx, warnings)
 					globals.PublishGlobals(ctx, cachedOut)
@@ -700,8 +701,10 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// not by this component, so we return the work result directly.
 	parseSucceeded = true
 	if cacheStore != nil && cacheKey != "" {
-		if payload, err := encodeParserCachePayload(out, dispatched.Warnings); err == nil {
-			chunkcache.Set(ctx, cacheStore, cacheKey, string(payload))
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if payload, err := encodeParserCachePayload(cacheCtx, inputs, fileTypeExt, out, dispatched.Warnings); err == nil {
+			chunkcache.Set(cacheCtx, cacheStore, cacheKey, string(payload))
 		} else {
 			common.Warn("parser: encode cache payload failed", zap.Error(err))
 		}

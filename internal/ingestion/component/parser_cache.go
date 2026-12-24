@@ -19,18 +19,26 @@ package component
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
 
-const parserCacheSchemaVersion = "parser-output-v1"
+const (
+	parserCacheSchemaVersion = "parser-output-v2"
+	parserCacheImagePrefix   = "parser-cache-images/"
+	parserCacheImageMarker   = "_parser_cache_image"
+)
 
 type parserCacheVisionConfig struct {
 	DOCXImageContextSize int    `json:"docx_image_context_size"`
@@ -45,6 +53,7 @@ type parserCacheConfig struct {
 	RequestedType string                        `json:"requested_type"`
 	FileType      string                        `json:"file_type"`
 	TenantID      string                        `json:"tenant_id"`
+	KBID          string                        `json:"kb_id"`
 	Lang          string                        `json:"lang"`
 	InlineImages  bool                          `json:"inline_images"`
 	Setups        map[string]schema.ParserSetup `json:"setups"`
@@ -52,13 +61,21 @@ type parserCacheConfig struct {
 	Vision        parserCacheVisionConfig       `json:"vision"`
 }
 
+type parserCacheImage struct {
+	Key    string `json:"key"`
+	Format string `json:"format"`
+	MIME   string `json:"mime"`
+	Size   int64  `json:"size,omitempty"`
+}
+
 type parserCachePayload struct {
-	Version  int              `json:"version"`
-	FileType string           `json:"file_type"`
-	JSON     []map[string]any `json:"json"`
-	File     map[string]any   `json:"file,omitempty"`
-	HasFile  bool             `json:"has_file,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	Version  int                         `json:"version"`
+	FileType string                      `json:"file_type"`
+	JSON     []map[string]any            `json:"json"`
+	File     map[string]any              `json:"file,omitempty"`
+	HasFile  bool                        `json:"has_file,omitempty"`
+	Warnings []string                    `json:"warnings,omitempty"`
+	Images   map[string]parserCacheImage `json:"images,omitempty"`
 }
 
 func (c *ParserComponent) parserCacheStore() chunkcache.Store {
@@ -88,12 +105,14 @@ func parserCacheKey(
 		return ""
 	}
 	tenantID, _ := getString(inputs, "tenant_id")
+	kbID := globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 	configPayload, err := json.Marshal(parserCacheConfig{
 		Version:       parserCacheSchemaVersion,
 		Filename:      filename,
 		RequestedType: string(requestedType),
 		FileType:      string(fileType),
 		TenantID:      tenantID,
+		KBID:          kbID,
 		Lang:          lang,
 		InlineImages:  parser.InlineImagesEnabled(ctx),
 		Setups:        c.setups,
@@ -130,19 +149,163 @@ func parserOutputItems(out map[string]any) []parser.DocItem {
 	}
 }
 
-func encodeParserCachePayload(out map[string]any, warnings []string) ([]byte, error) {
-	fileType, _ := out["file_type"].(string)
+func encodeParserCachePayload(ctx context.Context, inputs map[string]any, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
+	fileTypeStr, _ := out["file_type"].(string)
+	if fileTypeStr == "" {
+		fileTypeStr = string(fileType)
+	}
 	payload := parserCachePayload{
-		Version:  1,
-		FileType: fileType,
-		JSON:     parser.ItemsToMaps(parserOutputItems(out)),
+		Version:  2,
+		FileType: fileTypeStr,
 		Warnings: append([]string(nil), warnings...),
 	}
 	if file, ok := out["file"].(map[string]any); ok && file != nil {
 		payload.File = file
 		payload.HasFile = true
 	}
+	kbID := globals.GlobalOrInput(ctx, inputs, "kb_id", "")
+	items := parser.ItemsToMaps(parserOutputItems(out))
+	encodedItems := make([]map[string]any, 0, len(items))
+	for _, source := range items {
+		if source == nil {
+			continue
+		}
+		item := copyStringAnyMap(source)
+		ref := entity.MediaRefFromAny(item["media_ref"])
+		imagePayload, _ := item["image"].(string)
+		if mediaRefPresent(item["media_ref"]) && ref == nil {
+			return nil, fmt.Errorf("parser cache: malformed media_ref")
+		}
+		if ref != nil || imagePayload != "" {
+			var (
+				data                 []byte
+				format, mime, digest string
+				size                 int64
+			)
+			if ref != nil {
+				resolved, _, err := ResolveMediaRef(ctx, item)
+				if err != nil {
+					return nil, fmt.Errorf("parser cache: resolve media_ref: %w", err)
+				}
+				data = resolved
+				format = ref.Format
+				mime = ref.MIME
+				digest = ref.SHA256
+				size = ref.Size
+			} else {
+				decoded, detectedMIME, err := decodeParserCacheImage(imagePayload)
+				if err != nil {
+					return nil, fmt.Errorf("parser cache: decode inline image: %w", err)
+				}
+				data = decoded
+				mime = detectedMIME
+				format = fileTypeStr
+				digest = parserCacheImageDigest(data)
+			}
+			if len(data) == 0 {
+				return nil, fmt.Errorf("parser cache: empty image bytes")
+			}
+			if actual := parserCacheImageDigest(data); actual != digest {
+				digest = actual
+			}
+			if format == "" {
+				format = fileTypeStr
+			}
+			if format == "" {
+				format = "parser"
+			}
+			if mime == "" {
+				mime = media.DetectImageMIME(data)
+			}
+			if mime == "" {
+				mime = "application/octet-stream"
+			}
+			if size <= 0 {
+				size = int64(len(data))
+			}
+			if kbID == "" {
+				return nil, fmt.Errorf("parser cache: kb_id is required to persist images")
+			}
+			store := resolveStorage()
+			if store == nil {
+				return nil, fmt.Errorf("parser cache: storage backend is unavailable")
+			}
+			key := parserCacheImagePrefix + digest
+			if !store.ObjExist(ctx, kbID, key) {
+				if err := store.Put(ctx, kbID, key, data); err != nil {
+					return nil, fmt.Errorf("parser cache: persist image %s: %w", digest[:min(12, len(digest))], err)
+				}
+			}
+			if payload.Images == nil {
+				payload.Images = map[string]parserCacheImage{}
+			}
+			payload.Images[digest] = parserCacheImage{Key: key, Format: format, MIME: mime, Size: size}
+			delete(item, "image")
+			delete(item, "media_ref")
+			item[parserCacheImageMarker] = digest
+		}
+		encodedItems = append(encodedItems, item)
+	}
+	payload.JSON = encodedItems
 	return json.Marshal(payload)
+}
+
+func parserCacheImageDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func copyStringAnyMap(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	out := make(map[string]any, len(input))
+	for key, value := range input {
+		out[key] = value
+	}
+	return out
+}
+
+func decodeParserCacheImage(payload string) ([]byte, string, error) {
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		return nil, "", fmt.Errorf("empty image payload")
+	}
+	mime := ""
+	encoded := payload
+	if strings.HasPrefix(strings.ToLower(payload), "data:") {
+		header, rest, ok := strings.Cut(payload, ",")
+		if !ok {
+			return nil, "", fmt.Errorf("malformed data URI image")
+		}
+		lowerHeader := strings.ToLower(header)
+		idx := strings.Index(lowerHeader, ";base64")
+		if idx < 0 {
+			return nil, "", fmt.Errorf("unsupported image data URI encoding")
+		}
+		mime = strings.TrimSpace(header[len("data:"):idx])
+		encoded = rest
+	} else if idx := strings.Index(payload, ";base64,"); idx >= 0 {
+		encoded = payload[idx+len(";base64,"):]
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		raw, rawErr := base64.RawStdEncoding.DecodeString(strings.TrimSpace(encoded))
+		if rawErr != nil {
+			return nil, "", fmt.Errorf("decode image payload: %w", err)
+		}
+		data = raw
+	}
+	if len(data) == 0 {
+		return nil, "", fmt.Errorf("empty decoded image payload")
+	}
+	if mime == "" {
+		mime = media.DetectImageMIME(data)
+	}
+	if mime == "" {
+		mime = "application/octet-stream"
+	}
+	return data, mime, nil
 }
 
 func parserItemsFromCache(maps []map[string]any) []parser.DocItem {
@@ -174,20 +337,62 @@ func parserItemsFromCache(maps []map[string]any) []parser.DocItem {
 }
 
 func decodeParserCachePayload(
+	ctx context.Context,
 	raw []byte,
-	filename, lang, docID, bucket, path string,
+	filename, lang, docID, bucket, path, kbID string,
 ) (map[string]any, []string, bool) {
 	var payload parserCachePayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, false
 	}
-	if payload.Version != 1 || payload.FileType == "" || payload.JSON == nil {
+	if payload.Version != 2 || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
+	}
+	items := make([]map[string]any, 0, len(payload.JSON))
+	for _, source := range payload.JSON {
+		if source == nil {
+			continue
+		}
+		item := copyStringAnyMap(source)
+		if digest, ok := item[parserCacheImageMarker].(string); ok {
+			if digest == "" || kbID == "" {
+				return nil, nil, false
+			}
+			image, exists := payload.Images[digest]
+			if !exists {
+				return nil, nil, false
+			}
+			store := resolveStorage()
+			if store == nil {
+				return nil, nil, false
+			}
+			data, err := store.Get(ctx, kbID, image.Key)
+			if err != nil {
+				return nil, nil, false
+			}
+			if parserCacheImageDigest(data) != digest {
+				return nil, nil, false
+			}
+			if image.Size > 0 && int64(len(data)) != image.Size {
+				return nil, nil, false
+			}
+			mime := image.MIME
+			if mime == "" {
+				mime = media.DetectImageMIME(data)
+			}
+			if mime == "" {
+				mime = "application/octet-stream"
+			}
+			delete(item, parserCacheImageMarker)
+			delete(item, "media_ref")
+			item["image"] = encodeMediaDataURI(mime, data)
+		}
+		items = append(items, item)
 	}
 	out := map[string]any{
 		"name":      filename,
 		"file_type": payload.FileType,
-		"json":      parserItemsFromCache(payload.JSON),
+		"json":      parserItemsFromCache(items),
 	}
 	if lang != "" {
 		out["lang"] = lang
