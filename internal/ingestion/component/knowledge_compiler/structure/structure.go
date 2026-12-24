@@ -115,6 +115,9 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		// env override below stays the global knob for the other variants.
 		ChunksPerBatch: param.ChunksPerBatch,
 	}
+	if temperature, ok := common.Get(common.GetMap(parserConfig, "options"), "temperature").(float64); ok {
+		cfg.Temperature = &temperature
+	}
 
 	nodePrompt, edgePromptTmpl := HypergraphPrompts(parserConfig, param.Language)
 	gateMode := EvidenceGateMode(parserConfig)

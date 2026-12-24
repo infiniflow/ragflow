@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -39,17 +40,6 @@ var memoryStatusRows = []struct {
 	{memoryObservationType, "observations"},
 }
 
-// memoryStatusUnsettled lists the consolidation states that mean the row set is
-// still moving. "exhausted" is included on purpose: a retired memory is finished
-// with its schedule, not with its rows, and a caller waiting for a stable row
-// set must not treat it as done.
-var memoryStatusUnsettled = map[entity.MemoryConsolidationStatus]bool{
-	entity.MemoryConsolidationPending:   true,
-	entity.MemoryConsolidationRunning:   true,
-	entity.MemoryConsolidationWaiting:   true,
-	entity.MemoryConsolidationExhausted: true,
-}
-
 // GetMemoryStatus reports whether a memory has finished ingesting.
 //
 // It exists because settling a memory used to require fetching the whole memory
@@ -65,40 +55,52 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 		return nil, err
 	}
 	rows := make(map[string]interface{}, len(memoryStatusRows))
+	hasOutput := false
 	for _, family := range memoryStatusRows {
 		count, err := s.countMemoryRowsByType(ctx, memory, family.messageType)
 		if err != nil {
 			return nil, err
 		}
 		rows[family.label] = count
-	}
-	tasks := s.memoryTaskProgress(ctx, memory)
-	consolidation := s.consolidationView(ctx, memory)
-	state := entity.MemoryConsolidationStatus(memoryStringParam(consolidation["status"]))
-	outstanding := int64(0)
-	if value, ok := tasks["outstanding"].(int64); ok {
-		outstanding = value
-	}
-	// A memory that was just created has no task row yet and no rows: counting
-	// only the counters calls that settled while the write is still on its way
-	// in. Something has to have been observed — a row of any family, or an
-	// outstanding task — before "nothing left to do" means done.
-	hasRows := false
-	for _, count := range rows {
-		if value, ok := count.(int64); ok && value > 0 {
-			hasRows = true
-			break
+		// Transcript chunks can survive a failed raw write.
+		if family.messageType != memoryTranscriptMessageType && count > 0 {
+			hasOutput = true
 		}
 	}
-	started := hasRows || outstanding > 0
-	settled := started && outstanding == 0 && !memoryStatusUnsettled[state]
+	tasks := dao.NewMemoryTaskDAO()
+	outstanding, err := tasks.CountOutstanding(ctx, s.db, memory.ID)
+	if err != nil {
+		return nil, err
+	}
+	consolidation, err := s.readConsolidation(ctx, memory)
+	if err != nil {
+		return nil, err
+	}
+	settled := outstanding == 0 && consolidation["status"] == string(entity.MemoryConsolidationIdle)
+	if settled && !hasOutput {
+		settled, err = s.hasCompletedMemorySource(ctx, memory, tasks)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return map[string]interface{}{
 		"memory_id":     memory.ID,
 		"rows":          rows,
-		"tasks":         tasks,
+		"tasks":         map[string]any{"outstanding": outstanding},
 		"consolidation": consolidation,
 		"settled":       settled,
 	}, nil
+}
+
+// hasCompletedMemorySource reports whether any extraction task completed for
+// this memory, so a memory whose completed sources were all forgotten or
+// disabled still settles instead of staying settled=false forever.
+func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
+	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, 0, 1)
+	if err != nil {
+		return false, err
+	}
+	return len(sources) > 0, nil
 }
 
 // countMemoryRowsByType counts the live rows of one message type.
@@ -117,12 +119,16 @@ func (s *MemoryService) countMemoryRowsByType(ctx context.Context, memory *entit
 			"memory_id":    []string{memory.ID},
 			"message_type": []string{messageType},
 			"status":       1,
+			"must_not":     []any{map[string]any{"exists": "forget_at"}},
 		},
 		MatchExprs: []interface{}{},
 	}
 	result, err := s.docEngine.Search(ctx, request)
 	if err != nil {
 		return 0, err
+	}
+	if result == nil {
+		return 0, errors.New("memory: missing row count")
 	}
 	return result.Total, nil
 }

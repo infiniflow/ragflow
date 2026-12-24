@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/ingestion/task"
 	_ "ragflow/internal/ingestion/wire"
+	"ragflow/internal/server/config"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nav"
 	"ragflow/internal/service/nlp"
@@ -66,10 +67,16 @@ func InitializeAgentTokenizer() (func(), error) {
 }
 
 // NewAgentServices installs the production canvas, tool and model dependencies.
-func NewAgentServices() *AgentServices {
+func NewAgentServices(memoryCfg config.MemoryConfig) *AgentServices {
 	services := &AgentServices{
-		MetadataService:  service.NewMetadataService(),
-		MemoryService:    service.NewMemoryService(dao.DB, engine.Get(), service.WithMemoryKvrocks(kvrocks.Get()), service.WithMemoryMQEngine(engine.GetMessageQueueEngine())),
+		MetadataService: service.NewMetadataService(),
+		MemoryService: service.NewMemoryService(
+			dao.DB,
+			engine.Get(),
+			service.WithMemoryKvrocks(kvrocks.Get()),
+			service.WithMemoryMQEngine(engine.GetMessageQueueEngine()),
+			service.WithMemoryConfig(memoryCfg),
+		),
 		ModelFactory:     service.NewModelFactory(),
 		ModelCallService: service.NewModelCallService(),
 	}
