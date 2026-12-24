@@ -84,7 +84,7 @@ func dedicatedDocumentParserID(filetype utility.FileType, filename string) strin
 // declaration is the one the web parser-gap validation reads
 // (transformParserConfigSetups), so both sides judge files by one contract.
 func parserParamsDeclaresFamily(params map[string]any, family string) bool {
-	_, declared := schema.FlattenLegacyParserSetups(params)[family]
+	_, declared := schema.NormalizeParserSetups(params)[family]
 	return declared
 }
 

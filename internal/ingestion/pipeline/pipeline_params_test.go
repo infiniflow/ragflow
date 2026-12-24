@@ -34,6 +34,35 @@ func buildTestParserConfig(t *testing.T, dsl []byte, overrides map[string]any) e
 	return config
 }
 
+func TestBuildParserConfigStripsSpreadsheetParserOptions(t *testing.T) {
+	dsl := []byte(`{"components":{"Parser:p":{"obj":{"component_name":"Parser","params":{
+		"pdf":{"parse_method":"TCADP Parser","table_result_type":"1"},
+		"spreadsheet":{"parse_method":"DeepDOC","column_mode":"manual"}
+	}}}}}`)
+	sheet := map[string]any{
+		"parse_method": "TCADP Parser", "tcadp_api_key": "unused", "tcadp_apiserver": "unused",
+		"table_result_type": "1", "markdown_image_response_type": "1", "column_mode": "auto",
+	}
+	for _, tc := range []struct {
+		raw  map[string]any
+		mode string
+	}{
+		{nil, "manual"},
+		{map[string]any{"Parser:p": map[string]any{"setups": map[string]any{"spreadsheet": sheet}}}, "auto"},
+	} {
+		params := buildTestParserConfig(t, dsl, tc.raw)["Parser:p"].(map[string]any)
+		if !reflect.DeepEqual(params["spreadsheet"], map[string]any{"column_mode": tc.mode}) {
+			t.Errorf("unexpected spreadsheet setup: %v", params["spreadsheet"])
+		}
+		if !reflect.DeepEqual(params["pdf"], map[string]any{"parse_method": "TCADP Parser", "table_result_type": "1"}) {
+			t.Errorf("PDF setup changed: %v", params["pdf"])
+		}
+	}
+	if sheet["parse_method"] != "TCADP Parser" {
+		t.Fatal("modified the caller's setup")
+	}
+}
+
 // generalDSL returns a minimal DSL resembling the "general" template's component
 // structure, with one Parser and one Chunker component.
 func generalDSL(t *testing.T) []byte {
@@ -279,7 +308,7 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 						"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 						"setups": map[string]any{
 							"pdf":         map[string]any{"parse_method": "deepdoc", "lang": "Chinese"},
-							"spreadsheet": map[string]any{"parse_method": "deepdoc"},
+							"spreadsheet": map[string]any{},
 						},
 					},
 				},
@@ -326,15 +355,15 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 	if !ok {
 		t.Fatal("spreadsheet family from DSL defaults missing")
 	}
-	if spreadsheet["parse_method"] != "deepdoc" {
-		t.Errorf("spreadsheet parse_method = %v, want deepdoc from DSL defaults", spreadsheet["parse_method"])
+	if len(spreadsheet) != 0 {
+		t.Errorf("spreadsheet defaults = %v, want no parser selector", spreadsheet)
 	}
 }
 
 // The runtime passes Doc.ParserConfig as override_params, where top-level
 // keys from the override replace the DSL-baked ones. A legacy nested Parser
 // entry must be lifted BEFORE that merge — otherwise the DSL's flat families
-// win over the user's override once FlattenLegacyParserSetups applies its
+// win over the user's override once NormalizeParserSetups applies its
 // top-level-wins rule inside NewParserComponent.
 func TestNormalizeParserConfigSetups(t *testing.T) {
 	raw := map[string]any{

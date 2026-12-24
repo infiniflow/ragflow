@@ -118,7 +118,6 @@ export const initialParserValues = {
     },
     {
       fileFormat: FileType.Spreadsheet,
-      parse_method: ParseDocumentType.DeepDOC,
     },
     {
       fileFormat: FileType.Image,
