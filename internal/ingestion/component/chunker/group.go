@@ -53,11 +53,10 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// minGroupTokens mirrors MIN_GROUP_TOKENS in group_chunker.py: a chunk smaller
-// than this is allowed to absorb the next record even across a section change.
-// The merge ceiling is NOT a constant here: group_chunker.build_chunks uses
-// `cap = self.param.chunk_token_cap or 0`, so the configured chunk_token_cap is
-// the ceiling and a non-positive value means no ceiling.
+// minGroupTokens is the minimum chunk size below which a chunk may absorb the
+// next record even across a section change. The merge ceiling is not a constant
+// here: the configured chunk_token_cap sets the ceiling, and a non-positive
+// value means no ceiling.
 const minGroupTokens = 32
 
 // manualMergeCeiling is the grouping ceiling ManualChunker keeps: the value the
@@ -155,7 +154,7 @@ func (p *titleChunkerParam) titleRecords(ctx context.Context, up schema.ChunkerF
 // GroupTitleChunker re-splits it (ManualChunker is exempt).
 //
 // tokenCap is the title-family token ceiling (chunk_token_cap). ManualChunker
-// must stay exempt from #18455's cap, so it passes 0; GroupTitleChunker passes
+// must stay exempt from this cap, so it passes 0; GroupTitleChunker passes
 // p.ChunkTokenCap. The cap is applied right after build_chunks and BEFORE the
 // on-demand crop, mirroring invoke() order (build -> cap -> set_chunks)
 func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.ChunkerFromUpstream, p *titleChunkerParam, records []lineRecord, tokenCap int) (map[string]any, error) {

@@ -35,6 +35,7 @@ import {
 } from './hooks';
 import {
   normalizeDocxDrawingShapes,
+  normalizeDocxInlineImages,
   normalizeDocxPictureFills,
   normalizeDocxVml,
 } from './docx-vml';
@@ -150,7 +151,9 @@ const normalizeDocxPreview = async (blob: Blob): Promise<Blob> => {
     const vmlChanged = normalizeDocxVml(pkg);
     const pictureChanged = normalizeDocxPictureFills(pkg);
     const shapesChanged = normalizeDocxDrawingShapes(pkg);
-    let changed = vmlChanged || pictureChanged || shapesChanged;
+    const inlineImagesChanged = normalizeDocxInlineImages(pkg);
+    let changed =
+      vmlChanged || pictureChanged || shapesChanged || inlineImagesChanged;
     const stylesPart = pkg.parts.get('word/styles.xml');
     if (stylesPart) {
       const patched = ensureDefaultLineSpacing(stylesPart.content);

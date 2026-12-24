@@ -154,47 +154,6 @@ const routeConfigOptions = [
         Component: () => import('@/pages/next-search'),
       },
       {
-        path: Routes.Agents,
-        Component: () => import('@/pages/agents'),
-      },
-      {
-        path: Routes.CompilationTemplatesEditNext,
-        Component: () =>
-          import('@/pages/user-setting/compilation-templates/edit-next'),
-      },
-      {
-        path: `${Routes.CompilationTemplatesEditNext}/:id`,
-        Component: () =>
-          import('@/pages/user-setting/compilation-templates/edit-next'),
-      },
-      {
-        path: Routes.Agent,
-        children: [
-          {
-            path: `${Routes.Agent}/:id`,
-            Component: () => import('@/pages/agent/layout'),
-            children: [
-              {
-                index: true,
-                Component: () => import('@/pages/agent'),
-              },
-              {
-                path: Routes.AgentVersionHistory,
-                Component: () => import('@/pages/agent/version-history'),
-              },
-              {
-                path: Routes.AgentSetting,
-                Component: () => import('@/pages/agent/setting'),
-              },
-            ],
-          },
-        ],
-      },
-      {
-        path: `${Routes.Pipeline}/:id`,
-        Component: () => import('@/pages/builtin-pipeline'),
-      },
-      {
         path: Routes.Memory,
         Component: () => import('@/pages/memory'),
         children: [
@@ -232,10 +191,6 @@ const routeConfigOptions = [
   {
     path: `${Routes.SearchShare}`,
     Component: () => import('@/pages/next-search/share'),
-  },
-  {
-    path: `${Routes.DataflowResult}`,
-    Component: () => import('@/pages/dataflow-result'),
   },
 ] as unknown as LazyRouteConfig[];
 

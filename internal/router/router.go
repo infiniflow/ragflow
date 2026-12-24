@@ -57,7 +57,9 @@ type Router struct {
 
 	compilationTemplateHandler      *handler.CompilationTemplateHandler
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler
+	ontologyModelHandler            *handler.OntologyModelHandler
 	datasetArtifactHandler          *handler.DatasetArtifactHandler
+	ontologyABoxRetrievalHandler    *handler.OntologyABoxRetrievalHandler
 }
 
 // NewRouter create router
@@ -93,7 +95,9 @@ func NewRouter(
 	pipelineHandler *handler.PipelineHandler,
 	compilationTemplateHandler *handler.CompilationTemplateHandler,
 	compilationTemplateGroupHandler *handler.CompilationTemplateGroupHandler,
+	ontologyModelHandler *handler.OntologyModelHandler,
 	datasetArtifactHandler *handler.DatasetArtifactHandler,
+	ontologyABoxRetrievalHandler *handler.OntologyABoxRetrievalHandler,
 ) *Router {
 	return &Router{
 		authHandler:          authHandler,
@@ -128,7 +132,9 @@ func NewRouter(
 
 		compilationTemplateHandler:      compilationTemplateHandler,
 		compilationTemplateGroupHandler: compilationTemplateGroupHandler,
+		ontologyModelHandler:            ontologyModelHandler,
 		datasetArtifactHandler:          datasetArtifactHandler,
+		ontologyABoxRetrievalHandler:    ontologyABoxRetrievalHandler,
 	}
 }
 
@@ -165,8 +171,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 		apiNoAuth.GET("/system/config", r.systemHandler.GetConfig)
 		apiNoAuth.GET("/system/version", r.systemHandler.GetVersion)
 		apiNoAuth.GET("/system/healthz", r.systemHandler.Healthz)
-		// Backend runtime language detection. The front end calls this once
-		// to choose between Go and Python code paths.
+		// Backend runtime language detection endpoint.
 		apiNoAuth.GET("/language", r.systemHandler.Language)
 		// Build capabilities: the desktop build offers the local folder source,
 		// the deployed build does not. One bundle reads this and shows or hides
@@ -197,10 +202,9 @@ func (r *Router) Setup(engine *gin.Engine) {
 		registerBetaWorkflowRoutes(apiBetaAuth, r)
 
 		// Public bot endpoints (authenticated with an SDK beta token, not a session).
-		// The image/thumbnail routes accept the beta token like Python's
-		// login_required(auth_types=[AUTH_JWT, AUTH_API, AUTH_BETA]); shared
-		// chats render their images through them. Ownership is enforced in the
-		// service layer, not by the middleware group.
+		// The image/thumbnail routes accept the beta token alongside JWT and API
+		// key auth; shared chats render their images through them. Ownership is
+		// enforced in the service layer, not by the middleware group.
 		apiBetaAuth.GET("/documents/:id/preview", r.documentHandler.GetDocumentPreview)
 		apiBetaAuth.GET("/documents/:id/thumbnail", r.documentHandler.GetDocumentThumbnail)
 		apiBetaAuth.GET("/documents/:id/images/:image_id", r.documentHandler.GetDocumentImageForDocument)
@@ -403,6 +407,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				datasets.GET("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.GetDocumentGraph)
 				datasets.GET("/:dataset_id/documents/:document_id/structure/claims", r.datasetArtifactHandler.GetDocumentClaims)
 				datasets.DELETE("/:dataset_id/documents/:document_id/structure/graph", r.datasetArtifactHandler.DeleteDocumentGraph)
+				registerDatasetOntologyRoutes(datasets, r)
 				datasets.POST("/:dataset_id/metadata/update", r.documentHandler.MetadataBatchUpdate)
 				datasets.PATCH("/:dataset_id/documents/metadatas", r.documentHandler.UpdateDocumentMetadatas)
 			}
@@ -575,6 +580,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 			// Compilation template routes
 			v1.GET("/compilation-templates/builtins", r.compilationTemplateHandler.ListBuiltins)
 			v1.GET("/compilation-templates/wiki-presets", r.compilationTemplateHandler.ListWikiPresets)
+			registerOntologyRoutes(v1, r)
 
 			// Compilation template group routes
 			v1.GET("/compilation-template-groups", r.compilationTemplateGroupHandler.List)

@@ -1202,10 +1202,6 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		defaultNumCandidates := 2048
 		req.KNNNumCandidates = &defaultNumCandidates
 	}
-	if req.UseKG == nil {
-		defaultUseKG := false
-		req.UseKG = &defaultUseKG
-	}
 
 	req.Question = strings.TrimSpace(req.Question)
 	if req.Question == "" {

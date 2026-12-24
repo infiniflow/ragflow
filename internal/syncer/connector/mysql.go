@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"ragflow/internal/common"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,11 +41,11 @@ const defaultMySQLBatchSize = 32
 
 // MySQLConnector imports MySQL rows as documents.
 //
-// It mirrors the Python RDBMSConnector's MySQL dialect: a custom SQL query
-// runs verbatim, otherwise every table is loaded. Rows become documents whose
-// content is built from the configured content columns (or every column), the
-// id column (or an MD5 of the content) forms the stable document id, and the
-// timestamp column drives incremental sync and the document update time.
+// A custom SQL query runs verbatim; otherwise every table is loaded. Rows
+// become documents whose content is built from the configured content columns
+// (or every column), the id column (or an MD5 of the content) forms the stable
+// document id, and the timestamp column drives incremental sync and the
+// document update time.
 type MySQLConnector struct {
 	host            string
 	port            int
@@ -62,7 +63,7 @@ type MySQLConnector struct {
 	openDB func(dsn string) (*sql.DB, error)
 }
 
-// NewMySQLConnector creates a MySQL connector from Python-compatible config.
+// NewMySQLConnector creates a MySQL connector from connector config.
 func NewMySQLConnector(config map[string]any) (*MySQLConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	connector := &MySQLConnector{
@@ -165,7 +166,7 @@ func (c *MySQLConnector) OpenPrune(ctx context.Context, request PruneRequest) (P
 	return &mysqlPruneSession{connector: c, db: db, queries: queries, batchSize: c.batchSize}, nil
 }
 
-// open builds a MySQL connection with Python-compatible settings. The default
+// open builds a MySQL connection with utf8mb4 charset and UTC timestamps. The default
 // openDB (wired in NewMySQLConnector) validates the host against the shared
 // SSRF guard and pins the dial; tests inject an openDB that bypasses the real
 // network.
@@ -435,8 +436,8 @@ func (c *MySQLConnector) buildContent(row map[string]any, columns []string) stri
 	return strings.Join(parts, "\n\n")
 }
 
-// buildDocumentID derives the stable document id, matching the Python format
-// "mysql:<database>:<id value>" with an MD5 content fallback.
+// buildDocumentID derives the stable document id in the format
+// "mysql:<database>:<id value>", falling back to an MD5 hash of the content.
 func (c *MySQLConnector) buildDocumentID(row map[string]any, orderedColumns []string) string {
 	if c.idColumn != "" {
 		if value, ok := row[c.idColumn]; ok && value != nil {
@@ -478,7 +479,7 @@ func (c *MySQLConnector) rowToSourceDocument(row map[string]any, orderedColumns 
 			} else {
 				// Cap by runes: a byte cut can split a multi-byte character
 				// and leave an invalid UTF-8 document name.
-				semanticID = truncateRunes(semanticID, 100)
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
@@ -509,8 +510,8 @@ func (c *MySQLConnector) renderValue(value any) string {
 	return fmt.Sprint(value)
 }
 
-// formatMetadataValue formats a row value for metadata, mirroring Python's
-// isoformat for datetimes and string rendering otherwise.
+// formatMetadataValue formats a row value for metadata as RFC3339 for
+// timestamps and string rendering otherwise.
 func (c *MySQLConnector) formatMetadataValue(value any) string {
 	if typed, ok := value.(time.Time); ok {
 		return typed.Format(time.RFC3339)
@@ -614,7 +615,7 @@ func (s *mysqlSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 		}
 		row, columns, err := s.connector.scanRow(s.rows)
 		if err != nil {
-			// Skip rows that fail to convert (mirrors Python).
+			// Skip rows that fail to scan/convert rather than aborting the batch.
 			continue
 		}
 		if doc, ok := s.connector.rowToSourceDocument(row, columns); ok {

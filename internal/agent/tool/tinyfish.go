@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"ragflow/internal/common"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,7 +33,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"ragflow/internal/agent/runtime"
-	"ragflow/internal/utility"
 )
 
 const tinyFishSearchToolName = "tinyfish_search"
@@ -347,7 +347,7 @@ func buildTinyFishSearchReferences(envelope map[string]any) ([]map[string]any, [
 		if !ok {
 			continue
 		}
-		content := utility.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
 		if content == "" {
 			continue
 		}

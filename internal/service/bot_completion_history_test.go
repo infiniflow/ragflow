@@ -362,7 +362,7 @@ func TestWriteChatbotRunEvent_ErrorCarriesSessionAlias(t *testing.T) {
 	body := rec.body.String()
 	if !strings.Contains(body, `"task_id":"sess-error"`) ||
 		!strings.Contains(body, `"session_id":"sess-error"`) {
-		t.Fatalf("error frame missing session-backed aliases: %s", body)
+		t.Fatalf("error frame missing session-backed Aliases: %s", body)
 	}
 }
 
@@ -566,7 +566,7 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 		Message:  seed,
 	}
 	ctx := t.Context()
-	if err := dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
+	if err := NewChatSessionHistoryStore().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -579,7 +579,7 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 	if err := svc.persistChatbotQuestion(ctx, sess, "What is Go?", turn, 2); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	questionRow, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
+	questionRow, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || questionRow == nil {
 		t.Fatalf("read pending question: %v", err)
 	}
@@ -590,7 +590,7 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -634,7 +634,7 @@ func TestPersistChatbotTurn_NilReferenceDefaultsToEmpty(t *testing.T) {
 
 	ctx := t.Context()
 	sess := &entity.ChatSession{ID: "sess-p2", DialogID: "dlg-p1", UserID: sptr("tenant-1")}
-	if err := dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
+	if err := NewChatSessionHistoryStore().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -647,7 +647,7 @@ func TestPersistChatbotTurn_NilReferenceDefaultsToEmpty(t *testing.T) {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p2", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p2", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -681,7 +681,7 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 
 	ctx := t.Context()
 	sess := &entity.ChatSession{ID: "sess-p3", DialogID: "dlg-p1", Name: sptr("(embed web)"), UserID: sptr("tenant-1"), Source: entity.ChatSessionSourceEmbedWeb}
-	if err = dao.NewChatSessionDAO().Create(ctx, dao.DB, sess); err != nil {
+	if err = NewChatSessionHistoryStore().Create(ctx, dao.DB, sess); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 
@@ -704,7 +704,7 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p3", "dlg-p1", dao.ConversationHistoryOptions{IncludeReference: true})
+	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p3", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -748,7 +748,7 @@ func (r *recordingResponseWriter) WriteHeader(_ int) {}
 func seedStreamTurnSession(t *testing.T, id, question, messageID string) *entity.ChatTurn {
 	t.Helper()
 	sess := &entity.ChatSession{ID: id, DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	if err := dao.NewChatSessionDAO().Create(t.Context(), dao.DB, sess); err != nil {
+	if err := NewChatSessionHistoryStore().Create(t.Context(), dao.DB, sess); err != nil {
 		t.Fatal(err)
 	}
 	turn := newChatTurn(id, "tenant-1", "tenant-1", messageID)

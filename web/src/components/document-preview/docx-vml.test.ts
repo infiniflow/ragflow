@@ -17,6 +17,7 @@
 import type { OoxmlPackage } from '@extend-ai/react-docx';
 import {
   normalizeDocxDrawingShapes,
+  normalizeDocxInlineImages,
   normalizeDocxPictureFills,
 } from './docx-vml';
 
@@ -155,5 +156,62 @@ describe('normalizeDocxPictureFills', () => {
       '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>',
     );
     expect(normalizeDocxPictureFills(pkg)).toBe(false);
+  });
+});
+
+describe('normalizeDocxInlineImages', () => {
+  const inlineImage = (cy: number) =>
+    `<w:r><w:drawing><wp:inline><wp:extent cx="${cy}" cy="${cy}"/><a:graphic/></wp:inline></w:drawing></w:r>`;
+
+  function makeParagraphPackage(body: string): OoxmlPackage {
+    const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="${W}" xmlns:wp="${WP}" xmlns:a="${A}"><w:body>${body}</w:body></w:document>`;
+    return {
+      parts: new Map([
+        [
+          'word/document.xml',
+          { name: 'word/document.xml', content: documentXml },
+        ],
+      ]),
+      binaryAssets: new Map(),
+    };
+  }
+
+  it('splits a text paragraph around a large inline picture', () => {
+    // 2,000,000 EMU ≈ 210 px, well over two text lines.
+    const pkg = makeParagraphPackage(
+      `<w:p><w:pPr><w:spacing w:before="120" w:after="240" w:line="312" w:lineRule="auto"/></w:pPr><w:r><w:t>before</w:t></w:r>${inlineImage(2000000)}<w:r><w:t>after</w:t></w:r></w:p>`,
+    );
+
+    expect(normalizeDocxInlineImages(pkg)).toBe(true);
+
+    const content = contentOf(pkg);
+    expect(content.match(/<w:p[ >]/g)).toHaveLength(3);
+    const beforeAt = content.indexOf('>before<');
+    const imageAt = content.indexOf('<w:drawing');
+    const afterAt = content.indexOf('>after<');
+    expect(beforeAt).toBeGreaterThan(-1);
+    expect(imageAt).toBeGreaterThan(beforeAt);
+    expect(afterAt).toBeGreaterThan(imageAt);
+    // Spacing is kept only on the outer paragraphs.
+    expect(content).toContain('w:after="0"');
+    expect(content).toContain('w:before="0"');
+  });
+
+  it('leaves a small inline icon inside the paragraph', () => {
+    // 228,600 EMU = 24 px, about one text line.
+    const pkg = makeParagraphPackage(
+      `<w:p><w:r><w:t>label</w:t></w:r>${inlineImage(228600)}<w:r><w:t>text</w:t></w:r></w:p>`,
+    );
+
+    expect(normalizeDocxInlineImages(pkg)).toBe(false);
+  });
+
+  it('leaves floating picture paragraphs untouched', () => {
+    const pkg = makeParagraphPackage(
+      `<w:p><w:r><w:t>text</w:t></w:r><w:r><w:drawing><wp:anchor><wp:extent cx="2000000" cy="2000000"/><a:graphic/></wp:anchor></w:drawing></w:r></w:p>`,
+    );
+
+    expect(normalizeDocxInlineImages(pkg)).toBe(false);
   });
 });

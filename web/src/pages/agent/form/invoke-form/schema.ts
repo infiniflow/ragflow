@@ -16,80 +16,61 @@
 
 import { z } from 'zod';
 
-export const VariableFormSchema = z
-  .object({
-    key: z.string(),
-    ref: z.string(),
-    value: z.string(),
-    type: z.enum(['string', 'object']).optional(),
-  })
-  .superRefine(({ type, ref, value }, context) => {
-    if (type !== 'object' || ref) return;
-
-    try {
-      const object = JSON.parse(value);
-      if (
-        object !== null &&
-        typeof object === 'object' &&
-        !Array.isArray(object)
-      )
-        return;
-    } catch {
-      // Report malformed JSON and non-object JSON with the same field error.
-    }
-
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['value'],
-      message: 'Enter a valid JSON object.',
-    });
-  });
+// Persisted rows follow the Go Invoke contract: key plus an optional upstream
+// reference or literal value, with object values parsed into JSON.
+export const VariableFormSchema = z.object({
+  key: z.string(),
+  ref: z.string().optional(),
+  value: z.unknown().optional(),
+  type: z.enum(['string', 'object']).optional(),
+});
 
 // {user_id} or {component@variable}
 const placeholderRegex = /\{([a-zA-Z_][a-zA-Z0-9_.@-]*)\}/g;
+const AllowedUrlProtocols = new Set(['http:', 'https:']);
 
-// URL validation schema that accepts:
-// 1. Standard URLs (e.g. https://example.com/api)
-// 2. URLs with variable placeholders in curly braces (e.g. https://api/{user_id}/posts)
-const urlValidation = z.string().refine(
-  (val) => {
-    if (!val) return false;
+/**
+ * A URL the Go Invoke component can request after the orchestrator resolves its
+ * `{...}` references: an http(s) scheme plus a host. A value made up entirely
+ * of placeholders defers both to the upstream variable, so there is no URL left
+ * to parse here and it counts as valid.
+ */
+export function isValidInvokeUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return false;
+  }
 
-    const hasPlaceholders = val.includes('{') && val.includes('}');
-    const matches = [...val.matchAll(placeholderRegex)];
-
-    if (hasPlaceholders) {
-      if (
-        !matches.length ||
-        matches.some((m) => !/^[a-zA-Z_][a-zA-Z0-9_.@-]*$/.test(m[1]))
-      )
-        return false;
-
-      if ((val.match(/{/g) || []).length !== (val.match(/}/g) || []).length)
-        return false;
-
-      const testURL = val.replace(placeholderRegex, 'placeholder');
-
-      return isValidURL(testURL);
+  if (trimmed.includes('{') || trimmed.includes('}')) {
+    if (![...trimmed.matchAll(placeholderRegex)].length) {
+      return false;
     }
+    if (
+      (trimmed.match(/{/g) ?? []).length !== (trimmed.match(/}/g) ?? []).length
+    ) {
+      return false;
+    }
+    if (!trimmed.replace(placeholderRegex, '').trim()) {
+      return true;
+    }
+    return isHttpUrl(trimmed.replace(placeholderRegex, 'placeholder'));
+  }
 
-    return isValidURL(val);
-  },
-  {
-    message: 'Must be a valid URL or URL with variable placeholders',
-  },
-);
+  return isHttpUrl(trimmed);
+}
 
-function isValidURL(str: string): boolean {
+function isHttpUrl(value: string): boolean {
   try {
-    // Try to construct a full URL; prepend http:// if protocol is missing
-    new URL(str.startsWith('http') ? str : `http://${str}`);
-    return true;
+    const parsed = new URL(value);
+    return AllowedUrlProtocols.has(parsed.protocol) && parsed.hostname !== '';
   } catch {
-    // Allow relative paths (e.g. /api/users) if needed
-    return /^\/[a-zA-Z0-9]/.test(str);
+    return false;
   }
 }
+
+const urlValidation = z.string().refine(isValidInvokeUrl, {
+  message: 'Must be a valid URL or URL with variable placeholders',
+});
 
 export const FormSchema = z.object({
   url: urlValidation,
@@ -103,4 +84,10 @@ export const FormSchema = z.object({
 
 export type FormSchemaType = z.infer<typeof FormSchema>;
 
-export type VariableFormSchemaType = z.infer<typeof VariableFormSchema>;
+// Inserts a reference entry into the JSON parameter object.
+export const AddVariableFormSchema = z.object({
+  key: z.string(),
+  ref: z.string(),
+});
+
+export type AddVariableFormValues = z.infer<typeof AddVariableFormSchema>;

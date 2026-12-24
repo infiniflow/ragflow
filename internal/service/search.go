@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -357,11 +358,12 @@ func (s *SearchService) DeleteSearch(ctx context.Context, searchID string) error
 	}, permission.OperationDelete); err != nil {
 		return err
 	}
-	if err := s.searchDAO.DeleteByID(ctx, dao.DB, searchID); err != nil {
-		return fmt.Errorf("failed to delete search App %s: %w", searchID, err)
-	}
-
-	return nil
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.searchDAO.DeleteByID(ctx, tx, searchID); err != nil {
+			return fmt.Errorf("failed to delete search App %s: %w", searchID, err)
+		}
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: searchID})
+	})
 }
 
 type SearchCompletionPlan struct {
@@ -398,30 +400,34 @@ func checkDatasetsUsable(ctx context.Context, checker permission.ResourceChecker
 	return permission.CheckResources(ctx, checker, refs, permission.OperationUse)
 }
 
-func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, req *SearchCompletionsRequest) (*SearchCompletionPlan, common.ErrorCode, error) {
+func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, req *SearchCompletionsRequest) (context.Context, *SearchCompletionPlan, common.ErrorCode, error) {
 	searchID = strings.TrimSpace(searchID)
 	if searchID == "" {
-		return nil, common.CodeBadRequest, fmt.Errorf("search_id is required")
+		return ctx, nil, common.CodeBadRequest, fmt.Errorf("search_id is required")
 	}
 	if req == nil {
-		return nil, common.CodeArgumentError, fmt.Errorf("question is required")
+		return ctx, nil, common.CodeArgumentError, fmt.Errorf("question is required")
 	}
 	question, err := ResolveCompletionQuestion(req.Question, req.Query, req.Messages)
 	if err != nil {
-		return nil, common.CodeArgumentError, err
+		return ctx, nil, common.CodeArgumentError, err
 	}
 	question = strings.TrimSpace(question)
 	if question == "" {
-		return nil, common.CodeArgumentError, fmt.Errorf("question is required")
+		return ctx, nil, common.CodeArgumentError, fmt.Errorf("question is required")
 	}
 
-	searchDetail, err := s.GetDetail(ctx, searchID)
+	ctx, searchDetail, err := s.ResolveExecution(ctx, searchID)
 	if err != nil || searchDetail == nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return ctx, nil, coded.Code, err
+		}
 		if permissionresponse.IsPermissionError(err) {
 			code, permissionErr := permissionresponse.NormalizeHidden(err)
-			return nil, code, permissionErr
+			return ctx, nil, code, permissionErr
 		}
-		return nil, common.CodeDataError, fmt.Errorf("cannot find search %s", searchID)
+		return ctx, nil, common.CodeDataError, fmt.Errorf("cannot find search %s", searchID)
 	}
 	searchConfig := searchConfigMapFromValue(searchDetail["search_config"])
 
@@ -430,17 +436,17 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 		datasetIDs = stringSliceFromSearchConfig(req.KBIDs)
 	}
 	if len(datasetIDs) == 0 {
-		return nil, common.CodeDataError, fmt.Errorf("`kb_ids` is required")
+		return ctx, nil, common.CodeDataError, fmt.Errorf("`kb_ids` is required")
 	}
 
 	if err := checkDatasetsUsable(ctx, newDatasetUseChecker(dao.DB), datasetIDs); err != nil {
 		code, permissionErr := permissionresponse.Normalize(err)
-		return nil, code, permissionErr
+		return ctx, nil, code, permissionErr
 	}
 	tenantID, _ := searchDetail["tenant_id"].(string)
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
-		return nil, common.CodeDataError, fmt.Errorf("search %s has no tenant", searchID)
+		return ctx, nil, common.CodeDataError, fmt.Errorf("search %s has no tenant", searchID)
 	}
 
 	modelID, _ := stringFromSearchConfig(searchConfig["chat_id"])
@@ -462,7 +468,7 @@ func (s *SearchService) PrepareCompletion(ctx context.Context, searchID string, 
 		}
 	}
 
-	return &SearchCompletionPlan{
+	return ctx, &SearchCompletionPlan{
 		TenantID:   tenantID,
 		SearchID:   searchID,
 		Question:   question,
@@ -478,9 +484,6 @@ func BuildAskStreamOptions(searchID string, searchConfig map[string]interface{})
 		SearchID:       searchID,
 		DocIDs:         stringSliceFromSearchConfig(searchConfig["doc_ids"]),
 		CrossLanguages: stringSliceFromSearchConfig(searchConfig["cross_languages"]),
-	}
-	if value, ok := searchConfig["use_kg"].(bool); ok {
-		opts.UseKG = &value
 	}
 	if value, ok := intFromSearchConfig(searchConfig["top_k"]); ok {
 		opts.TopK = &value
@@ -703,17 +706,21 @@ func (s *SearchService) UpdateSearch(ctx context.Context, searchID string, req *
 	return updatedSearch, nil
 }
 
-// GetDetail returns Search App configuration to a caller that is executing it.
-func (s *SearchService) GetDetail(ctx context.Context, searchID string) (map[string]interface{}, error) {
+// ResolveExecution authorizes a saved search and returns its admitted execution context.
+func (s *SearchService) ResolveExecution(ctx context.Context, searchID string) (context.Context, map[string]interface{}, error) {
 	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{
 		Kind: permission.ResourceKindSearchApp,
 		ID:   searchID,
 	}, permission.OperationRun); err != nil {
-		return nil, err
+		return ctx, nil, err
+	}
+	ctx, err := permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindSearchApp, ID: searchID})
+	if err != nil {
+		return ctx, nil, err
 	}
 	search, err := s.searchDAO.GetByID(ctx, dao.DB, searchID)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 
 	result := map[string]interface{}{
@@ -732,7 +739,7 @@ func (s *SearchService) GetDetail(ctx context.Context, searchID string) (map[str
 		ID:   search.ID,
 	})
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	result["operator_permission"] = access.PermissionMask
 
@@ -740,7 +747,7 @@ func (s *SearchService) GetDetail(ctx context.Context, searchID string) (map[str
 		result["avatar"] = *search.Avatar
 	}
 
-	return result, nil
+	return ctx, result, nil
 }
 
 type SearchCompletionsRequest struct {

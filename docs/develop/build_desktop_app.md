@@ -16,7 +16,7 @@ external backend runs inside the process.
 
 | Deployed build | Desktop build |
 | --- | --- |
-| Kvrocks | pebbis, served over loopback RESP |
+| Kvrocks | ratis (Badger-backed), served over loopback RESP |
 | NATS | nats-server with JetStream, in-process |
 | MinIO / S3 | versitygw POSIX gateway, in-process |
 | Infinity | Infinity's embedded engine, linked into the binary |
@@ -179,9 +179,8 @@ The copy is not a plain `cp`:
 - On Linux the LLVM sections a Rust staticlib carries (`.llvmbc`, `.llvmcmd`,
   `.linker-options`) are removed, because Go refuses an archive that still has them. This is what
   needs `objcopy`.
-- The bundled zstd (1.5.7, from parquet's `zstd-sys`) is renamed into the `infzstd_` namespace: the
-  binary also gets zstd 1.4.5 through pebble's cgo build, and two copies sharing symbol names could
-  each allocate a context the other compresses with.
+- The bundled zstd (1.5.7, from parquet's `zstd-sys`) is renamed into the `infzstd_` namespace so
+  the engine keeps calling its own copy even if another library in the link brings a C zstd.
 - `rust_eh_personality`, which every Rust staticlib in the link defines, is renamed into
   `infengine_` on macOS, where the linker has no `--allow-multiple-definition`.
 

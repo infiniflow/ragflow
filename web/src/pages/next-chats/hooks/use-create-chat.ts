@@ -49,7 +49,6 @@ export const useCreateChatDialog = () => {
         tts: false,
         system: t('chat.systemInitialValue'),
         refine_multiturn: false,
-        use_kg: false,
         reasoning: false,
         parameters: [
           { key: 'knowledge', optional: false },

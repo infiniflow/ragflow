@@ -55,7 +55,7 @@ func NewManualChunker(params map[string]any) (runtime.Component, error) {
 	// tokenCap=0 explicitly and only the hierarchy path reads
 	// include_heading_content). The operator form is not promised to apply
 	// them; we strip them here instead of accepting and silently ignoring them
-	// downstream. See issue #20139.
+	// downstream.
 	conf := map[string]any{"method": "group"}
 	dropped := make([]string, 0, 3)
 	for k, v := range params {
@@ -114,8 +114,8 @@ func (c *ManualChunkerComponent) invoke(ctx context.Context, db *gorm.DB, inputs
 	if len(records) == 0 {
 		return emptyOutputs(), nil
 	}
-	// ManualChunker is exempt from the title-family token cap (#18455): it
-	// does not inherit BaseTitleChunker, so it always passes tokenCap=0.
+	// ManualChunker is exempt from the title-family token cap: it does not
+	// inherit BaseTitleChunker, so it always passes tokenCap=0.
 	//
 	// Its grouping ceiling stays the historic 1024. ManualChunker strips
 	// chunk_token_cap from its config, so p.ChunkTokenCap is only the schema

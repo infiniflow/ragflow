@@ -70,7 +70,7 @@ type OutlookConnector struct {
 	getDeltaPage       func(ctx context.Context, apiURL string) (outlookDeltaPage, error)
 }
 
-// NewOutlookConnector creates an Outlook connector from Python-compatible config.
+// NewOutlookConnector creates an Outlook connector from connector config.
 func NewOutlookConnector(config map[string]any) (*OutlookConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	return &OutlookConnector{

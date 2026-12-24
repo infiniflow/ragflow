@@ -25,8 +25,8 @@ import (
 	"fmt"
 )
 
-// EncryptPassword encrypts a password using RSA public key
-// This matches the Python implementation in api/utils/crypt.py
+// EncryptPassword base64-encodes a password, encrypts it with an RSA PKCS#1 v1.5
+// public key, and returns the base64-encoded ciphertext expected by the auth API.
 func EncryptPassword(password string, publicKeyPEM []byte) (string, error) {
 	// Parse public key
 	block, _ := pem.Decode(publicKeyPEM)

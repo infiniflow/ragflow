@@ -32,10 +32,13 @@ package runtime
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/nikolalohinski/gonja"
+	"github.com/nikolalohinski/gonja/config"
 )
 
 // ContainsJinjaSyntax reports whether s contains any Jinja2-only
@@ -76,6 +79,30 @@ func ContainsJinjaSyntax(s string) bool {
 	return false
 }
 
+// errTemplateFileAccess is returned when a canvas template names a file.
+var errTemplateFileAccess = errors.New("template: file access is not allowed")
+
+// noFileLoader rejects every template name. Canvas templates are written by
+// ordinary users, while gonja's default loader opens any path the server
+// process can read ({% include %}, {% extends %}, {% import %}, {% from %}).
+type noFileLoader struct{}
+
+func (noFileLoader) Get(string) (io.Reader, error) { return nil, errTemplateFileAccess }
+
+func (noFileLoader) Path(string) (string, error) { return "", errTemplateFileAccess }
+
+// canvasTemplateEnv is the gonja environment for canvas templates: the
+// defaults, minus everything that reads the server's filesystem.
+var canvasTemplateEnv = newCanvasTemplateEnv()
+
+func newCanvasTemplateEnv() *gonja.Environment {
+	env := gonja.NewEnvironment(config.DefaultConfig, noFileLoader{})
+	// These two filters read from disk directly, without the loader.
+	delete(*env.Filters, "file")
+	delete(*env.Filters, "fileset")
+	return env
+}
+
 // ResolveTemplateJinja renders s through gonja. The execution
 // context is built from the canvas state — every cpn_id@key pair
 // GetVar knows about becomes a top-level variable in the template
@@ -98,7 +125,7 @@ func ResolveTemplateJinja(s string, state *CanvasState) (string, error) {
 		return "", fmt.Errorf("template: nil canvas state")
 	}
 	ctx := stateToGonjaContext(state)
-	tpl, err := gonja.FromString(s)
+	tpl, err := canvasTemplateEnv.FromString(s)
 	if err != nil {
 		return "", fmt.Errorf("template: parse: %w", err)
 	}
@@ -109,19 +136,23 @@ func ResolveTemplateJinja(s string, state *CanvasState) (string, error) {
 	return out, nil
 }
 
-// stateToGonjaContext builds a map[string]any from a CanvasState
-// that gonja can resolve. Top-level keys include cpn ids
-// (begin_0, llm_0, ...), plus the sys and env namespaces used by
-// the regex resolver. Per-cpn buckets and namespaces are passed
-// through so gonja can walk nested structures with dot syntax.
+// stateToGonjaContext exposes component outputs, sys, env and the
+// current iteration's aliases. Only bound aliases shadow component IDs.
 func stateToGonjaContext(state *CanvasState) map[string]any {
-	ctx := make(map[string]any, len(state.Outputs)+2)
-	for cpnID, bucket := range state.Snapshot() {
+	outputs := state.Snapshot()
+	ctx := make(map[string]any, len(outputs)+4)
+	for cpnID, bucket := range outputs {
 		ctx[cpnID] = bucket
 	}
-	sys, env, _ := state.SnapshotNamespaces()
+	sys, env, globals := state.SnapshotNamespaces()
 	ctx["sys"] = sys
 	ctx["env"] = env
+	if item, ok := globals["__item__"]; ok {
+		ctx["item"] = item
+	}
+	if index, ok := globals["__index__"]; ok {
+		ctx["index"] = index
+	}
 	return ctx
 }
 

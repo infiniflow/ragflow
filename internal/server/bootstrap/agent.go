@@ -75,7 +75,7 @@ func NewAgentServices() *AgentServices {
 	}
 	component.SetMemorySaver(service.NewMemorySaverAdapter(services.MemoryService))
 	task.InitEmbedderResolver(dao.DB)
-	task.InitKnowledgeCompilerDeps(dao.DB, engine.Get())
+	task.InitKnowledgeCompilerDeps(dao.DB, engine.Get(), kvrocks.Get())
 	InitializeRetrievalServices(services.MetadataService, services.MemoryService, services.ModelFactory)
 	opts := buildAgentRunOptions()
 	// Eino's default serializer preserves typed checkpoint channels during resume.

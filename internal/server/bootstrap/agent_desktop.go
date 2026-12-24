@@ -71,7 +71,7 @@ func NewAgentServices() *AgentServices {
 		ModelCallService: service.NewModelCallService(),
 	}
 	task.InitEmbedderResolver(dao.DB)
-	task.InitKnowledgeCompilerDeps(dao.DB, engine.Get())
+	task.InitKnowledgeCompilerDeps(dao.DB, engine.Get(), kvrocks.Get())
 	navService := nlp.NewNavService(service.NewNavEmbedder(services.ModelFactory, ""))
 	navService.SetNavMergeLLM(service.NewNavMergeLLM(services.ModelFactory, ""))
 	navService.SetSearchChapters(common.GetEnvBool(common.EnvNavSearchChapters, true))

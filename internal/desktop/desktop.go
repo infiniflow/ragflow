@@ -21,7 +21,7 @@
 // The `desktop` build tag replaces every external service the deployed stack
 // normally talks to:
 //
-//	Kvrocks      -> pebbis, served over loopback RESP from this process
+//	Kvrocks      -> ratis (Badger-backed), served over loopback RESP from this process
 //	NATS         -> nats-server with JetStream, in this process
 //	MinIO / S3   -> versitygw POSIX gateway, in this process
 //	Infinity     -> the embedded engine (embedded-ffi), linked into this process
@@ -46,7 +46,7 @@ import (
 	"path/filepath"
 	"time"
 
-	pebbis "github.com/infiniflow/pebbis"
+	"github.com/infiniflow/ratis"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/versity/versitygw/backend/meta"
 	"github.com/versity/versitygw/backend/posix"
@@ -58,7 +58,7 @@ import (
 // authenticate anyone. Rotating them would only make a saved data directory
 // unusable after an upgrade.
 const (
-	// KvrocksPassword is the pebbis requirepass value.
+	// KvrocksPassword is the ratis requirepass value.
 	KvrocksPassword = "infini_rag_flow"
 	// S3AccessKey and S3SecretKey are the versitygw root credentials.
 	S3AccessKey = "ragflowembeddedacc"
@@ -74,7 +74,7 @@ const (
 // Directory names under the data directory. They are part of the on-disk
 // contract: an operator backing up the tree must keep them together.
 const (
-	pebbisDirName   = "pebbis"
+	ratisDirName    = "ratis"
 	natsDirName     = "nats"
 	objectsDirName  = "s3-objects"
 	objectsMetaName = "s3-meta"
@@ -82,16 +82,11 @@ const (
 	infinityDirName = "infinity"
 )
 
-// legacyPebbisdDirName is what the RESP store's directory was called before it
-// was named after the engine that serves it. Start renames it in place so an
-// existing installation does not come up looking like a fresh one.
-const legacyPebbisdDirName = "kvrocks"
-
 // Runtime describes the endpoints the rest of the process must connect to, and
 // owns the shutdown of everything Start launched.
 //
 // Close must be called on shutdown; it stops the backends in reverse start
-// order so JetStream and Pebble both flush before the process exits.
+// order so JetStream and Badger (Ratis) both flush before the process exits.
 type Runtime struct {
 	// DataDir is the root the caller supplied; every backend owns a subdirectory.
 	DataDir string
@@ -144,9 +139,6 @@ func Start(ctx context.Context, dataDir string) (*Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("desktop: resolve data directory: %w", err)
 	}
-	if err := migrateLegacyLayout(abs); err != nil {
-		return nil, err
-	}
 	if err := ensureLayout(abs); err != nil {
 		return nil, err
 	}
@@ -196,32 +188,16 @@ func Start(ctx context.Context, dataDir string) (*Runtime, error) {
 	return rt, nil
 }
 
-// migrateLegacyLayout renames directories that were created under an older
-// name. The RESP store used to live in <data>/kvrocks; leaving it there would
-// make an existing installation come up with an empty key-value store.
-func migrateLegacyLayout(dataDir string) error {
-	legacy := filepath.Join(dataDir, legacyPebbisdDirName)
-	if _, err := os.Stat(legacy); err != nil {
-		return nil
-	}
-	current := filepath.Join(dataDir, pebbisDirName)
-	if _, err := os.Stat(current); err == nil {
-		// Both exist: the new directory is the one in use, so leave the old one
-		// untouched rather than merging two stores.
-		return nil
-	}
-	if err := os.Rename(legacy, current); err != nil {
-		return fmt.Errorf("desktop: rename %s to %s: %w", legacy, current, err)
-	}
-	return nil
-}
-
 // ensureLayout creates the per-backend directories. objects-meta and
 // objects-versions must live outside the gateway root, so they are siblings of
 // objects rather than children.
+//
+// The old Pebble-backed stores (`kvrocks`, `pebbis`) are deliberately left in
+// place: Ratis v0.2 is Badger-backed and cannot read Pebble files, so renaming
+// one would not preserve its keys. A fresh `ratis` directory is created instead.
 func ensureLayout(dataDir string) error {
 	for _, name := range []string{
-		pebbisDirName,
+		ratisDirName,
 		natsDirName,
 		objectsDirName,
 		objectsMetaName,
@@ -235,24 +211,24 @@ func ensureLayout(dataDir string) error {
 	return nil
 }
 
-// startKvrocks serves the pebbis store over loopback TCP.
+// startKvrocks serves the ratis store over loopback TCP.
 //
-// TCP rather than a unix socket is deliberate: pebbis chmods a unix socket to
+// TCP rather than a unix socket is deliberate: ratis chmods a unix socket to
 // 0600, which a Windows host cannot do, and the socket path budget is far
 // smaller there. A loopback port behaves the same on every platform and keeps
 // the redis client configuration to a host:port pair.
 func startKvrocks(dataDir string) (addr string, stop func() error, err error) {
-	cfg := pebbis.DefaultOptions()
+	cfg := ratis.DefaultOptions()
 	cfg.RequirePass = KvrocksPassword
 
-	emb, err := pebbis.OpenEmbedded(pebbis.EmbedOptions{
-		Dir:     filepath.Join(dataDir, pebbisDirName),
+	emb, err := ratis.OpenEmbedded(ratis.EmbedOptions{
+		Dir:     filepath.Join(dataDir, ratisDirName),
 		Network: "tcp",
 		Addr:    "127.0.0.1:0",
 		Config:  cfg,
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("desktop: start pebbis: %w", err)
+		return "", nil, fmt.Errorf("desktop: start ratis: %w", err)
 	}
 	return emb.Addr(), emb.Close, nil
 }

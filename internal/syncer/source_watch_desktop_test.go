@@ -28,7 +28,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // A local source whose last scan failed must stay in the watch list. The watcher
@@ -156,7 +156,7 @@ func TestObserveEventHonorsIgnoreAndRecursive(t *testing.T) {
 func TestReconcileTracksVolumeReplacementState(t *testing.T) {
 	db := setupSyncerDB(t)
 	root := t.TempDir()
-	identity := localfs.RootIdentity(root)
+	identity := syncerconnector.RootIdentity(root)
 	if identity == "" {
 		t.Skip("temporary directory has no identifiable volume")
 	}

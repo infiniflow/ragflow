@@ -188,7 +188,7 @@ func TestBalanceMemoryPageByDateCapsTheDominantSession(t *testing.T) {
 		t.Fatalf("dominant session kept %d rows in the balanced head, want 20", counts["2024-04-25"])
 	}
 	for day, count := range counts {
-		if count < memoryDateBalanceFloor {
+		if count < 8 {
 			t.Fatalf("%s kept only %d rows on the page", day, count)
 		}
 	}
@@ -269,7 +269,7 @@ func TestBalanceMemoryPageByDateKeepsUndatedRowsLast(t *testing.T) {
 
 	balanced := balanceMemoryPageByDate(rows, 30)
 	for index, row := range balanced {
-		if row == undated && index < memoryDateBalanceFloor {
+		if row == undated && index < 8 {
 			t.Fatalf("undated row promoted to position %d", index)
 		}
 	}

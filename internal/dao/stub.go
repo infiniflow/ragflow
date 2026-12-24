@@ -124,3 +124,11 @@ func fileCommitDataModelsEE() []interface{} {
 
 func migrateConnectorIdentityBindings(context.Context, *gorm.DB) error      { return nil }
 func connectorIdentityBindingsNeedMigration(context.Context, *gorm.DB) bool { return false }
+
+// MarkGroupMemberInactive is unsupported in the community edition: model
+// groups are enterprise-only, so a gp- reference never resolves and shared
+// callers never reach the failover flip. It reports false — nothing was
+// retired.
+func MarkGroupMemberInactive(_ context.Context, _ *gorm.DB, _, _, _ string, _ entity.ModelType) (bool, error) {
+	return false, nil
+}

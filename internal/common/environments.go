@@ -18,7 +18,6 @@ package common
 
 import (
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -409,10 +408,6 @@ const (
 	// ingestor.inference_cpu_cores config key and is itself overridden by the
 	// --deepdoc-inference-cpu-cores CLI flag.
 	EnvDeepDocInferenceCPUCores = "RAGFLOW_DEEPDOC_INFERENCE_CPU_CORES"
-	// EnvDeepDocDevice selects the DeepDoc inference device (cpu | gpu[:id]).
-	// The default build accepts only cpu; gpu fails fast at startup with a
-	// "not supported" error (GPU requires the enterprise edition).
-	EnvDeepDocDevice = "RAGFLOW_DEEPDOC_DEVICE"
 
 	// Media extraction limits. The parser media budget and the run media cache
 	// read these per call: the per-image payload limit, the number of distinct
@@ -420,6 +415,15 @@ const (
 	EnvMediaImageMaxBytes   = "RAGFLOW_MEDIA_IMAGE_MAX_BYTES"
 	EnvMediaMaxImagesPerRun = "RAGFLOW_MEDIA_MAX_IMAGES_PER_RUN"
 	EnvMediaMaxBytesPerRun  = "RAGFLOW_MEDIA_MAX_BYTES_PER_RUN"
+
+	// Generic prompt-keyed LLM response cache (Kvrocks). The TTL and per-tenant
+	// entry quota are read per cache construction; an oversized single response
+	// is skipped rather than stored.
+	EnvLLMCacheTTLHours            = "RAGFLOW_LLM_CACHE_TTL_HOURS"
+	EnvLLMCacheMaxEntriesPerTenant = "RAGFLOW_LLM_CACHE_MAX_ENTRIES_PER_TENANT"
+	EnvLLMCacheMaxValueBytes       = "RAGFLOW_LLM_CACHE_MAX_VALUE_BYTES"
+	// Wiki MAP extract history retention for DocEngine GC.
+	EnvWikiMapRetentionDays = "RAGFLOW_WIKI_MAP_RETENTION_DAYS"
 
 	// Typed-decision model. Unset RAGFLOW_DECISION_DIR leaves the feature off:
 	// every caller degrades to unfiltered behaviour, so a deployment without the
@@ -638,126 +642,26 @@ const (
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may
 // wait for response headers. An endpoint that accepts the connection and then
 // never answers otherwise blocks each retry attempt for the full client default
-// (20m on both shared clients), so retries consume wall time instead of
-// retrying. One override covers both shared clients because a hung endpoint is
-// indistinguishable to the caller; each client keeps its own default while the
-// override is unset.
-// The value is a Go duration ("45s", "5m"), read once when a client is first
-// built. Unset, malformed, or non-positive keeps the client default.
+// (20m), so retries consume wall time instead of retrying. It applies to the
+// shared provider clients: the SSRF client, the scheme-safe client, and the MWS
+// transport. Clients that set one overall timeout instead, such as the
+// MonkeyOCRv2 document-parser request, keep that timeout and do not read this
+// value.
+// The value is a Go duration ("45s", "5m"), read when a client is built.
+// Unset, malformed, or non-positive keeps the client default.
 const EnvLLMHTTPResponseHeaderTimeout = "LLM_HTTP_RESPONSE_HEADER_TIMEOUT"
 
-// DeepDocModelFiles is the single source of truth for the weights the
-// in-process (Go) DeepDoc backend requires to serve. The Go backend consumes
-// the FlatBuffer (.ort) serialization — the static ONNX Runtime build linked
-// into the Go binary supports .ort only, not the protobuf .onnx format, so
-// this slice must NOT re-add the .onnx names; it is the Go presence check,
-// not a shared list.
-// cmd/ resolves the model directory against it; the native analyzer validates
-// file presence against it via HasModelFiles. Order is insignificant (callers
-// do set-membership checks); keep it stable so logs and diffs stay readable.
-//
-// External consumers that re-list these names must stay in sync:
-//   - deps/download_deps.py re-lists them as DEEPDOC_MODEL_FILES
-//     (it fetches the files one by one, so it MUST be edited by hand when this
-//     slice changes);
-var DeepDocModelFiles = []string{
-	"det.ort",
-	"layout.ort",
-	"tsr.ort",
-	"rec.ort",
-	"ocr.res",
-}
+// EnvDeepDocEEModelDir is the sole source of the standalone DeepDoc server's
+// weight directory. It is intentionally edition-scoped (no RAGFLOW prefix) so
+// the standalone deployment is configured independently of the shared config.
+const EnvDeepDocEEModelDir = "DEEPDOC_EE_MODEL_DIR"
 
-// HasModelFiles reports whether dir contains every file listed in
-// DeepDocModelFiles. It is the single presence check shared by the server
-// (cmd/ragflow_server.go) and the in-process analyzer (infnative:
-// NewAnalyzer / canServe); those call sites must not re-roll this loop.
-func HasModelFiles(dir string) bool {
-	for _, f := range DeepDocModelFiles {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			return false
-		}
-	}
-	return true
-}
-
-// DeepDocModelDir resolves the directory holding the in-process (Go) DeepDoc
-// weights. It is the single source of truth shared by the DeepDoc server boot
-// path and any runtime probe (e.g. the /system/doc-analyzers availability
-// check) so the two never disagree about where the weights live.
-//
-// Resolution order:
-//  1. the explicit DEEPDOC_MODEL_DIR env, when set;
-//  2. the first MODEL_ASSETS_DIR candidate that actually contains the
-//     required weights (see HasModelFiles / DeepDocModelFiles);
-//  3. the directory a packaged app ships next to its executable — the only
-//     layout that exists when the app is launched from Finder, which has no
-//     useful working directory;
-//  4. the repo-default internal/rag/res/deepdoc layout;
-//  5. as a last resort the canonical default, so a missing-weights error
-//     message points at the conventional location.
-func DeepDocModelDir() string {
-	if v := strings.TrimSpace(GetEnv(EnvDeepDocModelDir)); v != "" {
-		return v
-	}
-	wd, _ := os.Getwd()
-	candidates := append([]string(nil), ModelAssetCandidates("huggingface.co/InfiniFlow/deepdoc")...)
-	candidates = append(candidates, packagedDeepDocModelDirs()...)
-	candidates = append(candidates,
-		filepath.Join(wd, "internal", "rag", "res", "deepdoc"),
-		filepath.Join(wd, "huggingface.co", "InfiniFlow", "deepdoc"),
-	)
-	for _, c := range candidates {
-		if HasModelFiles(c) {
-			return c
-		}
-	}
-	return filepath.Join(wd, "internal", "rag", "res", "deepdoc")
-}
-
-// packagedDeepDocModelDirs lists the model directories a packaged app ships,
-// resolved from the executable: beside it on Windows and Linux, or two levels up
-// inside a macOS bundle, where Contents/Resources/binaries/<engine> has the
-// weights at Contents/Resources/deepdoc.
-func packagedDeepDocModelDirs() []string {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil
-	}
-	exeDir := filepath.Dir(exe)
-	return []string{
-		filepath.Join(exeDir, "deepdoc"),
-		filepath.Join(exeDir, "..", "deepdoc"),
-		filepath.Join(exeDir, "..", "..", "deepdoc"),
-	}
-}
-
-// DeepDocORTVersion is the onnxruntime native release the in-process (Go)
-// DeepDoc backend is built and tested against (e.g. "1.29.0"). It is ONE OF
-// TWO raw version declarations that must stay equal (the other is
-// ARG ORT_VERSION in Dockerfile) — NOT a single source of truth. The
-// download URL and extracted dir name are built from those ORT_VERSION
-// constants, not from this one. The Go binding
-// (github.com/infiniflow/onnxruntime_go, the org mirror of yalue/onnxruntime_go)
-// and the pip onnxruntime== pin must
-// track this MINOR version: the binding uses its own release numbering
-// (v1.29.0 <-> ORT 1.29.x) and is ABI-compatible with this native release on
-// the same minor line. ONNX Runtime is linked statically (libonnxruntime.a),
-// so there is no .so / SONAME at runtime.
-//
-// To bump ORT, the two Go-side native pins above must change together
-// (drift breaks the static link or the runtime OrtGetApiBase lookup):
-//   - DeepDocORTVersion (here, Go)
-//   - ARG ORT_VERSION in Dockerfile
-//
-// The dev downloader tools/scripts/download_dev_deps.py carries its own copy of
-// ORT_VERSION used only to fetch the matching infiniflow/ragflow-build release;
-// build.sh no longer greps it, so the Docker build needs no extra COPY of the
-// script. Keep all three (this, Dockerfile ARG, the downloader) on the same
-// version when bumping.
-//
-// Separately, keep these on the same ORT minor line but version them
-// independently of the Go native lib (see pyproject.toml / development.md):
-//   - the onnxruntime== / onnxruntime-gpu== pins in pyproject.toml (Python side)
-//   - the onnxruntime_go binding minor in go.mod.
-const DeepDocORTVersion = "1.29.0"
+// Adaptive-K tunables for the DeepDoc inference gate. Kept here so every
+// layer shares one definition of each key rather than duplicating env names.
+const (
+	EnvDeepDocKPerRunMB     = "RAGFLOW_DEEPDOC_K_VRAM_PER_RUN_MB"
+	EnvDeepDocKWeightsMB    = "RAGFLOW_DEEPDOC_K_WEIGHTS_MB"
+	EnvDeepDocKMax          = "RAGFLOW_DEEPDOC_K_MAX"
+	EnvDeepDocKMode         = "RAGFLOW_DEEPDOC_K_MODE"
+	EnvDeepDocGPUMemLimitMB = "RAGFLOW_DEEPDOC_GPU_MEM_LIMIT_MB"
+)

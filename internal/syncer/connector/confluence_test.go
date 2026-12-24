@@ -67,6 +67,10 @@ func TestConfluenceConnectorSyncPagesCommentsAndAttachments(t *testing.T) {
 	if !strings.Contains(string(page.Blob), "Hello Confluence") || !strings.Contains(string(page.Blob), "Comment text") {
 		t.Fatalf("page blob did not include page and comment text: %q", string(page.Blob))
 	}
+	if !strings.Contains(string(page.Blob), "Use &lt; for < and &amp; for &") ||
+		!strings.Contains(string(page.Blob), "/export?id=1&copy=2") {
+		t.Fatalf("page or comment entities decoded incorrectly: %q", page.Blob)
+	}
 	if page.Extension != ".txt" {
 		t.Fatalf("page Extension = %q", page.Extension)
 	}
@@ -181,6 +185,36 @@ func TestConfluenceConnectorPrune(t *testing.T) {
 	}
 }
 
+func TestConfluenceConnectorValidateSpace(t *testing.T) {
+	server := newConfluenceFixtureServer(t, http.StatusOK)
+	defer server.Close()
+
+	for _, tc := range []struct {
+		name    string
+		cloud   bool
+		key     string
+		wantErr bool
+	}{
+		{"cloud", true, "SPACE", false},
+		{"unknown cloud space", true, "MISSING", true},
+		{"data center", false, "SPACE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestConfluenceConnector(t, server.URL, map[string]any{
+				"is_cloud": tc.cloud, "index_mode": "space", "space": tc.key,
+			})
+			err := c.Validate(context.Background())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "invalid Confluence space key") {
+					t.Fatalf("expected invalid space key, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestConfluenceConnectorValidateMapsUnauthorized(t *testing.T) {
 	server := newConfluenceFixtureServer(t, http.StatusUnauthorized)
 	defer server.Close()
@@ -217,7 +251,7 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 	t.Helper()
 	withConnectorLoopbackTestHook(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if validateStatus != http.StatusOK && strings.HasPrefix(r.URL.Path, "/wiki/rest/api/space") {
+		if validateStatus != http.StatusOK && r.URL.Path == "/wiki/api/v2/spaces" {
 			http.Error(w, "unauthorized", validateStatus)
 			return
 		}
@@ -226,9 +260,11 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 			return
 		}
 		switch {
-		case r.URL.Path == "/wiki/rest/api/space":
+		case r.URL.Path == "/wiki/api/v2/spaces" && r.URL.Query().Get("keys") == "MISSING":
+			writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
+		case r.URL.Path == "/wiki/api/v2/spaces", r.URL.Path == "/rest/api/space":
 			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
-		case r.URL.Path == "/wiki/rest/api/space/SPACE":
+		case r.URL.Path == "/rest/api/space/SPACE":
 			writeConfluenceJSON(t, w, map[string]any{"key": "SPACE", "name": "Engineering"})
 		case r.URL.Path == "/wiki/rest/api/content/search":
 			cql := r.URL.Query().Get("cql")
@@ -280,7 +316,7 @@ func confluenceFixturePage() map[string]any {
 		"id":    123,
 		"type":  "page",
 		"title": "Page",
-		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p>"}},
+		"body":  map[string]any{"storage": map[string]any{"value": "<p>Hello <strong>Confluence</strong></p><p>Use &amp;lt; for &lt; and &amp;amp; for &amp;</p>"}},
 		"space": map[string]any{"key": "SPACE", "name": "Engineering"},
 		"ancestors": []map[string]any{
 			{"title": "Root"},
@@ -296,7 +332,7 @@ func confluenceFixtureComment() map[string]any {
 		"id":      456,
 		"type":    "comment",
 		"title":   "Comment",
-		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text</p>"}},
+		"body":    map[string]any{"storage": map[string]any{"value": "<p>Comment text: /export?id=1&amp;copy=2</p>"}},
 		"version": map[string]any{"when": "2026-01-01T11:00:00Z"},
 		"_links":  map[string]any{"webui": "/display/SPACE/Page?focusedCommentId=c1"},
 	}

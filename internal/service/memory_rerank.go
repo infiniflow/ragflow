@@ -482,11 +482,6 @@ func memoryRowSequence(row map[string]interface{}) float64 {
 	return sequence
 }
 
-// memoryDateBalanceFloor is the smallest share of the page a session keeps once
-// the page is balanced, so a page of six dates does not leave a session with a
-// single row.
-const memoryDateBalanceFloor = 8
-
 // memoryDateCoverage is how much of the page's rows the "sessions" must hold:
 // dates are taken from the largest downwards until this share of the pool is
 // covered, which separates real sessions from the handful of rows that carry an
@@ -556,8 +551,8 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 	}
 
 	capPerDate := limit / len(sessions)
-	if capPerDate < memoryDateBalanceFloor {
-		capPerDate = memoryDateBalanceFloor
+	if capPerDate < 1 {
+		capPerDate = 1
 	}
 	taken := make(map[string]int, len(sessions))
 	page := make([]*memoryFusionScore, 0, len(rows))

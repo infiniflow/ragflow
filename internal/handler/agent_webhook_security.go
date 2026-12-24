@@ -74,9 +74,8 @@ const (
 // allow_anonymous opt-in" branch of validateWebhookSecurity.
 // Sharing one error prevents a probe from distinguishing the two
 // states (and therefore from learning whether a canvas has any
-// security config at all) — the whole point of PR #14890's
-// fail-closed default. PR review round 5 (#2) — the previous
-// form leaked that distinction via two different messages.
+// security config at all) under the fail-closed default — using two
+// different messages would leak that distinction.
 var errWebhookFailClosed = errors.New(
 	"webhook security is required. Set allow_anonymous to true to permit unauthenticated webhooks",
 )
@@ -145,11 +144,10 @@ func validateMaxBodySize(c *gin.Context, cfg map[string]any) error {
 //
 // Unit base: 1 kb = 1 000 B, 1 mb = 1 000 000 B (SI decimal).
 //
-// Overflow guard (CodeRabbit PR review #3 on PR #16403): a very
-// large configured n (e.g. "10000000mb") would otherwise overflow
-// `n * bytesPerMB` and wrap to a small positive number, bypassing
-// the 10 MB cap. We check the parsed number against the cap before
-// multiplying.
+// Overflow guard: a very large configured n (e.g. "10000000mb")
+// would otherwise overflow `n * bytesPerMB` and wrap to a small
+// positive number, bypassing the 10 MB cap. We check the parsed
+// number against the cap before multiplying.
 func parseMaxBodySize(cfg map[string]any) (int64, error) {
 	rawValue, exists := cfg["max_body_size"]
 	if !exists || rawValue == nil {
@@ -310,7 +308,7 @@ func validateAuth(c *gin.Context, cfg map[string]any) error {
 	if authType == "" || authType == "none" {
 		if !isTruthyAllowAnonymous(cfg) {
 			// Same sentinel as the missing-security-block branch
-			// above; see errWebhookFailClosed. PR review round 5 (#2).
+			// above; see errWebhookFailClosed.
 			return errWebhookFailClosed
 		}
 		return nil

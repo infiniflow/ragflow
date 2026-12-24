@@ -19,7 +19,6 @@ import { Trans, useTranslation } from 'react-i18next';
 
 import {
   createColumnHelper,
-  flexRender,
   getCoreRowModel,
   getFilteredRowModel,
   getPaginationRowModel,
@@ -36,8 +35,8 @@ import {
 
 import { useQuery } from '@tanstack/react-query';
 
+import { DataTableContent } from '@/components/data-table';
 import Spotlight from '@/components/spotlight';
-import { TableEmpty } from '@/components/table-skeleton';
 import { Badge, BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -65,23 +64,11 @@ import {
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { RAGFlowPagination } from '@/components/ui/ragflow-pagination';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { Table } from '@/components/ui/table';
 
 import { listServices, showServiceDetails } from '@/services/admin-service';
 
-import {
-  EMPTY_DATA,
-  createColumnFilterFn,
-  createFuzzySearchFn,
-  getSortIcon,
-} from './utils';
+import { EMPTY_DATA, createColumnFilterFn, createFuzzySearchFn } from './utils';
 
 import JsonView from 'react18-json-view';
 import 'react18-json-view/src/style.css';
@@ -325,51 +312,11 @@ function AdminServiceStatus() {
                 <col className="w-[12%]" />
               </colgroup>
 
-              <TableHeader>
-                {table.getHeaderGroups().map((headerGroup) => (
-                  <TableRow key={headerGroup.id}>
-                    {headerGroup.headers.map((header) => (
-                      <TableHead key={header.id}>
-                        {header.isPlaceholder ? null : header.column.getCanSort() ? (
-                          <Button
-                            variant="ghost"
-                            onClick={header.column.getToggleSortingHandler()}
-                          >
-                            {flexRender(
-                              header.column.columnDef.header,
-                              header.getContext(),
-                            )}
-                            {getSortIcon(header.column.getIsSorted())}
-                          </Button>
-                        ) : (
-                          flexRender(
-                            header.column.columnDef.header,
-                            header.getContext(),
-                          )
-                        )}
-                      </TableHead>
-                    ))}
-                  </TableRow>
-                ))}
-              </TableHeader>
-              <TableBody>
-                {table.getRowModel().rows?.length ? (
-                  table.getRowModel().rows.map((row) => (
-                    <TableRow key={row.id} className="group/row">
-                      {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
-                          {flexRender(
-                            cell.column.columnDef.cell,
-                            cell.getContext(),
-                          )}
-                        </TableCell>
-                      ))}
-                    </TableRow>
-                  ))
-                ) : (
-                  <TableEmpty columnsLength={columnDefs.length} />
-                )}
-              </TableBody>
+              <DataTableContent
+                table={table}
+                columnsLength={columnDefs.length}
+                rowClassName="group/row"
+              />
             </Table>
           </CardContent>
 

@@ -70,7 +70,7 @@ type ConfluenceConnector struct {
 	getCurrentUser func(ctx context.Context, userID string) (string, error)
 }
 
-// NewConfluenceConnector creates a Confluence connector from Python-compatible config.
+// NewConfluenceConnector creates a Confluence connector from connector config.
 func NewConfluenceConnector(config map[string]any) (*ConfluenceConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	wikiBase := strings.TrimRight(strings.TrimSpace(stringConfig(config["wiki_base"])), "/")
@@ -137,14 +137,26 @@ func (c *ConfluenceConnector) Validate(ctx context.Context) error {
 		return fmt.Errorf("Confluence page_id is required when index_mode is page")
 	}
 
-	var spaces confluenceSearchResponse
-	if err := c.getJSON(ctx, "rest/api/space?limit=1", &spaces); err != nil {
+	spacesPath := "rest/api/space?limit=1"
+	if c.isCloud {
+		spacesPath = "api/v2/spaces?limit=1"
+		if c.indexMode == "space" {
+			spacesPath += "&keys=" + url.QueryEscape(c.space)
+		}
+	}
+	var spaces struct {
+		Results []confluenceSpace `json:"results"`
+	}
+	if err := c.getJSON(ctx, spacesPath, &spaces); err != nil {
 		return confluenceValidationError(err)
 	}
 	if len(spaces.Results) == 0 {
+		if c.isCloud && c.indexMode == "space" {
+			return fmt.Errorf("invalid Confluence space key provided")
+		}
 		return fmt.Errorf("no Confluence spaces found")
 	}
-	if c.indexMode == "space" {
+	if !c.isCloud && c.indexMode == "space" {
 		var space confluenceSpace
 		if err := c.getJSON(ctx, "rest/api/space/"+url.PathEscape(c.space), &space); err != nil {
 			return fmt.Errorf("invalid Confluence space key provided: %w", confluenceValidationError(err))
@@ -908,7 +920,7 @@ func confluenceHTMLText(raw string) string {
 			}
 		}
 		if node.Type == xhtml.TextNode {
-			text := strings.TrimSpace(html.UnescapeString(node.Data))
+			text := strings.TrimSpace(node.Data)
 			if text != "" {
 				if buffer.Len() > 0 {
 					buffer.WriteByte(' ')

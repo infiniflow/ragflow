@@ -53,7 +53,7 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 	if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChatChannel, ID: execution.ChannelID}, permission.OperationUse); err != nil {
 		return ctx, "", err
 	}
-	channel, err := dao.NewChatChannel().GetByID(ctx, dao.DB, execution.ChannelID)
+	channel, err := dao.NewChatChannelDAO().GetByID(ctx, dao.DB, execution.ChannelID)
 	if err != nil {
 		return ctx, "", err
 	}
@@ -74,6 +74,15 @@ func PrepareChatChannelCompletion(ctx context.Context, execution ChatChannelExec
 		if err := checker.CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: targetID}, permission.OperationRun); err != nil {
 			return ctx, "", err
 		}
+	}
+	ctx = permission.NewBotExecutionContext(permission.WithPublicExecution(ctx))
+	kind := permission.ResourceKindChat
+	if agent {
+		kind = permission.ResourceKindCanvas
+	}
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: kind, ID: targetID})
+	if err != nil {
+		return ctx, "", err
 	}
 	if err := dao.RepairChatChannelConversation(ctx, dao.DB, targetID, channel.ID, execution.ChatID, agent); err != nil {
 		return ctx, "", err

@@ -119,7 +119,7 @@ type seafileFile struct {
 	updatedAt time.Time
 }
 
-// NewSeaFileConnector creates a SeaFile connector from Python-compatible config.
+// NewSeaFileConnector creates a SeaFile connector from connector config.
 func NewSeaFileConnector(config map[string]any) (*SeaFileConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	syncScope := strings.TrimSpace(stringConfig(config["sync_scope"]))

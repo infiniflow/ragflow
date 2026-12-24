@@ -72,7 +72,7 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 		var maxNum int64
 		if _, err = fmt.Sscanf(maxFileNumPerUser, "%d", &maxNum); err == nil && maxNum > 0 {
 			var docCount int64
-			docCount, err = s.GetDocCount(ctx, tenantID)
+			docCount, err = s.documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
 			if err != nil {
 				return nil, fmt.Errorf("failed to get document count: %w", err)
 			}

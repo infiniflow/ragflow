@@ -6,8 +6,6 @@
   :root {
     --background: 0 0% 100%;
 
-    --muted: 210 40% 96.1%;
-
     --popover: 0 0% 100%;
     --popover-foreground: 222.2 47.4% 11.2%;
 
@@ -105,8 +103,6 @@
   .dark {
     --background: 247.5 28.57% 5.49%;
 
-    --muted: 223 47% 11%;
-
     --accent: 216 34% 17%;
     --accent-foreground: 210 40% 98%;
 
@@ -183,6 +179,7 @@
       'calt' 1;
   }
 
+  thead:not(:has(> tr > [rowspan])) > tr,
   tbody:not(:has(> tr > [rowspan])) > tr {
     /* Clipping a row would hide cell content that spans into later rows. */
     clip-path: inset(0 round 12px);

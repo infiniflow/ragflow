@@ -46,8 +46,8 @@ func NewChatChannelHandler(chatChannelService ChatChannelService) *ChatChannelHa
 	return &ChatChannelHandler{chatChannelService: chatChannelService}
 }
 
-// NewChatChannel keeps the existing constructor shape used by boot code.
-func NewChatChannel() *ChatChannelHandler {
+// NewChatChannelDAO keeps the existing constructor shape used by boot code.
+func NewChatChannelDAO() *ChatChannelHandler {
 	return NewChatChannelHandler(service.NewChatChannelService())
 }
 

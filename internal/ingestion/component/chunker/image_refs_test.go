@@ -198,6 +198,18 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			described := maps.Clone(figureTwo)
+			described["vlm_caption"] = ""
+			described["text"] = "视觉描述"
+			source["json"].([]map[string]any)[3] = described
+			out, err = (&imageUploadDecorator{inner: c}).Invoke(component.WithImageUploadRun(ctx, run), nil, source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := outputChunks(t, out)
+			if len(group) != 3 || group[2]["mom_id"] != rows[1]["id"] || group[2]["text"] != "图 2 超时\n视觉描述" || entity.SourceImageID(group[2]) == "" {
+				t.Fatalf("incorrect description child: %v", group)
+			}
 		})
 	}
 	t.Run("cached and omitted figures need no source PDF", func(t *testing.T) {
@@ -337,6 +349,34 @@ func TestImageReferencesCropAndParent(t *testing.T) {
 			if journal.writes != 2 {
 				t.Fatalf("logged %d image writes, want 2", journal.writes)
 			}
+			t.Run("generated description", func(t *testing.T) {
+				source := maps.Clone(input)
+				items := append([]map[string]any(nil), input["json"].([]map[string]any)...)
+				fig := maps.Clone(figureTwo)
+				fig["vlm_caption"] = "图 2 超时"
+				items[len(items)-1] = fig
+				source["json"] = items
+				generated, err := (&imageUploadDecorator{inner: chunker}).Invoke(component.WithImageUploadRun(ctx, run), nil, source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				group := outputChunks(t, generated)
+				if len(group) != len(chunks)+1 || journal.writes != 4 {
+					t.Fatalf("rows=%d uploads=%d", len(group), journal.writes)
+				}
+				if _, err = indexdoc.ProcessChunksForPipeline(group, "doc", "sample.pdf", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				owners := indexdoc.MaterializeParentChunks("kb", group)
+				if len(owners) != len(parents) || group[0]["id"] != chunks[0]["id"] || group[0]["img_id"] != chunks[0]["img_id"] {
+					t.Fatalf("image description changed original group: %v", group)
+				}
+				refs := entity.StoredChunkImageRefs(owner)
+				child := group[len(chunks)]
+				if len(refs) != 2 || entity.SourceImageID(child) != refs[1].ImageID || child["mom_id"] != owner["id"] {
+					t.Fatalf("wrong image owner: %v", group)
+				}
+			})
 			text := owner["content_with_weight"].(string)
 			if want := "段 A😊\n段 B\n段 C"; strings.TrimSuffix(text, "\n") != want {
 				t.Fatalf("content = %q, want %q", text, want)
@@ -560,10 +600,29 @@ func TestPDFImageQAPairPositions(t *testing.T) {
 	if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[0])) != 0 || len(entity.StoredChunkImageRefs(rows[1])) != 1 || rows[1]["text"] != "Question: two\tAnswer: second answer" {
 		t.Fatalf("unexpected QA output: %v", rows)
 	}
+	if err := figure.SetExtraValue("vlm_caption", ""); err != nil {
+		t.Fatal(err)
+	}
+	if described := run(); len(described) != 3 || described[2]["mom_id"] != rows[1]["id"] || described[1]["text"] != rows[1]["text"] {
+		t.Fatalf("description changed QA: %v", described)
+	}
 	figure.PDFPositions = nil
 	if rows = run(); len(rows) != 3 || rows[2]["doc_type_kwd"] != "image" {
 		t.Fatal("unlocated figure must stay separate")
 	}
+}
+
+type figureEmbedder struct{ inputs []string }
+
+func (*figureEmbedder) MaxTokens() int { return 512 }
+func (*figureEmbedder) BatchSize() int { return 16 }
+func (e *figureEmbedder) Encode(_ context.Context, texts []string) ([]component.EmbeddingResult, error) {
+	e.inputs = append(e.inputs, texts...)
+	results := make([]component.EmbeddingResult, len(texts))
+	for i := range results {
+		results[i].Vector = []float64{1, 0, 0, 0}
+	}
+	return results, nil
 }
 
 func TestOrderedChunkImageReferences(t *testing.T) {
@@ -604,6 +663,63 @@ func TestOrderedChunkImageReferences(t *testing.T) {
 	image := func(label string) map[string]any {
 		return map[string]any{"text": label, "doc_type_kwd": "image", "figure_caption": label}
 	}
+	t.Run("description children", func(t *testing.T) {
+		described := image("original")
+		described["text"] = "original\nERR_10086"
+		described["vlm_caption"] = "original"
+		rows := invoke(ComponentNameTokenChunker, "docx", []map[string]any{text("Body"), described, image("plain"), maps.Clone(described)})
+		if len(rows) != 3 {
+			t.Fatalf("want body and two descriptions, got %v", rows)
+		}
+		if got := strings.TrimSpace(toString(rows[0]["context_below"])); got != "plain" {
+			t.Fatalf("body context %q", got)
+		}
+		embedder := &figureEmbedder{}
+		embed := func(fields []string) []map[string]any {
+			t.Helper()
+			embedder.inputs = nil
+			tok, err := component.NewTokenizerComponentWithResolver(map[string]any{"search_method": []string{"embedding"}, "fields": fields}, func(context.Context, string, string) (component.Embedder, string, error) { return embedder, "", nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := tok.Invoke(ctx, nil, map[string]any{"name": "source.docx", "kb_id": "kb", "tenant_id": "tenant", "output_format": "chunks", "chunks": rows})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return outputChunks(t, result)
+		}
+		rows[0]["summary"] = "summary only"
+		summary := embed([]string{"summary"})
+		if len(summary) != 3 || summary[0]["q_4_vec"] == nil || summary[1]["q_4_vec"] != nil || summary[2]["q_4_vec"] != nil {
+			t.Fatal("descriptions overrode the configured embedding field")
+		}
+		rows = embed([]string{"text"})
+		if len(rows) != 3 || len(embedder.inputs) != 4 || strings.Contains(embedder.inputs[1], "10086") || !strings.Contains(embedder.inputs[2], "10086") || !strings.Contains(embedder.inputs[3], "10086") {
+			t.Fatalf("wrong embedding inputs: %q", embedder.inputs)
+		}
+		if _, err := indexdoc.ProcessChunksForPipeline(rows, "doc", "source.docx", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		parents := indexdoc.MaterializeParentChunks("kb", rows)
+		if len(parents) != 0 || rows[0]["mom_id"] != nil || rows[0]["content_with_weight"] != "Body" {
+			t.Fatalf("unexpected duplicate owner %v", rows)
+		}
+		refs := entity.StoredChunkImageRefs(rows[0])
+		if len(refs) != 3 || refs[0].Caption != "original" || rows[1]["id"] == rows[2]["id"] {
+			t.Fatalf("invalid group %v %v", refs, rows)
+		}
+		for i, row := range rows {
+			if row["q_4_vec"] == nil || i > 0 && (row["mom_id"] != rows[0]["id"] || len(entity.StoredChunkImageRefs(row)) > 0) {
+				t.Fatalf("invalid child %v", row)
+			}
+			if i > 0 {
+				extra, _ := row["extra"].(map[string]any)
+				if extra["source_image_id"] != refs[(i-1)*2].ImageID || row["content_with_weight"] != "original\nERR_10086" {
+					t.Fatalf("invalid description %v", row)
+				}
+			}
+		}
+	})
 	for _, format := range []string{"docx", "html", "markdown", "epub"} {
 		for _, kind := range []string{ComponentNameTokenChunker, ComponentNameGeneralChunker, ComponentNameOneChunker} {
 			t.Run(kind+"/"+format, func(t *testing.T) {
@@ -814,7 +930,7 @@ func TestPageGroupsSlidesBeforeTokenReferences(t *testing.T) {
 	}
 	out, err := (&imageUploadDecorator{inner: page}).Invoke(ctx, nil, map[string]any{"name": "slides.pptx", "file_type": "pptx", "json": []map[string]any{
 		{"text": "slide A🙂", "slide_number": 1, "doc_type_kwd": "text"},
-		{"text": "figure", "slide_number": 1, "doc_type_kwd": "image", "image": pngBase64},
+		{"text": "figure", "vlm_caption": "", "slide_number": 1, "doc_type_kwd": "image", "image": pngBase64},
 		{"text": "slide B", "slide_number": 1, "doc_type_kwd": "text"},
 	}})
 	if err != nil {
@@ -830,7 +946,7 @@ func TestPageGroupsSlidesBeforeTokenReferences(t *testing.T) {
 	}
 	rows = outputChunks(t, out)
 	refs := entity.StoredChunkImageRefs(rows[0])
-	if len(rows) != 1 || len(refs) != 1 || refs[0].TextOffset != 8 || rows[0][schema.ChunkFiguresKey] != nil || rows[0]["text"] != "slide A🙂\nslide B" {
+	if len(rows) != 2 || rows[1]["mom_id"] != rows[0]["id"] || len(refs) != 1 || refs[0].TextOffset != 8 || rows[0][schema.ChunkFiguresKey] != nil || rows[0]["text"] != "slide A🙂\nslide B" {
 		t.Fatalf("token output: %v", rows)
 	}
 }
@@ -943,6 +1059,24 @@ func TestTableChunkerSpreadsheetFigures(t *testing.T) {
 			t.Fatalf("rows_per_chunk=%d: attached=%v standalone=%v", size, captions, standalone)
 		}
 	}
+	for i, it := range result.JSON {
+		if m := it.ToMap(); m["text"] == "Sheet1B4" {
+			m = maps.Clone(m)
+			m["text"] = "Sheet1B4\nLaptop ports"
+			m["vlm_caption"] = "Sheet1B4"
+			result.JSON[i] = parser.DocItemFromMap(m)
+		}
+	}
+	rows := run(schema.ImageReferences, 1, false)
+	for i, child := range rows {
+		if entity.SourceImageID(child) != "" {
+			if i == 0 || child["mom_id"] != rows[i-1]["id"] || !strings.Contains(toString(rows[i-1]["text"]), "laptop") || child["text"] != "Sheet1B4\nLaptop ports" {
+				t.Fatalf("spreadsheet description: %v", child)
+			}
+			return
+		}
+	}
+	t.Fatal("missing spreadsheet description")
 }
 
 func TestInlineFigureBoundaries(t *testing.T) {

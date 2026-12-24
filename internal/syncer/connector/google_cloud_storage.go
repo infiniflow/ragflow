@@ -45,7 +45,7 @@ const (
 )
 
 // GoogleCloudStorageConnector reads objects from Google Cloud Storage through
-// the S3-compatible XML API used by the Python blob connector.
+// its S3-compatible XML API.
 type GoogleCloudStorageConnector struct {
 	bucketName    string
 	prefix        string
@@ -60,8 +60,7 @@ type GoogleCloudStorageConnector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewGoogleCloudStorageConnector creates a Google Cloud Storage connector from
-// Python-compatible config.
+// NewGoogleCloudStorageConnector creates a Google Cloud Storage connector from connector config.
 func NewGoogleCloudStorageConnector(config map[string]any) (*GoogleCloudStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), defaultGoogleCloudStorageBatchSize)

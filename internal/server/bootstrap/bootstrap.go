@@ -46,7 +46,7 @@ func TempServerName(serverType common.ServerType, nameFlag *string) string {
 //   - An explicit configured name (non-nil pointer, including an empty string) always
 //     wins.
 //   - api/admin embed the resolved HTTP port: "<mode>_server_<port>".
-//   - ingestor/syncer/chatter/deepdoc fall back to the "<mode>_server" placeholder
+//   - ingestor/syncer/chatter/deepdoc and edition worker modes use "<mode>_server"
 //     (the port is not part of their name).
 //   - migrate uses the fixed literal "migrate".
 //
@@ -70,6 +70,9 @@ func ResolveServerName(mode string, nameFlag *string, port int) (string, error) 
 		}
 		return "migrate", nil
 	default:
+		if serverType := getEditionServerType(mode); serverType != common.ServerTypeUnknown {
+			return TempServerName(serverType, nameFlag), nil
+		}
 		return "", fmt.Errorf("unsupported server mode %q", mode)
 	}
 }
@@ -91,6 +94,6 @@ func GetServerType(args *ServerArgs) common.ServerType {
 	case "migrate":
 		return common.ServerTypeMigrate
 	default:
-		return common.ServerTypeUnknown
+		return getEditionServerType(*args.Mode)
 	}
 }

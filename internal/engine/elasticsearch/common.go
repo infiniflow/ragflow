@@ -36,9 +36,8 @@ func (e *Engine) dropIndex(ctx context.Context, indexName string) error {
 		return fmt.Errorf("failed to check index existence: %w", err)
 	}
 	if !exists {
-		// Tolerate missing index (mirrors Python's docStoreConn which
-		// silently returns False on a non-existent index). The index is gone
-		// either way, so its memoized sort field must go with it.
+		// Tolerate missing index as a no-op. The index is gone either way, so
+		// its memoized sort field must go with it.
 		idSortFieldCache.Delete(indexName)
 		return nil
 	}

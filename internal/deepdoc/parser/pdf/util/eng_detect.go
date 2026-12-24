@@ -24,8 +24,8 @@ import (
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
-// IsASCIIPrintable returns true for characters that match Python's
-// is_english regex: [ a-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-]
+// IsASCIIPrintable returns true for ASCII English text and punctuation
+// characters in [ a-zA-Z0-9,/¸;:'\[\]\(\)!@#$%^&*\"?<>._-].
 func IsASCIIPrintable(r rune) bool {
 	if r == ' ' {
 		return true
@@ -39,7 +39,7 @@ func IsASCIIPrintable(r rune) bool {
 	if r >= '0' && r <= '9' {
 		return true
 	}
-	// Additional ASCII symbols from the Python regex
+	// Additional ASCII punctuation and symbols accepted in English runs
 	switch r {
 	case ',', '/', '¸', ';', ':', '\'', '[', ']', '(', ')',
 		'!', '@', '#', '$', '%', '^', '&', '*', '"', '?',
@@ -68,14 +68,12 @@ func IsASCIIPrintable(r rune) bool {
 // mostly CJK page still covers only a few spans, so it does not vote
 // English.
 //
-// Python's random.choices draws character texts independently, with
-// replacement, in an unseeded order. A reproducible sample is not that
-// distribution: at an ASCII share of about 30 to 60 percent, random.choices
-// almost never draws 30 ASCII characters in a row, even when those
-// characters form one contiguous block. This sampler walks the page in
-// order, so the block is a run in the sample. Whether punctuation inside
-// English text is bridged depends only on the text around it, not on page
-// length or where it falls against the spans. The same page always yields
+// An unseeded random-choice draw with replacement does not reliably produce
+// 30 ASCII characters in a row at an ASCII share of about 30 to 60 percent,
+// even when those characters form one contiguous block. This sampler walks
+// the page in order, so the block is a run in the sample. Whether punctuation
+// inside English text is bridged depends only on the text around it, not on
+// page length or where it falls against the spans. The same page always yields
 // the same sample.
 func DefaultSampleChars(chars []pdf.TextChar, n int) string {
 	if n <= 0 || len(chars) == 0 {
@@ -194,12 +192,11 @@ func DetectEnglishPage(chars []pdf.TextChar, sample pdf.SampleFunc) bool {
 }
 
 // DetectEnglish detects whether a PDF is primarily English by per-page
-// majority vote, matching Python's is_english logic in __images__
-// (pdf_parser.py:1519-1526).
+// majority vote.
 //
 // Each page votes via DetectEnglishPage. Returns true when a strict majority
-// of pages vote yes. totalPages remains the denominator so image-only pages
-// still dilute the majority, matching Python behavior.
+// of pages vote yes; totalPages remains the denominator so image-only pages
+// still dilute the majority.
 func DetectEnglish(pageChars map[int][]pdf.TextChar, totalPages int, sample pdf.SampleFunc) bool {
 	if totalPages == 0 || len(pageChars) == 0 {
 		return false

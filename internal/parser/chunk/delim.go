@@ -24,7 +24,7 @@ import (
 )
 
 // backtickWrappedRE matches a backtick-wrapped multi-character token.
-// Case-sensitive on purpose (see #17384).
+// Case-sensitive on purpose.
 var backtickWrappedRE = regexp.MustCompile("`([^`]+)`")
 
 // HasWrappedDelimiter reports whether the delimiter field contains at least

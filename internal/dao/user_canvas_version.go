@@ -260,7 +260,6 @@ func (dao *UserCanvasVersionDAO) LatestIDsByCanvasIDs(ctx context.Context, db *g
 
 // GetLatestReleased returns the most recently updated released version of
 // canvasID, or ErrUserCanvasVersionNotFound when nothing was ever published.
-// Mirrors the released-version lookup in Python's get_agent handler.
 func (dao *UserCanvasVersionDAO) GetLatestReleased(ctx context.Context, db *gorm.DB, canvasID string) (*entity.UserCanvasVersion, error) {
 	var v entity.UserCanvasVersion
 	err := db.WithContext(ctx).Where("user_canvas_id = ? AND `release` = ?", canvasID, true).
@@ -276,8 +275,7 @@ func (dao *UserCanvasVersionDAO) GetLatestReleased(ctx context.Context, db *gorm
 }
 
 // GetLatestReleaseTimes returns MAX(create_time) of released versions per
-// canvas for the given canvas IDs. Mirrors the release_time aggregation in
-// Python's UserCanvasService.get_list.
+// canvas for the given canvas IDs.
 func (dao *UserCanvasVersionDAO) GetLatestReleaseTimes(ctx context.Context, db *gorm.DB, canvasIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(canvasIDs))
 	if len(canvasIDs) == 0 {

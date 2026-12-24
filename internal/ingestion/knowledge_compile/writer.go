@@ -34,6 +34,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+
 	"ragflow/internal/tokenizer"
 )
 
@@ -100,10 +101,31 @@ type StructureBucket struct {
 	SourceDocIDs   []string // union of source doc ids
 	SourceChunkIDs []string // union of source chunk ids
 	Vector         []float32
-	VecCount       int    // number of vectors folded into Vector (for true mean)
-	FromEntity     string // relation only
-	ToEntity       string // relation only
-	// CompileKwd is the canonical knowledge compilation kind for this bucket.
+	VecCount       int // number of vectors folded into Vector (for true mean)
+	// Attr is the union of the rows' declared datatype attributes, keyed by
+	// attribute name, written to the row's `attr` json column (entity buckets
+	// only). A dataset row IS the folded instance, so a reader asking at dataset
+	// scope — the default scope of the instance views — must still see the
+	// values the doc rows hold; without the fold the dataset row carries no
+	// attributes at all and the class panel shows an empty attribute set.
+	Attr map[string]any
+	// Contract is the folded execution contract of an action bucket; the zero
+	// value (all fields missing) for every other bucket. It is a column of its
+	// own rather than an attribute because the two need opposite merge rules:
+	// attributes let the newest extraction win, while a contract value is only
+	// overwritten when the new extraction brought a quote for it.
+	Contract   common.ActionContract
+	FromEntity string // relation only
+	ToEntity   string // relation only
+	// FromType / ToType are the endpoint classes of a relation (from_type_kwd /
+	// to_type_kwd). They are what the class-level ontology graph is drawn and
+	// counted from, so a relation row without them cannot be placed on it.
+	FromType string // relation only
+	ToType   string // relation only
+	// CompileKwd is the canonical knowledge compilation kind for this bucket:
+	// structureCompileKind normalizes it through types.CanonicalCompilationKind,
+	// so distinct spellings of one structure never collide in a dataset
+	// namespace.
 	CompileKwd string
 	// TemplateID is the compilation template id (compilation_template_ids[0]) that
 	// produced this bucket. Stamped on the dataset row so read/delete paths can
@@ -111,7 +133,11 @@ type StructureBucket struct {
 	TemplateID string
 	// TemplateKind identifies the producing template and determines CompileKwd.
 	TemplateKind string
-	// RelationType is the relation type ( default "related"), persisted as
+	// TemplateVersion is the published model version that extracted the folded
+	// rows (0 when the template was never published). It is what lets a reader
+	// see that a dataset row predates the model version now in force.
+	TemplateVersion int
+	// RelationType is the relation type ("related" by default), persisted as
 	// relation_type_kwd and part of the relation bucket/ID identity.
 	RelationType string
 	// MentionCount is the entity mention count (mention_count_int); 0 when unset.
@@ -205,11 +231,28 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 	}
 
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	lexicalFields := kccommon.WikiPageUsesLexicalFields(w.eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	targets := make([]string, 0, len(deleted))
 	for slug := range deleted {
 		targets = append(targets, slug)
 	}
 	sort.Strings(targets)
+	selectFields := []string{
+		"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
+		"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
+		"outlinks_kwd", "related_kb_pages_kwd",
+	}
+	if lexicalFields {
+		selectFields = append(selectFields, "title_tks", "title_sm_tks", "content_ltks", "content_sm_ltks")
+	}
 	for _, field := range []string{"outlinks_kwd", "related_kb_pages_kwd"} {
 		for {
 			result, err := w.eng.Search(ctx, &types.SearchRequest{
@@ -221,12 +264,8 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 					"kb_id":         kb,
 					field:           targets,
 				},
-				SelectFields: []string{
-					"id", "slug_kwd", "title_kwd", "entity_type_kwd", "topic_kwd", "summary_with_weight",
-					"entity_names_kwd", "source_doc_ids", "source_chunk_ids", "content_with_weight",
-					"outlinks_kwd", "related_kb_pages_kwd",
-				},
-				Limit: 1000,
+				SelectFields: selectFields,
+				Limit:        1000,
 			})
 			if err != nil {
 				return err
@@ -259,6 +298,12 @@ func (w engineWriter) removeMergedWikiLinksToPages(ctx context.Context, tenant, 
 				}
 				if len(update) == 0 {
 					return fmt.Errorf("remove links to deleted Wiki page: search matched %s but found no matching link", id)
+				}
+				if lexicalFields {
+					sources := kccommon.WikiPageLexicalSources(update, row)
+					if err := kccommon.PopulateWikiPageLexicalFields(tok, update, sources); err != nil {
+						return err
+					}
 				}
 				if err := w.eng.UpdateChunks(ctx, map[string]interface{}{"id": id, "kb_id": kb}, update, baseName, kb); err != nil {
 					return fmt.Errorf("remove links to deleted Wiki page from %s: %w", id, err)
@@ -405,8 +450,10 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// received any wiki_page products" (generation/merge bug) rather than
 	// "received then dropped" (downstream delete bug).
 	byKwd := map[string]int{}
+	hasWikiPage := false
 	for _, p := range products {
 		byKwd[compileKwdForVariant(p.Variant)]++
+		hasWikiPage = hasWikiPage || wikiProductRowType(p) == compileKwdWikiPage
 	}
 	common.Info("knowledge_compile: WriteMerged dataset-level products",
 		zap.String("kb_id", kb),
@@ -419,6 +466,17 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	}
 	eng := w.eng
 	baseName := fmt.Sprintf("ragflow_%s", tenant)
+	// ES and OpenSearch index pre-tokenized fields. Infinity analyzes the raw
+	// title and body itself and maps the logical title fields to one column.
+	lexicalFields := hasWikiPage && kccommon.WikiPageUsesLexicalFields(eng)
+	var tok tokenizer.Tokenizer
+	if lexicalFields {
+		var err error
+		tok, err = w.datasetTokenizer(ctx, kb)
+		if err != nil {
+			return err
+		}
+	}
 	// Source-tracing fields: one runID + inputHash + timestamp per WriteMerged
 	// call, shared by every shard, so rows from the same execution share
 	// plan_kwd and reruns of the same plan share input_hash_kwd.
@@ -447,24 +505,28 @@ func (w engineWriter) WriteMerged(ctx context.Context, tenant, kb string, produc
 	// Shard the rows and drive the inserts through the shared global pool
 	// (docengine-bounded) instead of one monolithic InsertChunks call.
 	jobs := make([]CompilerJob, 0, (len(products)+writeMergedBatchSize-1)/writeMergedBatchSize)
-	// written holds the rows each job hands to the engine, so they can be recorded
-	// in the version history once every shard is in. The shards run concurrently,
-	// so each job writes its own slot rather than appending to a shared slice.
-	written := make([][]map[string]interface{}, 0, len(jobs))
+	// Build every shard before submitting inserts. A tokenizer failure is a
+	// preparation error and must not leave sibling shards partly written.
+	// Keep the prepared rows for the history recorder after all inserts succeed.
+	written := make([][]map[string]interface{}, 0, cap(jobs))
 	for start := 0; start < len(products); start += writeMergedBatchSize {
 		end := start + writeMergedBatchSize
 		if end > len(products) {
 			end = len(products)
 		}
 		batch := products[start:end]
-		written = append(written, nil)
-		slot := len(written) - 1
-		jobs = append(jobs, func() error {
-			chunks := make([]map[string]interface{}, 0, len(batch))
-			for _, p := range batch {
-				chunks = append(chunks, mergedChunkMap(tenant, kb, runID, inputHash, now, p))
+		chunks := make([]map[string]interface{}, 0, len(batch))
+		for _, p := range batch {
+			row := mergedChunkMap(tenant, kb, runID, inputHash, now, p)
+			if lexicalFields && row["type_kwd"] == compileKwdWikiPage {
+				if err := kccommon.PopulateWikiPageLexicalFields(tok, row, kccommon.WikiPageLexicalSources(row, nil)); err != nil {
+					return err
+				}
 			}
-			written[slot] = chunks
+			chunks = append(chunks, row)
+		}
+		written = append(written, chunks)
+		jobs = append(jobs, func() error {
 			// Telemetry: confirm the bytes actually handed to InsertChunks carry
 			// compile_kwd=wiki_page (vs the WriteMerged stats that only reflect
 			// the in-memory Variant). If this shows wiki_page but ES returns "",
@@ -532,7 +594,7 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		}
 		desc := strings.TrimSpace(b.Description)
 		template := structureTemplateIdentity(b.TemplateID, b.TemplateKind)
-		bid := datasetLevelStructureID(tenant, kb, template, b.Name, b.Type, b.CompileKwd, b.RelationType)
+		bid := datasetLevelStructureID(tenant, kb, template, b)
 		ckwd := b.CompileKwd
 		if ckwd == "" {
 			ckwd = compileKwdStructure
@@ -592,17 +654,51 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 		if b.TemplateID != "" {
 			row["compilation_template_ids"] = []string{b.TemplateID}
 		}
+		if b.TemplateVersion > 0 {
+			row["compilation_template_version_int"] = b.TemplateVersion
+		}
 		if b.FromEntity != "" || b.ToEntity != "" {
 			// relation row: carries from/to entities; kind=relation, no name_kwd.
 			row["type_kwd"] = "relation"
 			row["from_entity_kwd"] = b.FromEntity
 			row["to_entity_kwd"] = b.ToEntity
+			// prop_kwd / from_type_kwd / to_type_kwd are the ontology view's
+			// input: the property name and the endpoint classes. They are values
+			// here, never column names, so the template vocabulary is free to
+			// change without a schema change.
+			if b.RelationType != "" {
+				// Written verbatim (not through structureRelationType): the doc
+				// rows carry the model's own spelling and the ontology view keys
+				// its counts by it, so both levels must agree on the raw value.
+				// Normalisation stays where it belongs — in the bucket identity.
+				row["prop_kwd"] = b.RelationType
+			}
+			if b.FromType != "" {
+				row["from_type_kwd"] = b.FromType
+			}
+			if b.ToType != "" {
+				row["to_type_kwd"] = b.ToType
+			}
 		} else {
 			row["type_kwd"] = "entity"
 			row["name_kwd"] = strings.ToLower(b.Name)
 			row["entity_type_kwd"] = b.Type
 			if b.MentionCount > 0 {
 				row["mention_count_int"] = b.MentionCount
+			}
+			// The folded datatype attributes: the same json column the doc
+			// rows carry, so both scopes decode through one reader.
+			if len(b.Attr) > 0 {
+				row["attr"] = b.Attr
+			}
+			// An action's execution contract, plus the parallel array that makes
+			// "which actions still lack authorization" one query. Both are
+			// written from the same value so they cannot disagree; the reader
+			// still treats an empty {"_v":1} as "all missing", because rows
+			// compiled before the column existed have an empty array too.
+			if !b.Contract.IsEmpty() {
+				row["contract"] = b.Contract
+				row["contract_missing_kwd"] = common.ContractMissingFields(b.Contract)
 			}
 		}
 		if len(b.Vector) > 0 {
@@ -643,6 +739,10 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 	if len(rows) == 0 {
 		return nil
 	}
+	// A rebuilt fold replaces the whole row, so the verdict it carried has to be
+	// handed back first. Every row here is template-stamped, and the stale
+	// deletions below run after the inserts, so the old rows are still readable.
+	kccommon.CarryOver(ctx, eng, baseName, kb, rows)
 	// Insert in bounded batches, matching writeMergedBatchSize.
 	jobs := make([]CompilerJob, 0, (len(rows)+writeMergedBatchSize-1)/writeMergedBatchSize)
 	for start := 0; start < len(rows); start += writeMergedBatchSize {
@@ -674,9 +774,21 @@ func (w engineWriter) WriteMergedStructure(ctx context.Context, tenant, kb strin
 
 func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, baseName, tenant, kb string, buckets []StructureBucket) ([]string, error) {
 	byIdentity := make(map[string]int, len(buckets))
+	// Class-agnostic lookup for existing rows that carry no class (see
+	// structureBucketNameIdentity). It is only usable when one bucket owns the
+	// name: with several classes there is no way to tell which one such a row
+	// belonged to, and guessing would file its sources under the wrong class.
+	byNameIdentity := make(map[string]int, len(buckets))
+	nameIdentityAmbiguous := make(map[string]bool, 4)
 	compileKinds := make([]string, 0, len(buckets))
 	for i := range buckets {
 		byIdentity[structureBucketIdentity(buckets[i])] = i
+		nameIdentity := structureBucketNameIdentity(buckets[i])
+		if _, seen := byNameIdentity[nameIdentity]; seen {
+			nameIdentityAmbiguous[nameIdentity] = true
+		} else {
+			byNameIdentity[nameIdentity] = i
+		}
 		compileKinds = common.AppendUnique(compileKinds, []string{structureCompileKind(buckets[i].CompileKwd)})
 	}
 	if len(byIdentity) == 0 {
@@ -689,21 +801,42 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 		IndexNames: []string{baseName},
 		KbIDs:      []string{kb},
 		SelectFields: []string{
-			"id", "compile_kwd", "compilation_template_ids", "compilation_template_kind_kwd",
-			"type_kwd", "knowledge_graph_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
-			"content_with_weight", "source_doc_ids", "source_chunk_ids",
+			"id", "compile_kwd", "compilation_template_ids",
+			"type_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
+			"prop_kwd", "from_type_kwd", "to_type_kwd",
+			"content_with_weight", "kc_payload", "source_doc_ids", "source_chunk_ids",
+			// The stored attributes are folded in below: a batch that
+			// recompiles one document still has to keep the attribute values
+			// the other documents contributed to the same instance.
+			"attr",
+			// Same reason for the contract, with a stricter rule: the stored
+			// value wins unless this batch quotes the field again.
+			"contract",
 		},
 		Filter: map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"compile_kwd":         compileKinds,
-			"knowledge_graph_kwd": []string{"entity", "relation"},
+			"kb_id":       kb,
+			"scope_kwd":   "dataset",
+			"compile_kwd": compileKinds,
+			"type_kwd":    []string{"entity", "relation"},
 		},
 		Limit: pageSize,
 	}, func(rows []map[string]interface{}) error {
 		for _, row := range rows {
 			identity := structureRowIdentity(row)
 			idx, ok := byIdentity[identity]
+			if !ok {
+				// The name-level fallback covers the two directions a class can be
+				// missing: the stored row carries none (written before classes were
+				// part of the identity) or this batch could not resolve one
+				// (its endpoint entity was compiled in an earlier pass). Both mean
+				// one side has no class to disagree about; a row and a bucket that
+				// each state a different class must never be folded together.
+				nameIdentity := structureRowNameIdentity(row)
+				if candidate, seen := byNameIdentity[nameIdentity]; seen && !nameIdentityAmbiguous[nameIdentity] &&
+					(structureRowClassless(row) || structureBucketClassless(buckets[candidate])) {
+					idx, ok = candidate, true
+				}
+			}
 			if !ok {
 				continue
 			}
@@ -713,6 +846,12 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 			}
 			bucket.SourceDocIDs = common.AppendUnique(bucket.SourceDocIDs, firstStringSlice(row["source_doc_ids"]))
 			bucket.SourceChunkIDs = common.AppendUnique(bucket.SourceChunkIDs, firstStringSlice(row["source_chunk_ids"]))
+			bucket.Attr = mergeBucketAttrs(bucket.Attr, chunkJSONObject(row["attr"]))
+			// The contract folds the other way round: the stored row is the base
+			// and this batch may only overwrite the fields it quotes. That is the
+			// whole protection an operator's edit needs — no origin column, no
+			// manual-fields mask, no override table.
+			bucket.Contract = common.ParseActionContract(row["contract"]).MergeExtracted(bucket.Contract)
 			payload := structureRowPayload(row)
 			if bucket.FromEntity == "" && bucket.ToEntity == "" {
 				existingType := structureString(row["entity_type_kwd"])
@@ -720,9 +859,20 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 					existingType = structureString(payload["type"])
 				}
 				bucket.Type = preferredStructureEntityType(existingType, bucket.Type)
+			} else {
+				// Relation bucket: keep the endpoint classes already stored when
+				// this batch could not resolve them (its endpoint entity was
+				// compiled in an earlier pass), so a partial rewrite never drops
+				// a relation off the ontology graph.
+				if bucket.FromType == "" {
+					bucket.FromType = structureString(row["from_type_kwd"])
+				}
+				if bucket.ToType == "" {
+					bucket.ToType = structureString(row["to_type_kwd"])
+				}
 			}
 			id := structureString(row["id"])
-			newID := datasetLevelStructureID(tenant, kb, structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind), bucket.Name, bucket.Type, bucket.CompileKwd, bucket.RelationType)
+			newID := datasetLevelStructureID(tenant, kb, structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind), *bucket)
 			if id != "" && id != newID {
 				stale[id] = true
 			}
@@ -763,12 +913,66 @@ func structureBucketIdentity(bucket StructureBucket) string {
 	template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
 	compileKwd := structureCompileKind(bucket.CompileKwd)
 	if bucket.FromEntity != "" || bucket.ToEntity != "" {
+		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureEntityTypeKey(bucket.FromType) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity) + "\x00" + structureEntityTypeKey(bucket.ToType)
+	}
+	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.Name) + "\x00" + structureEntityTypeKey(bucket.Type)
+}
+
+func structureRowIdentity(row map[string]interface{}) string {
+	templateID := ""
+	if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
+		templateID = ids[0]
+	}
+	template := structureTemplateIdentity(templateID, types.CompilationKind(row))
+	compileKwd := structureCompileKind(types.CompilationKind(row))
+	payload := structureRowPayload(row)
+	if strings.EqualFold(structureRowType(row), "relation") {
+		from := structureString(row["from_entity_kwd"])
+		to := structureString(row["to_entity_kwd"])
+		if from == "" {
+			from = structureString(payload["from"])
+		}
+		if to == "" {
+			to = structureString(payload["to"])
+		}
+		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(from) + "\x00" + structureEntityTypeKey(structureRowEndpointType(row, "from")) + "\x00" + structureRelationType(structureString(payload["type"])) + "\x00" + normalizedStructureEntityName(to) + "\x00" + structureEntityTypeKey(structureRowEndpointType(row, "to"))
+	}
+	name := structureString(row["name_kwd"])
+	if name == "" {
+		name = structureString(payload["name"])
+	}
+	typ := structureString(row["entity_type_kwd"])
+	if typ == "" {
+		typ = structureString(payload["type"])
+	}
+	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(name) + "\x00" + structureEntityTypeKey(typ)
+}
+
+// structureRowEndpointType reads one endpoint class off a relation row, falling
+// back to the payload the same way the other structure fields do.
+func structureRowEndpointType(row map[string]interface{}, side string) string {
+	if value := structureString(row[side+"_type_kwd"]); value != "" {
+		return value
+	}
+	return structureString(structureRowPayload(row)[side+"_type"])
+}
+
+// structureBucketNameIdentity is structureBucketIdentity with the classes left
+// out. It is the fallback lookup for rows whose class columns are empty: before
+// classes were part of the identity, an instance the model could not classify
+// ("other") was folded into the same row as its classified namesake, so those
+// rows must still find that bucket instead of being deleted as superseded.
+func structureBucketNameIdentity(bucket StructureBucket) string {
+	template := structureTemplateIdentity(bucket.TemplateID, bucket.TemplateKind)
+	compileKwd := structureCompileKind(bucket.CompileKwd)
+	if bucket.FromEntity != "" || bucket.ToEntity != "" {
 		return "relation\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.FromEntity) + "\x00" + structureRelationType(bucket.RelationType) + "\x00" + normalizedStructureEntityName(bucket.ToEntity)
 	}
 	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(bucket.Name)
 }
 
-func structureRowIdentity(row map[string]interface{}) string {
+// structureRowNameIdentity is structureRowIdentity with the classes left out.
+func structureRowNameIdentity(row map[string]interface{}) string {
 	templateID := ""
 	if ids := firstStringSlice(row["compilation_template_ids"]); len(ids) > 0 {
 		templateID = ids[0]
@@ -794,11 +998,33 @@ func structureRowIdentity(row map[string]interface{}) string {
 	return "entity\x00" + template + "\x00" + compileKwd + "\x00" + normalizedStructureEntityName(name)
 }
 
-func structureRowType(row map[string]interface{}) string {
-	if value := structureString(row["type_kwd"]); value != "" {
-		return value
+// structureBucketClassless reports whether an incoming bucket states no class at
+// all. Only such a bucket may adopt a stored row that does state one: the classes
+// the row carries are then copied into the bucket (see the endpoint-class copy in
+// mergeExistingStructureBuckets), so the row that replaces it keeps them.
+func structureBucketClassless(bucket StructureBucket) bool {
+	if bucket.FromEntity != "" || bucket.ToEntity != "" {
+		return structureEntityTypeKey(bucket.FromType) == "" && structureEntityTypeKey(bucket.ToType) == ""
 	}
-	return structureString(row["knowledge_graph_kwd"])
+	return structureEntityTypeKey(bucket.Type) == ""
+}
+
+// structureRowClassless reports whether a stored row carries no class at all.
+// Only such a row may fall back to the name-level lookup: a row that states a
+// class must never be merged into a bucket of another class.
+func structureRowClassless(row map[string]interface{}) bool {
+	if strings.EqualFold(structureRowType(row), "relation") {
+		return structureEntityTypeKey(structureRowEndpointType(row, "from")) == "" && structureEntityTypeKey(structureRowEndpointType(row, "to")) == ""
+	}
+	typ := structureString(row["entity_type_kwd"])
+	if typ == "" {
+		typ = structureString(structureRowPayload(row)["type"])
+	}
+	return structureEntityTypeKey(typ) == ""
+}
+
+func structureRowType(row map[string]interface{}) string {
+	return structureString(row["type_kwd"])
 }
 
 func structureRowPayload(row map[string]interface{}) map[string]interface{} {
@@ -855,7 +1081,7 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	}
 	// Page through structure dataset rows (mirroring StripMergedSources) so a
 	// dataset with more than one page of rows does not leave ghosts past the cap
-	// surviving silently (review Minor).
+	// surviving silently.
 	const pageSize = 500
 	var ghostIDs []string
 	// Raw compile kinds whose entity/relation rows were declared ghosts; used to
@@ -871,9 +1097,9 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 		// is the kind-agnostic predicate: it selects those rows whichever
 		// template produced them.
 		Filter: map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"knowledge_graph_kwd": []string{"entity", "relation"},
+			"kb_id":     kb,
+			"scope_kwd": "dataset",
+			"type_kwd":  []string{"entity", "relation"},
 		},
 		Limit: pageSize,
 	}, func(rows []map[string]interface{}) error {
@@ -923,10 +1149,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			KbIDs:        []string{kb},
 			SelectFields: []string{"id"},
 			Filter: map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"compile_kwd":         ckwd,
-				"knowledge_graph_kwd": []string{"entity", "relation"},
+				"kb_id":       kb,
+				"scope_kwd":   "dataset",
+				"compile_kwd": ckwd,
+				"type_kwd":    []string{"entity", "relation"},
 			},
 			Limit: 1,
 		})
@@ -937,10 +1163,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 			continue // still has entity/relation rows; keep the marker
 		}
 		markerFilter := map[string]interface{}{
-			"kb_id":               kb,
-			"scope_kwd":           "dataset",
-			"compile_kwd":         ckwd,
-			"knowledge_graph_kwd": "kg_build_meta",
+			"kb_id":       kb,
+			"scope_kwd":   "dataset",
+			"compile_kwd": ckwd,
+			"type_kwd":    "kg_build_meta",
 		}
 		// The marker is a dataset-level row too: name it before it goes.
 		markerIDs := w.datasetArtifactIDs(ctx, tenant, kb, markerFilter)
@@ -953,16 +1179,21 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 }
 
 // datasetLevelStructureID builds the stable dataset-level id for a structure
-// bucket, keyed on template, name, compile kind, and relation type. It must be
-// deterministic so an incremental merge read-modify-writes the same row (and a
-// rebuild clean removes it). Including the raw compile kind keeps
-// timeline/graph/mindmap buckets from colliding in the same dataset namespace;
-// including the relation type keeps two relation types between the same endpoints
-// (e.g. "causes" vs "contradicts") from colliding into one id (review fix).
-func datasetLevelStructureID(tenant, kb, template, name, typ, compileKwd, relationType string) string {
-	identity := template + "\x00" + normalizedStructureEntityName(name) + "\x00" + structureCompileKind(compileKwd)
-	if relationType != "" {
-		identity += "\x00" + typ + "\x00" + structureRelationType(relationType)
+// bucket, keyed on template, name, class, compile kind, and relation type (plus
+// the endpoint classes for relations). It must be deterministic so an
+// incremental merge read-modify-writes the same row (and a rebuild clean removes
+// it). Including the raw compile kind keeps timeline/graph/mindmap buckets from
+// colliding in the same dataset namespace; including the relation type keeps two
+// relation types between the same endpoints (e.g. "causes" vs "contradicts")
+// from colliding into one id.
+//
+// The classes are part of the id for the same reason they are part of the fold
+// key: a dataset row states one class, so two classes sharing a name must be two
+// rows rather than one row that answers a class filter incorrectly.
+func datasetLevelStructureID(tenant, kb, template string, b StructureBucket) string {
+	identity := template + "\x00" + normalizedStructureEntityName(b.Name) + "\x00" + structureEntityTypeKey(b.Type) + "\x00" + structureCompileKind(b.CompileKwd)
+	if b.RelationType != "" {
+		identity += "\x00" + structureRelationType(b.RelationType) + "\x00" + structureEntityTypeKey(b.FromType) + "\x00" + structureEntityTypeKey(b.ToType)
 	}
 	return "dataset_structure_" + hashStr(tenant+"\x00"+kb+"\x00"+identity)
 }
@@ -975,6 +1206,13 @@ func f32ToF64Slice(v []float32) []float64 {
 		out[i] = float64(x)
 	}
 	return out
+}
+
+func wikiProductRowType(p kccommon.Product) string {
+	if p.Variant != kccommon.VariantWiki {
+		return ""
+	}
+	return "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
 }
 
 // mergedChunkMap builds the chunk-index document for a dataset-level merged
@@ -1008,8 +1246,8 @@ func mergedChunkMap(tenant, kb, runID, inputHash string, now time.Time, p kccomm
 		"create_time":          now.Format("2006-01-02 15:04:05"),
 		"create_timestamp_flt": float64(now.Unix()),
 	}
-	if p.Variant == kccommon.VariantWiki {
-		m["type_kwd"] = "wiki_" + kccommon.FirstNonEmpty(kccommon.MetaString(p.Meta, "kind"), "page")
+	if kind := wikiProductRowType(p); kind != "" {
+		m["type_kwd"] = kind
 	}
 	// wiki_incremental port: preserve the original creation timestamp across a
 	// page merge. If the incoming merged product already carries
@@ -1741,9 +1979,9 @@ func (w engineWriter) DeleteMergedForVariant(ctx context.Context, tenant, kb str
 			// Major). kg_build_meta (the build marker) is deleted together with the
 			// entity/relation rows.
 			structureFilter := map[string]interface{}{
-				"kb_id":               kb,
-				"scope_kwd":           "dataset",
-				"knowledge_graph_kwd": []string{"entity", "relation", "kg_build_meta"},
+				"kb_id":     kb,
+				"scope_kwd": "dataset",
+				"type_kwd":  []string{"entity", "relation", "kg_build_meta"},
 			}
 			// These are dataset-level artifacts: their retraction has to reach the
 			// history, or a restore of a later version hands them back.

@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // DeleteFiles deletes files and folders by ID after authorizing every entry in
@@ -53,7 +54,7 @@ func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 		if file.ParentID == file.ID {
 			return errors.New("root folder cannot be deleted")
 		}
-		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete); err != nil {
+		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete, permission.OperationDeleteContent); err != nil {
 			return err
 		}
 	}
@@ -77,10 +78,43 @@ func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
 // deleteSingleFile deletes a single file (not folder).
 func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) error {
 	storageImpl := storage.GetStorageFactory().GetStorage()
-	if err := removeFileObject(ctx, storageImpl, file); err != nil {
+	if storageImpl == nil && file.Location != nil && *file.Location != "" {
+		return fmt.Errorf("storage is not configured for file %s", file.ID)
+	}
+	var links []*entity.File2Document
+	if err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(_ *gorm.DB, _ *entity.File, currentLinks []*entity.File2Document) error {
+		links = currentLinks
+		for _, link := range links {
+			if link.DocumentID != nil && s.documentService == nil {
+				return errors.New("document service is not configured")
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	return s.deleteSingleFileRecords(ctx, file)
+	for _, link := range links {
+		if link.DocumentID != nil {
+			if err := s.documentService.RemoveLinkedDocument(ctx, *link.DocumentID); err != nil {
+				return fmt.Errorf("remove document %s: %w", *link.DocumentID, err)
+			}
+		} else if err := dao.DB.WithContext(context.WithoutCancel(ctx)).Where("id = ?", link.ID).Delete(&entity.File2Document{}).Error; err != nil {
+			return err
+		}
+	}
+	err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(tx *gorm.DB, current *entity.File, remaining []*entity.File2Document) error {
+		if len(remaining) > 0 {
+			return errors.New("file links changed during deletion; retry")
+		}
+		if err := s.fileDAO.Delete(ctx, tx, current.ID); err != nil {
+			return err
+		}
+		return removeFileObject(ctx, storageImpl, current)
+	})
+	if err == nil {
+		common.Info("Deleted file", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID))
+	}
+	return err
 }
 
 func removeFileObject(ctx context.Context, storageImpl storage.Storage, file *entity.File) error {
@@ -96,64 +130,26 @@ func removeFileObject(ctx context.Context, storageImpl storage.Storage, file *en
 	return nil
 }
 
-func (s *FileService) deleteSingleFileRecords(ctx context.Context, file *entity.File) error {
-	// Handle associated documents
-	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, file.ID)
-	if err != nil {
-		return fmt.Errorf("failed to get file2document mappings: %w", err)
-	}
-	if len(informs) > 0 {
-		for _, inform := range informs {
-			if inform.DocumentID == nil {
-				continue
-			}
-			docID := *inform.DocumentID
-			if s.documentService != nil {
-				if err = s.documentService.RemoveDocumentKeepFile(ctx, docID); err != nil {
-					return fmt.Errorf("remove document %s: %w", docID, err)
-				}
-			}
-		}
-
-		// Delete all file2document mappings for the file once outside the loop.
-		if err = s.file2DocumentDAO.DeleteByFileID(ctx, dao.DB, file.ID); err != nil {
-			return fmt.Errorf("failed to delete file2document mapping: %w", err)
-		}
-	}
-
-	// Delete file record
-	if err = s.fileDAO.Delete(ctx, dao.DB, file.ID); err != nil {
-		return err
-	}
-	common.Info("Deleted file", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID))
-
-	return nil
-}
-
 // deleteFolderRecursive recursively deletes a folder and its contents.
 func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.File) error {
+	if err := checkFileAccess(ctx, folder, permission.OperationDelete); err != nil {
+		return err
+	}
 	storageImpl := storage.GetStorageFactory().GetStorage()
 	if storageImpl == nil {
 		return fmt.Errorf("storage is not configured for folder %s", folder.ID)
 	}
-	if err := s.removeFolderObjectsRecursive(ctx, folder, storageImpl); err != nil {
-		return err
-	}
-	return s.deleteFolderRecordsRecursive(ctx, folder)
-}
-
-func (s *FileService) removeFolderObjectsRecursive(ctx context.Context, folder *entity.File, storageImpl storage.Storage) error {
 	subFiles, err := s.fileDAO.ListByParentID(ctx, dao.DB, folder.ID)
 	if err != nil {
 		return err
 	}
 	for _, subFile := range subFiles {
 		if subFile.Type == FileTypeFolder {
-			if err = s.removeFolderObjectsRecursive(ctx, subFile, storageImpl); err != nil {
+			if err = s.deleteFolderRecursive(ctx, subFile); err != nil {
 				return err
 			}
 		} else {
-			if err = removeFileObject(ctx, storageImpl, subFile); err != nil {
+			if err = s.deleteSingleFile(ctx, subFile); err != nil {
 				return err
 			}
 		}
@@ -164,29 +160,10 @@ func (s *FileService) removeFolderObjectsRecursive(ctx context.Context, folder *
 	}
 	if !exists {
 		common.Warn("Folder bucket already missing", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID))
-		return nil
-	}
-	if err := storageImpl.RemoveEmptyBucket(ctx, folder.ID); err != nil {
+	} else if err := storageImpl.RemoveEmptyBucket(ctx, folder.ID); err != nil {
 		common.Warn("Unable to remove empty folder bucket", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID), zap.Error(err))
 	} else {
 		common.Info("Removed empty folder bucket", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID))
-	}
-	return nil
-}
-
-func (s *FileService) deleteFolderRecordsRecursive(ctx context.Context, folder *entity.File) error {
-	subFiles, err := s.fileDAO.ListByParentID(ctx, dao.DB, folder.ID)
-	if err != nil {
-		return err
-	}
-	for _, subFile := range subFiles {
-		if subFile.Type == FileTypeFolder {
-			if err = s.deleteFolderRecordsRecursive(ctx, subFile); err != nil {
-				return err
-			}
-		} else if err = s.deleteSingleFileRecords(ctx, subFile); err != nil {
-			return err
-		}
 	}
 	if err = s.fileDAO.Delete(ctx, dao.DB, folder.ID); err != nil {
 		return err

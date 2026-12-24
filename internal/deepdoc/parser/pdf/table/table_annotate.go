@@ -27,11 +27,11 @@ import (
 
 // ── region matching ────────────────────────────────────────────────────
 
-// tableMatch pairs a DLA table region with the indices of boxes that overlap it.
-type TableMatch struct {
-	Region pdf.DLARegion
-	BoxIdx []int
-}
+// TableMatch pairs a DLA table region with the indices of boxes that overlap
+// it. The canonical type lives in the doctype package (so the TableBuilder
+// contract can reference it without a cycle); this alias keeps the table
+// package's existing TableMatch references unchanged.
+type TableMatch = pdf.TableMatch
 
 // ── region matching ────────────────────────────────────────────────────
 
@@ -46,13 +46,13 @@ func regionOverlapsBox(region pdf.DLARegion, box pdf.TextBox, scale float64) boo
 	if boxArea <= 0 {
 		return false
 	}
-	return inter/boxArea >= 0.4 // matches Python thr=0.4
+	return inter/boxArea >= 0.4
 }
 
-// matchTableRegions pairs DLA table regions with boxes that overlap them.
-// Each table region is matched if at least one box overlaps it (>40% of box
-// area) or if there are no boxes at all (image-only PDF), matching Python's
-// _table_transformer_job which processes every table DLA region.
+// MatchTableRegions pairs DLA table regions with boxes that overlap them.
+// Each table region is matched if at least one box overlaps it (>=40% of box
+// area) or if there are no boxes at all (image-only PDF), so every table DLA
+// region is processed.
 //
 // Figure-layout boxes are skipped: AnnotateBoxLayouts appends one full-extent
 // geometry box per figure/equation region, and a nested/double-detected
@@ -115,8 +115,7 @@ func regionArea(a annRegion) float64 {
 	return w * h
 }
 
-// overlapRatio returns intersection / area(a), matching
-// Recognizer.overlapped_area with ratio=True (recognizer.py:106-122).
+// overlapRatio returns intersection / area(a).
 func overlapRatio(a, b annRegion) float64 {
 	ar := regionArea(a)
 	if ar <= 0 {
@@ -125,15 +124,13 @@ func overlapRatio(a, b annRegion) float64 {
 	return regionIntersect(a, b) / ar
 }
 
-// annNotOverlapped mirrors recognizer.py:126-127 (annRegion variant).
+// annNotOverlapped reports whether two annRegions are disjoint.
 func annNotOverlapped(a, b annRegion) bool {
 	return a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1
 }
 
 // sortYFirstly orders regions top-to-bottom (and left-to-right within a
-// vertical threshold), matching Recognizer.sort_Y_firstly (recognizer.py:54)
-// which LayoutRecognizer.__call__ applies before annotation
-// (layout_recognizer.py:99).
+// vertical threshold of avgHeight/2) before cleanup and annotation.
 func sortYFirstly(regs []annRegion) {
 	if len(regs) == 0 {
 		return
@@ -155,12 +152,11 @@ func sortYFirstly(regs []annRegion) {
 	})
 }
 
-// cleanupLayouts de-duplicates overlapping same-type regions, matching
-// Recognizer.layouts_cleanup (recognizer.py:124) called by
-// LayoutRecognizer.__call__ at layout_recognizer.py:100. A pair of same-type
-// regions whose overlap exceeds thr (0.7) in either direction collapses to a
-// single region: the higher-score one, or - when scores are absent - the one
-// covering more text-box area. far=2 limits comparison to nearby regions.
+// cleanupLayouts de-duplicates overlapping same-type regions. A pair of
+// same-type regions whose overlap exceeds thr (0.7) in either direction
+// collapses to a single region: the higher-score one, or — when scores are
+// absent — the one covering more text-box area. far=2 limits comparison to
+// nearby regions.
 func cleanupLayouts(regs []annRegion, boxes []pdf.TextBox) []annRegion {
 	const far = 2
 	const thr = 0.7
@@ -178,9 +174,8 @@ func cleanupLayouts(regs []annRegion, boxes []pdf.TextBox) []annRegion {
 			i++
 			continue
 		}
-		// Collapse the pair. Python layouts_cleanup keeps the HIGHER-score
-		// region; on equal scores it keeps the later one (j) via pop(i).
-		// Match that exactly so equal-confidence pairs converge with Python.
+		// Collapse the pair: keep the HIGHER-score region; on equal scores
+		// keep the later one (j) by dropping i.
 		drop := j
 		if regs[i].score > 0 && regs[j].score > 0 {
 			if regs[i].score > regs[j].score {
@@ -212,7 +207,7 @@ func cleanupLayouts(regs []annRegion, boxes []pdf.TextBox) []annRegion {
 // Figure and table captions share a group so competing labels for the same
 // region are resolved by confidence before annotation's type priority applies.
 // The highest-confidence detection wins when IoU exceeds iouThresh, using
-// the +1 overlap convention from Python's operators.py:685-688.
+// the +1 inclusive pixel-span overlap convention.
 func nmsDLARegions(regions []pdf.DLARegion, iouThresh float64) []pdf.DLARegion {
 	if len(regions) == 0 {
 		return regions
@@ -263,10 +258,9 @@ func nmsDLARegions(regions []pdf.DLARegion, iouThresh float64) []pdf.DLARegion {
 	return out
 }
 
-// nmsIoU computes IoU using the +1 overlap convention from operators.py:685-688
-// (w = max(0, x22-x11+1), h = max(0, y22-y11+1)) while area uses no +1. This
-// must match Python exactly so borderline suppressions (around the 0.45 threshold)
-// align.
+// nmsIoU computes IoU using the +1 inclusive overlap convention
+// (w = max(0, x22-x11+1), h = max(0, y22-y11+1)) while area uses no +1, which
+// governs borderline suppressions around the 0.45 threshold.
 func nmsIoU(a, b pdf.DLARegion) float64 {
 	w := math.Max(0, math.Min(a.X1, b.X1)-math.Max(a.X0, b.X0)+1)
 	h := math.Max(0, math.Min(a.Y1, b.Y1)-math.Max(a.Y0, b.Y0)+1)
@@ -279,42 +273,34 @@ func nmsIoU(a, b pdf.DLARegion) float64 {
 	return inter / (areaA + areaB - inter)
 }
 
-// AnnotateBoxLayouts sets LayoutType and LayoutNo on each box, matching
-// Python's LayoutRecognizer.__call__ which assigns layout types in priority
-// order (footer->header->...->equation) with an overlap threshold of 40% of the
-// box's area.
+// AnnotateBoxLayouts sets LayoutType and LayoutNo on each box, assigning
+// layout types in priority order (footer->header->...->equation) with an
+// overlap threshold of 40% of the box's area.
 //
-// Python: _layouts_rec (pdf_parser.py:827) -> LayoutRecognizer.__call__ ->
+// For each priority type and each unannotated box, it finds the DLA region of
+// that type with max overlap >= 0.4 * box_area; first type to match wins.
 //
-//	for lt in priority_order: findLayout(lt)
-//
-// Each findLayout(ty): for each unannotated box, find the DLA region of
-// type ty with max overlap >= 0.4 * box_area.  First type to match wins.
-//
-// CID-pattern boxes (e.g. "(cid:123)") are skipped as garbage.
-// AnnotateBoxLayouts assigns LayoutType and LayoutNo to boxes based on DLA
-// regions.  Returns the filtered slice (Python pops CID-garbled boxes and
-// garbage-layout boxes at wrong positions - Go mirrors with compact).
+// CID-pattern boxes (e.g. "(cid:123)") and garbage-layout boxes at wrong page
+// positions are dropped and compacted out of the returned slice.
 // Also creates a complete geometry box for every figure/equation region.
 //
-// Before annotation, regions are de-duplicated (layouts_cleanup) and sorted
-// top-to-bottom (sort_Y_firstly), and figure and equation regions receive
+// Before annotation, regions are de-duplicated (cleanupLayouts) and sorted
+// top-to-bottom (sortYFirstly), and figure and equation regions receive
 // separate geometry namespaces (figure-N /
 // equation-N) so they never collide.
 // FilteredDLARegions returns the DLA regions after NMS, the
 // confidence filter, Y-sort, and cleanup — i.e. the exact set fed to
-// annotation. It mirrors Python's page_layout (layout_recognizer.py:84-100):
+// annotation:
 //   - nmsDLARegions(0.45), with figure/table captions competing by confidence
-//   - keep if score >= 0.4 OR type not garbage    == layout_recognizer.py:97
-//   - sortYFirstly                                == layout_recognizer.py:99 (sort_Y_firstly)
-//   - cleanupLayouts                              == layout_recognizer.py:100 (layouts_cleanup)
+//   - keep if score >= 0.4 OR type not garbage
+//   - sortYFirstly
+//   - cleanupLayouts
 //
 // Regions are returned in image-pixel space (no scale division) so callers
-// that only need the region set — e.g. the parity harness dumping post-filter
-// regions for comparison with Python's page_layout — get a stable comparison
-// point regardless of render DPI. cleanupLayouts only consults boxes when both
+// that only need the post-filter region set get a stable comparison point
+// regardless of render DPI. cleanupLayouts only consults boxes when both
 // compared regions have score 0, which never happens for real DLA output, so
-// passing nil boxes from the harness is safe.
+// passing nil boxes from callers is safe.
 func FilteredDLARegions(regions []pdf.DLARegion, boxes []pdf.TextBox) []pdf.DLARegion {
 	regions = nmsDLARegions(regions, 0.45)
 	if len(regions) == 0 {
@@ -341,10 +327,7 @@ func FilteredDLARegions(regions []pdf.DLARegion, boxes []pdf.TextBox) []pdf.DLAR
 
 func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale float64, pageImgHeight float64) []pdf.TextBox {
 	// NMS, confidence filter, Y-sort, and cleanup — the exact region set fed
-	// to annotation. This mirrors Python's layout_recognizer.py:84-100
-	// (filter + sort_Y_firstly + layouts_cleanup) and is the same pipeline the
-	// parity harness uses (via FilteredDLARegions) to dump post-filter regions
-	// comparable with Python's page_layout.
+	// to annotation (also exposed via FilteredDLARegions).
 	filtered := FilteredDLARegions(regions, boxes)
 	if len(filtered) == 0 {
 		return boxes
@@ -360,14 +343,14 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 		})
 	}
 
-	// Per-type index in the cleaned, Y-sorted list (Python: ii in lts_).
+	// Per-type index in the cleaned, Y-sorted list.
 	typeCounters := make(map[string]int)
 	for j := range cands {
 		cands[j].typeIndex = typeCounters[cands[j].label]
 		typeCounters[cands[j].label]++
 	}
 
-	// Marks for Python-style pop removal.
+	// Marks for boxes dropped during annotation before compaction.
 	dropped := make([]bool, len(boxes))
 
 	// Bucket candidates by label once so each priority type scans only its
@@ -378,7 +361,7 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 		candsByLabel[cands[j].label] = append(candsByLabel[cands[j].label], j)
 	}
 
-	// Priority order matching Python's findLayout loop.
+	// Priority order for assigning layout types.
 	priorityOrder := []string{
 		pdf.LayoutTypeFooter, pdf.LayoutTypeHeader, pdf.LayoutTypeReference,
 		pdf.DLALabelFigureCaption, pdf.DLALabelTableCaption,
@@ -390,7 +373,7 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 			if boxes[i].LayoutType != "" || dropped[i] {
 				continue
 			}
-			// CID garbage: pop the box entirely (Python: bxs.pop(i)).
+			// CID garbage: drop the box entirely.
 			if util.CIDPattern.MatchString(boxes[i].Text) {
 				dropped[i] = true
 				continue
@@ -410,17 +393,17 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 				iy1 := math.Min(r.y1, boxes[i].Bottom)
 				if ix0 < ix1 && iy0 < iy1 {
 					inter := (ix1 - ix0) * (iy1 - iy0)
-					ov := inter / boxArea // fraction of the box covered (Python's ov)
+					ov := inter / boxArea // fraction of the box covered
 					rArea := (r.x1 - r.x0) * (r.y1 - r.y0)
 					ovRegion := 0.0
 					if rArea > 0 {
-						ovRegion = inter / rArea // fraction of the region covered (Python's _ov)
+						ovRegion = inter / rArea // fraction of the region covered
 					}
-					// Mirror Python's (ov, _ov) tuple comparison
-					// (recognizer.py:255-269): primary key is the box
-					// coverage ratio; on a tie the region-coverage ratio
-					// wins (prefer the region the box sits more "inside"
-					// of); on a full tie keep the first (topmost) region.
+					// Compare (ov, ovRegion) lexicographically: primary key is
+					// the box coverage ratio; on a tie the region-coverage
+					// ratio wins (prefer the region the box sits more
+					// "inside" of); on a full tie keep the first (topmost)
+					// region.
 					if ov > bestOverlap || (ov == bestOverlap && ovRegion > bestRegionOverlap) {
 						bestOverlap = ov
 						bestRegionOverlap = ovRegion
@@ -429,26 +412,25 @@ func AnnotateBoxLayouts(boxes []pdf.TextBox, regions []pdf.DLARegion, scale floa
 				}
 			}
 			if bestJ >= 0 && bestOverlap >= 0.4 {
-				// Garbage layout not at page edge -> pop (Python: bxs.pop(i)).
+				// Garbage layout not at page edge -> drop.
 				if pdf.GarbageLayoutTypes[ty] && pageImgHeight > 0 && !garbageKeepFeat(ty, boxes[i], pageImgHeight/scale) {
 					dropped[i] = true
 					continue
 				}
-				// Python: equation mapped to "figure" for layout_type
+				// Map equation regions to "figure" for LayoutType.
 				if ty == pdf.LayoutTypeEquation {
 					boxes[i].LayoutType = pdf.LayoutTypeFigure
 				} else {
 					boxes[i].LayoutType = ty
 				}
-				// Python: f"{layout_type}-{matched}" where matched is per-type index
+				// Format LayoutNo as "<type>-<per-type-index>".
 				boxes[i].LayoutNo = fmt.Sprintf("%s-%d", ty, cands[bestJ].typeIndex)
 			}
 		}
 	}
 
-	// Compact: remove popped boxes into a new backing array (Python
-	// bxs.pop).  Allocating a fresh slice is deliberate: annotations were
-	// set in-place on the input elements, and callers (enrichOnePageWithDeepDoc)
+	// Compact: remove dropped boxes into a new backing array. Allocating a
+	// fresh slice is deliberate: annotations were set in-place on the input elements, and callers (enrichOnePageWithDeepDoc)
 	// rely on positional stability of the input slice for their
 	// write-back loop.  Reusing the input backing array would shift
 	// survivors forward and break that index mapping.
@@ -499,42 +481,4 @@ func garbageKeepFeat(ty string, box pdf.TextBox, pageImgHeight float64) bool {
 		return IsCaptionBox(box.Text, "")
 	}
 	return false
-}
-
-// writeTableAnnotations annotates boxes at boxIdx with table cell grid
-// information (R/C/H/SP).  Cells are offset by cropOff, grouped into a grid,
-// and annotation fields are scaled back to PDF space for each box.
-func WriteTableAnnotations(boxes []pdf.TextBox, boxIdx []int, cells []pdf.TSRCell, scale, cropOffX, cropOffY float64, tb pdf.TableBuilder) {
-	tableCells := make([]pdf.TSRCell, len(cells))
-	for k := range cells {
-		tableCells[k] = CellAddOffset(cells[k], cropOffX, cropOffY)
-	}
-	tblBoxes := make([]pdf.TextBox, len(boxIdx))
-	for k, idx := range boxIdx {
-		b := boxes[idx]
-		tblBoxes[k] = pdf.TextBox{
-			X0: b.X0 * scale, X1: b.X1 * scale,
-			Top: b.Top * scale, Bottom: b.Bottom * scale,
-			LayoutType: b.LayoutType,
-			Text:       b.Text,
-		}
-	}
-	annotGrid := tb.GroupCells(tableCells)
-	AnnotateBoxesWithGridAndRows(tblBoxes, annotGrid, AnnotationRowBands(tableCells))
-	for k, idx := range boxIdx {
-		bp := &tblBoxes[k]
-		boxes[idx].HasTableAnnotations = bp.HasTableAnnotations
-		boxes[idx].R = bp.R
-		boxes[idx].RTop = bp.RTop / scale
-		boxes[idx].RBott = bp.RBott / scale
-		boxes[idx].H = bp.H
-		boxes[idx].HTop = bp.HTop / scale
-		boxes[idx].HBott = bp.HBott / scale
-		boxes[idx].HLeft = bp.HLeft / scale
-		boxes[idx].HRight = bp.HRight / scale
-		boxes[idx].C = bp.C
-		boxes[idx].CLeft = bp.CLeft / scale
-		boxes[idx].CRight = bp.CRight / scale
-		boxes[idx].SP = bp.SP
-	}
 }

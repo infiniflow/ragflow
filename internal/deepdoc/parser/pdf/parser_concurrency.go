@@ -18,6 +18,7 @@ package pdf
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"sync"
 
@@ -120,11 +121,11 @@ func PageConcurrency() int {
 
 // pageTask holds the per-page work handed to the shared worker pool.
 type pageTask struct {
-	parser      *Parser
-	engine      pdf.PDFEngine
-	pageNumber  int
-	docAnalyzer pdf.DocAnalyzer
-	tb          pdf.TableBuilder
+	parser     *Parser
+	engine     pdf.PDFEngine
+	pageNumber int
+	zoom       float64
+	pageParser PageParser
 	// progress reports this run's page completions; the worker fires the
 	// caller's callback as soon as its page finishes.
 	progress *pageProgress
@@ -150,8 +151,9 @@ type pageProgress struct {
 
 // finish records one completed page and reports it. It is a no-op when no
 // callback is configured (the default), so an unwatched parse pays nothing.
-func (p *pageProgress) finish() {
-	if p.onDone == nil {
+// Pages aborted by cancellation before parsing never count as completed.
+func (p *pageProgress) finish(parsed bool) {
+	if p.onDone == nil || !parsed {
 		return
 	}
 	p.mu.Lock()
@@ -185,9 +187,10 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 		}
 		pagePool = utility.NewWorkerPool(workers, workers*pageWorkerQueueFactor,
 			func(ctx context.Context, task pageTask) (pageResult, error) {
-				defer task.progress.finish()
-				return task.parser.processPage(ctx, task.engine, task.pageNumber,
-					task.docAnalyzer, task.tb), nil
+				result := task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
+					task.zoom, task.pageParser)
+				task.progress.finish(result.Err == "")
+				return result, nil
 			})
 	})
 	return pagePool
@@ -224,19 +227,6 @@ func SetPageWorkerPoolSize(workers int) {
 // the machine. A call site cannot escape the outer budget by bypassing a
 // backend-specific boundary.
 
-// renderPageToImage renders a page at the default DLA DPI. Native PDFium
-// access inside the engine is serialized by the process-wide pdfsync.Mu
-// (see pdfsync/pdfsync.go), so no per-Parser engine limiter is needed here.
-func (p *Parser) renderPageToImage(ctx context.Context, eng pdf.PDFEngine, pageNum int) (image.Image, error) {
-	return RenderPageToImage(eng, pageNum)
-}
-
-// renderAtDPI invokes the engine's DPI-parameterized render path. As with
-// renderPageToImage, native PDFium serialization is handled by pdfsync.Mu.
-func (p *Parser) renderAtDPI(ctx context.Context, eng pdf.PDFEngine, pageNum int, dpi float64) (image.Image, error) {
-	return eng.RenderPageImage(pageNum, dpi)
-}
-
 // inferDLA invokes the per-page DLA call for a healthy analyzer. Page workers
 // and enrichOnePageWithDeepDoc callers route through this wrapper so an
 // unavailable analyzer degrades to "no regions" instead of an error.
@@ -271,26 +261,15 @@ func reportPageInferenceFailure(ctx context.Context, msg string, page int, err e
 		common.Debug(msg, zap.Int("page", page), zap.Error(err))
 		return
 	}
+	if issue, ok := ctx.Value(issueKey{}).(*pageIssue); ok {
+		issue.record(fmt.Errorf("%s: %w", msg, err))
+	}
 	common.Warn(msg, zap.Int("page", page), zap.Error(err))
-}
-
-// inferTSR invokes TSR for a single cropped table region.
-func (p *Parser) inferTSR(ctx context.Context, tb pdf.TableBuilder, cropped image.Image) ([]pdf.TSRCell, error) {
-	if tb == nil {
-		return nil, nil
-	}
-	if err := doctype.AcquireInference(ctx); err != nil {
-		return nil, err
-	}
-	defer doctype.ReleaseInference()
-	finish := p.trackModelCall(ctx, "TSR")
-	defer finish()
-	return tb.DetectCells(ctx, cropped)
 }
 
 // inferOCRDetect invokes OCR detection for a healthy analyzer. ocrMergeChars and
 // ocrDetectAndRecognize callers funnel through this helper.
-func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.DocAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
+func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.OCRAnalyzer, pageImg image.Image) ([]pdf.OCRBox, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
@@ -305,7 +284,7 @@ func (p *Parser) inferOCRDetect(ctx context.Context, doc pdf.DocAnalyzer, pageIm
 
 // inferOCRRecognize invokes OCR recognition for a healthy analyzer.
 // Per-region OCR fallback paths (buildTextBoxes) use this wrapper.
-func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.DocAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognize(ctx context.Context, doc pdf.OCRAnalyzer, cropped image.Image) ([]pdf.OCRText, error) {
 	if doc == nil || !doc.Health() {
 		return nil, nil
 	}
@@ -336,7 +315,7 @@ type batchRecognizer interface {
 // The whole batch is a single ONNX Run, so it costs the process budget one
 // inference slot rather than one per crop — a throughput win as well. An empty
 // slice returns nil without touching the analyzer.
-func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
+func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.OCRAnalyzer, crops []image.Image) ([][]pdf.OCRText, error) {
 	br, ok := doc.(batchRecognizer)
 	if !ok || len(crops) == 0 {
 		return nil, nil
@@ -356,7 +335,7 @@ func (p *Parser) inferOCRRecognizeBatch(ctx context.Context, doc pdf.DocAnalyzer
 // docSupportsBatchOCR reports whether doc implements the optional batched OCR
 // recognition capability. Used by the OCR loop to choose between one batched
 // Run and a per-crop fallback without paying for a redundant type assertion.
-func (p *Parser) docSupportsBatchOCR(doc pdf.DocAnalyzer) bool {
+func (p *Parser) docSupportsBatchOCR(doc pdf.OCRAnalyzer) bool {
 	_, ok := doc.(batchRecognizer)
 	return ok
 }

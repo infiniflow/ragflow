@@ -37,16 +37,15 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	ragprompts "ragflow/internal/rag/prompts"
-	"ragflow/internal/service/graph"
 	"ragflow/internal/testutil"
+	"ragflow/internal/tokenizer"
 )
 
-// dialForTest builds a minimal *entity.Chat suitable for the
-// guard-clause tests. KBs are empty so AsyncChat goes through
+// dialForTest builds an unsaved chat for pipeline guard-clause tests.
+// KBs are empty so AsyncChat goes through
 // AsyncChatSolo.
 func dialForTest(llmid string) *entity.Chat {
 	return &entity.Chat{
-		ID:       "chat-1",
 		TenantID: "tenant-1",
 		LLMID:    llmid,
 		PromptConfig: map[string]interface{}{
@@ -54,7 +53,6 @@ func dialForTest(llmid string) *entity.Chat {
 			"quote":            true,
 			"refine_multiturn": false,
 			"keyword":          false,
-			"use_kg":           false,
 			"toc_enhance":      false,
 		},
 		KBIDs:                  []interface{}{},
@@ -464,8 +462,7 @@ func TestDecorateAnswer_PreCheckSkipsInsertCitations(t *testing.T) {
 // --- P2 helpers ---
 
 // TestKBIDStrings_ExtractsAndFilters pins the contract of the
-// KB-id-string helper used by SQL retrieval, KG retrieval, and
-// DeepResearcher.
+// KB-id-string helper used by dataset retrieval and compiled evidence.
 func TestKBIDStrings_ExtractsAndFilters(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1748,8 +1745,8 @@ func TestKnowledgeTokenBudgetSubtractsTemplateCitationAndReserve(t *testing.T) {
 	s := NewChatPipelineService()
 	template := "You are a helpful assistant. Answer from the knowledge base.\n{knowledge}"
 	kwargs := map[string]interface{}{"knowledge": strings.Repeat("caller knowledge ", 500)}
-	templateTokens := graph.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
-	citationTokens := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	templateTokens := tokenizer.NumTokensFromString("You are a helpful assistant. Answer from the knowledge base.\n ")
+	citationTokens := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if got, want := s.knowledgeTokenBudget(32768, template, kwargs, true, 4096), 32768-templateTokens-citationTokens-4096; got != want {
 		t.Errorf("quoted budget = %d, want %d", got, want)
 	}
@@ -1775,7 +1772,7 @@ func TestKnowledgeTokenBudgetSplitsAcrossKnowledgeInsertions(t *testing.T) {
 		{"two placeholders", "Answer from the knowledge base.\n{knowledge}\nAgain:\n{knowledge}", "Answer from the knowledge base.\n \nAgain:\n ", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			want := (32768 - graph.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
+			want := (32768 - tokenizer.NumTokensFromString(tc.rendered) - 4096) / tc.insertions
 			if got := s.knowledgeTokenBudget(32768, tc.template, nil, false, 4096); got != want {
 				t.Errorf("budget = %d, want %d", got, want)
 			}
@@ -1790,7 +1787,7 @@ func TestKBPromptKeepsNoPassageWithoutBudget(t *testing.T) {
 		{"content_with_weight": "The amendment takes effect next year.", "docnm_kwd": "b.pdf"},
 	}}
 	for _, budget := range []int{0, -1} {
-		if got := s.kbPrompt(kbinfos, budget); len(got) != 0 {
+		if got := s.kbPrompt(kbinfos, budget, budget); len(got) != 0 {
 			t.Errorf("kbPrompt(budget %d) kept %d passages, want none", budget, len(got))
 		}
 	}
@@ -1809,7 +1806,7 @@ func TestEmptyResponseReferenceOmitsChunksOutsideThePrompt(t *testing.T) {
 		"doc_aggs": []interface{}{map[string]interface{}{"doc_id": "d1", "doc_name": "a.pdf", "count": 1}},
 	}
 	budget := s.knowledgeTokenBudget(100, strings.Repeat("word ", 200), nil, true, 25)
-	knowledges := s.kbPrompt(retrieved, budget)
+	knowledges := s.kbPrompt(retrieved, budget, budget)
 	if !emptyResponseApplies(len(knowledges), "", false) {
 		t.Fatalf("budget %d kept %d passages, want the fallback to apply", budget, len(knowledges))
 	}
@@ -1851,7 +1848,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 	if kwargs == nil {
 		kwargs = map[string]interface{}{}
 	}
-	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve))
+	knowledges := s.kbPrompt(kbinfos, s.knowledgeTokenBudget(window, template, kwargs, true, reserve), window)
 	if len(knowledges) == 0 || len(knowledges) == len(chunks) {
 		t.Fatalf("kept %d of %d passages; the retrieval must be cut by the budget", len(knowledges), len(chunks))
 	}
@@ -1861,7 +1858,7 @@ func fillWindowAndClamp(t *testing.T, window int, cfg *modelModule.ChatConfig, m
 		{"role": "user", "content": "Which budget amendments did the regional council approve this year?"},
 	}
 	used, _ := s.messageFitIn(messages, int(float64(window)*0.95))
-	citation := graph.NumTokensFromString(ragprompts.CitationPrompt(""))
+	citation := tokenizer.NumTokensFromString(ragprompts.CitationPrompt(""))
 	if _, _, err := clampChatConfigMaxTokens(cfg, window, used+citation); err != nil {
 		t.Fatalf("full-window retrieval left no completion room: %v", err)
 	}
@@ -1883,7 +1880,7 @@ func TestFullWindowRetrievalKeepsModelMaxOutputReserve(t *testing.T) {
 func TestFullWindowRetrievalKeepsReserveWithLargePromptParameter(t *testing.T) {
 	const template = "You are a helpful assistant. Answer from the knowledge base.\nCase file:\n{case_file}\n{knowledge}"
 	params := map[string]interface{}{"case_file": strings.Repeat("The applicant filed an appeal against the permit decision. ", 600)}
-	if tokens := graph.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
+	if tokens := tokenizer.NumTokensFromString(params["case_file"].(string)); tokens < 4000 {
 		t.Fatalf("case_file is %d tokens, want a parameter of several thousand", tokens)
 	}
 	if room := fillWindowAndClamp(t, 32768, &modelModule.ChatConfig{}, 0, template, params); room < defaultCompletionReserve {
@@ -2360,33 +2357,46 @@ func TestQuoteEnabledNeedsBothSourcesToAgree(t *testing.T) {
 // branch said something else.
 func TestSelectAgenticEngine(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		level  int
-		hasKBs bool
-		want   agenticEngine
+		name     string
+		level    int
+		hasKBs   bool
+		hasLayer bool
+		want     agenticEngine
 	}{
-		{"agentic level with KBs", reasoningLevelAgentic, true, engineAgenticRAG},
-		{"agentic level without KBs", reasoningLevelAgentic, false, ""},
+		{"agentic level with KBs", reasoningLevelAgentic, true, false, engineAgenticRAG},
+		{"agentic level without KBs", reasoningLevelAgentic, false, false, ""},
 		// mode 8 (Codex) is exempt from the KB gate: Codex can converse without a
 		// KB, and its MCP retrieval tools error on a no-scope call rather than
 		// querying an unbounded scope.
-		{"codex level with KBs", reasoningLevelCodex, true, engineCodex},
-		{"codex level without KBs", reasoningLevelCodex, false, engineCodex},
+		{"codex level with KBs", reasoningLevelCodex, true, false, engineCodex},
+		{"codex level without KBs", reasoningLevelCodex, false, false, engineCodex},
 		// The depth levels stay on the regular pipeline: they select a harness
 		// mode, not an engine.
-		{"harness depth with KBs", 3, true, ""},
-		{"harness depth without KBs", 4, false, ""},
-		{"off with KBs", 0, true, ""},
-		{"off without KBs", 0, false, ""},
+		{"harness depth with KBs", 3, true, false, ""},
+		{"harness depth without KBs", 4, false, false, ""},
+		{"off with KBs", 0, true, false, ""},
+		{"off without KBs", 0, false, false, ""},
 		// A level above the ladder (a future level, or a stale client) must not be
 		// read as "deeper"; nothing above 7 exists and nothing below 0 does.
-		{"above the ladder", 9, true, ""},
-		{"below the ladder", -1, true, ""},
+		{"above the ladder", 9, true, false, ""},
+		{"below the ladder", -1, true, false, ""},
+		// A bound knowledge layer replaces the corpus scope: the turn has exactly
+		// one way to be answered, so mode 5 runs even with no KB and even when the
+		// request asked for nothing. With KBs it runs in guide mode; the naive
+		// pipeline never reads the layer, so falling through would make the
+		// setting silently ineffective.
+		{"knowledge layer without KBs", reasoningLevelAgentic, false, true, engineAgenticRAG},
+		{"knowledge layer without KBs and no level", 0, false, true, engineAgenticRAG},
+		{"knowledge layer with KBs and no level", 0, true, true, engineAgenticRAG},
+		{"knowledge layer with KBs and a harness depth", 3, true, true, engineAgenticRAG},
+		// Codex still wins: the knowledge layer does not override an explicit
+		// mode-8 request.
+		{"knowledge layer with codex level", reasoningLevelCodex, false, true, engineCodex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := selectAgenticEngine(tc.level, tc.hasKBs); got != tc.want {
-				t.Errorf("selectAgenticEngine(%d, %v) = %q, want %q",
-					tc.level, tc.hasKBs, got, tc.want)
+			if got := selectAgenticEngine(tc.level, tc.hasKBs, tc.hasLayer); got != tc.want {
+				t.Errorf("selectAgenticEngine(%d, %v, %v) = %q, want %q",
+					tc.level, tc.hasKBs, tc.hasLayer, got, tc.want)
 			}
 		})
 	}
@@ -2417,7 +2427,8 @@ func TestAgentModeIsNotASelector(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := selectAgenticEngine(
 				resolveReasoningLevel(tc.kwargs, map[string]interface{}(chat.PromptConfig)),
-				true)
+				true,
+				false)
 			if got != tc.want {
 				t.Errorf("dispatch = %q, want %q", got, tc.want)
 			}

@@ -386,6 +386,7 @@ func ghostScanRows(n int) ([]map[string]interface{}, string) {
 			"kb_id":               "kb-1",
 			"scope_kwd":           "dataset",
 			"compile_kwd":         "graph",
+			"type_kwd":            "entity",
 			"knowledge_graph_kwd": "entity",
 			"source_doc_ids":      sources,
 		})

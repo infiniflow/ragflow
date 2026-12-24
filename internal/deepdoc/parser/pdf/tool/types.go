@@ -31,7 +31,7 @@ type BatchResult struct {
 	Error         string  `json:"error,omitempty"`
 }
 
-// PyResult mirrors Python dump_py_results.py output.
+// PyResult holds per-PDF stage counts from a reference parity dump.
 type PyResult struct {
 	File           string  `json:"file"`
 	Pages          int     `json:"pages"`
