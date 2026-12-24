@@ -63,6 +63,13 @@ def test_default_and_unknown_sources_never_produce_a_hyphenated_title():
     assert product_name(None) == "Google"
 
 
+def test_box_source_is_not_prefixed_with_google():
+    # The Box callbacks render through the same helper; they used to read
+    # "Google Box Authorization".
+    product_name = _product_name_namespace()["_web_oauth_product_name"]
+    assert f"{product_name('box')} Authorization" == "Box Authorization"
+
+
 def test_popup_title_uses_the_product_name_helper():
     source = MODULE_PATH.read_text(encoding="utf-8")
     assert 'title=f"{_web_oauth_product_name(source)} Authorization",' in source

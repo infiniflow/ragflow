@@ -300,6 +300,7 @@ _WEB_OAUTH_PRODUCT_NAMES = {
     "google-drive": "Google Drive",
     "drive": "Google Drive",
     "gmail": "Gmail",
+    "box": "Box",
 }
 
 
