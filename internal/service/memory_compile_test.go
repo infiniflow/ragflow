@@ -270,7 +270,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 			t.Cleanup(func() { kccommon.SetDepsResolver(nil) })
 			cfg := config.DefaultMemoryIngestConfig()
 			cfg.WindowChars = budget
-			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryIngestConfig(cfg)))
+			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 			projection, task := buildMemoryTaskRecords(42, "mem-1", msg)
 			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
 				t.Fatal(err)

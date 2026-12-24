@@ -1637,7 +1637,7 @@ func TestConsolidationMergeCallsRespectConfiguredBatchSize(t *testing.T) {
 
 	const rowCount = 30
 	docEngine := &consolidationDocEngine{rows: consolidationTestRows(rowCount)}
-	svc := NewMemoryMessageService(NewMemoryService(db, docEngine, WithMemoryConsolidationConfig(config.MemoryConsolidationConfig{MergeBatchSize: 20})))
+	svc := NewMemoryMessageService(NewMemoryService(db, docEngine, WithMemoryConfig(config.MemoryConfig{Consolidation: config.MemoryConsolidationConfig{MergeBatchSize: 20}})))
 	svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
 		docEngine.inserted = append(docEngine.inserted, messages...)
 		return nil
@@ -2056,8 +2056,10 @@ func TestExtractJSONObjectIgnoresReasoning(t *testing.T) {
 
 func TestEffectiveMemoryConsolidationAndGraphConfig(t *testing.T) {
 	svc := NewMemoryService(nil, nil,
-		WithMemoryConsolidationConfig(config.MemoryConsolidationConfig{BatchSize: 5, ObservationScan: 8}),
-		WithMemoryGraphConfig(config.MemoryGraphConfig{WriteLinks: true, EntityMentionLimit: 4}),
+		WithMemoryConfig(config.MemoryConfig{
+			Consolidation: config.MemoryConsolidationConfig{BatchSize: 5, ObservationScan: 8},
+			Graph:         config.MemoryGraphConfig{WriteLinks: true, EntityMentionLimit: 4},
+		}),
 	)
 	if got, want := svc.effectiveConsolidationConfig(), (config.MemoryConsolidationConfig{
 		BatchSize: 5, MergeBatchSize: 5, ObservationScan: 8, ObservationLimit: 8,
@@ -2095,7 +2097,7 @@ func TestConsolidationReadsRespectConfiguredLimits(t *testing.T) {
 		},
 	}
 	cfg := config.MemoryConsolidationConfig{BatchSize: 7, MergeBatchSize: 2, ObservationScan: 5, ObservationLimit: 1}
-	svc := NewMemoryService(nil, backend, WithMemoryConsolidationConfig(cfg))
+	svc := NewMemoryService(nil, backend, WithMemoryConfig(config.MemoryConfig{Consolidation: cfg}))
 	if rows, err := svc.loadUnconsolidatedRows(t.Context(), mem); err != nil || len(rows) != 1 {
 		t.Fatalf("unconsolidated rows = %v, %v", rows, err)
 	}

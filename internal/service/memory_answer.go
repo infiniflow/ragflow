@@ -219,7 +219,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 		sourceSnippet = s.memoryAnswerSnippetLookup(ctx, memory, retrieval.scope(), validity)
 	}
 	references, contextText, truncated := memoryAnswerContext(rows, maxTokens, req.RawAgentChars, sourceSnippet)
-	writeMemoryAnswerTrace(req.FactTraceID, rows, references, maxTokens, truncated)
+	writeMemoryAnswerTrace(s.config.TraceDir, req.FactTraceID, rows, references, maxTokens, truncated)
 	response := &AnswerMemoryResponse{
 		BasedOn:          references,
 		ContextTruncated: truncated,
@@ -239,7 +239,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 }
 
 func (s *MemoryService) memoryAnswerTokenBudget(requested int) int {
-	limit := s.answerConfig.MaxContextTokens
+	limit := s.config.Answer.MaxContextTokens
 	if limit <= 0 {
 		limit = config.DefaultMemoryAnswerMaxContextTokens
 	}

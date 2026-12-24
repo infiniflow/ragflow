@@ -6377,35 +6377,37 @@ curl --location 'http://{address}/api/v1/messages' \
 
 #### Deployment settings
 
-Configure `memory.ingest` at server startup. Environment variables override the corresponding YAML values. Length settings count Unicode code points (Go runes).
+The server reads Memory settings from environment variables at startup. Character limits count Unicode code points (Go runes).
 
-| YAML field | Default | Environment variable | Behavior |
-| --- | --- | --- | --- |
-| `max_memory_ids` | `16` | `RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS` | Maximum distinct target memories per request |
-| `max_batch_turns` | `200` | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | Maximum turns per request, including one for a single turn |
-| `max_batch_chars` | `768000` | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | Maximum total length of the turns' `user_input` and `agent_response` |
-| `window_chars` | `3000` | `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | Size limit for raw dialogue windows and transcript chunks |
-| `earlier_context_chars` | `6000` | `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | Size limit for prior conversation context. `0` disables the lookup. |
-| `write_topics` | `false` | `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | Enable topic rows for memories configured for extraction |
-| `write_transcript` | `false` | `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | Enable transcript chunks for memories configured for extraction |
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TOPICS` | `false` | Enable topic rows for memories configured for extraction |
+| `RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT` | `false` | Enable transcript chunks for memories configured for extraction |
+| `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | `false` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
 
-Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. The batch and window limits require positive integers. The earlier-context limit accepts zero or a positive integer. Startup rejects invalid values and explicit YAML `null` values. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
+Each extraction request carries the original RFC 3339 timestamps of the turns whose text appears in its window. Prompts can also include the memory scope and earlier context. Writes that exceed a target, turn, or character limit return business code `101` before creating tasks or storing messages.
 
-At startup, `memory.consolidation` and `memory.graph` use environment variables first, then YAML, then the defaults below.
+| Environment variable | Default | Behavior |
+| --- | --- | --- |
+| `RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS` | `16` | Maximum distinct target memories per request |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | `200` | Maximum turns per request, including one for a single turn |
+| `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
+| `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
+| `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Size limit for raw dialogue windows and transcript chunks |
+| `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
+| `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
+| `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN` | `300` | Maximum recent observation rows scanned before selecting the merge group |
+| `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT` | `60` | Maximum recent observations selected for the merge group, at most `observation_scan`. Supplemental vector recall can add up to 15 more observations. |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN` | `200` | Maximum entity candidates examined during name resolution |
+| `RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT` | `200` | Maximum distinct source message IDs stored per entity |
+| `RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP` | `120` | Candidate limit per recall arm |
+| `RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP` | `300` | Maximum fused candidate pool size |
+| `RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP` | `300` | Maximum rerank pool size, at most the fusion pool size |
 
-| YAML field | Default | Environment variable | Behavior |
-| --- | --- | --- | --- |
-| `memory.consolidation.batch_size` | `200` | `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | Maximum source rows loaded per consolidation pass |
-| `memory.consolidation.merge_batch_size` | `12` | `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | Maximum source rows in one merge request, at most `batch_size` |
-| `memory.consolidation.observation_scan` | `300` | `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN` | Maximum recent observation rows scanned before selecting the merge group |
-| `memory.consolidation.observation_limit` | `60` | `RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT` | Maximum recent observations selected for the merge group, at most `observation_scan`. Supplemental vector recall can add up to 15 more observations. |
-| `memory.graph.write_links` | `false` | `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS` | Enable automatic temporal, semantic, and causal edge writes for eligible extraction batches |
-| `memory.graph.entity_candidate_scan` | `200` | `RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN` | Maximum entity candidates examined during name resolution |
-| `memory.graph.entity_mention_limit` | `200` | `RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT` | Maximum distinct source message IDs stored per entity |
+Limits require positive integers except for the earlier-context limit, which also accepts zero. Write switches accept `true` and `false` (case-insensitive). Invalid settings prevent startup. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Empty, invalid, nonpositive or oversized values now fail startup. Unset the variable to use the default.
 
-Integer limits require positive integers. An explicitly configured `write_links` requires a boolean. Startup rejects invalid effective values and explicit YAML `null` for a field without an environment override. When upgrading, check `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE`. Values that previously fell back to the default or were clamped now fail startup if empty, invalid, nonpositive, or larger than `batch_size`. Unset the variable to use the YAML setting or the default.
-
-Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `write_links: false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
+Entity rows store the latest batch mention as a UTC timestamp. Entity extraction and entity-based recall operate with the default `RAGFLOW_MEMORY_GRAPH_WRITE_LINKS=false`. Explicit `link` queries can still read older edges. New CJK entities merge automatically on normalized exact spelling. Previously stored aliases continue to participate in exact matching. Simultaneous extraction tasks may update the same entity from the same stored version.
 
 #### Response
 
@@ -6853,7 +6855,7 @@ Lists or searches the facts one memory has extracted. By default, recall searche
 
   When omitted, recall searches the memory's configured fact types and observations without adding automatic topic, transcript, or raw session-lead supplements. Combining `memory_facts` with `raw` stays on the four-arm RRF path; including `memory_topics`, `memory_transcript`, `entity`, or `link` routes through the engine query path.
 
-  On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by deployment config `memory.retrieval`, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
+  On the RRF path, each arm fetches `min(arm_candidate_cap, max(30, limit × 3))` candidates (bounded by the `RAGFLOW_MEMORY_RETRIEVAL_*` environment variables, defaults `120` / `300` / `300`), ranks a fixed page-one head (`min(limit × 3, fusion_pool_cap)` without a reranker or `min(limit × 5, rerank_pool_cap)` with one), keeps the unranked fused tail, deduplicates once, and slices by `offset`. For a fixed `limit`, candidate set, and reranker output, paging across offsets consumes the same bounded sequence once.
 
 - `agent_id`, `session_id`, `user_id`: `string`, *Optional*
 
@@ -6995,7 +6997,7 @@ curl --location --request POST 'http://{address}/api/v1/memories/6c8983badede11f
 
 - `max_tokens`: `int`, *Optional*
 
-  Input budget for the rendered memory rows, measured in `cl100k_base` tokens. Omitted and non-positive values default to `4096`. Positive requests between `1` and `7` return code `101`. The server clamps the default and explicit values to `memory.answer.max_context_tokens`, which defaults to `16384` when omitted. Set the deployment limit in YAML or override it with `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS`. The deployment limit must be an integer of at least `8`, enough for a numbered UTF-8 fragment.
+  Input budget for the rendered memory rows, measured in `cl100k_base` tokens. Omitted and non-positive values default to `4096`. Positive requests between `1` and `7` return code `101`. The server caps both default and explicit values at the limit set by `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` (default `16384`). The deployment limit must be an integer of at least `8`, enough for a numbered UTF-8 fragment.
 
 - `raw_agent_chars`: `int`, *Optional*
 

@@ -689,7 +689,7 @@ func TestMemoryAnswerContextAgainstRealES(t *testing.T) {
 		return backend.GetChunk(ctx, index, id, datasets)
 	}}
 	const capTokens = 96
-	svc := NewMemoryService(dao.DB, store, WithMemoryAnswerConfig(config.MemoryAnswerConfig{MaxContextTokens: capTokens}))
+	svc := NewMemoryService(dao.DB, store, WithMemoryConfig(config.MemoryConfig{Answer: config.MemoryAnswerConfig{MaxContextTokens: capTokens}}))
 	req := AnswerMemoryRequest{
 		Question: "aurora", QueryDate: "2026-03-21", Arms: "bm25", Types: []string{"memory_facts"},
 		AgentID: "agent-1", SessionID: "session-1", UserID: "user-1",
@@ -802,7 +802,7 @@ func TestMemoryTimeFiltersAgainstRealES(t *testing.T) {
 		row(5, "1969-12-30 00:00:00", ""),
 		row(6, memoryOpenEndText, ""),
 	}
-	for i := range DefaultMemoryArmCandidateCap + 5 {
+	for i := range config.DefaultMemoryArmCandidateCap + 5 {
 		documents = append(documents, row(int64(10+i), "2026-03-01 00:00:00", ""))
 	}
 	if _, err := backend.InsertChunks(ctx, documents, index, mem.ID, ""); err != nil {
@@ -1250,9 +1250,9 @@ func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
 	})
 
 	t.Run("configured hard caps bound results", func(t *testing.T) {
-		capped := NewMemoryService(nil, esEngine, WithMemoryRetrievalConfig(MemoryRetrievalConfig{
+		capped := NewMemoryService(nil, esEngine, WithMemoryConfig(config.MemoryConfig{Retrieval: config.MemoryRetrievalConfig{
 			ArmCandidateCap: 2, FusionPoolCap: 3, RerankPoolCap: 3,
-		}))
+		}}))
 		rows, code, err := capped.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
 			"message_type": []string{"memory_facts"},
 		}, map[string]interface{}{
@@ -1389,7 +1389,7 @@ func TestMemoryGraphDeploymentAgainstRealES(t *testing.T) {
 	store := &observedMemoryGraphStore{DocEngine: es}
 	graphConfig := config.MemoryGraphConfig{EntityCandidateScan: 1}
 	consolidationConfig := config.MemoryConsolidationConfig{ObservationScan: 2, ObservationLimit: 1}
-	svc := NewMemoryService(dao.DB, store, WithMemoryGraphConfig(graphConfig), WithMemoryConsolidationConfig(consolidationConfig))
+	svc := NewMemoryService(dao.DB, store, WithMemoryConfig(config.MemoryConfig{Graph: graphConfig, Consolidation: consolidationConfig}))
 	messages := NewMemoryMessageService(svc)
 	memoryResponse := &CreateMemoryResponse{Memory: *mem}
 	candidates := messages.loadMemoryEntityCandidates(ctx, memoryResponse)
@@ -1448,7 +1448,7 @@ func TestMemoryGraphDeploymentAgainstRealES(t *testing.T) {
 		t.Run(fmt.Sprintf("write_links_%t", enabled), func(t *testing.T) {
 			store.searches = nil
 			graphConfig.WriteLinks = enabled
-			current := NewMemoryService(dao.DB, store, WithMemoryGraphConfig(graphConfig))
+			current := NewMemoryService(dao.DB, store, WithMemoryConfig(config.MemoryConfig{Graph: graphConfig}))
 			worker := NewMemoryMessageService(current)
 			if err := worker.storeMemoryTaskExtraction(ctx, extraction, msg); err != nil {
 				t.Fatal(err)

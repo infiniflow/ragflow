@@ -253,27 +253,3 @@ audit:
 #  secret_id: 'tencent_secret_id'
 #  secret_key: 'tencent_secret_key'
 #  region: 'tencent_region'
-# memory:
-#   retrieval:
-#     arm_candidate_cap: 120 # env: RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP (> 0)
-#     fusion_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP (> 0)
-#     rerank_pool_cap: 300   # env: RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP (> 0, <= fusion_pool_cap)
-#   answer:
-#     max_context_tokens: 16384 # env: RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS (>= 8)
-#   ingest:
-#     write_topics: false        # env: RAGFLOW_MEMORY_INGEST_WRITE_TOPICS
-#     write_transcript: false    # env: RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT
-#     max_memory_ids: 16         # env: RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS (> 0)
-#     max_batch_turns: 200       # env: RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS (> 0)
-#     max_batch_chars: 768000    # env: RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS (> 0, UTF-8 runes)
-#     window_chars: 3000         # env: RAGFLOW_MEMORY_INGEST_WINDOW_CHARS (> 0, UTF-8 runes)
-#     earlier_context_chars: 6000 # env: RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS (>= 0, UTF-8 runes)
-#   consolidation:
-#     batch_size: 200            # env: RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE
-#     merge_batch_size: 12       # env: RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE (<= batch_size)
-#     observation_scan: 300      # env: RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN
-#     observation_limit: 60      # env: RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT (<= observation_scan)
-#   graph:
-#     write_links: false         # env: RAGFLOW_MEMORY_GRAPH_WRITE_LINKS
-#     entity_candidate_scan: 200 # env: RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN
-#     entity_mention_limit: 200  # env: RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT

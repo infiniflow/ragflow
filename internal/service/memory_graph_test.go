@@ -349,12 +349,12 @@ func TestMemorySessionContextExcludesCurrentAndForgottenRows(t *testing.T) {
 	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
 	cfg := config.DefaultMemoryIngestConfig()
 	cfg.EarlierContextChars = 0
-	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	if got := svc.memorySessionContext(t.Context(), mem, current, sourceID); got != "" || len(engine.searches) != 0 {
 		t.Fatalf("disabled context = %q, searches = %d", got, len(engine.searches))
 	}
 	cfg.EarlierContextChars = 1000
-	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	want := "[2026-03-01 09:58:00] earlier work\n\n[2026-03-01 09:59:00] " + sameContent
 	if got := svc.memorySessionContext(t.Context(), mem, current, sourceID); got != want {
 		t.Fatalf("earlier context = %q, want %q", got, want)
@@ -382,7 +382,7 @@ func TestMemorySessionContextUsesNewestSuffixWithinRuneBudget(t *testing.T) {
 	newest := "[2026-03-01 09:59:00] 近🙂"
 	suffix := "User Input: 中\nAgent Response: 答"
 	cfg.EarlierContextChars = utf8.RuneCountInString(newest+"\n\n"+suffix) + 4
-	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	svc := NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
 	msg := MemoryMessage{SessionID: "session-1", CreatedAt: "2026-03-01 10:00:00"}
 	want := suffix + "\n\n" + newest
@@ -395,7 +395,7 @@ func TestMemorySessionContextUsesNewestSuffixWithinRuneBudget(t *testing.T) {
 		{"content": "older", "valid_at": "2026-03-01 09:55:00"},
 	}
 	cfg.EarlierContextChars = 2
-	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	if got := svc.memorySessionContext(t.Context(), mem, msg, 42); got != "🙂丙" {
 		t.Fatalf("unbroken UTF-8 suffix = %q, want %q", got, "🙂丙")
 	}
@@ -471,7 +471,7 @@ func TestMemorySessionContextUsesActualInstantsDuringClockRollback(t *testing.T)
 	cfg := config.DefaultMemoryIngestConfig()
 	want = "[2026-11-01 01:10:00] newest"
 	cfg.EarlierContextChars = utf8.RuneCountInString(want)
-	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryIngestConfig(cfg)))
+	svc = NewMemoryMessageService(NewMemoryService(nil, engine, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	if got := svc.memorySessionContext(t.Context(), mem, current("2026-11-01T01:15:00-05:00"), 42); got != want {
 		t.Fatalf("newest context across the rollback = %q, want %q", got, want)
 	}
@@ -647,7 +647,7 @@ func TestUpsertMemoryEntitiesPreservesBoundedUniqueMentions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := &memoryGraphDocEngine{lookupRows: tc.old, lookupErr: tc.queryErr}
 			svc := NewMemoryMessageService(NewMemoryService(nil, backend,
-				WithMemoryGraphConfig(config.MemoryGraphConfig{EntityMentionLimit: 2})))
+				WithMemoryConfig(config.MemoryConfig{Graph: config.MemoryGraphConfig{EntityMentionLimit: 2}})))
 			svc.upsertMemoryEntities(t.Context(), mem, MemoryMessage{}, []memoryEntityAggregate{{
 				Key: "alpha", Name: "Alpha", FirstSeen: earlier, LastSeen: earlier,
 				MessageIDs: []int64{1, 2, 1, 3, 3},
@@ -741,7 +741,7 @@ func TestMemoryGraphWindowQueriesExcludeForgottenRows(t *testing.T) {
 	}
 	mem := &CreateMemoryResponse{Memory: entity.Memory{ID: "mem-1", TenantID: "tenant-1"}}
 	svc := NewMemoryMessageService(NewMemoryService(nil, backend,
-		WithMemoryGraphConfig(config.MemoryGraphConfig{EntityCandidateScan: 1})))
+		WithMemoryConfig(config.MemoryConfig{Graph: config.MemoryGraphConfig{EntityCandidateScan: 1}})))
 	if rows := svc.loadRecentMemoryRows(t.Context(), mem, []string{"memory_facts"}, 1); len(rows) != 1 || rows[0].ID != "visible-fact" {
 		t.Fatalf("recent rows = %+v", rows)
 	}

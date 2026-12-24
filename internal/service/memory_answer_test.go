@@ -421,7 +421,7 @@ func TestMemoryAnswerTokenBudgetHonorsDeploymentLimit(t *testing.T) {
 		{128, 20000, 128},
 		{128, 64, 64},
 	} {
-		svc := NewMemoryService(nil, nil, WithMemoryAnswerConfig(config.MemoryAnswerConfig{MaxContextTokens: tc.cap}))
+		svc := NewMemoryService(nil, nil, WithMemoryConfig(config.MemoryConfig{Answer: config.MemoryAnswerConfig{MaxContextTokens: tc.cap}}))
 		if got := svc.memoryAnswerTokenBudget(tc.requested); got != tc.want {
 			t.Errorf("cap=%d request=%d: got %d, want %d", tc.cap, tc.requested, got, tc.want)
 		}

@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 )
 
 const (
@@ -253,7 +254,7 @@ func (s *MemoryService) memoryArmLimit(topN int) int {
 	return want
 }
 
-func memoryHeadDepth(topN int, reranked bool, cfg MemoryRetrievalConfig) int {
+func memoryHeadDepth(topN int, reranked bool, cfg config.MemoryRetrievalConfig) int {
 	if topN <= 0 {
 		return 0
 	}
@@ -285,7 +286,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	if len(memories) == 0 || memories[0] == nil {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
-	trace := startMemoryFactTrace(params, topN, offset)
+	trace := startMemoryFactTrace(s.config.TraceDir, params, topN, offset)
 	defer trace.write()
 	cfg := s.effectiveRetrievalConfig()
 	keywordsWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)

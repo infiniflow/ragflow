@@ -154,76 +154,30 @@ func DefaultMemoryTypes() []string {
 	return []string{"memory_facts"}
 }
 
-// MemoryRetrievalConfig holds deployment-level hard caps for memory recall.
-type MemoryRetrievalConfig struct {
-	ArmCandidateCap int
-	FusionPoolCap   int
-	RerankPoolCap   int
-}
-
 const (
-	// DefaultMemoryArmCandidateCap bounds candidates fetched per recall arm.
-	DefaultMemoryArmCandidateCap = 120
-	// DefaultMemoryFusionPoolCap bounds fused candidates kept across all arms.
-	DefaultMemoryFusionPoolCap = 300
-	// DefaultMemoryRerankPoolCap bounds the reranked first-page head.
-	DefaultMemoryRerankPoolCap = 300
 	// memoryMinArmCandidateLimit keeps very small pages from starving fusion.
 	memoryMinArmCandidateLimit = 30
 	// memoryArmLimitFactor scales per-arm fetches with the requested page size.
 	memoryArmLimitFactor = 3
 )
 
-// DefaultMemoryRetrievalConfig returns the built-in recall hard caps.
-func DefaultMemoryRetrievalConfig() MemoryRetrievalConfig {
-	return MemoryRetrievalConfig{
-		ArmCandidateCap: DefaultMemoryArmCandidateCap,
-		FusionPoolCap:   DefaultMemoryFusionPoolCap,
-		RerankPoolCap:   DefaultMemoryRerankPoolCap,
-	}
-}
-
 // MemoryService handles business logic for memory operations
 // It provides methods for creating, updating, deleting, and querying memories
 type MemoryService struct {
-	memoryDAO           *dao.MemoryDAO
-	db                  *gorm.DB
-	docEngine           engine.DocEngine
-	kvrocksClient       *kvrocks.Client
-	mqEngine            engine.MessageQueue
-	retrievalConfig     MemoryRetrievalConfig
-	answerConfig        config.MemoryAnswerConfig
-	ingestConfig        config.MemoryIngestConfig
-	consolidationConfig config.MemoryConsolidationConfig
-	graphConfig         config.MemoryGraphConfig
+	memoryDAO     *dao.MemoryDAO
+	db            *gorm.DB
+	docEngine     engine.DocEngine
+	kvrocksClient *kvrocks.Client
+	mqEngine      engine.MessageQueue
+	config        config.MemoryConfig
 }
 
 // MemoryServiceOption configures a MemoryService at construction time.
 type MemoryServiceOption func(*MemoryService)
 
-// WithMemoryRetrievalConfig binds the deployment-level retrieval hard caps.
-func WithMemoryRetrievalConfig(cfg MemoryRetrievalConfig) MemoryServiceOption {
-	return func(s *MemoryService) { s.retrievalConfig = cfg }
-}
-
-// WithMemoryAnswerConfig binds the deployment-level answer context limit.
-func WithMemoryAnswerConfig(cfg config.MemoryAnswerConfig) MemoryServiceOption {
-	return func(s *MemoryService) { s.answerConfig = cfg }
-}
-
-// WithMemoryIngestConfig binds the deployment-level ingest settings.
-func WithMemoryIngestConfig(cfg config.MemoryIngestConfig) MemoryServiceOption {
-	return func(s *MemoryService) { s.ingestConfig = cfg }
-}
-
-// WithMemoryConsolidationConfig binds the deployment-level consolidation limits.
-func WithMemoryConsolidationConfig(cfg config.MemoryConsolidationConfig) MemoryServiceOption {
-	return func(s *MemoryService) { s.consolidationConfig = cfg }
-}
-
-// WithMemoryGraphConfig binds the deployment-level graph settings.
-func WithMemoryGraphConfig(cfg config.MemoryGraphConfig) MemoryServiceOption {
-	return func(s *MemoryService) { s.graphConfig = cfg }
+// WithMemoryConfig binds the server's memory settings at construction time.
+func WithMemoryConfig(cfg config.MemoryConfig) MemoryServiceOption {
+	return func(s *MemoryService) { s.config = cfg }
 }
 
 func (s *MemoryService) effectiveConsolidationConfig() config.MemoryConsolidationConfig {
@@ -231,7 +185,7 @@ func (s *MemoryService) effectiveConsolidationConfig() config.MemoryConsolidatio
 	if s == nil {
 		return defaults
 	}
-	cfg := s.consolidationConfig
+	cfg := s.config.Consolidation
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = defaults.BatchSize
 	}
@@ -254,7 +208,7 @@ func (s *MemoryService) effectiveGraphConfig() config.MemoryGraphConfig {
 	if s == nil {
 		return defaults
 	}
-	cfg := s.graphConfig
+	cfg := s.config.Graph
 	if cfg.EntityCandidateScan <= 0 {
 		cfg.EntityCandidateScan = defaults.EntityCandidateScan
 	}
@@ -265,25 +219,25 @@ func (s *MemoryService) effectiveGraphConfig() config.MemoryGraphConfig {
 }
 
 func (s *MemoryService) effectiveIngestConfig() config.MemoryIngestConfig {
-	if s == nil || s.ingestConfig == (config.MemoryIngestConfig{}) {
+	if s == nil || s.config.Ingest == (config.MemoryIngestConfig{}) {
 		return config.DefaultMemoryIngestConfig()
 	}
-	return s.ingestConfig
+	return s.config.Ingest
 }
 
-func (s *MemoryService) effectiveRetrievalConfig() MemoryRetrievalConfig {
-	cfg := DefaultMemoryRetrievalConfig()
+func (s *MemoryService) effectiveRetrievalConfig() config.MemoryRetrievalConfig {
+	cfg := config.DefaultMemoryConfig().Retrieval
 	if s == nil {
 		return cfg
 	}
-	if s.retrievalConfig.ArmCandidateCap > 0 {
-		cfg.ArmCandidateCap = s.retrievalConfig.ArmCandidateCap
+	if s.config.Retrieval.ArmCandidateCap > 0 {
+		cfg.ArmCandidateCap = s.config.Retrieval.ArmCandidateCap
 	}
-	if s.retrievalConfig.FusionPoolCap > 0 {
-		cfg.FusionPoolCap = s.retrievalConfig.FusionPoolCap
+	if s.config.Retrieval.FusionPoolCap > 0 {
+		cfg.FusionPoolCap = s.config.Retrieval.FusionPoolCap
 	}
-	if s.retrievalConfig.RerankPoolCap > 0 {
-		cfg.RerankPoolCap = s.retrievalConfig.RerankPoolCap
+	if s.config.Retrieval.RerankPoolCap > 0 {
+		cfg.RerankPoolCap = s.config.Retrieval.RerankPoolCap
 	}
 	if cfg.RerankPoolCap > cfg.FusionPoolCap {
 		cfg.RerankPoolCap = cfg.FusionPoolCap

@@ -1203,7 +1203,7 @@ func TestStoreMemoryTaskExtractionHonorsWriteLinks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &memoryGraphDocEngine{}
 			svc := NewMemoryMessageService(NewMemoryService(dao.DB, store,
-				WithMemoryGraphConfig(config.MemoryGraphConfig{WriteLinks: tc.enabled})))
+				WithMemoryConfig(config.MemoryConfig{Graph: config.MemoryGraphConfig{WriteLinks: tc.enabled}})))
 			if err := svc.storeMemoryTaskExtraction(serviceTestContext(t, tenant, tenant), task, msg); err != nil {
 				t.Fatal(err)
 			}

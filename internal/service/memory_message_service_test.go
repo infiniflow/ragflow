@@ -444,7 +444,7 @@ func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
 			cfg.WriteTranscript = tc.enabled
 			cfg.WriteTopics = tc.enabled
 			cfg.WindowChars = 16
-			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryIngestConfig(cfg)))
+			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 			svc.taskPublisher = &recordingTaskPublisher{}
 			var saved []map[string]any
 			svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {

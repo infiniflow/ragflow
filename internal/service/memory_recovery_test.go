@@ -665,7 +665,7 @@ func TestMemoryRecoveryScanPreservesAttemptsAndLimit(t *testing.T) {
 func TestMemoryRecoveryRetriesOnlyUnstampedRows(t *testing.T) {
 	db := setupConsolidationTestDB(t)
 	store := &consolidationDocEngine{rows: consolidationTestRows(4)}
-	svc := NewMemoryMessageService(NewMemoryService(db, store, WithMemoryConsolidationConfig(config.MemoryConsolidationConfig{MergeBatchSize: 2})))
+	svc := NewMemoryMessageService(NewMemoryService(db, store, WithMemoryConfig(config.MemoryConfig{Consolidation: config.MemoryConsolidationConfig{MergeBatchSize: 2}})))
 	pub := &recordingTaskPublisher{}
 	svc.taskPublisher = pub
 	var batches [][]int64

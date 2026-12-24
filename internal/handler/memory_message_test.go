@@ -368,7 +368,7 @@ func TestAddMessageIngestLimits(t *testing.T) {
 	}
 	cfg := config.DefaultMemoryIngestConfig()
 	cfg.MaxMemoryIDs, cfg.MaxBatchTurns, cfg.MaxBatchChars = 1, 2, 4
-	h := NewMemoryHandler(service.NewMemoryService(db, nil, service.WithMemoryIngestConfig(cfg)))
+	h := NewMemoryHandler(service.NewMemoryService(db, nil, service.WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 	router := gin.New()
 	router.POST("/api/v1/messages", h.AddMessage)
 

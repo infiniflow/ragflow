@@ -207,7 +207,7 @@ func TestMemoryExtractionTopicSetting(t *testing.T) {
 			cfg := config.DefaultMemoryIngestConfig()
 			cfg.WriteTopics = tc.enabled
 			cfg.WriteTranscript = tc.enabled
-			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryIngestConfig(cfg)))
+			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 			var calls int
 			var saved []map[string]any
 			svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {

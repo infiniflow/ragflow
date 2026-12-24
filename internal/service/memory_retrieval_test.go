@@ -35,6 +35,7 @@ import (
 	"ragflow/internal/dao"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 )
 
 func memoryTestRow(id, content, validAt string, entities []string, extra map[string]interface{}) map[string]interface{} {
@@ -304,7 +305,7 @@ func TestTemporalArmOnlyRunsOnAWindow(t *testing.T) {
 // TestHeadDepthAndArmLimitPinBudgetBounds verifies fixed page-one head depths
 // (independent of offset) and dynamic per-arm scaling bounded by deployment caps.
 func TestHeadDepthAndArmLimitPinBudgetBounds(t *testing.T) {
-	cfg := DefaultMemoryRetrievalConfig()
+	cfg := config.DefaultMemoryConfig().Retrieval
 	const topN = 60
 	if got := memoryHeadDepth(topN, false, cfg); got != topN*memoryNoRerankDepthFactor {
 		t.Fatalf("head depth without reranker = %d, want %d", got, topN*memoryNoRerankDepthFactor)
@@ -312,7 +313,7 @@ func TestHeadDepthAndArmLimitPinBudgetBounds(t *testing.T) {
 	if got := memoryHeadDepth(topN, true, cfg); got != topN*memoryRerankDepthFactor {
 		t.Fatalf("head depth with reranker = %d, want %d", got, topN*memoryRerankDepthFactor)
 	}
-	custom := MemoryRetrievalConfig{ArmCandidateCap: 25, FusionPoolCap: 80, RerankPoolCap: 40}
+	custom := config.MemoryRetrievalConfig{ArmCandidateCap: 25, FusionPoolCap: 80, RerankPoolCap: 40}
 	if got := memoryHeadDepth(100, true, custom); got != 40 {
 		t.Fatalf("capped rerank head depth = %d, want 40", got)
 	}
@@ -331,7 +332,7 @@ func TestHeadDepthAndArmLimitPinBudgetBounds(t *testing.T) {
 			t.Fatalf("memoryArmLimit(%d) = %d, want %d", tc.topN, got, tc.want)
 		}
 	}
-	cappedSvc := NewMemoryService(nil, nil, WithMemoryRetrievalConfig(custom))
+	cappedSvc := NewMemoryService(nil, nil, WithMemoryConfig(config.MemoryConfig{Retrieval: custom}))
 	if got := cappedSvc.memoryArmLimit(10); got != 25 {
 		t.Fatalf("capped memoryArmLimit(10) = %d, want 25", got)
 	}
@@ -539,12 +540,12 @@ func memoryFactsTestMemories() []*entity.Memory {
 
 func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RAGFLOW_MEMORY_TRACE_DIR", dir)
+
 	coveredFact := memoryTestRow("11", "Caching reduced dashboard latency to 250 milliseconds.", "2026-03-14 09:30:00", nil, nil)
 	otherFact := memoryTestRow("12", "The main branch reached 165 merged commits.", "2026-03-14 09:30:00", nil, nil)
 	raw := memoryTestRow("10", "Caching reduced dashboard latency to 250 milliseconds.", "2026-03-14 09:30:00", nil,
 		map[string]interface{}{"message_type": "raw"})
-	service := memoryFactsTestService(&armsRecordingEngine{
+	service := NewMemoryService(nil, &armsRecordingEngine{
 		answer: func(req *enginetypes.SearchRequest) ([]map[string]interface{}, error) {
 			if types, _ := req.Filter["message_type"].([]string); len(types) == 1 {
 				switch types[0] {
@@ -556,7 +557,7 @@ func TestSearchFactsWithArmsTracesReturnedPage(t *testing.T) {
 			}
 			return []map[string]interface{}{coveredFact, otherFact}, nil
 		},
-	})
+	}, WithMemoryConfig(config.MemoryConfig{TraceDir: dir}))
 	rows, code, err := service.searchFactsWithArms(t.Context(), memoryFactsTestMemories(),
 		map[string]interface{}{"message_type": []string{"memory_facts"}}, nil, memoryValidityFilter{},
 		"Summarize the project", 3, 0,
