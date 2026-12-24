@@ -129,7 +129,8 @@ function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
           delete params.default_category;
         }
       }
-      delete params.__normalize_meta;
+      // Retain the marker in component params so a components-only reload can
+      // keep synchronizing generated categories/defaults on later edits.
     }
 
     const nextCategoryDescription = items.reduce<

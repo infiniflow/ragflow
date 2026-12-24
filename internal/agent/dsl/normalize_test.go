@@ -921,7 +921,7 @@ func categorizeEdgeRoutes(canvas map[string]any, nodeID string) map[string][]str
 // simulateCategorizeCanvasSave mirrors buildCategorize in build-dsl-components.ts:
 // it applies the inferred-override marker to edited items, rebuilds
 // category_description from the canvas form items and matching edges, drops the
-// items array and marker, and retains the other form params.
+// items array, and retains the marker and other form params.
 func simulateCategorizeCanvasSave(t *testing.T, canvas map[string]any, nodeID string) map[string]any {
 	t.Helper()
 	form := findCategorizeForm(t, canvas, nodeID)
@@ -930,7 +930,7 @@ func simulateCategorizeCanvasSave(t *testing.T, canvas map[string]any, nodeID st
 	items, _ := form["items"].([]any)
 	saved := map[string]any{}
 	for key, value := range form {
-		if key != "items" && key != "__normalize_meta" {
+		if key != "items" {
 			saved[key] = value
 		}
 	}
@@ -1289,8 +1289,9 @@ func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing
 	})
 
 	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
-	if _, exists := saved["__normalize_meta"]; exists {
-		t.Fatalf("saved form leaked normalize marker: %v", saved["__normalize_meta"])
+	savedMeta, _ := saved["__normalize_meta"].(map[string]any)
+	if inferred, _ := savedMeta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("saved components lost inferred marker: %v", saved["__normalize_meta"])
 	}
 	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B"}) {
 		t.Fatalf("saved inferred categories did not follow edits: %v", saved["categories"])
@@ -1304,6 +1305,8 @@ func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing
 	}
 	if entry, _ := savedDesc["B"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
 		t.Fatalf("added B route lost: %v", savedDesc)
+	} else if entry["description"] != "added" || !reflect.DeepEqual(entry["examples"], []any{"b"}) {
+		t.Fatalf("added B metadata lost: %v", entry)
 	}
 	if entry, _ := savedDesc["Other2"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
 		t.Fatalf("renamed default Other2 route lost: %v", savedDesc)
@@ -1329,9 +1332,15 @@ func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing
 		t.Fatalf("reloaded items = %v, want A2,B,Other2", reloadItems)
 	}
 	handles := map[string]string{}
+	order := make([]string, 0, len(reloadItems))
 	for _, raw := range reloadItems {
 		item := raw.(map[string]any)
-		handles[item["name"].(string)] = item["uuid"].(string)
+		name := item["name"].(string)
+		order = append(order, name)
+		handles[name] = item["uuid"].(string)
+	}
+	if !reflect.DeepEqual(order, []string{"A2", "B", "Other2"}) {
+		t.Fatalf("reloaded item order = %v, want A2,B,Other2", order)
 	}
 	if handles["A2"] == "" || handles["B"] == "" || handles["Other2"] == "" {
 		t.Fatalf("reloaded handles = %v", handles)
@@ -1344,8 +1353,89 @@ func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing
 		t.Fatalf("reloaded default route = %v (handle %q)", reloadRoutes[handles["Other2"]], handles["Other2"])
 	}
 	reloadMeta, _ := reloadForm["__normalize_meta"].(map[string]any)
-	if inferred, _ := reloadMeta["categoriesInferred"].(bool); inferred {
-		t.Fatalf("reloaded explicit edited categories marked inferred: %v", reloadMeta)
+	if reloadMeta == nil {
+		t.Fatal("reloaded normalize marker missing")
+	}
+	if inferred, _ := reloadMeta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("reloaded generated categories lost inferred flag: %v", reloadMeta)
+	}
+	if fallback, _ := reloadMeta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles["Other2"]}) {
+		t.Fatalf("reloaded fallbackUuids = %v, want [%s]", reloadMeta["fallbackUuids"], handles["Other2"])
+	}
+	if reloadMeta["defaultUuid"] != handles["Other2"] {
+		t.Fatalf("reloaded defaultUuid = %v, want %s", reloadMeta["defaultUuid"], handles["Other2"])
+	}
+
+	// A second edit after the components-only rebuild must keep syncing, not
+	// treat the saved generated category list as immutable explicit config.
+	reloadItems = append(reloadItems, map[string]any{"name": "C", "uuid": "c1", "description": "second", "examples": []any{map[string]any{"value": "c"}}})
+	reloadForm["items"] = reloadItems
+	reloadedGraph := reloaded["graph"].(map[string]any)
+	reloadedGraph["edges"] = append(reloadedGraph["edges"].([]any), map[string]any{
+		"id": "cat-c1-c", "source": "cat", "sourceHandle": "c1", "target": "c",
+	})
+	saved2 := simulateCategorizeCanvasSave(t, reloaded, "cat")
+	if categories, ok := saved2["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B", "C"}) {
+		t.Fatalf("second save categories = %v, want A2,B,C", saved2["categories"])
+	}
+	if saved2["default_category"] != "Other2" {
+		t.Fatalf("second save default = %v, want Other2", saved2["default_category"])
+	}
+	saved2Desc := saved2["category_description"].(map[string]any)
+	if entry, _ := saved2Desc["C"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"c"}) {
+		t.Fatalf("second save added C route lost: %v", saved2Desc)
+	}
+	if entry, _ := saved2Desc["Other2"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
+		t.Fatalf("second save fallback default route lost: %v", saved2Desc)
+	}
+	if meta, _ := saved2["__normalize_meta"].(map[string]any); meta == nil || meta["categoriesInferred"] != true {
+		t.Fatalf("second save lost inferred marker: %v", saved2["__normalize_meta"])
+	}
+
+	reloaded2 := NormalizeForCanvas(map[string]any{"components": map[string]any{
+		"cat": map[string]any{
+			"downstream": []any{"a", "b", "c"},
+			"obj":        map[string]any{"component_name": "Categorize", "params": saved2},
+		},
+		"a": map[string]any{"name": "Message"},
+		"b": map[string]any{"name": "Message"},
+		"c": map[string]any{"name": "Message"},
+	}})
+	reloadForm2 := findCategorizeForm(t, reloaded2, "cat")
+	if categories, ok := reloadForm2["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B", "C"}) {
+		t.Fatalf("second reload categories = %v, want A2,B,C", reloadForm2["categories"])
+	}
+	if reloadForm2["default_category"] != "Other2" {
+		t.Fatalf("second reload default = %v, want Other2", reloadForm2["default_category"])
+	}
+	reloadItems2 := reloadForm2["items"].([]any)
+	if len(reloadItems2) != 4 {
+		t.Fatalf("second reload items = %v, want A2,B,Other2,C", reloadItems2)
+	}
+	handles2 := map[string]string{}
+	for _, raw := range reloadItems2 {
+		item := raw.(map[string]any)
+		name := item["name"].(string)
+		handles2[name] = item["uuid"].(string)
+		if name == "B" && (item["description"] != "added" || !reflect.DeepEqual(item["examples"], []any{map[string]any{"value": "b"}})) {
+			t.Fatalf("second reload B metadata lost: %v", item)
+		}
+	}
+	reloadRoutes2 := categorizeEdgeRoutes(reloaded2, "cat")
+	if !reflect.DeepEqual(reloadRoutes2[handles2["A2"]], []string{"a"}) ||
+		!reflect.DeepEqual(reloadRoutes2[handles2["B"]], []string{"b"}) ||
+		!reflect.DeepEqual(reloadRoutes2[handles2["C"]], []string{"c"}) {
+		t.Fatalf("second reload routes = %v, handles=%v", reloadRoutes2, handles2)
+	}
+	if !reflect.DeepEqual(reloadRoutes2[handles2["Other2"]], []string{"b"}) {
+		t.Fatalf("second reload fallback route = %v (handle %q)", reloadRoutes2[handles2["Other2"]], handles2["Other2"])
+	}
+	reloadMeta2, _ := reloadForm2["__normalize_meta"].(map[string]any)
+	if inferred, _ := reloadMeta2["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("second reload lost inferred marker: %v", reloadMeta2)
+	}
+	if fallback, _ := reloadMeta2["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles2["Other2"]}) {
+		t.Fatalf("second reload fallbackUuids = %v, want [%s]", reloadMeta2["fallbackUuids"], handles2["Other2"])
 	}
 }
 

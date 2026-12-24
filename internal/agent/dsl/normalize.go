@@ -380,12 +380,12 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 				form["items"] = items
 				inferredCategories := true
 				if explicit, hasExplicit := explicitCategorizeCategories(params); hasExplicit && len(explicit) > 0 {
-					inferredCategories = false
+					inferredCategories = markerCategoriesInferred(params)
 				}
 				if inferredCategories && len(allowed) > 0 {
 					form["categories"] = stringsToAny(allowed)
 				}
-				if meta := categorizeNormalizeMeta(params, items, allowed); len(meta) > 0 {
+				if meta := categorizeNormalizeMeta(params, items, allowed, inferredCategories); len(meta) > 0 {
 					form["__normalize_meta"] = meta
 				}
 				categorizeRoutes = routes
@@ -762,17 +762,29 @@ func sortedMapKeys(m map[string]any) []string {
 	return keys
 }
 
+// markerCategoriesInferred reports whether saved component params carry the
+// canvas serializer's marker for a generated, still-synchronized category list.
+func markerCategoriesInferred(params map[string]any) bool {
+	meta, _ := params["__normalize_meta"].(map[string]any)
+	if meta == nil {
+		return false
+	}
+	inferred, _ := meta["categoriesInferred"].(bool)
+	return inferred
+}
+
 // categorizeNormalizeMeta describes which Categorize form fields were inferred
 // from the normalized DSL (rather than explicitly configured) and which item
 // UUIDs represent fallback-only categories/defaults. buildCategorize in the
-// web client consumes and removes this marker when saving canvas edits.
-func categorizeNormalizeMeta(params map[string]any, items []any, allowed []string) map[string]any {
+// web client consumes this marker when saving canvas edits and retains it in
+// component params so a later components-only reload stays synchronized.
+func categorizeNormalizeMeta(params map[string]any, items []any, allowed []string, categoriesInferred bool) map[string]any {
 	allowedSet := make(map[string]bool, len(allowed))
 	for _, name := range allowed {
 		allowedSet[name] = true
 	}
 	meta := map[string]any{}
-	if explicit, hasExplicit := explicitCategorizeCategories(params); !hasExplicit || len(explicit) == 0 {
+	if categoriesInferred {
 		meta["categoriesInferred"] = true
 	}
 	configured, _ := params["default_category"].(string)

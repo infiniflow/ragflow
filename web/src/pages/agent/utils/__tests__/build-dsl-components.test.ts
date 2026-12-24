@@ -189,7 +189,11 @@ describe('buildDslComponentsByGraph Categorize inferred metadata', () => {
 
     expect(params.categories).toEqual(['A renamed', 'B added']);
     expect(params.default_category).toEqual('Other renamed');
-    expect(params.__normalize_meta).toBeUndefined();
+    expect(params.__normalize_meta).toEqual({
+      categoriesInferred: true,
+      fallbackUuids: ['u-other'],
+      defaultUuid: 'u-other',
+    });
     expect(params.category_description['A renamed'].to).toEqual(['a']);
     expect(params.category_description['Other renamed'].to).toEqual(['b']);
   });
@@ -208,7 +212,11 @@ describe('buildDslComponentsByGraph Categorize inferred metadata', () => {
 
     expect(params.categories).toEqual(['A', 'Explicit extra']);
     expect(params.default_category).toBeUndefined();
-    expect(params.__normalize_meta).toBeUndefined();
+    expect(params.__normalize_meta).toEqual({
+      categoriesInferred: false,
+      fallbackUuids: ['u-other'],
+      defaultUuid: 'u-other',
+    });
   });
 });
 
