@@ -85,8 +85,9 @@ func MaskLiteralsAndComments(s, dbType string) (string, bool) {
 		if end == i {
 			switch {
 			case s[i] == '`':
-				// ExeSQL masks backtick-quoted text for every driver.
-				end = scanSQLQuotedText(s, i, '`', d == MySQL)
+				// ExeSQL masks backtick-quoted text for every driver; backtick
+				// identifiers only escape backticks by doubling them, never with `\`.
+				end = scanSQLQuotedText(s, i, '`', false)
 			case d == sqlServer && s[i] == '[':
 				end = scanSQLQuotedText(s, i, ']', false)
 			default:
