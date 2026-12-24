@@ -185,7 +185,7 @@ func TestPrepareCompletionUsesBatchDatasetAuthorization(t *testing.T) {
 	newDatasetUseChecker = func(*gorm.DB) permission.ResourceChecker { return fake }
 	t.Cleanup(func() { newDatasetUseChecker = original })
 
-	plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-batch", &SearchCompletionsRequest{Question: "question"})
+	_, plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-batch", &SearchCompletionsRequest{Question: "question"})
 	if err != nil || code != common.CodeSuccess {
 		t.Fatalf("PrepareCompletion() code = %v, err = %v", code, err)
 	}
