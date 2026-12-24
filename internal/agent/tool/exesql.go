@@ -353,6 +353,14 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
 	rows := envelopeSlice(envelope, "rows")
 	columns := envelopeSlice(envelope, "columns")
+	content := renderExeSQLMarkdown(columns, rows, envelopeSlice(envelope, "message_rows"))
+	for _, value := range rows {
+		if row, ok := value.(map[string]any); ok {
+			for column, cell := range row {
+				row[column] = exesqlNumber(cell)
+			}
+		}
+	}
 	jsonResult := make([]any, 0, 1)
 	if len(rows) == 1 {
 		if row, ok := rows[0].(map[string]any); ok && len(row) == 1 {
@@ -365,9 +373,31 @@ func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 		jsonResult = append(jsonResult, rows)
 	}
 	return map[string]any{
-		"formalized_content": renderExeSQLMarkdown(columns, rows, envelopeSlice(envelope, "message_rows")),
+		"formalized_content": content,
 		"json":               jsonResult,
 	}
+}
+
+// exesqlNumber turns a json.Number cell into a Go number, so later nodes can
+// calculate with it: float64 like any other JSON number, or int64 for an integer
+// float64 may round. A number neither can hold keeps its digits.
+func exesqlNumber(value any) any {
+	number, ok := value.(json.Number)
+	if !ok {
+		return value
+	}
+	const maxSafeInteger = 1<<53 - 1
+	if n, err := number.Int64(); err == nil && (n > maxSafeInteger || n < -maxSafeInteger) {
+		return n
+	}
+	if f, err := number.Float64(); err == nil {
+		// database/sql floats were encoded by encoding/json, so a number that
+		// float64 holds is encoded to the same digits again.
+		if encoded, err := json.Marshal(f); err == nil && string(encoded) == number.String() {
+			return f
+		}
+	}
+	return number
 }
 
 // renderExeSQLMarkdown renders one table per run of rows with the same columns,

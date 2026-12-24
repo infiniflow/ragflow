@@ -592,6 +592,43 @@ func TestToolBackedComponentExeSQLKeepsNumbersAndNulls(t *testing.T) {
 	}
 }
 
+// The json output holds Go numbers, so templates can calculate with them and a
+// zero is false. An unsigned BIGINT above int64 keeps its digits.
+func TestToolBackedComponentExeSQLNumbersInLaterNodes(t *testing.T) {
+	exesql := agenttool.NewExeSQLTool(agenttool.ExeSQLConnParams{})
+	outputs := exesql.BuildComponentOutputs(parseToolEnvelopeLossless(`{"rows":[{"qty":3,"amount":0.25,"zero":0,
+		"account":9007199254740993,"uid":11099848653006015581,"tiny":1e-12,"huge":100000000000000000000}]}`))
+
+	row := outputs["json"].([]any)[0].([]any)[0].(map[string]any)
+	want := map[string]any{
+		"qty": 3.0, "amount": 0.25, "zero": 0.0, "account": int64(9007199254740993),
+		"uid": json.Number("11099848653006015581"), "tiny": 1e-12, "huge": 1e20,
+	}
+	if !reflect.DeepEqual(row, want) {
+		t.Errorf("row = %#v, want %#v", row, want)
+	}
+	if isTruthy(row["zero"]) || !isTruthy(row["tiny"]) || !isTruthy(row["uid"]) {
+		t.Errorf("isTruthy: zero = %v, tiny = %v, uid = %v", isTruthy(row["zero"]), isTruthy(row["tiny"]), isTruthy(row["uid"]))
+	}
+
+	state := runtime.NewCanvasState("r1", "t1")
+	state.SetVar("sql_0", "json", outputs["json"])
+	for expression, want := range map[string]string{
+		"{{ r.qty * 2 }}":     "6.0",
+		"{{ r.amount * 2 }}":  "0.5",
+		"{{ r.account + 1 }}": "9007199254740994",
+		"{{ r.uid }}":         "11099848653006015581",
+		"{% if r.zero %}yes{% else %}no{% endif %}": "no",
+	} {
+		got, err := runtime.ResolveTemplateJinja("{% for r in sql_0.json[0] %}"+expression+"{% endfor %}", state)
+		if err != nil {
+			t.Errorf("%s: %v", expression, err)
+		} else if got != want {
+			t.Errorf("%s = %q, want %q", expression, got, want)
+		}
+	}
+}
+
 func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)

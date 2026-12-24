@@ -343,32 +343,17 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 	}
 }
 
-// TestResolveTemplateJinja_JSONNumber: tools that keep exact numbers return
-// json.Number, which gonja would treat as a string.
+// TestResolveTemplateJinja_JSONNumber: a number that a tool preserved is rendered
+// digit for digit, also where float64 would round it.
 func TestResolveTemplateJinja_JSONNumber(t *testing.T) {
-	state := NewCanvasState("r1", "t1")
-	row := map[string]any{
-		"id": json.Number("9007199254740993"), "amount": json.Number("0.25"), "qty": json.Number("3"), "zero": json.Number("0"),
-	}
-	state.SetVar("sql_0", "json", []any{[]any{row}})
-	state.SetVar("sql_0", "rows", []map[string]any{row})
-
-	for template, want := range map[string]string{
-		"{% for r in sql_0.json[0] %}{{ r.amount * 2 }}{% endfor %}":                            "0.5",
-		"{% for r in sql_0.rows %}{{ r.qty * 2 }}{% endfor %}":                                  "6",
-		"{% for r in sql_0.json[0] %}{{ r.qty + 1 }}{% endfor %}":                               "4",
-		"{% for r in sql_0.json[0] %}{% if r.zero %}yes{% else %}no{% endif %}{% endfor %}":     "no",
-		"{% for r in sql_0.json[0] %}{% if r.qty == 3 %}yes{% else %}no{% endif %}{% endfor %}": "yes",
-		"{% for r in sql_0.json[0] %}{{ r.id }}{% endfor %}":                                    "9007199254740993",
-	} {
-		got, err := ResolveTemplateJinja(template, state)
+	for _, number := range []string{"11099848653006015581", "9007199254740993", "0.000000000001", "1.50"} {
+		state := NewCanvasState("r1", "t1")
+		state.SetVar("search_0", "json", map[string]any{"id": json.Number(number)})
+		got, err := ResolveTemplateJinja("{# id #}{{ search_0.json.id }}", state)
 		if err != nil {
-			t.Errorf("ResolveTemplateJinja(%q): %v", template, err)
-		} else if got != want {
-			t.Errorf("ResolveTemplateJinja(%q) = %q, want %q", template, got, want)
+			t.Errorf("ResolveTemplateJinja(%s): %v", number, err)
+		} else if got != number {
+			t.Errorf("ResolveTemplateJinja(%s) = %q", number, got)
 		}
-	}
-	if _, ok := row["amount"].(json.Number); !ok {
-		t.Errorf("state value changed to %T, want json.Number", row["amount"])
 	}
 }
