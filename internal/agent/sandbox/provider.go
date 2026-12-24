@@ -60,6 +60,10 @@ const (
 	// ProviderKosa8 runs each execution in a disposable kosa8 microVM
 	// sandbox through the kosa8 REST API (hosted or self-hosted).
 	ProviderKosa8 ProviderType = "kosa8"
+
+	// ProviderPlatinum runs each execution in a disposable Platinum
+	// sandbox (a Cloud Hypervisor microVM) through the Platinum REST API.
+	ProviderPlatinum ProviderType = "platinum"
 )
 
 // ExecutionResult carries streams, exit status, and provider metadata.

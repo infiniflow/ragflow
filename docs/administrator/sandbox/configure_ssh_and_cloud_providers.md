@@ -268,6 +268,25 @@ Create an API key in the [kosa8 dashboard](https://app.kosa8.com). Each executio
 
 The settings can also come from the `KOSA8_API_KEY`, `KOSA8_API_URL`, `KOSA8_PYTHON_TEMPLATE`, `KOSA8_NODE_TEMPLATE`, `KOSA8_TIMEOUT`, and `KOSA8_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=kosa8`. Keep internet access disabled unless executed code requires it. Artifacts are read through the kosa8 files API; a kosa8 host without it runs code normally but returns no artifacts. A run longer than 90 seconds on a host that cannot time a streamed command is timed with the template's `timeout` command, and fails if the template has none.
 
+## Configure Platinum
+
+Create an API key with the `sandboxes:write` scope in the API Keys tab of the [Platinum dashboard](https://platinum.dev/dashboard). Each execution runs in a disposable Platinum sandbox, a Cloud Hypervisor microVM, and the sandbox is deleted when the run ends. Then select **Platinum** in **Admin > Sandbox** and configure:
+
+| Setting | Required | Default | Description |
+| --- | --- | --- | --- |
+| **API Key** | Yes | — | Needs the `sandboxes:write` scope. |
+| **API Endpoint** | No | `https://api.platinum.dev` | Override the API endpoint. Must use HTTPS. |
+| **Python Template** | No | `pt-base` | Python 3.12 on Debian. A custom template must provide `python3` and `sh`. |
+| **Node.js Template** | No | Empty | Empty starts JavaScript runs from the `node:22-bookworm-slim` image. A custom template must provide `node` and `sh`. |
+| **Allow Internet Access** | No | Disabled | Applied to the sandbox's network before it boots. Enable only when required. |
+| **Timeout (seconds)** | No | `30` | Range: 1–600. Enforced inside the sandbox, which kills the process when it runs out. |
+| **Max Sandbox Lifetime (seconds)** | No | `3600` | Range: 60–86400. Platinum deletes a sandbox after this even if the run is interrupted. |
+| **Max Output Bytes** | No | `1048576` | Combined stdout and stderr. |
+| **Max Artifacts** | No | `20` | Number of returned files. |
+| **Max Artifact Bytes** | No | `10485760` | Per returned file. |
+
+The settings can also come from the `PLATINUM_API_KEY`, `PLATINUM_API_URL`, `PLATINUM_PYTHON_TEMPLATE`, `PLATINUM_NODE_TEMPLATE`, `PLATINUM_TIMEOUT`, and `PLATINUM_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=platinum`. Keep internet access disabled unless executed code requires it. Without a Node.js template, Platinum builds the `node:22-bookworm-slim` image into a cached template the first time your organization runs JavaScript, so that first run can take a minute or two; later runs reuse it.
+
 ## Verify code execution
 
 After saving the provider:
