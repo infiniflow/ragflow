@@ -23,9 +23,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 	"unicode/utf8"
 
@@ -85,7 +87,7 @@ func writeAnySearch(w http.ResponseWriter, status int, body string) {
 // anySearchOK answers every request with a successful envelope holding results.
 func anySearchOK(results string) func(http.ResponseWriter, *http.Request, []byte) {
 	return func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-		writeAnySearch(w, http.StatusOK, `{"code":0,"message":"success","request_id":"rid-ok","data":{"results":`+results+`}}`)
+		writeAnySearch(w, http.StatusOK, `{"code":0,"message":"success","request_id":"0000000000000000000000000000000d","data":{"results":`+results+`}}`)
 	}
 }
 
@@ -349,16 +351,16 @@ func TestAnySearch_ResponseStrictness(t *testing.T) {
 		wantErr string // substring of the per-query error; empty means success
 		calls   int
 	}{
-		{"genuine empty result", 200, `{"code":0,"request_id":"r","data":{"results":[]}}`, "", 1},
-		{"vendor 400 with message", 400, `{"code":-1,"message":"Invalid tag: nope.nope.","request_id":"rid-400"}`, "HTTP 400: Invalid tag: nope.nope. (request_id rid-400)", 1},
-		{"401", 401, `{"code":401,"message":"invalid api key","request_id":"rid-401"}`, "HTTP 401", 1},
-		{"429", 429, `{"code":429,"message":"quota exceeded","request_id":"rid-429"}`, "HTTP 429", 1},
+		{"genuine empty result", 200, `{"code":0,"request_id":"0000000000000000000000000000000d","data":{"results":[]}}`, "", 1},
+		{"vendor 400 with message", 400, `{"code":-1,"message":"Invalid tag: nope.nope.","request_id":"00000000000000000000000000000006"}`, "HTTP 400: Invalid tag: nope.nope. (request_id 00000000000000000000000000000006)", 1},
+		{"401", 401, `{"code":401,"message":"invalid api key","request_id":"00000000000000000000000000000007"}`, "HTTP 401", 1},
+		{"429", 429, `{"code":429,"message":"quota exceeded","request_id":"00000000000000000000000000000009"}`, "HTTP 429", 1},
 		{"500 is not retried", 500, `{"message":"boom"}`, "HTTP 500", 1},
 		{"non-JSON error body", 502, `<html>bad gateway</html>`, "HTTP 502", 1},
 		{"missing code", 200, `{"data":{"results":[]}}`, "missing business status", 1},
 		{"string code", 200, `{"code":"0","data":{"results":[]}}`, "missing business status", 1},
 		{"fractional code", 200, `{"code":0.5,"data":{"results":[]}}`, "missing business status", 1},
-		{"business failure on 200", 200, `{"code":1002,"message":"quota","request_id":"rid-b","data":{"results":[]}}`, "business error 1002: quota (request_id rid-b)", 1},
+		{"business failure on 200", 200, `{"code":1002,"message":"quota","request_id":"00000000000000000000000000000010","data":{"results":[]}}`, "business error 1002: quota (request_id 00000000000000000000000000000010)", 1},
 		{"null data", 200, `{"code":0,"data":null}`, "missing data", 1},
 		{"array data", 200, `{"code":0,"data":[]}`, "missing data", 1},
 		{"missing results", 200, `{"code":0,"data":{}}`, "invalid results", 1},
@@ -395,6 +397,89 @@ func TestAnySearch_ResponseStrictness(t *testing.T) {
 				t.Errorf("%d upstream requests, want %d (no retry of a POST)", n, tc.calls)
 			}
 		})
+	}
+}
+
+func TestAnySearch_RequestIDFallsBackToResponseHeader(t *testing.T) {
+	const correlationID = "85b8d42e94bd4392bf590c3017437a82"
+	const queryID = "004b482bd8c94db594882cdc253db06c"
+	const bodyID = "56f9d6d5-2b01-4688-8d4b-28110daecb91"
+	for _, tc := range []struct {
+		name, body, header, id string
+		status                 int
+	}{
+		{"successful result", `{"code":0,"data":{"results":[]}}`, correlationID, correlationID, 200},
+		{"valid body takes precedence", `{"code":0,"request_id":"` + bodyID + `","data":{"results":[]}}`, correlationID, bodyID, 200},
+		{"non-opaque body", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, correlationID, correlationID, 200},
+		{"credential in body ID", `{"code":0,"request_id":"rid-credential-secret","data":{"results":[]}}`, correlationID, correlationID, 200},
+		{"body ID overlaps query", `{"code":0,"request_id":"` + strings.ToUpper(queryID) + `","data":{"results":[]}}`, correlationID, correlationID, 200},
+		{"non-opaque body without header", `{"code":0,"request_id":"body-id","data":{"results":[]}}`, "", "", 200},
+		{"rate limit keeps valid body ID", `{"code":429,"message":"quota exceeded","request_id":"` + bodyID + `"}`, correlationID, bodyID, 429},
+		{"non-JSON failure", `<html>bad gateway</html>`, correlationID, correlationID, 502},
+		{"non-opaque header", `{}`, "unexpected-value", "", 502},
+		{"header overlaps a query", `{}`, strings.ToUpper(queryID), "", 502},
+		{"credential echo", `{}`, "credential-secret", "", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				w.Header().Set("X-Request-ID", tc.header)
+				writeAnySearch(w, tc.status, tc.body)
+			})
+			out, err := NewAnySearchToolWith(helper, "credential-secret").InvokableRun(t.Context(), `{"query":"lookup `+queryID+` record"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := decodeAnySearchEnvelope(t, out)
+			if len(env.Queries) != 1 || env.Queries[0].RequestID != tc.id || strings.Contains(out, "credential-secret") {
+				t.Fatalf("response = %s, want request ID %q and no credentials", out, tc.id)
+			}
+			if tc.status == http.StatusTooManyRequests && !strings.Contains(env.Queries[0].Error, "HTTP 429: quota exceeded") {
+				t.Fatal("rate-limit response lost its vendor diagnostic")
+			}
+		})
+	}
+}
+
+func TestAnySearch_HTTPFailureKeepsStatusWhenBodyIsUnreadable(t *testing.T) {
+	const id = "85b8d42e94bd4392bf590c3017437a82"
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			helper := NewHTTPHelper().WithClient(&http.Client{Transport: anySearchRoundTripper(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: status,
+					Header:     http.Header{"X-Request-Id": {id}},
+					Body:       io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)),
+				}, nil
+			})})
+			out, err := NewAnySearchToolWith(helper, "").InvokableRun(t.Context(), `{"query":"test"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := decodeAnySearchEnvelope(t, out).Queries[0]
+			if result.RequestID != id || !strings.Contains(result.Error, "HTTP "+strconv.Itoa(status)) {
+				t.Fatalf("got %q, want the HTTP status and header ID", result.Error)
+			}
+		})
+	}
+}
+
+func TestAnySearch_HTTPFailureDoesNotWaitForSlowDiagnostics(t *testing.T) {
+	const id = "85b8d42e94bd4392bf590c3017437a82"
+	helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		w.Header().Set("X-Request-ID", id)
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	out, err := NewAnySearchToolWith(helper, "").InvokableRun(ctx, `{"query":"test"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := decodeAnySearchEnvelope(t, out).Queries[0]
+	if ctx.Err() != nil || result.RequestID != id || !strings.Contains(result.Error, "HTTP 429") {
+		t.Fatalf("got %q with context %v, want the HTTP status before the caller deadline", result.Error, ctx.Err())
 	}
 }
 
@@ -439,7 +524,7 @@ func TestAnySearch_ErrorsNeverLeakTheKeyOrTheTransport(t *testing.T) {
 		t.Parallel()
 		long := strings.Repeat("é", 500)
 		helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-			writeAnySearch(w, 400, `{"code":-1,"message":"bad key `+key+` `+long+`","request_id":"rid-1"}`)
+			writeAnySearch(w, 400, `{"code":-1,"message":"bad key `+key+` `+long+`","request_id":"00000000000000000000000000000011"}`)
 		})
 		out, _ := NewAnySearchToolWith(helper, key).InvokableRun(t.Context(), `{"query":"q"}`)
 		if strings.Contains(out, key) {
@@ -447,7 +532,7 @@ func TestAnySearch_ErrorsNeverLeakTheKeyOrTheTransport(t *testing.T) {
 		}
 		env := decodeAnySearchEnvelope(t, out)
 		msg := env.Queries[0].Error
-		if !strings.Contains(msg, "[redacted]") || !strings.Contains(msg, "rid-1") || !utf8.ValidString(msg) {
+		if !strings.Contains(msg, "[redacted]") || !strings.Contains(msg, "00000000000000000000000000000011") || !utf8.ValidString(msg) {
 			t.Errorf("error = %q, want a redacted, valid UTF-8 message with the request id", msg)
 		}
 		if utf8.RuneCountInString(msg) > 400 {
@@ -519,11 +604,11 @@ func TestAnySearch_BatchRunsInParallelKeepsOrderAndPartialFailure(t *testing.T) 
 		}
 		switch decodeAnySearchBodyQuery(body) {
 		case "second":
-			writeAnySearch(w, 400, `{"code":-1,"message":"Invalid tag: bad.tag.","request_id":"rid-2"}`)
+			writeAnySearch(w, 400, `{"code":-1,"message":"Invalid tag: bad.tag.","request_id":"00000000000000000000000000000012"}`)
 		case "first":
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-1","data":{"results":[{"title":"One","url":"https://one.example","content":"first text"}]}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"00000000000000000000000000000011","data":{"results":[{"title":"One","url":"https://one.example","content":"first text"}]}}`)
 		default:
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-3","data":{"results":[{"title":"Three","url":"https://three.example","snippet":"third snippet"}]}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"00000000000000000000000000000013","data":{"results":[{"title":"Three","url":"https://three.example","snippet":"third snippet"}]}}`)
 		}
 	})
 	out, err := NewAnySearchToolWith(helper, "key").InvokableRun(t.Context(),
@@ -543,7 +628,7 @@ func TestAnySearch_BatchRunsInParallelKeepsOrderAndPartialFailure(t *testing.T) 
 			t.Errorf("record %d = %+v, want index %d query %q (input order)", i, env.Queries[i], i, want)
 		}
 	}
-	if env.Queries[0].Error != "" || len(env.Queries[0].Results) != 1 || env.Queries[0].RequestID != "rid-1" {
+	if env.Queries[0].Error != "" || len(env.Queries[0].Results) != 1 || env.Queries[0].RequestID != "00000000000000000000000000000011" {
 		t.Errorf("record 0 = %+v", env.Queries[0])
 	}
 	if !strings.Contains(env.Queries[1].Error, "Invalid tag: bad.tag.") || env.Queries[1].Tag != "bad.tag" {
@@ -697,11 +782,13 @@ func TestAnySearchBatchItemIsolation(t *testing.T) {
 		})
 	}
 	t.Run("all_fail", func(t *testing.T) {
+		const unauthorizedID = "00000000000000000000000000000401"
+		const limitedID = "00000000000000000000000000000429"
 		helper, rec := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, body []byte) {
 			if decodeAnySearchBodyQuery(body) == "unauthorized" {
-				writeAnySearch(w, 401, `{"code":401,"request_id":"unauthorized"}`)
+				writeAnySearch(w, 401, `{"code":401,"request_id":"`+unauthorizedID+`"}`)
 			} else {
-				writeAnySearch(w, 429, `{"code":429,"request_id":"limited"}`)
+				writeAnySearch(w, 429, `{"code":429,"request_id":"`+limitedID+`"}`)
 			}
 		})
 		out, err := NewAnySearchToolWith(helper, "key").InvokableRun(t.Context(), `{"queries":[{"query":"unauthorized"},{"query":"limited"}]}`)
@@ -713,7 +800,8 @@ func TestAnySearchBatchItemIsolation(t *testing.T) {
 			t.Fatalf("output = %s, requests = %d", out, len(rec.all()))
 		}
 		for i, record := range env.Queries {
-			if record.Index != i || record.Error == "" || record.RequestID != record.Query || len(record.Results) != 0 {
+			wantID := [2]string{unauthorizedID, limitedID}[i]
+			if record.Index != i || record.Error == "" || record.RequestID != wantID || len(record.Results) != 0 {
 				t.Errorf("record %d = %+v", i, record)
 			}
 		}
@@ -774,7 +862,7 @@ func TestAnySearchBatchItemIsolation(t *testing.T) {
 			if decodeAnySearchBodyQuery(body) == "empty" {
 				anySearchOK(`[]`)(w, nil, body)
 			} else {
-				writeAnySearch(w, 429, `{"code":429,"request_id":"limited"}`)
+				writeAnySearch(w, 429, `{"code":429,"request_id":"00000000000000000000000000000429"}`)
 			}
 		})
 		search := NewAnySearchToolWith(helper, "key")
@@ -786,7 +874,7 @@ func TestAnySearchBatchItemIsolation(t *testing.T) {
 		if env.Error != "" || len(env.Queries) != 2 || len(rec.all()) != 2 {
 			t.Fatalf("output = %s, requests = %d", out, len(rec.all()))
 		}
-		if env.Queries[0].Error != "" || len(env.Queries[0].Results) != 0 || env.Queries[1].Error == "" || env.Queries[1].RequestID != "limited" {
+		if env.Queries[0].Error != "" || len(env.Queries[0].Results) != 0 || env.Queries[1].Error == "" || env.Queries[1].RequestID != "00000000000000000000000000000429" {
 			t.Errorf("records = %+v", env.Queries)
 		}
 		var envelope map[string]any
@@ -919,6 +1007,36 @@ func TestAnySearch_ReferencesAndOutputs(t *testing.T) {
 	}
 	if first, _ := records[0].(map[string]any); first["query"] != "alpha" {
 		t.Errorf("json[0] = %#v, want query alpha first", records[0])
+	}
+}
+
+func TestAnySearch_MalformedAuthorityIsNotCited(t *testing.T) {
+	const malformed = "https://www.reddit.comhttps://www.reddit.com/r/AskReddit/comments/1xf01af/"
+	const malformedUppercase = "https://www.reddit.comHTTPS://example.com/article"
+	const valid = "https://www.reddit.com:443/r/AskReddit/comments/1xf01af/"
+	const emptyPort = "https://example.com:/article"
+	helper, _ := anySearchTestServer(t, anySearchOK(`[
+		{"url":"`+malformed+`","content":"Unusable link"},
+		{"url":"`+malformedUppercase+`","content":"Unusable link with mixed case"},
+		{"url":"`+valid+`","content":"Usable link"},
+		{"url":"`+emptyPort+`","content":"Usable default-port link"}
+	]`))
+	search := NewAnySearchToolWith(helper, "")
+	out, err := search.InvokableRun(t.Context(), `{"query":"Reddit comments"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := decodeAnySearchEnvelope(t, out).Queries[0]
+	if len(result.Results) != 4 || result.Results[0]["url"] != malformed || result.Results[1]["url"] != malformedUppercase {
+		t.Fatalf("raw result URL was lost: %v", result.Results)
+	}
+	if len(result.ReferenceIDs) != 2 || result.ReferenceIDs[2][0] == "" || result.ReferenceIDs[3][0] == "" {
+		t.Fatalf("reference IDs = %v, want both valid URLs", result.ReferenceIDs)
+	}
+	envelope := decodeAnySearchBody(t, []byte(out))
+	chunks, docs := search.BuildReferences(t.Context(), envelope)
+	if len(chunks) != 2 || len(docs) != 2 || chunks[0]["url"] != valid || chunks[1]["url"] != emptyPort {
+		t.Fatalf("references = %v / %v, want both valid URLs", chunks, docs)
 	}
 }
 
@@ -1068,9 +1186,9 @@ func TestAnySearch_RealReactAgentRunsBatchAndDiscovery(t *testing.T) {
 		}
 		switch decodeAnySearchBodyQuery(body) {
 		case "golang":
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-go","data":{"results":[{"title":"Go","url":"https://go.dev","content":"Go context docs"}]}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"0000000000000000000000000000000c","data":{"results":[{"title":"Go","url":"https://go.dev","content":"Go context docs"}]}}`)
 		default:
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-react","data":{"results":[{"title":"React","url":"https://react.dev","snippet":"useEffect docs"}]}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"00000000000000000000000000000005","data":{"results":[{"title":"React","url":"https://react.dev","snippet":"useEffect docs"}]}}`)
 		}
 	})
 	search := NewAnySearchToolWith(helper, "")
@@ -1122,7 +1240,7 @@ func TestAnySearch_RealReactAgentRunsBatchAndDiscovery(t *testing.T) {
 		}
 	}
 	env := decodeAnySearchEnvelope(t, toolMessage)
-	if env.Error != "" || len(env.Queries) != 2 || env.Queries[0].RequestID != "rid-go" || env.Queries[1].RequestID != "rid-react" {
+	if env.Error != "" || len(env.Queries) != 2 || env.Queries[0].RequestID != "0000000000000000000000000000000c" || env.Queries[1].RequestID != "00000000000000000000000000000005" {
 		t.Fatalf("tool message = %s, want both queries with their own request ids", toolMessage)
 	}
 	if env.Queries[0].Results[0]["url"] != "https://go.dev" || env.Queries[1].Results[0]["snippet"] != "useEffect docs" {
@@ -1374,7 +1492,7 @@ func TestAnySearch_RenderSkipsOversizedHit(t *testing.T) {
 func TestAnySearch_SuccessDoesNotExposeConfiguredKey(t *testing.T) {
 	for _, discover := range []bool{false, true} {
 		helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-			writeAnySearch(w, 200, `{"code":0,"request_id":"rid-ok","data":{"results":[{"content":"private-test-key"}],"domains":[{"description":"private-test-key"}]}}`)
+			writeAnySearch(w, 200, `{"code":0,"request_id":"0000000000000000000000000000000d","data":{"results":[{"content":"private-test-key"}],"domains":[{"description":"private-test-key"}]}}`)
 		})
 		var out string
 		if discover {
@@ -1487,7 +1605,7 @@ func TestAnySearch_PanicInOneQueryBecomesThatQuerysError(t *testing.T) {
 		return &http.Response{
 			StatusCode: 200,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"code":0,"request_id":"rid-ok","data":{"results":[]}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"code":0,"request_id":"0000000000000000000000000000000d","data":{"results":[]}}`)),
 			Request:    r,
 		}, nil
 	})})
@@ -1502,7 +1620,7 @@ func TestAnySearch_PanicInOneQueryBecomesThatQuerysError(t *testing.T) {
 	if env.Queries[1].Error != "anysearch: internal error" || env.Queries[1].Query != "boom" || env.Queries[1].Index != 1 {
 		t.Errorf("record 1 = %+v, want the panic reported as that query's own error", env.Queries[1])
 	}
-	if env.Queries[0].Error != "" || env.Queries[2].Error != "" || env.Queries[0].RequestID != "rid-ok" {
+	if env.Queries[0].Error != "" || env.Queries[2].Error != "" || env.Queries[0].RequestID != "0000000000000000000000000000000d" {
 		t.Errorf("neighbouring queries were affected: %+v / %+v", env.Queries[0], env.Queries[2])
 	}
 	if strings.Contains(out, "simulated transport failure") {

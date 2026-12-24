@@ -27,10 +27,12 @@ import (
 	"net"
 	"net/http"
 	neturl "net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -50,6 +52,8 @@ const (
 	anySearchMaxQueries = 5
 	// anySearchMaxResponseBytes bounds every upstream body read.
 	anySearchMaxResponseBytes = 4 << 20
+	// Error bodies can add vendor diagnostics, even after the status is known.
+	anySearchErrorBodyTimeout = 250 * time.Millisecond
 	// anySearchResultTextRunes caps each result's text so five queries of ten
 	// results cannot flood the model's context.
 	anySearchResultTextRunes = 1500
@@ -191,6 +195,28 @@ type anySearchReply struct {
 	requestID string
 }
 
+var anySearchResponseID = regexp.MustCompile(`(?i)^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+
+func (c *anySearchClient) validatedRequestID(id, requestData string, diagnosticSecrets ...string) string {
+	if !anySearchResponseID.MatchString(id) {
+		return ""
+	}
+	foldedID, key := strings.ToLower(id), strings.ToLower(c.apiKey)
+	if strings.Contains(strings.ToLower(requestData), foldedID) ||
+		(key != "" && (strings.Contains(key, foldedID) || strings.Contains(foldedID, key))) {
+		return ""
+	}
+	for _, value := range diagnosticSecrets {
+		// The serialized request check covers literal text. Extraction URLs
+		// can also carry the same value in percent-encoded form.
+		decoded, err := neturl.PathUnescape(value)
+		if err != nil || strings.Contains(strings.ToLower(decoded), foldedID) {
+			return ""
+		}
+	}
+	return id
+}
+
 // call performs one request and returns the validated envelope's data. A POST is
 // never retried (the helper only retries idempotent methods).
 func (c *anySearchClient) call(ctx context.Context, method, path string, body []byte, diagnosticSecrets ...string) (*anySearchReply, error) {
@@ -205,7 +231,9 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 	if c.apiKey != "" {
 		headers["Authorization"] = "Bearer " + c.apiKey
 	}
-	resp, err := c.helper.Do(ctx, method, anySearchBaseURL+path, string(body), contentType, headers)
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	resp, err := c.helper.Do(requestCtx, method, anySearchBaseURL+path, string(body), contentType, headers)
 	if err != nil {
 		// Transport errors embed the request URL and, behind a proxy, its
 		// credentials, so only the category is reported.
@@ -221,12 +249,26 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 	}
 	defer resp.Body.Close()
 
+	requestData := string(body)
+	if body == nil {
+		requestData = path
+	}
+	requestID := c.validatedRequestID(resp.Header.Get("X-Request-ID"), requestData, diagnosticSecrets...)
+	statusError := ""
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		statusError = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		timer := time.AfterFunc(anySearchErrorBodyTimeout, cancel)
+		defer timer.Stop()
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, anySearchMaxResponseBytes+1))
+	if statusError != "" && (err != nil || len(raw) > anySearchMaxResponseBytes) {
+		return nil, anySearchFailure(statusError, "", requestID)
+	}
 	if err != nil {
-		return nil, &anySearchError{message: "anysearch: response unreadable"}
+		return nil, anySearchFailure("response unreadable", "", requestID)
 	}
 	if len(raw) > anySearchMaxResponseBytes {
-		return nil, &anySearchError{message: "anysearch: response exceeds 4 MiB"}
+		return nil, anySearchFailure("response exceeds 4 MiB", "", requestID)
 	}
 
 	var envelope struct {
@@ -242,16 +284,20 @@ func (c *anySearchClient) call(ctx context.Context, method, path string, body []
 		decodeErr = errors.New("trailing data")
 	}
 	if decodeErr != nil {
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, &anySearchError{message: fmt.Sprintf("anysearch: HTTP %d", resp.StatusCode)}
+		if statusError != "" {
+			return nil, anySearchFailure(statusError, "", requestID)
 		}
-		return nil, &anySearchError{message: fmt.Sprintf("anysearch: invalid JSON response (HTTP %d)", resp.StatusCode)}
+		return nil, anySearchFailure(fmt.Sprintf("invalid JSON response (HTTP %d)", resp.StatusCode), "", requestID)
 	}
-	requestID := c.safeText(envelope.RequestID, 64, diagnosticSecrets...)
+	if bodyID, ok := envelope.RequestID.(string); ok {
+		if validID := c.validatedRequestID(bodyID, requestData, diagnosticSecrets...); validID != "" {
+			requestID = validID
+		}
+	}
 	message := c.safeText(envelope.Message, anySearchMessageRunes, diagnosticSecrets...)
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, anySearchFailure(fmt.Sprintf("HTTP %d", resp.StatusCode), message, requestID)
+	if statusError != "" {
+		return nil, anySearchFailure(statusError, message, requestID)
 	}
 	code, ok := anySearchIntegerCode(envelope.Code)
 	if !ok {
@@ -834,7 +880,14 @@ func collectAnySearchReferences(envelope map[string]any) ([]anySearchRenderQuery
 
 func isAnySearchHTTPURL(raw string) bool {
 	u, err := neturl.ParseRequestURI(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	// A concatenated URL can parse as an empty port followed by a double slash.
+	host := strings.ToLower(u.Host)
+	joinedURL := strings.HasPrefix(u.EscapedPath(), "//") &&
+		(strings.HasSuffix(host, "http:") || strings.HasSuffix(host, "https:"))
+	return !joinedURL
 }
 
 // renderAnySearchReferences renders each query as a header followed by its
