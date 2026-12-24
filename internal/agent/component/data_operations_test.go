@@ -352,6 +352,59 @@ func TestDataOperations_Registered(t *testing.T) {
 	}
 }
 
+func TestDataOperations_FilterTemplateValues(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		value, other any
+	}{
+		{"empty", "", "x"},
+		{"true", true, false},
+		{"false", false, true},
+		{"string", "true", "True"},
+	} {
+		for _, ref := range []string{"{begin_0@note}", "{{begin_0@note}}"} {
+			t.Run(tc.name+"/"+ref, func(t *testing.T) {
+				state := canvas.NewCanvasState("run", "task")
+				state.SetVar("begin_0", "note", tc.value)
+				state.SetVar("begin_0", "items", []any{
+					map[string]any{"note": tc.value},
+					map[string]any{"note": tc.other},
+				})
+				c, err := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"begin_0@items"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "note", "operator": "=", "value": ref}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []any{map[string]any{"note": tc.value}}
+				if !reflect.DeepEqual(out["result"], want) {
+					t.Errorf("got %#v, want %#v", out["result"], want)
+				}
+			})
+		}
+	}
+}
+
+func TestDataOperations_FilterTemplateFallbacks(t *testing.T) {
+	state := canvas.NewCanvasState("run", "task")
+	state.SetVar("begin_0", "note", "ready")
+	for _, tc := range []struct{ operand, want string }{
+		{"Status: {begin_0@note}", "Status: ready"},
+		{"{begin_0@missing}", "{begin_0@missing}"},
+	} {
+		rule := map[string]any{"key": "status", "operator": "=", "value": tc.operand}
+		if !matchRule(state, map[string]any{"status": tc.want}, rule) {
+			t.Errorf("expected %q to match %q", tc.operand, tc.want)
+		}
+	}
+}
+
 func TestDataOperations_EmptyTemplateValue(t *testing.T) {
 	state := canvas.NewCanvasState("run", "task")
 	state.SetVar("begin_0", "note", "")
@@ -359,23 +412,6 @@ func TestDataOperations_EmptyTemplateValue(t *testing.T) {
 	ctx := canvas.WithState(t.Context(), state)
 
 	for _, ref := range []string{"{begin_0@note}", "{{begin_0@note}}"} {
-		t.Run("filter/"+ref, func(t *testing.T) {
-			c, err := NewDataOperationsComponent(map[string]any{
-				"query":         []string{"begin_0@items"},
-				"operations":    "filter_values",
-				"filter_values": []map[string]any{{"key": "note", "operator": "=", "value": ref}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := c.Invoke(ctx, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(out["result"], []any{map[string]any{"note": ""}}) {
-				t.Errorf("expected to keep the row with an empty note, got %#v", out["result"])
-			}
-		})
 		t.Run("update/"+ref, func(t *testing.T) {
 			c, err := NewDataOperationsComponent(map[string]any{
 				"query":      []string{"begin_0@items"},

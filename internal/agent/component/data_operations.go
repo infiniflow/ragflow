@@ -440,9 +440,17 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 		op = "equals"
 	}
 	target := normValue(rule["value"])
-	if s, ok := rule["value"].(string); ok && runtime.VarRefPattern.MatchString(s) {
-		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
-			target = resolved
+	if s, ok := rule["value"].(string); ok {
+		// A standalone reference has a typed value. Normalize it like the
+		// row before rendering could turn a boolean into a lowercase string.
+		if match := runtime.VarRefPattern.FindStringSubmatch(s); match != nil && match[0] == s {
+			if value, err := state.GetVar(match[1]); err == nil && value != nil {
+				target = normValue(value)
+			}
+		} else if match != nil {
+			if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
+				target = resolved
+			}
 		}
 	}
 	v := normValue(obj[key])
