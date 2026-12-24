@@ -463,7 +463,7 @@ export const initialBattleTrainingValues = {
   top_n: 20,
   outputs: {
     formalized_content: { value: '', type: 'string' },
-    json: { value: [], type: 'Array<Object>' },
+    json: { value: {}, type: 'object' },
   },
 };
 
