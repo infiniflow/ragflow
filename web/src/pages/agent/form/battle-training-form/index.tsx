@@ -75,14 +75,6 @@ export const BattleTrainingFormPartialSchema = {
   top_n: z.coerce.number(),
 };
 
-// An imported DSL may omit top_n; the slider would then register 0, which the
-// backend rejects, so fall back to the default the node is created with.
-export function withBattleTrainingTopNDefault<T extends Record<string, any>>(
-  values: T,
-): T {
-  return withTopNDefault(values, initialBattleTrainingValues.top_n);
-}
-
 export function BattleTrainingWidgets() {
   const { t } = useTranslate('flow');
   const form = useFormContext();
@@ -138,7 +130,10 @@ const BattleTrainingOutputList = buildOutputList(
 );
 
 function BattleTrainingForm({ node }: INextOperatorForm) {
-  const defaultValues = withBattleTrainingTopNDefault(useFormValues(initialBattleTrainingValues, node));
+  const defaultValues = withTopNDefault(
+      useFormValues(initialBattleTrainingValues, node),
+      initialBattleTrainingValues.top_n,
+    );
   const FormSchema = useMemo(
     () => z.object({ query: z.string(), ...BattleTrainingFormPartialSchema }),
     [],

@@ -21,16 +21,20 @@ import { memo, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { FormWrapper } from '../../components/form-wrapper';
+import { initialBattleTrainingValues } from '../../../constant';
+import { withTopNDefault } from '../../../utils/top-n-default';
 import {
   BattleTrainingFormPartialSchema,
   BattleTrainingWidgets,
-  withBattleTrainingTopNDefault,
 } from '../../battle-training-form';
 import { useValues } from '../use-values';
 import { useWatchFormChange } from '../use-watch-change';
 
 function BattleTrainingForm() {
-  const values = withBattleTrainingTopNDefault(useValues());
+  const values = withTopNDefault(
+    useValues(),
+    initialBattleTrainingValues.top_n,
+  );
 
   const FormSchema = useMemo(
     () => z.object(BattleTrainingFormPartialSchema),
