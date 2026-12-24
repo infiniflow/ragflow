@@ -22,21 +22,15 @@ import (
 	"github.com/spf13/viper"
 )
 
-// ComponentVendorSelection holds the configured vendor names for the four
-// pluggable DeepDoc parser components.
-type ComponentVendorSelection struct {
+type DeepDocConfig struct {
+	Name         string `mapstructure:"name"`
+	Host         string `mapstructure:"host"`
+	Port         int    `mapstructure:"port"`
+	ModelDir     string `mapstructure:"model_dir"`
 	DLA          string `mapstructure:"dla"`
 	OCRDet       string `mapstructure:"ocr_det"`
 	OCRRec       string `mapstructure:"ocr_rec"`
 	TableBuilder string `mapstructure:"table_builder"`
-}
-
-type DeepDocConfig struct {
-	Name       string                   `mapstructure:"name"`
-	Host       string                   `mapstructure:"host"`
-	Port       int                      `mapstructure:"port"`
-	ModelDir   string                   `mapstructure:"model_dir"`
-	Components ComponentVendorSelection `mapstructure:"components"`
 }
 
 func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
@@ -61,16 +55,12 @@ func (c *Config) ParseDeepDocConfig(v *viper.Viper) error {
 		c.deepdoc.ModelDir = v.GetString("deepdoc.model_dir")
 	}
 
-	c.deepdoc.Components.DLA = strings.TrimSpace(v.GetString("deepdoc.components.dla"))
-	c.deepdoc.Components.OCRDet = strings.TrimSpace(v.GetString("deepdoc.components.ocr_det"))
-	c.deepdoc.Components.OCRRec = strings.TrimSpace(v.GetString("deepdoc.components.ocr_rec"))
-	c.deepdoc.Components.TableBuilder = strings.TrimSpace(v.GetString("deepdoc.components.table_builder"))
+	c.deepdoc.DLA = strings.TrimSpace(v.GetString("deepdoc.dla"))
+	c.deepdoc.OCRDet = strings.TrimSpace(v.GetString("deepdoc.ocr_det"))
+	c.deepdoc.OCRRec = strings.TrimSpace(v.GetString("deepdoc.ocr_rec"))
+	c.deepdoc.TableBuilder = strings.TrimSpace(v.GetString("deepdoc.table_builder"))
 
 	return nil
-}
-
-func (c *Config) GetDeepDocComponentVendors() ComponentVendorSelection {
-	return c.deepdoc.Components
 }
 
 func (c *Config) GetDeepDocServerConfig() DeepDocConfig {
