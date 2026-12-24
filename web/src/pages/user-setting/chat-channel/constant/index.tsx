@@ -679,6 +679,17 @@ export const ChatChannelFormFields: Record<ChatChannelKey, FormFieldConfig[]> =
         ],
       },
       {
+        label: 'Chat RAG mode',
+        name: 'config.rag_mode',
+        type: FormFieldType.Select,
+        defaultValue: 'default',
+        options: [
+          { label: 'Assistant default', value: 'default' },
+          { label: 'Naive RAG', value: 'naive' },
+          { label: 'Agentic RAG', value: 'agentic' },
+        ],
+      },
+      {
         label: 'Bot ID',
         name: 'config.credential.bot_id',
         type: FormFieldType.Text,
@@ -824,6 +835,7 @@ ChatChannelFormDefaultValues[
 ChatChannelFormDefaultValues[
   ChatChannelKey.WECOM
 ].config.credential.connection_type = 'webhook';
+ChatChannelFormDefaultValues[ChatChannelKey.WECOM].config.rag_mode = 'default';
 ChatChannelFormDefaultValues[ChatChannelKey.WECOM].config.credential.stream =
   false;
 ChatChannelFormDefaultValues[ChatChannelKey.DINGTALK].config.credential.stream =
