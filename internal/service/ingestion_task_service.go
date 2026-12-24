@@ -154,8 +154,8 @@ type IngestionTaskService struct {
 	taskPublisher    TaskPublisher
 	logSettings      IngestionLogSettings
 	eventEmitter     observability.IngestionEventEmitter
-	// purgeTaskState removes the deleted task's run-scoped chunk and media
-	// cache state. Nil resolves to the process-wide implementation.
+	// purgeTaskState removes the deleted task's run-scoped media cache state.
+	// Nil resolves to the process-wide implementation.
 	purgeTaskState func(context.Context, string) error
 	tierResolver   tierResolver
 }

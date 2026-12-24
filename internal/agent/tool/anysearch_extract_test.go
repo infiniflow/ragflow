@@ -47,7 +47,7 @@ func decodeAnySearchExtractEnvelope(t *testing.T, out string) anySearchExtractEn
 // anySearchExtractBody is a successful /v1/extract reply for one page.
 func anySearchExtractBody(pageURL, title, content string) string {
 	return anySearchExtractJSON(map[string]any{
-		"code": 0, "message": "success", "request_id": "rid-ok",
+		"code": 0, "message": "success", "request_id": "0000000000000000000000000000000d",
 		"data": map[string]any{"url": pageURL, "title": title, "content": content},
 	})
 }
@@ -242,7 +242,7 @@ func TestAnySearchExtract_SuccessEnvelope(t *testing.T) {
 	out, env := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), `{"url":"https://example.com/"}`)
 	want := anySearchExtractEnvelope{
 		URL: "https://example.com/", Title: "Example Domain", Content: "This domain is for use in documentation examples.",
-		ContentChars: 49, Truncated: false, RequestID: "rid-ok",
+		ContentChars: 49, Truncated: false, RequestID: "0000000000000000000000000000000d",
 	}
 	if env != want {
 		t.Errorf("envelope = %+v, want %+v", env, want)
@@ -260,7 +260,7 @@ func TestAnySearchExtract_SuccessEnvelope(t *testing.T) {
 func TestAnySearchExtract_ResponseStrictness(t *testing.T) {
 	t.Parallel()
 	page := func(data string) string {
-		return `{"code":0,"message":"success","request_id":"rid-ok","data":` + data + `}`
+		return `{"code":0,"message":"success","request_id":"0000000000000000000000000000000d","data":` + data + `}`
 	}
 	cases := []struct {
 		name    string
@@ -275,7 +275,7 @@ func TestAnySearchExtract_ResponseStrictness(t *testing.T) {
 		{"null title", 200, page(`{"url":"https://e.example/","title":null,"content":"abc"}`), "", "", 3},
 		{"title with text", 200, page(`{"url":"https://e.example/","title":"Hi","content":"abc"}`), "", "Hi", 3},
 		{"empty content is a valid page", 200, page(`{"url":"https://e.example/","title":"T","content":""}`), "", "T", 0},
-		{"missing content", 200, page(`{"url":"https://e.example/","title":"T"}`), "anysearch: invalid extract result (request_id rid-ok)", "", 0},
+		{"missing content", 200, page(`{"url":"https://e.example/","title":"T"}`), "anysearch: invalid extract result (request_id 0000000000000000000000000000000d)", "", 0},
 		{"null content", 200, page(`{"url":"https://e.example/","title":"T","content":null}`), "invalid extract result", "", 0},
 		{"numeric content", 200, page(`{"url":"https://e.example/","title":"T","content":5}`), "invalid extract result", "", 0},
 		{"object content", 200, page(`{"url":"https://e.example/","title":"T","content":{"a":"b"}}`), "invalid extract result", "", 0},
@@ -291,16 +291,16 @@ func TestAnySearchExtract_ResponseStrictness(t *testing.T) {
 		{"malformed host", 200, page(`{"url":"https://example..com/","content":"abc"}`), "invalid extract result", "", 0},
 		{"credentialed url", 200, page(`{"url":"https://user:password@example.com/","content":"abc"}`), "invalid extract result", "", 0},
 		{"private url", 200, page(`{"url":"http://127.0.0.1/","content":"abc"}`), "invalid extract result", "", 0},
-		{"null data", 200, `{"code":0,"request_id":"rid-ok","data":null}`, "missing data", "", 0},
-		{"array data", 200, `{"code":0,"request_id":"rid-ok","data":[]}`, "missing data", "", 0},
+		{"null data", 200, `{"code":0,"request_id":"0000000000000000000000000000000d","data":null}`, "missing data", "", 0},
+		{"array data", 200, `{"code":0,"request_id":"0000000000000000000000000000000d","data":[]}`, "missing data", "", 0},
 		{"missing code", 200, `{"data":{"url":"u","title":"","content":"c"}}`, "missing business status", "", 0},
 		{"string code", 200, `{"code":"0","data":{"url":"u","title":"","content":"c"}}`, "missing business status", "", 0},
-		{"business failure on 200", 200, `{"code":1002,"message":"quota","request_id":"rid-b","data":{}}`, "business error 1002: quota (request_id rid-b)", "", 0},
-		{"vendor 400 invalid url", 400, `{"code":-1,"message":"URL is invalid.","request_id":"rid-400","error_code":"invalid_extract_url"}`, "anysearch: HTTP 400: URL is invalid. (request_id rid-400)", "", 0},
-		{"vendor 422 extract failed", 422, `{"code":-1,"message":"Unable to extract content from the URL.","request_id":"rid-422","error_code":"extract_failed"}`, "anysearch: HTTP 422: Unable to extract content from the URL. (request_id rid-422)", "", 0},
+		{"business failure on 200", 200, `{"code":1002,"message":"quota","request_id":"00000000000000000000000000000010","data":{}}`, "business error 1002: quota (request_id 00000000000000000000000000000010)", "", 0},
+		{"vendor 400 invalid url", 400, `{"code":-1,"message":"URL is invalid.","request_id":"00000000000000000000000000000006","error_code":"invalid_extract_url"}`, "anysearch: HTTP 400: URL is invalid. (request_id 00000000000000000000000000000006)", "", 0},
+		{"vendor 422 extract failed", 422, `{"code":-1,"message":"Unable to extract content from the URL.","request_id":"00000000000000000000000000000008","error_code":"extract_failed"}`, "anysearch: HTTP 422: Unable to extract content from the URL. (request_id 00000000000000000000000000000008)", "", 0},
 		{"403 with an HTML body", 403, `<!DOCTYPE HTML><HTML><HEAD><TITLE>ERROR: The request could not be satisfied</TITLE></HEAD></HTML>`, "anysearch: HTTP 403", "", 0},
-		{"401", 401, `{"code":401,"message":"invalid api key","request_id":"rid-401"}`, "HTTP 401", "", 0},
-		{"429", 429, `{"code":429,"message":"quota exceeded","request_id":"rid-429"}`, "HTTP 429", "", 0},
+		{"401", 401, `{"code":401,"message":"invalid api key","request_id":"00000000000000000000000000000007"}`, "HTTP 401", "", 0},
+		{"429", 429, `{"code":429,"message":"quota exceeded","request_id":"00000000000000000000000000000009"}`, "HTTP 429", "", 0},
 		{"500 is not retried", 500, `{"message":"boom"}`, "HTTP 500", "", 0},
 		{"non-JSON gateway error", 502, `<html>bad gateway</html>`, "HTTP 502", "", 0},
 		{"invalid JSON", 200, `{"code":0,`, "invalid JSON", "", 0},
@@ -338,11 +338,31 @@ func TestAnySearchExtract_ResponseStrictness(t *testing.T) {
 func TestAnySearchExtract_FailureKeepsTheRequestID(t *testing.T) {
 	t.Parallel()
 	helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-		writeAnySearch(w, 422, `{"code":-1,"message":"Unable to extract content from the URL.","request_id":"rid-422","error_code":"extract_failed"}`)
+		writeAnySearch(w, 422, `{"code":-1,"message":"Unable to extract content from the URL.","request_id":"00000000000000000000000000000008","error_code":"extract_failed"}`)
 	})
 	_, env := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), `{"url":"https://e.example/doc.pdf"}`)
-	if env.RequestID != "rid-422" {
-		t.Errorf("request_id = %q, want rid-422 kept for diagnostics", env.RequestID)
+	if env.RequestID != "00000000000000000000000000000008" {
+		t.Errorf("request_id = %q, want 00000000000000000000000000000008 kept for diagnostics", env.RequestID)
+	}
+}
+
+func TestAnySearchExtract_RequestIDHeaderOmitsURLData(t *testing.T) {
+	const id = "004b482bd8c94db594882cdc253db06c"
+	for _, tc := range []struct{ name, query, wantID string }{
+		{"unrelated URL", "view=article", id},
+		{"encoded value overlaps URL", "view=%3004b482bd8c94db594882cdc253db06c", ""},
+		{"malformed URL query escape", "view=%3004b482bd8c94db594882cdc253db06c&other=%zz", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				w.Header().Set("X-Request-ID", id)
+				writeAnySearch(w, http.StatusBadGateway, `{`)
+			})
+			_, result := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), `{"url":"https://example.com/page?`+tc.query+`"}`)
+			if result.RequestID != tc.wantID || !strings.Contains(result.Error, "HTTP 502") {
+				t.Fatalf("request ID = %q, error = %q", result.RequestID, result.Error)
+			}
+		})
 	}
 }
 
@@ -354,7 +374,7 @@ func TestAnySearchExtract_LongDiagnosticsDoNotLeakQuery(t *testing.T) {
 		for _, echo := range []string{pageURL, query} {
 			t.Run(field+"/"+echo[:12], func(t *testing.T) {
 				helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-					body := map[string]any{"code": -1, "message": "extract failed", "request_id": "rid-normal"}
+					body := map[string]any{"code": -1, "message": "extract failed", "request_id": "00000000000000000000000000000003"}
 					body[field] = echo
 					writeAnySearch(w, 422, anySearchExtractJSON(body))
 				})
@@ -362,7 +382,7 @@ func TestAnySearchExtract_LongDiagnosticsDoNotLeakQuery(t *testing.T) {
 				if strings.Contains(out, "synthetic-private-value") || !strings.Contains(env.Error, "HTTP 422") {
 					t.Fatalf("long diagnostic exposed a query or lost its HTTP status: %s", out)
 				}
-				if field == "message" && env.RequestID != "rid-normal" {
+				if field == "message" && env.RequestID != "00000000000000000000000000000003" {
 					t.Fatalf("ordinary request ID changed: %q", env.RequestID)
 				}
 			})
@@ -413,11 +433,13 @@ func TestAnySearchExtract_PublicLiteralPolicyIgnoresHostOverride(t *testing.T) {
 func TestAnySearchExtract_RequestIDEchoDoesNotLeakQuery(t *testing.T) {
 	t.Parallel()
 	const pageURL = "https://example.com/page?token=private-value&x=1"
+	const headerID = "85b8d42e94bd4392bf590c3017437a82"
 	for _, status := range []int{200, 422} {
 		for _, echoed := range []string{pageURL, "token=private-value&x=1"} {
 			t.Run(fmt.Sprintf("%d/%s", status, echoed), func(t *testing.T) {
 				t.Parallel()
 				helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+					w.Header().Set("X-Request-ID", headerID)
 					body := map[string]any{"code": 0, "request_id": "rid-" + echoed, "data": map[string]any{"url": "https://example.com/page", "content": "page text"}}
 					if status != 200 {
 						body["code"], body["message"] = -1, "extract failed"
@@ -425,8 +447,8 @@ func TestAnySearchExtract_RequestIDEchoDoesNotLeakQuery(t *testing.T) {
 					writeAnySearch(w, status, anySearchExtractJSON(body))
 				})
 				out, env := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), anySearchExtractCall(pageURL))
-				if strings.Contains(out, "private-value") || !strings.HasPrefix(env.RequestID, "rid-[") {
-					t.Fatalf("request ID exposed URL query: %s", out)
+				if strings.Contains(out, "private-value") || env.RequestID != headerID {
+					t.Fatalf("expected a safe header ID without echoed URL data: %s", out)
 				}
 				if (env.Error == "") != (status == 200) {
 					t.Fatalf("unexpected extraction status: %s", out)
@@ -556,7 +578,7 @@ func TestAnySearchExtract_ErrorsNeverLeakTheKeyOrTheURL(t *testing.T) {
 	t.Run("vendor message echoing the url", func(t *testing.T) {
 		t.Parallel()
 		helper, _ := anySearchTestServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
-			writeAnySearch(w, 422, `{"code":-1,"message":"Unable to extract `+pageURL+`; its query was token=abc123&x=1","request_id":"rid-1"}`)
+			writeAnySearch(w, 422, `{"code":-1,"message":"Unable to extract `+pageURL+`; its query was token=abc123&x=1","request_id":"00000000000000000000000000000011"}`)
 		})
 		out, env := runAnySearchExtract(t, NewAnySearchExtractToolWith(helper, ""), anySearchExtractCall(pageURL))
 		for _, leak := range []string{"abc123", "token=", "example.com/page"} {
@@ -746,7 +768,7 @@ func TestAnySearchExtract_ComponentSpec(t *testing.T) {
 func anySearchExtractEnvelopeMap(pageURL, title, content string) map[string]any {
 	return map[string]any{
 		"url": pageURL, "title": title, "content": content,
-		"content_chars": float64(utf8.RuneCountInString(content)), "truncated": false, "request_id": "rid-ok",
+		"content_chars": float64(utf8.RuneCountInString(content)), "truncated": false, "request_id": "0000000000000000000000000000000d",
 	}
 }
 
@@ -776,7 +798,7 @@ func TestAnySearchExtract_ReferencesAndOutputs(t *testing.T) {
 			}
 		}
 		page, _ := outputs["json"].(map[string]any)
-		if page["title"] != "Page" || page["url"] != "https://p.example/x" || page["request_id"] != "rid-ok" || page["truncated"] != false {
+		if page["title"] != "Page" || page["url"] != "https://p.example/x" || page["request_id"] != "0000000000000000000000000000000d" || page["truncated"] != false {
 			t.Errorf("json = %#v, want the page object", outputs["json"])
 		}
 		if _, has := page["_ERROR"]; has {
@@ -828,13 +850,13 @@ func TestAnySearchExtract_ReferencesAndOutputs(t *testing.T) {
 	t.Run("a failure renders nothing and keeps the page shape", func(t *testing.T) {
 		t.Parallel()
 		outputs := tool.BuildComponentOutputs(map[string]any{
-			"url": "", "title": "", "content": "", "content_chars": float64(0), "truncated": false, "request_id": "rid-422", "_ERROR": "anysearch: HTTP 422",
+			"url": "", "title": "", "content": "", "content_chars": float64(0), "truncated": false, "request_id": "00000000000000000000000000000008", "_ERROR": "anysearch: HTTP 422",
 		})
 		if outputs["formalized_content"] != "" {
 			t.Errorf("formalized_content = %q, want empty", outputs["formalized_content"])
 		}
 		page, ok := outputs["json"].(map[string]any)
-		if !ok || page["content"] != "" || page["request_id"] != "rid-422" {
+		if !ok || page["content"] != "" || page["request_id"] != "00000000000000000000000000000008" {
 			t.Errorf("json = %#v, want the empty page object", outputs["json"])
 		}
 		if _, has := page["_ERROR"]; has {
@@ -1021,7 +1043,7 @@ func TestAnySearchExtract_RealReactAgentRunsTheTool(t *testing.T) {
 		}
 	}
 	env := decodeAnySearchExtractEnvelope(t, toolMessage)
-	if env.Error != "" || env.Title != "Example Domain" || env.URL != "https://example.com/" || env.RequestID != "rid-ok" || env.ContentChars != 49 {
+	if env.Error != "" || env.Title != "Example Domain" || env.URL != "https://example.com/" || env.RequestID != "0000000000000000000000000000000d" || env.ContentChars != 49 {
 		t.Fatalf("tool message = %s, want the extracted page", toolMessage)
 	}
 	seen := rec.all()

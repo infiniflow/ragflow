@@ -950,12 +950,6 @@ func (e *Ingestor) workerLoop(w *worker) {
 	}
 }
 
-func (e *Ingestor) executeMemoryTask(ctx context.Context, taskCtx *taskpkg.TaskContext) {
-	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, e.heartbeatInterval).WithContext(ctx)
-	hb.Start()
-	e.executeMemoryTaskWithHeartbeat(ctx, taskCtx, hb)
-}
-
 // executeMemoryTaskWithHeartbeat settles a memory handle with the heartbeat
 // that the receiving worker started before admission.
 func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat) {
@@ -1025,26 +1019,29 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 
 	// Derive a per-task cancelable context so that an external cancel
 	// signal (the task's STOPPING status) can stop only this task without
-	// affecting the whole Ingestor.
-	perTaskCtx, perTaskCancel := context.WithCancel(taskCtx.Ctx)
+	// affecting the whole Ingestor. The cancellation cause distinguishes a
+	// user stop from ingestor shutdown so downstream metering can bill the
+	// pages parsed by a user-canceled task.
+	perTaskCtx, perTaskCancel := context.WithCancelCause(taskCtx.Ctx)
 	taskCtx.Ctx = perTaskCtx
+	cancelByUser := func() { perTaskCancel(common.ErrTaskCanceledByUser) }
 	cancelDone := make(chan struct{})
 	pollExited := make(chan struct{})
 	go func() {
 		defer close(pollExited)
-		e.pollCancel(task.ID, perTaskCancel, cancelDone)
+		e.pollCancel(task.ID, cancelByUser, cancelDone)
 	}()
 	defer func() {
 		close(cancelDone)
 		<-pollExited
-		perTaskCancel()
+		perTaskCancel(nil)
 	}()
 
 	// Synchronous check: if a stop was accepted between MQ delivery and
 	// worker claim, stop before the pipeline even starts.
 	if e.cancelCheck(ctx, task.ID) {
 		common.Info(fmt.Sprintf("Task %s cancel detected before pipeline start, cancelling", task.ID))
-		perTaskCancel()
+		cancelByUser()
 	}
 
 	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {

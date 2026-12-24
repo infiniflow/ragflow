@@ -24,6 +24,7 @@ jest.mock('@/constants/agent', () => ({
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
     ExaSearch: 'ExaSearch',
+    GainflowSearch: 'GainflowSearch',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
     AnySearchSearch: 'AnySearchSearch',
@@ -76,6 +77,13 @@ describe('getToolOperatorName', () => {
     'maps the Exa timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.ExaSearch);
+    },
+  );
+
+  it.each(['GainflowSearch', 'gainflow_search', 'gainflowsearch'])(
+    'maps the Gainflow timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.GainflowSearch);
     },
   );
 

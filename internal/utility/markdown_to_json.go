@@ -97,7 +97,7 @@ type mdBlock struct {
 
 // fenceStripRE matches Markdown fence marker lines (``` or ```lang) to remove
 // before parsing.
-var fenceStripRE = regexp.MustCompile("```[^\\n]*")
+var fenceStripRE = regexp.MustCompile("(?m)^[ \t]*```[^\\n]*$")
 
 // StripFences removes Markdown code-fence marker lines from an LLM reply.
 func StripFences(s string) string {

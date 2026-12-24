@@ -1147,29 +1147,6 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	var outputColumns []string
-	if isSkillIndex {
-		outputColumns = []string{
-			"skill_id", "space_id", "folder_id", "name", "tags", "description", "content",
-			"version", "status", "create_time", "update_time",
-		}
-		outputColumns = convertSelectFields(outputColumns, true, false)
-	} else {
-		outputColumns = []string{
-			"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
-			"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
-			"position_int", "page_num_int", "top_int", "chunk_order_int",
-			"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
-			"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas",
-		}
-		outputColumns = convertSelectFields(outputColumns, false, isMemoryIndex)
-	}
-
-	// Allow caller to override output columns (used by KG search, etc.)
-	if len(req.SelectFields) > 0 {
-		outputColumns = convertSelectFields(req.SelectFields, false, isMemoryIndex)
-	}
-
 	hasTextMatch := false
 	hasVectorMatch := false
 	var matchText *types.MatchTextExpr
@@ -1202,43 +1179,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 
-	// Infinity binds a "_score" projection to SCORE(), which it allows only with
-	// MATCH TEXT/TENSOR or Fusion — otherwise 3013. Elasticsearch tolerates
-	// "_score" for every shape, so callers pass it unconditionally (the nav
-	// cluster descent and navScan do): drop theirs and re-add the one form this
-	// shape accepts. calculateScores() materializes "_score" for readers either
-	// way.
-	outputColumns = stripScorePseudoColumns(outputColumns)
-
-	if hasTextMatch || hasVectorMatch {
-		if hasTextMatch {
-			outputColumns = append(outputColumns, "score()")
-		}
-		// similarity() is only allowed by Infinity when there is ONLY MATCH VECTOR.
-		// When both text and vector matches exist (hybrid search with Fusion),
-		// only score() is valid — Fusion produces a unified SCORE column.
-		if hasVectorMatch && !hasTextMatch {
-			outputColumns = append(outputColumns, "similarity()")
-		}
-		// Skill and memory indexes have no pagerank_fea / tag_feas columns
-		if !isSkillIndex && !isMemoryIndex {
-			if !slices.Contains(outputColumns, common.PAGERANK_FLD) {
-				outputColumns = append(outputColumns, common.PAGERANK_FLD)
-			}
-			if !slices.Contains(outputColumns, common.TAG_FLD) {
-				outputColumns = append(outputColumns, common.TAG_FLD)
-			}
-		}
-	}
-
-	if !slices.Contains(outputColumns, "row_id") && !slices.Contains(outputColumns, "row_id()") {
-		outputColumns = append(outputColumns, "row_id()")
-	}
-
-	outputColumns = convertSelectFields(outputColumns, isSkillIndex, isMemoryIndex)
-	if hasVectorMatch && matchDense != nil && matchDense.VectorColumnName != "" {
-		outputColumns = append(outputColumns, matchDense.VectorColumnName)
-	}
+	outputColumns := buildSearchOutputColumns(req, isSkillIndex, isMemoryIndex, hasTextMatch, hasVectorMatch)
 
 	var filterParts []string
 
@@ -3024,6 +2965,70 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 		scores[docID] = score
 	}
 	return scores
+}
+
+// buildSearchOutputColumns builds the projected column list for a chunk
+// search. Vector columns are projected only when the caller lists them in
+// SelectFields (q_<dim>_vec, or q_*_vec resolved per table); a dense match
+// alone does not add them.
+func buildSearchOutputColumns(req *types.SearchRequest, isSkillIndex, isMemoryIndex, hasTextMatch, hasVectorMatch bool) []string {
+	var outputColumns []string
+	if isSkillIndex {
+		outputColumns = []string{
+			"skill_id", "space_id", "folder_id", "name", "tags", "description", "content",
+			"version", "status", "create_time", "update_time",
+		}
+		outputColumns = convertSelectFields(outputColumns, true, false)
+	} else {
+		outputColumns = []string{
+			"id", "doc_id", "kb_id", "content_ltks", "content_with_weight",
+			"title_tks", "docnm_kwd", "img_id", "available_int", "important_kwd",
+			"position_int", "page_num_int", "top_int", "chunk_order_int",
+			"create_timestamp_flt", "knowledge_graph_kwd", "question_kwd", "question_tks",
+			"doc_type_kwd", "mom_id", "tag_kwd", "pagerank_fea", "tag_feas",
+		}
+		outputColumns = convertSelectFields(outputColumns, false, isMemoryIndex)
+	}
+
+	// Allow caller to override output columns (used by KG search, etc.).
+	if len(req.SelectFields) > 0 {
+		outputColumns = convertSelectFields(req.SelectFields, false, isMemoryIndex)
+	}
+
+	// Infinity binds a "_score" projection to SCORE(), which it allows only with
+	// MATCH TEXT/TENSOR or Fusion — otherwise 3013. Elasticsearch tolerates
+	// "_score" for every shape, so callers pass it unconditionally (the nav
+	// cluster descent and navScan do): drop theirs and re-add the one form this
+	// shape accepts. calculateScores() materializes "_score" for readers either
+	// way.
+	outputColumns = stripScorePseudoColumns(outputColumns)
+
+	if hasTextMatch || hasVectorMatch {
+		if hasTextMatch {
+			outputColumns = append(outputColumns, "score()")
+		}
+		// similarity() is only allowed by Infinity when there is ONLY MATCH VECTOR.
+		// When both text and vector matches exist (hybrid search with Fusion),
+		// only score() is valid — Fusion produces a unified SCORE column.
+		if hasVectorMatch && !hasTextMatch {
+			outputColumns = append(outputColumns, "similarity()")
+		}
+		// Skill and memory indexes have no pagerank_fea / tag_feas columns
+		if !isSkillIndex && !isMemoryIndex {
+			if !slices.Contains(outputColumns, common.PAGERANK_FLD) {
+				outputColumns = append(outputColumns, common.PAGERANK_FLD)
+			}
+			if !slices.Contains(outputColumns, common.TAG_FLD) {
+				outputColumns = append(outputColumns, common.TAG_FLD)
+			}
+		}
+	}
+
+	if !slices.Contains(outputColumns, "row_id") && !slices.Contains(outputColumns, "row_id()") {
+		outputColumns = append(outputColumns, "row_id()")
+	}
+
+	return convertSelectFields(outputColumns, isSkillIndex, isMemoryIndex)
 }
 
 // convertSelectFields converts field names to Infinity format

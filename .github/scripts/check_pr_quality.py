@@ -4,17 +4,12 @@
 The author describes the concrete problem in their own words, concisely.
 Bloated descriptions, pasted log/stack dumps, repeated boilerplate, and a
 `Summary` left at its template placeholder are rejected.
-
-Reads the payload from `GITHUB_EVENT_PATH`, writes `quality` = valid/invalid and
-`problems` to `GITHUB_OUTPUT`. Exits non-zero when the description is below the
-bar. Stdlib only.
 """
 
 import json
 import os
 import re
 import sys
-import uuid
 
 MAX_BODY_CHARS = 8000
 MIN_SUMMARY_CHARS = 30
@@ -106,15 +101,6 @@ def validate_body(body):
     return problems
 
 
-def write_output(name, value):
-    path = os.environ.get("GITHUB_OUTPUT")
-    if not path:
-        return
-    delimiter = f"ghadelimiter_{uuid.uuid4().hex}"
-    with open(path, "a", encoding="utf-8") as output:
-        output.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
-
-
 def workflow_error(message):
     escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print(f"::error::{escaped}")
@@ -130,13 +116,10 @@ def main():
     pull_request = event["pull_request"]
     if pull_request.get("draft"):
         print("draft PR; skipping the quality check")
-        write_output("quality", "valid")
         return 0
 
     problems = validate_body(pull_request.get("body") or "")
-    write_output("quality", "invalid" if problems else "valid")
     if problems:
-        write_output("problems", "\n".join("- " + p for p in problems))
         workflow_error("PR description below the writing bar: " + "; ".join(problems))
         return 1
     return 0

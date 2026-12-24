@@ -23,7 +23,8 @@ package doctype
 import (
 	"context"
 	"image"
-	"unicode"
+
+	"ragflow/internal/utility/cjk"
 )
 
 // ── Pipeline types ────────────────────────────────────────────────────────
@@ -95,17 +96,21 @@ type DLAPageRegions struct {
 // ── Character and text box types ──────────────────────────────────────────
 
 // TextChar represents a single character extracted from a PDF page.
+// JSON tags follow the /parse/page text_layer wire contract so the ragflow
+// client and parser docker share one serialization of this type.
 type TextChar struct {
-	X0, X1      float64
-	Top, Bottom float64
-	Text        string
-	FontName    string
-	FontSize    float64
-	PageNumber  int
-	LayoutType  string
-	LayoutNo    string
-	ColID       int
-	R           int
+	X0         float64 `json:"x0"`
+	X1         float64 `json:"x1"`
+	Top        float64 `json:"top"`
+	Bottom     float64 `json:"bottom"`
+	Text       string  `json:"text"`
+	FontName   string  `json:"font_name"`
+	FontSize   float64 `json:"font_size"`
+	PageNumber int     `json:"page_number"`
+	LayoutType string  `json:"layout_type"`
+	LayoutNo   string  `json:"layout_no"`
+	ColID      int     `json:"col_id"`
+	R          int     `json:"r"`
 }
 
 func (c TextChar) Bounds() (float64, float64, float64, float64) {
@@ -392,13 +397,22 @@ var GarbageLayoutTypes = map[string]bool{
 
 // ── Interfaces ────────────────────────────────────────────────────────────
 
-// DocAnalyzer abstracts DeepDoc vision operations.
-type DocAnalyzer interface {
-	DLA(ctx context.Context, pageImage image.Image) ([]DLARegion, error)
-	TSR(ctx context.Context, cropped image.Image) ([]TSRCell, error)
+// OCRAnalyzer is the OCR-only capability surface used by consumers that do not
+// perform layout or table assembly (such as engineering-drawing crop recognition).
+type OCRAnalyzer interface {
+	Health() bool
 	OCRDetect(ctx context.Context, cropped image.Image) ([]OCRBox, error)
 	OCRRecognize(ctx context.Context, cropped image.Image) ([]OCRText, error)
-	Health() bool
+}
+
+// DocAnalyzer abstracts the four pluggable DeepDoc vision capabilities.
+// Table recognition is exposed through Table() rather than a TSR method: the
+// table builder owns TSR inference and the whole per-table assembly, so the
+// separator/grid representation never leaks across this interface.
+type DocAnalyzer interface {
+	OCRAnalyzer
+	DLA(ctx context.Context, pageImage image.Image) ([]DLARegion, error)
+	Table() TableBuilder
 }
 
 // NativeDocAnalyzerFactory, when set, supplies the local in-process DeepDoc
@@ -452,23 +466,34 @@ type Tokenizer interface {
 // SampleFunc samples up to n characters from a page's chars.
 type SampleFunc func(chars []TextChar, n int) string
 
-// TableBuilder encapsulates TSR model-specific cell detection and grouping.
+// TableMatch is the read-only per-table input spec: the DLA table region and
+// the indices of the page boxes that belong to it. It lives in the
+// dependency-free doctype package so the TableBuilder contract can reference
+// it without importing the higher-level table package (which would form a
+// cycle). boxes themselves stay a separate argument: WriteTableAnnotations
+// writes R/C/SP back into the caller's slice, so a by-value copy here would
+// silently drop the annotations the downstream layout pass consumes.
+type TableMatch struct {
+	Region DLARegion
+	BoxIdx []int
+}
+
+// TableBuilder assembles one detected table. BuildTable is its only method:
+// TSR inference, cell grouping, grid construction, span recovery and text
+// back-fill are all private implementation details. It is deliberately
+// OCR-free — rotation correction (which uses the page-level OCR component)
+// runs in the page orchestrator before the corrected crop is handed here.
+//
+// Parameters:
+//   - scale: page render scale (page-level cross-cutting context); image-space
+//     inference results are divided by it to land in PDF-point space.
+//   - croppedImg: the already-cropped (and possibly rotation-corrected) table
+//     image, produced in-process from match.Region.
+//   - match: read-only Region + BoxIdx spec.
+//   - boxes: page-level shared slice; R/C/SP annotations are written back here.
 type TableBuilder interface {
-	Name() string
-	DetectCells(ctx context.Context, cropped image.Image) ([]TSRCell, error)
-	GroupCells(cells []TSRCell) [][]TSRCell
-	// FinalizeGrid turns the annotated structure grid plus the table's
-	// OCR/text boxes into the final grid. The DeepDoc builder already
-	// folds OCR text into the grid inline during processOneTable's box-RC
-	// grouping, so its implementation is the identity function; an EE V/H
-	// builder that defers OCR overlay to after structure grouping performs
-	// the overlay here.
-	FinalizeGrid(annotGrid [][]TSRCell, boxes []TextBox) [][]TSRCell
-	// AttachSpanInfo attaches any builder-specific span geometry onto the
-	// assembled table item. The DeepDoc builder's TableItem carries no
-	// such geometry, so its implementation is a no-op; an EE V/H builder
-	// uses this step to attach V/H span info.
-	AttachSpanInfo(item *TableItem)
+	BuildTable(ctx context.Context, scale float64, croppedImg image.Image,
+		match TableMatch, boxes []TextBox) TableItem
 }
 
 // Rectangular is any 2D axis-aligned rectangle that can report its bounds.
@@ -476,10 +501,9 @@ type Rectangular interface {
 	Bounds() (x0, y0, x1, y1 float64)
 }
 
-// IsCJK reports whether r is a CJK character.
-func IsCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		unicode.Is(unicode.Hiragana, r) ||
-		unicode.Is(unicode.Katakana, r) ||
-		unicode.Is(unicode.Hangul, r)
-}
+// IsCJK reports whether r is a CJK character (Han, Hiragana, Katakana or
+// Hangul). It is cjk.IsCJK, shared with the code outside deepdoc.
+var IsCJK = cjk.IsCJK
+
+// HasCJK reports whether s contains a CJK character.
+var HasCJK = cjk.HasCJK
