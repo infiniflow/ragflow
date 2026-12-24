@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strings"
 
+	ragcommon "ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
@@ -35,8 +36,11 @@ import (
 )
 
 const (
-	parserCacheSchemaVersion = "parser-output-v3"
-	parserCacheImageMarker   = "_parser_cache_image"
+	parserCacheSchemaVersion             = "parser-output-v3"
+	parserCacheImageMarker               = "_parser_cache_image"
+	defaultParserCacheMaxImageBytes      = int64(4 << 20)
+	defaultParserCacheMaxTotalImageBytes = int64(16 << 20)
+	defaultParserCacheMaxImages          = 64
 )
 
 type parserCacheVisionConfig struct {
@@ -159,6 +163,34 @@ func parserCacheImageKey(cacheKey, digest string) string {
 // bytes into chunkcache keys owned by the same cache entry. The image keys are
 // recorded in the task manifest by chunkcache.Set and expire with the same TTL,
 // so no extra MinIO objects are created for parser-cache intermediates.
+func parserCacheImageLimits() (int64, int64, int) {
+	maxImage := defaultParserCacheMaxImageBytes
+	if n := ragcommon.GetEnvInt("RAGFLOW_PARSER_CACHE_MAX_IMAGE_BYTES", 0); n > 0 {
+		maxImage = int64(n)
+	}
+	maxTotal := defaultParserCacheMaxTotalImageBytes
+	if n := ragcommon.GetEnvInt("RAGFLOW_PARSER_CACHE_MAX_TOTAL_IMAGE_BYTES", 0); n > 0 {
+		maxTotal = int64(n)
+	}
+	maxImages := defaultParserCacheMaxImages
+	if n := ragcommon.GetEnvInt("RAGFLOW_PARSER_CACHE_MAX_IMAGES", 0); n > 0 {
+		maxImages = n
+	}
+	return maxImage, maxTotal, maxImages
+}
+
+type pendingParserCacheImage struct {
+	data                 []byte
+	digest, format, mime string
+	size                 int64
+}
+
+// encodeParserCachePayload caches text/table/file metadata and moves image
+// bytes into chunkcache keys owned by the same cache entry. The image keys are
+// recorded in the task manifest by chunkcache.Set and expire with the same TTL,
+// so no extra MinIO objects are created for parser-cache intermediates. Outputs
+// whose images exceed the parser-cache image budget are not cached at all; the
+// retry then reparses instead of storing an oversized cache value.
 func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, cacheKey string, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
 	fileTypeStr, _ := out["file_type"].(string)
 	if fileTypeStr == "" {
@@ -173,6 +205,10 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		payload.File = file
 		payload.HasFile = true
 	}
+	maxImageBytes, maxTotalImageBytes, maxImages := parserCacheImageLimits()
+	pending := make(map[string]pendingParserCacheImage)
+	pendingOrder := make([]string, 0)
+	var totalImageBytes int64
 	items := parser.ItemsToMaps(parserOutputItems(out))
 	encodedItems := make([]map[string]any, 0, len(items))
 	for _, source := range items {
@@ -189,7 +225,6 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 			var (
 				data                 []byte
 				format, mime, digest string
-				size                 int64
 			)
 			if ref != nil {
 				resolved, _, err := ResolveMediaRef(ctx, item)
@@ -200,7 +235,6 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 				format = ref.Format
 				mime = ref.MIME
 				digest = ref.SHA256
-				size = ref.Size
 			} else {
 				decoded, detectedMIME, err := decodeParserCacheImage(imagePayload)
 				if err != nil {
@@ -229,26 +263,41 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 			if mime == "" {
 				mime = "application/octet-stream"
 			}
-			if size <= 0 {
-				size = int64(len(data))
+			size := int64(len(data))
+			if _, seen := pending[digest]; !seen {
+				if len(pendingOrder) >= maxImages {
+					return nil, fmt.Errorf("parser cache: image count exceeds limit %d", maxImages)
+				}
+				if size > maxImageBytes {
+					return nil, fmt.Errorf("parser cache: image size %d exceeds limit %d", size, maxImageBytes)
+				}
+				if totalImageBytes+size > maxTotalImageBytes {
+					return nil, fmt.Errorf("parser cache: total image bytes %d exceed limit %d", totalImageBytes+size, maxTotalImageBytes)
+				}
+				totalImageBytes += size
+				pending[digest] = pendingParserCacheImage{data: data, digest: digest, format: format, mime: mime, size: size}
+				pendingOrder = append(pendingOrder, digest)
 			}
-			if cacheStore == nil || cacheKey == "" {
-				return nil, fmt.Errorf("parser cache: cache store is unavailable for images")
-			}
-			key := parserCacheImageKey(cacheKey, digest)
-			if key == "" {
-				return nil, fmt.Errorf("parser cache: image cache key is empty")
-			}
-			chunkcache.Set(ctx, cacheStore, key, string(data))
-			if payload.Images == nil {
-				payload.Images = map[string]parserCacheImage{}
-			}
-			payload.Images[digest] = parserCacheImage{Key: key, Format: format, MIME: mime, Size: size}
 			delete(item, "image")
 			delete(item, "media_ref")
 			item[parserCacheImageMarker] = digest
 		}
 		encodedItems = append(encodedItems, item)
+	}
+	if len(pendingOrder) > 0 {
+		if cacheStore == nil || cacheKey == "" {
+			return nil, fmt.Errorf("parser cache: cache store is unavailable for images")
+		}
+		payload.Images = make(map[string]parserCacheImage, len(pendingOrder))
+		for _, digest := range pendingOrder {
+			image := pending[digest]
+			key := parserCacheImageKey(cacheKey, digest)
+			if key == "" {
+				return nil, fmt.Errorf("parser cache: image cache key is empty")
+			}
+			chunkcache.Set(ctx, cacheStore, key, string(image.data))
+			payload.Images[digest] = parserCacheImage{Key: key, Format: image.format, MIME: image.mime, Size: image.size}
+		}
 	}
 	payload.JSON = encodedItems
 	return json.Marshal(payload)

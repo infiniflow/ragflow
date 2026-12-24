@@ -207,6 +207,57 @@ func TestParserCachePayloadRehydratesMediaRefImage(t *testing.T) {
 	}
 }
 
+func TestParserCachePayloadEnforcesImageBudgets(t *testing.T) {
+	cases := []struct {
+		name     string
+		envKey   string
+		envValue string
+		images   [][]byte
+	}{
+		{
+			name:     "single image exceeds limit",
+			envKey:   "RAGFLOW_PARSER_CACHE_MAX_IMAGE_BYTES",
+			envValue: "8",
+			images:   [][]byte{[]byte("0123456789abcdef")},
+		},
+		{
+			name:     "total image bytes exceed limit",
+			envKey:   "RAGFLOW_PARSER_CACHE_MAX_TOTAL_IMAGE_BYTES",
+			envValue: "10",
+			images:   [][]byte{[]byte("123456"), []byte("abcdef")},
+		},
+		{
+			name:     "image count exceeds limit",
+			envKey:   "RAGFLOW_PARSER_CACHE_MAX_IMAGES",
+			envValue: "1",
+			images:   [][]byte{[]byte("a"), []byte("b")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_IMAGE_BYTES", "1048576")
+			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_TOTAL_IMAGE_BYTES", "1048576")
+			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_IMAGES", "64")
+			t.Setenv(tc.envKey, tc.envValue)
+			store := newMemCacheStore()
+			items := make([]parser.DocItem, 0, len(tc.images))
+			for _, image := range tc.images {
+				items = append(items, parser.ImageItem{
+					Text:  "caption",
+					Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString(image),
+				})
+			}
+			out := map[string]any{"file_type": "html", "json": items}
+			if _, err := encodeParserCachePayload(t.Context(), store, "cache-key-budget", utility.FileType("html"), out, nil); err == nil {
+				t.Fatal("encodeParserCachePayload accepted an over-budget image set")
+			}
+			if len(store.data) != 0 {
+				t.Fatalf("over-budget encode wrote %d cache entries, want none", len(store.data))
+			}
+		})
+	}
+}
+
 func TestParserCachePayloadFallsBackWhenImageCacheMissing(t *testing.T) {
 	store := newMemCacheStore()
 	out := map[string]any{
