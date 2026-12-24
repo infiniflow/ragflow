@@ -378,6 +378,7 @@ export interface Docagg {
 // }
 
 export interface IToken {
+  key_id: string;
   create_date: string;
   create_time: number;
   tenant_id: string;

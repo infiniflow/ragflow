@@ -30,6 +30,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -677,6 +678,37 @@ func TestCodeExec_LegacyDSLWrapperBridgesParamsAndOutputs(t *testing.T) {
 	}
 	if got := out["result"]; got != float64(14) {
 		t.Errorf("CodeExec result = %v, want numeric 14", got)
+	}
+}
+
+// A Code node with a declared output renders its content again from the decoded
+// result, where every number is a float64.
+func TestCodeExec_LegacyDSLWrapperKeepsLargeNumberContent(t *testing.T) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(&codeExecSandboxRecorder{
+		resp: &agenttool.SandboxResponse{
+			StructuredResult: map[string]any{"present": true, "value": json.Number("1234567")},
+		},
+	})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+
+	c, err := New(componentNameCodeExec, map[string]any{
+		"lang":    "python",
+		"script":  "def main():\n    return 1234567\n",
+		"outputs": map[string]any{"total": map[string]any{"type": "Number", "value": ""}},
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec): %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatalf("CodeExec.Invoke: %v", err)
+	}
+	if got := out["content"]; got != "1234567" {
+		t.Errorf("CodeExec content = %v, want 1234567", got)
+	}
+	if got := out["total"]; got != float64(1234567) {
+		t.Errorf("CodeExec total = %#v, want numeric 1234567", got)
 	}
 }
 

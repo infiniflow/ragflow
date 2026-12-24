@@ -876,7 +876,7 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -934,7 +934,7 @@ func TestKnowledgeCompiler_Wiki_UpdateReplacesPageContent(t *testing.T) {
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1464,48 +1464,50 @@ func TestKnowledgeCompilerUsesDatasetEmbeddingModelFromContext(t *testing.T) {
 	}
 }
 
-func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
-	boolPtr := func(value bool) *bool { return &value }
-
+func TestOverlayTemplateConfigWikiPlanFromMode(t *testing.T) {
 	cases := []struct {
 		name    string
-		initial *bool
 		cfg     map[string]any
 		want    bool
+		wantErr bool
 	}{
 		{
-			name: "unset_uses_template_plan",
-			cfg:  map[string]any{"plan": true},
+			name: "template_mode_topic_maps_to_plan",
+			cfg:  map[string]any{"mode": "topic"},
 			want: true,
 		},
 		{
-			name: "no_plan_disables_plan",
-			cfg:  map[string]any{"no_plan": true, "plan": true},
+			name: "template_mode_entity_maps_to_no_plan",
+			cfg:  map[string]any{"mode": "entity"},
 			want: false,
 		},
 		{
-			name:    "explicit_dsl_false_overrides_template",
-			initial: boolPtr(false),
-			cfg:     map[string]any{"plan": true},
-			want:    false,
+			name: "empty_mode_means_no_plan",
+			cfg:  map[string]any{},
+			want: false,
 		},
 		{
-			name:    "explicit_dsl_true_overrides_no_plan",
-			initial: boolPtr(true),
-			cfg:     map[string]any{"no_plan": true},
-			want:    true,
+			name:    "invalid_template_mode_errors",
+			cfg:     map[string]any{"mode": "graph"},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			param := common.Param{Plan: tc.initial}
-			overlayTemplateConfig(&param, tc.cfg)
-			if param.Plan == nil {
-				t.Fatal("Plan = nil after template config")
+			param := common.Param{}
+			err := overlayTemplateConfig(&param, tc.cfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
 			}
-			if *param.Plan != tc.want {
-				t.Errorf("Plan = %t, want %t", *param.Plan, tc.want)
+			if err != nil {
+				t.Fatalf("overlayTemplateConfig: %v", err)
+			}
+			if param.Plan != tc.want {
+				t.Fatalf("Plan = %v, want %v", param.Plan, tc.want)
 			}
 		})
 	}

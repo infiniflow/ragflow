@@ -1436,6 +1436,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dateRange: '日期范围：',
       backendServiceApi: 'API 服务器',
       createNewKey: '创建新密钥',
+      createdTokenTip: '请立即复制新 API Key，关闭后无法再次查看。',
       created: '创建于',
       action: '操作',
       embedModalTitle: '嵌入网站',
