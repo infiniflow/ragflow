@@ -3993,6 +3993,71 @@ func TestClearDocumentParseResultsDeletesTaskBeforePurgingState(t *testing.T) {
 	}
 }
 
+type availabilityWalker struct {
+	sourceAvailabilityDocEngine
+	walkErr error
+}
+
+func (e *availabilityWalker) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("unbounded availability scan")
+	}
+	e.search = req
+	for start := 0; start < 10001; start += 1000 {
+		page := make([]map[string]any, 0, 1000)
+		for i := start; i < min(start+1000, 10001); i++ {
+			page = append(page, map[string]any{"id": fmt.Sprint(i)})
+		}
+		if err := visit(page); err != nil {
+			return err
+		}
+		if e.walkErr != nil {
+			return e.walkErr
+		}
+	}
+	return nil
+}
+
+func TestAvailabilityWalkBeyondResultWindow(t *testing.T) {
+	docEngine := &availabilityWalker{}
+	svc := testDocumentService(t)
+	svc.docEngine = docEngine
+	if err := svc.updateDocumentChunkAvailability(t.Context(), "tenant", "kb", "doc", 1); err != nil {
+		t.Fatal(err)
+	}
+	req := docEngine.search
+	if req == nil || !slices.Equal(req.IndexNames, []string{"ragflow_tenant"}) ||
+		!slices.Equal(req.KbIDs, []string{"kb"}) || !reflect.DeepEqual(req.Filter["doc_id"], []string{"doc"}) {
+		t.Fatalf("unexpected scope: %#v", req)
+	}
+	count := 0
+	for _, condition := range docEngine.updateConditions {
+		ids := condition["id"].([]string)
+		if len(ids) > sourceChunkAvailabilityBatchSize {
+			t.Fatalf("oversized update: %d", len(ids))
+		}
+		for _, id := range ids {
+			if id != fmt.Sprint(count) {
+				t.Fatalf("got id %q at position %d", id, count)
+			}
+			count++
+		}
+	}
+	if count != 10001 {
+		t.Fatalf("updated %d chunks, want 10001", count)
+	}
+}
+
+func TestAvailabilityWalkFailsBeforeUpdates(t *testing.T) {
+	docEngine := &availabilityWalker{walkErr: errors.New("scroll failed")}
+	svc := testDocumentService(t)
+	svc.docEngine = docEngine
+	err := svc.updateDocumentChunkAvailability(t.Context(), "tenant", "kb", "doc", 0)
+	if !errors.Is(err, docEngine.walkErr) || len(docEngine.updateConditions) != 0 {
+		t.Fatalf("err = %v, updates = %d", err, len(docEngine.updateConditions))
+	}
+}
+
 // TestUpdateDocumentChunkAvailabilityTogglesFinalProducts pins the disable/enable
 // contract: source chunks and final compiled products (tree/structure/mindmap)
 // follow the document status; wiki staging and unknown-kwd rows stay hidden.

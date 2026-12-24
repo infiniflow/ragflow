@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -118,25 +119,18 @@ func (s *DocumentService) updateDocumentChunkAvailability(ctx context.Context, t
 // staging for the dataset-level merge, and unknown-kwd rows such as the
 // wiki_map_active state row or the legacy, KB-scoped wiki_page_graph blob.
 func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, indexName, datasetID, documentID string) ([]string, error) {
+	// A status change detaches from the HTTP request. Keep the scan bounded.
+	ctx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
+	defer cancel()
 	ids := make([]string, 0)
-	for offset := 0; ; offset += sourceChunkAvailabilityBatchSize {
-		searchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		result, err := s.docEngine.Search(searchCtx, &enginetypes.SearchRequest{
-			IndexNames:   []string{indexName},
-			KbIDs:        []string{datasetID},
-			Offset:       offset,
-			Limit:        sourceChunkAvailabilityBatchSize,
-			SelectFields: []string{"id", "compile_kwd", "type_kwd"},
-			Filter:       map[string]any{"doc_id": []string{documentID}},
-		})
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		if result == nil || len(result.Chunks) == 0 {
-			break
-		}
-		for _, row := range result.Chunks {
+	err := engine.WalkRows(ctx, s.docEngine, &enginetypes.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{datasetID},
+		Limit:        sourceChunkAvailabilityBatchSize,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd"},
+		Filter:       map[string]any{"doc_id": []string{documentID}},
+	}, func(page []map[string]any) error {
+		for _, row := range page {
 			if enginetypes.IsNavigationRow(row) {
 				continue
 			}
@@ -150,9 +144,10 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 				ids = append(ids, id)
 			}
 		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
