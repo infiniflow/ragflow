@@ -43,9 +43,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -171,7 +172,8 @@ type exesqlArgs struct {
 }
 
 // exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
-// `Columns` lets the caller preserve order even when `Rows` is empty.
+// `Columns` lists the columns of every statement and lets the caller preserve
+// order even when `Rows` is empty.
 type exesqlResult struct {
 	Columns []string         `json:"columns,omitempty"`
 	Rows    []map[string]any `json:"rows,omitempty"`
@@ -357,51 +359,56 @@ func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 	}
 }
 
+// renderExeSQLMarkdown renders one table per run of rows with the same columns,
+// and the "content" messages exesqlExecute adds as plain text between them.
 func renderExeSQLMarkdown(columns, rows []any) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	for _, value := range rows {
-		if row, ok := value.(map[string]any); ok && len(row) == 1 {
-			if message, exists := row["content"]; exists {
-				return fmt.Sprint(message)
-			}
-		}
-	}
 	columnNames := make([]string, 0, len(columns))
 	for _, column := range columns {
 		columnNames = append(columnNames, fmt.Sprint(column))
 	}
-	if len(columnNames) == 0 {
-		if first, ok := rows[0].(map[string]any); ok {
-			for column := range first {
-				columnNames = append(columnNames, column)
-			}
-			sort.Strings(columnNames)
-		}
-	}
-	if len(columnNames) == 0 {
-		return ""
-	}
+	// A column the query itself names "content" holds data, not messages. A lone
+	// row is still written as text: it may be the "no record" sentinel.
+	contentIsData := slices.Contains(columnNames, "content") && len(rows) > 1
+
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(columnNames, " | "))
-	separators := make([]string, len(columnNames))
-	for i := range separators {
-		separators[i] = "---"
-	}
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(separators, " | "))
+	var header []string
 	for _, value := range rows {
 		row, ok := value.(map[string]any)
-		if !ok {
+		if !ok || len(row) == 0 {
 			continue
 		}
-		cells := make([]string, len(columnNames))
-		for i, column := range columnNames {
+		if message, exists := row["content"]; exists && len(row) == 1 && !contentIsData {
+			header = nil
+			fmt.Fprintf(&builder, "\n%v\n", message)
+			continue
+		}
+		names := exesqlRowColumns(columnNames, row)
+		if !slices.Equal(names, header) {
+			header = names
+			fmt.Fprintf(&builder, "\n| %s |\n|%s\n", strings.Join(names, " | "), strings.Repeat(" --- |", len(names)))
+		}
+		cells := make([]string, len(names))
+		for i, column := range names {
 			cells[i] = strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(row[column]), "|", "\\|"), "\n", "<br>")
 		}
 		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
 	}
-	return strings.TrimSuffix(builder.String(), "\n")
+	return strings.Trim(builder.String(), "\n")
+}
+
+// exesqlRowColumns returns the columns present in row, in query order, or
+// sorted when the envelope carries no column list.
+func exesqlRowColumns(columnNames []string, row map[string]any) []string {
+	if len(columnNames) == 0 {
+		return slices.Sorted(maps.Keys(row))
+	}
+	names := make([]string, 0, len(columnNames))
+	for _, column := range columnNames {
+		if _, ok := row[column]; ok {
+			names = append(names, column)
+		}
+	}
+	return names
 }
 
 // exesqlExecute splits the SQL on statement-delimiting semicolons and runs
@@ -427,8 +434,14 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 			})
 			continue
 		}
-		if len(res.Columns) == 0 && len(cols) > 0 {
+		if len(res.Columns) == 0 {
 			res.Columns = cols
+		} else {
+			for _, col := range cols {
+				if !slices.Contains(res.Columns, col) {
+					res.Columns = append(res.Columns, col)
+				}
+			}
 		}
 		res.Rows = append(res.Rows, rows...)
 	}

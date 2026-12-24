@@ -406,6 +406,80 @@ func TestExeSQL_ComponentContractAndTemplateResolution(t *testing.T) {
 	}
 }
 
+// TestExeSQL_FormalizedContentKeepsEveryRow: the Markdown output, which canvases
+// insert into prompts and messages, must hold the rows of every statement.
+func TestExeSQL_FormalizedContentKeepsEveryRow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sql   string
+		stage func(sqlmock.Sqlmock)
+		want  string
+	}{
+		{
+			name: "failed statement after a successful one",
+			sql:  "SELECT id, name FROM users; SELECT x FROM missing",
+			stage: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT id, name FROM users").
+					WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "alice").AddRow(2, "bob"))
+				mock.ExpectQuery("SELECT x FROM missing").WillReturnError(errors.New("no such table"))
+			},
+			want: "| id | name |\n| --- | --- |\n| 1 | alice |\n| 2 | bob |\n\n" +
+				"SQL Execution Failed: SELECT x FROM missing\nno such table",
+		},
+		{
+			name: "statements with different columns",
+			sql:  "SELECT name FROM users; SELECT total, name FROM orders",
+			stage: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT name FROM users").
+					WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("alice"))
+				mock.ExpectQuery("SELECT total, name FROM orders").
+					WillReturnRows(sqlmock.NewRows([]string{"total", "name"}).AddRow(42, "book"))
+			},
+			want: "| name |\n| --- |\n| alice |\n\n| name | total |\n| --- | --- |\n| book | 42 |",
+		},
+		{
+			name: "a column named content",
+			sql:  "SELECT content FROM notes",
+			stage: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT content FROM notes").
+					WillReturnRows(sqlmock.NewRows([]string{"content"}).AddRow("first").AddRow("second"))
+			},
+			want: "| content |\n| --- |\n| first |\n| second |",
+		},
+		{
+			name: "no rows in a column named content",
+			sql:  "SELECT content FROM notes",
+			stage: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT content FROM notes").WillReturnRows(sqlmock.NewRows([]string{"content"}))
+			},
+			want: "No record in the database!",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialer, mock, cleanup := sqlmockDialer(t)
+			defer cleanup()
+			mock.ExpectPing()
+			tc.stage(mock)
+			exesql := NewExeSQLTool(testConn()).WithExeSQLDialer(dialer)
+			args, err := json.Marshal(map[string]string{"sql": tc.sql})
+			if err != nil {
+				t.Fatalf("encode arguments: %v", err)
+			}
+			out, err := exesql.InvokableRun(t.Context(), string(args))
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			var envelope map[string]any
+			if err = json.Unmarshal([]byte(out), &envelope); err != nil {
+				t.Fatalf("decode output: %v", err)
+			}
+			if got := exesql.BuildComponentOutputs(envelope)["formalized_content"]; got != tc.want {
+				t.Errorf("formalized_content:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExeSQL_BuildByNameAcceptsCanvasShape(t *testing.T) {
 	built, err := BuildByName("execute_sql", map[string]any{
 		"database": "demo", "username": "root", "host": "db.example.com", "port": float64(3306), "password": "secret",
