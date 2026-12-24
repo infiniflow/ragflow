@@ -841,3 +841,51 @@ func TestCompleteKNNRequiresActualScoreForEachCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestStrictKNNIncludesCandidatesWithNegativeCosine(t *testing.T) {
+	chunks := []map[string]any{{"_index": "idx", "_id": "p"}, {"_index": "idx", "_id": "q"}}
+	for _, strict := range []bool{true, false} {
+		eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			knn, ok := body["knn"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing KNN query: %v", body)
+			}
+			threshold, exists := knn["similarity"]
+			if strict && exists {
+				t.Fatalf("strict scoring must not set a cosine threshold: %v", threshold)
+			}
+			if !strict && (!exists || threshold != float64(0)) {
+				t.Fatalf("ordinary threshold changed: %v", threshold)
+			}
+			// Cosine -0.5 maps to score 0.25 in Elasticsearch; both candidate scores matter.
+			hits := `[{"_id":"p","_score":0.75},{"_id":"q","_score":0.25}]`
+			if exists {
+				hits = `[{"_id":"p","_score":0.75}]`
+			}
+			return searchErrorResponse(200, `{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":`+hits+`}}`), nil
+		})
+		score := eng.KNNScores
+		if strict {
+			score = eng.CompleteKNNScores
+		}
+		result, err := score(t.Context(), chunks, []float64{1, 0}, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scores := eng.GetScores(result)
+		if scores["p"] != 0.75 {
+			t.Fatalf("unexpected scores %v", scores)
+		}
+		q, present := scores["q"]
+		if strict && (!present || q != 0.25) {
+			t.Fatalf("strict candidate score missing: %v", scores)
+		}
+		if !strict && present {
+			t.Fatalf("ordinary behavior changed: %v", scores)
+		}
+	}
+}

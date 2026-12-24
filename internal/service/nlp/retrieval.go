@@ -982,38 +982,43 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 	// Switching to local scores between pages can change which children pass the threshold.
 	scorer, supportsCompleteKNN := s.docEngine.(completeKNNScorer)
 	requireCompleteKNN := req.PromoteParents && supportsCompleteKNN
-	scoreKNN := s.docEngine.KNNScores
-	if requireCompleteKNN {
-		scoreKNN = scorer.CompleteKNNScores
-	}
-	knnResult, err := scoreKNN(ctx, searchResult.Chunks, searchResult.QueryVector, len(searchResult.IDs))
-	if err != nil {
+	var knnScores map[string]float64
+	// Keyword-only promoted retrieval has no vector signal to score. Keep
+	// the term scores and zero vector contribution without a second KNN pass.
+	if !requireCompleteKNN || len(searchResult.QueryVector) > 0 {
+		scoreKNN := s.docEngine.KNNScores
 		if requireCompleteKNN {
-			return nil, nil, nil, &datasetSearchError{message: "candidate scoring failed, restart the search from page one", cause: err}
+			scoreKNN = scorer.CompleteKNNScores
 		}
-		common.Warn("KNNScores failed for ES, falling back to local computation", zap.Error(err))
-		sim, tsim, vsim := RerankStandard(
-			searchResult.Chunks,
-			nil,
-			searchResult.QueryVector,
-			req.Question,
-			tkWeight,
-			vtWeight,
-			"content_ltks",
-			qb,
-			*req.RankFeature,
-			req.Language,
-		)
-		return sim, tsim, vsim, nil
-	}
-	knnScores := s.docEngine.GetScores(knnResult)
-	if requireCompleteKNN {
-		for _, id := range searchResult.IDs {
-			score, ok := knnScores[id]
-			if !ok || math.IsNaN(score) || math.IsInf(score, 0) {
-				return nil, nil, nil, &datasetSearchError{
-					message: "candidate scoring failed, restart the search from page one",
-					cause:   errors.New("incomplete KNN scores: missing or invalid candidate score"),
+		knnResult, err := scoreKNN(ctx, searchResult.Chunks, searchResult.QueryVector, len(searchResult.IDs))
+		if err != nil {
+			if requireCompleteKNN {
+				return nil, nil, nil, &datasetSearchError{message: "candidate scoring failed, restart the search from page one", cause: err}
+			}
+			common.Warn("KNNScores failed for ES, falling back to local computation", zap.Error(err))
+			sim, tsim, vsim := RerankStandard(
+				searchResult.Chunks,
+				nil,
+				searchResult.QueryVector,
+				req.Question,
+				tkWeight,
+				vtWeight,
+				"content_ltks",
+				qb,
+				*req.RankFeature,
+				req.Language,
+			)
+			return sim, tsim, vsim, nil
+		}
+		knnScores = s.docEngine.GetScores(knnResult)
+		if requireCompleteKNN {
+			for _, id := range searchResult.IDs {
+				score, ok := knnScores[id]
+				if !ok || math.IsNaN(score) || math.IsInf(score, 0) {
+					return nil, nil, nil, &datasetSearchError{
+						message: "candidate scoring failed, restart the search from page one",
+						cause:   errors.New("incomplete KNN scores: missing or invalid candidate score"),
+					}
 				}
 			}
 		}

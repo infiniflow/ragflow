@@ -2588,10 +2588,14 @@ func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVe
 		"query_vector":   queryVector,
 		"k":              k,
 		"num_candidates": k * 2,
-		"similarity":     0.0, // No threshold - get all
 		"filter": map[string]interface{}{
 			"terms": map[string]interface{}{"id": chunkIDs},
 		},
+	}
+	if !rejectPartial {
+		// Keep ordinary retrieval's existing cosine threshold. Strict scoring
+		// needs every candidate, including those with negative cosine similarity.
+		knnQuery["similarity"] = 0.0
 	}
 
 	queryBody := map[string]interface{}{

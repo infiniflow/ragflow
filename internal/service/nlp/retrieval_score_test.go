@@ -254,3 +254,35 @@ func TestOpenGaussVectorOnlyScoresAcrossDatasets(t *testing.T) {
 		t.Fatalf("sim=%v term=%v dense=%v err=%v", sim, term, dense, err)
 	}
 }
+
+func TestPromotedKeywordRetrievalDoesNotRequireVectorScores(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+	for _, engineType := range []string{string(engine.EngineElasticsearch), string(engine.EngineOpenSearch)} {
+		t.Run(engineType, func(t *testing.T) {
+			docEngine := &localRerankDocEngine{
+				retrievalCountEngine: retrievalCountEngine{rows: []map[string]any{
+					{"id": "a", "doc_id": "doc-1", "kb_id": "kb-1", "content_ltks": "alpha"},
+					{"id": "b", "doc_id": "doc-1", "kb_id": "kb-1", "content_ltks": "alpha"},
+				}},
+				engineType:  engineType,
+				knnErr:      errors.New("unexpected KNN request"),
+				completeErr: errors.New("unexpected complete KNN request"),
+			}
+			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+			req := &RetrievalRequest{Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"}, Page: 1, PageSize: 1, PromoteParents: true, SimilarityThreshold: new(0.0)}
+			for page := 1; page <= 2; page++ {
+				req.Page = page
+				result, err := service.Retrieval(t.Context(), req)
+				if err != nil || result == nil || result.Total != 2 || len(result.Chunks) != 1 || result.Chunks[0]["vector_similarity"] != 0.0 {
+					t.Fatalf("keyword page %d result=%v err=%v", page, result, err)
+				}
+			}
+			if docEngine.knnCalls != 0 || docEngine.scoreCalls != 0 {
+				t.Fatalf("keyword retrieval requested vector scoring: KNN=%d GetScores=%d", docEngine.knnCalls, docEngine.scoreCalls)
+			}
+		})
+	}
+}
