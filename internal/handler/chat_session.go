@@ -23,13 +23,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"ragflow/internal/common"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 )
 
@@ -164,6 +165,7 @@ type ChatCompletionsRequest struct {
 // @Success 200 {string} text/event-stream "Streaming SSE response"
 // @Router /api/v1/chat/completions [post]
 func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_chat_completion")
 	defer common.FinishOperationLog(c)
 

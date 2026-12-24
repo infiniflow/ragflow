@@ -5,7 +5,7 @@
 #   $1 = ONNXRUNTIME_STATIC_PREFIX  root holding the extracted ORT dirs
 #   $2 = ort_dir_prefix             platform top-level dir prefix
 #                                     (see build.sh ort_static_lib_prefix)
-#   $3 = ort_version                DeepDocORTVersion (internal/common/environments.go)
+#   $3 = ort_version                DeepDocORTVersion (internal/common/model_assets.go)
 #   $4 = variant_suffix             optional; narrows the dir glob to a specific
 #                                   variant (e.g. "-full"). Omitted => "*" so
 #                                   the 3-arg callers keep the legacy behaviour.
