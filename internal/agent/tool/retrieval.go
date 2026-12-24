@@ -467,8 +467,8 @@ func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
 	for _, c := range chunks {
 		fmt.Fprintf(&sb, "[ID:%s] ", c.ID)
-		if title := strings.Join(strings.Fields(c.DocumentName), " "); title != "" {
-			fmt.Fprintf(&sb, "Title: %s\n", title)
+		if c.DocumentName != "" {
+			fmt.Fprintf(&sb, "Title: %s\n", strings.ReplaceAll(c.DocumentName, "\n", " "))
 		}
 		fmt.Fprintf(&sb, "%s\n", c.Content+c.ImageEvidence)
 	}
