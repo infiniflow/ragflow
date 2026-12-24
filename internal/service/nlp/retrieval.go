@@ -1007,6 +1007,17 @@ func (s *RetrievalService) scoreSearchResult(ctx context.Context, req *Retrieval
 		return sim, tsim, vsim, nil
 	}
 	knnScores := s.docEngine.GetScores(knnResult)
+	if requireCompleteKNN {
+		for _, id := range searchResult.IDs {
+			score, ok := knnScores[id]
+			if !ok || math.IsNaN(score) || math.IsInf(score, 0) {
+				return nil, nil, nil, &datasetSearchError{
+					message: "candidate scoring failed, restart the search from page one",
+					cause:   errors.New("incomplete KNN scores: missing or invalid candidate score"),
+				}
+			}
+		}
+	}
 	sim, tsim, vsim := RerankWithKNN(
 		ctx,
 		searchResult.Chunks,

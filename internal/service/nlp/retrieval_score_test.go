@@ -33,11 +33,12 @@ import (
 // KNN path. The embedded engine supplies candidates for retrieval tests.
 type localRerankDocEngine struct {
 	retrievalCountEngine
-	engineType  string
-	knnErr      error
-	completeErr error
-	knnCalls    int
-	scoreCalls  int
+	engineType     string
+	knnErr         error
+	completeErr    error
+	completeScores map[string]any
+	knnCalls       int
+	scoreCalls     int
 }
 
 func (e *localRerankDocEngine) GetType() string { return e.engineType }
@@ -54,6 +55,9 @@ func (e *localRerankDocEngine) CompleteKNNScores(context.Context, []map[string]a
 	e.knnCalls++
 	if e.completeErr != nil {
 		return nil, e.completeErr
+	}
+	if e.completeScores != nil {
+		return e.completeScores, nil
 	}
 	return map[string]any{"a": 0.6, "b": 0.8}, nil
 }
@@ -122,6 +126,14 @@ func TestPromotedRetrievalRejectsIncompleteKNNScores(t *testing.T) {
 				t.Fatalf("KNN calls=%d GetScores=%d, want 1 and 0", docEngine.knnCalls, docEngine.scoreCalls)
 			}
 			docEngine.completeErr = nil
+			for _, scores := range []map[string]any{{"a": 0.6}, {"a": 0.6, "b": math.NaN()}} {
+				docEngine.completeScores = scores
+				result, err = service.Retrieval(t.Context(), req)
+				if result != nil || err == nil || err.Error() != "candidate scoring failed, restart the search from page one" {
+					t.Fatalf("successful but incomplete KNN returned result=%v err=%v", result, err)
+				}
+			}
+			docEngine.completeScores = map[string]any{"a": 0., "b": 0.8}
 			req.Page = 1
 			result, err = service.Retrieval(t.Context(), req)
 			if err != nil || result.Total != 2 || len(result.Chunks) != 1 || result.Chunks[0]["vector_similarity"] != 0.8 {

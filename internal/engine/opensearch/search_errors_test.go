@@ -227,3 +227,40 @@ func TestSearchRejectsIncompleteExactLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestCompleteKNNRequiresActualScoreForEachCandidate(t *testing.T) {
+	for _, tc := range []struct {
+		name, hits string
+		wantError  bool
+	}{
+		{"complete including zero", `[{"_id":"p","_score":0},{"_id":"q","_score":0.5}]`, false},
+		{"missing hit", `[{"_id":"p","_score":0}]`, true},
+		{"missing score", `[{"_id":"p","_score":0},{"_id":"q"}]`, true},
+		{"null score", `[{"_id":"p","_score":0},{"_id":"q","_score":null}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":` + tc.hits + `}}`
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Errorf("expected complete request: %s", r.URL)
+				}
+				return searchErrorResponse(200, body), nil
+			})
+			chunks := []map[string]any{{"_index": "idx", "_id": "p"}, {"_index": "idx", "_id": "q"}}
+			result, err := eng.CompleteKNNScores(t.Context(), chunks, []float64{1, 0}, 2)
+			if tc.wantError {
+				if result != nil || err == nil || !strings.Contains(err.Error(), "incomplete KNN scores") {
+					t.Fatalf("result=%v err=%v, expected incomplete scores", result, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			scores := eng.GetScores(result)
+			if zero, ok := scores["p"]; !ok || zero != 0 || scores["q"] != 0.5 {
+				t.Fatalf("unexpected scores %v", scores)
+			}
+		})
+	}
+}

@@ -2476,18 +2476,21 @@ func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVe
 	// Partial results would silently drop cosine scores for candidates whose
 	// shard failed, so require a complete answer (mirrors the Elasticsearch
 	// engine's AllowPartialSearchResults(false)).
-	searchResult, err := e.doSearch(ctx, indexNames, bytes.NewReader(body), map[string]string{
-		"allow_partial_search_results": "false",
-	})
+	params := map[string]string{"allow_partial_search_results": "false"}
+	if rejectPartial {
+		var response esoscommon.StrictKNNResponse
+		if err := e.decodeSearch(ctx, indexNames, bytes.NewReader(body), params, &response); err != nil {
+			return nil, fmt.Errorf("search failed: %w", err)
+		}
+		return response.CompleteResult(chunkIDs)
+	}
+	searchResult, err := e.doSearch(ctx, indexNames, bytes.NewReader(body), params)
 	if err != nil {
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
 	esResp, err := mapToSearchResponse(searchResult)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
-	}
-	if err := esResp.CheckCompleteness(rejectPartial); err != nil {
-		return nil, err
 	}
 
 	common.Info("KNNScores ES response", zap.Int("hitCount", len(esResp.Hits.Hits)), zap.Any("firstHit", func() interface{} {

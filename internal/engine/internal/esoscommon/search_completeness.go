@@ -37,3 +37,33 @@ func (r SearchCompleteness) CheckCompleteness(rejectPartial bool) error {
 	}
 	return nil
 }
+
+// StrictKNNResponse preserves score presence: a missing or null _score must
+// not be decoded as the numeric zero used by an ordinary search hit.
+type StrictKNNResponse struct {
+	SearchCompleteness
+	Hits struct {
+		Hits []map[string]any `json:"hits"`
+	} `json:"hits"`
+}
+
+// CompleteResult requires a numeric score for each requested candidate.
+func (r StrictKNNResponse) CompleteResult(ids []string) (map[string]any, error) {
+	if err := r.CheckCompleteness(true); err != nil {
+		return nil, err
+	}
+	scored := make(map[string]bool, len(r.Hits.Hits))
+	for _, hit := range r.Hits.Hits {
+		id, idOK := hit["_id"].(string)
+		_, scoreOK := hit["_score"].(float64)
+		if idOK && scoreOK {
+			scored[id] = true
+		}
+	}
+	for _, id := range ids {
+		if !scored[id] {
+			return nil, fmt.Errorf("incomplete KNN scores: missing candidate score")
+		}
+	}
+	return map[string]any{"hits": map[string]any{"hits": r.Hits.Hits}}, nil
+}

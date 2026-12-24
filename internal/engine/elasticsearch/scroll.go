@@ -101,17 +101,47 @@ func (e *Engine) walk(ctx context.Context, req *types.SearchRequest, visit func(
 		return fmt.Errorf("elasticsearch Walk: encode request: %w", err)
 	}
 
-	return scrollPaginate(
-		ctx,
-		func(ctx context.Context, scrollID string) (scrollPage, error) {
-			if scrollID == "" {
-				return e.scrollOpen(ctx, req.IndexNames, encoded, req.RejectPartialResults)
-			}
-			return e.scrollNext(ctx, scrollID, req.RejectPartialResults)
-		},
-		e.scrollClose,
-		visit,
-	)
+	walkIndices := func(indices []string, visitor func([]map[string]interface{}) error) error {
+		return scrollPaginate(
+			ctx,
+			func(ctx context.Context, scrollID string) (scrollPage, error) {
+				if scrollID == "" {
+					return e.scrollOpen(ctx, indices, encoded, req.RejectPartialResults)
+				}
+				return e.scrollNext(ctx, scrollID, req.RejectPartialResults)
+			},
+			e.scrollClose,
+			visitor,
+		)
+	}
+	if !req.RejectPartialResults || len(req.IndexNames) == 1 {
+		return walkIndices(req.IndexNames, visit)
+	}
+
+	// A tenant without indexed rows may not have an index yet. Scope each
+	// strict scroll to one requested index so only that index can be empty.
+	stopped := false
+	seen := make(map[string]bool, len(req.IndexNames))
+	for _, index := range req.IndexNames {
+		if seen[index] {
+			continue
+		}
+		seen[index] = true
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := walkIndices([]string{index}, func(rows []map[string]interface{}) error {
+			err := visit(rows)
+			stopped = errors.Is(err, types.ErrStopWalk)
+			return err
+		}); err != nil {
+			return err
+		}
+		if stopped {
+			return nil
+		}
+	}
+	return nil
 }
 
 // scrollPaginate drives a scroll walk to its end, one page at a time. It is

@@ -215,7 +215,7 @@ func TestWalkRejectsIncompletePages(t *testing.T) {
 		{"timeout on empty next page", index, true, 200, first, true, 1, "c2"},
 		{"ordinary walk", index, false, 200, partial, false, 1, "c2"},
 		{"missing index", index, true, 404, missing, false, 0, ""},
-		{"one index missing among several", []string{"idx", "other"}, true, 404, missing, true, 0, ""},
+		{"all indices missing", []string{"idx", "other"}, true, 404, missing, false, 0, ""},
 		{"unexpected 404", index, true, 404, `{"error":{"type":"other"}}`, true, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,5 +319,98 @@ func TestWalkMetadataScansWithScrollNotOffset(t *testing.T) {
 	terms, _ := query["terms"].(map[string]interface{})
 	if got, ok := terms["kb_id"]; !ok || !reflect.DeepEqual(got, []interface{}{"kb-1"}) {
 		t.Fatalf("query = %v, want the datasets' kb_id terms filter", query)
+	}
+}
+
+func TestStrictWalkSeparatesMissingAndExistingIndices(t *testing.T) {
+	const missing = `{"error":{"type":"index_not_found_exception"}}`
+	const first = `{"_scroll_id":"c1","_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[{"_id":"owner","_index":"existing"}]}}`
+	for _, tc := range []struct {
+		name      string
+		indices   []string
+		stop      bool
+		cancel    bool
+		wantError bool
+		wantRows  int
+		wantOpens []string
+	}{
+		{"missing first", []string{"missing", "existing"}, false, false, false, 1, []string{"missing", "existing"}},
+		{"existing first", []string{"existing", "missing"}, false, false, false, 1, []string{"existing", "missing"}},
+		{"duplicate requested index", []string{"existing", "missing", "existing"}, false, false, false, 1, []string{"existing", "missing"}},
+		{"unexpected 404", []string{"missing", "broken", "existing"}, false, false, true, 0, []string{"missing", "broken"}},
+		{"partial existing index", []string{"missing", "partial"}, false, false, true, 0, []string{"missing", "partial"}},
+		{"visitor stops all indices", []string{"existing", "broken"}, true, false, false, 1, []string{"existing"}},
+		{"visitor cancellation", []string{"existing", "broken"}, false, true, true, 1, []string{"existing"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opened, closed []string
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodDelete:
+					closed = append(closed, strings.TrimPrefix(r.URL.Path, "/_search/scroll/"))
+					return searchErrorResponse(200, `{"succeeded":true}`), nil
+				case r.URL.Path == "/_search/scroll":
+					return searchErrorResponse(200, `{"_scroll_id":"c2","hits":{"hits":[]}}`), nil
+				default:
+					if got := r.URL.Query().Get("allow_partial_search_results"); got != "false" {
+						t.Errorf("expected strict search: %s", r.URL)
+					}
+					var query map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+						t.Fatal(err)
+					}
+					queryBytes, err := json.Marshal(query["query"])
+					if err != nil || !strings.Contains(string(queryBytes), `"kb_id":["kb"]`) || !strings.Contains(string(queryBytes), `"owner"`) {
+						t.Fatalf("original scope filter missing: %s", queryBytes)
+					}
+					index := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), "/_search")
+					opened = append(opened, index)
+					switch index {
+					case "missing":
+						return searchErrorResponse(404, missing), nil
+					case "existing":
+						return searchErrorResponse(200, first), nil
+					case "broken":
+						return searchErrorResponse(404, `{"error":{"type":"other"}}`), nil
+					case "partial":
+						return searchErrorResponse(200, `{"_scroll_id":"partial","_shards":{"total":2,"successful":1,"failed":1},"hits":{"hits":[]}}`), nil
+					default:
+						t.Fatalf("unexpected index %q", index)
+						return nil, nil
+					}
+				}
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var rows []map[string]any
+			err := eng.Walk(ctx, &types.SearchRequest{
+				IndexNames: tc.indices, KbIDs: []string{"kb"}, Filter: map[string]any{"id": []string{"owner"}}, RejectPartialResults: true,
+			}, func(page []map[string]any) error {
+				rows = append(rows, page...)
+				if tc.stop {
+					return types.ErrStopWalk
+				}
+				if tc.cancel {
+					cancel()
+					return ctx.Err()
+				}
+				return nil
+			})
+			if (err != nil) != tc.wantError || len(rows) != tc.wantRows || !reflect.DeepEqual(opened, tc.wantOpens) {
+				t.Fatalf("rows=%v opened=%v err=%v, want %d rows %v error=%v", rows, opened, err, tc.wantRows, tc.wantOpens, tc.wantError)
+			}
+			if tc.cancel && !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancellation lost: %v", err)
+			}
+			if len(rows) > 0 && rows[0]["id"] != "owner" {
+				t.Fatalf("unexpected owner row %v", rows)
+			}
+			if tc.wantRows > 0 && len(closed) != 1 {
+				t.Fatalf("expected one closed cursor, got %v", closed)
+			}
+			if tc.name == "partial existing index" && !reflect.DeepEqual(closed, []string{"partial"}) {
+				t.Fatalf("partial cursor not cleared: %v", closed)
+			}
+		})
 	}
 }

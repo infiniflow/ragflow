@@ -2621,12 +2621,16 @@ func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVe
 		return nil, fmt.Errorf("KNN scores search returned error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
+	if rejectPartial {
+		var response esoscommon.StrictKNNResponse
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
+		}
+		return response.CompleteResult(chunkIDs)
+	}
 	var esResp SearchResponse
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
 		return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
-	}
-	if err := esResp.CheckCompleteness(rejectPartial); err != nil {
-		return nil, err
 	}
 
 	common.Info("KNNScores ES response", zap.Int("hitCount", len(esResp.Hits.Hits)), zap.Any("firstHit", func() interface{} {
