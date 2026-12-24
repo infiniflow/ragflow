@@ -34,6 +34,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/transaction"
 	"regexp"
 	"sort"
 	"strings"
@@ -897,7 +898,7 @@ func (m *ModelProviderService) CreateProviderInstance(ctx context.Context, provi
 		Extra:        extraStr,
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		if err := permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
@@ -984,7 +985,7 @@ func (m *ModelProviderService) CreateNameOnlyProviderInstance(ctx context.Contex
 		Extra:        "{}",
 	}
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := m.modelInstanceDAO.Create(ctx, tx, tenantModelInstance); err != nil {
+		if err := transaction.CreateTenantModelInstance(ctx, tx, m.modelInstanceDAO, tenantModelInstance); err != nil {
 			return err
 		}
 		return permission.NewDatabaseChecker(tx).GrantResourceOwner(ctx, permission.ResourceRef{
