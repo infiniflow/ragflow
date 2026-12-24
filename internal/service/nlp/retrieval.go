@@ -1514,6 +1514,9 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
 	}
 
+	if len(embeddings) != 1 || len(embeddings[0].Embedding) == 0 {
+		return nil, fmt.Errorf("%w: query embedding is empty", ErrEmbeddingModelSide)
+	}
 	vector := embeddings[0].Embedding
 	vectorSize := len(vector)
 	vectorColumnName := common.VectorColumnName(vectorSize)

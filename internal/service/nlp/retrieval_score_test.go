@@ -279,10 +279,40 @@ func TestPromotedKeywordRetrievalDoesNotRequireVectorScores(t *testing.T) {
 				if err != nil || result == nil || result.Total != 2 || len(result.Chunks) != 1 || result.Chunks[0]["vector_similarity"] != 0.0 {
 					t.Fatalf("keyword page %d result=%v err=%v", page, result, err)
 				}
+				chunk := result.Chunks[0]
+				term, termOK := chunk["term_similarity"].(float64)
+				sim, simOK := chunk["similarity"].(float64)
+				if chunk["chunk_id"] != []string{"a", "b"}[page-1] || !termOK || term <= 0 || !simOK || sim <= 0 {
+					t.Fatalf("keyword page %d wrong chunk or no term score: %v", page, chunk)
+				}
 			}
 			if docEngine.knnCalls != 0 || docEngine.scoreCalls != 0 {
 				t.Fatalf("keyword retrieval requested vector scoring: KNN=%d GetScores=%d", docEngine.knnCalls, docEngine.scoreCalls)
 			}
 		})
+	}
+}
+
+type emptyQueryVectorDriver struct{ modelModule.ModelDriver }
+
+func (*emptyQueryVectorDriver) Embed(context.Context, *string, modelModule.EmbedRequest, *modelModule.APIConfig, *modelModule.EmbeddingConfig, *common.ModelUsage) ([]modelModule.EmbeddingData, error) {
+	return []modelModule.EmbeddingData{{Embedding: []float64{}}}, nil
+}
+
+func TestPromotedRetrievalRejectsEmptyQueryVector(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+	docEngine := &localRerankDocEngine{engineType: string(engine.EngineElasticsearch)}
+	service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
+	model := &modelModule.EmbeddingModel{ModelDriver: &emptyQueryVectorDriver{}}
+	vec, err := service.GetVector(t.Context(), "alpha", model, 10, 10, 0.1)
+	if vec != nil || !errors.Is(err, ErrEmbeddingModelSide) {
+		t.Fatalf("empty query vector: result=%v err=%v", vec, err)
+	}
+	result, err := service.Retrieval(t.Context(), &RetrievalRequest{Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"}, Page: 1, PageSize: 1, PromoteParents: true, EmbeddingModel: model})
+	if result != nil || !errors.Is(err, ErrEmbeddingModelSide) || len(docEngine.searchLimits) != 0 || docEngine.knnCalls != 0 {
+		t.Fatalf("empty model vector reached retrieval: result=%v err=%v searchCalls=%d knnCalls=%d", result, err, len(docEngine.searchLimits), docEngine.knnCalls)
 	}
 }

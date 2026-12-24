@@ -16,7 +16,12 @@
 
 package esoscommon
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+
+	"ragflow/internal/engine/types"
+)
 
 // SearchCompleteness describes whether the backend searched all targeted shards.
 type SearchCompleteness struct {
@@ -47,23 +52,114 @@ type StrictKNNResponse struct {
 	} `json:"hits"`
 }
 
-// CompleteResult requires a numeric score for each requested candidate.
-func (r StrictKNNResponse) CompleteResult(ids []string) (map[string]any, error) {
+// CompleteResult requires a numeric score for each requested candidate. A
+// lexical hit can have no vector for the current model; only an exact complete
+// read proving that absence permits a zero vector contribution.
+func (r StrictKNNResponse) CompleteResult(ctx context.Context, ids []string, candidates []map[string]any, vectorField string, search func(context.Context, *types.SearchRequest) (*types.SearchResult, error)) (map[string]any, error) {
 	if err := r.CheckCompleteness(true); err != nil {
 		return nil, err
 	}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
 	scored := make(map[string]bool, len(r.Hits.Hits))
 	for _, hit := range r.Hits.Hits {
-		id, idOK := hit["_id"].(string)
-		_, scoreOK := hit["_score"].(float64)
-		if idOK && scoreOK {
-			scored[id] = true
+		id, _ := hit["_id"].(string)
+		if !wanted[id] {
+			continue
 		}
-	}
-	for _, id := range ids {
-		if !scored[id] {
+		if _, ok := hit["_score"].(float64); !ok {
 			return nil, fmt.Errorf("incomplete KNN scores: missing candidate score")
 		}
+		scored[id] = true
+	}
+	for _, id := range ids {
+		if scored[id] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := verifyVectorAbsent(ctx, id, candidates, vectorField, search); err != nil {
+			return nil, err
+		}
+		r.Hits.Hits = append(r.Hits.Hits, map[string]any{"_id": id, "_score": float64(0)})
+		scored[id] = true
 	}
 	return map[string]any{"hits": map[string]any{"hits": r.Hits.Hits}}, nil
+}
+
+func exactIdentityString(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case []string:
+		if len(v) == 1 {
+			return v[0]
+		}
+	case []any:
+		if len(v) == 1 {
+			s, _ := v[0].(string)
+			return s
+		}
+	}
+	return ""
+}
+
+func projectedVectorPresent(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case []float64:
+		return len(v) > 0
+	case []any:
+		return len(v) > 0
+	default:
+		return true
+	}
+}
+
+// A projected field may be absent even if the backend stores it. Confirm the
+// same authorized hit has no indexed vector rather than assuming a missing score
+// is zero. Do not try to relabel an ambiguous, changed or missing hit.
+func verifyVectorAbsent(ctx context.Context, id string, candidates []map[string]any, vectorField string, search func(context.Context, *types.SearchRequest) (*types.SearchResult, error)) error {
+	missing := fmt.Errorf("incomplete KNN scores: missing candidate score")
+	var candidate map[string]any
+	for _, hit := range candidates {
+		if exactIdentityString(hit["_id"]) != id {
+			continue
+		}
+		if candidate != nil {
+			return missing
+		}
+		candidate = hit
+	}
+	if candidate == nil || projectedVectorPresent(candidate[vectorField]) {
+		return missing
+	}
+	index, kb, doc := exactIdentityString(candidate["_index"]), exactIdentityString(candidate["kb_id"]), exactIdentityString(candidate["doc_id"])
+	if id == "" || index == "" || kb == "" || doc == "" || vectorField == "" || search == nil {
+		return missing
+	}
+	result, err := search(ctx, &types.SearchRequest{
+		IndexNames: []string{index}, KbIDs: []string{kb},
+		Filter:       map[string]any{"id": id, "doc_id": doc, "available_int": 1, "must_not": map[string]any{"exists": vectorField}},
+		SelectFields: []string{"id", "kb_id", "doc_id"}, Limit: 1, RejectPartialResults: true,
+	})
+	if err != nil {
+		return fmt.Errorf("incomplete KNN scores: verify missing candidate vector: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if result == nil || result.Total != 1 || len(result.Chunks) != 1 {
+		return missing
+	}
+	row := result.Chunks[0]
+	if exactIdentityString(row["_id"]) != id || exactIdentityString(row["_index"]) != index ||
+		exactIdentityString(row["kb_id"]) != kb || exactIdentityString(row["doc_id"]) != doc {
+		return missing
+	}
+	return nil
 }

@@ -2630,7 +2630,7 @@ func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVe
 		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
 			return nil, fmt.Errorf("failed to parse KNN scores response: %w", err)
 		}
-		return response.CompleteResult(chunkIDs)
+		return response.CompleteResult(ctx, chunkIDs, chunks, common.VectorColumnName(vectorSize), e.Search)
 	}
 	var esResp SearchResponse
 	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {

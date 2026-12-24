@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -887,5 +888,96 @@ func TestStrictKNNIncludesCandidatesWithNegativeCosine(t *testing.T) {
 		if !strict && present {
 			t.Fatalf("ordinary behavior changed: %v", scores)
 		}
+	}
+}
+
+func TestStrictKNNVerifiesMissingVectorOnExactCandidate(t *testing.T) {
+	const scoreP = `{"_id":"p","_score":0.75}`
+	const rowQ = `{"_id":"q","_index":"idx","_source":{"id":"q","kb_id":"kb","doc_id":"doc"}}`
+	for _, tc := range []struct {
+		name      string
+		initial   string
+		followup  string
+		status    int
+		projected bool
+		cancel    bool
+		wantCalls int
+		wantError bool
+	}{
+		{"confirmed absent vector", scoreP, rowQ, 200, false, false, 2, false},
+		{"vector exists or row disappeared", scoreP, ``, 200, false, false, 2, true},
+		{"wrong document", scoreP, `{"_id":"q","_index":"idx","_source":{"id":"q","kb_id":"kb","doc_id":"other"}}`, 200, false, false, 2, true},
+		{"unexpected 404", scoreP, ``, 404, false, false, 2, true},
+		{"partial verification", scoreP, rowQ, 200, false, false, 2, true},
+		{"cancelled verification", scoreP, rowQ, 200, false, true, 2, true},
+		{"projected vector but missing score", scoreP, rowQ, 200, true, false, 1, true},
+		{"returned hit without score", scoreP + `,{"_id":"q","_score":null}`, rowQ, 200, false, false, 1, true},
+		{"actual zero score", scoreP + `,{"_id":"q","_score":0}`, rowQ, 200, false, false, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Path != "/idx/_search" || r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Fatalf("unexpected request scope: %s", r.URL)
+				}
+				if calls == 1 {
+					return searchErrorResponse(200, `{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[`+tc.initial+`]}}`), nil
+				}
+				if calls > 2 {
+					t.Fatalf("unexpected extra request: %d", calls)
+				}
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Fatal(err)
+				}
+				query, err := json.Marshal(body["query"])
+				if err != nil || !strings.Contains(string(query), `"kb_id":["kb"]`) || !strings.Contains(string(query), `"doc_id":"doc"`) || !strings.Contains(string(query), `"q"`) || !strings.Contains(string(query), `"must_not"`) || !strings.Contains(string(query), `"exists":{"field":"q_2_vec"}`) {
+					t.Fatalf("verification is not scoped to original candidate/absent vector: %s", query)
+				}
+				if body["size"] != float64(1) {
+					t.Fatalf("expected one candidate, got %v", body["size"])
+				}
+				if tc.cancel {
+					return nil, context.Canceled
+				}
+				if tc.status != 200 {
+					return searchErrorResponse(tc.status, `{"error":{"type":"other"}}`), nil
+				}
+				shards := `{"total":1,"successful":1,"failed":0}`
+				if tc.name == "partial verification" {
+					shards = `{"total":2,"successful":1,"failed":1}`
+				}
+				total := "1"
+				if tc.followup == "" {
+					total = "0"
+				}
+				return searchErrorResponse(200, `{"_shards":`+shards+`,"hits":{"total":{"value":`+total+`},"hits":[`+tc.followup+`]}}`), nil
+			})
+			chunks := []map[string]any{{"_index": "idx", "_id": "p", "kb_id": "kb", "doc_id": "doc"}, {"_index": "idx", "_id": "q", "kb_id": "kb", "doc_id": "doc"}}
+			if tc.projected {
+				chunks[1]["q_2_vec"] = []float64{1, 0}
+			}
+			result, err := eng.CompleteKNNScores(t.Context(), chunks, []float64{1, 0}, 2)
+			if calls != tc.wantCalls {
+				t.Fatalf("calls=%d want %d, err=%v", calls, tc.wantCalls, err)
+			}
+			if tc.wantError {
+				if result != nil || err == nil {
+					t.Fatalf("expected incomplete scoring, got result=%v err=%v", result, err)
+				}
+				if tc.cancel && !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation lost: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			scores := eng.GetScores(result)
+			if zero, ok := scores["q"]; !ok || zero != 0 || scores["p"] != 0.75 {
+				t.Fatalf("unexpected scores %v", scores)
+			}
+		})
 	}
 }

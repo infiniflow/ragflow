@@ -2482,7 +2482,7 @@ func (e *Engine) knnScores(ctx context.Context, chunks []map[string]any, queryVe
 		if err := e.decodeSearch(ctx, indexNames, bytes.NewReader(body), params, &response); err != nil {
 			return nil, fmt.Errorf("search failed: %w", err)
 		}
-		return response.CompleteResult(chunkIDs)
+		return response.CompleteResult(ctx, chunkIDs, chunks, common.VectorColumnName(vectorSize), e.Search)
 	}
 	searchResult, err := e.doSearch(ctx, indexNames, bytes.NewReader(body), params)
 	if err != nil {
