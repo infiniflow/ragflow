@@ -316,9 +316,8 @@ func (*nonBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{
 
 func (*recordingBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
 
-// TestInferOCRRecognizeBatchEmptyCropsShortCircuits pins the reused
-// parser_concurrency.go:313 contract (T10): an empty crop slice must not
-// invoke the analyzer's batch path.
+// TestInferOCRRecognizeBatchEmptyCropsShortCircuits pins that an empty crop
+// slice must not invoke the analyzer's batch path.
 func TestInferOCRRecognizeBatchEmptyCropsShortCircuits(t *testing.T) {
 	a := &recordingBatchAnalyzer{healthy: true}
 	p := &Parser{}

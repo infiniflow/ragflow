@@ -136,9 +136,8 @@ func TestInferDLAAbortsOnContextCancellation(t *testing.T) {
 
 func (*gatingDocAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
 
-// T11: inferOCRRecognizeBatch propagates gate errors (context cancellation
-// while waiting for the only slot) instead of swallowing them or reaching the
-// backend. This pins the reused parser_concurrency.go:321 contract.
+// inferOCRRecognizeBatch propagates gate errors (context cancellation while
+// waiting for the only slot) instead of swallowing them or reaching the backend.
 func TestInferOCRRecognizeBatchGateErrorPropagates(t *testing.T) {
 	setupGate(t, 1)
 	ctx := context.Background()
