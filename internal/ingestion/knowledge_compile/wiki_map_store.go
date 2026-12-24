@@ -33,10 +33,11 @@ import (
 )
 
 const (
-	wikiMapExtractCompileKWD   = "wiki_map_extract"
-	wikiMapActiveCompileKWD    = "wiki_map_active"
-	wikiRefineResultCompileKWD = "wiki_refine_result"
-	wikiMapStoreBatchSize      = 500
+	wikiMapExtractCompileKWD    = "wiki_map_extract"
+	wikiMapActiveCompileKWD     = "wiki_map_active"
+	wikiRefineResultCompileKWD  = "wiki_refine_result"
+	wikiRewriteResultCompileKWD = "wiki_rewrite_result"
+	wikiMapStoreBatchSize       = 500
 )
 
 type wikiMapVersionStore struct {
@@ -101,9 +102,9 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	return err
 }
 
-func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
+func (s *wikiMapVersionStore) getCachedCompilationResult(ctx context.Context, tenantID, datasetID, key, rowType, label string) ([]byte, bool, error) {
 	if s == nil || s.engine == nil {
-		return nil, false, fmt.Errorf("wiki REFINE cache DocStore is not initialized")
+		return nil, false, fmt.Errorf("wiki %s DocStore is not initialized", label)
 	}
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" || strings.TrimSpace(key) == "" {
 		return nil, false, nil
@@ -115,7 +116,7 @@ func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID,
 		SelectFields: []string{"id", "compile_kwd", "type_kwd", "content_with_weight"},
 		Filter: map[string]interface{}{
 			"id":            []string{key},
-			"type_kwd":      wikiRefineResultCompileKWD,
+			"type_kwd":      rowType,
 			"available_int": 0,
 		},
 	})
@@ -126,7 +127,7 @@ func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID,
 		return nil, false, nil
 	}
 	row := result.Chunks[0]
-	if types.CompilationRowType(row) != wikiRefineResultCompileKWD {
+	if types.CompilationRowType(row) != rowType {
 		return nil, false, nil
 	}
 	payload := mapStoreString(row["content_with_weight"])
@@ -136,17 +137,17 @@ func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID,
 	return []byte(payload), true, nil
 }
 
-func (s *wikiMapVersionStore) PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
+func (s *wikiMapVersionStore) putCachedCompilationResult(ctx context.Context, tenantID, datasetID, documentID, key, rowType, docPrefix, scopeKWD, label string, payload []byte) error {
 	if s == nil || s.engine == nil {
-		return fmt.Errorf("wiki REFINE cache DocStore is not initialized")
+		return fmt.Errorf("wiki %s DocStore is not initialized", label)
 	}
 	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" ||
 		strings.TrimSpace(documentID) == "" || strings.TrimSpace(key) == "" || len(payload) == 0 {
-		return fmt.Errorf("save Wiki REFINE result: scope, key, and payload are required")
+		return fmt.Errorf("save Wiki %s: scope, key, and payload are required", label)
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if _, exists, err := s.GetWikiRefineResult(ctx, tenantID, datasetID, key); err != nil {
+	if _, exists, err := s.getCachedCompilationResult(ctx, tenantID, datasetID, key, rowType, label); err != nil {
 		return err
 	} else if exists {
 		return nil
@@ -156,20 +157,49 @@ func (s *wikiMapVersionStore) PutWikiRefineResult(ctx context.Context, tenantID,
 	}
 	row := map[string]interface{}{
 		"id":                  key,
-		"doc_id":              "wiki_refine_cache:" + documentID,
+		"doc_id":              docPrefix + documentID,
 		"kb_id":               datasetID,
 		"compile_kwd":         "wiki",
-		"type_kwd":            wikiRefineResultCompileKWD,
-		"scope_kwd":           "doc",
+		"type_kwd":            rowType,
+		"scope_kwd":           scopeKWD,
 		"source_doc_ids":      []string{documentID},
 		"content_with_weight": string(payload),
 		"available_int":       0,
 	}
 	_, err := s.engine.InsertChunks(ctx, []map[string]interface{}{row}, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
 	if err != nil {
-		return fmt.Errorf("save Wiki REFINE result: %w", err)
+		return fmt.Errorf("save Wiki %s: %w", label, err)
 	}
 	return nil
+}
+
+func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
+	return s.getCachedCompilationResult(ctx, tenantID, datasetID, key, wikiRefineResultCompileKWD, "REFINE cache")
+}
+
+func (s *wikiMapVersionStore) PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
+	return s.putCachedCompilationResult(ctx, tenantID, datasetID, documentID, key,
+		wikiRefineResultCompileKWD, "wiki_refine_cache:", "doc", "REFINE result", payload)
+}
+
+// GetWikiRewriteResult reads one completed dataset-level wiki page rewrite.
+func (s *wikiMapVersionStore) GetWikiRewriteResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
+	return s.getCachedCompilationResult(ctx, tenantID, datasetID, key, wikiRewriteResultCompileKWD, "rewrite cache")
+}
+
+// PutWikiRewriteResult stores one dataset-level wiki page rewrite result.
+func (s *wikiMapVersionStore) PutWikiRewriteResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
+	return s.putCachedCompilationResult(ctx, tenantID, datasetID, documentID, key,
+		wikiRewriteResultCompileKWD, "wiki_rewrite_cache:", "dataset", "Wiki rewrite result", payload)
+}
+
+func wikiPromptResultCacheKey(version string, parts ...string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(version))
+	for _, part := range parts {
+		_, _ = fmt.Fprintf(h, "\x00%d:%s", len(part), part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // NewWikiMapVersionStoreWithVectorSizeResolver creates a Wiki MAP store that

@@ -387,6 +387,52 @@ func decodeParserCachePayload(
 	if payload.Version != 5 || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
 	}
+	type decodedImage struct {
+		data         []byte
+		mime, format string
+	}
+	type mediaRefOutcome struct {
+		ref *entity.MediaRef
+		ok  bool
+	}
+	loaded := make(map[string]decodedImage, len(payload.Images))
+	loadImage := func(digest string) (decodedImage, bool) {
+		if cached, ok := loaded[digest]; ok {
+			return cached, true
+		}
+		image, exists := payload.Images[digest]
+		if !exists || image.Key == "" {
+			return decodedImage{}, false
+		}
+		value, hit := chunkcache.Get(ctx, cacheStore, image.Key)
+		if !hit {
+			return decodedImage{}, false
+		}
+		data := []byte(value)
+		if parserCacheImageDigest(data) != digest {
+			return decodedImage{}, false
+		}
+		if image.Size > 0 && int64(len(data)) != image.Size {
+			return decodedImage{}, false
+		}
+		chunkcache.Record(ctx, cacheStore, image.Key)
+		mime := image.MIME
+		if mime == "" {
+			mime = media.DetectImageMIME(data)
+		}
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		format := image.Format
+		if format == "" {
+			format = "parser"
+		}
+		decoded := decodedImage{data: data, mime: mime, format: format}
+		loaded[digest] = decoded
+		return decoded, true
+	}
+	refOutcomes := make(map[string]mediaRefOutcome, len(payload.Images))
+	inlineText := make(map[string]string, len(payload.Images))
 	items := make([]map[string]any, 0, len(payload.JSON))
 	for _, source := range payload.JSON {
 		if source == nil {
@@ -398,52 +444,42 @@ func decodeParserCachePayload(
 			if digest == "" || cacheStore == nil {
 				return nil, nil, false
 			}
-			image, exists := payload.Images[digest]
-			if !exists || image.Key == "" {
+			decoded, ok := loadImage(digest)
+			if !ok {
 				return nil, nil, false
-			}
-			value, hit := chunkcache.Get(ctx, cacheStore, image.Key)
-			if !hit {
-				return nil, nil, false
-			}
-			data := []byte(value)
-			if parserCacheImageDigest(data) != digest {
-				return nil, nil, false
-			}
-			if image.Size > 0 && int64(len(data)) != image.Size {
-				return nil, nil, false
-			}
-			chunkcache.Record(ctx, cacheStore, image.Key)
-			mime := image.MIME
-			if mime == "" {
-				mime = media.DetectImageMIME(data)
-			}
-			if mime == "" {
-				mime = "application/octet-stream"
-			}
-			format := image.Format
-			if format == "" {
-				format = "parser"
 			}
 			delete(item, parserCacheImageMarker)
 			delete(item, "image")
 			delete(item, "media_ref")
-			restoredRef := false
 			if kind == "ref" {
-				if cache := media.CacheFromContext(ctx); cache != nil {
-					if ref, err := cache.Put(ctx, format, mime, data); err == nil {
-						item["media_ref"] = &ref
-						restoredRef = true
+				outcome, computed := refOutcomes[digest]
+				if !computed {
+					if cache := media.CacheFromContext(ctx); cache != nil {
+						if ref, err := cache.Put(ctx, decoded.format, decoded.mime, decoded.data); err == nil {
+							outcome = mediaRefOutcome{ref: &ref, ok: true}
+						}
 					}
+					refOutcomes[digest] = outcome
 				}
+				if outcome.ok {
+					refCopy := *outcome.ref
+					item["media_ref"] = &refCopy
+					items = append(items, item)
+					continue
+				}
+				kind = "inline"
 			}
-			if !restoredRef {
+			textKey := kind + "\x00" + digest
+			text, cached := inlineText[textKey]
+			if !cached {
 				if kind == "raw" {
-					item["image"] = base64.StdEncoding.EncodeToString(data)
+					text = base64.StdEncoding.EncodeToString(decoded.data)
 				} else {
-					item["image"] = encodeMediaDataURI(mime, data)
+					text = encodeMediaDataURI(decoded.mime, decoded.data)
 				}
+				inlineText[textKey] = text
 			}
+			item["image"] = text
 		}
 		items = append(items, item)
 	}

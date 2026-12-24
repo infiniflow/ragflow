@@ -1383,7 +1383,7 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 			}
 		}
 	}
-	if err := rewriteMergedWikiPages(ctx, c.db, tenant, merged, rewriteIndexes, truncated); err != nil {
+	if err := c.rewriteMergedWikiPages(ctx, tenant, kb, merged, rewriteIndexes, truncated); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -1451,7 +1451,13 @@ func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon
 	return llmID, embeddingModel
 }
 
-func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pages []kccommon.Product, indexes []int, truncated []bool) error {
+const wikiPageRewriteCacheSchemaVersion = "wiki-page-rewrite-v1"
+
+type wikiPageRewriteCacheEntry struct {
+	Content string `json:"content"`
+}
+
+func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID string, pages []kccommon.Product, indexes []int, truncated []bool) error {
 	if len(indexes) == 0 {
 		return nil
 	}
@@ -1465,7 +1471,7 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 			break
 		}
 	}
-	llmID, embeddingModel := wikiTemplateModelRefs(ctx, db, pages, indexes)
+	llmID, embeddingModel := wikiTemplateModelRefs(ctx, c.db, pages, indexes)
 	if llmID == "" {
 		llmID = defaultLLMID
 	}
@@ -1501,10 +1507,17 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 			zap.String("tenant_id", tenant), zap.Int("context_window", contextLen), zap.Int("output_reserve", outputReserve))
 		return nil
 	}
+	var cache *wikiMapVersionStore
+	if c != nil && c.docEngine != nil {
+		cache = &wikiMapVersionStore{engine: c.docEngine, db: c.db}
+	}
 	jobs := make([]CompilerJob, 0, len(indexes))
 	for _, idx := range indexes {
 		idx := idx
 		jobs = append(jobs, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			page := pages[idx]
 			slug := kccommon.MetaString(page.Meta, "slug")
 			prompt := fmt.Sprintf("PAGE TYPE: %s\nTITLE: %s\nTOPIC: %s\nENTITIES: %s\nSUMMARY: %s\n\nEVIDENCE MARKDOWN:\n%s",
@@ -1524,13 +1537,32 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 					zap.Int("input_budget", inputBudget))
 				return nil
 			}
-			response, err := deps.Chat.Chat(ctx, kccommon.ChatRequest{
+			req := kccommon.ChatRequest{
 				LLMID:        llmID,
 				SystemPrompt: wikiPageRewriteSystemPrompt,
 				UserPrompt:   prompt,
 				Temperature:  floatPtr(0.1),
-			})
+			}
+			cacheKey := wikiPromptResultCacheKey(wikiPageRewriteCacheSchemaVersion, tenant, datasetID, llmID, req.SystemPrompt, req.UserPrompt, "0.1")
+			if cache != nil {
+				if payload, hit, err := cache.GetWikiRewriteResult(ctx, tenant, datasetID, cacheKey); err != nil {
+					common.Warn("knowledge_compile: read Wiki page rewrite cache failed; recomputing",
+						zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
+				} else if hit {
+					var entry wikiPageRewriteCacheEntry
+					if err := json.Unmarshal(payload, &entry); err == nil && strings.TrimSpace(entry.Content) != "" {
+						pages[idx].Content = kccommon.DeduplicateMarkdownBlocks(entry.Content)
+						return nil
+					}
+					common.Warn("knowledge_compile: decode Wiki page rewrite cache failed; recomputing",
+						zap.String("tenant_id", tenant), zap.String("slug", slug))
+				}
+			}
+			response, err := deps.Chat.Chat(ctx, req)
 			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				if pageTruncated(idx) {
 					return errWikiMarkdownTruncated
 				}
@@ -1556,6 +1588,20 @@ func rewriteMergedWikiPages(ctx context.Context, db *gorm.DB, tenant string, pag
 				return nil
 			}
 			pages[idx].Content = content
+			if cache != nil {
+				if payload, err := json.Marshal(wikiPageRewriteCacheEntry{Content: content}); err != nil {
+					common.Warn("knowledge_compile: encode Wiki page rewrite cache failed",
+						zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
+				} else {
+					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+					err := cache.PutWikiRewriteResult(saveCtx, tenant, datasetID, datasetID, cacheKey, payload)
+					cancel()
+					if err != nil {
+						common.Warn("knowledge_compile: save Wiki page rewrite cache failed; continuing",
+							zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
+					}
+				}
+			}
 			return nil
 		})
 	}

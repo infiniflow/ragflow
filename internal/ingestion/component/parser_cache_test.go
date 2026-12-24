@@ -350,3 +350,67 @@ func TestParserCacheHitRecordsImageKeysForTaskPurge(t *testing.T) {
 		t.Fatalf("cache entries left after task purge: %v", store.data)
 	}
 }
+
+type parserCacheCountingStore struct {
+	*memCacheStore
+	gets int
+}
+
+func (s *parserCacheCountingStore) Get(ctx context.Context, key string) (string, error) {
+	s.gets++
+	return s.memCacheStore.Get(ctx, key)
+}
+
+func TestParserCacheRestoresRepeatedImageOncePerDigest(t *testing.T) {
+	baseStore := newMemCacheStore()
+	store := &parserCacheCountingStore{memCacheStore: baseStore}
+	imageBytes := []byte("shared-media-image-bytes")
+	sum := sha256.Sum256(imageBytes)
+	digest := hex.EncodeToString(sum[:])
+	ref := &entity.MediaRef{
+		Format: "html",
+		Kind:   entity.MediaKindKV,
+		Scope:  "old-task-scope",
+		SHA256: digest,
+		MIME:   "image/png",
+		Size:   int64(len(imageBytes)),
+	}
+	out := map[string]any{
+		"file_type": "html",
+		"json": []parser.DocItem{
+			parser.ImageItem{Text: "first", Media: ref},
+			parser.ImageItem{Text: "second", Media: ref},
+		},
+	}
+	mediaCache := &parserCacheMediaStub{data: imageBytes}
+	ctx := media.WithCache(t.Context(), mediaCache)
+	payload, err := encodeParserCachePayload(ctx, store, "cache-key-repeated", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload: %v", err)
+	}
+	getsAfterEncode := store.gets
+	restored, _, ok := decodeParserCachePayload(ctx, store, payload, "a.html", "English", "doc-1", "", "")
+	if !ok {
+		t.Fatal("decodeParserCachePayload rejected repeated image payload")
+	}
+	if got := store.gets - getsAfterEncode; got != 1 {
+		t.Fatalf("Kvrocks image reads = %d, want 1 for a repeated digest", got)
+	}
+	if mediaCache.puts != 1 {
+		t.Fatalf("current-run media cache writes = %d, want 1 for a repeated digest", mediaCache.puts)
+	}
+	items := restored["json"].([]parser.DocItem)
+	if len(items) != 2 {
+		t.Fatalf("restored items = %d, want 2", len(items))
+	}
+	for i, item := range items {
+		mapped := item.ToMap()
+		if mapped["image"] != nil {
+			t.Fatalf("item %d restored inline image instead of media_ref", i)
+		}
+		restoredRef := entity.MediaRefFromAny(mapped["media_ref"])
+		if restoredRef == nil || restoredRef.Scope != "new-task-scope" || restoredRef.SHA256 != digest {
+			t.Fatalf("item %d media_ref = %#v, want current-run reference", i, mapped["media_ref"])
+		}
+	}
+}
