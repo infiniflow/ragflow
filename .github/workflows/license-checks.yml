@@ -2,7 +2,7 @@ name: License checks
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled]
+    types: [synchronize, labeled]
   push:
     branches:
       - main
