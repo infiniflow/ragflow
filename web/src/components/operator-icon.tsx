@@ -124,6 +124,25 @@ export const LucideIconMap = {
   [Operator.Extractor]: LucideFileStack,
 };
 
+export const LogoIconMap: Partial<Record<Operator, string>> = {
+  [Operator.QueritContents]: queritLogo,
+  [Operator.QueritSearch]: queritLogo,
+  [Operator.Search1APISearch]: search1apiLogo,
+  [Operator.Search1APICrawl]: search1apiLogo,
+  [Operator.SearchApiSearch]: searchapiLogo,
+  [Operator.ExaSearch]: exaLogo,
+  [Operator.BattleTraining]: battleTrainingLogo,
+  [Operator.GainflowSearch]: gainflowLogo,
+  [Operator.OctenSearch]: octenLogo,
+  [Operator.TinyFishSearch]: tinyfishLogo,
+  [Operator.SpecStreamSearch]: specstreamLogo,
+  [Operator.SpecStreamExtract]: specstreamLogo,
+  [Operator.AnySearchSearch]: anySearchLogo,
+  [Operator.AnySearchDiscover]: anySearchLogo,
+  [Operator.AnySearchExtract]: anySearchLogo,
+  [Operator.OneCLIRequest]: onecliLogo,
+};
+
 function ScoredSwitchMark({ className }: { className?: string }) {
   return (
     <svg
@@ -174,117 +193,11 @@ const OperatorIcon = ({ name, className }: IProps) => {
     LucideIconMap[name as keyof typeof LucideIconMap] ??
     EnterpriseOperatorIconMap[name];
 
-  if (name === Operator.QueritContents || name === Operator.QueritSearch) {
+  const logo = LogoIconMap[name];
+  if (logo) {
     return (
       <img
-        src={queritLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.Search1APISearch || name === Operator.Search1APICrawl) {
-    return (
-      <img
-        src={search1apiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.SearchApiSearch) {
-    return (
-      <img
-        src={searchapiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.ExaSearch) {
-    return (
-      <img
-        src={exaLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.BattleTraining) {
-    return (
-      <img
-        src={battleTrainingLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.GainflowSearch) {
-    return (
-      <img
-        src={gainflowLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OctenSearch) {
-    return (
-      <img
-        src={octenLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.TinyFishSearch) {
-    return (
-      <img
-        src={tinyfishLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.SpecStreamSearch ||
-    name === Operator.SpecStreamExtract
-  ) {
-    return (
-      <img
-        src={specstreamLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.AnySearchSearch ||
-    name === Operator.AnySearchDiscover ||
-    name === Operator.AnySearchExtract
-  ) {
-    return (
-      <img
-        src={anySearchLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OneCLIRequest) {
-    return (
-      <img
-        src={onecliLogo}
+        src={logo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />
