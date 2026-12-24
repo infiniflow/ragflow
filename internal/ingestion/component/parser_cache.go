@@ -35,8 +35,10 @@ import (
 )
 
 const (
-	parserCacheSchemaVersion = "parser-output-v5"
-	parserCacheImageMarker   = "_parser_cache_image"
+	// parserCachePayloadVersion is the single source of truth for both the
+	// payload version check and the schema version embedded in cache keys.
+	parserCachePayloadVersion = 5
+	parserCacheImageMarker    = "_parser_cache_image"
 	// parserCacheImageRefPrefix marks an image the parser originally emitted
 	// through the run media cache. Preserving that representation on a cache hit
 	// keeps media-backed chunk identities and downstream cache keys stable.
@@ -44,6 +46,8 @@ const (
 	// parserCacheImageRawPrefix marks a bare base64 inline image (no data: URI).
 	parserCacheImageRawPrefix = "raw:"
 )
+
+var parserCacheSchemaVersion = fmt.Sprintf("parser-output-v%d", parserCachePayloadVersion)
 
 type parserCacheVisionConfig struct {
 	DOCXImageContextSize int    `json:"docx_image_context_size"`
@@ -171,7 +175,7 @@ func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, 
 		fileTypeStr = string(fileType)
 	}
 	payload := parserCachePayload{
-		Version:  5,
+		Version:  parserCachePayloadVersion,
 		FileType: fileTypeStr,
 		Warnings: append([]string(nil), warnings...),
 	}
@@ -384,7 +388,7 @@ func decodeParserCachePayload(
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, false
 	}
-	if payload.Version != 5 || payload.FileType == "" || payload.JSON == nil {
+	if payload.Version != parserCachePayloadVersion || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
 	}
 	type decodedImage struct {
@@ -454,20 +458,24 @@ func decodeParserCachePayload(
 			if kind == "ref" {
 				outcome, computed := refOutcomes[digest]
 				if !computed {
-					if cache := media.CacheFromContext(ctx); cache != nil {
-						if ref, err := cache.Put(ctx, decoded.format, decoded.mime, decoded.data); err == nil {
-							outcome = mediaRefOutcome{ref: &ref, ok: true}
-						}
+					cache := media.CacheFromContext(ctx)
+					if cache == nil {
+						return nil, nil, false
 					}
+					ref, err := cache.Put(ctx, decoded.format, decoded.mime, decoded.data)
+					if err != nil {
+						return nil, nil, false
+					}
+					outcome = mediaRefOutcome{ref: &ref, ok: true}
 					refOutcomes[digest] = outcome
 				}
-				if outcome.ok {
-					refCopy := *outcome.ref
-					item["media_ref"] = &refCopy
-					items = append(items, item)
-					continue
+				if !outcome.ok || outcome.ref == nil {
+					return nil, nil, false
 				}
-				kind = "inline"
+				refCopy := *outcome.ref
+				item["media_ref"] = &refCopy
+				items = append(items, item)
+				continue
 			}
 			textKey := kind + "\x00" + digest
 			text, cached := inlineText[textKey]

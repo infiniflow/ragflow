@@ -414,3 +414,30 @@ func TestParserCacheRestoresRepeatedImageOncePerDigest(t *testing.T) {
 		}
 	}
 }
+
+func TestParserCachePayloadRefImageRequiresMediaCacheOnRestore(t *testing.T) {
+	store := newMemCacheStore()
+	imageBytes := []byte("ref-image-without-media-cache")
+	sum := sha256.Sum256(imageBytes)
+	digest := hex.EncodeToString(sum[:])
+	ref := &entity.MediaRef{
+		Format: "html",
+		Kind:   entity.MediaKindKV,
+		Scope:  "old-task-scope",
+		SHA256: digest,
+		MIME:   "image/png",
+		Size:   int64(len(imageBytes)),
+	}
+	out := map[string]any{
+		"file_type": "html",
+		"json":      []parser.DocItem{parser.ImageItem{Text: "alt", Media: ref}},
+	}
+	encodeCtx := media.WithCache(t.Context(), &parserCacheMediaStub{data: imageBytes})
+	payload, err := encodeParserCachePayload(encodeCtx, store, "cache-key-ref-miss", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload: %v", err)
+	}
+	if _, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", ""); ok {
+		t.Fatal("decode succeeded without a run media cache; it must not rewrite media_ref as inline image")
+	}
+}
