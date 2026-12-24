@@ -665,7 +665,7 @@ func TestRetrieval_NamesTheDocumentOfEachChunk(t *testing.T) {
 	prev := GetRetrievalService()
 	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{
 		{ID: "ck-1", Content: "The notice period is 30 days.", DocumentID: "doc-1", DocumentName: "acme-contract.pdf"},
-		{ID: "ck-2", Content: "The notice period is 90 days.", DocumentID: "doc-2", DocumentName: "Globex\ncontract  2025.pdf"},
+		{ID: "ck-2", Content: "The notice period is 90 days.", DocumentID: "doc-2", DocumentName: "Globex\r\ncontract  2025.pdf"},
 		{ID: "ck-3", Content: "The notice period is 60 days.", DocumentID: "doc-3"},
 	}})
 	t.Cleanup(func() { SetRetrievalService(prev) })

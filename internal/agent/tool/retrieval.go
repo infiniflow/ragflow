@@ -465,10 +465,11 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 // and, when it is known, the name of its document.
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
+	lineBreaks := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 	for _, c := range chunks {
 		fmt.Fprintf(&sb, "[ID:%s] ", c.ID)
 		if c.DocumentName != "" {
-			fmt.Fprintf(&sb, "Title: %s\n", strings.ReplaceAll(c.DocumentName, "\n", " "))
+			fmt.Fprintf(&sb, "Title: %s\n", lineBreaks.Replace(c.DocumentName))
 		}
 		fmt.Fprintf(&sb, "%s\n", c.Content+c.ImageEvidence)
 	}
