@@ -602,6 +602,7 @@ func TestSharePointCheckpointAdvancesAfterDriveFlush(t *testing.T) {
 
 func TestSharePointOpenPruneListsIdsWithoutDownload(t *testing.T) {
 	fixtures := &sharePointTestFixtures{
+		childrenCalls: &atomic.Int64{},
 		drivesBody: `{"value":[
 			{"id":"drv-A","name":"Documents","driveType":"documentLibrary"},
 			{"id":"drv-B","name":"SiteAssets","driveType":"documentLibrary"}
@@ -622,6 +623,9 @@ func TestSharePointOpenPruneListsIdsWithoutDownload(t *testing.T) {
 	prune, err := connector.OpenPrune(context.Background(), PruneRequest{})
 	if err != nil {
 		t.Fatalf("OpenPrune: %v", err)
+	}
+	if calls := fixtures.childrenCalls.Load(); calls != 0 {
+		t.Fatalf("listed children %d times before the runner could check the poll scope", calls)
 	}
 	var ids []string
 	for {

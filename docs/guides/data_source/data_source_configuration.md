@@ -98,9 +98,9 @@ The SharePoint data source is used to synchronize SharePoint site document libra
 
 Changing the site, selected folders, or recursion can trigger a full scan. With **Sync deleted files** enabled, the next prune after a successful sync of the new selection removes previously indexed documents outside it from the Dataset. SharePoint files remain unchanged.
 
-Before upgrading, stop all workers and writers and take a verified backup of the metadata database and associated storage. Run migration 000021 and verify every worker runs the upgraded build before enabling folder selection. Older workers can import files from the entire site. Folder selection does not restrict the app's SharePoint permissions.
+Before upgrading, stop all workers and writers and take a verified backup of the metadata database and associated storage. Run migration 000030 and verify every worker runs the upgraded build before enabling folder selection. Older workers can import files from the entire site. Folder selection does not restrict the app's SharePoint permissions.
 
-For rollback, pause scoped connectors and drain active tasks. Prefer a replacement build that supports the current database version and folder selection. An older binary rejects database version 000021. To return to the previous release, stop writers and restore a consistent pre-upgrade backup, accounting for changes since that backup. Verify the restored database version and keep scoped connectors disabled. Do not bypass the version check. If an older worker ran, audit the Dataset and remove any unintended imports before restoring access.
+For rollback, pause scoped connectors and drain active tasks. Prefer a replacement build that supports the current database version and folder selection. An older binary rejects database version 000030. To return to the previous release, stop writers and restore a consistent pre-upgrade backup, accounting for changes since that backup. Verify the restored database version and keep scoped connectors disabled. Do not bypass the version check. If an older worker ran, audit the Dataset and remove any unintended imports before restoring access.
 
 ![SharePoint](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/SharePoint.jpg)
 

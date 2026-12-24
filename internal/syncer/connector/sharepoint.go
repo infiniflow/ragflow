@@ -180,17 +180,12 @@ func (c *SharePointConnector) OpenPrune(ctx context.Context, request PruneReques
 	if err != nil {
 		return nil, err
 	}
-	var documents []SlimDocument
-	for _, scope := range scopes {
-		files, err := c.walkDriveFiles(ctx, scope.drive.ID, scope.folderIDs)
-		if err != nil {
-			return nil, err
-		}
-		for _, file := range files {
-			documents = append(documents, SlimDocument{SourceID: sharePointDocID(scope.drive.ID, file.ID)})
-		}
-	}
-	return &sharePointPruneSession{pollScope: sharePointPollScope(site.ID, scopes, c.includeSubfolders), documents: documents, batchSize: c.batchSize}, nil
+	// Let the runner compare scopes before listing any drive's children.
+	return &sharePointPruneSession{
+		connector: c,
+		pollScope: sharePointPollScope(site.ID, scopes, c.includeSubfolders),
+		scopes:    scopes,
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -976,25 +971,34 @@ func (s *sharePointSyncSession) fileInWindow(file sharePointItem) bool {
 // ---------------------------------------------------------------------------
 
 type sharePointPruneSession struct {
+	connector *SharePointConnector
 	pollScope string
-	documents []SlimDocument
-	batchSize int
-	offset    int
+	scopes    []sharePointDriveScope
+	pending   []SlimDocument
 }
 
 func (s *sharePointPruneSession) PollScope() string { return s.pollScope }
 
 // NextBatch returns the next slim SharePoint snapshot batch.
 func (s *sharePointPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) {
-	if s.offset >= len(s.documents) {
-		return PruneBatch{}, io.EOF
+	for len(s.pending) == 0 {
+		if len(s.scopes) == 0 {
+			return PruneBatch{}, io.EOF
+		}
+		scope := s.scopes[0]
+		files, err := s.connector.walkDriveFiles(ctx, scope.drive.ID, scope.folderIDs)
+		if err != nil {
+			return PruneBatch{}, err
+		}
+		s.scopes = s.scopes[1:]
+		s.pending = make([]SlimDocument, len(files))
+		for i, file := range files {
+			s.pending[i].SourceID = sharePointDocID(scope.drive.ID, file.ID)
+		}
 	}
-	n := s.batchSize
-	if n <= 0 || n > len(s.documents)-s.offset {
-		n = len(s.documents) - s.offset
-	}
-	batch := s.documents[s.offset : s.offset+n]
-	s.offset += n
+	n := min(s.connector.batchSize, len(s.pending))
+	batch := s.pending[:n]
+	s.pending = s.pending[n:]
 	return PruneBatch{Documents: batch}, nil
 }
 
