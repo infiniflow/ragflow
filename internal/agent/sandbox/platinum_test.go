@@ -77,10 +77,28 @@ type fakePlatinum struct {
 	// request reached /redirected.
 	redirect string
 	followed bool
+	// dropCreates and dropStarts are how many creates and process starts
+	// take effect but lose their answer (the connection closes).
+	dropCreates int
+	dropStarts  int
+	createKeys  map[string]string
+	startKeys   []string
+	killStatus  int
+	// shortRead sends a file's bytes short of the size it reports.
+	shortRead bool
+	// endlessList streams the health check's answer without end.
+	endlessList bool
+}
+
+// dropConnection closes the connection without an answer.
+func dropConnection(w http.ResponseWriter) {
+	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		_ = conn.Close()
+	}
 }
 
 func newFakePlatinum(t *testing.T) (*fakePlatinum, *httptest.Server) {
-	f := &fakePlatinum{files: map[string][]byte{}, listings: map[string][]map[string]any{}, createState: "running"}
+	f := &fakePlatinum{files: map[string][]byte{}, listings: map[string][]map[string]any{}, createState: "running", createKeys: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	return f, srv
@@ -124,21 +142,41 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/redirected":
 		f.followed = true
 		writeJSON(w, 200, []map[string]any{})
+	case r.Method == http.MethodGet && p == "/v1/sandboxes" && f.endlessList:
+		w.WriteHeader(200)
+		chunk := []byte(strings.Repeat(" ", 64<<10))
+		for {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
 	case r.Method == http.MethodGet && p == "/v1/sandboxes" && f.redirect != "":
 		http.Redirect(w, r, f.redirect, http.StatusFound)
 	case r.Method == http.MethodGet && p == "/v1/sandboxes":
 		f.requests[len(f.requests)-1] += "?" + r.URL.RawQuery
 		writeJSON(w, 200, []map[string]any{{"id": "sbx_0", "state": "running"}})
 	case r.Method == http.MethodPost && p == "/v1/sandboxes":
-		f.creates = append(f.creates, map[string]any{"body": body, "query": r.URL.RawQuery})
+		key := r.Header.Get("Idempotency-Key")
+		f.creates = append(f.creates, map[string]any{"body": body, "query": r.URL.RawQuery, "key": key})
 		if len(f.createAnswers) > 0 {
 			answer := f.createAnswers[0]
 			f.createAnswers = f.createAnswers[1:]
 			answer(w)
 			return
 		}
+		if id, ok := f.createKeys[key]; ok && key != "" {
+			writeJSON(w, 200, map[string]any{"id": id, "state": f.createState, "replayed": true})
+			return
+		}
 		f.created++
-		writeJSON(w, 201, map[string]any{"id": fmt.Sprintf("sbx_%d", f.created), "state": f.createState})
+		id := fmt.Sprintf("sbx_%d", f.created)
+		f.createKeys[key] = id
+		if f.dropCreates > 0 {
+			f.dropCreates--
+			dropConnection(w)
+			return
+		}
+		writeJSON(w, 201, map[string]any{"id": id, "state": f.createState})
 	case r.Method == http.MethodGet && strings.Count(p, "/") == 3:
 		state := "running"
 		if len(f.pollStates) > 0 {
@@ -175,12 +213,22 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]any{"error": "no such file", "code": "path_not_found"})
 			return
 		}
+		w.Header().Set("X-Total-Bytes", strconv.Itoa(len(content)))
 		if limit, err := strconv.Atoi(q.Get("limit")); err == nil && limit < len(content) {
 			content = content[:limit]
+		}
+		if f.shortRead && len(content) > 0 {
+			content = content[:len(content)/2]
 		}
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write(content)
 	case strings.HasSuffix(p, "/processes") && r.Method == http.MethodPost:
+		key := r.Header.Get("Idempotency-Key")
+		if key != "" && len(f.startKeys) > 0 && f.startKeys[len(f.startKeys)-1] == key {
+			writeJSON(w, 200, map[string]any{"handle": platinumTestHandle, "pid": 7, "pty": false, "replayed": true})
+			return
+		}
+		f.startKeys = append(f.startKeys, key)
 		f.procs = append(f.procs, body)
 		if f.procStatus != 0 {
 			writeJSON(w, f.procStatus, map[string]any{"error": "sandbox not running", "code": "sandbox_not_running"})
@@ -201,6 +249,11 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 		if run.hook != nil {
 			run.hook(f)
 		}
+		if f.dropStarts > 0 {
+			f.dropStarts--
+			dropConnection(w)
+			return
+		}
 		writeJSON(w, 201, map[string]any{"handle": platinumTestHandle, "pid": 7, "pty": false})
 	case strings.HasSuffix(p, "/processes/"+platinumTestHandle) && r.Method == http.MethodGet:
 		f.waitQueries = append(f.waitQueries, r.URL.RawQuery)
@@ -208,13 +261,17 @@ func (f *fakePlatinum) serve(w http.ResponseWriter, r *http.Request) {
 		if len(f.waits) > 1 {
 			f.waits = f.waits[1:]
 		}
-		if answer["running"] == true {
-			// A server-side wait that runs out.
-			time.Sleep(5 * time.Millisecond)
+		if waitMs, _ := strconv.Atoi(q.Get("wait_ms")); answer["running"] == true && waitMs > 0 {
+			// A server-side wait that runs out, shortened for the tests.
+			time.Sleep(min(time.Duration(waitMs)*time.Millisecond, 20*time.Millisecond))
 		}
 		writeJSON(w, 200, answer)
 	case strings.HasSuffix(p, "/processes/"+platinumTestHandle) && r.Method == http.MethodDelete:
 		f.killed++
+		if f.killStatus != 0 {
+			writeJSON(w, f.killStatus, map[string]any{"error": "agent unreachable", "code": "guest_unreachable"})
+			return
+		}
 		writeJSON(w, 200, map[string]any{"ok": true, "handle": platinumTestHandle})
 	default:
 		writeJSON(w, 404, map[string]any{"error": "no route " + r.Method + " " + p})
@@ -302,7 +359,7 @@ func TestPlatinumProvider_InitializeRejectsBadConfig(t *testing.T) {
 	if err := newPlatinumProviderFromConfig(map[string]any{}).Initialize(context.Background()); err == nil || !strings.Contains(err.Error(), "API key is required") {
 		t.Errorf("missing key: err = %v", err)
 	}
-	for _, endpoint := range []string{"http://platinum.example.com", "https://", "not a url"} {
+	for _, endpoint := range []string{"http://platinum.example.com", "https://", "not a url", "https://user:secret@platinum.example.com", "https://platinum.example.com/?x=1", "https://platinum.example.com/#frag"} {
 		err := newPlatinumProviderFromConfig(map[string]any{"api_key": "k", "base_url": endpoint}).Initialize(context.Background())
 		if err == nil {
 			t.Errorf("endpoint %q accepted", endpoint)
@@ -826,5 +883,122 @@ func TestPlatinumProvider_MissingOutputFileIsAnError(t *testing.T) {
 	f.mu.Unlock()
 	if _, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil); err == nil || !strings.Contains(err.Error(), "read stdout") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPlatinumProvider_LastSecondIsNotABurstOfPolls(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{waits: []map[string]any{{"running": true, "wait_timed_out": true}}}}
+	f.mu.Unlock()
+	// With no grace, the whole 1 s run is inside the last second before
+	// the deadline.
+	if _, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.waitQueries) > 3 {
+		t.Errorf("%d status calls in the last second, want a few waits, not a burst of polls", len(f.waitQueries))
+	}
+	for _, q := range f.waitQueries {
+		if q == "wait_ms=0" {
+			t.Error("a zero-length wait was sent")
+			break
+		}
+	}
+}
+
+func TestPlatinumProvider_LostCreateAnswerIsRecovered(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.dropCreates = 1
+	p := newTestPlatinumProvider(t, srv, nil)
+	inst, err := p.CreateInstance(context.Background(), "python")
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if inst.InstanceID != "sbx_1" || f.created != 1 || len(f.creates) != 2 {
+		t.Fatalf("instance = %s, sandboxes made = %d, creates sent = %d", inst.InstanceID, f.created, len(f.creates))
+	}
+	if k0, k1 := f.creates[0]["key"].(string), f.creates[1]["key"].(string); len(k0) < 8 || k0 != k1 {
+		t.Errorf("Idempotency-Key = %q then %q, want one key on both", k0, k1)
+	}
+}
+
+func TestPlatinumProvider_LostProcessStartAnswerIsRecovered(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.dropStarts = 1
+	f.runs = []platinumRunAnswer{{stdout: "once\n"}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err != nil {
+		t.Fatalf("ExecuteCode: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if res.Stdout != "once\n" || len(f.procs) != 1 || len(f.startKeys) != 1 || len(f.startKeys[0]) < 8 {
+		t.Errorf("stdout = %q, processes started = %d, keys = %v", res.Stdout, len(f.procs), f.startKeys)
+	}
+}
+
+func TestPlatinumProvider_RedirectToAnotherHostIsRefused(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	other, otherSrv := newFakePlatinum(t)
+	f.redirect = otherSrv.URL + "/redirected"
+	p := newTestPlatinumProvider(t, srv, nil)
+	err := p.HealthCheck(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "another host") {
+		t.Errorf("err = %v", err)
+	}
+	other.mu.Lock()
+	defer other.mu.Unlock()
+	if other.followed {
+		t.Error("the request followed a redirect to another host")
+	}
+}
+
+func TestPlatinumProvider_FailedKillIsReported(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.killStatus = http.StatusBadGateway
+	f.runs = []platinumRunAnswer{{waits: []map[string]any{{"running": true, "wait_timed_out": true}}}}
+	f.mu.Unlock()
+	_, err := p.ExecuteCode(context.Background(), inst, "x", "python", 1, nil)
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "kill process "+platinumTestHandle) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestPlatinumProvider_UnusedAnswerBodiesAreBounded(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakePlatinum(t)
+	f.endlessList = true
+	p := newTestPlatinumProvider(t, srv, nil)
+	start := time.Now()
+	if err := p.HealthCheck(context.Background()); err != nil {
+		t.Fatalf("HealthCheck: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("HealthCheck read an endless answer for %s", elapsed)
+	}
+}
+
+func TestPlatinumProvider_ShortOutputReadIsAnError(t *testing.T) {
+	t.Parallel()
+	f, p, inst := newRunningPlatinumInstance(t, nil)
+	f.mu.Lock()
+	f.runs = []platinumRunAnswer{{stdout: "0123456789\n", hook: func(f *fakePlatinum) { f.shortRead = true }}}
+	f.mu.Unlock()
+	res, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+	if err == nil || !strings.Contains(err.Error(), "read stdout") {
+		t.Fatalf("result = %+v, err = %v; a short read must not pass as the whole output", res, err)
 	}
 }

@@ -226,16 +226,20 @@ func (p *PlatinumProvider) Initialize(context.Context) error {
 	// into a bare error, and this provider acts on the API's codes.
 	p.client = &http.Client{
 		Timeout: 15 * time.Minute,
-		// Every redirect target must pass the endpoint rule too: Go keeps
-		// the Authorization header on a same-host redirect, also to plain
-		// HTTP. Setting CheckRedirect drops Go's limit of 10, so it is kept
-		// here.
+		// Every redirect target must pass the endpoint rule too, and stay
+		// on the endpoint's host: Go keeps the Authorization header on a
+		// same-host redirect, also to plain HTTP. Setting CheckRedirect
+		// drops Go's limit of 10, so it is kept here.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("platinum: stopped after 10 redirects")
 			}
 			if err := checkPlatinumBaseURL(req.URL.String()); err != nil {
 				return fmt.Errorf("platinum: redirect: %w", err)
+			}
+			// A 307 or 308 resends the body, which holds the user's code.
+			if req.URL.Host != via[0].URL.Host {
+				return fmt.Errorf("platinum: redirect to another host refused: %s", req.URL.Host)
 			}
 			return nil
 		},
@@ -247,11 +251,15 @@ func (p *PlatinumProvider) Initialize(context.Context) error {
 }
 
 // checkPlatinumBaseURL accepts an https URL, or plain http to a loopback
-// host only: the API key travels in every request.
+// host only: the API key travels in every request. Request paths are
+// appended to it, so it carries no credentials, query or fragment.
 func checkPlatinumBaseURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("invalid API URL %q", raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("API URL must not carry credentials, a query or a fragment")
 	}
 	switch u.Scheme {
 	case "https":
@@ -343,14 +351,18 @@ func (p *PlatinumProvider) CreateInstance(ctx context.Context, template string) 
 // createSandbox sends the create request. A create that finds the
 // default Node.js image still building is answered 503 image_build_pending
 // before any sandbox exists, so it is sent again after the pause the API
-// asks for.
+// asks for. Every attempt carries the same Idempotency-Key.
 func (p *PlatinumProvider) createSandbox(ctx context.Context, body map[string]any) (map[string]any, error) {
 	query := "?wait_for_state=running&wait_timeout_ms=" + strconv.Itoa(int(platinumCreateWait/time.Millisecond))
+	// With an Idempotency-Key, a create whose answer was lost is sent
+	// again and answered with the sandbox it made, instead of leaving that
+	// sandbox to its ttl_seconds with no id to delete it by.
+	key := "ragflow-" + uuid.NewString()
 	for {
 		var info map[string]any
 		// The API holds the answer while it builds the default Node.js
 		// image, then until the sandbox runs.
-		err := p.callTimeout(ctx, platinumStartTimeout, http.MethodPost, "/v1/sandboxes"+query, body, &info)
+		err := p.callKeyed(ctx, platinumStartTimeout, http.MethodPost, "/v1/sandboxes"+query, body, &info, key)
 		var apiErr *platinumAPIError
 		if err == nil || !errors.As(err, &apiErr) || apiErr.Code != "image_build_pending" {
 			return info, err
@@ -445,7 +457,7 @@ func (p *PlatinumProvider) ExecuteCode(
 		return nil, fmt.Errorf("platinum: create workspace: %w", err)
 	}
 	scriptPath := path.Join(workDir, scriptName)
-	if err := p.do(ctx, platinumCallTimeout, http.MethodPut, sandboxPath+"/files?path="+url.QueryEscape(scriptPath), script, "application/octet-stream", nil); err != nil {
+	if err := p.do(ctx, platinumCallTimeout, http.MethodPut, sandboxPath+"/files?path="+url.QueryEscape(scriptPath), script, "application/octet-stream", nil, ""); err != nil {
 		return nil, fmt.Errorf("platinum: write script: %w", err)
 	}
 
@@ -457,11 +469,13 @@ func (p *PlatinumProvider) ExecuteCode(
 	// keeps the last 256 KiB of each stream: a larger burst between two
 	// reads of the buffer would be lost. Errors leave out the command: it
 	// names the user's script only, but an error may echo the request.
-	if err := p.call(ctx, http.MethodPost, sandboxPath+"/processes", map[string]any{
+	// The Idempotency-Key lets a start whose answer was lost be sent again
+	// without starting a second process.
+	if err := p.callKeyed(ctx, platinumCallTimeout, http.MethodPost, sandboxPath+"/processes", map[string]any{
 		"cmd":        append(slices.Clone(platinumRedirect), executable, scriptName, stdoutPath, stderrPath),
 		"cwd":        workDir,
 		"timeout_ms": timeout * 1000,
-	}, &proc); err != nil {
+	}, &proc, "ragflow-"+uuid.NewString()); err != nil {
 		return nil, fmt.Errorf("platinum: start process: %w", err)
 	}
 	if proc.Handle == "" {
@@ -473,12 +487,18 @@ func (p *PlatinumProvider) ExecuteCode(
 		// Kill the process on the way out; a process that already ended
 		// answers 200 as well.
 		killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), platinumCallTimeout)
-		_ = p.call(killCtx, http.MethodDelete, processPath, nil, nil)
+		killErr := p.call(killCtx, http.MethodDelete, processPath, nil, nil)
 		cancel()
 		if errors.Is(err, errPlatinumWaitDeadline) {
-			return nil, fmt.Errorf("platinum: execution timed out after %d seconds", timeout)
+			err = fmt.Errorf("platinum: execution timed out after %d seconds", timeout)
+		} else {
+			err = fmt.Errorf("platinum: wait for process: %w", err)
 		}
-		return nil, fmt.Errorf("platinum: wait for process: %w", err)
+		if killErr != nil {
+			// The process may still run until the sandbox is deleted.
+			return nil, fmt.Errorf("%w; kill process %s: %v", err, proc.Handle, killErr)
+		}
+		return nil, err
 	}
 	if exit.TimedOut {
 		return nil, fmt.Errorf("platinum: execution timed out after %d seconds", timeout)
@@ -602,7 +622,14 @@ func (p *PlatinumProvider) wait(ctx context.Context, processPath string, deadlin
 		if remaining <= 0 {
 			return nil, errPlatinumWaitDeadline
 		}
-		slice := min(max(remaining-platinumWaitMargin, 0), platinumWaitSlice)
+		slice := min(remaining-platinumWaitMargin, platinumWaitSlice)
+		last := slice <= 0
+		if last {
+			// The last stretch before the deadline: one status call that
+			// waits out half of it, then the kill, not a loop of
+			// zero-length waits.
+			slice = remaining / 2
+		}
 		var exit platinumExit
 		query := "?wait_ms=" + strconv.FormatInt(slice.Milliseconds(), 10)
 		// The status call ends at the deadline at the latest, so a slow
@@ -622,6 +649,9 @@ func (p *PlatinumProvider) wait(ctx context.Context, processPath string, deadlin
 				return nil, errors.New("platinum: process ended without an exit status")
 			}
 			return &exit, nil
+		}
+		if last {
+			return nil, errPlatinumWaitDeadline
 		}
 	}
 }
@@ -721,7 +751,7 @@ func (p *PlatinumProvider) readFile(ctx context.Context, sandboxPath, filePath s
 		query.Set("offset", "0")
 		query.Set("limit", strconv.Itoa(limit+1))
 	}
-	resp, err := p.sendRetrying(callCtx, http.MethodGet, sandboxPath+"/files?"+query.Encode(), "", "")
+	resp, err := p.sendRetrying(callCtx, http.MethodGet, sandboxPath+"/files?"+query.Encode(), "", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +759,16 @@ func (p *PlatinumProvider) readFile(ctx context.Context, sandboxPath, filePath s
 	if resp.StatusCode >= 400 {
 		return nil, platinumErrorFrom(resp)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	// X-Total-Bytes is the file's size: an answer that ends early must not
+	// pass for the whole file.
+	if total, perr := strconv.ParseInt(resp.Header.Get("X-Total-Bytes"), 10, 64); perr == nil && int64(len(data)) < min(total, int64(limit)+1) {
+		return nil, fmt.Errorf("platinum: read %s: got %d of %d bytes", filePath, len(data), min(total, int64(limit)+1))
+	}
+	return data, nil
 }
 
 // call sends body as JSON and decodes a JSON answer into out (when
@@ -739,6 +778,12 @@ func (p *PlatinumProvider) call(ctx context.Context, method, apiPath string, bod
 }
 
 func (p *PlatinumProvider) callTimeout(ctx context.Context, timeout time.Duration, method, apiPath string, body any, out any) error {
+	return p.callKeyed(ctx, timeout, method, apiPath, body, out, "")
+}
+
+// callKeyed is callTimeout with an Idempotency-Key, which makes a POST
+// safe to send again.
+func (p *PlatinumProvider) callKeyed(ctx context.Context, timeout time.Duration, method, apiPath string, body any, out any, key string) error {
 	payload := ""
 	contentType := ""
 	if body != nil {
@@ -748,13 +793,13 @@ func (p *PlatinumProvider) callTimeout(ctx context.Context, timeout time.Duratio
 		}
 		payload, contentType = string(b), "application/json"
 	}
-	return p.do(ctx, timeout, method, apiPath, payload, contentType, out)
+	return p.do(ctx, timeout, method, apiPath, payload, contentType, out, key)
 }
 
-func (p *PlatinumProvider) do(ctx context.Context, timeout time.Duration, method, apiPath, body, contentType string, out any) error {
+func (p *PlatinumProvider) do(ctx context.Context, timeout time.Duration, method, apiPath, body, contentType string, out any, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := p.sendRetrying(ctx, method, apiPath, body, contentType)
+	resp, err := p.sendRetrying(ctx, method, apiPath, body, contentType, key)
 	if err != nil {
 		return err
 	}
@@ -763,7 +808,8 @@ func (p *PlatinumProvider) do(ctx context.Context, timeout time.Duration, method
 		return platinumErrorFrom(resp)
 	}
 	if out == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		// Only the status matters; an answer body is read only so far.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return nil
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out); err != nil {
@@ -773,13 +819,13 @@ func (p *PlatinumProvider) do(ctx context.Context, timeout time.Duration, method
 }
 
 // sendRetrying sends a request, and sends it again after a network error,
-// 429 or 5xx when that is safe: GET, PUT and DELETE are idempotent, and
-// creating a directory that exists is not an error. POST requests that
-// create a sandbox or start a process are sent once.
-func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, body, contentType string) (*http.Response, error) {
-	retry := isIdempotent(method) || (method == http.MethodPost && strings.Contains(apiPath, "/files/mkdir?"))
+// 429 or 5xx when that is safe: GET, PUT and DELETE are idempotent,
+// creating a directory that exists is not an error, and a POST with an
+// Idempotency-Key is answered with the result of the first one.
+func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, body, contentType, key string) (*http.Response, error) {
+	retry := isIdempotent(method) || key != "" || (method == http.MethodPost && strings.Contains(apiPath, "/files/mkdir?"))
 	for attempt := 1; ; attempt++ {
-		resp, err := p.send(ctx, method, apiPath, body, contentType)
+		resp, err := p.send(ctx, method, apiPath, body, contentType, key)
 		if !retry || attempt >= platinumAttempts || ctx.Err() != nil {
 			return resp, err
 		}
@@ -797,7 +843,7 @@ func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, bo
 }
 
 // send makes one authenticated request; the caller closes the body.
-func (p *PlatinumProvider) send(ctx context.Context, method, apiPath, body, contentType string) (*http.Response, error) {
+func (p *PlatinumProvider) send(ctx context.Context, method, apiPath, body, contentType, key string) (*http.Response, error) {
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
@@ -811,6 +857,9 @@ func (p *PlatinumProvider) send(ctx context.Context, method, apiPath, body, cont
 	req.Header.Set("User-Agent", "ragflow-platinum")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	return p.client.Do(req)
 }
