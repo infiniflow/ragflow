@@ -21,7 +21,10 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion';
 import { Operator } from '@/constants/agent';
-import { RestrictedUpstreamMap } from '@/pages/agent/constant';
+import {
+  CanvasToolOperators,
+  RestrictedUpstreamMap,
+} from '@/pages/agent/constant';
 import { PropsWithChildren, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import useGraphStore from '../../../store';
@@ -89,44 +92,7 @@ export function AccordionOperators({
     Operator.ListOperations,
     Operator.VariableAggregator,
   ]);
-  const tools = allow([
-    Operator.TavilySearch,
-    Operator.TavilyExtract,
-    Operator.QueritContents,
-    Operator.QueritSearch,
-    Operator.ExeSQL,
-    Operator.Google,
-    Operator.YahooFinance,
-    Operator.Email,
-    Operator.DuckDuckGo,
-    Operator.Wikipedia,
-    Operator.GoogleScholar,
-    Operator.ArXiv,
-    Operator.PubMed,
-    Operator.BGPT,
-    Operator.GitHub,
-    Operator.Invoke,
-    Operator.WenCai,
-    Operator.SearXNG,
-    Operator.KeenableSearch,
-    Operator.YouComSearch,
-    Operator.PerplexitySearch,
-    Operator.SofyaSearch,
-    Operator.Search1APISearch,
-    Operator.Search1APICrawl,
-    Operator.SearchApiSearch,
-    Operator.TinyFishSearch,
-    Operator.OctenSearch,
-    Operator.ExaSearch,
-    Operator.GainflowSearch,
-    Operator.BattleTraining,
-    Operator.SpecStreamSearch,
-    Operator.SpecStreamExtract,
-    Operator.AnySearchSearch,
-    Operator.AnySearchExtract,
-    Operator.Datacircle,
-    Operator.DocGenerator,
-  ]);
+  const tools = allow(CanvasToolOperators);
 
   return (
     <Accordion
