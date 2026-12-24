@@ -115,6 +115,13 @@ func (f *cleanupFakeStore) SAdd(_ context.Context, key, member string) bool {
 	return true
 }
 
+func (f *cleanupFakeStore) SRem(_ context.Context, key, member string) bool {
+	if set := f.sets[key]; set != nil {
+		delete(set, member)
+	}
+	return true
+}
+
 func (f *cleanupFakeStore) SMembers(_ context.Context, key string) ([]string, error) {
 	if f.failRead[key] {
 		return nil, errors.New("kvrocks unavailable")

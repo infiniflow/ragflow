@@ -79,6 +79,15 @@ func (f *fakeCacheStore) SAdd(_ context.Context, key, member string) bool {
 	return true
 }
 
+func (f *fakeCacheStore) SRem(_ context.Context, key, member string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if set := f.sets[key]; set != nil {
+		delete(set, member)
+	}
+	return true
+}
+
 func (f *fakeCacheStore) SMembers(_ context.Context, key string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -17,6 +17,7 @@
 package component
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,13 +25,32 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
-	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 )
+
+func withParserCacheStorage(t *testing.T) storage.Storage {
+	t.Helper()
+	mem := storage.NewMemoryStorage()
+	previous := SetStorageFactoryOverride
+	SetStorageFactoryOverride = func() storage.Storage { return mem }
+	t.Cleanup(func() { SetStorageFactoryOverride = previous })
+	return mem
+}
+
+func parserCacheTaskContext(t *testing.T, taskID string) context.Context {
+	t.Helper()
+	ctx := runtime.WithState(t.Context(), &runtime.CanvasState{})
+	globals.SetTaskID(ctx, taskID)
+	return ctx
+}
 
 func TestParserComponentInvokeUsesCachedOutput(t *testing.T) {
 	store := newMemCacheStore()
@@ -55,7 +75,7 @@ func TestParserComponentInvokeUsesCachedOutput(t *testing.T) {
 	// Replace the cached value with a sentinel: a cache hit must return it
 	// without invoking the parser again.
 	for key := range store.data {
-		store.data[key] = `{"version":3,"file_type":"txt","json":[{"text":"cached text","doc_type_kwd":"text"}]}`
+		store.data[key] = `{"version":4,"file_type":"txt","json":[{"text":"cached text","doc_type_kwd":"text"}]}`
 	}
 	out, err = component.Invoke(t.Context(), nil, inputs)
 	if err != nil {
@@ -93,11 +113,11 @@ func TestParserCachePayloadRoundTripsTableItem(t *testing.T) {
 			Sheet: "Sheet1",
 		}},
 	}
-	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key", utility.FileType("csv"), out, nil)
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key", "", utility.FileType("csv"), out, nil)
 	if err != nil {
 		t.Fatalf("encodeParserCachePayload: %v", err)
 	}
-	decoded, _, ok := decodeParserCachePayload(t.Context(), store, payload, "data.csv", "English", "doc-1", "", "")
+	decoded, _, ok := decodeParserCachePayload(t.Context(), store, payload, "data.csv", "English", "doc-1", "", "", "")
 	if !ok {
 		t.Fatal("decodeParserCachePayload rejected payload")
 	}
@@ -112,7 +132,8 @@ func TestParserCachePayloadRoundTripsTableItem(t *testing.T) {
 	}
 }
 
-func TestParserCachePayloadStoresImagesInChunkCache(t *testing.T) {
+func TestParserCachePayloadStoresImagesInObjectStorage(t *testing.T) {
+	mem := withParserCacheStorage(t)
 	store := newMemCacheStore()
 	imageBytes := []byte("fake-image-bytes")
 	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageBytes)
@@ -123,7 +144,7 @@ func TestParserCachePayloadStoresImagesInChunkCache(t *testing.T) {
 			Image: inline,
 		}},
 	}
-	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-1", utility.FileType("html"), out, nil)
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-1", "kb-1", utility.FileType("html"), out, nil)
 	if err != nil {
 		t.Fatalf("encodeParserCachePayload: %v", err)
 	}
@@ -138,14 +159,14 @@ func TestParserCachePayloadStoresImagesInChunkCache(t *testing.T) {
 	if len(decodedPayload.Images) != 1 || decodedPayload.Images[digest].Key == "" {
 		t.Fatalf("cached image refs = %#v", decodedPayload.Images)
 	}
-	if stored, ok := chunkcache.Get(t.Context(), store, decodedPayload.Images[digest].Key); !ok || stored != string(imageBytes) {
-		t.Fatalf("cached image bytes = %q (hit=%v), want %q", stored, ok, imageBytes)
+	if !mem.ObjExist(t.Context(), "kb-1", decodedPayload.Images[digest].Key) {
+		t.Fatalf("cached image %q not stored in object storage", decodedPayload.Images[digest].Key)
 	}
 	if decodedPayload.JSON[0][parserCacheImageMarker] != digest {
 		t.Fatalf("cached item marker = %#v, want %s", decodedPayload.JSON[0][parserCacheImageMarker], digest)
 	}
 
-	restored, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "")
+	restored, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "", "kb-1")
 	if !ok {
 		t.Fatal("decodeParserCachePayload rejected cached image payload")
 	}
@@ -156,6 +177,31 @@ func TestParserCachePayloadStoresImagesInChunkCache(t *testing.T) {
 	}
 	if _, has := mapped["media_ref"]; has {
 		t.Fatal("restored image still carries a run-scoped media_ref")
+	}
+}
+
+func TestParserCachePayloadCachesLargeImage(t *testing.T) {
+	withParserCacheStorage(t)
+	store := newMemCacheStore()
+	imageBytes := bytes.Repeat([]byte{'x'}, (4<<20)+1)
+	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageBytes)
+	out := map[string]any{
+		"file_type": "html",
+		"json": []parser.DocItem{parser.ImageItem{
+			Text:  "caption",
+			Image: inline,
+		}},
+	}
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-large", "kb-1", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload rejected a large image: %v", err)
+	}
+	var decodedPayload parserCachePayload
+	if err := json.Unmarshal(payload, &decodedPayload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if len(decodedPayload.Images) != 1 {
+		t.Fatalf("large image cache refs = %#v", decodedPayload.Images)
 	}
 }
 
@@ -172,6 +218,7 @@ func (s parserCacheMediaStub) Get(context.Context, entity.MediaRef) ([]byte, err
 }
 
 func TestParserCachePayloadRehydratesMediaRefImage(t *testing.T) {
+	withParserCacheStorage(t)
 	store := newMemCacheStore()
 	imageBytes := []byte("media-ref-image-bytes")
 	sum := sha256.Sum256(imageBytes)
@@ -189,11 +236,11 @@ func TestParserCachePayloadRehydratesMediaRefImage(t *testing.T) {
 		"json":      []parser.DocItem{parser.ImageItem{Text: "alt", Media: ref}},
 	}
 	ctx := media.WithCache(t.Context(), parserCacheMediaStub{data: imageBytes})
-	payload, err := encodeParserCachePayload(ctx, store, "cache-key-2", utility.FileType("html"), out, nil)
+	payload, err := encodeParserCachePayload(ctx, store, "cache-key-2", "kb-1", utility.FileType("html"), out, nil)
 	if err != nil {
 		t.Fatalf("encodeParserCachePayload: %v", err)
 	}
-	restored, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "")
+	restored, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "", "kb-1")
 	if !ok {
 		t.Fatal("decodeParserCachePayload rejected media_ref image payload")
 	}
@@ -207,58 +254,8 @@ func TestParserCachePayloadRehydratesMediaRefImage(t *testing.T) {
 	}
 }
 
-func TestParserCachePayloadEnforcesImageBudgets(t *testing.T) {
-	cases := []struct {
-		name     string
-		envKey   string
-		envValue string
-		images   [][]byte
-	}{
-		{
-			name:     "single image exceeds limit",
-			envKey:   "RAGFLOW_PARSER_CACHE_MAX_IMAGE_BYTES",
-			envValue: "8",
-			images:   [][]byte{[]byte("0123456789abcdef")},
-		},
-		{
-			name:     "total image bytes exceed limit",
-			envKey:   "RAGFLOW_PARSER_CACHE_MAX_TOTAL_IMAGE_BYTES",
-			envValue: "10",
-			images:   [][]byte{[]byte("123456"), []byte("abcdef")},
-		},
-		{
-			name:     "image count exceeds limit",
-			envKey:   "RAGFLOW_PARSER_CACHE_MAX_IMAGES",
-			envValue: "1",
-			images:   [][]byte{[]byte("a"), []byte("b")},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_IMAGE_BYTES", "1048576")
-			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_TOTAL_IMAGE_BYTES", "1048576")
-			t.Setenv("RAGFLOW_PARSER_CACHE_MAX_IMAGES", "64")
-			t.Setenv(tc.envKey, tc.envValue)
-			store := newMemCacheStore()
-			items := make([]parser.DocItem, 0, len(tc.images))
-			for _, image := range tc.images {
-				items = append(items, parser.ImageItem{
-					Text:  "caption",
-					Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString(image),
-				})
-			}
-			out := map[string]any{"file_type": "html", "json": items}
-			if _, err := encodeParserCachePayload(t.Context(), store, "cache-key-budget", utility.FileType("html"), out, nil); err == nil {
-				t.Fatal("encodeParserCachePayload accepted an over-budget image set")
-			}
-			if len(store.data) != 0 {
-				t.Fatalf("over-budget encode wrote %d cache entries, want none", len(store.data))
-			}
-		})
-	}
-}
-
-func TestParserCachePayloadFallsBackWhenImageCacheMissing(t *testing.T) {
+func TestParserCachePayloadFallsBackWhenImageObjectMissing(t *testing.T) {
+	mem := withParserCacheStorage(t)
 	store := newMemCacheStore()
 	out := map[string]any{
 		"file_type": "html",
@@ -267,7 +264,7 @@ func TestParserCachePayloadFallsBackWhenImageCacheMissing(t *testing.T) {
 			Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("image")),
 		}},
 	}
-	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-3", utility.FileType("html"), out, nil)
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-3", "kb-1", utility.FileType("html"), out, nil)
 	if err != nil {
 		t.Fatalf("encodeParserCachePayload: %v", err)
 	}
@@ -276,9 +273,99 @@ func TestParserCachePayloadFallsBackWhenImageCacheMissing(t *testing.T) {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
 	for _, image := range decoded.Images {
-		store.Delete(t.Context(), image.Key)
+		if err := mem.Remove(t.Context(), "kb-1", image.Key); err != nil {
+			t.Fatalf("remove cached image: %v", err)
+		}
 	}
-	if _, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", ""); ok {
-		t.Fatal("cache hit succeeded even though the cached image bytes are missing")
+	if _, _, ok := decodeParserCachePayload(t.Context(), store, payload, "a.html", "English", "doc-1", "", "", "kb-1"); ok {
+		t.Fatal("cache hit succeeded even though the cached image object is missing")
+	}
+}
+
+func TestParserCacheMediaCleanupPurgesOnSuccess(t *testing.T) {
+	mem := withParserCacheStorage(t)
+	store := newMemCacheStore()
+	ctx := parserCacheTaskContext(t, "task-success")
+	out := map[string]any{
+		"file_type": "html",
+		"json": []parser.DocItem{parser.ImageItem{
+			Text:  "caption",
+			Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("cleanup-image")),
+		}},
+	}
+	payload, err := encodeParserCachePayload(ctx, store, "cache-key-cleanup", "kb-1", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload: %v", err)
+	}
+	var decoded parserCachePayload
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	digest := parserCacheImageDigest([]byte("cleanup-image"))
+	key := decoded.Images[digest].Key
+	if key == "" || !mem.ObjExist(t.Context(), "kb-1", key) {
+		t.Fatalf("cached image %q missing before cleanup", key)
+	}
+	if decoded.CleanupJobID == "" {
+		t.Fatal("parser cache payload has no cleanup job id")
+	}
+	if err := PurgeParserCacheMedia(t.Context(), store, "task-success"); err != nil {
+		t.Fatalf("PurgeParserCacheMedia: %v", err)
+	}
+	if mem.ObjExist(t.Context(), "kb-1", key) {
+		t.Fatal("parser cache image survived successful task cleanup")
+	}
+	if jobs, err := store.SMembers(t.Context(), parserCacheMediaJobsSetKey); err != nil || len(jobs) != 0 {
+		t.Fatalf("pending cleanup jobs = %v (err=%v), want none", jobs, err)
+	}
+}
+
+func TestParserCacheMediaCleanupRetriesExpiredJob(t *testing.T) {
+	mem := withParserCacheStorage(t)
+	store := newMemCacheStore()
+	out := map[string]any{
+		"file_type": "html",
+		"json": []parser.DocItem{parser.ImageItem{
+			Text:  "caption",
+			Image: "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("expired-image")),
+		}},
+	}
+	payload, err := encodeParserCachePayload(t.Context(), store, "cache-key-expired", "kb-1", utility.FileType("html"), out, nil)
+	if err != nil {
+		t.Fatalf("encodeParserCachePayload: %v", err)
+	}
+	var decoded parserCachePayload
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	digest := parserCacheImageDigest([]byte("expired-image"))
+	key := decoded.Images[digest].Key
+	// Not expired yet: the retry ticker must keep the cache object.
+	RetryParserCacheMediaCleanup(t.Context(), store)
+	if !mem.ObjExist(t.Context(), "kb-1", key) {
+		t.Fatal("unexpired parser cache image was removed")
+	}
+	recordKey := parserCacheMediaJobRecordKey(decoded.CleanupJobID)
+	raw, err := store.Get(t.Context(), recordKey)
+	if err != nil {
+		t.Fatalf("load cleanup job: %v", err)
+	}
+	var job parserCacheMediaJob
+	if err := json.Unmarshal([]byte(raw), &job); err != nil {
+		t.Fatalf("decode cleanup job: %v", err)
+	}
+	job.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+	updated, err := json.Marshal(job)
+	if err != nil {
+		t.Fatalf("encode cleanup job: %v", err)
+	}
+	store.Set(t.Context(), recordKey, string(updated), parserCacheMediaJobTTL)
+
+	RetryParserCacheMediaCleanup(t.Context(), store)
+	if mem.ObjExist(t.Context(), "kb-1", key) {
+		t.Fatal("expired parser cache image was not removed by retry cleanup")
+	}
+	if value, _ := store.Get(t.Context(), recordKey); value != "" {
+		t.Fatal("expired cleanup job record was not removed")
 	}
 }

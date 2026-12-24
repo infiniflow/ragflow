@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	taskpkg "ragflow/internal/ingestion/task"
@@ -411,6 +412,9 @@ func (e *Ingestor) taskReconcileLoop() {
 				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
 			}
 			chunkversion.RetryImageCleanup(e.ctx, e.deps.Engine, e.deps.KV)
+			if e.deps.KV != nil {
+				component.RetryParserCacheMediaCleanup(e.ctx, e.deps.KV)
+			}
 		}
 	}
 }

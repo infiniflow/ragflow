@@ -312,6 +312,7 @@ func NewPipelineExecutor(
 		return errors.Join(
 			chunkcache.PurgeTask(ctx, deps.KV, taskID),
 			mediacache.PurgeTask(ctx, deps.KV, taskID),
+			component.PurgeParserCacheMedia(ctx, deps.KV, taskID),
 		)
 	}
 	return svc, nil

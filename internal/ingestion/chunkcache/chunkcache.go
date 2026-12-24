@@ -57,6 +57,7 @@ type Store interface {
 	Get(ctx context.Context, key string) (string, error)
 	Set(ctx context.Context, key, value string, exp time.Duration) bool
 	SAdd(ctx context.Context, key, member string) bool
+	SRem(ctx context.Context, key, member string) bool
 	SMembers(ctx context.Context, key string) ([]string, error)
 	Delete(ctx context.Context, key string) bool
 	DeleteMany(ctx context.Context, keys ...string) bool
