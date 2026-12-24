@@ -1307,7 +1307,7 @@ func (c *ExtractorComponent) runEnableMetadata(ctx context.Context, db *gorm.DB,
 			cache:       in.cache,
 		}
 		systemPrompt := fmt.Sprintf(autoMetadataPrompt, schemaStr)
-		parsed, err = c.callStructured(ctx, db, metaIn, systemPrompt, chunkText)
+		parsed, err = c.callStructuredWithNumber(ctx, db, metaIn, systemPrompt, chunkText)
 		if err != nil {
 			return err
 		}
@@ -1485,7 +1485,7 @@ func getMetadataLLMCache(ctx context.Context, store chunkcache.Store, modelID, s
 		return nil, false
 	}
 	var parsed map[string]any
-	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+	if err := common.UnmarshalJSONWithNumber([]byte(data), &parsed); err != nil {
 		return nil, false
 	}
 	return parsed, true
@@ -1741,6 +1741,16 @@ func (c *ExtractorComponent) callText(ctx context.Context, db *gorm.DB, in extra
 // gen_metadata's json_repair.loads. A non-JSON or empty response returns
 // (nil, nil) so the caller treats it as "nothing extracted", not an error.
 func (c *ExtractorComponent) callStructured(ctx context.Context, db *gorm.DB, in extractorInputs, systemPrompt, chunkText string) (map[string]any, error) {
+	return c.callStructuredParsed(ctx, db, in, systemPrompt, chunkText, false)
+}
+
+// callStructuredWithNumber is callStructured for metadata extraction: numbers
+// decode as json.Number so large integer values are not rounded through float64.
+func (c *ExtractorComponent) callStructuredWithNumber(ctx context.Context, db *gorm.DB, in extractorInputs, systemPrompt, chunkText string) (map[string]any, error) {
+	return c.callStructuredParsed(ctx, db, in, systemPrompt, chunkText, true)
+}
+
+func (c *ExtractorComponent) callStructuredParsed(ctx context.Context, db *gorm.DB, in extractorInputs, systemPrompt, chunkText string, preserveNumbers bool) (map[string]any, error) {
 	resp, err := c.callRaw(ctx, db, in, systemPrompt, chunkText)
 	if err != nil {
 		return nil, err
@@ -1756,7 +1766,13 @@ func (c *ExtractorComponent) callStructured(ctx context.Context, db *gorm.DB, in
 	// metadata extraction that would have kept. No **ERROR** check here
 	// — gen_metadata has none either
 	s = common.StripThinkTrailing(s)
-	parsed, ok := tryParseJSONObject(s)
+	var parsed map[string]any
+	var ok bool
+	if preserveNumbers {
+		parsed, ok = tryParseJSONObjectWithNumber(s)
+	} else {
+		parsed, ok = tryParseJSONObject(s)
+	}
 	if !ok {
 		return nil, nil
 	}
@@ -2132,6 +2148,16 @@ func buildExtractorMessages(systemPrompt, chunkText string) []eschema.Message {
 // s is not a JSON object. Trims common Markdown code fences
 // (```json ... ```) before parsing.
 func tryParseJSONObject(s string) (map[string]any, bool) {
+	return tryParseJSONObjectWithOptions(s, false)
+}
+
+// tryParseJSONObjectWithNumber parses a JSON object while keeping numbers as
+// json.Number, used by metadata extraction so large integers stay exact.
+func tryParseJSONObjectWithNumber(s string) (map[string]any, bool) {
+	return tryParseJSONObjectWithOptions(s, true)
+}
+
+func tryParseJSONObjectWithOptions(s string, preserveNumbers bool) (map[string]any, bool) {
 	trimmed := strings.TrimSpace(s)
 	// Strip a surrounding Markdown code fence. Models commonly wrap JSON in
 	// ```json ... ``` (language tag on the opening line) but some emit the tag
@@ -2163,7 +2189,13 @@ func tryParseJSONObject(s string) (map[string]any, bool) {
 		trimmed = strings.TrimSpace(trimmed)
 	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+	var err error
+	if preserveNumbers {
+		err = common.UnmarshalJSONWithNumber([]byte(trimmed), &out)
+	} else {
+		err = json.Unmarshal([]byte(trimmed), &out)
+	}
+	if err != nil {
 		return nil, false
 	}
 	if out == nil {

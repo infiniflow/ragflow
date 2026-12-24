@@ -24,6 +24,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 func (e *Engine) queryRows(ctx context.Context, query string, args ...interface{}) ([]map[string]interface{}, error) {
@@ -108,7 +110,13 @@ func decodeLogicalRow(row map[string]interface{}, kind string, extra *chunkExtra
 		if (kind == "chunk" && arrayColumns[storedColumn]) || jsonColumns[storedColumn] || vectorColumnPattern.MatchString(storedColumn) {
 			if text, ok := value.(string); ok {
 				var decoded interface{}
-				if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+				var err error
+				if storedColumn == "meta_fields" || kind == "metadata" {
+					err = common.UnmarshalJSONWithNumber([]byte(text), &decoded)
+				} else {
+					err = json.Unmarshal([]byte(text), &decoded)
+				}
+				if err == nil {
 					value = decoded
 				}
 			}

@@ -169,7 +169,13 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	case jsonTextColumns[column] || strings.HasSuffix(column, "_feas"):
 		if isText && strings.HasPrefix(strings.TrimSpace(text), "{") {
 			var decoded interface{}
-			if err := json.Unmarshal([]byte(text), &decoded); err == nil {
+			var err error
+			if column == "meta_fields" || kind == "metadata" {
+				err = common.UnmarshalJSONWithNumber([]byte(text), &decoded)
+			} else {
+				err = json.Unmarshal([]byte(text), &decoded)
+			}
+			if err == nil {
 				return decoded
 			}
 		}

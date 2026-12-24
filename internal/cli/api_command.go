@@ -539,7 +539,7 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 		switch v := val.(type) {
 		case string:
 			var decoded map[string]interface{}
-			if err := json.Unmarshal([]byte(v), &decoded); err != nil {
+			if err := common.UnmarshalJSONWithNumber([]byte(v), &decoded); err != nil {
 				return nil, fmt.Errorf("invalid metadata_condition JSON: %w", err)
 			}
 			payload["metadata_condition"] = decoded
@@ -3527,7 +3527,7 @@ func buildOpenaiChatRequestBody(cmd *Command) (map[string]interface{}, error) {
 
 	var extraBody map[string]interface{}
 	if v, ok := cmd.Params["extra_body"].(string); ok && v != "" {
-		if err := json.Unmarshal([]byte(v), &extraBody); err != nil {
+		if err := common.UnmarshalJSONWithNumber([]byte(v), &extraBody); err != nil {
 			return nil, fmt.Errorf("OPENAI_CHAT extra_body: invalid JSON: %w", err)
 		}
 	}

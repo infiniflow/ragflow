@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 )
@@ -217,7 +218,7 @@ func (e *Engine) scrollClose(ctx context.Context, scrollID string) {
 
 func decodeScrollPage(body io.Reader) (scrollPage, error) {
 	var resp scrollResponse
-	if err := json.NewDecoder(body).Decode(&resp); err != nil {
+	if err := common.DecodeJSONWithNumber(body, &resp); err != nil {
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll decode: %w", err)
 	}
 	page := scrollPage{scrollID: resp.ScrollID, rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}

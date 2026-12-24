@@ -433,7 +433,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 	}
 
 	var getResult map[string]interface{}
-	if err := json.NewDecoder(getRes.Body).Decode(&getResult); err != nil {
+	if err := common.DecodeJSONWithNumber(getRes.Body, &getResult); err != nil {
 		return fmt.Errorf("failed to parse get response: %w", err)
 	}
 
@@ -463,7 +463,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 		case map[string]interface{}:
 			currentMetaFields = v
 		case string:
-			if unmarshalErr := json.Unmarshal([]byte(v), &currentMetaFields); unmarshalErr != nil {
+			if unmarshalErr := common.UnmarshalJSONWithNumber([]byte(v), &currentMetaFields); unmarshalErr != nil {
 				common.Warn("Failed to parse meta_fields JSON", zap.String("docID", docID), zap.Error(unmarshalErr))
 				currentMetaFields = make(map[string]interface{})
 			}
@@ -666,7 +666,7 @@ func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRe
 	}
 
 	var esResp SearchResponse
-	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err := common.DecodeJSONWithNumber(res.Body, &esResp); err != nil {
 		common.Warn("Elasticsearch SearchMetadata failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
