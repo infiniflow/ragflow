@@ -351,3 +351,52 @@ func TestDataOperations_Registered(t *testing.T) {
 		t.Errorf("Name()=%q, want DataOperations", c.Name())
 	}
 }
+
+func TestDataOperations_EmptyTemplateValue(t *testing.T) {
+	state := canvas.NewCanvasState("run", "task")
+	state.SetVar("begin_0", "note", "")
+	state.SetVar("begin_0", "items", []any{map[string]any{"note": ""}})
+	ctx := canvas.WithState(t.Context(), state)
+
+	for _, ref := range []string{"{begin_0@note}", "{{begin_0@note}}"} {
+		t.Run("filter/"+ref, func(t *testing.T) {
+			c, err := NewDataOperationsComponent(map[string]any{
+				"query":         []string{"begin_0@items"},
+				"operations":    "filter_values",
+				"filter_values": []map[string]any{{"key": "note", "operator": "=", "value": ref}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.Invoke(ctx, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(out["result"], []any{map[string]any{"note": ""}}) {
+				t.Errorf("expected to keep the row with an empty note, got %#v", out["result"])
+			}
+		})
+		t.Run("update/"+ref, func(t *testing.T) {
+			c, err := NewDataOperationsComponent(map[string]any{
+				"query":      []string{"begin_0@items"},
+				"operations": "append_or_update",
+				"updates": []map[string]any{
+					{"key": "copy", "value": ref},
+					{"key": "missing", "value": "{{begin_0@missing}}"},
+					{"key": "count", "value": 5},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := c.Invoke(ctx, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []any{map[string]any{"note": "", "copy": "", "missing": "{{begin_0@missing}}", "count": 5}}
+			if !reflect.DeepEqual(out["result"], want) {
+				t.Errorf("got %#v, want %#v", out["result"], want)
+			}
+		})
+	}
+}
