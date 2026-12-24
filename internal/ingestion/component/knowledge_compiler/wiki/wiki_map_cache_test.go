@@ -19,6 +19,7 @@ package wiki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -301,6 +302,71 @@ func (c *countingWikiMapChat) callCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls
+}
+
+func TestRunVersionedMapPersistsCompletedBatchBeforeFailure(t *testing.T) {
+	store := &memoryWikiMapVersionStore{payloads: map[string][]byte{}}
+	chat := &countingWikiMapChat{}
+	text := strings.Repeat("fact ", 800)
+	inputs := common.Inputs{Chunks: []common.Chunk{
+		{ID: "c1", Text: text},
+		{ID: "c2", Text: text + "2"},
+	}}
+	newPipeline := func(submit common.BatchSubmitter) *wikiPipeline {
+		return &wikiPipeline{
+			ctx: t.Context(),
+			deps: common.Deps{
+				Chat:            chat,
+				Tokenizer:       refineByteTokenizer{},
+				BatchSubmitter:  submit,
+				WikiMapVersions: store,
+			},
+			param:     common.Param{TemplateID: "tpl-1", Language: "English", TemplateConfig: map[string]any{"mode": "entity"}},
+			inputs:    inputs,
+			docID:     "doc-1",
+			tenantID:  "tenant-1",
+			datasetID: "kb-1",
+			llmID:     "llm-1",
+		}
+	}
+	failing := func(_ context.Context, jobs []func() error) error {
+		if len(jobs) != 2 {
+			return fmt.Errorf("jobs = %d, want 2 MAP batches", len(jobs))
+		}
+		if err := jobs[0](); err != nil {
+			return err
+		}
+		return errors.New("API request failed with status 429")
+	}
+	first := newPipeline(failing)
+	if err := first.runMap(); err == nil {
+		t.Fatal("runMap() succeeded despite failed second batch")
+	}
+	if got := len(store.payloads); got != 1 {
+		t.Fatalf("stored MAP versions after partial failure = %d, want 1", got)
+	}
+	if got := chat.callCount(); got != 1 {
+		t.Fatalf("first run chat calls = %d, want 1", got)
+	}
+
+	serial := func(_ context.Context, jobs []func() error) error {
+		for _, job := range jobs {
+			if err := job(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	second := newPipeline(serial)
+	if err := second.runMap(); err != nil {
+		t.Fatalf("retry runMap() error = %v", err)
+	}
+	if got := chat.callCount(); got != 2 {
+		t.Fatalf("retry chat calls = %d, want 2 total (only missing chunk re-requested)", got)
+	}
+	if got := len(store.payloads); got != 2 {
+		t.Fatalf("stored MAP versions after retry = %d, want 2", got)
+	}
 }
 
 func TestRunVersionedMapReusesHistoricalChunkVersion(t *testing.T) {

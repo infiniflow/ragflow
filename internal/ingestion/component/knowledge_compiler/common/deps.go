@@ -26,6 +26,7 @@ import (
 
 	"gorm.io/gorm"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/progress"
 )
 
@@ -205,6 +206,14 @@ type WikiMapVersionStore interface {
 	PutWikiMapVersions(ctx context.Context, versions []WikiMapVersion) error
 }
 
+// WikiRefineCacheStore persists completed per-page REFINE results so a failed
+// or cancelled document compile can resume from the pages that already
+// finished instead of re-issuing every writer request.
+type WikiRefineCacheStore interface {
+	GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error)
+	PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error
+}
+
 // WikiMapActiveState is the mutable pointer to the chunk/hash MAP versions and
 // page plan used by the latest successful document Wiki compile. Payload is
 // owned by the wiki variant so the storage layer remains schema-independent.
@@ -241,8 +250,9 @@ type MapCheckpointStore interface {
 // silently serializes work.
 type BatchSubmitter func(ctx context.Context, jobs []func() error) error
 
-// RunBatches executes jobs with the configured submitter, or with a local
-// fail-fast concurrent runner when none is injected.
+// RunBatches executes jobs with the configured submitter, or with a bounded
+// local concurrent runner when none is injected. Permanent errors cancel
+// queued work; transient provider errors let sibling jobs finish.
 func RunBatches(ctx context.Context, submit BatchSubmitter, jobs []func() error) error {
 	if len(jobs) == 0 {
 		return nil
@@ -275,7 +285,9 @@ func runLocalBatches(ctx context.Context, jobs []func() error) error {
 			firstErr = err
 		}
 		mu.Unlock()
-		cancel()
+		if !appcommon.IsTransientError(err) {
+			cancel()
+		}
 	}
 	for i := 0; i < workers; i++ {
 		wg.Add(1)

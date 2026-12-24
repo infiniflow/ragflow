@@ -89,6 +89,7 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
@@ -136,6 +137,7 @@ type ParserComponent struct {
 	setups                  map[string]schema.ParserSetup
 	enableVisionEnhancement bool
 	vision                  visionSettings
+	cache                   chunkcache.Store
 }
 
 // visionSettings carries the global vision-enhancement choices. They sit at the
@@ -512,6 +514,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if lang := globals.GlobalOrInput(ctx, inputs, "lang", ""); lang != "" {
 		inputs["lang"] = lang
 	}
+	lang, _ := getString(inputs, "lang")
 
 	// 2. Resolve the file family from the inputs. When the family
 	//    is known, dispatchParse returns a typed parser payload.
@@ -529,6 +532,23 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		warning := fmt.Sprintf("file %q: requested format %s does not match detected format %s; continuing with the %s parser", filename, requestedType, fileTypeExt, fileTypeExt)
 		common.Warn(warning)
 		reportParserWarnings(ctx, []string{warning})
+	}
+	cacheStore := c.parserCacheStore()
+	cacheKey := ""
+	if cacheStore != nil && ctx.Err() == nil && (selectionErr == nil || fileTypeExt == utility.FileTypeOTHER) {
+		cacheKey = parserCacheKey(ctx, binary, filename, requestedType, fileTypeExt, inputs, c, lang, docID)
+		if cacheKey != "" {
+			if raw, hit := chunkcache.Get(ctx, cacheStore, cacheKey); hit {
+				bucket, _ := getString(inputs, "bucket")
+				path, _ := getString(inputs, "path")
+				if cachedOut, warnings, ok := decodeParserCachePayload([]byte(raw), filename, lang, docID, bucket, path); ok {
+					chunkcache.Record(ctx, cacheStore, cacheKey)
+					reportParserWarnings(ctx, warnings)
+					globals.PublishGlobals(ctx, cachedOut)
+					return cachedOut, nil
+				}
+			}
+		}
 	}
 	parsePagesOn := pdfPageProgressSupported(fileTypeExt, setups)
 	headerEnhanceOn := spreadsheetHeaderEnhancementEnabled(fileTypeExt, setups)
@@ -653,7 +673,6 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		wrapped := fmt.Errorf("parser: %w", err)
 		return nil, wrapped
 	}
-	lang, _ := getString(inputs, "lang")
 	out = buildParserOutputs(ctx, dispatched, filename, binary, lang)
 	out["file_type"] = string(fileTypeExt)
 	// Forward the storage references so a downstream chunker can
@@ -680,6 +699,13 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// callbacks) is owned by the canvas framework (realComponentBody),
 	// not by this component, so we return the work result directly.
 	parseSucceeded = true
+	if cacheStore != nil && cacheKey != "" {
+		if payload, err := encodeParserCachePayload(out, dispatched.Warnings); err == nil {
+			chunkcache.Set(ctx, cacheStore, cacheKey, string(payload))
+		} else {
+			common.Warn("parser: encode cache payload failed", zap.Error(err))
+		}
+	}
 	return out, nil
 }
 

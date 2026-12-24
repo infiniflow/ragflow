@@ -146,6 +146,34 @@ func (e *wikiMapStoreEngine) InsertChunks(_ context.Context, chunks []map[string
 	return nil, nil
 }
 
+func TestWikiMapVersionStorePersistsRefineResult(t *testing.T) {
+	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{}}
+	store := NewWikiMapVersionStoreWithVectorSizeResolver(nil, engine, nil)
+	cache, ok := store.(kccommon.WikiRefineCacheStore)
+	if !ok {
+		t.Fatal("wiki map store does not implement WikiRefineCacheStore")
+	}
+	if err := cache.PutWikiRefineResult(t.Context(), "tenant-1", "kb-1", "doc-1", "refine-key", []byte(`{"Content":"# Alpha"}`)); err != nil {
+		t.Fatalf("PutWikiRefineResult: %v", err)
+	}
+	payload, hit, err := cache.GetWikiRefineResult(t.Context(), "tenant-1", "kb-1", "refine-key")
+	if err != nil || !hit {
+		t.Fatalf("GetWikiRefineResult = hit=%v err=%v", hit, err)
+	}
+	if string(payload) != `{"Content":"# Alpha"}` {
+		t.Fatalf("payload = %q", payload)
+	}
+	if len(engine.inserted) != 1 || engine.inserted[0]["type_kwd"] != wikiRefineResultCompileKWD {
+		t.Fatalf("inserted rows = %#v", engine.inserted)
+	}
+	if err := cache.PutWikiRefineResult(t.Context(), "tenant-1", "kb-1", "doc-1", "refine-key", []byte(`{"Content":"changed"}`)); err != nil {
+		t.Fatalf("duplicate PutWikiRefineResult: %v", err)
+	}
+	if len(engine.inserted) != 1 {
+		t.Fatalf("immutable duplicate inserted; rows = %d, want 1", len(engine.inserted))
+	}
+}
+
 func TestWikiMapVersionStoreUsesNonSearchableDocStoreRows(t *testing.T) {
 	engine := &wikiMapStoreEngine{rows: map[string]map[string]interface{}{}}
 	store := NewWikiMapVersionStoreWithVectorSizeResolver(nil, engine, nil)

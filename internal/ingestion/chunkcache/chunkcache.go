@@ -16,7 +16,7 @@
 
 // Package chunkcache owns the per-chunk result cache shared by the ingestion
 // components that call an expensive external model (Extractor → chat LLM,
-// Tokenizer → embedding model).
+// Tokenizer → embedding model) and by Parser for normalized parser output.
 //
 // Why it exists: the pipeline checkpoints only after the Parser, so a resumed
 // task re-executes every stage after it. That is affordable only if the
@@ -156,6 +156,15 @@ func Set(ctx context.Context, s Store, key, value string) {
 		return
 	}
 	if !s.Set(ctx, key, value, TTL) {
+		return
+	}
+	Record(ctx, s, key)
+}
+
+// Record adds an already-cached key to the current task manifest so a cache hit
+// during a retry is purged when the successful task finishes.
+func Record(ctx context.Context, s Store, key string) {
+	if s == nil || key == "" {
 		return
 	}
 	taskID := globals.TaskID(ctx)

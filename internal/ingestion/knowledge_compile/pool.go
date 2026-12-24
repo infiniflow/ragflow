@@ -85,7 +85,8 @@ func SetCompilerConcurrency(n int) {
 
 // runCompilerJobs submits every job to the global pool and waits for all to
 // finish, returning the first non-nil error (if any). ctx cancellation aborts
-// outstanding jobs.
+// outstanding jobs; a transient job error does not cancel queued siblings so
+// completed work can be persisted and retried.
 //
 // No per-job goroutines are spun up: Submit is non-blocking until the pool's
 // input buffer fills (vCPU*4 deep), so we first collect one future per job and
@@ -104,7 +105,10 @@ func runCompilerJobs(ctx context.Context, jobs []CompilerJob) error {
 		job := j
 		wrapped := func() error {
 			err := job()
-			if err != nil {
+			// A transient provider failure (rate limit, timeout, 5xx) should not
+			// cancel sibling jobs: each job persists its own completed work and
+			// other batches can still succeed. Permanent errors still fail fast.
+			if err != nil && !common.IsTransientError(err) {
 				cancel()
 			}
 			return err

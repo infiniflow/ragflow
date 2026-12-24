@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -32,9 +33,10 @@ import (
 )
 
 const (
-	wikiMapExtractCompileKWD = "wiki_map_extract"
-	wikiMapActiveCompileKWD  = "wiki_map_active"
-	wikiMapStoreBatchSize    = 500
+	wikiMapExtractCompileKWD   = "wiki_map_extract"
+	wikiMapActiveCompileKWD    = "wiki_map_active"
+	wikiRefineResultCompileKWD = "wiki_refine_result"
+	wikiMapStoreBatchSize      = 500
 )
 
 type wikiMapVersionStore struct {
@@ -44,6 +46,7 @@ type wikiMapVersionStore struct {
 	// resolveLanguage returns the dataset language a missing Infinity chunk
 	// table is created with; nil reads it from the dataset row via db.
 	resolveLanguage func(ctx context.Context, datasetID string) (string, error)
+	writeMu         sync.Mutex
 }
 
 func (s *wikiMapVersionStore) GetWikiMapActiveState(ctx context.Context, tenantID, datasetID, key string) ([]byte, error) {
@@ -78,6 +81,8 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	if state.Key == "" || state.TenantID == "" || state.DatasetID == "" || state.DocumentID == "" {
 		return fmt.Errorf("save Wiki MAP active state: key and scope are required")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if err := s.ensureInfinityChunkStore(ctx, state.TenantID, state.DatasetID); err != nil {
 		return err
 	}
@@ -94,6 +99,77 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	}
 	_, err := s.engine.InsertChunks(ctx, []map[string]interface{}{row}, fmt.Sprintf("ragflow_%s", state.TenantID), state.DatasetID, "")
 	return err
+}
+
+func (s *wikiMapVersionStore) GetWikiRefineResult(ctx context.Context, tenantID, datasetID, key string) ([]byte, bool, error) {
+	if s == nil || s.engine == nil {
+		return nil, false, fmt.Errorf("wiki REFINE cache DocStore is not initialized")
+	}
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" || strings.TrimSpace(key) == "" {
+		return nil, false, nil
+	}
+	result, err := s.engine.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenantID)},
+		KbIDs:        []string{datasetID},
+		Limit:        1,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd", "content_with_weight"},
+		Filter: map[string]interface{}{
+			"id":            []string{key},
+			"type_kwd":      wikiRefineResultCompileKWD,
+			"available_int": 0,
+		},
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if result == nil || len(result.Chunks) == 0 {
+		return nil, false, nil
+	}
+	row := result.Chunks[0]
+	if types.CompilationRowType(row) != wikiRefineResultCompileKWD {
+		return nil, false, nil
+	}
+	payload := mapStoreString(row["content_with_weight"])
+	if payload == "" {
+		return nil, false, nil
+	}
+	return []byte(payload), true, nil
+}
+
+func (s *wikiMapVersionStore) PutWikiRefineResult(ctx context.Context, tenantID, datasetID, documentID, key string, payload []byte) error {
+	if s == nil || s.engine == nil {
+		return fmt.Errorf("wiki REFINE cache DocStore is not initialized")
+	}
+	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" ||
+		strings.TrimSpace(documentID) == "" || strings.TrimSpace(key) == "" || len(payload) == 0 {
+		return fmt.Errorf("save Wiki REFINE result: scope, key, and payload are required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, exists, err := s.GetWikiRefineResult(ctx, tenantID, datasetID, key); err != nil {
+		return err
+	} else if exists {
+		return nil
+	}
+	if err := s.ensureInfinityChunkStore(ctx, tenantID, datasetID); err != nil {
+		return err
+	}
+	row := map[string]interface{}{
+		"id":                  key,
+		"doc_id":              "wiki_refine_cache:" + documentID,
+		"kb_id":               datasetID,
+		"compile_kwd":         "wiki",
+		"type_kwd":            wikiRefineResultCompileKWD,
+		"scope_kwd":           "doc",
+		"source_doc_ids":      []string{documentID},
+		"content_with_weight": string(payload),
+		"available_int":       0,
+	}
+	_, err := s.engine.InsertChunks(ctx, []map[string]interface{}{row}, fmt.Sprintf("ragflow_%s", tenantID), datasetID, "")
+	if err != nil {
+		return fmt.Errorf("save Wiki REFINE result: %w", err)
+	}
+	return nil
 }
 
 // NewWikiMapVersionStoreWithVectorSizeResolver creates a Wiki MAP store that
@@ -221,6 +297,8 @@ func (s *wikiMapVersionStore) PutWikiMapVersions(ctx context.Context, versions [
 	if s == nil || s.engine == nil {
 		return fmt.Errorf("wiki MAP version DocStore is not initialized")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	byScope := make(map[string][]kccommon.WikiMapVersion)
 	for _, version := range versions {
 		if version.Key == "" || version.DatasetID == "" || version.TenantID == "" {

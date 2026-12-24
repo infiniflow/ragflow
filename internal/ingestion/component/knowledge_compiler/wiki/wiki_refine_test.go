@@ -178,6 +178,76 @@ func TestShouldReportRefineProgress(t *testing.T) {
 	}
 }
 
+type memoryRefineCacheStore struct {
+	mu      sync.Mutex
+	results map[string][]byte
+}
+
+func (s *memoryRefineCacheStore) GetWikiMapVersions(context.Context, string, string, []string) (map[string][]byte, error) {
+	return map[string][]byte{}, nil
+}
+
+func (s *memoryRefineCacheStore) PutWikiMapVersions(context.Context, []common.WikiMapVersion) error {
+	return nil
+}
+
+func (s *memoryRefineCacheStore) GetWikiRefineResult(_ context.Context, _, _, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	payload, ok := s.results[key]
+	if !ok {
+		return nil, false, nil
+	}
+	return append([]byte(nil), payload...), true, nil
+}
+
+func (s *memoryRefineCacheStore) PutWikiRefineResult(_ context.Context, _, _, _, key string, payload []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.results == nil {
+		s.results = map[string][]byte{}
+	}
+	if _, exists := s.results[key]; !exists {
+		s.results[key] = append([]byte(nil), payload...)
+	}
+	return nil
+}
+
+func TestRunRefinePageReusesCachedPageResult(t *testing.T) {
+	store := &memoryRefineCacheStore{results: map[string][]byte{}}
+	calls := 0
+	p := refinePipeline()
+	p.deps.WikiMapVersions = store
+	p.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
+		calls++
+		return &common.ChatResponse{Content: "# Alpha\n\nAlpha exists.\n"}, nil
+	})
+	first, err := refineTestPage(p)
+	if err != nil {
+		t.Fatalf("first refine: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("first refine calls = %d, want 1", calls)
+	}
+	if len(store.results) != 1 {
+		t.Fatalf("cached refine results = %d, want 1", len(store.results))
+	}
+
+	secondP := refinePipeline()
+	secondP.deps.WikiMapVersions = store
+	secondP.deps.Chat = chatFunc(func(_ context.Context, _ common.ChatRequest) (*common.ChatResponse, error) {
+		t.Fatal("cache hit must not call the writer LLM again")
+		return nil, nil
+	})
+	second, err := refineTestPage(secondP)
+	if err != nil {
+		t.Fatalf("second refine: %v", err)
+	}
+	if second.Content != first.Content || second.ContentRaw != first.ContentRaw || !reflect.DeepEqual(second.SourceChunkIDs, first.SourceChunkIDs) {
+		t.Fatalf("cached page mismatch: first=%#v second=%#v", first, second)
+	}
+}
+
 // Counting bytes makes the budget tests deterministic.
 type refineByteTokenizer struct{}
 

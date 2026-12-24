@@ -1014,21 +1014,34 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			// external-LLM hiccup must not abort the whole knowledge compile — the reply
 			// is never cached, so each attempt issues a fresh request. Permanent
 			// configuration/model errors (auth, unknown model) are not retried.
+			rateKey := chatRateLimitKey(c.tenantID, llmID, chatModel.ModelID)
 			failureReporter := kc.RetryFailureReporter{}
 			attempt := 0
+			callCtx := ctx
+			if !req.DisableRetry {
+				budgetCtx, cancel := context.WithTimeout(ctx, kcChatTotalTimeout)
+				defer cancel()
+				callCtx = budgetCtx
+			}
 			call := func() error {
 				attempt++
+				release, acquireErr := kcChatLimiter.acquire(callCtx, rateKey)
+				if acquireErr != nil {
+					return acquireErr
+				}
+				defer release()
 				// Bound each attempt so a stalled LLM provider eventually releases its
 				// compile sub-batch. Knowledge compilation prompts can be large and some
 				// providers legitimately need several minutes to return a response.
-				attemptCtx, cancel := context.WithTimeout(ctx, kcChatAttemptTimeout)
+				attemptCtx, cancel := context.WithTimeout(callCtx, kcChatAttemptTimeout)
 				defer cancel()
 				r, err := func() (*models.ChatResponse, error) {
-					finishIO := runtime.TrackIO(ctx, "Compiler", "LLM call", "")
+					finishIO := runtime.TrackIO(callCtx, "Compiler", "LLM call", "")
 					defer finishIO()
 					return chatModel.ChatWithMessages(attemptCtx, msgs, config, nil)
 				}()
 				if err != nil {
+					kcChatLimiter.penalize(rateKey, err)
 					if !req.DisableRetry {
 						final := !appcommon.IsTransientError(err) || attempt > kcChatRetryMax
 						delay := kcChatRetryDelay
@@ -1036,7 +1049,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 							delay = 0
 						}
 						if message, ok := failureReporter.FailureMessage(attempt, kcChatRetryMax+1, delay, err, final); ok {
-							runtime.ReportProgressMessage(ctx, "Compiler", message)
+							runtime.ReportProgressMessage(callCtx, "Compiler", message)
 						}
 					}
 					return err
@@ -1044,7 +1057,7 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 				resp = r
 				if !req.DisableRetry {
 					if message, ok := failureReporter.RecoveryMessage(attempt); ok {
-						runtime.ReportProgressMessage(ctx, "Compiler", message)
+						runtime.ReportProgressMessage(callCtx, "Compiler", message)
 					}
 				}
 				return nil
@@ -1052,11 +1065,9 @@ func (c *kcChatInvoker) Chat(ctx context.Context, req kc.ChatRequest) (*kc.ChatR
 			if req.DisableRetry {
 				return call()
 			}
-			budgetCtx, cancel := context.WithTimeout(ctx, kcChatTotalTimeout)
-			defer cancel()
-			return appcommon.RetryWithBackoff(budgetCtx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
+			return appcommon.RetryWithBackoff(callCtx, kcChatRetryMax, kcChatRetryDelay, call, appcommon.IsTransientError)
 		}, func(m *models.ChatModel) string { return m.ModelID },
-		service.AuxChatFailoverCanRetry)
+		kcChatFailoverCanRetry)
 	if err != nil {
 		return nil, err
 	}
@@ -1106,7 +1117,17 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 // retried. Each attempt may run up to kcChatAttemptTimeout, and all attempts
 // share kcChatTotalTimeout so one stalled call cannot hold a compile worker for
 // hours. Overridable via KC_CHAT_RETRY_MAX.
-var kcChatRetryMax = envPositiveInt("KC_CHAT_RETRY_MAX", 2)
+var kcChatRetryMax = envPositiveInt("KC_CHAT_RETRY_MAX", 4)
+
+// kcChatFailoverCanRetry keeps rate-limit/overload errors on the current model
+// member so the shared cooldown can absorb them; retiring a healthy member from
+// a gp- group over a transient 429 only shrinks the available capacity.
+func kcChatFailoverCanRetry(err error) bool {
+	if appcommon.IsRateLimitError(err) {
+		return false
+	}
+	return service.AuxChatFailoverCanRetry(err)
+}
 
 // kcChatAttemptTimeout bounds a single Chat call per retry attempt.
 // Overridable via KC_CHAT_ATTEMPT_TIMEOUT (Go duration syntax).
@@ -1114,7 +1135,7 @@ var kcChatAttemptTimeout = envDuration("KC_CHAT_ATTEMPT_TIMEOUT", 5*time.Minute)
 
 // kcChatTotalTimeout bounds the wall-clock time spent across every retry
 // attempt of one non-JSON Chat call. Overridable via KC_CHAT_TOTAL_TIMEOUT.
-var kcChatTotalTimeout = envDuration("KC_CHAT_TOTAL_TIMEOUT", 15*time.Minute)
+var kcChatTotalTimeout = envDuration("KC_CHAT_TOTAL_TIMEOUT", 20*time.Minute)
 
 // kcChatRetryDelay is the initial exponential-backoff delay between retries.
 const kcChatRetryDelay = 2 * time.Second

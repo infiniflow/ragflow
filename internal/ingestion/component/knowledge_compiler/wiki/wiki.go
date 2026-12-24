@@ -16,11 +16,8 @@
 
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
-// wiki-style page (and supporting section products). MAP results may be reused
-// from the immutable per-chunk version store; later stages remain in memory.
-// The stage semantics are aligned with the design, but the Go
-// port keeps all intermediate artifacts in memory instead of persisting them to
-// ES between stages.
+// wiki-style page (and supporting section products). MAP results and completed
+// REFINE pages may be reused from immutable caches; PLAN state remains in memory.
 package wiki
 
 import (
@@ -33,6 +30,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"ragflow/internal/agent/runtime"
 	appcommon "ragflow/internal/common"
@@ -945,6 +943,65 @@ func shouldReportRefineProgress(completed, total int) bool {
 	return completed > 0 && total > 0 && (completed%wikiRefineProgressStep == 0 || completed == total)
 }
 
+const wikiRefineCacheSchemaVersion = "wiki-refine-result-v1"
+
+// wikiRefineCacheKey identifies one completed page result by every input that
+// can change its markdown: the plan entry, source/evidence, link targets,
+// template prompt, and model settings. Any change misses the cache.
+func (p *wikiPipeline) wikiRefineCacheKey(
+	planItem wikiPlanPage,
+	allPages []wikiPlanPage,
+	pageTitles map[string]string,
+	slugToPageType map[string]string,
+	fields map[string]string,
+	sourceContext string,
+	sourceChunkIDs, contextChunkIDs []string,
+) string {
+	payload, err := json.Marshal(struct {
+		Version        string              `json:"version"`
+		TenantID       string              `json:"tenant_id"`
+		DatasetID      string              `json:"dataset_id"`
+		DocID          string              `json:"doc_id"`
+		TemplateID     string              `json:"template_id"`
+		LLMID          string              `json:"llm_id"`
+		Language       string              `json:"language"`
+		ChatSettings   common.ChatSettings `json:"chat_settings"`
+		ModelContext   int                 `json:"model_context"`
+		ModelMaxOutput int                 `json:"model_max_output"`
+		PlanItem       wikiPlanPage        `json:"plan_item"`
+		AllPages       []wikiPlanPage      `json:"all_pages"`
+		PageTitles     map[string]string   `json:"page_titles"`
+		SlugToPageType map[string]string   `json:"slug_to_page_type"`
+		Fields         map[string]string   `json:"fields"`
+		SourceContext  string              `json:"source_context"`
+		SourceChunks   []string            `json:"source_chunks"`
+		ContextChunks  []string            `json:"context_chunks"`
+	}{
+		Version:        wikiRefineCacheSchemaVersion,
+		TenantID:       p.tenantID,
+		DatasetID:      p.datasetID,
+		DocID:          p.docID,
+		TemplateID:     p.param.TemplateID,
+		LLMID:          p.llmID,
+		Language:       p.param.Language,
+		ChatSettings:   p.param.ChatSettings,
+		ModelContext:   p.deps.ModelContextLen,
+		ModelMaxOutput: p.deps.ModelMaxOutput,
+		PlanItem:       planItem,
+		AllPages:       allPages,
+		PageTitles:     pageTitles,
+		SlugToPageType: slugToPageType,
+		Fields:         fields,
+		SourceContext:  sourceContext,
+		SourceChunks:   sourceChunkIDs,
+		ContextChunks:  contextChunkIDs,
+	})
+	if err != nil {
+		return ""
+	}
+	return appcommon.SHA256Hex(string(payload))
+}
+
 // runRefinePage generates one page result, refining a draft over source batches
 // when the complete prompt would exceed the model's input budget.
 func (p *wikiPipeline) runRefinePage(
@@ -974,6 +1031,24 @@ func (p *wikiPipeline) runRefinePage(
 		"related_kb_pages": formatWikiRelatedKB(planItem.RelatedKB, pageTitles),
 		"evidence_count":   fmt.Sprintf("%d", len(evidence)),
 		"evidence_blocks":  formatWikiEvidenceBlocks(evidence),
+	}
+	var refineCache common.WikiRefineCacheStore
+	if store, ok := p.deps.WikiMapVersions.(common.WikiRefineCacheStore); ok {
+		refineCache = store
+	}
+	cacheKey := p.wikiRefineCacheKey(planItem, allPages, pageTitles, slugToPageType, fields, sourceContext, sourceChunkIDs, contextChunkIDs)
+	if refineCache != nil && cacheKey != "" {
+		if payload, hit, err := refineCache.GetWikiRefineResult(p.ctx, p.tenantID, p.datasetID, cacheKey); err != nil {
+			appcommon.Warn("wiki: load REFINE cache failed; recomputing page",
+				zap.String("slug", planItem.Slug), zap.Error(err))
+		} else if hit {
+			var cached wikiPageResult
+			if err := json.Unmarshal(payload, &cached); err == nil && cached.Slug != "" {
+				return cached, nil
+			}
+			appcommon.Warn("wiki: decode REFINE cache failed; recomputing page",
+				zap.String("slug", planItem.Slug))
+		}
 	}
 	request := func(source, draft string) common.ChatRequest {
 		fields["source_context"] = source
@@ -1075,7 +1150,7 @@ func (p *wikiPipeline) runRefinePage(
 	contentRendered, outlinks = appendWikiSeeAlso(contentRendered, outlinks, planItem.RelatedKB, p.datasetID, pageTitles, slugToPageType)
 	sourceDocIDs := collectWikiSourceDocIDs(p.inputs.Chunks, sourceChunkIDs, p.docID)
 	topic := common.FirstNonEmpty(planItem.Topic, planItem.Title, planItem.Slug)
-	return wikiPageResult{
+	result := wikiPageResult{
 		Slug:           planItem.Slug,
 		Title:          common.FirstNonEmpty(planItem.Title, planItem.Slug),
 		PageType:       common.FirstNonEmpty(planItem.PageType, "concept"),
@@ -1089,7 +1164,21 @@ func (p *wikiPipeline) runRefinePage(
 		SourceChunkIDs: sourceChunkIDs,
 		SourceDocIDs:   sourceDocIDs,
 		PlanGroup:      planItem.PlanGroup,
-	}, nil
+	}
+	if refineCache != nil && cacheKey != "" {
+		if payload, err := json.Marshal(result); err != nil {
+			appcommon.Warn("wiki: encode REFINE cache failed",
+				zap.String("slug", planItem.Slug), zap.Error(err))
+		} else {
+			saveCtx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), 15*time.Second)
+			defer cancel()
+			if err := refineCache.PutWikiRefineResult(saveCtx, p.tenantID, p.datasetID, p.docID, cacheKey, payload); err != nil {
+				appcommon.Warn("wiki: save REFINE cache failed; continuing",
+					zap.String("slug", planItem.Slug), zap.Error(err))
+			}
+		}
+	}
+	return result, nil
 }
 
 // maxPagesForBatch is the per-batch planner ceiling. It is the allocated quota
