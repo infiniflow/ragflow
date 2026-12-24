@@ -164,11 +164,9 @@ func TestAnswerMemoryUsesTheSameTemporalDateAsFactRecall(t *testing.T) {
 		{date: "invalid", want: []string{"2", "1"}},
 	} {
 		const question = "What happened last month?"
-		rows, code, err := svc.SearchFacts(ctx, "mem-owned", nil, map[string]interface{}{
-			"query": question, "arms": "temporal", "query_date": tc.date,
-		})
+		rows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Query: question, Overrides: MemoryRetrieveOverrides{Arms: new("temporal")}, QueryDate: tc.date})
 		if err != nil || code != 0 {
-			t.Fatalf("SearchFacts (%q) returned code %v, error %v", tc.date, code, err)
+			t.Fatalf("Retrieve (%q) returned code %v, error %v", tc.date, code, err)
 		}
 		answer, err := svc.AnswerMemory(ctx, "mem-owned", &AnswerMemoryRequest{
 			Question: question, Arms: "temporal", QueryDate: tc.date, LLMID: "answer-model",
@@ -680,7 +678,7 @@ func TestMemoryAnswerPromptDistinguishesRecallFromTaskExecution(t *testing.T) {
 	}
 }
 
-// TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID pins that SearchFacts
+// TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID pins that Retrieve
 // scores converted to common.PyFloat64 survive into MemoryAnswerReference and
 // non-empty session_id values render as explicit Session boundaries.
 func TestMemoryAnswerContextPreservesPyFloatScoresAndSessionID(t *testing.T) {

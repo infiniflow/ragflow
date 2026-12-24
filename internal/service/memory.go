@@ -1694,37 +1694,113 @@ func (s *MemoryService) searchMessage(ctx context.Context, filterDict, params ma
 	return s.queryMessage(ctx, memories, filterDict, params, explicitTypes)
 }
 
-// SearchFacts returns a ranked page and optionally shortens raw replies on the returned rows.
-func (s *MemoryService) SearchFacts(ctx context.Context, memoryID string, filterDict, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+// MemoryRetrieveRequest is shared by HTTP retrieval and Answer. Optional
+// numbers preserve explicit zeroes when projecting into the search engine.
+type MemoryRetrieveRequest struct {
+	Query                                         string
+	Limit, Offset                                 int
+	Types                                         []string
+	AgentID, SessionID, UserID                    string
+	AsOf, ValidAtFrom, ValidAtTo, QueryDate       string
+	FactTraceID                                   string
+	SimilarityThreshold, KeywordsSimilarityWeight *float64
+	RawAgentChars                                 *int
+	IncludeSourceSnippets                         bool
+	Overrides                                     MemoryRetrieveOverrides
+}
+
+type MemoryRetrieveOverrides struct {
+	Arms             *string
+	Boosts           *string
+	Fusion           *string
+	TopicQuota       *int
+	OverviewQuota    *int
+	EntityQuota      *int
+	RawQuota         *int
+	ObservationQuota *float64
+	EvidenceFloor    *float64
+	SupersededLast   *string
+}
+
+func (r MemoryRetrieveRequest) scope() map[string]any {
+	return map[string]any{"agent_id": strings.TrimSpace(r.AgentID), "session_id": strings.TrimSpace(r.SessionID), "user_id": strings.TrimSpace(r.UserID), "message_type": r.Types}
+}
+
+func (r MemoryRetrieveRequest) validityParams() map[string]any {
+	return map[string]any{"as_of": r.AsOf, "valid_at_from": r.ValidAtFrom, "valid_at_to": r.ValidAtTo}
+}
+
+func (r MemoryRetrieveRequest) searchParams() map[string]any {
+	p := r.validityParams()
+	p["query"], p["top_n"], p["offset"] = r.Query, r.Limit, r.Offset
+	p["fact_trace_id"], p["query_date"] = r.FactTraceID, r.QueryDate
+	p["include_source_snippets"] = r.IncludeSourceSnippets
+	p["fusion"] = "rrf"
+	if r.RawAgentChars != nil {
+		p["raw_agent_chars"] = *r.RawAgentChars
+	}
+	if r.SimilarityThreshold != nil {
+		p["similarity_threshold"] = *r.SimilarityThreshold
+	}
+	if r.KeywordsSimilarityWeight != nil {
+		p["keywords_similarity_weight"] = *r.KeywordsSimilarityWeight
+	}
+	o := r.Overrides
+	if o.Arms != nil {
+		p["arms"] = *o.Arms
+	}
+	if o.Boosts != nil {
+		p["boosts"] = *o.Boosts
+	}
+	if o.Fusion != nil {
+		p["fusion"] = *o.Fusion
+	}
+	if o.TopicQuota != nil {
+		p["topic_quota"] = *o.TopicQuota
+	}
+	if o.OverviewQuota != nil {
+		p["overview_quota"] = *o.OverviewQuota
+	}
+	if o.EntityQuota != nil {
+		p["entity_quota"] = *o.EntityQuota
+	}
+	if o.RawQuota != nil {
+		p["raw_quota"] = *o.RawQuota
+	}
+	if o.ObservationQuota != nil {
+		p["observation_quota"] = *o.ObservationQuota
+	}
+	if o.EvidenceFloor != nil {
+		p["evidence_floor"] = *o.EvidenceFloor
+	}
+	if o.SupersededLast != nil {
+		p["superseded_last"] = *o.SupersededLast
+	}
+	return p
+}
+
+// Retrieve returns a ranked page and optionally shortens raw replies.
+func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req MemoryRetrieveRequest) ([]map[string]interface{}, common.ErrorCode, error) {
+	params := req.searchParams()
 	if err := ValidateMemoryArms(params["arms"]); err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	requestedTypes, err := memoryMessageTypes(filterDict["message_type"])
+	requestedTypes, err := memoryMessageTypes(req.Types)
 	if err != nil {
 		return nil, common.CodeArgumentError, err
 	}
-	if err := ValidateMemoryQuotaOverrides(requestedTypes, params); err != nil {
+	if err := validateMemoryQuotaOverrides(requestedTypes, params); err != nil {
 		return nil, common.CodeArgumentError, err
 	}
 	explicitTypes := len(requestedTypes) > 0
-	scoped := make(map[string]interface{}, len(filterDict)+2)
-	for key, value := range filterDict {
-		scoped[key] = value
-	}
+	scoped := req.scope()
 	scoped["memory_id"] = []string{memoryID}
 	if explicitTypes {
 		scoped["message_type"] = requestedTypes
 	} else {
 		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
 	}
-	// Fact recall defaults to the four-arm fusion: a fact question is exactly the
-	// one where a single hybrid pass misses the entity or the period it names.
-	// "weighted_sum" stays available for an A/B of the two fusions.
-	searchParams := map[string]interface{}{"fusion": "rrf"}
-	for key, value := range params {
-		searchParams[key] = value
-	}
-	rows, code, err := s.searchMessage(ctx, scoped, searchParams, explicitTypes)
+	rows, code, err := s.searchMessage(ctx, scoped, params, explicitTypes)
 	// Raw rows carry the whole turn, which is not a page: a types filter that
 	// includes raw used to return entire conversations. A cap applies whenever
 	// the caller did not ask for the full text; an explicit 0 still means
@@ -1824,9 +1900,9 @@ func IsValidMemoryMessageType(name string) bool {
 	}
 }
 
-// ValidateMemoryQuotaOverrides checks mutual exclusion and whitelist conflicts
+// validateMemoryQuotaOverrides checks mutual exclusion and whitelist conflicts
 // for the explicit supplemental-channel quotas.
-func ValidateMemoryQuotaOverrides(requestedTypes []string, params map[string]interface{}) error {
+func validateMemoryQuotaOverrides(requestedTypes []string, params map[string]interface{}) error {
 	topicQuota := memoryTopicQuotaParam(params)
 	overviewQuota := memoryOverviewQuotaParam(params)
 	rawQuota := memoryRawQuotaParam(params)

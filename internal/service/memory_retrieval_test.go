@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -999,17 +1000,17 @@ func TestSearchFactsRawAgentCharsOnlyChangesReturnedRaw(t *testing.T) {
 		},
 	}}
 	svc := &MemoryService{memoryDAO: dao.NewMemoryDAO(), db: dao.DB, docEngine: docEngine}
-	filter := map[string]interface{}{"message_type": []string{"raw", memoryTranscriptMessageType}}
+	types := []string{"raw", memoryTranscriptMessageType}
 	for _, tc := range []struct {
-		params map[string]interface{}
+		params *int
 		want   string
 	}{
 		{nil, content},
-		{map[string]interface{}{"raw_agent_chars": 0}, content},
-		{map[string]interface{}{"raw_agent_chars": 300}, raw + strings.Repeat("好", 300) + "... [omitted 300 chars]"},
-		{map[string]interface{}{"raw_agent_chars": 1000}, content},
+		{new(0), content},
+		{new(300), raw + strings.Repeat("好", 300) + "... [omitted 300 chars]"},
+		{new(1000), content},
 	} {
-		rows, code, err := svc.SearchFacts(serviceTestContext(t, "user-1", "user-1"), "mem-owned", filter, tc.params)
+		rows, code, err := svc.Retrieve(serviceTestContext(t, "user-1", "user-1"), "mem-owned", MemoryRetrieveRequest{Types: types, RawAgentChars: tc.params})
 		if err != nil || code != 0 || len(rows) != 2 || rows[0]["message_id"] != "42" || rows[0]["content"] != tc.want ||
 			rows[1]["content"] != content || source["content"] != content {
 			t.Fatalf("params=%v rows=%v code=%v err=%v", tc.params, rows, code, err)
@@ -1762,25 +1763,27 @@ func TestSearchFactsExplicitTypesAndQuotaConflictsAndTopN(t *testing.T) {
 	// Quota conflicts rejected directly at service layer.
 	for _, tc := range []struct {
 		types  []string
-		params map[string]interface{}
+		o      MemoryRetrieveOverrides
+		reject bool
 	}{
-		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "topic_quota": 1}},
-		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "overview_quota": 1}},
-		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "raw_quota": 1}},
-		{[]string{"memory_facts"}, map[string]interface{}{"query": "q", "entity_quota": 1}},
-		{nil, map[string]interface{}{"query": "q", "topic_quota": 1, "overview_quota": 1}},
+		{[]string{"memory_facts"}, MemoryRetrieveOverrides{TopicQuota: new(1)}, true},
+		{[]string{"memory_facts"}, MemoryRetrieveOverrides{OverviewQuota: new(1)}, true},
+		{[]string{"memory_facts"}, MemoryRetrieveOverrides{EntityQuota: new(1)}, true},
+		{[]string{"memory_facts"}, MemoryRetrieveOverrides{RawQuota: new(1)}, true},
+		{[]string{"raw"}, MemoryRetrieveOverrides{RawQuota: new(2)}, true},
+		{nil, MemoryRetrieveOverrides{TopicQuota: new(1), OverviewQuota: new(1)}, true},
+		{[]string{"memory_facts"}, MemoryRetrieveOverrides{TopicQuota: new(0), OverviewQuota: new(0), EntityQuota: new(0), RawQuota: new(0)}, false},
+		{[]string{"memory_transcript"}, MemoryRetrieveOverrides{RawQuota: new(2)}, false},
 	} {
-		_, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": tc.types}, tc.params)
-		if err == nil || code != 101 {
-			t.Fatalf("types=%v params=%v expected code 101, got code=%v err=%v", tc.types, tc.params, code, err)
+		_, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Query: "q", Types: tc.types, Overrides: tc.o})
+		if (err != nil) != tc.reject || (code == 101) != tc.reject {
+			t.Fatalf("%+v code=%v err=%v", tc, code, err)
 		}
 	}
 
 	// Graph entity seed runs internally while returned rows stay strictly memory_facts.
 	backend.requests = nil
-	rows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts"}}, map[string]interface{}{
-		"query": "Where is Alice?", "arms": "bm25,graph", "top_n": 10,
-	})
+	rows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Types: []string{"memory_facts"}, Query: "Where is Alice?", Overrides: MemoryRetrieveOverrides{Arms: new("bm25,graph")}, Limit: 10})
 	if err != nil || code != 0 || len(rows) != 1 || rows[0]["message_type"] != "memory_facts" {
 		t.Fatalf("graph with explicit facts whitelist: rows=%v code=%v err=%v", rows, code, err)
 	}
@@ -1796,16 +1799,12 @@ func TestSearchFactsExplicitTypesAndQuotaConflictsAndTopN(t *testing.T) {
 
 	// Fact + raw stays on RRF; Fact + memory_topics uses engine path (weighted_sum).
 	backend.requests = nil
-	rrfRows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts", "raw"}}, map[string]interface{}{
-		"query": "Alice", "arms": "bm25", "top_n": 10,
-	})
+	rrfRows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Types: []string{"memory_facts", "raw"}, Query: "Alice", Overrides: MemoryRetrieveOverrides{Arms: new("bm25")}, Limit: 10})
 	if err != nil || code != 0 || len(rrfRows) == 0 || rrfRows[0]["retrieval"] == nil {
 		t.Fatalf("facts+raw should use RRF: rows=%v code=%v err=%v", rrfRows, code, err)
 	}
 	backend.requests = nil
-	engineRows, code, err := svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{"memory_facts", memoryTopicsMessageType}}, map[string]interface{}{
-		"query": "Alice", "top_n": 10,
-	})
+	engineRows, code, err := svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Types: []string{"memory_facts", memoryTopicsMessageType}, Query: "Alice", Limit: 10})
 	if err != nil || code != 0 || len(engineRows) == 0 || engineRows[0]["retrieval"] != nil {
 		t.Fatalf("facts+topics should use engine path: rows=%v code=%v err=%v", engineRows, code, err)
 	}
@@ -1819,9 +1818,7 @@ func TestSearchFactsExplicitTypesAndQuotaConflictsAndTopN(t *testing.T) {
 	}
 	// weighted_sum with active validity passes fetchLimit (> 100) into MatchTextExpr.TopN.
 	backend.requests = nil
-	_, code, err = svc.SearchFacts(ctx, "mem-owned", map[string]interface{}{"message_type": []string{memoryTopicsMessageType}}, map[string]interface{}{
-		"query": "Alice", "top_n": 20, "offset": 60, "valid_at_from": "2026-01-01 00:00:00",
-	})
+	_, code, err = svc.Retrieve(ctx, "mem-owned", MemoryRetrieveRequest{Types: []string{memoryTopicsMessageType}, Query: "Alice", Limit: 20, Offset: 60, ValidAtFrom: "2026-01-01 00:00:00"})
 	if err != nil || code != 0 || len(backend.requests) != 1 {
 		t.Fatalf("weighted_sum validity request failed: reqs=%d code=%v err=%v", len(backend.requests), code, err)
 	}
@@ -1846,5 +1843,52 @@ func TestSearchMemoryTopicsOrdersFullWidthMessageIDs(t *testing.T) {
 	rows, err := svc.searchMemoryTopics(t.Context(), []*entity.Memory{{ID: "mem-1", TenantID: "tenant-1"}}, nil, 2)
 	if err != nil || len(rows) != 2 || memoryInt64Param(rows[0]["message_id"]) != lower || memoryInt64Param(rows[1]["message_id"]) != upper {
 		t.Fatalf("topics = %v, %v, want ascending message IDs", rows, err)
+	}
+}
+
+// Pin the effective input to searchMessage for plain, tuned and Answer
+// retrieval. Empty time/trace strings, false snippets and zero offset are
+// the engine defaults. Missing weights and quotas must stay absent.
+func TestMemoryRetrieveSearchParams(t *testing.T) {
+	plain := MemoryRetrieveRequest{Limit: 20, SimilarityThreshold: new(0.2), KeywordsSimilarityWeight: new(0.7)}
+	tuned := MemoryRetrieveRequest{
+		Query: "q", Limit: 60, Offset: 5, RawAgentChars: new(0), QueryDate: "2026-02-01", FactTraceID: "trace",
+		SimilarityThreshold: new(0.0), KeywordsSimilarityWeight: new(1.0),
+		Overrides: MemoryRetrieveOverrides{
+			Arms: new("bm25,graph"), Boosts: new("proof"), Fusion: new("rrf"), RawQuota: new(6),
+			TopicQuota: new(0), OverviewQuota: new(8), EntityQuota: new(0), ObservationQuota: new(0.1),
+			EvidenceFloor: new(0.0), SupersededLast: new("on"),
+		},
+	}
+	answer := AnswerMemoryRequest{AgentID: " a ", SessionID: "s", UserID: "u", Types: []string{"raw"},
+		Arms: "temporal", IncludeSourceSnippets: true, RawAgentChars: new(500), AsOf: "2026-02-01 00:00:00",
+		QueryDate: "2026-02-02", FactTraceID: "answer"}
+	req := answer.retrievalRequest("when", 8)
+	if !reflect.DeepEqual(req.scope(), map[string]any{"agent_id": "a", "session_id": "s", "user_id": "u", "message_type": []string{"raw"}}) {
+		t.Fatal(req.scope())
+	}
+	for _, tc := range []struct {
+		name    string
+		request MemoryRetrieveRequest
+		want    map[string]any
+	}{
+		{"plain", plain, map[string]any{
+			"query": "", "top_n": 20, "offset": 0, "fusion": "rrf", "similarity_threshold": 0.2, "keywords_similarity_weight": 0.7,
+			"as_of": "", "valid_at_from": "", "valid_at_to": "", "query_date": "", "fact_trace_id": "", "include_source_snippets": false,
+		}},
+		{"tuned", tuned, map[string]any{
+			"query": "q", "top_n": 60, "offset": 5, "raw_agent_chars": 0, "query_date": "2026-02-01", "fact_trace_id": "trace",
+			"similarity_threshold": 0.0, "keywords_similarity_weight": 1.0, "arms": "bm25,graph", "boosts": "proof", "fusion": "rrf",
+			"raw_quota": 6, "topic_quota": 0, "overview_quota": 8, "entity_quota": 0, "observation_quota": 0.1, "evidence_floor": 0.0,
+			"superseded_last": "on", "as_of": "", "valid_at_from": "", "valid_at_to": "", "include_source_snippets": false,
+		}},
+		{"answer", req, map[string]any{
+			"query": "when", "top_n": 8, "offset": 0, "raw_agent_chars": 0, "query_date": "2026-02-02", "fact_trace_id": "answer",
+			"arms": "temporal", "fusion": "rrf", "as_of": "2026-02-01 00:00:00", "valid_at_from": "", "valid_at_to": "", "include_source_snippets": true,
+		}},
+	} {
+		if got := tc.request.searchParams(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %#v want %#v", tc.name, got, tc.want)
+		}
 	}
 }

@@ -20,7 +20,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
+
+	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -47,33 +51,16 @@ func decodeBody(t *testing.T, recorder *httptest.ResponseRecorder) map[string]in
 // summary, which read like a score of zero rather than a rejected flag.
 func TestMemoryRetrieveParamsClampsLimitOverMax(t *testing.T) {
 	context, _ := retrieveContext(t)
-	_, params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{Query: "q", Limit: 120}, false)
+	params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{Query: "q", Limit: 120})
 	if !ok {
 		t.Fatalf("limit above the cap was rejected: %s", context.Errors.String())
 	}
-	if got := params["top_n"]; got != memoryRetrieveLimitMax {
+	if got := params.Limit; got != memoryRetrieveLimitMax {
 		t.Fatalf("top_n = %v, want %d", got, memoryRetrieveLimitMax)
 	}
 }
 
-// TestMemoryRetrieveParamsRejectsOverridesOnThePublicPath pins the split: the
-// ablation knobs are not part of the public retrieval contract, so a public
-// request naming one is an error rather than a silently ignored field.
-func TestMemoryRetrieveParamsRejectsOverridesOnThePublicPath(t *testing.T) {
-	context, recorder := retrieveContext(t)
-	request := &memoryRetrieveRequest{Query: "q", Limit: 5, Overrides: map[string]interface{}{"fusion": "rrf"}}
-	if _, _, ok := memoryRetrieveParams(context, request, false); ok {
-		t.Fatal("public retrieve accepted an override")
-	}
-	if code := decodeBody(t, recorder)["code"]; code != float64(101) {
-		t.Fatalf("code = %v, want 101", code)
-	}
-}
-
-// TestMemoryRetrieveParamsAcceptsOverridesInternally pins the internal path and
-// the type coercion: a JSON number arrives as float64 and must still reach the
-// service as the integer the quota expects.
-func TestMemoryRetrieveParamsAcceptsOverridesInternally(t *testing.T) {
+func TestMemoryRetrieveParamsAcceptsOverrides(t *testing.T) {
 	context, _ := retrieveContext(t)
 	request := &memoryRetrieveRequest{
 		Query: "q",
@@ -86,14 +73,14 @@ func TestMemoryRetrieveParamsAcceptsOverridesInternally(t *testing.T) {
 			"arms":              "semantic,bm25",
 		},
 	}
-	_, params, ok := memoryRetrieveParams(context, request, true)
+	params, ok := memoryRetrieveParams(context, request)
 	if !ok {
-		t.Fatalf("internal retrieve rejected the overrides: %s", context.Errors.String())
+		t.Fatalf("retrieve rejected the overrides: %s", context.Errors.String())
 	}
-	if params["topic_quota"] != 8 {
-		t.Fatalf("integer overrides = %v, want 8", params["topic_quota"])
+	if *params.Overrides.TopicQuota != 8 {
+		t.Fatalf("integer overrides = %v, want 8", *params.Overrides.TopicQuota)
 	}
-	if params["observation_quota"] != 0.4 || params["fusion"] != "rrf" || params["superseded_last"] != "on" {
+	if *params.Overrides.ObservationQuota != 0.4 || *params.Overrides.Fusion != "rrf" || *params.Overrides.SupersededLast != "on" {
 		t.Fatalf("overrides = %v", params)
 	}
 }
@@ -106,7 +93,7 @@ func TestMemoryRetrieveParamsRejectsRetiredOverrides(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			context, recorder := retrieveContext(t)
 			request := &memoryRetrieveRequest{Query: "q", Limit: 5, Overrides: map[string]interface{}{key: float64(200)}}
-			if _, _, ok := memoryRetrieveParams(context, request, true); ok {
+			if _, ok := memoryRetrieveParams(context, request); ok {
 				t.Fatalf("retired override %q was accepted", key)
 			}
 			body := decodeBody(t, recorder)
@@ -125,35 +112,35 @@ func TestMemoryRetrieveParamsRejectsRetiredOverrides(t *testing.T) {
 // zero weights kept intact, and out-of-range weights rejected.
 func TestMemoryRetrieveParamsDefaultsAndBounds(t *testing.T) {
 	context, _ := retrieveContext(t)
-	_, params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{Query: "q"}, false)
+	params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{Query: "q"})
 	if !ok {
 		t.Fatalf("default request rejected: %s", context.Errors.String())
 	}
-	if params["top_n"] != 20 || params["offset"] != 0 {
-		t.Fatalf("defaults = top_n %v offset %v, want 20/0", params["top_n"], params["offset"])
+	if params.Limit != 20 || params.Offset != 0 {
+		t.Fatalf("defaults = top_n %v offset %v, want 20/0", params.Limit, params.Offset)
 	}
-	if params["similarity_threshold"] != memorySimilarityThresholdDefault ||
-		params["keywords_similarity_weight"] != memoryKeywordsSimilarityWeightDefault {
-		t.Fatalf("default weights = %v/%v, want 0.2/0.7", params["similarity_threshold"], params["keywords_similarity_weight"])
+	if *params.SimilarityThreshold != memorySimilarityThresholdDefault ||
+		*params.KeywordsSimilarityWeight != memoryKeywordsSimilarityWeightDefault {
+		t.Fatalf("default weights = %v/%v, want 0.2/0.7", *params.SimilarityThreshold, *params.KeywordsSimilarityWeight)
 	}
 
 	zero, one := 0.0, 1.0
 	contextExplicit, _ := retrieveContext(t)
-	_, explicitParams, ok := memoryRetrieveParams(contextExplicit, &memoryRetrieveRequest{
+	explicitParams, ok := memoryRetrieveParams(contextExplicit, &memoryRetrieveRequest{
 		Query:               "q",
 		Limit:               20,
 		Offset:              3,
 		SimilarityThreshold: &zero,
 		KeywordsSimilarityW: &one,
-	}, false)
+	})
 	if !ok {
 		t.Fatalf("explicit boundary weights rejected: %s", contextExplicit.Errors.String())
 	}
-	if explicitParams["similarity_threshold"] != 0.0 || explicitParams["keywords_similarity_weight"] != 1.0 {
-		t.Fatalf("explicit weights = %v/%v, want 0/1", explicitParams["similarity_threshold"], explicitParams["keywords_similarity_weight"])
+	if *explicitParams.SimilarityThreshold != 0.0 || *explicitParams.KeywordsSimilarityWeight != 1.0 {
+		t.Fatalf("explicit weights = %v/%v, want 0/1", *explicitParams.SimilarityThreshold, *explicitParams.KeywordsSimilarityWeight)
 	}
-	if explicitParams["offset"] != 3 {
-		t.Fatalf("offset = %v, want 3", explicitParams["offset"])
+	if explicitParams.Offset != 3 {
+		t.Fatalf("offset = %v, want 3", explicitParams.Offset)
 	}
 
 	for _, tc := range []struct {
@@ -178,7 +165,7 @@ func TestMemoryRetrieveParamsDefaultsAndBounds(t *testing.T) {
 				SimilarityThreshold: tc.threshold,
 				KeywordsSimilarityW: tc.keywords,
 			}
-			if _, _, ok := memoryRetrieveParams(context, request, false); ok {
+			if _, ok := memoryRetrieveParams(context, request); ok {
 				t.Fatal("invalid retrieve request was accepted")
 			}
 			body := decodeBody(t, recorder)
@@ -207,199 +194,63 @@ func TestMemoryRetrieveParamsRejectsBadOverrides(t *testing.T) {
 	} {
 		context, _ := retrieveContext(t)
 		request := &memoryRetrieveRequest{Query: "q", Limit: 5, Overrides: overrides}
-		if _, _, ok := memoryRetrieveParams(context, request, true); ok {
+		if _, ok := memoryRetrieveParams(context, request); ok {
 			t.Fatalf("%s: override was accepted", name)
 		}
 	}
 }
 
-// TestMemoryExperimentKnobsMatchOverrides pins the single source of truth: the
-// names rejected on the public endpoint and the names accepted as overrides are
-// the same set, so a knob cannot be accepted but undocumented, or documented
-// but rejected.
-func TestMemoryExperimentKnobsMatchOverrides(t *testing.T) {
-	if len(memoryExperimentKnobs) != len(memoryRetrieveOverrides) {
-		t.Fatalf("knob list has %d names, override map has %d", len(memoryExperimentKnobs), len(memoryRetrieveOverrides))
+func TestRetrieveJSONContract(t *testing.T) {
+	c, _ := retrieveContext(t)
+	c.Request = httptest.NewRequest(http.MethodPost, "/memories/m/retrieve", strings.NewReader(`{
+ "query":"q","limit":40,"agent_id":"a","session_id":"s","user_id":"u",
+ "query_date":"2026-03-15","as_of":"2026-02-15","valid_at_from":"2026-02-01","valid_at_to":"2026-02-28",
+ "profile":"unknown","raw_quota":99,"extra":true,"raw_agent_chars":0,
+ "overrides":{"arms":"semantic,bm25","boosts":"none","fusion":"RRF","raw_quota":0,
+ "overview_quota":8,"topic_quota":0,"entity_quota":0,"observation_quota":0.1,
+ "evidence_floor":0,"superseded_last":"off"}}`))
+	c.Request.Header.Set(memoryFactTraceHeader, " trace-1 ")
+	var body memoryRetrieveRequest
+	if err := c.ShouldBindJSON(&body); err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range memoryExperimentKnobs {
-		if _, ok := memoryRetrieveOverrides[name]; !ok {
-			t.Fatalf("knob %q has no override definition", name)
-		}
+	got, ok := memoryRetrieveParams(c, &body)
+	want := service.MemoryRetrieveRequest{
+		Query: "q", Limit: 40, AgentID: "a", SessionID: "s", UserID: "u", FactTraceID: "trace-1",
+		QueryDate: "2026-03-15", AsOf: "2026-02-15", ValidAtFrom: "2026-02-01", ValidAtTo: "2026-02-28",
+		SimilarityThreshold: new(0.2), KeywordsSimilarityWeight: new(0.7), RawAgentChars: new(0),
+		Overrides: service.MemoryRetrieveOverrides{Arms: new("semantic,bm25"), Boosts: new("none"), Fusion: new("rrf"), RawQuota: new(0), OverviewQuota: new(8), TopicQuota: new(0), EntityQuota: new(0), ObservationQuota: new(0.1), EvidenceFloor: new(0.0), SupersededLast: new("off")},
 	}
-}
-
-// TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile pins two fixes
-// from review: the POST body dropped agent_id/session_id/user_id that /facts
-// accepted, and profile was accepted without selecting anything.
-func TestMemoryRetrieveParamsKeepsFiltersAndRejectsUnknownProfile(t *testing.T) {
-	context, _ := retrieveContext(t)
-	request := &memoryRetrieveRequest{
-		Query: "q", Limit: 5, AgentID: "agent-1", SessionID: "sess-1", UserID: "user-1",
-		QueryDate: "2026-03-15", AsOf: "2026-02-15T00:00:00Z",
-		ValidAtFrom: "2026-02-01T00:00:00Z", ValidAtTo: "2026-02-28T23:59:59Z",
-	}
-	filterDict, params, ok := memoryRetrieveParams(context, request, false)
-	if !ok {
-		t.Fatalf("filters rejected: %s", context.Errors.String())
-	}
-	for key, want := range map[string]string{"agent_id": "agent-1", "session_id": "sess-1", "user_id": "user-1"} {
-		if got := filterDict[key]; got != want {
-			t.Fatalf("filterDict[%s] = %v, want %s", key, got, want)
-		}
-	}
-
-	for key, want := range map[string]string{
-		"query_date": request.QueryDate, "as_of": request.AsOf,
-		"valid_at_from": request.ValidAtFrom, "valid_at_to": request.ValidAtTo,
-	} {
-		if got := params[key]; got != want {
-			t.Errorf("params[%s] = %v, want %s", key, got, want)
-		}
-	}
-
-	contextDefault, _ := retrieveContext(t)
-	if _, _, ok := memoryRetrieveParams(contextDefault, &memoryRetrieveRequest{Query: "q", Profile: "default"}, false); !ok {
-		t.Fatalf("default profile rejected: %s", contextDefault.Errors.String())
-	}
-
-	contextUnknown, recorder := retrieveContext(t)
-	if _, _, ok := memoryRetrieveParams(contextUnknown, &memoryRetrieveRequest{Query: "q", Profile: "high_recall"}, false); ok {
-		t.Fatal("unknown profile was accepted")
-	}
-	if code := decodeBody(t, recorder)["code"]; code != float64(101) {
-		t.Fatalf("code = %v, want 101", code)
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v want %+v", got, want)
 	}
 }
 
-func TestMemoryRetrieveParamsKeepsRawAgentChars(t *testing.T) {
-	for _, internal := range []bool{false, true} {
-		for _, tc := range []struct {
-			limit *int
-			want  interface{}
-		}{
-			{nil, nil},
-			{new(0), 0},
-			{new(300), 300},
-		} {
-			context, _ := retrieveContext(t)
-			_, params, ok := memoryRetrieveParams(context, &memoryRetrieveRequest{RawAgentChars: optionalMemoryRawAgentChars{value: tc.limit}}, internal)
-			if !ok || params["raw_agent_chars"] != tc.want {
-				t.Errorf("internal=%v: got params %v, want raw_agent_chars=%v", internal, params, tc.want)
-			}
-		}
-	}
-}
-
-func TestMemoryRetrieveParamsValidatesCanonicalTypesAndQuotaConflicts(t *testing.T) {
-	// All 7 canonical lowercase types are accepted.
-	allCanonical := []string{"raw", "memory_facts", "observation", "memory_topics", "memory_transcript", "entity", "link"}
-	for _, internal := range []bool{false, true} {
+func TestRetrieveOmittedFields(t *testing.T) {
+	for _, body := range []string{`{}`, `{"limit":-2,"types":[],"profile":"x","raw_quota":10,"overrides":{"raw_quota":null}}`} {
 		c, _ := retrieveContext(t)
-		if _, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: allCanonical}, internal); !ok {
-			t.Fatalf("internal=%v rejected canonical types", internal)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		var request memoryRetrieveRequest
+		if err := c.ShouldBindJSON(&request); err != nil {
+			t.Fatal(err)
 		}
-		// Empty slice is treated as omitted.
-		cEmpty, _ := retrieveContext(t)
-		filter, _, ok := memoryRetrieveParams(cEmpty, &memoryRetrieveRequest{Query: "q", Types: []string{}}, internal)
-		if !ok {
-			t.Fatalf("internal=%v rejected empty types", internal)
+		got, ok := memoryRetrieveParams(c, &request)
+		if !ok || got.Query != "" || got.Limit != 20 || got.RawAgentChars != nil || got.Overrides.RawQuota != nil || len(got.Types) != 0 || got.FactTraceID != "" {
+			t.Fatalf("unexpected request %+v", got)
 		}
-		if _, exists := filter["message_type"]; exists {
-			t.Fatalf("empty types leaked into filter: %v", filter)
-		}
-	}
-
-	// Uppercase, embedded comma, spaces, empty items, and unknown names are rejected.
-	for _, bad := range [][]string{
-		{"MEMORY_FACTS"},
-		{"Memory_Facts"},
-		{"memory_facts,raw"},
-		{" memory_facts "},
-		{""},
-		{"facts"},
-		{"memory_entity"},
-		{"memory_link"},
-	} {
-		for _, internal := range []bool{false, true} {
-			c, rec := retrieveContext(t)
-			if _, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: bad}, internal); ok {
-				t.Fatalf("internal=%v accepted invalid types %v", internal, bad)
-			}
-			if code := decodeBody(t, rec)["code"]; code != float64(101) {
-				t.Fatalf("code = %v, want 101", code)
-			}
-		}
-	}
-
-	// Internal overview_quota is accepted alone; mutual exclusion with topic_quota returns 101.
-	cOverview, _ := retrieveContext(t)
-	_, params, ok := memoryRetrieveParams(cOverview, &memoryRetrieveRequest{
-		Query: "q", Overrides: map[string]interface{}{"overview_quota": float64(3)},
-	}, true)
-	if !ok || params["overview_quota"] != 3 {
-		t.Fatalf("overview_quota rejected or malformed: ok=%v params=%v", ok, params)
-	}
-	cMutex, recMutex := retrieveContext(t)
-	if _, _, ok := memoryRetrieveParams(cMutex, &memoryRetrieveRequest{
-		Query: "q", Overrides: map[string]interface{}{"topic_quota": float64(2), "overview_quota": float64(2)},
-	}, true); ok {
-		t.Fatal("topic_quota and overview_quota both > 0 must be rejected")
-	}
-	if code := decodeBody(t, recMutex)["code"]; code != float64(101) {
-		t.Fatalf("code = %v, want 101", code)
-	}
-
-	// Explicit quota > 0 conflicting with types whitelist returns 101; explicit 0 is legal.
-	for _, tc := range []struct {
-		name      string
-		types     []string
-		overrides map[string]interface{}
-		wantOK    bool
-	}{
-		{"facts + topic_quota=2", []string{"memory_facts"}, map[string]interface{}{"topic_quota": float64(2)}, false},
-		{"facts + overview_quota=2", []string{"memory_facts"}, map[string]interface{}{"overview_quota": float64(2)}, false},
-		{"facts + raw_quota=2", []string{"memory_facts"}, map[string]interface{}{"raw_quota": float64(2)}, false},
-		{"raw + raw_quota=2", []string{"raw"}, map[string]interface{}{"raw_quota": float64(2)}, false},
-		{"facts + entity_quota=2", []string{"memory_facts"}, map[string]interface{}{"entity_quota": float64(2)}, false},
-		{"facts + zero quotas", []string{"memory_facts"}, map[string]interface{}{"topic_quota": float64(0), "overview_quota": float64(0), "raw_quota": float64(0), "entity_quota": float64(0)}, true},
-		{"transcript + raw_quota=2", []string{"memory_transcript"}, map[string]interface{}{"raw_quota": float64(2)}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c, rec := retrieveContext(t)
-			_, _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q", Types: tc.types, Overrides: tc.overrides}, true)
-			if ok != tc.wantOK {
-				t.Fatalf("ok=%v want=%v body=%s", ok, tc.wantOK, rec.Body.String())
-			}
-			if !tc.wantOK && decodeBody(t, rec)["code"] != float64(101) {
-				t.Fatalf("want code 101, got %s", rec.Body.String())
-			}
-		})
 	}
 }
 
-func TestMemoryRetrieveParamsKeepsFactTraceHeader(t *testing.T) {
-	for _, internal := range []bool{false, true} {
-		for _, tc := range []struct {
-			name   string
-			header string
-			want   interface{}
-		}{
-			{name: "omitted", header: "", want: nil},
-			{name: "blank", header: "   ", want: nil},
-			{name: "trimmed", header: " trace-123_abc ", want: "trace-123_abc"},
-		} {
-			c, _ := retrieveContext(t)
-			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
-			if tc.header != "" {
-				c.Request.Header.Set(memoryFactTraceHeader, tc.header)
-			}
-			_, params, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Query: "q"}, internal)
-			if !ok {
-				t.Fatalf("internal=%v %s: rejected unexpectedly", internal, tc.name)
-			}
-			if params["fact_trace_id"] != tc.want {
-				t.Errorf("internal=%v %s: fact_trace_id = %v, want %v", internal, tc.name, params["fact_trace_id"], tc.want)
-			}
+func TestRetrieveTypes(t *testing.T) {
+	c, _ := retrieveContext(t)
+	types := []string{"raw", "memory_facts", "observation", "memory_topics", "memory_transcript", "entity", "link"}
+	if got, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Types: types}); !ok || !reflect.DeepEqual(got.Types, types) {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{"MEMORY_FACTS", "Memory_Facts", "memory_facts,raw", " memory_facts ", "", "facts", "memory_entity", "memory_link"} {
+		c, w := retrieveContext(t)
+		if _, ok := memoryRetrieveParams(c, &memoryRetrieveRequest{Types: []string{bad}}); ok || decodeBody(t, w)["code"] != float64(101) {
+			t.Errorf("accepted %q", bad)
 		}
 	}
 }

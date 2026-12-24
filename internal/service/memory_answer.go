@@ -159,6 +159,16 @@ Rules:
   or chronological ordering lists be thorough and preserve specific names, advice, actions,
   comparisons, dates, numbers, and technical details while obeying any requested item count.`
 
+func (req *AnswerMemoryRequest) retrievalRequest(question string, topN int) MemoryRetrieveRequest {
+	return MemoryRetrieveRequest{
+		Query: question, Limit: topN, Types: req.Types, AgentID: req.AgentID, SessionID: req.SessionID, UserID: req.UserID,
+		AsOf: req.AsOf, ValidAtFrom: req.ValidAtFrom, ValidAtTo: req.ValidAtTo, QueryDate: req.QueryDate,
+		FactTraceID: req.FactTraceID, IncludeSourceSnippets: req.IncludeSourceSnippets,
+		RawAgentChars: new(0), // Compress during answer rendering only.
+		Overrides:     MemoryRetrieveOverrides{Arms: &req.Arms},
+	}
+}
+
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.
 func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *AnswerMemoryRequest) (*AnswerMemoryResponse, error) {
@@ -188,29 +198,12 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 		topN = memoryAnswerMaxRows
 	}
 	maxTokens := s.memoryAnswerTokenBudget(req.MaxTokens)
-	filter := map[string]interface{}{
-		"agent_id":     strings.TrimSpace(req.AgentID),
-		"session_id":   strings.TrimSpace(req.SessionID),
-		"user_id":      strings.TrimSpace(req.UserID),
-		"message_type": req.Types,
-	}
-	params := map[string]interface{}{
-		"query":                   question,
-		"top_n":                   topN,
-		"fact_trace_id":           req.FactTraceID,
-		"arms":                    req.Arms,
-		"query_date":              req.QueryDate,
-		"as_of":                   req.AsOf,
-		"valid_at_from":           req.ValidAtFrom,
-		"valid_at_to":             req.ValidAtTo,
-		"raw_agent_chars":         0, // Apply the answer's compression during rendering.
-		"include_source_snippets": req.IncludeSourceSnippets,
-	}
-	validity, err := parseMemoryValidityFilter(params)
+	retrieval := req.retrievalRequest(question, topN)
+	validity, err := parseMemoryValidityFilter(retrieval.validityParams())
 	if err != nil {
 		return nil, &memoryAnswerRequestError{message: err.Error()}
 	}
-	rows, code, err := s.SearchFacts(ctx, memoryID, filter, params)
+	rows, code, err := s.Retrieve(ctx, memoryID, retrieval)
 	if err != nil {
 		if code == common.CodeArgumentError {
 			return nil, &memoryAnswerRequestError{message: err.Error()}
@@ -223,7 +216,7 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 
 	var sourceSnippet func(MemoryAnswerReference) string
 	if req.IncludeSourceSnippets {
-		sourceSnippet = s.memoryAnswerSnippetLookup(ctx, memory, filter, validity)
+		sourceSnippet = s.memoryAnswerSnippetLookup(ctx, memory, retrieval.scope(), validity)
 	}
 	references, contextText, truncated := memoryAnswerContext(rows, maxTokens, req.RawAgentChars, sourceSnippet)
 	writeMemoryAnswerTrace(req.FactTraceID, rows, references, maxTokens, truncated)
