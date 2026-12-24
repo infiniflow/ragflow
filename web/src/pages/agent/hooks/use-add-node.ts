@@ -237,7 +237,7 @@ export const useInitializeOperatorParams = () => {
       [Operator.OctenSearch]: initialOctenSearchValues,
       [Operator.ExaSearch]: initialExaSearchValues,
       [Operator.GainflowSearch]: initialGainflowSearchValues,
-  [Operator.BattleTraining]: initialBattleTrainingValues,
+      [Operator.BattleTraining]: initialBattleTrainingValues,
       [Operator.SpecStreamSearch]: initialSpecStreamSearchValues,
       [Operator.SpecStreamExtract]: initialSpecStreamExtractValues,
       [Operator.AnySearchSearch]: initialAnySearchSearchValues,
