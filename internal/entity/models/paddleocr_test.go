@@ -345,17 +345,16 @@ func TestPaddleOCRSubmissionHTTPStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status   int
 		redirect bool
-		noReplay bool
 	}{
-		{401, false, false},
-		{402, false, false},
-		{403, false, false},
-		{429, false, false},
-		{503, false, false},
-		{408, false, true},
-		{500, false, true},
-		{502, false, true},
-		{503, true, true},
+		{401, false},
+		{402, false},
+		{403, false},
+		{408, false},
+		{429, false},
+		{500, false},
+		{502, false},
+		{503, false},
+		{503, true},
 	} {
 		t.Run(fmt.Sprintf("%d/redirect=%t", tc.status, tc.redirect), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +365,7 @@ func TestPaddleOCRSubmissionHTTPStatus(t *testing.T) {
 				http.Error(w, "provider error", tc.status)
 			}))
 			defer server.Close()
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("document"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -375,8 +374,8 @@ func TestPaddleOCRSubmissionHTTPStatus(t *testing.T) {
 			if !errors.As(err, &status) || status.Status != tc.status || status.Body != "provider error\n" {
 				t.Fatalf("lost provider status or body: %v", err)
 			}
-			if errors.Is(err, ErrPaddleOCRNoReplay) != tc.noReplay {
-				t.Fatalf("want noReplay=%t, got %v", tc.noReplay, err)
+			if !errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("submission status must prevent replay: %v", err)
 			}
 		})
 	}

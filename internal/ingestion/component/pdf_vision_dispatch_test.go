@@ -384,19 +384,6 @@ func TestPaddleOCRRequestTimeout(t *testing.T) {
 	}
 }
 
-func TestPaddleOCRSubmissionUnavailableCanRetry(t *testing.T) {
-	for _, provider := range []string{"PaddleOCR", "PaddleOCR.local"} {
-		t.Run(provider, func(t *testing.T) {
-			db, _ := imageOCRFixture(t, provider, true)
-			_, err := dispatchPaddleOCRPdf(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", nil, "model-b")
-			var status *modelModule.APIStatusError
-			if !errors.As(err, &status) || status.Status != http.StatusServiceUnavailable || !ocrFailoverCanRetry(err) {
-				t.Fatalf("expected a retryable submission HTTP 503, got %v", err)
-			}
-		})
-	}
-}
-
 func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 	const group = "gp-0123456789abcdef0123456789abcdef"
 	for _, tc := range []struct {
@@ -407,6 +394,10 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 	}{
 		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
 		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
+		{"cloud unavailable after upload", "PaddleOCR", false, 503, "unavailable", "status 503"},
+		{"local unavailable after upload", "PaddleOCR.local", false, 503, "unavailable", "status 503"},
+		{"cloud rate limit after upload", "PaddleOCR", false, 429, "rate limited", "status 429"},
+		{"local rate limit after upload", "PaddleOCR.local", false, 429, "rate limited", "status 429"},
 		{"cloud gateway timeout", "PaddleOCR", false, 504, "gateway timeout", "status 504"},
 		{"local gateway timeout", "PaddleOCR.local", false, 504, "gateway timeout", "status 504"},
 		{"cloud lost response", "PaddleOCR", false, 0, "", "failed to submit job"},
