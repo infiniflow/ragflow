@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -82,6 +84,17 @@ func stringListFromAny(in []any) []string {
 		if s, ok := x.(string); ok && s != "" {
 			out = append(out, s)
 		}
+	}
+	return out
+}
+
+// normalizeDelimiterList copies a configured delimiter list with the line
+// endings of each entry folded to LF, the form ParseDelimiterField gives the
+// single-string setting.
+func normalizeDelimiterList(delims []string) []string {
+	out := make([]string, len(delims))
+	for i, d := range delims {
+		out[i] = chunk.NormalizeDelimiter(d)
 	}
 	return out
 }
@@ -247,6 +260,34 @@ func itemTextOrFallback(it schema.ChunkDoc) string {
 		return t
 	}
 	return ""
+}
+
+// normalizeItemNewlines returns items with the line endings of their text folded
+// to LF. Figure offsets count characters of that text, so they move with it.
+// The input is left untouched: it belongs to the upstream component.
+func normalizeItemNewlines(items []schema.ChunkDoc) []schema.ChunkDoc {
+	cloned := false
+	for i := range items {
+		if itemDocType(items[i]) != "text" || !strings.Contains(items[i].Text, "\r") {
+			continue
+		}
+		if !cloned {
+			items = slices.Clone(items)
+			cloned = true
+		}
+		item := &items[i]
+		if len(item.Figures) > 0 {
+			visible := []rune(removeTag(item.Text))
+			item.Figures = slices.Clone(item.Figures)
+			for j := range item.Figures {
+				figure := &item.Figures[j]
+				before := string(visible[:min(figure.Offset, len(visible))])
+				figure.Offset = utf8.RuneCountInString(normalizeGeneralNewlines(before))
+			}
+		}
+		item.Text = normalizeGeneralNewlines(item.Text)
+	}
+	return items
 }
 
 // materializeTableText fills Text with the HTML rendering of a structured

@@ -48,6 +48,24 @@ func TestParseDelimiterField(t *testing.T) {
 	}
 }
 
+// TestParseDelimiterFieldNormalizesLineEndings pins that a delimiter typed with CRLF or CR
+// becomes its LF form, the only form chunkers leave in the text they split.
+func TestParseDelimiterFieldNormalizesLineEndings(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  []string
+	}{
+		{"`\r\n\r\n`", []string{"`\n\n`"}},
+		{"`\r`;", []string{"`\n`", ";"}},
+		{"\r\n;", []string{"\n", ";"}},
+		{"\r", []string{"\n"}},
+	} {
+		if got := ParseDelimiterField(tc.field); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ParseDelimiterField(%q) = %q, want %q", tc.field, got, tc.want)
+		}
+	}
+}
+
 func TestCompileDelimiterPattern(t *testing.T) {
 	if CompileDelimiterPattern(nil) != nil {
 		t.Fatal("empty list should yield nil")

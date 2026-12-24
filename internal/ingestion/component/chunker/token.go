@@ -103,17 +103,17 @@ func (p *tokenChunkerParam) Update(conf map[string]any) {
 		p.TokenChunkerParam.ChunkTokenSize = int(v)
 	}
 	if v, ok := conf["delimiters"].([]any); ok {
-		p.TokenChunkerParam.Delimiters = stringListFromAny(v)
+		p.TokenChunkerParam.Delimiters = normalizeDelimiterList(stringListFromAny(v))
 	} else if v, ok := conf["delimiters"].([]string); ok {
-		p.TokenChunkerParam.Delimiters = append([]string(nil), v...)
+		p.TokenChunkerParam.Delimiters = normalizeDelimiterList(v)
 	}
 	if v, ok := conf["overlapped_percent"]; ok {
 		p.TokenChunkerParam.OverlappedPercent = schema.NormalizeOverlappedPercent(v)
 	}
 	if v, ok := conf["children_delimiters"].([]any); ok {
-		p.TokenChunkerParam.ChildrenDelimiters = stringListFromAny(v)
+		p.TokenChunkerParam.ChildrenDelimiters = normalizeDelimiterList(stringListFromAny(v))
 	} else if v, ok := conf["children_delimiters"].([]string); ok {
-		p.TokenChunkerParam.ChildrenDelimiters = append([]string(nil), v...)
+		p.TokenChunkerParam.ChildrenDelimiters = normalizeDelimiterList(v)
 	}
 	if v, ok := schema.NumericFromAny(conf["table_context_size"]); ok {
 		p.TokenChunkerParam.TableContextSize = int(v)
@@ -489,6 +489,12 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 	if len(items) == 0 {
 		return emptyOutputs()
 	}
+	// Delimiters are LF-only, so every split below needs LF text. Normalize the
+	// items once here: the per-item split, the cross-item delimiter search and
+	// the figure placement all read the item text again and must agree on it.
+	if hasActiveDelimiter(delimPattern) || hasActiveDelimiter(childrenPattern) {
+		items = normalizeItemNewlines(items)
+	}
 	workers := min(4, len(items))
 	lanes := partition(len(items), workers)
 	perItem := make([][]schema.ChunkDoc, len(items))
@@ -646,11 +652,6 @@ func isTextParserSentenceFallback(fileType string, delimiters []string, item sch
 
 func splitTextParserSentences(item schema.ChunkDoc) []schema.ChunkDoc {
 	text := itemTextOrFallback(item)
-	// This path bypasses chunkFromItem, so it needs the same line-ending
-	// normalization the rest of the JSON path applies. Without it the pieces
-	// below — kept verbatim — would carry "\r" into the chunk text of a Windows
-	// document.
-	text = normalizeGeneralNewlines(text)
 	if !sentenceDelimiter.MatchString(text) {
 		return []schema.ChunkDoc{buildChunkDoc(item, "text", text, "", "")}
 	}

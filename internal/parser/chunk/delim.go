@@ -43,6 +43,7 @@ func HasWrappedDelimiter(s string) bool {
 // backticks are individual Unicode delimiters; a backtick-wrapped token stays
 // as one list entry so multi-character delimiters remain lossless.
 func ParseDelimiterField(value string) []string {
+	value = NormalizeDelimiter(value)
 	if value == "" {
 		return []string{}
 	}
@@ -72,6 +73,12 @@ func ParseDelimiterField(value string) []string {
 		delimiters = append(delimiters, wrapped.String())
 	}
 	return delimiters
+}
+
+// NormalizeDelimiter folds CRLF and CR to LF. Chunkers fold the text they split
+// the same way, so a delimiter holding CR could never match it.
+func NormalizeDelimiter(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
 // CompileDelimiterPattern builds an alternation regex from delimiter strings.
