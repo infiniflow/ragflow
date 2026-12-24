@@ -1035,13 +1035,11 @@ func containsID(ids []string, want string) bool {
 	return false
 }
 
-// TestMemoryRetrievalBatch3AgainstRealES verifies batch 3 contracts on a real
-// Elasticsearch instance: default recall omits supplemental channels, explicit
-// types constrain the full page and route properly, A-G cross-date pagination
-// stays duplicate-free and gap-free across offsets, on-demand overview_quota
-// attaches raw leads only for visible overview rows, and configured hard caps
-// bound per-arm and fusion results.
-func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
+// TestMemoryRetrievalAgainstRealES checks type routing, stable cross-date
+// pagination, and candidate limits against Elasticsearch. It also verifies
+// that default recall omits supplemental rows and only visible overview
+// rows receive raw leads when overview_quota is set.
+func TestMemoryRetrievalAgainstRealES(t *testing.T) {
 	if os.Getenv("ES_TEST") != "1" {
 		t.Skip("requires ES_TEST=1 and a real Elasticsearch service")
 	}
@@ -1077,7 +1075,7 @@ func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, record := range []interface{}{
-		&entity.TenantModelProvider{ID: "es-emb-provider", UserID: "u-1", TenantID: "batch3-tenant", ProviderName: "OpenAI-API-Compatible"},
+		&entity.TenantModelProvider{ID: "es-emb-provider", UserID: "u-1", TenantID: "retrieval-tenant", ProviderName: "OpenAI-API-Compatible"},
 		&entity.TenantModelInstance{ID: "es-emb-instance", ProviderID: "es-emb-provider", InstanceName: "es-emb", APIKey: "fixture-key", Status: "active", Extra: string(embExtra)},
 		&entity.TenantModel{ID: "embd-es", ModelName: "embd-es", ProviderID: "es-emb-provider", InstanceID: "es-emb-instance", ModelType: int(entity.ModelTypeEmbedding), Status: "active", Extra: "{}"},
 	} {
@@ -1086,7 +1084,7 @@ func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
 		}
 	}
 
-	mem := &entity.Memory{ID: "mem-1", TenantID: fmt.Sprintf("batch3%d", time.Now().UnixNano()), EmbdID: "embd-es"}
+	mem := &entity.Memory{ID: "mem-1", TenantID: fmt.Sprintf("retrieval%d", time.Now().UnixNano()), EmbdID: "embd-es"}
 	// Match embedding provider ownership to mem.TenantID for model resolution.
 	if err := dao.DB.Model(&entity.TenantModelProvider{}).Where("id = ?", "es-emb-provider").
 		Updates(map[string]interface{}{"user_id": mem.TenantID, "tenant_id": mem.TenantID}).Error; err != nil {
@@ -1191,7 +1189,7 @@ func TestMemoryRetrievalBatch3AgainstRealES(t *testing.T) {
 		}
 	})
 
-	t.Run("A-G cross-date pagination is stable", func(t *testing.T) {
+	t.Run("cross-date pagination is stable", func(t *testing.T) {
 		var collected []string
 		for _, offset := range []int{0, 6, 2, 4, 8} {
 			rows, code, err := svc.queryMessage(ctx, []*entity.Memory{mem}, map[string]interface{}{
