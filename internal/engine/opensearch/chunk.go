@@ -935,6 +935,18 @@ func mapToSearchResponse(m map[string]interface{}) (SearchResponse, error) {
 	return resp, err
 }
 
+// mapToSearchResponseWithNumbers keeps _source numbers as json.Number so
+// metadata values beyond float64's exact integer range are not rounded.
+func mapToSearchResponseWithNumbers(m map[string]interface{}) (SearchResponse, error) {
+	var resp SearchResponse
+	b, err := json.Marshal(m)
+	if err != nil {
+		return resp, err
+	}
+	err = common.UnmarshalJSONWithNumber(b, &resp)
+	return resp, err
+}
+
 // jsonDouble serializes as a JSON floating-point literal with an explicit
 // decimal point so schema-less OpenSearch XContent maps (such as inline
 // search_pipeline parameters) always decode it as java.lang.Double rather

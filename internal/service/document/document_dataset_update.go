@@ -1501,6 +1501,8 @@ func pyRepr(v interface{}) string {
 			return "True"
 		}
 		return "False"
+	case json.Number:
+		return typed.String()
 	case float64:
 		if typed == math.Trunc(typed) {
 			return strconv.FormatInt(int64(typed), 10)
@@ -1510,8 +1512,16 @@ func pyRepr(v interface{}) string {
 		return pyRepr(float64(typed))
 	case int:
 		return strconv.Itoa(typed)
+	case int8:
+		return strconv.FormatInt(int64(typed), 10)
+	case int16:
+		return strconv.FormatInt(int64(typed), 10)
+	case int32:
+		return strconv.FormatInt(int64(typed), 10)
 	case int64:
 		return strconv.FormatInt(typed, 10)
+	case uint, uint8, uint16, uint32, uint64:
+		return common.MetadataValueString(typed)
 	case []interface{}:
 		parts := make([]string, len(typed))
 		for i, item := range typed {

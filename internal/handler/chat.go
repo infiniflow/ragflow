@@ -452,7 +452,7 @@ func (h *ChatHandler) updateChatByMethod(c *gin.Context, patch bool) {
 	}
 
 	var req map[string]interface{}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONWithNumber(c, &req); err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}

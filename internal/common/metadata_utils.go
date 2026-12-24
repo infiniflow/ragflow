@@ -17,8 +17,10 @@
 package common
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -349,7 +351,7 @@ func normalizeMetaCondition(condition MetaCondition, fieldTypes map[string]strin
 	}
 
 	if metaTextOperators[condition.Operator] {
-		text := strings.TrimSpace(fmt.Sprint(condition.Value))
+		text := strings.TrimSpace(MetadataValueString(condition.Value))
 		if text == "" {
 			return condition, fmt.Errorf("operator %q requires a non-empty value", condition.Operator)
 		}
@@ -406,7 +408,7 @@ func metaListValue(value interface{}) ([]interface{}, bool) {
 func isMetaScalarValue(value interface{}) bool {
 	switch value.(type) {
 	case string, bool, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, float32, float64:
+		uint, uint8, uint16, uint32, uint64, float32, float64, json.Number:
 		return true
 	default:
 		return false
@@ -595,11 +597,59 @@ func allDocsExcept(v2docs MetaValueDocs, excluded map[string]struct{}) []string 
 func metadataComparisonKey(value interface{}, fieldType string) string {
 	s := toString(value)
 	if strings.EqualFold(fieldType, MetadataTypeNumber) {
-		if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-			return strconv.FormatFloat(f, 'f', -1, 64)
+		if canonical, ok := canonicalMetadataNumber(s); ok {
+			return canonical
 		}
 	}
 	return strings.ToLower(s)
+}
+
+// canonicalMetadataNumber renders a numeric string exactly so membership
+// checks on declared number fields never round a large integer through
+// float64. Integers become decimal digits; other finite decimals become an
+// exact rational ("3/2" for 1.5), making 1.5, 1.50 and 1.5e0 compare equal.
+func canonicalMetadataNumber(s string) (string, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return "", false
+	}
+	if i, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		return strconv.FormatInt(i, 10), true
+	}
+	if r, ok := new(big.Rat).SetString(trimmed); ok {
+		if r.IsInt() {
+			return r.Num().String(), true
+		}
+		return r.RatString(), true
+	}
+	return "", false
+}
+
+// compareMetadataNumbers compares two numeric strings exactly. It reports
+// ok=false when either operand is not a finite number, so callers can keep the
+// existing string fallback for values such as "NaN" or "Inf".
+func compareMetadataNumbers(a, b, operator string) (matched, ok bool) {
+	left, leftOK := new(big.Rat).SetString(strings.TrimSpace(a))
+	right, rightOK := new(big.Rat).SetString(strings.TrimSpace(b))
+	if !leftOK || !rightOK {
+		return false, false
+	}
+	cmp := left.Cmp(right)
+	switch operator {
+	case "=":
+		return cmp == 0, true
+	case "≠":
+		return cmp != 0, true
+	case ">":
+		return cmp > 0, true
+	case "<":
+		return cmp < 0, true
+	case "≥":
+		return cmp >= 0, true
+	case "≤":
+		return cmp <= 0, true
+	}
+	return false, true
 }
 
 func filterSet(v2docs MetaValueDocs, operator string, value interface{}, fieldType string) []string {
@@ -694,6 +744,9 @@ func compareValues(a, b, operator, fieldType string) bool {
 	case MetadataTypeString:
 		return compareString(strings.ToLower(a), strings.ToLower(b), operator)
 	case MetadataTypeNumber:
+		if matched, ok := compareMetadataNumbers(a, b, operator); ok {
+			return matched
+		}
 		af, errA := strconv.ParseFloat(a, 64)
 		bf, errB := strconv.ParseFloat(b, 64)
 		if errA == nil && errB == nil && !math.IsNaN(af) && !math.IsNaN(bf) && !math.IsInf(af, 0) && !math.IsInf(bf, 0) {
@@ -711,7 +764,10 @@ func compareValues(a, b, operator, fieldType string) bool {
 		return compareString(a, b, operator)
 	}
 
-	// Try numeric comparison
+	// Try exact numeric comparison before falling back to float64.
+	if matched, ok := compareMetadataNumbers(a, b, operator); ok {
+		return matched
+	}
 	af, errA := strconv.ParseFloat(a, 64)
 	bf, errB := strconv.ParseFloat(b, 64)
 	if errA == nil && errB == nil {
@@ -782,23 +838,14 @@ func toString(v interface{}) string {
 	if v == nil {
 		return ""
 	}
-	switch s := v.(type) {
-	case string:
-		return s
-	case float64:
-		return strconv.FormatFloat(s, 'f', -1, 64)
-	case float32:
-		return strconv.FormatFloat(float64(s), 'f', -1, 32)
-	case int, int8, int16, int32, int64,
+	switch v.(type) {
+	case string, json.Number, bool, float32, float64,
+		int, int8, int16, int32, int64,
 		uint, uint8, uint16, uint32, uint64:
-		// Callers hand over JSON numbers (float64) as well as typed ints from
-		// Go-built conditions; both must compare against flattened "2024".
-		return fmt.Sprint(v)
-	case bool:
-		if s {
-			return "true"
-		}
-		return "false"
+		// Callers hand over JSON numbers (json.Number / float64) as well as
+		// typed ints from Go-built conditions; all must compare against the
+		// flattened string form.
+		return MetadataValueString(v)
 	default:
 		return ""
 	}
@@ -1022,7 +1069,7 @@ func splitCombinedAnyList(items []any) any {
 	out := make([]any, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	add := func(v any) {
-		key := fmt.Sprintf("%v", v)
+		key := MetadataValueString(v)
 		if _, ok := seen[key]; ok {
 			return
 		}

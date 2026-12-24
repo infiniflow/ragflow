@@ -494,7 +494,7 @@ func splitBlankMetadataUpdates(updates []MetadataUpdate) (kept []MetadataUpdate,
 			continue
 		}
 		del := MetadataDelete{Key: update.Key}
-		if update.Match != nil && strings.TrimSpace(fmt.Sprintf("%v", update.Match)) != "" {
+		if update.Match != nil && strings.TrimSpace(common.MetadataValueString(update.Match)) != "" {
 			del.Value = update.Match
 		}
 		deletes = append(deletes, del)

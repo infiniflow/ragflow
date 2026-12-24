@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -454,79 +453,40 @@ func flattenMetadataRecords(records []map[string]interface{}) (common.MetaData, 
 
 			valueMap := flattedMeta[fieldName]
 
-			// Handle string, number (float64/int), boolean, and a list of them
-			switch v := fieldValue.(type) {
-			case string:
-				// Single string value (including time strings)
-				if v != "" {
-					if _, exists := valueMap[v]; !exists {
-						valueMap[v] = []string{docID}
-					} else {
-						valueMap[v] = appendDocID(valueMap[v], docID)
+			addValue := func(strVal string) {
+				if _, exists := valueMap[strVal]; !exists {
+					valueMap[strVal] = []string{docID}
+				} else {
+					valueMap[strVal] = appendDocID(valueMap[strVal], docID)
+				}
+			}
+			var visit func(interface{})
+			visit = func(value interface{}) {
+				switch v := value.(type) {
+				case nil:
+					return
+				case string:
+					if v != "" {
+						addValue(v)
 					}
-				}
-			case float64:
-				// Numeric value - convert to string
-				strVal := strconv.FormatFloat(v, 'f', -1, 64)
-				if _, exists := valueMap[strVal]; !exists {
-					valueMap[strVal] = []string{docID}
-				} else {
-					valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-				}
-			case int:
-				// Integer value - convert to string
-				strVal := fmt.Sprintf("%d", v)
-				if _, exists := valueMap[strVal]; !exists {
-					valueMap[strVal] = []string{docID}
-				} else {
-					valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-				}
-			case bool:
-				// A boolean is a value like any other: both engines index it
-				// ("false" is neither "" nor absent), so dropping it here made
-				// `empty` report a document that holds `false` as empty.
-				strVal := strconv.FormatBool(v)
-				if _, exists := valueMap[strVal]; !exists {
-					valueMap[strVal] = []string{docID}
-				} else {
-					valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-				}
-			case []interface{}:
-				// List of values (string, number, or time)
-				for _, item := range v {
-					switch itemVal := item.(type) {
-					case string:
-						if itemVal != "" {
-							if _, exists := valueMap[itemVal]; !exists {
-								valueMap[itemVal] = []string{docID}
-							} else {
-								valueMap[itemVal] = appendDocID(valueMap[itemVal], docID)
-							}
-						}
-					case float64:
-						strVal := strconv.FormatFloat(itemVal, 'f', -1, 64)
-						if _, exists := valueMap[strVal]; !exists {
-							valueMap[strVal] = []string{docID}
-						} else {
-							valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-						}
-					case int:
-						strVal := fmt.Sprintf("%d", itemVal)
-						if _, exists := valueMap[strVal]; !exists {
-							valueMap[strVal] = []string{docID}
-						} else {
-							valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-						}
-					case bool:
-						strVal := strconv.FormatBool(itemVal)
-						if _, exists := valueMap[strVal]; !exists {
-							valueMap[strVal] = []string{docID}
-						} else {
-							valueMap[strVal] = appendDocID(valueMap[strVal], docID)
-						}
+				case []interface{}:
+					for _, item := range v {
+						visit(item)
+					}
+				case []string:
+					for _, item := range v {
+						visit(item)
+					}
+				default:
+					if !isFlattenableMetadataScalar(value) {
+						return
+					}
+					if strVal := common.MetadataValueString(value); strVal != "" {
+						addValue(strVal)
 					}
 				}
 			}
+			visit(fieldValue)
 		}
 	}
 
@@ -826,7 +786,7 @@ func ExtractMetaFields(chunk map[string]interface{}) (map[string]interface{}, er
 	case map[string]interface{}:
 		metaFields = v
 	case string:
-		if err := json.Unmarshal([]byte(v), &metaFields); err != nil {
+		if err := common.UnmarshalJSONWithNumber([]byte(v), &metaFields); err != nil {
 			return make(map[string]interface{}), nil
 		}
 	case []byte:
@@ -844,7 +804,7 @@ func ExtractMetaFields(chunk map[string]interface{}) (map[string]interface{}, er
 					}
 				}
 			}
-		} else if err := json.Unmarshal(v, &metaFields); err != nil {
+		} else if err := common.UnmarshalJSONWithNumber(v, &metaFields); err != nil {
 			return make(map[string]interface{}), nil
 		}
 	default:
@@ -870,7 +830,8 @@ func MergeFieldValues(existing, new interface{}) []interface{} {
 			if val != "" {
 				result = append(result, val)
 			}
-		case float64, float32, int, int8, int16, int32, int64, bool:
+		case float64, float32, int, int8, int16, int32, int64,
+			uint, uint8, uint16, uint32, uint64, bool, json.Number:
 			result = append(result, val)
 		case []interface{}:
 			for _, item := range val {
@@ -887,6 +848,19 @@ func MergeFieldValues(existing, new interface{}) []interface{} {
 	addValue(new)
 
 	return result
+}
+
+// isFlattenableMetadataScalar reports whether value is one scalar metadata value.
+// json.Number is included so number-preserving decoding reaches the flattened map.
+func isFlattenableMetadataScalar(value interface{}) bool {
+	switch value.(type) {
+	case json.Number, bool, float32, float64,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return true
+	default:
+		return false
+	}
 }
 
 // appendDocID appends a docID to an existing value that may be []string or []interface{}
@@ -932,7 +906,7 @@ func ParseLengthPrefixedJSON(data []byte) map[string]interface{} {
 
 		// Try to parse JSON from current position
 		var result map[string]interface{}
-		err := json.Unmarshal(data[offset:], &result)
+		err := common.UnmarshalJSONWithNumber(data[offset:], &result)
 		if err == nil {
 			return result
 		}
@@ -983,7 +957,7 @@ func ParseAllLengthPrefixedJSON(data []byte) []map[string]interface{} {
 		jsonBytes := data[jsonStart:jsonEnd]
 
 		var result map[string]interface{}
-		if err := json.Unmarshal(jsonBytes, &result); err == nil {
+		if err := common.UnmarshalJSONWithNumber(jsonBytes, &result); err == nil {
 			results = append(results, result)
 			offset = jsonEnd
 			continue

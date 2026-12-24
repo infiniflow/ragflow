@@ -397,12 +397,12 @@ func (s *DocumentService) GetMetadataByKBs(ctx context.Context, kbIDs []string) 
 			if metaFieldsVal != nil {
 				switch v := metaFieldsVal.(type) {
 				case string:
-					if err := json.Unmarshal([]byte(v), &metaFields); err != nil {
+					if err := common.UnmarshalJSONWithNumber([]byte(v), &metaFields); err != nil {
 						continue
 					}
 				case []byte:
 					// Try direct JSON parse first
-					if err := json.Unmarshal(v, &metaFields); err != nil {
+					if err := common.UnmarshalJSONWithNumber(v, &metaFields); err != nil {
 						// Try to parse as concatenated JSON objects
 						metaFields = service.ParseLengthPrefixedJSON(v)
 					}
@@ -441,7 +441,7 @@ func (s *DocumentService) GetMetadataByKBs(ctx context.Context, kbIDs []string) 
 				if val == nil {
 					continue
 				}
-				strVal := fmt.Sprintf("%v", val)
+				strVal := common.MetadataValueString(val)
 				flattenedMeta[fieldName][strVal] = append(flattenedMeta[fieldName][strVal], docID)
 			}
 		}
@@ -484,7 +484,7 @@ func aggregateMetadataWithTypes(chunks []map[string]interface{}, declaredTypes m
 		switch v := metaFieldsVal.(type) {
 		case string:
 			// Parse JSON string
-			if err := json.Unmarshal([]byte(v), &metaFields); err != nil {
+			if err := common.UnmarshalJSONWithNumber([]byte(v), &metaFields); err != nil {
 				continue
 			}
 		case []byte:
@@ -534,7 +534,7 @@ func aggregateMetadataWithTypes(chunks []map[string]interface{}, declaredTypes m
 
 				// Try to parse this JSON
 				var singleMeta map[string]interface{}
-				if err := json.Unmarshal(jsonBytes, &singleMeta); err == nil {
+				if err := common.UnmarshalJSONWithNumber(jsonBytes, &singleMeta); err == nil {
 					// Merge metadata from this document
 					for k, vv := range singleMeta {
 						if existing, ok := parsedMetaFields[k]; ok {
@@ -571,10 +571,10 @@ func aggregateMetadataWithTypes(chunks []map[string]interface{}, declaredTypes m
 				}
 				if startIdx > 0 {
 					strVal := string(rawBytes[startIdx:])
-					if err := json.Unmarshal([]byte(strVal), &metaFields); err != nil {
+					if err := common.UnmarshalJSONWithNumber([]byte(strVal), &metaFields); err != nil {
 						metaFields = map[string]interface{}{"raw": strVal}
 					}
-				} else if err := json.Unmarshal(rawBytes, &metaFields); err != nil {
+				} else if err := common.UnmarshalJSONWithNumber(rawBytes, &metaFields); err != nil {
 					metaFields = map[string]interface{}{"raw": string(rawBytes)}
 				}
 			}
@@ -612,7 +612,7 @@ func aggregateMetadataWithTypes(chunks []map[string]interface{}, declaredTypes m
 				if vv == nil {
 					continue
 				}
-				sv := fmt.Sprintf("%v", vv)
+				sv := common.MetadataValueString(vv)
 
 				if _, ok := summary[k]; !ok {
 					summary[k] = make(map[string]valueInfo)
@@ -1348,7 +1348,7 @@ func applyDocumentMetadataUpdates(meta map[string]interface{}, updates []Metadat
 			continue
 		}
 		normalizedValue := normalizeDocumentMetadataUpdateValue(upd.Value, upd.ValueType)
-		matchProvided := upd.Match != nil && !(fmt.Sprintf("%v", upd.Match) == "")
+		matchProvided := upd.Match != nil && common.MetadataValueString(upd.Match) != ""
 		current, exists := meta[key]
 		if !exists {
 			if matchProvided {
@@ -1485,7 +1485,7 @@ func dedupeDocumentMetadataList(items []interface{}) []interface{} {
 	result := make([]interface{}, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		key := fmt.Sprintf("%T:%v", item, item)
+		key := documentMetadataDedupeKey(item)
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -1495,8 +1495,42 @@ func dedupeDocumentMetadataList(items []interface{}) []interface{} {
 	return result
 }
 
+// documentMetadataDedupeKey keeps strings, numbers and booleans apart while
+// rendering numbers through MetadataValueString, so json.Number and float64
+// large integers do not collapse into the same key or a scientific string.
+func documentMetadataDedupeKey(value interface{}) string {
+	if value == nil {
+		return "nil"
+	}
+	switch v := value.(type) {
+	case string:
+		return "string:" + v
+	case bool:
+		return "bool:" + common.MetadataValueString(v)
+	default:
+		if isDocumentMetadataNumber(value) {
+			return "number:" + common.MetadataValueString(value)
+		}
+		return fmt.Sprintf("%T:%s", value, common.MetadataValueString(value))
+	}
+}
+
+func isDocumentMetadataNumber(value interface{}) bool {
+	switch value.(type) {
+	case json.Number, float32, float64,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64:
+		return true
+	default:
+		return false
+	}
+}
+
 func documentMetadataValuesEqual(a, b interface{}) bool {
-	return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return common.MetadataValueString(a) == common.MetadataValueString(b)
 }
 
 func normalizeDocumentMetadataUpdateValue(value interface{}, valueType string) interface{} {
@@ -1512,7 +1546,8 @@ func normalizeDocumentMetadataUpdateValue(value interface{}, valueType string) i
 			return value
 		}
 		switch typed := scalar.(type) {
-		case float64, float32, int, int8, int16, int32, int64:
+		case float64, float32, int, int8, int16, int32, int64,
+			uint, uint8, uint16, uint32, uint64:
 			return typed
 		case json.Number:
 			if i, err := typed.Int64(); err == nil {
@@ -1537,7 +1572,7 @@ func normalizeDocumentMetadataUpdateValue(value interface{}, valueType string) i
 		return scalar
 	case "string", "time":
 		if scalar, ok := firstScalarMetadataValue(value); ok {
-			return fmt.Sprintf("%v", scalar)
+			return common.MetadataValueString(scalar)
 		}
 		return ""
 	default:

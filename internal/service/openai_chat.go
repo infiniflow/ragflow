@@ -144,7 +144,7 @@ type OpenAIChatRequest struct {
 
 func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string, bodyBytes []byte) {
 	var req OpenAIChatRequest
-	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+	if err := common.UnmarshalJSONWithNumber(bodyBytes, &req); err != nil {
 		s.writeArgError(c, err.Error())
 		return
 	}

@@ -454,7 +454,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return nil
 	}
 
-	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	s := strings.TrimSpace(common.MetadataValueString(value))
 	switch metaFieldTypeFromFilter(flt) {
 	case common.MetadataTypeString:
 		return strings.ToLower(s)
@@ -463,6 +463,9 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	}
 	if dateRegex.MatchString(s) {
 		return s
+	}
+	if number, ok := value.(json.Number); ok {
+		return number
 	}
 
 	// Try to parse as int first to preserve int vs float distinction
@@ -483,7 +486,7 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 		return nil
 	}
 
-	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	s := strings.TrimSpace(common.MetadataValueString(value))
 	switch metaFieldTypeFromFilter(flt) {
 	case common.MetadataTypeString:
 		return strings.ToLower(s)
@@ -492,6 +495,9 @@ func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{}
 	}
 	if dateRegex.MatchString(s) {
 		return s
+	}
+	if number, ok := value.(json.Number); ok {
+		return number
 	}
 
 	// Preserve integer boundaries before trying floating-point values.
@@ -512,7 +518,7 @@ func coerceString(value interface{}, flt map[string]interface{}) string {
 	if value == nil {
 		return ""
 	}
-	s := fmt.Sprintf("%v", value)
+	s := common.MetadataValueString(value)
 	if s == "" {
 		return ""
 	}
@@ -595,7 +601,8 @@ func termOrMatch(fieldPath string, value interface{}) map[string]interface{} {
 // jsonNumber keeps a member that already is a JSON number as-is.
 func jsonNumber(value interface{}) (interface{}, bool) {
 	switch value.(type) {
-	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+	case json.Number, int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64, float32, float64:
 		return value, true
 	}
 	return nil, false
@@ -611,7 +618,7 @@ func setMemberNumber(value interface{}, flt map[string]interface{}) (interface{}
 	if metaFieldTypeFromFilter(flt) != common.MetadataTypeNumber {
 		return nil, false
 	}
-	s := strings.TrimSpace(fmt.Sprintf("%v", value))
+	s := strings.TrimSpace(common.MetadataValueString(value))
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed, true
 	}
@@ -623,7 +630,7 @@ func setMemberNumber(value interface{}, flt map[string]interface{}) (interface{}
 
 // setMemberString is the string half of the membership comparison.
 func setMemberString(value interface{}) string {
-	return strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", value)))
+	return strings.ToLower(strings.TrimSpace(common.MetadataValueString(value)))
 }
 
 // termsStringOrNumeric builds the in/not in query: numeric fields compare
@@ -670,7 +677,7 @@ func termsStringOrNumeric(fieldPath string, members []interface{}, flt map[strin
 		text := setMemberString(m)
 		if metaFieldTypeFromFilter(flt) == common.MetadataTypeTime || isDateShaped(text) {
 			shouldClauses = append(shouldClauses, map[string]interface{}{
-				"term": map[string]interface{}{fieldPath: strings.TrimSpace(fmt.Sprintf("%v", m))},
+				"term": map[string]interface{}{fieldPath: strings.TrimSpace(common.MetadataValueString(m))},
 			})
 			continue
 		}

@@ -216,6 +216,13 @@ type fakeDocumentService struct {
 	metadataByIDsResult    map[string]map[string]interface{}
 	metadataByIDsErr       error
 	metadataSingleCalls    int
+	batchMetaCalled        bool
+	batchMetaDatasetID     string
+	batchMetaSelector      *document.MetadataSelector
+	batchMetaUpdates       []document.MetadataUpdate
+	batchMetaDeletes       []document.MetadataDelete
+	updateDatasetDocCalled bool
+	updateDatasetDocReq    *document.UpdateDatasetDocumentRequest
 	uploadLocalData        []map[string]interface{}
 	uploadLocalStatus      string
 	uploadLocalErrs        []string
@@ -276,10 +283,17 @@ func (f *fakeDocumentService) Ingest(ctx context.Context, req *document.IngestDo
 const uploadTestDatasetID = "123e4567-e89b-12d3-a456-426614174000"
 
 func (f *fakeDocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, documentID string, req *document.UpdateDatasetDocumentRequest, present map[string]bool) (*document.UpdateDatasetDocumentResponse, common.ErrorCode, error) {
+	f.updateDatasetDocCalled = true
+	f.updateDatasetDocReq = req
 	return nil, common.CodeSuccess, nil
 }
 func (f *fakeDocumentService) BatchUpdateDocumentMetadatas(ctx context.Context, datasetID string, selector *document.MetadataSelector, updates []document.MetadataUpdate, deletes []document.MetadataDelete) (*document.BatchUpdateMetadatasResponse, common.ErrorCode, error) {
-	return nil, common.CodeSuccess, nil
+	f.batchMetaCalled = true
+	f.batchMetaDatasetID = datasetID
+	f.batchMetaSelector = selector
+	f.batchMetaUpdates = updates
+	f.batchMetaDeletes = deletes
+	return &document.BatchUpdateMetadatasResponse{Updated: len(updates), MatchedDocs: len(updates)}, common.CodeSuccess, nil
 }
 
 func (f *fakeDocumentService) GetDocumentArtifact(ctx context.Context, filename string) (*document.ArtifactResponse, error) {

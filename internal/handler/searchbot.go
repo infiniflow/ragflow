@@ -18,7 +18,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -82,7 +81,7 @@ func (r *SearchBotRetrievalTestRequest) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(r),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := common.UnmarshalJSONWithNumber(data, &aux); err != nil {
 		return err
 	}
 	if len(r.KbIDs) == 0 && len(aux.KbID) > 0 {
@@ -172,7 +171,7 @@ func (h *SearchBotHandler) RetrievalTest(c *gin.Context) {
 	defer common.FinishOperationLog(c)
 
 	var req SearchBotRetrievalTestRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONWithNumber(c, &req); err != nil {
 		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, err.Error())
 		return
 	}

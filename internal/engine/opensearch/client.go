@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
@@ -350,6 +351,17 @@ func (e *Engine) GetIndexStats(ctx context.Context, indices []string) ([]map[str
 // ========== Perform-based helpers (ES/OS HTTP API compatible) ==========
 
 func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
+	return e.doSearchWith(ctx, indices, body, params, false)
+}
+
+// doSearchWithNumbers is doSearch with json.Number values in the response map.
+// Metadata documents carry external IDs that overflow float64, so the metadata
+// read paths must decode without rounding them.
+func (e *Engine) doSearchWithNumbers(ctx context.Context, indices []string, body io.Reader, params map[string]string) (map[string]interface{}, error) {
+	return e.doSearchWith(ctx, indices, body, params, true)
+}
+
+func (e *Engine) doSearchWith(ctx context.Context, indices []string, body io.Reader, params map[string]string, preserveNumbers bool) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_search"
 	if len(indices) == 0 {
 		path = "/_search"
@@ -383,6 +395,12 @@ func (e *Engine) doSearch(ctx context.Context, indices []string, body io.Reader,
 	}
 
 	var result map[string]interface{}
+	if preserveNumbers {
+		if err := common.UnmarshalJSONWithNumber(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse search response: %w", err)
+		}
+		return result, nil
+	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("failed to parse search response: %w", err)
 	}

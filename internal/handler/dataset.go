@@ -1144,7 +1144,7 @@ func (h *DatasetsHandler) UpdateDocumentMetadataConfig(c *gin.Context) {
 		return
 	}
 	var req map[string]interface{}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := common.DecodeJSONWithNumber(c.Request.Body, &req); err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
@@ -1175,7 +1175,7 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	c.Request = c.Request.WithContext(permission.WithRequestCache(c.Request.Context()))
 
 	var req service.SearchDatasetsRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONWithNumber(c, &req); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
@@ -1272,7 +1272,7 @@ func (h *DatasetsHandler) SearchDataset(c *gin.Context) {
 	}
 
 	var req service.SearchDatasetRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindJSONWithNumber(c, &req); err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}

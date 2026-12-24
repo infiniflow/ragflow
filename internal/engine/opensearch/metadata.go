@@ -338,7 +338,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 		return fmt.Errorf("failed to marshal get request: %w", err)
 	}
 
-	getResult, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(getBytes), nil)
+	getResult, err := e.doSearchWithNumbers(ctx, []string{indexName}, bytes.NewReader(getBytes), nil)
 	if err != nil {
 		return fmt.Errorf("failed to get current metadata: %w", err)
 	}
@@ -369,7 +369,7 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 		case map[string]interface{}:
 			currentMetaFields = v
 		case string:
-			if unmarshalErr := json.Unmarshal([]byte(v), &currentMetaFields); unmarshalErr != nil {
+			if unmarshalErr := common.UnmarshalJSONWithNumber([]byte(v), &currentMetaFields); unmarshalErr != nil {
 				common.Warn("Failed to parse meta_fields JSON", zap.String("docID", docID), zap.Error(unmarshalErr))
 				currentMetaFields = make(map[string]interface{})
 			}
@@ -559,13 +559,13 @@ func (e *Engine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRe
 	common.Info("OpenSearch SearchMetadata", zap.String("indexName", indexName), zap.Any("dsl", queryBody))
 
 	// Execute search query against the metadata index
-	searchResult, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(buf.Bytes()), map[string]string{"track_total_hits": "true"})
+	searchResult, err := e.doSearchWithNumbers(ctx, []string{indexName}, bytes.NewReader(buf.Bytes()), map[string]string{"track_total_hits": "true"})
 	if err != nil {
 		common.Warn("OpenSearch SearchMetadata query failed", zap.String("index", indexName), zap.Error(err))
 		return nil, fmt.Errorf("search failed: %w", err)
 	}
 
-	esResp, err := mapToSearchResponse(searchResult)
+	esResp, err := mapToSearchResponseWithNumbers(searchResult)
 	if err != nil {
 		common.Warn("OpenSearch SearchMetadata failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, fmt.Errorf("failed to parse response: %w", err)
