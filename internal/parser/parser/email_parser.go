@@ -497,7 +497,8 @@ func decodeCTE(raw []byte, cte string) []byte {
 // isAttachmentPart reports whether a multipart part should be treated as
 // an attachment: its Content-Disposition is "attachment", or it is a named
 // file that is not readable as body text. Apple Mail marks an attached PDF or
-// Office file "inline", and some senders write no disposition at all.
+// Office file "inline", and some senders write no disposition at all. An
+// inline image, such as a logo in a signature, is not an attachment.
 //
 // The disposition type is read up to the first ";" so that a parameter the
 // mime package rejects, such as an unquoted filename with a space in it, does
@@ -510,7 +511,7 @@ func isAttachmentPart(part *multipart.Part) bool {
 	partMedia, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
 	switch {
 	case partMedia == "", partMedia == "text/plain", partMedia == "text/html",
-		strings.HasPrefix(partMedia, "multipart/"):
+		strings.HasPrefix(partMedia, "multipart/"), strings.HasPrefix(partMedia, "image/"):
 		return false
 	}
 	return attachmentFilename(part) != defaultAttachmentName
@@ -519,9 +520,19 @@ func isAttachmentPart(part *multipart.Part) bool {
 // defaultAttachmentName names an attachment whose headers give no filename.
 const defaultAttachmentName = "attachment.bin"
 
-// rawFilenameRe finds the filename in a Content-Disposition that the mime
-// package cannot parse.
-var rawFilenameRe = regexp.MustCompile(`(?i);\s*filename\s*=\s*(?:"([^"]*)"|([^";]+))`)
+// rawFilenameRe finds the filename in a Content-Disposition or Content-Type
+// that the mime package cannot parse. A value with quotes inside it is read up
+// to the next ";".
+var rawFilenameRe = regexp.MustCompile(`(?i);\s*(?:file)?name\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+
+// rawFilename returns the filename that rawFilenameRe finds in header.
+func rawFilename(header string) string {
+	m := rawFilenameRe.FindStringSubmatch(header)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m[1] + m[2])
+}
 
 // attachmentFilename extracts a filename from the part's
 // Content-Disposition or Content-Type headers. Mail clients write a
@@ -536,16 +547,19 @@ func attachmentFilename(part *multipart.Part) string {
 		if fn := params["filename"]; fn != "" {
 			return filepath.Base(decodeHeaderWord(fn))
 		}
-	} else if m := rawFilenameRe.FindStringSubmatch(part.Header.Get("Content-Disposition")); m != nil {
-		if fn := strings.TrimSpace(m[1] + m[2]); fn != "" {
-			return filepath.Base(decodeHeaderWord(fn))
-		}
+	} else if fn := rawFilename(part.Header.Get("Content-Disposition")); fn != "" {
+		return filepath.Base(decodeHeaderWord(fn))
 	}
 	ct := part.Header.Get("Content-Type")
 	if ct != "" {
-		_, params, _ := mime.ParseMediaType(ct)
+		_, params, err := mime.ParseMediaType(ct)
 		if name, ok := params["name"]; ok {
 			return decodeHeaderWord(name)
+		}
+		if err != nil {
+			if name := rawFilename(ct); name != "" {
+				return filepath.Base(decodeHeaderWord(name))
+			}
 		}
 	}
 	return defaultAttachmentName
