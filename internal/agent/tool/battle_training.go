@@ -46,6 +46,7 @@ type battleTrainingParams struct {
 	Operation string `json:"operation,omitempty" enum:"ladder,bot,matches,live" doc:"Data to fetch. Defaults to ladder."`
 	BotName   string `json:"bot_name,omitempty" doc:"Bot name. Required for operation bot; optional filter for matches."`
 	Limit     int    `json:"limit,omitempty" doc:"Maximum ladder entries or matches to return (1-100, default 20)."`
+	TopN      int    `json:"top_n,omitempty" doc:"Alias for limit, used by the Canvas debug form."`
 }
 
 type battleTrainingDefaults struct {
@@ -141,6 +142,9 @@ func (b *BattleTrainingTool) InvokableRun(ctx context.Context, argsJSON string, 
 		if args.Limit != 0 {
 			p.Limit = args.Limit
 		}
+		if args.Limit == 0 && args.TopN != 0 {
+			p.Limit = args.TopN
+		}
 	}
 	endpoint, operation, limit, err := buildBattleTrainingRequest(b.baseURL, p)
 	if err != nil {
@@ -228,7 +232,10 @@ func trimBattleTrainingResponse(operation string, raw []byte, limit int) (json.R
 
 	switch operation {
 	case "ladder":
-		entries := battleTrainingList(decoded["entries"])
+		entries, ok := decoded["entries"].([]any)
+		if !ok {
+			return nil, errors.New("battle_training: unexpected ladder response")
+		}
 		trimmed := make([]any, 0, min(limit, len(entries)))
 		for _, entry := range entries[:min(limit, len(entries))] {
 			trimmed = append(trimmed, battleTrainingPick(entry,
@@ -237,7 +244,10 @@ func trimBattleTrainingResponse(operation string, raw []byte, limit int) (json.R
 		return battleTrainingMarshal(map[string]any{"ladder": trimmed, "total": len(entries)})
 	case "live", "matches":
 		key := operation
-		rows := battleTrainingList(decoded[key])
+		rows, ok := decoded[key].([]any)
+		if !ok {
+			return nil, fmt.Errorf("battle_training: unexpected %s response", key)
+		}
 		trimmed := make([]any, 0, min(limit, len(rows)))
 		for _, row := range rows[:min(limit, len(rows))] {
 			trimmed = append(trimmed, battleTrainingTrimMatch(row))
@@ -246,6 +256,9 @@ func trimBattleTrainingResponse(operation string, raw []byte, limit int) (json.R
 	case "bot":
 		bot := battleTrainingPick(decoded,
 			"name", "handle", "agent", "model", "theater", "theaters", "honours", "ladders")
+		if len(bot) == 0 {
+			return nil, errors.New("battle_training: unexpected bot response")
+		}
 		if versions := battleTrainingList(decoded["versions"]); len(versions) > 0 {
 			bot["versions"] = len(versions)
 		}
