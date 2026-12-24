@@ -19,26 +19,12 @@ package parser
 import (
 	"context"
 	"image"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	deepdocpdf "ragflow/internal/deepdoc/parser/pdf"
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
-
-// T1: an explicit instance reference with no installed resolver must fail loud
-// instead of silently falling back to the local in-process parser.
-func TestPDFParserDeepdocPageParserExplicitRefNoResolverFails(t *testing.T) {
-	p := &PDFParser{DeepDocInstanceID: "tenant-model-id"}
-	pp, err := p.deepdocPageParser(deepdocpdf.NewParser(doctype.DefaultParserConfig()))
-	if err == nil {
-		t.Fatalf("explicit instance with no resolver returned %T, want an explicit error", pp)
-	}
-	if !strings.Contains(err.Error(), "no instance resolver is installed") {
-		t.Errorf("err = %q, want the no-instance-resolver error", err.Error())
-	}
-}
 
 // T2: the local page parser selected by deepdocPageParser must carry the
 // configured OnModelCall callback so model-call telemetry is actually emitted.

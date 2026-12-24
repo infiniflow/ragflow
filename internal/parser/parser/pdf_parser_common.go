@@ -476,12 +476,13 @@ func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data [
 // configured resolver (local in-process via *LocalPageParser or remote via the
 // HTTP parser), or the default local parser built from deepdocParser when no
 // resolver is installed and no explicit instance was selected. An explicit
-// reference with no resolver is a configuration error and fails loud; a
-// resolver returning (nil, nil) fails loud rather than silently falling back
-// to in-process parsing.
+// reference with no resolver is a configuration error in builds that route
+// DeepDoc instances; builds without instance routing ignore persisted
+// references and stay in-memory-only. A resolver returning (nil, nil) fails
+// loud rather than silently falling back to in-process parsing.
 func (p *PDFParser) deepdocPageParser(deepdocParser *deepdocpdf.Parser) (deepdocpdf.PageParser, error) {
 	if p.PageServiceResolver == nil {
-		if strings.TrimSpace(p.DeepDocInstanceID) != "" {
+		if strings.TrimSpace(p.DeepDocInstanceID) != "" && rejectExplicitDeepDocInstanceWithoutResolver() {
 			return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", p.DeepDocInstanceID)
 		}
 		return deepdocpdf.NewLocalPageParser(
