@@ -15,7 +15,7 @@
  */
 
 /**
- * Return `values` unchanged when a truthy `top_n` is already set,
+ * Return `values` unchanged when a non-null `top_n` is already set,
  * otherwise return a copy with `top_n` set to `defaultTopN`.
  * Shared by the search-tool forms that expose a Top N field.
  */
@@ -23,5 +23,7 @@ export function withTopNDefault<T extends { top_n?: unknown }>(
   values: T,
   defaultTopN: number,
 ): T {
-  return values.top_n ? values : { ...values, top_n: defaultTopN };
+  return values?.top_n !== undefined && values?.top_n !== null
+    ? values
+    : { ...values, top_n: defaultTopN };
 }
