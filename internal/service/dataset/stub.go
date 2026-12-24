@@ -28,6 +28,8 @@ import (
 	"gorm.io/gorm"
 )
 
+func deleteDatasetAvailabilityTxEE(context.Context, *gorm.DB, string) error { return nil }
+
 func accessUserContext(ctx context.Context, accessUserID string) (context.Context, bool) {
 	accessUserID = strings.TrimSpace(accessUserID)
 	currentUserID := strings.TrimSpace(permission.UserIDFromContext(ctx))

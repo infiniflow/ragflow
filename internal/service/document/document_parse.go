@@ -82,9 +82,10 @@ func lockDocumentParse(docID string) func() {
 }
 
 // cleanupDocumentTask settles and conditionally deletes the document's task
-// before purging its run-scoped cache state. If the task starts running between
-// settlement and deletion, the conditional delete fails and no cache state is
-// removed for the new run.
+// before purging its run-scoped media cache state. Reusable parser/chunk caches
+// are not purged so a reparse after cancellation can reuse completed work. If
+// the task starts running between settlement and deletion, the conditional
+// delete fails and no cache state is removed for the new run.
 func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, terminalMessage string) error {
 	task, err := s.ingestionTaskSvc.PrepareDocumentTaskForCleanup(ctx, docID, terminalMessage)
 	if err != nil {

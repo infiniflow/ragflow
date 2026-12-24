@@ -99,6 +99,11 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case IngestorMode:
 		baseURL = "/ingestor/login"
 		httpClient = c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer]
+	case SyncerMode:
+		baseURL = "/syncer/login"
+		httpClient = c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
+	case CommandMode:
+		return fmt.Errorf("invalid server type")
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -110,8 +115,6 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		fmt.Println("Can't access server for login (connection failed)")
 		return err
 	}
-
-	fmt.Fprintln(os.Stderr, "Login successfully")
 
 	switch c.Config.CLIMode {
 	case AdminMode:
@@ -126,6 +129,10 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken = &token
 		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminName = &email
 		c.Config.IngestorClientConfig.IngestorServerMap[c.Config.IngestorClientConfig.CurrentIngestorServer].AdminPassword = &password
+	case SyncerMode:
+		c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken = &token
+		c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].AdminName = &email
+		c.Config.FileSyncerClientConfig.SyncerServerMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].AdminPassword = &password
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -163,6 +170,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/syncer/system/healthz"
 		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
+	case DeepDocMode:
+		pingPath = "/deepdoc/system/healthz"
+		httpClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -199,6 +210,10 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 	case SyncerMode:
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
 			return nil, fmt.Errorf("ping syncer failed: invalid JSON (%w)", err)
+		}
+	case DeepDocMode:
+		if err = json.Unmarshal(resp.Body, &result); err != nil {
+			return nil, fmt.Errorf("ping deepdoc failed: invalid JSON (%w)", err)
 		}
 	default:
 		return nil, fmt.Errorf("invalid server type")
@@ -316,6 +331,11 @@ func (c *CLI) Logout() (ResponseIf, error) {
 		c.FileSyncerServerClientMap[syncerServerName].LoginToken = nil
 		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminName = nil
 		c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].AdminPassword = nil
+	case DeepDocMode:
+		deepDocServerName := c.Config.DeepDocClientConfig.CurrentDeepDocServer
+		c.DeepDocServerClientMap[deepDocServerName].LoginToken = nil
+		c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName].AdminName = nil
+		c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName].AdminPassword = nil
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1031,6 +1051,12 @@ func (c *CLI) CommonShowCurrentCommand(commandCount int, cmd *Command) (Response
 			return nil, err
 		}
 		result = response.(*CommonDataResponse)
+	case DeepDocMode:
+		response, err := c.GetDeepDocServerInfo(c.Config.DeepDocClientConfig.CurrentDeepDocServer)
+		if err != nil {
+			return nil, err
+		}
+		result = response.(*CommonDataResponse)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1130,6 +1156,9 @@ func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (Respons
 	case SyncerMode:
 		httpClient := c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
 		resp, err = httpClient.Request(commandCount, "GET", "/syncer/hardware", httpClient.AuthKind(), nil, nil)
+	case DeepDocMode:
+		httpClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+		resp, err = httpClient.Request(commandCount, "GET", "/deepdoc/system/hardware", httpClient.AuthKind(), nil, nil)
 	default:
 		return nil, fmt.Errorf("invalid server type")
 	}
@@ -1329,13 +1358,22 @@ func (c *CLI) CommonListDeepDocClients(commandCount int, cmd *Command) (Response
 	return &result, nil
 }
 
-func (c *CLI) AddAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonAddAPIClient(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.APIClientConfig == nil {
+		c.Config.APIClientConfig = &APIModeConfig{
+			CurrentAPIServer: "",
+			APIServerMap:     make(map[string]*APIServerConfig),
+		}
+	}
+
 	apiServerName, ok := cmd.Params["server_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("server name not provided")
 	}
+
 	if c.Config.APIClientConfig.APIServerMap[apiServerName] != nil {
-		return nil, fmt.Errorf("api server already exists")
+		return nil, fmt.Errorf("api server: %s already exists", apiServerName)
 	}
 
 	apiServerIP, ok := cmd.Params["server_ip"].(string)
@@ -1345,10 +1383,6 @@ func (c *CLI) AddAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, e
 	apiServerPort, ok := cmd.Params["server_port"].(int)
 	if !ok {
 		return nil, fmt.Errorf("server port not provided")
-	}
-
-	if c.Config.APIClientConfig.APIServerMap == nil {
-		c.Config.APIClientConfig.APIServerMap = make(map[string]*APIServerConfig)
 	}
 
 	c.Config.APIClientConfig.APIServerMap[apiServerName] = &APIServerConfig{
@@ -1395,7 +1429,7 @@ func (c *CLI) AddAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, e
 	return &result, nil
 }
 
-func (c *CLI) DeleteAPIServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonDeleteAPIClient(commandCount int, cmd *Command) (ResponseIf, error) {
 	apiServerName, ok := cmd.Params["server_name"].(string)
 	if !ok {
 		return nil, fmt.Errorf("server name not provided")
@@ -1417,7 +1451,291 @@ func (c *CLI) DeleteAPIServerCommand(commandCount int, cmd *Command) (ResponseIf
 	return &result, nil
 }
 
-func (c *CLI) AddAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonAddIngestorClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config.IngestorClientConfig == nil {
+		c.Config.IngestorClientConfig = &IngestorModeConfig{
+			CurrentIngestorServer: "",
+			IngestorServerMap:     make(map[string]*IngestorServerConfig),
+		}
+	}
+
+	ingestorServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName] != nil {
+		return nil, fmt.Errorf("ingestor server already exists")
+	}
+
+	ingestorServerIP, ok := cmd.Params["server_ip"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server ip not provided")
+	}
+	ingestorServerPort, ok := cmd.Params["server_port"].(int)
+	if !ok {
+		return nil, fmt.Errorf("server port not provided")
+	}
+
+	if c.Config.IngestorClientConfig.IngestorServerMap == nil {
+		c.Config.IngestorClientConfig.IngestorServerMap = make(map[string]*IngestorServerConfig)
+	}
+
+	c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName] = &IngestorServerConfig{
+		IngestorHost: ingestorServerIP,
+		IngestorPort: ingestorServerPort,
+	}
+	c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].IngestorHost = ingestorServerIP
+	c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName].IngestorPort = ingestorServerPort
+
+	if c.IngestorServerClientMap == nil {
+		c.IngestorServerClientMap = make(map[string]*HTTPClient)
+	}
+
+	if c.IngestorServerClientMap[ingestorServerName] != nil {
+		return nil, fmt.Errorf("ingestor server: %s already exists", ingestorServerName)
+	}
+
+	transport := &http.Transport{
+		// certs are common for the API server used by the CLI; verification
+		// is left to the operator (the URL is configured by them). Document
+		// the trade-off here so reviewers don't re-flag the same line.
+		// codeql[go/disabled-certificate-check] Local cluster self-signed
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+
+	c.IngestorServerClientMap[ingestorServerName] = &HTTPClient{
+		Host:           ingestorServerIP,
+		Port:           ingestorServerPort,
+		APIVersion:     "v1",
+		ConnectTimeout: 5 * time.Second,
+		ReadTimeout:    60 * time.Second,
+		VerifySSL:      false,
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   300 * time.Second,
+		},
+	}
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "api server added successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonDeleteIngestorClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	ingestorServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if ingestorServerName == c.Config.IngestorClientConfig.CurrentIngestorServer {
+		return nil, fmt.Errorf("cannot delete current ingestor server")
+	}
+
+	if c.IngestorServerClientMap[ingestorServerName] == nil && c.Config.IngestorClientConfig.IngestorServerMap[ingestorServerName] == nil {
+		return nil, fmt.Errorf("ingestor server: %s not found", ingestorServerName)
+	}
+
+	delete(c.Config.IngestorClientConfig.IngestorServerMap, ingestorServerName)
+	delete(c.IngestorServerClientMap, ingestorServerName)
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "api server deleted successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonAddSyncerClient(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.FileSyncerClientConfig == nil {
+		c.Config.FileSyncerClientConfig = &FileSyncerModeConfig{
+			CurrentFileSyncerServer: "",
+			SyncerServerMap:         make(map[string]*FileSyncerServerConfig),
+		}
+	}
+
+	syncerServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName] != nil {
+		return nil, fmt.Errorf("syncer server already exists")
+	}
+
+	syncerServerIP, ok := cmd.Params["server_ip"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server ip not provided")
+	}
+	syncerServerPort, ok := cmd.Params["server_port"].(int)
+	if !ok {
+		return nil, fmt.Errorf("server port not provided")
+	}
+
+	if c.Config.FileSyncerClientConfig.SyncerServerMap == nil {
+		c.Config.FileSyncerClientConfig.SyncerServerMap = make(map[string]*FileSyncerServerConfig)
+	}
+
+	c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName] = &FileSyncerServerConfig{
+		SyncerHost: syncerServerIP,
+		SyncerPort: syncerServerPort,
+	}
+	c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].SyncerHost = syncerServerIP
+	c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName].SyncerPort = syncerServerPort
+
+	if c.FileSyncerServerClientMap == nil {
+		c.FileSyncerServerClientMap = make(map[string]*HTTPClient)
+	}
+
+	if c.FileSyncerServerClientMap[syncerServerName] != nil {
+		return nil, fmt.Errorf("syncer server: %s already exists", syncerServerName)
+	}
+
+	transport := &http.Transport{
+		// certs are common for the API server used by the CLI; verification
+		// is left to the operator (the URL is configured by them). Document
+		// the trade-off here so reviewers don't re-flag the same line.
+		// codeql[go/disabled-certificate-check] Local cluster self-signed
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+
+	c.FileSyncerServerClientMap[syncerServerName] = &HTTPClient{
+		Host:           syncerServerIP,
+		Port:           syncerServerPort,
+		APIVersion:     "v1",
+		ConnectTimeout: 5 * time.Second,
+		ReadTimeout:    60 * time.Second,
+		VerifySSL:      false,
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   300 * time.Second,
+		},
+	}
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "api server added successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonDeleteSyncerClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	syncerServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if syncerServerName == c.Config.FileSyncerClientConfig.CurrentFileSyncerServer {
+		return nil, fmt.Errorf("cannot delete current syncer server")
+	}
+
+	if c.FileSyncerServerClientMap[syncerServerName] == nil && c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName] == nil {
+		return nil, fmt.Errorf("syncer server: %s not found", syncerServerName)
+	}
+
+	delete(c.Config.FileSyncerClientConfig.SyncerServerMap, syncerServerName)
+	delete(c.FileSyncerServerClientMap, syncerServerName)
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "syncer server deleted successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonAddDeepDocClient(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.DeepDocClientConfig == nil {
+		c.Config.DeepDocClientConfig = &DeepDocModeConfig{
+			CurrentDeepDocServer: "",
+			DeepDocServerMap:     make(map[string]*DeepDocServerConfig),
+		}
+	}
+
+	deepDocServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName] != nil {
+		return nil, fmt.Errorf("deepdoc server already exists")
+	}
+
+	deepDocServerIP, ok := cmd.Params["server_ip"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server ip not provided")
+	}
+	deepDocServerPort, ok := cmd.Params["server_port"].(int)
+	if !ok {
+		return nil, fmt.Errorf("server port not provided")
+	}
+
+	if c.Config.DeepDocClientConfig.DeepDocServerMap == nil {
+		c.Config.DeepDocClientConfig.DeepDocServerMap = make(map[string]*DeepDocServerConfig)
+	}
+
+	c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName] = &DeepDocServerConfig{
+		DeepDocHost: deepDocServerIP,
+		DeepDocPort: deepDocServerPort,
+	}
+	c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName].DeepDocHost = deepDocServerIP
+	c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName].DeepDocPort = deepDocServerPort
+
+	if c.DeepDocServerClientMap == nil {
+		c.DeepDocServerClientMap = make(map[string]*HTTPClient)
+	}
+
+	if c.DeepDocServerClientMap[deepDocServerName] != nil {
+		return nil, fmt.Errorf("deepdoc server: %s already exists", deepDocServerName)
+	}
+
+	transport := &http.Transport{
+		// certs are common for the API server used by the CLI; verification
+		// is left to the operator (the URL is configured by them). Document
+		// the trade-off here so reviewers don't re-flag the same line.
+		// codeql[go/disabled-certificate-check] Local cluster self-signed
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+
+	c.DeepDocServerClientMap[deepDocServerName] = &HTTPClient{
+		Host:           deepDocServerIP,
+		Port:           deepDocServerPort,
+		APIVersion:     "v1",
+		ConnectTimeout: 5 * time.Second,
+		ReadTimeout:    60 * time.Second,
+		VerifySSL:      false,
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   300 * time.Second,
+		},
+	}
+
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "api server added successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonDeleteDeepDocClient(commandCount int, cmd *Command) (ResponseIf, error) {
+	deepDocServerName, ok := cmd.Params["server_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("server name not provided")
+	}
+	if deepDocServerName == c.Config.DeepDocClientConfig.CurrentDeepDocServer {
+		return nil, fmt.Errorf("cannot delete current deepdoc server")
+	}
+
+	if c.DeepDocServerClientMap[deepDocServerName] == nil && c.Config.DeepDocClientConfig.DeepDocServerMap[deepDocServerName] == nil {
+		return nil, fmt.Errorf("deepdoc server: %s not found", deepDocServerName)
+	}
+
+	delete(c.Config.DeepDocClientConfig.DeepDocServerMap, deepDocServerName)
+	delete(c.DeepDocServerClientMap, deepDocServerName)
+	var result SimpleResponse
+	result.Code = 0
+	result.Message = "deepdoc server deleted successfully"
+	result.Duration = 0
+	return &result, nil
+}
+
+func (c *CLI) CommonAddAdminClient(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.AdminServerClient != nil && c.AdminServerClient.LoginToken != nil {
 		return nil, fmt.Errorf("admin server already login, please logout")
@@ -1471,7 +1789,7 @@ func (c *CLI) AddAdminServerCommand(commandCount int, cmd *Command) (ResponseIf,
 	return &result, nil
 }
 
-func (c *CLI) DeleteAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonDeleteAdminClient(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.AdminServerClient == nil && c.Config.AdminClientConfig == nil {
 		return nil, fmt.Errorf("admin server not exists")
@@ -1515,58 +1833,64 @@ func (c *CLI) GetAdminServerInfo() (ResponseIf, error) {
 	result.Data = make(map[string]interface{})
 
 	if c.Config.AdminClientConfig == nil {
-		result.Data["admin_server"] = "N/A"
+		return nil, fmt.Errorf("ADMIN client not exists")
+	}
+
+	result.Data["admin_server_ip"] = c.Config.AdminClientConfig.AdminHost
+	result.Data["admin_server_port"] = c.Config.AdminClientConfig.AdminPort
+	if c.Config.AdminClientConfig.AdminName != nil {
+		result.Data["admin_name"] = *c.Config.AdminClientConfig.AdminName
+	}
+	if c.Config.AdminClientConfig.AdminPassword != nil {
+		result.Data["admin_password"] = strings.Repeat("*", len(*c.Config.AdminClientConfig.AdminPassword))
+	}
+	if c.AdminServerClient == nil || c.AdminServerClient.LoginToken == nil {
+		result.Data["auth"] = "no auth"
 	} else {
-		result.Data["admin_server_ip"] = c.Config.AdminClientConfig.AdminHost
-		result.Data["admin_server_port"] = c.Config.AdminClientConfig.AdminPort
-		if c.Config.AdminClientConfig.AdminName != nil {
-			result.Data["admin_name"] = *c.Config.AdminClientConfig.AdminName
-		}
-		if c.Config.AdminClientConfig.AdminPassword != nil {
-			result.Data["admin_password"] = strings.Repeat("*", len(*c.Config.AdminClientConfig.AdminPassword))
-		}
-		if c.AdminServerClient == nil || c.AdminServerClient.LoginToken == nil {
-			result.Data["auth"] = "no auth"
-		} else {
-			result.Data["auth"] = "login"
-		}
+		result.Data["auth"] = "login"
 	}
 
 	return &result, nil
 }
 
 func (c *CLI) GetAPIServerInfo(serverName string) (ResponseIf, error) {
+
+	if c.Config.APIClientConfig == nil {
+		return nil, fmt.Errorf("no API client is added")
+	}
+
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
 	// Ingestor and syncer modes start without an API client config.
-	if c.Config.APIClientConfig == nil || c.Config.APIClientConfig.APIServerMap[serverName] == nil {
-		result.Data["api_server"] = "N/A"
+	if c.Config.APIClientConfig.APIServerMap[serverName] == nil {
+		return nil, fmt.Errorf("API server not exists")
+	}
+
+	result.Data["api_server"] = serverName
+	apiServerConfig := c.Config.APIClientConfig.APIServerMap[serverName]
+	result.Data["api_server_ip"] = apiServerConfig.IP
+	result.Data["api_server_port"] = apiServerConfig.Port
+	if apiServerConfig.UserName != nil {
+		result.Data["user_name"] = *apiServerConfig.UserName
+	}
+
+	if apiServerConfig.UserPassword != nil {
+		result.Data["user_password"] = strings.Repeat("*", len(*apiServerConfig.UserPassword))
+	}
+
+	if c.Config.APIClientConfig.CurrentAPIServer == "" {
+		result.Data["auth"] = "unknown"
 	} else {
-		result.Data["api_server"] = serverName
-		apiServerConfig := c.Config.APIClientConfig.APIServerMap[serverName]
-		result.Data["api_server_ip"] = apiServerConfig.IP
-		result.Data["api_server_port"] = apiServerConfig.Port
-		if apiServerConfig.UserName != nil {
-			result.Data["user_name"] = *apiServerConfig.UserName
-		}
-
-		if apiServerConfig.UserPassword != nil {
-			result.Data["user_password"] = strings.Repeat("*", len(*apiServerConfig.UserPassword))
-		}
-
-		if c.Config.APIClientConfig.CurrentAPIServer == "" {
-			result.Data["auth"] = "unknown"
+		if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken != nil {
+			result.Data["auth"] = "login"
+		} else if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey != nil {
+			result.Data["auth"] = "api key"
 		} else {
-			if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken != nil {
-				result.Data["auth"] = "login"
-			} else if c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey != nil {
-				result.Data["auth"] = "api key"
-			} else {
-				result.Data["auth"] = "no auth"
-			}
+			result.Data["auth"] = "no auth"
 		}
 	}
+
 	return &result, nil
 }
 
@@ -1574,33 +1898,38 @@ func (c *CLI) GetIngestorClientInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.IngestorClientConfig.IngestorServerMap == nil || c.Config.IngestorClientConfig.IngestorServerMap[serverName] == nil {
-		result.Data["ingestor_server"] = "N/A"
+	if c.Config.IngestorClientConfig == nil {
+		return nil, fmt.Errorf("no Ingestor client is added")
+	}
+
+	if c.Config.IngestorClientConfig.IngestorServerMap[serverName] == nil {
+		return nil, fmt.Errorf("Ingestor server not exists")
+	}
+
+	result.Data["ingestor_server"] = serverName
+	ingesterServerConfig := c.Config.IngestorClientConfig.IngestorServerMap[serverName]
+	result.Data["ingestor_server_host"] = ingesterServerConfig.IngestorHost
+	result.Data["ingestor_server_port"] = ingesterServerConfig.IngestorPort
+	if ingesterServerConfig.AdminName != nil {
+		result.Data["admin_name"] = *ingesterServerConfig.AdminName
+	}
+
+	if ingesterServerConfig.AdminPassword != nil {
+		result.Data["admin_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
+	}
+
+	if c.Config.IngestorClientConfig.CurrentIngestorServer == "" {
+		result.Data["auth"] = "unknown"
 	} else {
-		result.Data["ingestor_server"] = serverName
-		ingesterServerConfig := c.Config.IngestorClientConfig.IngestorServerMap[serverName]
-		result.Data["ingestor_server_host"] = ingesterServerConfig.IngestorHost
-		result.Data["ingestor_server_port"] = ingesterServerConfig.IngestorPort
-		if ingesterServerConfig.AdminName != nil {
-			result.Data["admin_name"] = *ingesterServerConfig.AdminName
-		}
-
-		if ingesterServerConfig.AdminPassword != nil {
-			result.Data["admin_password"] = strings.Repeat("*", len(*ingesterServerConfig.AdminPassword))
-		}
-
-		if c.Config.IngestorClientConfig.CurrentIngestorServer == "" {
-			result.Data["auth"] = "unknown"
+		if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken != nil {
+			result.Data["auth"] = "login"
+		} else if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].APIKey != nil {
+			result.Data["auth"] = "api key"
 		} else {
-			if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].LoginToken != nil {
-				result.Data["auth"] = "login"
-			} else if c.IngestorServerClientMap[c.Config.IngestorClientConfig.CurrentIngestorServer].APIKey != nil {
-				result.Data["auth"] = "api key"
-			} else {
-				result.Data["auth"] = "no auth"
-			}
+			result.Data["auth"] = "no auth"
 		}
 	}
+
 	return &result, nil
 }
 
@@ -1608,33 +1937,38 @@ func (c *CLI) GetSyncerClientInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.FileSyncerClientConfig.SyncerServerMap == nil || c.Config.FileSyncerClientConfig.SyncerServerMap[serverName] == nil {
-		result.Data["syncer_server"] = "N/A"
+	if c.Config.FileSyncerClientConfig == nil {
+		return nil, fmt.Errorf("no FileSyncer client is added")
+	}
+
+	if c.Config.FileSyncerClientConfig.SyncerServerMap[serverName] == nil {
+		return nil, fmt.Errorf("FileSyncer server not exists")
+	}
+
+	result.Data["syncer_server"] = serverName
+	syncerServerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
+	result.Data["syncer_server_host"] = syncerServerConfig.SyncerHost
+	result.Data["syncer_server_port"] = syncerServerConfig.SyncerPort
+	if syncerServerConfig.AdminName != nil {
+		result.Data["admin_name"] = *syncerServerConfig.AdminName
+	}
+
+	if syncerServerConfig.AdminPassword != nil {
+		result.Data["admin_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
+	}
+
+	if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == "" {
+		result.Data["auth"] = "unknown"
 	} else {
-		result.Data["syncer_server"] = serverName
-		syncerServerConfig := c.Config.FileSyncerClientConfig.SyncerServerMap[serverName]
-		result.Data["syncer_server_host"] = syncerServerConfig.SyncerHost
-		result.Data["syncer_server_port"] = syncerServerConfig.SyncerPort
-		if syncerServerConfig.AdminName != nil {
-			result.Data["admin_name"] = *syncerServerConfig.AdminName
-		}
-
-		if syncerServerConfig.AdminPassword != nil {
-			result.Data["admin_password"] = strings.Repeat("*", len(*syncerServerConfig.AdminPassword))
-		}
-
-		if c.Config.FileSyncerClientConfig.CurrentFileSyncerServer == "" {
-			result.Data["auth"] = "unknown"
+		if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken != nil {
+			result.Data["auth"] = "login"
+		} else if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].APIKey != nil {
+			result.Data["auth"] = "api key"
 		} else {
-			if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].LoginToken != nil {
-				result.Data["auth"] = "login"
-			} else if c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer].APIKey != nil {
-				result.Data["auth"] = "api key"
-			} else {
-				result.Data["auth"] = "no auth"
-			}
+			result.Data["auth"] = "no auth"
 		}
 	}
+
 	return &result, nil
 }
 
@@ -1642,33 +1976,38 @@ func (c *CLI) GetDeepDocServerInfo(serverName string) (ResponseIf, error) {
 	var result CommonDataResponse
 	result.Data = make(map[string]interface{})
 
-	if c.Config.DeepDocClientConfig.DeepDocServerMap == nil || c.Config.DeepDocClientConfig.DeepDocServerMap[serverName] == nil {
-		result.Data["deepdoc_server"] = "N/A"
+	if c.Config.DeepDocClientConfig == nil {
+		return nil, fmt.Errorf("no DeepDoc client is added")
+	}
+
+	if c.Config.DeepDocClientConfig.DeepDocServerMap[serverName] == nil {
+		return nil, fmt.Errorf("DeepDoc server not exists")
+	}
+
+	result.Data["deepdoc_server"] = serverName
+	deepdocServerConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[serverName]
+	result.Data["deepdoc_server_host"] = deepdocServerConfig.DeepDocHost
+	result.Data["deepdoc_server_port"] = deepdocServerConfig.DeepDocPort
+	if deepdocServerConfig.AdminName != nil {
+		result.Data["admin_name"] = *deepdocServerConfig.AdminName
+	}
+
+	if deepdocServerConfig.AdminPassword != nil {
+		result.Data["admin_password"] = strings.Repeat("*", len(*deepdocServerConfig.AdminPassword))
+	}
+
+	if c.Config.DeepDocClientConfig.CurrentDeepDocServer == "" {
+		result.Data["auth"] = "unknown"
 	} else {
-		result.Data["deepdoc_server"] = serverName
-		deepdocServerConfig := c.Config.DeepDocClientConfig.DeepDocServerMap[serverName]
-		result.Data["deepdoc_server_host"] = deepdocServerConfig.DeepDocHost
-		result.Data["deepdoc_server_port"] = deepdocServerConfig.DeepDocPort
-		if deepdocServerConfig.AdminName != nil {
-			result.Data["admin_name"] = *deepdocServerConfig.AdminName
-		}
-
-		if deepdocServerConfig.AdminPassword != nil {
-			result.Data["admin_password"] = strings.Repeat("*", len(*deepdocServerConfig.AdminPassword))
-		}
-
-		if c.Config.DeepDocClientConfig.CurrentDeepDocServer == "" {
-			result.Data["auth"] = "unknown"
+		if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].LoginToken != nil {
+			result.Data["auth"] = "login"
+		} else if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].APIKey != nil {
+			result.Data["auth"] = "api key"
 		} else {
-			if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].LoginToken != nil {
-				result.Data["auth"] = "login"
-			} else if c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer].APIKey != nil {
-				result.Data["auth"] = "api key"
-			} else {
-				result.Data["auth"] = "no auth"
-			}
+			result.Data["auth"] = "no auth"
 		}
 	}
+
 	return &result, nil
 }
 
@@ -1852,15 +2191,25 @@ func (c *CLI) CommonUseAPIServerCommand(commandCount int, cmd *Command) (Respons
 
 func (c *CLI) CommonUseAdminServerCommand(commandCount int, cmd *Command) (ResponseIf, error) {
 
-	if c.Config.CLIMode == AdminMode {
-		return nil, fmt.Errorf("already in admin mode")
-	}
-
 	if c.AdminServerClient == nil || c.Config.AdminClientConfig == nil {
 		return nil, fmt.Errorf("admin server not added")
 	}
 
-	c.Config.APIClientConfig.CurrentAPIServer = ""
+	switch c.Config.CLIMode {
+	case AdminMode:
+		return nil, fmt.Errorf("already in admin mode")
+	case APIMode:
+		c.Config.APIClientConfig.CurrentAPIServer = ""
+	case IngestorMode:
+		c.Config.IngestorClientConfig.CurrentIngestorServer = ""
+	case SyncerMode:
+		c.Config.FileSyncerClientConfig.CurrentFileSyncerServer = ""
+	case DeepDocMode:
+		c.Config.DeepDocClientConfig.CurrentDeepDocServer = ""
+	default:
+		c.setFilesystemClient(c.AdminServerClient)
+	}
+
 	c.Config.CLIMode = AdminMode
 
 	var result SimpleResponse

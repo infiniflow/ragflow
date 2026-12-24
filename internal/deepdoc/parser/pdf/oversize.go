@@ -17,13 +17,11 @@
 package pdf
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"math"
 	"sync"
 
-	lyt "ragflow/internal/deepdoc/parser/pdf/layout"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 	"ragflow/internal/deepdoc/parser/pdf/util"
 )
@@ -35,6 +33,13 @@ func fitsInference(w, h float64) bool {
 }
 
 type pageWindow struct{ core, clip image.Rectangle }
+
+// tileOwnsBox reports whether a whole-page PDF-point box belongs to this
+// tile's core, so words detected twice in the overlap band are kept once.
+func tileOwnsBox(b pdf.TextBox, tile pageWindow) bool {
+	center := image.Pt(int((b.X0+b.X1)*pdf.DlaScale/2), int((b.Top+b.Bottom)*pdf.DlaScale/2))
+	return center.In(tile.core)
+}
 
 func pageWindows(w, h int) ([]pageWindow, error) {
 	const stride = 1920
@@ -80,66 +85,6 @@ func (i *pageIssue) record(err error) {
 	if err != nil {
 		i.once.Do(func() { i.err = err })
 	}
-}
-
-// Use a small layout overview and recognize each full-resolution region
-// independently. Core ownership avoids repeating words in the overlap.
-func (p *Parser) oversizedPage(ctx context.Context, engine pdf.PDFEngine, doc pdf.DocAnalyzer, tb pdf.TableBuilder, res pageResult, issue *pageIssue) pageResult {
-	pg, chars := res.PageNumber, res.Chars
-	w, h := res.PageWidth, res.PageHeight
-	zoom := 4096 / math.Max(w, h)
-	if len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars) {
-		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-	} else {
-		tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
-		renderer, ok := engine.(regionRenderer)
-		if err != nil {
-			res.Issue = err
-			return res
-		}
-		if !ok || doc == nil || !doc.Health() {
-			res.Issue = fmt.Errorf("regional OCR unavailable")
-			return res
-		}
-		for _, tile := range tiles {
-			if err := ctx.Err(); err != nil {
-				res.Err = err
-				return res
-			}
-			im, err := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
-			if err != nil {
-				issue.record(fmt.Errorf("render %v: %w", tile.clip, err))
-				continue
-			}
-			boxes := p.ocrDetectAndRecognize(ctx, im, doc, pg, "region", pdf.DlaScale)
-			dx, dy := float64(tile.clip.Min.X)/pdf.DlaScale, float64(tile.clip.Min.Y)/pdf.DlaScale
-			for _, b := range boxes {
-				b.X0 += dx
-				b.X1 += dx
-				b.Top += dy
-				b.Bottom += dy
-				center := image.Pt(int((b.X0+b.X1)*pdf.DlaScale/2), int((b.Top+b.Bottom)*pdf.DlaScale/2))
-				if !center.In(tile.core) {
-					continue
-				}
-				b.IsOCR = true
-				res.Boxes = append(res.Boxes, b)
-				res.OCRUsed = true
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		res.Err = err
-		return res
-	}
-	overview, err := engine.RenderPageImage(pg, zoom*72)
-	if err != nil {
-		issue.record(err)
-	} else if overview != nil {
-		res.Boxes, res.Tables, res.DLARegions = p.enrichOnePageWithDeepDoc(ctx, overview, res.Boxes, pg, nil, doc, tb, zoom)
-	}
-	res.Issue = issue.err
-	return res
 }
 
 // Bound full-page work in figure, vision and chunk-preview renderers.

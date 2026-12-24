@@ -115,11 +115,8 @@ type AgentParam struct {
 	// the Agent's own inputs (user_prompt / reasoning / context) for callers.
 	Meta            AgentMeta
 	toolInvocations *toolInvocationRecorder
-	// Cite enables post-stream citation grounding. When true,
-	// the Agent reads the chunks recorded in
-	// state.Retrieval["chunks"] (populated by the Retrieval tool),
-	// renders prompts.CitationPlusPrompt, and makes a second LLM
-	// call to insert [ID:N] tags into the final content.
+	// Cite enables post-stream grounding against canvas retrieval sources
+	// and, for a top-level Agent, its own search results.
 	Cite    bool
 	Driver  string
 	APIKey  string
@@ -843,12 +840,8 @@ func citationGroundingHasSubstantiveText(s string) bool {
 	return strings.TrimSpace(stripped) != ""
 }
 
-// applyCitationGrounding is the post-stream citation grounding
-// call. It reads the chunks recorded in state.Retrieval["chunks"]
-// (populated by the Retrieval tool), renders
-// prompts.CitationPlusPrompt, and makes a second LLM call asking
-// the model to insert [ID:N] tags into the assistant's final
-// content.
+// applyCitationGrounding asks the model to insert [ID:N] tags into
+// the final answer using the supplied sources.
 //
 // Streams grounded deltas when the invoker supports streaming. Returns the
 // original content when no chunks are available or the call fails before
@@ -1463,6 +1456,13 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 	}
 
 	ctx = prepareArtifactCollector(ctx)
+	// Sub-agent tools return only content, with no way to hand off references.
+	// Keep search candidates private until the top-level answer selects them.
+	var evidence *agenttool.SearchEvidence
+	if p.Cite && state != nil && subAgentDepth(ctx) == 0 {
+		evidence = &agenttool.SearchEvidence{}
+	}
+	ctx = agenttool.WithSearchEvidence(ctx, evidence)
 	msg, err := agentRunner(ctx, p)
 	// Tool-call memory summarization. After the ReAct loop
 	// completes, summarize the tool calls via an LLM and append to
@@ -1491,11 +1491,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 		}
 		return out, nil
 	}
-	// Post-stream citation grounding. When Cite is enabled and
-	// the canvas state has recorded retrieval chunks (populated
-	// by the Retrieval tool during the ReAct loop), make a second
-	// LLM call to insert [ID:N] tags into the final content. The
-	// grounding call is best-effort until it emits a visible delta. An
+	// Citation grounding is best-effort until it emits a visible delta. An
 	// interrupted citation stream must not be followed by the first answer.
 	// Diagnostic sentinel (temporary — see plan): log the post-
 	// agentRunner state right before the `msg.Content` deref so a
@@ -1517,7 +1513,13 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 
 	var groundingStatus string
 	if p.Cite {
-		chunks := limitCitationSources(chunksFromState(ctx), citationGroundingSourceTokenBudget)
+		var sources []prompts.CitationSource
+		if evidence != nil {
+			for _, hit := range evidence.Chunks() {
+				sources = append(sources, prompts.CitationSource{ID: hit.ID, Content: hit.Content})
+			}
+		}
+		chunks := limitCitationSources(append(sources, chunksFromState(ctx)...), citationGroundingSourceTokenBudget)
 		if len(chunks) == 0 {
 			groundingStatus = "no_chunks"
 		} else {
@@ -1562,6 +1564,15 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			common.Warn("component: Agent: outputs.structured set but no parseable JSON matching schema",
 				zap.Strings("expected_keys", slices.Sorted(maps.Keys(structuredExpectedKeySet(p.OutputStructure)))))
 		}
+	}
+	if evidence != nil {
+		cited := make(map[string]bool)
+		for _, match := range citationGroundingMarkerCaptureRe.FindAllStringSubmatch(content, -1) {
+			if len(match[0]) <= citationMarkerMaxLength {
+				cited[strings.TrimSpace(match[1])] = true
+			}
+		}
+		evidence.Publish(state, cited)
 	}
 	streamed := runtime.AgentMessageEventsEmitted(ctx)
 	switch {
@@ -1611,7 +1622,7 @@ func (c *AgentComponent) Inputs() map[string]string {
 		"driver":                  "Provider driver name",
 		"api_key":                 "Override API key for this call.",
 		"base_url":                "Override the driver default endpoint URL.",
-		"cite":                    "When true, make a post-stream citation-grounding call (reads chunks from state.Retrieval).",
+		"cite":                    "Ground the answer in canvas retrieval sources and top-level Agent search results.",
 	}
 }
 

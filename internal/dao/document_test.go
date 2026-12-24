@@ -274,13 +274,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 	}{
 		{id: "unstart", run: "0", want: "UNSTART"},
 		{id: "empty", want: "UNSTART"},
-		{id: "running", run: "1", want: common.RUNNING},
+		{id: "running", run: "1", want: common.FAILED},
 		{id: "stopped", run: "2", want: common.STOPPED},
 		{id: "completed", run: "3", want: common.COMPLETED},
 		{id: "failed", run: "4", want: common.FAILED},
-		{id: "scheduled", run: "5", want: common.SCHEDULED},
+		{id: "scheduled", run: "5", want: common.FAILED},
 		{id: "unknown", run: "9", want: "UNSTART"},
 		{id: "task-wins", run: "3", task: common.RUNNING, hasTask: true, want: common.RUNNING},
+		{id: "requeued", run: "1", task: common.SCHEDULED, hasTask: true, want: common.SCHEDULED},
 		{id: "empty-task-wins", run: "3", hasTask: true, want: "UNSTART"},
 	}
 
@@ -366,14 +367,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 		t.Fatalf("get legacy filter counts: total %d, err %v", filterTotal, err)
 	}
 	counts := filters["ingestion_status"].(map[string]int64)
-	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 2, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 1, common.SCHEDULED: 1}
+	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 1, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 3, common.SCHEDULED: 1}
 	for status, want := range wantCounts {
 		if got := counts[status]; got != want {
 			t.Errorf("filter count for %s = %d, want %d", status, got, want)
 		}
 	}
 
-	wantAscending := []string{common.COMPLETED, common.FAILED, common.RUNNING, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
+	wantAscending := []string{common.COMPLETED, common.FAILED, common.FAILED, common.FAILED, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
 	for _, desc := range []bool{false, true} {
 		documents, total, err = dao.ListByKBIDWithOptions(t.Context(), db, DocumentListOptions{
 			KbID: "kb-legacy", OrderBy: "ingestion_status", Desc: desc, Limit: len(tests),

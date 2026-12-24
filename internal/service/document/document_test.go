@@ -598,6 +598,10 @@ func setupServiceTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
 		&entity.TenantModel{},
 		&entity.UserCanvas{},
 		&entity.API4Conversation{},
+		// UpdateMetadataConfig rewrites the dataset's ontology-model
+		// references in the same transaction as the kb row, so any test that
+		// drives that real entry point needs the table to exist.
+		&entity.DatasetModelRef{},
 		// The metadata write paths record a hand-added field's type here; a test
 		// service without the table would be reading its own inability to type.
 		&entity.DatasetMetadataField{},
@@ -5383,7 +5387,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 		t.Fatalf("seed agent: %v", err)
 	}
 	// Seed an API4Conversation whose message references the filename.
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-1",
 		DialogID: "agent-1",
 		UserID:   "user-1",
@@ -5432,7 +5436,7 @@ func TestGetDocumentArtifact_AuthGate(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed canvas 2: %v", err)
 	}
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), db, &entity.API4Conversation{
+	if err := service.NewAPIConversationHistoryStore().Create(t.Context(), db, &entity.API4Conversation{
 		ID:       "sess-2",
 		DialogID: "agent-2",
 		UserID:   "user-2",

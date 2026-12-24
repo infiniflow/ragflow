@@ -179,6 +179,7 @@
       'calt' 1;
   }
 
+  thead:not(:has(> tr > [rowspan])) > tr,
   tbody:not(:has(> tr > [rowspan])) > tr {
     /* Clipping a row would hide cell content that spans into later rows. */
     clip-path: inset(0 round 12px);

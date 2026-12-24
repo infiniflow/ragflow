@@ -19,17 +19,13 @@
 package pdf
 
 import (
-	"context"
 	"fmt"
 
-	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	pdf "ragflow/internal/deepdoc/parser/type"
 )
 
-// Parse is the no-CGO stub for the DeepDOC PDF pipeline. The surrounding
-// parser package converts this into parser.ErrPDFEngineUnavailable.
-func (p *Parser) Parse(ctx context.Context, data []byte, docAnalyzer pdf.DocAnalyzer) (*pdf.ParseResult, error) {
-	_ = ctx
-	_ = data
-	_ = docAnalyzer
+// NewEngine is the no-CGO stub. Production paths map the "cgo required" error
+// to ErrPDFEngineUnavailable via the string check in pdf_parser_common.go.
+func NewEngine(pdfBytes []byte) (pdf.PDFEngine, error) {
 	return nil, fmt.Errorf("deepdoc/pdf: cgo required")
 }
