@@ -26,7 +26,7 @@ import (
 // TestAssemblePageSections_MergesNonOCRBoxes pins that the single-page assembly wrapper
 // runs the full buildLayout chain, so boxes merge into one section — the regression
 // the image path hit when it only did ExtractTableAndReplace+BoxesToSections+MergeCaptions.
-// Non-OCR boxes bypass the dedup passes and are merged by TextMerge instead.
+// Non-OCR boxes bypass the dedup passes and are merged by NaiveVerticalMerge instead.
 // Assert the observable merged text rather than claiming deduplication.
 func TestAssemblePageSections_MergesNonOCRBoxes(t *testing.T) {
 	boxes := []doctype.TextBox{

@@ -27,7 +27,7 @@ import (
 // TestParseViaPageServiceMergesNonOCRBoxes pins that the production image path runs the
 // full layout assembly, not just 3 steps.
 // Non-OCR boxes are not passed to DedupIdenticalText/DedupSubstringOverlaps;
-// TextMerge concatenates their text instead. Assert the observable behavior so
+// NaiveVerticalMerge concatenates their text instead. Assert the observable behavior so
 // this test does not claim a dedup that never happens.
 func TestParseViaPageServiceMergesNonOCRBoxes(t *testing.T) {
 	fp := &fakeImagePageParser{res: doctype.PageParseResult{
