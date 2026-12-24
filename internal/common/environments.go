@@ -633,10 +633,74 @@ const (
 	EnvChapterMaxPages            = "PARSER_CHAPTER_MAX_PAGES"
 	EnvChapterConcurrency         = "PARSER_CHAPTER_CONCURRENCY"
 
-	// EnvMemoryConsolidationMergeBatchSize overrides how many source rows one
-	// consolidation merge exchange carries. Unset or non-positive keeps the
-	// default (12); values above the pass load size (200) are clamped to it.
+	// Memory ingestion.
+	// EnvMemoryIngestWriteTopics enables writing topic rows during extraction.
+	// Defaults to false.
+	EnvMemoryIngestWriteTopics = "RAGFLOW_MEMORY_INGEST_WRITE_TOPICS"
+	// EnvMemoryIngestWriteTranscript enables storing transcript chunks for memories
+	// with extraction enabled. Defaults to false.
+	EnvMemoryIngestWriteTranscript = "RAGFLOW_MEMORY_INGEST_WRITE_TRANSCRIPT"
+	// EnvMemoryIngestMaxMemoryIDs limits distinct target memories per write request.
+	// Defaults to 16.
+	EnvMemoryIngestMaxMemoryIDs = "RAGFLOW_MEMORY_INGEST_MAX_MEMORY_IDS"
+	// EnvMemoryIngestMaxBatchTurns limits conversation turns per write request.
+	// Defaults to 200.
+	EnvMemoryIngestMaxBatchTurns = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS"
+	// EnvMemoryIngestMaxBatchChars caps the combined length of user inputs and agent
+	// responses per request. Defaults to 768000 Unicode code points.
+	EnvMemoryIngestMaxBatchChars = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS"
+	// EnvMemoryIngestWindowChars limits each extraction window and transcript chunk
+	// to 3000 Unicode code points by default.
+	EnvMemoryIngestWindowChars = "RAGFLOW_MEMORY_INGEST_WINDOW_CHARS"
+	// EnvMemoryIngestEarlierContextChars caps prior conversation context at 6000
+	// Unicode code points by default. Set to zero to skip the lookup.
+	EnvMemoryIngestEarlierContextChars = "RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS"
+
+	// Memory retrieval.
+	// EnvMemoryRetrievalArmCandidateCap limits candidates fetched per recall arm.
+	// Defaults to 120.
+	EnvMemoryRetrievalArmCandidateCap = "RAGFLOW_MEMORY_RETRIEVAL_ARM_CANDIDATE_CAP"
+	// EnvMemoryRetrievalFusionPoolCap limits candidates retained after combining
+	// recall arms. Defaults to 300.
+	EnvMemoryRetrievalFusionPoolCap = "RAGFLOW_MEMORY_RETRIEVAL_FUSION_POOL_CAP"
+	// EnvMemoryRetrievalRerankPoolCap limits candidates sent to the reranker.
+	// Defaults to 300 and must not exceed the fusion pool cap.
+	EnvMemoryRetrievalRerankPoolCap = "RAGFLOW_MEMORY_RETRIEVAL_RERANK_POOL_CAP"
+
+	// Memory consolidation.
+	// EnvMemoryConsolidationBatchSize limits source rows loaded per consolidation
+	// pass. Defaults to 200.
+	EnvMemoryConsolidationBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE"
+	// EnvMemoryConsolidationMergeBatchSize limits source rows per merge request.
+	// Defaults to 12 and must not exceed the consolidation batch size.
 	EnvMemoryConsolidationMergeBatchSize = "RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE"
+	// EnvMemoryConsolidationObservationScan limits recent observations scanned
+	// before selecting a merge group. Defaults to 300.
+	EnvMemoryConsolidationObservationScan = "RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_SCAN"
+	// EnvMemoryConsolidationObservationLimit limits observations selected from the
+	// recent scan. Defaults to 60 and must not exceed the scan limit.
+	EnvMemoryConsolidationObservationLimit = "RAGFLOW_MEMORY_CONSOLIDATION_OBSERVATION_LIMIT"
+
+	// Memory graph.
+	// EnvMemoryGraphWriteLinks enables automatic writes of temporal, semantic and
+	// causal links during extraction. Defaults to false.
+	EnvMemoryGraphWriteLinks = "RAGFLOW_MEMORY_GRAPH_WRITE_LINKS"
+	// EnvMemoryGraphEntityCandidateScan limits candidate entities examined when
+	// resolving a name. Defaults to 200.
+	EnvMemoryGraphEntityCandidateScan = "RAGFLOW_MEMORY_GRAPH_ENTITY_CANDIDATE_SCAN"
+	// EnvMemoryGraphEntityMentionLimit limits distinct source message IDs stored per
+	// entity. Defaults to 200.
+	EnvMemoryGraphEntityMentionLimit = "RAGFLOW_MEMORY_GRAPH_ENTITY_MENTION_LIMIT"
+
+	// Memory answer.
+	// EnvMemoryAnswerMaxContextTokens caps the retrieved context sent to the answer
+	// model. Defaults to 16384 tokens with a minimum of 8.
+	EnvMemoryAnswerMaxContextTokens = "RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS"
+
+	// Memory diagnostics.
+	// EnvMemoryTraceDir sets the local directory for retrieval and answer traces. An
+	// empty value disables tracing.
+	EnvMemoryTraceDir = "RAGFLOW_MEMORY_TRACE_DIR"
 )
 
 // EnvLLMHTTPResponseHeaderTimeout bounds how long an outbound provider call may
