@@ -1415,3 +1415,47 @@ func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
 		t.Fatalf("an existing column was re-sent: %s", puts[0])
 	}
 }
+
+func TestUpdateChunksMemoryIDSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		filter map[string]any
+		path   string
+	}{
+		{"one", map[string]any{"id": []string{"mem_42"}}, "/memory_tenant/_update/mem_42"},
+		{"many", map[string]any{"id": []string{"mem_42", "mem_43"}}, "/memory_tenant/_update_by_query"},
+		{"filtered", map[string]any{"id": []string{"mem_42"}, "status": 1}, "/memory_tenant/_update_by_query"},
+		{"foreign", map[string]any{"id": []string{"other_42"}}, "/memory_tenant/_update_by_query"},
+		{"prefix", map[string]any{"id": []string{"mem_other_42"}}, "/memory_tenant/_update_by_query"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				if r.Method == http.MethodHead {
+					return
+				}
+				writes++
+				if r.URL.Path != tc.path {
+					t.Errorf("path=%s, want %s", r.URL.Path, tc.path)
+				}
+				if tc.name == "one" && r.URL.Query().Get("refresh") != "wait_for" {
+					t.Error("missing refresh wait")
+				}
+				_, _ = w.Write([]byte(`{"result":"updated","updated":1}`))
+			}))
+			defer server.Close()
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := &Engine{client: client}
+			if err := engine.UpdateChunks(t.Context(), tc.filter, map[string]any{"consolidated_at": "2026-12-23 10:00:00"}, "memory_tenant", "mem"); err != nil {
+				t.Fatal(err)
+			}
+			if writes != 1 {
+				t.Fatalf("writes=%d, want 1", writes)
+			}
+		})
+	}
+}

@@ -618,16 +618,21 @@ func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
 // receives the workflow query through the canvas runtime, and that its results
 // and references land in the run state.
 func TestToolBackedComponentAnySearchRealCanvasRun(t *testing.T) {
+	type searchRequest struct {
+		Query  string `json:"query"`
+		Format string `json:"format"`
+	}
 	var requests atomic.Int32
-	var gotQuery atomic.Value
+	var gotRequest atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests.Add(1)
-		body, _ := io.ReadAll(request.Body)
-		var sent struct {
-			Query string `json:"query"`
+		var sent searchRequest
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+			t.Errorf("decode AnySearch request: %v", err)
+			http.Error(writer, "invalid request", http.StatusBadRequest)
+			return
 		}
-		_ = json.Unmarshal(body, &sent)
-		gotQuery.Store(sent.Query)
+		gotRequest.Store(sent)
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = writer.Write([]byte(`{"code":0,"request_id":"00000000000000000000000000000016","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
 	}))
@@ -672,15 +677,15 @@ func TestToolBackedComponentAnySearchRealCanvasRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	if _, err = compiled.Workflow.Invoke(ctx, map[string]any{"query": "canvas nonce query"}); err != nil {
+	if _, err = compiled.Workflow.Invoke(ctx, map[string]any{"query": "canvas nonce query", "format": "markdown"}); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 
 	if n := requests.Load(); n != 1 {
 		t.Fatalf("%d upstream requests, want exactly 1", n)
 	}
-	if query, _ := gotQuery.Load().(string); query != "canvas nonce query" {
-		t.Fatalf("the tool node searched %q, want the workflow query", query)
+	if sent, _ := gotRequest.Load().(searchRequest); sent != (searchRequest{Query: "canvas nonce query", Format: "markdown"}) {
+		t.Fatalf("the tool node sent %#v, want the workflow query and Markdown format", sent)
 	}
 	records, err := state.GetVar("search_0@json")
 	if err != nil {

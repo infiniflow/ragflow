@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -87,27 +88,42 @@ func TestRESTSystemTokenLifecycleAndRedaction(t *testing.T) {
 	if !ok || token == "" {
 		t.Fatalf("created token missing: %v", data)
 	}
+	keyID, ok := data["key_id"].(string)
+	if !ok || keyID == "" {
+		t.Fatalf("created key_id missing: %v", data)
+	}
 	deleted := false
 	t.Cleanup(func() {
 		if !deleted {
-			result := restCall(t, TestConfig, http.MethodDelete, "/system/tokens/"+token, nil, nil)
+			result := restCall(t, TestConfig, http.MethodDelete, "/system/tokens/"+keyID, nil, nil)
 			if result.Status != http.StatusOK || (result.JSON["code"] != float64(0) && result.JSON["code"] != float64(404)) {
 				t.Errorf("token cleanup failed: %v", result.JSON)
 			}
 		}
 	})
+	if keyID == token {
+		t.Fatalf("key_id must not equal the secret token")
+	}
 	listed := array(t, restOK(t, restCall(t, TestConfig, http.MethodGet, "/system/tokens", nil, nil))["data"])
 	found := false
 	for _, item := range listed {
-		if object(t, item)["token"] == token {
+		entry := object(t, item)
+		if entry["key_id"] == keyID {
 			found = true
+			listedToken, _ := entry["token"].(string)
+			if listedToken == token {
+				t.Fatalf("list response echoed the full token")
+			}
+			if !strings.Contains(listedToken, "***") {
+				t.Fatalf("listed token = %q, want masked", listedToken)
+			}
 		}
 	}
 	if !found {
-		t.Fatalf("created token absent from listing")
+		t.Fatalf("created key absent from listing")
 	}
 	for _, config := range []*ServerTestConfig{&unauth, TestConfig} {
-		result := restCall(t, config, http.MethodDelete, "/system/tokens/"+token, nil, nil)
+		result := restCall(t, config, http.MethodDelete, "/system/tokens/"+keyID, nil, nil)
 		if config == &unauth {
 			if result.Status != http.StatusUnauthorized || result.JSON["code"] != float64(401) {
 				t.Fatalf("unauthorized token delete: %v", result.JSON)
@@ -119,13 +135,13 @@ func TestRESTSystemTokenLifecycleAndRedaction(t *testing.T) {
 	}
 	remaining := array(t, restOK(t, restCall(t, TestConfig, http.MethodGet, "/system/tokens", nil, nil))["data"])
 	for _, item := range remaining {
-		if object(t, item)["token"] == token {
-			t.Fatalf("deleted token remained listed")
+		if object(t, item)["key_id"] == keyID {
+			t.Fatalf("deleted key remained listed")
 		}
 	}
-	repeated := restOK(t, restCall(t, TestConfig, http.MethodDelete, "/system/tokens/"+token, nil, nil))
-	if data, exists := repeated["data"]; exists {
-		t.Fatalf("data must be omitted, got %v", data)
+	repeated := restCall(t, TestConfig, http.MethodDelete, "/system/tokens/"+keyID, nil, nil)
+	if repeated.Status != http.StatusNotFound || repeated.JSON["code"] != float64(404) {
+		t.Fatalf("repeated delete status=%d body=%v, want 404 not-found error", repeated.Status, repeated.JSON)
 	}
 }
 

@@ -41,14 +41,10 @@ func TestResolveMemoryTenantDedupPerPass(t *testing.T) {
 	}
 
 	cache := map[string]string{}
-	if _, err := svc.resolveMemoryTenant(t.Context(), "M1", cache); err != nil {
-		t.Fatalf("resolveMemoryTenant M1: %v", err)
-	}
-	if _, err := svc.resolveMemoryTenant(t.Context(), "M1", cache); err != nil {
-		t.Fatalf("resolveMemoryTenant M1 again: %v", err)
-	}
-	if _, err := svc.resolveMemoryTenant(t.Context(), "M2", cache); err != nil {
-		t.Fatalf("resolveMemoryTenant M2: %v", err)
+	for _, id := range []string{"M1", "M1", "M2"} {
+		if got := svc.resolveMemoryTenant(t.Context(), id, cache); got != "tenant-"+id {
+			t.Fatalf("tenant for %s = %s", id, got)
+		}
 	}
 	if calls != 2 {
 		t.Fatalf("getMemoryConfig called %d times, want 2 (once per unique memoryID)", calls)
@@ -76,10 +72,7 @@ func TestResolveMemoryTenantCachesMissingMemory(t *testing.T) {
 
 	cache := map[string]string{}
 	for i := 0; i < 3; i++ {
-		tid, err := svc.resolveMemoryTenant(t.Context(), "missing", cache)
-		if err != nil {
-			t.Fatalf("resolveMemoryTenant missing (iter %d): %v", i, err)
-		}
+		tid := svc.resolveMemoryTenant(t.Context(), "missing", cache)
 		if tid != "" {
 			t.Fatalf("missing memory should yield empty tenant, got %q", tid)
 		}

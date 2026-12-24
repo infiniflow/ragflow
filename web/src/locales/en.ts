@@ -370,7 +370,7 @@ export default {
       vectorOnly: 'Vector Only',
       reindex: 'Reindex All',
       reindexing: 'Reindexing...',
-      reindexSuccess: 'Reindexed successfully',
+      reindexSuccess: 'Reindex successfully',
       reindexError: 'Failed to reindex skills',
       pleaseSelectEmbeddingModel: 'Please select an embedding model',
       saveSuccess: 'Saved successfully',
@@ -838,7 +838,7 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       redo: 'Do you want to clear the existing {{chunkNum}} chunks?',
       setMetaData: 'Set metadata',
       pleaseInputJson: 'Please enter JSON',
-      documentMetaTips: `<p>The metadata is in Json format(it's not searchable). It will be added into prompt for LLM if any chunks of this document are included in the prompt.</p>
+      documentMetaTips: `<p>The metadata is in JSON format(it's not searchable). It will be added into prompt for LLM if any chunks of this document are included in the prompt.</p>
 <p>Examples:</p>
 <b>The metadata is:</b><br>
 <code>
@@ -1186,7 +1186,7 @@ Paragraphs:
 This auto-tagging feature enhances retrieval by adding another layer of domain-specific knowledge to the existing dataset.
 <p>Difference between auto-tag and auto-keyword:</p>
 <ul>
-  <li>A tag dataset is a user-defined close set, whereas keywords extracted by the LLM can be regarded as an open set.</li>
+  <li>A tag dataset is a user-defined close-set, whereas keywords extracted by the LLM can be regarded as an open set.</li>
   <li>You must upload tag sets in specified formats before running the auto-tag feature.</li>
   <li>The auto-keyword feature is dependent on the LLM and consumes a significant number of tokens.</li>
 </ul>
@@ -1554,6 +1554,7 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dateRange: 'Date range:',
       backendServiceApi: 'API server',
       createNewKey: 'Create new key',
+      createdTokenTip: 'Copy the new API key now. It will not be shown again.',
       created: 'Created',
       action: 'Action',
       embedModalTitle: 'Embed into webpage',
@@ -5790,16 +5791,16 @@ Important structured information may include: names, dates, locations, events, k
     explore: {
       title: 'Launch',
       sessions: 'Conversation',
-      newSession: 'New Session',
+      newSession: 'New session',
       newSessionLabel: 'Start a new conversation',
-      deleteSession: 'Delete Session',
+      deleteSession: 'Delete session',
       searchSessions: 'Search sessions...',
       noSessionSelected: 'Please select a session or create a new one',
       noSessionsFound: 'No sessions found',
       createFirstSession: 'Create your first session',
       deleteSelectedConfirm:
         'Are you sure you want to delete {{count}} session(s)?',
-      batchDeleteSessions: 'Delete Sessions',
+      batchDeleteSessions: 'Delete sessions',
       beginParametersRequired:
         'This agent needs {{count}} parameters before it can run.',
       fillBeginParameters: 'Fill in',

@@ -63,13 +63,13 @@ Use the same dedicated local API account to exercise explicit vertical and sourc
 ]
 ```
 
-Each request also accepts `zone` and `language`. Supply all required and conditionally applicable parameters from the current catalog. The file contains request inputs only. Keep credentials in `ANYSEARCH_TEST_API_KEY` and the API authorization token in `RAGFLOW_TEST_API_TOKEN`.
+Each request also accepts `zone`, `language` and `format` (`json` or `markdown`). Supply all required and conditionally applicable parameters from the current catalog. The file contains request inputs only. Keep credentials in `ANYSEARCH_TEST_API_KEY` and the API authorization token in `RAGFLOW_TEST_API_TOKEN`.
 
 ```bash
 RAGFLOW_TEST_ANYSEARCH_CATALOG_E2E=1 bash build.sh --test-e2e ./internal/service -run TestAnySearchSavedCatalogE2E -v -timeout 90m
 ```
 
-The test saves and reloads each Canvas's provider settings, then passes `tag`, `params` and `max_results` as named inputs through the normal Agent API. It checks that structured results and their request ID reach the user message and saved session. These runtime inputs are distinct from node configuration. Created sessions and workflows are removed afterward. `RAGFLOW_ANYSEARCH_E2E_RECEIPTS` saves private per-case receipts. All cases run independently, so one failed selection does not prevent the remaining cases from executing.
+The test saves and reloads each Canvas's provider settings, then passes `tag`, `params`, `format` and `max_results` as named inputs through the normal Agent API. It checks that structured results and their request ID reach the user message and saved session. These runtime inputs are distinct from node configuration. Created sessions and workflows are removed afterward. `RAGFLOW_ANYSEARCH_E2E_RECEIPTS` saves private per-case receipts. All cases run independently, so one failed selection does not prevent the remaining cases from executing.
 
 For same-run wire evidence, set `RAGFLOW_ANYSEARCH_WIRE_RECEIPTS` to a private JSONL recording from an outbound observer that forwards actual requests unchanged. Each row contains `started_utc`, `method`, full `url`, parsed `request`, boolean `auth_present`, HTTP `status`, `business_code`, `request_id` and the redacted response `body`. Record only the presence of the authorization header. The test links each delivered request ID to exactly one observed search call and checks its full request against the saved selection. Without this recording, the test establishes saved routing and delivery only.
 

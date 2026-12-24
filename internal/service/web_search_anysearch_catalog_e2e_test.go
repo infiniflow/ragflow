@@ -42,6 +42,7 @@ type anySearchSavedCatalogCase struct {
 		Params     map[string]any `json:"params,omitempty"`
 		Zone       string         `json:"zone,omitempty"`
 		Language   string         `json:"language,omitempty"`
+		Format     string         `json:"format,omitempty"`
 		MaxResults int            `json:"max_results"`
 	} `json:"request"`
 }
@@ -88,6 +89,9 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 		if !namePattern.MatchString(tc.Name) || names[tc.Name] || strings.TrimSpace(tc.Request.Query) == "" || tc.Request.MaxResults < 1 || tc.Request.MaxResults > 10 || (len(tc.Request.Params) > 0 && strings.TrimSpace(tc.Request.Tag) == "") || (tc.Request.Zone != "" && tc.Request.Zone != "cn" && tc.Request.Zone != "intl") {
 			t.Fatal("catalog matrix contains an invalid or duplicate case; no workflow created")
 		}
+		if tc.Request.Format != "" && tc.Request.Format != "json" && tc.Request.Format != "markdown" {
+			t.Fatal("catalog request format must be json or markdown")
+		}
 		names[tc.Name] = true
 	}
 	base := &anySearchE2EHTTP{t: t, origin: strings.TrimRight(origin, "/"), token: token, client: &http.Client{Timeout: 2 * time.Minute}}
@@ -105,6 +109,9 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 			}
 			if tc.Request.Params != nil {
 				inputs["params"] = map[string]any{"type": "object", "value": tc.Request.Params}
+			}
+			if tc.Request.Format != "" {
+				inputs["format"] = map[string]any{"type": "line", "value": tc.Request.Format}
 			}
 			if tc.Request.Zone != "" {
 				params["zone"] = tc.Request.Zone
@@ -202,8 +209,8 @@ func TestAnySearchSavedCatalogE2E(t *testing.T) {
 				}
 				if tc.Request.Tag == "travel.flight_status" {
 					params, _ := expected["params"].(map[string]any)
-					if _, present := params["departure"]; params != nil && !present {
-						params["departure"] = ""
+					if departure, ok := params["departure"].(string); ok && strings.TrimSpace(departure) == "" {
+						delete(params, "departure")
 					}
 				}
 				want, _ := json.Marshal(expected)

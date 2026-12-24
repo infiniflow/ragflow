@@ -19,9 +19,11 @@ package service
 import (
 	"math"
 	models "ragflow/internal/entity/models"
+	"strings"
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/tokenizer"
 )
 
 func rerankTestRows(contents ...string) []*memoryFusionScore {
@@ -128,6 +130,76 @@ func TestOrderMemoryRerankNeverEmptiesThePage(t *testing.T) {
 	}
 	if ordered[0].Row["content"] != "two" || ordered[1].Row["content"] != "one" {
 		t.Fatalf("order = %v,%v, want the higher probability first", ordered[0].Row["content"], ordered[1].Row["content"])
+	}
+}
+
+func chronologyTestRow(id, session, validAt, content string, score float64, reranked bool, rerankScore float64) *memoryFusionScore {
+	return &memoryFusionScore{
+		Row: map[string]interface{}{
+			"id":         id,
+			"session_id": session,
+			"valid_at":   validAt,
+			"content":    content,
+		},
+		Score:       score,
+		Reranked:    reranked,
+		RerankScore: rerankScore,
+	}
+}
+
+func TestGroupMemoryPageByChronologyPrefersRerankedBuckets(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("a-late", "session-a", "2024-04-25 10:00:00", "a-late", 0.2, true, 0.85),
+		chronologyTestRow("b", "session-b", "2024-04-25 10:00:00", "b", 0.3, true, 0.91),
+		chronologyTestRow("c", "session-c", "2024-04-25 10:00:00", "c", 1.0, false, 0),
+		chronologyTestRow("a-early", "session-a", "2024-04-25 09:00:00", "a-early", 0.99, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows))
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	want := []string{"b", "a-early", "a-late", "c"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestGroupMemoryPageByChronologyOrdersNegativeRerankScores(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("n1-low", "session-n1", "2024-04-25 09:00:00", "n1-low", 0.1, true, -0.8),
+		chronologyTestRow("n2", "session-n2", "2024-04-25 09:00:00", "n2", 0.2, true, -0.5),
+		chronologyTestRow("unreranked", "session-u", "2024-04-25 09:00:00", "unreranked", 1.0, false, 0),
+		chronologyTestRow("n1-high", "session-n1", "2024-04-25 10:00:00", "n1-high", 0.3, true, -0.2),
+		chronologyTestRow("tail", "session-t", "2024-04-25 11:00:00", "tail", 2.0, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows)-1)
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	want := []string{"n1-low", "n1-high", "n2", "unreranked", "tail"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+}
+
+func TestGroupMemoryPageByChronologyKeepsFusedScoreWhenUnreranked(t *testing.T) {
+	rows := []*memoryFusionScore{
+		chronologyTestRow("low", "session-a", "2024-04-25 09:00:00", "low", 0.4, false, 0),
+		chronologyTestRow("high", "session-b", "2024-04-25 09:00:00", "high", 1.0, false, 0),
+		chronologyTestRow("tie-b", "session-b2", "2024-04-25 09:00:00", "tie-b", 0.9, false, 0),
+		chronologyTestRow("tie-a", "session-a2", "2024-04-25 09:00:00", "tie-a", 0.9, false, 0),
+	}
+	grouped := groupMemoryPageByChronology(rows, len(rows))
+	got := make([]string, 0, len(grouped))
+	for _, row := range grouped {
+		got = append(got, row.Row["content"].(string))
+	}
+	// The two 0.9 buckets tie on fused score and keep the bucket-key order.
+	want := []string{"high", "tie-a", "tie-b", "low"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
 
@@ -421,6 +493,7 @@ func TestPairMemoryConflictsLeavesUnrelatedDenialsAlone(t *testing.T) {
 // TestPairMemoryConflictsReadsChineseDenials covers the other script: a denial
 // spelled without spaces still pairs with the row it argues with.
 func TestPairMemoryConflictsReadsChineseDenials(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
 	rows := conflictTestRows(
 		"Kubernetes 集群的配置文件放在 config 目录。",
 		"账单导出脚本每周运行一次。",
@@ -607,5 +680,89 @@ func TestGradedDecisionOrderFollowsExpectedGrade(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("order = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestOrderMemoryRerankRetainsScopedStatements(t *testing.T) {
+	for _, field := range []string{"memory_id", "message_type", "valid_at", "invalid_at", "session_id"} {
+		t.Run(field, func(t *testing.T) {
+			rows := rerankTestRows("Uses Postgres", "USES   Postgres", "Uses Postgres")
+			rows[2].Row[field] = "different"
+			got := orderMemoryRerank(rows, []float64{0.4, 0.9, 0.7}, []bool{true, true, true})
+			if len(got) != 2 || got[0] != rows[1] || got[1] != rows[2] {
+				t.Fatalf("kept %v, want the best representative and the other scope", got)
+			}
+		})
+	}
+}
+
+func TestMemoryRowDeniedMatchesContractionsAndChinesePhrases(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	for _, token := range []string{
+		"haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't", "wasn't", "isn't", "aren't",
+	} {
+		for _, word := range []string{token, strings.ReplaceAll(token, "'", "’")} {
+			if !memoryRowDenied("I '" + word + "' use Postgres.") {
+				t.Errorf("missed %q", word)
+			}
+		}
+	}
+	for _, phrase := range []string{"不再", "不是", "不会", "不能", "并非", "并不"} {
+		if !memoryRowDenied("用户" + phrase + "使用 PostgreSQL。") {
+			t.Errorf("missed %q", phrase)
+		}
+	}
+	for _, text := range []string{"adont", "don'tpanic", "prefixdon’t", "not", "不便", "v1don't", "rock'n'don't", "a piano longer than two meters",
+		"用户会合并不同的 PostgreSQL 分支", "项目计划合并非默认选项"} {
+		if memoryRowDenied(text) {
+			t.Errorf("unexpected denial in %q", text)
+		}
+	}
+}
+
+func TestPairMemoryConflictsSkipsGenericChineseSubject(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	for _, denial := range []string{"用户不再使用 PostgreSQL。", "They don’t use PostgreSQL."} {
+		rows := conflictTestRows("用户喜欢 MySQL。", "The database in use is PostgreSQL.", denial)
+		claim, contrary := rows[1], rows[2]
+		paired := pairMemoryConflicts(rows, len(rows))
+		if paired[0] != rows[0] || paired[1] != claim || paired[2] != contrary {
+			t.Fatalf("unexpected pairing order for %q: %v", denial, paired)
+		}
+		if _, ok := rows[0].Row["conflict_of"]; ok {
+			t.Fatalf("unrelated row matched for %q", denial)
+		}
+		if claim.Row["conflict_of"] != memoryRowID(contrary.Row) || contrary.Row["conflict_of"] != memoryRowID(claim.Row) {
+			t.Fatalf("missing reciprocal conflict IDs for %q", denial)
+		}
+	}
+}
+
+func initMemoryConflictTestTokenizer(t *testing.T) {
+	t.Helper()
+	if tokenizer.IsInitialized() {
+		return
+	}
+	if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tokenizer.Close() })
+}
+
+func TestPairMemoryConflictsSkipsGenericChineseProjectTerms(t *testing.T) {
+	initMemoryConflictTestTokenizer(t)
+	rows := conflictTestRows(
+		"项目已上线",
+		"项目使用 PostgreSQL 存储数据",
+		"团队今天发布了新版",
+		"项目不再使用 PostgreSQL",
+	)
+	claim, denial := rows[1], rows[3]
+	paired := pairMemoryConflicts(rows, len(rows))
+	if paired[0] != rows[0] || paired[1] != claim || paired[2] != denial || paired[3] != rows[2] {
+		t.Fatalf("unrelated project row changed the pairing: %+v", paired)
+	}
+	if claim.Row["conflict_of"] != memoryRowID(denial.Row) || denial.Row["conflict_of"] != memoryRowID(claim.Row) {
+		t.Fatal("missing reciprocal conflict IDs")
 	}
 }

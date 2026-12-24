@@ -34,9 +34,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -47,10 +50,6 @@ import (
 )
 
 const (
-	// memoryEntityCandidateScan bounds the entity names one batch resolves
-	// against. The entities a conversation mentions live in its recent window;
-	// a memory with a huge network keeps resolving the newest rows.
-	memoryEntityCandidateScan = 200
 	// memoryEntityAutoMergeScore is the similarity at or above which a mention
 	// joins an existing entity without asking. It is set high on purpose: a
 	// wrong merge is invisible to the user, a missed merge is not.
@@ -112,26 +111,60 @@ func (s *MemoryMessageService) loadMemoryEntityCandidates(ctx context.Context, m
 	if s.memories.docEngine == nil {
 		return nil
 	}
-	result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
-		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
-		Limit:        memoryEntityCandidateScan,
-		SelectFields: []string{"id", "content", "meta"},
-		Filter: map[string]interface{}{
+	limit := s.memories.effectiveGraphConfig().EntityCandidateScan
+	indices := memoryRowIndexNames(mem, s.memories.docEngine)
+	const mentionedAtField = "mentioned_at"
+	type entityRow struct {
+		fields     map[string]interface{}
+		activityAt time.Time
+		messageID  int64
+	}
+	var rows []entityRow
+	// The two disjoint sets use different sort fields. Their first K rows
+	// suffice to find the global first K without walking the entity index.
+	for _, field := range []string{mentionedAtField, "valid_at"} {
+		exclusions := []interface{}{map[string]interface{}{"exists": "forget_at"}}
+		filter := map[string]interface{}{
 			"memory_id":    []string{mem.ID},
 			"message_type": []string{memoryEntityMessageType},
 			"status":       1,
-		},
-		OrderBy: (&enginetypes.OrderByExpr{}).Desc("valid_at"),
+		}
+		if field == mentionedAtField {
+			filter["exists"] = mentionedAtField
+		} else {
+			exclusions = append(exclusions, map[string]interface{}{"exists": mentionedAtField})
+		}
+		filter["must_not"] = exclusions
+		result, err := s.memories.docEngine.Search(ctx, &enginetypes.SearchRequest{
+			IndexNames:   indices,
+			Limit:        limit,
+			SelectFields: []string{"id", "message_id", "content", "valid_at", mentionedAtField, "meta"},
+			Filter:       filter,
+			OrderBy:      (&enginetypes.OrderByExpr{}).Desc(field).Desc("message_id"),
+		})
+		if err != nil {
+			common.Warn(fmt.Sprintf("memory: could not read entity candidates for %s, falling back to canonical keys: %v", mem.ID, err))
+			return nil
+		}
+		if result != nil {
+			for _, row := range result.Chunks {
+				rows = append(rows, entityRow{row, memoryEntityActivityAt(row), memoryInt64Param(row["message_id"])})
+			}
+		}
+	}
+
+	slices.SortStableFunc(rows, func(a, b entityRow) int {
+		if order := b.activityAt.Compare(a.activityAt); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.messageID, a.messageID)
 	})
-	if err != nil {
-		common.Warn(fmt.Sprintf("memory: could not read entity candidates for %s, falling back to canonical keys: %v", mem.ID, err))
-		return nil
-	}
-	if result == nil || len(result.Chunks) == 0 {
-		return nil
-	}
-	candidates := make([]memoryEntityCandidate, 0, len(result.Chunks))
-	for _, chunk := range result.Chunks {
+	candidates := make([]memoryEntityCandidate, 0, min(len(rows), limit))
+	for _, row := range rows {
+		if len(candidates) == limit {
+			break
+		}
+		chunk := row.fields
 		name := strings.TrimSpace(memoryStringParam(chunk["content"]))
 		if name == "" {
 			continue
@@ -166,10 +199,15 @@ func (r *memoryEntityResolver) resolve(mentionKey string) (string, float64) {
 		return mentionKey, 0
 	}
 	bestKey, bestScore := mentionKey, 0.0
+	mentionHasCJK := memoryEntityHasCJK(mention)
 	for _, candidate := range r.candidates {
+		fuzzy := !mentionHasCJK && !memoryEntityHasCJK(candidate.Name)
 		for _, spelling := range candidate.normalized {
 			if spelling == mention {
 				return candidate.Key, 1
+			}
+			if !fuzzy || memoryEntityHasCJK(spelling) {
+				continue
 			}
 			score := jaroWinkler(mention, spelling)
 			if score > bestScore {
@@ -181,6 +219,12 @@ func (r *memoryEntityResolver) resolve(mentionKey string) (string, float64) {
 		return bestKey, bestScore
 	}
 	return mentionKey, bestScore
+}
+
+func memoryEntityHasCJK(name string) bool {
+	return strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Bopomofo)
+	})
 }
 
 // key is the canonical key a mention is stored under. It is the plain
@@ -222,6 +266,25 @@ func entityNamesOf(items []extractedMemory) []string {
 	return out
 }
 
+// memoryFoldWidth folds full-width spaces (U+3000) and full-width ASCII
+// characters (U+FF01..U+FF5E) to half-width for comparison without altering CJK
+// paired punctuation such as 《》「」『』 or stored keys.
+func memoryFoldWidth(value string) string {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		switch {
+		case r == '\u3000':
+			builder.WriteByte(' ')
+		case r >= 0xFF01 && r <= 0xFF5E:
+			builder.WriteRune(r - 0xFEE0)
+		default:
+			builder.WriteRune(r)
+		}
+	}
+	return builder.String()
+}
+
 // entityKeyNormalized strips the punctuation that separates spellings of the
 // same name ("Acme, Inc." / "Acme Inc") without touching the words. It runs
 // before the similarity comparison, never as the stored key: the stored key is
@@ -230,7 +293,7 @@ func entityKeyNormalized(name string) string {
 	var builder strings.Builder
 	builder.Grow(len(name))
 	previousSpace := true
-	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+	for _, r := range strings.ToLower(strings.TrimSpace(memoryFoldWidth(name))) {
 		switch {
 		case unicode.IsLetter(r), unicode.IsDigit(r):
 			builder.WriteRune(r)
