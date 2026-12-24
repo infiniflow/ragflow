@@ -17,7 +17,9 @@
 package table
 
 import (
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,12 +81,8 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 		anchor := tables[it.idx]
 		merged[it.idx] = true
-		grids := [][][]pdf.TSRCell{anchor.Grid}
-		gridPages := []indexed{it}
-		previousPageRows := anchor.Grid
-		destinationRow := -1
-		destinationPage := it
-		var record [][]pdf.TSRCell
+		var contGrids [][][]pdf.TSRCell
+		pages := []pdf.TableItem{anchor}
 		anchor.RegionPositions = tableRegionPositions(anchor)
 		// EE V/H per-page spans: record each page's slice of the flat Cells and
 		// its crop transform so the EE V/H renderer can overlay each page's
@@ -100,7 +98,6 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		}
 
 		anchorHeader, anchorHeaderOK := tableHeaderOf(&anchor)
-		headers := recordColumnHeaders(&anchor)
 		for last[it.page] == index {
 			next, ok := first[it.page+1]
 			if !ok || merged[items[next].idx] {
@@ -123,45 +120,14 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// repeats the anchor's header must not contribute a second header
 			// block to the merged grid.
 			cells, grid := right.Cells, right.Grid
+			page := *right
 			if anchorHeaderOK && candidateHeaderOK && candidateHeader.hasText &&
 				candidateHeader.text == anchorHeader.text {
 				cells, grid = dropTableHeaderRows(*right, candidateHeader.rows)
+				page.HeaderRows = 0
 			}
-			sourceGrid := grid
-			if len(headers) == 0 {
-				headers = recordColumnHeaders(right)
-			}
-			if len(anchor.Grid) > 0 {
-				tail, count, preserve := pageRowContinuation(tables[it.idx], *right, previousPageRows, grid, it.region, jt.region, record, headers)
-				if preserve && !anchor.PreserveGridLayout {
-					anchor.PreserveGridLayout = true
-					anchor.GridColumnCenters = tableColumnCenters(tables[it.idx].Cells)
-					scale, offset := gridXTransform(tables[it.idx], it.region, anchor, gridPages[0].region)
-					for i, center := range anchor.GridColumnCenters {
-						anchor.GridColumnCenters[i] = center*scale + offset
-					}
-				}
-				lastGrid := len(grids) - 1
-				if destinationRow >= 0 {
-					tail = destinationRow
-				} else {
-					destinationPage = it
-				}
-				destination := tables[destinationPage.idx]
-				if count > 0 && canWriteRowFragments(grids[lastGrid], tail, grid[:count], destination) {
-					if destinationRow < 0 {
-						record = [][]pdf.TSRCell{grids[lastGrid][tail]}
-					}
-					fragments := grid[:count]
-					grids[lastGrid] = appendRowFragments(grids[lastGrid], tail, fragments,
-						destination, destinationPage.region)
-					grid = grid[count:]
-					if len(grid) == 0 {
-						destinationRow = tail
-						record = append(record, fragments...)
-					}
-				}
-			}
+			page.Grid = grid
+			pages = append(pages, page)
 			contStart := len(anchor.Cells)
 			anchor.Cells = append(anchor.Cells, cells...)
 			if len(cells) > 0 {
@@ -174,16 +140,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			anchor.Positions = append(anchor.Positions, tables[jt.idx].Positions...)
 			anchor.RegionPositions = append(anchor.RegionPositions, tableRegionPositions(tables[jt.idx])...)
 			if len(grid) > 0 {
-				grids = append(grids, grid)
-				gridPages = append(gridPages, jt)
-			}
-			previousPageRows = grid
-			if destinationRow >= 0 && len(grid) == 0 && len(sourceGrid) > 0 {
-				// Keep this page's coordinates and outgoing marker for the next seam.
-				previousPageRows = sourceGrid
-			} else {
-				destinationRow = -1
-				record = nil
+				contGrids = append(contGrids, grid)
 			}
 			if tables[jt.idx].Caption != "" {
 				if anchor.Caption != "" {
@@ -215,10 +172,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 		// one cross-page table, so padding keeps the grid uniform
 		// (CalSpans / CleanupOrphanColumns / ToTableData never see a jagged
 		// grid) while preserving every row.
-		anchor.Grid = grids[0]
-		if len(anchor.Grid) > 0 && len(grids) > 1 {
+		if len(anchor.Grid) > 0 && len(contGrids) > 0 {
+			allGrids := append([][][]pdf.TSRCell{anchor.Grid}, contGrids...)
 			uniCols := 0
-			for _, g := range grids {
+			for _, g := range allGrids {
 				for _, row := range g {
 					if len(row) > uniCols {
 						uniCols = len(row)
@@ -226,7 +183,7 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				}
 			}
 			keep := true
-			for _, g := range grids {
+			for _, g := range allGrids {
 				if len(g) == 0 {
 					// Degenerate grid with no rows: degrade to anchor-only so
 					// we don't build a malformed grid.
@@ -235,17 +192,16 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 				}
 			}
 			if keep {
-				if anchor.PreserveGridLayout {
-					// CalSpans reads one column frame across the rendered grid.
-					for i, page := range gridPages[1:] {
-						grids[i+1] = alignGridX(grids[i+1], tables[page.idx], page.region, anchor, gridPages[0].region)
-					}
-				}
 				// Stack the unpadded grids first so the padded zero-coordinate
 				// cells stay out of the Y-shift calculation, then align the
 				// rebuilt grid to the shared column model.
-				if rebuilt := stackGrids(grids...); len(rebuilt) > 0 {
+				if rebuilt := stackGrids(allGrids...); len(rebuilt) > 0 {
 					anchor.Grid = padGridCols(rebuilt, uniCols)
+					if !anchor.RenderVH {
+						if stitched := stitchPages(pages, anchor.Grid, uniCols); stitched != nil {
+							anchor.Grid = stitched
+						}
+					}
 				}
 			}
 			// Re-run the post-GroupCells cleanup that processOneTable would
@@ -260,14 +216,10 @@ func MergeTablesAcrossPages(tables []pdf.TableItem, medianHeights, pageHeights m
 			// for the matching per-page fix.
 			if len(anchor.Grid) > 0 && HasText(anchor.Grid) {
 				anchor.Grid = DropAllEmptyRows(anchor.Grid)
-				if !anchor.PreserveGridLayout {
-					anchor.Grid = CleanupOrphanColumns(anchor.Grid)
-					anchor.Grid = CleanupOrphanRows(anchor.Grid)
-				}
+				anchor.Grid = CleanupOrphanColumns(anchor.Grid)
+				anchor.Grid = CleanupOrphanRows(anchor.Grid)
 				anchor.Rows = RowsToStrings(anchor.Grid)
 			}
-		} else if anchor.PreserveGridLayout {
-			anchor.Rows = RowsToStrings(anchor.Grid)
 		}
 		if hasContSpan {
 			anchor.VHPageSpans = vhSpans
@@ -418,36 +370,6 @@ func dropTableHeaderRows(item pdf.TableItem, rows int) ([]pdf.TSRCell, [][]pdf.T
 	return cells, item.Grid[rows:]
 }
 
-// gridXTransform maps source crop pixels into the anchor's table-relative frame.
-func gridXTransform(from pdf.TableItem, source pdf.Position, to pdf.TableItem, target pdf.Position) (scale, offset float64) {
-	sourceWidth := (source.Right - source.Left) * from.Scale
-	targetWidth := (target.Right - target.Left) * to.Scale
-	if sourceWidth <= 0 || targetWidth <= 0 {
-		return 1, 0
-	}
-	scale = targetWidth / sourceWidth
-	offset = target.Left*to.Scale - to.CropOffX - (source.Left*from.Scale-from.CropOffX)*scale
-	return scale, offset
-}
-
-func alignGridX(grid [][]pdf.TSRCell, from pdf.TableItem, source pdf.Position, to pdf.TableItem, target pdf.Position) [][]pdf.TSRCell {
-	scale, offset := gridXTransform(from, source, to, target)
-	if scale == 1 && offset == 0 {
-		return grid
-	}
-	out := make([][]pdf.TSRCell, len(grid))
-	for i, row := range grid {
-		out[i] = append([]pdf.TSRCell(nil), row...)
-		for j, cell := range row {
-			if cell.X1 > cell.X0 {
-				out[i][j].X0 = cell.X0*scale + offset
-				out[i][j].X1 = cell.X1*scale + offset
-			}
-		}
-	}
-	return out
-}
-
 // stackGrids concatenates per-page grids (each already built correctly by
 // processOneTable) into one grid for a cross-page-merged table. Continuation
 // pages are shifted in Y so their rows sit strictly below the anchor rows,
@@ -534,4 +456,106 @@ func shiftGridY(g [][]pdf.TSRCell, dy float64) [][]pdf.TSRCell {
 		out[i] = nr
 	}
 	return out
+}
+
+// Keep the physical page cursor independent of the row receiving the text.
+func stitchPages(pages []pdf.TableItem, ordinary [][]pdf.TSRCell, cols int) [][]pdf.TSRCell {
+	grids := make([][][]pdf.TSRCell, len(pages))
+	for i, page := range pages {
+		grids[i] = slices.Clone(page.Grid)
+	}
+	targetPage, targetRow := -1, -1
+	var record [][]pdf.TSRCell
+	for i := 1; i < len(pages); i++ {
+		left, right := pages[i-1], pages[i]
+		source := left.Grid
+		if len(grids[i-1]) > 0 {
+			targetPage, targetRow = i-1, lastDataRow(left, grids[i-1])
+			if targetRow < left.HeaderRows || targetRow < 0 {
+				continue
+			}
+			source = grids[i-1][targetRow : targetRow+1]
+			record = source
+		} else if len(left.Grid) == 0 || targetPage < 0 || targetRow < 0 {
+			targetPage = -1
+			continue
+		}
+		count := continuationCount(left, right, pages[0], source, record)
+		item := pages[targetPage]
+		target := slices.Clone(grids[targetPage][targetRow])
+		if count == 0 || !appendFragments(item, target, right.Grid[:count]) {
+			continue
+		}
+		grids[targetPage][targetRow] = target
+		grids[i] = grids[i][count:]
+		record = append(slices.Clone(record), right.Grid[:count]...)
+	}
+	if slices.EqualFunc(pages, grids, func(page pdf.TableItem, grid [][]pdf.TSRCell) bool { return len(page.Grid) == len(grid) }) {
+		return nil
+	}
+	candidate := padGridCols(stackGrids(grids...), cols)
+	if !safeStitchedGrid(pages, grids, ordinary, candidate) {
+		return nil
+	}
+	return candidate
+}
+func lastDataRow(item pdf.TableItem, rows [][]pdf.TSRCell) int {
+	last := len(rows) - 1
+	if last >= item.HeaderRows && len(rows[last]) > 0 && parentRowNumber.MatchString(strings.TrimSpace(rows[last][0].Text)) && !HasAnyText(rows[last][1:]) {
+		_, bottom := gridYExtent([][]pdf.TSRCell{GridRowBands(item.Cells)})
+		if bottom > 0 && rows[last][0].Y0 > bottom {
+			last--
+		}
+	}
+	return last
+}
+func cleanSpanGrid(grid [][]pdf.TSRCell) [][]pdf.TSRCell {
+	rows := DropAllEmptyRows(shiftGridY(grid, 0))
+	if len(rows) == 0 {
+		return nil
+	}
+	nCols := len(rows[0])
+	clean := CleanupOrphanRows(CleanupOrphanColumns(rows))
+	if len(clean) != len(rows) || len(clean[0]) != nCols {
+		return nil
+	}
+	return clean
+}
+func safeStitchedGrid(pages []pdf.TableItem, grids [][][]pdf.TSRCell, ordinary, candidate [][]pdf.TSRCell) bool {
+	before, after := cleanSpanGrid(ordinary), cleanSpanGrid(candidate)
+	var mapping []int
+	retained := 0
+	for i, page := range pages {
+		consume := len(page.Grid) - len(grids[i])
+		for range DropAllEmptyRows(page.Grid[:consume]) {
+			mapping = append(mapping, -1)
+		}
+		for range DropAllEmptyRows(grids[i]) {
+			mapping = append(mapping, retained)
+			retained++
+		}
+	}
+	if before == nil || after == nil || len(before) != len(mapping) || len(after) != retained {
+		return false
+	}
+	expected := make(map[[2]int][2]int)
+	original, covered := calSpans(before, true)
+	changed, afterCovered := calSpans(after, true)
+	for pos := range covered {
+		if r := mapping[pos[0]]; r >= 0 && (!afterCovered[[2]int{r, pos[1]}] || before[pos[0]][pos[1]].Text != after[r][pos[1]].Text) {
+			return false
+		}
+	}
+	for origin, span := range original {
+		end := origin[0] + span[1] - 1
+		first, last := mapping[origin[0]], mapping[end]
+		if first == -1 && last == -1 && !slices.ContainsFunc(mapping[origin[0]:end+1], func(row int) bool { return row >= 0 }) {
+			continue
+		}
+		if first < 0 || last-first != end-origin[0] || before[origin[0]][origin[1]].Text != after[first][origin[1]].Text {
+			return false
+		}
+		expected[[2]int{mapping[origin[0]], origin[1]}] = span
+	}
+	return original != nil && changed != nil && maps.Equal(expected, changed)
 }

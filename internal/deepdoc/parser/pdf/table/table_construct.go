@@ -144,22 +144,16 @@ func constructTableCore(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string
 	if len(rows) > 0 && HasText(rows) {
 		// Cleanup may drop rows/columns, so recompute item.Grid and item.Rows
 		// after both passes.
-		if item == nil || !item.PreserveGridLayout {
-			rows = CleanupOrphanColumns(rows)
-		}
+		rows = CleanupOrphanColumns(rows)
 		// TSR can emit an empty row component; drop it before orphan cleanup.
 		rows = DropAllEmptyRows(rows)
-		if item == nil || !item.PreserveGridLayout {
-			rows = CleanupOrphanRows(rows)
-		}
+		rows = CleanupOrphanRows(rows)
 		hdrs := HeaderSetWithBlockType(rows, boxes)
-		var columnCenters []float64
 		if item != nil {
 			item.Grid = rows
 			item.Rows = RowsToStrings(rows)
-			columnCenters = item.GridColumnCenters
 		}
-		spanInfo, covered := calSpans(rows, columnCenters, true)
+		spanInfo, covered := CalSpans(rows)
 		if item != nil {
 			MarkCoveredCells(item.Grid, covered)
 		}

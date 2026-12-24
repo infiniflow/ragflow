@@ -20,9 +20,11 @@ import (
 	"context"
 	"image"
 	"math"
+	"slices"
 	"strings"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	"ragflow/internal/deepdoc/parser/pdf/util"
 )
 
 // DeepDocTableBuilder implements pdf.TableBuilder for the DeepDoc
@@ -57,6 +59,10 @@ func (b *DeepDocTableBuilder) DetectCells(ctx context.Context, cropped image.Ima
 //     whose center falls inside the span bbox. That cell gets the span label
 //     and the span's full bbox; the covered cells keep their own geometry.
 func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+	return groupCells(cells, false)
+}
+
+func groupCells(cells []pdf.TSRCell, strict bool) [][]pdf.TSRCell {
 	if len(cells) == 0 {
 		return nil
 	}
@@ -127,7 +133,12 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 	// extend it to the span's full extent; CalSpans later derives the covered
 	// rectangle from it. Covered cells keep their own bbox so their text can
 	// still be folded into the span origin at render time.
-	for _, sp := range spans {
+	for i, sp := range spans {
+		if strict && slices.ContainsFunc(spans[:i], func(prev pdf.TSRCell) bool {
+			return max(util.OverlapRatioA(&sp, &prev), util.OverlapRatioA(&prev, &sp)) > .25
+		}) {
+			return nil
+		}
 		firstR, firstC := -1, -1
 		for ri := range grid {
 			// Use raw structure lines for the centre: an earlier span may have
@@ -145,8 +156,10 @@ func (b *DeepDocTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
 				}
 			}
 		}
-		// Keep 1-cell spans: they render harmlessly and preserve TSR
-		// recognition. Skip only when no grid cell centre falls inside.
+		// Stitching needs an unambiguous origin for every detected span.
+		if strict && (firstR == -1 || strings.Contains(grid[firstR][firstC].Label, "spanning")) {
+			return nil
+		}
 		if firstR == -1 {
 			continue
 		}

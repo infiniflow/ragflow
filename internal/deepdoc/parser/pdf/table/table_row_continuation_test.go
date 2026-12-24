@@ -26,9 +26,11 @@ import (
 
 func TestMergeTablesAcrossPagesStitchesNumberedSubitems(t *testing.T) {
 	left := rowContinuationPage(0, 750, [][]string{
+		{"序号", "初审要素", "评审标准"},
 		{"8", "投标人不得存在", "（1）属于法律规定"},
 		{"1", "", ""},
-	}, [2]float64{10, 31})
+	}, [2]float64{10, 31}, [2]float64{32, 51})
+	left.HeaderRows = 1
 	right := rowContinuationPage(1, 70, [][]string{
 		{"", "的情形", "的情形；"},
 		{"", "", "(2) 同一个单位负责人；"},
@@ -40,11 +42,14 @@ func TestMergeTablesAcrossPagesStitchesNumberedSubitems(t *testing.T) {
 	right.Cells = append(right.Cells, pdf.TSRCell{Label: "table row", X0: 1, X1: 299, Y0: 2, Y1: 33})
 	right.Grid[0][1].Y1 = 69
 	right.Grid[0][1].Label = "table spanning cell"
-	for col := range left.Grid[1] {
-		left.Grid[1][col].Y0 += 65
-		left.Grid[1][col].Y1 += 65
-	}
+	// Move the actual footer box only; empty placeholders have no geometry.
+	left.Grid[2][0].Y0 += 65
+	left.Grid[2][0].Y1 += 65
+	// A page footer also skews the ordinary stacked column center; the local
+	// rowspan is valid and wholly consumed, so this must not block the row.
+	left.Grid[2][0].X0, left.Grid[2][0].X1 = 210, 245
 	want := [][]string{
+		{"序号", "初审要素", "评审标准"},
 		{"8", "投标人不得存在 的情形", "（1）属于法律规定 的情形； (2) 同一个单位负责人； （3）存在控股、管理关系；"},
 		{"1", "", ""},
 		{"9", "服务期", "满足招标文件要求。"},
@@ -52,23 +57,26 @@ func TestMergeTablesAcrossPagesStitchesNumberedSubitems(t *testing.T) {
 	}
 	got := checkContinuationRows(t, left, right, want)
 	html := ConstructTable(got.Cells, nil, "", &got)
-	if !strings.Contains(html, want[0][2]) || strings.Count(html, "服务期") != 1 {
+	if !strings.Contains(html, want[1][2]) || strings.Count(html, "服务期") != 1 {
 		t.Fatalf("rendered table lost stitched content or the independent row: %s", html)
 	}
-	if left.Grid[0][2].Text != "（1）属于法律规定" {
+	if left.Grid[1][2].Text != "（1）属于法律规定" {
 		t.Fatal("input grid mutated")
 	}
 }
 
 func TestMergeTablesAcrossPagesStitchesSubitemsInMultipleColumns(t *testing.T) {
 	left := rowContinuationPage(0, 750, [][]string{
+		{"No.", "B", "C"},
 		{"8", "(1) A", "(4) D"},
-	}, [2]float64{10, 31})
+	}, [2]float64{10, 31}, [2]float64{32, 51})
+	left.HeaderRows = 1
 	right := rowContinuationPage(1, 70, [][]string{
 		{"", "(2) B; (3) C", "(5) E; (6) F"},
 		{"9", "Next", "End"},
 	}, [2]float64{10, 31}, [2]float64{32, 51})
 	checkContinuationRows(t, left, right, [][]string{
+		{"No.", "B", "C"},
 		{"8", "(1) A (2) B; (3) C", "(4) D (5) E; (6) F"},
 		{"9", "Next", "End"},
 	})
@@ -85,7 +93,7 @@ func TestMergeTablesAcrossPagesKeepsUnprovenRows(t *testing.T) {
 		{name: "separate physical row", first: "(2) Detail.", second: "(3) Independent physical row.", split: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			leftRows := [][]string{{"8", "Review criteria", "(1) Complete original record."}}
+			leftRows := [][]string{{"序号", "Criteria", "Notes"}, {"8", "Review criteria", "(1) Complete original record."}}
 			rightRows := [][]string{{"", "", tc.first}}
 			if tc.second != "" {
 				rightRows = append(rightRows, []string{"", "", tc.second})
@@ -96,8 +104,9 @@ func TestMergeTablesAcrossPagesKeepsUnprovenRows(t *testing.T) {
 			if tc.split {
 				bands = append(bands, [2]float64{33, 50})
 			}
-			checkContinuationRows(t,
-				rowContinuationPage(0, 750, leftRows, [2]float64{10, 31}),
+			left := rowContinuationPage(0, 750, leftRows, [2]float64{10, 31}, [2]float64{32, 51})
+			left.HeaderRows = 1
+			checkContinuationRows(t, left,
 				rowContinuationPage(1, 70, rightRows, bands...),
 				append(leftRows, rightRows...))
 		})
@@ -228,7 +237,7 @@ func TestMergeTablesAcrossPagesStitchesAfterConsumingMiddlePage(t *testing.T) {
 	}
 }
 
-func TestMergeTablesAcrossPagesUsesWholeConsumedRowGroup(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsUnprovenFieldsInConsumedRowGroup(t *testing.T) {
 	band := [2]float64{10, 31}
 	first := "First part. (Continued on next page)"
 	middle := "(Continued from previous page) Middle part. (Continued on next page)"
@@ -241,7 +250,7 @@ func TestMergeTablesAcrossPagesUsesWholeConsumedRowGroup(t *testing.T) {
 	if len(tables) != 1 || !slices.Equal(mergedTablePages(&tables[0]), []int{0, 1, 2}) {
 		t.Fatalf("expected one table covering all three pages, got %+v", tables)
 	}
-	want := [][]string{{"8", "Issue More detail", first + " " + middle + " " + last}}
+	want := [][]string{{"8", "Issue", first}, {"", "", middle}, {"", "More detail", ""}, {"", "", last}}
 	if got := RowsToStrings(tables[0].Grid); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Fatalf("rows = %q; want %q", got, want)
 	}
@@ -260,7 +269,8 @@ func TestMergeTablesAcrossPagesContinuesNumberingAfterMarkerPage(t *testing.T) {
 		{"single subitem", "(4) Fourth", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := rowContinuationPage(0, 750, [][]string{{"8", "Issue", first}}, band)
+			a := rowContinuationPage(0, 750, [][]string{{"序号", "Issue", "Notes"}, {"8", "Issue", first}}, band, [2]float64{32, 51})
+			a.HeaderRows = 1
 			b := rowContinuationPage(1, 70, [][]string{{"", "", middle}}, band)
 			b.RegionBottom, b.Positions[0].Bottom = 780, 780
 			c := rowContinuationPage(2, 70, [][]string{{"", "", tc.last}, {"9", "Next", "Value"}}, band, [2]float64{32, 51})
@@ -268,9 +278,9 @@ func TestMergeTablesAcrossPagesContinuesNumberingAfterMarkerPage(t *testing.T) {
 			if len(tables) != 1 || !slices.Equal(mergedTablePages(&tables[0]), []int{0, 1, 2}) {
 				t.Fatalf("expected one table covering all three pages, got %+v", tables)
 			}
-			want := [][]string{{"8", "Issue", first + " " + middle}}
+			want := [][]string{{"序号", "Issue", "Notes"}, {"8", "Issue", first + " " + middle}}
 			if tc.join {
-				want[0][2] += " " + tc.last
+				want[1][2] += " " + tc.last
 			} else {
 				want = append(want, []string{"", "", tc.last})
 			}
@@ -305,7 +315,7 @@ func TestMergeTablesAcrossPagesProtectsIDAfterMarkerInWideBand(t *testing.T) {
 		[][]string{left, right[0], right[1]})
 }
 
-func TestMergeTablesAcrossPagesUsesHeadersToLocateRecordID(t *testing.T) {
+func TestMergeTablesAcrossPagesKeepsFieldsOutsideMarkedColumn(t *testing.T) {
 	header := []string{"Description", "Record ID", "Response"}
 	first := []string{"Initial", "A-12", "First. (续下页)"}
 	continuation := []string{"detail", "", "（接上页）Last."}
@@ -315,11 +325,11 @@ func TestMergeTablesAcrossPagesUsesHeadersToLocateRecordID(t *testing.T) {
 	right := rowContinuationPage(1, 70, [][]string{header, continuation, next}, bands...)
 	left.HeaderRows, right.HeaderRows = 1, 1
 	checkContinuationRows(t, left, right, [][]string{
-		header, {"Initial detail", "A-12", first[2] + " " + continuation[2]}, next,
+		header, first, continuation, next,
 	})
 }
 
-func TestMergeTablesAcrossPagesAddsGeometryToEmptyDestination(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsEmptyDestinationWithoutGeometry(t *testing.T) {
 	left := rowContinuationPage(0, 750, [][]string{{"8", "", "First. (Continued on next page)"}}, [2]float64{10, 31})
 	right := rowContinuationPage(1, 70, [][]string{{"", "Extra detail", "(Continued from previous page) Last."}}, [2]float64{10, 31})
 	right.Scale, right.CropOffX = 2, 160
@@ -329,18 +339,15 @@ func TestMergeTablesAcrossPagesAddsGeometryToEmptyDestination(t *testing.T) {
 			cells[i].X1 *= 2
 		}
 	}
-	got := checkContinuationRows(t, left, right, [][]string{
-		{"8", "Extra detail", "First. (Continued on next page) (Continued from previous page) Last."},
-	})
-	if cell := got.Grid[0][1]; cell.X0 != 100 || cell.X1 != 200 || cell.Y0 != 15 || cell.Y1 != 23 {
-		t.Fatalf("destination geometry = %+v", cell)
-	}
+	checkOrdinaryContinuation(t, left, right)
 	if left.Grid[0][1] != (pdf.TSRCell{}) {
 		t.Fatal("input grid mutated")
 	}
+	right.Grid[0][1] = pdf.TSRCell{}
+	checkContinuationRows(t, left, right, [][]string{{"8", "", "First. (Continued on next page) (Continued from previous page) Last."}})
 }
 
-func TestMergeTablesAcrossPagesRecognizesLegacyRecordHeaders(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsNonLeadingOrUnprovenOrdinalHeaders(t *testing.T) {
 	bands := [][2]float64{{10, 31}, {32, 51}, {52, 71}}
 	for _, name := range []string{"ID", "#", "行号", "条款号", "Row No."} {
 		t.Run(name, func(t *testing.T) {
@@ -354,7 +361,7 @@ func TestMergeTablesAcrossPagesRecognizesLegacyRecordHeaders(t *testing.T) {
 			}, bands...)
 			left.HeaderRows, right.HeaderRows = 1, 1
 			checkContinuationRows(t, left, right, [][]string{
-				header, {"Issue", "8", "(1) First. (2) Next; (3) End."}, next,
+				header, {"Issue", "8", "(1) First."}, {"", "", "(2) Next; (3) End."}, next,
 			})
 		})
 	}
@@ -381,8 +388,8 @@ func TestMergeTablesAcrossPagesKeepsIndependentAmounts(t *testing.T) {
 		{"formatted amounts", "金额（万元）", "¥1,125.50", "2,260.00 万元", "", false},
 		{"currency code and negative amount", "Total cost", "(USD 125.50)", "260.00 USD", "", false},
 		{"right amount empty", "Amount", "125.50", "", "125.50", true},
-		{"left amount empty", "Amount", "", "260.00", "260.00", true},
-		{"ordinary label", "Cost center", "125.50", "260.00", "125.50 260.00", true},
+		{"left amount empty", "Amount", "", "260.00", "", false},
+		{"ordinary label", "Cost center", "125.50", "260.00", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			header := []string{"No.", tc.header, "Response"}
@@ -423,8 +430,8 @@ func TestMergeTablesAcrossPagesPreservesHorizontalSpans(t *testing.T) {
 		join      bool
 	}{
 		{"B and C", 250, false},
-		{"only B", 175, true},
-		{"past B edge without covering C", 205, true},
+		{"only B", 175, false},
+		{"past B edge without covering C", 205, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			left := rowContinuationPage(0, 750, [][]string{header, first}, bands...)
@@ -457,7 +464,7 @@ func TestMergeTablesAcrossPagesDoesNotUseAmountAsRecordNumber(t *testing.T) {
 	checkContinuationRows(t, left, right, [][]string{header, first, fragment, next})
 }
 
-func TestMergeTablesAcrossPagesRendersSpansUsingPhysicalColumnCenters(t *testing.T) {
+func TestMergeTablesAcrossPagesKeepsOrdinaryRenderingForUnprovenExtraColumn(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		scale float64
@@ -495,15 +502,7 @@ func TestMergeTablesAcrossPagesRendersSpansUsingPhysicalColumnCenters(t *testing
 			}
 			rebuildContinuationGrid(&left)
 			rebuildContinuationGrid(&right)
-			got := checkContinuationRows(t, left, right, [][]string{
-				header, earlier,
-				{"Target", "", "Target C Right C addition", first[3] + " " + fragment[3]}, next,
-			})
-			html := ConstructTable(got.Cells, nil, "", &got)
-			if !strings.Contains(html, `<td rowspan="2">Vertical B span</td><td>Earlier C</td>`) ||
-				!strings.Contains(html, "<td>Target C Right C addition</td>") {
-				t.Fatalf("rendering moved text across columns: %s", html)
-			}
+			checkOrdinaryContinuation(t, left, right)
 		})
 	}
 }
@@ -530,19 +529,14 @@ func TestMergeTablesAcrossPagesSpanValidationDoesNotFoldText(t *testing.T) {
 	}
 }
 
-func TestMergeTablesAcrossPagesPreservesIndependentSparseRow(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsStitchThatRequiresOrphanRowCleanup(t *testing.T) {
 	first := []string{"", "Issue", "", "First. (Continued on next page)"}
 	fragment := []string{"", "", "", "(Continued from previous page) Last."}
 	next := []string{"9", "", "", ""}
 	band := [2]float64{10, 31}
 	left := rowContinuationPage(0, 750, [][]string{first}, band)
 	right := rowContinuationPage(1, 70, [][]string{fragment, next}, band, [2]float64{32, 51})
-	want := [][]string{{"", "Issue", "", first[3] + " " + fragment[3]}, next}
-	got := checkContinuationRows(t, left, right, want)
-	ConstructTable(got.Cells, nil, "", &got)
-	if rows := RowsToStrings(got.Grid); !slices.EqualFunc(rows, want, slices.Equal) {
-		t.Fatalf("rendering changed independent rows: got %q; want %q", rows, want)
-	}
+	checkOrdinaryContinuation(t, left, right)
 }
 
 func TestMergeTablesAcrossPagesProtectsIDJoinedWithMarker(t *testing.T) {
@@ -575,8 +569,8 @@ func TestMergeTablesAcrossPagesProtectsUnlabelledIDJoinedWithMarker(t *testing.T
 		{"A-13", false},
 		{"A-15", false},
 		{"10.", false},
-		{"Last part.", true},
-		{"10 items remain.", true},
+		{"Last part.", false},
+		{"10 items remain.", false},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			next := []string{"(Continued from previous page) " + tc.body, "More detail"}
@@ -601,7 +595,7 @@ func TestMergeTablesAcrossPagesProtectsLabelledIDAfterMarker(t *testing.T) {
 	}{
 		{"same cell", [][]string{{marker[0] + " South wing", "Later row"}}, false},
 		{"same band", [][]string{marker, {"South wing", "Later row"}}, false},
-		{"marker only in ID", [][]string{marker, {"", "More detail"}}, true},
+		{"marker only in ID", [][]string{marker, {"", "More detail"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			left := rowContinuationPage(0, 750, [][]string{header, first}, [2]float64{10, 31}, [2]float64{32, 71})
@@ -627,24 +621,24 @@ func TestMergeTablesAcrossPagesKeepsAnUnnumberedRecordWithItsOwnHeading(t *testi
 	checkContinuationRows(t, left, right, [][]string{header, first, next})
 }
 
-func TestMergeTablesAcrossPagesDoesNotReadLaterValuesAsIDs(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsUnprovenLaterValues(t *testing.T) {
 	band := [2]float64{10, 31}
 	first := []string{"Issue", "2.50", "2026-01-01", "First. (Continued on next page)"}
 	fragment := []string{"", "3.50", "2026-01-02", "(Continued from previous page) Last."}
 	checkContinuationRows(t,
 		rowContinuationPage(0, 750, [][]string{first}, band),
 		rowContinuationPage(1, 70, [][]string{fragment}, band),
-		[][]string{{"Issue", "2.50 3.50", "2026-01-01 2026-01-02", first[3] + " " + fragment[3]}})
+		[][]string{first, fragment})
 }
 
-func TestMergeTablesAcrossPagesDoesNotReadSubitemsAsRecordIDs(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsUnprovenSubitemsOutsideMarkedColumn(t *testing.T) {
 	band := [2]float64{10, 31}
 	first := []string{"8", "(1)", "First. (Continued on next page)"}
 	fragment := []string{"", "(2)", "(Continued from previous page) Last."}
 	checkContinuationRows(t,
 		rowContinuationPage(0, 750, [][]string{first}, band),
 		rowContinuationPage(1, 70, [][]string{fragment}, band),
-		[][]string{{"8", "(1) (2)", first[2] + " " + fragment[2]}})
+		[][]string{first, fragment})
 }
 
 func TestMergeTablesAcrossPagesProtectsAnUnlabelledLeadingRecord(t *testing.T) {
@@ -669,7 +663,7 @@ func TestMergeTablesAcrossPagesProtectsOtherIDsOnNumberedPath(t *testing.T) {
 	checkContinuationRows(t, left, right, [][]string{header, first, newRecord, next})
 }
 
-func TestMergeTablesAcrossPagesPreservesStitchedSparseColumn(t *testing.T) {
+func TestMergeTablesAcrossPagesRejectsStitchThatRequiresOrphanColumnCleanup(t *testing.T) {
 	leftText := "Prior (Continued on next page)"
 	rightText := "(Continued from previous page) End"
 	left := rowContinuationPage(0, 750, [][]string{
@@ -678,15 +672,10 @@ func TestMergeTablesAcrossPagesPreservesStitchedSparseColumn(t *testing.T) {
 	right := rowContinuationPage(1, 70, [][]string{
 		{"", rightText, ""}, {"9", "", "baz"},
 	}, [2]float64{10, 31}, [2]float64{32, 51})
-	stitched := leftText + " " + rightText
-	want := [][]string{{"1", "", "foo"}, {"2", "", "bar"}, {"8", stitched, ""}, {"9", "", "baz"}}
-	got := checkContinuationRows(t, left, right, want)
+	got := checkOrdinaryContinuation(t, left, right)
 	html := ConstructTable(got.Cells, nil, "", &got)
-	if rows := RowsToStrings(got.Grid); !slices.EqualFunc(rows, want, slices.Equal) {
-		t.Fatalf("rendering changed the grid columns: got %q; want %q", rows, want)
-	}
-	if !strings.Contains(html, "<td>8</td><td>"+stitched+"</td><td></td>") {
-		t.Fatalf("rendering moved the stitched text out of the second column: %s", html)
+	if !strings.Contains(html, "<td>8</td><td>"+leftText+"</td><td></td>") || !strings.Contains(html, "<td></td><td>"+rightText+"</td><td></td>") {
+		t.Fatalf("ordinary layout lost a column or fragment: %s", html)
 	}
 }
 
@@ -801,4 +790,36 @@ func checkContinuationRows(t *testing.T, left, right pdf.TableItem, want [][]str
 		t.Fatalf("rows = %q; want %q", got, want)
 	}
 	return tables[0]
+}
+
+func checkOrdinaryContinuation(t *testing.T, left, right pdf.TableItem) pdf.TableItem {
+	t.Helper()
+	copyGrid := func(grid [][]pdf.TSRCell) [][]pdf.TSRCell {
+		out := make([][]pdf.TSRCell, len(grid))
+		for i, row := range grid {
+			out[i] = slices.Clone(row)
+		}
+		return out
+	}
+	base := left
+	base.Cells = slices.Clone(left.Cells)
+	base.Grid = copyGrid(left.Grid)
+	continuation := right
+	continuation.Grid = copyGrid(right.Grid)
+	if a, ok := tableHeaderOf(&base); ok {
+		if b, other := tableHeaderOf(&continuation); other && b.hasText && b.text == a.text {
+			continuation.Cells, continuation.Grid = dropTableHeaderRows(continuation, b.rows)
+		}
+	}
+	base.Cells = append(base.Cells, continuation.Cells...)
+	base.Grid = stackGrids(base.Grid, continuation.Grid)
+	base.Grid = CleanupOrphanRows(CleanupOrphanColumns(DropAllEmptyRows(base.Grid)))
+	want := RowsToStrings(base.Grid)
+	got := checkContinuationRows(t, left, right, want)
+	wantHTML := ConstructTable(base.Cells, nil, "", &base)
+	gotHTML := ConstructTable(got.Cells, nil, "", &got)
+	if gotHTML != wantHTML {
+		t.Fatalf("ordinary rendering diverged: got %s; want %s", gotHTML, wantHTML)
+	}
+	return got
 }
