@@ -297,3 +297,79 @@ func TestFailover_GetFailoverModel_SkippedWhenShouldFailoverFalse(t *testing.T) 
 		t.Fatal("GetFailoverModel must not be called when ShouldFailover returns false")
 	}
 }
+
+type recordingBindToolsModel struct {
+	boundTools []*schema.ToolInfo
+	resp       string
+}
+
+func (m *recordingBindToolsModel) Generate(_ context.Context, _ []Message, _ ...modelOption) (Message, error) {
+	return &schema.Message{Content: m.resp}, nil
+}
+
+func (m *recordingBindToolsModel) Stream(_ context.Context, _ []Message, _ ...modelOption) (*schema.StreamReader[Message], error) {
+	return schema.StreamReaderFromArray([]Message{{Content: m.resp}}), nil
+}
+
+func (m *recordingBindToolsModel) BindTools(tools []*schema.ToolInfo) error {
+	m.boundTools = append([]*schema.ToolInfo(nil), tools...)
+	return nil
+}
+
+func TestFailover_GetFailoverModel_PropagatesBindTools(t *testing.T) {
+	primary := &alwaysFailModel{}
+	dynamicFallback := &recordingBindToolsModel{resp: "dynamic with tools"}
+
+	cfg := &FailoverConfig[*schema.Message]{
+		GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+			return dynamicFallback
+		},
+	}
+	model := newFailoverModel([]Model[*schema.Message]{primary}, cfg)
+
+	tools := []*schema.ToolInfo{{Name: "search"}}
+	if err := model.BindTools(tools); err != nil {
+		t.Fatalf("BindTools: %v", err)
+	}
+	// Mutating the caller slice must not affect the binding forwarded on failover.
+	tools[0] = &schema.ToolInfo{Name: "mutated"}
+
+	resp, err := model.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Content != "dynamic with tools" {
+		t.Errorf("content = %q, want %q", resp.Content, "dynamic with tools")
+	}
+	if len(dynamicFallback.boundTools) != 1 || dynamicFallback.boundTools[0].Name != "search" {
+		t.Fatalf("dynamic model boundTools = %+v, want [{Name:search}]", dynamicFallback.boundTools)
+	}
+}
+
+func TestFailover_BuildModelWrapperChain_CallbackOnly(t *testing.T) {
+	primary := &alwaysFailModel{}
+	dynamicFallback := &mockModel{}
+	dynamicFallback.addResp("from chain dynamic")
+
+	called := false
+	cfg := &ReActConfig[*schema.Message]{
+		FailoverConfig: &FailoverConfig[*schema.Message]{
+			GetFailoverModel: func(ctx context.Context, err error) Model[*schema.Message] {
+				called = true
+				return dynamicFallback
+			},
+		},
+	}
+	wrapped := BuildModelWrapperChain(t.Context(), primary, nil, cfg, nil)
+
+	resp, err := wrapped.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !called {
+		t.Fatal("expected GetFailoverModel to be called through BuildModelWrapperChain")
+	}
+	if resp.Content != "from chain dynamic" {
+		t.Errorf("content = %q, want %q", resp.Content, "from chain dynamic")
+	}
+}

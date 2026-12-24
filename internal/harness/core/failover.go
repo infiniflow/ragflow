@@ -19,6 +19,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"ragflow/internal/harness/core/schema"
 )
@@ -40,6 +41,10 @@ type failoverModel[M MessageType] struct {
 	models           []Model[M]
 	shouldFailover   func(ctx context.Context, err error) bool
 	getFailoverModel func(ctx context.Context, err error) Model[M]
+
+	mu            sync.RWMutex
+	boundTools    []*schema.ToolInfo
+	hasBoundTools bool
 }
 
 func newFailoverModel[M MessageType](models []Model[M], cfg *FailoverConfig[M]) Model[M] {
@@ -62,6 +67,18 @@ func (m *failoverModel[M]) selectFailoverModel(ctx context.Context, lastErr erro
 	}
 	if m.getFailoverModel != nil {
 		if dynamic := m.getFailoverModel(ctx, lastErr); dynamic != nil {
+			m.mu.RLock()
+			hasBoundTools := m.hasBoundTools
+			var tools []*schema.ToolInfo
+			if hasBoundTools {
+				tools = append([]*schema.ToolInfo(nil), m.boundTools...)
+			}
+			m.mu.RUnlock()
+			if hasBoundTools {
+				if err := dynamic.BindTools(tools); err != nil {
+					return nil, fmt.Errorf("bind tools on failover model: %w", err)
+				}
+			}
 			return dynamic, nil
 		}
 	}
@@ -147,6 +164,10 @@ func (m *failoverModel[M]) BindTools(tools []*schema.ToolInfo) error {
 			return err
 		}
 	}
+	m.mu.Lock()
+	m.boundTools = append([]*schema.ToolInfo(nil), tools...)
+	m.hasBoundTools = true
+	m.mu.Unlock()
 	return nil
 }
 

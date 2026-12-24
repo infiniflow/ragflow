@@ -234,7 +234,7 @@ func BuildModelWrapperChain[M MessageType](ctx context.Context, base Model[M], e
 	}
 
 	// 3. Failover (wraps retry so each failover attempt gets retry behavior)
-	if cfg.FailoverConfig != nil && len(cfg.FailoverConfig.Models) > 0 {
+	if cfg.FailoverConfig != nil && (len(cfg.FailoverConfig.Models) > 0 || cfg.FailoverConfig.GetFailoverModel != nil) {
 		allModels := append([]Model[M]{base}, cfg.FailoverConfig.Models...)
 		model = newFailoverModel(allModels, cfg.FailoverConfig)
 	}
