@@ -520,14 +520,17 @@ func isAttachmentPart(part *multipart.Part) bool {
 // defaultAttachmentName names an attachment whose headers give no filename.
 const defaultAttachmentName = "attachment.bin"
 
-// rawFilenameRe finds the filename in a Content-Disposition or Content-Type
-// that the mime package cannot parse. A value with quotes inside it is read up
-// to the next ";".
-var rawFilenameRe = regexp.MustCompile(`(?i);\s*(?:file)?name\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+// rawFilenameRe and rawNameRe find the filename in a Content-Disposition and a
+// Content-Type that the mime package cannot parse. A value with quotes inside
+// it is read up to the next ";".
+var (
+	rawFilenameRe = regexp.MustCompile(`(?i);\s*filename\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+	rawNameRe     = regexp.MustCompile(`(?i);\s*name\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+)
 
-// rawFilename returns the filename that rawFilenameRe finds in header.
-func rawFilename(header string) string {
-	m := rawFilenameRe.FindStringSubmatch(header)
+// rawFilename returns the filename that re finds in header.
+func rawFilename(re *regexp.Regexp, header string) string {
+	m := re.FindStringSubmatch(header)
 	if m == nil {
 		return ""
 	}
@@ -547,7 +550,7 @@ func attachmentFilename(part *multipart.Part) string {
 		if fn := params["filename"]; fn != "" {
 			return filepath.Base(decodeHeaderWord(fn))
 		}
-	} else if fn := rawFilename(part.Header.Get("Content-Disposition")); fn != "" {
+	} else if fn := rawFilename(rawFilenameRe, part.Header.Get("Content-Disposition")); fn != "" {
 		return filepath.Base(decodeHeaderWord(fn))
 	}
 	ct := part.Header.Get("Content-Type")
@@ -557,7 +560,7 @@ func attachmentFilename(part *multipart.Part) string {
 			return decodeHeaderWord(name)
 		}
 		if err != nil {
-			if name := rawFilename(ct); name != "" {
+			if name := rawFilename(rawNameRe, ct); name != "" {
 				return filepath.Base(decodeHeaderWord(name))
 			}
 		}
