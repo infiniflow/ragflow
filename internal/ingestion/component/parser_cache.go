@@ -35,8 +35,7 @@ import (
 )
 
 const (
-	parserCacheSchemaVersion = "parser-output-v2"
-	parserCacheImagePrefix   = "parser-cache-images/"
+	parserCacheSchemaVersion = "parser-output-v3"
 	parserCacheImageMarker   = "_parser_cache_image"
 )
 
@@ -149,13 +148,24 @@ func parserOutputItems(out map[string]any) []parser.DocItem {
 	}
 }
 
-func encodeParserCachePayload(ctx context.Context, inputs map[string]any, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
+func parserCacheImageKey(cacheKey, digest string) string {
+	if cacheKey == "" || digest == "" {
+		return ""
+	}
+	return chunkcache.Key("parser-img", parserCacheSchemaVersion, cacheKey, digest)
+}
+
+// encodeParserCachePayload caches text/table/file metadata and moves image
+// bytes into chunkcache keys owned by the same cache entry. The image keys are
+// recorded in the task manifest by chunkcache.Set and expire with the same TTL,
+// so no extra MinIO objects are created for parser-cache intermediates.
+func encodeParserCachePayload(ctx context.Context, cacheStore chunkcache.Store, cacheKey string, fileType utility.FileType, out map[string]any, warnings []string) ([]byte, error) {
 	fileTypeStr, _ := out["file_type"].(string)
 	if fileTypeStr == "" {
 		fileTypeStr = string(fileType)
 	}
 	payload := parserCachePayload{
-		Version:  2,
+		Version:  3,
 		FileType: fileTypeStr,
 		Warnings: append([]string(nil), warnings...),
 	}
@@ -163,7 +173,6 @@ func encodeParserCachePayload(ctx context.Context, inputs map[string]any, fileTy
 		payload.File = file
 		payload.HasFile = true
 	}
-	kbID := globals.GlobalOrInput(ctx, inputs, "kb_id", "")
 	items := parser.ItemsToMaps(parserOutputItems(out))
 	encodedItems := make([]map[string]any, 0, len(items))
 	for _, source := range items {
@@ -223,19 +232,14 @@ func encodeParserCachePayload(ctx context.Context, inputs map[string]any, fileTy
 			if size <= 0 {
 				size = int64(len(data))
 			}
-			if kbID == "" {
-				return nil, fmt.Errorf("parser cache: kb_id is required to persist images")
+			if cacheStore == nil || cacheKey == "" {
+				return nil, fmt.Errorf("parser cache: cache store is unavailable for images")
 			}
-			store := resolveStorage()
-			if store == nil {
-				return nil, fmt.Errorf("parser cache: storage backend is unavailable")
+			key := parserCacheImageKey(cacheKey, digest)
+			if key == "" {
+				return nil, fmt.Errorf("parser cache: image cache key is empty")
 			}
-			key := parserCacheImagePrefix + digest
-			if !store.ObjExist(ctx, kbID, key) {
-				if err := store.Put(ctx, kbID, key, data); err != nil {
-					return nil, fmt.Errorf("parser cache: persist image %s: %w", digest[:min(12, len(digest))], err)
-				}
-			}
+			chunkcache.Set(ctx, cacheStore, key, string(data))
 			if payload.Images == nil {
 				payload.Images = map[string]parserCacheImage{}
 			}
@@ -338,14 +342,15 @@ func parserItemsFromCache(maps []map[string]any) []parser.DocItem {
 
 func decodeParserCachePayload(
 	ctx context.Context,
+	cacheStore chunkcache.Store,
 	raw []byte,
-	filename, lang, docID, bucket, path, kbID string,
+	filename, lang, docID, bucket, path string,
 ) (map[string]any, []string, bool) {
 	var payload parserCachePayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, nil, false
 	}
-	if payload.Version != 2 || payload.FileType == "" || payload.JSON == nil {
+	if payload.Version != 3 || payload.FileType == "" || payload.JSON == nil {
 		return nil, nil, false
 	}
 	items := make([]map[string]any, 0, len(payload.JSON))
@@ -355,27 +360,25 @@ func decodeParserCachePayload(
 		}
 		item := copyStringAnyMap(source)
 		if digest, ok := item[parserCacheImageMarker].(string); ok {
-			if digest == "" || kbID == "" {
+			if digest == "" || cacheStore == nil {
 				return nil, nil, false
 			}
 			image, exists := payload.Images[digest]
-			if !exists {
+			if !exists || image.Key == "" {
 				return nil, nil, false
 			}
-			store := resolveStorage()
-			if store == nil {
+			value, hit := chunkcache.Get(ctx, cacheStore, image.Key)
+			if !hit {
 				return nil, nil, false
 			}
-			data, err := store.Get(ctx, kbID, image.Key)
-			if err != nil {
-				return nil, nil, false
-			}
+			data := []byte(value)
 			if parserCacheImageDigest(data) != digest {
 				return nil, nil, false
 			}
 			if image.Size > 0 && int64(len(data)) != image.Size {
 				return nil, nil, false
 			}
+			chunkcache.Record(ctx, cacheStore, image.Key)
 			mime := image.MIME
 			if mime == "" {
 				mime = media.DetectImageMIME(data)
