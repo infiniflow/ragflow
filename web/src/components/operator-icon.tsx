@@ -215,16 +215,16 @@ const OperatorIcon = ({ name, className }: IProps) => {
   }
 
   if (name === Operator.BattleTraining) {
-      return (
-        <img
-          src={battleTrainingLogo}
-          alt=""
-          className={cn('size-5 object-contain', className)}
-        />
-      );
-    }
+    return (
+      <img
+        src={battleTrainingLogo}
+        alt=""
+        className={cn('size-5 object-contain', className)}
+      />
+    );
+  }
 
-    if (name === Operator.GainflowSearch) {
+  if (name === Operator.GainflowSearch) {
     return (
       <img
         src={gainflowLogo}
