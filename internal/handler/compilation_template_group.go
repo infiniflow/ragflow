@@ -136,6 +136,14 @@ func (h *CompilationTemplateGroupHandler) Save(c *gin.Context) {
 	if !requireRoleAction(c, "agent", permission.ActionWrite) {
 		return
 	}
+	user, errorCode, err := billingQuotaUser(c)
+	if err != nil {
+		common.RespondError(c, errorCode, err.Error())
+		return
+	}
+	if !billingEnforceApps(c, user.ID) {
+		return
+	}
 
 	var req service.GroupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

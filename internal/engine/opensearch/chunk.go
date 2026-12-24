@@ -904,6 +904,10 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse OpenSearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1283,6 +1287,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := parseOrderByExpr(req.OrderBy)
+		if isMemoryIndex && len(req.IndexNames) == 1 {
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.getIndexProperties); err != nil {
+				return nil, err
+			}
+		}
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is
@@ -1563,21 +1572,16 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // fetchSearchPage requires a complete page even when OpenSearch returns HTTP
 // 200. A missing hit during a graph merge can remove a document's contribution.
 func (e *Engine) fetchSearchPage(ctx context.Context, indices []string, body io.Reader) (SearchResponse, error) {
-	result, err := e.doSearch(ctx, indices, body, map[string]string{"allow_partial_search_results": "false"})
-	if err != nil {
+	var page SearchResponse
+	params := map[string]string{"allow_partial_search_results": "false"}
+	if err := e.decodeSearch(ctx, indices, body, params, &page); err != nil {
 		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
 	}
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
+	if page.TimedOut {
 		return SearchResponse{}, fmt.Errorf("opensearch search timed out on %v", indices)
 	}
-	shards, _ := result["_shards"].(map[string]any)
-	if failed, _ := shards["failed"].(float64); failed > 0 {
-		return SearchResponse{}, fmt.Errorf("opensearch search on %v reported %v failed shards", indices, failed)
-	}
-	page, err := mapToSearchResponse(result)
-	if err != nil {
-		common.Warn("OpenSearch failed to parse response", zap.Strings("indices", indices), zap.Error(err))
-		return SearchResponse{}, fmt.Errorf("opensearch failed to parse response: %w", err)
+	if page.Shards.Failed > 0 {
+		return SearchResponse{}, fmt.Errorf("opensearch search on %v reported %d failed shards", indices, page.Shards.Failed)
 	}
 	return page, nil
 }

@@ -39,9 +39,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 )
 
@@ -114,16 +114,6 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 	if transcript == "" {
 		return
 	}
-	// A memory configured for raw conversations only stores the transcript: the
-	// sequence is a compiled artifact, so there is nothing to write.
-	memoryTypes := mem.MemoryType
-	if len(memoryTypes) == 0 {
-		memoryTypes = dao.GetMemoryTypeHuman(mem.Memory.MemoryType)
-	}
-	if len(resolveMemoryCompileKinds(memoryTypes)) == 0 {
-		return
-	}
-
 	chat := s.consolidationChat
 	if chat == nil {
 		chat = s.chatForConsolidation
@@ -247,7 +237,8 @@ func sessionTopicWithoutMarker(topic string) string {
 	if rest == "" {
 		return ""
 	}
-	if !strings.ContainsRune(".)]:、", rune(rest[0])) {
+	marker, _ := utf8.DecodeRuneInString(rest)
+	if !strings.ContainsRune(".)]:、", marker) {
 		return topic
 	}
 	return strings.TrimSpace(strings.TrimLeft(rest, ".)]:、"))

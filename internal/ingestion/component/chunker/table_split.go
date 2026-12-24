@@ -59,6 +59,9 @@ func splitLargeTable(td *entity.TableData, maxTokens int, countTokens func(strin
 		return nil, nil, 0
 	}
 	headerRows = td.HeaderRows
+	if headerRows < 0 {
+		headerRows = 0
+	}
 	if headerRows > len(td.Grid) {
 		headerRows = len(td.Grid)
 	}

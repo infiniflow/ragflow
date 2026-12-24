@@ -25,7 +25,7 @@ func init() {
 	// A persisted instance reference (e.g. from a configuration imported from
 	// another deployment) is ignored so behavior stays in-memory-only — the
 	// historical default. No remote client, license, or startup URL is read.
-	deepDocInstanceResolver = func(string) (deepdoctype.DocAnalyzer, error) {
+	deepDocInstanceResolver = func(string) (deepdoctype.OCRAnalyzer, error) {
 		return deepDocAnalyzerFromEnv()
 	}
 }

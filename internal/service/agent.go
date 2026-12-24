@@ -392,7 +392,7 @@ type AgentService struct {
 	userDAO                     *dao.UserDAO
 	userTenantDAO               *dao.UserTenantDAO
 	versionDAO                  *dao.UserCanvasVersionDAO
-	api4ConversationDAO         *dao.API4ConversationDAO
+	api4ConversationDAO         *APIConversationHistoryStore
 	compilationTemplateGroupDAO *dao.CompilationTemplateGroupDAO
 	compilationTemplateDAO      *dao.CompilationTemplateDAO
 
@@ -522,7 +522,7 @@ func NewAgentServiceWithOptions(
 		userDAO:                     dao.NewUserDAO(),
 		userTenantDAO:               dao.NewUserTenantDAO(),
 		versionDAO:                  dao.NewUserCanvasVersionDAO(),
-		api4ConversationDAO:         dao.NewAPI4ConversationDAO(),
+		api4ConversationDAO:         NewAPIConversationHistoryStore(),
 		compilationTemplateGroupDAO: dao.NewCompilationTemplateGroupDAO(),
 		compilationTemplateDAO:      dao.NewCompilationTemplateDAO(),
 		runner:                      canvas.NewRunner(),
@@ -1582,7 +1582,7 @@ func (s *AgentService) DeleteAgent(ctx context.Context, canvasID string) error {
 		if err := s.canvasDAO.DeleteTx(ctx, tx, canvasID); err != nil {
 			return fmt.Errorf("delete agent %s: %w", canvasID, err)
 		}
-		return nil
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
 	})
 }
 
@@ -1903,6 +1903,10 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		} else if err := checkAgentSessionRunPermission(ctx, existingSession); err != nil {
 			return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 		}
+	}
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+	if err != nil {
+		return nil, err
 	}
 	messageID := common.GenerateToken()
 	questionSaved := false

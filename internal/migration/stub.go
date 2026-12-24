@@ -18,17 +18,9 @@
 
 package migration
 
-import (
-	"context"
-
-	"gorm.io/gorm"
-)
+import "gorm.io/gorm"
 
 func prepareDatasetModels(*gorm.DB) error { return nil }
-
-func migrateDatasetAvailability(context.Context, *gorm.DB) error { return nil }
-
-func migrateDatasetUserExpiry(context.Context, *gorm.DB) error { return nil }
 
 func splitDatasetModelSource(value string) (string, string) { return value, "" }
 

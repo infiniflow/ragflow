@@ -128,7 +128,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 		t.Fatal(err)
 	}
 	session := &entity.ChatSession{ID: "session", DialogID: chat.ID, Source: entity.ChatSessionSourceNormal, UserID: sptr("user"), Message: json.RawMessage(`[{"role":"assistant","content":"Hello"}]`)}
-	store := dao.NewChatSessionDAO()
+	store := NewChatSessionHistoryStore()
 	if err := store.Create(t.Context(), db, session); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 	checker.dialogExists["user|chat"] = true
 	checker.sessions[session.ID] = session
 	s := &ChatSessionService{chatSessionDAO: store, permissionChecker: checker, pipeline: &fakePipeline{resultChan: makeResultChan(results...)}}
-	ctx := permission.WithIdentity(t.Context(), "user", "user")
+	ctx := serviceTestContext(t, "user", "user")
 	return s, WithTurnOptions(ctx, TurnOptions{Version: 1, ClientMessageID: "m1", ConfigVersion: chatConfigVersion(ctx, chat)})
 }
 

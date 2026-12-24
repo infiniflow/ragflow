@@ -120,6 +120,22 @@ func TestSearchRejectsIncompletePages(t *testing.T) {
 	}
 }
 
+// Memory searches use json.Number to keep large IDs exact. A failed shard
+// must still invalidate the entire response.
+func TestSearchRejectsIncompleteMemoryPage(t *testing.T) {
+	engine := newSearchErrorEngine(t, func(*http.Request) (*http.Response, error) {
+		return searchErrorResponse(200, `{"_shards":{"failed":1},"hits":{"total":{"value":0},"hits":[]}}`), nil
+	})
+	result, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"memory_tenant"},
+		Filter:     map[string]any{"memory_id": []string{"mem-1"}},
+		Limit:      1,
+	})
+	if result != nil || err == nil || !strings.Contains(err.Error(), "failed shards") {
+		t.Fatalf("result=%v err=%v, want a failed shard error and no result", result, err)
+	}
+}
+
 // TestSearchPreservesTransportError lets callers distinguish transport failures through errors.Is.
 func TestSearchPreservesTransportError(t *testing.T) {
 	controlled := errors.New("controlled transport failure")

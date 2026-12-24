@@ -353,6 +353,15 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	if strings.HasPrefix(fullIndexName, "memory_") {
+		// Consolidation groups rows by metadata, often leaving just one ID.
+		// Direct updates bypass query filters, so require a scoped message ID.
+		if ids, ok := condition["id"].([]string); ok && len(ids) == 1 && len(condition) == 1 && datasetID != "" {
+			if suffix, scoped := strings.CutPrefix(ids[0], datasetID+"_"); scoped {
+				if n, err := strconv.ParseInt(suffix, 10, 64); err == nil && n > 0 {
+					return e.updateSingleMemoryMessage(ctx, fullIndexName, ids[0], newValue)
+				}
+			}
+		}
 		condition["memory_id"] = datasetID
 		if messageDocID, ok := condition["id"].(string); ok {
 			return e.updateSingleMemoryMessage(ctx, fullIndexName, messageDocID, newValue)
@@ -1314,6 +1323,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
+		if isMemoryIndex && len(req.IndexNames) == 1 {
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.memoryMessageIndexProperties); err != nil {
+				return nil, err
+			}
+		}
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// A field sort makes ES report _score as null, which reads back as 0.
@@ -1615,7 +1629,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 
 	// Parse response and return results
 	var esResp SearchResponse
-	if err = json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &esResp, []string{indexName}); err != nil {
 		common.Warn("Elasticsearch failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
 	}
@@ -1847,7 +1861,7 @@ func (e *Engine) executeSearchRequest(
 	}
 
 	var esResp SearchResponse
-	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err := esoscommon.DecodeChunkResponse(res.Body, &esResp, req.IndexNames); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
 	}
 	if err := esResp.checkComplete(); err != nil {
@@ -2329,7 +2343,7 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 		Found  bool                   `json:"found"`
 		Source map[string]interface{} `json:"_source"`
 	}
-	if err = json.NewDecoder(res.Body).Decode(&getResult); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &getResult, []string{indexName}); err != nil {
 		return nil, fmt.Errorf("failed to parse memory message get response: %w", err)
 	}
 	if !getResult.Found || getResult.Source == nil {

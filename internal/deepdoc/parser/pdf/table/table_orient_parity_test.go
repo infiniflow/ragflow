@@ -146,3 +146,5 @@ func TestEvaluateTableOrientation_MatchesPythonRecognitionConfidence(t *testing.
 			goAngle, pyBest, pyBest)
 	}
 }
+
+func (*orientConfMock) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

@@ -100,13 +100,10 @@ type Param struct {
 	ChunksPerBatch int
 	// SimilarityThreshold defaults to 0.99 when not provided (see Defaults).
 	SimilarityThreshold   float64
-	MaxWorkers            int
 	EnableHistoricalDedup bool
-	// Plan selects the wiki compilation mode. nil means the DSL did not specify a
-	// mode, so template config may decide; the effective default is false
-	// (entity mode). true selects topic mode, which allows related identities to
-	// be merged during PLAN; both modes assign pages to MAP topics.
-	Plan *bool
+	// Plan is the wiki mode flag derived from the template's `mode` setting:
+	// entity mode means no plan (false), topic mode means plan (true).
+	Plan bool
 	// Extra carries arbitrary caller-provided overrides merged into the
 	// resolved template config.
 	Extra map[string]any
@@ -129,7 +126,6 @@ type Param struct {
 // Defaults returns a Param populated with safe production fallbacks.
 func (p Param) Defaults() Param {
 	p.SimilarityThreshold = 0.99
-	p.MaxWorkers = 4
 	p.Extra = map[string]any{}
 	return p
 }
@@ -271,11 +267,6 @@ func ParseParam(m map[string]any) (Param, error) {
 	if v, ok := m["enable_historical_dedup"].(bool); ok {
 		p.EnableHistoricalDedup = v
 	}
-	// Keep presence separate from the boolean value: nil means template config may
-	// supply the mode, while an explicit false still overrides template plan:true.
-	if v, ok := m["plan"].(bool); ok {
-		p.Plan = &v
-	}
 	if raw, ok := m["extra"].(map[string]any); ok {
 		p.Extra = raw
 	}
@@ -381,12 +372,6 @@ func numericValue(value any) (float64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// PlanEnabled reports whether wiki topic mode is selected. An unset value
-// defaults to entity mode.
-func (p Param) PlanEnabled() bool {
-	return p.Plan != nil && *p.Plan
 }
 
 // KindOntology is the compilation-template kind that declares a domain
