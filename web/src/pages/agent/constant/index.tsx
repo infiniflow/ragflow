@@ -92,6 +92,43 @@ export const AgentOperatorList = [
   Operator.Agent,
 ];
 
+export const SearchToolOperators = [
+  Operator.DuckDuckGo,
+  Operator.TavilySearch,
+  Operator.Google,
+  Operator.GoogleScholar,
+  Operator.Bing,
+  Operator.Wikipedia,
+  Operator.PubMed,
+  Operator.ArXiv,
+  Operator.SemanticScholar,
+  Operator.SearXNG,
+  Operator.Keenable,
+  Operator.ExaSearch,
+  Operator.OctenSearch,
+  Operator.TinyFishSearch,
+  Operator.SpecStreamSearch,
+  Operator.SpecStreamExtract,
+  Operator.AnySearchSearch,
+  Operator.AnySearchExtract,
+  Operator.Firecrawl,
+  Operator.Finnhub,
+  Operator.YahooFinance,
+  Operator.YouSearch,
+  Operator.GainflowSearch,
+  Operator.BattleTraining,
+  Operator.Invoke,
+  Operator.GitHub,
+  Operator.ExeSQL,
+  Operator.Code,
+  Operator.Email,
+  Operator.OneCLIRequest,
+  Operator.Datacircle,
+  Operator.DocGenerator,
+];
+
+export const CanvasToolOperators = SearchToolOperators;
+
 export const DataOperationsOperatorOptions = [
   ComparisonOperator.Equal,
   ComparisonOperator.NotEqual,
