@@ -371,20 +371,22 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		runtimeDownstream := toStringSlice(comp["downstream"])
 		if name == "Categorize" {
 			if items, routes, allowed, ok := categorizeCanvasData(key, params, runtimeDownstream); ok {
-				form = make(map[string]any, len(params)+1)
+				form = make(map[string]any, len(params)+2)
 				for k, v := range params {
-					if k != "category_description" {
+					if k != "category_description" && k != "__normalize_meta" {
 						form[k] = v
 					}
 				}
 				form["items"] = items
-				if _, hasExplicit := explicitCategorizeCategories(params); !hasExplicit && len(allowed) > 0 {
+				inferredCategories := true
+				if explicit, hasExplicit := explicitCategorizeCategories(params); hasExplicit && len(explicit) > 0 {
+					inferredCategories = false
+				}
+				if inferredCategories && len(allowed) > 0 {
 					form["categories"] = stringsToAny(allowed)
 				}
-				if configured, _ := params["default_category"].(string); configured == "" && len(items) > 0 {
-					if first, _ := items[0].(map[string]any)["name"].(string); first != "" {
-						form["default_category"] = first
-					}
+				if meta := categorizeNormalizeMeta(params, items, allowed); len(meta) > 0 {
+					form["__normalize_meta"] = meta
 				}
 				categorizeRoutes = routes
 				hasCategorize = true
@@ -758,6 +760,45 @@ func sortedMapKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// categorizeNormalizeMeta describes which Categorize form fields were inferred
+// from the normalized DSL (rather than explicitly configured) and which item
+// UUIDs represent fallback-only categories/defaults. buildCategorize in the
+// web client consumes and removes this marker when saving canvas edits.
+func categorizeNormalizeMeta(params map[string]any, items []any, allowed []string) map[string]any {
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		allowedSet[name] = true
+	}
+	meta := map[string]any{}
+	if explicit, hasExplicit := explicitCategorizeCategories(params); !hasExplicit || len(explicit) == 0 {
+		meta["categoriesInferred"] = true
+	}
+	configured, _ := params["default_category"].(string)
+	fallbackUUIDs := make([]any, 0)
+	defaultUUID := ""
+	for _, rawItem := range items {
+		item, _ := rawItem.(map[string]any)
+		name, _ := item["name"].(string)
+		uuid, _ := item["uuid"].(string)
+		if uuid == "" {
+			continue
+		}
+		if !allowedSet[name] {
+			fallbackUUIDs = append(fallbackUUIDs, uuid)
+		}
+		if configured != "" && name == configured {
+			defaultUUID = uuid
+		}
+	}
+	if len(fallbackUUIDs) > 0 {
+		meta["fallbackUuids"] = fallbackUUIDs
+	}
+	if defaultUUID != "" {
+		meta["defaultUuid"] = defaultUUID
+	}
+	return meta
 }
 
 func uniqueCategorizeHandle(category *categorizeCategory, used map[string]bool) string {

@@ -954,7 +954,7 @@ func simulateCategorizeCanvasSave(t *testing.T, canvas map[string]any, nodeID st
 	}
 	saved := map[string]any{}
 	for key, value := range form {
-		if key != "items" {
+		if key != "items" && key != "__normalize_meta" {
 			saved[key] = value
 		}
 	}
@@ -998,6 +998,19 @@ func TestNormalizeForCanvasCategorizeDefaultCategoryRoute(t *testing.T) {
 	}
 	if form["default_category"] != "Other" {
 		t.Fatalf("default_category = %v", form["default_category"])
+	}
+	meta, _ := form["__normalize_meta"].(map[string]any)
+	if meta == nil {
+		t.Fatal("normalize meta missing")
+	}
+	if inferred, _ := meta["categoriesInferred"].(bool); inferred {
+		t.Fatalf("explicit categories marked inferred: %v", meta)
+	}
+	if fallback, _ := meta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles["Other"]}) {
+		t.Fatalf("fallbackUuids = %v, want [%s]", meta["fallbackUuids"], handles["Other"])
+	}
+	if meta["defaultUuid"] != handles["Other"] {
+		t.Fatalf("defaultUuid = %v, want %s", meta["defaultUuid"], handles["Other"])
 	}
 	routes := categorizeEdgeRoutes(canvas, "cat")
 	if !reflect.DeepEqual(routes[handles["A"]], []string{"a"}) || !reflect.DeepEqual(routes[handles["Other"]], []string{"b"}) {
@@ -1063,15 +1076,22 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 	}
 	canvas := NormalizeForCanvas(map[string]any{"components": components})
 	form := findCategorizeForm(t, canvas, "cat")
-	if form["default_category"] != "Z" {
-		t.Fatalf("implicit default not recorded: %v", form["default_category"])
+	if _, exists := form["default_category"]; exists {
+		t.Fatalf("implicit default should not be persisted as explicit config: %v", form["default_category"])
 	}
 	if categories, ok := form["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"Z", "A"}) {
 		t.Fatalf("implicit allowed order not recorded: %v", form["categories"])
 	}
+	meta, _ := form["__normalize_meta"].(map[string]any)
+	if inferred, _ := meta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("implicit categories not marked inferred: %v", meta)
+	}
+	if _, exists := meta["defaultUuid"]; exists {
+		t.Fatalf("implicit default should not use explicit default sync: %v", meta)
+	}
 	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
-	if saved["default_category"] != "Z" {
-		t.Fatalf("saved implicit default = %v", saved["default_category"])
+	if _, exists := saved["default_category"]; exists {
+		t.Fatalf("saved implicit default became explicit: %v", saved["default_category"])
 	}
 	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"Z", "A"}) {
 		t.Fatalf("saved implicit allowed order = %v", saved["categories"])
@@ -1085,9 +1105,6 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 		"b": map[string]any{"name": "Message"},
 	}})
 	reloadForm := findCategorizeForm(t, reloaded, "cat")
-	if reloadForm["default_category"] != "Z" {
-		t.Fatalf("reloaded implicit default = %v", reloadForm["default_category"])
-	}
 	reloadItems := reloadForm["items"].([]any)
 	if len(reloadItems) != 2 || reloadItems[0].(map[string]any)["name"] != "Z" || reloadItems[1].(map[string]any)["name"] != "A" {
 		t.Fatalf("reloaded item order changed: %v", reloadItems)
@@ -1128,6 +1145,10 @@ func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing
 	if categories, ok := form["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
 		t.Fatalf("implicit allowed categories not preserved: %v", form["categories"])
 	}
+	meta, _ := form["__normalize_meta"].(map[string]any)
+	if inferred, _ := meta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("implicit categories not marked inferred: %v", meta)
+	}
 	items := form["items"].([]any)
 	if len(items) != 2 {
 		t.Fatalf("items = %v, want A plus default Other", items)
@@ -1136,6 +1157,12 @@ func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing
 	for _, raw := range items {
 		item := raw.(map[string]any)
 		handles[item["name"].(string)] = item["uuid"].(string)
+	}
+	if fallback, _ := meta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles["Other"]}) {
+		t.Fatalf("fallbackUuids = %v, want [%s]", meta["fallbackUuids"], handles["Other"])
+	}
+	if meta["defaultUuid"] != handles["Other"] {
+		t.Fatalf("defaultUuid = %v, want %s", meta["defaultUuid"], handles["Other"])
 	}
 	routes := categorizeEdgeRoutes(canvas, "cat")
 	if !reflect.DeepEqual(routes[handles["A"]], []string{"a"}) || !reflect.DeepEqual(routes[handles["Other"]], []string{"b"}) {
