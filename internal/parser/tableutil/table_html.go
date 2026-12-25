@@ -23,6 +23,7 @@ package tableutil
 
 import (
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -169,6 +170,31 @@ func BuildUnexpandedTableData(rows [][]CellInput, headerFlags []bool, caption st
 	}
 }
 
+// PadTableDataWidth pads short rows to width only when the resulting total
+// cell count stays within maxGridCells; otherwise the grid is left unchanged.
+func PadTableDataWidth(td *entity.TableData, width int) bool {
+	if td == nil {
+		return true
+	}
+	total := 0
+	for _, row := range td.Grid {
+		n := len(row)
+		if width > n {
+			n = width
+		}
+		if n > maxGridCells-total {
+			return false
+		}
+		total += n
+	}
+	for r := range td.Grid {
+		for len(td.Grid[r]) < width {
+			td.Grid[r] = append(td.Grid[r], entity.TableCell{})
+		}
+	}
+	return true
+}
+
 func tableHeaderCount(rowCount int, headerFlags []bool) int {
 	headerCount := 0
 	for headerCount < len(headerFlags) && headerFlags[headerCount] {
@@ -240,7 +266,7 @@ type origin struct {
 // past the width and its trailing real cells would be silently dropped by the
 // column guard — both losing data and regressing the legacy Rows text view.
 func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
-	covered, width, err := gridCoveragePass(rows)
+	covered, coveredKeys, width, err := gridCoveragePass(rows)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +276,7 @@ func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
 	grid := make([][]entity.TableCell, len(rows))
 	remaining := maxGridCells
 	for r, row := range rows {
-		cells, used, ok := buildGridRow(r, row, covered[r], width, remaining)
+		cells, used, ok := buildGridRow(r, row, covered[r], coveredKeys[r], width, remaining)
 		if !ok {
 			return nil, ErrTableTooLarge
 		}
@@ -266,11 +292,15 @@ func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
 // so the width matches what the main pass reaches. Its covered-slot writes are
 // bounded separately so a hostile rowspan cannot exhaust memory before the
 // materialized-cell budget runs.
-func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
+func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, [][]int, int, error) {
 	covered := make([]map[int]origin, len(rows))
+	coveredKeys := make([][]int, len(rows))
 	width := 0
 	coverageBudget := maxGridCells
 	for r, row := range rows {
+		keys := sortedCoveredColumns(covered[r])
+		coveredKeys[r] = keys
+		keyCursor := 0
 		col := 0
 		ci := 0
 		for {
@@ -286,13 +316,13 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 				var ok bool
 				coverageBudget, ok = registerGridRowSpans(covered, r, originCol, cs, rs, coverageBudget)
 				if !ok {
-					return nil, 0, ErrTableTooLarge
+					return nil, nil, 0, ErrTableTooLarge
 				}
 			} else {
 				// No real cell at this column. An ancestor may still own
 				// columns further right, so jump to the next covered column
 				// instead of stopping; otherwise the row is exhausted.
-				next := nextCoveredCol(covered[r], col)
+				next := nextSortedCoveredColumn(keys, &keyCursor, col)
 				if next < 0 {
 					break
 				}
@@ -303,7 +333,26 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 			}
 		}
 	}
-	return covered, width, nil
+	return covered, coveredKeys, width, nil
+}
+
+func sortedCoveredColumns(m map[int]origin) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
+}
+
+func nextSortedCoveredColumn(keys []int, cursor *int, col int) int {
+	for *cursor < len(keys) && keys[*cursor] <= col {
+		*cursor = *cursor + 1
+	}
+	if *cursor >= len(keys) {
+		return -1
+	}
+	return keys[*cursor]
 }
 
 func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, budget int) (int, bool) {
@@ -315,21 +364,26 @@ func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, budget
 		if rr >= len(covered) {
 			return budget, true
 		}
-		if cs > budget {
-			return 0, false
-		}
-		budget -= cs
-		if covered[rr] == nil {
-			covered[rr] = map[int]origin{}
-		}
 		for dc := 0; dc < cs; dc++ {
-			covered[rr][originCol+cs-1-dc] = origin{r, originCol}
+			key := originCol + cs - 1 - dc
+			if _, exists := covered[rr][key]; exists {
+				covered[rr][key] = origin{r, originCol}
+				continue
+			}
+			if budget == 0 {
+				return 0, false
+			}
+			budget--
+			if covered[rr] == nil {
+				covered[rr] = map[int]origin{}
+			}
+			covered[rr][key] = origin{r, originCol}
 		}
 	}
 	return budget, true
 }
 
-func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width, budget int) ([]entity.TableCell, int, bool) {
+func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, coveredKeys []int, width, budget int) ([]entity.TableCell, int, bool) {
 	// Size this row to its OWN column count, not the whole-table width: a wide
 	// row elsewhere must not make every short row allocate megabytes of unused
 	// backing capacity. The real-colspan sum plus covered markers is a lower
@@ -339,11 +393,12 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width, budg
 	for _, c := range row {
 		realCols += spanOf(c.ColSpan)
 	}
-	capacity := realCols + len(coveredRow)
+	capacity := realCols + len(coveredKeys)
 	if budget < capacity {
 		capacity = budget
 	}
 	cells := make([]entity.TableCell, 0, capacity)
+	keyCursor := 0
 	col := 0
 	ci := 0
 	for col < width {
@@ -365,7 +420,7 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width, budg
 			// column, padding skipped gap columns with empty cells so the
 			// Covered marker lands at its logical column index. Trailing gaps
 			// with no later Covered marker stay ragged.
-			next := nextCoveredCol(coveredRow, col)
+			next := nextSortedCoveredColumn(coveredKeys, &keyCursor, col)
 			if next < 0 {
 				break
 			}
@@ -443,19 +498,6 @@ func spanOf(v int) int {
 		return 1
 	}
 	return v
-}
-
-// nextCoveredCol returns the smallest column key in m strictly greater than col,
-// or -1 if no such key exists. It is used by buildGrid's width pre-pass to jump
-// past empty columns to a column still owned by an ancestor rowspan.
-func nextCoveredCol(m map[int]origin, col int) int {
-	next := -1
-	for k := range m {
-		if k > col && (next < 0 || k < next) {
-			next = k
-		}
-	}
-	return next
 }
 
 // maxColSpan and maxRowSpan are the HTML standard's own limits: browsers

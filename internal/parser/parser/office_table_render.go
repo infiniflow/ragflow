@@ -303,25 +303,14 @@ func sheetRowIndex(records [][]string, headerRow int, dataRows []int) (map[int][
 }
 
 // buildCanonicalTableData normalizes the sheet segment and keeps its cell text
-// if the expanded grid exceeds the tableutil memory budget. The fallback skips
-// the header-width padding so a rejected grid cannot regrow past the budget.
+// if the expanded grid or its header-width padding would exceed the tableutil
+// memory budget.
 func buildCanonicalTableData(rows [][]tableutil.CellInput, headerFlags []bool, sheet string, width int) *entity.TableData {
 	td, err := tableutil.BuildTableData(rows, headerFlags, sheet)
-	if err != nil {
-		return tableutil.BuildUnexpandedTableData(rows, headerFlags, sheet)
+	if err == nil && tableutil.PadTableDataWidth(td, width) {
+		return td
 	}
-	padCanonicalTableGrid(td.Grid, width)
-	return td
-}
-
-// padCanonicalTableGrid pads short rows to the column-header width so cells
-// stay column-aligned. Only appending is done, so existing indices are kept.
-func padCanonicalTableGrid(grid [][]entity.TableCell, width int) {
-	for r := range grid {
-		for len(grid[r]) < width {
-			grid[r] = append(grid[r], entity.TableCell{})
-		}
-	}
+	return tableutil.BuildUnexpandedTableData(rows, headerFlags, sheet)
 }
 
 // buildCanonicalTable assembles one segment's TableData from the segment's

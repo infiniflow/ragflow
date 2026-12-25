@@ -541,3 +541,63 @@ func TestBuildTableDataRejectsOversizedGrid(t *testing.T) {
 		t.Fatalf("fallback metadata = caption %q headerRows %d", fallback.Caption, fallback.HeaderRows)
 	}
 }
+
+func TestGridOverlappingRowspansWithinBudget(t *testing.T) {
+	rows := make([][]CellInput, 200)
+	for a := range rows {
+		for i := 0; i < 199-a; i++ {
+			rows[a] = append(rows[a], CellInput{Text: "x"})
+		}
+		rows[a] = append(rows[a], CellInput{Text: "o", ColSpan: a + 2, RowSpan: 200})
+	}
+	td, err := BuildTableData(rows, nil, "")
+	if err != nil || len(td.Grid) != 200 || len(td.Grid[0]) != 201 {
+		t.Fatalf("overlapping rowspans: rows=%d width=%d err=%v", len(td.Grid), len(td.Grid[0]), err)
+	}
+}
+
+func TestRegisterGridRowSpansChargesOnlyNewSlots(t *testing.T) {
+	covered := []map[int]origin{{}, {0: {9, 9}, 1: {9, 9}}}
+	remaining, ok := registerGridRowSpans(covered, 0, 0, 2, 2, 0)
+	if !ok || remaining != 0 {
+		t.Fatalf("overwriting existing slots: remaining=%d ok=%v", remaining, ok)
+	}
+	if covered[1][0] != (origin{0, 0}) || covered[1][1] != (origin{0, 0}) {
+		t.Fatalf("existing slots not overwritten: %+v", covered[1])
+	}
+	fresh := []map[int]origin{{}, {}}
+	if remaining, ok := registerGridRowSpans(fresh, 0, 0, 2, 2, 2); !ok || remaining != 0 {
+		t.Fatalf("two new slots with budget 2: remaining=%d ok=%v", remaining, ok)
+	}
+	tooSmall := []map[int]origin{{}, {}}
+	if _, ok := registerGridRowSpans(tooSmall, 0, 0, 2, 2, 1); ok {
+		t.Fatal("two new slots must be rejected with budget 1")
+	}
+}
+
+func TestPadTableDataWidthBudget(t *testing.T) {
+	td := &entity.TableData{Grid: [][]entity.TableCell{{{Text: "x"}}}}
+	if PadTableDataWidth(td, maxGridCells+1) || len(td.Grid[0]) != 1 {
+		t.Fatalf("over-budget padding must not mutate grid: %+v", td.Grid)
+	}
+	if !PadTableDataWidth(td, 3) || len(td.Grid[0]) != 3 {
+		t.Fatalf("within-budget padding failed: %+v", td.Grid)
+	}
+}
+
+func TestGridMultipleCoveredGapsWithSortedCursor(t *testing.T) {
+	td := mustParse(t, `<table><tr><td rowspan="2">A</td><td>B</td><td rowspan="2">C</td><td>D</td><td rowspan="2">E</td><td>F</td></tr><tr></tr></table>`)
+	if len(td.Grid) != 2 || len(td.Grid[1]) != 5 {
+		t.Fatalf("grid shape = %d rows, row1 width %d", len(td.Grid), len(td.Grid[1]))
+	}
+	for _, c := range []int{0, 2, 4} {
+		if !td.Grid[1][c].Covered {
+			t.Fatalf("row1 col %d must be Covered: %+v", c, td.Grid[1][c])
+		}
+	}
+	for _, c := range []int{1, 3} {
+		if td.Grid[1][c].Covered || td.Grid[1][c].Text != "" {
+			t.Fatalf("row1 gap col %d must be empty: %+v", c, td.Grid[1][c])
+		}
+	}
+}
