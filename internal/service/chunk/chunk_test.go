@@ -991,6 +991,67 @@ func TestUpdateChunkUpdatesSameDocumentWithDocumentCondition(t *testing.T) {
 	}
 }
 
+// A concurrent writer can clear the body after this edit reads it. Check the
+// partial update itself: it must not put that snapshot back in the index.
+func TestUpdateChunkAnnotationAfterConcurrentClear(t *testing.T) {
+	pushChunkTestDB(t, setupChunkTestDB(t))
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+	ctx := chunkTestContext(t, "user-1", "tenant-1")
+	terms := []string{"edited"}
+	for _, tt := range []struct {
+		field, embed string
+		wantVector   bool
+	}{
+		{"tag_kwd", "text", false},
+		{"important_kwd", "text", false},
+		{"question_kwd", "text", false},
+		{"important_kwd", "questions", false},
+		{"question_kwd", "keywords", false},
+		{"important_kwd", "keywords", true},
+		{"question_kwd", "questions", true},
+	} {
+		t.Run(tt.field+"/"+tt.embed, func(t *testing.T) {
+			engine := &updateChunkTestEngine{existingChunk: map[string]any{
+				"doc_id": "doc-a", "content_with_weight": "old text", "summary": "old summary",
+				"content_ltks": "old", "content_sm_ltks": "old", "q_2_vec": []float64{1, 0},
+				"important_kwd": []string{"old"}, "question_kwd": []string{"old?"},
+			}}
+			extra := map[string]any{"embedding_input": map[string]any{"fields": []string{tt.embed}}}
+			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(row map[string]any) {
+				row["important_tks"], row["question_tks"] = "keyword tokens", "question tokens"
+				row["extra"], row["q_2_vec"] = extra, []float64{0, 1}
+			}, nil)
+			svc.docEngine, svc.kbDAO = engine, dao.NewKnowledgebaseDAO()
+			req := &service.UpdateChunkRequest{DatasetID: "kb-1", DocumentID: "doc-a", ChunkID: "chunk-1"}
+			want := map[string]any{"id": req.ChunkID, tt.field: terms}
+			switch tt.field {
+			case "tag_kwd":
+				req.TagKwd = terms
+			case "important_kwd":
+				req.ImportantKwd = terms
+				want["important_tks"] = "keyword tokens"
+			case "question_kwd":
+				req.Questions = terms
+				want["question_tks"] = "question tokens"
+			}
+			if tt.wantVector {
+				want["extra"], want["q_2_vec"] = extra, []float64{0, 1}
+			}
+			if err := svc.UpdateChunk(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if len(engine.updateCalls) != 1 {
+				t.Fatalf("writes = %d, want 1", len(engine.updateCalls))
+			}
+			if got := engine.updateCalls[0].newValue; !reflect.DeepEqual(got, want) {
+				t.Fatalf("patch = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
 func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -1647,6 +1647,12 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 		}
 	}
 
+	// The stored body was input for image handling and derivation. Sending
+	// it in a metadata patch could undo a clear on another server.
+	if req.Content == nil {
+		delete(d, "content_with_weight")
+	}
+
 	condition := map[string]any{"id": req.ChunkID, "doc_id": req.DocumentID}
 	// An edit carrying expected_version CASes the chunk's history version: the
 	// edition that keeps history locks the latest row, rejects a stale base version
