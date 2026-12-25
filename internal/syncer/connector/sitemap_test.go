@@ -671,6 +671,14 @@ func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
 		"unknown wrapper around urls":         `<urlset` + ns + `><group><url><loc>https://example.com/a</loc></url></group></urlset>`,
 		"unknown wrapper in a sitemapindex":   `<sitemapindex` + ns + `><group><sitemap><loc>https://example.com/child.xml</loc></sitemap></group></sitemapindex>`,
 		"url nested in a url":                 `<urlset` + ns + `><url><loc>https://example.com/a</loc><url><loc>https://example.com/b</loc></url></url></urlset>`,
+		// Text and wrapped entries that encoding/xml discards without a trace.
+		"text before an empty urlset":         `garbage<urlset` + ns + `/>`,
+		"text inside an empty urlset":         `<urlset` + ns + `>garbage</urlset>`,
+		"wrapped url nested in a url":         `<urlset` + ns + `><url><loc>https://example.com/a</loc><wrap><url><loc>https://example.com/b</loc></url></wrap></url></urlset>`,
+		"wrapped sitemap nested in a sitemap": `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><wrap><sitemap><loc>https://example.com/b.xml</loc></sitemap></wrap></sitemap></sitemapindex>`,
+		"url element that is not lower case":  `<urlset` + ns + `><URL><loc>https://example.com/a</loc></URL></urlset>`,
+		"directive after the root":            `<urlset` + ns + `/><!DOCTYPE urlset>`,
+		"no root element":                     `<!-- empty -->`,
 		"sitemap nested in a sitemap":         `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><sitemap><loc>https://example.com/b.xml</loc></sitemap></sitemap></sitemapindex>`,
 	}
 	for name, body := range cases {
@@ -1100,6 +1108,20 @@ func TestSitemapConnectorValidateRejectsUnreadableEmptyListing(t *testing.T) {
 			},
 		},
 		{
+			name:    "text before an empty urlset",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `garbage<urlset` + ns + `/>`}},
+			wantErr: true,
+		},
+		{
+			name:    "chain of empty indexes whose last sitemap is past the depth limit",
+			fixture: emptyIndexChain(ns, maxSitemapDepth+1, ""),
+			wantErr: true,
+		},
+		{
+			name:    "chain of empty indexes that cycles back to the root past the depth limit",
+			fixture: emptyIndexChain(ns, maxSitemapDepth+1, "https://example.com/sitemap.xml"),
+		},
+		{
 			name:    "malformed body that still lists pages",
 			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></sitemapindex>`}},
 		},
@@ -1110,6 +1132,84 @@ func TestSitemapConnectorValidateRejectsUnreadableEmptyListing(t *testing.T) {
 			err := connector.Validate(t.Context())
 			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "could not be read")) {
 				t.Fatalf("Validate error = %v, want the unreadable-listing error", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// emptyIndexChain builds sitemap.xml -> i1 -> ... -> i<length-1>, every one an
+// empty-of-pages sitemapindex. The last one references tail, a leaf urlset
+// with no pages when tail is empty, or tail itself (a cycle) otherwise.
+func emptyIndexChain(ns string, length int, tail string) sitemapFixture {
+	fixture := sitemapFixture{}
+	name := func(i int) string {
+		if i == 0 {
+			return "https://example.com/sitemap.xml"
+		}
+		return fmt.Sprintf("https://example.com/i%d.xml", i)
+	}
+	for i := 0; i < length; i++ {
+		next := name(i + 1)
+		if i == length-1 && tail != "" {
+			next = tail
+		}
+		fixture[name(i)] = [2]string{"application/xml", `<sitemapindex` + ns + `><sitemap><loc>` + next + `</loc></sitemap></sitemapindex>`}
+	}
+	if tail == "" {
+		fixture[name(length)] = [2]string{"application/xml", `<urlset` + ns + `></urlset>`}
+	}
+	return fixture
+}
+
+// TestSitemapConnectorValidateDegradationFollowsUnresolvedLimits verifies that
+// hitting the depth limit only degrades the listing when the sitemap it stopped
+// at was never reached another way.
+func TestSitemapConnectorValidateDegradationFollowsUnresolvedLimits(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	// root -> c1 -> ... -> c<depth> -> leaf, with leaf also referenced by the
+	// root directly, so the deep reference stops at the limit but the shallow
+	// one reads the (empty) leaf.
+	fixture := emptyIndexChain(ns, maxSitemapDepth+1, "")
+	leaf := fmt.Sprintf("https://example.com/i%d.xml", maxSitemapDepth+1)
+	fixture["https://example.com/sitemap.xml"] = [2]string{"application/xml",
+		`<sitemapindex` + ns + `><sitemap><loc>https://example.com/i1.xml</loc></sitemap><sitemap><loc>` + leaf + `</loc></sitemap></sitemapindex>`}
+	connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+	if err := connector.Validate(t.Context()); err != nil {
+		t.Fatalf("Validate rejected an empty listing whose limit was resolved by a shorter path: %v", err)
+	}
+	if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+		t.Fatalf("prune snapshot = %v, want none", got)
+	}
+}
+
+// TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs verifies that
+// task validation, which runs before prune, still refuses a sitemap that lists
+// pages when none passes the filter, so a mistyped filter cannot make prune
+// delete every indexed document, while a sitemap that lists nothing passes.
+func TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	pages := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+		`<urlset` + ns + `><url><loc>https://example.com/blog/a</loc></url></urlset>`}}
+	empty := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
+	for name, tc := range map[string]struct {
+		fixture sitemapFixture
+		config  map[string]any
+		wantErr bool
+	}{
+		"pages, none match the filter":      {pages, map[string]any{"url_filter": "/docs/"}, true},
+		"pages, all excluded":               {pages, map[string]any{"url_exclude_filter": "/blog/"}, true},
+		"pages, some match":                 {pages, map[string]any{"url_filter": "/blog/"}, false},
+		"pages, no filter":                  {pages, map[string]any{}, false},
+		"no pages with a filter configured": {empty, map[string]any{"url_filter": "/docs/"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, tc.config, tc.fixture)
+			err := connector.Validate(t.Context())
+			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "no URLs matching the filter")) {
+				t.Fatalf("Validate error = %v, want the no-matching-URL error", err)
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("Validate = %v, want nil", err)
