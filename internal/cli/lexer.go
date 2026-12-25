@@ -431,6 +431,8 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenWorker, Value: ident}
 	case "WORKERS":
 		return Token{Type: TokenWorkers, Value: ident}
+	case "DEVICES":
+		return Token{Type: TokenDevices, Value: ident}
 	case "DOC_PARSE":
 		return Token{Type: TokenDocParse, Value: ident}
 	case "ASYNC":

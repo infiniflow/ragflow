@@ -190,7 +190,7 @@ func (c *CLI) DeepDocUnloadModel(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("failed to unload model: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("unload model"))
+	return HandleSimpleResponse(resp, fmt.Sprintf("unload model"))
 }
 
 func (c *CLI) DeepDocListDevices(commandCount int, cmd *Command) (ResponseIf, error) {

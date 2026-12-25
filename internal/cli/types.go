@@ -130,6 +130,7 @@ const (
 	TokenDLA
 	TokenWorker
 	TokenWorkers
+	TokenDevices
 	TokenDocParse
 	TokenEmbed
 	TokenText

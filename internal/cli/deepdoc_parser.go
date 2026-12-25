@@ -50,6 +50,8 @@ func (p *Parser) parseDeepDocListCommands() (*Command, error) {
 		return p.parseDeepDocListModelInstances()
 	case TokenWorkers:
 		return p.parseDeepDocListWorkers()
+	case TokenDevices:
+		return p.parseDeepDocListDevices()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -127,6 +129,18 @@ func (p *Parser) parseDeepDocListModelInstances() (*Command, error) {
 func (p *Parser) parseDeepDocListWorkers() (*Command, error) {
 	cmd := NewCommand("deepdoc_list_workers")
 	p.nextToken() // consume WORKERS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// syntax: list devices
+func (p *Parser) parseDeepDocListDevices() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_devices")
+	p.nextToken() // consume DEVICES
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
