@@ -130,6 +130,23 @@ func listenOnTheOtherFamily(t *testing.T, handler http.Handler) (*httptest.Serve
 	if err != nil {
 		t.Skipf("cannot listen on %s %s: %v", network, host, err)
 	}
+	// The name has to have an address in the family the listener is on, or the
+	// dial can never reach it and the test would fail for the wrong reason.
+	addrs, lookupErr := net.LookupHost("localhost")
+	if lookupErr != nil {
+		t.Skipf("cannot resolve localhost: %v", lookupErr)
+	}
+	wantIPv4 := network == "tcp4"
+	found := false
+	for _, addr := range addrs {
+		if ip := net.ParseIP(addr); ip != nil && (ip.To4() != nil) == wantIPv4 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Skipf("localhost resolves to %v, with no address on the listener family %s", addrs, network)
+	}
 	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
 	server.Start()
 	t.Cleanup(server.Close)
