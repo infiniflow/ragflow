@@ -19,6 +19,7 @@ package canvas
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -80,6 +81,55 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 			body, _ := out["loop"].(map[string]any)
 			if body["result"] != searchID+":answer" {
 				t.Fatalf("loop result = %#v, want %s:answer", out, searchID)
+			}
+		})
+	}
+}
+
+func TestUserFillUpResumeKeepsOmittedOptionalFieldEmpty(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		data                    any
+		wantDecision, wantValue any
+		wantValuePresent        bool
+	}{
+		{"omitted", map[string]any{"decision": "approve"}, "approve", nil, false},
+		{"supplied", map[string]any{"decision": "approve", "value": "notes"}, "approve", "notes", true},
+		{"explicit null", map[string]any{"decision": "approve", "value": nil}, "approve", nil, true},
+		{"legacy scalar", "notes", nil, "notes", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Canvas{Components: map[string]CanvasComponent{
+				"form": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
+					"inputs": map[string]any{
+						"decision": map[string]any{"type": "line"},
+						"value":    map[string]any{"type": "line", "optional": true},
+					},
+				}}},
+			}}
+			store, _ := newTestStore(t, time.Minute)
+			compiled, err := Compile(t.Context(), c, WithCheckPointStore(store))
+			if err != nil {
+				t.Fatal(err)
+			}
+			newContext := func() context.Context { return WithState(t.Context(), NewCanvasState("run", "session")) }
+			const checkpoint = "optional-form"
+			_, err = compiled.Workflow.Invoke(newContext(), map[string]any{}, compose.WithCheckPointID(checkpoint))
+			id := FirstInterruptID(ExtractInterruptContexts(err))
+			if id == "" {
+				t.Fatalf("first run: expected form interrupt, got %v", err)
+			}
+			out, err := compiled.Workflow.Invoke(compose.ResumeWithData(newContext(), id, tc.data), map[string]any{}, compose.WithCheckPointID(checkpoint))
+			if err != nil {
+				t.Fatal(err)
+			}
+			form, _ := out["form"].(map[string]any)
+			value, present := form["value"]
+			if form["decision"] != tc.wantDecision || !reflect.DeepEqual(value, tc.wantValue) || present != tc.wantValuePresent {
+				t.Fatalf("resumed fields: decision=%v value=%v present=%v; want %v, %v, %v", form["decision"], value, present, tc.wantDecision, tc.wantValue, tc.wantValuePresent)
+			}
+			if !reflect.DeepEqual(form["user_input"], tc.data) {
+				t.Fatalf("raw input = %#v, want %#v", form["user_input"], tc.data)
 			}
 		})
 	}

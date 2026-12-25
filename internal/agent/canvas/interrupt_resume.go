@@ -143,9 +143,6 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 	}
 
 	fields, _ := inputSpec["inputs"].(map[string]any)
-	if _, hasValue := fields["value"]; hasValue {
-		out["value"] = data
-	}
 	if len(fields) == 1 {
 		for name := range fields {
 			if values, ok := data.(map[string]any); ok {
@@ -165,6 +162,10 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 				out[name] = v
 			}
 		}
+	} else if _, hasValue := fields["value"]; hasValue {
+		// A scalar reply can fill the conventional value field; a named form
+		// submission must only populate fields that were actually supplied.
+		out["value"] = data
 	}
 	return out
 }
