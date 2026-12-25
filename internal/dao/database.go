@@ -164,7 +164,9 @@ func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, 
 		if !known {
 			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
 		}
-		if kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
+		// GORM may relax a stored NOT NULL constraint when the model is nullable.
+		// Keep the constraint on columns covered by this policy.
+		if !nullable || kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
 			mysqlFollowStoredNullabilityEE[stmt.Table+"."+field.DBName] {
 			fieldCopy.NotNull = !nullable
 		}
@@ -542,6 +544,9 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "char1", ""
 	case "user_tenant.status":
 		return "membership_status", ""
+	case "user_tenant.invited_by":
+		// migrateInvitedByNullable owns this change to the stored constraint.
+		return "category", ""
 	// user is_authenticated / is_active / is_anonymous: same default
 	// reconciliation for the single-char flag columns.
 	case "user.is_authenticated":

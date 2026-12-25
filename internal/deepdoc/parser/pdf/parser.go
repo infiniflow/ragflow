@@ -610,86 +610,103 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 	digital := len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars)
 	if digital {
 		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-	} else {
-		tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
-		if err != nil {
-			res.Warnings = append(res.Warnings, err.Error())
-			return res
-		}
-		renderer, ok := engine.(regionRenderer)
-		if !ok {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("oversized page %d: no region renderer", pg+1))
-			return res
-		}
-		for _, tile := range tiles {
-			if err := ctx.Err(); err != nil {
-				res.Err = errString(err)
-				res.Cancelled = errors.Is(err, context.Canceled)
-				return res
-			}
-			im, rerr := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
-			if rerr != nil {
-				issue.record(fmt.Errorf("render %v: %w", tile.clip, rerr))
-				continue
-			}
-			region := &doctype.Region{
-				OffsetX: float64(tile.clip.Min.X) / pdf.DlaScale,
-				OffsetY: float64(tile.clip.Min.Y) / pdf.DlaScale,
-			}
-			// Tiles run OCR only: no DLA/TSR, so their boxes carry no LayoutType
-			// and the overview can annotate them; tables/dla come from overview.
-			pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
-				PageNumber: pg, Image: im, Zoom: pdf.DlaScale, Region: region,
-				Features: []doctype.PageFeature{doctype.PageFeatureOCR},
-			})
-			if perr != nil {
-				// pr is a zero-value result on transport error; perr is the only signal.
-				res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %v", tile.clip, perr))
-				continue
-			}
-			if pr.Err != "" {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %s", tile.clip, pr.Err))
-			}
-			res.Warnings = append(res.Warnings, pr.Warnings...)
-			for _, b := range pr.Boxes {
-				if !tileOwnsBox(b, tile) {
-					continue
-				}
-				res.Boxes = append(res.Boxes, b)
-			}
-			if pr.OCRUsed {
-				res.OCRUsed = true
-			}
-		}
+	} else if p.parseOversizedTiles(ctx, engine, pg, pageParser, w, h, &res, issue) {
+		return res
 	}
 
-	overviewImg, oerr := engine.RenderPageImage(pg, overviewZoom*72)
-	if oerr != nil {
-		issue.record(oerr)
-	} else if overviewImg != nil {
-		pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
-			PageNumber: pg, Image: overviewImg, Zoom: overviewZoom,
-			Features: []doctype.PageFeature{doctype.PageFeatureLayout},
-			Boxes:    res.Boxes,
-		})
-		if perr != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("overview: %v", perr))
-		} else {
-			if pr.Err != "" {
-				res.Warnings = append(res.Warnings, "overview: "+pr.Err)
-			}
-			res.Warnings = append(res.Warnings, pr.Warnings...)
-			// Only boxes/tables/dla are owned by the overview; chars/median/
-			// English stay as computed from the whole page at entry.
-			res.Boxes = pr.Boxes
-			res.Tables = pr.Tables
-			res.DLARegions = pr.DLARegions
-		}
-	}
+	p.applyOversizedOverview(ctx, engine, pg, overviewZoom, pageParser, &res, issue)
 	if issue.err != nil {
 		res.Warnings = append(res.Warnings, issue.err.Error())
 	}
 	return res
+}
+
+// parseOversizedTiles runs OCR on page windows for a non-digital oversized page.
+// It returns true when the caller must return res immediately (cancellation or tile setup refusal).
+func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, pg int, pageParser PageParser, w, h float64, res *pageResult, issue *pageIssue) bool {
+	tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
+	if err != nil {
+		res.Warnings = append(res.Warnings, err.Error())
+		return true
+	}
+	renderer, ok := engine.(regionRenderer)
+	if !ok {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("oversized page %d: no region renderer", pg+1))
+		return true
+	}
+	for _, tile := range tiles {
+		if err := ctx.Err(); err != nil {
+			res.Err = errString(err)
+			res.Cancelled = errors.Is(err, context.Canceled)
+			return true
+		}
+		im, rerr := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
+		if rerr != nil {
+			issue.record(fmt.Errorf("render %v: %w", tile.clip, rerr))
+			continue
+		}
+		region := &doctype.Region{
+			OffsetX: float64(tile.clip.Min.X) / pdf.DlaScale,
+			OffsetY: float64(tile.clip.Min.Y) / pdf.DlaScale,
+		}
+		// Tiles run OCR only: no DLA/TSR, so their boxes carry no LayoutType
+		// and the overview can annotate them; tables/dla come from overview.
+		pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
+			PageNumber: pg, Image: im, Zoom: pdf.DlaScale, Region: region,
+			Features: []doctype.PageFeature{doctype.PageFeatureOCR},
+		})
+		if perr != nil {
+			// pr is a zero-value result on transport error; perr is the only signal.
+			res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %v", tile.clip, perr))
+			continue
+		}
+		if pr.Err != "" {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("tile %v: %s", tile.clip, pr.Err))
+		}
+		res.Warnings = append(res.Warnings, pr.Warnings...)
+		for _, b := range pr.Boxes {
+			if !tileOwnsBox(b, tile) {
+				continue
+			}
+			res.Boxes = append(res.Boxes, b)
+		}
+		if pr.OCRUsed {
+			res.OCRUsed = true
+		}
+	}
+	return false
+}
+
+// applyOversizedOverview runs one low-resolution whole-page layout pass. Only a
+// successful overview owns boxes/tables/dla; an overview failure keeps text
+// already collected from tiles or the embedded text layer and records warnings.
+func (p *Parser) applyOversizedOverview(ctx context.Context, engine pdf.PDFEngine, pg int, overviewZoom float64, pageParser PageParser, res *pageResult, issue *pageIssue) {
+	overviewImg, oerr := engine.RenderPageImage(pg, overviewZoom*72)
+	if oerr != nil {
+		issue.record(oerr)
+		return
+	}
+	if overviewImg == nil {
+		return
+	}
+	pr, perr := pageParser.ParsePage(ctx, doctype.PageInput{
+		PageNumber: pg, Image: overviewImg, Zoom: overviewZoom,
+		Features: []doctype.PageFeature{doctype.PageFeatureLayout},
+		Boxes:    res.Boxes,
+	})
+	if perr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("overview: %v", perr))
+		return
+	}
+	if pr.Err != "" {
+		res.Warnings = append(res.Warnings, "overview: "+pr.Err)
+	}
+	res.Warnings = append(res.Warnings, pr.Warnings...)
+	if pr.Err == "" {
+		res.Boxes = pr.Boxes
+		res.Tables = pr.Tables
+		res.DLARegions = pr.DLARegions
+	}
 }
 
 // ParseWithPageClient parses a PDF by shipping each rendered page to a page-

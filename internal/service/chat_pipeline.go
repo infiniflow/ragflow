@@ -443,7 +443,7 @@ func (s *ChatPipelineService) AsyncChat(
 	userID := permission.UserIDFromContext(ctx)
 	if selectedEngine == engineCodex {
 		var fallback *chatModeFallback
-		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs, ontology != nil)
 		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
 			report(fallback)
 		}

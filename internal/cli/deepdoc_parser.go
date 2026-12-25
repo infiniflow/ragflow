@@ -38,12 +38,20 @@ func (p *Parser) parseDeepDocListCommands() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenAPI:
 		return p.parseDeepDocListAPIs()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseDeepDocListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseDeepDocListSyncers()
-	case TokenDeepDocs:
+	case TokenDeepDoc:
 		return p.parseDeepDocListDeepDocs()
+	case TokenModels:
+		return p.parseDeepDocListModels()
+	case TokenInstances:
+		return p.parseDeepDocListModelInstances()
+	case TokenWorkers:
+		return p.parseDeepDocListWorkers()
+	case TokenDevices:
+		return p.parseDeepDocListDevices()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
 	}
@@ -93,6 +101,54 @@ func (p *Parser) parseDeepDocListDeepDocs() (*Command, error) {
 	return cmd, nil
 }
 
+// syntax: list models
+func (p *Parser) parseDeepDocListModels() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_models")
+	p.nextToken() // consume MODELS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// syntax: list instances
+func (p *Parser) parseDeepDocListModelInstances() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_model_instances")
+	p.nextToken() // consume INSTANCES
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// syntax: list workers
+func (p *Parser) parseDeepDocListWorkers() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_workers")
+	p.nextToken() // consume WORKERS
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
+// syntax: list devices
+func (p *Parser) parseDeepDocListDevices() (*Command, error) {
+	cmd := NewCommand("deepdoc_list_devices")
+	p.nextToken() // consume DEVICES
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return cmd, nil
+}
+
 // endregion LIST commands
 
 // region SHOW commands
@@ -114,8 +170,12 @@ func (p *Parser) parseDeepDocShowCommands() (*Command, error) {
 		return p.parseDeepDocShowSyncer()
 	case TokenLog:
 		return p.parseDeepDocShowLogCommands()
+	case TokenInstance:
+		return p.parseDeepDocShowInstance()
 	case TokenHardware:
 		return p.parseDeepDocShowHardware()
+	case TokenService:
+		return p.parseDeepDocShowService()
 	default:
 		return nil, fmt.Errorf("unknown SHOW target: %s", p.curToken.Value)
 	}
@@ -285,7 +345,7 @@ func (p *Parser) parseDeepDocShowLogCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseIngestorShowLogLevel()
+		return p.parseDeepDocShowLogLevel()
 	default:
 		return nil, fmt.Errorf("expected LEVEL after LOG")
 	}
@@ -304,10 +364,38 @@ func (p *Parser) parseDeepDocShowLogLevel() (*Command, error) {
 	return cmd, nil
 }
 
+// SHOW INSTANCE 'abc'
+func (p *Parser) parseDeepDocShowInstance() (*Command, error) {
+	p.nextToken() // consume INSTANCE
+	cmd := NewCommand("deepdoc_show_instance")
+
+	instanceName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("expected instance name: %w", err)
+	}
+	cmd.Params["model_instance"] = instanceName
+	p.nextToken()
+
+	return cmd, nil
+}
+
 // SHOW HARDWARE
 func (p *Parser) parseDeepDocShowHardware() (*Command, error) {
 	p.nextToken() // consume HARDWARE
 	cmd := NewCommand("deepdoc_show_hardware")
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW SERVICE
+func (p *Parser) parseDeepDocShowService() (*Command, error) {
+	p.nextToken() // consume SERVICE
+	cmd := NewCommand("deepdoc_show_service")
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {
@@ -324,7 +412,7 @@ func (p *Parser) parseDeepDocSetCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLog:
-		return p.parseIngestorSetLog()
+		return p.parseDeepDocSetLog()
 	default:
 		return nil, fmt.Errorf("unknown SET target: %s", p.curToken.Value)
 	}
@@ -335,7 +423,7 @@ func (p *Parser) parseDeepDocSetLog() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseIngestorSetLogLevel()
+		return p.parseDeepDocSetLogLevel()
 	default:
 		return nil, fmt.Errorf("unknown log target: %s", p.curToken.Value)
 	}
@@ -489,6 +577,8 @@ func (p *Parser) parseDeepDocAddCommand() (*Command, error) {
 		return p.parseDeepDocAddSyncer()
 	case TokenDeepDoc:
 		return p.parseDeepDocAddDeepDoc()
+	case TokenWorker:
+		return p.parseDeepDocAddWorker()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
@@ -657,11 +747,53 @@ func (p *Parser) parseDeepDocAddDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
+// syntax: add worker ocr-det 'abc'
+// syntax: add worker ocr-det 'abc' gpu 0
+func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
+	p.nextToken() // consume WORKER
+
+	cmd := NewCommand("deepdoc_add_worker")
+
+	switch p.curToken.Type {
+	case TokenOCRDetect:
+		cmd.Params["model_type"] = "ocr_detect"
+	case TokenOCRRecognition:
+		cmd.Params["model_type"] = "ocr_recognition"
+	case TokenDLA:
+		cmd.Params["model_type"] = "dla"
+	case TokenTable:
+		cmd.Params["model_type"] = "table"
+	default:
+		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
+	}
+	p.nextToken() // consume model type
+
+	modelName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd.Params["model_name"] = modelName
+
+	if p.curToken.Type == TokenGPU {
+		p.nextToken() // consume GPU
+		var gpuNumber int
+		gpuNumber, err = p.parseNumber()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["gpu_number"] = gpuNumber
+	}
+
+	return cmd, nil
+}
+
 func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
 	p.nextToken() // consume DELETE
 	switch p.curToken.Type {
 	case TokenAdmin:
-		return p.parseDeepDocAddAdmin()
+		return p.parseDeepDocDeleteAdmin()
 	case TokenAPI:
 		return p.parseDeepDocDeleteAPI()
 	case TokenIngestor:
@@ -670,6 +802,8 @@ func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
 		return p.parseDeepDocDeleteSyncer()
 	case TokenDeepDoc:
 		return p.parseDeepDocDeleteDeepDoc()
+	case TokenWorker:
+		return p.parseDeepDocDeleteWorker()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
@@ -770,5 +904,130 @@ func (p *Parser) parseDeepDocDeleteDeepDoc() (*Command, error) {
 		p.nextToken()
 	}
 
+	return cmd, nil
+}
+
+// syntax: delete worker dla 'abc';
+func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
+	p.nextToken() // consume WORKER
+
+	cmd := NewCommand("deepdoc_delete_worker")
+
+	switch p.curToken.Type {
+	case TokenOCRDetect:
+		cmd.Params["model_type"] = "ocr_detect"
+	case TokenOCRRecognition:
+		cmd.Params["model_type"] = "ocr_recognition"
+	case TokenDLA:
+		cmd.Params["model_type"] = "dla"
+	case TokenTable:
+		cmd.Params["model_type"] = "table"
+	case TokenQuotedString:
+		workerId, err := p.parseQuotedString()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["worker_id"] = workerId
+		return cmd, nil
+	default:
+		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
+	}
+	p.nextToken() // consume model type
+
+	modelName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume model name
+
+	cmd.Params["model_name"] = modelName
+
+	if p.curToken.Type == TokenGPU {
+		p.nextToken() // consume GPU
+		var gpuNumber int
+		gpuNumber, err = p.parseNumber()
+		if err != nil {
+			return nil, err
+		}
+		cmd.Params["gpu_number"] = gpuNumber
+	}
+
+	return cmd, nil
+}
+
+// syntax: load ocr_detect 'abc'
+// syntax: load ocr_detect 'abc' gpu 0
+// syntax: load ocr_rec 'abc'
+// syntax: load ocr_rec 'abc' gpu 0
+// syntax: load dla 'abc'
+func (p *Parser) parseDeepDocLoadModel() (*Command, error) {
+	p.nextToken() // consume LOAD
+
+	cmd := NewCommand("deepdoc_load_model")
+	switch p.curToken.Type {
+	case TokenOCRDetect:
+		cmd.Params["model_type"] = "ocr_detect"
+	case TokenOCRRecognition:
+		cmd.Params["model_type"] = "ocr_recognition"
+	case TokenDLA:
+		cmd.Params["model_type"] = "dla"
+	case TokenTable:
+		cmd.Params["model_type"] = "table"
+	default:
+		return nil, fmt.Errorf("unknown model type: %s", p.curToken.Value)
+	}
+	p.nextToken()
+
+	modelName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	cmd.Params["model_name"] = modelName
+
+	if p.curToken.Type == TokenGPU {
+		p.nextToken()
+		cmd.Params["gpu"], err = p.parseNumber()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return cmd, nil
+}
+
+// syntax: unload instance 'abc'
+func (p *Parser) parseDeepDocUnloadModel() (*Command, error) {
+	p.nextToken() // consume UNLOAD
+
+	if p.curToken.Type != TokenInstance {
+		return nil, fmt.Errorf("unknown unload target: %s", p.curToken.Value)
+	}
+	p.nextToken()
+
+	modelInstance, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken()
+
+	cmd := NewCommand("deepdoc_unload_model")
+	cmd.Params["model_instance"] = modelInstance
+
+	return cmd, nil
+}
+
+// syntax: start service
+func (p *Parser) parseDeepDocStartService() (*Command, error) {
+	p.nextToken() // consume START
+	cmd := NewCommand("deepdoc_start_service")
+	return cmd, nil
+}
+
+// syntax: stop service
+func (p *Parser) parseDeepDocStopService() (*Command, error) {
+	p.nextToken() // consume STOP
+	cmd := NewCommand("deepdoc_stop_service")
 	return cmd, nil
 }

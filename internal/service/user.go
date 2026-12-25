@@ -41,7 +41,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/service/billing"
 )
 
 // UserService user service
@@ -338,9 +337,6 @@ func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User
 	}
 	user.AccessToken = &token
 	user.LastLoginTime = &now
-	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-		billingService.SyncLoginTokenRateLimit(ctx, user.ID, token)
-	}
 	return user, common.CodeSuccess, nil
 }
 
@@ -350,12 +346,16 @@ func validateLoginTenant(ctx context.Context, user *entity.User) (common.ErrorCo
 			return code, err
 		}
 	}
-	if _, err := ResolveLoginTenantID(ctx, user); err != nil {
+	tenantID, err := ResolveLoginTenantID(ctx, user)
+	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
 			return coded.Code, err
 		}
 		return common.CodeServerError, err
+	}
+	if user != nil {
+		user.LoginTenantID = &tenantID
 	}
 	return common.CodeSuccess, nil
 }

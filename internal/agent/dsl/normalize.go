@@ -66,6 +66,8 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/google/uuid"
+
 	"ragflow/internal/common"
 )
 
@@ -266,15 +268,37 @@ func enforceHandleIds(dsl map[string]any) {
 	if len(edges) == 0 {
 		return
 	}
+	categorizeSources := make(map[string]bool)
+	if nodes, ok := graph["nodes"].([]any); ok {
+		for _, raw := range nodes {
+			node, _ := raw.(map[string]any)
+			if node == nil {
+				continue
+			}
+			id, _ := node["id"].(string)
+			if id == "" {
+				continue
+			}
+			data, _ := node["data"].(map[string]any)
+			label, _ := data["label"].(string)
+			if node["type"] == "categorizeNode" || label == "Categorize" {
+				categorizeSources[id] = true
+			}
+		}
+	}
 	for _, e := range edges {
 		m, _ := e.(map[string]any)
 		if m == nil {
 			continue
 		}
 		// Only rewrite plain "start"/"end" conventions. Agent/tool
-		// handles carry semantic info we must not stomp.
+		// handles carry semantic info we must not stomp, and a
+		// Categorize category uuid may itself be "end".
 		if src, _ := m["sourceHandle"].(string); src == "end" || src == "start" {
-			m["sourceHandle"] = "start"
+			sourceID, _ := m["source"].(string)
+			if src != "end" || !categorizeSources[sourceID] {
+				m["sourceHandle"] = "start"
+			}
 		}
 		if dst, _ := m["targetHandle"].(string); dst == "start" || dst == "end" {
 			m["targetHandle"] = "end"
@@ -304,10 +328,12 @@ func graphHasNodes(dsl map[string]any) bool {
 // Layout strategy: simple left-to-right single row, x = 50 + i*350,
 // y = 200. React Flow requires parents to appear before their children.
 func buildGraphFromComponents(components map[string]any) (nodes []any, edges []any, normalized map[string]any) {
-	nodes = make([]any, 0, len(components))
-	edges = make([]any, 0)
-	normalized = make(map[string]any, len(components))
-
+	b := graphBuilder{
+		components: components,
+		nodes:      make([]any, 0, len(components)),
+		edges:      make([]any, 0),
+		normalized: make(map[string]any, len(components)),
+	}
 	// Go's map iteration is randomised. Sort the component ids before
 	// iterating so the layout (x = 50 + i*350) is a stable function of
 	// the input dsl, not of Go's runtime iteration lottery. Two
@@ -319,84 +345,155 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-
-	const xStep = 350.0
-	const yBase = 200.0
-	var addNode func(string)
-	addNode = func(key string) {
-		if _, seen := normalized[key]; seen {
-			return
-		}
-		comp, _ := components[key].(map[string]any)
-		if comp == nil {
-			return
-		}
-		// Mark the node in progress so a cyclic parent reference stops here.
-		normalized[key] = nil
-		parentID, _ := comp["parent_id"].(string)
-		if parentID != "" {
-			addNode(parentID)
-		}
-		name, params, downstream := extractComponent(comp)
-		if name == "" {
-			name = key
-		}
-		node := map[string]any{
-			"id":       key,
-			"type":     componentNameToNodeType(name),
-			"position": map[string]any{"x": 50.0 + float64(len(nodes))*xStep, "y": yBase},
-			// Always emit `data.form` (even when empty) so the React
-			// Flow node shape is byte-equal between the Python v1
-			// fallback (which reads `obj.params` and may be `{}`) and
-			// the Go v2 path. The same invariant applies to the
-			// normalised components map above.
-			"data":           map[string]any{"label": name, "name": name, "form": params},
-			"sourcePosition": "right",
-			"targetPosition": "left",
-		}
-		nodes = append(nodes, node)
-
-		addEdge := func(dst, handle string) {
-			id := "xy-edge__" + key + "-" + dst
-			if handle != "start" {
-				// Component IDs may contain hyphens or end in a handle name.
-				id = "xy-switch__" + strconv.Itoa(len(key)) + "-" + key + "-" + handle + "-" + dst
-			}
-			edges = append(edges, map[string]any{
-				"id":           id,
-				"source":       key,
-				"target":       dst,
-				"sourceHandle": handle,
-				"targetHandle": "end",
-			})
-		}
-		if name == "Switch" {
-			addSwitchEdges(params, downstream, addEdge)
-		} else {
-			for _, dst := range downstream {
-				addEdge(dst, "start")
-			}
-		}
-
-		flat := map[string]any{
-			"id":         key,
-			"name":       name,
-			"downstream": toStringSlice(comp["downstream"]),
-			"upstream":   toStringSlice(comp["upstream"]),
-			// Always emit `params` (even when empty) so the normalised
-			// component shape matches the Python v1 server byte-for-byte.
-			"params": params,
-		}
-		if parentID != "" && normalized[parentID] != nil {
-			node["parentId"] = parentID
-			flat["parent_id"] = parentID
-		}
-		normalized[key] = flat
-	}
 	for _, key := range keys {
-		addNode(key)
+		b.addNode(key)
 	}
-	return nodes, edges, normalized
+	return b.nodes, b.edges, b.normalized
+}
+
+type graphBuilder struct {
+	components map[string]any
+	nodes      []any
+	edges      []any
+	normalized map[string]any
+}
+
+func (b *graphBuilder) addNode(key string) {
+	if _, seen := b.normalized[key]; seen {
+		return
+	}
+	comp, _ := b.components[key].(map[string]any)
+	if comp == nil {
+		return
+	}
+	// Mark the node in progress so a cyclic parent reference stops here.
+	b.normalized[key] = nil
+	parentID, _ := comp["parent_id"].(string)
+	if parentID != "" {
+		b.addNode(parentID)
+	}
+	name, params, downstream := extractComponent(comp)
+	if name == "" {
+		name = key
+	}
+	runtimeDownstream := toStringSlice(comp["downstream"])
+	form, routes, hasCategorize := categorizeComponentForm(key, name, params, runtimeDownstream)
+	node := graphNode(key, name, form, len(b.nodes))
+	b.nodes = append(b.nodes, node)
+	b.addComponentEdges(key, name, params, downstream, runtimeDownstream, routes, hasCategorize)
+	b.normalized[key] = normalizedComponent(key, name, comp, params, node, parentID, b.normalized)
+}
+
+func categorizeComponentForm(key, name string, params map[string]any, downstream []string) (map[string]any, []categorizeRoute, bool) {
+	if name != "Categorize" {
+		return params, nil, false
+	}
+	items, routes, allowed, ok := categorizeCanvasData(key, params, downstream)
+	if !ok {
+		return params, nil, false
+	}
+	form := make(map[string]any, len(params)+2)
+	for k, v := range params {
+		if k != "category_description" && k != "__normalize_meta" {
+			form[k] = v
+		}
+	}
+	form["items"] = items
+	inferredCategories := categorizeCategoriesInferred(params)
+	if inferredCategories && len(allowed) > 0 {
+		form["categories"] = stringsToAny(allowed)
+	}
+	if meta := categorizeNormalizeMeta(params, items, allowed, inferredCategories); len(meta) > 0 {
+		form["__normalize_meta"] = meta
+	}
+	return form, routes, true
+}
+
+func categorizeCategoriesInferred(params map[string]any) bool {
+	explicit, hasExplicit := explicitCategorizeCategories(params)
+	if hasExplicit && len(explicit) > 0 {
+		return markerCategoriesInferred(params)
+	}
+	return true
+}
+
+func graphNode(key, name string, form map[string]any, index int) map[string]any {
+	return map[string]any{
+		"id":       key,
+		"type":     componentNameToNodeType(name),
+		"position": map[string]any{"x": 50.0 + float64(index)*350.0, "y": 200.0},
+		// Always emit `data.form` (even when empty) so the React
+		// Flow node shape is byte-equal between the Python v1
+		// fallback (which reads `obj.params` and may be `{}`) and
+		// the Go v2 path. The same invariant applies to the
+		// normalised components map above.
+		"data":           map[string]any{"label": name, "name": name, "form": form},
+		"sourcePosition": "right",
+		"targetPosition": "left",
+	}
+}
+
+func (b *graphBuilder) addComponentEdges(
+	key, name string,
+	params map[string]any,
+	downstream, runtimeDownstream []string,
+	routes []categorizeRoute,
+	hasCategorize bool,
+) {
+	add := func(dst, handle, prefix string, encodeHandleLength bool) {
+		b.edges = append(b.edges, componentEdge(key, dst, handle, prefix, encodeHandleLength))
+	}
+	switch {
+	case name == "Switch":
+		addSwitchEdges(params, downstream, func(dst, handle string) {
+			add(dst, handle, "xy-switch__", false)
+		})
+	case hasCategorize:
+		addCategorizeEdges(routes, runtimeDownstream, func(dst, handle string) {
+			add(dst, handle, "xy-categorize__", true)
+		})
+	default:
+		for _, dst := range downstream {
+			add(dst, "start", "", false)
+		}
+	}
+}
+
+func componentEdge(source, dst, handle, prefix string, encodeHandleLength bool) map[string]any {
+	id := "xy-edge__" + source + "-" + dst
+	if handle != "start" {
+		// Component IDs and Categorize UUID handles may contain
+		// hyphens; length-prefix key/handle boundaries where needed.
+		id = prefix + strconv.Itoa(len(source)) + "-" + source + "-"
+		if encodeHandleLength {
+			id += strconv.Itoa(len(handle)) + "-"
+		}
+		id += handle + "-" + dst
+	}
+	return map[string]any{
+		"id":           id,
+		"source":       source,
+		"target":       dst,
+		"sourceHandle": handle,
+		"targetHandle": "end",
+	}
+}
+
+func normalizedComponent(key, name string, comp, params, node map[string]any, parentID string, normalized map[string]any) map[string]any {
+	flat := map[string]any{
+		"id":         key,
+		"name":       name,
+		"downstream": toStringSlice(comp["downstream"]),
+		"upstream":   toStringSlice(comp["upstream"]),
+		// Always emit `params` (even when empty) so the normalised
+		// component shape matches the Python v1 server byte-for-byte.
+		"params": params,
+	}
+	if parentID != "" && normalized[parentID] != nil {
+		node["parentId"] = parentID
+		flat["parent_id"] = parentID
+	}
+	return flat
 }
 
 // The canvas rebuilds Switch targets from source handles in edge order.
@@ -430,6 +527,403 @@ func addSwitchEdges(params map[string]any, downstream []string, addEdge func(str
 			lastHandle[dst] = "start"
 		}
 	}
+}
+
+type categorizeRoute struct {
+	handle string
+	target string
+}
+
+// The canvas renders one output handle per category item (its uuid) and
+// rebuilds category_description from those handles in edge order.
+func addCategorizeEdges(routes []categorizeRoute, downstream []string, addEdge func(string, string)) {
+	allowed := make(map[string]bool, len(downstream))
+	for _, dst := range downstream {
+		allowed[dst] = true
+	}
+	covered := make(map[string]bool, len(downstream))
+	seen := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.handle == "" || !allowed[route.target] {
+			continue
+		}
+		key := route.handle + "\x00" + route.target
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		covered[route.target] = true
+		addEdge(route.target, route.handle)
+	}
+	for _, dst := range downstream {
+		if !covered[dst] {
+			covered[dst] = true
+			addEdge(dst, "start")
+		}
+	}
+}
+
+type categorizeCategory struct {
+	name           string
+	seed           string
+	uuid           string
+	description    string
+	hasDescription bool
+	examples       []any
+	hasExamples    bool
+	targets        []string
+}
+
+// categorizeCanvasData converts both runtime Categorize forms into the canvas
+// items shape and returns each category's source-handle routes. The runtime
+// accepts an ordered item list and/or a category_description map and merges
+// the latter over the former; this projection reconciles duplicate item names,
+// preserves the effective category set and the runtime's metadata/route
+// precedence, and gives every category a distinct handle UUID.
+func categorizeCanvasData(key string, params map[string]any, downstream []string) ([]any, []categorizeRoute, []string, bool) {
+	rawItems, hasItems := params["items"].([]any)
+	rawDesc, hasDesc := params["category_description"].(map[string]any)
+	if !hasItems && !hasDesc {
+		return nil, nil, nil, false
+	}
+	byName := make(map[string]*categorizeCategory, len(rawItems)+len(rawDesc))
+	itemOrder := make([]string, 0, len(rawItems))
+	if hasItems {
+		for i, rawItem := range rawItems {
+			entry, _ := rawItem.(map[string]any)
+			name, _ := entry["name"].(string)
+			if name == "" {
+				continue
+			}
+			targets := routeTargetsOrUUID(entry)
+			if existing, seen := byName[name]; seen {
+				if existing.uuid == "" {
+					if handle, ok := entry["uuid"].(string); ok && handle != "" {
+						existing.uuid = handle
+					}
+				}
+				if desc, ok := entry["description"].(string); ok && desc != "" {
+					existing.description = desc
+					existing.hasDescription = true
+				}
+				if examples, ok := entry["examples"]; ok {
+					existing.examples = append(existing.examples, categorizeExamples(examples)...)
+					existing.hasExamples = true
+				}
+				if len(targets) > 0 {
+					existing.targets = targets
+				}
+				continue
+			}
+			category := &categorizeCategory{
+				name:    name,
+				seed:    key + "\x00" + name + "\x00" + strconv.Itoa(i),
+				targets: targets,
+			}
+			if handle, ok := entry["uuid"].(string); ok {
+				category.uuid = handle
+			}
+			if desc, ok := entry["description"].(string); ok && desc != "" {
+				category.description = desc
+				category.hasDescription = true
+			}
+			if examples, ok := entry["examples"]; ok {
+				category.examples = categorizeExamples(examples)
+				category.hasExamples = true
+			}
+			byName[name] = category
+			itemOrder = append(itemOrder, name)
+		}
+	}
+	if hasDesc {
+		names := make([]string, 0, len(rawDesc))
+		for name := range rawDesc {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			category, exists := byName[name]
+			if !exists {
+				category = &categorizeCategory{
+					name: name,
+					seed: key + "\x00" + name,
+				}
+				byName[name] = category
+			}
+			rawEntry := rawDesc[name]
+			if desc, ok := rawEntry.(string); ok {
+				category.description = desc
+				category.hasDescription = true
+				continue
+			}
+			entry, _ := rawEntry.(map[string]any)
+			if entry == nil {
+				continue
+			}
+			if category.uuid == "" {
+				if handle, ok := entry["uuid"].(string); ok {
+					category.uuid = handle
+				}
+			}
+			if desc, ok := entry["description"].(string); ok {
+				category.description = desc
+				category.hasDescription = true
+			}
+			// A map entry overrides item examples even when it omits the key,
+			// matching categoryMetadataFrom + mergeStringSliceMap at runtime.
+			category.examples = categorizeExamples(entry["examples"])
+			category.hasExamples = true
+			if targets := routeTargetsOrUUID(entry); len(targets) > 0 {
+				category.targets = targets
+			}
+		}
+	}
+	effectiveNames := effectiveCategorizeNames(params, itemOrder, rawDesc)
+	allowedNames := slices.Clone(effectiveNames)
+	if configured, _ := params["default_category"].(string); configured != "" {
+		if _, ok := byName[configured]; ok {
+			found := false
+			for _, name := range effectiveNames {
+				if name == configured {
+					found = true
+					break
+				}
+			}
+			if !found {
+				effectiveNames = append(effectiveNames, configured)
+			}
+		}
+	}
+	allowedDownstream := make(map[string]bool, len(downstream))
+	for _, dst := range downstream {
+		allowedDownstream[dst] = true
+	}
+	// Keep frontend-reserved handles out of category UUIDs; "end" is preserved
+	// via enforceHandleIds' Categorize exemption.
+	usedHandles := map[string]bool{
+		"start":          true,
+		"end_cpn_ids":    true,
+		"tool":           true,
+		"agentTop":       true,
+		"agentBottom":    true,
+		"agentException": true,
+	}
+	items := make([]any, 0, len(effectiveNames))
+	routes := make([]categorizeRoute, 0, len(effectiveNames))
+	for _, name := range effectiveNames {
+		category := byName[name]
+		if category == nil {
+			category = &categorizeCategory{name: name, seed: key + "\x00" + name}
+		}
+		handle := uniqueCategorizeHandle(category, usedHandles)
+		item := map[string]any{"name": category.name, "uuid": handle}
+		if category.hasDescription {
+			item["description"] = category.description
+		}
+		if category.hasExamples {
+			item["examples"] = category.examples
+		}
+		items = append(items, item)
+		targets := category.targets
+		if len(targets) > 0 && !allowedDownstream[targets[0]] {
+			// Runtime selects only the first target and rejects it outside the
+			// registered downstream set; don't promote a later target on save.
+			targets = nil
+		}
+		for _, target := range targets {
+			routes = append(routes, categorizeRoute{handle: handle, target: target})
+		}
+	}
+	return items, routes, allowedNames, true
+}
+
+// effectiveCategorizeNames mirrors the runtime's category-set selection:
+// an explicit `categories` override wins (an empty override falls through to
+// category_description names), otherwise item names win and the description
+// map only overlays them; description-map names are used only when no item
+// categories exist.
+func effectiveCategorizeNames(params map[string]any, itemOrder []string, rawDesc map[string]any) []string {
+	var names []string
+	if explicit, ok := explicitCategorizeCategories(params); ok {
+		if len(explicit) > 0 {
+			names = explicit
+		} else if len(rawDesc) > 0 {
+			names = sortedMapKeys(rawDesc)
+		}
+	} else if len(itemOrder) > 0 {
+		names = itemOrder
+	} else if len(rawDesc) > 0 {
+		names = sortedMapKeys(rawDesc)
+	}
+	seen := make(map[string]bool, len(names))
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func explicitCategorizeCategories(params map[string]any) ([]string, bool) {
+	raw, ok := params["categories"]
+	if !ok {
+		return nil, false
+	}
+	switch value := raw.(type) {
+	case []string:
+		return value, true
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// markerCategoriesInferred reports whether saved component params carry the
+// canvas serializer's marker for a generated, still-synchronized category list.
+func markerCategoriesInferred(params map[string]any) bool {
+	meta, _ := params["__normalize_meta"].(map[string]any)
+	if meta == nil {
+		return false
+	}
+	inferred, _ := meta["categoriesInferred"].(bool)
+	return inferred
+}
+
+// categorizeNormalizeMeta describes which Categorize form fields were inferred
+// from the normalized DSL (rather than explicitly configured) and which item
+// UUIDs represent fallback-only categories/defaults. buildCategorize in the
+// web client consumes this marker when saving canvas edits and retains it in
+// component params so a later components-only reload stays synchronized.
+func categorizeNormalizeMeta(params map[string]any, items []any, allowed []string, categoriesInferred bool) map[string]any {
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		allowedSet[name] = true
+	}
+	meta := map[string]any{}
+	if categoriesInferred {
+		meta["categoriesInferred"] = true
+	}
+	configured, _ := params["default_category"].(string)
+	fallbackUUIDs := make([]any, 0)
+	defaultUUID := ""
+	for _, rawItem := range items {
+		item, _ := rawItem.(map[string]any)
+		name, _ := item["name"].(string)
+		uuid, _ := item["uuid"].(string)
+		if uuid == "" {
+			continue
+		}
+		if !allowedSet[name] {
+			fallbackUUIDs = append(fallbackUUIDs, uuid)
+		}
+		if configured != "" && name == configured {
+			defaultUUID = uuid
+		}
+	}
+	if len(fallbackUUIDs) > 0 {
+		meta["fallbackUuids"] = fallbackUUIDs
+	}
+	if defaultUUID != "" {
+		meta["defaultUuid"] = defaultUUID
+	}
+	return meta
+}
+
+func uniqueCategorizeHandle(category *categorizeCategory, used map[string]bool) string {
+	candidate := category.uuid
+	if candidate == "" {
+		candidate = uuid.NewSHA1(uuid.NameSpaceOID, []byte(category.seed)).String()
+	}
+	if !used[candidate] {
+		used[candidate] = true
+		return candidate
+	}
+	for salt := 0; ; salt++ {
+		seed := category.seed + "\x00" + strconv.Itoa(salt) + "\x00" + candidate
+		next := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed)).String()
+		if !used[next] {
+			used[next] = true
+			return next
+		}
+	}
+}
+
+func categorizeExamples(v any) []any {
+	examples := make([]any, 0)
+	add := func(raw any) {
+		switch value := raw.(type) {
+		case string:
+			if value != "" {
+				examples = append(examples, map[string]any{"value": value})
+			}
+		case map[string]any:
+			if s, ok := value["value"].(string); ok && s != "" {
+				examples = append(examples, map[string]any{"value": s})
+			}
+		}
+	}
+	switch value := v.(type) {
+	case []any:
+		for _, raw := range value {
+			add(raw)
+		}
+	case []string:
+		for _, raw := range value {
+			add(raw)
+		}
+	}
+	return examples
+}
+
+func routeTargets(v any) []string {
+	switch value := v.(type) {
+	case string:
+		if value == "" {
+			return nil
+		}
+		return []string{value}
+	case []string:
+		if len(value) == 0 || value[0] == "" {
+			return nil
+		}
+		return []string{value[0]}
+	case []any:
+		if len(value) == 0 {
+			return nil
+		}
+		if first, ok := value[0].(string); ok && first != "" {
+			return []string{first}
+		}
+	}
+	return nil
+}
+
+func routeTargetsOrUUID(entry map[string]any) []string {
+	if targets := routeTargets(entry["to"]); len(targets) > 0 {
+		return targets
+	}
+	if handle, ok := entry["uuid"].(string); ok && handle != "" {
+		return []string{handle}
+	}
+	return nil
 }
 
 // extractComponent pulls (name, params, downstream) out of a component

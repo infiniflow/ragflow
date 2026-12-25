@@ -23,11 +23,12 @@ import (
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
-// TestAssemblePageSections_Dedup pins that the single-page assembly wrapper
-// runs the full buildLayout chain (AssignColumn/Dedup/etc.), so duplicate
-// boxes collapse into one section — the regression the image path hit when it
-// only did ExtractTableAndReplace+BoxesToSections+MergeCaptions.
-func TestAssemblePageSections_Dedup(t *testing.T) {
+// TestAssemblePageSections_MergesNonOCRBoxes pins that the single-page assembly wrapper
+// runs the full buildLayout chain, so boxes merge into one section — the regression
+// the image path hit when it only did ExtractTableAndReplace+BoxesToSections+MergeCaptions.
+// Non-OCR boxes bypass the dedup passes and are merged by NaiveVerticalMerge instead.
+// Assert the observable merged text rather than claiming deduplication.
+func TestAssemblePageSections_MergesNonOCRBoxes(t *testing.T) {
 	boxes := []doctype.TextBox{
 		{Text: "same text", X0: 1, X1: 20, Top: 1, Bottom: 8, PageNumber: 0, HasPageNumber: true},
 		{Text: "same text", X0: 1, X1: 20, Top: 1, Bottom: 8, PageNumber: 0, HasPageNumber: true},
@@ -36,9 +37,11 @@ func TestAssemblePageSections_Dedup(t *testing.T) {
 		context.Background(), boxes, nil, 100,
 		0, 0, false, doctype.DefaultParserConfig(),
 	)
-	// The two identical boxes must dedup into one text section.
+	// The two identical non-OCR boxes merge into one section carrying both texts.
 	if len(sections) != 1 {
-		t.Errorf("sections = %d, want 1 after dedup; sections=%+v", len(sections), sections)
+		t.Errorf("sections = %d, want 1 merged section; sections=%+v", len(sections), sections)
+	} else if sections[0].Text != "same text same text" {
+		t.Errorf("section text = %q, want merged \"same text same text\"", sections[0].Text)
 	}
 }
 

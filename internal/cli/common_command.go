@@ -1140,7 +1140,7 @@ func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) 
 	return result, nil
 }
 
-func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowHardware(commandCount int, cmd *Command) (ResponseIf, error) {
 	var resp *Response
 	var err error
 	switch c.Config.CLIMode {
@@ -1571,8 +1571,8 @@ func (c *CLI) CommonAddSyncerClient(commandCount int, cmd *Command) (ResponseIf,
 		return nil, fmt.Errorf("server port not provided")
 	}
 
-	if c.Config.APIClientConfig.APIServerMap == nil {
-		c.Config.APIClientConfig.APIServerMap = make(map[string]*APIServerConfig)
+	if c.Config.FileSyncerClientConfig.SyncerServerMap == nil {
+		c.Config.FileSyncerClientConfig.SyncerServerMap = make(map[string]*FileSyncerServerConfig)
 	}
 
 	c.Config.FileSyncerClientConfig.SyncerServerMap[syncerServerName] = &FileSyncerServerConfig{

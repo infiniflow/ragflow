@@ -294,8 +294,8 @@ func TestRESTDocumentListingFiltersPaginationAndReads(t *testing.T) {
 // parserDSLDeclaresFamily reports whether a builtin pipeline DSL's Parser
 // component declares the given file family. It mirrors the server-side update
 // check (templateDeclaredFamily + parserParamsDeclaresFamily): read the Parser
-// component's params from the DSL and look up the family after flattening
-// legacy setups. It reads components directly rather than via
+// component's params from the DSL and look up the family after normalizing
+// its setups. It reads components directly rather than via
 // ComponentParamsDefaults, which rejects DSLs containing component names
 // outside the parser_config whitelist before we can inspect the Parser.
 func parserDSLDeclaresFamily(dslJSON []byte, family string) bool {
@@ -313,7 +313,7 @@ func parserDSLDeclaresFamily(dslJSON []byte, family string) bool {
 		if !common.IsParserComponentID(componentID) {
 			continue
 		}
-		if _, declared := schema.FlattenLegacyParserSetups(comp.Obj.Params)[family]; declared {
+		if _, declared := schema.NormalizeParserSetups(comp.Obj.Params)[family]; declared {
 			return true
 		}
 	}

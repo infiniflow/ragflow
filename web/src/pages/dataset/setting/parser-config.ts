@@ -74,11 +74,7 @@ export function normalizeParserConfigForComparison(
               next.lang = Languages[0];
             }
             if (
-              [
-                FileType.PDF,
-                FileType.Spreadsheet,
-                FileType.PowerPoint,
-              ].includes(setup.fileFormat) &&
+              [FileType.PDF, FileType.PowerPoint].includes(setup.fileFormat) &&
               setup.parse_method === ParseDocumentType.TCADPParser
             ) {
               next.table_result_type ||= '1';
