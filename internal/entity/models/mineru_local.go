@@ -147,10 +147,18 @@ func (m *MinerULocalModel) CheckConnection(ctx context.Context, apiConfig *APICo
 	if IsMinerUCloudBase(u.String()) {
 		return minerUCloudReachable(ctx, m.baseModel.httpClient, u)
 	}
-	// Append the probe paths to the configured endpoint instead of replacing
-	// its path: a MinerU service fronted by a path-prefixed reverse proxy
-	// only answers under that prefix, so host-root probes never reach it.
-	v1URL := u.JoinPath("v1", "health")
+	// Match the parse routes without cleaning proxy prefixes: repeated
+	// slashes and escaped separators can be significant to the proxy.
+	probeURL := func(suffix string) *url.URL {
+		probe := *u
+		escaped := u.EscapedPath()
+		prefix := strings.TrimRight(escaped, "/")
+		trimmed := len(escaped) - len(prefix)
+		probe.Path = u.Path[:len(u.Path)-trimmed] + suffix
+		probe.RawPath = prefix + suffix
+		return &probe
+	}
+	v1URL := probeURL("/v1/health")
 	v1Code, v1Body, v1Err := minerUGET(ctx, m.baseModel.httpClient, v1URL.String(), token)
 	if v1Err == nil && (v1Code == http.StatusUnauthorized || v1Code == http.StatusForbidden) {
 		return fmt.Errorf("authentication failed (HTTP %d)", v1Code)
@@ -159,7 +167,7 @@ func (m *MinerULocalModel) CheckConnection(ctx context.Context, apiConfig *APICo
 		return nil
 	}
 
-	legacy := u.JoinPath("health")
+	legacy := probeURL("/health")
 	code, body, err := minerUGET(ctx, m.baseModel.httpClient, legacy.String(), token)
 	if err != nil {
 		if v1Err != nil {

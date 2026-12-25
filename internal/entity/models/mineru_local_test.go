@@ -252,25 +252,28 @@ func TestMinerULocalOCRFileDelegatesToCheckConnection(t *testing.T) {
 // root, so the probes must append /health and /v1/health to the configured
 // endpoint path instead of replacing it.
 func TestMinerULocalCheckConnectionAppendsLegacyHealthToEndpointPath(t *testing.T) {
-	const prefix = "/model/proxy/55"
-	var probed []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		probed = append(probed, r.URL.Path)
-		if r.URL.Path == prefix+"/health" {
-			writeMinerUHealth(w)
-			return
-		}
-		http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
-	}))
-	defer server.Close()
+	for _, prefix := range []string{"/model/proxy/55", "/model//proxy/55", "/model/proxy%2F"} {
+		t.Run(prefix, func(t *testing.T) {
+			var probed []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				probed = append(probed, r.URL.EscapedPath())
+				if r.URL.EscapedPath() == prefix+"/health" {
+					writeMinerUHealth(w)
+					return
+				}
+				http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
+			}))
+			defer server.Close()
 
-	baseURL := server.URL + prefix + "/"
-	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
-	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
-		t.Fatalf("CheckConnection with path-prefixed endpoint: %v", err)
-	}
-	if len(probed) == 0 || probed[len(probed)-1] != prefix+"/health" {
-		t.Fatalf("probed paths = %v, want the final probe at %s/health", probed, prefix)
+			baseURL := server.URL + prefix + "/"
+			driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+			if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+				t.Fatalf("CheckConnection with path-prefixed endpoint: %v", err)
+			}
+			if len(probed) != 2 || probed[0] != prefix+"/v1/health" || probed[1] != prefix+"/health" {
+				t.Fatalf("probed paths = %v, want %s/v1/health then %s/health", probed, prefix, prefix)
+			}
+		})
 	}
 }
 
