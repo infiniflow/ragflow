@@ -141,6 +141,34 @@ func TestExeSQL_RejectsMixedBatchBeforeDatabaseAccess(t *testing.T) {
 	}
 }
 
+func TestExeSQLMySQLBacktickBackslashDoesNotHideFollowingStatement(t *testing.T) {
+	t.Parallel()
+
+	// MySQL identifiers end at the next backtick; the backslash before it is
+	// ordinary identifier content, not an escape. A read-only guard that treats
+	// it as an escape sees only one SELECT and misses the DROP after it.
+	const sqlText = "SELECT `a\\` FROM t; DROP TABLE users"
+	statements := splitSQLStatements(sqlText, "mysql")
+	if len(statements) != 2 {
+		t.Fatalf("splitSQLStatements(%q) = %#v, want 2 statements", sqlText, statements)
+	}
+	if !strings.Contains(statements[1], "DROP TABLE users") {
+		t.Fatalf("second statement = %q, want the DROP statement", statements[1])
+	}
+	if err := validateExeSQLStatements(sqlText, "mysql"); !errors.Is(err, ErrExeSQLNotSelect) {
+		t.Fatalf("validateExeSQLStatements() = %v, want ErrExeSQLNotSelect", err)
+	}
+
+	e := NewExeSQLTool(testConn()).
+		WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+			t.Fatal("dialer called for rejected MySQL SQL")
+			return nil, nil
+		})
+	if _, err := e.InvokableRun(t.Context(), `{"sql":`+jsonString(sqlText)+`}`); !errors.Is(err, ErrExeSQLNotSelect) {
+		t.Fatalf("InvokableRun() = %v, want ErrExeSQLNotSelect", err)
+	}
+}
+
 func TestExeSQL_AllowsSelect(t *testing.T) {
 	t.Parallel()
 
