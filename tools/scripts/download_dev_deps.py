@@ -519,8 +519,11 @@ def _swap_dir_into_place(extracted, target, work):
     try:
         os.rename(extracted, target)
     except BaseException:
-        if previous is not None and os.path.exists(previous) and not os.path.exists(target):
-            os.rename(previous, target)
+        if previous is not None and os.path.lexists(previous) and not os.path.lexists(target):
+            try:
+                os.rename(previous, target)
+            except OSError as exc:
+                print(f"  WARNING: failed to restore {target} from {previous}: {exc}", file=sys.stderr)
         raise
 
 
@@ -782,6 +785,30 @@ def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_
     return True
 
 
+def _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
+    if not os.path.isdir(static_lib_dir):
+        return []
+    keep_base = ort_dir_variant_base(expected_dir) or expected_dir
+    requested_variant = requested_ort_variant()
+    keep = {expected_dir}
+    if requested_variant in ("gpu", "full"):
+        keep.add(f"{keep_base}-full")
+    stale_dirs = []
+    for name in os.listdir(static_lib_dir):
+        if not name.startswith("onnxruntime-"):
+            continue
+        if name in keep:
+            continue
+        name_base = ort_dir_variant_base(name)
+        if name_base is not None and name_base == keep_base:
+            # Another supported variant of the same pinned version/platform.
+            # A suffix-less stray dir is NOT a supported variant and must be
+            # pruned: the default wildcard link glob would otherwise link it.
+            continue
+        stale_dirs.append(os.path.join(static_lib_dir, name))
+    return stale_dirs
+
+
 def prune_stale_onnxruntime(static_lib_dir, expected_dir):
     """Remove genuinely stale ONNX Runtime dirs under static_lib, but keep the
     supported variants of the pinned version+platform.
@@ -797,25 +824,7 @@ def prune_stale_onnxruntime(static_lib_dir, expected_dir):
     The `DEEPDOC_ORT_VARIANT` the build requested is derived here so the variant
     dir it depends on is explicitly in the keep set, independent of which dir
     the zip extraction populates."""
-    if not os.path.isdir(static_lib_dir):
-        return
-    keep_base = ort_dir_variant_base(expected_dir) or expected_dir
-    requested_variant = requested_ort_variant()
-    keep = {expected_dir}
-    if requested_variant in ("gpu", "full"):
-        keep.add(f"{keep_base}-full")
-    for name in os.listdir(static_lib_dir):
-        if not name.startswith("onnxruntime-"):
-            continue
-        if name in keep:
-            continue
-        name_base = ort_dir_variant_base(name)
-        if name_base is not None and name_base == keep_base:
-            # Another supported variant of the same pinned version/platform.
-            # A suffix-less stray dir is NOT a supported variant and must be
-            # pruned: the default wildcard link glob would otherwise link it.
-            continue
-        stale = os.path.join(static_lib_dir, name)
+    for stale in _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
         print(f"  Removing stale ONNX Runtime dir: {stale}")
         shutil.rmtree(stale)
 
@@ -863,16 +872,25 @@ def extract_onnxruntime(static_lib_dir, archive_path, expected_dir, *, archive_s
     `.ragflow_archive_sha` stamp so a re-issued archive refreshes it atomically
     under the cache lock instead of being deleted in advance.
     """
-    if not os.path.isfile(archive_path):
+    normalized = os.path.join(static_lib_dir, expected_dir)
+    # Lock-free fast path keeps read-only mounted caches working when the
+    # expected dir is already current and there are no stale dirs to prune.
+    if _ort_extracted_current(normalized, archive_sha) and not _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
+        print(f"  ✓ onnxruntime/static_lib ({expected_dir}) already extracted to {normalized}")
+        stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
+        return True
+    if not _ort_extracted_current(normalized, archive_sha) and not os.path.isfile(archive_path):
         print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
         return False
-    normalized = os.path.join(static_lib_dir, expected_dir)
     with _cache_lock(f"{static_lib_dir}.lock"):
         prune_stale_onnxruntime(static_lib_dir, expected_dir)
         if _ort_extracted_current(normalized, archive_sha):
             print(f"  ✓ onnxruntime/static_lib ({expected_dir}) already extracted to {normalized}")
             stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
             return True
+        if not os.path.isfile(archive_path):
+            print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
+            return False
         os.makedirs(static_lib_dir, exist_ok=True)
         print(f"  Extracting {os.path.basename(archive_path)} → {static_lib_dir}")
         with tempfile.TemporaryDirectory(dir=static_lib_dir) as work:
@@ -1320,11 +1338,7 @@ def main():
         )
 
     ort_static_dir = os.path.join(native_libs_dir(), "onnxruntime", "static_lib")
-    ort_expected_path = os.path.join(ort_static_dir, ort_dir)
-    if ort_sha is not None and _ort_archive_sha_matches(ort_expected_path, ort_sha):
-        print(f"  ✓ onnxruntime/static_lib ({ort_dir}) already extracted to {ort_expected_path}")
-        stamp_onnxruntime_version(ort_static_dir, ort_dir, ORT_VERSION)
-    elif not extract_onnxruntime(
+    if not extract_onnxruntime(
         ort_static_dir,
         os.path.join(RAGFLOW_DEPS_DIR, ort_zip),
         ort_dir,

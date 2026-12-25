@@ -1707,6 +1707,11 @@ def test_concurrent_extract_native_archive_is_serialized(tmp_path):
             f.result()
 
     assert (target / "lib" / "libpdfium.a").is_file()
+    assert (target / "lib" / "libpdfium.a").stat().st_size > 0
+    assert (target / ".ragflow_platform").read_text(encoding="utf-8") in {
+        "linux/amd64\nhash-0\n",
+        "linux/amd64\nhash-1\n",
+    }
 
 
 def test_stamp_onnxruntime_version_replaces_stale_symlink_atomically(tmp_path):
@@ -1726,3 +1731,74 @@ def test_stamp_onnxruntime_version_replaces_stale_symlink_atomically(tmp_path):
     assert stale_link.is_symlink()
     assert stale_link.resolve() == primary.resolve()
     assert sorted(p.name for p in stamp_dir.iterdir()) == ["libonnxruntime.a"]
+
+
+def test_extract_onnxruntime_read_only_short_circuit_skips_lock_and_missing_zip(tmp_path, monkeypatch):
+    static_lib = _ort_static_lib(tmp_path)
+    dir_name = native.ort_normalized_dir(native.ORT_VERSION, "linux", "amd64")
+    expected = static_lib / dir_name
+    _seed_ort_dir(expected, b"!<arch>\nort")
+    sha = "b" * 64
+    (expected / native.ORT_ARCHIVE_SHA_FILE).write_text(f"{sha}\n", encoding="utf-8")
+    native.stamp_onnxruntime_version(str(static_lib), dir_name, native.ORT_VERSION)
+
+    # Simulate a read-only cache where opening the lock file would raise PermissionError.
+    def fail_lock(_path):
+        raise PermissionError("read-only cache")
+
+    monkeypatch.setattr(native, "_cache_lock", fail_lock)
+    assert native.extract_onnxruntime(str(static_lib), str(tmp_path / "missing.zip"), dir_name, archive_sha=sha) is True
+    assert not (tmp_path / "onnxruntime" / "static_lib.lock").exists()
+
+    # Legacy unstamped dir with archive_sha=None also short-circuits without locking.
+    (expected / native.ORT_ARCHIVE_SHA_FILE).unlink()
+    assert native.extract_onnxruntime(str(static_lib), str(tmp_path / "missing.zip"), dir_name, archive_sha=None) is True
+
+
+def test_extract_onnxruntime_prunes_stale_dir_even_when_zip_missing(tmp_path):
+    static_lib = _ort_static_lib(tmp_path)
+    dir_name = native.ort_normalized_dir(native.ORT_VERSION, "linux", "amd64")
+    expected = static_lib / dir_name
+    _seed_ort_dir(expected, b"!<arch>\nort")
+    sha = "c" * 64
+    (expected / native.ORT_ARCHIVE_SHA_FILE).write_text(f"{sha}\n", encoding="utf-8")
+    foreign = static_lib / native.ort_normalized_dir(native.ORT_VERSION, "darwin", "arm64")
+    _seed_ort_dir(foreign, b"mac-ort")
+
+    assert native.extract_onnxruntime(str(static_lib), str(tmp_path / "missing.zip"), dir_name, archive_sha=sha) is True
+    assert not foreign.exists()
+    assert expected.is_dir()
+
+
+def test_swap_dir_into_place_restores_dangling_symlink_and_preserves_original_error(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    extracted = work / "extracted"
+    extracted.mkdir()
+    target = tmp_path / "target"
+    target.symlink_to(tmp_path / "nonexistent-target")
+
+    real_rename = os.rename
+
+    def fail_on_extracted(src, dst):
+        if src == str(extracted):
+            raise OSError("rename failed")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", fail_on_extracted)
+    with pytest.raises(OSError, match="rename failed"):
+        native._swap_dir_into_place(str(extracted), str(target), str(work))
+    assert os.path.islink(target)
+    assert os.readlink(target) == str(tmp_path / "nonexistent-target")
+
+    # A secondary rollback failure must not mask the original error.
+    def fail_on_extracted_and_rollback(src, dst):
+        if src == str(extracted):
+            raise OSError("primary failure")
+        if dst == str(target):
+            raise OSError("rollback failure")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", fail_on_extracted_and_rollback)
+    with pytest.raises(OSError, match="primary failure"):
+        native._swap_dir_into_place(str(extracted), str(target), str(work))
