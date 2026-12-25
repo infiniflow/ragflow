@@ -291,6 +291,32 @@ describe('collectCanvasIssues: dangling variable references', () => {
     );
   });
 
+  it.each(['empty', 'not empty', 'is'])(
+    'checks only visible Loop condition references for %s',
+    (operator) => {
+      const left = 'Retrieval:missingLeft@content';
+      const right = 'Retrieval:missingRight@content';
+      const issues = collect({
+        nodes: [
+          makeNode('Loop:l', 'Loop', {
+            loop_termination_condition: [
+              {
+                variable: left,
+                operator,
+                value: right,
+                input_mode: 'variable',
+              },
+            ],
+          }),
+        ],
+      });
+      const invalid = issues
+        .filter((issue) => issue.type === CanvasIssueType.InvalidVariable)
+        .map((issue) => issue.messageParams?.variable);
+      expect(invalid).toEqual(operator === 'is' ? [left, right] : [left]);
+    },
+  );
+
   it('ignores brace-like text inside the Code code field', () => {
     const issues = collect({
       nodes: [
