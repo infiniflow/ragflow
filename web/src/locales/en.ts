@@ -1775,6 +1775,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       dataSourceFieldClientId: 'Client ID',
       dataSourceFieldClientSecret: 'Client Secret',
       dataSourceFieldFolderPathOptional: 'Folder Path',
+      dataSourceFieldFolderPaths: 'Folder paths',
+      dataSourceFieldIncludeSubfolders: 'Include subfolders',
       dataSourceFieldBatchSize: 'Batch Size',
       dataSourceFieldMailFolder: 'Mail Folder',
       dataSourceFieldMailboxUserIds: 'Mailbox User IDs',
@@ -2144,6 +2146,10 @@ Example: Virtual Hosted Style`,
         'Connect a SharePoint site via Microsoft Graph to sync its document libraries.',
       sharepointSiteUrlTip:
         'Full URL of the SharePoint site to index, e.g. https://contoso.sharepoint.com/sites/MySite. Requires an Azure AD app with Sites.Read.All and Files.Read.All application permissions (admin consent).',
+      sharepointFolderPathsTip:
+        'Optional: folder paths to sync (e.g., /Shared Documents/ProjectA). Leave empty to sync the entire site.',
+      sharepointIncludeSubfoldersTip:
+        'Recursively sync files inside nested subfolders.',
       azureDevOpsPatTip: 'A personal access token with the Code (Read) scope.',
       azureDevOpsBaseUrlTip:
         'The Base URL of your Azure DevOps instance (e.g. https://dev.azure.com, or http://tfs.corp.local:8080/tfs for Azure DevOps Server / closed network). Defaults to https://dev.azure.com if omitted.',

@@ -137,7 +137,7 @@ func (s *DocumentService) applySyncDocumentMove(ctx context.Context, input servi
 	// The document address and its file-manager row commit together: a crash
 	// between them would leave the next scan seeing the new address as already
 	// current and never move the mirror row.
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
 		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, map[string]any{
 			"name":           filename,
 			"source_locator": w.locator,
@@ -476,6 +476,16 @@ func withSyncDocumentPublication(ctx context.Context, input service.DocumentUpse
 		defer cancel()
 	}
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		connector := input.TaskContext.Connector
+		if strings.EqualFold(connector.Source, "sharepoint") {
+			current, err := dao.NewConnectorDAO().GetByIDForUpdate(ctx, tx, connector.ID)
+			if err != nil {
+				return err
+			}
+			if current.ConfigRevision != connector.ConfigRevision {
+				return errors.New("SharePoint configuration changed before publication")
+			}
+		}
 		if input.IdentityPolicy != nil {
 			if err := input.IdentityPolicy.GuardPublication(ctx, tx, input.SourceDocument.SourceID, input.DocumentID); err != nil {
 				return err

@@ -695,7 +695,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 
 	var pollRangeStart *time.Time
 	var totalDocsIndexed int64
-	var fetchRetrySet string
+	var fetchRetrySet, pollScope string
 	if taskType == connectorTaskTypeSync {
 		var latest entity.SyncLogs
 		err := tx.WithContext(ctx).Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusDone)).
@@ -713,6 +713,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 			if latest.PollRangeEnd != nil {
 				pollRangeEnd := latest.PollRangeEnd.Time()
 				pollRangeStart = &pollRangeEnd
+				pollScope = latest.PollScope
 			}
 		}
 	}
@@ -731,6 +732,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, 
 		Status:           string(entity.TaskStatusSchedule),
 		FromBeginning:    &fromBeginning,
 		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
+		PollScope:        pollScope,
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		FetchRetrySet:    fetchRetrySet,
@@ -866,7 +868,13 @@ func (dao *ConnectorDAO) listLogs(ctx context.Context, db *gorm.DB, applyScope f
 // GetByIDForUpdate serializes config changes with identity publication and pruning.
 func (dao *ConnectorDAO) GetByIDForUpdate(ctx context.Context, tx *gorm.DB, id string) (*entity.Connector, error) {
 	query := tx.WithContext(ctx)
-	if tx.Dialector.Name() != "sqlite" {
+	if tx.Dialector.Name() == "sqlite" {
+		// Acquire the WAL writer before reading the revision. All guarded
+		// publication and cleanup writes now use this same transaction.
+		if err := query.Exec("UPDATE connector SET id = id WHERE id = ?", id).Error; err != nil {
+			return nil, err
+		}
+	} else {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	return dao.GetByID(ctx, query, id)

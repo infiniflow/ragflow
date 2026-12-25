@@ -103,6 +103,10 @@ func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, termin
 		return nil
 	}
 
+	return s.purgeRemovedTask(ctx, docID, task)
+}
+
+func (s *DocumentService) purgeRemovedTask(ctx context.Context, docID string, task *entity.IngestionTask) error {
 	purgeTaskState := s.purgeTaskState
 	if purgeTaskState == nil {
 		purgeTaskState = ingestionpipeline.PurgeTaskState
