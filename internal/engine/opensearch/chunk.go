@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -48,6 +50,9 @@ var jsonIterator = sonic.Config{
 func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
 	if baseName == "" {
 		return fmt.Errorf("index name cannot be empty")
+	}
+	if strings.HasPrefix(baseName, "memory_") && vectorSize <= 0 {
+		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
 	}
 
 	// Check if index already exists
@@ -2153,45 +2158,36 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 }
 
 func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) (interface{}, error) {
-	searchBody := map[string]interface{}{
-		"query": map[string]interface{}{
-			"ids": map[string]interface{}{
-				"values": []string{docID},
-			},
-		},
-		"size": 1,
-	}
-	b, err := json.Marshal(searchBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/"+url.PathEscape(indexName)+"/_doc/"+url.PathEscape(docID), nil)
 	if err != nil {
 		return nil, err
 	}
-	result, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(b), nil)
+	resp, err := e.client.Perform(req)
 	if err != nil {
 		return nil, err
 	}
-	hits, ok := result["hits"].(map[string]interface{})
-	if !ok {
-		return nil, nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, types.ErrDocumentNotFound
 	}
-	hitList, ok := hits["hits"].([]interface{})
-	if !ok || len(hitList) == 0 {
-		return nil, nil
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("get memory message returned HTTP %d", resp.StatusCode)
 	}
-	firstHit, ok := hitList[0].(map[string]interface{})
-	if !ok {
-		return nil, nil
+	var result struct {
+		Found  bool                   `json:"found"`
+		Source map[string]interface{} `json:"_source"`
 	}
-	source, ok := firstHit["_source"].(map[string]interface{})
-	if !ok || source == nil {
-		return nil, nil
+	dec := json.NewDecoder(resp.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&result); err != nil {
+		return nil, err
 	}
-	message := map[string]interface{}{}
-	for k, v := range source {
-		message[k] = v
+	if !result.Found || result.Source == nil {
+		return nil, types.ErrDocumentNotFound
 	}
-	message["id"] = docID
-	esoscommon.NormalizeMemoryMessageChunks([]map[string]interface{}{message})
-	return message, nil
+	result.Source["id"] = docID
+	esoscommon.NormalizeMemoryMessageChunks([]map[string]interface{}{result.Source})
+	return result.Source, nil
 }
 
 // GetFields extracts the requested fields from OpenSearch search response chunks

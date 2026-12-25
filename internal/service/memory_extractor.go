@@ -47,6 +47,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/memoryagent"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -188,7 +189,7 @@ func memoryWindowSources(taskID, conversation string, turns []MemoryTurn, window
 	spans := make([]memoryTurnSpan, 0, len(turns))
 	pos := 0
 	for i, turn := range turns {
-		text := renderTranscript([]MemoryTurn{turn})
+		text := renderFactsTranscript([]MemoryTurn{turn})
 		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
 		pos += len(text) + 1
 	}
@@ -484,7 +485,11 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			return nil
 		}
 		var err error
-		msg, err = memoryMessageFromTaskInput(task.Input)
+		if raw, _ := task.Input["raw_source"].(bool); raw {
+			msg, err = s.loadRawTaskInput(ctx, task)
+		} else {
+			msg, err = memoryMessageFromTaskInput(task.Input)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: decode task %s input: %v", errPermanentMemoryTask, task.TaskID, err)
 		}
@@ -495,6 +500,11 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 	for {
 		if err := memoryTaskContextError(ctx); err != nil {
 			return err
+		}
+		if raw, _ := task.Input["raw_source"].(bool); raw {
+			if err := s.rawTaskSourceValid(ctx, task); err != nil {
+				return err
+			}
 		}
 		switch task.State {
 		case entity.MemoryTaskStatePending:
@@ -689,7 +699,6 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// clock. A batched session renders as one multi-turn transcript, so a later
 	// turn can refine or contradict an earlier one inside a single extraction.
 	turns := msg.turns()
-	conversation := renderTranscript(turns)
 	// The compiler stamps provenance with the chunk id; the task id identifies
 	// the conversation, and each window adds its own index.
 	taskID := task.TaskID
@@ -707,17 +716,24 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// conversation instead of extracting it. Duplicates that per-window calls
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
-	windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	windowSources := memoryWindowSources(taskID, conversation, turns, windows)
-	for i := range windows {
-		source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
-		windows[i] = memoryWindowPromptText(source, turns)
-	}
 	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
-	chunks := memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
+	var chunks []kccommon.Chunk
+	var windowSources map[string]memoryFactSource
+	if msg.Origin == memoryagent.OriginHook {
+		chunks, windowSources = agentFactsChunks(taskID, turns, earlier, memoryScopeContext(mem))
+	} else {
+		conversation := renderFactsTranscript(turns)
+		windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
+		if len(windows) == 0 {
+			windows = []string{conversation}
+		}
+		windowSources = memoryWindowSources(taskID, conversation, turns, windows)
+		for i := range windows {
+			source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
+			windows[i] = memoryWindowPromptText(source, turns)
+		}
+		chunks = memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
+	}
 	clock := msg.lastTurnAt()
 	if !clock.valid {
 		clock.at = memoryNow()
@@ -888,6 +904,8 @@ func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
 		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
 		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
 		Turns:                  turnsFromTaskInput(input["turns"]),
+		Origin:                 stringFromJSONMap(input, "origin"),
+		Host:                   stringFromJSONMap(input, "host"),
 	}
 	if msg.AgentID == "" {
 		return MemoryMessage{}, errors.New("agent_id is required")
@@ -924,12 +942,32 @@ func turnsFromTaskInput(value any) []MemoryTurn {
 	}
 	turns := make([]MemoryTurn, 0, len(raw))
 	for _, turn := range raw {
-		turns = append(turns, MemoryTurn{
+		mt := MemoryTurn{
 			UserInput:              stringFromJSONMap(turn, "user_input"),
 			AgentResponse:          stringFromJSONMap(turn, "agent_response"),
 			CreatedAt:              stringFromJSONMap(turn, "conversation_at"),
 			OriginalConversationAt: stringFromJSONMap(turn, "original_conversation_at"),
-		})
+			TurnStatus:             stringFromJSONMap(turn, "turn_status"),
+		}
+		if rawProgress, ok := turn["progress"]; ok && rawProgress != nil {
+			if encoded, err := json.Marshal(rawProgress); err == nil {
+				_ = json.Unmarshal(encoded, &mt.Progress)
+			}
+		}
+		if rawExec, ok := turn["execution"]; ok && rawExec != nil {
+			if encoded, err := json.Marshal(rawExec); err == nil {
+				_ = json.Unmarshal(encoded, &mt.Execution)
+			}
+		}
+		if omitted, ok := turn["execution_omitted"]; ok && omitted != nil {
+			mt.ExecutionOmitted = int(memoryFloatParam(omitted, 0))
+		}
+		if rawAtt, ok := turn["attachments"]; ok && rawAtt != nil {
+			if encoded, err := json.Marshal(rawAtt); err == nil {
+				_ = json.Unmarshal(encoded, &mt.Attachments)
+			}
+		}
+		turns = append(turns, mt)
 	}
 	return turns
 }
@@ -980,6 +1018,7 @@ func buildExtractedMessage(sourceID int64, memoryID string, msg MemoryMessage, i
 		"user_id":      msg.UserID,
 		"agent_id":     msg.AgentID,
 		"session_id":   msg.SessionID,
+		"host":         msg.Host,
 		"content":      item.Content,
 		"valid_at":     validAt,
 		"mentioned_at": mentionedAt,

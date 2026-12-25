@@ -110,7 +110,7 @@ func (s *MemoryMessageService) storeSessionTopics(ctx context.Context, mem *Crea
 	if s == nil || mem == nil || task == nil || s.memories == nil {
 		return
 	}
-	transcript := strings.TrimSpace(renderTranscript(msg.turns()))
+	transcript := strings.TrimSpace(renderFactsTranscript(msg.turns()))
 	if transcript == "" {
 		return
 	}

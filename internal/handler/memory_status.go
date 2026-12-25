@@ -27,6 +27,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
+	"ragflow/internal/memoryagent"
 	"ragflow/internal/service"
 )
 
@@ -134,6 +135,14 @@ func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
+		return
+	}
+	if view, hasView := c.GetQuery("view"); hasView {
+		if strings.TrimSpace(view) != "agent" {
+			respondMemoryAgentError(c, memoryagent.InvalidArgument("unsupported view parameter"))
+			return
+		}
+		h.retrieveAgentMemory(c)
 		return
 	}
 	var request memoryRetrieveRequest

@@ -822,6 +822,8 @@ func autoMigrateModels() []interface{} {
 		&entity.MCPServer{},
 		&entity.Memory{},
 		&entity.MemoryTask{},
+		&entity.MemoryCaptureOperation{},
+		&entity.MemoryRawSource{},
 		&entity.MemoryConsolidation{},
 		&entity.Search{},
 		&entity.PipelineOperationLog{},

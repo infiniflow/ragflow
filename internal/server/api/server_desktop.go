@@ -46,6 +46,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/server"
 	"ragflow/internal/server/bootstrap"
+	desktopruntime "ragflow/internal/server/desktop"
 )
 
 func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs, agentServices *bootstrap.AgentServices) error {
@@ -61,7 +62,8 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	// Create the desktop owner/tenant before the HTTP listener starts serving.
 	// The UI sends several authenticated queries in parallel on first paint;
 	// doing this here avoids a cold-start SQLite write race in AuthMiddleware.
-	if _, err := service.EnsureDesktopLocalIdentity(ctx); err != nil {
+	desktopIdentity, err := service.EnsureDesktopLocalIdentity(ctx)
+	if err != nil {
 		common.Warn("initialize desktop local identity failed", zap.Error(err))
 	}
 
@@ -126,6 +128,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	// (ragflow_retrieval, ragflow_list_datasets, ragflow_list_chats) to
 	// external AI clients via JSON-RPC over HTTP.
 	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	mcpServerHandler.SetMemoryService(memoryService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 
@@ -252,6 +255,25 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		return fmt.Errorf("listen API server on %s: %w", addr, err)
 	}
 	defer apiListener.Close()
+
+	apiEndpoint := ""
+	if tcpAddr, ok := apiListener.Addr().(*net.TCPAddr); ok && tcpAddr != nil {
+		apiEndpoint = fmt.Sprintf("http://127.0.0.1:%d", tcpAddr.Port)
+	}
+	var ownerResolver func(context.Context) (string, string, error)
+	if desktopIdentity != nil && desktopIdentity.User != nil {
+		ownerID, tenantID := desktopIdentity.User.ID, desktopIdentity.TenantID
+		ownerResolver = func(context.Context) (string, string, error) { return ownerID, tenantID, nil }
+	}
+	localMemory, err := desktopruntime.StartLocalMemoryMCP(ctx, apiEndpoint, bootstrap.GetDesktopEndpoints().DataDir, memoryService, ownerResolver)
+	if err != nil {
+		return fmt.Errorf("start local Memory MCP: %w", err)
+	}
+	defer func() {
+		if closeErr := localMemory.Close(); closeErr != nil {
+			common.Warn("Failed to close local Memory MCP", zap.Error(closeErr))
+		}
+	}()
 
 	errorChannel := make(chan error, 2)
 

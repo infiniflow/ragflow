@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "PostCompact",
+  "session_id": "workbuddy-session-1",
+  "trigger": "auto"
+}

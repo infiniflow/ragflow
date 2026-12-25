@@ -1,0 +1,114 @@
+[
+  {
+    "name": "memory_search_facts",
+    "description": "查已抽取的 Fact 和 Observation。需要项目结论、偏好或决策时使用。固定 scope=facts，未启用时明确返回 PIPELINE_DISABLED。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
+        },
+        "preview_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 500
+        },
+        "host": {
+          "enum": [
+            "codex",
+            "dsh",
+            "workbuddy"
+          ]
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "user_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "memory_search_messages",
+    "description": "查会话原文。需要核对用户原话、操作过程或时间时使用。固定 scope=raw，空查询浏览最近消息。",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 10
+        },
+        "preview_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 500
+        },
+        "host": {
+          "enum": [
+            "codex",
+            "dsh",
+            "workbuddy"
+          ]
+        },
+        "agent_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "user_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  },
+  {
+    "name": "memory_read_record",
+    "description": "Read a single complete Raw, Fact, or Observation record by ID from the bound memory. Accepts record IDs returned by memory_search_facts or memory_search_messages.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true
+    }
+  }
+]

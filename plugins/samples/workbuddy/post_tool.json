@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "workbuddy-session-1",
+  "generation_id": "generation-7",
+  "tool_name": "Bash",
+  "tool_use_id": "wb-call-1",
+  "tool_input": {"command": "go test ./internal/cli/..."},
+  "tool_response": {"exit_code": 0, "stdout": "PASS"}
+}

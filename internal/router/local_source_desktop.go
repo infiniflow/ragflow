@@ -48,4 +48,8 @@ func registerLocalSourceRoutes(v1 *gin.RouterGroup, datasets *gin.RouterGroup) {
 	settings := handler.NewDesktopSettingsHandler()
 	v1.GET("/system/desktop-settings", settings.Get)
 	v1.PUT("/system/desktop-settings", settings.Update)
+	v1.GET("/system/agent-memory", settings.GetAgentMemory)
+	v1.PUT("/system/agent-memory", settings.UpdateAgentMemory)
+	v1.GET("/system/agent-memory/mcp", settings.GetAgentMemoryMCP)
+	v1.PUT("/system/agent-memory/mcp", settings.UpdateAgentMemoryMCP)
 }

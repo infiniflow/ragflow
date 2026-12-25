@@ -19,12 +19,14 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/mcp"
+	"ragflow/internal/memoryagent"
 	"ragflow/internal/permission"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service"
@@ -37,6 +39,15 @@ type MCPServerHandler struct {
 	listDatasetsFunc func(ctx context.Context, page, pageSize int) ([]map[string]interface{}, int64, error)
 	listChatsFunc    func(ctx context.Context, page, pageSize int, orderby string, desc bool) ([]map[string]interface{}, int64, error)
 	retrievalFunc    func(ctx context.Context, req mcp.RetrievalRequest) (*mcp.RetrievalOutput, error)
+	memoryService    mcp.MemoryConnector
+}
+
+// SetMemoryService attaches the in-process read-only memory connector used by
+// the dedicated Memory MCP endpoint.
+func (h *MCPServerHandler) SetMemoryService(connector mcp.MemoryConnector) {
+	if h != nil {
+		h.memoryService = connector
+	}
 }
 
 // NewMCPServerHandler shares the service callbacks between API and standalone transports.
@@ -58,6 +69,10 @@ func (h *MCPServerHandler) newTransport(resolveUser func(context.Context, string
 	return mcp.NewHandler(resolveUser, func() mcp.Connector {
 		return mcp.NewServiceConnector(h.listDatasetsFunc, h.listChatsFunc, h.retrievalFunc)
 	}, opts)
+}
+
+func (h *MCPServerHandler) newMemoryTransport(resolveUser func(context.Context, string) (string, error), memoryID string, opts mcp.Options) *mcp.Handler {
+	return mcp.NewMemoryHandler(resolveUser, h.memoryService, memoryID, opts)
 }
 
 // NewStandalone validates the configured identity before creating transport sessions.
@@ -108,6 +123,28 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 	request.URL.Path = "/mcp"
 	// Preserve the legacy REST contract: callers historically sent ordinary
 	// JSON without Streamable HTTP's dual Accept header.
+	if accept := request.Header.Get("Accept"); accept == "" || accept == "application/json" {
+		request.Header.Set("Accept", "application/json, text/event-stream")
+	}
+	hdl.ServeHTTP(c.Writer, request)
+}
+
+// HandleMemoryMCP serves the standalone read-only Memory MCP tool group at
+// POST /api/v1/mcp/memory. The target memory comes from the trusted
+// X-RAGFlow-Memory request header; tools only expose the three fixed-scope
+// read-only tools and never accept a memory ID argument.
+func (h *MCPServerHandler) HandleMemoryMCP(c *gin.Context) {
+	target := strings.TrimSpace(c.GetHeader(memoryagent.MemoryIDHeader))
+	hdl := h.newMemoryTransport(func(ctx context.Context, _ string) (string, error) {
+		userID := permission.UserIDFromContext(ctx)
+		if userID == "" {
+			return "", permission.ErrUnauthenticated
+		}
+		return userID, nil
+	}, target, mcp.Options{StreamableHTTP: true, JSONResponse: true})
+	defer hdl.Close()
+	request := c.Request.Clone(c.Request.Context())
+	request.URL.Path = "/mcp"
 	if accept := request.Header.Get("Accept"); accept == "" || accept == "application/json" {
 		request.Header.Set("Accept", "application/json, text/event-stream")
 	}

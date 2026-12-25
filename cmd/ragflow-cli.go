@@ -29,6 +29,9 @@ import (
 )
 
 func main() {
+	if cli.IsMemoryCommand(os.Args[1:]) {
+		os.Exit(cli.RunMemoryCLI(os.Args[1:], os.Stdout, os.Stderr))
+	}
 
 	var err error
 	cli.Arguments, err = cli.ParseArgs(os.Args[1:])

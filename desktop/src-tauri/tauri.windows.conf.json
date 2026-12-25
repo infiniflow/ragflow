@@ -5,6 +5,8 @@
     ],
     "resources": [
       "binaries/ragflow-desktop.exe",
+      "binaries/ragflow-desktop-cli.exe",
+      "plugins",
       "binaries/office_oxide.dll",
       "binaries/onnxruntime.dll",
       "binaries/pdfium.dll",

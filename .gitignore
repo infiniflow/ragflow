@@ -252,6 +252,15 @@ internal/binding/cpp/cmake-build-debug/
 bin/*
 !bin/.gitkeep
 
+# Local Go/XDG caches and coverage artifacts created by tests and tooling.
+/.gocache/
+/.gocache-*/
+/.xdgcache/
+/.xdgcache-*/
+/coverage.out
+*.test
+*.prof
+
 # Vite build cache
 .vite-cache/
 
@@ -328,6 +337,7 @@ desktop/node_modules/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/binaries/
+desktop/src-tauri/plugins/
 # staged engine data: analyzer resources, conf/, DeepDoc weights, plus the stamp
 desktop/src-tauri/resource/
 desktop/src-tauri/conf/
