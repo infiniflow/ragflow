@@ -885,7 +885,7 @@ func (m *NatsMessageHandle) RedeliveryBudget() (delivered uint64, limit uint64, 
 // operator edit or a rolling upgrade can change it while the process runs;
 // settling a task on the stale value would fail it while the broker would still
 // redeliver. ok is false when the limit cannot be confirmed, in which case the
-// caller keeps the limit it already has.
+// caller treats the limit as unknown and leaves the message for redelivery.
 func (m *NatsMessageHandle) LiveDeliveryLimit(ctx context.Context) (uint64, bool) {
 	if m.engine == nil {
 		return 0, false
