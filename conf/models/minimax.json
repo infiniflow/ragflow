@@ -1,0 +1,175 @@
+{
+  "name": "MiniMax",
+  "rank": 987,
+  "url": {
+    "default": "https://api.minimax.cn",
+    "global": "https://api.minimax.io"
+  },
+  "url_suffix": {
+    "chat": "v1/chat/completions",
+    "models": "v1/models",
+    "tts": "v1/t2a_v2",
+    "files": "v1/files/list"
+  },
+  "class": "minimax",
+  "models": [
+    {
+      "name": "MiniMax-M4",
+      "context_length": 1000000,
+      "max_output": 262144,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      },
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": false
+      }
+    },
+    {
+      "name": "MiniMax-M3.1-Flash",
+      "context_length": 1000000,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": false
+      }
+    },
+    {
+      "name": "DeepSeek-Flash",
+      "context_length": 1000000,
+      "max_output": 393216,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": false
+      }
+    },
+    {
+      "name": "MiniMax-M3",
+      "context_length": 1024000,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.7",
+      "context_length": 204800,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.7-highspeed",
+      "context_length": 204800,
+      "max_output": 131072,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.5",
+      "context_length": 204800,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.5-highspeed",
+      "context_length": 204800,
+      "max_output": 131072,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.1",
+      "context_length": 204800,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2.1-highspeed",
+      "context_length": 204800,
+      "max_output": 131072,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "MiniMax-M2",
+      "context_length": 204800,
+      "max_output": 128000,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "M2-her",
+      "context_length": 65536,
+      "max_output": 16384,
+      "model_types": [
+        "chat"
+      ],
+      "thinking": {
+        "default_value": true,
+        "clear_thinking": true
+      }
+    },
+    {
+      "name": "speech-2.8-hd",
+      "max_tokens": 8192,
+      "model_types": [
+        "tts"
+      ]
+    }
+  ]
+}

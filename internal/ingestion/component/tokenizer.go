@@ -1,0 +1,1181 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// Tokenizer ingestion component. It computes (a) full-text token
+// counts via the Go tokenizer package and (b) embedding vectors via
+// the tenant's embedding model.
+//
+// SCOPE (honest):
+//
+//   - TOKEN COUNTING: matched at the wire level. Each chunk gets
+//     `content_ltks` (tokenized string via `tokenizer.Tokenize`) and
+//     `content_sm_ltks` (fine-grained variant) when `search_method`
+//     includes `full_text`. `title_tks` / `title_sm_tks` mirror the
+//     upstream `name` field. The C++ RAGAnalyzer (`rag_tokenizer`) is
+//     reached through `internal/tokenizer`, which itself calls into
+//     the same C++ binding (`internal/binding`).
+//
+// For non-ASCII (CJK) input, `rag_tokenizer.tokenize`
+//
+//		falls back gracefully; the Go path uses the CGo analyzer
+//		when initialized, otherwise an empty string — see
+//		`internal/tokenizer/tokenizer.go:Tokenize` (Infinity engine
+//		returns input unchanged; otherwise the C++ binding is used).
+//
+//	  - EMBEDDING MODEL RESOLUTION: the Go port uses
+//	    `LLMBundle(tenant_id, embd_id).encode([...])` and goes
+//	    through the model solver injected by the ingestion task package
+//	    (callers inject the resolver, see `DefaultEmbedderResolver`).
+//	The component does NOT directly construct a model driver —
+//	the resolution path depends on tenant/DAO context that lives
+//	in `internal/service`, and importing `internal/service` from
+//	`internal/ingestion/component` would invert the dependency
+//	direction (ingestion depends on agent/runtime only). The injection point is
+//	`DefaultEmbedderResolver` (package-level var); the ingestion task package
+//	wires it in its init() and tests inject a stub via the test-only
+//	NewTokenizerComponentWithResolver. When no resolver is
+//	available the component short-circuits the embedding branch
+//
+// with a clear error — the same fail-loud contract the
+//
+//		side enforces via `LLMBundle` constructor.
+//
+//	  - BATCHED EMBEDDING: issues ONE `Encode([]string)` call with the entire
+//	    chunk list rather than fanning out per chunk. Drivers that need to chunk
+//	    internally can do so — the wire call is one round-trip.
+//
+//	  - TRACKING: TrackProgress, TrackElapsed (see
+//	    `internal/agent/runtime/helpers.go`).
+//
+//	  - WHAT IS NOT PORTED:
+//
+//	  - The `finalize_pdf_chunk` post-step — that
+//	    normalizes PDF bbox metadata — is the Parser
+//	    component's concern (Phase 2.2).
+//
+//	- async batching plus an `embed_limiter` semaphore — replaced by the
+//	  single batched `Encode` call.
+package component
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+
+	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
+	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/chunkcache"
+	"ragflow/internal/ingestion/component/globals"
+	"ragflow/internal/ingestion/component/progress"
+	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/tokenizer"
+)
+
+const ComponentNameTokenizer = schema.ComponentNameTokenizer
+
+// titleExtRE strips a trailing file-extension (e.g. ".pdf") from the
+// upstream document name before tokenizing it. It mirrors the
+// `re.sub(r"\.[a-zA-Z]+$", "", name)` extension strip performed by the
+// upstream tokenizer.
+var titleExtRE = regexp.MustCompile(`\.[a-zA-Z]+$`)
+
+// Table chunks carry their row rendered as an HTML <table> on Text (produced
+// by the chunker), so the embedding input intentionally includes the table
+// markup — there is no markup to strip. The legacy htmlTableRE stays removed.
+
+// EmbeddingResult carries a vector plus the model-reported token usage
+// for that input batch entry.
+// esKeywordMaxTermBytes is the upper bound for a single term stored in an
+// Elasticsearch keyword field.
+const esKeywordMaxTermBytes = 32766
+
+// sanitizeKeywordTerm returns a keyword that fits into an Elasticsearch keyword
+// field. Small terms are returned unchanged; oversized terms are truncated at a
+// UTF-8 character boundary and trailing whitespace is stripped.
+func sanitizeKeywordTerm(term string) string {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		return ""
+	}
+	if len(term) <= esKeywordMaxTermBytes {
+		return term
+	}
+	length := 0
+	end := 0
+	for _, r := range term {
+		size := utf8.RuneLen(r)
+		if length+size > esKeywordMaxTermBytes {
+			break
+		}
+		length += size
+		end += size
+	}
+	return strings.TrimRightFunc(term[:end], unicode.IsSpace)
+}
+
+type EmbeddingResult struct {
+	Vector     []float64
+	TokenCount int
+}
+
+// Embedder is the testability seam for the embedding branch.
+type Embedder interface {
+	MaxTokens() int
+	BatchSize() int
+	Encode(ctx context.Context, texts []string) ([]EmbeddingResult, error)
+}
+
+// EmbedderTrimmer is an OPTIONAL extension of Embedder, implemented by embedders
+// that can count with the embedding model's own tokenizer (or a calibrated upper
+// bound of it) instead of cl100k_base. When present the component uses it for
+// every truncation, because cl100k and a model's own tokenizer disagree by up to
+// ~2% and the sign of the disagreement depends on the content: a chunk that
+// cl100k scores just under the limit can be over it in the model's tokenizer,
+// which the provider answers with a 400 and, before this, the loss of the whole
+// document. See internal/tokenizer/embedding_token_limits.md.
+type EmbedderTrimmer interface {
+	Trim(text string) (trimmed string, tokens int)
+}
+
+// EmbedderMaxResolver is the optional counterpart that exposes the input window
+// to honour: the model's declared value, then the provider catalog's
+// context_length. Without it the component has to guess, and guessing 8192
+// overshoots the window of every model with a smaller one.
+type EmbedderMaxResolver interface {
+	ResolveMaxTokens() int
+}
+
+// trimForEmbedding trims `text` the best way the embedder allows.
+func trimForEmbedding(embedder Embedder, text string) string {
+	if trimmer, ok := embedder.(EmbedderTrimmer); ok {
+		trimmed, _ := trimmer.Trim(text)
+		return trimmed
+	}
+	return truncateForEmbedding(text, resolveEmbedderMaxTokens(embedder))
+}
+
+// resolveEmbedderMaxTokens is the window the embedder will actually honour.
+func resolveEmbedderMaxTokens(embedder Embedder) int {
+	if resolver, ok := embedder.(EmbedderMaxResolver); ok {
+		return resolver.ResolveMaxTokens()
+	}
+	return embedder.MaxTokens()
+}
+
+// tableStructureTagRe mirrors the tokenizer's cleaned_txt step: table-structure tags are replaced
+// with a space before the emptiness check and before the text is embedded,
+// so a chunk that is nothing but an empty table carries no embeddable
+// content. The attribute group is deliberately bounded to 12 non-tag
+// characters, exactly like the pattern: a tag with longer attributes
+// survives the strip. Do not "fix" the bound — it is parity, not a bug.
+var tableStructureTagRe = regexp.MustCompile(`</?(table|td|caption|tr|th)( [^<>]{0,12})?>`)
+
+// cleanEmbedText applies the table-structure strip and trims, mirroring
+// cleaned_txt. The stripped text is both the emptiness check and
+// what gets embedded — appends cleaned_txt to the embedding batch, not the raw chunk
+func cleanEmbedText(raw string) string {
+	if strings.Contains(raw, "<") {
+		raw = tableStructureTagRe.ReplaceAllString(raw, " ")
+	}
+	return strings.TrimSpace(raw)
+}
+
+// EmbedderResolver resolves the embedder and its dataset-bound embedding-model
+// id for one tokenizer invocation. The resolver derives the model exclusively
+// from the knowledgebase's configured embd_id (see internal/ingestion/task/
+// embedder.go); it never reads any embedding identifier from the DSL. The
+// returned embdID is the stable string the tokenizer keys its per-chunk
+// embedding cache on, so a KB whose embedding model changes yields a different
+// key and never serves a stale vector.
+type EmbedderResolver func(ctx context.Context, tenantID, kbID string) (Embedder, string, error)
+
+// DefaultMemoryEmbedderResolver is the production embedder resolver for memory
+// pipelines. A memory has its own embedding model, exactly like a knowledgebase,
+// but no kb_id: the Tokenizer hands it the memory id instead. Same contract and
+// wiring point as DefaultEmbedderResolver.
+var DefaultMemoryEmbedderResolver EmbedderResolver
+
+// DefaultEmbedderResolver is the production embedder resolver. It is nil in
+// this leaf package — which must not import internal/service (see the
+// EMBEDDING MODEL RESOLUTION note above) — and is injected by the composition
+// root: the ingestion task package wires a resolver backed by the model
+// provider in its init(). NewTokenizerComponent falls back to this resolver
+// when no explicit (test-only) resolver is supplied.
+var DefaultEmbedderResolver EmbedderResolver
+
+// TokenizerComponent computes token counts and (optionally) embedding
+// vectors for an upstream chunk list.
+//
+// Inputs:
+//
+//	tenant_id  (string, optional) — used to resolve the embedding model
+//	kb_id      (string, optional) — dataset whose embd_id selects the embedding
+//	                             model. The model always comes from the dataset;
+//	                             the DSL never configures it.
+//	chunks        (list[map]) — upstream chunker-produced chunk list
+//	json          (list[map]) — structured parser payload; used when chunks is absent
+//
+// Outputs:
+//
+//	chunks                       — the chunk list with tokenized fields
+//	                              and (when embedding is requested)
+//	                              q_<n>_vec vector fields
+//
+// embedding_token_consumption — non-negative int (matches the
+//
+//	`embedding_token_consumption` output)
+//
+
+// _created_time / _elapsed_time — TrackElapsed bookkeeping
+type TokenizerComponent struct {
+	param    schema.TokenizerParam
+	resolver EmbedderResolver
+}
+
+// NewTokenizerComponent constructs a production TokenizerComponent from DSL
+// params. Mirrors `TokenizerParam` defaults (search_method =
+// ["full_text","embedding"], filename_embd_weight=0.1, fields=["text"]). The
+// embedding branch resolves its embedder via the injected
+// DefaultEmbedderResolver (wired by the ingestion task package).
+func NewTokenizerComponent(params map[string]any) (runtime.Component, error) {
+	return newTokenizerComponent(params, nil)
+}
+
+// NewTokenizerComponentWithResolver is TEST-ONLY. It injects an explicit
+// embedder resolver so unit/integration tests can stub the embedding backend
+// without touching the model provider. Production code MUST use
+// NewTokenizerComponent and rely on DefaultEmbedderResolver instead.
+func NewTokenizerComponentWithResolver(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
+	return newTokenizerComponent(params, resolver)
+}
+
+func newTokenizerComponent(params map[string]any, resolver EmbedderResolver) (runtime.Component, error) {
+	p := schema.TokenizerParam{}.Defaults()
+	if params != nil {
+		if v, ok := params["search_method"]; ok {
+			// Replace (not append) so a caller-supplied
+			// search_method = ["full_text"] correctly disables
+			// embedding. TokenizerParam similarly treats
+			// caller-supplied values as the full set.
+			p.SearchMethod = nil
+			switch t := v.(type) {
+			case []any:
+				for _, x := range t {
+					if s, ok := x.(string); ok {
+						p.SearchMethod = append(p.SearchMethod, s)
+					}
+				}
+			case []string:
+				p.SearchMethod = append(p.SearchMethod, t...)
+			}
+		}
+		if v, ok := params["filename_embd_weight"]; ok {
+			switch t := v.(type) {
+			case float64:
+				p.FilenameEmbdWeight = t
+			case int:
+				p.FilenameEmbdWeight = float64(t)
+			}
+		}
+		if v, ok := params["fields"]; ok {
+			// Replace (not append) so fields = ["summary"] does not
+			// silently embed the default "text" as well. Blank names
+			// are dropped: an empty selection keeps the default
+			// instead of selecting no text at all.
+			var fields []string
+			add := func(s string) {
+				if s = strings.TrimSpace(s); s != "" {
+					fields = append(fields, s)
+				}
+			}
+			switch t := v.(type) {
+			case string:
+				add(t)
+			case []any:
+				for _, x := range t {
+					if s, ok := x.(string); ok {
+						add(s)
+					}
+				}
+			case []string:
+				for _, s := range t {
+					add(s)
+				}
+			}
+			if len(fields) > 0 {
+				p.Fields = fields
+			}
+		}
+	}
+	if err := p.Validate(); err != nil {
+		return nil, fmt.Errorf("tokenizer: param check: %w", err)
+	}
+	return &TokenizerComponent{param: p, resolver: resolver}, nil
+}
+
+// Inputs returns the parameter metadata.
+func (c *TokenizerComponent) Inputs() map[string]string {
+	return map[string]string{
+		"tenant_id": "Tenant identifier used to resolve the embedding model (mirrors python self._canvas._tenant_id).",
+		"kb_id":     "Knowledgebase identifier used to resolve the bound embedding model (kb.embd_id). The embedding model is taken exclusively from the dataset; the DSL must not configure it.",
+		"chunks":    "Upstream chunker-produced chunk list.",
+		"json":      "Structured parser payload; used when chunks is absent.",
+		"name":      "Upstream document name (used for title_tks and the title-blended embedding).",
+	}
+}
+
+// Outputs returns the parameter metadata. Mirrors set_output
+// contract for Tokenizer.
+func (c *TokenizerComponent) Outputs() map[string]string {
+	return map[string]string{
+		"chunks":                      "Tokenized chunk list (each entry gains content_ltks / content_sm_ltks / title_tks and, when embedding is requested, q_<n>_vec).",
+		"embedding_token_consumption": "Non-negative token count consumed by the embedding call. Omitted when no embedding ran.",
+		"_created_time":               "RFC3339Nano creation timestamp (TrackElapsed).",
+		"_elapsed_time":               "Wall-clock seconds (TrackElapsed).",
+	}
+}
+
+// Invoke computes tokens + embeddings for the upstream chunks.
+//
+// Failure modes:
+//
+//   - "embedding" requested but resolver is nil → returns an
+//
+// error (fail-loud: same contract as when LLMBundle is
+//
+//	  unconstructable).
+//	- Empty chunks list → returns an empty chunks output without
+//
+// panicking ( treats this as valid)
+//   - Per-chunk empty cleaned text → chunk is skipped from the
+//
+// embedding batch ( `if not cleaned_txt
+//
+//	continue`), but the chunk still carries tokenized fields if
+//	`full_text` is in `search_method`.
+func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	// Run-level metadata lives in the workflow-wide CanvasState.Globals
+	// bag (seeded at pipeline start, published by the File component),
+	// not in the upstream output map — see GlobalOrInput.
+	name := globals.GlobalOrInput(ctx, inputs, "name", "")
+	tenantID := globals.GlobalOrInput(ctx, inputs, "tenant_id", "")
+	kbID := globals.GlobalOrInput(ctx, inputs, "kb_id", "")
+
+	// decodeTokenizerFromUpstream validates `name`; carry the resolved
+	// name into the decode input so both a Globals-backed run and a
+	// headless run (no Globals attached) satisfy it.
+	decInputs := inputs
+	if name != "" {
+		decInputs = cloneInputs(inputs)
+		decInputs["name"] = name
+	}
+	upstream, err := decodeTokenizerFromUpstream(decInputs)
+	if err != nil {
+		return nil, err
+	}
+	chunks := chunksFromTokenizerUpstream(upstream)
+	common.Debug("tokenizer stage",
+		zap.String("component", "Tokenizer"),
+		zap.Int("input_chunks", len(chunks)),
+	)
+	titleStem := titleExtRE.ReplaceAllString(name, "")
+	if toks := declaredTitleTokens(chunks); len(toks) > 0 {
+		titleStem = strings.TrimSpace(titleStem + " " + strings.Join(toks, " "))
+	}
+
+	// chunk_order_int is the position of the chunk in the (post-filter) reading
+	// sequence. It is set unconditionally on every surviving chunk so that all
+	// retrievable chunks carry a stable reading-order index on every path, not
+	// just chunks+full_text. Because it enumerates the slice after filtering,
+	// the values are contiguous and 0-based within Go.
+	for i := range chunks {
+		ck := &chunks[i]
+		ck.ChunkOrderInt = intPtr(i)
+		// The Tokenizer owns the *_tks fields: drop inherited ones so they
+		// never outlive the terms they were built from.
+		delete(ck.Extra, "question_tks")
+		delete(ck.Extra, "important_tks")
+		ck.Questions = cleanTerms(ck.Questions, strings.TrimSpace)
+		ck.Keywords = cleanTerms(ck.Keywords, sanitizeKeywordTerm)
+	}
+
+	language := globals.GlobalOrInput(ctx, inputs, "lang", "English")
+
+	if slices.Contains(c.param.SearchMethod, "full_text") {
+		if err := tokenizeChunks(chunks, titleStem, language); err != nil {
+			return nil, err
+		}
+	}
+
+	out := map[string]any{}
+	copyPipelineControlValues(out, inputs)
+
+	// Embedding requires an embedding-model owner: it is the knowledgebase for a
+	// document pipeline and the memory for a memory pipeline, which has no kb_id
+	// at all. A canvas-debug (dry-run) run has neither, so embedding is skipped
+	// there — debug only exercises parse+chunk and must stay side-effect free.
+	memoryID := globals.GlobalOrInput(ctx, inputs, "memory_id", "")
+	embedTargetID, embedTargetIsMemory := kbID, false
+	if embedTargetID == "" && strings.TrimSpace(memoryID) != "" {
+		embedTargetID, embedTargetIsMemory = strings.TrimSpace(memoryID), true
+	}
+
+	if shouldHaveEmbedding(c.param.SearchMethod, embedTargetID) {
+		embedded, tokenCount, err := c.embedChunks(ctx, tenantID, embedTargetID, embedTargetIsMemory, name, chunks, chunkcache.Client())
+		if err != nil {
+			return nil, err
+		}
+		chunks = embedded
+		out["embedding_token_consumption"] = tokenCount
+	}
+	// Upstream's exportAndClearTokenizerChunks validates and exports in one pass;
+	// it decides embeddability on the owner it is given, so it takes the resolved
+	// target — the knowledgebase for a document pipeline, the memory for a memory
+	// pipeline, which has no kb_id at all.
+	rows, err := exportAndClearTokenizerChunks(chunks, c.param.SearchMethod, c.param.Fields, embedTargetID)
+	if err != nil {
+		return nil, err
+	}
+	out["chunks"] = rows
+
+	common.Debug("tokenizer stage",
+		zap.String("component", "Tokenizer"),
+		zap.Int("output_chunks", len(rows)),
+	)
+	return out, nil
+}
+
+func copyPipelineControlValues(output, input map[string]any) {
+	for _, key := range []string{"wiki_active_map_states"} {
+		if value, exists := input[key]; exists {
+			output[key] = value
+		}
+	}
+}
+
+func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID string, targetIsMemory bool, name string, chunks []schema.ChunkDoc, store chunkcache.Store) ([]schema.ChunkDoc, int, error) {
+	if len(chunks) == 0 {
+		return chunks, 0, nil
+	}
+	// An explicit (test-only) resolver wins; production wiring leaves it nil
+	// and falls back to the injected resolver for the target family.
+	resolver := c.resolver
+	if resolver == nil {
+		if targetIsMemory {
+			resolver = DefaultMemoryEmbedderResolver
+		} else {
+			resolver = DefaultEmbedderResolver
+		}
+	}
+	if resolver == nil {
+		return nil, 0, fmt.Errorf("tokenizer: embedding requested but no embedder resolver configured")
+	}
+	embedder, embdID, err := resolver(ctx, tenantID, targetID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("tokenizer: resolve embedder: %w", err)
+	}
+	if embedder == nil {
+		return nil, 0, fmt.Errorf("tokenizer: embedding requested but encoder resolution returned nil")
+	}
+
+	// store may be nil (no redis configured / unit test); cache lookups then
+	// degrade to a no-op and every chunk is embedded normally.
+
+	// resolved[i] holds the content embedding vector for chunks[i] once known:
+	// either served from the per-chunk cache (isHit) or produced by the batch
+	// Encode below. nil means the chunk produced no embeddable text. trunc is the
+	// exact text fed to the model, carried so the Set-side key matches the
+	// Get-side key (the key includes the embedded text, not just the chunk id).
+	type resolvedVec struct {
+		content []float64
+		isHit   bool
+		trunc   string
+	}
+	resolved := make([]*resolvedVec, len(chunks))
+	texts := make([]string, 0, len(chunks))
+	pairs := make([]int, 0, len(chunks))
+	// cacheHits counts the chunks served from the per-chunk embedding cache;
+	// they are already-resolved work, so the progress fraction starts from them.
+	cacheHits := 0
+	// fieldsResolvedNoText counts chunks where the configured fields produced
+	// nothing at all, which is the signature of a `fields` value naming a chunk
+	// field this pipeline does not produce.
+	fieldsResolvedNoText := 0
+	// emptyAfterTrim counts chunks whose text survived that check but produced
+	// nothing after trimming, which means the embedder's trimmer returned no
+	// text for non-empty input.
+	emptyAfterTrim := 0
+	for i, ck := range chunks {
+		raw := concatFields(ck, c.param.Fields)
+		// parity: strip table-structure tags
+		// before the emptiness check and embed the stripped text, so an
+		// empty-table chunk contributes nothing to the batch.
+		txt := cleanEmbedText(raw)
+		if txt == "" {
+			// Two different causes reach this branch and only one is a defect:
+			// no configured field produced text at all (misconfiguration),
+			// versus a chunk that really is only table tags or whitespace (the
+			// supported empty-table case, which must stay silent). Only a
+			// literally empty concatFields result is the first — whitespace-only
+			// content is still content a field produced.
+			if raw == "" {
+				fieldsResolvedNoText++
+			}
+			continue
+		}
+		// Per-chunk embedding cache: identical (dataset embd_id, chunk, embedded
+		// text) triples reuse the previous content vector, skipping the embed
+		// round-trip on resume. The key includes the text that is actually
+		// embedded — after field selection (c.param.Fields) and truncation — not
+		// just the chunk id. A tokenizer-config or model change alters the
+		// embedded input; reusing the prior vector for that case would serve a
+		// stale embedding for up to the cache TTL. embdID must be non-empty or
+		// every model would collapse onto one key and served vectors could come
+		// from a different model.
+		trunc := trimForEmbedding(embedder, txt)
+		// A provider rejects the WHOLE batch when any input carries no content
+		// token — vLLM answers 400 "Input validation error: `inputs` cannot be
+		// empty" — so an empty input must never reach the batch. The
+		// EmbedderTrimmer seam promises nothing about the result, so a trimmer
+		// that returns no text for non-empty input is handled by embedding the
+		// pre-trim text: that keeps this chunk's vector requirement intact
+		// (exportAndClearTokenizerChunks decides embeddability on the pre-trim text)
+		// and lets the embedder's own over-limit ladder re-cut it if the
+		// untrimmed text is too long.
+		if strings.TrimSpace(trunc) == "" {
+			emptyAfterTrim++
+			trunc = txt
+		}
+		if chunkID, ok := ck.GetExtraString("id"); ok && embdID != "" && store != nil {
+			if cached, hit := chunkcache.Get(ctx, store, chunkcache.Key("emb", embdID, chunkID, trunc)); hit {
+				var vec []float64
+				if err := json.Unmarshal([]byte(cached), &vec); err == nil && len(vec) > 0 {
+					resolved[i] = &resolvedVec{content: vec, isHit: true, trunc: trunc}
+					cacheHits++
+					continue
+				}
+			}
+		}
+		texts = append(texts, trunc)
+		pairs = append(pairs, i)
+	}
+	// Both warnings sit outside the early return on purpose: a mixed batch can
+	// embed some chunks and drop others, and the dropped ones must still be
+	// reported. Each reports how many chunks it covers, not the batch size.
+	if fieldsResolvedNoText > 0 {
+		common.Warn("Tokenizer: configured fields produced no text for some chunks; they were skipped",
+			zap.Strings("fields", c.param.Fields),
+			zap.Int("chunks", fieldsResolvedNoText),
+			zap.Int("total_chunks", len(chunks)))
+	}
+	if emptyAfterTrim > 0 {
+		common.Warn("Tokenizer: embedder returned no text after trimming; embedded the untrimmed text instead",
+			zap.Int("chunks", emptyAfterTrim),
+			zap.Int("total_chunks", len(chunks)))
+	}
+	if len(texts) == 0 && cacheHits == 0 {
+		// Nothing to embed and nothing to serve from cache: return before the
+		// title encode, exactly like `if not texts: return` — an
+		// all-skipped batch must not burn a title embedding. (When the cache
+		// serves every chunk the flow continues so those vectors attach.)
+		return chunks, 0, nil
+	}
+
+	trimmedName := strings.TrimSpace(name)
+	var (
+		titleVec    []float64
+		tokenCount  int
+		hasTitleVec bool
+	)
+	// go_intentional (A3): when the upstream name is empty we skip title
+	// weighting entirely (hasTitleVec stays false, so the merged vector is the
+	// content vector alone). From the end-user perspective an empty title must
+	// not contribute the filename embedding weight; the DSL instead
+	// computes 0.1*emb(""), injecting an undefined bias into every chunk. Go's
+	// skip is the correct behavior (go_intentional). Do NOT "align" this to
+	// the DSL.
+	if trimmedName == "" {
+		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
+	} else {
+		// Encode the raw name verbatim (no TrimSpace) so the embedding matches
+		// the upstream tokenizer contract, which passes the name through without
+		// trimming. The empty-name guard above still uses TrimSpace to match the
+		// upstream empty-name check.
+		finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
+		titleResults, err := embedder.Encode(ctx, []string{name})
+		finish()
+		if err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: encode title: %w", err)
+		}
+		if len(titleResults) != 1 {
+			return nil, 0, fmt.Errorf("tokenizer: encode title returned %d vectors for 1 chunk", len(titleResults))
+		}
+		titleVec = titleResults[0].Vector
+		tokenCount = titleResults[0].TokenCount
+		hasTitleVec = true
+	}
+
+	batchSize := embedder.BatchSize()
+	if batchSize <= 0 {
+		return nil, 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
+	}
+	embedTotal := cacheHits + len(texts)
+	// One counter drives both the document fraction and the chunk:embed detail.
+	// It establishes 0/embedTotal before the first (slow) encode and pins the
+	// terminal position via Finish, replacing the special-case all-cached branch.
+	embedCounter := progress.NewCounter(ctx, progress.UnitChunkEmbed, uint32(embedTotal), progress.Window{Span: 1})
+	for start := 0; start < len(texts); start += batchSize {
+		end := start + batchSize
+		if end > len(texts) {
+			end = len(texts)
+		}
+		batch := start/batchSize + 1
+		batchTotal := (len(texts) + batchSize - 1) / batchSize
+		finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding chunks", fmt.Sprintf("batch=%d/%d chunks=%d", batch, batchTotal, end-start))
+		batchResults, err := embedder.Encode(ctx, texts[start:end])
+		finish()
+		if err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: encode: %w", err)
+		}
+		if len(batchResults) != end-start {
+			return nil, 0, fmt.Errorf("tokenizer: encode returned %d vectors for %d chunks", len(batchResults), end-start)
+		}
+		for j, result := range batchResults {
+			i := start + j
+			resolved[pairs[i]] = &resolvedVec{content: result.Vector, trunc: texts[i]}
+			tokenCount += result.TokenCount
+		}
+		embedCounter.Report(uint32(cacheHits+end), uint32(embedTotal))
+	}
+	embedCounter.Finish()
+
+	titleWeight := c.param.FilenameEmbdWeight
+	input, err := json.Marshal(enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight})
+	if err != nil {
+		return nil, 0, fmt.Errorf("tokenizer: encode chunk embedding input: %w", err)
+	}
+	for i, re := range resolved {
+		if re == nil {
+			continue
+		}
+		resolved[i] = nil
+		var merged []float64
+		if hasTitleVec {
+			merged, err = mergeEmbeddingVectors(titleVec, re.content, titleWeight)
+			if err != nil {
+				return nil, 0, fmt.Errorf("tokenizer: merge vectors: %w", err)
+			}
+		} else if len(re.content) > 0 {
+			merged = re.content
+		}
+		if err := chunks[i].SetExtraValue(common.VectorColumnName(len(merged)), merged); err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: vector marshal: %w", err)
+		}
+		extra, err := enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra["extra"], input)
+		if err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: merge chunk embedding input: %w", err)
+		}
+		if err := chunks[i].SetExtraValue("extra", extra); err != nil {
+			return nil, 0, fmt.Errorf("tokenizer: store chunk embedding input: %w", err)
+		}
+		// Backfill the per-chunk cache only for freshly embedded content; cache
+		// hits are left untouched. The key intentionally omits title weighting:
+		// the content vector is title-weight independent, so identical chunk
+		// content reuses across runs even when only the filename weight changes.
+		// The embedded text (trunc) is part of the key so a config/model change
+		// that alters the embedded input forces a fresh embed rather than serving
+		// a stale vector.
+		if !re.isHit {
+			if chunkID, ok := chunks[i].GetExtraString("id"); ok && embdID != "" && store != nil {
+				if b, merr := json.Marshal(re.content); merr == nil {
+					chunkcache.Set(ctx, store, chunkcache.Key("emb", embdID, chunkID, re.trunc), string(b))
+				}
+			}
+		}
+	}
+	return chunks, tokenCount, nil
+}
+
+// truncateForEmbedding keeps the first `limit` cl100k tokens of text so it fits
+// the embedding model's limit.
+//
+// This is the LEGACY path: it is used only when the embedder cannot trim for
+// itself (i.e. it does not implement EmbedderTrimmer), such as a test stub. The
+// production embedder counts with the model's own tokenizer instead, because
+// cl100k alone is not the model's tokenizer and the difference is
+// content-dependent.
+//
+// Two changes from the original implementation, both fixing the same incident:
+//
+//   - the margin is proportional (tokenizer.EmbeddingTokenLimit) instead of a
+//     flat 10 tokens, which was 0.12% of an 8192-token window — an order of
+//     magnitude smaller than the disagreement between two tokenizers;
+//   - the fallback limit is the resolved window (declared value, then the
+//     catalog's context_length, then a conservative default) rather than a
+//     hard-coded 8192, which overshoots the window of every smaller model.
+func truncateForEmbedding(text string, maxTokens int) string {
+	declared := tokenizer.ResolveEmbeddingMaxTokens(maxTokens, 0)
+	limit := tokenizer.EmbeddingTokenLimit(declared)
+	return tokenizer.TrimContentToTokenLimit(text, limit)
+}
+
+func mergeEmbeddingVectors(titleVec, contentVec []float64, titleWeight float64) ([]float64, error) {
+	if len(titleVec) == 0 || len(contentVec) == 0 {
+		return nil, fmt.Errorf("empty embedding vector")
+	}
+	if len(titleVec) != len(contentVec) {
+		return nil, fmt.Errorf("unexpected embedding dimensions")
+	}
+	merged := make([]float64, len(titleVec))
+	for i := range titleVec {
+		merged[i] = titleWeight*titleVec[i] + (1-titleWeight)*contentVec[i]
+	}
+	return merged, nil
+}
+
+func decodeTokenizerFromUpstream(inputs map[string]any) (schema.TokenizerFromUpstream, error) {
+	var out schema.TokenizerFromUpstream
+	if inputs == nil {
+		return out, fmt.Errorf("tokenizer: inputs map is nil")
+	}
+	if err := out.DecodeInputs(inputs); err != nil {
+		return out, fmt.Errorf("tokenizer: decode inputs: %w", err)
+	}
+	if err := out.Validate(); err != nil {
+		return out, fmt.Errorf("tokenizer: input error: %w", err)
+	}
+	return out, nil
+}
+
+// chunksFromTokenizerUpstream takes ownership of the selected Chunks or JSONResult
+// slice from a decoded input. It compacts that slice in place and clears its tail.
+// Callers must use the returned slice for subsequent reads.
+func chunksFromTokenizerUpstream(in schema.TokenizerFromUpstream) []schema.ChunkDoc {
+	raw := schema.PickChunks(in.Chunks, in.JSONResult)
+	// Keep only chunks that have retrievable content: a chunk is dropped only
+	// when canonical text and both media-context fields are empty.
+	// Context-bearing media chunks may intentionally have no display text, but
+	// their surrounding prose is still searchable and must survive to the
+	// tokenizer.
+	filtered := raw[:0]
+	for _, ck := range raw {
+		if strings.TrimSpace(ck.Text) == "" &&
+			strings.TrimSpace(ck.ContextAbove) == "" && strings.TrimSpace(ck.ContextBelow) == "" {
+			continue
+		}
+		filtered = append(filtered, ck)
+	}
+	clear(raw[len(filtered):])
+	return filtered
+}
+
+// declaredTitleTokens returns the tokens of the title a document declares about itself, when its
+// header block carries one ("title: Pragyan Ojha", "name: Lesley Manyathela", "fullname: ...").
+//
+// Why it exists: a corpus whose files are named by id ("93372.md") otherwise leaves title_tks
+// holding nothing but the id, while the retriever weights title_tks on a par with content_ltks -
+// so the declared title is a ranking signal that costs nothing to index. Label words, the word
+// "wikipedia", English stopwords and pure numbers are dropped: they are noise that would match
+// unrelated queries once the field is weighted.
+//
+// Only the first non-empty chunk is inspected, because the header block (when present at all)
+// belongs to the head of the document.
+//
+// The extraction is script-agnostic. A word that is not pure ASCII — Chinese, Japanese, Korean,
+// Cyrillic, Arabic, Greek, Hebrew, Thai, or Latin carrying diacritics — is kept whole and handed
+// to the analyzer downstream, which is what segments it. Splitting such a word here, on ASCII
+// boundaries, is the older behaviour and it dissolved the whole title into nothing.
+// Tokens that ARE pure ASCII keep the older treatment: englishStopwords are dropped (the
+// tokenizer keeps function words such as "the", "for" and "and" as-is — verified via the ES
+// _analyze API on title_tks and via tokenizer.Tokenize — so they have to be filtered here), and
+// so are the label words and pure numbers. The stopword list stays English-only on purpose: a
+// multilingual one would have to be invented, and getting a language wrong silently deletes real
+// content words from that language's titles.
+// This replaced an earlier length heuristic (keep only tokens >= 5 chars) which also removed real
+// content words such as "icc", "cup", "john", "star", "bros".
+var englishStopwords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true, "be": true, "been": true,
+	"but": true, "by": true, "d": true, "for": true, "from": true, "had": true, "has": true, "have": true,
+	"he": true, "her": true, "him": true, "his": true, "i": true, "if": true, "in": true, "into": true,
+	"is": true, "it": true, "its": true, "ll": true, "m": true, "me": true, "my": true, "no": true,
+	"not": true, "of": true, "on": true, "or": true, "our": true, "re": true, "s": true, "she": true,
+	"so": true, "t": true, "that": true, "the": true, "their": true, "them": true, "then": true,
+	"there": true, "these": true, "they": true, "this": true, "to": true, "too": true, "up": true,
+	"us": true, "ve": true, "was": true, "we": true, "were": true, "what": true, "when": true,
+	"where": true, "which": true, "who": true, "will": true, "with": true, "y": true,
+	"you": true, "your": true,
+}
+
+// asciiOnly reports whether s is made of ASCII bytes alone. A pure-ASCII string is the only thing
+// ASCII decoding produces, so a byte scan decides it.
+func asciiOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// allDigits reports whether s is non-empty and made only of decimal digits, in any script.
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// trimWordEdges drops leading and trailing runes that are neither letters nor digits, so the
+// punctuation a title tends to carry — 《三国演义》, «Война и мир», (1917), a trailing comma — does
+// not reach the token stream.
+func trimWordEdges(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
+func declaredTitleTokens(chunks []schema.ChunkDoc) []string {
+	const (
+		headerLines = 20
+		maxTokens   = 20
+	)
+	var values []string
+	for i := range chunks {
+		head := chunks[i].Text
+		if head == "" {
+			continue
+		}
+		lines := strings.Split(head, "\n")
+		if len(lines) > headerLines {
+			lines = lines[:headerLines]
+		}
+		for _, line := range lines {
+			l := strings.ToLower(strings.TrimSpace(line))
+			for _, key := range []string{"title:", "name:", "fullname:"} {
+				if strings.HasPrefix(l, key) {
+					values = append(values, l[len(key):])
+				}
+			}
+		}
+		break
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	skip := map[string]bool{"title": true, "name": true, "fullname": true, "wikipedia": true}
+	seen := map[string]bool{}
+	var out []string
+	// keep records one accepted token and reports whether the cap is now reached.
+	keep := func(token string) bool {
+		if seen[token] {
+			return false
+		}
+		seen[token] = true
+		out = append(out, token)
+		return len(out) >= maxTokens
+	}
+	for _, v := range values {
+		// Split on whitespace, NOT on ASCII boundaries. A word in another script is a word, and
+		// the analyzer downstream segments it (RAGFlow's tokenizer handles CJK); the
+		// ASCII-boundary splitter dissolved such a word into fragments of length zero.
+		for _, word := range strings.Fields(v) {
+			word = trimWordEdges(word)
+			if word == "" {
+				continue
+			}
+			if !asciiOnly(word) {
+				// Pure numbers stay out of the title channel whichever script writes them: the
+				// corpus file stem is numeric, so a numeric title token matches every document.
+				if !allDigits(word) && keep(word) {
+					return out
+				}
+				continue
+			}
+			for _, w := range strings.FieldsFunc(word, func(r rune) bool {
+				return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
+			}) {
+				// Pure numbers stay out (years, ids, and the corpus file stem are all numeric
+				// noise for the title channel); everything else is kept unless it is an English
+				// stopword, a label or a duplicate.
+				if englishStopwords[w] || skip[w] || allDigits(w) {
+					continue
+				}
+				if keep(w) {
+					return out
+				}
+			}
+		}
+	}
+	return out
+}
+
+// cleanTerms applies clean to every term and drops the ones that end up empty.
+func cleanTerms(terms []string, clean func(string) string) []string {
+	var out []string
+	for _, term := range terms {
+		if term = clean(term); term != "" {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+// exportTerms is the single exit of the extracted terms: it writes them under
+// their index field names, replacing whatever the chunk carried, and clears the
+// pipeline-internal fields so only the index form leaves the Tokenizer.
+func exportTerms(ck *schema.ChunkDoc) error {
+	for _, f := range []struct {
+		terms *[]string
+		key   string
+	}{
+		{&ck.Questions, "question_kwd"},
+		{&ck.Keywords, "important_kwd"},
+	} {
+		delete(ck.Extra, f.key)
+		if len(*f.terms) > 0 {
+			if err := ck.SetExtraValue(f.key, *f.terms); err != nil {
+				return fmt.Errorf("%s marshal: %w", f.key, err)
+			}
+		}
+		*f.terms = nil
+	}
+	return nil
+}
+
+// tokenizeChunks annotates each chunk with title_tks, content_ltks,
+// and (when applicable) question_tks / important_tks / summary fields,
+// matching the upstream tokenize_chunks() step.
+//
+// language selects the analyzer language (Snowball stemmer, or diacritics
+// folding without stemming for Slovak/Czech), matching
+// rag_tokenizer.tokenizer.set_language(language) call inside tokenize().
+func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string) error {
+	if len(chunks) == 0 {
+		return nil
+	}
+	tok := tokenizer.New(language)
+	titleTk, err := tok.Tokenize(titleStem)
+	if err != nil {
+		return fmt.Errorf("tokenizer: title tokenize: %w", err)
+	}
+	titleSmTk, err := tok.FineGrainedTokenize(titleTk)
+	if err != nil {
+		return fmt.Errorf("tokenizer: title fine-grain: %w", err)
+	}
+	for i := range chunks {
+		ck := &chunks[i]
+		ck.TitleTks = titleTk
+		ck.TitleSmTks = titleSmTk
+
+		if q := strings.Join(ck.Questions, "\n"); q != "" {
+			qt, err := tok.Tokenize(q)
+			if err != nil {
+				return fmt.Errorf("tokenizer: question tokenize: %w", err)
+			}
+			if err = ck.SetExtraValue("question_tks", qt); err != nil {
+				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
+			}
+		}
+		if kw := strings.Join(ck.Keywords, ","); kw != "" {
+			it, err := tok.Tokenize(kw)
+			if err != nil {
+				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
+			}
+			if err = ck.SetExtraValue("important_tks", it); err != nil {
+				return fmt.Errorf("tokenizer: keyword tokens marshal: %w", err)
+			}
+		}
+		// Keep Go: skip whitespace-only summaries so they don't shadow
+		// the real Text. truthy check treats
+		// "   " as present and blanks out content_ltks; Go is more sensible.
+		if s := strings.TrimSpace(ck.Summary); s != "" {
+			st, err := tok.Tokenize(s)
+			if err != nil {
+				return fmt.Errorf("tokenizer: summary tokenize: %w", err)
+			}
+			if st == "" {
+				st = s
+			}
+			ck.ContentLtks = st
+			smt, err := tok.FineGrainedTokenize(st)
+			if err != nil {
+				return fmt.Errorf("tokenizer: summary fine-grain: %w", err)
+			}
+			if smt == "" {
+				smt = st
+			}
+			ck.ContentSmLtks = smt
+		} else if t := schema.ContextualText(*ck); strings.TrimSpace(t) != "" {
+			bodyTok := tok
+			if lang, ok := ck.GetExtraString(schema.BodyLanguageKey); ok {
+				bodyTok = tokenizer.New(lang)
+			}
+			tt, err := bodyTok.Tokenize(t)
+			if err != nil {
+				return fmt.Errorf("tokenizer: text tokenize: %w", err)
+			}
+			if tt == "" {
+				tt = t
+			}
+			ck.ContentLtks = tt
+			smt, err := bodyTok.FineGrainedTokenize(tt)
+			if err != nil {
+				return fmt.Errorf("tokenizer: text fine-grain: %w", err)
+			}
+			if smt == "" {
+				smt = tt
+			}
+			ck.ContentSmLtks = smt
+		}
+	}
+	return nil
+}
+
+// concatFields concatenates the configured fields of a chunk into
+// a single string. It concatenates `param.fields` (string or
+// list-of-strings per chunk).
+func concatFields(ck schema.ChunkDoc, fields []string) string {
+	if len(fields) == 1 && fields[0] == "text" {
+		return schema.ContextualText(ck)
+	}
+	var b strings.Builder
+	for _, f := range fields {
+		switch f {
+		case "text":
+			b.WriteString(schema.ContextualText(ck))
+		case "questions":
+			b.WriteString(strings.Join(ck.Questions, "\n"))
+		case "keywords":
+			b.WriteString(strings.Join(ck.Keywords, ","))
+		case "summary":
+			b.WriteString(ck.Summary)
+		default:
+			if s, ok := ck.GetExtraString(f); ok {
+				b.WriteString(s)
+				continue
+			}
+			if values, ok := ck.GetExtraStringSlice(f); ok {
+				b.WriteString(strings.Join(values, "\n"))
+			}
+		}
+	}
+	return b.String()
+}
+
+// shouldHaveEmbedding reports whether this run needs embedding vectors.
+func shouldHaveEmbedding(searchMethods []string, kbID string) bool {
+	return slices.Contains(searchMethods, "embedding") && embeddingEnabledForRun(kbID)
+}
+
+// exportAndClearTokenizerChunks takes ownership of chunks and returns their index rows.
+// It clears each chunk after export. Callers must discard the input even on error,
+// since earlier chunks may already have been cleared.
+func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fields []string, kbID string) ([]map[string]any, error) {
+	needFullText := slices.Contains(searchMethods, "full_text")
+	needEmbedding := shouldHaveEmbedding(searchMethods, kbID)
+	rows := make([]map[string]any, len(chunks))
+	for i := range chunks {
+		ck := &chunks[i]
+		if needFullText && requiresFullTextTokens(*ck) {
+			if strings.TrimSpace(ck.ContentLtks) == "" || strings.TrimSpace(ck.ContentSmLtks) == "" {
+				return nil, fmt.Errorf("tokenizer: chunk[%d] missing full_text tokens", i)
+			}
+		}
+		// Questions and keywords may be embedding inputs. Check before exportTerms moves them.
+		wantVector := needEmbedding && requiresEmbeddingVector(*ck, fields)
+		if err := exportTerms(ck); err != nil {
+			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
+		}
+		rows[i] = ck.ToMap()
+		if wantVector && !hasEmbeddingVector(rows[i]) {
+			return nil, fmt.Errorf("tokenizer: chunk[%d] missing embedding vector", i)
+		}
+		*ck = schema.ChunkDoc{}
+	}
+	return rows, nil
+}
+
+func requiresFullTextTokens(ck schema.ChunkDoc) bool {
+	return strings.TrimSpace(ck.Summary) != "" || strings.TrimSpace(schema.ContextualText(ck)) != ""
+}
+
+// requiresEmbeddingVector uses the same cleaning as the embed path
+// (cleanEmbedText): a chunk whose cleaned text is empty was skipped from the
+// embedding batch and therefore legitimately carries no vector.
+func requiresEmbeddingVector(ck schema.ChunkDoc, fields []string) bool {
+	return cleanEmbedText(concatFields(ck, fields)) != ""
+}
+
+func hasEmbeddingVector(row map[string]any) bool {
+	for key, value := range row {
+		if vec, ok := value.([]float64); ok && len(vec) > 0 && common.IsVectorColumn(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func getStringOr(m map[string]any, key, def string) string {
+	if v, ok := m[key].(string); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+// cloneInputs returns a shallow copy of m with room for one extra key.
+// Used to inject the Globals-resolved `name` into the decode input without
+// mutating the caller's input snapshot.
+func cloneInputs(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	cp := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		cp[k] = v
+	}
+	return cp
+}
+
+func intPtr(v int) *int { return &v }
+
+// init registers Tokenizer under CategoryIngestion. The metadata drives the
+// GET /api/v1/components listing.
+func init() {
+	c := &TokenizerComponent{}
+	runtime.MustRegister(ComponentNameTokenizer, runtime.CategoryIngestion,
+		func(_ string, params map[string]any) (runtime.Component, error) {
+			return NewTokenizerComponent(params)
+		},
+		runtime.Metadata{
+			Version: "1.0.0",
+			Inputs:  c.Inputs(),
+			Outputs: c.Outputs(),
+		})
+}

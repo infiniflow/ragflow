@@ -1,0 +1,161 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// Package sandbox implements RAGFlow's Go-side CodeExec sandbox subsystem.
+//
+// ProviderManager selects the active backend. ManagerClient adapts it to
+// tool.SandboxClient without exposing provider details to CodeExec.
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// ProviderType identifies a backend stored in sandbox.provider_type.
+type ProviderType string
+
+const (
+	// ProviderSelfManaged uses the executor_manager HTTP API (port 9385)
+	// and is the default.
+	ProviderSelfManaged ProviderType = "self_managed"
+
+	// ProviderAliyun uses Alibaba Cloud's Code Interpreter service
+	// (agentrun SDK).
+	ProviderAliyun ProviderType = "aliyun_codeinterpreter"
+
+	// ProviderE2B uses e2b cloud sandboxes (community Go SDK).
+	ProviderE2B ProviderType = "e2b"
+
+	// ProviderLocal runs the user's code on the host itself
+	// via os/exec. There is no sandboxing — operators that need
+	// isolation should configure SelfManaged or Aliyun / e2b.
+	ProviderLocal ProviderType = "local"
+
+	// ProviderSSH runs the user's code on a remote host via SSH.
+	ProviderSSH ProviderType = "ssh"
+
+	// ProviderTenki runs each execution in a disposable Tenki
+	// microVM (TenkiCloud Go SDK).
+	ProviderTenki ProviderType = "tenki"
+
+	// ProviderUCloudAgentSandbox runs each execution in a disposable
+	// UCloud Agent Sandbox using UCloud's native Go SDK.
+	ProviderUCloudAgentSandbox ProviderType = "ucloud_agent_sandbox"
+
+	// ProviderKosa8 runs each execution in a disposable kosa8 microVM
+	// sandbox through the kosa8 REST API (hosted or self-hosted).
+	ProviderKosa8 ProviderType = "kosa8"
+)
+
+// ExecutionResult carries streams, exit status, and provider metadata.
+type ExecutionResult struct {
+	// Stdout is the captured standard output from the sandbox.
+	Stdout string
+	// Stderr is the captured standard error.
+	Stderr string
+	// ExitCode is the process exit code. 0 = success, non-zero = error.
+	ExitCode int
+	// ExecutionTime is wall-clock duration in seconds.
+	ExecutionTime float64
+	// Metadata carries provider-specific extras: structured result
+	// value, artifact list (self_managed), context id (aliyun), etc.
+	Metadata map[string]any
+}
+
+// SandboxInstance is the logical handle returned by CreateInstance.
+// Self-managed treats this as a UUID tracking label (executor_manager
+// pools internally); aliyun returns the agentrun CodeInterpreterId.
+type SandboxInstance struct {
+	// InstanceID is the opaque provider-specific handle. Pass it back
+	// to ExecuteCode / DestroyInstance.
+	InstanceID string
+	// Provider is the ProviderType that produced this instance. Set
+	// for telemetry and log scoping.
+	Provider ProviderType
+	// Status is the provider's last known lifecycle state — running,
+	// READY, error, etc. Self-managed always reports "running" because
+	// the container is owned by the pool, not by this instance.
+	Status string
+	// Metadata is provider-specific.
+	Metadata map[string]any
+}
+
+// SandboxProvider is the lifecycle and execution contract for each backend.
+type SandboxProvider interface {
+	// Initialize configures the provider. Returns an error if the
+	// provider is misconfigured or the upstream is unreachable. The
+	// manager will not register a provider whose Initialize fails.
+	Initialize(ctx context.Context) error
+
+	// ProviderType returns the canonical ProviderType identifier.
+	ProviderType() ProviderType
+
+	// CreateInstance provisions a logical instance handle. For
+	// self-managed this is a UUID label; for aliyun this triggers a
+	// CreateCodeInterpreter API call.
+	CreateInstance(ctx context.Context, template string) (*SandboxInstance, error)
+
+	// ExecuteCode runs the user's code in the instance. Implementations
+	// wrap the code in build_python_wrapper / build_javascript_wrapper
+	// (see result_protocol.go) so the structured result extraction
+	// works uniformly across providers.
+	ExecuteCode(ctx context.Context, inst *SandboxInstance, code, language string, timeoutSec int, args map[string]any) (*ExecutionResult, error)
+
+	// DestroyInstance releases the instance. Self-managed returns true
+	// unconditionally because the container is owned by the pool;
+	// aliyun calls DeleteCodeInterpreter and surfaces its error.
+	DestroyInstance(ctx context.Context, inst *SandboxInstance) error
+
+	// HealthCheck returns nil if the upstream is reachable. Used by
+	// the manager's lazy first-use probe and the health endpoint.
+	HealthCheck(ctx context.Context) error
+
+	// SupportedLanguages lists language identifiers the provider
+	// accepts ("python", "nodejs").
+	SupportedLanguages() []string
+}
+
+// normalizeLanguage maps "python3"/"javascript"/"js"/"node" to the
+// canonical "python" / "nodejs" form used by the upstream sandboxes.
+// Comparison is case-insensitive, and unsupported languages return ""
+// so the caller can reject them.
+func normalizeLanguage(in string) string {
+	v := strings.ToLower(strings.TrimSpace(in))
+	switch v {
+	case "python", "python3":
+		return "python"
+	case "javascript", "js", "nodejs", "node":
+		return "nodejs"
+	}
+	return ""
+}
+
+// validateTimeout clamps a requested timeout to the [1, 600] range.
+// The Python side has the same hard 30s cap for aliyun specifically;
+// 600s matches the Python self_managed range (1..600). Callers
+// (CodeExec tool) pick a timeout based on user input; this is a
+// defense-in-depth clamp.
+func validateTimeout(t int) (int, error) {
+	if t < 1 {
+		return 0, fmt.Errorf("sandbox: timeout %d < 1s", t)
+	}
+	if t > 600 {
+		return 0, fmt.Errorf("sandbox: timeout %d > 600s", t)
+	}
+	return t, nil
+}

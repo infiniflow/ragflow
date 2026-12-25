@@ -1,0 +1,162 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+// runtime — {{...}} variable reference parser shared by canvas and
+// component packages.
+package runtime
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"ragflow/internal/common"
+)
+
+// VarRefPattern matches the RAGFlow variable reference syntax.
+// cpn_id accepts underscores in frontend-emitted ids as well as colons
+// in legacy DSL ids.
+//
+// Pattern:
+//
+//	\{+\s*(<ref>)\s*\}+
+//	where <ref> = cpn_id@param | sys.x | env.x | item | index
+//	cpn_id = [a-zA-Z:0-9_]+
+//	param  = [A-Za-z0-9_.-]+
+//
+// Capture group 1 holds the bare ref without braces (e.g. "cpn_0@content",
+// "sys.query", "env.max_tokens", "item", "index").
+var VarRefPattern = regexp.MustCompile(`\{+\s*([a-zA-Z:0-9_]+@[A-Za-z0-9_.-]+|sys\.[A-Za-z0-9_.]+|env\.[A-Za-z0-9_.]+|item|index)\s*\}+`)
+
+// ExtractRefs returns the unique ref strings (without the surrounding
+// braces) appearing in s, in first-occurrence order. Pure regex — does not
+// touch state. Use this when you need to know "which references does this
+// template contain?" without resolving.
+func ExtractRefs(s string) []string {
+	matches := VarRefPattern.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	refs := make([]string, 0, len(matches))
+	for _, m := range matches {
+		refs = append(refs, m[1])
+	}
+	return common.Deduplicate(refs)
+}
+
+// ResolveTemplate substitutes every {{...}} in s with the current
+// state's value for that ref. Unresolvable refs (GetVar returns
+// nil) fail loudly so parameter binding surfaces misconfigured canvases
+// early. The partial output (with "" in place of the unresolved ref) is
+// still returned so callers can choose to log it.
+//
+// Supported forms match GetVar (cpn_id@param[.path], sys.x[.path], env.x[.path],
+// item, index).
+//
+// Strings are inserted as-is and every other value as JSON, the same as
+// ResolveTemplateForDisplay. %v would write a map as map[k:v], a list as
+// [a b] and a whole-number float64 such as 1234567 as 1.234567e+06, and the
+// result is sent to LLM prompts and SQL statements.
+func ResolveTemplate(s string, state *CanvasState) (string, error) {
+	return resolveTemplate(s, state, stringifyDisplayValue)
+}
+
+// ResolveTemplateOperand resolves s like ResolveTemplate but writes non-string
+// values with fmt's %v. The DataOperations filter and Switch use it for
+// comparison operands, which are matched against values formatted the same
+// way, so their comparison behavior does not depend on the JSON rendering.
+func ResolveTemplateOperand(s string, state *CanvasState) (string, error) {
+	return resolveTemplate(s, state, func(v any) string { return fmt.Sprintf("%v", v) })
+}
+
+func resolveTemplate(s string, state *CanvasState, render func(any) string) (string, error) {
+	if !VarRefPattern.MatchString(s) {
+		return s, nil
+	}
+	var firstErr error
+	out := VarRefPattern.ReplaceAllStringFunc(s, func(match string) string {
+		// Re-extract the bare ref from the match (ReplaceAllStringFunc gives
+		// the whole match, not the subgroup).
+		sub := VarRefPattern.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		ref := sub[1]
+		v, err := state.GetVar(ref)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("agent: resolve %q: %w", ref, err)
+			}
+			return ""
+		}
+		if v == nil {
+			if firstErr == nil {
+				firstErr = NewUserFacingError(fmt.Sprintf("Can't find variable: '%s'", ref))
+			}
+			return ""
+		}
+		return render(v)
+	})
+	return out, firstErr
+}
+
+// ResolveTemplateForDisplay is the display-only variant of
+// ResolveTemplate. Unresolvable refs (GetVar returns nil or an
+// error) soft-fail to an empty string instead of failing the call.
+// Intended for Message-style template rendering where the partial
+// output is what the user ultimately sees; parameter binding
+// call sites should keep using ResolveTemplate so a misconfigured
+// ref surfaces as an error early.
+func ResolveTemplateForDisplay(s string, state *CanvasState) string {
+	if state == nil || !VarRefPattern.MatchString(s) {
+		return s
+	}
+	return VarRefPattern.ReplaceAllStringFunc(s, func(match string) string {
+		sub := VarRefPattern.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		v, _ := state.GetVar(sub[1])
+		if v == nil {
+			return ""
+		}
+		return stringifyDisplayValue(v)
+	})
+}
+
+// stringifyDisplayValue formats a value for template display:
+// strings pass through unchanged, while lists, maps, numbers, and booleans
+// use JSON syntax. In particular, a []string{"user: 1"} reference must render
+// as ["user: 1"], not Go's fmt representation [user: 1].
+// FormatDisplayValue renders a variable value the way display templates do.
+func FormatDisplayValue(value any) string {
+	return stringifyDisplayValue(value)
+}
+
+func stringifyDisplayValue(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+
+	var buf strings.Builder
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err == nil {
+		return strings.TrimSuffix(buf.String(), "\n")
+	}
+	return fmt.Sprintf("%v", value)
+}

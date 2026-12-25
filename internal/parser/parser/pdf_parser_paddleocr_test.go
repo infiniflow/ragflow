@@ -1,0 +1,201 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package parser
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"ragflow/internal/entity/models"
+)
+
+func TestPaddleOCRPDFResultDropsUnlocatedMedia(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: "keep me", Label: "text", BBox: []float64{10, 20, 30, 40}}, {Text: "![figure](https://example.invalid/a(1).png)", Label: "image"}}}}}
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 1 {
+		t.Fatalf("result=%+v", result)
+	}
+	item := result.JSON[0].ToMap()
+	if item["text"] != "keep me" || item["positions"] != nil {
+		t.Fatalf("item=%v", item)
+	}
+	// The image-only block has neither body text nor a crop region: a
+	// placeholder would index as body text (#21218), so it is dropped.
+}
+
+func TestPaddleOCRPDFResultKeepsUnstructuredTableText(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Text: "Item: 42", Label: "table", BBox: []float64{20, 40, 100, 120}}}}}}
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 1 {
+		t.Fatalf("result=%+v", result)
+	}
+	item := result.JSON[0].ToMap()
+	if item["doc_type_kwd"] != "text" || item["text"] != "Item: 42" {
+		t.Fatalf("item=%v", item)
+	}
+}
+
+func TestPaddleOCRMarkdownTable(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Label: "table", Text: "| Item | Value |\n| --- | --- |\n| A | 42 |", BBox: []float64{10, 20, 100, 200}}}}}}
+	result := OCRPDFResult(t.Context(), "PaddleOCR", "sample.pdf", data, response)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	if len(result.JSON) != 1 || result.JSON[0].ToMap()["doc_type_kwd"] != "table" {
+		t.Fatalf("GFM table lost structure: %v", ItemsToMaps(result.JSON))
+	}
+}
+
+func TestPaddleOCRCanceledContext(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Width: 1191, Height: 1684, Blocks: []models.OCRBlock{{Label: "text", Text: "body", BBox: []float64{10, 20, 100, 200}}}}}}
+	result := OCRPDFResult(ctx, "PaddleOCR", "sample.pdf", data, response)
+	if result.Err == nil {
+		t.Fatal("canceled parse returned success")
+	}
+}
+
+func TestPaddleOCRTitleLabels(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ label, text, want, layout string }{
+		{"doc_title", "Document title", "# Document title", "heading"},
+		{"paragraph_title", "Section title", "## Section title", "heading"},
+		{"doc_title", "### Existing title", "### Existing title", "heading"},
+		{"figure_title", "Figure caption", "Figure caption", "caption"},
+		{"table_title", "Table caption", "Table caption", "caption"},
+	} {
+		t.Run(tc.label+tc.text, func(t *testing.T) {
+			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: tc.text, Label: tc.label}}}}}
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "title.pdf", data, response)
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			item := result.JSON[0].ToMap()
+			if item["layout"] != tc.layout || item["text"] != tc.want {
+				t.Fatalf("title semantics: %v", item)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRBlocksPreserveMarkdownLayout(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, label, text, wantLayout string }{
+		{"text heading", "text", "# Section", "heading"},
+		{"text code", "text", "```\ncode line\n```", "code"},
+		{"text list", "text", "- item one", "list"},
+		{"title heading", "paragraph_title", "# Section", "heading"},
+		{"title code", "paragraph_title", "```\ncode line\n```", "code"},
+		{"title list", "paragraph_title", "- item one", "list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The layout model label is coarser than the Markdown
+			// normalization. It must not overwrite a structural block kind,
+			// including inside a title-labelled block.
+			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Text: tc.text, Label: tc.label}}}}}
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "layout.pdf", data, response)
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			if len(result.JSON) == 0 {
+				t.Fatal("no items emitted")
+			}
+			item := result.JSON[0].ToMap()
+			if item["layout"] != tc.wantLayout {
+				t.Fatalf("layout = %v, want %q (markdown structural layout must win over the OCR label): %v", item["layout"], tc.wantLayout, item)
+			}
+			if text, _ := item["text"].(string); strings.HasPrefix(text, "## ") {
+				t.Errorf("structural item must not be promoted with a heading prefix: %q", text)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRPDFResultRejectsRenderedEmptyText(t *testing.T) {
+	for _, label := range []string{"text", "doc_title", "paragraph_title"} {
+		t.Run(label, func(t *testing.T) {
+			response := &models.OCRFileResponse{Pages: []models.OCRPage{{Index: 0, Blocks: []models.OCRBlock{{Label: label, Text: "---"}}}}}
+			result := OCRPDFResult(t.Context(), "PaddleOCR", "separator.pdf", nil, response)
+			if result.Err == nil || !strings.Contains(result.Err.Error(), "empty text") {
+				t.Fatalf("rendered-empty document accepted: %+v", result)
+			}
+			response.Pages[0].Blocks = append(response.Pages[0].Blocks, models.OCRBlock{Text: "body"})
+			result = OCRPDFResult(t.Context(), "PaddleOCR", "mixed.pdf", nil, response)
+			if result.Err != nil || len(result.JSON) != 1 || result.JSON[0].ToMap()["text"] != "body" {
+				t.Fatalf("empty placeholder survived beside body: %+v", result)
+			}
+		})
+	}
+}
+
+func TestOCRPDFResultKeepPagePosition(t *testing.T) {
+	data, err := os.ReadFile("testdata/paddleocr_pages.pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &models.OCRFileResponse{Pages: []models.OCRPage{
+		{
+			Index:            0,
+			KeepPagePosition: true,
+			Blocks: []models.OCRBlock{
+				{Label: "text", Text: "First page text."},
+				{Label: "image", Text: "![figure](https://example.invalid/fig.png)"},
+			},
+		},
+		{
+			Index:            2,
+			KeepPagePosition: true,
+			Blocks:           []models.OCRBlock{{Text: "Third page text."}},
+		},
+	}}
+	result := OCRPDFResult(t.Context(), "Mistral OCR", "sample.pdf", data, response)
+	if result.Err != nil || len(result.JSON) != 2 {
+		t.Fatalf("result = %+v", result)
+	}
+	for i, wantPage := range []int{1, 3} {
+		want := [][]any{{wantPage, 0.0, 0.0, 0.0, 0.0}}
+		if got := PDFPositionRows(result.JSON[i].ToMap()["positions"]); !reflect.DeepEqual(got, want) {
+			t.Errorf("item %d positions = %v, want %v", i, got, want)
+		}
+	}
+}

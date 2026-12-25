@@ -1,0 +1,418 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/service"
+)
+
+const (
+	mcpServerDateFormat = "2006-01-02T15:04:05"
+)
+
+// MCPHandler handles MCP server requests.
+type MCPHandler struct {
+	mcpService *service.MCPService
+}
+
+type mcpServerResponse struct {
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	TenantID    string                 `json:"tenant_id"`
+	URL         string                 `json:"url"`
+	ServerType  string                 `json:"server_type"`
+	Description *string                `json:"description"`
+	Variables   map[string]interface{} `json:"variables"`
+	Headers     map[string]interface{} `json:"headers"`
+	CreateTime  *int64                 `json:"create_time"`
+	CreateDate  string                 `json:"create_date"`
+	UpdateTime  *int64                 `json:"update_time"`
+	UpdateDate  string                 `json:"update_date"`
+}
+
+// NewMCPHandler creates an MCP handler.
+func NewMCPHandler(mcpService *service.MCPService) *MCPHandler {
+	return &MCPHandler{
+		mcpService: mcpService,
+	}
+}
+
+// CreateMCPServer creates an MCP server for the current user.
+func (h *MCPHandler) CreateMCPServer(c *gin.Context) {
+	common.StartOperationLog(c, "create_mcp_server")
+	defer common.FinishOperationLog(c)
+
+	var req service.CreateMCPServerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	ctx := c.Request.Context()
+
+	result, code, err := h.mcpService.CreateMCPServer(ctx, req)
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.SetOperationResource(c, "mcp_id", result.ID)
+	common.RespondSuccess(c, result, "success")
+}
+
+// ListMCPServers lists MCP servers for an owned tenant or a requested tenant the caller belongs to.
+func (h *MCPHandler) ListMCPServers(c *gin.Context) {
+
+	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
+	if err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+
+	ctx := c.Request.Context()
+	orderby := c.DefaultQuery("orderby", "create_time")
+	desc := strings.ToLower(c.DefaultQuery("desc", "true")) != "false"
+	keywords := c.Query("keywords")
+	mcpIDs := getMCPIDsFromQuery(c)
+	tenantID := c.Query("tenant_id")
+	accessUserID := c.Query("access_user_id")
+
+	result, code, err := h.mcpService.ListMCPServers(ctx, tenantID, accessUserID, mcpIDs, keywords, page, pageSize, orderby, desc)
+	if err != nil {
+		if code == common.CodeServerError {
+			common.Respond(c, http.StatusInternalServerError, code, nil, err.Error())
+			return
+		}
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, result, "success")
+}
+
+func (h *MCPHandler) GetMCPServer(c *gin.Context) {
+	ctx := c.Request.Context()
+	mcpID := c.Param("mcp_id")
+	if c.Query("mode") == "download" {
+		result, code, err := h.mcpService.ExportMCPServer(ctx, mcpID)
+		if err != nil {
+			mcpDetailError(c, code, err)
+			return
+		}
+		common.RespondSuccess(c, result, "success")
+		return
+	}
+
+	result, code, err := h.mcpService.GetMCPServer(ctx, mcpID)
+	if err != nil {
+		mcpDetailError(c, code, err)
+		return
+	}
+	common.RespondSuccess(c, newMCPServerResponse(result), "success")
+}
+
+func mcpDetailError(c *gin.Context, code common.ErrorCode, err error) {
+	if code == common.CodeDataError || code == common.CodeUnauthorized || code == common.CodeForbidden || code == common.CodeNotFound {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+	common.RespondError(c, common.CodeExceptionError, err.Error())
+}
+
+// UpdateMCPServer updates an MCP server for the current user.
+func (h *MCPHandler) UpdateMCPServer(c *gin.Context) {
+	common.StartOperationLog(c, "update_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
+	}
+
+	mcpID := c.Param("mcp_id")
+	var req service.UpdateMCPServerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.RespondError(c, common.CodeDataError, err.Error())
+		return
+	}
+	ctx := c.Request.Context()
+	result, code, err := h.mcpService.UpdateMCPServer(ctx, mcpID, req)
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, newMCPServerResponse(result), "success")
+}
+
+// DeleteMCPServer deletes an MCP server for the current user.
+func (h *MCPHandler) DeleteMCPServer(c *gin.Context) {
+	common.StartOperationLog(c, "delete_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
+	}
+
+	ctx := c.Request.Context()
+	_, code, err := h.mcpService.DeleteMCPServer(ctx, c.Param("mcp_id"))
+	if err != nil {
+		common.RespondError(c, code, err.Error())
+		return
+	}
+
+	common.RespondSuccess(c, nil, "success")
+}
+
+// mcpErrorResponse maps import / test sentinel errors to API response codes.
+func mcpErrorResponse(c *gin.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if permissionresponse.IsPermissionError(err) {
+		code, normalized := permissionresponse.NormalizeHidden(err)
+		common.RespondError(c, code, normalized.Error())
+		return true
+	}
+	switch {
+	case errors.Is(err, service.ErrMCPInvalidType),
+		errors.Is(err, service.ErrMCPInvalidName),
+		errors.Is(err, service.ErrMCPInvalidURL),
+		errors.Is(err, service.ErrMCPTestFailed):
+		common.RespondError(c, common.CodeDataError, mcpErrorMessage(err))
+	default:
+		common.RespondError(c, common.CodeServerError, err.Error())
+	}
+	return true
+}
+
+func mcpErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	// service wraps its sentinels as "<sentinel>: <detail>" via
+	// fmt.Errorf("%w: ...", err). Surface the detail when present so the
+	// SSRF guard's per-failure message (e.g. "URL resolves to a non-public
+	// address (...).") reaches the caller verbatim.
+	switch {
+	case errors.Is(err, service.ErrMCPInvalidURL):
+		if detail := unwrapDetail(err, service.ErrMCPInvalidURL); detail != "" {
+			return detail
+		}
+		return "Invalid url."
+	case errors.Is(err, service.ErrMCPInvalidType):
+		return "Unsupported MCP server type."
+	case errors.Is(err, service.ErrMCPTestFailed):
+		if detail := unwrapDetail(err, service.ErrMCPTestFailed); detail != "" {
+			return detail
+		}
+		return "Test MCP error."
+	default:
+		return err.Error()
+	}
+}
+
+// unwrapDetail pulls the "<sentinel>: <detail>" suffix off a wrapped error
+// and returns the detail. Returns "" when the error is the bare sentinel
+// (no wrapped message) so the caller can fall back to a default.
+func unwrapDetail(err, sentinel error) string {
+	if err == nil || sentinel == nil {
+		return ""
+	}
+	prefix := sentinel.Error() + ": "
+	msg := err.Error()
+	if !strings.HasPrefix(msg, prefix) {
+		return ""
+	}
+	return strings.TrimPrefix(msg, prefix)
+}
+
+// ImportMCPRequest is the body for the bulk-import endpoint.
+type ImportMCPRequest struct {
+	MCPServers map[string]map[string]interface{} `json:"mcpServers"`
+	Timeout    float64                           `json:"timeout,omitempty"`
+}
+
+// ImportMCPServers bulk-imports MCP servers from a JSON config
+// @Summary Import MCP Servers
+// @Tags mcp
+// @Accept json
+// @Produce json
+// @Param request body handler.ImportMCPRequest true "import config"
+// @Router /api/v1/mcp/servers/import [post]
+func (h *MCPHandler) ImportMCPServers(c *gin.Context) {
+	common.StartOperationLog(c, "import_mcp_servers")
+	defer common.FinishOperationLog(c)
+
+	body, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
+		return
+	}
+	var raw map[string]json.RawMessage
+	if len(body) > 0 {
+		if err = json.Unmarshal(body, &raw); err != nil {
+			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
+			return
+		}
+	}
+
+	rawServers, hasServers := raw["mcpServers"]
+	if !hasServers {
+		// Return ARGUMENT_ERROR (101) with the trailing "; " separator expected by callers.
+		common.RespondError(c, common.CodeArgumentError, "required argument are missing: mcpServers; ")
+		return
+	}
+
+	var servers map[string]map[string]interface{}
+	if err = json.Unmarshal(rawServers, &servers); err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
+		return
+	}
+	if len(servers) == 0 {
+		common.RespondError(c, common.CodeDataError, "No MCP servers provided.")
+		return
+	}
+
+	var timeout float64
+	if rawTimeout, ok := raw["timeout"]; ok {
+		// Ignore parse errors for timeout; the service applies its own
+		// 10 s fallback when timeout <= 0.
+		_ = json.Unmarshal(rawTimeout, &timeout)
+	}
+	ctx := c.Request.Context()
+	results, err := h.mcpService.ImportServers(ctx, servers, timeout)
+	if err != nil {
+		if permissionresponse.IsPermissionError(err) {
+			code, normalized := permissionresponse.Normalize(err)
+			common.RespondError(c, code, normalized.Error())
+			return
+		}
+		common.Respond(c, http.StatusInternalServerError, common.CodeBadRequest, nil, err.Error())
+		return
+	}
+
+	mcpIDs := make([]string, 0, len(results))
+	for _, result := range results {
+		if result.ID != "" {
+			mcpIDs = append(mcpIDs, result.ID)
+		}
+	}
+	common.SetOperationResource(c, "mcp_ids", mcpIDs)
+	common.RespondSuccess(c, gin.H{"results": results}, "success")
+}
+
+// TestMCPServer opens a live MCP session and returns the tools the server advertises.
+// @Summary Test MCP Server
+// @Tags mcp
+// @Accept json
+// @Produce json
+// @Param mcp_id path string true "MCP server ID"
+// @Param request body service.TestServerRequest true "test parameters"
+// @Router /api/v1/mcp/servers/{mcp_id}/test [post]
+func (h *MCPHandler) TestMCPServer(c *gin.Context) {
+	common.StartOperationLog(c, "test_mcp_server")
+	defer common.FinishOperationLog(c)
+	if id := c.Param("mcp_id"); id != "" {
+		common.SetOperationResource(c, "mcp_id", id)
+	}
+
+	mcpID := c.Param("mcp_id")
+	if mcpID == "" {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "mcp_id is required")
+		return
+	}
+
+	var req service.TestServerRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, "Invalid request body: "+err.Error())
+		return
+	}
+
+	var missingFields []string
+	if req.URL == "" {
+		missingFields = append(missingFields, "url")
+	}
+	if req.ServerType == "" {
+		missingFields = append(missingFields, "server_type")
+	}
+	if len(missingFields) > 0 {
+		common.RespondError(c, common.CodeArgumentError, "required argument are missing: "+strings.Join(missingFields, ", ")+"; ")
+		return
+	}
+
+	ctx := c.Request.Context()
+	tools, err := h.mcpService.TestServer(ctx, mcpID, &req)
+	if mcpErrorResponse(c, err) {
+		return
+	}
+	common.RespondSuccessList(c, tools, "success")
+}
+
+func newMCPServerResponse(server *entity.MCPServer) *mcpServerResponse {
+	if server == nil {
+		return nil
+	}
+
+	return &mcpServerResponse{
+		ID:          server.ID,
+		Name:        server.Name,
+		TenantID:    server.TenantID,
+		URL:         server.URL,
+		ServerType:  server.ServerType,
+		Description: server.Description,
+		Variables:   map[string]interface{}(service.MCPVariablesForResponse(server.Variables)),
+		Headers:     map[string]interface{}(service.MCPHeadersForResponse(server.Headers)),
+		CreateTime:  server.CreateTime,
+		CreateDate:  formatMCPServerDate(server.CreateDate),
+		UpdateTime:  server.UpdateTime,
+		UpdateDate:  formatMCPServerDate(server.UpdateDate),
+	}
+}
+
+func formatMCPServerDate(date *time.Time) string {
+	if date == nil {
+		return ""
+	}
+	return date.Format(mcpServerDateFormat)
+}
+
+func getMCPIDsFromQuery(c *gin.Context) []string {
+	rawValues := c.QueryArray("mcp_ids")
+	if len(rawValues) == 0 {
+		rawValues = []string{c.Query("mcp_id")}
+	}
+
+	ids := make([]string, 0)
+	for _, rawValue := range rawValues {
+		for _, item := range strings.Split(rawValue, ",") {
+			id := strings.TrimSpace(item)
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}

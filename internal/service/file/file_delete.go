@@ -1,0 +1,180 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package file
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
+	"ragflow/internal/storage"
+
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+)
+
+// DeleteFiles deletes files and folders by ID after authorizing every entry in
+// each selected folder tree.
+func (s *FileService) DeleteFiles(ctx context.Context, fileIDs []string) error {
+	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, fileIDs)
+	if err != nil {
+		return err
+	}
+	filesByID := make(map[string]*entity.File, len(files))
+	for _, file := range files {
+		filesByID[file.ID] = file
+	}
+
+	for _, fileID := range fileIDs {
+		file, ok := filesByID[fileID]
+		if !ok {
+			return errors.New("file or Folder not found")
+		}
+		if file.TenantID == "" {
+			return errors.New("tenant not found")
+		}
+		if file.ParentID == file.ID {
+			return errors.New("root folder cannot be deleted")
+		}
+		if err = s.checkFileTreeAccess(ctx, file, permission.OperationDelete, permission.OperationDeleteContent); err != nil {
+			return err
+		}
+	}
+
+	for _, fileID := range fileIDs {
+		file := filesByID[fileID]
+		if file.SourceType == FileSourceDataset {
+			continue
+		}
+		if file.Type == FileTypeFolder {
+			if err = s.deleteFolderRecursive(ctx, file); err != nil {
+				return fmt.Errorf("failed to delete folder: %w", err)
+			}
+		} else if err = s.deleteSingleFile(ctx, file); err != nil {
+			return fmt.Errorf("failed to delete file: %w", err)
+		}
+	}
+	return nil
+}
+
+// deleteSingleFile deletes a single file (not folder).
+func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) error {
+	storageImpl := storage.GetStorageFactory().GetStorage()
+	if storageImpl == nil && file.Location != nil && *file.Location != "" {
+		return fmt.Errorf("storage is not configured for file %s", file.ID)
+	}
+	var links []*entity.File2Document
+	if err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(_ *gorm.DB, _ *entity.File, currentLinks []*entity.File2Document) error {
+		links = currentLinks
+		for _, link := range links {
+			if link.DocumentID != nil && s.documentService == nil {
+				return errors.New("document service is not configured")
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, link := range links {
+		if link.DocumentID != nil {
+			if err := s.documentService.RemoveLinkedDocument(ctx, *link.DocumentID); err != nil {
+				return fmt.Errorf("remove document %s: %w", *link.DocumentID, err)
+			}
+		} else if err := dao.DB.WithContext(context.WithoutCancel(ctx)).Where("id = ?", link.ID).Delete(&entity.File2Document{}).Error; err != nil {
+			return err
+		}
+	}
+	err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(tx *gorm.DB, current *entity.File, remaining []*entity.File2Document) error {
+		if len(remaining) > 0 {
+			return errors.New("file links changed during deletion; retry")
+		}
+		if err := s.fileDAO.Delete(ctx, tx, current.ID); err != nil {
+			return err
+		}
+		return removeFileObject(ctx, storageImpl, current)
+	})
+	if err == nil {
+		common.Info("Deleted file", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID))
+	}
+	return err
+}
+
+func removeFileObject(ctx context.Context, storageImpl storage.Storage, file *entity.File) error {
+	if file.Location != nil && *file.Location != "" {
+		if storageImpl == nil {
+			return fmt.Errorf("storage is not configured for file %s", file.ID)
+		}
+		if err := storageImpl.Remove(ctx, file.ParentID, *file.Location); err != nil {
+			return fmt.Errorf("remove file %s: %w", file.ID, err)
+		}
+		common.Info("Removed file object", zap.String("file", fileNameAndID(file)), zap.String("file_id", file.ID), zap.String("bucket", file.ParentID))
+	}
+	return nil
+}
+
+// deleteFolderRecursive recursively deletes a folder and its contents.
+func (s *FileService) deleteFolderRecursive(ctx context.Context, folder *entity.File) error {
+	if err := checkFileAccess(ctx, folder, permission.OperationDelete); err != nil {
+		return err
+	}
+	storageImpl := storage.GetStorageFactory().GetStorage()
+	if storageImpl == nil {
+		return fmt.Errorf("storage is not configured for folder %s", folder.ID)
+	}
+	subFiles, err := s.fileDAO.ListByParentID(ctx, dao.DB, folder.ID)
+	if err != nil {
+		return err
+	}
+	for _, subFile := range subFiles {
+		if subFile.Type == FileTypeFolder {
+			if err = s.deleteFolderRecursive(ctx, subFile); err != nil {
+				return err
+			}
+		} else {
+			if err = s.deleteSingleFile(ctx, subFile); err != nil {
+				return err
+			}
+		}
+	}
+	exists, err := storageImpl.BucketExistsWithError(ctx, folder.ID)
+	if err != nil {
+		return fmt.Errorf("check folder bucket %s: %w", folder.ID, err)
+	}
+	if !exists {
+		common.Warn("Folder bucket already missing", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID))
+	} else if err := storageImpl.RemoveEmptyBucket(ctx, folder.ID); err != nil {
+		common.Warn("Unable to remove empty folder bucket", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID), zap.Error(err))
+	} else {
+		common.Info("Removed empty folder bucket", zap.String("folder", fileNameAndID(folder)), zap.String("bucket", folder.ID))
+	}
+	if err = s.fileDAO.Delete(ctx, dao.DB, folder.ID); err != nil {
+		return err
+	}
+	common.Info("Deleted folder", zap.String("folder", fileNameAndID(folder)), zap.String("folder_id", folder.ID))
+	return nil
+}
+
+func fileNameAndID(file *entity.File) string {
+	if file.Name == "" {
+		return file.ID
+	}
+	return fmt.Sprintf("%s (%s)", file.Name, file.ID)
+}

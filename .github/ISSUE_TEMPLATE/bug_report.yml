@@ -1,0 +1,135 @@
+name: "🐞 Bug Report"
+description: Create a bug issue for RAGFlow
+title: "[Bug]: "
+labels: ["🐞 bug"]
+body:
+  - type: checkboxes
+    attributes:
+      label: Self Checks
+      description: "Please check the following in order to be responded in time :)"
+      options:
+        - label: I have searched for existing issues [search for existing issues](https://github.com/infiniflow/ragflow/issues), including closed ones.
+          required: true
+        - label: I confirm that I am using English to submit this report ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).
+          required: true
+        - label: Non-english title submitions will be closed directly ( 非英文标题的提交将会被直接关闭 ) ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).
+          required: true
+        - label: "Please do not modify this template :) and fill in all the required fields."
+          required: true
+  - type: input
+    id: commit_id
+    attributes:
+      label: RAGFlow workspace code commit ID
+      description: Enter the commit ID associated with the issue.
+      placeholder: e.g., 26d3480e
+    validations:
+      required: true
+  - type: input
+    id: image_version
+    attributes:
+      label: RAGFlow image version
+      description: Enter the image version (shown in the RAGFlow UI, `System` page) associated with the issue.
+      placeholder: e.g., 26d3480e(v0.13.0~174)
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where does it happen?
+      description: Pick the surface that shows the problem.
+      options:
+        - Web UI
+        - HTTP API
+        - Python SDK
+        - CLI
+        - Desktop app
+        - Ingestion and parsing
+        - Deployment and infrastructure
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How is RAGFlow deployed?
+      options:
+        - Docker Compose (docker/.env)
+        - Docker, single container
+        - Built from source
+        - Desktop app
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      description: The host or container OS where the problem shows up.
+      placeholder: Ubuntu 24.04 / macOS 15 / Windows 11 (WSL2)
+    validations:
+      required: true
+  - type: dropdown
+    id: doc_engine
+    attributes:
+      label: Document engine
+      description: The `DOC_ENGINE` value in `docker/.env`, or your configuration.
+      options:
+        - Elasticsearch
+        - Infinity
+        - OpenSearch
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: models
+    attributes:
+      label: LLM and embedding models
+      description: The chat model and embedding model in use, with their providers.
+      placeholder: e.g., OpenAI gpt-4.1-mini + BAAI/bge-m3 on a local TEI
+    validations:
+      required: false
+  - type: textarea
+    id: other_env
+    attributes:
+      label: Other environment information
+      description: Hardware, resource limits, browser, reverse proxy, or anything else that could matter.
+      placeholder: |
+        - Hardware parameters:
+        - Browser:
+        - Others:
+      render: markdown
+    validations:
+      required: false
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Describe what you encountered.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to see instead. Name the concrete result, not only "it should work".
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest sequence that shows the problem, starting from a fresh install where possible.
+      placeholder: |
+        1.
+        2.
+        3.
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error text
+      description: Paste the exact error, stack trace or server log. Remove API keys, tokens and connection strings first.
+      render: text
+    validations:
+      required: false
