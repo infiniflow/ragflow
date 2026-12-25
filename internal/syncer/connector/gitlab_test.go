@@ -17,14 +17,18 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	"ragflow/internal/utility"
 )
 
 // TestGitlabConnectorOpenSyncUsesWindowAndFingerprint verifies incremental sync emits only updated docs with fingerprints.
@@ -460,5 +464,94 @@ func gitlabFixtureDoRaw(t *testing.T) func(ctx context.Context, apiURL string) (
 		}
 		t.Fatalf("unexpected raw path %s", path)
 		return nil, nil
+	}
+}
+
+// TestGitlabFetchSkipsFilesOverSizeThreshold verifies a raw file above
+// size_threshold is reported as ineligible, not read into memory or failed as a
+// task error, while a file at the threshold is still fetched.
+func TestGitlabFetchSkipsFilesOverSizeThreshold(t *testing.T) {
+	connector, err := NewGitlabConnector(map[string]any{
+		"project_owner":  "owner",
+		"project_name":   "repo",
+		"size_threshold": 10,
+		"credentials":    map[string]any{"gitlab_access_token": "token"},
+	})
+	if err != nil {
+		t.Fatalf("NewGitlabConnector failed: %v", err)
+	}
+	connector.doRaw = func(ctx context.Context, apiURL string) ([]byte, error) {
+		if strings.Contains(apiURL, "big.txt") {
+			return bytes.Repeat([]byte("x"), 11), nil
+		}
+		return bytes.Repeat([]byte("x"), 10), nil
+	}
+	session := &gitlabSyncSession{connector: connector}
+	fetch := func(path string) ([]byte, error) {
+		key := utility.MustJSON(gitlabFetchReference{ProjectID: 1, FilePath: path, Ref: "main"})
+		return session.Fetch(context.Background(), FetchReference{Key: key})
+	}
+	if blob, err := fetch("small.txt"); err != nil || len(blob) != 10 {
+		t.Fatalf("Fetch at the threshold = %d bytes, %v, want the file", len(blob), err)
+	}
+	if _, err := fetch("big.txt"); !errors.Is(err, ErrDocumentIneligible) {
+		t.Fatalf("Fetch above the threshold error = %v, want ErrDocumentIneligible", err)
+	}
+}
+
+// TestGitlabGetRawStopsReadingAtSizeThreshold exercises the real HTTP path: a
+// body far above the threshold fails with the over-cap error after reading
+// about the threshold, instead of being buffered whole.
+func TestGitlabGetRawStopsReadingAtSizeThreshold(t *testing.T) {
+	previous := connectorAllowLoopbackForTest
+	connectorAllowLoopbackForTest = true
+	t.Cleanup(func() { connectorAllowLoopbackForTest = previous })
+
+	const threshold = 1024
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := bytes.Repeat([]byte("x"), 4096)
+		for i := 0; i < 2048; i++ { // 8 MiB, far above the threshold
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	connector, err := NewGitlabConnector(map[string]any{
+		"project_owner":  "owner",
+		"project_name":   "repo",
+		"size_threshold": threshold,
+		"credentials":    map[string]any{"gitlab_access_token": "token"},
+	})
+	if err != nil {
+		t.Fatalf("NewGitlabConnector failed: %v", err)
+	}
+	if _, err := connector.getRaw(context.Background(), server.URL+"/raw"); !errors.Is(err, errDownloadOverCap) {
+		t.Fatalf("getRaw error = %v, want errDownloadOverCap", err)
+	}
+}
+
+// TestGitlabConnectorSizeThresholdConfig verifies the default and an override.
+func TestGitlabConnectorSizeThresholdConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config map[string]any
+		want   int64
+	}{
+		"default":      {map[string]any{}, defaultGitlabSizeThreshold},
+		"override":     {map[string]any{"size_threshold": 4096}, 4096},
+		"zero":         {map[string]any{"size_threshold": 0}, defaultGitlabSizeThreshold},
+		"negative":     {map[string]any{"size_threshold": -1}, defaultGitlabSizeThreshold},
+		"string value": {map[string]any{"size_threshold": "8192"}, 8192},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connector, err := NewGitlabConnector(tc.config)
+			if err != nil {
+				t.Fatalf("NewGitlabConnector failed: %v", err)
+			}
+			if connector.sizeThreshold != tc.want {
+				t.Fatalf("sizeThreshold = %d, want %d", connector.sizeThreshold, tc.want)
+			}
+		})
 	}
 }

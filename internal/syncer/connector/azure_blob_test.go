@@ -17,14 +17,18 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+
+	"ragflow/internal/utility"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 )
@@ -540,4 +544,88 @@ func newTestAzureBlobStorageConnector(t *testing.T, config map[string]any, objec
 		return []byte("body:" + name), nil
 	}
 	return connector
+}
+
+// TestAzureBlobFetchSkipsBlobsOverSizeThreshold verifies a blob above
+// size_threshold is reported as ineligible, while a blob at the threshold is
+// still fetched.
+func TestAzureBlobFetchSkipsBlobsOverSizeThreshold(t *testing.T) {
+	connector := newTestAzureBlobStorageConnector(t, map[string]any{
+		"auth_mode":      "sas_token",
+		"size_threshold": 10,
+		"credentials":    map[string]any{"container_url": "https://acct.blob.core.windows.net/container", "sas_token": "sv=1"},
+	}, nil)
+	connector.downloadBlob = func(ctx context.Context, name string) ([]byte, error) {
+		if name == "big.txt" {
+			return bytes.Repeat([]byte("x"), 11), nil
+		}
+		return bytes.Repeat([]byte("x"), 10), nil
+	}
+	fetch := func(name string) ([]byte, error) {
+		return connector.Fetch(context.Background(), FetchReference{Key: utility.MustJSON(azureBlobFetchReference{Name: name})})
+	}
+	if blob, err := fetch("small.txt"); err != nil || len(blob) != 10 {
+		t.Fatalf("Fetch at the threshold = %d bytes, %v, want the blob", len(blob), err)
+	}
+	if _, err := fetch("big.txt"); !errors.Is(err, ErrDocumentIneligible) {
+		t.Fatalf("Fetch above the threshold error = %v, want ErrDocumentIneligible", err)
+	}
+}
+
+// TestAzureBlobDownloadStopsReadingAtSizeThreshold exercises the real SDK
+// download path against a local server that streams far more than the threshold.
+func TestAzureBlobDownloadStopsReadingAtSizeThreshold(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := bytes.Repeat([]byte("x"), 4096)
+		for i := 0; i < 2048; i++ { // 8 MiB, far above the threshold
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	restore := azureAssertURLSafe
+	azureAssertURLSafe = func(rawURL string) (string, string, error) { return "host", "1.2.3.4", nil }
+	defer func() { azureAssertURLSafe = restore }()
+
+	connector, err := NewAzureBlobStorageConnector(map[string]any{
+		"auth_mode":      "sas_token",
+		"size_threshold": 1024,
+		"credentials":    map[string]any{"container_url": server.URL + "/container", "sas_token": "sv=1"},
+	})
+	if err != nil {
+		t.Fatalf("NewAzureBlobStorageConnector: %v", err)
+	}
+	if _, err := connector.download(context.Background(), "big.bin"); !errors.Is(err, errDownloadOverCap) {
+		t.Fatalf("download error = %v, want errDownloadOverCap", err)
+	}
+}
+
+func TestAzureBlobConnectorSizeThresholdConfig(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config map[string]any
+		want   int64
+	}{
+		"default":  {map[string]any{}, azureBlobDefaultSizeThreshold},
+		"override": {map[string]any{"size_threshold": 4096}, 4096},
+		"zero":     {map[string]any{"size_threshold": 0}, azureBlobDefaultSizeThreshold},
+		"negative": {map[string]any{"size_threshold": -5}, azureBlobDefaultSizeThreshold},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := map[string]any{
+				"auth_mode":   "sas_token",
+				"credentials": map[string]any{"container_url": "https://acct.blob.core.windows.net/container", "sas_token": "sv=1"},
+			}
+			for key, value := range tc.config {
+				config[key] = value
+			}
+			connector, err := NewAzureBlobStorageConnector(config)
+			if err != nil {
+				t.Fatalf("NewAzureBlobStorageConnector: %v", err)
+			}
+			if connector.sizeThreshold != tc.want {
+				t.Fatalf("sizeThreshold = %d, want %d", connector.sizeThreshold, tc.want)
+			}
+		})
+	}
 }
