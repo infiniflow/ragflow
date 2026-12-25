@@ -443,6 +443,11 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT t.limit FROM t",
 		"SELECT id AS limit FROM t",
 		"SELECT * FROM t WHERE t.limit = 1",
+		"SELECT limit FROM t",
+		"SELECT * FROM t WHERE limit > 10",
+		"SELECT * FROM t limit",
+		"SELECT limit(1) FROM t",
+		"SELECT limit FROM t WHERE x = limit",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -450,9 +455,19 @@ func TestBoundRunSQL(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
+		"SELECT limit FROM t LIMIT 10",
+		"SELECT * FROM t WHERE limit > 10 LIMIT 10",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("real LIMIT after identifier use must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
 		"SELECT * FROM (SELECT 1 LIMIT 1) s FETCH FIRST 1 ROW ONLY",
 		"SELECT * FROM t FETCH NEXT 5 ROWS ONLY",
 		"SELECT * FROM t OFFSET 2 ROWS FETCH FIRST 3 ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST 25 ROWS ONLY",
+		"SELECT * FROM t FETCH NEXT 10 ROW ONLY",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("FETCH first/next must keep its bound: %q -> %q, error = %v", query, got, err)
@@ -484,6 +499,9 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t FETCH FIRST (5) ROWS ONLY",
 		"SELECT * FROM t FETCH NEXT COALESCE(5, 10) ROWS ONLY",
 		"SELECT * FROM t FETCH FIRST ALL ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST 5.5 ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST 5 ROWS WITH TIES",
+		"SELECT * FROM t FETCH NEXT 10 ROWS WITH TIES",
 	} {
 		if got, err := boundRunSQL(query, 1024); err == nil {
 			t.Errorf("unsupported FETCH count must be rejected: %q -> %q", query, got)
@@ -494,6 +512,9 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t WHERE fetch = 1",
 		"SELECT t.fetch first FROM t",
 		"SELECT id AS fetch next FROM t",
+		"SELECT fetch first FROM t",
+		"SELECT * FROM t fetch",
+		"SELECT * FROM t WHERE fetch > 1",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {

@@ -246,13 +246,62 @@ func runSQLLimitExpressionHasUnboundedWord(tokens []runSQLToken, start int) bool
 	return false
 }
 
+func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
+	if i <= 0 {
+		return false
+	}
+	prev := tokens[i-1]
+	if prev.text == "." {
+		return false
+	}
+	if prev.word {
+		switch prev.text {
+		case "AS", "SELECT", "FROM", "WHERE", "AND", "OR", "ON", "HAVING", "BY", "WHEN", "THEN", "ELSE", "UNION", "INTERSECT", "EXCEPT":
+			return false
+		}
+		return true
+	}
+	if isRunSQLDigitToken(prev) {
+		return true
+	}
+	switch prev.text {
+	case "", ")", "]", "?":
+		return true
+	}
+	return false
+}
+
+func isRunSQLDigitToken(token runSQLToken) bool {
+	return !token.word && len(token.text) == 1 && token.text[0] >= '0' && token.text[0] <= '9'
+}
+
+func runSQLLimitValueCanFollow(tokens []runSQLToken, i int) bool {
+	if i >= len(tokens) {
+		return false
+	}
+	token := tokens[i]
+	if token.word {
+		if token.text == "ALL" || token.text == "NULL" {
+			return true
+		}
+		return i+1 < len(tokens) && tokens[i+1].text == "("
+	}
+	if isRunSQLDigitToken(token) {
+		return true
+	}
+	switch token.text {
+	case "", "(", "$", "?", "-", "+":
+		return true
+	}
+	return false
+}
+
 func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 	depth := 0
 	for i, token := range tokens {
-		if token.word && token.text == "LIMIT" && depth == 0 {
-			if i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS")) {
-				continue
-			}
+		if token.word && token.text == "LIMIT" && depth == 0 &&
+			runSQLClausePredecessorAllowsKeyword(tokens, i) &&
+			runSQLLimitValueCanFollow(tokens, i+1) {
 			return i
 		}
 		switch token.text {
@@ -267,16 +316,82 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 	return -1
 }
 
+func runSQLFetchCountCanFollow(tokens []runSQLToken, i int) bool {
+	if i >= len(tokens) {
+		return false
+	}
+	token := tokens[i]
+	if token.word {
+		if token.text == "ALL" || token.text == "NULL" {
+			return true
+		}
+		return i+1 < len(tokens) && tokens[i+1].text == "("
+	}
+	if isRunSQLDigitToken(token) {
+		return true
+	}
+	switch token.text {
+	case "", "(", "$", "?":
+		return true
+	}
+	return false
+}
+
+func runSQLFetchIntegerEnd(tokens []runSQLToken, i int) (int, int, bool) {
+	if i >= len(tokens) || !isRunSQLDigitToken(tokens[i]) {
+		return 0, 0, false
+	}
+	cursor := tokens[i].start + 1
+	j := i + 1
+	for j < len(tokens) && isRunSQLDigitToken(tokens[j]) && tokens[j].start == cursor {
+		cursor++
+		j++
+	}
+	if j < len(tokens) && tokens[j].start == cursor {
+		return 0, 0, false
+	}
+	return j, cursor, true
+}
+
+func runSQLFetchRowsFollow(tokens []runSQLToken, j, cursor int) bool {
+	if j >= len(tokens) || !tokens[j].word || (tokens[j].text != "ROW" && tokens[j].text != "ROWS") {
+		return false
+	}
+	return tokens[j].start > cursor
+}
+
+func runSQLFetchHasWithTies(tokens []runSQLToken, start int) bool {
+	for i := start; i+1 < len(tokens); i++ {
+		if tokens[i].word && tokens[i].text == "WITH" && tokens[i+1].word && tokens[i+1].text == "TIES" {
+			return true
+		}
+	}
+	return false
+}
+
+func runSQLFetchLimitHasBound(tokens []runSQLToken, i int) bool {
+	j, cursor, ok := runSQLFetchIntegerEnd(tokens, i)
+	if !ok || !runSQLFetchRowsFollow(tokens, j, cursor) {
+		return false
+	}
+	return !runSQLFetchHasWithTies(tokens, j+1)
+}
+
+func runSQLFetchClauseAt(tokens []runSQLToken, i int) bool {
+	if i+2 >= len(tokens) || !tokens[i].word || tokens[i].text != "FETCH" {
+		return false
+	}
+	if !tokens[i+1].word || (tokens[i+1].text != "FIRST" && tokens[i+1].text != "NEXT") {
+		return false
+	}
+	return runSQLClausePredecessorAllowsKeyword(tokens, i) && runSQLFetchCountCanFollow(tokens, i+2)
+}
+
 func runSQLTopLevelFetchLimit(tokens []runSQLToken) (found bool, unsupported bool) {
 	depth := 0
 	for i, token := range tokens {
-		if token.word && token.text == "FETCH" && depth == 0 && i+1 < len(tokens) &&
-			tokens[i+1].word && (tokens[i+1].text == "FIRST" || tokens[i+1].text == "NEXT") &&
-			!(i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS"))) {
-			if i+2 >= len(tokens) || tokens[i+2].word || tokens[i+2].text == "(" || tokens[i+2].text == "$" {
-				return false, true
-			}
-			if len(tokens[i+2].text) != 1 || tokens[i+2].text[0] < '0' || tokens[i+2].text[0] > '9' {
+		if depth == 0 && runSQLFetchClauseAt(tokens, i) {
+			if !runSQLFetchLimitHasBound(tokens, i+2) {
 				return false, true
 			}
 			return true, false
