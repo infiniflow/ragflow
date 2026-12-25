@@ -88,21 +88,23 @@ func TestLoopResumePreservesLargeVariable(t *testing.T) {
 
 func TestUserFillUpResumeKeepsOmittedOptionalFieldEmpty(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		data                    any
-		wantDecision, wantValue any
+		name                string
+		data                any
+		wantNote, wantValue any
 	}{
-		{"omitted", map[string]any{"decision": "approve"}, "approve", nil},
-		{"supplied", map[string]any{"decision": "approve", "value": "notes"}, "approve", "notes"},
-		{"explicit null", map[string]any{"decision": "approve", "value": nil}, "approve", nil},
+		{"omitted", map[string]any{"note": "current text"}, "current text", nil},
+		{"supplied", map[string]any{"note": "current text", "value": "notes"}, "current text", "notes"},
+		{"explicit null", map[string]any{"note": "current text", "value": nil}, "current text", nil},
 		{"legacy scalar", "notes", nil, "notes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Canvas{Components: map[string]CanvasComponent{
 				"form": {Obj: CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
 					"inputs": map[string]any{
-						"decision": map[string]any{"type": "line"},
-						"value":    map[string]any{"type": "line", "optional": true},
+						"note":             map[string]any{"type": "line"},
+						"note.detail":      map[string]any{"type": "line", "optional": true},
+						"user_input.notes": map[string]any{"type": "line", "optional": true},
+						"value":            map[string]any{"type": "line", "optional": true},
 					},
 				}}},
 			}}
@@ -127,23 +129,47 @@ func TestUserFillUpResumeKeepsOmittedOptionalFieldEmpty(t *testing.T) {
 				form, _ := out["form"].(map[string]any)
 				return form
 			}
-			submit("first", map[string]any{"decision": "previous decision", "value": "previous notes"})
+			submit("first", map[string]any{"note": "previous text", "value": "previous notes"})
 			if got, err := state.GetVar("form@value"); err != nil || got != "previous notes" {
 				t.Fatalf("first submission not stored: value=%v, err=%v", got, err)
 			}
+			before, err := json.Marshal(tc.data)
+			if err != nil {
+				t.Fatal(err)
+			}
 			form := submit("second", tc.data)
-			for key, want := range map[string]any{"decision": tc.wantDecision, "value": tc.wantValue} {
+			if _, exists := form["user_input.notes"]; exists {
+				t.Fatal("an omitted child must not write into the raw submission")
+			}
+			for key, want := range map[string]any{"note": tc.wantNote, "value": tc.wantValue} {
 				if got, err := state.GetVar("form@" + key); err != nil || !reflect.DeepEqual(got, want) {
 					t.Fatalf("stored form@%s = %v, err=%v; want %v", key, got, err, want)
 				}
 			}
 			value, present := form["value"]
-			if form["decision"] != tc.wantDecision || !reflect.DeepEqual(value, tc.wantValue) || !present {
-				t.Fatalf("resumed fields: decision=%v value=%v present=%v; want %v, %v, true", form["decision"], value, present, tc.wantDecision, tc.wantValue)
+			if form["note"] != tc.wantNote || !reflect.DeepEqual(value, tc.wantValue) || !present {
+				t.Fatalf("resumed fields: note=%v value=%v present=%v; want %v, %v, true", form["note"], value, present, tc.wantNote, tc.wantValue)
 			}
-			if !reflect.DeepEqual(form["user_input"], tc.data) {
-				t.Fatalf("raw input = %#v, want %#v", form["user_input"], tc.data)
+			after, err := json.Marshal(form["user_input"])
+			if err != nil || string(after) != string(before) {
+				t.Fatalf("raw input = %s, err=%v; want %s", after, err, before)
 			}
 		})
+	}
+}
+
+// A supplied dotted field owns its ancestor path, but should not prevent an
+// unrelated old answer under the same ancestor from being cleared.
+func TestUserFillUpOmittedParentPreservesSuppliedChild(t *testing.T) {
+	fields := map[string]any{"note": nil, "note.title": nil, "note.subtitle": nil}
+	out := buildUserFillUpResumeOutput("form", map[string]any{"inputs": fields}, map[string]any{"note.title": "current"})
+	if _, exists := out["note"]; exists {
+		t.Fatal("clearing note would overwrite its supplied child")
+	}
+	if out["note.title"] != "current" {
+		t.Fatalf("submitted title = %v", out["note.title"])
+	}
+	if v, exists := out["note.subtitle"]; !exists || v != nil {
+		t.Fatalf("omitted sibling = %v, present = %v; want explicit nil", v, exists)
 	}
 }

@@ -150,13 +150,43 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 		} else if len(fields) == 1 || (!named && name == "value") {
 			// Keep the existing single-field and scalar reply conventions.
 			out[name] = data
-		} else if _, rawAlias := out[name]; !rawAlias {
-			// The canvas persists returned keys individually. Write nil so an
-			// omitted field cannot retain its answer from the previous turn.
-			out[name] = nil
 		}
 	}
+	clearOmittedFormFields(out, fields)
 	return out
+}
+
+// CanvasState persists output keys as dot-separated paths. Clear omitted
+// fields without writing over a supplied parent/child or a raw-input alias.
+func clearOmittedFormFields(out, fields map[string]any) {
+	suppliedParents := make(map[string]bool)
+	for name := range out {
+		for i := range name {
+			if name[i] == '.' {
+				suppliedParents[name[:i]] = true
+			}
+		}
+	}
+
+fields:
+	for name := range fields {
+		if _, supplied := out[name]; supplied || suppliedParents[name] {
+			continue
+		}
+		for i := range name {
+			if name[i] != '.' {
+				continue
+			}
+			parent := name[:i]
+			_, written := out[parent]
+			_, declared := fields[parent]
+			if written || (declared && !suppliedParents[parent]) {
+				// The parent was supplied, or will be cleared as a whole.
+				continue fields
+			}
+		}
+		out[name] = nil
+	}
 }
 
 // IsInterruptError reports whether err carries an eino interrupt signal.
