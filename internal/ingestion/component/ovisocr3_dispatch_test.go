@@ -20,13 +20,16 @@ package component
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/utility"
 )
@@ -71,6 +74,52 @@ func TestOvisOCR3PDFSelectedPage(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Errorf("sent %d pages, want one per selector", calls.Load())
+	}
+}
+
+func TestOvisOCR3PDFUsage(t *testing.T) {
+	driver, err := modelModule.NewModelFactory().CreateModelDriver("OvisOCR3", nil, modelModule.URLSuffix{Chat: "chat/completions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdf := makeTestPDF(3)
+	model := "ATH-MaaS/OvisOCR3"
+	for _, tc := range []struct {
+		name   string
+		failAt int32
+		usage  *common.ModelUsage
+	}{
+		{"all pages", 0, &common.ModelUsage{}},
+		{"last page fails", 3, &common.ModelUsage{}},
+		{"first page fails", 1, &common.ModelUsage{}},
+		{"no usage requested", 3, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == tc.failAt {
+					http.Error(w, "failed", http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}`))
+			}))
+			defer server.Close()
+			cfg := &modelModule.APIConfig{BaseURL: &server.URL}
+			result, err := driver.OCRFile(t.Context(), &model, pdf, nil, cfg, nil, tc.usage)
+			completed := 3
+			if tc.failAt != 0 {
+				completed = int(tc.failAt) - 1
+				var status *modelModule.APIStatusError
+				if result != nil || !errors.As(err, &status) || status.Status != http.StatusServiceUnavailable || calls.Load() != tc.failAt {
+					t.Fatalf("expected the original page error and no partial result, got %v", err)
+				}
+			} else if err != nil || result == nil || len(result.Pages) != completed {
+				t.Fatalf("expected all pages, got %v", err)
+			}
+			if u := tc.usage; u != nil && (u.InputTokens != 7*completed || u.OutputTokens != 3*completed || u.TotalTokens != 10*completed) {
+				t.Errorf("got %d/%d/%d tokens for %d completed pages", u.InputTokens, u.OutputTokens, u.TotalTokens, completed)
+			}
+		})
 	}
 }
 

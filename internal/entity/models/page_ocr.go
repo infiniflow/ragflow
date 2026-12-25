@@ -115,11 +115,14 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 		text, err = recognize(page)
 		result = &OCRFileResponse{Text: &text}
 	}
+	// A later page can fail after earlier pages have consumed tokens.
+	if err == nil || total != (TokenUsage{}) {
+		if usageErr := collectModelUsage(usage, &total); usageErr != nil {
+			common.Error("Failed to collect "+m.provider+" usage", usageErr)
+		}
+	}
 	if err != nil {
 		return nil, err
-	}
-	if err := collectModelUsage(usage, &total); err != nil {
-		common.Error("Failed to collect "+m.provider+" usage", err)
 	}
 	return result, nil
 }

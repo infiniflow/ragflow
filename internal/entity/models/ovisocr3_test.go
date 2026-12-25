@@ -92,6 +92,33 @@ func TestOvisOCR3Markdown(t *testing.T) {
 	}
 }
 
+func TestOvisOCR3NestedTableTail(t *testing.T) {
+	const open = "<table><tr><td>"
+	const close = "</td></tr></table>"
+	prefix := strings.Repeat("甲乙丙丁", 2000) + "\n"
+	for _, tc := range []struct {
+		name, start, end string
+	}{
+		{"nested", prefix + strings.Repeat(open, 6) + "x", close},
+		{"offset", prefix + strings.Repeat(open, 6) + "x", "\n  " + close},
+		{"trailing separator", prefix + strings.Repeat("<table>", 6) + "x", "</table>\n"},
+		{"stray tag and comment", prefix + "</table><!-- <table> -->" + strings.Repeat(open, 6) + "x", close},
+		{"after complete tables", prefix + strings.Repeat(open+"x"+close, 6) + strings.Repeat(open, 6) + "y", close},
+		{"mixed case", prefix + strings.Repeat(`<TABLE class="a"><tr><td>`, 6) + "z", "</td></tr></TABLE >"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := tc.start + strings.Repeat(tc.end, 6)
+			want := strings.TrimSpace(page)
+			if ovisOCR3Markdown(page) != want {
+				t.Error("lost a required table closing group")
+			}
+			if ovisOCR3Markdown(page+strings.Repeat(tc.end, 14)) != want {
+				t.Error("expected only the surplus groups to be removed")
+			}
+		})
+	}
+}
+
 func TestOvisOCR3TailDiagnostics(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	previous := common.Logger
