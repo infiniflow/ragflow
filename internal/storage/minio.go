@@ -258,9 +258,9 @@ func (m *MinioStorage) Remove(ctx context.Context, bucket, fnm string, tenantID 
 	return nil
 }
 
-// RemoveMany deletes keys from bucket using MinIO's batched RemoveObjects API.
+// removeMany deletes keys from bucket using MinIO's batched RemoveObjects API.
 // Missing keys and buckets are ignored so the call stays idempotent like Remove.
-func (m *MinioStorage) RemoveMany(ctx context.Context, bucket string, keys []string) error {
+func (m *MinioStorage) removeMany(ctx context.Context, bucket string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -273,6 +273,9 @@ func (m *MinioStorage) RemoveMany(ctx context.Context, bucket string, keys []str
 	go func() {
 		defer close(objectsCh)
 		for _, key := range keys {
+			if key == "" {
+				continue
+			}
 			_, resolvedKey := m.resolveBucketAndPath(bucket, key)
 			select {
 			case <-workCtx.Done():

@@ -26,7 +26,7 @@ import (
 const removeManyConcurrency = 16
 
 type batchRemover interface {
-	RemoveMany(ctx context.Context, bucket string, keys []string) error
+	removeMany(ctx context.Context, bucket string, keys []string) error
 }
 
 // RemoveMany deletes all non-empty keys in bucket, deduplicating inputs first.
@@ -56,7 +56,7 @@ func RemoveMany(ctx context.Context, impl Storage, bucket string, keys []string)
 		return impl.Remove(ctx, bucket, unique[0])
 	}
 	if remover, ok := impl.(batchRemover); ok {
-		return remover.RemoveMany(ctx, bucket, unique)
+		return remover.removeMany(ctx, bucket, unique)
 	}
 	return removeManyConcurrent(ctx, impl, bucket, unique)
 }

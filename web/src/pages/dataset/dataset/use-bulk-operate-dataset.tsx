@@ -30,6 +30,7 @@ import {
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { omit } from 'lodash';
 import {
+  Loader2,
   LucideCircleX,
   LucideCylinder,
   LucidePlayCircle,
@@ -37,7 +38,7 @@ import {
   LucideToggleRight,
   LucideTrash2,
 } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { toast } from 'sonner';
@@ -63,7 +64,8 @@ export function useBulkOperateDataset({
   const { id } = useParams();
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
 
-  const { runDocumentByIds } = useRunDocument();
+  const { runDocumentByIds, loading: runLoading } = useRunDocument();
+  const [pendingRunAction, setPendingRunAction] = useState<number | null>(null);
   const { setDocumentStatus } = useSetDocumentStatus();
   const { removeDocument } = useRemoveDocument();
   const { findDocumentParseGaps } = useParserGapValidation();
@@ -72,8 +74,23 @@ export function useBulkOperateDataset({
     selectedRowKeys,
   );
 
+  const executeRun = useCallback(
+    async (documentIds: string[], run: number) => {
+      setPendingRunAction(run);
+      try {
+        await runDocumentByIds({ documentIds, run });
+      } finally {
+        setPendingRunAction(null);
+      }
+    },
+    [runDocumentByIds],
+  );
+
   const runDocument = useCallback(
     async (run: number) => {
+      if (runLoading) {
+        return;
+      }
       const nonVirtualKeys = selectedRowKeys.filter(
         (x) =>
           !documents.some((y) => x === y.id && y.type === DocumentType.Virtual),
@@ -143,19 +160,23 @@ export function useBulkOperateDataset({
             cancelText: t('common.cancel'),
             closable: false,
             onOk: async () => {
-              await runDocumentByIds({ documentIds: validIds, run });
+              await executeRun(validIds, run);
             },
           });
           return;
         }
       }
 
-      await runDocumentByIds({
-        documentIds: nonVirtualKeys,
-        run,
-      });
+      await executeRun(nonVirtualKeys, run);
     },
-    [documents, runDocumentByIds, selectedRowKeys, t, findDocumentParseGaps],
+    [
+      documents,
+      executeRun,
+      findDocumentParseGaps,
+      runLoading,
+      selectedRowKeys,
+      t,
+    ],
   );
 
   // Wired straight to the run button's onClick: keep it parameterless so the
@@ -225,13 +246,25 @@ export function useBulkOperateDataset({
     {
       id: 'run',
       label: t('knowledgeDetails.run'),
-      icon: <LucidePlayCircle />,
+      icon:
+        runLoading && pendingRunAction === 1 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucidePlayCircle />
+        ),
+      disabled: runLoading,
       onClick: handleRunClick,
     },
     {
       id: 'cancel',
       label: t('knowledgeDetails.cancel'),
-      icon: <LucideCircleX />,
+      icon:
+        runLoading && pendingRunAction === 2 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucideCircleX />
+        ),
+      disabled: runLoading,
       onClick: handleCancelClick,
     },
     ...extraBulkActions,

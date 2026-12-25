@@ -18,6 +18,8 @@ package storage
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +89,13 @@ func TestS3StorageRemoveManyBatchesDeleteObjects(t *testing.T) {
 			return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL.String())
 		}
 		body, _ := io.ReadAll(req.Body)
+		md5Sum := md5.Sum(body)
+		if got, want := req.Header.Get("Content-MD5"), base64.StdEncoding.EncodeToString(md5Sum[:]); got != want {
+			return nil, fmt.Errorf("Content-MD5 = %q, want %q", got, want)
+		}
+		if !strings.Contains(req.Header.Get("Authorization"), "content-md5") {
+			return nil, fmt.Errorf("Content-MD5 not included in Authorization header")
+		}
 		requests.Add(1)
 		deletedKeys.Add(int32(strings.Count(string(body), "<Key>")))
 		return s3Response(200, `<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`), nil
