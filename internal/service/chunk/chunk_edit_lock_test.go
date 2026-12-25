@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	redisserver "github.com/alicebob/miniredis/v2/server"
 
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/server/config"
@@ -104,15 +105,53 @@ func TestChunkEditLockGivesUpWhenTheRequestDoes(t *testing.T) {
 	releaseChunkEditLock("chunk-held")
 }
 
-func TestChunkEmbeddingLockRecoversAfterCacheFailure(t *testing.T) {
+func chunkLeaseClient(t *testing.T) (*miniredis.Miniredis, *kvrocks.Client) {
+	t.Helper()
 	cache := miniredis.RunT(t)
 	port, _ := strconv.Atoi(cache.Port())
 	kv, err := kvrocks.Dial(t.Context(), config.KvrocksConfig{Host: cache.Host(), Port: port})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer kv.GetClient().Close()
+	t.Cleanup(func() { _ = kv.GetClient().Close() })
+	return cache, kv
+}
 
+func TestChunkEmbeddingLockLostReply(t *testing.T) {
+	cache, kv := chunkLeaseClient(t)
+	const key = "chunk-edit:lost"
+	expires := time.Now().Add(time.Minute)
+	// The first SET reached the server. Its retry will report contention.
+	if err := cache.Set(key, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	cache.SetTTL(key, time.Second)
+	if ok, err := tryChunkEmbeddingLock(t.Context(), kv, key, "owner", expires); err != nil || !ok || cache.TTL(key) < 30*time.Second {
+		t.Fatalf("could not confirm own reservation: held=%t err=%v", ok, err)
+	}
+	if ok, err := tryChunkEmbeddingLock(t.Context(), kv, key, "other", expires); err != nil || ok {
+		t.Fatalf("another owner acquired the lease: held=%t err=%v", ok, err)
+	}
+	cache.Del(key)
+
+	// Apply the write but close the connection before every reply.
+	cache.Server().SetPreHook(func(peer *redisserver.Peer, cmd string, args ...string) bool {
+		if cmd != "SET" {
+			return false
+		}
+		if err := cache.Set(args[0], args[1]); err != nil {
+			t.Error(err)
+		}
+		peer.Close()
+		return true
+	})
+	if ok, err := tryChunkEmbeddingLock(t.Context(), kv, key, "owner", expires); err == nil || ok || cache.Exists(key) {
+		t.Fatalf("uncertain acquisition left a lease: held=%t err=%v", ok, err)
+	}
+}
+
+func TestChunkEmbeddingLockRecoversAfterCacheFailure(t *testing.T) {
+	cache, kv := chunkLeaseClient(t)
 	const key = "chunk-edit:recover"
 	if err := cache.Set(key, "owner"); err != nil {
 		t.Fatal(err)

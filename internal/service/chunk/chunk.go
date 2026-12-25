@@ -2958,11 +2958,10 @@ func lockChunkEmbeddingInputs(ctx context.Context, id string) (func(), error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		ttl := time.Until(expires)
-		if ttl <= 0 {
+		if !time.Now().Before(deadline) {
 			return nil, context.DeadlineExceeded
 		}
-		acquired, err := kv.SetNX(ctx, key, owner, ttl)
+		acquired, err := tryChunkEmbeddingLock(ctx, kv, key, owner, expires)
 		if err != nil {
 			return nil, err
 		}
@@ -2975,6 +2974,28 @@ func lockChunkEmbeddingInputs(ctx context.Context, id string) (func(), error) {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// A lost SET NX reply can surface as an error or as contention when
+// the client retries its own successful SET. Keep the reservation short.
+// Only the matching owner can extend it and start the edit.
+func tryChunkEmbeddingLock(ctx context.Context, kv *kvrocks.Client, key, owner string, expires time.Time) (bool, error) {
+	const reservation = 3 * time.Second
+	reservedUntil := time.Now().Add(reservation)
+	if _, err := kv.SetNX(ctx, key, owner, reservation); err != nil {
+		releaseChunkEmbeddingLock(kv, key, owner, reservedUntil)
+		return false, err
+	}
+	held, err := kv.UpdateLease(ctx, key, owner, time.Until(expires))
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		// The extension may also have succeeded before its reply was lost.
+		releaseChunkEmbeddingLock(kv, key, owner, expires)
+		return false, err
+	}
+	return held, nil
 }
 
 // An edit can already be committed when the cache goes down. Retry failed
