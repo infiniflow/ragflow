@@ -234,30 +234,3 @@ func TestGeneralChunkerMarkdownPunctuationPreservesMediaBoundaries(t *testing.T)
 		})
 	}
 }
-
-func TestGeneralChunkerMarkdownCodeBlock(t *testing.T) {
-	p, err := parser.NewMarkdownParser(parser.GoMarkdown)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const code = "if enabled:\n    print(\"SEP\")"
-	parsed := p.ParseWithResult(t.Context(), "example.md", []byte("~~~python\n"+code+"\n~~~\n"))
-	if parsed.Err != nil {
-		t.Fatal(parsed.Err)
-	}
-	for _, delimiter := range []string{"`SEP`", "\n"} {
-		t.Run(delimiter, func(t *testing.T) {
-			c, err := NewGeneralChunker(map[string]any{"chunk_token_size": 1, "delimiters": []string{delimiter}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "example.md", "file_type": "md", "output_format": "json", "json": parsed.JSON})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, want := outputTexts(t, out), []string{code}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("got %q, want %q", got, want)
-			}
-		})
-	}
-}

@@ -24,6 +24,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 )
 
@@ -569,6 +570,52 @@ func TestTokenChunkerPDFCustomChildrenPositionsFollowSourceText(t *testing.T) {
 			t.Errorf("child %d positions = %v, want bounds %v", i, pos, want)
 		}
 	}
+}
+
+func TestTokenChunkerMarkdownCodeBlock(t *testing.T) {
+	p, err := parser.NewMarkdownParser(parser.GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const code = "if enabled:\n    print(\"SEP\")"
+	run := func(t *testing.T, before, after, delimiter string, size int) []string {
+		t.Helper()
+		md := before + "~~~python\n" + code + "\n~~~\n" + after
+		parsed := p.ParseWithResult(t.Context(), "example.md", []byte(md))
+		if parsed.Err != nil {
+			t.Fatal(parsed.Err)
+		}
+		return chunkTexts(invokeTokenChunks(t, map[string]any{
+			"chunk_token_size": size, "delimiters": []string{delimiter},
+		}, map[string]any{
+			"name": "example.md", "file_type": "md", "output_format": "json", "json": parsed.JSON,
+		}))
+	}
+
+	t.Run("custom delimiter only splits prose", func(t *testing.T) {
+		got := run(t, "leftSEPright\n\n", "\ntail", "`SEP`", 1)
+		if want := []string{"left", "right", code, "tail"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("newline keeps fitting code together", func(t *testing.T) {
+		got := run(t, "Introduction to the following example\n\n", "", "\n", tokenizeStr("\n"+code))
+		if len(got) != 2 || got[1] != "\n"+code {
+			t.Fatalf("got %q, want introduction followed by intact code", got)
+		}
+	})
+	t.Run("oversized code respects token cap", func(t *testing.T) {
+		const size = 4
+		got := run(t, "", "", "\n", size)
+		if strings.Join(got, "") != code {
+			t.Fatalf("got %q, want lossless split of %q", got, code)
+		}
+		for _, part := range got {
+			if tokenizeStr(part) > size {
+				t.Fatalf("chunk %q exceeds %d tokens", part, size)
+			}
+		}
+	})
 }
 
 func TestTokenChunkerMarkdownHeadingsTablesAndImages(t *testing.T) {

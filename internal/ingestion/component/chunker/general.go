@@ -529,8 +529,7 @@ func splitMarkdownUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDel
 			clearStructuralLayout(&unit)
 		}
 		shortHeading := isShortMarkdownHeading(unit)
-		// Delimiters inside code are literal content, even when prose drops the marker.
-		if unit.DocType != "text" || unit.Layout == "code" || pattern == nil || !pattern.MatchString(unit.Text) {
+		if unit.DocType != "text" || pattern == nil || !pattern.MatchString(unit.Text) {
 			unit.TKNums = intPtr(tokenizeStr(unit.Text))
 			result.chunks = append(result.chunks, unit)
 			result.blockStarts = append(result.blockStarts, true)

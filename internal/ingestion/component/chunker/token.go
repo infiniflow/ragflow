@@ -459,10 +459,16 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					perItem[i] = splitTokenTable(items[i], c.param.ChunkTokenSize, upstream.DocID)
 					continue
 				}
-				perItem[i] = chunkFromItem(items[i], delimPattern, !customDelim)
 				src := items[i]
-				if customDelim && itemDocType(src) == "text" {
-					dropFigureDelimiters(&src, src.Text, delimPattern)
+				// Delimiters in code are literal. The token budget still applies
+				// when mergeUnitsWithSources expands oversized text.
+				pattern := delimPattern
+				if src.Layout == "code" {
+					pattern = nil
+				}
+				perItem[i] = chunkFromItem(src, pattern, !customDelim)
+				if customDelim && pattern != nil && itemDocType(src) == "text" {
+					dropFigureDelimiters(&src, src.Text, pattern)
 				}
 				splitFigures(src, perItem[i])
 			}
@@ -554,7 +560,8 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 		}
 	}
 	for i, pieces := range perItem {
-		if itemDocType(items[i]) != "text" || tableDataOf(items[i]) != nil {
+		// Keep code out of the prose buffer and cross-item delimiter matches.
+		if itemDocType(items[i]) != "text" || tableDataOf(items[i]) != nil || items[i].Layout == "code" {
 			flush()
 			out = append(out, pieces...)
 			continue
