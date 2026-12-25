@@ -642,6 +642,76 @@ func TestBoundRunSQL(t *testing.T) {
 	}
 }
 
+func TestBoundRunSQLDynamicKeywordAliasesAndOperators(t *testing.T) {
+	for _, query := range []string{
+		"SELECT * FROM t escape QUALIFY limit + 1",
+		"SELECT * FROM t over QUALIFY limit + 1",
+		"SELECT * FROM t filter QUALIFY limit + 1",
+		"SELECT * FROM t at QUALIFY limit + 1",
+		"SELECT * FROM t between QUALIFY limit + 1",
+		"SELECT * FROM t escape QUALIFY limit(1)",
+		"SELECT * FROM (SELECT 1) escape QUALIFY limit + 1",
+		"SELECT * FROM (SELECT 1) over QUALIFY limit + 1",
+		"SELECT * FROM (SELECT 1) filter QUALIFY limit + 1",
+		"SELECT * FROM (SELECT 1) at QUALIFY limit + 1",
+		"SELECT * FROM (SELECT 1) between QUALIFY limit + 1",
+		"SELECT * FROM t escape QUALIFY limit + 1 OFFSET 2",
+		"SELECT * FROM t escape QUALIFY limit - 1",
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit + 1",
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit(1)",
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit + 1 OFFSET 2",
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit(1) FOR SHARE",
+		"SELECT * FROM t WHERE x LIKE 1. ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE 1. ESCAPE limit + 1",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("alias/operator LIMIT identifier must be bounded: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit + 1 LIMIT 5",
+		"SELECT * FROM t WHERE 1. OPERATOR(pg_catalog.=) limit(1) LIMIT 5",
+		"SELECT * FROM t escape QUALIFY limit + 1 LIMIT 5",
+		"SELECT * FROM (SELECT 1) escape QUALIFY limit(1) LIMIT 5",
+		"SELECT * FROM (SELECT 1) escape LIMIT 5",
+		"SELECT * FROM (SELECT 1) qualify LIMIT 5",
+		"SELECT * FROM (SELECT 1) escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (SELECT 1) qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t escape LIMIT 5",
+		"SELECT * FROM t qualify LIMIT 5",
+		"SELECT * FROM t zone LIMIT 5",
+		"SELECT * FROM t escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t zone FETCH FIRST 5 ROWS ONLY",
+		"SELECT abs(1) escape LIMIT 5",
+		"SELECT abs(1) qualify LIMIT 5",
+		"SELECT (1) escape LIMIT 5",
+		"SELECT (1) qualify LIMIT 5",
+		"SELECT * FROM f() escape LIMIT 5",
+		"SELECT * FROM f() qualify LIMIT 5",
+		"SELECT * FROM (VALUES (1)) escape LIMIT 5",
+		"SELECT * FROM (VALUES (1)) qualify LIMIT 5",
+		"SELECT * FROM (VALUES (1)) escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) qualify FETCH FIRST 5 ROWS ONLY",
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, escape) WHERE data ? escape LIMIT 5`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, qualify) WHERE data ? qualify LIMIT 5`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, zone) WHERE data ? zone LIMIT 5`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, escape) WHERE data ? escape FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, qualify) WHERE data ? qualify FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, zone) WHERE data ? zone FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, escape) WHERE data ? escape LIMIT 5 OFFSET 2`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, qualify) WHERE data ? qualify LIMIT 5 OFFSET 2`,
+		`SELECT * FROM (VALUES ('{"a":1}'::jsonb, 'a')) t(data, zone) WHERE data ? zone LIMIT 5 OFFSET 2`,
+		"SELECT * FROM (VALUES (1)) t(escape) WHERE 1. OPERATOR(pg_catalog.=) escape LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(escape) WHERE 1. OPERATOR(pg_catalog.=) escape FETCH FIRST 5 ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("real LIMIT/FETCH after alias/operator must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+}
+
 func TestRunSQLRejectsMutationStatementsBeforeExecution(t *testing.T) {
 	for _, query := range []string{
 		"DROP TABLE chunks",
