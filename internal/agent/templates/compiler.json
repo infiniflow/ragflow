@@ -97,8 +97,7 @@
               "parse_method": "DeepDOC"
             },
             "spreadsheet": {
-              "order_index": 1,
-              "parse_method": "DeepDOC"
+              "order_index": 1
             },
             "text&code": {
               "order_index": 5
@@ -214,8 +213,7 @@
                 "remove_header_footer": false
               },
               {
-                "fileFormat": "spreadsheet",
-                "parse_method": "DeepDOC"
+                "fileFormat": "spreadsheet"
               },
               {
                 "fileFormat": "image",

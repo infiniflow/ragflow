@@ -175,9 +175,7 @@ func NewParserComponent(params map[string]any) (runtime.Component, error) {
 	if params == nil {
 		return &ParserComponent{setups: s}, nil
 	}
-	// Canvases saved by the -era frontend nest the per-family setups
-	// under a "setups" key; lift them so every family lands at the top level.
-	params = schema.FlattenLegacyParserSetups(params)
+	params = schema.NormalizeParserSetups(params)
 	// Normalize the image setup BEFORE the default overlay below. The image
 	// default carries ocr_enabled:true (new contract); if a legacy VLM-ref
 	// canvas were merged first, that default switch would flip OCR on and
@@ -366,9 +364,7 @@ func defaultSetups() map[string]schema.ParserSetup {
 			"remove_toc":           false,
 			"remove_header_footer": false,
 		},
-		"spreadsheet": {
-			"parse_method": "deepdoc",
-		},
+		"spreadsheet": {},
 		"doc": {
 			"remove_toc":           false,
 			"remove_header_footer": false,
