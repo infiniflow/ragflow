@@ -150,17 +150,8 @@ function usePreviewMotion(open: boolean, focus: number) {
   return ref;
 }
 
-export function TimelineList({
-  turns,
-  total,
-  active,
-  focus,
-  panelOpen,
-  search,
-  activeItemRef,
-  jump,
-}: {
-  turns: TimelineTurn[];
+interface TimelineRowProps {
+  turn: TimelineTurn;
   total: number;
   active: number;
   focus: number;
@@ -168,7 +159,134 @@ export function TimelineList({
   search?: { pattern?: RegExp; numberMatch?: string; selected: number };
   activeItemRef: RefObject<HTMLButtonElement>;
   jump: (index: number) => () => void;
+}
+
+function TurnNumber({
+  index,
+  search,
+}: {
+  index: number;
+  search: TimelineRowProps['search'];
 }) {
+  const pattern = search?.pattern;
+  if (!pattern && !search?.numberMatch) return null;
+  const number = String(index + 1).padStart(2, '0');
+  return (
+    <span className="text-xs tabular-nums text-text-secondary">
+      {search?.numberMatch ? (
+        <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
+          {number}
+        </mark>
+      ) : (
+        <HighlightedPreview text={number} match={pattern?.exec(number)} />
+      )}
+    </span>
+  );
+}
+
+function AnswerPreview({
+  turn,
+  expanded,
+  pattern,
+}: {
+  turn: TimelineTurn;
+  expanded: boolean;
+  pattern?: RegExp;
+}) {
+  if (!expanded && !pattern) return null;
+  const body = turn.getAnswer();
+  const hit = pattern?.exec(body);
+  if (!body || (!expanded && !hit)) return null;
+  return (
+    <span
+      className={cn(
+        'mt-1 whitespace-normal break-words text-sm text-text-secondary',
+        expanded
+          ? 'line-clamp-2 motion-safe:animate-in motion-safe:fade-in'
+          : 'block truncate',
+      )}
+    >
+      <HighlightedPreview text={hit ? body : body.slice(0, 240)} match={hit} />
+    </span>
+  );
+}
+
+function TimelineRow({
+  turn,
+  total,
+  active,
+  focus,
+  panelOpen,
+  search,
+  activeItemRef,
+  jump,
+}: TimelineRowProps) {
+  const expanded = focus === turn.index;
+  const distance = search ? 0 : Math.abs(turn.index - focus);
+  return (
+    <Button
+      type="button"
+      variant="static"
+      size="auto"
+      ref={expanded ? activeItemRef : undefined}
+      tabIndex={panelOpen ? 0 : -1}
+      onClick={jump(turn.index)}
+      data-testid={`chat-timeline-item-${turn.index}`}
+      aria-current={active === turn.index}
+      className={cn(
+        'flex w-full justify-start gap-2 rounded-3xl border-0 px-3 py-1 text-left font-normal leading-5 transition-[color,background-color,opacity] duration-150 hover:bg-text-primary/5 hover:opacity-100 focus-visible:bg-text-primary/5 focus-visible:opacity-100 motion-reduce:transition-none',
+        expanded &&
+          'my-1 bg-text-primary/[.035] py-2.5 text-[15px] text-text-primary',
+        distance === 2 && 'opacity-70',
+        distance === 3 && 'opacity-45',
+      )}
+    >
+      <TurnNumber index={turn.index} search={search} />
+      <span className="min-w-0 flex-1">
+        <span
+          className={
+            expanded
+              ? 'line-clamp-2 whitespace-normal break-words font-medium'
+              : 'block truncate'
+          }
+        >
+          <HighlightedPreview
+            text={turn.preview}
+            match={search?.pattern?.exec(turn.preview)}
+          />
+        </span>
+        {panelOpen && (
+          <AnswerPreview
+            turn={turn}
+            expanded={expanded}
+            pattern={search?.pattern}
+          />
+        )}
+      </span>
+      {(turn.isLive || turn.hasError) && (
+        <span
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            turn.isLive
+              ? 'bg-accent-primary motion-safe:animate-pulse'
+              : 'bg-state-error',
+          )}
+        />
+      )}
+      {expanded && (
+        <span className="self-end text-xs tabular-nums text-text-secondary">
+          {turn.index + 1}/{total}
+        </span>
+      )}
+    </Button>
+  );
+}
+
+export function TimelineList({
+  turns,
+  ...row
+}: { turns: TimelineTurn[] } & Omit<TimelineRowProps, 'turn'>) {
+  const { focus, search, panelOpen, activeItemRef } = row;
   const { t } = useTranslation();
   const searchOpen = !!search;
   const pattern = search?.pattern;
@@ -179,90 +297,10 @@ export function TimelineList({
     if (searchOpen && !virtualSearch)
       activeItemRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [searchOpen, virtualSearch, focus, pattern, selected, activeItemRef]);
-  const renderTurn = (turn: TimelineTurn) => {
-    const originalIdx = turn.index;
-    const expanded = focus === originalIdx;
-    const distance = Math.abs(originalIdx - focus);
-    const number = String(turn.index + 1).padStart(2, '0');
-    const body = panelOpen && (expanded || pattern) ? turn.getAnswer() : '';
-    const hit = pattern?.exec(body);
-    return (
-      <Button
-        key={turn.key}
-        type="button"
-        variant="static"
-        size="auto"
-        ref={expanded ? activeItemRef : undefined}
-        tabIndex={panelOpen ? 0 : -1}
-        onClick={jump(originalIdx)}
-        data-testid={`chat-timeline-item-${originalIdx}`}
-        aria-current={active === originalIdx}
-        className={cn(
-          'flex w-full justify-start gap-2 rounded-3xl border-0 px-3 py-1 text-left font-normal leading-5 transition-[color,background-color,opacity] duration-150 hover:bg-text-primary/5 hover:opacity-100 focus-visible:bg-text-primary/5 focus-visible:opacity-100 motion-reduce:transition-none',
-          expanded &&
-            'my-1 bg-text-primary/[.035] py-2.5 text-[15px] text-text-primary',
-          !searchOpen && distance === 2 && 'opacity-70',
-          !searchOpen && distance === 3 && 'opacity-45',
-        )}
-      >
-        {(pattern || search?.numberMatch) && (
-          <span className="text-xs tabular-nums text-text-secondary">
-            {search?.numberMatch ? (
-              <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
-                {number}
-              </mark>
-            ) : (
-              <HighlightedPreview text={number} match={pattern?.exec(number)} />
-            )}
-          </span>
-        )}
-        <span className="min-w-0 flex-1">
-          <span
-            className={
-              expanded
-                ? 'line-clamp-2 whitespace-normal break-words font-medium'
-                : 'block truncate'
-            }
-          >
-            <HighlightedPreview
-              text={turn.preview}
-              match={pattern?.exec(turn.preview)}
-            />
-          </span>
-          {body && (expanded || hit) && (
-            <span
-              className={cn(
-                'mt-1 whitespace-normal break-words text-sm text-text-secondary',
-                expanded
-                  ? 'line-clamp-2 motion-safe:animate-in motion-safe:fade-in'
-                  : 'block truncate',
-              )}
-            >
-              <HighlightedPreview
-                text={hit ? body : body.slice(0, 240)}
-                match={hit}
-              />
-            </span>
-          )}
-        </span>
-        {(turn.isLive || turn.hasError) && (
-          <span
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              turn.isLive
-                ? 'bg-accent-primary motion-safe:animate-pulse'
-                : 'bg-state-error',
-            )}
-          />
-        )}
-        {expanded && (
-          <span className="self-end text-xs tabular-nums text-text-secondary">
-            {turn.index + 1}/{total}
-          </span>
-        )}
-      </Button>
-    );
-  };
+
+  const renderTurn = (turn: TimelineTurn) => (
+    <TimelineRow key={turn.key} turn={turn} {...row} />
+  );
 
   return (
     <div

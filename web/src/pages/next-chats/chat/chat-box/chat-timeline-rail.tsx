@@ -20,7 +20,13 @@ import { MessageType } from '@/constants/chat';
 import type { MessageVirtualizer } from '@/hooks/use-virtual-messages';
 import type { IMessage } from '@/interfaces/database/chat';
 import { cn } from '@/lib/utils';
-import { useEventListener, useMemoizedFn, useRafState, useSize } from 'ahooks';
+import {
+  useDebounceFn,
+  useEventListener,
+  useMemoizedFn,
+  useRafState,
+  useSize,
+} from 'ahooks';
 import escapeRegExp from 'lodash/escapeRegExp';
 import findLastIndex from 'lodash/findLastIndex';
 import once from 'lodash/once';
@@ -199,6 +205,19 @@ function areTimelinePropsEqual(
 
 const TickHeight = 18;
 
+// Match code first so literal markup inside a code span stays searchable.
+const inlineMarkup = new RegExp(
+  [
+    /`([^`]+)`|\[ID:\d+\]/.source,
+    // A new "[" or "](" ends the previous candidate instead of rescanning the line.
+    /!?\[([^[\]]*)\]\((?:[^)\]]|\](?!\())*\)/.source,
+    // Only pair matching delimiters at word boundaries, leaving e.g. x**2 and line_id_1 intact.
+    /(?<![\w*])(?<marker>\*\*|~~|\*|_)(?!\s)((?:(?!\k<marker>).)+)(?<!\s)\k<marker>(?![\w*])/
+      .source,
+  ].join('|'),
+  'gi',
+);
+
 function answerText(reply?: IMessage) {
   if (!reply?.content) return '';
   // Match MarkdownContent: structured replies already separate reasoning from the answer.
@@ -228,7 +247,7 @@ function answerText(reply?: IMessage) {
         .replace(/^ *\|? *:?-+:? *(?:\| *:?-+:? *)+\|? *$/, '')
         .replace(/^ *\|(.+)\| *$/, (_, row: string) => row.replaceAll('|', ' '))
         .replace(
-          /`([^`]+)`|\[ID:\d+\]|!?\[([^\]]*)\]\([^)]*\)|(?<!\w)(\*\*|~~)(\S(?:.*?\S)?)\3(?!\w)/gi,
+          inlineMarkup,
           (_, code, label, _marker, emphasis) =>
             code ?? label ?? emphasis ?? '',
         );
@@ -290,6 +309,10 @@ function searchTurns(turns: TimelineTurn[], query: string) {
   return { matches, pattern };
 }
 
+function isComposing(event: KeyboardEvent) {
+  return event.nativeEvent.isComposing || event.keyCode === 229;
+}
+
 function TimelineSearchBar({
   inputRef,
   query,
@@ -297,12 +320,14 @@ function TimelineSearchBar({
   total,
   changeQuery,
   move,
+  select,
   clearSearch,
   dismiss,
 }: {
   query: string;
   changeQuery: (event: ChangeEvent<HTMLInputElement>) => void;
   move: (step: number) => () => void;
+  select: () => void;
   clearSearch: () => void;
   inputRef: RefObject<HTMLInputElement>;
   count: number;
@@ -310,6 +335,16 @@ function TimelineSearchBar({
   dismiss: () => void;
 }) {
   const { t } = useTranslation();
+  const handleInputKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event)) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      move(event.key === 'ArrowDown' ? 1 : -1)();
+    } else if (event.key === 'Enter' && count) {
+      event.preventDefault();
+      select();
+    }
+  };
   return (
     <div className="flex shrink-0 items-center gap-1 border-b border-border-default px-3 py-2 text-text-secondary focus-within:border-accent-primary">
       <Search className="size-4 shrink-0" />
@@ -318,6 +353,7 @@ function TimelineSearchBar({
         type="text"
         value={query}
         onChange={changeQuery}
+        onKeyDown={handleInputKey}
         placeholder={t('chat.turn.timelineSearchPlaceholder')}
         aria-label={t('chat.turn.timelineSearchPlaceholder')}
         data-testid="chat-timeline-search"
@@ -528,6 +564,74 @@ function useTimelineView(
   };
 }
 
+function useTimelineWheel(
+  navRef: RefObject<HTMLElement>,
+  enabled: boolean,
+  onStep: (step: number) => void,
+) {
+  const wheelDelta = useRef(0);
+  useEffect(() => {
+    if (!enabled) wheelDelta.current = 0;
+  }, [enabled]);
+  useEventListener(
+    'wheel',
+    (event: WheelEvent) => {
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      )
+        return;
+      event.preventDefault();
+      const step = Math.sign(event.deltaY);
+      if (Math.sign(wheelDelta.current) !== step) wheelDelta.current = 0;
+      wheelDelta.current += event.deltaY;
+      if (event.deltaMode === 0 && Math.abs(wheelDelta.current) < 36) return;
+      wheelDelta.current = 0;
+      onStep(step);
+    },
+    { target: navRef, passive: false, enable: enabled },
+  );
+}
+
+function useTimelinePanel(onClose: () => void) {
+  const navRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { run: scheduleClose, cancel: cancelClose } = useDebounceFn(
+    () => {
+      const focused = document.activeElement;
+      if (
+        panelRef.current?.contains(focused) ||
+        (focused !== triggerRef.current &&
+          navRef.current?.contains(focused) &&
+          focused?.matches(':focus-visible'))
+      )
+        return;
+      onClose();
+    },
+    { wait: 150 },
+  );
+  const closePanel = () => {
+    cancelClose();
+    onClose();
+  };
+  const dismiss = () => {
+    closePanel();
+    triggerRef.current?.focus();
+  };
+  return {
+    navRef,
+    panelRef,
+    triggerRef,
+    cancelClose,
+    scheduleClose,
+    closePanel,
+    dismiss,
+  };
+}
+
 export const ChatTimelineRail = memo(function ChatTimelineRail({
   messages,
   virtualizer,
@@ -546,10 +650,15 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
   const [navigation, setNavigation] = useState<Navigation>(null);
   const panelOpen = !!navigation;
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const navRef = useRef<HTMLElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const closeTimerRef = useRef<number | null>(null);
+  const {
+    navRef,
+    panelRef,
+    triggerRef,
+    cancelClose,
+    scheduleClose,
+    closePanel,
+    dismiss,
+  } = useTimelinePanel(() => setNavigation(null));
   const activeItemRef = useRef<HTMLButtonElement>(null);
   const size = useSize(() => navRef.current ?? containerRef.current);
   const height = size?.height || 600;
@@ -585,44 +694,18 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     });
   };
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    };
-  }, []);
-
-  const wheelDelta = useRef(0);
-  useEventListener(
-    'wheel',
-    (event: WheelEvent) => {
-      if (
-        event.ctrlKey ||
-        event.metaKey ||
-        !event.deltaY ||
-        Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      )
-        return;
-      event.preventDefault();
-      const step = Math.sign(event.deltaY);
-      if (Math.sign(wheelDelta.current) !== step) wheelDelta.current = 0;
-      wheelDelta.current += event.deltaY;
-      if (event.deltaMode === 0 && Math.abs(wheelDelta.current) < 36) return;
-      wheelDelta.current = 0;
-      // Keep the preview aligned with the pointer while shifting the history window.
-      const next = Math.max(0, Math.min(turns.length - 1, focus + step));
-      if (next === focus) return;
-      setNavigation({
-        index: next,
-        firstTick: Math.max(
-          0,
-          Math.min(turns.length - tickCount, firstTick + step),
-        ),
-      });
-    },
-    { target: navRef, passive: false, enable: panelOpen && !searchOpen },
-  );
+  useTimelineWheel(navRef, panelOpen && !searchOpen, (step) => {
+    // Keep the preview aligned with the pointer while shifting the history window.
+    const next = Math.max(0, Math.min(turns.length - 1, focus + step));
+    if (next === focus) return;
+    setNavigation({
+      index: next,
+      firstTick: Math.max(
+        0,
+        Math.min(turns.length - tickCount, firstTick + step),
+      ),
+    });
+  });
   const tickOffset = (focus - firstTick - (tickCount - 1) / 2) * TickHeight;
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -633,44 +716,12 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
       height / 2 + tickOffset - item.offsetTop - item.offsetHeight / 2;
     panel.style.top =
       Math.max(0, Math.min(top, height - panel.offsetHeight)) + 'px';
-  }, [panelOpen, searchOpen, tickOffset, focus, size, height, turns]);
-
-  const cancelClose = () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  };
-
-  const closePanel = () => {
-    cancelClose();
-    wheelDelta.current = 0;
-    setNavigation(null);
-  };
-
-  const scheduleClose = () => {
-    cancelClose();
-    closeTimerRef.current = window.setTimeout(() => {
-      const focused = document.activeElement;
-      if (
-        panelRef.current?.contains(focused) ||
-        (focused !== triggerRef.current &&
-          navRef.current?.contains(focused) &&
-          focused?.matches(':focus-visible'))
-      )
-        return;
-      closePanel();
-    }, 150);
-  };
+  }, [panelRef, panelOpen, searchOpen, tickOffset, focus, size, height, turns]);
 
   const showPreview = (index: number) => () => {
     cancelClose();
     if (!search)
       setNavigation({ index, firstTick: wheelPreview ? firstTick : undefined });
-  };
-  const dismiss = () => {
-    closePanel();
-    triggerRef.current?.focus();
   };
   const jump = (index: number) => () => {
     const turn = turns[index];
@@ -687,22 +738,15 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     onJumpToBottom();
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isComposing(event)) return;
     if (event.key === 'Escape' && panelOpen) {
       event.stopPropagation();
       if (search?.query) clearSearch();
       else dismiss();
       return;
     }
-    if (event.target === searchInputRef.current) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        move(event.key === 'ArrowDown' ? 1 : -1)();
-      } else if (event.key === 'Enter' && visibleTurns.length) {
-        event.preventDefault();
-        jump(focus)();
-      }
-    } else if (event.key === 'Home' || event.key === 'End') {
+    if (event.target === searchInputRef.current) return;
+    if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
       if (event.key === 'Home') jump(0)();
       else jumpLatest();
@@ -774,6 +818,7 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
               total={turns.length}
               changeQuery={changeQuery}
               move={move}
+              select={jump(focus)}
               clearSearch={clearSearch}
               dismiss={dismiss}
             />
