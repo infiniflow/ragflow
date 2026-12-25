@@ -129,7 +129,7 @@ func (c *CLI) DeepDocLoadModel(commandCount int, cmd *Command) (ResponseIf, erro
 	}
 
 	target := map[string]interface{}{}
-	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	gpuNumber, ok := cmd.Params["gpu"].(int)
 	if ok {
 		target = map[string]interface{}{
 			"device_type": "gpu",
@@ -210,7 +210,7 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		"model_name": modelName,
 	}
 
-	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	gpuNumber, ok := cmd.Params["gpu"].(int)
 	if ok {
 		payload["device_type"] = "gpu"
 		payload["device_id"] = gpuNumber
@@ -257,7 +257,7 @@ func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, e
 		"model_name": modelName,
 	}
 
-	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	gpuNumber, ok := cmd.Params["gpu"].(int)
 	if ok {
 		payload["device_type"] = "gpu"
 		payload["device_id"] = gpuNumber
