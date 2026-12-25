@@ -14,29 +14,44 @@
  *  limitations under the License.
  */
 
+import { splitReasoningSegments } from '@/components/markdown-content/reasoning-segment';
 import { Button } from '@/components/ui/button';
 import { MessageType } from '@/constants/chat';
 import type { MessageVirtualizer } from '@/hooks/use-virtual-messages';
 import type { IMessage } from '@/interfaces/database/chat';
 import { cn } from '@/lib/utils';
-import { ArrowDownToLine, ArrowUpToLine, Search, X } from 'lucide-react';
+import { useEventListener, useMemoizedFn, useRafState, useSize } from 'ahooks';
+import escapeRegExp from 'lodash/escapeRegExp';
+import findLastIndex from 'lodash/findLastIndex';
+import once from 'lodash/once';
+import {
+  ArrowDownToLine,
+  ArrowUpToLine,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  X,
+} from 'lucide-react';
 import {
   type ChangeEvent,
+  type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
   memo,
   type RefObject,
-  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { TimelineList } from './chat-timeline-list';
 
 export interface TimelineTurn {
-  turnNumber: number;
+  index: number;
   messageIndex: number;
-  id: string;
+  getAnswer: () => string;
   /** Stable React key that survives optimistic-to-server ID handoff. */
   key: string;
   preview: string;
@@ -53,85 +68,43 @@ interface ChatTimelineRailProps {
   onJumpToBottom: () => void;
 }
 
+function replyAfter(messages: IMessage[], index: number) {
+  const reply = messages[index + 1];
+  return reply?.role === MessageType.Assistant ? reply : undefined;
+}
+
+function failed(reply?: IMessage) {
+  return (reply?.phase ?? reply?.status) === 'failed';
+}
+
 export function extractTimelineTurns(
   messages: IMessage[],
   isStreaming: boolean,
 ): TimelineTurn[] {
-  const userIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i]?.role === MessageType.User) {
-      userIndices.push(i);
-    }
-  }
-
-  return userIndices.map((messageIndex, idx) => {
-    const message = messages[messageIndex];
-    const nextMessage = messages[messageIndex + 1];
-    const normalized = (message.content ?? '').replace(/\s+/g, ' ').trim();
-    const fallbackFile = message.files?.[0]?.name ?? '';
-    const isLastTurn = idx === userIndices.length - 1;
-    const replyPhase =
-      nextMessage?.role === MessageType.Assistant
-        ? (nextMessage.phase ?? nextMessage.status)
-        : undefined;
-
-    return {
-      turnNumber: idx + 1,
+  const liveIndex = isStreaming
+    ? findLastIndex(messages, (message) => message?.role === MessageType.User)
+    : -1;
+  const turns: TimelineTurn[] = [];
+  messages.forEach((message, messageIndex) => {
+    if (message?.role !== MessageType.User) return;
+    const index = turns.length;
+    const reply = replyAfter(messages, messageIndex);
+    turns.push({
+      index,
       messageIndex,
-      id: message.id,
       key: message.clientKey ?? message.id,
-      preview: normalized || fallbackFile || `#${idx + 1}`,
-      isLive: isStreaming && isLastTurn,
-      hasError: replyPhase === 'failed',
-    };
+      preview:
+        message.content?.replace(/\s+/g, ' ').trim() ||
+        message.files?.[0]?.name ||
+        '#' + (index + 1),
+      isLive: messageIndex === liveIndex,
+      hasError: failed(reply),
+      getAnswer: once(() =>
+        messageIndex === liveIndex ? '' : answerText(reply),
+      ),
+    });
   });
-}
-
-function HighlightedPreview({ text, query }: { text: string; query: string }) {
-  if (!query) return <>{text}</>;
-  const lowerText = text.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  const matchIdx = lowerText.indexOf(lowerQuery);
-  if (matchIdx === -1) return <>{text}</>;
-
-  const before = text.slice(0, matchIdx);
-  const match = text.slice(matchIdx, matchIdx + query.length);
-  const after = text.slice(matchIdx + query.length);
-
-  return (
-    <>
-      {before}
-      <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
-        {match}
-      </mark>
-      {after}
-    </>
-  );
-}
-
-function HighlightedTurnNumber({
-  turnNumber,
-  query,
-}: {
-  turnNumber: number;
-  query: string;
-}) {
-  const label = String(turnNumber).padStart(2, '0');
-  if (!query) return <>{label}</>;
-
-  const normalizedQuery = query.startsWith('#') ? query.slice(1) : query;
-  const matchIdx = label.indexOf(normalizedQuery);
-  if (matchIdx === -1) return <>{label}</>;
-
-  return (
-    <>
-      {label.slice(0, matchIdx)}
-      <mark className="rounded bg-accent-primary/15 px-0.5 text-text-primary">
-        {label.slice(matchIdx, matchIdx + normalizedQuery.length)}
-      </mark>
-      {label.slice(matchIdx + normalizedQuery.length)}
-    </>
-  );
+  return turns;
 }
 
 function resolveActiveTurnIndex(
@@ -180,56 +153,34 @@ function resolveActiveTurnIndex(
 function areTimelineMessagesEqual(
   prevMessages: IMessage[],
   nextMessages: IMessage[],
+  isStreaming: boolean,
 ): boolean {
   if (prevMessages === nextMessages) return true;
-  let pi = 0;
-  let ni = 0;
-
-  while (true) {
-    while (
-      pi < prevMessages.length &&
-      prevMessages[pi]?.role !== MessageType.User
-    ) {
-      pi++;
-    }
-    while (
-      ni < nextMessages.length &&
-      nextMessages[ni]?.role !== MessageType.User
-    ) {
-      ni++;
-    }
-
-    const pDone = pi >= prevMessages.length;
-    const nDone = ni >= nextMessages.length;
-    if (pDone || nDone) {
-      return pDone && nDone;
-    }
-
-    if (pi !== ni) return false;
-    const pMsg = prevMessages[pi];
-    const nMsg = nextMessages[ni];
+  for (let i = 0; i < Math.max(prevMessages.length, nextMessages.length); i++) {
+    const prev = prevMessages[i],
+      next = nextMessages[i];
+    if (prev?.role !== MessageType.User && next?.role !== MessageType.User)
+      continue;
     if (
-      pMsg.id !== nMsg.id ||
-      pMsg.clientKey !== nMsg.clientKey ||
-      pMsg.content !== nMsg.content ||
-      pMsg.files?.[0]?.name !== nMsg.files?.[0]?.name
-    ) {
+      prev?.role !== next?.role ||
+      prev.id !== next.id ||
+      prev.clientKey !== next.clientKey ||
+      prev.content !== next.content ||
+      prev.files?.[0]?.name !== next.files?.[0]?.name
+    )
       return false;
-    }
-
-    const pNext = prevMessages[pi + 1];
-    const nNext = nextMessages[ni + 1];
-    const pFailed =
-      pNext?.role === MessageType.Assistant &&
-      (pNext.phase ?? pNext.status) === 'failed';
-    const nFailed =
-      nNext?.role === MessageType.Assistant &&
-      (nNext.phase ?? nNext.status) === 'failed';
-    if (pFailed !== nFailed) return false;
-
-    pi++;
-    ni++;
+    const before = replyAfter(prevMessages, i),
+      after = replyAfter(nextMessages, i);
+    if (failed(before) !== failed(after)) return false;
+    // Streaming text is not shown or searched until the reply settles.
+    if (isStreaming && i + 2 >= nextMessages.length) continue;
+    if (
+      before?.content !== after?.content ||
+      before?.turn_view_version !== after?.turn_view_version
+    )
+      return false;
   }
+  return true;
 }
 
 function areTimelinePropsEqual(
@@ -242,18 +193,341 @@ function areTimelinePropsEqual(
     prev.containerRef === next.containerRef &&
     prev.onJumpToMessage === next.onJumpToMessage &&
     prev.onJumpToBottom === next.onJumpToBottom &&
-    areTimelineMessagesEqual(prev.messages, next.messages)
+    areTimelineMessagesEqual(prev.messages, next.messages, next.isStreaming)
   );
 }
 
-/**
- * Right-edge question timeline rail aligned with Orca / Qoder Desktop:
- * - Collapsed by default into sleek minimal tick marks (one per user turn).
- * - Smoothly reveals an interactive floating outline card with instant search
- *   when hovering or focusing the tick rail.
- * - Skips re-renders on assistant streaming text flushes via custom memo
- *   comparison so 60ms chunk updates never recompute turns or re-render ticks.
- */
+const TickHeight = 18;
+
+function answerText(reply?: IMessage) {
+  if (!reply?.content) return '';
+  // Match MarkdownContent: structured replies already separate reasoning from the answer.
+  const text =
+    reply.turn_view_version === 1
+      ? reply.content
+      : splitReasoningSegments(reply.content)
+          .filter((segment) => segment.kind === 'markdown')
+          .map((segment) => segment.text)
+          .join(' ');
+  let fence = '';
+  return text
+    .split('\n')
+    .map((line) => {
+      const delimiter = line.match(/^ *(`{3,}|~{3,})/)?.[1];
+      if (fence) {
+        if (!line.trim().startsWith(fence)) return line;
+        fence = '';
+        return '';
+      }
+      if (delimiter) {
+        fence = delimiter;
+        return '';
+      }
+      return line
+        .replace(/^ *#{1,6} +/, '')
+        .replace(/^ *\|? *:?-+:? *(?:\| *:?-+:? *)+\|? *$/, '')
+        .replace(/^ *\|(.+)\| *$/, (_, row: string) => row.replaceAll('|', ' '))
+        .replace(
+          /`([^`]+)`|\[ID:\d+\]|!?\[([^\]]*)\]\([^)]*\)|(?<!\w)(\*\*|~~)(\S(?:.*?\S)?)\3(?!\w)/gi,
+          (_, code, label, _marker, emphasis) =>
+            code ?? label ?? emphasis ?? '',
+        );
+    })
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function useActiveTurn(
+  turns: TimelineTurn[],
+  virtualizer: MessageVirtualizer | undefined,
+  containerRef: ChatTimelineRailProps['containerRef'],
+) {
+  const [active, setActive] = useState(0);
+  const update = useMemoizedFn(() =>
+    setActive(resolveActiveTurnIndex(turns, virtualizer, containerRef.current)),
+  );
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || turns.length < 2) return;
+    let frame: number | undefined;
+    const schedule = () => {
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        update();
+      });
+    };
+    schedule();
+    container.addEventListener('scroll', schedule, { passive: true });
+    return () => {
+      container.removeEventListener('scroll', schedule);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [containerRef, turns.length, update]);
+  return { active: Math.min(active, turns.length - 1), setActive };
+}
+
+type Navigation =
+  | { index: number; firstTick?: number }
+  | { query: string; selected: number }
+  | null;
+
+function searchTurns(turns: TimelineTurn[], query: string) {
+  if (!query) return { matches: turns };
+  if (/^#\d+$/.test(query)) {
+    const exact = turns[Number(query.slice(1)) - 1];
+    return { matches: exact ? [exact] : [], numberMatch: query.slice(1) };
+  }
+  // Match directly against the source so Unicode case folding never shifts the highlight.
+  const pattern = new RegExp(escapeRegExp(query), 'iu');
+  const matches = turns.filter(
+    (turn) =>
+      pattern.test(turn.preview) ||
+      pattern.test(String(turn.index + 1).padStart(2, '0')) ||
+      pattern.test(turn.getAnswer()),
+  );
+  return { matches, pattern };
+}
+
+function TimelineSearchBar({
+  inputRef,
+  query,
+  count,
+  total,
+  changeQuery,
+  move,
+  clearSearch,
+  dismiss,
+}: {
+  query: string;
+  changeQuery: (event: ChangeEvent<HTMLInputElement>) => void;
+  move: (step: number) => () => void;
+  clearSearch: () => void;
+  inputRef: RefObject<HTMLInputElement>;
+  count: number;
+  total: number;
+  dismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-border-default px-3 py-2 text-text-secondary focus-within:border-accent-primary">
+      <Search className="size-4 shrink-0" />
+      <input
+        ref={inputRef}
+        type="text"
+        value={query}
+        onChange={changeQuery}
+        placeholder={t('chat.turn.timelineSearchPlaceholder')}
+        aria-label={t('chat.turn.timelineSearchPlaceholder')}
+        data-testid="chat-timeline-search"
+        className="h-7 min-w-0 flex-1 bg-transparent px-1 text-sm text-text-primary outline-none placeholder:text-text-secondary"
+      />
+      <span
+        className="text-xs tabular-nums"
+        aria-live="polite"
+        data-testid="chat-timeline-count"
+      >
+        {query.trim() ? `${count}/${total}` : total}
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={!count}
+        onClick={move(-1)}
+        aria-label={t('common.previous')}
+      >
+        <ChevronUp />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={!count}
+        onClick={move(1)}
+        aria-label={t('common.next')}
+      >
+        <ChevronDown />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        onClick={query ? clearSearch : dismiss}
+        data-testid={query ? 'chat-timeline-search-clear' : undefined}
+        aria-label={query ? t('common.clear') : t('common.close')}
+      >
+        <X />
+      </Button>
+    </div>
+  );
+}
+
+function TimelineBoundary({
+  top = false,
+  count,
+  onJump,
+}: {
+  top?: boolean;
+  count: number;
+  onJump: () => void;
+}) {
+  const { t } = useTranslation();
+  const label = top ? t('chat.turn.jumpToTop') : t('chat.turn.jumpToBottom');
+  const Icon = top ? ArrowUpToLine : ArrowDownToLine;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      className={cn(
+        'absolute text-xs tabular-nums',
+        top ? 'bottom-full' : 'top-full',
+        !count &&
+          'opacity-0 group-hover/rail:opacity-100 focus-visible:opacity-100',
+      )}
+      aria-label={label}
+      title={label}
+      onClick={onJump}
+    >
+      {count || <Icon />}
+    </Button>
+  );
+}
+
+function TimelineTicks({
+  turns,
+  firstTick,
+  endTick,
+  active,
+  focus,
+  preview,
+  wheelPreview,
+  jump,
+  scheduleClose,
+}: {
+  turns: TimelineTurn[];
+  firstTick: number;
+  endTick: number;
+  active: number;
+  focus: number;
+  preview: (index: number) => () => void;
+  wheelPreview: boolean;
+  jump: (index: number) => () => void;
+  scheduleClose: () => void;
+}) {
+  // Fractional positions affect only the ticks, never list selection or transcript scroll.
+  const [pointer, setPointer] = useRafState<number | null>(null);
+  const cursor =
+    pointer !== null && Math.round(pointer) === focus ? pointer : focus;
+  const followCursor = (event: MouseEvent<HTMLDivElement>) => {
+    const y = event.clientY - event.currentTarget.getBoundingClientRect().top;
+    setPointer(firstTick + y / TickHeight - 0.5);
+  };
+  const leave = () => {
+    setPointer(null);
+    scheduleClose();
+  };
+  return (
+    <div
+      data-testid="chat-timeline-ticks"
+      onMouseEnter={preview(active)}
+      onMouseMove={followCursor}
+      onMouseLeave={leave}
+      className="w-full"
+    >
+      {turns.slice(firstTick, endTick).map((turn, pos) => {
+        const index = firstTick + pos;
+        const distance = Math.abs(index - cursor);
+        const showTurn = preview(index);
+        const focusTick = (event: FocusEvent<HTMLButtonElement>) => {
+          if (event.currentTarget.matches(':focus-visible')) showTurn();
+        };
+        // At either end of the window a wheel step can move the preview without moving the tick.
+        const select = (event: MouseEvent<HTMLButtonElement>) =>
+          jump(wheelPreview && event.detail > 0 ? focus : index)();
+        return (
+          <Button
+            key={turn.key}
+            type="button"
+            variant="static"
+            size="auto"
+            className="relative flex w-full border-0 focus-visible:ring-1 focus-visible:ring-accent-primary"
+            style={{ height: TickHeight }}
+            onFocus={wheelPreview ? focusTick : showTurn}
+            onMouseEnter={showTurn}
+            onClick={select}
+            aria-current={active === index}
+            aria-label={`${turn.index + 1}. ${turn.preview}`}
+            data-testid={`chat-timeline-tick-${index}`}
+          >
+            {index === active && focus !== active && (
+              <span className="absolute left-0 size-1 rounded-full bg-accent-primary" />
+            )}
+            <span
+              className={cn(
+                'h-[3px] w-6 rounded-full bg-text-primary transition-[transform,opacity] duration-100 ease-chat-smooth motion-reduce:transition-none',
+                turn.hasError && 'bg-state-error',
+                turn.isLive && 'bg-accent-primary motion-safe:animate-pulse',
+              )}
+              style={{
+                transform: `scaleX(${Math.max(0.34, 1 - distance * 0.095)})`,
+                opacity: Math.max(0.22, 1 - distance * 0.115),
+              }}
+            />
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+function useTimelineView(
+  turns: TimelineTurn[],
+  navigation: Navigation,
+  active: number,
+  height: number,
+) {
+  const search = navigation && 'query' in navigation ? navigation : null;
+  const preview = navigation && 'index' in navigation ? navigation : null;
+  const query = search?.query.trim() ?? '';
+  const { matches, pattern, numberMatch } = useMemo(
+    () => searchTurns(turns, query),
+    [turns, query],
+  );
+  const selected = Math.min(search?.selected ?? 0, matches.length - 1);
+  const focus = search
+    ? (matches[selected]?.index ?? active)
+    : Math.min(preview?.index ?? active, turns.length - 1);
+  // Reserve the expanded row first; surrounding rows can be dropped on short screens.
+  const radius = Math.max(0, Math.min(3, Math.floor((height - 128) / 56)));
+  const visibleTurns = search
+    ? matches
+    : turns.slice(Math.max(0, focus - radius), focus + radius + 1);
+  // Leave room for the controls and keep the preview on the rail when it shrinks.
+  const capacity = Math.max(1, Math.floor((height - 112) / TickHeight));
+  const tickCount = Math.min(15, capacity, turns.length);
+  const center = search ? focus : active;
+  const start = preview?.firstTick ?? center - Math.floor(tickCount / 2);
+  const firstTick = Math.max(
+    0,
+    focus - tickCount + 1,
+    Math.min(start, focus, turns.length - tickCount),
+  );
+  return {
+    search: search
+      ? { query: search.query, pattern, numberMatch, selected }
+      : undefined,
+    focus,
+    visibleTurns,
+    firstTick,
+    tickCount,
+    endTick: firstTick + tickCount,
+    wheelPreview: preview?.firstTick !== undefined,
+  };
+}
+
 export const ChatTimelineRail = memo(function ChatTimelineRail({
   messages,
   virtualizer,
@@ -267,59 +541,49 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     () => extractTimelineTurns(messages, isStreaming),
     [messages, isStreaming],
   );
-  const [activeTurnIdx, setActiveTurnIdx] = useState(0);
-  const [hoverOpen, setHoverOpen] = useState(false);
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const hasTimeline = turns.length >= 2;
+  const { active, setActive } = useActiveTurn(turns, virtualizer, containerRef);
+  const [navigation, setNavigation] = useState<Navigation>(null);
+  const panelOpen = !!navigation;
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  const panelOpen = hoverOpen || searchFocused;
-  const trimmedQuery = searchQuery.trim();
-
-  const filteredTurns = useMemo(() => {
-    if (!trimmedQuery) {
-      return turns.map((turn, originalIdx) => ({ turn, originalIdx }));
-    }
-    const lower = trimmedQuery.toLowerCase();
-    return turns
-      .map((turn, originalIdx) => ({ turn, originalIdx }))
-      .filter(({ turn }) => {
-        const numLabel = String(turn.turnNumber).padStart(2, '0');
-        return (
-          turn.preview.toLowerCase().includes(lower) ||
-          numLabel.includes(lower) ||
-          `#${turn.turnNumber}`.includes(lower)
-        );
-      });
-  }, [trimmedQuery, turns]);
-
-  const openPanel = useCallback(() => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    setHoverOpen(true);
-  }, []);
-
-  const scheduleClosePanel = useCallback(() => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      if (
-        typeof document !== 'undefined' &&
-        document.activeElement &&
-        navRef.current?.contains(document.activeElement)
-      ) {
-        return;
-      }
-      setHoverOpen(false);
-    }, 140);
-  }, []);
+  const size = useSize(() => navRef.current ?? containerRef.current);
+  const height = size?.height || 600;
+  const {
+    search,
+    focus,
+    visibleTurns,
+    firstTick,
+    endTick,
+    tickCount,
+    wheelPreview,
+  } = useTimelineView(turns, navigation, active, height);
+  const searchOpen = !!search;
+  useLayoutEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+  const openSearch = () => setNavigation({ query: '', selected: active });
+  const clearSearch = () => {
+    openSearch();
+    searchInputRef.current?.focus();
+  };
+  const changeQuery = (event: ChangeEvent<HTMLInputElement>) => {
+    const value = event.target.value;
+    setNavigation({ query: value, selected: value.trim() ? 0 : active });
+  };
+  const move = (step: number) => () => {
+    if (!search || !visibleTurns.length) return;
+    searchInputRef.current?.focus();
+    setNavigation({
+      query: search.query,
+      selected:
+        (search.selected + step + visibleTurns.length) % visibleTurns.length,
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -329,352 +593,201 @@ export const ChatTimelineRail = memo(function ChatTimelineRail({
     };
   }, []);
 
-  const turnsRef = useRef(turns);
-  const virtualizerRef = useRef(virtualizer);
-  const hasTimeline = turns.length >= 2;
-
-  useEffect(() => {
-    turnsRef.current = turns;
-    virtualizerRef.current = virtualizer;
-  }, [turns, virtualizer]);
-
-  useEffect(() => {
-    if (!hasTimeline) return;
-    const container = containerRef.current;
-    if (!container) return;
-
-    let rafId: number | null = null;
-    const updateActive = () => {
-      rafId = null;
-      setActiveTurnIdx(
-        resolveActiveTurnIndex(
-          turnsRef.current,
-          virtualizerRef.current,
-          container,
+  const wheelDelta = useRef(0);
+  useEventListener(
+    'wheel',
+    (event: WheelEvent) => {
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      )
+        return;
+      event.preventDefault();
+      const step = Math.sign(event.deltaY);
+      if (Math.sign(wheelDelta.current) !== step) wheelDelta.current = 0;
+      wheelDelta.current += event.deltaY;
+      if (event.deltaMode === 0 && Math.abs(wheelDelta.current) < 36) return;
+      wheelDelta.current = 0;
+      // Keep the preview aligned with the pointer while shifting the history window.
+      const next = Math.max(0, Math.min(turns.length - 1, focus + step));
+      if (next === focus) return;
+      setNavigation({
+        index: next,
+        firstTick: Math.max(
+          0,
+          Math.min(turns.length - tickCount, firstTick + step),
         ),
-      );
-    };
-
-    const handleScroll = () => {
-      if (rafId === null) {
-        rafId = requestAnimationFrame(updateActive);
-      }
-    };
-
-    rafId = requestAnimationFrame(updateActive);
-    container.addEventListener('scroll', handleScroll, { passive: true });
-    return () => {
-      container.removeEventListener('scroll', handleScroll);
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-      }
-    };
-  }, [hasTimeline, containerRef]);
-
-  useEffect(() => {
-    if (!hasTimeline) return;
-    const container = containerRef.current;
-    if (!container) return;
-    const rafId = requestAnimationFrame(() => {
-      setActiveTurnIdx(
-        resolveActiveTurnIndex(
-          turnsRef.current,
-          virtualizerRef.current,
-          container,
-        ),
-      );
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [hasTimeline, turns.length, containerRef]);
-
-  useEffect(() => {
-    if (
-      panelOpen &&
-      !trimmedQuery &&
-      typeof activeItemRef.current?.scrollIntoView === 'function'
-    ) {
-      activeItemRef.current.scrollIntoView({ block: 'nearest' });
-    }
-  }, [panelOpen, activeTurnIdx, trimmedQuery]);
-
-  const handleSelectTurn = useCallback(
-    (turn: TimelineTurn, turnIdx: number) => () => {
-      setActiveTurnIdx(turnIdx);
-      onJumpToMessage(turn.messageIndex, turn.key);
+      });
     },
-    [onJumpToMessage],
+    { target: navRef, passive: false, enable: panelOpen && !searchOpen },
   );
+  const tickOffset = (focus - firstTick - (tickCount - 1) / 2) * TickHeight;
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const item = activeItemRef.current;
+    if (!panel || !item || !panelOpen || searchOpen) return;
+    // Align the expanded question with its tick, even for multi-line answers.
+    const top =
+      height / 2 + tickOffset - item.offsetTop - item.offsetHeight / 2;
+    panel.style.top =
+      Math.max(0, Math.min(top, height - panel.offsetHeight)) + 'px';
+  }, [panelOpen, searchOpen, tickOffset, focus, size, height, turns]);
 
-  const handleJumpTop = useCallback(() => {
-    const first = turns[0];
-    if (!first) return;
-    setActiveTurnIdx(0);
-    onJumpToMessage(first.messageIndex, first.key);
-  }, [onJumpToMessage, turns]);
-
-  const handleJumpLatest = useCallback(() => {
-    setActiveTurnIdx(Math.max(0, turns.length - 1));
-    onJumpToBottom();
-  }, [onJumpToBottom, turns.length]);
-
-  const handleSearchChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      setSearchQuery(event.target.value);
-    },
-    [],
-  );
-
-  const handleClearSearch = useCallback(() => {
-    setSearchQuery('');
-    searchInputRef.current?.focus();
-  }, []);
-
-  const handleSearchFocus = useCallback(() => {
+  const cancelClose = () => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
-    setSearchFocused(true);
-  }, []);
+  };
 
-  const handleSearchBlur = useCallback(() => {
-    setSearchFocused(false);
-  }, []);
+  const closePanel = () => {
+    cancelClose();
+    wheelDelta.current = 0;
+    setNavigation(null);
+  };
 
-  const handleSearchKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimerRef.current = window.setTimeout(() => {
+      const focused = document.activeElement;
+      if (
+        panelRef.current?.contains(focused) ||
+        (focused !== triggerRef.current &&
+          navRef.current?.contains(focused) &&
+          focused?.matches(':focus-visible'))
+      )
         return;
-      }
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        if (searchQuery) {
-          setSearchQuery('');
-        } else {
-          setSearchFocused(false);
-          setHoverOpen(false);
-          searchInputRef.current?.blur();
-        }
-        return;
-      }
-      if (event.key === 'Enter' && filteredTurns.length > 0) {
+      closePanel();
+    }, 150);
+  };
+
+  const showPreview = (index: number) => () => {
+    cancelClose();
+    if (!search)
+      setNavigation({ index, firstTick: wheelPreview ? firstTick : undefined });
+  };
+  const dismiss = () => {
+    closePanel();
+    triggerRef.current?.focus();
+  };
+  const jump = (index: number) => () => {
+    const turn = turns[index];
+    if (!turn) return;
+    if (panelRef.current?.contains(document.activeElement))
+      triggerRef.current?.focus();
+    closePanel();
+    setActive(index);
+    onJumpToMessage(turn.messageIndex, turn.key);
+  };
+  const jumpLatest = () => {
+    closePanel();
+    setActive(turns.length - 1);
+    onJumpToBottom();
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && panelOpen) {
+      event.stopPropagation();
+      if (search?.query) clearSearch();
+      else dismiss();
+      return;
+    }
+    if (event.target === searchInputRef.current) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        const first = filteredTurns[0];
-        setActiveTurnIdx(first.originalIdx);
-        onJumpToMessage(first.turn.messageIndex, first.turn.key);
+        move(event.key === 'ArrowDown' ? 1 : -1)();
+      } else if (event.key === 'Enter' && visibleTurns.length) {
+        event.preventDefault();
+        jump(focus)();
       }
-    },
-    [filteredTurns, onJumpToMessage, searchQuery],
-  );
-
-  if (turns.length < 2) {
-    return null;
-  }
-
-  const countLabel = trimmedQuery
-    ? `${filteredTurns.length}/${turns.length}`
-    : String(turns.length);
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      if (event.key === 'Home') jump(0)();
+      else jumpLatest();
+    }
+  };
+  if (!hasTimeline) return null;
 
   return (
     <nav
       ref={navRef}
       aria-label={t('chat.turn.timeline')}
       data-testid="chat-timeline-rail"
-      className="pointer-events-none absolute top-1/2 right-3 z-20 hidden -translate-y-1/2 items-center xl:flex"
+      onKeyDown={handleKeyDown}
+      onFocus={cancelClose}
+      onBlur={scheduleClose}
+      className="pointer-events-none absolute inset-0 z-20 hidden items-center justify-end pr-2 xl:flex"
     >
-      {/* Minimal right-edge tick rail — rendered before the popover in DOM
-          order so focusing a tick opens the panel and pressing Tab flows
-          naturally into the panel's search and turn controls. */}
-      <div
-        data-testid="chat-timeline-ticks"
-        onMouseEnter={openPanel}
-        onMouseLeave={scheduleClosePanel}
-        onFocus={openPanel}
-        onBlur={scheduleClosePanel}
-        className="pointer-events-auto flex max-h-[60vh] flex-col items-end gap-1.5 overflow-y-auto rounded-full py-2 pl-2 pr-0.5 scrollbar-none"
-      >
-        {turns.map((turn, idx) => {
-          const isActive = idx === activeTurnIdx;
-          return (
-            <button
-              key={turn.key}
-              type="button"
-              onClick={handleSelectTurn(turn, idx)}
-              aria-label={`${turn.turnNumber}. ${turn.preview}`}
-              title={turn.preview}
-              data-testid={`chat-timeline-tick-${idx}`}
-              className="group/tick flex h-2.5 items-center justify-end py-1"
-            >
-              <span
-                className={cn(
-                  'block h-[3px] rounded-full transition-all duration-200 ease-chat-smooth motion-reduce:transition-none',
-                  isActive
-                    ? 'w-5 bg-accent-primary'
-                    : turn.hasError
-                      ? 'w-2.5 bg-state-error/70 group-hover/tick:w-4 group-hover/tick:bg-state-error'
-                      : 'w-2.5 bg-border-button group-hover/tick:w-4 group-hover/tick:bg-text-secondary',
-                  turn.isLive && 'bg-accent-primary motion-safe:animate-pulse',
-                )}
-              />
-            </button>
-          );
-        })}
+      <div className="group/rail pointer-events-auto relative flex w-8 flex-col items-center">
+        <Button
+          ref={triggerRef}
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="absolute bottom-full mb-6 rounded-full"
+          data-testid="chat-timeline-open-search"
+          aria-label={t('chat.turn.timelineSearchPlaceholder')}
+          aria-expanded={searchOpen}
+          onClick={search ? dismiss : openSearch}
+        >
+          <Search />
+        </Button>
+        <TimelineBoundary top count={firstTick} onJump={jump(0)} />
+        <TimelineTicks
+          turns={turns}
+          firstTick={firstTick}
+          endTick={endTick}
+          active={active}
+          focus={focus}
+          preview={showPreview}
+          wheelPreview={wheelPreview}
+          jump={jump}
+          scheduleClose={scheduleClose}
+        />
+        <TimelineBoundary count={turns.length - endTick} onJump={jumpLatest} />
       </div>
 
-      {/* Floating expanded outline popover — positioned outside the tick rail's
-          flow box and strictly non-interactive until the tick rail opens it, so
-          hovering over chat content to the left of the ticks never triggers it. */}
       <div
+        ref={panelRef}
         data-testid="chat-timeline-panel"
         aria-hidden={!panelOpen}
-        onMouseEnter={panelOpen ? openPanel : undefined}
-        onMouseLeave={panelOpen ? scheduleClosePanel : undefined}
-        onFocus={openPanel}
-        onBlur={scheduleClosePanel}
+        onMouseEnter={panelOpen ? cancelClose : undefined}
+        onMouseLeave={searchOpen ? undefined : scheduleClose}
         className={cn(
-          'absolute top-1/2 right-full -translate-y-1/2 pr-2 transition-all duration-200 ease-chat-smooth motion-reduce:transition-none',
+          'absolute right-10 flex max-h-full w-[min(28rem,calc(100%-3rem))] flex-col pr-2 transition-[opacity,transform,top] duration-150 ease-chat-smooth motion-reduce:transition-none',
           panelOpen
-            ? 'pointer-events-auto translate-x-0 scale-100 opacity-100'
-            : 'pointer-events-none translate-x-2 scale-95 opacity-0',
+            ? 'pointer-events-auto translate-x-0 opacity-100'
+            : 'pointer-events-none translate-x-1.5 opacity-0',
         )}
+        style={
+          searchOpen ? { top: 'max(0px, 50% - 32.5vh - 1.5rem)' } : undefined
+        }
       >
-        <div className="w-64 origin-right rounded-2xl border border-border-default bg-bg-base p-2 shadow-xl backdrop-blur-md">
-          <div className="mb-1.5 flex items-center justify-between px-2 pt-0.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-text-secondary">
-              <span>{t('chat.turn.timeline')}</span>
-              <span
-                data-testid="chat-timeline-count"
-                className="rounded-full bg-bg-component px-1.5 py-0.5 text-[10px] tabular-nums text-text-disabled"
-              >
-                {countLabel}
-              </span>
-            </div>
-            <div className="flex items-center gap-0.5">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                tabIndex={panelOpen ? 0 : -1}
-                aria-label={t('chat.turn.jumpToTop')}
-                title={t('chat.turn.jumpToTop')}
-                onClick={handleJumpTop}
-                className="size-6 text-text-secondary hover:text-text-primary"
-              >
-                <ArrowUpToLine className="size-3.5" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                tabIndex={panelOpen ? 0 : -1}
-                aria-label={t('chat.turn.jumpToBottom')}
-                title={t('chat.turn.jumpToBottom')}
-                onClick={handleJumpLatest}
-                className="size-6 text-text-secondary hover:text-text-primary"
-              >
-                <ArrowDownToLine className="size-3.5" />
-              </Button>
-            </div>
-          </div>
-
-          <div className="relative mb-1.5 px-1">
-            <Search
-              size={12}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-text-disabled"
-              aria-hidden="true"
+        <div className="flex min-h-0 flex-col overflow-hidden rounded-4xl bg-bg-base shadow-xl ring-1 ring-text-primary/5">
+          {search && (
+            <TimelineSearchBar
+              inputRef={searchInputRef}
+              query={search.query}
+              count={visibleTurns.length}
+              total={turns.length}
+              changeQuery={changeQuery}
+              move={move}
+              clearSearch={clearSearch}
+              dismiss={dismiss}
             />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              tabIndex={panelOpen ? 0 : -1}
-              onChange={handleSearchChange}
-              onFocus={handleSearchFocus}
-              onBlur={handleSearchBlur}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={t('chat.turn.timelineSearchPlaceholder')}
-              aria-label={t('chat.turn.timelineSearchPlaceholder')}
-              data-testid="chat-timeline-search"
-              className="h-7 w-full rounded-lg border border-border-default bg-bg-input pl-7 pr-6 text-xs text-text-primary placeholder:text-text-disabled focus:border-accent-primary focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                tabIndex={panelOpen ? 0 : -1}
-                onClick={handleClearSearch}
-                aria-label={t('common.clear', { defaultValue: 'Clear' })}
-                data-testid="chat-timeline-search-clear"
-                className="absolute top-1/2 right-2.5 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-text-disabled transition-colors hover:bg-bg-component hover:text-text-primary"
-              >
-                <X className="size-3" />
-              </button>
-            )}
-          </div>
-
-          {filteredTurns.length === 0 ? (
-            <p
-              data-testid="chat-timeline-empty"
-              className="px-2 py-4 text-center text-xs text-text-disabled"
-            >
-              {t('chat.turn.timelineNoMatch')}
-            </p>
-          ) : (
-            <ul className="max-h-[48vh] space-y-0.5 overflow-y-auto pr-0.5 scrollbar-auto">
-              {filteredTurns.map(({ turn, originalIdx }) => {
-                const isActive = originalIdx === activeTurnIdx;
-                return (
-                  <li key={turn.key}>
-                    <button
-                      ref={isActive ? activeItemRef : undefined}
-                      type="button"
-                      tabIndex={panelOpen ? 0 : -1}
-                      title={turn.preview}
-                      onClick={handleSelectTurn(turn, originalIdx)}
-                      data-testid={`chat-timeline-item-${originalIdx}`}
-                      className={cn(
-                        'group/tl relative flex w-full items-start gap-2 rounded-xl px-2 py-1.5 text-left text-xs transition-colors duration-150',
-                        isActive
-                          ? 'bg-accent-primary-5 text-text-primary'
-                          : 'text-text-secondary hover:bg-bg-component hover:text-text-primary',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'mt-0.5 w-5 shrink-0 font-mono text-[10px] tabular-nums',
-                          isActive
-                            ? 'font-semibold text-accent-primary'
-                            : 'text-text-disabled',
-                        )}
-                      >
-                        <HighlightedTurnNumber
-                          turnNumber={turn.turnNumber}
-                          query={trimmedQuery}
-                        />
-                      </span>
-                      <span className="line-clamp-2 min-w-0 flex-1 break-words leading-snug">
-                        <HighlightedPreview
-                          text={turn.preview}
-                          query={trimmedQuery}
-                        />
-                      </span>
-                      {turn.isLive && (
-                        <span
-                          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent-primary motion-safe:animate-pulse"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {!turn.isLive && turn.hasError && (
-                        <span
-                          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-state-error"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
           )}
+          <TimelineList
+            turns={visibleTurns}
+            total={turns.length}
+            active={active}
+            focus={focus}
+            panelOpen={panelOpen}
+            search={search}
+            activeItemRef={activeItemRef}
+            jump={jump}
+          />
         </div>
       </div>
     </nav>

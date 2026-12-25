@@ -63,27 +63,27 @@ describe('ChatTimelineRail', () => {
     const turns = extractTimelineTurns(transcript, true);
     expect(turns).toEqual([
       {
-        turnNumber: 1,
+        index: 0,
         messageIndex: 1,
-        id: 'q1',
+        getAnswer: expect.any(Function),
         key: 'q1',
         preview: 'First question about LB1',
         isLive: false,
         hasError: false,
       },
       {
-        turnNumber: 2,
+        index: 1,
         messageIndex: 3,
-        id: 'q2',
+        getAnswer: expect.any(Function),
         key: 'q2',
         preview: 'Second question about LB99',
         isLive: false,
         hasError: true,
       },
       {
-        turnNumber: 3,
+        index: 2,
         messageIndex: 5,
-        id: 'q3',
+        getAnswer: expect.any(Function),
         key: 'client-q3',
         preview: 'Third live question',
         isLive: true,
@@ -106,6 +106,7 @@ describe('ChatTimelineRail', () => {
       />,
     );
 
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-1'));
     fireEvent.click(screen.getByTestId('chat-timeline-item-1'));
     expect(onJumpToMessage).toHaveBeenCalledWith(3, 'q2');
 
@@ -158,6 +159,7 @@ describe('ChatTimelineRail', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
     const searchInput = screen.getByTestId('chat-timeline-search');
     fireEvent.focus(searchInput);
     fireEvent.change(searchInput, { target: { value: 'lb99' } });
@@ -176,8 +178,10 @@ describe('ChatTimelineRail', () => {
     fireEvent.keyDown(searchInput, { key: 'Enter' });
     expect(onJumpToMessage).toHaveBeenCalledWith(3, 'q2');
 
-    // Non-matching query displays empty state.
-    fireEvent.change(searchInput, { target: { value: 'does-not-exist' } });
+    expect(screen.queryByTestId('chat-timeline-search')).toBeNull();
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    const reopened = screen.getByTestId('chat-timeline-search');
+    fireEvent.change(reopened, { target: { value: 'does-not-exist' } });
     expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('0/3');
     expect(screen.getByTestId('chat-timeline-empty')).toBeInTheDocument();
 
@@ -198,6 +202,7 @@ describe('ChatTimelineRail', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
     const searchInput = screen.getByTestId('chat-timeline-search');
     fireEvent.focus(searchInput);
     fireEvent.change(searchInput, { target: { value: query } });
@@ -266,9 +271,8 @@ describe('ChatTimelineRail', () => {
 
       const panel = screen.getByTestId('chat-timeline-panel');
       const tick = screen.getByTestId('chat-timeline-tick-0');
-      const item = screen.getByTestId('chat-timeline-item-0');
-
       fireEvent.focus(tick);
+      const item = screen.getByTestId('chat-timeline-item-0');
       expect(panel).toHaveAttribute('aria-hidden', 'false');
 
       // Moving keyboard focus from tick into panel button must cancel close timer.
@@ -296,6 +300,7 @@ describe('ChatTimelineRail', () => {
       );
 
       const panel = screen.getByTestId('chat-timeline-panel');
+      fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-0'));
       const item = screen.getByTestId('chat-timeline-item-0');
 
       act(() => {
@@ -330,5 +335,404 @@ describe('ChatTimelineRail', () => {
     expect(
       ticks.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+  it('previews nearby answers independently of the reading position and skips reasoning', () => {
+    const messages = makeTranscript();
+    messages[6].content =
+      '<think>private</think><retrieving>tools</retrieving>Final answer';
+    const onJumpToMessage = jest.fn();
+    render(
+      <ChatTimelineRail
+        messages={messages}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={onJumpToMessage}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-2'));
+    expect(screen.getByTestId('chat-timeline-tick-0')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    expect(screen.getByTestId('chat-timeline-item-2')).toHaveTextContent(
+      'Final answer',
+    );
+    expect(screen.getByTestId('chat-timeline-panel')).not.toHaveTextContent(
+      /private|tools|Answer 1/,
+    );
+    expect(screen.queryByRole('textbox')).toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-0'));
+    expect(screen.getByTestId('chat-timeline-item-0')).toHaveTextContent(
+      'Answer 1',
+    );
+    expect(onJumpToMessage).not.toHaveBeenCalled();
+  });
+
+  it('wraps search selection without moving the transcript until Enter', () => {
+    const onJumpToMessage = jest.fn();
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={onJumpToMessage}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: 'LB' } });
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    expect(onJumpToMessage).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onJumpToMessage).toHaveBeenCalledWith(3, 'q2');
+  });
+
+  it('limits ticks and preview rows but keeps all turns searchable', () => {
+    const messages = Array.from({ length: 100 }, (_, i) => ({
+      role: MessageType.User,
+      id: String(i),
+      content: 'Question ' + i,
+    }));
+    render(
+      <ChatTimelineRail
+        messages={messages}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    expect(screen.getAllByTestId(/^chat-timeline-tick-/)).toHaveLength(15);
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-7'));
+    expect(screen.getAllByTestId(/^chat-timeline-item-/)).toHaveLength(7);
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: '#100' },
+    });
+    expect(screen.getByTestId('chat-timeline-item-99')).toBeInTheDocument();
+  });
+
+  it('shows the final answer only after streaming ends and refreshes corrected answers', () => {
+    const props = {
+      containerRef: { current: null },
+      onJumpToMessage: jest.fn(),
+      onJumpToBottom: jest.fn(),
+    };
+    const messages = makeTranscript();
+    messages[6].content = 'Partial';
+    const { rerender } = render(
+      <ChatTimelineRail {...props} messages={messages} isStreaming />,
+    );
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-2'));
+    const item = screen.getByTestId('chat-timeline-item-2');
+    expect(item).not.toHaveTextContent('Partial');
+    const update = (content: string) =>
+      messages.map((message, index) =>
+        index === 6 ? { ...message, content } : message,
+      );
+    rerender(
+      <ChatTimelineRail
+        {...props}
+        messages={update('Final')}
+        isStreaming={false}
+      />,
+    );
+    expect(item).toHaveTextContent('Final');
+    rerender(
+      <ChatTimelineRail
+        {...props}
+        messages={update('Corrected')}
+        isStreaming={false}
+      />,
+    );
+    expect(item).toHaveTextContent('Corrected');
+  });
+
+  it('clears search and returns focus to its trigger on consecutive Escape presses', () => {
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    const trigger = screen.getByTestId('chat-timeline-open-search');
+    fireEvent.click(trigger);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'LB' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  function renderTimeline(messages = makeTranscript()) {
+    const onJumpToMessage = jest.fn();
+    render(
+      <ChatTimelineRail
+        messages={messages}
+        containerRef={{ current: null }}
+        isStreaming={false}
+        onJumpToMessage={onJumpToMessage}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    return onJumpToMessage;
+  }
+
+  it('matches #2 exactly and keeps the full search list bounded', () => {
+    const height = jest
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockReturnValue(32);
+    try {
+      const messages = Array.from({ length: 160 }, (_, i) => ({
+        role: MessageType.User,
+        id: String(i),
+        content: 'Question ' + i,
+      }));
+      const jump = renderTimeline(messages);
+      fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+      const input = screen.getByRole('textbox');
+      expect(screen.getAllByTestId(/^chat-timeline-item-/).length).toBeLessThan(
+        50,
+      );
+      fireEvent.change(input, { target: { value: '#2' } });
+      expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent(
+        '1/160',
+      );
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(jump).toHaveBeenCalledWith(1, '1');
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('finds distant answer matches, hides reasoning and highlights the matching snippet', () => {
+    const messages = makeTranscript();
+    messages[2].content =
+      '<think>hiddenword</think><retrieving>hiddenword</retrieving>' +
+      '说明'.repeat(200) +
+      '**AG-735** [ID:0]';
+    messages[4].content = '另一个 AG-735';
+    const jump = renderTimeline(messages);
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'hiddenword' } });
+    expect(screen.getByTestId('chat-timeline-empty')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: 'ag-735' } });
+    expect(screen.getByTestId('chat-timeline-count')).toHaveTextContent('2/3');
+    for (const index of [0, 1])
+      expect(
+        screen.getByTestId('chat-timeline-item-' + index).querySelector('mark'),
+      ).toHaveTextContent('AG-735');
+    expect(screen.getByTestId('chat-timeline-item-0')).not.toHaveTextContent(
+      /\*\*|ID:0|hiddenword/,
+    );
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(jump).toHaveBeenCalledWith(3, 'q2');
+  });
+
+  it('converts Markdown to readable text without losing table data or identifiers', () => {
+    const messages = makeTranscript();
+    messages[2].content =
+      '## **型号**\n| 材料 | 数量 |\n| --- | ---: |\n| [电缆](https://example.com) | 1.2 |\n![图](file.png) [ID:33]\n```go\nline_id_1\n```';
+    renderTimeline(messages);
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-0'));
+    const row = screen.getByTestId('chat-timeline-item-0');
+    expect(row).toHaveTextContent(/型号.*材料.*数量.*电缆.*1\.2.*line_id_1/);
+    expect(row).not.toHaveTextContent(
+      /##|\*\*|---|\||file.png|https:|ID:33|```/,
+    );
+  });
+
+  it('browses beyond the tick window by wheel and leaves the transcript untouched until selection', () => {
+    const messages = Array.from({ length: 60 }, (_, i) => ({
+      role: MessageType.User,
+      id: String(i),
+      content: 'Question ' + i,
+    }));
+    const jump = renderTimeline(messages);
+    const ticks = screen.getByTestId('chat-timeline-ticks');
+    fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-14'));
+    expect(fireEvent.wheel(ticks, { deltaY: 100 })).toBe(false);
+    const panel = screen.getByTestId('chat-timeline-panel');
+    expect(panel).toHaveTextContent('16/60');
+    fireEvent.wheel(panel, { deltaY: 100 });
+    expect(panel).toHaveTextContent('17/60');
+    fireEvent.wheel(panel, { deltaY: -100 });
+    expect(panel).toHaveTextContent('16/60');
+    expect(screen.getByTestId('chat-timeline-tick-15')).toBeInTheDocument();
+    expect(jump).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('chat-timeline-item-15'));
+    expect(jump).toHaveBeenCalledWith(15, '15');
+  });
+
+  it('accumulates trackpad movement, preserves zoom and resets the window on leave', () => {
+    jest.useFakeTimers();
+    try {
+      const messages = Array.from({ length: 60 }, (_, i) => ({
+        role: MessageType.User,
+        id: String(i),
+        content: 'Question ' + i,
+      }));
+      renderTimeline(messages);
+      const ticks = screen.getByTestId('chat-timeline-ticks');
+      fireEvent.mouseEnter(screen.getByTestId('chat-timeline-tick-14'));
+      expect(fireEvent.wheel(ticks, { deltaY: 120, ctrlKey: true })).toBe(true);
+      fireEvent.wheel(ticks, { deltaY: 20 });
+      expect(screen.getByTestId('chat-timeline-panel')).toHaveTextContent(
+        '15/60',
+      );
+      fireEvent.wheel(ticks, { deltaY: 20 });
+      expect(screen.getByTestId('chat-timeline-panel')).toHaveTextContent(
+        '16/60',
+      );
+      fireEvent.mouseLeave(ticks);
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(screen.getByTestId('chat-timeline-panel')).toHaveAttribute(
+        'aria-hidden',
+        'true',
+      );
+      expect(screen.getByTestId('chat-timeline-tick-0')).toHaveAttribute(
+        'aria-current',
+        'true',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+  it.each([
+    [9, 3, 100, 4],
+    [81, 3, -100, 2],
+  ])(
+    'commits the wheel preview under a stationary pointer with %i turns',
+    (count, idx, deltaY, target) => {
+      const messages = Array.from({ length: count }, (_, i) => ({
+        id: String(i),
+        role: MessageType.User,
+        content: 'Question ' + i,
+      }));
+      const jump = renderTimeline(messages);
+      const tick = screen.getByTestId('chat-timeline-tick-' + idx);
+      fireEvent.mouseEnter(tick);
+      fireEvent.wheel(tick, { deltaY });
+      expect(screen.getByTestId('chat-timeline-panel')).toHaveTextContent(
+        target + 1 + '/' + count,
+      );
+      fireEvent.mouseDown(tick);
+      fireEvent.click(tick, { detail: 1 });
+      expect(jump).toHaveBeenCalledWith(target, String(target));
+    },
+  );
+
+  it('closes a fresh hover preview after Escape restores keyboard focus to search', () => {
+    jest.useFakeTimers();
+    try {
+      renderTimeline();
+      const trigger = screen.getByTestId('chat-timeline-open-search');
+      fireEvent.click(trigger);
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
+      expect(trigger).toHaveFocus();
+      const tick = screen.getByTestId('chat-timeline-tick-1');
+      fireEvent.mouseEnter(tick);
+      fireEvent.mouseLeave(tick);
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(screen.getByTestId('chat-timeline-panel')).toHaveAttribute(
+        'aria-hidden',
+        'true',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('preserves literal operators and highlights source offsets after Unicode case folding', () => {
+    const messages = makeTranscript();
+    messages[2].content = 'İPhone x**2 + y**2 and `~~value~~`';
+    renderTimeline(messages);
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    const input = screen.getByRole('textbox');
+    for (const term of ['Phone', 'x**2', 'y**2', '~~value~~']) {
+      fireEvent.change(input, { target: { value: term } });
+      expect(
+        screen.getByTestId('chat-timeline-item-0').querySelector('mark')
+          ?.textContent,
+      ).toBe(term);
+    }
+    fireEvent.change(input, { target: { value: 'x2' } });
+    expect(screen.getByTestId('chat-timeline-empty')).toBeInTheDocument();
+  });
+
+  it('tracks structured reply semantics even when only turn_view_version changes', () => {
+    const messages = makeTranscript();
+    messages[2].content = '<think>literal</think>';
+    const props = {
+      containerRef: { current: null },
+      isStreaming: false,
+      onJumpToMessage: jest.fn(),
+      onJumpToBottom: jest.fn(),
+    };
+    const { rerender } = render(
+      <ChatTimelineRail {...props} messages={messages} />,
+    );
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    fireEvent.change(screen.getByRole('textbox'), {
+      target: { value: 'literal' },
+    });
+    expect(screen.getByTestId('chat-timeline-empty')).toBeInTheDocument();
+    rerender(
+      <ChatTimelineRail
+        {...props}
+        messages={messages.map((m, i) =>
+          i === 2 ? { ...m, turn_view_version: 1 } : m,
+        )}
+      />,
+    );
+    expect(screen.getByTestId('chat-timeline-item-0')).toHaveTextContent(
+      '<think>literal</think>',
+    );
+  });
+
+  it('announces keyboard selection independently of the current reading position', () => {
+    renderTimeline();
+    fireEvent.click(screen.getByTestId('chat-timeline-open-search'));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowDown' });
+    expect(screen.getByRole('status')).toHaveTextContent('Second question');
+    expect(screen.getByTestId('chat-timeline-item-0')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+  });
+
+  it('keeps only the expanded question when the transcript is very short', () => {
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'clientHeight', { value: 136 });
+    render(
+      <ChatTimelineRail
+        messages={makeTranscript()}
+        containerRef={{ current: container }}
+        isStreaming={false}
+        onJumpToMessage={jest.fn()}
+        onJumpToBottom={jest.fn()}
+      />,
+    );
+    const tick = screen.getByTestId('chat-timeline-tick-0');
+    fireEvent.mouseEnter(tick);
+    fireEvent.wheel(tick, { deltaY: 100 });
+    expect(screen.getAllByTestId(/^chat-timeline-item-/)).toHaveLength(1);
+    expect(screen.getByTestId('chat-timeline-item-1')).toHaveTextContent(
+      'Failed reply',
+    );
   });
 });
