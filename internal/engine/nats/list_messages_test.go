@@ -57,6 +57,24 @@ func waitForConsumerPending(t *testing.T, queue *NatsEngine, want int) {
 	}
 }
 
+func waitForStreamMsgs(t *testing.T, ctx context.Context, queue *NatsEngine, want uint64) {
+	t.Helper()
+	for {
+		info, err := queue.streams[defaultTier()].Info(ctx)
+		if err != nil {
+			t.Fatalf("stream info after ACKs: %v", err)
+		}
+		if info.State.Msgs == want {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("stream holds %d messages after ACKs, want %d: %v", info.State.Msgs, want, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func listMessageTaskIDs(t *testing.T, messages []map[string]string) []string {
 	t.Helper()
 	ids := make([]string, 0, len(messages))
@@ -116,20 +134,7 @@ func TestListMessagesSkipsAckedGaps(t *testing.T) {
 
 	// Ack publishes asynchronously. Wait for JetStream to remove the three
 	// messages so the listing actually encounters the intended gap.
-	for {
-		info, err := queue.streams[defaultTier()].Info(ctx)
-		if err != nil {
-			t.Fatalf("stream info after ACKs: %v", err)
-		}
-		if info.State.Msgs == 2 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("stream holds %d messages after ACKs, want 2: %v", info.State.Msgs, ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitForStreamMsgs(t, ctx, queue, 2)
 
 	messages, err := queue.ListMessages("ingestion", false)
 	if err != nil {
