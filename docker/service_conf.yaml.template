@@ -54,6 +54,9 @@ es:
   hosts: 'http://${ES_HOST:-es01}:9200'
   username: '${ES_USER:-elastic}'
   password: '${ELASTIC_PASSWORD:-infini_rag_flow}'
+  # Optional: check the TLS certificate of an https host against the system
+  # trust store. It is off by default.
+  # verify_certs: true
 os:
   hosts: 'http://${OS_HOST:-opensearch39}:9201'
   username: '${OS_USER:-admin}'

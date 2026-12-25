@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/spf13/cast"
 	"github.com/spf13/viper"
 )
 
@@ -73,6 +74,9 @@ type ElasticsearchConfig struct {
 	Hosts    string `mapstructure:"hosts"`
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
+	// VerifyCerts checks the TLS certificate of an https host. It is off by
+	// default.
+	VerifyCerts bool `mapstructure:"verify_certs"`
 }
 
 // InfinityConfig Infinity configuration
@@ -120,7 +124,9 @@ type VastbaseConfig struct {
 // service configuration into the doc engine settings.
 func (c *Config) ParseDocEngineConfig(v *viper.Viper) error {
 	c.parseInfinityConfig(v)
-	c.parseElasticsearchConfig(v)
+	if err := c.parseElasticsearchConfig(v); err != nil {
+		return err
+	}
 	c.parseOpenSearchConfig(v)
 	c.parseOceanBaseConfig(v, "oceanbase", &c.docEngine.OceanBase)
 	c.parseOceanBaseConfig(v, "seekdb", &c.docEngine.SeekDB)
@@ -350,18 +356,18 @@ func (c *Config) parseInfinityConfig(v *viper.Viper) {
 	}
 }
 
-func (c *Config) parseElasticsearchConfig(v *viper.Viper) {
+func (c *Config) parseElasticsearchConfig(v *viper.Viper) error {
 	// Default Elasticsearch config
 	c.docEngine.ES.Hosts = "http://localhost:1200"
 	c.docEngine.ES.Username = "elastic"
 	c.docEngine.ES.Password = "infini_rag_flow"
 
 	if !v.IsSet("es") {
-		return
+		return nil
 	}
 	sub := v.Sub("es")
 	if sub == nil {
-		return
+		return nil
 	}
 
 	if sub.IsSet("hosts") {
@@ -375,6 +381,17 @@ func (c *Config) parseElasticsearchConfig(v *viper.Viper) {
 	if sub.IsSet("password") {
 		c.docEngine.ES.Password = sub.GetString("password")
 	}
+
+	if sub.IsSet("verify_certs") {
+		// GetBool would read a typo as false and leave the check off.
+		verify, err := cast.ToBoolE(sub.Get("verify_certs"))
+		if err != nil {
+			return fmt.Errorf("es.verify_certs: %w", err)
+		}
+		c.docEngine.ES.VerifyCerts = verify
+	}
+
+	return nil
 }
 
 func (c *Config) GetElasticsearchConfig() ElasticsearchConfig {
@@ -387,6 +404,7 @@ func (e ElasticsearchConfig) ExportConfigs() map[string]interface{} {
 	esConfigs["hosts"] = e.Hosts
 	esConfigs["username"] = e.Username
 	esConfigs["password"] = e.Password
+	esConfigs["verify_certs"] = e.VerifyCerts
 	return esConfigs
 }
 
