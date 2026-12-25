@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -904,12 +905,36 @@ func SkillVectorProperty(vectorSize int, vf VectorFieldSpec) map[string]interfac
 	return MemoryMessageVectorProperty(vectorSize, vf)
 }
 
+// DecodeChunkResponse preserves the JSON digits of memory IDs until the
+// source fields can be normalized as integers.
+func DecodeChunkResponse(r io.Reader, dst any, indices []string) error {
+	decoder := json.NewDecoder(r)
+	for _, index := range indices {
+		if strings.HasPrefix(index, "memory_") {
+			decoder.UseNumber()
+			break
+		}
+	}
+	return decoder.Decode(dst)
+}
+
 func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	for _, chunk := range chunks {
 		for key, val := range chunk {
+			if key == "message_id" || key == "source_id" {
+				if number, ok := val.(json.Number); ok {
+					if id, err := number.Int64(); err == nil {
+						chunk[key] = id
+						continue
+					}
+				}
+			}
+			val = memoryChunkJSONValue(val)
 			if memoryMessageVectorFieldRE.MatchString(key) {
 				chunk["content_embed"] = val
 				delete(chunk, key)
+			} else {
+				chunk[key] = val
 			}
 		}
 		if val, ok := chunk["message_type_kwd"]; ok {
@@ -931,6 +956,26 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	}
 }
 
+// memoryChunkJSONValue keeps the usual float64 representation for non-ID
+// numbers, including vector components and numeric validity companions.
+func memoryChunkJSONValue(value any) any {
+	switch val := value.(type) {
+	case json.Number:
+		if number, err := val.Float64(); err == nil {
+			return number
+		}
+	case []interface{}:
+		for i, item := range val {
+			val[i] = memoryChunkJSONValue(item)
+		}
+	case map[string]interface{}:
+		for key, item := range val {
+			val[key] = memoryChunkJSONValue(item)
+		}
+	}
+	return value
+}
+
 func ParseMemoryMessageVectorSize(field string) (int, bool) {
 	if !memoryMessageVectorFieldRE.MatchString(field) {
 		return 0, false
@@ -940,6 +985,35 @@ func ParseMemoryMessageVectorSize(field string) (int, bool) {
 		return 0, false
 	}
 	return dim, true
+}
+
+// MapMemoryMentionedAtSort uses the sortable subfield in older memory indices
+// that dynamically mapped mentioned_at as text. The date mapping in new
+// indices already has doc values on the field itself.
+func MapMemoryMentionedAtSort(ctx context.Context, index string, sortFields []map[string]interface{}, properties func(context.Context, string) (map[string]interface{}, error)) error {
+	for _, field := range sortFields {
+		sortOrder, ok := field["mentioned_at"]
+		if !ok {
+			continue
+		}
+		mapping, err := properties(ctx, index)
+		if err != nil {
+			return err
+		}
+		mentionedAt, _ := mapping["mentioned_at"].(map[string]interface{})
+		if mentionedAt["type"] != "text" {
+			return nil
+		}
+		fields, _ := mentionedAt["fields"].(map[string]interface{})
+		keyword, _ := fields["keyword"].(map[string]interface{})
+		if keyword["type"] != "keyword" {
+			return fmt.Errorf("memory index %s maps mentioned_at as text without a keyword subfield", index)
+		}
+		delete(field, "mentioned_at")
+		field["mentioned_at.keyword"] = sortOrder
+		return nil
+	}
+	return nil
 }
 
 func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {

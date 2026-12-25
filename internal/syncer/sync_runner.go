@@ -241,6 +241,10 @@ func (r *SyncRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, c
 			completeEnd = *oldest
 		}
 	}
+	// Commit the resolved scope only alongside its successful polling boundary.
+	if scoped, ok := session.(interface{ PollScope() string }); ok {
+		taskContext.Task.PollScope = scoped.PollScope()
+	}
 	nextTaskID, err := r.taskService.CompleteSync(ctx, taskContext, completeEnd, nextRetrySet, processedSources, stats)
 	if err != nil {
 		recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "sync", "[ERROR] Could not save sync completion")
@@ -266,6 +270,7 @@ func (r *SyncRunner) openSyncSession(ctx context.Context, taskContext dao.SyncTa
 		KBID:          taskContext.Knowledgebase.ID,
 		SourceType:    sourceType,
 		Fingerprints:  fingerprints,
+		PollScope:     taskContext.Task.PollScope,
 		FromBeginning: checkpointState.WindowStart == nil,
 		WindowStart:   checkpointState.WindowStart,
 		WindowEnd:     checkpointState.WindowEnd,
@@ -495,6 +500,11 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 	state, err := r.checkpoints.LoadSyncCheckpoint(ctx, taskContext.Task.ID)
 	if err != nil {
 		return syncerconnector.SyncCheckpointState{}, err
+	}
+	// An unscoped drive cursor cannot certify the selected folders. Start a
+	// fresh window even when the old task had exhausted its restart budget.
+	if state != nil && taskContext.Connector.Source == "sharepoint" && state.Checkpoint != nil && strings.HasPrefix(state.Checkpoint.Cursor, "sharepoint_drive_") {
+		state = nil
 	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
 		if state.ConfigRevision != taskContext.Connector.ConfigRevision {

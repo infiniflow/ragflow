@@ -632,24 +632,9 @@ func (c *CLI) APICreateAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, fmt.Errorf("failed to create key: %w", err)
 	}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to create key: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var createResult CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &createResult); err != nil {
-		return nil, fmt.Errorf("create key failed: invalid JSON (%w)", err)
-	}
-
-	if createResult.Code != 0 {
-		return nil, fmt.Errorf("%s", createResult.Message)
-	}
-
-	var result SimpleResponse
-	result.Code = 0
-	result.Message = "API Key created successfully"
-	result.Duration = resp.Duration
-	return &result, nil
+	// The created key is the only response carrying the full token; print the
+	// response fields so the operator can copy it (list responses are masked).
+	return HandleCommonDataResponse(resp, "create key")
 }
 
 func (c *CLI) APICreateDatasetCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -841,12 +826,12 @@ func (c *CLI) APIDeleteAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, err
 	}
 
-	apiKey, ok := cmd.Params["api_key"].(string)
-	if !ok {
-		return nil, fmt.Errorf("key not provided")
+	keyID, ok := cmd.Params["key_id"].(string)
+	if !ok || keyID == "" {
+		return nil, fmt.Errorf("key_id not provided")
 	}
 
-	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", apiKey), httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", keyID), httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete key: %w", err)
 	}

@@ -1436,6 +1436,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dateRange: '日期范围：',
       backendServiceApi: 'API 服务器',
       createNewKey: '创建新密钥',
+      createdTokenTip: '请立即复制新 API Key，关闭后无法再次查看。',
       created: '创建于',
       action: '操作',
       embedModalTitle: '嵌入网站',
@@ -1725,6 +1726,10 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         '通过 Microsoft Graph 连接 SharePoint 站点，同步其文档库。',
       sharepointSiteUrlTip:
         '要索引的 SharePoint 站点完整 URL，例如 https://contoso.sharepoint.com/sites/MySite。需要具备 Sites.Read.All 与 Files.Read.All 应用权限（管理员同意）的 Azure AD 应用。',
+      sharepointFolderPathsTip:
+        '可选：需要同步的文件夹路径（例如 /Shared Documents/ProjectA）。留空则同步整个站点。',
+      sharepointIncludeSubfoldersTip:
+        '递归同步所选文件夹下的所有子文件夹内容。',
       boxDescription: '连接你的 Box 云盘以同步文件和文件夹。',
       azureDevOpsPatTip: '需要具有 Code (Read) 权限的个人访问令牌。',
       azureDevOpsBaseUrlTip:
@@ -1774,6 +1779,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceFieldClientId: '客户端 ID',
       dataSourceFieldClientSecret: '客户端密钥',
       dataSourceFieldFolderPathOptional: '文件夹路径',
+      dataSourceFieldFolderPaths: '文件夹路径',
+      dataSourceFieldIncludeSubfolders: '包含子文件夹',
       dataSourceFieldBatchSize: '批量大小',
       dataSourceFieldMailFolder: '邮件文件夹',
       dataSourceFieldMailboxUserIds: '邮箱用户 ID',
@@ -3941,6 +3948,19 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gainflowFreshnessMonth: '过去一月',
       gainflowFreshnessYear: '过去一年',
       gainflowApiKeyTip: '必填。请在 app.gainflow.ai/api-keys 申请 API Key。',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        '读取 battle.training 公开竞技场 API：排行榜、单个机器人资料、近期比赛或正在进行的比赛。无需 API Key。',
+      battleTrainingOperation: '操作',
+      battleTrainingOperationTip:
+        '选择排行榜、单个机器人、近期比赛或正在进行的比赛。',
+      battleTrainingOperationLadder: '排行榜',
+      battleTrainingOperationBot: '机器人',
+      battleTrainingOperationMatches: '近期比赛',
+      battleTrainingOperationLive: '进行中比赛',
+      battleTrainingBotName: '机器人名称',
+      battleTrainingBotNameTip:
+        '机器人资料必填；近期比赛可选过滤；排行榜和实时比赛忽略。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

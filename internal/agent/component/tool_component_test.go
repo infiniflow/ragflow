@@ -553,10 +553,10 @@ func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
 		writer.Header().Set("Content-Type", "application/json")
 		if strings.Contains(string(body), `"tag":"x.y"`) {
 			writer.WriteHeader(http.StatusBadRequest)
-			_, _ = writer.Write([]byte(`{"code":-1,"message":"Invalid tag: x.y.","request_id":"rid-bad"}`))
+			_, _ = writer.Write([]byte(`{"code":-1,"message":"Invalid tag: x.y.","request_id":"00000000000000000000000000000015"}`))
 			return
 		}
-		_, _ = writer.Write([]byte(`{"code":0,"request_id":"rid-ok","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
+		_, _ = writer.Write([]byte(`{"code":0,"request_id":"0000000000000000000000000000000d","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
 	}))
 	defer server.Close()
 	target, err := url.Parse(server.URL)
@@ -586,7 +586,7 @@ func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("json output = %#v, want both per-query records", out["json"])
 	}
-	if failed, _ := records[1].(map[string]any); !strings.Contains(failed["_ERROR"].(string), "Invalid tag: x.y.") || failed["request_id"] != "rid-bad" {
+	if failed, _ := records[1].(map[string]any); !strings.Contains(failed["_ERROR"].(string), "Invalid tag: x.y.") || failed["request_id"] != "00000000000000000000000000000015" {
 		t.Fatalf("failed record = %#v, want its own vendor error and request id", records[1])
 	}
 	rendered, _ := out["formalized_content"].(string)
@@ -618,18 +618,23 @@ func TestToolBackedComponentAnySearchPartialFailure(t *testing.T) {
 // receives the workflow query through the canvas runtime, and that its results
 // and references land in the run state.
 func TestToolBackedComponentAnySearchRealCanvasRun(t *testing.T) {
+	type searchRequest struct {
+		Query  string `json:"query"`
+		Format string `json:"format"`
+	}
 	var requests atomic.Int32
-	var gotQuery atomic.Value
+	var gotRequest atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		requests.Add(1)
-		body, _ := io.ReadAll(request.Body)
-		var sent struct {
-			Query string `json:"query"`
+		var sent searchRequest
+		if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+			t.Errorf("decode AnySearch request: %v", err)
+			http.Error(writer, "invalid request", http.StatusBadRequest)
+			return
 		}
-		_ = json.Unmarshal(body, &sent)
-		gotQuery.Store(sent.Query)
+		gotRequest.Store(sent)
 		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"code":0,"request_id":"rid-canvas","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
+		_, _ = writer.Write([]byte(`{"code":0,"request_id":"00000000000000000000000000000016","data":{"results":[{"title":"RAGFlow","url":"https://ragflow.io","content":"RAG engine"}]}}`))
 	}))
 	defer server.Close()
 	target, err := url.Parse(server.URL)
@@ -672,15 +677,15 @@ func TestToolBackedComponentAnySearchRealCanvasRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	if _, err = compiled.Workflow.Invoke(ctx, map[string]any{"query": "canvas nonce query"}); err != nil {
+	if _, err = compiled.Workflow.Invoke(ctx, map[string]any{"query": "canvas nonce query", "format": "markdown"}); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 
 	if n := requests.Load(); n != 1 {
 		t.Fatalf("%d upstream requests, want exactly 1", n)
 	}
-	if query, _ := gotQuery.Load().(string); query != "canvas nonce query" {
-		t.Fatalf("the tool node searched %q, want the workflow query", query)
+	if sent, _ := gotRequest.Load().(searchRequest); sent != (searchRequest{Query: "canvas nonce query", Format: "markdown"}) {
+		t.Fatalf("the tool node sent %#v, want the workflow query and Markdown format", sent)
 	}
 	records, err := state.GetVar("search_0@json")
 	if err != nil {
@@ -777,14 +782,14 @@ func newAnySearchExtractFixture(t *testing.T) *anySearchExtractFixture {
 		switch {
 		case strings.HasSuffix(sent.URL, "/bad"):
 			writer.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = writer.Write([]byte(`{"code":-1,"message":"Unable to extract content from the URL.","request_id":"rid-422","error_code":"extract_failed"}`))
+			_, _ = writer.Write([]byte(`{"code":-1,"message":"Unable to extract content from the URL.","request_id":"00000000000000000000000000000008","error_code":"extract_failed"}`))
 		case strings.HasSuffix(sent.URL, "/long"):
-			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "rid-long", "data": map[string]any{
+			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "00000000000000000000000000000017", "data": map[string]any{
 				"url": sent.URL, "title": "Long page", "content": "partial text\n\n...(content truncated)",
 			}})
 			_, _ = writer.Write(page)
 		default:
-			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "rid-ok", "data": map[string]any{
+			page, _ := json.Marshal(map[string]any{"code": 0, "request_id": "0000000000000000000000000000000d", "data": map[string]any{
 				"url": sent.URL, "title": "Example Domain", "content": "This domain is for use in documentation examples.",
 			}})
 			_, _ = writer.Write(page)
@@ -828,7 +833,7 @@ func TestToolBackedComponentAnySearchExtractPartialAndErrors(t *testing.T) {
 		t.Fatalf("success set _ERROR %q", failure)
 	}
 	page, _ := out["json"].(map[string]any)
-	if page["title"] != "Example Domain" || page["truncated"] != false || page["request_id"] != "rid-ok" {
+	if page["title"] != "Example Domain" || page["truncated"] != false || page["request_id"] != "0000000000000000000000000000000d" {
 		t.Fatalf("json = %#v, want the page object", out["json"])
 	}
 	if rendered, _ := out["formalized_content"].(string); !strings.Contains(rendered, "Title: Example Domain") || !strings.Contains(rendered, "documentation examples") {
@@ -852,7 +857,7 @@ func TestToolBackedComponentAnySearchExtractPartialAndErrors(t *testing.T) {
 		t.Fatalf("outputs = %#v, want the vendor HTTP 422 error", out)
 	}
 	page, _ = out["json"].(map[string]any)
-	if out["formalized_content"] != "" || page == nil || page["content"] != "" || page["request_id"] != "rid-422" {
+	if out["formalized_content"] != "" || page == nil || page["content"] != "" || page["request_id"] != "00000000000000000000000000000008" {
 		t.Fatalf("failure outputs = %#v, want no rendered content and an empty page object", out)
 	}
 	if len(state.GetRetrievalChunks()) != 0 {

@@ -28,6 +28,10 @@ export const applyExtractorDefinition: (
   builtinParserId?: string,
 ) => Record<string, any> = (values) => values;
 
+export const extraExtractorIssue: (
+  params?: Record<string, any>,
+) => { path: string[]; messageKey: string } | undefined = () => undefined;
+
 export const isExclusiveExtractor: (
   params?: Record<string, any>,
 ) => boolean = () => false;

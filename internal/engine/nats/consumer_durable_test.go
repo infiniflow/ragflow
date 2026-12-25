@@ -108,7 +108,7 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 		Name:          defaultConsumerName(),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		MaxDeliver:    4,
-		FilterSubject: common.TaskSubject,
+		FilterSubject: common.DefaultTierSubject(),
 		AckWait:       60 * time.Second,
 		// MaxWaiting is immutable, and an older release left one that is not
 		// the server default: an update that does not carry it back is
@@ -124,7 +124,7 @@ func TestInitConsumer_AdoptsEphemeralConsumerKeepingItsWork(t *testing.T) {
 	publishTask(t, queue, "in-flight")
 	deliverAndLeaveUnacked(t, ephemeral, 1)
 
-	if err := queue.InitConsumer(common.TaskSubject); err != nil {
+	if err := queue.InitConsumer(common.DefaultTierSubject()); err != nil {
 		t.Fatalf("InitConsumer over an ephemeral consumer: %v", err)
 	}
 

@@ -16,35 +16,34 @@
 
 package schema
 
+import "maps"
+
 // ParserSetup is a per-filetype parser configuration block. The keys are heterogeneous (e.g.,
 // `parse_method`, `lang`, `fields`, `vlm`),
 // so a free-form map best mirrors the dict literal
 type ParserSetup map[string]any
 
-// FlattenLegacyParserSetups normalizes a Parser param map saved by the
-// -era frontend. That shape nests the per-family setups under a
-// "setups" key ({outputs, setups: {pdf: {...}}}), while the Go backend —
-// the component runtime and the parser_config storage alike — uses the flat
-// shape with file families as top-level keys. The nested families are
-// lifted to the top level; when both shapes carry the same family the
-// entries are field-merged with the top-level (Go-native) fields winning,
-// mirroring the shallow per-field overlay NewParserComponent applies over
-// its defaults. Maps without a nested "setups" object are returned
-// unchanged.
-func FlattenLegacyParserSetups(params map[string]any) map[string]any {
-	nested, ok := params["setups"].(map[string]any)
-	if !ok {
-		return params
-	}
-	flat := make(map[string]any, len(params)+len(nested))
-	for family, cfg := range nested {
-		flat[family] = cfg
-	}
-	for k, v := range params {
-		if k == "setups" {
-			continue
+// NormalizeParserSetups lifts nested families, preferring top-level fields,
+// and removes retired spreadsheet parser options before storage or execution.
+func NormalizeParserSetups(params map[string]any) map[string]any {
+	flat := maps.Clone(params)
+	if nested, ok := params["setups"].(map[string]any); ok {
+		delete(flat, "setups")
+		for family, setup := range nested {
+			if top, exists := flat[family]; exists {
+				setup = mergeSetupEntry(setup, top)
+			}
+			flat[family] = setup
 		}
-		flat[k] = mergeSetupEntry(flat[k], v)
+	}
+	if sheet, ok := flat["spreadsheet"].(map[string]any); ok {
+		sheet = maps.Clone(sheet)
+		delete(sheet, "parse_method")
+		delete(sheet, "tcadp_apiserver")
+		delete(sheet, "tcadp_api_key")
+		delete(sheet, "table_result_type")
+		delete(sheet, "markdown_image_response_type")
+		flat["spreadsheet"] = sheet
 	}
 	return flat
 }
@@ -59,12 +58,8 @@ func mergeSetupEntry(nested, top any) any {
 		return top
 	}
 	merged := make(map[string]any, len(nestedMap)+len(topMap))
-	for k, v := range nestedMap {
-		merged[k] = v
-	}
-	for k, v := range topMap {
-		merged[k] = v
-	}
+	maps.Copy(merged, nestedMap)
+	maps.Copy(merged, topMap)
 	return merged
 }
 

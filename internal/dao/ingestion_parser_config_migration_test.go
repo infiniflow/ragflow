@@ -58,16 +58,27 @@ func TestMigrateParserChunkerTokenizerConfig(t *testing.T) {
 		},
 		{name: "engine off", input: `{"layout_recognize":false}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
 		{name: "engine spellings", input: `{"layout_recognize":"plain text"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
-		{name: "tcadp reaches both families", input: `{"layout_recognize":"TCADP Parser"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"tcadp parser"},"spreadsheet":{"parse_method":"tcadp"}}}`},
-		{name: "tcadp on a spreadsheet-only pipeline", parser: "table", input: `{"layout_recognize":"TCADP Parser"}`, want: `{"Parser:HipSignsRhyme":{"spreadsheet":{"parse_method":"tcadp"}}}`},
-		{name: "tcadp result options follow the engine", parser: "table", input: `{"layout_recognize":"TCADP Parser","table_result_type":"2","markdown_image_response_type":"2"}`, want: `{"Parser:HipSignsRhyme":{"spreadsheet":{"markdown_image_response_type":"2","parse_method":"tcadp","table_result_type":"2"}}}`},
+		{name: "tcadp reaches the PDF family", input: `{"layout_recognize":"TCADP Parser"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"tcadp parser"}}}`},
+		{name: "tcadp alias carries PDF response options", input: `{"layout_recognize":"tcadp","table_result_type":"2","markdown_image_response_type":"1"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"tcadp parser","table_result_type":"2","markdown_image_response_type":"1"}}}`},
+		{
+			name:  "explicit PDF TCADP method keeps options without a flat selector",
+			input: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"TCADP Parser"}},"table_result_type":"2"}`,
+			want:  `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"TCADP Parser","table_result_type":"2"}}}`,
+		},
+		{
+			name:  "a layout recognizer named TCADP Parser does not select the engine",
+			input: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"TCADP Parser"}},"layout_recognize":"tcadp","table_result_type":"2"}`,
+			want:  `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"TCADP Parser"}}}`,
+		},
+		{name: "tcadp is retired on a spreadsheet-only pipeline", parser: "table", input: `{"layout_recognize":"TCADP Parser"}`, want: `{}`},
+		{name: "tcadp result options are retired without a PDF engine", parser: "table", input: `{"layout_recognize":"TCADP Parser","table_result_type":"2","markdown_image_response_type":"2"}`, want: `{}`},
 		{name: "tcadp result options without the engine", parser: "table", input: `{"layout_recognize":"DeepDOC","table_result_type":"2"}`, want: `{}`},
 		{name: "model reference stays a layout recognizer", input: `{"layout_recognize":"bge-m3@mineru"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"bge-m3@mineru"}}}`},
 		{name: "PaddleOCR model reference becomes the engine", input: `{"layout_recognize":"PaddleOCR-VL-1.5@paddle1.5@PaddleOCR"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"paddleocr"}}}`},
 		{name: "existing engine wins over old model reference", input: `{"layout_recognize":"foo@MinerU","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
 		{name: "existing model reference wins over old engine", input: `{"layout_recognize":"DeepDOC","Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"foo@MinerU"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"layout_recognizer":"foo@MinerU"}}}`},
 		{name: "existing engine supersedes unsupported old engine", input: `{"layout_recognize":"MagicOCR","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
-		{name: "PDF selector does not mask spreadsheet engine", input: `{"layout_recognize":"TCADP Parser","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"},"spreadsheet":{"parse_method":"tcadp"}}}`},
+		{name: "explicit PDF method overrides flat TCADP settings", input: `{"layout_recognize":"TCADP Parser","markdown_image_response_type":"1","Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"plain_text"}}}`},
 		{name: "MinerU options reach the PDF setup", input: `{"layout_recognize":"MinerU","mineru_parse_method":"ocr","mineru_lang":"English"}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"mineru","mineru_parse_method":"ocr","mineru_lang":"English"}}}`},
 		{name: "existing MinerU options win", input: `{"mineru_lang":"English","Parser:HipSignsRhyme":{"pdf":{"parse_method":"mineru","mineru_lang":"Chinese"}}}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"mineru","mineru_lang":"Chinese"}}}`},
 		{name: "disabled MinerU controls reach the PDF setup", input: `{"layout_recognize":"MinerU","mineru_formula_enable":false,"mineru_table_enable":false}`, want: `{"Parser:HipSignsRhyme":{"pdf":{"parse_method":"mineru","mineru_formula_enable":false,"mineru_table_enable":false}}}`},
@@ -403,7 +414,7 @@ func TestMigrateIngestionParserConfigsRetiresMalformedMinerUControlsWithoutPDF(t
 	const raw = `{"mineru_formula_enable":"false","mineru_table_enable":{},"unowned_setting":"retained"}`
 	var parsers []string
 	for parser, target := range ingestionTargets {
-		if target.hasFamily("pdf") {
+		if target.pdf {
 			continue
 		}
 		parsers = append(parsers, parser)
