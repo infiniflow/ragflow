@@ -186,6 +186,11 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse ingestion log config error: %w", err)
 	}
 
+	err = globalConfig.ParseMemoryConfig()
+	if err != nil {
+		return fmt.Errorf("parse memory config error: %w", err)
+	}
+
 	return nil
 }
 

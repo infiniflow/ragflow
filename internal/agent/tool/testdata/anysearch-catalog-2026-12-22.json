@@ -2,90 +2,53 @@
   {
     "tag": "academic.citation",
     "parameters": [
-      "category",
-      "doi",
       "filter",
       "id",
-      "id_type",
-      "min_citations",
       "op",
-      "open_access",
       "sort",
       "type",
-      "venue",
-      "year_from",
-      "year_to"
-    ]
-  },
-  {
-    "tag": "academic.dataset",
-    "parameters": [
-      "client_id",
-      "resource_type",
-      "year_from",
-      "year_to"
+      "year"
     ]
   },
   {
     "tag": "academic.paper",
     "parameters": [
       "authors",
-      "categories",
-      "category",
-      "citation_count",
-      "citation_doi",
-      "data_source",
-      "date_type",
-      "document_type",
       "doi",
-      "domain",
-      "field",
-      "has_pdf",
-      "journal",
-      "kind",
       "language",
       "min_citations",
       "open_access",
-      "order",
       "publication_type",
       "sort",
-      "source",
-      "type",
       "venue",
-      "year_from",
-      "year_to"
+      "year"
     ]
   },
   {
-    "tag": "academic.person",
+    "tag": "agriculture.stats",
     "parameters": [
-      "affiliations",
-      "name",
-      "orcid",
-      "research_areas",
-      "schools"
-    ]
-  },
-  {
-    "tag": "agriculture.fao",
-    "parameters": [
-      "date_start",
+      "area",
       "domain",
-      "keyword",
-      "location",
-      "type"
+      "element",
+      "item",
+      "partner",
+      "year"
     ]
   },
   {
     "tag": "business.company",
     "parameters": [
+      "company_name",
+      "dimension",
       "keyword",
+      "search_key",
       "type"
     ]
   },
   {
     "tag": "business.jobs",
     "parameters": [
+      "country",
       "keyword",
       "location",
       "salary_min",
@@ -97,25 +60,26 @@
     "parameters": [
       "keyword",
       "location",
+      "person_name",
       "seniority",
       "title",
       "type"
     ]
   },
   {
-    "tag": "business.trade",
+    "tag": "code.doc",
     "parameters": [
-      "date_start",
-      "flow",
-      "hs_code",
-      "location",
-      "type"
+      "library",
+      "precision",
+      "read_id"
     ]
   },
   {
-    "tag": "code.doc",
+    "tag": "code.qa",
     "parameters": [
-      "library"
+      "library",
+      "precision",
+      "read_id"
     ]
   },
   {
@@ -123,7 +87,36 @@
     "parameters": [
       "lang",
       "path",
+      "precision",
+      "read_id",
+      "regex",
       "repo"
+    ]
+  },
+  {
+    "tag": "cybersecurity.asset",
+    "parameters": [
+      "target"
+    ]
+  },
+  {
+    "tag": "cybersecurity.malware",
+    "parameters": [
+      "ioc"
+    ]
+  },
+  {
+    "tag": "cybersecurity.threat_intel",
+    "parameters": [
+      "target",
+      "type"
+    ]
+  },
+  {
+    "tag": "cybersecurity.vuln",
+    "parameters": [
+      "type",
+      "value"
     ]
   },
   {
@@ -131,6 +124,7 @@
     "parameters": [
       "date_end",
       "date_start",
+      "frequency",
       "location",
       "metric",
       "type"
@@ -139,29 +133,35 @@
   {
     "tag": "energy.production",
     "parameters": [
+      "date_end",
       "date_start",
       "frequency",
       "keyword",
-      "location",
-      "type"
+      "location"
     ]
   },
   {
     "tag": "environment.aqi",
     "parameters": [
-      "location",
-      "type"
+      "location"
     ]
   },
   {
-    "tag": "film.torrent",
-    "parameters": []
+    "tag": "film.info",
+    "parameters": [
+      "language"
+    ]
   },
   {
     "tag": "finance.calendar",
     "parameters": [
-      "cn_code",
-      "period",
+      "currency",
+      "date_range",
+      "event",
+      "event_type",
+      "exchange",
+      "market",
+      "report_period",
       "symbol",
       "type"
     ]
@@ -169,8 +169,13 @@
   {
     "tag": "finance.fundamental",
     "parameters": [
-      "cn_code",
-      "period",
+      "aggregation",
+      "date_range",
+      "document_type",
+      "market",
+      "report_basis",
+      "report_period",
+      "selection",
       "symbol",
       "type"
     ]
@@ -178,16 +183,21 @@
   {
     "tag": "finance.macro",
     "parameters": [
+      "date_range",
+      "market",
+      "measure",
       "period",
+      "tenor",
       "type"
     ]
   },
   {
     "tag": "finance.news",
     "parameters": [
-      "cn_code",
-      "news_src",
+      "date_range",
+      "market",
       "period",
+      "report_period",
       "symbol",
       "type"
     ]
@@ -195,8 +205,14 @@
   {
     "tag": "finance.quote",
     "parameters": [
-      "cn_code",
+      "adjustment",
+      "date_range",
+      "frequency",
+      "market",
+      "nav_type",
+      "operation",
       "period",
+      "sort",
       "symbol",
       "type"
     ]
@@ -204,8 +220,17 @@
   {
     "tag": "finance.screen",
     "parameters": [
-      "country",
-      "sector",
+      "dividend_yield",
+      "exchange",
+      "industry",
+      "market",
+      "market_cap",
+      "page",
+      "pe",
+      "roe",
+      "snapshot_date",
+      "sort",
+      "symbol",
       "type"
     ]
   },
@@ -213,6 +238,7 @@
     "tag": "gaming.esports",
     "parameters": [
       "champion",
+      "count",
       "division",
       "game_name",
       "match_id",
@@ -224,30 +250,49 @@
   },
   {
     "tag": "gaming.store",
-    "parameters": []
+    "parameters": [
+      "language",
+      "region"
+    ]
   },
   {
     "tag": "general.general",
     "parameters": []
   },
   {
+    "tag": "general.realtime",
+    "parameters": []
+  },
+  {
     "tag": "health.drug",
     "parameters": [
+      "info",
       "type"
     ]
   },
   {
     "tag": "health.stats",
-    "parameters": []
+    "parameters": [
+      "indicator",
+      "location",
+      "sex",
+      "year"
+    ]
   },
   {
     "tag": "health.trial",
-    "parameters": []
+    "parameters": [
+      "location",
+      "phase",
+      "status",
+      "updated_since"
+    ]
   },
   {
-    "tag": "ip.global",
+    "tag": "ip.patent",
     "parameters": [
       "applicant",
+      "cpc",
       "date_start",
       "ipc",
       "keyword",
@@ -257,98 +302,40 @@
   {
     "tag": "legal.enforcement",
     "parameters": [
-      "authority",
-      "currency",
-      "decision_date",
-      "decision_number",
-      "decision_type",
-      "jurisdiction",
-      "legal_basis",
-      "penalty_amount",
-      "penalty_types",
-      "regulatory_domain",
-      "subject_names"
+      "jurisdiction"
     ]
   },
   {
     "tag": "legal.judicial",
     "parameters": [
-      "case_id",
-      "case_number",
       "case_type",
-      "cause_of_action",
-      "court",
-      "database_id",
-      "doc_type",
       "document_type",
-      "judgment_date",
       "jurisdiction",
-      "language",
-      "legal_basis",
-      "procedure",
-      "respondent",
-      "service"
+      "language"
     ]
   },
   {
     "tag": "legal.legislation",
     "parameters": [
-      "agency",
-      "article_number",
-      "collection",
-      "congress",
-      "database_id",
-      "date_from",
-      "date_to",
-      "doc_type",
-      "document_number",
-      "effective_from",
-      "effective_status",
-      "effective_to",
-      "historical",
-      "issuing_authority",
+      "document_type",
       "jurisdiction",
-      "language",
-      "legal_level",
-      "resource_kind",
-      "service",
-      "title"
+      "language"
     ]
   },
   {
     "tag": "resource.image",
+    "parameters": [
+      "type"
+    ]
+  },
+  {
+    "tag": "resource.video",
     "parameters": []
-  },
-  {
-    "tag": "security.intel",
-    "parameters": [
-      "ioc"
-    ]
-  },
-  {
-    "tag": "security.noise",
-    "parameters": [
-      "ip"
-    ]
-  },
-  {
-    "tag": "security.scan",
-    "parameters": [
-      "ioc"
-    ]
-  },
-  {
-    "tag": "security.vuln",
-    "parameters": [
-      "type",
-      "value"
-    ]
   },
   {
     "tag": "social_media.social_media",
     "parameters": [
       "keyword",
-      "region",
       "type"
     ]
   },
@@ -362,11 +349,9 @@
       "currency",
       "date",
       "departure",
-      "destination",
       "infants",
-      "origin",
-      "return_date",
-      "type"
+      "max_stops",
+      "return_date"
     ]
   },
   {
@@ -374,8 +359,7 @@
     "parameters": [
       "date",
       "departure",
-      "flight_number",
-      "type"
+      "flight_number"
     ]
   }
 ]

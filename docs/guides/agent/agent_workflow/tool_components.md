@@ -587,7 +587,7 @@ Each tool has its own node settings, so enter the key on each tool you add.
 
 The tag, params and queries are chosen for each call and are not stored in the node settings. The Agent supplies them when it uses the tools, and the debug form of the standalone component accepts a tag and params. For example, an Agent searching React documentation sends the tag `code.doc` with the params `{"library": "react"}`.
 
-Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. When no departure airport is specified, the tool sends `departure: ""`; an explicitly supplied airport is preserved. A missing flight number or a non-string departure value is rejected before making a request.
+Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. Set `departure` to the IATA airport code when the user specifies an airport. The tool omits an unset or blank departure. A missing flight number or a non-string departure value is rejected before making a request.
 
 #### Output Result
 

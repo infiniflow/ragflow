@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/common"
@@ -28,6 +29,8 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/server/config"
+	"ragflow/internal/tokenizer"
 )
 
 // memoryAnswerRequestError marks a caller mistake in an answer request, so the
@@ -42,24 +45,28 @@ func (e *memoryAnswerRequestError) Code() common.ErrorCode { return common.CodeA
 
 // AnswerMemoryRequest asks one question of one memory.
 //
-// The shape follows how hindsight's recall is actually benchmarked: recall the
-// rows the bank holds, cut them to a token budget, and let a chat model answer
-// from those rows alone. There is no tool loop and no second retrieval inside the
-// answer — what the caller gets is the same rows a recall would return, in the
-// same order, plus the sentence they support.
+// The answer uses one ranked recall, a context token budget, and a chat
+// completion grounded in the selected rows.
 type AnswerMemoryRequest struct {
 	// Question is the only required field.
 	Question string `json:"question" binding:"required"`
 	// TopN bounds how many rows are considered. Defaults to 8.
 	TopN int `json:"top_n"`
 	// MaxTokens is the context budget handed to the answer model, in tokens.
-	// Defaults to 4096, the budget hindsight's quality benchmark uses. Rows are
-	// taken in ranked order until the budget is spent; whatever does not fit is
-	// reported through ContextTruncated rather than silently dropped.
-	MaxTokens     int  `json:"max_tokens"`
-	RawAgentChars *int `json:"raw_agent_chars,omitempty"`
+	// Defaults to 4096 and is capped by the deployment limit. Positive
+	// values must be at least config.MinMemoryAnswerContextTokens.
+	MaxTokens             int      `json:"max_tokens"`
+	RawAgentChars         *int     `json:"raw_agent_chars,omitempty"`
+	IncludeSourceSnippets bool     `json:"include_source_snippets,omitempty"`
+	AgentID               string   `json:"agent_id,omitempty"`
+	SessionID             string   `json:"session_id,omitempty"`
+	UserID                string   `json:"user_id,omitempty"`
+	AsOf                  string   `json:"as_of,omitempty"`
+	ValidAtFrom           string   `json:"valid_at_from,omitempty"`
+	ValidAtTo             string   `json:"valid_at_to,omitempty"`
+	Types                 []string `json:"types,omitempty"`
 	// QueryDate anchors relative times ("last March") to a date instead of today.
-	// It is also what the temporal arm and the validity filter read.
+	// The Temporal arm uses an explicit date to resolve supported relative periods.
 	QueryDate string `json:"query_date"`
 	// LLMID overrides the memory's own chat model for this answer. Extraction and
 	// answering are deliberately separable: a memory may be extracted by one model
@@ -80,15 +87,16 @@ type MemoryAnswerReference struct {
 	MessageID string `json:"message_id,omitempty"`
 	// SourceID is the conversation message the row was extracted from, which is
 	// what a citation opens.
-	SourceID    string             `json:"source_id,omitempty"`
-	SessionID   string             `json:"session_id,omitempty"`
-	MessageType string             `json:"message_type,omitempty"`
-	Text        string             `json:"text"`
-	ValidAt     string             `json:"valid_at,omitempty"`
-	Score       float64            `json:"score"`
-	RerankScore float64            `json:"rerank_score,omitempty"`
-	Arms        string             `json:"retrieval,omitempty"`
-	Sources     []memoryFactSource `json:"sources,omitempty"`
+	SourceID      string             `json:"source_id,omitempty"`
+	SessionID     string             `json:"session_id,omitempty"`
+	MessageType   string             `json:"message_type,omitempty"`
+	Text          string             `json:"text"`
+	ValidAt       string             `json:"valid_at,omitempty"`
+	Score         float64            `json:"score"`
+	RerankScore   float64            `json:"rerank_score,omitempty"`
+	Arms          string             `json:"retrieval,omitempty"`
+	Sources       []memoryFactSource `json:"sources,omitempty"`
+	SourceSnippet string             `json:"source_snippet,omitempty"`
 }
 
 // AnswerMemoryResponse is the answer plus what it was built from.
@@ -96,8 +104,7 @@ type AnswerMemoryResponse struct {
 	Answer string `json:"answer"`
 	// BasedOn is the truncated context, in the order the model saw it.
 	BasedOn []MemoryAnswerReference `json:"based_on"`
-	// ContextTruncated reports that rows were left out for the budget, which is
-	// what turns "the memory did not say" into "the budget did not include it".
+	// ContextTruncated reports that the budget omitted or shortened context.
 	ContextTruncated bool `json:"context_truncated"`
 	// Usage is the answer model's token usage when the provider reports it.
 	Usage *modelModule.TokenUsage `json:"usage,omitempty"`
@@ -106,14 +113,9 @@ type AnswerMemoryResponse struct {
 const (
 	// memoryAnswerDefaultTopN is how many rows a question considers.
 	memoryAnswerDefaultTopN = 8
-	// memoryAnswerDefaultMaxTokens is hindsight's recall budget in its quality
-	// benchmark; a bigger question can ask for more.
-	memoryAnswerDefaultMaxTokens = 4096
-	// memoryAnswerCharsPerToken converts the token budget into the character cap
-	// used to cut the context. Rough on purpose: memory rows are short and the
-	// endpoint has no tokenizer on this path, and the number is only used to stop
-	// a pathological context, not to be exact.
-	memoryAnswerCharsPerToken = 4
+	// memoryAnswerDefaultMaxTokens is the default context budget for a request.
+	memoryAnswerDefaultMaxTokens     = 4096
+	memoryAnswerDefaultRawAgentChars = 500
 	// memoryAnswerMaxRows caps how many rows TopN may request.
 	memoryAnswerMaxRows = 100
 )
@@ -157,6 +159,16 @@ Rules:
   or chronological ordering lists be thorough and preserve specific names, advice, actions,
   comparisons, dates, numbers, and technical details while obeying any requested item count.`
 
+func (req *AnswerMemoryRequest) retrievalRequest(question string, topN int) MemoryRetrieveRequest {
+	return MemoryRetrieveRequest{
+		Query: question, Limit: topN, Types: req.Types, AgentID: req.AgentID, SessionID: req.SessionID, UserID: req.UserID,
+		AsOf: req.AsOf, ValidAtFrom: req.ValidAtFrom, ValidAtTo: req.ValidAtTo, QueryDate: req.QueryDate,
+		FactTraceID: req.FactTraceID, IncludeSourceSnippets: req.IncludeSourceSnippets,
+		RawAgentChars: new(0), // Compress during answer rendering only.
+		Overrides:     MemoryRetrieveOverrides{Arms: &req.Arms},
+	}
+}
+
 // AnswerMemory answers one question from one memory: four-arm recall, the
 // memory's reranker, a token budget, and one chat completion.
 func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *AnswerMemoryRequest) (*AnswerMemoryResponse, error) {
@@ -166,6 +178,9 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
 		return nil, &memoryAnswerRequestError{message: "memory: `question` is required"}
+	}
+	if req.MaxTokens > 0 && req.MaxTokens < config.MinMemoryAnswerContextTokens {
+		return nil, &memoryAnswerRequestError{message: fmt.Sprintf("max_tokens must be at least %d when positive", config.MinMemoryAnswerContextTokens)}
 	}
 	memory, err := s.memoryWithAccess(ctx, memoryID, permission.OperationRead)
 	if err != nil {
@@ -182,36 +197,35 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 	if topN > memoryAnswerMaxRows {
 		topN = memoryAnswerMaxRows
 	}
-	maxTokens := req.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = memoryAnswerDefaultMaxTokens
-	}
-
-	params := map[string]interface{}{"query": question, "top_n": topN, "fact_trace_id": req.FactTraceID}
-	if arms := strings.TrimSpace(req.Arms); arms != "" {
-		params["arms"] = arms
-	}
-	if queryDate := strings.TrimSpace(req.QueryDate); queryDate != "" {
-		params["query_date"] = queryDate
-	}
-	rows, code, err := s.SearchFacts(ctx, memoryID, map[string]interface{}{}, params)
+	maxTokens := s.memoryAnswerTokenBudget(req.MaxTokens)
+	retrieval := req.retrievalRequest(question, topN)
+	validity, err := parseMemoryValidityFilter(retrieval.validityParams())
 	if err != nil {
+		return nil, &memoryAnswerRequestError{message: err.Error()}
+	}
+	rows, code, err := s.Retrieve(ctx, memoryID, retrieval)
+	if err != nil {
+		if code == common.CodeArgumentError {
+			return nil, &memoryAnswerRequestError{message: err.Error()}
+		}
 		return nil, err
 	}
 	if code != 0 && len(rows) == 0 {
 		return nil, fmt.Errorf("memory: recall failed with code %d", code)
 	}
 
-	references, contextText, truncated := memoryAnswerContext(rows, maxTokens, req.RawAgentChars)
-	writeMemoryAnswerTrace(req.FactTraceID, rows, references, maxTokens, truncated)
+	var sourceSnippet func(MemoryAnswerReference) string
+	if req.IncludeSourceSnippets {
+		sourceSnippet = s.memoryAnswerSnippetLookup(ctx, memory, retrieval.scope(), validity)
+	}
+	references, contextText, truncated := memoryAnswerContext(rows, maxTokens, req.RawAgentChars, sourceSnippet)
+	writeMemoryAnswerTrace(s.config.TraceDir, req.FactTraceID, rows, references, maxTokens, truncated)
 	response := &AnswerMemoryResponse{
 		BasedOn:          references,
 		ContextTruncated: truncated,
 	}
 	if len(references) == 0 {
-		// Nothing recalled: answering anyway would let the model fill the gap from
-		// its own knowledge, which is exactly what this endpoint must not do.
-		response.Answer = "The memory does not record anything relevant to this question."
+		response.Answer = memoryAnswerEmptyContextMessage(question, truncated)
 		return response, nil
 	}
 
@@ -224,24 +238,44 @@ func (s *MemoryService) AnswerMemory(ctx context.Context, memoryID string, req *
 	return response, nil
 }
 
-// memoryAnswerContext renders the recalled rows into the model's context under a
-// character budget, in the order recall produced (the reranker's order).
-//
-// Facts are rendered before consolidated observations and raw passages: an observation
-// restates several facts in one sentence, so it reads as a summary of the page
-// rather than as evidence for one detail the question asks about. Within each
-// group the recall order is kept.
-func memoryAnswerContext(rows []map[string]interface{}, maxTokens int, rawAgentChars *int) ([]MemoryAnswerReference, string, bool) {
-	replyLimit := 500
+func (s *MemoryService) memoryAnswerTokenBudget(requested int) int {
+	limit := s.config.Answer.MaxContextTokens
+	if limit <= 0 {
+		limit = config.DefaultMemoryAnswerMaxContextTokens
+	}
+	if requested <= 0 {
+		requested = memoryAnswerDefaultMaxTokens
+	}
+	return min(requested, limit)
+}
+
+func memoryAnswerEmptyContextMessage(question string, truncated bool) string {
+	chinese := strings.ContainsFunc(question, func(r rune) bool { return unicode.Is(unicode.Han, r) })
+	if truncated {
+		if chinese {
+			return "记忆上下文的 token 预算过小，无法放入检索到的记录。"
+		}
+		return "The memory context budget is too small to include a retrieved row."
+	}
+	if chinese {
+		return "记忆中没有与此问题相关的记录。"
+	}
+	return "The memory does not record anything relevant to this question."
+}
+
+// memoryAnswerContext keeps facts ahead of observations and other passages.
+// Whole rows are selected in recall order within each group.
+func memoryAnswerContext(rows []map[string]interface{}, maxTokens int, rawAgentChars *int, sourceSnippet func(MemoryAnswerReference) string) ([]MemoryAnswerReference, string, bool) {
+	replyLimit := memoryAnswerDefaultRawAgentChars
 	if rawAgentChars != nil {
 		replyLimit = *rawAgentChars
 	}
-	budget := maxTokens * memoryAnswerCharsPerToken
 	facts, observations, passages := partitionMemoryAnswerRows(rows)
 	references := make([]MemoryAnswerReference, 0, len(rows))
-	var rendered strings.Builder
+	var rendered string
+	var first MemoryAnswerReference
+	var firstMetadata string
 	truncated := false
-	index := 0
 	for _, group := range [][]map[string]interface{}{facts, observations, passages} {
 		for _, row := range group {
 			content := memoryStringParam(row["content"])
@@ -249,75 +283,143 @@ func memoryAnswerContext(rows []map[string]interface{}, maxTokens int, rawAgentC
 			if text == "" {
 				continue
 			}
-			typeName := strings.TrimSpace(memoryStringParam(row["message_type"]))
-			if typeName == "raw" {
-				text = compactMemoryTranscript(content, replyLimit)
+			reference := memoryAnswerReference(row, text)
+			if reference.MessageType == "raw" {
+				reference.Text = compactMemoryRaw(content, replyLimit)
 			}
-			line := fmt.Sprintf("[%d] %s\n", index+1, text)
-			// Occurred answers "when did it happen"; Said answers "when was it
-			// said". They stay separate lines because a row can carry both, and
-			// conflating them made the model read the conversation clock as the
-			// event clock. When the extractor stored no window, the row's own
-			// "| When:" wording is read back as a stated date; valid_at still
-			// never stands in for an event date.
-			occurredStart := memoryAnswerOccurredStart(row)
-			occurredEnd := memoryAnswerOccurredEnd(row)
-			statedSuffix := ""
-			if occurredStart == "" && occurredEnd == "" {
-				// Rows compiled before the stated-date pass carry their day only in
-				// the "| When:" facet. Reading it here gives the answer the event
-				// time the extractor did not store, without rewriting the memory.
-				// The suffix keeps the provenance visible: a date read back from the
-				// row's wording is not the same evidence as one the extractor named.
-				if statedStart, statedEnd := memoryAnswerStatedWindow(row); statedStart != "" {
-					occurredStart, occurredEnd = statedStart, statedEnd
-					statedSuffix = " (stated)"
-				}
+			metadata := memoryAnswerRowMetadata(row, reference)
+			if first.Text == "" {
+				first, firstMetadata = reference, metadata
 			}
-			// An observation's mentioned_at is when the consolidator rewrote it,
-			// not when the conversation said it, so it would order the row as the
-			// newest statement. Only statements carry a usable mentioned_at.
-			mentionedAt := strings.TrimSpace(memoryStringParam(row["mentioned_at"]))
-			if occurredStart != "" || occurredEnd != "" {
-				line += "Occurred: " + occurredSpan(occurredStart, occurredEnd) + statedSuffix + "\n"
+			line := fmt.Sprintf("[%d] %s%s", len(references)+1, reference.Text, metadata)
+			if rendered != "" {
+				line = rendered + "\n\n" + line
 			}
-			if mentionedAt != "" && !strings.EqualFold(memoryStringParam(row["message_type"]), memoryObservationType) {
-				line += "Said: " + mentionedAt + "\n"
-			}
-			sessionID := strings.TrimSpace(memoryStringParam(row["session_id"]))
-			if sessionID != "" {
-				line += "Session: " + sessionID + "\n"
-			}
-			if typeName != "" {
-				line += "Type: " + typeName + "\n"
-			}
-			line += "\n"
-			if rendered.Len()+len(line) > budget {
+			// Count the entire rendered context, including separators. BPE
+			// tokens can span across the boundary between two strings.
+			if tokenizer.NumTokensFromString(line) > maxTokens {
 				truncated = true
 				continue
 			}
-			index++
-			rendered.WriteString(line)
-			reference := MemoryAnswerReference{
-				MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
-				SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
-				SessionID:   sessionID,
-				MessageType: typeName,
-				Text:        text,
-				ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
-				Score:       memoryNumberParam(row["score"]),
-				Arms:        strings.TrimSpace(memoryStringParam(row["retrieval"])),
-			}
-			if sources, ok := row["sources"].([]memoryFactSource); ok {
-				reference.Sources = sources
-			}
-			if reranked, ok := row["rerank_score"]; ok {
-				reference.RerankScore = memoryNumberParam(reranked)
-			}
+			var snippetOmitted bool
+			rendered, snippetOmitted = appendMemoryAnswerSnippet(line, &reference, maxTokens, sourceSnippet)
+			truncated = truncated || snippetOmitted
 			references = append(references, reference)
 		}
 	}
-	return references, strings.TrimSpace(rendered.String()), truncated
+	if len(references) == 0 && first.Text != "" {
+		first.Text, rendered = trimMemoryAnswerRow(first.Text, firstMetadata, maxTokens)
+		if first.Text != "" {
+			rendered, _ = appendMemoryAnswerSnippet(rendered, &first, maxTokens, sourceSnippet)
+			references = append(references, first)
+		}
+	}
+	return references, rendered, truncated
+}
+
+func memoryAnswerReference(row map[string]interface{}, text string) MemoryAnswerReference {
+	sources, _ := row["sources"].([]memoryFactSource)
+	return MemoryAnswerReference{
+		MessageID:   strings.TrimSpace(memoryStringParam(row["message_id"])),
+		SourceID:    strings.TrimSpace(memoryStringParam(row["source_id"])),
+		SessionID:   strings.TrimSpace(memoryStringParam(row["session_id"])),
+		MessageType: strings.TrimSpace(memoryStringParam(row["message_type"])),
+		Text:        text,
+		ValidAt:     strings.TrimSpace(memoryStringParam(row["valid_at"])),
+		Score:       memoryNumberParam(row["score"]),
+		RerankScore: memoryNumberParam(row["rerank_score"]),
+		Arms:        strings.TrimSpace(memoryStringParam(row["retrieval"])),
+		Sources:     sources,
+	}
+}
+
+func memoryAnswerRowMetadata(row map[string]interface{}, reference MemoryAnswerReference) string {
+	var metadata strings.Builder
+	occurredStart, occurredEnd := memoryAnswerOccurredStart(row), memoryAnswerOccurredEnd(row)
+	statedSuffix := ""
+	if occurredStart == "" && occurredEnd == "" {
+		// Older facts can carry the event date in their "When" facet.
+		if statedStart, statedEnd := memoryAnswerStatedWindow(row); statedStart != "" {
+			occurredStart, occurredEnd = statedStart, statedEnd
+			statedSuffix = " (stated)"
+		}
+	}
+	if occurredStart != "" || occurredEnd != "" {
+		metadata.WriteString("\nOccurred: " + occurredSpan(occurredStart, occurredEnd) + statedSuffix)
+	}
+	// An observation's mentioned_at records when it was consolidated.
+	mentionedAt := strings.TrimSpace(memoryStringParam(row["mentioned_at"]))
+	if mentionedAt != "" && !strings.EqualFold(reference.MessageType, memoryObservationType) {
+		metadata.WriteString("\nSaid: " + mentionedAt)
+	}
+	if reference.SessionID != "" {
+		metadata.WriteString("\nSession: " + reference.SessionID)
+	}
+	if reference.MessageType != "" {
+		metadata.WriteString("\nType: " + reference.MessageType)
+	}
+	return metadata.String()
+}
+
+func trimMemoryAnswerRow(text, metadata string, maxTokens int) (string, string) {
+	const prefix = "[1] "
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	_, firstWidth := utf8.DecodeRuneInString(text)
+	firstRune := text[:firstWidth]
+	// Keep the metadata when the budget can still hold part of the numbered
+	// text. At smaller budgets the text takes precedence.
+	for suffix := metadata; ; suffix = "" {
+		limit := maxTokens - tokenizer.NumTokensFromString(suffix)
+		for ; limit > 0; limit-- {
+			shortened := tokenizer.TrimContentToTokenLimit(prefix+text, limit)
+			body, numbered := strings.CutPrefix(shortened, prefix)
+			if !numbered || strings.TrimSpace(body) == "" {
+				break
+			}
+			body = strings.TrimRightFunc(body, unicode.IsSpace)
+			line := prefix + body + suffix
+			if tokenizer.NumTokensFromString(line) <= maxTokens {
+				return body, line
+			}
+		}
+		// Encoding fewer characters can merge differently with the prefix.
+		// Try the smallest fragment if cutting the original tokens gave no text.
+		line := prefix + firstRune + suffix
+		if firstRune != "" && utf8.ValidString(firstRune) && tokenizer.NumTokensFromString(line) <= maxTokens {
+			return firstRune, line
+		}
+		if suffix == "" {
+			return "", ""
+		}
+	}
+}
+
+func appendMemoryAnswerSnippet(rendered string, reference *MemoryAnswerReference, maxTokens int, lookup func(MemoryAnswerReference) string) (string, bool) {
+	if lookup == nil || reference.MessageType != "memory_facts" {
+		return rendered, false
+	}
+	snippet := lookup(*reference)
+	if snippet == "" {
+		return rendered, false
+	}
+	withSnippet := rendered + "\nSource excerpt: " + snippet
+	if tokenizer.NumTokensFromString(withSnippet) > maxTokens {
+		return rendered, true
+	}
+	reference.SourceSnippet = snippet
+	return withSnippet, false
+}
+
+func compactMemoryRaw(content string, limit int) string {
+	if limit <= 0 {
+		return content
+	}
+	content = compactMemoryTranscript(content, limit)
+	// Also bound unstructured transcripts and sessions with many turns.
+	if length := utf8.RuneCountInString(content); length-limit > limit {
+		content = compactMemoryReply(content, limit)
+	}
+	return content
 }
 
 func compactMemoryTranscript(raw string, limit int) string {
@@ -471,7 +573,7 @@ func (s *MemoryService) answerWithChatModel(ctx context.Context, memory *entity.
 	llmRef := strings.TrimSpace(overrideLLM)
 	if llmRef == "" {
 		llmRef = strings.TrimSpace(memory.LLMID)
-		if memory.TenantLLMID != nil && strings.TrimSpace(*memory.TenantLLMID) != "" {
+		if llmRef == "" && memory.TenantLLMID != nil {
 			llmRef = strings.TrimSpace(*memory.TenantLLMID)
 		}
 	}
@@ -480,10 +582,8 @@ func (s *MemoryService) answerWithChatModel(ctx context.Context, memory *entity.
 	}
 
 	systemPrompt := memoryAnswerSystemPrompt
-	if memory.SystemPrompt != nil && strings.TrimSpace(*memory.SystemPrompt) != "" {
-		// An operator's mission rides along, but it cannot outrank the grounding
-		// rules above: a memory config must not turn this into a chat endpoint.
-		systemPrompt += "\n\nWhat this memory is for:\n" + strings.TrimSpace(*memory.SystemPrompt)
+	if memory.Description != nil && strings.TrimSpace(*memory.Description) != "" {
+		systemPrompt += "\n\nMemory description:\n" + strings.TrimSpace(*memory.Description)
 	}
 	dateLine := time.Now().Format("Monday, January 2, 2006")
 	if queryDate != "" {

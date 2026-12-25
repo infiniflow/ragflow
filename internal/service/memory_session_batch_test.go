@@ -85,8 +85,8 @@ func TestSingleTurnMessageRendersLikeABatchOfOne(t *testing.T) {
 	if got := renderTranscript(msg.turns()); got != want {
 		t.Fatalf("transcript = %q, want %q", got, want)
 	}
-	if msg.lastTurnAt() != "2026-03-01 10:00:00" {
-		t.Fatalf("lastTurnAt = %q", msg.lastTurnAt())
+	if clock := msg.lastTurnAt(); !clock.valid || clock.at.Format(memoryTimeLayout) != msg.CreatedAt {
+		t.Fatalf("lastTurnAt = %+v", clock)
 	}
 }
 
