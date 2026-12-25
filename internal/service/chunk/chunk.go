@@ -60,6 +60,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/storage"
@@ -1181,7 +1182,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		"dataset_id":       doc.KbID,
 		"chunk_method":     doc.ParserID,
 		"pipeline_id":      doc.PipelineID,
-		"parser_config":    doc.ParserConfig,
+		"parser_config":    pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig),
 		"source_type":      doc.SourceType,
 		"type":             doc.Type,
 		"created_by":       doc.CreatedBy,

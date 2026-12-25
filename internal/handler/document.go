@@ -39,6 +39,7 @@ import (
 	"go.uber.org/zap"
 
 	"ragflow/internal/dao"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
 	"ragflow/internal/service/dataset"
@@ -1414,7 +1415,7 @@ func mapDocumentListItem(doc *entity.DocumentListItem, metaFields map[string]int
 		"pipeline_version_id":    stringValue(doc.PipelineVersionID),
 		"pipeline_name":          stringValue(doc.PipelineName),
 		"nickname":               stringValue(doc.Nickname),
-		"parser_config":          decodeJSONMap(string(doc.ParserConfig)),
+		"parser_config":          map[string]interface{}(pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, entity.JSONMap(decodeJSONMap(string(doc.ParserConfig))))),
 		"meta_fields":            metaFields,
 		"create_time":            int64(0),
 		"create_date":            "",

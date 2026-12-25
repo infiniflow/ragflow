@@ -595,3 +595,102 @@ describe('TokenChunker media windows', () => {
     });
   });
 });
+
+describe('buildOperatorNode and mergePipelineOperatorForm parser setup preservation', () => {
+  const audioNode = {
+    id: 'Parser:SongsFillAir',
+    data: {
+      label: 'Parser',
+      form: {
+        setups: [{ fileFormat: 'audio', vlm: { llm_id: '' } }],
+      },
+    },
+  } as any;
+
+  const tableNode = {
+    id: 'Parser:HipSignsRhyme',
+    data: {
+      label: 'Parser',
+      form: {
+        setups: [
+          {
+            fileFormat: 'spreadsheet',
+            parse_method: 'DeepDOC',
+            column_mode: 'auto',
+          },
+          { fileFormat: 'text&code' },
+        ],
+      },
+    },
+  } as any;
+
+  it('keeps template setups when parser_config is non-empty but lacks the Parser operator', () => {
+    const node = buildOperatorNode(audioNode, {
+      'Extractor:AutoExtractDefault': { keywords: { top_n: 5 } },
+      raptor: { use_raptor: false },
+    });
+    const setups = (node.data as Record<string, any>).form.setups;
+    expect(setups.map((s: any) => s.fileFormat)).toEqual(['audio']);
+  });
+
+  it('keeps missing template families when Parser overrides are sparse without resurrecting cleared fields', () => {
+    const node = buildOperatorNode(tableNode, {
+      'Parser:HipSignsRhyme': {
+        spreadsheet: { parse_method: 'DeepDOC', column_mode: 'manual' },
+      },
+    });
+    const setups = (node.data as Record<string, any>).form.setups;
+    expect(setups.map((s: any) => s.fileFormat)).toEqual([
+      'spreadsheet',
+      'text&code',
+    ]);
+    expect(setups[0]).toEqual({
+      fileFormat: 'spreadsheet',
+      parse_method: 'DeepDOC',
+      column_mode: 'manual',
+    });
+  });
+
+  it('falls back to baseline setups only when values.setups is empty and honors explicit edits/removals', () => {
+    const nodeForm = {
+      enable_vision_enhancement: false,
+      vlm: { llm_id: '' },
+      setups: [
+        {
+          fileFormat: 'pdf',
+          parse_method: 'MinerU',
+          mineru_lang: 'English',
+        },
+        { fileFormat: 'text&code' },
+      ],
+    };
+
+    const withoutSetups = mergePipelineOperatorForm(
+      'Parser:HipSignsRhyme',
+      nodeForm,
+      {
+        enable_vision_enhancement: true,
+      },
+    );
+    expect(withoutSetups.setups.map((s: any) => s.fileFormat)).toEqual([
+      'pdf',
+      'text&code',
+    ]);
+
+    const afterRemovingAndEditing = mergePipelineOperatorForm(
+      'Parser:HipSignsRhyme',
+      nodeForm,
+      {
+        setups: [{ fileFormat: 'pdf', parse_method: 'DeepDOC' }],
+      },
+    );
+    expect(
+      afterRemovingAndEditing.setups.map((s: any) => s.fileFormat),
+    ).toEqual(['pdf']);
+    expect(afterRemovingAndEditing.setups[0]).toEqual({
+      fileFormat: 'pdf',
+      parse_method: 'DeepDOC',
+    });
+    expect(afterRemovingAndEditing.setups[0]).not.toHaveProperty('mineru_lang');
+  });
+});
