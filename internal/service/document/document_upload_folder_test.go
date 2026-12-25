@@ -20,7 +20,26 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
+
+func TestUploadEmptyDocumentUsesDatasetTenantForFolders(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-upload", "team-1", 0, 0, 0)
+	kb := &entity.Knowledgebase{ID: "kb-upload", TenantID: "team-1", ParserID: "manual"}
+	ctx := permission.WithIdentity(t.Context(), "member-1", kb.TenantID)
+	if _, _, err := testDocumentService(t).UploadEmptyDocument(ctx, kb, "draft.md"); err != nil {
+		t.Fatal(err)
+	}
+	var folder entity.File
+	if err := db.Where("name = ? AND type = ?", knowledgebaseFolderName, "folder").Take(&folder).Error; err != nil {
+		t.Fatal(err)
+	}
+	if folder.TenantID != kb.TenantID {
+		t.Fatalf("dataset root tenant = %q, want %q", folder.TenantID, kb.TenantID)
+	}
+}
 
 func TestEnsureKBFolderUsesCurrentName(t *testing.T) {
 	for _, existing := range []bool{false, true} {

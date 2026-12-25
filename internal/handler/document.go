@@ -1140,7 +1140,7 @@ func (h *DocumentHandler) uploadLocalDocuments(c *gin.Context, kb *entity.Knowle
 			totalSize += fh.Size
 		}
 	}
-	if !billingEnforceStorage(c, userID, totalSize) {
+	if !billingEnforceStorage(c, activeRequestTenantID(c, userID), totalSize) {
 		return
 	}
 	for _, fh := range files {
@@ -1935,7 +1935,7 @@ func (h *DocumentHandler) UploadInfo(c *gin.Context) {
 		}
 		if totalSize > 0 {
 			if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-				if quotaErr := billingService.CheckResources(ctx, user.ID, billing.ResourceDelta{Storage: totalSize}); quotaErr != nil {
+				if quotaErr := billingService.CheckResources(ctx, activeRequestTenantID(c, user.ID), billing.ResourceDelta{Storage: totalSize}); quotaErr != nil {
 					var insufficient *billing.InsufficientResourceError
 					if errors.As(quotaErr, &insufficient) {
 						common.RespondError(c, common.CodeBillingStorageInsufficient, quotaErr.Error(), common.ResponseOptions{Detail: gin.H{
