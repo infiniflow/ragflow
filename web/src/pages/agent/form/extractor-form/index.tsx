@@ -31,6 +31,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { FormLayout } from '@/constants/form';
 import {
+  ExtractorExtraFields,
   ExtractorTemplateField,
   useExtractorTemplateExclusive,
 } from '@/ee/pages/agent/form/extractor-template-field';
@@ -425,6 +426,7 @@ const ExtractorForm = ({
               >
                 <ExtractorMetadataContent />
               </Collapse>
+              <ExtractorExtraFields />
             </>
           )}
         </div>

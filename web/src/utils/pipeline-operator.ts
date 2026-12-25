@@ -539,6 +539,30 @@ export function normalizeOperatorForm(
   }
 }
 
+function mergeParserSetups(
+  baselineSetups: Record<string, any>[],
+  overrideSetups: Record<string, any>[] | undefined,
+): Record<string, any>[] {
+  if (!Array.isArray(overrideSetups) || overrideSetups.length === 0) {
+    return baselineSetups;
+  }
+  const overridesByFormat = new Map<string, Record<string, any>>();
+  for (const setup of overrideSetups) {
+    if (typeof setup?.fileFormat === 'string' && setup.fileFormat) {
+      overridesByFormat.set(setup.fileFormat, setup);
+    }
+  }
+  if (overridesByFormat.size === 0) {
+    return baselineSetups;
+  }
+  // Keep every baseline fileFormat so sparse configs never hide template
+  // formats, while letting a present override stand whole so cleared optional
+  // fields (e.g. mineru_lang or pages) are not resurrected from baseline.
+  return baselineSetups.map(
+    (baseSetup) => overridesByFormat.get(baseSetup.fileFormat) ?? baseSetup,
+  );
+}
+
 // A DSL-built Parser node may carry a resolved vision model (the tenant default,
 // filled before the form mounts). An empty saved model means "use the workspace
 // default", so it must not mask that resolved model in the form.
@@ -554,9 +578,21 @@ export function mergePipelineOperatorForm(
       applyExtractorDefinition(values, nodeForm),
     );
   }
+  const hasExplicitSetups =
+    Array.isArray(values.setups) && values.setups.length > 0;
+  const nextValues =
+    operatorType === Operator.Parser &&
+    !hasExplicitSetups &&
+    Array.isArray(nodeForm?.setups) &&
+    nodeForm.setups.length > 0
+      ? {
+          ...values,
+          setups: nodeForm.setups,
+        }
+      : values;
   const merged = normalizeOperatorForm(operatorId, {
     ...chunkerImageValues(nodeForm ?? {}),
-    ...values,
+    ...nextValues,
   });
   if (operatorType !== Operator.Parser) {
     return merged;
@@ -611,14 +647,25 @@ export function buildOperatorNode(
         metadata: pipelineParserConfig.metadata,
       };
     }
-    // user overrides from API (now also form format)
-    Object.assign(
-      rawForm,
+    if (apiConfig !== undefined) {
+      // user overrides from API (now also form format)
       // Normalize after merging so sparse overrides inherit the template's windows and delimiters.
-      operatorType === Operator.TokenChunker
-        ? tokenChunkerFormFields(apiConfig)
-        : transformApiConfigToForm(operatorType, apiConfig),
-    );
+      const converted =
+        operatorType === Operator.TokenChunker
+          ? tokenChunkerFormFields(apiConfig)
+          : transformApiConfigToForm(operatorType, apiConfig);
+      if (
+        operatorType === Operator.Parser &&
+        Array.isArray(rawForm.setups) &&
+        rawForm.setups.length > 0
+      ) {
+        Object.assign(rawForm, converted, {
+          setups: mergeParserSetups(rawForm.setups, converted.setups),
+        });
+      } else {
+        Object.assign(rawForm, converted);
+      }
+    }
   }
 
   return {

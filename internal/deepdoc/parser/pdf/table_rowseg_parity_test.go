@@ -66,7 +66,6 @@ func TestTableRowSegmentationParity(t *testing.T) {
 	}
 
 	// Replay Python's DLA + TSR intermediates through Go's assembly.
-	RegisterReplayTableBuilder()
 
 	jsonPath := filepath.Join(charspyDir, name+".json")
 	engine, err := tool.LoadPythonChars(jsonPath)
@@ -88,7 +87,7 @@ func TestTableRowSegmentationParity(t *testing.T) {
 	cfg.SortByTop = true
 	analyzer := NewPythonIntermediateDocAnalyzer(name, dlaDir, tsrDir, ocrDir, engine.PageDims())
 	p := NewParser(cfg)
-	result, err := p.ParseRaw(t.Context(), engine, analyzer)
+	result, err := p.ParseRawViaPageClient(t.Context(), engine, analyzer)
 	if err != nil {
 		t.Fatalf("%s: parse: %v", name, err)
 	}

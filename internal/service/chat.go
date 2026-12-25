@@ -1489,13 +1489,23 @@ func (s *ChatService) DeleteChat(ctx context.Context, chatID string) error {
 	if _, err := s.getChatForOperation(ctx, chatID, permission.OperationDelete); err != nil {
 		return err
 	}
-	if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-		"status": string(entity.StatusInvalid),
-	}); err != nil {
+	if err := s.deleteChat(ctx, chatID); err != nil {
 		return fmt.Errorf("failed to delete chat %s: %w", chatID, err)
 	}
 
 	return nil
+}
+
+func (s *ChatService) deleteChat(ctx context.Context, chatID string) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The resource update locks before state cleanup, serializing first settings writes.
+		if err := s.chatDAO.UpdateByID(ctx, tx, chatID, map[string]interface{}{
+			"status": string(entity.StatusInvalid),
+		}); err != nil {
+			return err
+		}
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+	})
 }
 
 // BulkDeleteChatsRequest matches DELETE /api/v1/chats request semantics.
@@ -1553,9 +1563,7 @@ func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsR
 			errorsList = append(errorsList, fmt.Sprintf("Chat(%s) not found.", chatID))
 			continue
 		}
-		if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-			"status": string(entity.StatusInvalid),
-		}); err != nil {
+		if err := s.deleteChat(ctx, chatID); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("Failed to delete chat %s: %v", chatID, err))
 			continue
 		}

@@ -40,7 +40,11 @@ func TestFlattenedMessagePersistence(t *testing.T) {
 				t.Fatal(err)
 			}
 			raw := json.RawMessage(`[{"id":"turn-1","role":"assistant","content":"searchable content","thumbup":false,"feedback":"bad","created_at":123.25,"attachment":"file-1","prompt":"system prompt","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506},{"id":"turn-2","role":"assistant","content":"agentic answer","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506}]`)
-			if err := createHistory(t.Context(), db, table, "session-1", raw); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session-1", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, table, historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			var row entity.ConversationMessage

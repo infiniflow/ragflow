@@ -2880,3 +2880,19 @@ func TestSyncCheckpointConfigRevisionRestartsSameWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
+	ctx := t.Context()
+	store := newMemorySyncCheckpointStore()
+	runner := SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 1}, checkpoints: store}
+	task := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: entity.Connector{ID: "sp", Source: "sharepoint"}, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+	end := time.Now().UTC()
+	old := syncerconnector.SyncCheckpointState{TaskID: "task", ConnectorID: "sp", KBID: "kb", WindowEnd: end.Add(-time.Hour), RestartCount: 1, Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "sharepoint_drive_drv-A"}}
+	if err := store.SaveSyncCheckpoint(ctx, "task", old); err != nil {
+		t.Fatal(err)
+	}
+	state, err := runner.prepareCheckpoint(ctx, task, nil, end)
+	if err != nil || state.Checkpoint != nil || state.RestartCount != 0 || !state.WindowEnd.Equal(end) {
+		t.Fatalf("fresh window: %+v, err = %v", state, err)
+	}
+}

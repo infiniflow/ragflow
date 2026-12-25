@@ -134,6 +134,7 @@ type SyncRequest struct {
 	KBID         string
 	SourceType   string
 	Fingerprints map[string]string
+	PollScope    string
 
 	FromBeginning bool
 	WindowStart   *time.Time

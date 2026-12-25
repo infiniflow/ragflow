@@ -112,17 +112,18 @@ func TestPlainTextPDFImageStrategy(t *testing.T) {
 	}
 }
 
-func TestTableImageStrategyRequiresRowPositions(t *testing.T) {
+func TestTableImageStrategyUsesBuiltInSpreadsheetPositions(t *testing.T) {
 	const dsl = `{"components":{
-		"Parser:p":{"obj":{"component_name":"Parser","params":{"spreadsheet":{"parse_method":"DeepDOC"}}},"downstream":["TableChunker:t"]},
+		"Parser:p":{"obj":{"component_name":"Parser","params":{"spreadsheet":{}}},"downstream":["TableChunker:t"]},
 		"TableChunker:t":{"obj":{"component_name":"TableChunker","params":{}},"upstream":["Parser:p"]}
 	}}`
 	cfg := map[string]any{
-		"Parser:p":       map[string]any{"spreadsheet": map[string]any{"parse_method": "TCADP Parser"}},
+		"Parser:p":       map[string]any{"spreadsheet": map[string]any{}},
 		"TableChunker:t": map[string]any{schema.ImageStrategyKey: schema.ImageReferences},
 	}
-	if _, err := BuildParserConfig([]byte(dsl), cfg); err == nil || !strings.Contains(err.Error(), "TableChunker:t") {
-		t.Fatalf("expected a chunker error for a parser without worksheet positions, got %v", err)
+	saved := buildTestParserConfig(t, []byte(dsl), cfg)
+	if got := saved["TableChunker:t"].(map[string]any)[schema.ImageStrategyKey]; got != schema.ImageReferences {
+		t.Fatalf("table image strategy = %v, want references", got)
 	}
 }
 

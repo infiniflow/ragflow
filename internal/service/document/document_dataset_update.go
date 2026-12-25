@@ -1445,7 +1445,7 @@ func (s *DocumentService) toUpdateDatasetDocumentResponse(ctx context.Context, d
 		ParserID:             doc.ParserID,
 		PipelineID:           doc.PipelineID,
 		PipelineVersionID:    doc.PipelineVersionID,
-		ParserConfig:         doc.ParserConfig,
+		ParserConfig:         pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig),
 		SourceType:           doc.SourceType,
 		Type:                 doc.Type,
 		CreatedBy:            doc.CreatedBy,

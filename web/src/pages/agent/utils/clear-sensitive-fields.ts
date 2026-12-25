@@ -18,6 +18,7 @@ import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
 import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
@@ -118,6 +119,7 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isSearchApiOperator(value) ||
     isTinyFishOperator(value) ||
     isExaOperator(value) ||
+    isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -160,6 +162,7 @@ type ToolParamsSecretOwner = {
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
   { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
+  { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
   { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
@@ -253,6 +256,7 @@ export function clearSensitiveFields<T>(obj: T): T {
         isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
         isExaToolRecord(value) ||
+        isGainflowToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')

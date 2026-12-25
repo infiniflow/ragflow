@@ -578,6 +578,16 @@ export async function runChatCompletionStream({
     store().applyAnswer(id, turn.snapshot(), controller);
     lastFlush = Date.now();
   };
+  const failDenied = (message: string) => {
+    turn.push({
+      id: item.clientMessageId,
+      answer: `403: ${message}`,
+      phase: 'failed',
+      final: true,
+    });
+    dirty = true;
+    if (active()) store().patchSession(id, { paused: true });
+  };
   try {
     const response = await requestChatCompletionStream(item, controller.signal);
     if (
@@ -585,7 +595,11 @@ export async function runChatCompletionStream({
       response.headers.get('Content-Type')?.includes('application/json')
     ) {
       const payload = await response.json();
-      rejected = payload?.data?.creation === 'rejected';
+      if (response.status === 403 || payload?.code === 403) {
+        failDenied(payload?.message || response.statusText);
+      } else {
+        rejected = payload?.data?.creation === 'rejected';
+      }
       if (payload?.data?.error_code === 'attachment_unavailable')
         rejection = 'attachment_unavailable';
     } else {
@@ -595,6 +609,10 @@ export async function runChatCompletionStream({
         if (frame.creation === 'deleted') {
           if (turn.turnId && frame.turn_id !== turn.turnId) continue;
           deleted = true;
+          break;
+        }
+        if (frame.code === 403) {
+          failDenied(frame.message || frame.answer || 'Forbidden');
           break;
         }
         if (frame.creation === 'rejected') {

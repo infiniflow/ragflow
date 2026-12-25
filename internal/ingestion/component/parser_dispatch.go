@@ -67,11 +67,7 @@ func resolveParserFamily(fileType utility.FileType) string {
 // configuredParserMethod returns the parse_method a template pinned for the
 // file family, or "" when it did not set one.
 func configuredParserMethod(setups map[string]schema.ParserSetup, fileType utility.FileType) string {
-	setup, ok := setups[resolveParserFamily(fileType)]
-	if !ok {
-		return ""
-	}
-	method, _ := setup["parse_method"].(string)
+	method, _ := setups[resolveParserFamily(fileType)]["parse_method"].(string)
 	return strings.TrimSpace(method)
 }
 
@@ -120,6 +116,14 @@ func configureParserFromSetups(p any, fileType utility.FileType, setups map[stri
 // dispatcher picks a single backend per family and the Go
 // constructors mirror that.
 func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window) parser.ParseResult {
+	return dispatchParseWithPageObserver(ctx, p, fileType, filename, data, setups, window, nil)
+}
+
+// dispatchParseWithPageObserver is dispatchParse plus an observer for the
+// number of pages whose DeepDOC parse completed. The observer runs alongside
+// any in-flight progress reporting and is used to meter interrupted parses by
+// the pages that actually finished.
+func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProducer, fileType utility.FileType, filename string, data []byte, setups map[string]schema.ParserSetup, window progress.Window, observePages func(done int)) parser.ParseResult {
 	if fileType == utility.FileTypeOTHER {
 		// Unknown / unset family. The component treats the bytes
 		// as text pages; splitIntoPages handles it. We return no
@@ -127,15 +131,24 @@ func dispatchParse(ctx context.Context, p parser.ParseResultProducer, fileType u
 		return parser.ParseResult{}
 	}
 
-	var parseMethod string
-	if setup, ok := setups[resolveParserFamily(fileType)]; ok {
-		if s, ok := setup["parse_method"].(string); ok {
-			parseMethod = s
-		}
-	}
+	parseMethod := configuredParserMethod(setups, fileType)
 
 	configureParserFromSetups(p, fileType, setups)
 	finishPageProgress := attachPDFPageProgress(ctx, p, window)
+	if observePages != nil {
+		if pdfParser, ok := p.(*parser.PDFParser); ok {
+			previous := pdfParser.OnPageDone
+			pdfParser.OnPageDone = func(done, total int) {
+				if done > 0 {
+					observePages(done)
+				}
+				if previous != nil {
+					previous(done, total)
+				}
+			}
+			defer func() { pdfParser.OnPageDone = previous }()
+		}
+	}
 	var finishParserIO func()
 	if method := strings.ToLower(strings.TrimSpace(parseMethod)); method != "" && method != "deepdoc" && method != "plain_text" && !parser.HasParseMethod(fileType, method) {
 		finishParserIO = agentruntime.TrackIO(ctx, "Parser", "remote parser", "backend="+method)

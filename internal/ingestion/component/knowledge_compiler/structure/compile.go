@@ -45,6 +45,8 @@ type CompileConfig struct {
 	// compile kind don't collide on identical payloads (mirrors
 	// row_seed_extras in _struct_to_doc_storage_doc).
 	TemplateID string
+	// Temperature overrides the map-stage extraction default for this run.
+	Temperature *float64 `json:",omitempty"`
 	// ChunksPerBatch caps how many chunks one extraction batch carries. 0 keeps
 	// the window-packed default; 1 gives every chunk its own call, which is how
 	// hindsight extracts a 3000-character chunk at a time.
@@ -62,12 +64,16 @@ var extractionTemperature = 0.1
 // drivers expose a single normalized switch, so every compile call turns it
 // off. The one exception — qwen3 -preview endpoints that REQUIRE
 // thinking enabled — would need a model-name branch in the Go driver.
-func chatRequest(llmID, systemPrompt, userPrompt string) common.ChatRequest {
+func chatRequest(cfg CompileConfig, systemPrompt, userPrompt string) common.ChatRequest {
+	temperature := cfg.Temperature
+	if temperature == nil {
+		temperature = &extractionTemperature
+	}
 	return common.ChatRequest{
-		LLMID:           llmID,
+		LLMID:           cfg.LLMID,
 		SystemPrompt:    systemPrompt,
 		UserPrompt:      userPrompt,
-		Temperature:     &extractionTemperature,
+		Temperature:     temperature,
 		DisableThinking: true,
 	}
 }
@@ -81,7 +87,7 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	if extra := MemoryUserInstruction(cfg.ParserConfig); extra != "" {
 		user += "\n\n## Additional Instructions:\n" + extra
 	}
-	nodeRaw, err := common.GenJSONOrArray(ctx, deps.Chat, chatRequest(cfg.LLMID, nodePrompt, user))
+	nodeRaw, err := common.GenJSONOrArray(ctx, deps.Chat, chatRequest(cfg, nodePrompt, user))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -111,7 +117,7 @@ func extractHypergraph(ctx context.Context, deps common.Deps, cfg CompileConfig,
 	if strings.TrimSpace(edgePromptTmpl) == "" {
 		return nodes, nil, nil
 	}
-	edgeRaw, err := common.GenJSONOrArray(ctx, deps.Chat, chatRequest(cfg.LLMID, fillKnownNodes(edgePromptTmpl, known), EdgeUserPrompt(packedText)))
+	edgeRaw, err := common.GenJSONOrArray(ctx, deps.Chat, chatRequest(cfg, fillKnownNodes(edgePromptTmpl, known), EdgeUserPrompt(packedText)))
 	if err != nil {
 		return nil, nil, err
 	}
