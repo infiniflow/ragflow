@@ -27,6 +27,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ragflow/internal/common"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestOvisOCR3Factory(t *testing.T) {
@@ -57,6 +62,70 @@ func TestOvisOCR3Markdown(t *testing.T) {
 	}
 	if got := ovisOCR3Markdown(strings.Repeat(table, 6)); got != strings.Repeat(table, 6) {
 		t.Error("lost repeated rows on a short page")
+	}
+	tables := prefix + "\n" + strings.Repeat(table, 6)
+	if got := ovisOCR3Markdown(tables); got != tables {
+		t.Errorf("long page retained %d of 6 complete tables", strings.Count(got, table))
+	}
+	if got := ovisOCR3Markdown(tables + strings.Repeat("数量", 52)); got != tables+"数量" {
+		t.Error("expected only the repeated text after the tables to collapse")
+	}
+}
+
+func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
+	t.Setenv(common.EnvLLMDebug, "true")
+	core, logs := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	const transcript = "synthetic-ocr-transcript"
+	const rejected = "synthetic-rejected-page"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			_, _ = w.Write([]byte(`{"data":[{"id":"public-model"}]}`))
+		case "/denied":
+			http.Error(w, rejected, http.StatusForbidden)
+		default:
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + transcript + `"},"finish_reason":"stop"}]}`))
+		}
+	}))
+	defer server.Close()
+	// Shared clients may already have been initialized with LLM_DEBUG off.
+	client := server.Client()
+	client.Transport = common.NewProviderLoggingTransport(client.Transport)
+	driver := newOvisOCR3Model(nil, URLSuffix{Chat: "chat/completions", Models: "models"})
+	driver.baseModel.httpClient = client
+	model := "ATH-MaaS/OvisOCR3"
+	cfg := &APIConfig{BaseURL: &server.URL}
+	result, err := driver.OCRFile(t.Context(), &model, input.Bytes(), nil, cfg, nil, nil)
+	if err != nil || result == nil || result.Text == nil || *result.Text != transcript {
+		t.Fatal("expected the synthetic transcript")
+	}
+
+	driver.baseModel.URLSuffix.Chat = "denied"
+	_, err = driver.OCRFile(t.Context(), &model, input.Bytes(), nil, cfg, nil, nil)
+	var status *APIStatusError
+	if !errors.As(err, &status) || status.Status != http.StatusForbidden {
+		t.Fatal("expected HTTP 403")
+	}
+	if strings.Contains(err.Error(), rejected) {
+		t.Error("OCR error exposed the provider response")
+	}
+
+	// Model discovery on the same client must still produce diagnostics.
+	if _, err := driver.ListModels(t.Context(), cfg); err != nil || logs.FilterMessageSnippet("public-model").Len() == 0 {
+		t.Fatal("missing model discovery diagnostics")
+	}
+	for _, marker := range []string{"data:image/png;base64,", transcript, rejected} {
+		if logs.FilterMessageSnippet(marker).Len() != 0 {
+			t.Error("LLM_DEBUG exposed an OCR request or response")
+		}
 	}
 }
 

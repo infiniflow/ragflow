@@ -144,7 +144,11 @@ func (m *pageOCRModel) recognizePage(ctx context.Context, endpoint, model, image
 		{"type": "text", "text": m.prompt},
 	}}}
 	payload["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
-	body, err := m.baseModel.doRequest(ctx, endpoint, config, payload, 5*time.Minute)
+	// Both the page and its transcription are private. Providers may also
+	// echo document content in an HTTP error.
+	base := m.baseModel
+	base.hideAPIErrorBody = true
+	body, err := base.doRequest(common.WithoutProviderLogging(ctx), endpoint, config, payload, 5*time.Minute)
 	if err != nil {
 		return "", err
 	}

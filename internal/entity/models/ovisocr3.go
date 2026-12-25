@@ -37,6 +37,7 @@ func newOvisOCR3Model(urls map[string]string, suffix URLSuffix) *pageOCRModel {
 
 // The model names regions of the input image, not files a reader can open.
 var ovisOCR3Region = regexp.MustCompile(`<img\s+src="images/bbox_\d+_\d+_\d+_\d+\.jpg"\s*/?>`)
+var ovisOCR3TableEnd = regexp.MustCompile(`(?i)</table\s*>`)
 
 func ovisOCR3Markdown(text string) string {
 	text = strings.TrimSpace(ovisOCR3Region.ReplaceAllString(text, ""))
@@ -56,6 +57,11 @@ func ovisOCR3Markdown(text string) string {
 		}
 		length := n - start
 		if length >= 100 && length/period >= 5 {
+			// Identical tables can be intentional. Only collapse text tails
+			// that do not cross a table boundary.
+			if ovisOCR3TableEnd.MatchString(string(chars[start:])) {
+				return text
+			}
 			return string(chars[:start+period+length%period])
 		}
 	}
