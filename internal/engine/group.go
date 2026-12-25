@@ -66,8 +66,39 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 	if projectContent {
 		fields = append(slices.Clone(fields), "content_with_weight")
 	}
+	visitRows := func(rows []map[string]any) error {
+		for _, row := range rows {
+			if req.RequireNonEmptyContent {
+				content, _ := row["content_with_weight"].(string)
+				if content == "" {
+					continue
+				}
+				if projectContent {
+					delete(row, "content_with_weight")
+				}
+			}
+			if err := visit(types.ChunkGroup{Fields: row, Count: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	const pageSize = 1000
-	for offset := 0; ; offset += pageSize {
+	if _, ok := docEngine.(types.RowWalker); ok {
+		walkCtx, cancel := chunkGroupContext(ctx, timeout)
+		defer cancel()
+		return WalkRows(walkCtx, docEngine, &types.SearchRequest{
+			IndexNames:         []string{req.IndexName},
+			KbIDs:              []string{req.DatasetID},
+			Limit:              pageSize,
+			SelectFields:       fields,
+			Filter:             filter,
+			IncludeUnavailable: req.IncludeUnavailable,
+		}, visitRows)
+	}
+
+	for offset := 0; ; {
 		searchCtx, cancel := chunkGroupContext(ctx, timeout)
 		result, err := docEngine.Search(searchCtx, &types.SearchRequest{
 			IndexNames:         []string{req.IndexName},
@@ -85,21 +116,17 @@ func VisitChunkGroups(ctx context.Context, docEngine DocEngine, req types.ChunkG
 		if result == nil || len(result.Chunks) == 0 {
 			return nil
 		}
-		for _, row := range result.Chunks {
-			if req.RequireNonEmptyContent {
-				content, _ := row["content_with_weight"].(string)
-				if content == "" {
-					continue
-				}
-				if projectContent {
-					delete(row, "content_with_weight")
-				}
-			}
-			if err := visit(types.ChunkGroup{Fields: row, Count: 1}); err != nil {
-				return err
-			}
+		if err := visitRows(result.Chunks); err != nil {
+			return err
 		}
-		if int64(offset+len(result.Chunks)) >= result.Total {
+		offset += len(result.Chunks)
+		if result.Total > 0 {
+			if int64(offset) >= result.Total {
+				return nil
+			}
+			continue
+		}
+		if len(result.Chunks) < pageSize {
 			return nil
 		}
 	}

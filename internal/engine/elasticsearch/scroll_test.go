@@ -76,9 +76,9 @@ func collect(t *testing.T, pages *[][]map[string]interface{}) func([]map[string]
 // window, so the number of rows is not bounded by index.max_result_window.
 func TestScrollPaginateWalksEveryPageUntilEmpty(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a", "b"), scrollID: "s1"},
-		{rows: fetchRows("c", "d"), scrollID: "s2"},
-		{rows: nil, scrollID: "s2"},
+		{Rows: fetchRows("a", "b"), ScrollID: "s1"},
+		{Rows: fetchRows("c", "d"), ScrollID: "s2"},
+		{Rows: nil, ScrollID: "s2"},
 	}}
 	var pages [][]map[string]interface{}
 
@@ -108,9 +108,9 @@ func TestScrollPaginateWalksEveryPageUntilEmpty(t *testing.T) {
 // caller aggregating over a set of any size only ever holds one page.
 func TestScrollPaginateHandsOverOnePageAtATime(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a", "b"), scrollID: "s1"},
-		{rows: fetchRows("c"), scrollID: "s2"},
-		{rows: nil, scrollID: "s2"},
+		{Rows: fetchRows("a", "b"), ScrollID: "s1"},
+		{Rows: fetchRows("c"), ScrollID: "s2"},
+		{Rows: nil, ScrollID: "s2"},
 	}}
 	seen, maxPage := 0, 0
 	visit := func(page []map[string]interface{}) error {
@@ -139,7 +139,7 @@ func TestScrollPaginateHandsOverOnePageAtATime(t *testing.T) {
 func TestScrollPaginateClearsCursorOnFailure(t *testing.T) {
 	boom := errors.New("scroll exploded")
 	fake := &fakeScroll{errAt: 1, err: boom, pages: []scrollPage{
-		{rows: fetchRows("a"), scrollID: "s1"},
+		{Rows: fetchRows("a"), ScrollID: "s1"},
 		{},
 	}}
 	var pages [][]map[string]interface{}
@@ -158,9 +158,9 @@ func TestScrollPaginateClearsCursorOnFailure(t *testing.T) {
 // cursor.
 func TestScrollPaginateStopsEarly(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a"), scrollID: "s1"},
-		{rows: fetchRows("b"), scrollID: "s2"},
-		{rows: nil, scrollID: "s2"},
+		{Rows: fetchRows("a"), ScrollID: "s1"},
+		{Rows: fetchRows("b"), ScrollID: "s2"},
+		{Rows: nil, ScrollID: "s2"},
 	}}
 	calls := 0
 	visit := func([]map[string]interface{}) error {
@@ -182,7 +182,7 @@ func TestScrollPaginateStopsEarly(t *testing.T) {
 // TestScrollPaginateEmptyFirstPageClosesNothing covers a set with no rows: the
 // engine may not hand out a cursor at all, and there is nothing to clear.
 func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
-	fake := &fakeScroll{errAt: -1, pages: []scrollPage{{rows: nil}}}
+	fake := &fakeScroll{errAt: -1, pages: []scrollPage{{Rows: nil}}}
 	var pages [][]map[string]interface{}
 
 	if err := scrollPaginate(context.Background(), fake.fetch, fake.close, collect(t, &pages)); err != nil {

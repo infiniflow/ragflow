@@ -24,27 +24,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 )
-
-// Keyword buckets expand lists into separate values. When the caller needs
-// source order, encode a list as one key with escaped line separators.
-const chunkGroupValueScript = `
-def value = params['_source'][params.field];
-if (value instanceof String) {
-    emit('s' + value);
-} else if (value instanceof List) {
-    StringBuilder key = new StringBuilder('l');
-    for (def item : value) {
-        if (item instanceof String) {
-            key.append('s').append(item.replace('%', '%25').replace(params.separator, '%0A'));
-        }
-        key.append(params.separator);
-    }
-    emit(key.toString());
-}`
 
 const chunkGroupAggregation = "chunk_groups"
 const chunkGroupPageSize = 500
@@ -103,7 +86,7 @@ func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (body, 
 			runtimeFields[groupField] = map[string]any{
 				"type": "keyword",
 				"script": map[string]any{
-					"source": chunkGroupValueScript,
+					"source": esoscommon.ChunkGroupValueScript,
 					"params": map[string]string{"field": field, "separator": "\n"},
 				},
 			}
@@ -118,7 +101,7 @@ func chunkGroupQuery(req types.ChunkGroupRequest, filter map[string]any) (body, 
 		// An indexed-field exists check also matches empty strings.
 		runtimeFields[chunkGroupHasContent] = map[string]any{
 			"type":   "boolean",
-			"script": "def value = params['_source']['content_with_weight']; emit(value instanceof String && !value.isEmpty());",
+			"script": esoscommon.ChunkGroupHasContentScript,
 		}
 		query = map[string]any{"bool": map[string]any{"filter": []any{
 			query,
@@ -193,26 +176,6 @@ func (e *Engine) searchChunkGroups(ctx context.Context, indexName string, body m
 	return page, nil
 }
 
-var chunkGroupUnescape = strings.NewReplacer("%0A", "\n", "%25", "%")
-
 func decodeChunkGroupValue(key any) any {
-	value, ok := key.(string)
-	if !ok || value == "" {
-		return nil
-	}
-	if value[0] == 's' {
-		return value[1:]
-	}
-	items := make([]any, 0)
-	if len(value) == 1 {
-		return items
-	}
-	for item := range strings.SplitSeq(strings.TrimSuffix(value[1:], "\n"), "\n") {
-		if text, ok := strings.CutPrefix(item, "s"); ok {
-			items = append(items, chunkGroupUnescape.Replace(text))
-		} else {
-			items = append(items, nil)
-		}
-	}
-	return items
+	return esoscommon.DecodeChunkGroupValue(key)
 }
