@@ -674,7 +674,11 @@ func emitHTMLTable(n *html.Node, out *[]map[string]any, state *htmlWalkState) {
 	// to what the old HTML path produced. html.Parse (used by ParseTableHTML)
 	// is infallible, so the parse always yields a non-nil TableData and no
 	// legacy HTML `text` is kept.
-	td, _ := tableutil.ParseTableHTML(markup)
+	td, err := tableutil.ParseTableHTML(markup)
+	if err != nil {
+		state.err = err
+		return
+	}
 	table := map[string]any{
 		"doc_type_kwd": "table",
 		"table":        td,

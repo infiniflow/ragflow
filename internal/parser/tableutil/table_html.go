@@ -22,6 +22,7 @@
 package tableutil
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -123,8 +124,14 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	walk(doc)
 	rows = append(rows, footRows...)
 	headerFlags = append(headerFlags, footFlags...)
-	return BuildTableData(rows, headerFlags, caption), nil
+	return buildTableData(rows, headerFlags, caption)
 }
+
+// ErrTableTooLarge is returned when the expanded grid would exceed the
+// maxGridCells memory budget.
+var ErrTableTooLarge = errors.New("table grid exceeds cell budget")
+
+const maxGridCells = 1_000_000
 
 // BuildTableData assembles the canonical TableData from collected cell rows,
 // per-row header flags and a caption. It owns the header-row count (leading
@@ -135,26 +142,43 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 //
 // ColSpan/RowSpan inputs are clamped to [1, max] to match ParseTableHTML's
 // attribute parser and to keep a hostile or malformed span from driving a
-// multi-gigabyte allocation inside buildGrid's width pre-pass.
+// multi-gigabyte allocation inside buildGrid's width pre-pass. Callers that
+// can propagate an over-budget error should use ParseTableHTML.
 func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
+	td, err := buildTableData(rows, headerFlags, caption)
+	if err == nil {
+		return td
+	}
+	return &entity.TableData{HeaderRows: tableHeaderCount(len(rows), headerFlags), Caption: caption}
+}
+
+func tableHeaderCount(rowCount int, headerFlags []bool) int {
 	headerCount := 0
 	for headerCount < len(headerFlags) && headerFlags[headerCount] {
 		headerCount++
 	}
-	if len(rows) > 0 && headerCount == 0 {
+	if rowCount > 0 && headerCount == 0 {
 		headerCount = 1
 	}
+	return headerCount
+}
+
+func buildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
 	for r := range rows {
 		for i := range rows[r] {
 			rows[r][i].ColSpan = clampSpan(rows[r][i].ColSpan, maxColSpan)
 			rows[r][i].RowSpan = clampSpan(rows[r][i].RowSpan, maxRowSpan)
 		}
 	}
-	return &entity.TableData{
-		Grid:       buildGrid(rows),
-		HeaderRows: headerCount,
-		Caption:    caption,
+	grid, err := buildGrid(rows)
+	if err != nil {
+		return nil, err
 	}
+	return &entity.TableData{
+		Grid:       grid,
+		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		Caption:    caption,
+	}, nil
 }
 
 // clampSpan bounds a span extent to [1, max].
@@ -198,23 +222,30 @@ type origin struct {
 // (the legacy computation), an ancestor rowspan would push a later row's cells
 // past the width and its trailing real cells would be silently dropped by the
 // column guard — both losing data and regressing the legacy Rows text view.
-func buildGrid(rows [][]CellInput) [][]entity.TableCell {
-	covered, width := gridCoveragePass(rows)
+func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
+	covered, width, err := gridCoveragePass(rows)
+	if err != nil {
+		return nil, err
+	}
 	if width == 0 {
-		return nil
+		return nil, nil
 	}
 	grid := make([][]entity.TableCell, len(rows))
 	for r, row := range rows {
 		grid[r] = buildGridRow(r, row, covered[r], width)
 	}
 	clampGridSpans(grid)
-	return trimEmptyGridRows(grid)
+	return trimEmptyGridRows(grid), nil
+}
+
+func gridCellBudgetExceeded(rowCount, width int) bool {
+	return rowCount > 0 && int64(rowCount)*int64(width) > maxGridCells
 }
 
 // gridCoveragePass discovers the columns ancestor rowspans occupy in each
 // later row and the true grid width. Placement mirrors buildGridRow exactly
 // so the width matches what the main pass reaches.
-func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int) {
+func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 	covered := make([]map[int]origin, len(rows))
 	width := 0
 	for r, row := range rows {
@@ -230,6 +261,9 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int) {
 				rs := spanOf(c.RowSpan)
 				originCol := col
 				col += cs
+				if gridCellBudgetExceeded(len(rows), max(width, col)) {
+					return nil, 0, ErrTableTooLarge
+				}
 				registerGridRowSpans(covered, r, originCol, cs, rs)
 			} else {
 				// No real cell at this column. An ancestor may still own
@@ -246,7 +280,7 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int) {
 			}
 		}
 	}
-	return covered, width
+	return covered, width, nil
 }
 
 func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs int) {

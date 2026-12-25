@@ -17,6 +17,7 @@
 package tableutil
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -494,5 +495,12 @@ func TestRenderHugeSpanRoundTripBounded(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gridTexts(back), gridTexts(td)) {
 		t.Fatalf("round-trip texts differ: %v vs %v", gridTexts(back), gridTexts(td))
+	}
+}
+
+func TestGridCellBudgetRejected(t *testing.T) {
+	html := "<table><tr>" + strings.Repeat(`<td colspan="1000">x</td>`, 1002) + "</tr></table>"
+	if _, err := ParseTableHTML(html); !errors.Is(err, ErrTableTooLarge) {
+		t.Fatalf("ParseTableHTML() error = %v, want ErrTableTooLarge", err)
 	}
 }
