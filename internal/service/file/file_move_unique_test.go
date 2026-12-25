@@ -342,15 +342,29 @@ func TestMoveFilesReservesSourceAcrossDeleteRetries(t *testing.T) {
 	}
 }
 
+func TestMoveFilesReportsCleanupWarningAlongsideLaterFailure(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	insertFolderTestFile(t, "s2", "pf1", "missing.txt")
+	store := &countingRemoveStorage{Storage: installCountingStorage(t), removeErr: context.DeadlineExceeded}
+	storage.GetStorageFactory().SetStorage(store)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	err := testFileService().MoveFiles(ctx, []string{"s1", "s2"}, "d1", "")
+	if err == nil || errors.Is(err, ErrMoveCleanup) || !strings.Contains(err.Error(), "storage layer") || !strings.Contains(err.Error(), "old copy") {
+		t.Fatalf("expected both the failure and the cleanup warning, got %v", err)
+	}
+	requireParent(t, "s1", "d1")
+	requireParent(t, "s2", "pf1")
+}
+
 func TestMoveFilesKeepsCommittedCopyWhenSourceRemovalFails(t *testing.T) {
 	seedMoveUniqueTestDB(t)
 	store := &countingRemoveStorage{Storage: installCountingStorage(t), removeErr: errors.New("delete failed")}
 	storage.GetStorageFactory().SetStorage(store)
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
-	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
-		t.Fatal(err)
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); !errors.Is(err, ErrMoveCleanup) {
+		t.Fatalf("expected cleanup warning, got %v", err)
 	}
-	if len(store.removeCalls) != 1 || store.removeCalls[0] != "pf1/report.txt" {
+	if len(store.removeCalls) != 3 || store.removeCalls[0] != "pf1/report.txt" {
 		t.Fatalf("unexpected cleanup: %v", store.removeCalls)
 	}
 	requireParent(t, "s1", "d1")
@@ -370,6 +384,75 @@ func (s *interleavedMoveStorage) Copy(ctx context.Context, srcBucket, srcPath, d
 		s.beforeFirstCopy()
 	}
 	return s.Storage.Copy(ctx, srcBucket, srcPath, destBucket, destPath)
+}
+
+func TestCreateFolderAvoidsStaleSQLiteSnapshot(t *testing.T) {
+	db := setupFolderTestDBWithDSN(t, filepath.Join(t.TempDir(), "folder.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(2000)")
+	insertMoveTestFiles(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	done := make(chan struct{})
+	var updateErr error
+	if err := db.Callback().Create().Before("gorm:create").Register("test:between_lookup_and_insert", func(tx *gorm.DB) {
+		go func() {
+			defer close(done)
+			updateErr = db.Model(&entity.File{}).Where("id = ?", "s1").Update("name", "changed.txt").Error
+		}()
+		// A read-first transaction lets the competing writer invalidate its
+		// snapshot. A write-first transaction queues it until the insert commits.
+		select {
+		case <-done:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := testFileService().CreateFolder(ctx, "child", "d1", FileTypeFolder)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("unrelated writer did not finish")
+	}
+	if err != nil || updateErr != nil || countChildren(t, "d1") != 1 {
+		t.Fatalf("folder creation: %v, concurrent update: %v", err, updateErr)
+	}
+}
+
+func TestMoveFilesKeepsFolderWhenUploadArrivesDuringCopy(t *testing.T) {
+	seedMergeFolders(t)
+	insertFolderTestFile(t, "a1", "a", "original.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	if err := store.Put(ctx, "a", "original.txt", []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	svc := testFileService()
+	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+		fh := makeUploadInfoHeader(t, "late.txt", []byte("late"))
+		if _, err := svc.UploadFile(ctx, "a", []*multipart.FileHeader{fh}, 1024); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	err := svc.MoveFiles(ctx, []string{"a"}, "d1", "")
+	if err == nil || !strings.Contains(err.Error(), "folder changed during move") {
+		t.Fatalf("expected concurrent folder change, got %v", err)
+	}
+	requireParent(t, "a", "pf1")
+	dest := childByName(t, "d1", "photos")
+	requireParent(t, "a1", dest.ID)
+	late := childByName(t, "a", "late.txt")
+	if late.Location == nil {
+		t.Fatal("late upload has no location")
+	}
+	if got, err := store.Get(ctx, "a", *late.Location); err != nil || string(got) != "late" {
+		t.Fatalf("late upload unreadable: %q, %v", got, err)
+	}
+	if err := svc.MoveFiles(ctx, []string{late.ID}, dest.ID, ""); err != nil {
+		t.Fatalf("moving remaining items: %v", err)
+	}
+	requireParent(t, late.ID, dest.ID)
+	if got, err := store.Get(ctx, dest.ID, "late.txt"); err != nil || string(got) != "late" {
+		t.Fatalf("remaining item unreadable after move: %q, %v", got, err)
+	}
 }
 
 func TestMoveFilesDoesNotBlockUnrelatedSQLiteWrites(t *testing.T) {

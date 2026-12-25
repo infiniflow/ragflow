@@ -19,13 +19,28 @@ package handler
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"ragflow/internal/common"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/file"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestMoveFilesCleanupWarning(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	respondMoveFiles(c, file.ErrMoveCleanup)
+	var body struct {
+		Code    common.ErrorCode `json:"code"`
+		Message string           `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != common.CodeSuccess || !strings.Contains(body.Message, "old copy") {
+		t.Fatalf("expected success with a cleanup warning, got %s", w.Body)
+	}
+}
 
 func TestRespondFileServiceError(t *testing.T) {
 	gin.SetMode(gin.TestMode)

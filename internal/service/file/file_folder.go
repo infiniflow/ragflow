@@ -509,6 +509,22 @@ func (s *FileService) CreateFolder(ctx context.Context, name, parentID, fileType
 	return s.toFileResponse(folder), nil
 }
 
+// ErrMoveCleanup indicates that metadata committed but at least one old
+// object may remain. Callers should surface the warning without retrying the move.
+var ErrMoveCleanup = errors.New("move committed with incomplete source cleanup")
+
+// A later error takes precedence over a cleanup warning. Keep the original
+// cause so the handler cannot mistake a partially failed batch for success.
+func moveResult(err, warning error) error {
+	if err == nil {
+		return warning
+	}
+	if warning != nil {
+		return fmt.Errorf("%w. An old copy of a moved file may still be in storage", err)
+	}
+	return err
+}
+
 // MoveFiles moves and/or renames files
 // Follows Linux mv semantics:
 // - new_name only: rename in place (no storage operation)
@@ -656,12 +672,16 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 	}
 
 	if destFolder != nil {
+		var warning error
 		for _, fileID := range srcFileIDs {
-			if err := s.moveEntryRecursive(ctx, filesByID[fileID], destFolder, newName, false); err != nil {
-				return err
+			err := s.moveEntryRecursive(ctx, filesByID[fileID], destFolder, newName, false)
+			if errors.Is(err, ErrMoveCleanup) {
+				warning = ErrMoveCleanup
+			} else if err != nil {
+				return moveResult(err, warning)
 			}
 		}
-		return nil
+		return warning
 	}
 	if newName == "" {
 		return errors.New("new_name is required for rename")
@@ -843,16 +863,23 @@ func checkWriteFolder(db *gorm.DB, folderID, tenantID string) error {
 		Where("id = ? AND tenant_id = ? AND type = ?", folderID, tenantID, FileTypeFolder).Take(&entity.File{}).Error
 }
 
-// Folder creation may have queued behind a long copy. On SQLite validate
-// the parent inside the same short transaction as the child insertion.
+// Reserve the SQLite writer before the first read. An unrelated WAL commit
+// would otherwise invalidate the snapshot before an insert or delete. These
+// short transactions contain metadata changes only, never object I/O.
 func withFolderMetadata(ctx context.Context, folderID, tenantID string, run func(*gorm.DB) error) error {
 	return withLockedFolder(ctx, folderID, tenantID, func(db *gorm.DB) error {
 		if db.Name() != "sqlite" {
 			return run(db)
 		}
 		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := checkWriteFolder(tx, folderID, tenantID); err != nil {
-				return err
+			result := tx.Model(&entity.File{}).
+				Where("id = ? AND tenant_id = ? AND type = ?", folderID, tenantID, FileTypeFolder).
+				UpdateColumn("id", gorm.Expr("id"))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
 			}
 			return run(tx)
 		})
@@ -911,7 +938,7 @@ func writeFolderObject(ctx context.Context, store storage.Storage, folderID, ten
 		return err
 	})
 	if err != nil && written != "" {
-		removeUnreferencedObject(ctx, store, folderID, tenantID, written)
+		_ = removeUnreferencedObject(ctx, store, folderID, tenantID, written) // Logged separately from the write error.
 	}
 	return err
 }
@@ -919,7 +946,7 @@ func writeFolderObject(ctx context.Context, store storage.Storage, folderID, ten
 // Compensation and source cleanup can race to delete the same key. Reserve
 // its folder through the entire delete (including retries) so a newer write
 // cannot reuse the key between the reference check and the last attempt.
-func removeUnreferencedObject(ctx context.Context, store storage.Storage, folderID, tenantID, key string) {
+func removeUnreferencedObject(ctx context.Context, store storage.Storage, folderID, tenantID, key string) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	cleanupErr := withLockedFolder(cleanupCtx, folderID, tenantID, func(db *gorm.DB) error {
@@ -935,11 +962,12 @@ func removeUnreferencedObject(ctx context.Context, store storage.Storage, folder
 		if refs != 0 {
 			return nil
 		}
-		return store.Remove(cleanupCtx, folderID, key)
+		return storage.RemoveBlob(cleanupCtx, store, folderID, key)
 	})
 	if cleanupErr != nil {
 		common.Warn("Failed to clean up file object", zap.String("bucket", folderID), zap.String("key", key), zap.Error(cleanupErr))
 	}
+	return cleanupErr
 }
 
 // Moves preserve a free name that fits, then use a flat ID prefix. A bare
@@ -1019,14 +1047,29 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		if err != nil {
 			return err
 		}
+		var warning error
 		for _, subFile := range subFiles {
-			if err = s.moveEntryRecursive(ctx, subFile, newFolder, "", true); err != nil {
-				return err
+			err := s.moveEntryRecursive(ctx, subFile, newFolder, "", true)
+			if errors.Is(err, ErrMoveCleanup) {
+				warning = ErrMoveCleanup
+			} else if err != nil {
+				return moveResult(err, warning)
 			}
 		}
 
-		// Delete the source folder
-		return s.fileDAO.Delete(ctx, dao.DB, sourceFile.ID)
+		// A new child may have arrived while earlier children were copying.
+		// Check and delete under the same reservation as uploads and creates.
+		err = withFolderMetadata(ctx, sourceFile.ID, sourceFile.TenantID, func(db *gorm.DB) error {
+			var children int64
+			if err := db.WithContext(ctx).Model(&entity.File{}).Where("parent_id = ?", sourceFile.ID).Count(&children).Error; err != nil {
+				return err
+			}
+			if children != 0 {
+				return errors.New("source folder changed during move. Move the remaining items into the destination folder separately")
+			}
+			return s.fileDAO.Delete(ctx, db, sourceFile.ID)
+		})
+		return moveResult(err, warning)
 	}
 
 	if destFolder.ID == sourceFile.ParentID {
@@ -1099,6 +1142,8 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 		return err
 	}
 
-	removeUnreferencedObject(ctx, store, file.ParentID, file.TenantID, *file.Location)
+	if err := removeUnreferencedObject(ctx, store, file.ParentID, file.TenantID, *file.Location); err != nil {
+		return ErrMoveCleanup
+	}
 	return nil
 }

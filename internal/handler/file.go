@@ -408,16 +408,21 @@ func (h *FileHandler) MoveFiles(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	if err := h.fileService.MoveFiles(ctx, req.SrcFileIDs, req.DestFileID, req.NewName); err != nil {
-		if respondPermissionErrorIf(c, err, true) {
-			return
-		}
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
-	}
+	err := h.fileService.MoveFiles(c.Request.Context(), req.SrcFileIDs, req.DestFileID, req.NewName)
+	respondMoveFiles(c, err)
+}
 
-	common.RespondSuccess(c, nil, common.CodeSuccess.Message())
+func respondMoveFiles(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		common.RespondSuccess(c, nil, common.CodeSuccess.Message())
+	case errors.Is(err, file.ErrMoveCleanup):
+		common.RespondSuccess(c, nil, "Files moved, but an old copy may remain in storage. Contact your storage administrator.")
+	default:
+		if !respondPermissionErrorIf(c, err, true) {
+			common.RespondError(c, common.CodeBadRequest, err.Error())
+		}
+	}
 }
 
 // Download handles file download
