@@ -16,6 +16,7 @@
 
 import { useTranslate } from '@/hooks/common-hooks';
 import { LLMFactory } from '@/constants/llm';
+import type { IAddedModel } from '@/interfaces/database/llm';
 import { cn } from '@/lib/utils';
 import { parseModelValue } from '@/utils/llm-util';
 import { camelCase } from 'lodash';
@@ -45,6 +46,7 @@ export const enum ParseDocumentType {
 
 // Stable reference: useModelTree keys its memoized tree on its identity.
 const LayoutRecognizeModelTypes = ['ocr', 'vlm'];
+const UnlimitedOCREngine = LLMFactory.UnlimitedOCR.toLowerCase();
 
 function renderExperimentalLeaf(node: TreeSelectNode) {
   return (
@@ -100,7 +102,42 @@ function pdfEngineForProvider(provider: string): string | undefined {
       return 'mineru';
     case xiaomiOCREngine:
       return xiaomiOCREngine;
+    case UnlimitedOCREngine:
+    case 'unlimited-ocr':
+    case 'unlimited_ocr':
+      return UnlimitedOCREngine;
   }
+}
+
+function unlimitedOCRNodeID(
+  method: string,
+  layout: string,
+  models: IAddedModel[],
+  resourceTenantId?: string,
+) {
+  const reference = [layout, method].find(
+    (value) => value && pdfEngineForProvider(value) !== UnlimitedOCREngine,
+  );
+  if (!reference) return '';
+  const selector = parseModelValue(reference);
+  if (
+    !selector ||
+    reference.includes('#') ||
+    pdfEngineForProvider(selector.model_provider) !== UnlimitedOCREngine
+  ) {
+    return reference;
+  }
+  // Shared models can have identical names in different tenants.
+  const matches = models.filter(
+    (model) =>
+      (!resourceTenantId ||
+        !model.tenant_id ||
+        model.tenant_id === resourceTenantId) &&
+      pdfEngineForProvider(model.provider_name) === UnlimitedOCREngine &&
+      model.name === selector.model_name &&
+      model.instance_name === selector.model_instance,
+  );
+  return matches.length === 1 ? matches[0].model_id : reference;
 }
 
 export function LayoutRecognizeFormField({
@@ -197,17 +234,22 @@ export function LayoutRecognizeFormField({
       control={form.control}
       name={name}
       render={({ field }) => {
+        const layoutReference =
+          layoutRecognizerField && typeof watchedLayoutRecognizer === 'string'
+            ? watchedLayoutRecognizer.trim()
+            : '';
+        const selection =
+          typeof field.value === 'string' && field.value.trim()
+            ? field.value.trim()
+            : layoutReference;
         const provider =
-          allAddedModels.find((model) => model.model_id === field.value)
+          allAddedModels.find((model) => model.model_id === selection)
             ?.provider_name ??
-          parseModelValue(field.value)?.model_provider ??
-          field.value;
-        const isMinerU =
-          typeof provider === 'string' &&
-          pdfEngineForProvider(provider) === 'mineru';
-        const isUnlimitedOCR =
-          typeof provider === 'string' &&
-          provider.toLowerCase().replaceAll('_', '-').includes('unlimited-ocr');
+          parseModelValue(selection)?.model_provider ??
+          selection;
+        const currentEngine = pdfEngineForProvider(provider);
+        const isMinerU = !!field.value && currentEngine === 'mineru';
+        const isUnlimitedOCR = currentEngine === UnlimitedOCREngine;
         const namePrefix = name.split('.').slice(0, -1).join('.');
         const method =
           typeof field.value === 'string' ? field.value.toLowerCase() : '';
@@ -326,6 +368,15 @@ export function LayoutRecognizeFormField({
             shouldValidate: true,
           });
         };
+        const selectedValue =
+          layoutRecognizerField && isUnlimitedOCR
+            ? unlimitedOCRNodeID(
+                selection,
+                layoutReference,
+                allAddedModels,
+                resourceTenantId,
+              )
+            : normalizedValue;
         return (
           <>
             <FormItem className={'items-center space-y-0 '}>
@@ -350,7 +401,7 @@ export function LayoutRecognizeFormField({
                   <FormControl>
                     <TreeSelect
                       {...field}
-                      value={normalizedValue}
+                      value={selectedValue}
                       onChange={handleChange}
                       data={treeData}
                       testId={testId}

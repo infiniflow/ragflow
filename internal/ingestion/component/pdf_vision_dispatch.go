@@ -341,6 +341,21 @@ func defaultIsUnlimitedOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenant
 	return err == nil && isUnlimitedOCRDriver(resolved.driver)
 }
 
+// Only use the instance's own endpoint for an explicit model selection.
+func unlimitedOCRInstanceURL(config *modelModule.APIConfig) string {
+	if config.BaseURL != nil {
+		if url := strings.TrimRight(strings.TrimSpace(*config.BaseURL), "/"); url != "" {
+			return url
+		}
+	}
+	for _, key := range []string{"unlimited_ocr_server_url", "unlimited_ocr_apiserver"} {
+		if url := strings.TrimRight(modelModule.ProviderJSONConfigValueFromAPIConfig(config, key), "/"); url != "" {
+			return url
+		}
+	}
+	return ""
+}
+
 // dispatchUnlimitedOCR2PDF routes PDF parsing to the Unlimited-OCR-2 inference engine.
 func dispatchUnlimitedOCR2PDF(
 	ctx context.Context,
@@ -351,6 +366,16 @@ func dispatchUnlimitedOCR2PDF(
 	setup schema.ParserSetup,
 	modelRef string,
 ) (parser.ParseResult, error) {
+	if modelRef != "" && (strings.TrimSpace(tenantID) == "" || db == nil) {
+		return parser.ParseResult{}, fmt.Errorf("parser: Unlimited-OCR-2 model requires a tenant and database")
+	}
+	if strings.Contains(modelRef, "@") {
+		model, instance, provider, err := common.ParseCompositeModelName(modelRef)
+		if err != nil || strings.TrimSpace(model) == "" || strings.TrimSpace(instance) == "" || !parser.IsUnlimitedOCRPDFMethod(provider) {
+			return parser.ParseResult{}, fmt.Errorf("parser: invalid Unlimited-OCR-2 model reference")
+		}
+		modelRef = model + "@" + instance + "@Unlimited-OCR-2"
+	}
 	environmentURL := strings.TrimRight(os.Getenv(common.EnvUnlimitedOCRServerURL), "/")
 	if environmentURL == "" {
 		environmentURL = strings.TrimRight(os.Getenv(common.EnvUnlimitedOCRAPIServer), "/")
@@ -405,12 +430,15 @@ func dispatchUnlimitedOCR2PDF(
 				if uDriver, ok := driver.(*modelModule.UnlimitedOCRModel); ok {
 					resolvedDriver = uDriver
 				}
+				if modelRef != "" && apiConfig == nil {
+					return nil, fmt.Errorf("parser: missing Unlimited-OCR-2 model configuration")
+				}
 				if apiConfig != nil {
 					resolvedAPIConfig = apiConfig
-					if apiConfig.BaseURL != nil && strings.TrimSpace(*apiConfig.BaseURL) != "" {
-						baseURL = strings.TrimRight(*apiConfig.BaseURL, "/")
-					} else if configuredURL := modelModule.ProviderJSONConfigValueFromAPIConfig(apiConfig, "unlimited_ocr_server_url"); configuredURL != "" {
-						baseURL = strings.TrimRight(configuredURL, "/")
+					if configuredURL := unlimitedOCRInstanceURL(apiConfig); configuredURL != "" {
+						baseURL = configuredURL
+					} else if modelRef != "" {
+						return nil, fmt.Errorf("parser: selected Unlimited-OCR-2 instance requires a server URL")
 					} else if modelModule.ResolveUnlimitedOCRBearerToken(apiConfig) != "" {
 						if environmentURL == "" {
 							return nil, fmt.Errorf("parser: Unlimited-OCR-2 tenant credential requires a server URL on the model or %s", common.EnvUnlimitedOCRServerURL)

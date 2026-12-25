@@ -68,6 +68,23 @@ func (b backendSelector) method() string      { return b.setup.Method }
 func (b backendSelector) methodLower() string { return b.setup.MethodLower }
 func (b backendSelector) layoutLower() string { return b.setup.LayoutLower }
 
+// An explicit engine owns its selector even if the model is unavailable.
+// layout_recognizer takes precedence over a composite in parse_method.
+func unlimitedOCRSelection(method, layout string) (engine, ref string) {
+	method = strings.TrimSpace(method)
+	if !parser.IsUnlimitedOCRPDFMethod(method[strings.LastIndexByte(method, '@')+1:]) {
+		return "", ""
+	}
+	ref = strings.TrimSpace(layout)
+	if parser.IsUnlimitedOCRPDFMethod(ref) {
+		ref = ""
+	}
+	if ref == "" && strings.Contains(method, "@") {
+		ref = method
+	}
+	return "unlimited-ocr-2", ref
+}
+
 func (b backendSelector) candidate() string {
 	if strings.TrimSpace(b.setup.Layout) != "" {
 		return b.setup.Layout

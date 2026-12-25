@@ -257,6 +257,118 @@ describe('backend-contributed parser options', () => {
   });
 });
 
+describe('Unlimited-OCR-2 PDF instance selection', () => {
+  const layoutRecognizerField = 'setups.0.layout_recognizer';
+  const composite = 'Unlimited-OCR-2@east@Unlimited-OCR-2';
+  const modelTreeMock = jest.mocked(useModelTree);
+  const defaultModelTree = modelTreeMock.getMockImplementation()!;
+
+  beforeEach(() => {
+    const models = (
+      [
+        ['east', 'other-tenant', 'model-other-tenant'],
+        ['east', 'owner-tenant', 'model-owner-tenant'],
+        ['west', 'other-tenant', 'model-foreign'],
+        ['default', undefined, 'model-local'],
+      ] as const
+    ).map(([instance, tenant, id]) => ({
+      model_id: id,
+      tenant_id: tenant,
+      name: 'Unlimited-OCR-2',
+      provider_name: 'Unlimited-OCR-2',
+      instance_name: instance,
+      provider_id: `provider-${tenant}`,
+      instance_id: `instance-${id}`,
+      model_type: ['ocr'],
+    }));
+    modelTreeMock.mockImplementation((options) => ({
+      ...defaultModelTree(options),
+      allAddedModels: models,
+    }));
+  });
+
+  afterEach(() => {
+    modelTreeMock.mockImplementation(defaultModelTree);
+  });
+
+  it('writes both fields, keeps the options and clears the model when switching parsers', async () => {
+    render(
+      <Fixture
+        method="deepdoc"
+        layoutRecognizerField={layoutRecognizerField}
+      />,
+    );
+    await act(async () =>
+      mockTreeProps.current.onChange!('model-owner-tenant'),
+    );
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'unlimited-ocr-2',
+      layout_recognizer: 'model-owner-tenant',
+    });
+    expect(mockTreeProps.current.value).toBe('model-owner-tenant');
+    expect(screen.getByText('Unlimited-OCR-2 Options')).toBeInTheDocument();
+    await act(async () => mockTreeProps.current.onChange!('Plain Text'));
+    expect(values().setups[0]).toMatchObject({
+      parse_method: 'Plain Text',
+      layout_recognizer: '',
+    });
+    expect(
+      screen.queryByText('Unlimited-OCR-2 Options'),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['unlimited-ocr-2', 'model-owner-tenant', 'model-owner-tenant'],
+    ['unlimited_ocr', composite, 'model-owner-tenant'],
+    [
+      'unlimited-ocr-2',
+      'Unlimited-OCR-2@east@Unlimited-OCR',
+      'model-owner-tenant',
+    ],
+    ['unlimited-ocr', composite + '#other-tenant', composite + '#other-tenant'],
+    ['unlimited-ocr', composite + '#owner-tenant', composite + '#owner-tenant'],
+    ['unlimited-ocr-2', 'Unlimited-OCR-2@Unlimited-OCR', 'model-local'],
+    [
+      'unlimited-ocr-2',
+      'Unlimited-OCR-2@west@Unlimited-OCR-2',
+      'Unlimited-OCR-2@west@Unlimited-OCR-2',
+    ],
+    ['unlimited-ocr-2', 'unlimited_ocr', ''],
+    [composite, 'Unlimited-OCR-2', 'model-owner-tenant'],
+    [composite, '', 'model-owner-tenant'],
+    ['', composite, 'model-owner-tenant'],
+    ['', 'model-owner-tenant', 'model-owner-tenant'],
+    ['model-owner-tenant', '', 'model-owner-tenant'],
+  ])(
+    'restores %s / %s without rewriting the saved setup',
+    (method, reference, selected) => {
+      render(
+        <Fixture
+          method={method}
+          layoutRecognizerField={layoutRecognizerField}
+          layoutRecognizer={reference}
+        />,
+      );
+      expect(mockTreeProps.current.value).toBe(selected);
+      expect(screen.getByText('Unlimited-OCR-2 Options')).toBeInTheDocument();
+      expect(values().setups[0]).toMatchObject({
+        parse_method: method,
+        layout_recognizer: reference,
+      });
+    },
+  );
+
+  it('keeps single-field pickers on the model ID', async () => {
+    render(<Fixture method="deepdoc" defaultSelector />);
+    await act(async () =>
+      mockTreeProps.current.onChange!('model-owner-tenant'),
+    );
+    expect(values().parser_config).toEqual({
+      layout_recognize: 'model-owner-tenant',
+    });
+  });
+});
+
 /** The DeepDoc tree the backend synthesizes, plus one unrelated provider. */
 const deepDocModels = [
   {

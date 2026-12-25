@@ -39,6 +39,128 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestUnlimitedOCRPDFInstance(t *testing.T) {
+	const provider = "Unlimited-OCR-2"
+	t.Setenv(common.EnvUnlimitedOCRServerURL, "")
+	t.Setenv(common.EnvUnlimitedOCRAPIServer, "")
+	db, _, _ := tenantPDFParserFixture(t, provider)
+	// Stop after the first request. Selecting both instances makes the test
+	// independent of which one a provider-only lookup would pick.
+	requests := make(chan string, 4)
+	for _, id := range []string{"a", "b"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer fixture-key-"+id {
+				t.Errorf("wrong credential for instance %s", id)
+			}
+			requests <- id
+			http.Error(w, "route observed", http.StatusBadRequest)
+		}))
+		t.Cleanup(server.Close)
+		config := map[string]any{"extra": fmt.Sprintf(`{"base_url":%q}`, server.URL)}
+		if id == "a" {
+			config = map[string]any{"extra": "{}", "api_key": fmt.Sprintf(`{"unlimited_ocr_apiserver":%q,"unlimited_ocr_api_key":"fixture-key-a"}`, server.URL)}
+		}
+		if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-"+id).Updates(config).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"a", "b"} {
+		ref := "model-" + id
+		composite := provider + "-model@" + id + "@" + provider
+		for _, setup := range []schema.ParserSetup{
+			{keyParseMethod: "unlimited-ocr-2", keyLayoutRecognizer: ref},
+			{keyParseMethod: "unlimited_ocr", keyLayoutRecognizer: ref},
+			{keyParseMethod: "Unlimited-OCR", keyLayoutRecognizer: ref},
+			{keyParseMethod: "unlimited-ocr-2", keyLayoutRecognizer: composite},
+			{keyParseMethod: provider + "-model@" + id + "@unlimited_ocr"},
+			{keyParseMethod: provider + "-model@a@" + provider, keyLayoutRecognizer: ref},
+			{keyLayoutRecognizer: ref},
+			{keyParseMethod: ref},
+			{keyParseMethod: composite},
+			{keyLayoutRecognizer: composite},
+		} {
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+			if !handled || len(requests) != 1 {
+				t.Fatalf("%v: handled=%v, requests=%d, err=%v", setup, handled, len(requests), err)
+			}
+			if got := <-requests; got != id {
+				t.Errorf("%v: sent to instance %s, want %s", setup, got, id)
+			}
+		}
+	}
+}
+
+func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("invalid selection reached fallback endpoint")
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(fallback.Close)
+	t.Setenv(common.EnvUnlimitedOCRServerURL, fallback.URL)
+	for _, tc := range []struct {
+		name, tenant, provider string
+		mutate                 func(*gorm.DB) error
+	}{
+		{"wrong tenant", "tenant-2", "Unlimited-OCR-2", nil},
+		{"missing tenant", "", "Unlimited-OCR-2", nil},
+		{"other parser", "tenant-1", "SoMark", nil},
+		{"other OCR", "tenant-1", "MonkeyOCRv2", nil},
+		{"disabled model", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "disabled").Error
+		}},
+		{"wrong type", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("model_type", int(entity.ModelTypeImage2Text)).Error
+		}},
+		{"inactive instance", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("status", "inactive").Error
+		}},
+		{"foreign instance", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("provider_id", "other").Error
+		}},
+		{"no endpoint", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
+			return db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Update("extra", "{}").Error
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, composite, requests := tenantPDFParserFixture(t, tc.provider)
+			if tc.mutate != nil {
+				if err := tc.mutate(db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, ref := range []string{"model-b", composite} {
+				setup := schema.ParserSetup{keyParseMethod: "unlimited-ocr-2", keyLayoutRecognizer: ref}
+				_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), tc.tenant, setup)
+				if !handled || err == nil || len(requests) != 0 {
+					t.Fatalf("ref=%s: handled=%v err=%v requests=%d", ref, handled, err, len(requests))
+				}
+			}
+		})
+	}
+}
+
+func TestUnlimitedOCRPDFExplicitSelector(t *testing.T) {
+	const group = "gp-11111111111111111111111111111111"
+	setup := schema.ParserSetup{keyParseMethod: "unlimited-ocr-2", keyLayoutRecognizer: group}
+	sel := selectDedicatedBackend(t.Context(), nil, "tenant-1", setup)
+	if sel == nil || sel.backend.name != "unlimited-ocr-2" || sel.modelRef != group {
+		t.Fatalf("group selection lost: %+v", sel)
+	}
+	setup[keyLayoutRecognizer] = "unlimited_ocr"
+	if got := selectDedicatedBackend(t.Context(), nil, "", setup); got == nil || got.modelRef != "" {
+		t.Fatalf("repeated engine name selected an instance: %+v", got)
+	}
+	db, _, requests := tenantPDFParserFixture(t, "Unlimited-OCR-2")
+	// A catalog entry alone must not resurrect a deleted tenant model.
+	for _, ref := range []any{"missing", "Unlimited-OCR-2@b@Unlimited-OCR-2", []string{"model-b"}} {
+		setup[keyLayoutRecognizer] = ref
+		_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
+		if !handled || err == nil || len(requests) != 0 {
+			t.Fatalf("ref=%v: handled=%v err=%v requests=%d", ref, handled, err, len(requests))
+		}
+	}
+}
+
 func TestDispatchUnlimitedOCR2PDFEndToEnd(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -107,11 +229,13 @@ func TestDispatchUnlimitedOCR2PDFEndToEnd(t *testing.T) {
 }
 
 func TestDispatchUnlimitedOCR2PDF_ExplicitModelRefError(t *testing.T) {
+	db, _, _ := tenantPDFParserFixture(t, "Unlimited-OCR-2")
+	disabled := errors.New("model disabled or not found")
 	origResolver := resolveModelConfig
 	t.Cleanup(func() { resolveModelConfig = origResolver })
 
 	resolveModelConfig = func(_ context.Context, _ *gorm.DB, _ string, _ entity.ModelType, _ string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, int, error) {
-		return nil, "", "", nil, 0, fmt.Errorf("model disabled or not found")
+		return nil, "", "", nil, 0, disabled
 	}
 
 	setup := schema.ParserSetup{
@@ -120,18 +244,15 @@ func TestDispatchUnlimitedOCR2PDF_ExplicitModelRefError(t *testing.T) {
 
 	_, err := dispatchUnlimitedOCR2PDF(
 		context.Background(),
-		nil,
+		db,
 		"test.pdf",
 		[]byte("%PDF-1.4 test"),
 		"tenant-1",
 		setup,
 		"explicit-model-id",
 	)
-	if err == nil {
-		t.Fatal("expected error when explicit modelRef fails resolution, got nil")
-	}
-	if !strings.Contains(err.Error(), "Unlimited-OCR-2 model") {
-		t.Fatalf("expected 'Unlimited-OCR-2 model' error, got: %v", err)
+	if !errors.Is(err, disabled) {
+		t.Fatalf("expected model resolution error, got %v", err)
 	}
 }
 
