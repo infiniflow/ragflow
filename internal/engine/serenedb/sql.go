@@ -169,58 +169,121 @@ func isRunSQLWordByte(c byte) bool {
 // and appends a default row limit when the query has none. The lexical checks
 // deliberately reject command keywords anywhere outside quoted data, which
 // also blocks data-modifying CTEs.
-func boundRunSQL(sqlText string, limit int) (string, error) {
+func scanBoundRunSQL(sqlText string) (string, []runSQLToken, error) {
 	txt := strings.TrimSpace(sqlText)
 	tokens, err := scanRunSQLTokens(txt)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(tokens) == 0 {
-		return "", fmt.Errorf("only read-only SELECT statements are allowed")
+		return "", nil, fmt.Errorf("only read-only SELECT statements are allowed")
 	}
 	if last := tokens[len(tokens)-1]; last.text == ";" {
 		txt = strings.TrimSpace(txt[:last.start])
 		tokens = tokens[:len(tokens)-1]
 	}
+	return txt, tokens, nil
+}
+
+func runSQLStartsWithSelect(tokens []runSQLToken) bool {
+	if len(tokens) == 0 || !tokens[0].word {
+		return false
+	}
+	return tokens[0].text == "SELECT" || tokens[0].text == "WITH"
+}
+
+func validateBoundRunSQLTokens(tokens []runSQLToken) error {
 	for _, token := range tokens {
 		if token.text == ";" {
-			return "", fmt.Errorf("multiple SQL statements are not allowed")
+			return fmt.Errorf("multiple SQL statements are not allowed")
 		}
 	}
-	if len(tokens) == 0 || !tokens[0].word || (tokens[0].text != "SELECT" && tokens[0].text != "WITH") {
-		return "", fmt.Errorf("only read-only SELECT statements are allowed")
+	if !runSQLStartsWithSelect(tokens) {
+		return fmt.Errorf("only read-only SELECT statements are allowed")
 	}
 	for _, token := range tokens {
-		if token.word {
-			if _, mutating := runSQLMutationWords[token.text]; mutating {
-				return "", fmt.Errorf("only read-only SELECT statements are allowed")
-			}
+		if !token.word {
+			continue
+		}
+		if _, mutating := runSQLMutationWords[token.text]; mutating {
+			return fmt.Errorf("only read-only SELECT statements are allowed")
 		}
 	}
-	if limit > 0 {
-		if idx := runSQLTopLevelLimitIndex(tokens); idx < 0 {
-			fetchFound, fetchUnsupported := runSQLTopLevelFetchLimit(tokens)
-			if fetchUnsupported {
-				return "", fmt.Errorf("unsupported FETCH expression")
-			}
-			if !fetchFound {
-				txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
-			}
-		} else if idx+1 < len(tokens) && tokens[idx+1].word &&
-			(tokens[idx+1].text == "ALL" || tokens[idx+1].text == "NULL") {
-			if after := idx + 2; after < len(tokens) && !runSQLLimitClauseFollower(tokens[after]) {
-				return "", fmt.Errorf("unsupported LIMIT expression")
-			}
-			next := tokens[idx+1]
-			txt = fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):])
-		} else if idx+1 < len(tokens) && (tokens[idx+1].text == "(" ||
-			(tokens[idx+1].word && idx+2 < len(tokens) && tokens[idx+2].text == "(")) {
-			if runSQLLimitExpressionHasUnboundedWord(tokens, idx+1) {
-				return "", fmt.Errorf("unsupported LIMIT expression")
-			}
+	return nil
+}
+
+func prepareBoundRunSQL(sqlText string) (string, []runSQLToken, error) {
+	txt, tokens, err := scanBoundRunSQL(sqlText)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := validateBoundRunSQLTokens(tokens); err != nil {
+		return "", nil, err
+	}
+	return txt, tokens, nil
+}
+
+// boundRunSQL accepts one read-only SELECT statement, including SELECT CTEs,
+// and appends a default row limit when the query has none. The lexical checks
+// deliberately reject command keywords anywhere outside quoted data, which
+// also blocks data-modifying CTEs.
+func boundRunSQL(sqlText string, limit int) (string, error) {
+	txt, tokens, err := prepareBoundRunSQL(sqlText)
+	if err != nil {
+		return "", err
+	}
+	if limit <= 0 {
+		return txt, nil
+	}
+	idx := runSQLTopLevelLimitIndex(tokens)
+	if idx < 0 {
+		fetchFound, fetchUnsupported := runSQLTopLevelFetchLimit(tokens)
+		if fetchUnsupported {
+			return "", fmt.Errorf("unsupported FETCH expression")
 		}
+		if !fetchFound {
+			return fmt.Sprintf("%s\nLIMIT %d", txt, limit), nil
+		}
+		return txt, nil
+	}
+	return boundRunSQLExistingLimit(txt, tokens, idx, limit)
+}
+
+func boundRunSQLExistingLimit(txt string, tokens []runSQLToken, idx, limit int) (string, error) {
+	if runSQLLimitIsAllOrNull(tokens, idx) {
+		return boundRunSQLReplaceUnbounded(txt, tokens, idx, limit)
+	}
+	if runSQLLimitStartsFunctionOrParen(tokens, idx) && runSQLLimitExpressionHasUnboundedWord(tokens, idx+1) {
+		return "", fmt.Errorf("unsupported LIMIT expression")
 	}
 	return txt, nil
+}
+
+func runSQLLimitIsAllOrNull(tokens []runSQLToken, idx int) bool {
+	if idx+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[idx+1]
+	return next.word && (next.text == "ALL" || next.text == "NULL")
+}
+
+func runSQLLimitStartsFunctionOrParen(tokens []runSQLToken, idx int) bool {
+	if idx+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[idx+1]
+	if next.text == "(" {
+		return true
+	}
+	return next.word && idx+2 < len(tokens) && tokens[idx+2].text == "("
+}
+
+func boundRunSQLReplaceUnbounded(txt string, tokens []runSQLToken, idx, limit int) (string, error) {
+	if after := idx + 2; after < len(tokens) && !runSQLLimitClauseFollower(tokens[after]) {
+		return "", fmt.Errorf("unsupported LIMIT expression")
+	}
+	next := tokens[idx+1]
+	return fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):]), nil
 }
 
 func runSQLLimitExpressionHasUnboundedWord(tokens []runSQLToken, start int) bool {
@@ -246,20 +309,28 @@ func runSQLLimitExpressionHasUnboundedWord(tokens []runSQLToken, start int) bool
 	return false
 }
 
+var runSQLClauseBlockedPredecessors = map[string]struct{}{
+	"AS": {}, "SELECT": {}, "FROM": {}, "WHERE": {}, "AND": {}, "OR": {}, "NOT": {},
+	"ON": {}, "HAVING": {}, "BY": {}, "WHEN": {}, "THEN": {}, "ELSE": {}, "CASE": {},
+	"WITH": {}, "RECURSIVE": {}, "WINDOW": {}, "UNION": {}, "INTERSECT": {}, "EXCEPT": {},
+	"BETWEEN": {}, "LIKE": {}, "ILIKE": {}, "SIMILAR": {}, "IS": {}, "IN": {},
+	"EXISTS": {}, "ANY": {}, "SOME": {}, "EVERY": {}, "ALL": {}, "DISTINCT": {},
+	"LATERAL": {}, "FILTER": {}, "OVER": {}, "PARTITION": {}, "ORDER": {}, "GROUP": {},
+	"JOIN": {}, "LEFT": {}, "RIGHT": {}, "INNER": {}, "OUTER": {}, "CROSS": {}, "FULL": {},
+	"NATURAL": {}, "USING": {}, "TABLE": {}, "VALUES": {}, "COLLATE": {}, "ESCAPE": {}, "TO": {},
+}
+
 func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
 	if i <= 0 {
 		return false
 	}
 	prev := tokens[i-1]
 	if prev.text == "." {
-		return false
+		return i >= 2 && isRunSQLDigitToken(tokens[i-2])
 	}
 	if prev.word {
-		switch prev.text {
-		case "AS", "SELECT", "FROM", "WHERE", "AND", "OR", "ON", "HAVING", "BY", "WHEN", "THEN", "ELSE", "UNION", "INTERSECT", "EXCEPT":
-			return false
-		}
-		return true
+		_, blocked := runSQLClauseBlockedPredecessors[prev.text]
+		return !blocked
 	}
 	if isRunSQLDigitToken(prev) {
 		return true
@@ -275,7 +346,7 @@ func isRunSQLDigitToken(token runSQLToken) bool {
 	return !token.word && len(token.text) == 1 && token.text[0] >= '0' && token.text[0] <= '9'
 }
 
-func runSQLLimitValueCanFollow(tokens []runSQLToken, i int) bool {
+func runSQLBoundValueCanFollow(tokens []runSQLToken, i int) bool {
 	if i >= len(tokens) {
 		return false
 	}
@@ -301,7 +372,7 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 	for i, token := range tokens {
 		if token.word && token.text == "LIMIT" && depth == 0 &&
 			runSQLClausePredecessorAllowsKeyword(tokens, i) &&
-			runSQLLimitValueCanFollow(tokens, i+1) {
+			runSQLBoundValueCanFollow(tokens, i+1) {
 			return i
 		}
 		switch token.text {
@@ -314,27 +385,6 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 		}
 	}
 	return -1
-}
-
-func runSQLFetchCountCanFollow(tokens []runSQLToken, i int) bool {
-	if i >= len(tokens) {
-		return false
-	}
-	token := tokens[i]
-	if token.word {
-		if token.text == "ALL" || token.text == "NULL" {
-			return true
-		}
-		return i+1 < len(tokens) && tokens[i+1].text == "("
-	}
-	if isRunSQLDigitToken(token) {
-		return true
-	}
-	switch token.text {
-	case "", "(", "$", "?":
-		return true
-	}
-	return false
 }
 
 func runSQLFetchIntegerEnd(tokens []runSQLToken, i int) (int, int, bool) {
@@ -384,7 +434,7 @@ func runSQLFetchClauseAt(tokens []runSQLToken, i int) bool {
 	if !tokens[i+1].word || (tokens[i+1].text != "FIRST" && tokens[i+1].text != "NEXT") {
 		return false
 	}
-	return runSQLClausePredecessorAllowsKeyword(tokens, i) && runSQLFetchCountCanFollow(tokens, i+2)
+	return runSQLClausePredecessorAllowsKeyword(tokens, i) && runSQLBoundValueCanFollow(tokens, i+2)
 }
 
 func runSQLTopLevelFetchLimit(tokens []runSQLToken) (found bool, unsupported bool) {
