@@ -65,14 +65,7 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	boxInCrop := buildTableBoxInCrop(cells, boxes, match, scale, cropOffX, cropOffY, rot, tsrErr)
 	positions := tableBoxPositions(boxes, match, pageNum)
 	grid, headerRows := buildTableGrid(cells, boxInCrop, croppedImg, rot, a)
-	item := pdf.TableItem{
-		Cells: cells, Grid: grid, Positions: positions,
-		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
-		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
-		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
-		HeaderRows: headerRows,
-		Page:       pageNum,
-	}
+	item := buildTableItem(cells, grid, positions, scale, cropOffX, cropOffY, match, headerRows, pageNum)
 	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
 	a.attachSpanInfo(&item)
 	return item
@@ -136,9 +129,26 @@ func buildTableBoxInCrop(cells []pdf.TSRCell, boxes []pdf.TextBox, match pdf.Tab
 	return boxInCrop
 }
 
+// buildTableItem constructs the common TableItem geometry shared by the
+// native TSR/VH builder and the generation-based OTSL builder.
+func buildTableItem(cells []pdf.TSRCell, grid [][]pdf.TSRCell, positions []pdf.Position,
+	scale, cropOffX, cropOffY float64, match pdf.TableMatch, headerRows, page int) pdf.TableItem {
+	return pdf.TableItem{
+		Cells: cells, Grid: grid, Positions: positions,
+		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
+		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
+		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
+		HeaderRows: headerRows,
+		Page:       page,
+	}
+}
+
 func tableBoxPositions(boxes []pdf.TextBox, match pdf.TableMatch, pageNum int) []pdf.Position {
 	var positions []pdf.Position
 	for _, idx := range match.BoxIdx {
+		if idx < 0 || idx >= len(boxes) {
+			continue
+		}
 		b := boxes[idx]
 		positions = append(positions, pdf.Position{
 			PageNumbers: []int{pageNum},
