@@ -461,11 +461,20 @@ func TestMoveFilesReportsCleanupWarningAlongsideLaterFailure(t *testing.T) {
 	storage.GetStorageFactory().SetStorage(store)
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	err := testFileService().MoveFiles(ctx, []string{"s1", "s2"}, "d1", "")
-	if err == nil || errors.Is(err, ErrMoveCleanup) || !strings.Contains(err.Error(), "storage layer") || !strings.Contains(err.Error(), "old copy") {
+	if !errors.Is(err, ErrPartialMoveCleanup) || errors.Is(err, ErrMoveCleanup) || !strings.Contains(err.Error(), "storage layer") || !strings.Contains(err.Error(), "old copy") {
 		t.Fatalf("expected both the failure and the cleanup warning, got %v", err)
 	}
 	requireParent(t, "s1", "d1")
 	requireParent(t, "s2", "pf1")
+}
+
+func TestMoveFilesPreservesPermissionCauseAndOneWarning(t *testing.T) {
+	err := moveResult(permission.ErrPermissionDenied, ErrMoveCleanup)
+	err = moveResult(err, ErrMoveCleanup)
+	if !errors.Is(err, permission.ErrPermissionDenied) || !errors.Is(err, ErrPartialMoveCleanup) ||
+		errors.Is(err, ErrMoveCleanup) || strings.Count(err.Error(), "old copy") != 1 {
+		t.Fatalf("unexpected partial move result: %v", err)
+	}
 }
 
 type interruptedCleanupStorage struct{ storage.Storage }

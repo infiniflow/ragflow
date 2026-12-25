@@ -515,14 +515,18 @@ func (s *FileService) CreateFolder(ctx context.Context, name, parentID, fileType
 // object may remain. Callers should surface the warning without retrying the move.
 var ErrMoveCleanup = errors.New("move committed with incomplete source cleanup")
 
+// ErrPartialMoveCleanup accompanies a failed batch. Only earlier items
+// committed, so this warning must never turn the failure into success.
+var ErrPartialMoveCleanup = errors.New("an old copy of a moved file may still be in storage")
+
 // A later error takes precedence over a cleanup warning. Keep the original
 // cause so the handler cannot mistake a partially failed batch for success.
 func moveResult(err, warning error) error {
 	if err == nil {
 		return warning
 	}
-	if warning != nil {
-		return fmt.Errorf("%w. An old copy of a moved file may still be in storage", err)
+	if warning != nil && !errors.Is(err, ErrPartialMoveCleanup) {
+		return fmt.Errorf("%w (%w)", err, ErrPartialMoveCleanup)
 	}
 	return err
 }
@@ -1134,6 +1138,8 @@ func (s *FileService) recordMoveSource(ctx context.Context, file *entity.File) s
 	return marker
 }
 
+// A failed or timed-out DEL is logged by the client. The marker can remain
+// until its 24-hour expiry even after successful source cleanup.
 func (s *FileService) clearMoveSource(ctx context.Context, record string) {
 	if record == "" {
 		return

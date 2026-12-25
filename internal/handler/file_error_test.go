@@ -18,6 +18,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -39,6 +40,34 @@ func TestMoveFilesCleanupWarning(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != common.CodeSuccess || !strings.Contains(body.Message, "old copy") {
 		t.Fatalf("expected success with a cleanup warning, got %s", w.Body)
+	}
+}
+
+func TestMoveFilesPartialCleanupWithPermissionError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cause   error
+		code    common.ErrorCode
+		message string
+	}{
+		{"hidden denial", permission.ErrPermissionDenied, common.CodeNotFound, "Resource not found"},
+		{"unauthenticated", permission.ErrUnauthenticated, common.CodeUnauthorized, "Authentication required"},
+		{"coded denial", &common.CodedError{Code: common.CodeForbidden, Message: "Operation forbidden"}, common.CodeForbidden, "Operation forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			err := fmt.Errorf("private destination: %w (%w)", tc.cause, file.ErrPartialMoveCleanup)
+			respondMoveFiles(c, err)
+			var body struct {
+				Code    common.ErrorCode `json:"code"`
+				Message string           `json:"message"`
+			}
+			want := tc.message + " (" + file.ErrPartialMoveCleanup.Error() + ")"
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != tc.code || body.Message != want {
+				t.Fatalf("expected sanitized refusal with one warning, got %s", w.Body)
+			}
+		})
 	}
 }
 

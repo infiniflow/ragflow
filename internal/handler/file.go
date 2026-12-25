@@ -419,9 +419,17 @@ func respondMoveFiles(c *gin.Context, err error) {
 	case errors.Is(err, file.ErrMoveCleanup):
 		common.RespondSuccess(c, nil, "Files moved, but an old copy may remain in storage. Contact your storage administrator.")
 	default:
-		if !respondPermissionErrorIf(c, err, true) {
+		code, message, denied := permissionErrorDetails(err, true)
+		if !denied {
 			common.RespondError(c, common.CodeBadRequest, err.Error())
+			return
 		}
+		// Only the independent cleanup warning is safe to carry past
+		// permission normalization. Never append the underlying error.
+		if errors.Is(err, file.ErrPartialMoveCleanup) {
+			message += " (" + file.ErrPartialMoveCleanup.Error() + ")"
+		}
+		common.RespondError(c, code, message)
 	}
 }
 
