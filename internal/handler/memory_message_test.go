@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service"
 )
@@ -337,6 +338,9 @@ func TestAnswerMemoryReportsInvalidArguments(t *testing.T) {
 	if err := db.Create(&entity.Memory{ID: "m", Name: "Memory", TenantID: "tenant-1", UserID: "user-1"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
 	handler := NewMemoryHandler(service.NewMemoryService(db, nil))
 	router := gin.New()
 	router.POST("/memories/:memory_id/answer", handler.AnswerMemory)
@@ -364,6 +368,9 @@ func TestAddMessageIngestLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.Memory{ID: "a", Name: "Memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.DefaultMemoryIngestConfig()
@@ -439,6 +446,9 @@ func TestMemoryConsolidationEndpointsReportInsertFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.Memory{ID: "m", Name: "memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("CREATE TRIGGER reject_task BEFORE INSERT ON memory_task BEGIN SELECT RAISE(FAIL, 'cannot queue'); END").Error; err != nil {
