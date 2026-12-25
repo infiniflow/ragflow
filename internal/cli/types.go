@@ -33,8 +33,6 @@ const (
 	TokenShow
 	TokenCreate
 	TokenService
-	TokenShutdown
-	TokenRestart
 	TokenUsers
 	TokenDrop
 	TokenUser

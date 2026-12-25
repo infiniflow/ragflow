@@ -85,8 +85,7 @@ func shutdownIngestor(ctx context.Context, ingestor *ingestion.Ingestor, httpSer
 }
 
 // Run starts the RAGFlow ingestion worker. It blocks until ctx is cancelled
-// (OS shutdown signal) or the ingestor receives a shutdown command from the
-// admin, then gracefully stops the ingestor.
+// (OS shutdown signal) or the HTTP server fails, then gracefully stops the ingestor.
 func Run(ctx context.Context, serverType common.ServerType, serverName string, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	globalConfig := server.GetConfig()
 	logTokenizerCounters()
@@ -233,14 +232,11 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		}
 	}
 
-	// Wait for either an OS shutdown signal or a shutdown command from the admin
+	// Wait for OS shutdown signal or HTTP server failure
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
 		common.Info(fmt.Sprintf("Shutting down RAGFlow ingestor %s ...", *arguments.Name))
-	case <-ingestor.ShutdownCh:
-		common.Info(fmt.Sprintf("Received shutdown command from admin, stopping ingestor %s ...", *arguments.Name))
-		cancel()
 	case runErr := <-errorChannel:
 		common.Error("Server failed; shutting down", runErr)
 		return runErr

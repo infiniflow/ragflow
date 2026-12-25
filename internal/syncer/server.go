@@ -32,27 +32,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func shutdownSyncer(ctx context.Context, httpServer *http.Server, listener net.Listener) {
+func shutdownSyncer(ctx context.Context, fileSyncer *Syncer, httpServer *http.Server, listener net.Listener) {
 	if httpServer != nil {
 		httpCtx, httpCancel := context.WithTimeout(ctx, 5*time.Second)
 
 		err := httpServer.Shutdown(httpCtx)
 		if err != nil {
-			common.Warn(fmt.Sprintf("ingestor HTTP shutdown: %v", err))
+			common.Warn(fmt.Sprintf("syncer HTTP shutdown: %v", err))
 		}
 		if listener != nil {
 			err = listener.Close()
 			if err != nil {
-				common.Warn(fmt.Sprintf("ingestor listener close: %v", err))
+				common.Warn(fmt.Sprintf("syncer listener close: %v", err))
 			}
 		}
 		httpCancel()
 	}
+
+	stopCtx, stopCancel := context.WithTimeout(ctx, 30*time.Second)
+	fileSyncer.Stop(stopCtx)
+	stopCancel()
 }
 
 // Run starts the RAGFlow file syncer. It blocks until ctx is cancelled (OS
-// shutdown signal) or the syncer receives a shutdown command from the admin,
-// then gracefully stops the syncer.
+// shutdown signal) or the HTTP server fails, then gracefully stops the syncer.
 func Run(ctx context.Context, serverType common.ServerType, serverName string, cancel context.CancelFunc, arguments *bootstrap.ServerArgs) error {
 	globalConfig := server.GetConfig()
 	syncerConfig := globalConfig.GetSyncerConfig()
@@ -63,6 +66,10 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		common.Error("Failed to initialize file syncer", err)
 		return err
 	}
+
+	var httpServer *http.Server
+	var listener net.Listener
+	defer func() { shutdownSyncer(context.WithoutCancel(ctx), fileSyncer, httpServer, listener) }()
 
 	ingestorService := NewService()
 	ingestorHandler := NewHandler(ingestorService)
@@ -93,10 +100,6 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 	if err != nil {
 		return fmt.Errorf("resolve syncer endpoint: %w", err)
 	}
-
-	var httpServer *http.Server
-	var listener net.Listener
-	defer func() { shutdownSyncer(context.WithoutCancel(ctx), httpServer, listener) }()
 
 	errorChannel := make(chan error, 2)
 	addr := net.JoinHostPort(syncerHost, strconv.Itoa(syncerPort))
@@ -144,21 +147,17 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, c
 		}
 	}
 
-	// Wait for either an OS shutdown signal or a shutdown command from the admin
+	// Wait for OS shutdown signal or HTTP server failure
 	select {
 	case <-ctx.Done():
 		common.Info("Received shutdown signal")
 		common.Info(fmt.Sprintf("Shutting down RAGFlow file syncer %s ...", *arguments.Name))
-	case <-fileSyncer.ShutdownCh:
-		common.Info(fmt.Sprintf("Received shutdown command from admin, stopping file syncer %s ...", *arguments.Name))
-		cancel()
 	case runErr := <-errorChannel:
 		common.Error("Server failed; shutting down", runErr)
 		return runErr
 	}
 
-	fileSyncer.Stop()
-	common.Info(fmt.Sprintf("File syncer %s shutdown complete", *arguments.Name))
+	common.Info(fmt.Sprintf("File syncer %s initiating shutdown", *arguments.Name))
 
 	return readyErr
 }
