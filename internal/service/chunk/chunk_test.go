@@ -1000,6 +1000,8 @@ func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	}{
 		{name: "tags sent", tagKwd: []string{"alpha", "beta"}, want: []string{"alpha", "beta"}, present: true},
 		{name: "empty list clears tags", tagKwd: []string{}, want: []string{}, present: true},
+		{name: "empty tag clears tags", tagKwd: []string{""}, want: []string{}, present: true},
+		{name: "preserve nonempty tags", tagKwd: []string{"a", "", " a ", "a"}, want: []string{"a", " a ", "a"}, present: true},
 		{name: "absent leaves tags untouched", tagKwd: nil, present: false},
 	}
 	for _, tt := range tests {

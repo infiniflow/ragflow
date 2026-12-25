@@ -1114,9 +1114,15 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			case "docnm":
 				result["docnm_kwd"] = v
 			case "important_keywords":
-				utility.SetFieldArray(result, "important_kwd", v)
+				// Infinity returns both the raw columns and the decoded lists.
+				// Prefer the lists regardless of map iteration order.
+				if _, ok := chunk["important_kwd"]; !ok {
+					utility.SetFieldArray(result, "important_kwd", v)
+				}
 			case "questions":
-				utility.SetFieldArray(result, "question_kwd", v)
+				if _, ok := chunk["question_kwd"]; !ok {
+					utility.SetFieldArray(result, "question_kwd", v)
+				}
 			case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 				"name_kwd", "raptor_kwd", "removed_kwd",
 				"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
@@ -1552,7 +1558,9 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	}
 
 	if req.TagKwd != nil {
-		d["tag_kwd"] = req.TagKwd
+		// Infinity drops empty entries when decoding its joined tag column.
+		// Drop them before writing so all engines clear tags the same way.
+		d["tag_kwd"] = slices.DeleteFunc(slices.Clone(req.TagKwd), func(tag string) bool { return tag == "" })
 	}
 
 	// Tag features

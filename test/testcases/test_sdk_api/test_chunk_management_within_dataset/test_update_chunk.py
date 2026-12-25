@@ -57,14 +57,22 @@ class TestUpdatedChunk:
         assert "content" in error.value.message
 
     @pytest.mark.parametrize("field, stored", [("important_keywords", "important_kwd"), ("questions", "question_kwd"), ("tag_kwd", "tag_kwd")])
-    @pytest.mark.parametrize("value", [["a", "b", "c"], [""], ["a", "a"], []])
-    def test_list_fields(self, add_chunks, field, stored, value):
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (["a", "b", "c"], ["a", "b", "c"]),
+            ([""], []),
+            (["a", "", "b"], ["a", "b"]),
+            (["a", "a"], ["a", "a"]),
+            ([], []),
+        ],
+    )
+    def test_list_fields(self, add_chunks, field, stored, value, expected):
         _, document, chunks = add_chunks
         # Seed first so [] must clear existing values rather than preserve defaults.
         chunks[0].update({field: ["seed"]})
         assert_updated(document, chunks[0], stored, ["seed"])
         chunks[0].update({field: value})
-        expected = [item.strip() for item in value if item.strip()] if field == "questions" else value
         assert_updated(document, chunks[0], stored, expected)
 
     @pytest.mark.parametrize(
