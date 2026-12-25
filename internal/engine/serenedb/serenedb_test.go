@@ -712,6 +712,70 @@ func TestBoundRunSQLDynamicKeywordAliasesAndOperators(t *testing.T) {
 	}
 }
 
+func TestBoundRunSQLAliasAndQualifyEdgeCases(t *testing.T) {
+	for _, query := range []string{
+		"SELECT * FROM (SELECT 1) QUALIFY limit + 1",
+		"SELECT * FROM (SELECT 1) QUALIFY limit(1)",
+		"SELECT abs(1) QUALIFY limit + 1",
+		"SELECT (1) QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = f() QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = f() QUALIFY limit(1)",
+		"SELECT * FROM t WHERE x IN (SELECT 1) QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = f() QUALIFY limit - 1",
+		"SELECT * FROM (SELECT 1) QUALIFY limit + 1 OFFSET 2",
+		"SELECT * FROM f() QUALIFY limit + 1",
+		"SELECT * FROM (VALUES (1)) QUALIFY limit + 1",
+		"SELECT * FROM t t2 JOIN t ON t.x = f() QUALIFY limit + 1",
+		"SELECT * FROM (SELECT limit FROM t) QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = (1) QUALIFY limit + 1",
+		`SELECT * FROM "t" escape QUALIFY limit + 1`,
+		`SELECT * FROM "t" escape QUALIFY limit(1)`,
+		`SELECT * FROM "t" over QUALIFY limit + 1`,
+		`SELECT * FROM "t" escape QUALIFY limit + 1 OFFSET 2`,
+		"SELECT * FROM ONLY t escape QUALIFY limit + 1",
+		"SELECT 1. escape QUALIFY limit + 1",
+		"SELECT 'a' escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = 1. OPERATOR(pg_catalog.=) escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE data ? escape QUALIFY limit + 1",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("QUALIFY condition LIMIT alias must be bounded: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM (SELECT 1) QUALIFY limit + 1 LIMIT 5",
+		"SELECT * FROM (SELECT 1) QUALIFY limit(1) LIMIT 5",
+		"SELECT * FROM t WHERE x = f() QUALIFY limit + 1 LIMIT 5",
+		"SELECT * FROM (SELECT 1) QUALIFY limit + 1 FETCH FIRST 5 ROWS ONLY",
+		`SELECT * FROM "t" escape LIMIT 5`,
+		`SELECT * FROM "t" escape FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM "t" qualify LIMIT 5`,
+		`SELECT * FROM "t" qualify FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM public."t" escape LIMIT 5`,
+		`SELECT * FROM "t" escape QUALIFY limit + 1 LIMIT 5`,
+		"SELECT 1. escape LIMIT 5",
+		"SELECT 1. escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT 1. qualify LIMIT 5",
+		"SELECT 1. zone LIMIT 5",
+		"SELECT 1.0 escape LIMIT 5",
+		"SELECT 1 escape LIMIT 5",
+		"SELECT 1 escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT 'a' escape LIMIT 5",
+		"SELECT 'a' qualify LIMIT 5",
+		"SELECT 'a' zone LIMIT 5",
+		"SELECT 'a' escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT 'a' qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT ARRAY[1] escape LIMIT 5",
+		"SELECT ARRAY[1] qualify LIMIT 5",
+		"SELECT ARRAY[1] escape FETCH FIRST 5 ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("real LIMIT/FETCH after alias expression must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+}
+
 func TestRunSQLRejectsMutationStatementsBeforeExecution(t *testing.T) {
 	for _, query := range []string{
 		"DROP TABLE chunks",

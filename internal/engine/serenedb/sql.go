@@ -329,8 +329,10 @@ func runSQLPreviousTokenEndsExpression(tokens []runSQLToken, idx int) bool {
 		return !runSQLWordActsAsKeyword(tokens, idx)
 	}
 	switch token.text {
-	case "", ")", "]", "?":
+	case "", ")", "]":
 		return true
+	case "?":
+		return runSQLQuestionMarkIsPlaceholder(tokens, idx)
 	case ".":
 		return idx > 0 && isRunSQLDigitToken(tokens[idx-1])
 	}
@@ -355,7 +357,7 @@ func runSQLPredecessorIsIdentifierContext(tokens []runSQLToken, idx int, word st
 		if word == "ESCAPE" && runSQLCloseParenIsLikePattern(tokens, idx-1) {
 			return false
 		}
-		return true
+		return word != "QUALIFY"
 	}
 	if prev.text == "?" {
 		return !runSQLQuestionMarkIsPlaceholder(tokens, idx-1)
@@ -388,6 +390,9 @@ func runSQLDynamicWordIsAlias(tokens []runSQLToken, idx int, word string) bool {
 		return runSQLAliasFollowsExpr(tokens, idx-1)
 	}
 	if prev.text == ")" {
+		return runSQLCloseParenFollowsKeyword(tokens, idx-1, "OPERATOR") || runSQLAliasFollowsExpr(tokens, idx-1)
+	}
+	if prev.text == "]" || prev.text == "" || prev.text == "." || isRunSQLDigitToken(prev) {
 		return runSQLAliasFollowsExpr(tokens, idx-1)
 	}
 	return false
@@ -417,12 +422,16 @@ func runSQLSimpleBoundAfter(tokens []runSQLToken, idx int) bool {
 }
 
 func runSQLMatchingOpenParen(tokens []runSQLToken, closeIdx int) int {
+	return runSQLMatchingDelimiter(tokens, closeIdx, "(", ")")
+}
+
+func runSQLMatchingDelimiter(tokens []runSQLToken, closeIdx int, openDelim, closeDelim string) int {
 	depth := 0
 	for j := closeIdx; j >= 0; j-- {
-		if tokens[j].text == ")" {
+		if tokens[j].text == closeDelim {
 			depth++
 		}
-		if tokens[j].text == "(" {
+		if tokens[j].text == openDelim {
 			depth--
 			if depth == 0 {
 				return j
@@ -440,26 +449,74 @@ func runSQLDottedNameStart(tokens []runSQLToken, endIdx int) int {
 	return j
 }
 
-func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
+func runSQLParenExprStart(tokens []runSQLToken, closeIdx int) int {
+	open := runSQLMatchingOpenParen(tokens, closeIdx)
+	if open <= 0 {
+		return -1
+	}
+	before := open - 1
+	if tokens[before].word && !runSQLIsClauseStopWord(tokens[before].text) {
+		return runSQLDottedNameStart(tokens, before)
+	}
+	if tokens[before].text == "" {
+		return runSQLDottedNameStart(tokens, before)
+	}
+	return open
+}
+
+func runSQLNumberStart(tokens []runSQLToken, endIdx int) int {
 	j := endIdx
-	if tokens[j].text == ")" {
-		open := runSQLMatchingOpenParen(tokens, j)
-		if open <= 0 {
-			return false
+	for j >= 2 && tokens[j-1].text == "." && isRunSQLDigitToken(tokens[j-2]) {
+		j -= 2
+	}
+	return j
+}
+
+func runSQLArrayStart(tokens []runSQLToken, closeIdx int) int {
+	open := runSQLMatchingDelimiter(tokens, closeIdx, "[", "]")
+	if open > 0 && tokens[open-1].word && tokens[open-1].text == "ARRAY" {
+		return open - 1
+	}
+	return open
+}
+
+func runSQLAliasExprStart(tokens []runSQLToken, endIdx int) int {
+	if endIdx < 0 || endIdx >= len(tokens) {
+		return -1
+	}
+	tk := tokens[endIdx]
+	if tk.text == ")" {
+		return runSQLParenExprStart(tokens, endIdx)
+	}
+	if tk.text == "]" {
+		return runSQLArrayStart(tokens, endIdx)
+	}
+	if tk.word || tk.text == "" {
+		return runSQLDottedNameStart(tokens, endIdx)
+	}
+	if tk.text == "." {
+		if endIdx == 0 || !isRunSQLDigitToken(tokens[endIdx-1]) {
+			return -1
 		}
-		j = open - 1
-		if tokens[j].word && !runSQLIsClauseStopWord(tokens[j].text) {
-			j = runSQLDottedNameStart(tokens, j) - 1
-		}
-	} else if tokens[j].word {
-		j = runSQLDottedNameStart(tokens, j) - 1
-	} else if tokens[j].text == "" || isRunSQLDigitToken(tokens[j]) {
-		j--
-	} else {
+		return runSQLNumberStart(tokens, endIdx-1)
+	}
+	if isRunSQLDigitToken(tk) {
+		return runSQLNumberStart(tokens, endIdx)
+	}
+	return -1
+}
+
+func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
+	start := runSQLAliasExprStart(tokens, endIdx)
+	if start <= 0 {
 		return false
 	}
-	if j < 0 {
-		return false
+	j := start - 1
+	if tokens[j].word && tokens[j].text == "ONLY" {
+		j--
+		if j < 0 {
+			return false
+		}
 	}
 	tk := tokens[j]
 	if tk.word {
