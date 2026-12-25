@@ -538,7 +538,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		if reservation != nil {
 			defer func() {
 				// Keep the original failure or user-stop cause as well as a settlement failure.
-				if err := reservation.finish(ctx, dispatched.File, parseSucceeded, isParseCanceled(ctx, retErr)); err != nil {
+				if err := reservation.finish(ctx, parseSucceeded, isParseCanceled(ctx, retErr)); err != nil {
 					out = nil
 					retErr = errors.Join(retErr, err)
 				}
@@ -553,7 +553,7 @@ func (c *ParserComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if raw, hit := chunkcache.Get(ctx, cacheStore, cacheKey); hit {
 				bucket, _ := getString(inputs, "bucket")
 				path, _ := getString(inputs, "path")
-				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok && reservation.acceptCache(cachedOut) {
+				if cachedOut, warnings, ok := decodeParserCachePayload(ctx, cacheStore, []byte(raw), filename, lang, docID, bucket, path); ok && reservation.acceptCache(cachedOut, warnings) {
 					parseSucceeded = true
 					reportParserWarnings(ctx, warnings)
 					globals.PublishGlobals(ctx, cachedOut)
@@ -820,30 +820,25 @@ type parseReservation struct {
 	completed []int
 }
 
-func (r *parseReservation) acceptCache(out map[string]any) bool {
+func (r *parseReservation) acceptCache(out map[string]any, warnings []string) bool {
 	if r == nil {
 		return true
 	}
 	file, _ := out["file"].(map[string]any)
-	if parserPageCount(file) != int64(len(r.selected)) {
+	// A cached page count includes degraded pages and cannot identify them.
+	if len(warnings) != 0 || parserPageCount(file) != int64(len(r.selected)) {
 		return false
 	}
 	r.completed = r.selected
 	return true
 }
 
-func (r *parseReservation) finish(ctx context.Context, file map[string]any, success, userStop bool) error {
+func (r *parseReservation) finish(ctx context.Context, success, userStop bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	completed := r.completed
 	if !success && !userStop {
 		completed = nil
-	} else if len(completed) == 0 {
-		// An engine without per-page callbacks can return a successful result
-		// just before the component observes a user stop.
-		if count := parserPageCount(file); count > 0 {
-			completed = r.selected[:min(count, int64(len(r.selected)))]
-		}
 	}
 	ok, err := r.service.FinalizeParseHoldPages(ctx, r.id, int64(len(completed)), completed...)
 	if err != nil {
@@ -864,10 +859,10 @@ func (c *ParserComponent) beginParseBilling(ctx context.Context, inputs map[stri
 		return nil, nil
 	}
 	setup := c.setups["pdf"]
-	method, _ := setup["parse_method"].(string)
+	method := configuredParserMethod(c.setups, fileTypeExt)
 	tenantID, _ := getString(inputs, "tenant_id")
 	key := parseRunKey(ctx)
-	if !strings.Contains(strings.ToUpper(method), "DEEPDOC") || tenantID == "" || key == "" {
+	if !strings.EqualFold(method, "deepdoc") || tenantID == "" || key == "" {
 		return nil, nil
 	}
 	ranges, err := utility.NormalizePDFPages(setup["pages"])

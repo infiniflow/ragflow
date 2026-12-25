@@ -161,7 +161,9 @@ func (p *pageProgress) finish(ctx context.Context, result pageResult) pageResult
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.onParsed != nil {
+	// Render and service fallbacks advance progress, but a degraded page
+	// cannot establish completion for a source index.
+	if p.onParsed != nil && len(result.Warnings) == 0 {
 		p.onParsed(result.PageNumber)
 	}
 	if p.onDone != nil {

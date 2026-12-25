@@ -171,6 +171,25 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 }
 
+func TestDegradedPageReportsProgressWithoutParsedIndex(t *testing.T) {
+	var done int
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(n, _ int) { done = n }
+	cfg.OnPageParsed = func(int) { t.Error("reported a degraded source page as parsed") }
+	eng, pp := oversizedRegressionSetup(
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{}, errors.New("tile unavailable")
+		},
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{Boxes: []doctype.TextBox{{Text: "fallback", X0: 1, X1: 44, Top: 1, Bottom: 12}}}, nil
+		},
+	)
+	result, err := NewParser(cfg).ParseWithPageClient(t.Context(), eng, pp)
+	if err != nil || done != 1 || len(result.Warnings) == 0 || len(result.Sections) == 0 {
+		t.Fatalf("progress=%d result=%+v err=%v", done, result, err)
+	}
+}
+
 func TestCanceledOversizedOverviewSkipsPageCallbacks(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
