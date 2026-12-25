@@ -442,6 +442,11 @@ func mergeProviderModels(staticModels, remoteModels []map[string]interface{}) []
 		delete(m, "model_types_inferred")
 		featuresDeclared, _ := m["features_declared"].(bool)
 		delete(m, "features_declared")
+		// Drafts use provider defaults only for missing features. An explicit
+		// negative declaration must reach the client as [] even without a catalog match.
+		if featuresDeclared && m["features"] == nil {
+			m["features"] = []string{}
+		}
 		if existing, exists := merged[key]; exists {
 			if (len(providerModelMapTypes(m)) == 0 || inferred) && len(providerModelMapTypes(existing)) > 0 {
 				m["model_types"] = existing["model_types"]

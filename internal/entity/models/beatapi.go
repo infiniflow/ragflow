@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"ragflow/internal/common"
 )
 
 const beatAPIProviderName = "BeatAPI"
@@ -41,6 +43,7 @@ type BeatAPIModel struct {
 // NewBeatAPIModel creates a BeatAPI model driver.
 func NewBeatAPIModel(baseURL map[string]string, urlSuffix URLSuffix) *BeatAPIModel {
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	model.baseModel.httpClient = common.GetSSRFHTTPClient()
 	model.baseModel.AllowEmptyAPIKey = false
 	return &BeatAPIModel{
 		OpenAIAPICompatibleModel: model,

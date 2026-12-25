@@ -21,6 +21,7 @@ import { useRef } from 'react';
 import { modelNameKey } from '@/utils/llm-util';
 import { SAVED_CREDENTIAL_MASK, useInstanceSaveState } from '../hooks';
 import {
+  buildModelInfo,
   DRAFT_INSTANCE_SENTINEL,
   useModelMutations,
   useModelsCatalog,
@@ -29,6 +30,50 @@ import {
   useModelVerify,
   useResolveCreds,
 } from './hooks';
+
+describe('buildModelInfo', () => {
+  const model = { name: 'model', model_types: ['chat'], max_tokens: 0 };
+
+  it.each([
+    { features: [], draft: false, saved: false },
+    { features: null, draft: true, saved: false },
+    { features: ['is_tools'], draft: true, saved: true },
+    { features: ['vision'], draft: false, saved: false },
+  ])('resolves tools for features=$features', ({ features, draft, saved }) => {
+    const items = [{ ...model, features }];
+    expect(buildModelInfo(items, true)[0].extra?.is_tools).toBe(draft);
+    expect(buildModelInfo(items)[0].extra?.is_tools).toBe(saved);
+  });
+
+  it('uses an explicit no-tools response even when a draft previously supported tools', () => {
+    const onInstanceModelsChange = jest.fn();
+    renderHook(() =>
+      useModelsDerived({
+        catalog: [{ ...model, features: [] }],
+        instanceModels: undefined,
+        instanceModelsLoading: false,
+        instanceModelsSucceeded: false,
+        draftModels: [{ ...model, features: ['is_tools'] }],
+        isDraftInstance: true,
+        onInstanceModelsChange,
+      }),
+    );
+    expect(onInstanceModelsChange).toHaveBeenCalledWith([
+      expect.objectContaining({ extra: { is_tools: false } }),
+    ]);
+  });
+
+  it('preserves explicit user changes over provider declarations', () => {
+    const items = [
+      { ...model, features: [], extra: { is_tools: true } },
+      { ...model, features: ['tools'], extra: { is_tools: false } },
+    ];
+    expect(buildModelInfo(items, true).map((m) => m.extra?.is_tools)).toEqual([
+      true,
+      false,
+    ]);
+  });
+});
 
 const mockListProviderModels = jest.fn();
 const mockUpdateProviderInstance = jest.fn();
@@ -442,6 +487,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
           region: undefined,
           use_saved_credentials: true,
           instance_name: 'ragcon-instance',
+          instance_id: 'instance-id',
         }),
       );
     },
@@ -475,6 +521,7 @@ describe('API-key-gated model listing (SystemOne / RAGcon)', () => {
       provider_name: 'RAGcon',
       use_saved_credentials: true,
       instance_name: 'ragcon-instance',
+      instance_id: 'instance-id',
     });
     expect(result.current.hasFetched).toBe(true);
   });
@@ -729,6 +776,19 @@ describe('model edit tool-calling default', () => {
       });
     });
     expect(result.current.editDefaultValues?.features).toEqual(['is_tools']);
+  });
+
+  it('keeps a declared empty feature list off when editing a draft', () => {
+    const { result } = renderEdit(true);
+    act(() => {
+      result.current.setEditingModel({
+        name: 'model',
+        model_types: ['chat'],
+        max_tokens: 0,
+        features: [],
+      });
+    });
+    expect(result.current.editDefaultValues?.features).toEqual([]);
   });
 
   it('keeps an explicit off state for drafts', () => {
