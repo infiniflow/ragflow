@@ -25,6 +25,7 @@ jest.mock('@/constants/agent', () => ({
     OctenSearch: 'OctenSearch',
     ExaSearch: 'ExaSearch',
     GainflowSearch: 'GainflowSearch',
+    ScrapeDoExtract: 'ScrapeDoExtract',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
     AnySearchSearch: 'AnySearchSearch',
@@ -105,6 +106,13 @@ describe('getToolOperatorName', () => {
     'maps the SpecStream search timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.SpecStreamSearch);
+    },
+  );
+
+  it.each(['ScrapeDoExtract', 'scrapedo_extract', 'scrapedoextract'])(
+    'maps the Scrape.do extract timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.ScrapeDoExtract);
     },
   );
 

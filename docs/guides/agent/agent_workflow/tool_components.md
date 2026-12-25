@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow, Scrape.do | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -467,6 +467,34 @@ SpecStream Extract reads one web page or document (PDF, Word, Excel) through the
 
 `json` contains the extracted page `url`, `status`, `title`, `text`, `published`, and `read_from` fields returned by SpecStream.
 
+### Scrape.do Extract
+
+Scrape.do Extract reads one web page through the [Scrape.do API](https://scrape.do/documentation/) and returns its title and text in Markdown. When it is added to an Agent as a tool, the Agent supplies the URL. An API key is required. The credits used per request depend on the page and on the **Render JavaScript** and **Residential and mobile proxies** settings.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| url | string | Yes | Empty | The absolute HTTP or HTTPS URL of the page to read. It can contain variables, such as `{sys.query}`. As an Agent tool, the Agent supplies the URL. |
+| api_key | string | Yes | Empty | Scrape.do API key. |
+| render | boolean | No | false | When true, open the page in a browser and run its JavaScript before reading it. |
+| super | boolean | No | false | When true, send the request through residential and mobile proxies. |
+
+A URL with a user name or password is refused, and so are local names and private IP literals, such as `localhost` and `192.168.0.1`. Hostnames are not resolved locally for private-address checks. A refused URL is reported as an error and no request is made.
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| URL | `https://ragflow.io/docs/dev/` |
+| API Key | `<your-scrapedo-api-key>` |
+| Render JavaScript | Off |
+| Residential and mobile proxies | Off |
+
+#### Output Result
+
+`formalized_content` contains the page title, URL, and text for use as Agent context. `json` contains the `url`, `title`, `content`, `content_chars`, `truncated`, and `request_id` fields. Content is cut at 50,000 characters, and `truncated` is then `true`. Files that are not text, such as PDF documents and images, are not supported. If a page does not fit the remaining model context, an Agent replaces it with an error before the next model call.
+
 ### Perplexity
 
 Perplexity searches the web through the Perplexity Search API and returns ranked pages with a title, link, snippet, and, when known, a publication date. When it is added to an Agent as a tool, the node settings are defaults: the Agent can set the recency filter and the number of results for each call. An API key is required and can be created at [perplexity.ai/account/api/keys](https://www.perplexity.ai/account/api/keys). See the [Perplexity Search API documentation](https://docs.perplexity.ai/docs/search/quickstart) for details.
@@ -597,7 +625,7 @@ Searches in a `queries` call are independent. If one fails, the other results ar
 
 Both the standalone component and Agent tool runs record search results as retrieval references. Their document and display IDs are derived from the full result text before display truncation, using RAGFlow's shared citation contract.
 
-Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for a smaller search. Recorded retrieval sources and standalone Canvas JSON are retained.
+Before the next model call, an Agent checks AnySearch tool output against the configured model context window, accounting for tool definitions and response space. Oversized tool messages are replaced with an explicit error asking for fewer results or less content. Recorded retrieval sources and standalone Canvas JSON are retained.
 
 ### AnySearch Extract
 

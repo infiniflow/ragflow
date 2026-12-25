@@ -81,6 +81,7 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "PerplexitySearch", wantToolName: "perplexity_search"},
 		{name: "QueritContents", wantToolName: "querit_contents"},
 		{name: "QueritSearch", wantToolName: "querit_search"},
+		{name: "ScrapeDoExtract", wantToolName: "scrapedo_extract"},
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
 		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
@@ -483,7 +484,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 		"duckduckgo", "email", "exa", "exesql", "execute_sql", "gainflow", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "scrapedo_extract", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
@@ -576,7 +577,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "scrapedo_extract", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}

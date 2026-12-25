@@ -84,6 +84,8 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'queritsearch',
   'qweather',
   'retrieval',
+  'scrapedo_extract',
+  'scrapedoextract',
   'search1api',
   'search1api_crawl',
   'search1apicrawl',

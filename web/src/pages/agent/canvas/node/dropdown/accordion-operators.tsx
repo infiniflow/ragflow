@@ -121,6 +121,7 @@ export function AccordionOperators({
     Operator.GainflowSearch,
     Operator.SpecStreamSearch,
     Operator.SpecStreamExtract,
+    Operator.ScrapeDoExtract,
     Operator.AnySearchSearch,
     Operator.AnySearchExtract,
     Operator.Datacircle,

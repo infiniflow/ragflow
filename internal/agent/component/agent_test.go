@@ -1825,6 +1825,8 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"octen", "OctenSearch", "octen", `{"query":"ragflow","time_range":"bogus"}`, "time_range"},
 		// An unknown freshness fails after the key check and before any request.
 		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
+		// A private address fails after the key check and before any request.
+		{"scrapedo_extract", "ScrapeDoExtract", "scrapedo_extract", `{"url":"http://127.0.0.1/"}`, "not a public web address"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

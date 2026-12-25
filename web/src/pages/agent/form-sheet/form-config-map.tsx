@@ -47,6 +47,7 @@ import SearchApiForm from '../form/searchapi-form';
 import OctenForm from '../form/octen-form';
 import ExaForm from '../form/exa-form';
 import GainflowForm from '../form/gainflow-form';
+import ScrapeDoExtractForm from '../form/scrapedo-extract-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import TinyFishSearchForm from '../form/tinyfish-form';
@@ -149,6 +150,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.SpecStreamExtract]: {
     component: SpecStreamExtractForm,
+  },
+  [Operator.ScrapeDoExtract]: {
+    component: ScrapeDoExtractForm,
   },
   [Operator.AnySearchSearch]: {
     component: AnySearchSearchForm,

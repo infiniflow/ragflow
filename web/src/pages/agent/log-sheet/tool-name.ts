@@ -56,6 +56,9 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.SpecStreamExtract.toLowerCase()) {
     return Operator.SpecStreamExtract;
   }
+  if (normalizedName === Operator.ScrapeDoExtract.toLowerCase()) {
+    return Operator.ScrapeDoExtract;
+  }
   // Same for AnySearch, whose brand is one word.
   if (normalizedName === Operator.AnySearchSearch.toLowerCase()) {
     return Operator.AnySearchSearch;

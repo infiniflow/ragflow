@@ -955,6 +955,8 @@ describe('collectCanvasIssues: required tool API key', () => {
     [' tinyfish ', 'TinyFishSearch:s8'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
+    ['ScrapeDoExtract', 'ScrapeDoExtract:d1'],
+    [' scrapedo_extract ', 'ScrapeDoExtract:d2'],
     ['PerplexitySearch', 'PerplexitySearch:p1'],
     ['perplexitysearch', 'PerplexitySearch:p2'],
     ['perplexity', 'PerplexitySearch:p3'],
@@ -985,6 +987,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['OctenSearch'],
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
+    ['ScrapeDoExtract'],
     ['PerplexitySearch'],
   ])('passes a standalone %s node with an API key', (label) => {
     const issues = collect({
@@ -1230,6 +1233,38 @@ describe('collectCanvasIssues: required tool API key', () => {
           nodeId: 'Tool:t1',
           toolId: 'tool-4',
           nodeName: 'Agent:a1 / Octen',
+          operatorLabel: componentName,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it.each([['ScrapeDoExtract'], ['scrapedoextract'], [' scrapedo_extract ']])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-sd',
+            name: 'Scrape.do',
+            params: { api_key: '', render: false, super: false },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-sd',
           operatorLabel: componentName,
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',

@@ -269,6 +269,13 @@ func TestToolBackedComponentRegisteredFactories(t *testing.T) {
 			inputKey:  "query",
 		},
 		{
+			name:      "ScrapeDoExtract",
+			toolName:  "ScrapeDoExtract",
+			params:    map[string]any{"api_key": "stored-key", "url": "", "render": false, "super": false, "outputs": map[string]any{"formalized_content": map[string]any{}, "json": map[string]any{}}},
+			outputKey: "json",
+			inputKey:  "url",
+		},
+		{
 			name:      "Search1APICrawl",
 			toolName:  "Search1APICrawl",
 			params:    map[string]any{"api_key": "stored-key", "url": "{begin@url}", "outputs": map[string]any{"json": map[string]any{}}},
@@ -400,7 +407,7 @@ func TestToolBackedComponentWenCaiInvoke(t *testing.T) {
 }
 
 func TestToolBackedComponentRegisteredBuildWorkflow(t *testing.T) {
-	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
+	for _, componentName := range []string{"AnySearchExtract", "AnySearchSearch", "ArXiv", "BGPT", "Datacircle", "DuckDuckGo", "Email", "ExaSearch", "GainflowSearch", "Google", "GoogleScholar", "KeenableSearch", "OctenSearch", "PerplexitySearch", "PubMed", "QueritContents", "QueritSearch", "ScrapeDoExtract", "Search1APICrawl", "Search1APISearch", "SearchApiSearch", "SearXNG", "SofyaSearch", "SpecStreamExtract", "SpecStreamSearch", "WenCai", "TavilyExtract", "TavilySearch", "TinyFishSearch", "Wikipedia", "YahooFinance", "YouComSearch"} {
 		t.Run(componentName, func(t *testing.T) {
 			c := &canvas.Canvas{
 				Components: map[string]canvas.CanvasComponent{

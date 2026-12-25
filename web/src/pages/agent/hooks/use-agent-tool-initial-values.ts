@@ -144,6 +144,8 @@ export function useAgentToolInitialValues() {
           return pick(initialValues, 'api_key', 'passages', 'top_n');
         case Operator.SpecStreamExtract:
           return { api_key: '' };
+        case Operator.ScrapeDoExtract:
+          return pick(initialValues, 'api_key', 'render', 'super');
         case Operator.AnySearchSearch:
           return omit(initialValues, 'query', 'outputs');
         case Operator.AnySearchDiscover:
