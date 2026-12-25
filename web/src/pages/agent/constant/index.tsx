@@ -127,9 +127,7 @@ export const SearchToolOperators = [
 ];
 
 export const CanvasToolOperators = [
-  ...SearchToolOperators.filter(
-    (x) => x !== Operator.AnySearchDiscover,
-  ),
+  ...SearchToolOperators.filter((x) => x !== Operator.AnySearchDiscover),
   Operator.PerplexitySearch,
   Operator.ExeSQL,
   Operator.Email,
