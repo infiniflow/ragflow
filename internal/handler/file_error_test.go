@@ -31,15 +31,30 @@ import (
 )
 
 func TestMoveFilesCleanupWarning(t *testing.T) {
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	respondMoveFiles(c, file.ErrMoveCleanup)
-	var body struct {
-		Code    common.ErrorCode `json:"code"`
-		Message string           `json:"message"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != common.CodeSuccess || !strings.Contains(body.Message, "old copy") {
-		t.Fatalf("expected success with a cleanup warning, got %s", w.Body)
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantWarning bool
+	}{
+		{"clean", nil, false},
+		{"old copy may remain", file.ErrMoveCleanup, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			respondMoveFiles(c, tc.err)
+			var body struct {
+				Code    common.ErrorCode `json:"code"`
+				Message string           `json:"message"`
+				Data    map[string]bool  `json:"data"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Code != common.CodeSuccess {
+				t.Fatalf("expected a successful move, got %s", w.Body)
+			}
+			if body.Data["source_cleanup_incomplete"] != tc.wantWarning || strings.Contains(body.Message, "old copy") != tc.wantWarning {
+				t.Fatalf("cleanup warning mismatch, got %s", w.Body)
+			}
+		})
 	}
 }
 

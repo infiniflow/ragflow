@@ -30,6 +30,7 @@ import fileManagerService from '@/services/file-manager-service';
 import api from '@/utils/api';
 import { downloadFileFromBlob } from '@/utils/file-util';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
+import notification from '@/utils/notification';
 import request from '@/utils/request';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from 'ahooks';
@@ -129,7 +130,16 @@ export const useMoveFile = () => {
     mutationFn: async (params: IMoveFileBody) => {
       const { data } = await fileManagerService.moveFile(params);
       if (data.code === 0) {
-        message.success(t('message.operated'));
+        if (data.data?.source_cleanup_incomplete === true) {
+          notification.warning({
+            message: t('message.moveCleanupIncomplete', {
+              defaultValue: data.message,
+            }),
+            duration: 8,
+          });
+        } else {
+          message.success(t('message.operated'));
+        }
         queryClient.invalidateQueries({
           queryKey: [FileApiAction.FetchFileList],
         });

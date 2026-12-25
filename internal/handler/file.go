@@ -417,7 +417,8 @@ func respondMoveFiles(c *gin.Context, err error) {
 	case err == nil:
 		common.RespondSuccess(c, nil, common.CodeSuccess.Message())
 	case errors.Is(err, file.ErrMoveCleanup):
-		common.RespondSuccess(c, nil, "Files moved, but an old copy may remain in storage. Contact your storage administrator.")
+		common.RespondSuccess(c, gin.H{"source_cleanup_incomplete": true},
+			"Files moved, but an old copy may remain in storage. Contact your storage administrator.")
 	default:
 		code, message, denied := permissionErrorDetails(err, true)
 		if !denied {
