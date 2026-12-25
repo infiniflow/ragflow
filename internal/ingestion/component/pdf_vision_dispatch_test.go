@@ -384,14 +384,75 @@ func TestPaddleOCRRequestTimeout(t *testing.T) {
 	}
 }
 
+type paddleOCRGroupCase struct {
+	name, provider string
+	accepted       bool
+	status         int
+	body, wantErr  string
+}
+
+type paddleOCRGroupCalls struct {
+	resolutions int
+	uploads     atomic.Int32
+}
+
+func (tc paddleOCRGroupCase) setupGroup(t *testing.T, group string) (*gorm.DB, *paddleOCRGroupCalls) {
+	t.Helper()
+	withSSRFBypass(t)
+	calls := &paddleOCRGroupCalls{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Errorf("reading upload: %v", err)
+			}
+			calls.uploads.Add(1)
+			if tc.accepted {
+				_, _ = io.WriteString(w, `{"data":{"jobId":"accepted"}}`)
+				return
+			}
+		}
+		if tc.status == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(tc.status)
+		_, _ = io.WriteString(w, tc.body)
+	}))
+	t.Cleanup(server.Close)
+	db := seedImageOCRDB(t, tc.provider, server.URL, server.URL)
+
+	// A second resolution must be able to select a different member.
+	original := resolvePaddleOCRModelForDispatch
+	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
+	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		if ref != group {
+			t.Fatalf("model reference = %q, want %q", ref, group)
+		}
+		calls.resolutions++
+		if calls.resolutions == 1 {
+			return original(ctx, db, tenantID, "model-a")
+		}
+		return original(ctx, db, tenantID, "model-b")
+	}
+	return db, calls
+}
+
+func (tc paddleOCRGroupCase) checkError(t *testing.T, handled bool, err error) {
+	t.Helper()
+	if !handled || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+		t.Errorf("expected %q from PaddleOCR, handled=%v err=%v", tc.wantErr, handled, err)
+	}
+	var status *modelModule.APIStatusError
+	if !tc.accepted && tc.status != 0 && tc.status != http.StatusOK && (!errors.As(err, &status) || status.Status != tc.status) {
+		t.Errorf("expected submission HTTP %d from PaddleOCR, got %v", tc.status, err)
+	}
+	if tc.name == "poll timeout" && !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("lost polling deadline error: %v", err)
+	}
+}
+
 func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 	const group = "gp-0123456789abcdef0123456789abcdef"
-	for _, tc := range []struct {
-		name, provider string
-		accepted       bool
-		status         int
-		body, wantErr  string
-	}{
+	for _, tc := range []paddleOCRGroupCase{
 		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
 		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
 		{"cloud unavailable after upload", "PaddleOCR", false, 503, "unavailable", "status 503"},
@@ -422,57 +483,12 @@ func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
 		{"missing result", "PaddleOCR", true, 200, `{"data":{"state":"done"}}`, "jsonl url is empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withSSRFBypass(t)
-			var uploads atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method == http.MethodPost {
-					if _, err := io.Copy(io.Discard, r.Body); err != nil {
-						t.Errorf("reading upload: %v", err)
-					}
-					uploads.Add(1)
-					if tc.accepted {
-						_, _ = io.WriteString(w, `{"data":{"jobId":"accepted"}}`)
-						return
-					}
-				}
-				if tc.status == 0 {
-					panic(http.ErrAbortHandler)
-				}
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			db := seedImageOCRDB(t, tc.provider, server.URL, server.URL)
-
-			// A second resolution must be able to select a different member.
-			original := resolvePaddleOCRModelForDispatch
-			t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
-			resolutions := 0
-			resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
-				if ref != group {
-					t.Fatalf("model reference = %q, want %q", ref, group)
-				}
-				resolutions++
-				if resolutions == 1 {
-					return original(ctx, db, tenantID, "model-a")
-				}
-				return original(ctx, db, tenantID, "model-b")
-			}
-
+			db, calls := tc.setupGroup(t, group)
 			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: group, "paddleocr_timeout": "1s"}
 			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
-			if !handled || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-				t.Errorf("expected %q from PaddleOCR, handled=%v err=%v", tc.wantErr, handled, err)
-			}
-			var status *modelModule.APIStatusError
-			if !tc.accepted && tc.status != 0 && tc.status != http.StatusOK && (!errors.As(err, &status) || status.Status != tc.status) {
-				t.Errorf("expected submission HTTP %d from PaddleOCR, got %v", tc.status, err)
-			}
-			if tc.name == "poll timeout" && !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("lost polling deadline error: %v", err)
-			}
-			if resolutions != 1 || uploads.Load() != 1 {
-				t.Errorf("group resolutions = %d, uploads = %d, want one of each", resolutions, uploads.Load())
+			tc.checkError(t, handled, err)
+			if uploads := calls.uploads.Load(); calls.resolutions != 1 || uploads != 1 {
+				t.Errorf("group resolutions = %d, uploads = %d, want one of each", calls.resolutions, uploads)
 			}
 		})
 	}

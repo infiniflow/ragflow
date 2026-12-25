@@ -18,6 +18,7 @@ package models
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -244,8 +245,15 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 }
 
 func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url, jobId string) (*OCRFileResponse, error) {
+	jsonlUrl, err := p.pollPaddleOCRJob(ctx, apiConfig, url, jobId)
+	if err != nil {
+		return nil, err
+	}
+	return p.downloadPaddleOCRResult(ctx, jsonlUrl, jobId)
+}
+
+func (p *PaddleOCRModel) pollPaddleOCRJob(ctx context.Context, apiConfig *APIConfig, url, jobId string) (string, error) {
 	pollUrl := fmt.Sprintf("%s/%s", url, jobId)
-	var jsonlUrl string
 
 	pollInterval := 3 * time.Second
 	const pollMultiplier = 1.5
@@ -256,7 +264,7 @@ func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url
 		attempt++
 		pollReq, err := http.NewRequestWithContext(ctx, "GET", pollUrl, nil)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create poll request: %w", err)
+			return "", fmt.Errorf("failed to create poll request: %w", err)
 		}
 		if auth := BearerAuth(apiConfig); auth != "" {
 			pollReq.Header.Set("Authorization", auth)
@@ -269,7 +277,7 @@ func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url
 				err,
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt))
-			return nil, fmt.Errorf("failed to poll job status: %w", err)
+			return "", fmt.Errorf("failed to poll job status: %w", err)
 		}
 
 		if pollResp.StatusCode != http.StatusOK {
@@ -281,7 +289,7 @@ func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url
 				zap.Int("attempt", attempt),
 				zap.Int("status", pollResp.StatusCode),
 				zap.String("body", errBody))
-			return nil, fmt.Errorf("poll job failed: %s", errBody)
+			return "", fmt.Errorf("poll job failed: %s", errBody)
 		}
 		pollBody, _ := io.ReadAll(pollResp.Body)
 		pollResp.Body.Close()
@@ -292,29 +300,29 @@ func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url
 				err,
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt))
-			return nil, fmt.Errorf("failed to parse poll response: %w", err)
+			return "", fmt.Errorf("failed to parse poll response: %w", err)
 		}
 
-		// end if 'done' or 'failed'
 		state := pollData.Data.State
-		if state == "done" {
+		switch state {
+		case "done":
 			common.Info("paddleocr poll: done",
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("state", state))
-			jsonlUrl = pollData.Data.ResultUrl.JsonUrl
+			jsonlUrl := cmp.Or(pollData.Data.ResultUrl.JsonUrl, pollData.Data.ResultJSONURL)
 			if jsonlUrl == "" {
-				jsonlUrl = pollData.Data.ResultJSONURL
+				return "", fmt.Errorf("job done but jsonl url is empty")
 			}
-			break
-		} else if state == "failed" {
+			return jsonlUrl, nil
+		case "failed":
 			common.Error("paddleocr poll: failed",
 				fmt.Errorf("job failed on server"),
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("state", state),
 				zap.String("error_msg", pollData.Data.ErrorMsg))
-			return nil, fmt.Errorf("ocr job failed on server: %s", pollData.Data.ErrorMsg)
+			return "", fmt.Errorf("ocr job failed on server: %s", pollData.Data.ErrorMsg)
 		}
 
 		common.Debug("paddleocr poll: in progress",
@@ -334,14 +342,12 @@ func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("last_state", state))
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		}
 	}
+}
 
-	if jsonlUrl == "" {
-		return nil, fmt.Errorf("job done but jsonl url is empty")
-	}
-
+func (p *PaddleOCRModel) downloadPaddleOCRResult(ctx context.Context, jsonlUrl, jobId string) (*OCRFileResponse, error) {
 	common.Info("paddleocr result: downloading",
 		zap.String("job_id", jobId),
 		zap.String("jsonl_url", jsonlUrl))

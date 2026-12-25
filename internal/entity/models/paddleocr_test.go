@@ -414,6 +414,26 @@ func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
 	}
 }
 
+func TestPaddleOCRPollResultURL(t *testing.T) {
+	withSSRFBypass(t)
+	driver := NewPaddleOCRModel(nil, URLSuffix{})
+	for _, tc := range []struct{ name, body, want string }{
+		{"nested URL takes precedence", `{"data":{"state":"done","resultUrl":{"jsonUrl":"nested"},"resultJsonUrl":"flat"}}`, "nested"},
+		{"flat URL fallback", `{"data":{"state":"done","resultJsonUrl":"flat"}}`, "flat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			got, err := driver.pollPaddleOCRJob(t.Context(), nil, server.URL, "job-1")
+			if err != nil || got != tc.want {
+				t.Fatalf("pollPaddleOCRJob = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestPaddleOCRModelOCRFileUnwrapsAPIKeyPayload pins the layering contract the
 // cloud driver owns: OCRFile receives the tenant api_key JSON payload verbatim
 // and resolves the bearer token and server endpoint itself, mirroring Python's
@@ -900,6 +920,25 @@ func TestPaddleOCRResultErrorIdentifiesEntry(t *testing.T) {
 	for _, part := range []string{"entry 1", "failed-page-log", "1001", "page failed"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Fatalf("missing %q in error: %v", part, err)
+		}
+	}
+}
+
+func TestPaddleOCRResultReportsFirstProviderFailure(t *testing.T) {
+	body := `[
+		{},
+		{"logId":"bad-range","errorCode":1001,"errorMsg":"unreadable","result":{"ocrResults":[
+			{"prunedResult":{"page_index":3}},{"prunedResult":{}}
+		]}},
+		{"errorCode":1002,"errorMsg":"later failure"}
+	]`
+	_, err := parsePaddleOCRResultBody([]byte(body))
+	if !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("failed entries must prevent replay, got %v", err)
+	}
+	for _, detail := range []string{"entry 2", "bad-range", "source pages 4..5", "errorCode 1001", "unreadable"} {
+		if !strings.Contains(err.Error(), detail) {
+			t.Fatalf("missing first provider failure detail %q in %v", detail, err)
 		}
 	}
 }

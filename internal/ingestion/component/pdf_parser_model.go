@@ -66,131 +66,22 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 	if !selected {
 		return parser.ParseResult{}, false, nil
 	}
-	composite := strings.Contains(selector, "@")
-	if !composite && strings.EqualFold(method, "paddleocr") {
-		// Let the dedicated resolver authorize the ID before any model lookup.
-		return parser.ParseResult{}, false, nil
-	}
-	engine := ""
-	modelName, instanceName, providerName := "", "", ""
-	if composite {
-		var err error
-		modelName, instanceName, providerName, err = common.ParseCompositeModelName(selector)
-		engine = tenantPDFParserEngine(providerName)
-		if engine == "" {
-			return parser.ParseResult{}, false, nil
-		}
-		if err != nil || strings.TrimSpace(modelName) == "" || strings.TrimSpace(instanceName) == "" {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: invalid %s model reference", engine)
-		}
-		if engine == "somark" {
-			providerName = "SoMark"
-		} else {
-			providerName = "OpenDataLoader"
-		}
-	}
-	if db == nil {
-		if engine == "" {
-			return parser.ParseResult{}, false, nil
-		}
-		return parser.ParseResult{}, true, fmt.Errorf("parser: %s model resolution requires a database", engine)
-	}
-
-	modelDAO := dao.NewTenantModelDAO()
-	providerDAO := dao.NewTenantModelProviderDAO()
-	instanceDAO := dao.NewTenantModelInstanceDAO()
-	var model *entity.TenantModel
-	var provider *entity.TenantModelProvider
-	var instance *entity.TenantModelInstance
+	var selection *tenantPDFParserSelection
 	var err error
-	if composite {
-		owner, ownerErr := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
-		if ownerErr != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: tenant owner lookup: %w", ownerErr)
-		}
-		ownerUserID := owner.UserID
-		provider, err = providerDAO.GetByTenantIDAndUserIDAndProviderName(ctx, db, tenantID, ownerUserID, providerName)
-		if err == nil {
-			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
-		}
-		if err == nil {
-			instance, err = instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
-		}
-		if err == nil {
-			model, err = modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
-				ctx, db, provider.ID, instance.ID, int(entity.ModelTypeOCR), modelName)
-		}
+	if strings.Contains(selector, "@") {
+		selection, err = tenantPDFParserByName(ctx, db, tenantID, selector)
 	} else {
-		model, err = modelDAO.GetByID(ctx, db, selector)
-		// Changing only parse_method can leave a deleted model ID in
-		// layout_recognizer. A live layout model can still select OCR or VLM.
-		if errors.Is(err, gorm.ErrRecordNotFound) && parser.IsPlainTextPDFMethod(method) {
-			return parser.ParseResult{}, true, errStalePDFLayout
-		}
-		if err == nil {
-			provider, err = providerDAO.GetByID(ctx, db, model.ProviderID)
-		}
-		if err == nil {
-			engine = tenantPDFParserEngine(provider.ProviderName)
-			if engine == "" {
-				return parser.ParseResult{}, false, nil
-			}
-			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
-		}
-		if err == nil {
-			instance, err = instanceDAO.GetByID(ctx, db, model.InstanceID)
-		}
+		selection, err = tenantPDFParserByID(ctx, db, tenantID, selector, method)
 	}
-	if err != nil {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: tenant PDF model lookup: %w", err)
-	}
-	if err := authorizeTenantModelDispatch(ctx, db, tenantID, model, provider, instance); err != nil {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model is not accessible: %w", err)
-	}
-	if model.Status != "active" || instance.Status != "active" || !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model and instance must be active OCR configuration")
-	}
-
-	baseURL, apiKey, err := tenantPDFParserCredentials(engine, instance)
 	if err != nil {
 		return parser.ParseResult{}, true, err
 	}
-	options := maps.Clone(setup)
-	if engine == "somark" && strings.TrimSpace(model.Extra) != "" {
-		var extra map[string]any
-		if err := json.Unmarshal([]byte(model.Extra), &extra); err != nil {
-			return parser.ParseResult{}, true, fmt.Errorf("parser: invalid selected PDF model options")
-		}
-		// Only non-secret parser options belong here. Explicit pipeline options
-		// win; credentials and endpoint always come from the selected instance.
-		for _, key := range []string{
-			"somark_image_format", "somark_formula_format", "somark_table_format", "somark_cs_format",
-			"somark_enable_text_cross_page", "somark_enable_table_cross_page",
-			"somark_enable_title_level_recognition", "somark_enable_inline_image",
-			"somark_enable_table_image", "somark_enable_image_understanding", "somark_keep_header_footer",
-		} {
-			if value, ok := extra[key]; ok {
-				if _, explicit := options[key]; !explicit {
-					_, valid := value.(bool)
-					if strings.HasSuffix(key, "_format") {
-						_, valid = value.(string)
-					}
-					if !valid {
-						return parser.ParseResult{}, true, fmt.Errorf("parser: invalid selected PDF model option %s", key)
-					}
-					options[key] = value
-				}
-			}
-		}
+	if selection == nil {
+		return parser.ParseResult{}, false, nil
 	}
-	pdf := parser.NewPDFParser()
-	pdf.ConfigureFromSetup(options)
-	pdf.ParseMethod = engine
-	pdf.UseTenantModelConfig = true
-	if engine == "somark" {
-		pdf.SoMarkBaseURL, pdf.SoMarkAPIKey = baseURL, apiKey
-	} else {
-		pdf.OpenDataLoaderAPIServer, pdf.OpenDataLoaderAPIKey = baseURL, apiKey
+	pdf, err := selection.newParser(ctx, db, tenantID, setup)
+	if err != nil {
+		return parser.ParseResult{}, true, err
 	}
 	result := pdf.ParseWithResult(ctx, filename, binary)
 	if result.Err != nil {
@@ -201,6 +92,142 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 	}
 	result.File["parse_method"] = selector
 	return result, true, nil
+}
+
+// A nil selection without an error leaves the reference for another backend.
+type tenantPDFParserSelection struct {
+	engine   string
+	model    *entity.TenantModel
+	provider *entity.TenantModelProvider
+	instance *entity.TenantModelInstance
+}
+
+func tenantPDFParserByName(ctx context.Context, db *gorm.DB, tenantID, selector string) (*tenantPDFParserSelection, error) {
+	modelName, instanceName, providerName, err := common.ParseCompositeModelName(selector)
+	engine := tenantPDFParserEngine(providerName)
+	if engine == "" {
+		return nil, nil
+	}
+	if err != nil || strings.TrimSpace(modelName) == "" || strings.TrimSpace(instanceName) == "" {
+		return nil, fmt.Errorf("parser: invalid %s model reference", engine)
+	}
+	if db == nil {
+		return nil, fmt.Errorf("parser: %s model resolution requires a database", engine)
+	}
+	if engine == "somark" {
+		providerName = "SoMark"
+	} else {
+		providerName = "OpenDataLoader"
+	}
+	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("parser: tenant owner lookup: %w", err)
+	}
+	s := &tenantPDFParserSelection{engine: engine}
+	s.provider, err = dao.NewTenantModelProviderDAO().GetByTenantIDAndUserIDAndProviderName(ctx, db, tenantID, owner.UserID, providerName)
+	if err == nil {
+		_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, s.provider)
+	}
+	if err == nil {
+		s.instance, err = dao.NewTenantModelInstanceDAO().GetByProviderIDAndInstanceName(ctx, db, s.provider.ID, instanceName)
+	}
+	if err == nil {
+		s.model, err = dao.NewTenantModelDAO().GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
+			ctx, db, s.provider.ID, s.instance.ID, int(entity.ModelTypeOCR), modelName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parser: tenant PDF model lookup: %w", err)
+	}
+	return s, nil
+}
+
+func tenantPDFParserByID(ctx context.Context, db *gorm.DB, tenantID, selector, method string) (*tenantPDFParserSelection, error) {
+	// Let the dedicated PaddleOCR resolver authorize the ID before any model lookup.
+	if strings.EqualFold(method, "paddleocr") || db == nil {
+		return nil, nil
+	}
+	model, err := dao.NewTenantModelDAO().GetByID(ctx, db, selector)
+	// Changing only parse_method can leave a deleted model ID in
+	// layout_recognizer. A live layout model can still select OCR or VLM.
+	if errors.Is(err, gorm.ErrRecordNotFound) && parser.IsPlainTextPDFMethod(method) {
+		return nil, errStalePDFLayout
+	}
+	s := &tenantPDFParserSelection{model: model}
+	if err == nil {
+		s.provider, err = dao.NewTenantModelProviderDAO().GetByID(ctx, db, model.ProviderID)
+	}
+	if err == nil {
+		s.engine = tenantPDFParserEngine(s.provider.ProviderName)
+		if s.engine == "" {
+			return nil, nil
+		}
+		_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, s.provider)
+	}
+	if err == nil {
+		s.instance, err = dao.NewTenantModelInstanceDAO().GetByID(ctx, db, model.InstanceID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parser: tenant PDF model lookup: %w", err)
+	}
+	return s, nil
+}
+
+func (s *tenantPDFParserSelection) newParser(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) (*parser.PDFParser, error) {
+	if err := authorizeTenantModelDispatch(ctx, db, tenantID, s.model, s.provider, s.instance); err != nil {
+		return nil, fmt.Errorf("parser: selected PDF model is not accessible: %w", err)
+	}
+	if s.model.Status != "active" || s.instance.Status != "active" || !entity.ModelType(s.model.ModelType).Has(entity.ModelTypeOCR) {
+		return nil, fmt.Errorf("parser: selected PDF model and instance must be active OCR configuration")
+	}
+	baseURL, apiKey, err := tenantPDFParserCredentials(s.engine, s.instance)
+	if err != nil {
+		return nil, err
+	}
+	options := maps.Clone(setup)
+	if s.engine == "somark" && strings.TrimSpace(s.model.Extra) != "" {
+		if err := applySoMarkModelOptions(options, s.model.Extra); err != nil {
+			return nil, err
+		}
+	}
+	pdf := parser.NewPDFParser()
+	pdf.ConfigureFromSetup(options)
+	pdf.ParseMethod = s.engine
+	pdf.UseTenantModelConfig = true
+	if s.engine == "somark" {
+		pdf.SoMarkBaseURL, pdf.SoMarkAPIKey = baseURL, apiKey
+	} else {
+		pdf.OpenDataLoaderAPIServer, pdf.OpenDataLoaderAPIKey = baseURL, apiKey
+	}
+	return pdf, nil
+}
+
+func applySoMarkModelOptions(options schema.ParserSetup, raw string) error {
+	var extra map[string]any
+	if err := json.Unmarshal([]byte(raw), &extra); err != nil {
+		return fmt.Errorf("parser: invalid selected PDF model options")
+	}
+	// Only non-secret parser options belong here. Explicit pipeline options
+	// win; credentials and endpoint always come from the selected instance.
+	for _, key := range []string{
+		"somark_image_format", "somark_formula_format", "somark_table_format", "somark_cs_format",
+		"somark_enable_text_cross_page", "somark_enable_table_cross_page",
+		"somark_enable_title_level_recognition", "somark_enable_inline_image",
+		"somark_enable_table_image", "somark_enable_image_understanding", "somark_keep_header_footer",
+	} {
+		value, ok := extra[key]
+		if _, explicit := options[key]; !ok || explicit {
+			continue
+		}
+		_, valid := value.(bool)
+		if strings.HasSuffix(key, "_format") {
+			_, valid = value.(string)
+		}
+		if !valid {
+			return fmt.Errorf("parser: invalid selected PDF model option %s", key)
+		}
+		options[key] = value
+	}
+	return nil
 }
 
 // tenantPDFParserCredentials accepts instance-card JSON and ordinary key/base

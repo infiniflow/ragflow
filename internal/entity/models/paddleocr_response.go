@@ -65,11 +65,9 @@ type paddleOCRResult struct {
 	} `json:"dataInfo"`
 }
 
-// parsePaddleOCRResultBody accepts JSON arrays, objects and JSONL. Rejecting
-// malformed JSON prevents inferred page numbers from shifting silently. Failed
-// entries are omitted only while subsequent source page identity stays known.
-// The provider already processed the document, so no parse error permits replay.
-func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
+// decodePaddleOCREntries accepts JSON arrays, objects and JSONL. Rejecting
+// malformed JSON prevents inferred page numbers from shifting silently.
+func decodePaddleOCREntries(body []byte) ([]paddleOCREntry, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	var entries []paddleOCREntry
 	for {
@@ -96,6 +94,50 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("%w: paddleocr result: no entries", ErrPaddleOCRNoReplay)
 	}
+	return entries, nil
+}
+
+func (r paddleOCRResult) hasExplicitFirstPage() bool {
+	var index *int
+	if len(r.LayoutParsingResults) > 0 {
+		index = r.LayoutParsingResults[0].PrunedResult.PageIndex
+	} else if len(r.OcrResults) > 0 {
+		index = r.OcrResults[0].PrunedResult.PageIndex
+	}
+	return index != nil && *index >= 0
+}
+
+func (entry paddleOCREntry) warning(number int, pages []OCRPage, pageIdentityKnown bool) string {
+	if entry.ErrorCode == 0 && len(pages) > 0 {
+		return ""
+	}
+	warning := fmt.Sprintf("paddleocr result: entry %d (log_id=%q)", number, entry.LogID)
+	if len(pages) > 0 && pageIdentityKnown {
+		warning += fmt.Sprintf(" (source pages %d..%d)", pages[0].Index+1, pages[len(pages)-1].Index+1)
+	}
+	if entry.ErrorCode != 0 {
+		return warning + fmt.Sprintf(": errorCode %d: %s", entry.ErrorCode, entry.ErrorMsg)
+	}
+	return warning + ": contains no pages"
+}
+
+func emptyPaddleOCRResultError(warnings []string, firstFailedEntry string) error {
+	if len(warnings) == 0 {
+		return fmt.Errorf("%w: paddleocr result: parsed empty text", ErrPaddleOCRNoReplay)
+	}
+	if firstFailedEntry == "" {
+		firstFailedEntry = warnings[0]
+	}
+	return fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, firstFailedEntry)
+}
+
+// Failed entries are omitted only while subsequent source page identity stays
+// known. The provider already processed the document, so no error permits replay.
+func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
+	entries, err := decodePaddleOCREntries(body)
+	if err != nil {
+		return nil, err
+	}
 	response := &OCRFileResponse{}
 	var text strings.Builder
 	var firstFailedEntry string
@@ -103,15 +145,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	pageIdentityKnown := true
 	for i, entry := range entries {
 		pages := paddleOCRPages(entry.Result, nextPage)
-		var firstIndex *int
-		if len(entry.Result.LayoutParsingResults) > 0 {
-			firstIndex = entry.Result.LayoutParsingResults[0].PrunedResult.PageIndex
-		} else if len(entry.Result.OcrResults) > 0 {
-			firstIndex = entry.Result.OcrResults[0].PrunedResult.PageIndex
-		}
-		if firstIndex != nil && *firstIndex >= 0 {
-			pageIdentityKnown = true
-		}
+		pageIdentityKnown = pageIdentityKnown || entry.Result.hasExplicitFirstPage()
 		if pageIdentityKnown {
 			for _, page := range pages {
 				if page.Index < nextPage {
@@ -120,18 +154,9 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 				nextPage = page.Index + 1
 			}
 		}
-		if entry.ErrorCode != 0 || len(pages) == 0 {
-			warning := fmt.Sprintf("paddleocr result: entry %d (log_id=%q)", i+1, entry.LogID)
-			if len(pages) > 0 && pageIdentityKnown {
-				warning += fmt.Sprintf(" (source pages %d..%d)", pages[0].Index+1, nextPage)
-			}
-			if entry.ErrorCode != 0 {
-				warning += fmt.Sprintf(": errorCode %d: %s", entry.ErrorCode, entry.ErrorMsg)
-				if firstFailedEntry == "" {
-					firstFailedEntry = warning
-				}
-			} else {
-				warning += ": contains no pages"
+		if warning := entry.warning(i+1, pages, pageIdentityKnown); warning != "" {
+			if entry.ErrorCode != 0 && firstFailedEntry == "" {
+				firstFailedEntry = warning
 			}
 			response.Warnings = append(response.Warnings, warning)
 			if len(pages) == 0 {
@@ -148,14 +173,7 @@ func parsePaddleOCRResultBody(body []byte) (*OCRFileResponse, error) {
 	}
 	content := strings.TrimSpace(text.String())
 	if content == "" && !hasOCRMediaBlocks(response.Pages) {
-		if len(response.Warnings) > 0 {
-			detail := firstFailedEntry
-			if detail == "" {
-				detail = response.Warnings[0]
-			}
-			return nil, fmt.Errorf("%w: paddleocr result: no usable text; %s", ErrPaddleOCRNoReplay, detail)
-		}
-		return nil, fmt.Errorf("%w: paddleocr result: parsed empty text", ErrPaddleOCRNoReplay)
+		return nil, emptyPaddleOCRResultError(response.Warnings, firstFailedEntry)
 	}
 	// A response that only carries media regions has no text; Text stays
 	// non-nil and empty so callers can dereference it, while Pages still feeds
