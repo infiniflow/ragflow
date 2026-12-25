@@ -171,6 +171,28 @@ func TestFoldIngestionRunSkipsWhenProtectedRowsReachLimit(t *testing.T) {
 	}
 }
 
+func TestRecordTerminalLocksTaskBeforeRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
+	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
+	var reads []string
+	if err := db.Callback().Query().Before("gorm:query").Register("test:terminal_order", func(tx *gorm.DB) {
+		if tx.Statement.Table == "ingestion_task" || tx.Statement.Table == (&entity.PipelineOperationLog{}).TableName() {
+			reads = append(reads, tx.Statement.Table)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewIngestionTaskService()
+	if err := svc.ensureTerminalEvent(t.Context(), db, "run-1", "task-1", "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 2 || reads[0] != "ingestion_task" || reads[1] != (&entity.PipelineOperationLog{}).TableName() {
+		t.Fatalf("lock order = %v", reads)
+	}
+}
+
 func TestRecordTerminalFoldsTerminalRunAfterWritingEvent(t *testing.T) {
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)

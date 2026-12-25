@@ -17,6 +17,7 @@
 import { ReactNode } from 'react';
 
 type SearchDropdownGuardProps = {
+  resourceId: string;
   canManage: boolean;
   showPrivilegeModal(): void;
   manageItems: ReactNode;

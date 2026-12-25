@@ -19,6 +19,7 @@ package pdf
 import (
 	"context"
 	"image"
+	tbl "ragflow/internal/deepdoc/parser/pdf/table"
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
 )
 
@@ -63,3 +64,9 @@ func (m *MockDocAnalyzer) OCRRecognize(_ context.Context, _ image.Image) ([]pdf.
 	return m.OCRTexts, nil
 }
 func (m *MockDocAnalyzer) Health() bool { return m.Healthy }
+
+// Table returns a table builder bound to this mock, so its TSR cells drive the
+// assembled table in unit tests.
+func (m *MockDocAnalyzer) Table() pdf.TableBuilder {
+	return tbl.NewDeepDocTableBuilder(m)
+}

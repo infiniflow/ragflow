@@ -1,0 +1,48 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build cgo && !ee
+
+package parser
+
+import (
+	"testing"
+)
+
+// T4: a persisted layout_recognizer still resolves locally with native backend injected.
+func TestPDFParserParseWithResultPersistedRefLocalSuccess(t *testing.T) {
+	useMockDocAnalyzer(t)
+	data := readDoc1PDF(t)
+
+	p := NewPDFParser()
+	p.ConfigureFromSetup(map[string]any{
+		"parse_method":      "deepdoc",
+		"layout_recognizer": "deepdoc@default@infiniflow",
+	})
+	res := p.ParseWithResult(t.Context(), "Doc1.pdf", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if !res.Produced() {
+		t.Fatal("produced = false, want true")
+	}
+	if len(res.JSON) == 0 {
+		t.Fatal("JSON is empty; want at least 1 parsed item")
+	}
+	if res.File["page_count"] == nil {
+		t.Fatal("File.page_count missing")
+	}
+}

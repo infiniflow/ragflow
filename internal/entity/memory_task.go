@@ -22,6 +22,8 @@ import "time"
 type MemoryTaskState string
 
 const (
+	// Preparing holds the source writer's lease until the raw document is durable.
+	MemoryTaskStatePreparing MemoryTaskState = "preparing"
 	MemoryTaskStatePending   MemoryTaskState = "pending"
 	MemoryTaskStateExtracted MemoryTaskState = "extracted"
 	MemoryTaskStateStored    MemoryTaskState = "stored"
@@ -29,7 +31,7 @@ const (
 	MemoryTaskStateFailed    MemoryTaskState = "failed"
 )
 
-// Memory task kinds. Extraction turns one conversation into rows (pending ->
+// Memory task kinds. Extraction turns one conversation into rows (preparing -> pending ->
 // extracted -> stored -> completed); consolidation folds stored rows into
 // observations (pending -> completed) and runs on its own durable task because
 // it is not tied to a single source message.

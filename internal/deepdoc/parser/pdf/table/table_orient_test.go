@@ -300,3 +300,5 @@ var errMockOCR = &mockError{"mock OCR failure"}
 type mockError struct{ msg string }
 
 func (e *mockError) Error() string { return e.msg }
+
+func (*mockRotationDoc) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

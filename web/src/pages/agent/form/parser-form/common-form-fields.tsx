@@ -96,8 +96,7 @@ function TcadpSelectField({
   );
 }
 
-// TCADP parser options shared by the PDF and spreadsheet forms. Visible only
-// when TCADP is the parse method, and seeds the default values on selection.
+// Show the response options and seed their defaults when TCADP is selected.
 export function TcadpFormFields({ prefix }: CommonProps) {
   const { t } = useTranslation();
   const form = useFormContext();

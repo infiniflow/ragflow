@@ -18,6 +18,7 @@ package dataset
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -165,10 +166,14 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("Search service is not initialized for search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
 		}
-		searchDetail, err := d.searchService.GetDetail(ctx, searchID)
+		executionCtx, searchDetail, err := d.searchService.ResolveExecution(ctx, searchID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			var coded *common.CodedError
+			if errors.As(err, &coded) {
+				return nil, err
 			}
 			if permissionresponse.IsPermissionError(err) {
 				return nil, err
@@ -176,6 +181,8 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			common.Warn("Invalid search_id", zap.String("searchID", searchID), zap.Error(err))
 			return nil, fmt.Errorf("invalid search_id")
 		}
+		ctx = executionCtx
+		rerankCtx = permission.WithTenantID(ctx, tenantIDs[0])
 		if searchDetail == nil || len(searchDetail) == 0 {
 			common.Warn("Invalid search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")

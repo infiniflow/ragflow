@@ -233,6 +233,10 @@ func (h *AgentHandler) ListAgents(c *gin.Context) {
 // with a safe message. Everything else becomes CodeDataError so the
 // front-end can surface the message verbatim.
 func mapAgentError(err error) (common.ErrorCode, string) {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code, coded.Message
+	}
 	if err == nil {
 		return common.CodeSuccess, ""
 	}
@@ -270,7 +274,7 @@ func (h *AgentHandler) CreateAgent(c *gin.Context) {
 		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	if !billingEnforceApps(c, user.ID) {
+	if !billingEnforceApps(c, activeRequestTenantID(c, user.ID)) {
 		return
 	}
 
@@ -445,6 +449,7 @@ func (h *AgentHandler) ListTemplates(c *gin.Context) {
 // @Success 200 {string} string "SSE: data: {...}\\n\\n"
 // @Router /api/v1/agents/{canvas_id}/run [post]
 func (h *AgentHandler) RunAgent(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_run")
 	defer common.FinishOperationLog(c)
 
@@ -1096,6 +1101,7 @@ func userInputMeta(userInput any) []zap.Field {
 // the whole response rather than idle time, so a long agent run would otherwise
 // be cut off mid-stream.
 func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_agent_chat_completion")
 	defer common.FinishOperationLog(c)
 
