@@ -1191,7 +1191,7 @@ func isSubtotalRow(row []string) bool {
 	return false
 }
 
-func readSpreadsheetRecords(f *excelize.File, sheet string) ([][]string, []int, int, []mergeRange, []string, error) {
+func readSpreadsheetRecords(f *excelize.File, sheet string, dates xlsxDateFormats) ([][]string, []int, int, []mergeRange, []string, error) {
 	rows, err := f.GetRows(sheet)
 	if err != nil {
 		return nil, nil, 0, nil, nil, fmt.Errorf("read XLSX sheet %q rows: %w", sheet, err)
@@ -1211,6 +1211,10 @@ func readSpreadsheetRecords(f *excelize.File, sheet string) ([][]string, []int, 
 		warnings = append(warnings, fmt.Sprintf("read XLSX sheet %q table metadata: %v", sheet, err))
 	}
 	headerRow := detectHeaderRow(f, sheet, rows, tables, ranges)
+	// Header detection relies on the numeric contrast between labels and serials.
+	if err := dates.apply(f, sheet, rows); err != nil {
+		warnings = append(warnings, fmt.Sprintf("read XLSX sheet %q date formats: %v", sheet, err))
+	}
 
 	// Pad the header row to the furthest merged column when a merge touches
 	// the header. excelize's GetRows truncates each row at its last valued

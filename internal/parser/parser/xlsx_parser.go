@@ -154,10 +154,20 @@ func parseXLSXBytes(data []byte, sink *officeMediaSink) ([]map[string]any, []str
 	defer f.Close()
 
 	sheets := f.GetSheetList()
+	// Excelize matches sheet names with EqualFold, but date formats use exact
+	// names. Trigger the sheet-name normalization retry before reading any rows
+	// or images if those lookups could select different worksheets.
+	for i, sheet := range sheets {
+		if containsEqualFold(sheets[:i], sheet) {
+			return nil, nil, len(sheets), fmt.Errorf("ambiguous XLSX sheet name %q", sheet)
+		}
+	}
+
+	dates := readXLSXDateFormats(f)
 	items := make([]map[string]any, 0)
 	warnings := make([]string, 0)
 	for sheetIdx, sheet := range sheets {
-		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet)
+		records, dataRows, headerRow, ranges, sheetWarnings, err := readSpreadsheetRecords(f, sheet, dates)
 		if err != nil {
 			return nil, warnings, len(sheets), err
 		}
