@@ -26,6 +26,7 @@ import (
 	"time"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // TestParseRaw_OnPageDone_ReportsEveryPage verifies the page callback fires
@@ -167,5 +168,26 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 	if late.Load() {
 		t.Error("first page completion was reported only after other pages gave up waiting: OnPageDone is not firing when the page finishes")
+	}
+}
+
+func TestCanceledOversizedOverviewSkipsPageCallbacks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	eng, pp := oversizedRegressionSetup(
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{}, nil
+		},
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			cancel()
+			return doctype.PageParseResult{}, nil
+		},
+	)
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(_, _ int) { t.Error("reported progress for canceled page") }
+	cfg.OnPageParsed = func(int) { t.Error("reported source index for canceled page") }
+	_, err := NewParser(cfg).ParseWithPageClient(ctx, eng, pp)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }

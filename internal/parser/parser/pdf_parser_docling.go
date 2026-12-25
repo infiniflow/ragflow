@@ -34,6 +34,7 @@ import (
 
 	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	models "ragflow/internal/entity/models"
+	"ragflow/internal/utility"
 )
 
 type doclingChunk struct {
@@ -114,7 +115,7 @@ func parsePDFWithDocling(ctx context.Context, filename string, data []byte, pars
 		},
 	}
 
-	sourcePages := doclingSourcePageCount(ctx, data)
+	sourcePages := PDFPageCount(ctx, data)
 
 	var lastErr error
 	for _, candidate := range payloads {
@@ -730,23 +731,7 @@ func doclingPageCount(docs []doclingDocument, sourcePages int) int {
 
 // doclingMaxSourcePageCount bounds a catalog /Count read from the source PDF;
 // a corrupt or malicious value far beyond any real document is ignored.
-const doclingMaxSourcePageCount = 1_000_000
-
-// doclingSourcePageCount counts the pages of the source PDF so a Docling
-// response without page metadata still reports the real page count. PDFium
-// reads it first where the build has cgo: the pure-Go reader cannot open
-// every PDF that PDFium and Docling can, such as one encrypted with AES-256
-// and an empty user password. It returns 0 when neither can open the bytes
-// or the count is implausible.
-func doclingSourcePageCount(ctx context.Context, data []byte) int {
-	if len(data) == 0 {
-		return 0
-	}
-	if pages := pdfiumPageCount(ctx, data); pages > 0 && pages <= doclingMaxSourcePageCount {
-		return pages
-	}
-	return doclingReaderPageCount(data)
-}
+const doclingMaxSourcePageCount = utility.MaxPDFPages
 
 // doclingReaderPageCount counts the pages of the source PDF with the pure-Go
 // reader, the only page counter in builds without cgo.

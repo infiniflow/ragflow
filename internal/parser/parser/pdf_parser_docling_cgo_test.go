@@ -40,7 +40,7 @@ func readDoclingAES256Fixture(t *testing.T) []byte {
 
 func TestDoclingSourcePageCountEncryptedPDF(t *testing.T) {
 	data := readDoclingAES256Fixture(t)
-	if got := doclingSourcePageCount(t.Context(), data); got != 3 {
+	if got := PDFPageCount(t.Context(), data); got != 3 {
 		t.Fatalf("source page count = %d, want 3 for an AES-256 PDF PDFium can open", got)
 	}
 }

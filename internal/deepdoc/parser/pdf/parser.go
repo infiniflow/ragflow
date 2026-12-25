@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"image"
 	"math"
-	"sort"
 	"strings"
 
 	"go.uber.org/zap"
@@ -68,54 +67,6 @@ func NewParser(cfg pdf.ParserConfig) *Parser {
 // ── Public API ─────────────────────────────────────────────────────────────
 
 // ── ParseRaw helper functions ───────────────────────────────────────────────
-
-func documentPages(pageCount int) []int {
-	pages := make([]int, pageCount)
-	for pg := range pages {
-		pages[pg] = pg
-	}
-	return pages
-}
-
-// resolvePagesToProcess converts the 1-indexed inclusive Config.Pages ranges
-// into a sorted, de-duplicated slice of 0-indexed page numbers clamped to
-// [0, pageCount-1]. Empty/nil ranges fall back to all pages (the historical
-// behavior), so callers that leave Pages unset are unaffected.
-func resolvePagesToProcess(ranges [][]int, pageCount int) []int {
-	if len(ranges) == 0 {
-		return documentPages(pageCount)
-	}
-	seen := make(map[int]struct{}, pageCount)
-	out := make([]int, 0, pageCount)
-	for _, r := range ranges {
-		if len(r) != 2 {
-			continue
-		}
-		from0 := r[0] - 1
-		to0 := r[1] - 1
-		if from0 < 0 {
-			from0 = 0
-		}
-		if from0 > pageCount-1 {
-			continue
-		}
-		if to0 > pageCount-1 {
-			to0 = pageCount - 1
-		}
-		if to0 < from0 {
-			continue
-		}
-		for pg := from0; pg <= to0; pg++ {
-			if _, dup := seen[pg]; dup {
-				continue
-			}
-			seen[pg] = struct{}{}
-			out = append(out, pg)
-		}
-	}
-	sort.Ints(out)
-	return out
-}
 
 // extractOutlines extracts the PDF outlines, returning nil on error.
 func (p *Parser) extractOutlines(engine pdf.PDFEngine) []pdf.Outline {
@@ -723,6 +674,9 @@ func (p *Parser) ParseWithPageClient(ctx context.Context, engine pdf.PDFEngine, 
 	if err != nil {
 		return nil, fmt.Errorf("page count: %w", err)
 	}
+	if pageCount < 0 || pageCount > utility.MaxPDFPages {
+		return nil, fmt.Errorf("invalid PDF page count: %d", pageCount)
+	}
 	outlines := p.extractOutlines(engine)
 	result := &pdf.ParseResult{
 		PageHeight: make(map[int]float64),
@@ -736,8 +690,8 @@ func (p *Parser) ParseWithPageClient(ctx context.Context, engine pdf.PDFEngine, 
 		return nil, errors.New("pdf: page parser unavailable")
 	}
 
-	pages := resolvePagesToProcess(p.Config.Pages, pageCount)
-	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone}
+	pages := utility.PDFPageIndexes(p.Config.Pages, pageCount)
+	progress := &pageProgress{total: len(pages), onDone: p.Config.OnPageDone, onParsed: p.Config.OnPageParsed}
 	zoom := pdf.DlaScale
 
 	type taskResult = utility.WorkerPoolResult[pageTask, pageResult]

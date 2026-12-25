@@ -24,8 +24,8 @@ import (
 	"sort"
 	"strings"
 
-	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	doctype "ragflow/internal/deepdoc/parser/type"
+	"ragflow/internal/parser/parser"
 )
 
 // GetPDFPageCount returns the total page count of the given PDF data.
@@ -34,23 +34,7 @@ import (
 // can, such as one encrypted with AES-256 and an empty user password.
 // It returns 0 when the data is empty or invalid, or when ctx is cancelled.
 func GetPDFPageCount(ctx context.Context, pdfData []byte) int {
-	if len(pdfData) == 0 || ctx.Err() != nil {
-		return 0
-	}
-	if n := pdfiumPageCount(ctx, pdfData); n > 0 && n <= 1_000_000 {
-		return n
-	}
-	if ctx.Err() != nil {
-		return 0
-	}
-	r, err := safereader.New(pdfData)
-	if err != nil {
-		return 0
-	}
-	if n := r.NumPage(); n > 0 && n <= 1_000_000 {
-		return n
-	}
-	return 0
+	return parser.PDFPageCount(ctx, pdfData)
 }
 
 var sanitizeTitleRe = regexp.MustCompile(`[\\/*?:"<>|\r\n\t]+`)
