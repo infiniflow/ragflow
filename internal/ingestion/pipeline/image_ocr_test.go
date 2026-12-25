@@ -203,7 +203,8 @@ func TestImageOCRSavedConfigToSearchableChunk(t *testing.T) {
 	if len(chunks) != 1 || chunks[0]["text"] != text {
 		t.Fatalf("searchable OCR text was lost: %+v", chunks)
 	}
-	if !reflect.DeepEqual(embedder.texts, []string{"invoice.png", text}) || !bytes.Equal(uploaded, imageBytes.Bytes()) {
+	// With filename_embd_weight=0, only the OCR text should reach the embedder.
+	if !reflect.DeepEqual(embedder.texts, []string{text}) || !bytes.Equal(uploaded, imageBytes.Bytes()) {
 		t.Fatalf("embedding input=%q image preserved=%v", embedder.texts, bytes.Equal(uploaded, imageBytes.Bytes()))
 	}
 	if id, _ := chunks[0]["img_id"].(string); !strings.HasPrefix(id, "kb-1-") {
