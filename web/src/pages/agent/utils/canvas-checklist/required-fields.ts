@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { extraExtractorIssue } from '@/ee/utils/extractor-params-private';
 import { isValidInvokeUrl } from '../../form/invoke-form/schema';
 import { FormSchema as ParserFormSchema } from '../../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../../form/variable-assigner-form/schema';
@@ -238,6 +239,10 @@ export function collectExtractorIssues(
   // An extraction group switched on with nothing to extract (top_n < 1)
   // — or tags without a tag file — can be saved but would fail the Go
   // canvas build / silently skip at run time, so flag it here.
+  const extraIssue = extraExtractorIssue(form);
+  if (extraIssue) {
+    issues.push(missingRequired(target, extraIssue.messageKey, true));
+  }
   if (form?.keywords?.enabled && !(Number(form?.keywords?.top_n) > 0)) {
     issues.push(missingRequired(target, 'flow.extractorKeywordsTopNMissing'));
   }

@@ -31,7 +31,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -288,7 +287,7 @@ func (c *GeneralChunkerComponent) chunkPDF(ctx context.Context, db *gorm.DB, ups
 			chunks[i].Text = removeTag(chunks[i].Text)
 		}
 	}
-	chunks = splitGeneralChildrenWithSources(chunks, chunkSources, childrenPattern)
+	chunks = splitGeneralChildren(chunks, chunkSources, childrenPattern)
 	prepareParents(ctx, chunks)
 	chunks = cropPDFPreviews(ctx, db, upstream, chunks, "GeneralChunker")
 	chunks = finalizeGeneralChunks(chunks, nil)
@@ -1152,7 +1151,7 @@ func splitGeneralUnitsDroppingRecordPrefix(units []schema.ChunkDoc, pattern *reg
 			filtered = append(filtered, part)
 		}
 		dropFigureDelimiters(&unit, rest, pattern)
-		result = appendGeneralSplitPieces(result, unit, filtered, nil)
+		result = appendGeneralSplitPieces(result, unit, filtered)
 	}
 	return result
 }
@@ -1196,7 +1195,7 @@ func splitGeneralUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDeli
 			parts = slices.DeleteFunc(parts, func(part string) bool { return strings.TrimSpace(part) == "" })
 			dropFigureDelimiters(&unit, unit.Text, pattern)
 		}
-		result = appendGeneralSplitPieces(result, unit, parts, nil)
+		result = appendGeneralSplitPieces(result, unit, parts)
 	}
 	return result
 }
@@ -1206,38 +1205,23 @@ func splitGeneralUnits(units []schema.ChunkDoc, pattern *regexp.Regexp, keepDeli
 // instead of each carrying the full paragraph box. Parser position tags
 // (@@...##) carry no visual height and are excluded from the ratio, mirroring
 // the Token path (chunkFromItem/splitOversizedText).
-func appendGeneralSplitPieces(out []schema.ChunkDoc, unit schema.ChunkDoc, parts []string, sources []pdfSourceSpan) []schema.ChunkDoc {
+func appendGeneralSplitPieces(out []schema.ChunkDoc, unit schema.ChunkDoc, parts []string) []schema.ChunkDoc {
 	out = slices.Grow(out, len(parts))
 	if len(parts) == 0 {
 		return appendStandaloneFigures(out, unit.Figures)
 	}
 	var pdfSliced, posSliced []json.RawMessage
-	cursor := 0
+	if len(unit.PDFPositions) > 0 || len(unit.Positions) > 0 {
+		counts := make([]int, len(parts))
+		for i, text := range parts {
+			counts[i] = visibleLength(text)
+		}
+		pdfSliced, posSliced = slicePositionsByCounts(unit.PDFPositions, unit.Positions, counts)
+	}
 	for i, part := range parts {
 		piece := cloneChunkDoc(unit)
-		piece.Text = part
-		piece.TKNums = intPtr(tokenizeStr(part))
-		positioned := false
-		if sources != nil {
-			if offset := strings.Index(unit.Text[cursor:], part); offset >= 0 {
-				start := cursor + offset
-				cursor = start + len(part)
-				spans := slicePDFSourceSpans(sources, unit.Text, start, cursor)
-				pdfPositions, positions := pdfSourcePositions(spans)
-				if len(pdfPositions) > 0 || len(positions) > 0 {
-					piece.PDFPositions, piece.Positions = pdfPositions, positions
-					positioned = true
-				}
-			}
-		}
-		if !positioned && (len(unit.PDFPositions) > 0 || len(unit.Positions) > 0) {
-			if pdfSliced == nil {
-				counts := make([]int, len(parts))
-				for index, text := range parts {
-					counts[index] = utf8.RuneCountInString(removeTag(text))
-				}
-				pdfSliced, posSliced = slicePositionsByCounts(unit.PDFPositions, unit.Positions, counts)
-			}
+		setChunkText(&piece, part)
+		if pdfSliced != nil {
 			piece.PDFPositions, piece.Positions = pdfSliced[i], posSliced[i]
 		}
 		out = append(out, piece)
@@ -1263,74 +1247,45 @@ func finalizeGeneralChunks(chunks []schema.ChunkDoc, childrenPattern *regexp.Reg
 		}
 		visible = append(visible, chunk)
 	}
-	visible = splitGeneralChildren(visible, childrenPattern)
+	visible = splitGeneralChildren(visible, nil, childrenPattern)
 	for i := range visible {
 		visible[i].TKNums = intPtr(tokenizeStr(visible[i].Text))
 	}
 	return visible
 }
 
-// splitGeneralChildren keeps the matched child delimiter attached to the
-// preceding child. This matches the legacy General/naive path; the shared
-// TokenChunker splitByChildren helper intentionally drops delimiters and is
-// therefore not reused here.
-func splitGeneralChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp) []schema.ChunkDoc {
-	return splitGeneralChildrenWithSources(chunks, nil, pattern)
-}
-
-func splitGeneralChildrenWithSources(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp) []schema.ChunkDoc {
+func splitGeneralChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp) []schema.ChunkDoc {
 	if pattern == nil {
 		return chunks
 	}
-	result := make([]schema.ChunkDoc, 0, len(chunks))
-	for index, chunk := range chunks {
-		if itemDocType(chunk) != "text" {
-			result = append(result, chunk)
-			continue
+	return splitChildren(chunks, sources, func(parent schema.ChunkDoc) (childSplit, bool) {
+		if itemDocType(parent) != "text" {
+			return childSplit{}, false
 		}
-		mom := strings.TrimPrefix(chunk.Text, "\n")
-		raw := splitKeepingGeneralDelimiter(chunk.Text, pattern)
-		parts := make([]string, 0, len(raw))
-		for _, part := range raw {
-			if strings.TrimSpace(part) == "" {
-				continue
-			}
-			parts = append(parts, part)
-		}
-		if len(parts) == 0 {
-			result = append(result, chunk)
-			continue
-		}
-		var spans []pdfSourceSpan
-		if sources != nil {
-			spans = sources[index]
-		}
-		if len(chunk.Figures) > 0 {
-			chunk.Figures = shiftFigures(chunk.Figures, visibleLength(mom)-visibleLength(chunk.Text))
-		}
-		chunk.Mom = mom
-		result = appendGeneralSplitPieces(result, chunk, parts, spans)
-	}
-	return result
+		split := generalChildParts(parent.Text, pattern)
+		return split, len(split.parts) > 0
+	})
 }
 
-func splitKeepingGeneralDelimiter(text string, pattern *regexp.Regexp) []string {
-	matches := pattern.FindAllStringIndex(text, -1)
-	if len(matches) == 0 {
-		return []string{text}
-	}
-	result := make([]string, 0, len(matches)+1)
-	cursor := 0
-	for _, match := range matches {
-		if match[0] > cursor {
-			result = append(result, text[cursor:match[1]])
+// General retains a delimiter only when it follows text.
+func generalChildParts(text string, pattern *regexp.Regexp) childSplit {
+	var split childSplit
+	start := 0
+	add := func(end int) {
+		if part := text[start:end]; strings.TrimSpace(part) != "" {
+			split.parts = append(split.parts, childPart{part, start, end})
 		}
-		cursor = match[1]
 	}
-	if cursor < len(text) {
-		result = append(result, text[cursor:])
+	for _, match := range pattern.FindAllStringIndex(text, -1) {
+		if match[0] == start {
+			split.dropped = true
+		} else {
+			add(match[1])
+		}
+		start = match[1]
 	}
-	return result
+	add(len(text))
+	return split
 }
 
 func init() {

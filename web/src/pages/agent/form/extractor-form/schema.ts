@@ -15,7 +15,10 @@
  */
 
 import { LlmSettingSchema } from '@/components/llm-setting-items/next';
-import { isExclusiveExtractor } from '@/ee/utils/extractor-params-private';
+import {
+  extraExtractorIssue,
+  isExclusiveExtractor,
+} from '@/ee/utils/extractor-params-private';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -115,6 +118,14 @@ export type ExtractorFormSchemaType = z.infer<typeof standardSchema>;
 export const FormSchema = z
   .custom<ExtractorFormSchemaType>()
   .transform((values, ctx) => {
+    const extraIssue = extraExtractorIssue(values);
+    if (extraIssue) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: extraIssue.path,
+        message: i18n.t(extraIssue.messageKey),
+      });
+    }
     const result = (
       isExclusiveExtractor(values) ? modelSchema : standardSchema
     ).safeParse(values);
