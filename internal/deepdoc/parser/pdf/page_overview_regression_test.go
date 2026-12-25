@@ -27,18 +27,17 @@ import (
 // T3: an oversized-page overview that reports an explicit Err with no boxes
 // must not erase the boxes already collected from tiles.
 func TestParseOversizedViaParserOverviewErrKeepsTiles(t *testing.T) {
-	eng, fp := oversizedRegressionSetup()
-	fp.parseFunc = func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
-		for _, f := range in.Features {
-			if f == doctype.PageFeatureOCR {
-				return doctype.PageParseResult{
-					PageNumber: in.PageNumber,
-					Boxes:      []doctype.TextBox{{Text: "tile-text", X0: 1, X1: 20, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
-				}, nil
-			}
-		}
-		return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "explicit failure", Boxes: nil}, nil
-	}
+	eng, fp := oversizedRegressionSetup(
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{
+				PageNumber: in.PageNumber,
+				Boxes:      []doctype.TextBox{{Text: "tile-text", X0: 1, X1: 20, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
+			}, nil
+		},
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "explicit failure", Boxes: nil}, nil
+		},
+	)
 	r := NewParser(doctype.DefaultParserConfig()).parseOversizedViaParser(
 		t.Context(), eng, 0, doctype.DlaScale, fp, 10148.39, 2000)
 	if r.Err != "" {

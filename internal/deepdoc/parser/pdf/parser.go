@@ -622,17 +622,17 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 }
 
 // parseOversizedTiles runs OCR on page windows for a non-digital oversized page.
-// It returns true when the caller must return res immediately (cancellation).
+// It returns true when the caller must return res immediately (cancellation or tile setup refusal).
 func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, pg int, pageParser PageParser, w, h float64, res *pageResult, issue *pageIssue) bool {
 	tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
 	if err != nil {
 		res.Warnings = append(res.Warnings, err.Error())
-		return false
+		return true
 	}
 	renderer, ok := engine.(regionRenderer)
 	if !ok {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("oversized page %d: no region renderer", pg+1))
-		return false
+		return true
 	}
 	for _, tile := range tiles {
 		if err := ctx.Err(); err != nil {

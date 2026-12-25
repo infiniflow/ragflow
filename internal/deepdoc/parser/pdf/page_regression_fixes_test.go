@@ -40,9 +40,18 @@ func (r *regressionPageParser) ParsePage(ctx context.Context, in doctype.PageInp
 	return doctype.PageParseResult{PageNumber: in.PageNumber}, nil
 }
 
-func oversizedRegressionSetup() (*wideEngine, *regressionPageParser) {
+func oversizedRegressionSetup(ocr, layout func(context.Context, doctype.PageInput) (doctype.PageParseResult, error)) (*wideEngine, *regressionPageParser) {
 	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
-	return eng, &regressionPageParser{}
+	fp := &regressionPageParser{}
+	fp.parseFunc = func(ctx context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+		for _, f := range in.Features {
+			if f == doctype.PageFeatureOCR {
+				return ocr(ctx, in)
+			}
+		}
+		return layout(ctx, in)
+	}
+	return eng, fp
 }
 
 func TestParsePageFromRenderOCROnlyReturnsBoxes(t *testing.T) {
@@ -127,19 +136,18 @@ func TestParsePageViaParserRemoteHTTPErrorNoRetry(t *testing.T) {
 }
 
 func TestParseOversizedViaParserForwardsPerCallWarnings(t *testing.T) {
-	eng, fp := oversizedRegressionSetup()
-	fp.parseFunc = func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
-		for _, f := range in.Features {
-			if f == doctype.PageFeatureOCR {
-				// perr != nil means pr is a zero-value PageParseResult.
-				return doctype.PageParseResult{}, errors.New("tile oom")
-			}
-		}
-		return doctype.PageParseResult{
-			Boxes:    []doctype.TextBox{{Text: "overview"}},
-			Warnings: []string{"overview warn"},
-		}, nil
-	}
+	eng, fp := oversizedRegressionSetup(
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			// perr != nil means pr is a zero-value PageParseResult.
+			return doctype.PageParseResult{}, errors.New("tile oom")
+		},
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{
+				Boxes:    []doctype.TextBox{{Text: "overview"}},
+				Warnings: []string{"overview warn"},
+			}, nil
+		},
+	)
 	r := NewParser(doctype.DefaultParserConfig()).parseOversizedViaParser(
 		t.Context(), eng, 0, doctype.DlaScale, fp, 10148.39, 2000)
 	joined := strings.Join(r.Warnings, " | ")
@@ -325,18 +333,17 @@ func TestParseWithPageClientOCRUsedCharsSurvive(t *testing.T) {
 // T7a: an oversized page whose tile reports an explicit Err must fold it into
 // Warnings and keep usable content from the overview (O6=A two-level contract).
 func TestParseWithPageClientOversizedTileErrDegrades(t *testing.T) {
-	eng, fp := oversizedRegressionSetup()
-	fp.parseFunc = func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
-		for _, f := range in.Features {
-			if f == doctype.PageFeatureOCR {
-				return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "tile explicit failure"}, nil
-			}
-		}
-		return doctype.PageParseResult{
-			PageNumber: in.PageNumber,
-			Boxes:      []doctype.TextBox{{Text: "overview-content", X0: 1, X1: 40, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
-		}, nil
-	}
+	eng, fp := oversizedRegressionSetup(
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "tile explicit failure"}, nil
+		},
+		func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{
+				PageNumber: in.PageNumber,
+				Boxes:      []doctype.TextBox{{Text: "overview-content", X0: 1, X1: 40, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
+			}, nil
+		},
+	)
 	res, err := NewParser(doctype.DefaultParserConfig()).ParseWithPageClient(t.Context(), eng, fp)
 	if err != nil {
 		t.Fatalf("ParseWithPageClient: %v, want degradation without fatal error", err)
@@ -365,5 +372,45 @@ func TestParseWithPageClientOversizedAllFailedReportsWarnings(t *testing.T) {
 	if !strings.Contains(err.Error(), "PDF inference failed without usable output") ||
 		!strings.Contains(err.Error(), "service down") {
 		t.Errorf("error = %q, want no-usable-output error carrying folded warnings", err.Error())
+	}
+}
+
+type budgetEngine struct{ *MockEngine }
+
+func (*budgetEngine) PageSize(int) (float64, float64, error) { return 70000, 2000, nil }
+
+type nonRegionEngine struct{ *MockEngine }
+
+func (*nonRegionEngine) PageSize(int) (float64, float64, error) { return 12000, 2000, nil }
+
+func TestParseOversizedViaParserWindowBudgetRefusalSkipsOverview(t *testing.T) {
+	eng := &budgetEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
+	fp := &regressionPageParser{}
+	r := NewParser(doctype.DefaultParserConfig()).parseOversizedViaParser(
+		t.Context(), eng, 0, doctype.DlaScale, fp, 70000, 2000)
+	if r.Err != "" {
+		t.Fatalf("Err = %q, want empty", r.Err)
+	}
+	if !strings.Contains(strings.Join(r.Warnings, " | "), "exceeds OCR window budget") {
+		t.Errorf("warnings = %v, want OCR window budget error", r.Warnings)
+	}
+	if fp.calls != 0 {
+		t.Fatalf("ParsePage called %d times after budget refusal, want 0", fp.calls)
+	}
+}
+
+func TestParseOversizedViaParserNonRegionRendererSkipsOverview(t *testing.T) {
+	eng := &nonRegionEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
+	fp := &regressionPageParser{}
+	r := NewParser(doctype.DefaultParserConfig()).parseOversizedViaParser(
+		t.Context(), eng, 0, doctype.DlaScale, fp, 12000, 2000)
+	if r.Err != "" {
+		t.Fatalf("Err = %q, want empty", r.Err)
+	}
+	if !strings.Contains(strings.Join(r.Warnings, " | "), "no region renderer") {
+		t.Errorf("warnings = %v, want no region renderer", r.Warnings)
+	}
+	if fp.calls != 0 {
+		t.Fatalf("ParsePage called %d times without region renderer, want 0", fp.calls)
 	}
 }
