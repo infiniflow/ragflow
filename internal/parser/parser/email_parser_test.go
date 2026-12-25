@@ -31,6 +31,8 @@ import (
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/korean"
+
+	"ragflow/internal/parser/tableutil"
 )
 
 func mustParseEML(t *testing.T, reader io.Reader, fields []string) map[string]any {
@@ -106,6 +108,31 @@ func TestEmailParserHTMLBodySelection(t *testing.T) {
 				t.Errorf("text_html = %q, want original HTML %q", got, htmlBody)
 			}
 		})
+	}
+}
+
+func TestEmailParserHTMLTableBudget(t *testing.T) {
+	const message = "Content-Type: text/html; charset=utf-8\r\n\r\n" +
+		`<table><tr><td colspan="2" rowspan="3">A</td></tr><tr></tr></table>` +
+		`<p>Between</p><table><tr><td colspan="2"><p>B</p>` + "\n    " + `<p>C</p></td><td>D</td></tr></table>`
+	// Only two rows exist. The first merge uses exactly three extra slots.
+	p := NewEmailParser()
+	p.tableBudget = &tableutil.SpanBudget{Remaining: 3}
+	result := p.parseEmail(t.Context(), "notice.eml", []byte(message), 0)
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	if len(result.JSON) != 4 || result.JSON[2].ToMap()["text"] != "Between" {
+		t.Fatalf("unexpected body order: %#v", result.JSON)
+	}
+	first := result.JSON[1].(TableItem).Table.Grid
+	if len(first) != 2 || len(first[1]) != 2 || !first[1][1].Covered {
+		t.Fatalf("merge within budget lost: %#v", first)
+	}
+	second := result.JSON[3].(TableItem).Table.Grid
+	if p.tableBudget.Simplified != 1 || len(second) != 1 || len(second[0]) != 2 ||
+		second[0][0].Text != "B\nC" || second[0][1].Text != "D" {
+		t.Fatalf("expected original cells without expansion: %#v", second)
 	}
 }
 
