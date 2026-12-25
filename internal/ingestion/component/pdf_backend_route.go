@@ -83,8 +83,7 @@ var dedicatedBackends = []pdfBackend{
 	{
 		name: "monkeyocrv2",
 		match: func(s backendSelector) bool {
-			return strings.EqualFold(strings.TrimSpace(s.method()), "monkeyocrv2") ||
-				selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocrv2"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRv2LayoutModelID(ctx, db, tenantID, selector)
@@ -134,7 +133,7 @@ var dedicatedBackends = []pdfBackend{
 		tenantLabel: "MonkeyOCR",
 		logName:     "MonkeyOCR",
 		match: func(s backendSelector) bool {
-			return isMonkeyOCRPDFSelector(s.method(), s.layoutLower())
+			return selectorNamesParser(s.layoutLower(), true, parserPrefix("monkeyocr"))
 		},
 		probe: func(ctx context.Context, db *gorm.DB, tenantID, selector string) bool {
 			return isMonkeyOCRLayoutModelID(ctx, db, tenantID, selector)
@@ -185,9 +184,13 @@ type dedicatedSelection struct {
 // production. It returns the first matching backend and its modelRef.
 func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *dedicatedSelection {
 	selector := newBackendSelector(setup)
+	engine, ref := monkeyOCRSelection(selector.method(), selector.setup.Layout)
 	for i := range dedicatedBackends {
 		backend := &dedicatedBackends[i]
-		matched := backend.match(selector)
+		if engine != "" && backend.name != engine {
+			continue
+		}
+		matched := engine != "" || backend.match(selector)
 		byUUID := false
 		if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {
 			byUUID = backend.probe(ctx, db, tenantID, selector.candidate())
@@ -204,10 +207,10 @@ func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, s
 				zap.String("layout_recognizer", selector.setup.Layout),
 				zap.String("tenant_id", tenantID))
 		}
-		return &dedicatedSelection{
-			backend:  backend,
-			modelRef: selector.modelRef(byUUID, backend.refMode == refUUIDOnly),
+		if engine == "" {
+			ref = selector.modelRef(byUUID, backend.refMode == refUUIDOnly)
 		}
+		return &dedicatedSelection{backend: backend, modelRef: ref}
 	}
 	return nil
 }

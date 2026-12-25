@@ -42,6 +42,8 @@ Some selections expose additional controls:
 - **TCADP Parser** shows **Table result type** (Markdown or HTML) and **Markdown image response type** (URL or Text).
 - A configured **MinerU** model exposes **Formula recognition** and **Table recognition**. These are conditional model settings; MinerU is not a fixed entry in the parser catalog. Add and configure the service in model settings before selecting its model.
 
+For **MonkeyOCR** and **MonkeyOCRv2**, select the model under the instance you want to use. In a PDF setup, `parse_method` identifies the engine (`monkeyocr` or `monkeyocrv2`) and `layout_recognizer` holds the selected tenant model ID. If that model is unavailable or inaccessible, parsing fails. Leave the instance unset to use the engine's default configuration.
+
 Configured OCR and vision models depend on the pipeline owner's available providers and permissions. If a required model is missing or parsing fails, check its availability and connection settings. Selecting a parser does not configure its external service.
 
 ## Image
