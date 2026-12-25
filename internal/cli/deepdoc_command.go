@@ -105,6 +105,27 @@ func (c *CLI) DeepDocListModelInstances(commandCount int, cmd *Command) (Respons
 	return HandleCommonResponse(resp, fmt.Sprintf("list model instances"))
 }
 
+func (c *CLI) DeepDocShowModelInstance(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	modelInstance, ok := cmd.Params["model_instance"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model instance")
+	}
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/model-instances/"+modelInstance, "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to show model instance: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("show model instance"))
+}
+
 func (c *CLI) DeepDocLoadModel(commandCount int, cmd *Command) (ResponseIf, error) {
 
 	if c.Config.CLIMode != DeepDocMode {

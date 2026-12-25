@@ -841,6 +841,8 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.DeepDocListModels(commandCount, cmd)
 	case "deepdoc_list_model_instances":
 		return c.DeepDocListModelInstances(commandCount, cmd)
+	case "deepdoc_show_instance":
+		return c.DeepDocShowModelInstance(commandCount, cmd)
 	case "deepdoc_list_workers":
 		return c.DeepDocListWorkers(commandCount, cmd)
 

@@ -156,6 +156,8 @@ func (p *Parser) parseDeepDocShowCommands() (*Command, error) {
 		return p.parseDeepDocShowSyncer()
 	case TokenLog:
 		return p.parseDeepDocShowLogCommands()
+	case TokenInstance:
+		return p.parseDeepDocShowInstance()
 	case TokenHardware:
 		return p.parseDeepDocShowHardware()
 	case TokenService:
@@ -344,6 +346,21 @@ func (p *Parser) parseDeepDocShowLogLevel() (*Command, error) {
 	if p.curToken.Type == TokenSemicolon {
 		p.nextToken()
 	}
+
+	return cmd, nil
+}
+
+// SHOW INSTANCE 'abc'
+func (p *Parser) parseDeepDocShowInstance() (*Command, error) {
+	p.nextToken() // consume INSTANCE
+	cmd := NewCommand("deepdoc_show_instance")
+
+	instanceName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, fmt.Errorf("expected instance name: %w", err)
+	}
+	cmd.Params["model_instance"] = instanceName
+	p.nextToken()
 
 	return cmd, nil
 }
