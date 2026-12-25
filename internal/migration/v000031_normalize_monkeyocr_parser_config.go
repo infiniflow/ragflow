@@ -67,10 +67,10 @@ func normalizeMonkeyOCRInParserConfig(cfg entity.JSONMap, engines map[string]str
 		}
 		method, layout = strings.TrimSpace(method), strings.TrimSpace(layout)
 		ref := method
-		if method == "" || strings.EqualFold(method, "deepdoc") {
+		if method == "" {
 			ref = layout
 		} else if layout != "" && layout != method {
-			// Do not choose between conflicting selections.
+			// A stale layout must not override an explicit engine such as DeepDoc.
 			continue
 		}
 		engine := engines[ref]

@@ -52,7 +52,10 @@ func TestMigrateMonkeyOCRPDFConfigs(t *testing.T) {
 	cfg := entity.JSONMap{
 		"Parser:method":      pdf(v1, ""),
 		"Parser:layout":      map[string]any{"pdf": map[string]any{"layout_recognizer": v2, "remove_toc": true}},
-		"Parser:placeholder": pdf("deepdoc", "model@MonkeyOCR"),
+		"Parser:blank":       pdf("", "model@MonkeyOCR"),
+		"Parser:deepdoc-v1":  pdf("deepdoc", "model@MonkeyOCR"),
+		"Parser:deepdoc-v2":  pdf("DeepDoc", v2),
+		"Parser:deepdoc-ref": pdf(" deepdoc ", modelID),
 		"Parser:id":          pdf(modelID, ""),
 		"Parser:other":       pdf("plain_text", v2),
 		"Parser:lookalike":   pdf("model@MonkeyOCR@Other", ""),
@@ -76,7 +79,7 @@ func TestMigrateMonkeyOCRPDFConfigs(t *testing.T) {
 
 	cfg["Parser:method"] = pdf("monkeyocr", v1)
 	cfg["Parser:layout"] = pdf("monkeyocrv2", v2)
-	cfg["Parser:placeholder"] = pdf("monkeyocr", "model@MonkeyOCR")
+	cfg["Parser:blank"] = pdf("monkeyocr", "model@MonkeyOCR")
 	cfg["Parser:id"] = pdf("monkeyocrv2", modelID)
 	for _, table := range []string{"knowledgebase", "document"} {
 		var row parserConfigRow
