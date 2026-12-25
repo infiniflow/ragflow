@@ -353,9 +353,6 @@ func seedLegacyLeftMembership(t *testing.T, db *gorm.DB, id, userID, tenantID st
 // unsupported-status conflict.
 func TestAddMemberReinviteLegacyLeftStatus(t *testing.T) {
 	db := setupTenantPermissionTestDB(t)
-	if err := db.AutoMigrate(&entity.User{}); err != nil {
-		t.Fatalf("migrate user table: %v", err)
-	}
 	if err := db.Create(&entity.User{ID: "invitee-user", Nickname: "invitee", Email: "invitee@example.com"}).Error; err != nil {
 		t.Fatalf("seed invitee: %v", err)
 	}
