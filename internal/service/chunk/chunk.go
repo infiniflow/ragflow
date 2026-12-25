@@ -2944,21 +2944,30 @@ func releaseChunkEditLock(key string) {
 // The handler bounds each edit, including model calls. Keep the lease
 // through that deadline and allow time for cleanup on cancellation.
 func lockChunkEmbeddingInputs(ctx context.Context, id string) (func(), error) {
-	ttl := 30 * time.Minute
-	if deadline, ok := ctx.Deadline(); ok {
-		ttl = time.Until(deadline)
-	}
-	lock := kvrocks.NewDistributedLock("chunk-edit:"+id, "", ttl+time.Minute, 0)
-	if lock == nil {
+	kv := kvrocks.Get()
+	if kv == nil {
 		return func() {}, nil // Desktop has only the local writer.
 	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(30 * time.Minute)
+	}
+	expires := deadline.Add(time.Minute)
+	key, owner := "chunk-edit:"+id, common.GenerateUUID()
 	for {
-		acquired, err := lock.Acquire(ctx)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ttl := time.Until(expires)
+		if ttl <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		acquired, err := kv.SetNX(ctx, key, owner, ttl)
 		if err != nil {
 			return nil, err
 		}
 		if acquired {
-			break
+			return func() { releaseChunkEmbeddingLock(kv, key, owner, expires) }, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -2966,9 +2975,27 @@ func lockChunkEmbeddingInputs(ctx context.Context, id string) (func(), error) {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+}
+
+// An edit can already be committed when the cache goes down. Retry failed
+// commands without holding the caller or deleting a later owner's
+// lease. A missing key or a different owner ends recovery.
+func releaseChunkEmbeddingLock(kv *kvrocks.Client, key, owner string, expires time.Time) {
+	release := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		lock.Release(cleanup)
-	}, nil
+		_, err := kv.DeleteIfEqual(ctx, key, owner)
+		return err == nil
+	}
+	if release() {
+		return
+	}
+	go func() {
+		for delay := time.Second; time.Until(expires) > delay; delay = min(2*delay, 30*time.Second) {
+			time.Sleep(delay)
+			if release() {
+				return
+			}
+		}
+	}()
 }

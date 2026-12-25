@@ -19,10 +19,16 @@ package chunk
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+
+	"ragflow/internal/engine/kvrocks"
+	"ragflow/internal/server/config"
 )
 
 // TestChunkEditLockSerializesSameKey verifies that two edits to the same chunk
@@ -96,4 +102,32 @@ func TestChunkEditLockGivesUpWhenTheRequestDoes(t *testing.T) {
 	}
 	again.unlock()
 	releaseChunkEditLock("chunk-held")
+}
+
+func TestChunkEmbeddingLockRecoversAfterCacheFailure(t *testing.T) {
+	cache := miniredis.RunT(t)
+	port, _ := strconv.Atoi(cache.Port())
+	kv, err := kvrocks.Dial(t.Context(), config.KvrocksConfig{Host: cache.Host(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kv.GetClient().Close()
+
+	const key = "chunk-edit:recover"
+	if err := cache.Set(key, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	cache.SetError("ERR temporary outage")
+	releaseChunkEmbeddingLock(kv, key, "owner", time.Now().Add(time.Minute))
+	if !cache.Exists(key) {
+		t.Fatal("expected failed release to keep lock")
+	}
+	cache.SetError("")
+	deadline := time.Now().Add(4 * time.Second)
+	for cache.Exists(key) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if cache.Exists(key) {
+		t.Fatal("lock still blocks the next edit after cache recovery")
+	}
 }
