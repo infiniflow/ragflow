@@ -328,7 +328,7 @@ function CheckboxFormMultiple({
                       )}
                     </div>
                   </div>
-                  <div className="space-y-4 max-h-[300px] overflow-auto scrollbar-auto">
+                  <div className="space-y-4 max-h-[300px] overflow-auto scrollbar-auto pr-2">
                     {!!filteredItem.list?.length &&
                       filteredItem.list.map((item) => {
                         // A nested collection (e.g. metadata) stores each
