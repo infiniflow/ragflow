@@ -97,3 +97,39 @@ func TestHistoryFileIsReadableByOwnerOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryFileLinkKeepsTheModeOfItsTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix file modes")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(home)
+	target := filepath.Join(home, "shared")
+	if err := os.WriteFile(target, []byte("LIST DATASETS;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, HistoryFile()); err != nil {
+		t.Fatal(err)
+	}
+
+	typeInCLI(t, "LIST AGENTS;\n\\q\n")
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("target mode = %o, want 644", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "LIST DATASETS;\nLIST AGENTS;\n"; string(data) != want {
+		t.Errorf("history = %q, want %q", data, want)
+	}
+}
