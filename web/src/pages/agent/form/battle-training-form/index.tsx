@@ -131,9 +131,9 @@ const BattleTrainingOutputList = buildOutputList(
 
 function BattleTrainingForm({ node }: INextOperatorForm) {
   const defaultValues = withTopNDefault(
-      useFormValues(initialBattleTrainingValues, node),
-      initialBattleTrainingValues.top_n,
-    );
+    useFormValues(initialBattleTrainingValues, node),
+    initialBattleTrainingValues.top_n,
+  );
   const FormSchema = useMemo(
     () => z.object({ query: z.string(), ...BattleTrainingFormPartialSchema }),
     [],
