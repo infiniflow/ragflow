@@ -1484,6 +1484,16 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	targetTenantID := kb.TenantID
 	language := datasetLanguageOf(kb)
 
+	// A vector built from text and annotations must see the same source
+	// throughout derivation and the index write, even on different servers.
+	if req.Content != nil || req.ImportantKwd != nil || req.Questions != nil {
+		unlock, err := lockChunkEmbeddingInputs(ctx, req.ChunkID)
+		if err != nil {
+			return fmt.Errorf("lock chunk for edit: %w", err)
+		}
+		defer unlock()
+	}
+
 	// A write that died between its history and the engine left a note: apply it
 	// before the row is read, or this edit snapshots the content the note was about
 	// to put back and records it as the state the store holds.
@@ -2928,4 +2938,37 @@ func releaseChunkEditLock(key string) {
 	if lock.refs == 0 {
 		delete(chunkEditLocks.locks, key)
 	}
+}
+
+// lockChunkEmbeddingInputs extends the process lock to API replicas.
+// The handler bounds each edit, including model calls. Keep the lease
+// through that deadline and allow time for cleanup on cancellation.
+func lockChunkEmbeddingInputs(ctx context.Context, id string) (func(), error) {
+	ttl := 30 * time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		ttl = time.Until(deadline)
+	}
+	lock := kvrocks.NewDistributedLock("chunk-edit:"+id, "", ttl+time.Minute, 0)
+	if lock == nil {
+		return func() {}, nil // Desktop has only the local writer.
+	}
+	for {
+		acquired, err := lock.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if acquired {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		lock.Release(cleanup)
+	}, nil
 }

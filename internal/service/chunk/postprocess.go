@@ -621,7 +621,11 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	// terms. In particular, Infinity also maps content_ltks to the body.
 	_, keywords := d["important_kwd"]
 	_, questions := d["question_kwd"]
-	embedTerms := !bodyChanged && (keywords || questions) && embeddingUsesEditedTerms(updated[0]["extra"], keywords, questions)
+	// A configuration change can remove an input from the new tokenizer
+	// while the stored vector still represents that input.
+	embedTerms := !bodyChanged && (keywords || questions) &&
+		(embeddingUsesEditedTerms(existing["extra"], keywords, questions) ||
+			embeddingUsesEditedTerms(updated[0]["extra"], keywords, questions))
 	for key, value := range updated[0] {
 		if !isDerivedColumn(key) {
 			continue
@@ -690,13 +694,12 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			d[field.tokens] = ""
 		}
 	}
-	// If this pipeline does not embed (full_text only) or the text produced no
-	// embeddable content, no new vector was written. Clear any stale engine
-	// vector so the row is never left with new text and an old vector. The
+	// Clearing the text or the last embedded term can leave nothing to
+	// embed. A partial update must explicitly retire the old vector. The
 	// engine vector lives in existing (the stored row), not in d (the edit
 	// dict), so iterate existing and write an explicit null clear — ES rejects
 	// [] for dense_vector (dimension 0 vs N) but accepts null.
-	if bodyChanged {
+	if bodyChanged || embedTerms {
 		for key := range existing {
 			if !common.IsVectorColumn(key) {
 				continue

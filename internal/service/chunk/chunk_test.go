@@ -1052,6 +1052,49 @@ func TestUpdateChunkAnnotationAfterConcurrentClear(t *testing.T) {
 	}
 }
 
+// Changing the tokenizer's fields does not re-embed an existing row. An
+// annotation edit must consider the inputs of the stored vector as well.
+func TestDeriveFieldsFromDSL_DeletedTermVector(t *testing.T) {
+	doc, kb := editDerivedEntity()
+	for _, tc := range []struct {
+		name, field, stored, fresh string
+		wantWrite                  bool
+	}{
+		{"last keyword", "important_kwd", "keywords", "", true},
+		{"last question", "question_kwd", "questions", "", true},
+		{"switched to text", "question_kwd", "questions", "text", true},
+		{"unchanged text vector", "important_kwd", "text", "text", false},
+		{"unrelated questions", "important_kwd", "questions", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := func(field string) any {
+				return map[string]any{"embedding_input": map[string]any{"fields": []string{field}}}
+			}
+			existing := map[string]any{
+				"content_with_weight": "", "q_2_vec": []float64{1, 0}, "extra": extra(tc.stored),
+				"important_kwd": []string{"old"}, "question_kwd": []string{"old?"},
+			}
+			if tc.fresh == "text" {
+				existing["content_with_weight"] = "retained text"
+			}
+			var want any
+			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(row map[string]any) {
+				if tc.fresh != "" {
+					want = []float64{0, 1}
+					row["q_2_vec"], row["extra"] = want, extra(tc.fresh)
+				}
+			}, nil)
+			edit := map[string]any{tc.field: []string{}}
+			if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", edit, existing); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := edit["q_2_vec"]; ok != tc.wantWrite || (ok && !reflect.DeepEqual(got, want)) {
+				t.Fatalf("vector = %v, present = %t, want %v, present = %t", got, ok, want, tc.wantWrite)
+			}
+		})
+	}
+}
+
 func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	tests := []struct {
 		name    string
