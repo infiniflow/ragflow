@@ -457,6 +457,22 @@ func TestBoundRunSQL(t *testing.T) {
 		"WITH limit AS (SELECT 1) SELECT * FROM limit",
 		"WITH limit(x) AS (SELECT NULL) SELECT * FROM limit",
 		"SELECT sum(x) OVER limit FROM t WINDOW limit AS (ORDER BY x)",
+		"SELECT * FROM t limit WHERE (TRUE)",
+		"SELECT * FROM t limit WHERE (x > 0)",
+		"SELECT * FROM (SELECT 1) limit WHERE (TRUE)",
+		"SELECT x limit FROM (SELECT 1 AS x) s",
+		"SELECT 1 limit FROM (SELECT 1) t",
+		"SELECT count(*) limit FROM (SELECT 1) t",
+		"SELECT 1 limit WHERE (TRUE)",
+		"SELECT * FROM t limit JOIN (SELECT 1 AS x) s ON true",
+		"SELECT * FROM t limit UNION (SELECT 1)",
+		"SELECT * FROM t limit HAVING (count(*) > 0)",
+		"SELECT * FROM t limit(x)",
+		"WITH c AS (SELECT 1) SELECT * FROM c limit WHERE (TRUE)",
+		"SELECT DISTINCT ON (x) limit + 1 FROM (SELECT 1 AS x, 2 AS limit) t",
+		"SELECT * FROM t QUALIFY limit + 1 > 0",
+		"SELECT * FROM t OFFSET limit + 1",
+		"SELECT * FROM t TABLESAMPLE limit(10)",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -467,6 +483,7 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT limit FROM t LIMIT 10",
 		"SELECT * FROM t WHERE limit > 10 LIMIT 10",
 		"SELECT 1. LIMIT 5",
+		"SELECT * FROM (SELECT 1 AS x) filter FETCH FIRST 5 ROWS ONLY",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT after identifier use must be kept: %q -> %q, error = %v", query, got, err)
@@ -490,6 +507,17 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t LIMIT (NULL::integer - 2048)",
 		"SELECT * FROM t LIMIT COALESCE(NULL, NULL)",
 		"SELECT * FROM t LIMIT NULL ORDER BY id",
+		"SELECT * FROM t LIMIT + NULL",
+		"SELECT * FROM t LIMIT 1 + NULL",
+		"SELECT * FROM t LIMIT 5 * NULL",
+		"SELECT * FROM t LIMIT NULLIF(1, 1)",
+		"SELECT * FROM t LIMIT (NULLIF(1, 1))",
+		"SELECT * FROM t LIMIT (SELECT 1 WHERE false)",
+		"SELECT * FROM t LIMIT (SELECT NULLIF(1, 1))",
+		"SELECT * FROM t LIMIT (CASE WHEN false THEN 1 END)",
+		"SELECT * FROM t LIMIT CASE WHEN false THEN 1 END",
+		"SELECT * FROM t LIMIT - (NULL::bigint)",
+		"SELECT * FROM t LIMIT 1e2 + NULL",
 	} {
 		if got, err := boundRunSQL(query, 1024); err == nil {
 			t.Errorf("unsupported LIMIT expression must be rejected: %q -> %q", query, got)
@@ -499,9 +527,28 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t LIMIT (5)",
 		"SELECT * FROM t LIMIT ABS(5)",
 		"SELECT * FROM t LIMIT COALESCE(5, 10)",
+		"SELECT * FROM t LIMIT 1 + 2",
+		"SELECT * FROM t LIMIT (1 + 2) * 3",
+		"SELECT * FROM t LIMIT ABS(5) * 2",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("bounded parenthesized/function LIMIT must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM (VALUES (1)) t(between) ORDER BY between LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(exists) ORDER BY exists LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(values) ORDER BY values LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(escape) ORDER BY escape LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(filter) ORDER BY filter LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(over) ORDER BY over LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(partition) ORDER BY partition LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(recursive) ORDER BY recursive LIMIT 5",
+		"SELECT * FROM (VALUES (1)) AS filter LIMIT 5",
+		"SELECT * FROM (SELECT 1 AS x) partition LIMIT 5",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("LIMIT after unreserved-keyword identifier must be kept: %q -> %q, error = %v", query, got, err)
 		}
 	}
 	for _, query := range []string{

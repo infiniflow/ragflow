@@ -165,10 +165,6 @@ func isRunSQLWordByte(c byte) bool {
 	return isRunSQLWordStart(c) || c >= '0' && c <= '9' || c == '$'
 }
 
-// boundRunSQL accepts one read-only SELECT statement, including SELECT CTEs,
-// and appends a default row limit when the query has none. The lexical checks
-// deliberately reject command keywords anywhere outside quoted data, which
-// also blocks data-modifying CTEs.
 func scanBoundRunSQL(sqlText string) (string, []runSQLToken, error) {
 	txt := strings.TrimSpace(sqlText)
 	tokens, err := scanRunSQLTokens(txt)
@@ -253,7 +249,8 @@ func boundRunSQLExistingLimit(txt string, tokens []runSQLToken, idx, limit int) 
 	if runSQLLimitIsAllOrNull(tokens, idx) {
 		return boundRunSQLReplaceUnbounded(txt, tokens, idx, limit)
 	}
-	if runSQLLimitStartsFunctionOrParen(tokens, idx) && runSQLLimitExpressionHasUnboundedWord(tokens, idx+1) {
+	end, ok := parseRunSQLLimitExpr(tokens, idx+1)
+	if !ok || (end < len(tokens) && !runSQLLimitClauseFollower(tokens[end])) {
 		return "", fmt.Errorf("unsupported LIMIT expression")
 	}
 	return txt, nil
@@ -267,17 +264,6 @@ func runSQLLimitIsAllOrNull(tokens []runSQLToken, idx int) bool {
 	return next.word && (next.text == "ALL" || next.text == "NULL")
 }
 
-func runSQLLimitStartsFunctionOrParen(tokens []runSQLToken, idx int) bool {
-	if idx+1 >= len(tokens) {
-		return false
-	}
-	next := tokens[idx+1]
-	if next.text == "(" {
-		return true
-	}
-	return next.word && idx+2 < len(tokens) && tokens[idx+2].text == "("
-}
-
 func boundRunSQLReplaceUnbounded(txt string, tokens []runSQLToken, idx, limit int) (string, error) {
 	if after := idx + 2; after < len(tokens) && !runSQLLimitClauseFollower(tokens[after]) {
 		return "", fmt.Errorf("unsupported LIMIT expression")
@@ -286,38 +272,21 @@ func boundRunSQLReplaceUnbounded(txt string, tokens []runSQLToken, idx, limit in
 	return fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):]), nil
 }
 
-func runSQLLimitExpressionHasUnboundedWord(tokens []runSQLToken, start int) bool {
-	depth := 0
-	for i := start; i < len(tokens); i++ {
-		token := tokens[i]
-		switch token.text {
-		case "(":
-			depth++
-		case ")":
-			if depth > 0 {
-				depth--
-			}
-		default:
-			if depth == 0 && i > start && runSQLLimitClauseFollower(token) {
-				return false
-			}
-			if token.word && (token.text == "NULL" || token.text == "ALL") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 var runSQLClauseBlockedPredecessors = map[string]struct{}{
 	"AS": {}, "SELECT": {}, "FROM": {}, "WHERE": {}, "AND": {}, "OR": {}, "NOT": {},
 	"ON": {}, "HAVING": {}, "BY": {}, "WHEN": {}, "THEN": {}, "ELSE": {}, "CASE": {},
-	"WITH": {}, "RECURSIVE": {}, "WINDOW": {}, "UNION": {}, "INTERSECT": {}, "EXCEPT": {},
-	"BETWEEN": {}, "LIKE": {}, "ILIKE": {}, "SIMILAR": {}, "IS": {}, "IN": {},
-	"EXISTS": {}, "ANY": {}, "SOME": {}, "EVERY": {}, "ALL": {}, "DISTINCT": {},
-	"LATERAL": {}, "FILTER": {}, "OVER": {}, "PARTITION": {}, "ORDER": {}, "GROUP": {},
+	"WITH": {}, "WINDOW": {}, "UNION": {}, "INTERSECT": {}, "EXCEPT": {},
+	"LIKE": {}, "ILIKE": {}, "SIMILAR": {}, "IS": {}, "IN": {},
+	"ANY": {}, "SOME": {}, "EVERY": {}, "ALL": {}, "DISTINCT": {},
+	"LATERAL": {}, "ORDER": {}, "GROUP": {},
 	"JOIN": {}, "LEFT": {}, "RIGHT": {}, "INNER": {}, "OUTER": {}, "CROSS": {}, "FULL": {},
-	"NATURAL": {}, "USING": {}, "TABLE": {}, "VALUES": {}, "COLLATE": {}, "ESCAPE": {}, "TO": {},
+	"NATURAL": {}, "USING": {}, "TABLE": {}, "COLLATE": {}, "TO": {},
+	"OFFSET": {}, "TABLESAMPLE": {},
+}
+
+func runSQLIsClauseStopWord(word string) bool {
+	_, blocked := runSQLClauseBlockedPredecessors[word]
+	return blocked
 }
 
 func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
@@ -329,8 +298,7 @@ func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
 		return i >= 2 && isRunSQLDigitToken(tokens[i-2])
 	}
 	if prev.word {
-		_, blocked := runSQLClauseBlockedPredecessors[prev.text]
-		return !blocked
+		return !runSQLIsClauseStopWord(prev.text)
 	}
 	if isRunSQLDigitToken(prev) {
 		return true
@@ -346,7 +314,153 @@ func isRunSQLDigitToken(token runSQLToken) bool {
 	return !token.word && len(token.text) == 1 && token.text[0] >= '0' && token.text[0] <= '9'
 }
 
-func runSQLBoundValueCanFollow(tokens []runSQLToken, i int) bool {
+func runSQLLimitAliasWordAllowed(word string) bool {
+	if word == "NULL" || word == "TRUE" || word == "FALSE" {
+		return false
+	}
+	return !runSQLIsClauseStopWord(word)
+}
+
+func runSQLLimitAliasCall(tokens []runSQLToken, i int) bool {
+	if i+2 >= len(tokens) || tokens[i+1].text != "(" {
+		return false
+	}
+	j := i + 2
+	for {
+		if j >= len(tokens) || !tokens[j].word || !runSQLLimitAliasWordAllowed(tokens[j].text) {
+			return false
+		}
+		j++
+		if j >= len(tokens) {
+			return false
+		}
+		if tokens[j].text == ")" {
+			return true
+		}
+		if tokens[j].text != "," {
+			return false
+		}
+		j++
+	}
+}
+
+func parseRunSQLLimitExpr(tokens []runSQLToken, pos int) (int, bool) {
+	return parseRunSQLLimitSum(tokens, pos)
+}
+
+func parseRunSQLLimitSum(tokens []runSQLToken, pos int) (int, bool) {
+	pos, ok := parseRunSQLLimitTerm(tokens, pos)
+	if !ok {
+		return 0, false
+	}
+	for pos < len(tokens) && (tokens[pos].text == "+" || tokens[pos].text == "-") {
+		pos, ok = parseRunSQLLimitTerm(tokens, pos+1)
+		if !ok {
+			return 0, false
+		}
+	}
+	return pos, true
+}
+
+func parseRunSQLLimitTerm(tokens []runSQLToken, pos int) (int, bool) {
+	pos, ok := parseRunSQLLimitUnary(tokens, pos)
+	if !ok {
+		return 0, false
+	}
+	for pos < len(tokens) && (tokens[pos].text == "*" || tokens[pos].text == "/" || tokens[pos].text == "%") {
+		pos, ok = parseRunSQLLimitUnary(tokens, pos+1)
+		if !ok {
+			return 0, false
+		}
+	}
+	return pos, true
+}
+
+func parseRunSQLLimitUnary(tokens []runSQLToken, pos int) (int, bool) {
+	for pos < len(tokens) && (tokens[pos].text == "+" || tokens[pos].text == "-") {
+		pos++
+	}
+	return parseRunSQLLimitPrimary(tokens, pos)
+}
+
+func parseRunSQLLimitPrimary(tokens []runSQLToken, pos int) (int, bool) {
+	if pos >= len(tokens) {
+		return 0, false
+	}
+	token := tokens[pos]
+	if isRunSQLDigitToken(token) {
+		return parseRunSQLLimitInteger(tokens, pos)
+	}
+	if token.text == "(" {
+		return parseRunSQLLimitParen(tokens, pos)
+	}
+	if token.word && (token.text == "ABS" || token.text == "COALESCE") {
+		return parseRunSQLLimitCall(tokens, pos)
+	}
+	return 0, false
+}
+
+func scanRunSQLIntegerDigits(tokens []runSQLToken, start int) (int, int, bool) {
+	if start >= len(tokens) || !isRunSQLDigitToken(tokens[start]) {
+		return 0, 0, false
+	}
+	cursor := tokens[start].start + 1
+	j := start + 1
+	for j < len(tokens) && isRunSQLDigitToken(tokens[j]) && tokens[j].start == cursor {
+		cursor++
+		j++
+	}
+	return j, cursor, true
+}
+
+func parseRunSQLLimitInteger(tokens []runSQLToken, pos int) (int, bool) {
+	j, cursor, ok := scanRunSQLIntegerDigits(tokens, pos)
+	if !ok {
+		return 0, false
+	}
+	if j < len(tokens) && tokens[j].start == cursor {
+		if tokens[j].word || tokens[j].text == "." || tokens[j].text == "_" {
+			return 0, false
+		}
+	}
+	return j, true
+}
+
+func parseRunSQLLimitParen(tokens []runSQLToken, pos int) (int, bool) {
+	pos, ok := parseRunSQLLimitExpr(tokens, pos+1)
+	if !ok || pos >= len(tokens) || tokens[pos].text != ")" {
+		return 0, false
+	}
+	return pos + 1, true
+}
+
+func parseRunSQLLimitCall(tokens []runSQLToken, pos int) (int, bool) {
+	name := tokens[pos].text
+	if pos+1 >= len(tokens) || tokens[pos+1].text != "(" {
+		return 0, false
+	}
+	pos += 2
+	count := 0
+	for {
+		next, ok := parseRunSQLLimitExpr(tokens, pos)
+		if !ok {
+			return 0, false
+		}
+		pos = next
+		count++
+		if pos < len(tokens) && tokens[pos].text == "," {
+			pos++
+			continue
+		}
+		break
+	}
+	if pos >= len(tokens) || tokens[pos].text != ")" || (name == "ABS" && count != 1) {
+		return 0, false
+	}
+	return pos + 1, true
+}
+
+func runSQLBoundValueStarts(tokens []runSQLToken, i int, excludeStopWords bool) bool {
 	if i >= len(tokens) {
 		return false
 	}
@@ -355,7 +469,10 @@ func runSQLBoundValueCanFollow(tokens []runSQLToken, i int) bool {
 		if token.text == "ALL" || token.text == "NULL" {
 			return true
 		}
-		return i+1 < len(tokens) && tokens[i+1].text == "("
+		if i+1 >= len(tokens) || tokens[i+1].text != "(" {
+			return false
+		}
+		return !excludeStopWords || !runSQLIsClauseStopWord(token.text)
 	}
 	if isRunSQLDigitToken(token) {
 		return true
@@ -367,12 +484,47 @@ func runSQLBoundValueCanFollow(tokens []runSQLToken, i int) bool {
 	return false
 }
 
+var runSQLLimitIdentifierContinuations = map[string]struct{}{
+	"AND": {}, "OR": {}, "FROM": {}, "WHERE": {}, "JOIN": {}, "LEFT": {}, "RIGHT": {},
+	"INNER": {}, "OUTER": {}, "FULL": {}, "CROSS": {}, "NATURAL": {},
+	"UNION": {}, "INTERSECT": {}, "EXCEPT": {}, "HAVING": {}, "QUALIFY": {},
+	"ORDER": {}, "GROUP": {}, "WINDOW": {}, "ON": {}, "USING": {},
+	"IS": {}, "IN": {}, "LIKE": {}, "ILIKE": {}, "SIMILAR": {}, "BETWEEN": {},
+	"NOT": {}, "AS": {}, ">": {}, "<": {}, "=": {}, "!": {}, "|": {}, "[": {}, ",": {},
+}
+
+func runSQLLimitCandidateAt(tokens []runSQLToken, i int) bool {
+	if i+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[i+1]
+	if next.word && (next.text == "ALL" || next.text == "NULL" || next.text == "CASE") {
+		return true
+	}
+	if next.word && runSQLIsClauseStopWord(next.text) {
+		return false
+	}
+	if runSQLLimitAliasCall(tokens, i) {
+		return false
+	}
+	end, ok := parseRunSQLLimitExpr(tokens, i+1)
+	if !ok {
+		return runSQLBoundValueStarts(tokens, i+1, false)
+	}
+	if end < len(tokens) && !runSQLLimitClauseFollower(tokens[end]) {
+		if _, continues := runSQLLimitIdentifierContinuations[tokens[end].text]; continues {
+			return false
+		}
+	}
+	return true
+}
+
 func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 	depth := 0
 	for i, token := range tokens {
 		if token.word && token.text == "LIMIT" && depth == 0 &&
 			runSQLClausePredecessorAllowsKeyword(tokens, i) &&
-			runSQLBoundValueCanFollow(tokens, i+1) {
+			runSQLLimitCandidateAt(tokens, i) {
 			return i
 		}
 		switch token.text {
@@ -388,16 +540,8 @@ func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
 }
 
 func runSQLFetchIntegerEnd(tokens []runSQLToken, i int) (int, int, bool) {
-	if i >= len(tokens) || !isRunSQLDigitToken(tokens[i]) {
-		return 0, 0, false
-	}
-	cursor := tokens[i].start + 1
-	j := i + 1
-	for j < len(tokens) && isRunSQLDigitToken(tokens[j]) && tokens[j].start == cursor {
-		cursor++
-		j++
-	}
-	if j < len(tokens) && tokens[j].start == cursor {
+	j, cursor, ok := scanRunSQLIntegerDigits(tokens, i)
+	if !ok || (j < len(tokens) && tokens[j].start == cursor) {
 		return 0, 0, false
 	}
 	return j, cursor, true
@@ -434,7 +578,7 @@ func runSQLFetchClauseAt(tokens []runSQLToken, i int) bool {
 	if !tokens[i+1].word || (tokens[i+1].text != "FIRST" && tokens[i+1].text != "NEXT") {
 		return false
 	}
-	return runSQLClausePredecessorAllowsKeyword(tokens, i) && runSQLBoundValueCanFollow(tokens, i+2)
+	return runSQLClausePredecessorAllowsKeyword(tokens, i) && runSQLBoundValueStarts(tokens, i+2, true)
 }
 
 func runSQLTopLevelFetchLimit(tokens []runSQLToken) (found bool, unsupported bool) {
