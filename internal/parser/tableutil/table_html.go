@@ -136,20 +136,37 @@ const maxGridCells = 1_000_000
 // BuildTableData assembles the canonical TableData from collected cell rows,
 // per-row header flags and a caption. It owns the header-row count (leading
 // consecutive run, defaulting to 1 when the table has any rows) and the shared
-// grid normalization (buildGrid). Both ParseTableHTML and the deepdoc direct
-// converter (ToTableData) route through it, so the two produce identical grids
-// by construction rather than by a runtime comparison.
+// grid normalization (buildGrid). ParseTableHTML and the direct PDF/DOCX/Office
+// converters route through it, so all produce identical grids by construction
+// rather than by a runtime comparison. It returns ErrTableTooLarge when the
+// expanded grid exceeds maxGridCells; callers can use BuildUnexpandedTableData
+// to preserve the source cell text without materializing spans.
 //
 // ColSpan/RowSpan inputs are clamped to [1, max] to match ParseTableHTML's
 // attribute parser and to keep a hostile or malformed span from driving a
-// multi-gigabyte allocation inside buildGrid's width pre-pass. Callers that
-// can propagate an over-budget error should use ParseTableHTML.
-func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
-	td, err := buildTableData(rows, headerFlags, caption)
-	if err == nil {
-		return td
+// multi-gigabyte allocation inside buildGrid's width pre-pass.
+func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
+	return buildTableData(rows, headerFlags, caption)
+}
+
+// BuildUnexpandedTableData returns a fallback TableData that keeps every
+// source cell text in input order without materializing spans. It is bounded
+// by the number of source cells already present and is used when
+// BuildTableData refuses an over-budget grid.
+func BuildUnexpandedTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
+	grid := make([][]entity.TableCell, len(rows))
+	for r, row := range rows {
+		cells := make([]entity.TableCell, 0, len(row))
+		for _, c := range row {
+			cells = append(cells, entity.TableCell{Text: c.Text})
+		}
+		grid[r] = cells
 	}
-	return &entity.TableData{HeaderRows: tableHeaderCount(len(rows), headerFlags), Caption: caption}
+	return &entity.TableData{
+		Grid:       grid,
+		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		Caption:    caption,
+	}
 }
 
 func tableHeaderCount(rowCount int, headerFlags []bool) int {

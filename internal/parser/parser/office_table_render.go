@@ -302,6 +302,16 @@ func sheetRowIndex(records [][]string, headerRow int, dataRows []int) (map[int][
 	return byNum, nums
 }
 
+// buildCanonicalTableData normalizes the sheet segment and keeps its cell text
+// if the expanded grid exceeds the tableutil memory budget.
+func buildCanonicalTableData(rows [][]tableutil.CellInput, headerFlags []bool, sheet string) *entity.TableData {
+	td, err := tableutil.BuildTableData(rows, headerFlags, sheet)
+	if err != nil {
+		return tableutil.BuildUnexpandedTableData(rows, headerFlags, sheet)
+	}
+	return td
+}
+
 // buildCanonicalTable assembles one segment's TableData from the segment's
 // source rows and the sheet's merge rectangles. The grid keeps merge geometry
 // instead of pre-expanding it: an origin cell carries ColSpan/RowSpan and the
@@ -361,7 +371,7 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 		headerFlags = append(headerFlags, src.num <= headerRow)
 	}
 
-	td := tableutil.BuildTableData(logical, headerFlags, sheet)
+	td := buildCanonicalTableData(logical, headerFlags, sheet)
 	if td == nil || len(td.Grid) == 0 {
 		return td
 	}

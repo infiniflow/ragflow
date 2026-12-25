@@ -522,3 +522,22 @@ func TestGridSparseTableWithinMaterializedBudget(t *testing.T) {
 		t.Fatalf("short row cell = %+v, want x", td.Grid[1][0])
 	}
 }
+
+func TestBuildTableDataRejectsOversizedGrid(t *testing.T) {
+	row := make([]CellInput, 1002)
+	for i := range row {
+		row[i] = CellInput{Text: "x", ColSpan: 1000}
+	}
+	rows := [][]CellInput{row}
+	td, err := BuildTableData(rows, nil, "cap")
+	if td != nil || !errors.Is(err, ErrTableTooLarge) {
+		t.Fatalf("BuildTableData() = (%v, %v), want (nil, ErrTableTooLarge)", td, err)
+	}
+	fallback := BuildUnexpandedTableData(rows, nil, "cap")
+	if len(fallback.Grid) != 1 || len(fallback.Grid[0]) != 1002 || fallback.Grid[0][0].Text != "x" {
+		t.Fatalf("fallback grid = %+v, want source row with 1002 x cells", fallback)
+	}
+	if fallback.Caption != "cap" || fallback.HeaderRows != 1 {
+		t.Fatalf("fallback metadata = caption %q headerRows %d", fallback.Caption, fallback.HeaderRows)
+	}
+}
