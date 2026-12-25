@@ -1140,7 +1140,7 @@ func (c *CLI) CommonShowFileSyncerServerCommand(commandCount int, cmd *Command) 
 	return result, nil
 }
 
-func (c *CLI) CommonShowHardwareCommand(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) CommonShowHardware(commandCount int, cmd *Command) (ResponseIf, error) {
 	var resp *Response
 	var err error
 	switch c.Config.CLIMode {

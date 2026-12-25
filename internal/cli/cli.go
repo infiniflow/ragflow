@@ -590,7 +590,7 @@ func ParseArgs(args []string) (*CommandLineConfig, error) {
 	case DeepDocMode:
 		DeepDocConfig := &DeepDocServerConfig{
 			DeepDocHost: "127.0.0.1",
-			DeepDocPort: 9384,
+			DeepDocPort: 9388,
 		}
 
 		for i := 0; i < len(args); i++ {
