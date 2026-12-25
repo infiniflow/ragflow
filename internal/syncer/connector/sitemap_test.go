@@ -679,6 +679,9 @@ func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
 		"url element that is not lower case":  `<urlset` + ns + `><URL><loc>https://example.com/a</loc></URL></urlset>`,
 		"directive after the root":            `<urlset` + ns + `/><!DOCTYPE urlset>`,
 		"no root element":                     `<!-- empty -->`,
+		"byte order mark after whitespace":    " \xef\xbb\xbf<urlset" + ns + `/>`,
+		"byte order mark inside the urlset":   `<urlset` + ns + `>` + "\xef\xbb\xbf" + `</urlset>`,
+		"second byte order mark at the start": "\xef\xbb\xbf\xef\xbb\xbf<urlset" + ns + `/>`,
 		"sitemap nested in a sitemap":         `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><sitemap><loc>https://example.com/b.xml</loc></sitemap></sitemap></sitemapindex>`,
 	}
 	for name, body := range cases {
@@ -710,6 +713,31 @@ func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
 		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
 		if got := sitemapPruneSourceIDs(t, connector); len(got) != 1 {
 			t.Fatalf("prune snapshot = %v, want the one page", got)
+		}
+	})
+
+	t.Run("a leading byte order mark is accepted", func(t *testing.T) {
+		const bom = "\xef\xbb\xbf"
+		for name, tc := range map[string]struct {
+			body string
+			want int
+		}{
+			"empty urlset":     {bom + `<urlset` + ns + `></urlset>`, 0},
+			"urlset with page": {bom + `<?xml version="1.0"?><urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`, 1},
+		} {
+			fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", tc.body}}
+			connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+			if got := sitemapPruneSourceIDs(t, connector); len(got) != tc.want {
+				t.Fatalf("%s: prune snapshot = %v, want %d pages", name, got, tc.want)
+			}
+			if err := connector.Validate(t.Context()); err != nil {
+				t.Fatalf("%s: Validate = %v, want nil (a BOM is not an unreadable listing)", name, err)
+			}
+		}
+		gz := sitemapFixture{"https://example.com/sitemap.xml.gz": {"application/gzip", string(gzipSitemapBytes(t, bom+`<urlset`+ns+`></urlset>`))}}
+		connector := newSitemapTestConnector(t, map[string]any{"sitemap_url": "https://example.com/sitemap.xml.gz"}, gz)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("gzipped sitemap with a BOM: prune snapshot = %v, want none", got)
 		}
 	})
 
@@ -1213,6 +1241,59 @@ func TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs(t *testing.T)
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("Validate = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// OpenSync lists the sitemap on its own after Validate, so a child that fails
+// only for that second listing must not complete the sync with nothing: the
+// runner would advance the window and unchanged pages would never be indexed
+// once the child recovers.
+func TestSitemapConnectorOpenSyncRejectsUnreadableEmptyListing(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	root := "https://example.com/sitemap.xml"
+	cases := []struct {
+		name    string
+		fixture sitemapFixture
+		wantErr bool
+	}{
+		{
+			name: "index whose only child fails to fetch",
+			fixture: sitemapFixture{root: {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "malformed body that the lenient parser reads as empty",
+			fixture: sitemapFixture{root: {"application/xml", `<urlset` + ns + `></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "valid empty urlset completes with nothing to index",
+			fixture: sitemapFixture{root: {"application/xml", `<urlset` + ns + `></urlset>`}},
+		},
+		{
+			name: "one child fails but another lists pages",
+			fixture: sitemapFixture{
+				root: {"application/xml",
+					`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap><sitemap><loc>https://example.com/ok.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, map[string]any{}, tc.fixture)
+			if tc.wantErr {
+				_, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+				if !errors.Is(err, errUnreadableEmptyListing) {
+					t.Fatalf("OpenSync error = %v, want errUnreadableEmptyListing", err)
+				}
+				return
+			}
+			if _, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true}); err != nil {
+				t.Fatalf("OpenSync = %v, want nil", err)
 			}
 		})
 	}
