@@ -286,11 +286,8 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover metadata as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("opensearch delete metadata by query timed out after deleting %d metadata documents from %s", deleted, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("opensearch delete metadata by query reported %d failures after deleting %d metadata documents from %s", len(failures), deleted, indexName)
+	if err := esoscommon.CheckByQueryResult("opensearch", result, indexName, "delete metadata by query"); err != nil {
+		return deleted, err
 	}
 
 	common.Info("OpenSearchConnection.DeleteMetadata completes", zap.String("index_name", indexName), zap.Int64("deleted_count", deleted))
@@ -471,16 +468,10 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 }
 
 // checkUpdateByQueryResult rejects a 200 update_by_query response that still
-// signals a timeout or per-document failures. Without this the caller sees
-// success while documents keep their previous values.
+// signals a timeout, version conflicts, or per-document failures. Without this
+// the caller sees success while documents keep their previous values.
 func checkUpdateByQueryResult(result map[string]interface{}, indexName, operation string) error {
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return fmt.Errorf("opensearch %s timed out on %s", operation, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return fmt.Errorf("opensearch %s reported %d failures on %s", operation, len(failures), indexName)
-	}
-	return nil
+	return esoscommon.CheckByQueryResult("opensearch", result, indexName, operation)
 }
 
 // DropMetadataStore drops a metadata index

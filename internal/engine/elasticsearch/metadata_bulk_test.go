@@ -124,3 +124,127 @@ func TestUpdateMetadataPropagatesFallbackBulkItemError(t *testing.T) {
 		t.Fatalf("error %q does not wrap the fallback failure", err.Error())
 	}
 }
+
+func TestUpdateMetadataRejectsIncompleteByQueryResponse(t *testing.T) {
+	cases := []struct {
+		name         string
+		ubqBody      string
+		wantContains []string
+	}{
+		{
+			name:         "timed_out with total zero does not fall back to insert",
+			ubqBody:      `{"took":1,"total":0,"updated":0,"timed_out":true,"version_conflicts":0,"failures":[]}`,
+			wantContains: []string{"timed out", "ragflow_doc_meta_t1"},
+		},
+		{
+			name:         "version_conflicts with total zero does not fall back to insert",
+			ubqBody:      `{"took":1,"total":0,"updated":0,"timed_out":false,"version_conflicts":2,"failures":[]}`,
+			wantContains: []string{"2 version conflicts", "ragflow_doc_meta_t1"},
+		},
+		{
+			name:         "failures with total zero does not fall back to insert",
+			ubqBody:      `{"took":1,"total":0,"updated":0,"timed_out":false,"version_conflicts":0,"failures":[{"index":"ragflow_doc_meta_t1","id":"doc-1","status":400,"cause":{"type":"document_parsing_exception","reason":"failed to parse field [meta_fields.release_date]"}}]}`,
+			wantContains: []string{"1 failures", "ragflow_doc_meta_t1", "id=doc-1", "status=400", "failed to parse field"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bulkCalled := false
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/_update_by_query") {
+					return searchErrorResponse(http.StatusOK, tc.ubqBody), nil
+				}
+				bulkCalled = true
+				return searchErrorResponse(http.StatusOK, `{"errors":false,"items":[]}`), nil
+			})
+
+			err := engine.UpdateMetadata(t.Context(), "doc-1", "kb-1", map[string]interface{}{"release_date": "unknown"}, "t1")
+			if err == nil {
+				t.Fatalf("UpdateMetadata returned nil for incomplete HTTP 200 response: %s", tc.ubqBody)
+			}
+			if bulkCalled {
+				t.Fatal("UpdateMetadata fell back to InsertMetadata despite incomplete _update_by_query response")
+			}
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("error %q does not mention %q", err.Error(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestDeleteMetadataKeysRejectsIncompleteByQueryResponse(t *testing.T) {
+	cases := []struct {
+		name    string
+		ubqBody string
+		want    string
+	}{
+		{"timed_out", `{"timed_out":true,"failures":[]}`, "timed out"},
+		{"version_conflicts", `{"timed_out":false,"version_conflicts":1,"failures":[]}`, "1 version conflicts"},
+		{"failures", `{"timed_out":false,"failures":[{"id":"doc-1","status":429,"cause":{"reason":"queue full"}}]}`, "queue full"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodHead:
+					return searchErrorResponse(http.StatusOK, ""), nil
+				case strings.HasSuffix(r.URL.Path, "/_search"):
+					return searchErrorResponse(http.StatusOK, `{"hits":{"total":{"value":1},"hits":[{"_id":"doc-1","_source":{"id":"doc-1","kb_id":"kb-1","meta_fields":{"k1":"v1","k2":"v2"}}}]}}`), nil
+				case strings.HasSuffix(r.URL.Path, "/_update_by_query"):
+					return searchErrorResponse(http.StatusOK, tc.ubqBody), nil
+				default:
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+					return nil, nil
+				}
+			})
+
+			err := engine.DeleteMetadataKeys(t.Context(), "doc-1", "kb-1", []string{"k1"}, "t1")
+			if err == nil {
+				t.Fatalf("DeleteMetadataKeys returned nil for %s", tc.ubqBody)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err.Error(), tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdateChunksByQueryRejectsIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		name    string
+		ubqBody string
+		want    string
+	}{
+		{"timed_out", `{"timed_out":true,"failures":[]}`, "timed out"},
+		{"version_conflicts", `{"timed_out":false,"version_conflicts":3,"failures":[]}`, "3 version conflicts"},
+		{"failures", `{"timed_out":false,"failures":[{"id":"chunk-1","status":429,"cause":{"reason":"rejected"}}]}`, "id=chunk-1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodHead:
+					return searchErrorResponse(http.StatusOK, ""), nil
+				case strings.HasSuffix(r.URL.Path, "/_update_by_query"):
+					return searchErrorResponse(http.StatusOK, tc.ubqBody), nil
+				default:
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+					return nil, nil
+				}
+			})
+
+			err := engine.UpdateChunks(t.Context(), map[string]interface{}{"doc_id": "doc-1"}, map[string]interface{}{"available_int": 0}, "ragflow_t1", "kb-1")
+			if err == nil {
+				t.Fatalf("UpdateChunks returned nil for %s", tc.ubqBody)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not mention %q", err.Error(), tc.want)
+			}
+		})
+	}
+}

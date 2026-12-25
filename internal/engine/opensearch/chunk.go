@@ -739,8 +739,11 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	}
 
 	// Execute update by query with refresh=true, slices=5, conflicts="proceed"
-	_, err = e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
+	result, err := e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
 	if err != nil {
+		return err
+	}
+	if err := esoscommon.CheckByQueryResult("opensearch", result, indexName, "update chunks by query"); err != nil {
 		return err
 	}
 	common.Debug("OpenSearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
@@ -891,11 +894,8 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that instead of letting callers assume every chunk is gone.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("opensearch delete by query timed out after deleting %d chunks from %s", deleted, fullIndexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("opensearch delete by query reported %d failures after deleting %d chunks from %s", len(failures), deleted, fullIndexName)
+	if err := esoscommon.CheckByQueryResult("opensearch", result, fullIndexName, "delete by query"); err != nil {
+		return deleted, err
 	}
 
 	common.Info("Successfully deleted chunks", zap.String("index_name", fullIndexName), zap.Int64("deleted_count", deleted))

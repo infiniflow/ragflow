@@ -280,6 +280,12 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		common.Error("Failed to parse update response", err)
 		return fmt.Errorf("failed to parse update response: %w", err)
 	}
+	// A 200 response can still report a timeout, version conflicts, or
+	// per-document failures; surface that before checking total == 0 so an
+	// incomplete update never falls back to a duplicate insert or reports nil.
+	if err := esoscommon.CheckByQueryResult("elasticsearch", updateResponse, indexName, "update metadata by query"); err != nil {
+		return err
+	}
 	if total, ok := updateResponse["total"].(float64); ok && total == 0 {
 		_, err := e.InsertMetadata(ctx, []map[string]interface{}{
 			{
@@ -364,11 +370,8 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover metadata as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("elasticsearch delete metadata by query timed out after deleting %d metadata documents from %s", deleted, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("elasticsearch delete metadata by query reported %d failures after deleting %d metadata documents from %s", len(failures), deleted, indexName)
+	if err := esoscommon.CheckByQueryResult("elasticsearch", result, indexName, "delete metadata by query"); err != nil {
+		return deleted, err
 	}
 
 	common.Info("ElasticsearchConnection.DeleteMetadata completes", zap.String("index_name", indexName), zap.Int64("deleted_count", deleted))
@@ -564,6 +567,15 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 	if res.IsError() {
 		common.Sugar.Errorw("Elasticsearch update by query returned error", "status", res.Status())
 		return fmt.Errorf("elasticsearch update by query returned error: %s", res.Status())
+	}
+
+	var updateResponse map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&updateResponse); err != nil {
+		common.Error("Failed to parse update response", err)
+		return fmt.Errorf("failed to parse update response: %w", err)
+	}
+	if err := esoscommon.CheckByQueryResult("elasticsearch", updateResponse, indexName, "delete metadata keys"); err != nil {
+		return err
 	}
 
 	common.Info("ElasticsearchConnection.DeleteMetadataKeys completes", zap.String("index_name", indexName), zap.String("docID", docID))
