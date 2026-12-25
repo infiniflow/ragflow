@@ -153,18 +153,17 @@ func TestGridRowspanKeepsContinuationRow(t *testing.T) {
 	}
 }
 
+const raggedRowspanGapTail = `<td rowspan="2">D</td></tr>
+<tr><td>x</td></tr>
+</table>`
+
 // A ragged row shorter than an ancestor rowspan's column must pad only the
 // gap columns before that continuation, so the Covered marker lands at its
 // logical column index instead of shifting left and losing the rowspan value.
 func TestGridRaggedGapBeforeRowspanContinuation(t *testing.T) {
-	td, err := ParseTableHTML(`<table>
+	td := mustParse(t, `<table>
 <tr><th>H0</th><th>H1</th><th>H2</th><th>H3</th></tr>
-<tr><td>a</td><td>b</td><td>c</td><td rowspan="2">D</td></tr>
-<tr><td>x</td></tr>
-</table>`)
-	if err != nil || td == nil {
-		t.Fatalf("parse: %v", err)
-	}
+<tr><td>a</td><td>b</td><td>c</td>`+raggedRowspanGapTail)
 	if len(td.Grid) != 3 {
 		t.Fatalf("grid rows=%d want 3", len(td.Grid))
 	}
@@ -183,10 +182,7 @@ func TestGridRaggedGapBeforeRowspanContinuation(t *testing.T) {
 		t.Fatalf("RowsTable=%v want %v", got, wantRows)
 	}
 	rendered := RenderTableHTML(td)
-	roundTrip, err := ParseTableHTML(rendered)
-	if err != nil || roundTrip == nil {
-		t.Fatalf("round-trip parse: %v", err)
-	}
+	roundTrip := mustParse(t, rendered)
 	if got := ResolveRows(roundTrip, RowsTable); !reflect.DeepEqual(got, wantRows) {
 		t.Fatalf("round-trip RowsTable=%v want %v", got, wantRows)
 	}
@@ -195,13 +191,8 @@ func TestGridRaggedGapBeforeRowspanContinuation(t *testing.T) {
 // A header-row origin that continues into a ragged data row keeps its
 // continuation at the header column instead of clamping to the row slice.
 func TestGridHeaderRowspanContinuationAfterGap(t *testing.T) {
-	td, err := ParseTableHTML(`<table>
-<tr><td>H0</td><td>H1</td><td>H2</td><td rowspan="2">D</td></tr>
-<tr><td>x</td></tr>
-</table>`)
-	if err != nil || td == nil {
-		t.Fatalf("parse: %v", err)
-	}
+	td := mustParse(t, `<table>
+<tr><td>H0</td><td>H1</td><td>H2</td>`+raggedRowspanGapTail)
 	row1 := td.Grid[1]
 	if len(row1) != 4 {
 		t.Fatalf("row1 width=%d want 4: %+v", len(row1), row1)

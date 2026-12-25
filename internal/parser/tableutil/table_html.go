@@ -199,10 +199,22 @@ type origin struct {
 // past the width and its trailing real cells would be silently dropped by the
 // column guard — both losing data and regressing the legacy Rows text view.
 func buildGrid(rows [][]CellInput) [][]entity.TableCell {
-	// Pre-pass: discover the columns that ancestor rowspans occupy in each
-	// later row (recorded in `covered`) and the true grid width. The placement
-	// here mirrors the main loop below exactly so the width matches what the
-	// main loop will actually reach.
+	covered, width := gridCoveragePass(rows)
+	if width == 0 {
+		return nil
+	}
+	grid := make([][]entity.TableCell, len(rows))
+	for r, row := range rows {
+		grid[r] = buildGridRow(r, row, covered[r], width)
+	}
+	clampGridSpans(grid)
+	return trimEmptyGridRows(grid)
+}
+
+// gridCoveragePass discovers the columns ancestor rowspans occupy in each
+// later row and the true grid width. Placement mirrors buildGridRow exactly
+// so the width matches what the main pass reaches.
+func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int) {
 	covered := make([]map[int]origin, len(rows))
 	width := 0
 	for r, row := range rows {
@@ -210,28 +222,15 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 		ci := 0
 		for {
 			if _, ok := covered[r][col]; ok {
-				// Ancestor rowspan owns this column here; advance past it.
 				col++
 			} else if ci < len(row) {
 				c := row[ci]
 				ci++
 				cs := spanOf(c.ColSpan)
 				rs := spanOf(c.RowSpan)
+				originCol := col
 				col += cs
-				if rs > 1 {
-					for dr := 1; dr < rs; dr++ {
-						rr := r + dr
-						if rr >= len(covered) {
-							break
-						}
-						if covered[rr] == nil {
-							covered[rr] = map[int]origin{}
-						}
-						for dc := 0; dc < cs; dc++ {
-							covered[rr][col-1-dc] = origin{r, col - cs}
-						}
-					}
-				}
+				registerGridRowSpans(covered, r, originCol, cs, rs)
 			} else {
 				// No real cell at this column. An ancestor may still own
 				// columns further right, so jump to the next covered column
@@ -247,79 +246,95 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 		}
 	}
-	if width == 0 {
-		return nil
+	return covered, width
+}
+
+func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs int) {
+	if rs <= 1 {
+		return
 	}
-	grid := make([][]entity.TableCell, len(rows))
-	for r, row := range rows {
-		// Size this row to its OWN column count, not the whole-table width: a
-		// wide row elsewhere must not make every short row allocate megabytes
-		// of unused backing capacity. The real-colspan sum plus covered markers
-		// is a lower bound once interior gaps before a rowspan continuation are
-		// padded; append grows the slice if needed.
-		realCols := 0
-		for _, c := range row {
-			realCols += spanOf(c.ColSpan)
+	for dr := 1; dr < rs; dr++ {
+		rr := r + dr
+		if rr >= len(covered) {
+			return
 		}
-		grid[r] = make([]entity.TableCell, 0, realCols+len(covered[r]))
-		col := 0
-		ci := 0
-		for col < width {
-			if o, ok := covered[r][col]; ok {
-				grid[r] = append(grid[r], entity.TableCell{
-					Covered:   true,
-					OriginRow: o.row,
-					OriginCol: o.col,
-				})
-				col++
-				continue
-			}
-			if ci >= len(row) {
-				// No more real cells in this source row, but an ancestor's
-				// rowspan may still own columns further right. Advance to the
-				// next covered column, padding any skipped gap columns with
-				// empty cells so the Covered marker is appended at its logical
-				// column index (consumers index rows by column). Trailing gaps
-				// with no later Covered marker stay ragged.
-				next := nextCoveredCol(covered[r], col)
-				if next < 0 {
-					break
-				}
-				for ; col < next; col++ {
-					grid[r] = append(grid[r], entity.TableCell{})
-				}
-				continue
-			}
-			c := row[ci]
-			ci++
-			cs := spanOf(c.ColSpan)
-			rs := spanOf(c.RowSpan)
-			grid[r] = append(grid[r], entity.TableCell{
-				Text:    c.Text,
-				ColSpan: cs,
-				RowSpan: rs,
+		if covered[rr] == nil {
+			covered[rr] = map[int]origin{}
+		}
+		for dc := 0; dc < cs; dc++ {
+			covered[rr][originCol+cs-1-dc] = origin{r, originCol}
+		}
+	}
+}
+
+func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) []entity.TableCell {
+	// Size this row to its OWN column count, not the whole-table width: a wide
+	// row elsewhere must not make every short row allocate megabytes of unused
+	// backing capacity. The real-colspan sum plus covered markers is a lower
+	// bound once interior gaps before a rowspan continuation are padded; append
+	// grows the slice if needed.
+	realCols := 0
+	for _, c := range row {
+		realCols += spanOf(c.ColSpan)
+	}
+	cells := make([]entity.TableCell, 0, realCols+len(coveredRow))
+	col := 0
+	ci := 0
+	for col < width {
+		if o, ok := coveredRow[col]; ok {
+			cells = append(cells, entity.TableCell{
+				Covered:   true,
+				OriginRow: o.row,
+				OriginCol: o.col,
 			})
-			// Mark the same-row positions this origin engulfs as Covered
-			// markers so the grid stays dense and exactly-once (mirrors
-			// AnyDoc's GridBuilder, which fills every covered slot). The
-			// back-pointer names the origin slot (col), not the engulfed
-			// position (col+dc). Ancestor rowspan continuation markers for
-			// later rows were already registered in the pre-pass above.
-			for dc := 1; dc < cs; dc++ {
-				grid[r] = append(grid[r], entity.TableCell{
-					Covered:   true,
-					OriginRow: r,
-					OriginCol: col,
-				})
-			}
-			col += cs
+			col++
+			continue
 		}
-		// Rows are NOT padded to a uniform width: trailing gaps stay ragged.
-		// Interior gaps are padded only when needed to position an ancestor
-		// rowspan continuation at its logical column; otherwise a row keeps
-		// its actual length.
+		if ci >= len(row) {
+			// No more real cells in this source row, but an ancestor's rowspan
+			// may still own columns further right. Advance to the next covered
+			// column, padding skipped gap columns with empty cells so the
+			// Covered marker lands at its logical column index. Trailing gaps
+			// with no later Covered marker stay ragged.
+			next := nextCoveredCol(coveredRow, col)
+			if next < 0 {
+				break
+			}
+			for ; col < next; col++ {
+				cells = append(cells, entity.TableCell{})
+			}
+			continue
+		}
+		c := row[ci]
+		ci++
+		cs := spanOf(c.ColSpan)
+		rs := spanOf(c.RowSpan)
+		cells = append(cells, entity.TableCell{
+			Text:    c.Text,
+			ColSpan: cs,
+			RowSpan: rs,
+		})
+		// Mark the same-row positions this origin engulfs as Covered markers
+		// so the grid stays dense and exactly-once (mirrors AnyDoc's
+		// GridBuilder, which fills every covered slot). The back-pointer names
+		// the origin slot (col), not the engulfed position (col+dc). Ancestor
+		// rowspan continuation markers were registered in the pre-pass.
+		for dc := 1; dc < cs; dc++ {
+			cells = append(cells, entity.TableCell{
+				Covered:   true,
+				OriginRow: r,
+				OriginCol: col,
+			})
+		}
+		col += cs
 	}
-	// Clamp stored spans to the grid so every claimed position is backed.
+	// Rows are NOT padded to a uniform width: trailing gaps stay ragged.
+	return cells
+}
+
+// clampGridSpans clamps stored spans to the grid so every claimed position is
+// backed.
+func clampGridSpans(grid [][]entity.TableCell) {
 	for r := range grid {
 		w := len(grid[r])
 		for c := range grid[r] {
@@ -335,11 +350,12 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 		}
 	}
-	// Trim trailing rows that are completely empty: a row with no real cell
-	// and no Covered marker carries no information. A row that only carries
-	// Covered markers is a genuine rowspan continuation and MUST stay so the
-	// grid stays dense and every origin's RowSpan remains backed by a real
-	// row; dropping it would make the claimed span exceed the available rows.
+}
+
+// trimEmptyGridRows drops trailing rows that carry no real cell and no Covered
+// marker. Rows that only carry Covered markers are genuine rowspan
+// continuations and must stay so origins remain backed by a real row.
+func trimEmptyGridRows(grid [][]entity.TableCell) [][]entity.TableCell {
 	for len(grid) > 0 && len(grid[len(grid)-1]) == 0 {
 		grid = grid[:len(grid)-1]
 	}
