@@ -747,15 +747,11 @@ func createHistoryFile(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An existing file keeps its mode, so narrow it before writing, but not
-	// through a link: the target can be /dev/null, to keep no history, or a file
-	// that has its mode for another reason.
+	// An existing file keeps its mode, so narrow it before writing. Leave a
+	// device alone: the path can be a link to /dev/null, to keep no history.
 	info, err := f.Stat()
 	if err == nil && info.Mode().IsRegular() {
-		if entry, statErr := os.Lstat(path); statErr == nil && os.SameFile(entry, info) {
-			err = f.Chmod(0o600)
-		}
-		if err == nil {
+		if err = f.Chmod(0o600); err == nil {
 			err = f.Truncate(0)
 		}
 	}
