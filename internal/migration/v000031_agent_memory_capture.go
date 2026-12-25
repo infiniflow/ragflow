@@ -29,8 +29,17 @@ func init() {
 }
 
 func addAgentMemoryCaptureSchema(ctx context.Context, db *gorm.DB) error {
-	return db.WithContext(ctx).AutoMigrate(
-		&entity.MemoryCaptureOperation{},
-		&entity.MemoryRawSource{},
-	)
+	m := db.WithContext(ctx).Migrator()
+	for _, table := range []any{&entity.MemoryCaptureOperation{}, &entity.MemoryRawSource{}} {
+		if !m.HasTable(table) {
+			if err := m.CreateTable(table); err != nil {
+				return err
+			}
+		}
+	}
+	// A previous attempt may have committed the table before creating its retry index.
+	if !m.HasIndex(&entity.MemoryCaptureOperation{}, "idx_memory_capture_due") {
+		return m.CreateIndex(&entity.MemoryCaptureOperation{}, "idx_memory_capture_due")
+	}
+	return nil
 }
