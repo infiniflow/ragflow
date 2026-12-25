@@ -21,6 +21,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -210,106 +211,75 @@ func TestDecodeToUTF8_XMLEncoding_HZGB2312(t *testing.T) {
 
 func TestDecodeToUTF8_HTMLMetaCharset_SevenBitEscapeEncodings(t *testing.T) {
 	cases := []struct {
-		name    string
-		source  string
-		charset string
-		label   string
-		encode  func([]byte) ([]byte, error)
+		name   string
+		source string
+		label  string
+		enc    encoding.Encoding
 	}{
 		{
-			name:    "iso-2022-jp meta charset",
-			source:  `<html><head><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "iso-2022-jp meta charset",
+			source: `<html><head><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "iso-2022-jp http-equiv",
-			source:  `<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-2022-JP"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "iso-2022-jp http-equiv",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-2022-JP"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "iso-2022-jp unquoted uppercase",
-			source:  `<html><head><META CHARSET=ISO-2022-JP></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "iso-2022-jp unquoted uppercase",
+			source: `<html><head><META CHARSET=ISO-2022-JP></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "iso-2022-jp http-equiv content without semicolon",
-			source:  `<html><head><meta http-equiv="Content-Type" content="text/html charset=iso-2022-jp"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "iso-2022-jp http-equiv content without semicolon",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html charset=iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "csiso2022jp alias",
-			source:  `<html><head><meta charset="csiso2022jp"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "csiso2022jp alias",
+			source: `<html><head><meta charset="csiso2022jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "unknown meta skipped before iso-2022-jp",
-			source:  `<html><head><meta charset="bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "unknown meta skipped before iso-2022-jp",
+			source: `<html><head><meta charset="bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "unknown http-equiv meta skipped before iso-2022-jp",
-			source:  `<html><head><meta http-equiv="Content-Type" content="text/html; charset=bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
-			charset: "iso-2022-jp",
-			label:   "iso2022jp",
-			encode: func(b []byte) ([]byte, error) {
-				return japanese.ISO2022JP.NewEncoder().Bytes(b)
-			},
+			name:   "unknown http-equiv meta skipped before iso-2022-jp",
+			source: `<html><head><meta http-equiv="Content-Type" content="text/html; charset=bogus"><meta charset="iso-2022-jp"></head><body>日本語テキスト</body></html>`,
+			label:  "iso2022jp",
+			enc:    japanese.ISO2022JP,
 		},
 		{
-			name:    "hz-gb-2312 meta charset",
-			source:  `<html><head><meta charset="hz-gb-2312"></head><body>中文测试</body></html>`,
-			charset: "hz-gb-2312",
-			label:   "hzgb2312",
-			encode: func(b []byte) ([]byte, error) {
-				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
-			},
+			name:   "hz-gb-2312 meta charset",
+			source: `<html><head><meta charset="hz-gb-2312"></head><body>中文测试</body></html>`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
 		},
 		{
-			name:    "hz-gb-2312 single-quoted uppercase",
-			source:  `<html><head><meta charset='HZ-GB-2312'></head><body>中文测试</body></html>`,
-			charset: "hz-gb-2312",
-			label:   "hzgb2312",
-			encode: func(b []byte) ([]byte, error) {
-				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
-			},
+			name:   "hz-gb-2312 single-quoted uppercase",
+			source: `<html><head><meta charset='HZ-GB-2312'></head><body>中文测试</body></html>`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
 		},
 		{
-			name:    "hz-gb-2312 shifted run open at EOF",
-			source:  `<html><head><meta charset="hz-gb-2312"></head><body>中文测试`,
-			charset: "hz-gb-2312",
-			label:   "hzgb2312",
-			encode: func(b []byte) ([]byte, error) {
-				return simplifiedchinese.HZGB2312.NewEncoder().Bytes(b)
-			},
+			name:   "hz-gb-2312 shifted run open at EOF",
+			source: `<html><head><meta charset="hz-gb-2312"></head><body>中文测试`,
+			label:  "hzgb2312",
+			enc:    simplifiedchinese.HZGB2312,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := tc.encode([]byte(tc.source))
+			raw, err := tc.enc.NewEncoder().Bytes([]byte(tc.source))
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}

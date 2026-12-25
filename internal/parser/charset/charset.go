@@ -265,15 +265,7 @@ func asciiLower(s string) string {
 func charsetFromMetaContent(content string) string {
 	for i := 0; i < len(content); i++ {
 		if c := content[i]; c == '"' || c == '\'' {
-			for i++; i < len(content); i++ {
-				if content[i] == '\\' && i+1 < len(content) {
-					i++
-					continue
-				}
-				if content[i] == c {
-					break
-				}
-			}
+			i = skipQuotedSpan(content, i) - 1
 			continue
 		}
 		if i+len("charset") > len(content) || !strings.EqualFold(content[i:i+len("charset")], "charset") {
@@ -287,40 +279,64 @@ func charsetFromMetaContent(content string) string {
 			continue
 		}
 		rest = strings.TrimLeft(rest[1:], " \t\n\f\r")
-		if rest == "" {
-			continue
+		val, ok, unterminated := parseMetaCharsetValue(rest)
+		if unterminated {
+			return ""
 		}
-		if q := rest[0]; q == '"' || q == '\'' {
-			rest = rest[1:]
-			end := -1
-			for j := 0; j < len(rest); j++ {
-				if rest[j] == '\\' && j+1 < len(rest) {
-					j++
-					continue
-				}
-				if rest[j] == q {
-					end = j
-					break
-				}
-			}
-			if end < 0 {
-				return ""
-			}
-			val := strings.TrimSpace(rest[:end])
-			if val == "" {
-				continue
-			}
+		if ok {
 			return val
 		}
-		if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
-			if cut == 0 {
-				continue
-			}
-			return rest[:cut]
-		}
-		return rest
 	}
 	return ""
+}
+
+func skipQuotedSpan(s string, i int) int {
+	quote := s[i]
+	for i++; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+func parseMetaCharsetValue(rest string) (value string, ok bool, unterminated bool) {
+	if rest == "" {
+		return "", false, false
+	}
+	if q := rest[0]; q == '"' || q == '\'' {
+		rest = rest[1:]
+		end := -1
+		for j := 0; j < len(rest); j++ {
+			if rest[j] == '\\' && j+1 < len(rest) {
+				j++
+				continue
+			}
+			if rest[j] == q {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			return "", false, true
+		}
+		val := strings.TrimSpace(rest[:end])
+		if val == "" {
+			return "", false, false
+		}
+		return val, true, false
+	}
+	if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
+		if cut == 0 {
+			return "", false, false
+		}
+		return rest[:cut], true, false
+	}
+	return rest, true, false
 }
 
 // firstHTMLMetaCharset returns the charset declared by the first valid HTML
@@ -343,30 +359,7 @@ func firstHTMLMetaCharset(data []byte) string {
 			if !bytes.EqualFold(tagName, []byte("meta")) {
 				continue
 			}
-			var charset, content string
-			hasPragma := false
-			seen := make(map[string]bool)
-			for hasAttr {
-				var key, val []byte
-				key, val, hasAttr = z.TagAttr()
-				ks := asciiLower(string(key))
-				if seen[ks] {
-					continue
-				}
-				seen[ks] = true
-				switch ks {
-				case "charset":
-					if v := strings.TrimSpace(string(val)); v != "" {
-						charset = v
-					}
-				case "http-equiv":
-					if strings.EqualFold(strings.TrimSpace(string(val)), "content-type") {
-						hasPragma = true
-					}
-				case "content":
-					content = string(val)
-				}
-			}
+			charset, content, hasPragma := metaTagCharsetAttrs(z, hasAttr)
 			if charset != "" && isRecognizedCharset(charset) {
 				return charset
 			}
@@ -377,6 +370,32 @@ func firstHTMLMetaCharset(data []byte) string {
 			}
 		}
 	}
+}
+
+func metaTagCharsetAttrs(z *html.Tokenizer, hasAttr bool) (charset, content string, hasPragma bool) {
+	seen := make(map[string]bool)
+	for hasAttr {
+		var key, val []byte
+		key, val, hasAttr = z.TagAttr()
+		ks := asciiLower(string(key))
+		if seen[ks] {
+			continue
+		}
+		seen[ks] = true
+		switch ks {
+		case "charset":
+			if v := strings.TrimSpace(string(val)); v != "" {
+				charset = v
+			}
+		case "http-equiv":
+			if strings.EqualFold(strings.TrimSpace(string(val)), "content-type") {
+				hasPragma = true
+			}
+		case "content":
+			content = string(val)
+		}
+	}
+	return charset, content, hasPragma
 }
 
 // extractCharsetHint extracts any explicit charset label from hint,
@@ -457,6 +476,39 @@ func DecodeToUTF8(data []byte, hint string) ([]byte, string) {
 	return bytes.TrimPrefix(decoded, utf8BOM), label
 }
 
+func decodeExplicitHint(data []byte, hintCharset string) ([]byte, string, bool) {
+	if hintCharset == "" || canonicalCharsetLabel(hintCharset) == "utf8" || !isRecognizedCharset(hintCharset) {
+		return nil, "", false
+	}
+	decoded, err := decodeWithCharset(data, hintCharset)
+	if err != nil {
+		return nil, "", false
+	}
+	return []byte(decoded), canonicalCharsetLabel(hintCharset), true
+}
+
+func decodeHTMLSevenBitMeta(data []byte, hint, hintCharset string) ([]byte, string, bool) {
+	if hintCharset != "" || hasXMLDeclaration(data) || !isHTMLContentType(hint) {
+		return nil, "", false
+	}
+	htmlEnc := firstHTMLMetaCharset(data)
+	if htmlEnc == "" {
+		return nil, "", false
+	}
+	decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc)
+	if !ok {
+		return nil, "", false
+	}
+	if resultLabel == "hzgb2312" && !hasHZShiftedText(data) {
+		return nil, "", false
+	}
+	decoded, err := decodeWithCharset(data, decodeLabel)
+	if err != nil {
+		return nil, "", false
+	}
+	return []byte(decoded), resultLabel, true
+}
+
 func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	if len(data) == 0 {
 		return data, "utf-8"
@@ -469,10 +521,8 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	// We verify the charset is recognized so unrecognized labels (e.g. "unknown-8bit")
 	// do not corrupt UTF-8 text or bypass validation.
 	hintCharset := extractCharsetHint(hint)
-	if hintCharset != "" && canonicalCharsetLabel(hintCharset) != "utf8" && isRecognizedCharset(hintCharset) {
-		if decoded, err := decodeWithCharset(data, hintCharset); err == nil {
-			return []byte(decoded), canonicalCharsetLabel(hintCharset)
-		}
+	if decoded, label, ok := decodeExplicitHint(data, hintCharset); ok {
+		return decoded, label
 	}
 
 	// 2. BOM prescan (Byte Order Mark).
@@ -500,15 +550,8 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	// the fast path, but only for text/html documents with no explicit hint and
 	// no XML declaration at all. XHTML keeps XML's UTF-8 default, so EPUB
 	// chapters are not reinterpreted by an HTML meta tag.
-	if hintCharset == "" && !hasXMLDeclaration(data) && isHTMLContentType(hint) {
-		if htmlEnc := firstHTMLMetaCharset(data); htmlEnc != "" {
-			if decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc); ok &&
-				(resultLabel != "hzgb2312" || hasHZShiftedText(data)) {
-				if decoded, err := decodeWithCharset(data, decodeLabel); err == nil {
-					return []byte(decoded), resultLabel
-				}
-			}
-		}
+	if decoded, label, ok := decodeHTMLSevenBitMeta(data, hint, hintCharset); ok {
+		return decoded, label
 	}
 
 	// 4. Fast-path: already valid UTF-8.
