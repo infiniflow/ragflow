@@ -1120,6 +1120,23 @@ func (s *FileService) clearMoveSource(ctx context.Context, record string) {
 	s.moveCleanup.SRem(clearCtx, pendingMoveCleanup, record)
 }
 
+// A commit error can mean that only the acknowledgement was lost. Require
+// a new transaction because SQLite can still expose the failed transaction's
+// uncommitted changes on a reused connection. Release it before source cleanup.
+func (s *FileService) moveWasCommitted(ctx context.Context, dest *entity.File) bool {
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	tx := dao.DB.WithContext(lookupCtx).Begin()
+	if tx.Error != nil {
+		return false
+	}
+	defer tx.Rollback()
+	current, err := s.fileDAO.GetByIDAndTenant(lookupCtx, tx, dest.ID, dest.TenantID)
+	return err == nil && current.ID == dest.ID && current.TenantID == dest.TenantID &&
+		current.ParentID == dest.ParentID && current.Name == dest.Name &&
+		current.Location != nil && dest.Location != nil && *current.Location == *dest.Location
+}
+
 func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, overrideName string, nested bool) error {
 	if file.Location == nil || *file.Location == "" {
 		return errors.New("file location is empty")
@@ -1160,6 +1177,7 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 		if !store.Copy(writeCtx, file.ParentID, *file.Location, destID, key) {
 			return key, errors.New("move file failed at storage layer")
 		}
+		dest.Location = &key
 		record = s.recordMoveSource(writeCtx, file)
 		return key, s.saveFolderEntry(db.WithContext(writeCtx), &dest, nested, func(tx *gorm.DB) error {
 			// On desktop the source could have changed during the copy.
@@ -1182,8 +1200,11 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 	if err != nil {
 		if !mayHaveCommitted {
 			s.clearMoveSource(ctx, record)
+			return err
 		}
-		return err
+		if !s.moveWasCommitted(ctx, &dest) {
+			return err
+		}
 	}
 
 	if err := removeUnreferencedObject(ctx, store, file.ParentID, file.TenantID, *file.Location); err != nil {

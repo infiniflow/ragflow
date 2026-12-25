@@ -56,7 +56,7 @@ func NewFileService(dr DocRemover) *FileService {
 		userTenantDAO:    dao.NewUserTenantDAO(),
 		documentDAO:      dao.NewDocumentDAO(),
 		documentService:  dr,
-		moveCleanup:      kvrocks.Get(),
+		moveCleanup:      kvrocks.GetDeadlineClient(),
 	}
 }
 

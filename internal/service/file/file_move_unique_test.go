@@ -18,6 +18,7 @@ package file
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
@@ -216,6 +217,82 @@ func TestWriteFolderObjectKeepsReferencedKeyOnAmbiguousCommit(t *testing.T) {
 	}
 	if got, err := store.Get(t.Context(), "d1", "new.txt"); err != nil || string(got) != "new" {
 		t.Fatalf("committed payload lost: %q, %v", got, err)
+	}
+}
+
+type lostCommitAckPool struct{ *sql.DB }
+
+func (p lostCommitAckPool) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := p.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &lostCommitAckTx{tx}, nil
+}
+
+type lostCommitAckTx struct{ *sql.Tx }
+
+func (tx lostCommitAckTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return errors.New("lost commit acknowledgement")
+}
+
+func TestMoveFilesRejectsUncommittedSQLiteDestination(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	pool, err := dao.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+	// A deferred constraint lets the update succeed and rejects COMMIT. The
+	// driver can return the same connection with its failed transaction open.
+	for _, stmt := range []string{
+		"PRAGMA foreign_keys = ON",
+		"CREATE TABLE allowed_folder (id TEXT PRIMARY KEY)",
+		"CREATE TABLE moved (folder_id TEXT REFERENCES allowed_folder(id) DEFERRABLE INITIALLY DEFERRED)",
+		`CREATE TRIGGER defer_move_failure AFTER UPDATE OF parent_id ON file
+			BEGIN INSERT INTO moved VALUES (NEW.parent_id); END`,
+	} {
+		if err := dao.DB.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = testFileService().MoveFiles(ctx, []string{"s1"}, "d1", "")
+	// Discard any still-open transaction before checking durable state.
+	_, _ = pool.ExecContext(ctx, "ROLLBACK")
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
+		t.Errorf("expected a rejected commit, got %v", err)
+	}
+	requireParent(t, "s1", "pf1")
+	if data, err := store.Get(ctx, "pf1", "report.txt"); err != nil || string(data) != "payload" {
+		t.Fatalf("failed commit lost source: %q, %v", data, err)
+	}
+}
+
+func TestMoveFilesReconcilesCommittedDestinationBeforeSourceCleanup(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t, "report.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	pool, err := dao.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := dao.DB.Statement.ConnPool
+	dao.DB.Statement.ConnPool = lostCommitAckPool{pool}
+	defer func() { dao.DB.Statement.ConnPool = original }()
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
+		t.Fatalf("committed move reported as failed: %v", err)
+	}
+	requireParent(t, "s1", "d1")
+	if store.ObjExist(ctx, "pf1", "report.txt") {
+		t.Fatal("confirmed move retained the source")
+	}
+	if got, err := store.Get(ctx, "d1", movedUniqueLocation(t)); err != nil || string(got) != "payload" {
+		t.Fatalf("committed file unreadable: %q, %v", got, err)
 	}
 }
 

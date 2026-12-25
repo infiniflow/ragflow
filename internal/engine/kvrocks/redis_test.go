@@ -18,12 +18,52 @@ package kvrocks
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
+
+	"ragflow/internal/server/config"
 )
+
+func TestJournalClientRespectsSocketDeadlines(t *testing.T) {
+	for _, command := range []string{"SADD", "SREM"} {
+		t.Run(command, func(t *testing.T) {
+			mr := miniredis.RunT(t)
+			port, _ := strconv.Atoi(mr.Port())
+			client := newClient(config.KvrocksConfig{Host: mr.Host(), Port: port}, true)
+			defer client.client.Close()
+			if err := client.client.Ping(t.Context()).Err(); err != nil {
+				t.Fatal(err)
+			}
+			received := make(chan struct{}, 1)
+			mr.Server().SetPreHook(func(_ *server.Peer, cmd string, _ ...string) bool {
+				if cmd != command {
+					return false
+				}
+				select {
+				case received <- struct{}{}:
+				default:
+				}
+				return true // Consume the request without sending a response.
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			call := client.SAdd
+			if command == "SREM" {
+				call = client.SRem
+			}
+			start := time.Now()
+			ok := call(ctx, "pending", "entry")
+			if elapsed := time.Since(start); ok || len(received) == 0 || elapsed > time.Second {
+				t.Fatalf("%s returned %v after %s, received %d", command, ok, elapsed, len(received))
+			}
+		})
+	}
+}
 
 // newStrictTestClient wires a miniredis-backed Client for
 // EvalTokenBucketStrict tests. Each call gets its own miniredis instance so

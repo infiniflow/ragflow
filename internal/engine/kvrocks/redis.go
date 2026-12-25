@@ -37,8 +37,9 @@ import (
 )
 
 var (
-	globalClient *Client
-	once         sync.Once
+	globalClient   *Client
+	deadlineClient *Client
+	once           sync.Once
 )
 
 // Client wraps go-redis client with additional utility methods
@@ -171,6 +172,7 @@ func Init(ctx context.Context) error {
 		if initErr != nil {
 			return
 		}
+		deadlineClient = newClient(kvrocksConfig, true)
 		common.Info("Kvrocks client initialized",
 			zap.String("host", kvrocksConfig.Host),
 			zap.Int("port", kvrocksConfig.Port),
@@ -180,16 +182,27 @@ func Init(ctx context.Context) error {
 	return initErr
 }
 
+func newClient(cfg config.KvrocksConfig, useDeadlines bool) *Client {
+	opts := &redis.Options{
+		Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Password: cfg.Password, DB: cfg.DB,
+		ContextTimeoutEnabled: useDeadlines,
+	}
+	if useDeadlines {
+		opts.MaxRetries = -1
+	}
+	return &Client{client: redis.NewClient(opts), config: cfg, luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript), luaTokenBucket: redis.NewScript(luaTokenBucketScript), luaMediaPut: redis.NewScript(luaMediaPutScript)}
+}
+
 // Dial opens a client with its own connection pool.
 func Dial(ctx context.Context, cfg config.KvrocksConfig) (*Client, error) {
-	client := redis.NewClient(&redis.Options{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Password: cfg.Password, DB: cfg.DB})
+	client := newClient(cfg, false)
 	check, cancel := context.WithTimeout(ctx, server.DefaultConnectTimeout)
 	defer cancel()
-	if err := client.Ping(check).Err(); err != nil {
-		client.Close()
+	if err := client.client.Ping(check).Err(); err != nil {
+		client.client.Close()
 		return nil, fmt.Errorf("failed to connect to Kvrocks: %w", err)
 	}
-	return &Client{client: client, config: cfg, luaDeleteIfEqual: redis.NewScript(luaDeleteIfEqualScript), luaTokenBucket: redis.NewScript(luaTokenBucketScript), luaMediaPut: redis.NewScript(luaMediaPutScript)}, nil
+	return client, nil
 }
 
 // Get gets global Redis client instance
@@ -197,12 +210,21 @@ func Get() *Client {
 	return globalClient
 }
 
-// Close closes Redis client
+// GetDeadlineClient shares a separate pool for operations that must enforce
+// context deadlines on socket I/O without changing other callers' timeouts.
+func GetDeadlineClient() *Client {
+	return deadlineClient
+}
+
+// Close closes both application-owned pools.
 func Close() error {
-	if globalClient != nil && globalClient.client != nil {
-		return globalClient.client.Close()
+	var err error
+	for _, c := range []*Client{deadlineClient, globalClient} {
+		if c != nil && c.client != nil {
+			err = errors.Join(err, c.client.Close())
+		}
 	}
-	return nil
+	return err
 }
 
 // IsEnabled checks if Redis is enabled (configured and initialized)
