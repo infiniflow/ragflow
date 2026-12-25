@@ -30,7 +30,7 @@ import (
 )
 
 func TestJournalClientRespectsSocketDeadlines(t *testing.T) {
-	for _, command := range []string{"SADD", "SREM"} {
+	for _, command := range []string{"SET", "DEL"} {
 		t.Run(command, func(t *testing.T) {
 			mr := miniredis.RunT(t)
 			port, _ := strconv.Atoi(mr.Port())
@@ -52,12 +52,13 @@ func TestJournalClientRespectsSocketDeadlines(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
-			call := client.SAdd
-			if command == "SREM" {
-				call = client.SRem
-			}
 			start := time.Now()
-			ok := call(ctx, "pending", "entry")
+			var ok bool
+			if command == "SET" {
+				ok = client.Set(ctx, "pending", "entry", time.Hour)
+			} else {
+				ok = client.Delete(ctx, "pending")
+			}
 			if elapsed := time.Since(start); ok || len(received) == 0 || elapsed > time.Second {
 				t.Fatalf("%s returned %v after %s, received %d", command, ok, elapsed, len(received))
 			}

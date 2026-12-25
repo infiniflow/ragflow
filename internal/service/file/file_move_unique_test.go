@@ -18,9 +18,11 @@ package file
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime/multipart"
 	"path/filepath"
 	"strconv"
@@ -373,6 +375,31 @@ func (s lostCopyResponse) Copy(ctx context.Context, srcBucket, srcPath, destBuck
 	return false
 }
 
+func TestMoveFilesCleansUpDeletedSourceFolderSafely(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t, "old.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := removeUnreferencedObject(ctx, store, "d1", "other-tenant", "old.txt"); !errors.Is(err, gorm.ErrRecordNotFound) || !store.ObjExist(ctx, "d1", "old.txt") {
+		t.Fatalf("cleanup crossed the tenant boundary: %v", err)
+	}
+	if err := dao.NewFileDAO().Delete(ctx, dao.DB, "d1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWriteFolder(dao.DB, "d1", "tenant-1", false); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("missing folder accepted for a write: %v", err)
+	}
+	insertFolderTestFile(t, "referenced", "d1", "old.txt")
+	if err := removeUnreferencedObject(ctx, store, "d1", "tenant-1", "old.txt"); err != nil || !store.ObjExist(ctx, "d1", "old.txt") {
+		t.Fatalf("cleanup removed a referenced object: %v", err)
+	}
+	if err := dao.NewFileDAO().Delete(ctx, dao.DB, "referenced"); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeUnreferencedObject(ctx, store, "d1", "tenant-1", "old.txt"); err != nil || store.ObjExist(ctx, "d1", "old.txt") {
+		t.Fatalf("unreferenced source survived cleanup: %v", err)
+	}
+}
+
 func TestMoveFilesReconcilesLostCopyResponse(t *testing.T) {
 	seedMoveUniqueTestDB(t)
 	store := installCountingStorage(t)
@@ -471,8 +498,8 @@ func TestMoveFilesRecordsSourceForCleanup(t *testing.T) {
 				}
 			}
 			if err := dao.DB.Callback().Update().Before("gorm:update").Register("test:cleanup_marker", func(*gorm.DB) {
-				if keys, err := kv.SMembers(ctx, pendingMoveCleanup); err != nil || len(keys) != 1 {
-					t.Errorf("missing source marker before metadata write: %v, %v", keys, err)
+				if keys := server.Keys(); len(keys) != 1 || !strings.HasPrefix(keys[0], pendingMoveCleanup) {
+					t.Errorf("missing source marker before metadata write: %v", keys)
 				}
 			}); err != nil {
 				t.Fatal(err)
@@ -490,10 +517,7 @@ func TestMoveFilesRecordsSourceForCleanup(t *testing.T) {
 					t.Fatalf("move: %v", err)
 				}
 			}()
-			keys, err := kv.SMembers(ctx, pendingMoveCleanup)
-			if err != nil {
-				t.Fatal(err)
-			}
+			keys := server.Keys()
 			if mode != "interruption" {
 				if len(keys) != 0 {
 					t.Fatalf("stale cleanup record: %v", keys)
@@ -501,10 +525,19 @@ func TestMoveFilesRecordsSourceForCleanup(t *testing.T) {
 				return
 			}
 			requireParent(t, "s1", "d1")
-			var record moveCleanupRecord
-			if len(keys) != 1 || json.Unmarshal([]byte(keys[0]), &record) != nil ||
-				record.MoveID == "" || record.FileID != "s1" || record.Bucket != "pf1" || record.Key != "report.txt" {
-				t.Fatalf("missing recovery information: %v", keys)
+			if len(keys) != 1 || server.TTL(keys[0]) != 24*time.Hour {
+				t.Fatalf("expected one expiring marker: %v", keys)
+			}
+			raw, err := kv.Get(ctx, keys[0])
+			var fields map[string]string
+			want := fmt.Sprintf("%x", sha256.Sum256([]byte(keys[0]+"\x00report.txt")))
+			if err != nil || json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 2 ||
+				fields["bucket"] != "pf1" || fields["key_digest"] != want {
+				t.Fatalf("unexpected recovery information: %v, %v", fields, err)
+			}
+			server.FastForward(24 * time.Hour)
+			if server.Exists(keys[0]) {
+				t.Fatal("interrupted move left a permanent marker")
 			}
 		})
 	}

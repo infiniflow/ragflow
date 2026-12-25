@@ -18,6 +18,7 @@ package file
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -812,7 +813,7 @@ var sqliteFolderWrites sync.Map // folder ID -> chan struct{} closed on release
 // at least half of each bounded pool available to other metadata requests.
 var folderWriteSlots sync.Map // configured pool size -> chan struct{}
 
-func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*gorm.DB) error) error {
+func withLockedFolder(ctx context.Context, folderID, tenantID string, allowDeleted bool, run func(*gorm.DB) error) error {
 	if dao.DB.Name() == "sqlite" {
 		done := make(chan struct{})
 		for {
@@ -823,6 +824,11 @@ func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*
 			if !busy {
 				defer close(done)
 				defer sqliteFolderWrites.Delete(folderID)
+				if allowDeleted {
+					if err := checkWriteFolder(dao.DB.WithContext(ctx), folderID, tenantID, true); err != nil {
+						return err
+					}
+				}
 				return run(dao.DB)
 			}
 			select {
@@ -850,7 +856,7 @@ func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*
 	// copying starts, cancellation must not release the lock under the write.
 	return dao.DB.WithContext(ctx).Connection(func(conn *gorm.DB) error {
 		return conn.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
-			if err := checkWriteFolder(tx.WithContext(ctx), folderID, tenantID); err != nil {
+			if err := checkWriteFolder(tx.WithContext(ctx), folderID, tenantID, allowDeleted); err != nil {
 				return err
 			}
 			return run(tx)
@@ -858,16 +864,30 @@ func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*
 	})
 }
 
-func checkWriteFolder(db *gorm.DB, folderID, tenantID string) error {
-	return db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
-		Where("id = ? AND tenant_id = ? AND type = ?", folderID, tenantID, FileTypeFolder).Take(&entity.File{}).Error
+func checkWriteFolder(db *gorm.DB, folderID, tenantID string, allowDeleted bool) error {
+	// Only cleanup may proceed after a folder disappears. Folder IDs are
+	// generated on creation and new writes require a live parent. Distinguish
+	// a deleted row from one belonging to another tenant or a regular file.
+	var folder entity.File
+	result := db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "tenant_id", "type").
+		Where("id = ?", folderID).Limit(1).Find(&folder)
+	if result.Error != nil {
+		return result.Error
+	}
+	if allowDeleted && result.RowsAffected == 0 {
+		return nil
+	}
+	if folder.ID != folderID || folder.TenantID != tenantID || folder.Type != FileTypeFolder {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // Reserve the SQLite writer before the first read. An unrelated WAL commit
 // would otherwise invalidate the snapshot before an insert or delete. These
 // short transactions contain metadata changes only, never object I/O.
 func withFolderMetadata(ctx context.Context, folderID, tenantID string, run func(*gorm.DB) error) error {
-	return withLockedFolder(ctx, folderID, tenantID, func(db *gorm.DB) error {
+	return withLockedFolder(ctx, folderID, tenantID, false, func(db *gorm.DB) error {
 		if db.Name() != "sqlite" {
 			return run(db)
 		}
@@ -919,7 +939,7 @@ func (s *FileService) saveFolderEntry(db *gorm.DB, entry *entity.File, nested bo
 		if err := save(tx); err != nil {
 			return err
 		}
-		if err := checkWriteFolder(tx, entry.ParentID, entry.TenantID); err != nil {
+		if err := checkWriteFolder(tx, entry.ParentID, entry.TenantID, false); err != nil {
 			return err
 		}
 		return s.checkEntryName(tx, entry, nested)
@@ -930,7 +950,7 @@ func (s *FileService) saveFolderEntry(db *gorm.DB, entry *entity.File, nested bo
 // the storage write or the database commit may have succeeded on the server.
 func writeFolderObject(ctx context.Context, store storage.Storage, folderID, tenantID string, write func(context.Context, *gorm.DB) (string, error)) error {
 	var written string
-	err := withLockedFolder(ctx, folderID, tenantID, func(db *gorm.DB) error {
+	err := withLockedFolder(ctx, folderID, tenantID, false, func(db *gorm.DB) error {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 		defer cancel()
 		var err error
@@ -949,7 +969,7 @@ func writeFolderObject(ctx context.Context, store storage.Storage, folderID, ten
 func removeUnreferencedObject(ctx context.Context, store storage.Storage, folderID, tenantID, key string) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	cleanupErr := withLockedFolder(cleanupCtx, folderID, tenantID, func(db *gorm.DB) error {
+	cleanupErr := withLockedFolder(cleanupCtx, folderID, tenantID, true, func(db *gorm.DB) error {
 		var refs int64
 		query := db.WithContext(cleanupCtx).Model(&entity.File{}).Where("parent_id = ? AND location = ?", folderID, key)
 		if db.Name() == "mysql" {
@@ -1084,31 +1104,34 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 // Record the old location before metadata publication can make it unreachable.
 // A crash or an ambiguous commit can leave a marker even after rollback. It
 // identifies a recovery candidate only. Recheck live references before removal.
-const pendingMoveCleanup = "file-move-source-cleanup"
+const (
+	pendingMoveCleanup = "file-move-source-cleanup:"
+	moveCleanupTTL     = 24 * time.Hour
+)
 
 type moveCleanupRecord struct {
-	MoveID    string `json:"move_id"`
-	FileID    string `json:"file_id"`
-	TenantID  string `json:"tenant_id"`
 	Bucket    string `json:"bucket"`
-	Key       string `json:"key"`
-	CreatedAt int64  `json:"created_at"`
+	KeyDigest string `json:"key_digest"`
 }
 
 func (s *FileService) recordMoveSource(ctx context.Context, file *entity.File) string {
+	// Keep the bucket for a targeted inventory check. Match a candidate
+	// object by hashing the marker name, a zero byte and the exact object key.
+	// Each marker expires independently, even if later moves keep succeeding.
+	marker := pendingMoveCleanup + common.GenerateToken()
 	record := moveCleanupRecord{
-		MoveID: common.GenerateToken(), FileID: file.ID, TenantID: file.TenantID,
-		Bucket: file.ParentID, Key: *file.Location, CreatedAt: time.Now().Unix(),
+		Bucket:    file.ParentID,
+		KeyDigest: fmt.Sprintf("%x", sha256.Sum256([]byte(marker+"\x00"+*file.Location))),
 	}
 	data, err := json.Marshal(record)
 	saveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if err != nil || s.moveCleanup == nil || !s.moveCleanup.SAdd(saveCtx, pendingMoveCleanup, string(data)) {
+	if err != nil || s.moveCleanup == nil || !s.moveCleanup.Set(saveCtx, marker, string(data), moveCleanupTTL) {
 		// Preserve the operator's recovery information during a queue outage.
-		common.Warn("Unable to record pending file move cleanup", zap.Any("source", record))
+		common.Warn("Unable to record pending file move cleanup", zap.String("marker", marker), zap.Any("source", record))
 		return ""
 	}
-	return string(data)
+	return marker
 }
 
 func (s *FileService) clearMoveSource(ctx context.Context, record string) {
@@ -1117,7 +1140,7 @@ func (s *FileService) clearMoveSource(ctx context.Context, record string) {
 	}
 	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	s.moveCleanup.SRem(clearCtx, pendingMoveCleanup, record)
+	s.moveCleanup.Delete(clearCtx, record)
 }
 
 // A commit error can mean that only the acknowledgement was lost. Require
