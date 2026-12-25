@@ -3952,7 +3952,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       battleTrainingOperationMatches: '近期比赛',
       battleTrainingOperationLive: '进行中比赛',
       battleTrainingBotName: '机器人名称',
-      battleTrainingBotNameTip: '机器人资料必填；近期比赛可选过滤；排行榜和实时比赛忽略。',
+      battleTrainingBotNameTip:
+        '机器人资料必填；近期比赛可选过滤；排行榜和实时比赛忽略。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',
