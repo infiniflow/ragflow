@@ -18,14 +18,22 @@ package file
 
 import (
 	"context"
+	"errors"
+	"mime/multipart"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
+
+	"gorm.io/gorm"
 )
 
 // countingObjExistStorage counts existence probes without changing the
@@ -35,14 +43,19 @@ type countingObjExistStorage struct {
 	objExistCalls int
 }
 
-func (s *countingObjExistStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+func (s *countingObjExistStorage) ObjectExists(ctx context.Context, bucket, fnm string) (bool, error) {
 	s.objExistCalls++
-	return s.Storage.ObjExist(ctx, bucket, fnm, tenantID...)
+	return s.Storage.ObjectExists(ctx, bucket, fnm)
 }
 
 func seedMoveUniqueTestDB(t *testing.T) {
 	t.Helper()
 	setupFolderTestDB(t)
+	insertMoveTestFiles(t)
+}
+
+func insertMoveTestFiles(t *testing.T) {
+	t.Helper()
 	for _, f := range []*entity.File{
 		{ID: "pf1", ParentID: "pf1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder},
 		{ID: "d1", ParentID: "pf1", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "dest", Type: FileTypeFolder},
@@ -103,7 +116,7 @@ func TestMoveFilesUsesBoundedExistenceProbes(t *testing.T) {
 	taken := []string{"report.txt", "report.txt_", "report.txt__"}
 	store, location := moveUniqueTest(t, taken...)
 	if store.objExistCalls > 2 {
-		t.Errorf("ObjExist calls = %d, want at most 2", store.objExistCalls)
+		t.Errorf("ObjectExists calls = %d, want at most 2", store.objExistCalls)
 	}
 	for _, key := range taken {
 		if location == key {
@@ -123,55 +136,208 @@ func TestMoveFilesKeepsOriginalNameWhenFree(t *testing.T) {
 		t.Errorf("location = %q, want unchanged report.txt", location)
 	}
 	if store.objExistCalls != 1 {
-		t.Errorf("ObjExist calls = %d, want 1", store.objExistCalls)
+		t.Errorf("ObjectExists calls = %d, want 1", store.objExistCalls)
+	}
+	if store.Storage.ObjExist(t.Context(), "pf1", "report.txt") {
+		t.Error("committed move left the source behind")
+	}
+}
+
+func TestMoveFilesKeepsSourceWhenMetadataUpdateFails(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := dao.DB.Exec(`CREATE TRIGGER reject_move BEFORE UPDATE OF location ON file
+		BEGIN SELECT RAISE(ABORT, 'move rejected'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := testFileService()
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", "new.txt"); err == nil || !strings.Contains(err.Error(), "move rejected") {
+		t.Fatalf("expected metadata error, got %v", err)
+	}
+	file, err := svc.GetFileContent(ctx, "s1")
+	if err != nil || file.ParentID != "pf1" || file.Name != "report.txt" || file.Location == nil || *file.Location != "report.txt" {
+		t.Fatalf("original record changed: %+v, %v", file, err)
+	}
+	if got, err := store.Get(ctx, file.ParentID, *file.Location); err != nil || string(got) != "payload" {
+		t.Errorf("original file unreadable: got %q, err %v", got, err)
+	}
+	if store.ObjExist(ctx, "d1", "new.txt") {
+		t.Error("failed move left a destination object")
+	}
+}
+
+func TestMoveFilesAvoidsOccupiedParentKey(t *testing.T) {
+	store, key := moveUniqueTest(t, "report.txt", "s1")
+	if strings.HasPrefix(key, "s1/") {
+		t.Errorf("key %q requires an existing file to be a directory", key)
+	}
+	if got, err := store.Get(t.Context(), "d1", "s1"); err != nil || string(got) != "taken" {
+		t.Errorf("existing object changed: got %q, err %v", got, err)
+	}
+}
+
+func TestMoveFilesDoesNotTreatProbeFailureAsFree(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t, "report.txt")
+	probeErr := errors.New("destination unavailable")
+	storage.GetStorageFactory().SetStorage(&countingRemoveStorage{Storage: store, existsErr: probeErr})
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); !errors.Is(err, probeErr) {
+		t.Fatalf("expected storage error, got %v", err)
+	}
+	requireParent(t, "s1", "pf1")
+	if got, err := store.Get(ctx, "d1", "report.txt"); err != nil || string(got) != "taken" {
+		t.Fatalf("existing object changed: got %q, err %v", got, err)
+	}
+}
+
+func TestMoveFilesRollsBackRenameOnCopyFailure(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	valid := string(entity.StatusValid)
+	if err := dao.DB.Create(&entity.UserTenant{ID: "owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.DB.Create(&entity.Knowledgebase{ID: "kb", TenantID: "tenant-1", CreatedBy: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertFolderTestDocument(t, "doc", "kb", "report.txt")
+	insertFolderTestFile2Document(t, "link", "s1", "doc")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	if err := store.Remove(ctx, "pf1", "report.txt"); err != nil {
+		t.Fatal(err)
+	}
+	svc := testFileService()
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", "new.txt"); err == nil || !strings.Contains(err.Error(), "storage layer") {
+		t.Fatalf("expected copy failure, got %v", err)
+	}
+	file, err := svc.GetFileContent(ctx, "s1")
+	if err != nil || file.ParentID != "pf1" || file.Name != "report.txt" || file.Location == nil || *file.Location != "report.txt" {
+		t.Fatalf("move persisted despite copy failure: %+v, %v", file, err)
+	}
+	doc, err := dao.NewDocumentDAO().GetByID(ctx, dao.DB, "doc")
+	if err != nil || doc.Name == nil || *doc.Name != "report.txt" {
+		t.Fatalf("linked rename persisted despite copy failure: %+v, %v", doc, err)
+	}
+}
+
+func TestMoveFilesKeepsCommittedCopyWhenSourceRemovalFails(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := &countingRemoveStorage{Storage: installCountingStorage(t), removeErr: errors.New("delete failed")}
+	storage.GetStorageFactory().SetStorage(store)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.removeCalls) != 1 || store.removeCalls[0] != "pf1/report.txt" {
+		t.Fatalf("unexpected cleanup: %v", store.removeCalls)
+	}
+	requireParent(t, "s1", "d1")
+	if got, err := store.Get(ctx, "d1", movedUniqueLocation(t)); err != nil || string(got) != "payload" {
+		t.Fatalf("committed destination unreadable: got %q, err %v", got, err)
 	}
 }
 
 type interleavedMoveStorage struct {
 	storage.Storage
-	beforeFirstMove func()
+	beforeFirstCopy func()
+	copies          atomic.Int32
 }
 
-func (s *interleavedMoveStorage) Move(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
-	if move := s.beforeFirstMove; move != nil {
-		s.beforeFirstMove = nil
-		move()
+func (s *interleavedMoveStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	if s.copies.Add(1) == 1 {
+		s.beforeFirstCopy()
 	}
-	return s.Storage.Move(ctx, srcBucket, srcPath, destBucket, destPath)
+	return s.Storage.Copy(ctx, srcBucket, srcPath, destBucket, destPath)
 }
 
-func TestMoveFilesPreservesBothPayloadsWhenLongNamesSharePrefix(t *testing.T) {
-	seedMoveUniqueTestDB(t)
-	store := installCountingStorage(t)
-	ctx := fileTestContext(t, "tenant-1", "tenant-1")
-	insertFolderTestFile(t, "s2", "pf1", "other.txt")
-	if err := store.Put(ctx, "pf1", "other.txt", []byte("other payload")); err != nil {
-		t.Fatal(err)
-	}
-
-	svc := testFileService()
+func TestMoveFilesConcurrentMoves(t *testing.T) {
 	prefix := strings.Repeat("界", 90)
-	// Finish the second move after the first selected its key but before it copies.
-	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstMove: func() {
-		if err := svc.MoveFiles(ctx, []string{"s2"}, "d1", prefix+"B.txt"); err != nil {
-			t.Fatal(err)
-		}
-	}})
-	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", prefix+"A.txt"); err != nil {
-		t.Fatal(err)
-	}
-
-	for id, want := range map[string]string{"s1": "payload", "s2": "other payload"} {
-		file, err := svc.GetFileContent(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if file.ParentID != "d1" || file.Location == nil || len(*file.Location) > utility.StorageKeyMaxBytes || !utf8.ValidString(*file.Location) {
-			t.Fatalf("invalid destination for %s: %+v", id, file)
-		}
-		if got, err := store.Get(ctx, file.ParentID, *file.Location); err != nil || string(got) != want {
-			t.Fatalf("reading %s: got %q, err %v, want %q", id, got, err, want)
-		}
+	for _, tc := range []struct {
+		label, firstName, secondID, secondName, wantError string
+		occupied                                          []string
+	}{
+		{"same short name", "", "s2", "report.txt", "duplicated file name", nil},
+		{"same file and fallback", "", "s1", "", "file changed during move", []string{"report.txt"}},
+		{"shared long prefix", prefix + "A.txt", "s2", prefix + "B.txt", "", nil},
+		{"upload during cancelled request", "", "", "report.txt", "", nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			// WAL lets a second connection read the committed rows during the first copy.
+			db := setupFolderTestDBWithDSN(t, filepath.Join(t.TempDir(), "move.db")+"?_pragma=journal_mode(WAL)")
+			insertMoveTestFiles(t)
+			insertFolderTestFile(t, "s2", "pf1", "other.txt")
+			store := installCountingStorage(t, tc.occupied...)
+			ctx := fileTestContext(t, "tenant-1", "tenant-1")
+			if err := store.Put(ctx, "pf1", "other.txt", []byte("other payload")); err != nil {
+				t.Fatal(err)
+			}
+			svc := testFileService()
+			moveCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			// Let the second request finish preflight against the old rows
+			// and reach its first write before the first copy can complete.
+			ready := make(chan struct{})
+			signal := sync.OnceFunc(func() { close(ready) })
+			if err := db.Callback().Update().Before("gorm:update").Register("test:second_writer", func(tx *gorm.DB) {
+				if tx.Statement.Context == ctx {
+					signal()
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			racing := &interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+				if tc.secondID == "" {
+					cancel()
+					fh := makeUploadInfoHeader(t, tc.secondName, []byte("upload"))
+					go func() {
+						defer signal()
+						_, err := svc.UploadFile(ctx, "d1", []*multipart.FileHeader{fh}, 1024)
+						done <- err
+					}()
+				} else {
+					go func() {
+						defer signal()
+						done <- svc.MoveFiles(ctx, []string{tc.secondID}, "d1", tc.secondName)
+					}()
+				}
+				<-ready
+			}}
+			storage.GetStorageFactory().SetStorage(racing)
+			if err := svc.MoveFiles(moveCtx, []string{"s1"}, "d1", tc.firstName); err != nil {
+				t.Fatal(err)
+			}
+			competingErr := <-done
+			if tc.wantError == "" {
+				if competingErr != nil {
+					t.Fatal(competingErr)
+				}
+			} else if competingErr == nil || !strings.Contains(competingErr.Error(), tc.wantError) || racing.copies.Load() != 1 {
+				t.Fatalf("competing move: %v, copies = %d, want %q before copying", competingErr, racing.copies.Load(), tc.wantError)
+			}
+			requireParent(t, "s1", "d1")
+			if tc.firstName != "" {
+				requireParent(t, "s2", "d1")
+			} else {
+				requireParent(t, "s2", "pf1")
+			}
+			if tc.secondID == "" {
+				if got, err := store.Get(ctx, "d1", "report(1).txt"); err != nil || string(got) != "upload" {
+					t.Fatalf("reading upload: got %q, err %v", got, err)
+				}
+			}
+			for id, want := range map[string]string{"s1": "payload", "s2": "other payload"} {
+				file, err := svc.GetFileContent(ctx, id)
+				if err != nil || file.Location == nil || len(*file.Location) > utility.StorageKeyMaxBytes || !utf8.ValidString(*file.Location) {
+					t.Fatalf("invalid record for %s: %+v, %v", id, file, err)
+				}
+				if got, err := store.Get(ctx, file.ParentID, *file.Location); err != nil || string(got) != want {
+					t.Fatalf("reading %s: got %q, err %v, want %q", id, got, err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -224,7 +390,10 @@ func TestUniqueStorageLocationRepeatedCollisionsAtByteLimit(t *testing.T) {
 	store := storage.NewMemoryStorage()
 	name := strings.Repeat("a", utility.StorageKeyMaxBytes)
 	for i := 0; i < 4; i++ {
-		key := uniqueStorageLocation(t.Context(), store, "dest", "s1", name)
+		key, err := uniqueStorageLocation(t.Context(), store, "dest", "s1", name)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(key) > utility.StorageKeyMaxBytes || store.ObjExist(t.Context(), "dest", key) {
 			t.Fatalf("attempt %d: invalid or occupied key %q", i, key)
 		}
@@ -244,7 +413,7 @@ func TestMoveFilesProbeCountIsIndependentOfCollisionCount(t *testing.T) {
 	}
 	store, location := moveUniqueTest(t, taken...)
 	if store.objExistCalls > 2 {
-		t.Errorf("ObjExist calls = %d with %d collisions, want at most 2", store.objExistCalls, len(taken))
+		t.Errorf("ObjectExists calls = %d with %d collisions, want at most 2", store.objExistCalls, len(taken))
 	}
 	for _, key := range taken {
 		if location == key {

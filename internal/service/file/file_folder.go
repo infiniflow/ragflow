@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -29,7 +30,9 @@ import (
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GetRootFolder gets or creates root folder for the active tenant.
@@ -436,14 +439,6 @@ func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *e
 	return s.createFolderRecursive(ctx, newFolder, names, count+1, tenantID)
 }
 
-// getUniqueFilename returns a non-colliding file name within the folder,
-// appending (1), (2), ... when the requested name is already taken.
-func (s *FileService) getUniqueFilename(ctx context.Context, name, parentID, tenantID string) (string, error) {
-	return common.UniqueFileName(name, common.NameLimit255, func(candidate string) (bool, error) {
-		return s.fileDAO.NameExists(ctx, dao.DB, candidate, parentID, tenantID, "")
-	})
-}
-
 // CreateFolder creates a new folder or virtual file
 func (s *FileService) CreateFolder(ctx context.Context, name, parentID, fileType string) (map[string]interface{}, error) {
 	userID := permission.UserIDFromContext(ctx)
@@ -670,7 +665,7 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		return errors.New("Source files not found!")
 	}
 	file := filesByID[srcFileIDs[0]]
-	if err := s.renameLinkedDocuments(ctx, file.ID, newName); err != nil {
+	if err := s.renameLinkedDocuments(ctx, dao.DB, file.ID, newName); err != nil {
 		return fmt.Errorf("Database error (Document rename)!: %w", err)
 	}
 	return nil
@@ -713,8 +708,8 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
 // document name is synced; no other denormalized field is updated on rename.
-func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
-	return s.withLockedFileLinks(ctx, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
+func (s *FileService) renameLinkedDocuments(ctx context.Context, db *gorm.DB, fileID, newName string) error {
+	return s.withLockedFileLinks(ctx, db, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
 		if err := s.fileDAO.UpdateByID(ctx, tx, file.ID, map[string]interface{}{"name": newName}); err != nil {
 			return err
 		}
@@ -731,19 +726,54 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName
 	})
 }
 
-// Keep a free display name when it fits. Put generated keys under the file ID
-// so concurrent moves can truncate identical stems without sharing an object.
-func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, fileID, name string) string {
-	const limit = utility.StorageKeyMaxBytes
-	if len(name) <= limit && !store.ObjExist(ctx, bucket, name) {
-		return name
-	}
+// Moves and uploads share a bucket. Serialize their key selection through
+// publication so two workers cannot both claim the same absent object.
+func withLockedFolder(ctx context.Context, folderID, tenantID string, write func(context.Context, *gorm.DB) error) error {
+	// Request cancellation must not release the lock under an in-flight copy.
+	// Queries still use the request context until the final storage write.
+	commitCtx := context.WithoutCancel(ctx)
+	return dao.DB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
+		tx = tx.WithContext(ctx)
+		folder := tx.Model(&entity.File{}).Where("id = ? AND tenant_id = ? AND type = ?", folderID, tenantID, FileTypeFolder)
+		if tx.Dialector.Name() == "sqlite" {
+			// SQLite ignores FOR UPDATE. Take the writer lock before reading
+			// so another writer can wait instead of upgrading a stale snapshot.
+			result := folder.UpdateColumn("id", gorm.Expr("id"))
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		} else if err := folder.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Take(&entity.File{}).Error; err != nil {
+			return err
+		}
+		// Bound the detached write to the API server's write timeout.
+		writeCtx, cancel := context.WithTimeout(commitCtx, 3*time.Minute)
+		defer cancel()
+		return write(writeCtx, tx)
+	})
+}
 
-	prefix := fileID + "/"
+// Moves preserve a free name that fits, then use a flat ID prefix. A bare
+// file ID may itself be a regular file on desktop. Uploads use numbered names.
+func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, fileID, name string) (string, error) {
+	const limit = utility.StorageKeyMaxBytes
+	prefix := ""
+	if fileID != "" {
+		if len(name) <= limit {
+			exists, err := store.ObjectExists(ctx, bucket, name)
+			if err != nil || !exists {
+				return name, err
+			}
+		}
+		prefix = fileID + "-"
+	}
 	for attempt := 0; ; attempt++ {
 		key := prefix + utility.StorageObjectName(name, attempt, limit-len(prefix))
-		if !store.ObjExist(ctx, bucket, key) {
-			return key
+		exists, err := store.ObjectExists(ctx, bucket, key)
+		if err != nil || !exists {
+			return key, err
 		}
 	}
 }
@@ -795,45 +825,71 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		return s.fileDAO.Delete(ctx, dao.DB, sourceFile.ID)
 	}
 
-	// Handle non-folder file move
-	needStorageMove := destFolder.ID != sourceFile.ParentID
-	updates := map[string]interface{}{}
-
-	if needStorageMove {
-		// Get storage
-		storageImpl := storage.GetStorageFactory().GetStorage()
-		if storageImpl == nil {
-			return fmt.Errorf("storage not initialized")
+	if destFolder.ID == sourceFile.ParentID {
+		if overrideName != "" {
+			if err := s.renameLinkedDocuments(ctx, dao.DB, sourceFile.ID, overrideName); err != nil {
+				return fmt.Errorf("database error (Document rename): %w", err)
+			}
 		}
+		return nil
+	}
+	return s.moveFile(ctx, sourceFile, destFolder.ID, effectiveName, overrideName != "")
+}
 
-		// Calculate new location
-		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, sourceFile.ID, effectiveName)
-
-		// Perform storage move (copy + delete)
-		if sourceFile.Location == nil || *sourceFile.Location == "" {
-			return fmt.Errorf("file location is empty")
-		}
-
-		if !storageImpl.Move(ctx, sourceFile.ParentID, *sourceFile.Location, destFolder.ID, newLocation) {
-			return fmt.Errorf("move file failed at storage layer")
-		}
-
-		updates["parent_id"] = destFolder.ID
-		updates["location"] = newLocation
+func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, name string, rename bool) error {
+	if file.Location == nil || *file.Location == "" {
+		return errors.New("file location is empty")
+	}
+	store := storage.GetStorageFactory().GetStorage()
+	if store == nil {
+		return errors.New("storage not initialized")
 	}
 
-	if len(updates) > 0 {
-		if err := s.fileDAO.UpdateByID(ctx, dao.DB, sourceFile.ID, updates); err != nil {
-			return fmt.Errorf("database error (File update): %w", err)
+	err := withLockedFolder(ctx, destID, file.TenantID, func(writeCtx context.Context, tx *gorm.DB) error {
+		key, err := uniqueStorageLocation(ctx, store, destID, file.ID, name)
+		if err != nil {
+			return fmt.Errorf("check move destination: %w", err)
 		}
+
+		// Lock the source before taking a read snapshot for name and link
+		// checks. A competing move may have committed since preflight.
+		result := tx.Model(&entity.File{}).
+			Where("id = ? AND tenant_id = ? AND parent_id = ? AND location = ? AND name = ?", file.ID, file.TenantID, file.ParentID, *file.Location, file.Name).
+			Updates(map[string]any{"parent_id": destID, "location": key})
+		if result.Error != nil {
+			return fmt.Errorf("database error (File update): %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return errors.New("file changed during move; retry")
+		}
+		taken, err := s.fileDAO.NameExists(ctx, tx, name, destID, file.TenantID, file.ID)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return errors.New("duplicated file name in the same folder")
+		}
+		if rename {
+			if err := s.renameLinkedDocuments(ctx, tx, file.ID, name); err != nil {
+				return fmt.Errorf("database error (Document rename): %w", err)
+			}
+		}
+		if !store.Copy(writeCtx, file.ParentID, *file.Location, destID, key) {
+			return errors.New("move file failed at storage layer")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
-	// Update names of all linked documents if renamed
-	if overrideName != "" {
-		if err := s.renameLinkedDocuments(ctx, sourceFile.ID, overrideName); err != nil {
-			return fmt.Errorf("database error (Document rename): %w", err)
-		}
+	// Only a committed move owns source cleanup. Never undo a published
+	// destination if deletion fails or the request was cancelled.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := store.Remove(cleanupCtx, file.ParentID, *file.Location); err != nil {
+		common.Warn("Failed to remove source after file move", zap.String("file_id", file.ID),
+			zap.String("bucket", file.ParentID), zap.String("key", *file.Location), zap.Error(err))
 	}
-
 	return nil
 }

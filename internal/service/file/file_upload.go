@@ -30,6 +30,8 @@ import (
 	"ragflow/internal/utility"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 const defaultDeploymentUploadMaxBytes int64 = common.DefaultMaxMultipartRequestBodyBytes
@@ -131,19 +133,9 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 		}
 
 		baseName := fileObjNames[len(fileObjNames)-1]
-		uniqueName, err := s.getUniqueFilename(ctx, baseName, lastFolder.ID, tenantID)
-		if err != nil {
+		if err := common.ValidateNameRunes(baseName, common.NameLimit255); err != nil {
 			return nil, fmt.Errorf("failed to get unique filename: %w", err)
 		}
-
-		var location string
-		for attempt := 0; ; attempt++ {
-			location = utility.StorageObjectName(uniqueName, attempt, utility.StorageKeyMaxBytes)
-			if !storageImpl.ObjExist(ctx, lastFolder.ID, location) {
-				break
-			}
-		}
-
 		var src multipart.File
 		src, err = fileHeader.Open()
 		if err != nil {
@@ -157,26 +149,39 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 			return nil, fmt.Errorf("failed to read file data: %w", err)
 		}
 
-		if err = storageImpl.Put(ctx, lastFolder.ID, location, data); err != nil {
-			return nil, fmt.Errorf("failed to store file: %w", err)
-		}
-
 		fileRecord := &entity.File{
 			ID:         common.GenerateToken(),
 			ParentID:   lastFolder.ID,
 			UserID:     userID,
 			TenantID:   tenantID,
 			CreatedBy:  userID,
-			Name:       uniqueName,
-			Location:   &location,
 			Size:       int64(len(data)),
 			Type:       string(fileType),
 			SourceType: "",
 		}
 
-		if err = s.fileDAO.Insert(ctx, dao.DB, fileRecord); err != nil {
-			_ = storageImpl.Remove(ctx, lastFolder.ID, location)
-			return nil, fmt.Errorf("failed to insert file record: %w", err)
+		err = withLockedFolder(ctx, lastFolder.ID, tenantID, func(writeCtx context.Context, tx *gorm.DB) error {
+			name, err := common.UniqueFileName(baseName, common.NameLimit255, func(candidate string) (bool, error) {
+				return s.fileDAO.NameExists(ctx, tx, candidate, lastFolder.ID, tenantID, "")
+			})
+			if err != nil {
+				return fmt.Errorf("failed to get unique filename: %w", err)
+			}
+			location, err := uniqueStorageLocation(ctx, storageImpl, lastFolder.ID, "", name)
+			if err != nil {
+				return fmt.Errorf("check upload destination: %w", err)
+			}
+			fileRecord.Name, fileRecord.Location = name, &location
+			if err := s.fileDAO.Insert(ctx, tx, fileRecord); err != nil {
+				return fmt.Errorf("failed to insert file record: %w", err)
+			}
+			if err := storageImpl.Put(writeCtx, lastFolder.ID, location, data); err != nil {
+				return fmt.Errorf("failed to store file: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 
 		result = append(result, s.toFileResponse(fileRecord))

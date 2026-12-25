@@ -223,8 +223,12 @@ func TestFileService_MoveFilesRejectsCaseVariantDuplicateWithoutRename(t *testin
 // setupFolderTestDB initializes an in-memory SQLite database for file folder tests.
 func setupFolderTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	return setupFolderTestDBWithDSN(t, ":memory:")
+}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+func setupFolderTestDBWithDSN(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
@@ -246,6 +250,9 @@ func setupFolderTestDB(t *testing.T) *gorm.DB {
 	dao.DB = db
 	t.Cleanup(func() {
 		dao.DB = orig
+		if sqlDB, err := db.DB(); err == nil {
+			sqlDB.Close()
+		}
 	})
 	return db
 }
@@ -609,7 +616,7 @@ func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 
 	svc := testFileService()
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
-	if err := svc.renameLinkedDocuments(ctx, "file-1", "new.pdf"); err == nil {
+	if err := svc.renameLinkedDocuments(ctx, db, "file-1", "new.pdf"); err == nil {
 		t.Fatal("renameLinkedDocuments returned nil error on update failure")
 	}
 

@@ -82,7 +82,7 @@ func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) e
 		return fmt.Errorf("storage is not configured for file %s", file.ID)
 	}
 	var links []*entity.File2Document
-	if err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(_ *gorm.DB, _ *entity.File, currentLinks []*entity.File2Document) error {
+	if err := s.withLockedFileLinks(ctx, dao.DB, file.ID, permission.OperationDeleteContent, func(_ *gorm.DB, _ *entity.File, currentLinks []*entity.File2Document) error {
 		links = currentLinks
 		for _, link := range links {
 			if link.DocumentID != nil && s.documentService == nil {
@@ -102,7 +102,7 @@ func (s *FileService) deleteSingleFile(ctx context.Context, file *entity.File) e
 			return err
 		}
 	}
-	err := s.withLockedFileLinks(ctx, file.ID, permission.OperationDeleteContent, func(tx *gorm.DB, current *entity.File, remaining []*entity.File2Document) error {
+	err := s.withLockedFileLinks(ctx, dao.DB, file.ID, permission.OperationDeleteContent, func(tx *gorm.DB, current *entity.File, remaining []*entity.File2Document) error {
 		if len(remaining) > 0 {
 			return errors.New("file links changed during deletion; retry")
 		}

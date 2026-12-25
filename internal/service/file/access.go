@@ -143,9 +143,9 @@ func (s *FileService) checkFileTreeAccess(ctx context.Context, file *entity.File
 	return permission.CheckResources(ctx, permission.NewDatabaseChecker(dao.DB), refs, documentOperation)
 }
 
-func (s *FileService) withLockedFileLinks(ctx context.Context, fileID string, operation permission.Operation, mutate func(*gorm.DB, *entity.File, []*entity.File2Document) error) error {
+func (s *FileService) withLockedFileLinks(ctx context.Context, db *gorm.DB, fileID string, operation permission.Operation, mutate func(*gorm.DB, *entity.File, []*entity.File2Document) error) error {
 	ctx = permission.WithoutRequestCache(ctx)
-	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var file entity.File
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ?", fileID).Take(&file).Error; err != nil {
