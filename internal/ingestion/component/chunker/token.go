@@ -460,8 +460,8 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					continue
 				}
 				src := items[i]
-				// Delimiters in code are literal. The token budget still applies
-				// when mergeUnitsWithSources expands oversized text.
+				// Primary delimiters in code are literal. Only non-custom mode
+				// enforces the token cap via mergeUnitsWithSources.
 				pattern := delimPattern
 				if src.Layout == "code" {
 					pattern = nil

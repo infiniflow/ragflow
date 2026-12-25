@@ -592,9 +592,11 @@ func TestTokenChunkerMarkdownCodeBlock(t *testing.T) {
 		}))
 	}
 
-	t.Run("custom delimiter only splits prose", func(t *testing.T) {
-		got := run(t, "leftSEPright\n\n", "\ntail", "`SEP`", 1)
-		if want := []string{"left", "right", code, "tail"}; !reflect.DeepEqual(got, want) {
+	const size = 4
+	t.Run("custom delimiters preserve oversized records", func(t *testing.T) {
+		const prose = "This prose record exceeds four tokens"
+		got := run(t, prose+"SEPright\n\n", "\ntail", "`SEP`", size)
+		if want := []string{prose, "right", code, "tail"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})
@@ -604,8 +606,7 @@ func TestTokenChunkerMarkdownCodeBlock(t *testing.T) {
 			t.Fatalf("got %q, want introduction followed by intact code", got)
 		}
 	})
-	t.Run("oversized code respects token cap", func(t *testing.T) {
-		const size = 4
+	t.Run("bare delimiter enforces token cap on oversized code", func(t *testing.T) {
 		got := run(t, "", "", "\n", size)
 		if strings.Join(got, "") != code {
 			t.Fatalf("got %q, want lossless split of %q", got, code)
