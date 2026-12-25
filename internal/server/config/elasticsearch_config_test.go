@@ -35,6 +35,7 @@ func TestParseElasticsearchConfigVerifyCerts(t *testing.T) {
 		{setting: "verify_certs: 'true'", want: true},
 		// viper reads the YAML 1.1 boolean "yes" as a string.
 		{setting: "verify_certs: yes", wantErr: true},
+		{setting: "verify_certs: 2", wantErr: true},
 	} {
 		t.Run(tc.setting, func(t *testing.T) {
 			v := viper.New()
@@ -57,5 +58,24 @@ func TestParseElasticsearchConfigVerifyCerts(t *testing.T) {
 				t.Errorf("exported verify_certs = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestElasticsearchVerifyCertsFromEnvironment(t *testing.T) {
+	t.Setenv("RAGFLOW_ES_VERIFY_CERTS", "true")
+	v := viper.New()
+	v.SetConfigType("yaml")
+	v.SetEnvPrefix("RAGFLOW")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	if err := v.ReadConfig(strings.NewReader("es:\n  hosts: https://es:9200\n  verify_certs: false\n")); err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{}
+	if err := c.ParseDocEngineConfig(v); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.GetElasticsearchConfig().ExportConfigs()["verify_certs"]; got != true {
+		t.Errorf("exported verify_certs = %v, want true from the environment", got)
 	}
 }

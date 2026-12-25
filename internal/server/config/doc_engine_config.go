@@ -18,9 +18,9 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
-	"github.com/spf13/cast"
 	"github.com/spf13/viper"
 )
 
@@ -384,7 +384,7 @@ func (c *Config) parseElasticsearchConfig(v *viper.Viper) error {
 
 	if sub.IsSet("verify_certs") {
 		// GetBool would read a typo as false and leave the check off.
-		verify, err := cast.ToBoolE(sub.Get("verify_certs"))
+		verify, err := strconv.ParseBool(sub.GetString("verify_certs"))
 		if err != nil {
 			return fmt.Errorf("es.verify_certs: %w", err)
 		}
