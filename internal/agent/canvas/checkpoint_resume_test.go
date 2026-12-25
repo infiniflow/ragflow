@@ -91,12 +91,11 @@ func TestUserFillUpResumeKeepsOmittedOptionalFieldEmpty(t *testing.T) {
 		name                    string
 		data                    any
 		wantDecision, wantValue any
-		wantValuePresent        bool
 	}{
-		{"omitted", map[string]any{"decision": "approve"}, "approve", nil, false},
-		{"supplied", map[string]any{"decision": "approve", "value": "notes"}, "approve", "notes", true},
-		{"explicit null", map[string]any{"decision": "approve", "value": nil}, "approve", nil, true},
-		{"legacy scalar", "notes", nil, "notes", true},
+		{"omitted", map[string]any{"decision": "approve"}, "approve", nil},
+		{"supplied", map[string]any{"decision": "approve", "value": "notes"}, "approve", "notes"},
+		{"explicit null", map[string]any{"decision": "approve", "value": nil}, "approve", nil},
+		{"legacy scalar", "notes", nil, "notes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &Canvas{Components: map[string]CanvasComponent{
@@ -112,21 +111,35 @@ func TestUserFillUpResumeKeepsOmittedOptionalFieldEmpty(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			newContext := func() context.Context { return WithState(t.Context(), NewCanvasState("run", "session")) }
-			const checkpoint = "optional-form"
-			_, err = compiled.Workflow.Invoke(newContext(), map[string]any{}, compose.WithCheckPointID(checkpoint))
-			id := FirstInterruptID(ExtractInterruptContexts(err))
-			if id == "" {
-				t.Fatalf("first run: expected form interrupt, got %v", err)
+			state := NewCanvasState("run", "session")
+			ctx := WithState(t.Context(), state)
+			submit := func(checkpoint string, data any) map[string]any {
+				t.Helper()
+				_, err := compiled.Workflow.Invoke(ctx, map[string]any{}, compose.WithCheckPointID(checkpoint))
+				id := FirstInterruptID(ExtractInterruptContexts(err))
+				if id == "" {
+					t.Fatalf("expected form interrupt, got %v", err)
+				}
+				out, err := compiled.Workflow.Invoke(compose.ResumeWithData(ctx, id, data), map[string]any{}, compose.WithCheckPointID(checkpoint))
+				if err != nil {
+					t.Fatal(err)
+				}
+				form, _ := out["form"].(map[string]any)
+				return form
 			}
-			out, err := compiled.Workflow.Invoke(compose.ResumeWithData(newContext(), id, tc.data), map[string]any{}, compose.WithCheckPointID(checkpoint))
-			if err != nil {
-				t.Fatal(err)
+			submit("first", map[string]any{"decision": "previous decision", "value": "previous notes"})
+			if got, err := state.GetVar("form@value"); err != nil || got != "previous notes" {
+				t.Fatalf("first submission not stored: value=%v, err=%v", got, err)
 			}
-			form, _ := out["form"].(map[string]any)
+			form := submit("second", tc.data)
+			for key, want := range map[string]any{"decision": tc.wantDecision, "value": tc.wantValue} {
+				if got, err := state.GetVar("form@" + key); err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("stored form@%s = %v, err=%v; want %v", key, got, err, want)
+				}
+			}
 			value, present := form["value"]
-			if form["decision"] != tc.wantDecision || !reflect.DeepEqual(value, tc.wantValue) || present != tc.wantValuePresent {
-				t.Fatalf("resumed fields: decision=%v value=%v present=%v; want %v, %v, %v", form["decision"], value, present, tc.wantDecision, tc.wantValue, tc.wantValuePresent)
+			if form["decision"] != tc.wantDecision || !reflect.DeepEqual(value, tc.wantValue) || !present {
+				t.Fatalf("resumed fields: decision=%v value=%v present=%v; want %v, %v, true", form["decision"], value, present, tc.wantDecision, tc.wantValue)
 			}
 			if !reflect.DeepEqual(form["user_input"], tc.data) {
 				t.Fatalf("raw input = %#v, want %#v", form["user_input"], tc.data)

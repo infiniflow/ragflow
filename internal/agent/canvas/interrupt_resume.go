@@ -143,29 +143,18 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 	}
 
 	fields, _ := inputSpec["inputs"].(map[string]any)
-	if len(fields) == 1 {
-		for name := range fields {
-			if values, ok := data.(map[string]any); ok {
-				if value, exists := values[name]; exists {
-					out[name] = value
-					return out
-				}
-			}
+	values, named := data.(map[string]any)
+	for name := range fields {
+		if value, supplied := values[name]; supplied {
+			out[name] = value
+		} else if len(fields) == 1 || (!named && name == "value") {
+			// Keep the existing single-field and scalar reply conventions.
 			out[name] = data
+		} else if _, rawAlias := out[name]; !rawAlias {
+			// The canvas persists returned keys individually. Write nil so an
+			// omitted field cannot retain its answer from the previous turn.
+			out[name] = nil
 		}
-		return out
-	}
-
-	if values, ok := data.(map[string]any); ok {
-		for name := range fields {
-			if v, exists := values[name]; exists {
-				out[name] = v
-			}
-		}
-	} else if _, hasValue := fields["value"]; hasValue {
-		// A scalar reply can fill the conventional value field; a named form
-		// submission must only populate fields that were actually supplied.
-		out["value"] = data
 	}
 	return out
 }
