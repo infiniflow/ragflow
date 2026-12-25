@@ -315,7 +315,7 @@ func (c *CLI) ExecuteAdminCommand(commandCount int, cmd *Command) (ResponseIf, e
 	case "admin_show_log_level":
 		return c.AdminShowLogLevelCommand(commandCount, cmd)
 	case "admin_show_hardware":
-		return c.CommonShowHardwareCommand(commandCount, cmd)
+		return c.CommonShowHardware(commandCount, cmd)
 	case "admin_show_deploy":
 		return c.CommonShowDeployCommand(commandCount, cmd)
 	case "admin_list_api_clients":
@@ -568,7 +568,7 @@ func (c *CLI) ExecuteUserCommand(commandCount int, cmd *Command) (ResponseIf, er
 	case "api_show_log_level":
 		return c.APIShowLogLevelCommand(commandCount, cmd)
 	case "api_show_hardware":
-		return c.CommonShowHardwareCommand(commandCount, cmd)
+		return c.CommonShowHardware(commandCount, cmd)
 	case "api_show_cores":
 		return c.APIShowCoresCommand(commandCount, cmd)
 	case "api_show_memory":
@@ -698,7 +698,7 @@ func (c *CLI) ExecuteIngestorCommand(commandCount int, cmd *Command) (ResponseIf
 	case "ingestor_show_log_level":
 		return c.IngestorShowLogLevelCommand(commandCount, cmd)
 	case "ingestor_show_hardware":
-		return c.CommonShowHardwareCommand(commandCount, cmd)
+		return c.CommonShowHardware(commandCount, cmd)
 
 	case "ingestor_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
@@ -773,7 +773,7 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 	case "syncer_show_log_level":
 		return c.SyncerShowLogLevelCommand(commandCount, cmd)
 	case "syncer_show_hardware":
-		return c.CommonShowHardwareCommand(commandCount, cmd)
+		return c.CommonShowHardware(commandCount, cmd)
 
 	case "syncer_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
@@ -837,11 +837,17 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.CommonListSyncerClients(commandCount, cmd)
 	case "deepdoc_list_deepdoc_servers":
 		return c.CommonListDeepDocClients(commandCount, cmd)
+	case "deepdoc_list_models":
+		return c.DeepDocListModels(commandCount, cmd)
+	case "deepdoc_list_model_instances":
+		return c.DeepDocListModelInstances(commandCount, cmd)
+	case "deepdoc_list_workers":
+		return c.DeepDocListWorkers(commandCount, cmd)
 
 	case "deepdoc_show_log_level":
 		return c.DeepDocShowLogLevelCommand(commandCount, cmd)
 	case "deepdoc_show_hardware":
-		return c.CommonShowHardwareCommand(commandCount, cmd)
+		return c.CommonShowHardware(commandCount, cmd)
 
 	case "deepdoc_use_api_server":
 		return c.CommonUseAPIServerCommand(commandCount, cmd)
@@ -873,6 +879,23 @@ func (c *CLI) ExecuteDeepDocCommand(commandCount int, cmd *Command) (ResponseIf,
 		return c.CommonAddDeepDocClient(commandCount, cmd)
 	case "deepdoc_delete_deepdoc_client":
 		return c.CommonDeleteDeepDocClient(commandCount, cmd)
+	case "deepdoc_load_model":
+		return c.DeepDocLoadModel(commandCount, cmd)
+	case "deepdoc_unload_model":
+		return c.DeepDocUnloadModel(commandCount, cmd)
+	case "deepdoc_list_devices":
+		return c.DeepDocListDevices(commandCount, cmd)
+	case "deepdoc_start_service":
+		return c.DeepDocStartService(commandCount, cmd)
+	case "deepdoc_stop_service":
+		return c.DeepDocStopService(commandCount, cmd)
+	case "deepdoc_show_service":
+		return c.DeepDocShowService(commandCount, cmd)
+	case "deepdoc_add_worker":
+		return c.DeepDocAddWorker(commandCount, cmd)
+	case "deepdoc_delete_worker":
+		return c.DeepDocDeleteWorker(commandCount, cmd)
+
 	default:
 		return nil, fmt.Errorf("command '%s' would be executed with API", cmd.Type)
 	}

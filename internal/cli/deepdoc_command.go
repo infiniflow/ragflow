@@ -72,3 +72,267 @@ func (c *CLI) DeepDocShowLogLevelCommand(commandCount int, cmd *Command) (Respon
 
 	return HandleCommonDataResponse(resp, fmt.Sprintf("get log level config"))
 }
+
+func (c *CLI) DeepDocListModels(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/models", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list models: %w", err)
+	}
+
+	return HandleCommonResponse(resp, fmt.Sprintf("list models"))
+}
+
+func (c *CLI) DeepDocListModelInstances(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/model-instances", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list model instances: %w", err)
+	}
+
+	return HandleCommonResponse(resp, fmt.Sprintf("list model instances"))
+}
+
+func (c *CLI) DeepDocLoadModel(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	modelType, ok := cmd.Params["model_type"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model type")
+	}
+
+	modelName, ok := cmd.Params["model_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model name")
+	}
+
+	payload := map[string]interface{}{
+		"model_type": modelType,
+		"model_name": modelName,
+	}
+
+	target := map[string]interface{}{}
+	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	if ok {
+		target = map[string]interface{}{
+			"device_type": "gpu",
+			"device_id":   gpuNumber,
+		}
+	} else {
+		target = map[string]interface{}{
+			"device_type": "cpu",
+			"device_id":   0,
+		}
+	}
+
+	payload["targets"] = []interface{}{target}
+	resp, err := deepDocServerClient.Request(commandCount, "POST", "/deepdoc/model-instances", "web", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load model: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("load model"))
+}
+
+func (c *CLI) DeepDocUnloadModel(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	modelInstance, ok := cmd.Params["model_instance"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model instance")
+	}
+
+	resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/model-instances/"+modelInstance, "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unload model: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("unload model"))
+}
+
+func (c *CLI) DeepDocListDevices(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/devices", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list devices: %w", err)
+	}
+
+	return HandleCommonResponse(resp, fmt.Sprintf("list devices"))
+}
+
+func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	modelType, ok := cmd.Params["model_type"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model type")
+	}
+
+	modelName, ok := cmd.Params["model_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model name")
+	}
+
+	payload := map[string]interface{}{
+		"model_type": modelType,
+		"model_name": modelName,
+	}
+
+	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	if ok {
+		payload["device_type"] = "gpu"
+		payload["device_id"] = gpuNumber
+	} else {
+		payload["device_type"] = "cpu"
+		payload["device_id"] = 0
+	}
+
+	resp, err := deepDocServerClient.Request(commandCount, "POST", "/deepdoc/workers", "web", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to add worker: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("add worker"))
+}
+
+func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, error) {
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	workerId, ok := cmd.Params["worker_id"].(string)
+	if ok {
+		resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers/"+workerId, "web", nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to delete worker: %w", err)
+		}
+		return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+	}
+	modelType, ok := cmd.Params["model_type"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model type")
+	}
+
+	modelName, ok := cmd.Params["model_name"].(string)
+	if !ok {
+		return nil, fmt.Errorf("no model name")
+	}
+
+	payload := map[string]interface{}{
+		"model_type": modelType,
+		"model_name": modelName,
+	}
+
+	gpuNumber, ok := cmd.Params["gpu_number"].(int)
+	if ok {
+		payload["device_type"] = "gpu"
+		payload["device_id"] = gpuNumber
+	} else {
+		payload["device_type"] = "cpu"
+		payload["device_id"] = 0
+	}
+
+	resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers", "web", nil, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to delete worker: %w", err)
+	}
+	return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+}
+
+func (c *CLI) DeepDocListWorkers(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/workers", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list workers: %w", err)
+	}
+
+	return HandleCommonResponse(resp, fmt.Sprintf("list workers"))
+}
+
+func (c *CLI) DeepDocStartService(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEEPDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "POST", "/deepdoc/service", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start service: %w", err)
+	}
+
+	return HandleSimpleResponse(resp, fmt.Sprintf("start service"))
+}
+
+func (c *CLI) DeepDocStopService(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEEPDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/service", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stop service: %w", err)
+	}
+
+	return HandleSimpleResponse(resp, fmt.Sprintf("stop service"))
+}
+
+func (c *CLI) DeepDocShowService(commandCount int, cmd *Command) (ResponseIf, error) {
+
+	if c.Config.CLIMode != DeepDocMode {
+		return nil, fmt.Errorf("this command is only allowed in DEEPDOC mode")
+	}
+
+	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
+
+	resp, err := deepDocServerClient.Request(commandCount, "GET", "/deepdoc/service", "web", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to show service: %w", err)
+	}
+
+	return HandleCommonDataResponse(resp, fmt.Sprintf("show service"))
+}
