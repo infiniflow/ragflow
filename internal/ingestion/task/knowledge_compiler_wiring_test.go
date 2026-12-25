@@ -18,13 +18,20 @@ package task
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/tokenizer"
 )
 
 // TestKnowledgeCompilerRegisteredByWiring locks the composition-root contract:
@@ -161,5 +168,50 @@ func TestChatConfigForRequestCarriesJSONMode(t *testing.T) {
 
 	if cfg := chatConfigForRequest(kc.ChatRequest{}); cfg != nil {
 		t.Fatalf("config = %+v, want nil so the driver defaults apply", cfg)
+	}
+}
+
+// TestKnowledgeCompilerProductionDepsWiresTokenizer guards the production Deps
+// wiring: PackBatches sizes extraction batches by Deps.Tokenizer, and a nil
+// Tokenizer falls back to bytes/4. CJK text is 3 UTF-8 bytes per character but
+// counts well over one cl100k token per character, so bytes/4 undercounts it
+// and overflows the half-context batch budget. Resolve through the real
+// production resolver and assert the injected Tokenizer returns cl100k counts.
+func TestKnowledgeCompilerProductionDepsWiresTokenizer(t *testing.T) {
+	if err := tokenizer.InitCL100KEncoder(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	prevDB, prevDeps := dao.DB, kcWiringDeps
+	dao.DB = db
+	InitKnowledgeCompilerDeps(db, nil)
+	t.Cleanup(func() {
+		dao.DB = prevDB
+		kcWiringDeps = prevDeps
+	})
+
+	// A non-empty llmID skips the default-model lookup. The model metadata
+	// lookup fails against the empty in-memory DB, which the resolver tolerates
+	// by keeping the default context length, so resolution still succeeds.
+	deps, err := newKnowledgeCompilerDepsResolver()(t.Context(), "tenant", "model-ref", "embedding-ref")
+	if err != nil {
+		t.Fatalf("resolve production deps: %v", err)
+	}
+	if deps.Tokenizer == nil {
+		t.Fatal("production Deps.Tokenizer is nil; PackBatches would fall back to bytes/4")
+	}
+	text := strings.Repeat("知识图谱抽取预算", 64)
+	fallback := (len(text) + 3) / 4
+	if got := deps.Tokenizer.NumTokens(text); got <= fallback {
+		t.Fatalf("Deps.Tokenizer.NumTokens(%d bytes of CJK) = %d, want above the bytes/4 fallback %d", len(text), got, fallback)
 	}
 }
