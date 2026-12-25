@@ -168,6 +168,7 @@ func TestAggregateProgressByPipelineLogIDUsesSingleDerivedJoin(t *testing.T) {
 		{"Parser", 1},
 		{"Chunker", 0},
 		{"Chunker", 2},
+		{"", 1},
 	} {
 		if err := db.Exec(`INSERT INTO ingestion_task_log
 			(task_id, pipeline_log_id, event_type, checkpoint, component, phase, message)
@@ -195,12 +196,8 @@ func TestAggregateProgressByPipelineLogIDUsesSingleDerivedJoin(t *testing.T) {
 		t.Fatalf("expected derived-table INNER JOIN with MAX(id), got: %s", rec.queries[0])
 	}
 
-	plan := explainQueryPlan(t, db, `SELECT ingestion_task_log.phase
-		FROM ingestion_task_log
-		INNER JOIN (
-			SELECT MAX(id) AS id FROM ingestion_task_log WHERE pipeline_log_id = ? AND event_type = ? AND component <> '' GROUP BY component
-		) AS latest ON ingestion_task_log.id = latest.id`, "run-1", EventTypeLifecycle)
+	plan := explainQueryPlan(t, db, rec.queries[0])
 	if !strings.Contains(plan, "idx_ingestion_task_log_pipeline_id") {
-		t.Fatalf("expected query plan to use idx_ingestion_task_log_pipeline_id, got: %s", plan)
+		t.Fatalf("expected query plan for %s to use idx_ingestion_task_log_pipeline_id, got: %s", rec.queries[0], plan)
 	}
 }
