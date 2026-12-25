@@ -145,6 +145,9 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 	q := req.URL.Query()
 	q.Set("scroll", allRowsScrollKeepAlive)
 	q.Set("allow_partial_search_results", "false")
+	// Skip missing indices in multi-index walks so one uncreated tenant index
+	// does not turn a 404 into an empty walk for healthy siblings.
+	q.Set("ignore_unavailable", "true")
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)

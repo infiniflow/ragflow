@@ -41,6 +41,9 @@ func TestWalkScrollsMultiplePagesAndClearsCursor(t *testing.T) {
 			if got := r.URL.Query().Get("allow_partial_search_results"); got != "false" {
 				t.Errorf("allow_partial_search_results = %q, want false", got)
 			}
+			if got := r.URL.Query().Get("ignore_unavailable"); got != "true" {
+				t.Errorf("ignore_unavailable = %q, want true", got)
+			}
 			raw, _ := io.ReadAll(r.Body)
 			if err := json.Unmarshal(raw, &openBody); err != nil {
 				t.Errorf("decode open body: %v", err)
