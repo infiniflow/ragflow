@@ -248,3 +248,51 @@ func TestUpdateChunksByQueryRejectsIncompleteResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestInsertMetadataRejectsIncompleteOrNon2xxBulkResponses(t *testing.T) {
+	cases := []struct {
+		name         string
+		docs         []map[string]interface{}
+		bulkBody     string
+		wantContains []string
+	}{
+		{
+			name:         "missing errors key",
+			docs:         oneMetadata(),
+			bulkBody:     `{"took":1,"items":[{"index":{"_id":"doc-1","status":201}}]}`,
+			wantContains: []string{"missing boolean errors field", "ragflow_doc_meta_t1"},
+		},
+		{
+			name: "short items array",
+			docs: []map[string]interface{}{
+				{"id": "doc-1", "kb_id": "kb-1", "meta_fields": map[string]interface{}{"author": "a"}},
+				{"id": "doc-2", "kb_id": "kb-1", "meta_fields": map[string]interface{}{"author": "b"}},
+			},
+			bulkBody:     `{"took":1,"errors":false,"items":[{"index":{"_id":"doc-1","status":201}}]}`,
+			wantContains: []string{"expected 2 items, got 1", "ragflow_doc_meta_t1"},
+		},
+		{
+			name:         "per-item 429 with no error object",
+			docs:         oneMetadata(),
+			bulkBody:     `{"took":1,"errors":false,"items":[{"index":{"_id":"doc-1","status":429}}]}`,
+			wantContains: []string{"1 item errors", "ragflow_doc_meta_t1", "doc-1: status=429"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(*http.Request) (*http.Response, error) {
+				return searchErrorResponse(http.StatusOK, tc.bulkBody), nil
+			})
+			_, err := engine.InsertMetadata(t.Context(), tc.docs, "t1")
+			if err == nil {
+				t.Fatalf("InsertMetadata returned nil for %s", tc.bulkBody)
+			}
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("error %q does not mention %q", err.Error(), sub)
+				}
+			}
+		})
+	}
+}

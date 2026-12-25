@@ -161,50 +161,12 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 		return nil, fmt.Errorf("failed to parse bulk response: %w", err)
 	}
 
-	// Check for errors in bulk response. ES reports a 200 at the top level
-	// even when individual bulk items fail, so inspect the items and surface
-	// the reasons instead of returning success while metadata was silently
-	// dropped.
-	if hasErrs, ok := bulkResponse["errors"].(bool); ok && hasErrs {
-		var failures []string
-		failed := 0
-		if items, ok := bulkResponse["items"].([]interface{}); ok {
-			for _, it := range items {
-				im, ok := it.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				for _, op := range im {
-					om, ok := op.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					errObj, ok := om["error"].(map[string]interface{})
-					if !ok {
-						continue
-					}
-					failed++
-					reason, _ := errObj["reason"].(string)
-					docID, _ := om["_id"].(string)
-					switch {
-					case docID != "" && reason != "":
-						failures = append(failures, docID+": "+reason)
-					case docID != "":
-						failures = append(failures, docID)
-					case reason != "":
-						failures = append(failures, reason)
-					}
-				}
-			}
-		}
-		shown := failures
-		if len(shown) > 5 {
-			shown = shown[:5]
-		}
-		common.Error("Elasticsearch bulk request had item errors",
-			fmt.Errorf("index %s: %d failed items; first failures: %v", indexName, failed, shown))
-		return nil, fmt.Errorf("elasticsearch bulk request had %d item errors (index %s); first failures: %v",
-			failed, indexName, shown)
+	// Check for errors or incomplete acknowledgements in the bulk response.
+	// ES reports HTTP 200 even when individual bulk items fail or items are
+	// omitted, so verify the response shape and every item status.
+	if err := esoscommon.CheckBulkResult("elasticsearch", bulkResponse, indexName, len(metadata)); err != nil {
+		common.Error("Elasticsearch bulk request failed", err)
+		return nil, err
 	}
 
 	common.Info("ElasticsearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", len(metadata)))
@@ -370,7 +332,7 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover metadata as deleted.
-	if err := esoscommon.CheckByQueryResult("elasticsearch", result, indexName, "delete metadata by query"); err != nil {
+	if err := esoscommon.CheckDeleteByQueryResult("elasticsearch", result, indexName, "delete metadata by query"); err != nil {
 		return deleted, err
 	}
 

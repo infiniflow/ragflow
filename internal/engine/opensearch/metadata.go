@@ -137,27 +137,11 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 		return nil, fmt.Errorf("failed to execute bulk request: %w", err)
 	}
 
-	// A bulk request can index some documents and reject others, so a
-	// top-level "errors": true must surface the failed items to the caller
-	// instead of only producing a warning.
-	if hasErrors, ok := bulkResponse["errors"].(bool); ok && hasErrors {
-		items, _ := bulkResponse["items"].([]interface{})
-		for _, item := range items {
-			itemMap, _ := item.(map[string]interface{})
-			for _, op := range itemMap {
-				opMap, _ := op.(map[string]interface{})
-				errInfo, ok := opMap["error"].(map[string]interface{})
-				if !ok {
-					continue
-				}
-				common.Error("Bulk metadata insert failed",
-					fmt.Errorf("reason: %v", errInfo["reason"]),
-					zap.Any("_id", opMap["_id"]),
-					zap.String("index_name", indexName))
-				return nil, fmt.Errorf("bulk metadata insert failed for _id %v: %v", opMap["_id"], errInfo["reason"])
-			}
-		}
-		return nil, fmt.Errorf("bulk metadata insert reported errors")
+	// A bulk request can index some documents and reject or omit others, so
+	// validate the response shape and every item status.
+	if err := esoscommon.CheckBulkResult("opensearch", bulkResponse, indexName, len(metadata)); err != nil {
+		common.Error("Bulk metadata insert failed", err, zap.String("index_name", indexName))
+		return nil, err
 	}
 
 	common.Info("OpenSearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", len(metadata)))
@@ -286,7 +270,7 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover metadata as deleted.
-	if err := esoscommon.CheckByQueryResult("opensearch", result, indexName, "delete metadata by query"); err != nil {
+	if err := esoscommon.CheckDeleteByQueryResult("opensearch", result, indexName, "delete metadata by query"); err != nil {
 		return deleted, err
 	}
 

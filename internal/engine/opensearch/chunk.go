@@ -894,7 +894,7 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that instead of letting callers assume every chunk is gone.
-	if err := esoscommon.CheckByQueryResult("opensearch", result, fullIndexName, "delete by query"); err != nil {
+	if err := esoscommon.CheckDeleteByQueryResult("opensearch", result, fullIndexName, "delete by query"); err != nil {
 		return deleted, err
 	}
 

@@ -19,26 +19,152 @@ package esoscommon
 import (
 	"fmt"
 	"strings"
+
+	"ragflow/internal/engine/types"
 )
 
-// CheckByQueryResult rejects an HTTP 200 _update_by_query or _delete_by_query
-// response whose body reports a timeout, version conflicts, or per-document
-// failures. Without this check, callers treat an incomplete write as success
-// while documents retain stale values or leftover rows.
-func CheckByQueryResult(engineName string, result map[string]interface{}, indexName, operation string) error {
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return fmt.Errorf("%s %s timed out on %s", engineName, operation, indexName)
+// CheckBulkResult validates an HTTP 200 _bulk response body. Every submitted
+// document must be acknowledged with a 2xx status and no error object, and the
+// response must carry a boolean `errors` field and at least expectedItems items.
+func CheckBulkResult(engineName string, bulkResponse map[string]interface{}, indexName string, expectedItems int) error {
+	hasErrs, ok := bulkResponse["errors"].(bool)
+	if !ok {
+		return fmt.Errorf("%s bulk response missing boolean errors field (index %s)", engineName, indexName)
 	}
-	if conflicts := int64Field(result, "version_conflicts"); conflicts > 0 {
-		return fmt.Errorf("%s %s reported %d version conflicts on %s", engineName, operation, conflicts, indexName)
+	items, itemsOK := bulkResponse["items"].([]interface{})
+	if !itemsOK {
+		return fmt.Errorf("%s bulk response missing items array (index %s)", engineName, indexName)
 	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		if detail := formatByQueryFailure(failures[0]); detail != "" {
-			return fmt.Errorf("%s %s reported %d failures on %s (%s)", engineName, operation, len(failures), indexName, detail)
+
+	var failures []string
+	failed := 0
+	for _, it := range items {
+		im, ok := it.(map[string]interface{})
+		if !ok || len(im) == 0 {
+			failed++
+			failures = append(failures, "malformed bulk item")
+			continue
 		}
-		return fmt.Errorf("%s %s reported %d failures on %s", engineName, operation, len(failures), indexName)
+		for _, op := range im {
+			om, ok := op.(map[string]interface{})
+			if !ok {
+				failed++
+				failures = append(failures, "malformed bulk item operation")
+				continue
+			}
+			errObj, hasErrObj := om["error"]
+			status := int64Field(om, "status")
+			badStatus := status < 200 || status >= 300
+			if !hasErrObj && !badStatus {
+				continue
+			}
+			failed++
+			failures = append(failures, formatBulkItemFailure(om, status, errObj))
+		}
+	}
+
+	if failed > 0 {
+		shown := failures
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		return fmt.Errorf("%s bulk request had %d item errors (index %s); first failures: %v",
+			engineName, failed, indexName, shown)
+	}
+	if hasErrs {
+		return fmt.Errorf("%s bulk request reported errors (index %s)", engineName, indexName)
+	}
+	if expectedItems > 0 && len(items) < expectedItems {
+		return fmt.Errorf("%s bulk response incomplete (index %s): expected %d items, got %d",
+			engineName, indexName, expectedItems, len(items))
 	}
 	return nil
+}
+
+func formatBulkItemFailure(om map[string]interface{}, status int64, errObj interface{}) string {
+	docID, _ := om["_id"].(string)
+	var reason string
+	switch e := errObj.(type) {
+	case map[string]interface{}:
+		if r, ok := e["reason"].(string); ok && r != "" {
+			reason = r
+		} else if t, ok := e["type"].(string); ok && t != "" {
+			reason = t
+		}
+	case string:
+		reason = e
+	}
+	if status > 0 && reason != "" {
+		reason = fmt.Sprintf("%s (status=%d)", reason, status)
+	} else if status > 0 {
+		reason = fmt.Sprintf("status=%d", status)
+	}
+	switch {
+	case docID != "" && reason != "":
+		return docID + ": " + reason
+	case docID != "":
+		return docID
+	case reason != "":
+		return reason
+	default:
+		return "unknown item error"
+	}
+}
+
+// CheckByQueryResult rejects an HTTP 200 _update_by_query response whose body
+// reports a timeout, version conflicts, or per-document failures. When both a
+// timeout/conflict and failures[] are present, the failure summary is appended
+// so callers keep the failed document ID, status, and reason.
+//
+// When a response reports version conflicts with zero updated/deleted documents
+// and no timeout or failures, the returned error wraps types.ErrVersionConflict
+// so callers know this write lost a version race without modifying the target.
+func CheckByQueryResult(engineName string, result map[string]interface{}, indexName, operation string) error {
+	return checkByQueryResult(engineName, result, indexName, operation, true)
+}
+
+// CheckDeleteByQueryResult validates an HTTP 200 _delete_by_query response for
+// timeouts and per-document failures while preserving conflicts=proceed delete
+// behavior for multi-document batches.
+func CheckDeleteByQueryResult(engineName string, result map[string]interface{}, indexName, operation string) error {
+	return checkByQueryResult(engineName, result, indexName, operation, false)
+}
+
+func checkByQueryResult(engineName string, result map[string]interface{}, indexName, operation string, failOnConflicts bool) error {
+	failureSummary := formatByQueryFailureSummary(result, indexName)
+
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		if failureSummary != "" {
+			return fmt.Errorf("%s %s timed out on %s; %s", engineName, operation, indexName, failureSummary)
+		}
+		return fmt.Errorf("%s %s timed out on %s", engineName, operation, indexName)
+	}
+	if failOnConflicts {
+		if conflicts := int64Field(result, "version_conflicts"); conflicts > 0 {
+			if failureSummary != "" {
+				return fmt.Errorf("%s %s reported %d version conflicts on %s; %s", engineName, operation, conflicts, indexName, failureSummary)
+			}
+			if int64Field(result, "updated") == 0 && int64Field(result, "deleted") == 0 {
+				return fmt.Errorf("%w: %s %s reported %d version conflicts on %s", types.ErrVersionConflict, engineName, operation, conflicts, indexName)
+			}
+			return fmt.Errorf("%s %s reported %d version conflicts on %s", engineName, operation, conflicts, indexName)
+		}
+	}
+	if failureSummary != "" {
+		return fmt.Errorf("%s %s %s", engineName, operation, failureSummary)
+	}
+	return nil
+}
+
+func formatByQueryFailureSummary(result map[string]interface{}, indexName string) string {
+	failures, ok := result["failures"].([]interface{})
+	if !ok || len(failures) == 0 {
+		return ""
+	}
+	if detail := formatByQueryFailure(failures[0]); detail != "" {
+		return fmt.Sprintf("reported %d failures on %s (%s)", len(failures), indexName, detail)
+	}
+	return fmt.Sprintf("reported %d failures on %s", len(failures), indexName)
 }
 
 func int64Field(m map[string]interface{}, key string) int64 {
