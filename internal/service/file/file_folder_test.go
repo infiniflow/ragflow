@@ -662,7 +662,7 @@ func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 		t.Fatalf("get file: %v", err)
 	}
 
-	if err = svc.moveEntryRecursive(ctx, srcFile, destFolder, "new.pdf"); err != nil {
+	if err = svc.moveEntryRecursive(ctx, srcFile, destFolder, "new.pdf", false); err != nil {
 		t.Fatalf("moveEntryRecursive failed: %v", err)
 	}
 

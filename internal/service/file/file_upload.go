@@ -160,25 +160,27 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 			SourceType: "",
 		}
 
-		err = withLockedFolder(ctx, lastFolder.ID, tenantID, func(writeCtx context.Context, tx *gorm.DB) error {
+		err = writeFolderObject(ctx, storageImpl, lastFolder.ID, tenantID, func(writeCtx context.Context, db *gorm.DB) (string, error) {
 			name, err := common.UniqueFileName(baseName, common.NameLimit255, func(candidate string) (bool, error) {
-				return s.fileDAO.NameExists(ctx, tx, candidate, lastFolder.ID, tenantID, "")
+				return s.fileDAO.NameExists(ctx, db, candidate, lastFolder.ID, tenantID, "")
 			})
 			if err != nil {
-				return fmt.Errorf("failed to get unique filename: %w", err)
+				return "", fmt.Errorf("failed to get unique filename: %w", err)
 			}
 			location, err := uniqueStorageLocation(ctx, storageImpl, lastFolder.ID, "", name)
 			if err != nil {
-				return fmt.Errorf("check upload destination: %w", err)
+				return "", fmt.Errorf("check upload destination: %w", err)
 			}
 			fileRecord.Name, fileRecord.Location = name, &location
-			if err := s.fileDAO.Insert(ctx, tx, fileRecord); err != nil {
-				return fmt.Errorf("failed to insert file record: %w", err)
-			}
 			if err := storageImpl.Put(writeCtx, lastFolder.ID, location, data); err != nil {
-				return fmt.Errorf("failed to store file: %w", err)
+				return "", fmt.Errorf("failed to store file: %w", err)
 			}
-			return nil
+			return location, s.saveFolderEntry(db.WithContext(writeCtx), fileRecord, false, func(tx *gorm.DB) error {
+				if err := s.fileDAO.Insert(writeCtx, tx, fileRecord); err != nil {
+					return fmt.Errorf("failed to insert file record: %w", err)
+				}
+				return nil
+			})
 		})
 		if err != nil {
 			return nil, err

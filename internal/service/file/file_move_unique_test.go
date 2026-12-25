@@ -167,6 +167,49 @@ func TestMoveFilesKeepsSourceWhenMetadataUpdateFails(t *testing.T) {
 	}
 }
 
+func TestUploadFileCleansUpRejectedInsert(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t, "report.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := dao.DB.Exec(`CREATE TRIGGER reject_upload BEFORE INSERT ON file
+		BEGIN SELECT RAISE(ABORT, 'insert rejected'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	fh := makeUploadInfoHeader(t, "report.txt", []byte("upload"))
+	_, err := testFileService().UploadFile(ctx, "d1", []*multipart.FileHeader{fh}, 1024)
+	if err == nil || !strings.Contains(err.Error(), "insert rejected") {
+		t.Fatalf("expected insert error, got %v", err)
+	}
+	if store.ObjExist(ctx, "d1", "report(1).txt") || countChildren(t, "d1") != 0 {
+		t.Fatal("rejected upload left an object or a file record")
+	}
+	if got, err := store.Get(ctx, "d1", "report.txt"); err != nil || string(got) != "taken" {
+		t.Fatalf("existing object changed: %q, %v", got, err)
+	}
+}
+
+func TestWriteFolderObjectKeepsReferencedKeyOnAmbiguousCommit(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	lost := errors.New("commit acknowledgement lost")
+	err := writeFolderObject(ctx, store, "d1", "tenant-1", func(writeCtx context.Context, _ *gorm.DB) (string, error) {
+		if err := store.Put(writeCtx, "d1", "new.txt", []byte("new")); err != nil {
+			return "", err
+		}
+		insertFolderTestFile(t, "confirmed", "d1", "new.txt")
+		cancel()
+		return "new.txt", lost
+	})
+	if !errors.Is(err, lost) {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(t.Context(), "d1", "new.txt"); err != nil || string(got) != "new" {
+		t.Fatalf("committed payload lost: %q, %v", got, err)
+	}
+}
+
 func TestMoveFilesAvoidsOccupiedParentKey(t *testing.T) {
 	store, key := moveUniqueTest(t, "report.txt", "s1")
 	if strings.HasPrefix(key, "s1/") {
@@ -252,6 +295,127 @@ func (s *interleavedMoveStorage) Copy(ctx context.Context, srcBucket, srcPath, d
 	return s.Storage.Copy(ctx, srcBucket, srcPath, destBucket, destPath)
 }
 
+func TestMoveFilesDoesNotBlockUnrelatedSQLiteWrites(t *testing.T) {
+	db := setupFolderTestDBWithDSN(t, filepath.Join(t.TempDir(), "slow.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(50)")
+	insertMoveTestFiles(t)
+	insertFolderTestFile(t, "s2", "pf1", "other.txt")
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	// Keep the copy in flight until a separate writer finishes or times out.
+	var otherErr error
+	blocked := &interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+		otherErr = db.Model(&entity.File{}).Where("id = ?", "s2").Update("name", "renamed.txt").Error
+	}}
+	storage.GetStorageFactory().SetStorage(blocked)
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if otherErr != nil || blocked.copies.Load() != 1 {
+		t.Fatalf("write during copy: %v, copies: %d", otherErr, blocked.copies.Load())
+	}
+}
+
+func TestMoveFilesRejectsFolderDeletedDuringCopy(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+		if err := dao.NewFileDAO().Delete(ctx, dao.DB, "d1"); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected missing folder, got %v", err)
+	}
+	requireParent(t, "s1", "pf1")
+	if !store.ObjExist(ctx, "pf1", "report.txt") || store.ObjExist(ctx, "d1", "report.txt") {
+		t.Fatal("failed move did not restore the original object layout")
+	}
+}
+
+func TestMoveFilesRejectsNameTakenDuringCopy(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	insertFolderTestFile(t, "s2", "d1", "other.txt")
+	store := installCountingStorage(t, "other.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	svc := testFileService()
+	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+		if err := svc.MoveFiles(ctx, []string{"s2"}, "", "report.txt"); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", ""); err == nil || !strings.Contains(err.Error(), "duplicated file name") {
+		t.Fatalf("expected name conflict, got %v", err)
+	}
+	requireParent(t, "s1", "pf1")
+	if childByName(t, "d1", "report.txt").ID != "s2" || !store.ObjExist(ctx, "pf1", "report.txt") || store.ObjExist(ctx, "d1", "report.txt") {
+		t.Fatal("a failed move must preserve the rename and remove only its own copy")
+	}
+}
+
+func seedMergeFolders(t *testing.T) {
+	t.Helper()
+	seedMoveUniqueTestDB(t)
+	// Both selected folders pass preflight before either is created in d1.
+	for _, f := range []*entity.File{
+		{ID: "p2", ParentID: "pf1", Name: "other"},
+		{ID: "a", ParentID: "pf1", Name: "photos"},
+		{ID: "b", ParentID: "p2", Name: "photos"},
+	} {
+		f.TenantID, f.CreatedBy, f.Type = "tenant-1", "tenant-1", FileTypeFolder
+		if err := dao.DB.Create(f).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMoveFilesRejectsMixedMergeBeforeMovingSiblings(t *testing.T) {
+	seedMergeFolders(t)
+	insertFolderTestFile(t, "a1", "a", "notes")
+	if err := dao.DB.Create(&entity.File{ID: "b1", ParentID: "b", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "notes", Type: FileTypeFolder}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	if err := store.Put(ctx, "a", "notes", []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"a", "b"}, "d1", ""); err == nil || !strings.Contains(err.Error(), "duplicated file name") {
+		t.Fatalf("expected file/folder conflict, got %v", err)
+	}
+	requireParent(t, "a1", "a")
+	requireParent(t, "b1", "b")
+	if !store.ObjExist(ctx, "a", "notes") || store.objExistCalls != 0 {
+		t.Fatal("conflicting merge started moving files before preflight finished")
+	}
+}
+
+func TestMoveFilesMergesSameNamedChildren(t *testing.T) {
+	seedMergeFolders(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	for _, id := range []string{"a", "b"} {
+		insertFolderTestFile(t, id+"1", id, "shared.txt")
+		if err := store.Put(ctx, id, "shared.txt", []byte(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := testFileService()
+	if err := svc.MoveFiles(ctx, []string{"a", "b"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	folder := childByName(t, "d1", "photos")
+	for _, id := range []string{"a", "b"} {
+		f, err := svc.GetFileContent(ctx, id+"1")
+		if err != nil || f.ParentID != folder.ID || f.Name != "shared.txt" || f.Location == nil {
+			t.Fatalf("merged file %s: %+v, %v", id, f, err)
+		}
+		if data, err := store.Get(ctx, folder.ID, *f.Location); err != nil || string(data) != id {
+			t.Fatalf("merged payload %s: %q, %v", id, data, err)
+		}
+	}
+}
+
 func TestMoveFilesConcurrentMoves(t *testing.T) {
 	prefix := strings.Repeat("界", 90)
 	for _, tc := range []struct {
@@ -276,12 +440,12 @@ func TestMoveFilesConcurrentMoves(t *testing.T) {
 			svc := testFileService()
 			moveCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			// Let the second request finish preflight against the old rows
-			// and reach its first write before the first copy can complete.
+			// Let the second request read the old rows during the first copy.
 			ready := make(chan struct{})
 			signal := sync.OnceFunc(func() { close(ready) })
-			if err := db.Callback().Update().Before("gorm:update").Register("test:second_writer", func(tx *gorm.DB) {
-				if tx.Statement.Context == ctx {
+			if err := db.Callback().Query().After("gorm:query").Register("test:second_writer", func(tx *gorm.DB) {
+				_, checkedName := tx.Statement.Dest.(*int64)
+				if tx.Statement.Context == ctx && tx.Statement.Table == "file" && (checkedName || tc.secondID == "") {
 					signal()
 				}
 			}); err != nil {
