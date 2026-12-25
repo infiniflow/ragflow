@@ -148,6 +148,13 @@ func renderCodeExecCanonicalContent(value any) string {
 			return fmt.Sprint(v)
 		}
 		return string(b)
+	case float64, float32:
+		// fmt writes 1234567 as 1.234567e+06, JSON keeps it as a plain number.
+		b, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return string(b)
 	default:
 		return fmt.Sprint(v)
 	}

@@ -215,7 +215,7 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 			jsonInternalError(c, fmt.Errorf("search service not configured"))
 			return
 		}
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		executionCtx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -223,6 +223,7 @@ func (h *ChatHandler) MindMap(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
+		ctx = executionCtx
 		searchConfig = searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && tenantID != "" {
 			modelTenantID = tenantID

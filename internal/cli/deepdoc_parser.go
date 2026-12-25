@@ -38,11 +38,11 @@ func (p *Parser) parseDeepDocListCommands() (*Command, error) {
 	switch p.curToken.Type {
 	case TokenAPI:
 		return p.parseDeepDocListAPIs()
-	case TokenIngestors:
+	case TokenIngestor:
 		return p.parseDeepDocListIngestors()
-	case TokenSyncers:
+	case TokenSyncer:
 		return p.parseDeepDocListSyncers()
-	case TokenDeepDocs:
+	case TokenDeepDoc:
 		return p.parseDeepDocListDeepDocs()
 	default:
 		return nil, fmt.Errorf("unknown LIST target: %s", p.curToken.Value)
@@ -285,7 +285,7 @@ func (p *Parser) parseDeepDocShowLogCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseIngestorShowLogLevel()
+		return p.parseDeepDocShowLogLevel()
 	default:
 		return nil, fmt.Errorf("expected LEVEL after LOG")
 	}
@@ -324,7 +324,7 @@ func (p *Parser) parseDeepDocSetCommands() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLog:
-		return p.parseIngestorSetLog()
+		return p.parseDeepDocSetLog()
 	default:
 		return nil, fmt.Errorf("unknown SET target: %s", p.curToken.Value)
 	}
@@ -335,7 +335,7 @@ func (p *Parser) parseDeepDocSetLog() (*Command, error) {
 
 	switch p.curToken.Type {
 	case TokenLevel:
-		return p.parseIngestorSetLogLevel()
+		return p.parseDeepDocSetLogLevel()
 	default:
 		return nil, fmt.Errorf("unknown log target: %s", p.curToken.Value)
 	}
@@ -661,7 +661,7 @@ func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
 	p.nextToken() // consume DELETE
 	switch p.curToken.Type {
 	case TokenAdmin:
-		return p.parseDeepDocAddAdmin()
+		return p.parseDeepDocDeleteAdmin()
 	case TokenAPI:
 		return p.parseDeepDocDeleteAPI()
 	case TokenIngestor:

@@ -1122,21 +1122,21 @@ def test_arm64_docs_section_warns_that_lld18_links_but_hangs():
 # ── Single source of truth for native versions (Slice 1) ───────────────────────
 # build.sh and download_dev_deps.py must agree on every native version. The
 # authoritative values live in tools/scripts/native_lib_version.sh (office_oxide
-# / pdf_oxide from go.mod, ORT from environments.go, pdfium as one shared const).
+# / pdf_oxide from go.mod, ORT from model_assets.go, pdfium as one shared const).
 # These tests pin that contract: no second hardcoded copy may drift.
 
 
-def test_deepdoc_ort_version_reads_environments_go(tmp_path):
-    # Fixture environments.go with a deliberately non-default version.
+def test_deepdoc_ort_version_reads_model_assets_go(tmp_path):
+    # Fixture model_assets.go with a deliberately non-default version.
     common = tmp_path / "internal" / "common"
     common.mkdir(parents=True)
-    (common / "environments.go").write_text('package common\n\n// DeepDocORTVersion is ...\nconst DeepDocORTVersion = "9.9.9"\n')
+    (common / "model_assets.go").write_text('package common\n\n// DeepDocORTVersion is ...\nconst DeepDocORTVersion = "9.9.9"\n')
     assert native.deepdoc_ort_version(str(tmp_path)) == "9.9.9"
 
 
 def test_deepdoc_ort_version_against_real_repo():
     # Sanity: parses the checked-out repo's actual pin. Assert the shape (semver)
-    # rather than a hardcoded literal so the test tracks environments.go on bumps.
+    # rather than a hardcoded literal so the test tracks model_assets.go on bumps.
     import re
 
     version = native.deepdoc_ort_version(native.REPO_ROOT)
@@ -1202,18 +1202,18 @@ def test_valid_download_accepts_versioned_pdfium_tarball(tmp_path):
 
 
 # ── deepdoc_ort_version (bash) single source ───────────────────────────────
-# build.sh must read DeepDocORTVersion from environments.go through the SAME
+# build.sh must read DeepDocORTVersion from model_assets.go through the SAME
 # native_lib_version.sh helper the Python downloader mirrors (deepdoc_ort_version
 # in download_dev_deps.py), not an inline grep repeated at every call site. These
 # tests pin the bash function contract so the 4 inline greps in build.sh can be
 # collapsed onto one source.
 
 
-def test_deepdoc_ort_version_bash_reads_environments_go(tmp_path):
-    # Fixture environments.go with a deliberately non-default version.
+def test_deepdoc_ort_version_bash_reads_model_assets_go(tmp_path):
+    # Fixture model_assets.go with a deliberately non-default version.
     common = tmp_path / "internal" / "common"
     common.mkdir(parents=True)
-    (common / "environments.go").write_text('package common\n\n// DeepDocORTVersion is ...\nconst DeepDocORTVersion = "9.9.9"\n')
+    (common / "model_assets.go").write_text('package common\n\n// DeepDocORTVersion is ...\nconst DeepDocORTVersion = "9.9.9"\n')
     res = _sh_eval(f"deepdoc_ort_version {tmp_path}", _env_with("/home/alice"))
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "9.9.9"
@@ -1221,7 +1221,7 @@ def test_deepdoc_ort_version_bash_reads_environments_go(tmp_path):
 
 def test_deepdoc_ort_version_bash_against_real_repo():
     # Sanity: parses the checked-out repo's actual pin. Assert the shape (semver)
-    # rather than a hardcoded literal so the test tracks environments.go on bumps.
+    # rather than a hardcoded literal so the test tracks model_assets.go on bumps.
     import re
 
     res = _sh_eval(f"deepdoc_ort_version {native.REPO_ROOT}", _env_with("/home/alice"))
@@ -1230,7 +1230,7 @@ def test_deepdoc_ort_version_bash_against_real_repo():
 
 
 def test_deepdoc_ort_version_bash_missing_file(tmp_path):
-    # Adversarial: an empty repo root with no environments.go must NOT echo a
+    # Adversarial: an empty repo root with no model_assets.go must NOT echo a
     # version and must signal failure (so callers fail loud, mirroring the
     # Python RuntimeError), not silently return an empty string with rc 0.
     res = _sh_eval(f"deepdoc_ort_version {tmp_path}", _env_with("/home/alice"))

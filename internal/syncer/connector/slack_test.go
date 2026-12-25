@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1289,5 +1290,51 @@ func TestSlackConnectorJoinRestrictedToSelectedChannels(t *testing.T) {
 	}
 	if joinCalls.Load() != 2 {
 		t.Fatalf("join calls after regex selected channel = %d, want 2", joinCalls.Load())
+	}
+}
+
+func TestSlackConnectorOpenSyncDecodesOnlySlackEntities(t *testing.T) {
+	for _, tc := range []struct{ name, text, want, bob string }{
+		{"operators and URL", "Use x &lt; 3 &amp;&amp; x &gt; 0; /export?id=1&amp;copy=2", "Use x < 3 && x > 0; /export?id=1&copy=2", ""},
+		{"single decoding", "Show &amp;lt; and &amp;amp;", "Show &lt; and &amp;", ""},
+		{"other entities stay literal", "Keep &copy; &quot; &#60; and &#x3c;", "Keep &copy; &quot; &#60; and &#x3c;", ""},
+		{"literal mention syntax", "Write &lt;@U456&gt; in docs", "Write <@U456> in docs", ""},
+		{"real mention", "Hi <@U456> &amp; all", "Hi @Bob & all", ""},
+		{"display name preserves entities", "Hi <@U456> &amp; all", "Hi @Bob &amp; Co <team> & all", "Bob &amp; Co <team>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSlackTestHooks(t)
+			fixtures := &slackTestFixtures{
+				channelsJSON:     `{"ok":true,"channels":[{"id":"C1","name":"general","is_member":true}],"response_metadata":{"next_cursor":""}}`,
+				historyByChannel: map[string]string{"C1": slackHistoryBody(`{"type":"message","ts":"1700000000.000001","user":"U123","text":` + strconv.Quote(tc.text) + `}`)},
+				usersByID:        map[string]string{"U123": slackUserAlice(), "U456": slackUserBob()},
+			}
+			if tc.bob != "" {
+				fixtures.usersByID["U456"] = strings.ReplaceAll(slackUserBob(), "Bob", tc.bob)
+			}
+			connector := mustSlackConnector(t, newTestSlackServer(t, fixtures).URL, nil)
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			documents := collectSlackDocuments(t, session)
+			if len(documents) != 1 {
+				t.Fatalf("got %d documents", len(documents))
+			}
+			doc := documents[0]
+			if string(doc.Blob) != tc.want {
+				t.Fatalf("blob = %q, want %q", doc.Blob, tc.want)
+			}
+			if doc.SizeBytes != int64(len(tc.want)) {
+				t.Fatalf("size = %d", doc.SizeBytes)
+			}
+			if doc.SourceID != "C1__1700000000.000001" {
+				t.Fatalf("source ID = %q", doc.SourceID)
+			}
+			if doc.SemanticIdentifier != "Alice in #general: "+tc.want {
+				t.Fatalf("semantic = %q", doc.SemanticIdentifier)
+			}
+		})
 	}
 }

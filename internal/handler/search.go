@@ -387,8 +387,8 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 	if searchSvc == nil {
 		searchSvc = service.NewSearchService()
 	}
-	ctx := c.Request.Context()
-	plan, code, err := searchSvc.PrepareCompletion(ctx, c.Param("search_id"), &req)
+	ctx := permission.NewBotExecutionContext(c.Request.Context())
+	ctx, plan, code, err := searchSvc.PrepareCompletion(ctx, c.Param("search_id"), &req)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
@@ -429,7 +429,7 @@ func (h *SearchHandler) Completion(c *gin.Context) {
 		return
 	}
 
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ctx = permission.WithTenantID(ctx, plan.TenantID)
 	adapter := &service.TenantStreamAdapter{Factory: h.modelFactory, ModelID: plan.ModelID, TenantID: plan.TenantID}

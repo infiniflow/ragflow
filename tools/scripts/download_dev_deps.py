@@ -70,7 +70,7 @@ import requests
 # The native-library VERSIONS are NOT hardcoded in this script. They are derived
 # from a single source of truth so build.sh and this downloader can never drift:
 #   - office_oxide / pdf_oxide  -> go.mod (go_module_version, below)
-#   - ORT                       -> internal/common/environments.go DeepDocORTVersion
+#   - ORT                       -> internal/common/model_assets.go DeepDocORTVersion
 #                                  (deepdoc_ort_version, below)
 #   - pdfium / Infinity         -> tools/scripts/native_lib_version.sh
 #                                  pdfium_static_version (a shared const; pdfium
@@ -193,14 +193,14 @@ def go_module_version(module: str, repo_root: str) -> str:
 
 def deepdoc_ort_version(repo_root: str) -> str:
     """Read the ONNX Runtime version the in-process (Go) DeepDoc backend links
-    from internal/common/environments.go's DeepDocORTVersion const.
+    from internal/common/model_assets.go's DeepDocORTVersion const.
 
     ORT is the one native lib whose version is owned by Go source (not go.mod),
     so both build.sh and this script parse the SAME const — no second hardcoded
     copy to drift."""
-    path = os.path.join(repo_root, "internal", "common", "environments.go")
+    path = os.path.join(repo_root, "internal", "common", "model_assets.go")
     if not os.path.isfile(path):
-        raise RuntimeError(f"environments.go not found at {path}")
+        raise RuntimeError(f"model_assets.go not found at {path}")
     with open(path, encoding="utf-8") as file:
         match = re.search(r'DeepDocORTVersion\s*=\s*"([^"]+)"', file.read())
     if match is None:
@@ -401,7 +401,7 @@ REPO_ROOT = _repo_root()
 # Bind the native-library versions to their single source of truth (see the
 # version block above). Keeping these as module-level constants means every
 # downstream URL/dir builder still references ORT_VERSION / PDFIUM_VERSION, but
-# the bare values now live in exactly one place upstream (environments.go and
+# the bare values now live in exactly one place upstream (model_assets.go and
 # native_lib_version.sh) — bumping a version needs no edit here.
 ORT_VERSION = deepdoc_ort_version(REPO_ROOT)
 PDFIUM_VERSION = pdfium_static_version(REPO_ROOT)

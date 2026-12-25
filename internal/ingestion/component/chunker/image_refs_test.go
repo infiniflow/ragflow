@@ -1174,7 +1174,7 @@ func TestDiscardedTextKeepsFigures(t *testing.T) {
 	for name, docs := range map[string][]schema.ChunkDoc{
 		"general":  splitGeneralUnits(items, delimiter, false),
 		"markdown": splitMarkdownUnits(items, delimiter, false).chunks,
-		"children": splitByChildren(items, delimiter, false),
+		"children": splitByChildren(items, nil, delimiter, false),
 	} {
 		if len(docs) != 1 || docs[0].Image != pngBase64 {
 			t.Errorf("%s lost standalone image", name)
