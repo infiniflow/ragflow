@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "codex-session-1",
+  "turn_id": "turn-1",
+  "cwd": "/repo",
+  "last_assistant_message": "I updated the source visibility check."
+}

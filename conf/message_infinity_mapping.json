@@ -1,8 +1,11 @@
 {
   "id": {"type": "varchar", "default": ""},
-  "message_id": {"type": "integer", "default": 0},
+  "origin_kwd": {"type": "varchar", "default": ""},
+  "host_kwd": {"type": "varchar", "default": ""},
+  "raw_input_json": {"type": "varchar", "default": ""},
+  "message_id": {"type": "bigint", "default": 0},
   "message_type_kwd": {"type": "varchar", "default": ""},
-  "source_id": {"type":  "integer", "default": 0},
+  "source_id": {"type":  "bigint", "default": 0},
   "memory_id": {"type": "varchar", "default": ""},
   "user_id": {"type": "varchar", "default": ""},
   "agent_id": {"type": "varchar", "default": ""},

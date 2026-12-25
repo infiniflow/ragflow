@@ -64,6 +64,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/memoryagent"
 	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
@@ -79,6 +80,10 @@ import (
 //	  "agent_response": str,
 //	}
 type MemoryMessage struct {
+	// Origin and Host identify hook-captured batches. Ordinary /messages writes
+	// leave them empty and keep their existing behavior.
+	Origin        string
+	Host          string
 	UserID        string
 	AgentID       string
 	SessionID     string
@@ -103,8 +108,13 @@ type MemoryMessage struct {
 type MemoryTurn struct {
 	UserInput              string
 	AgentResponse          string
+	Progress               []string
 	CreatedAt              string
 	OriginalConversationAt string
+	Execution              []memoryagent.ExecutionItem
+	ExecutionOmitted       int
+	Attachments            []memoryagent.Attachment
+	TurnStatus             string
 }
 
 // turns returns the message as a list of turns, so callers that predate batching
@@ -163,14 +173,30 @@ const memoryConversationTimePrefix = "Conversation time: "
 // single turn gets. A turn without a time keeps its text and says nothing about
 // when it happened, so the extractor cannot invent a date for it.
 func renderTranscript(turns []MemoryTurn) string {
-	lines := make([]string, 0, len(turns)*3)
+	return memoryagent.RenderTranscript(memoryAgentTurns(turns))
+}
+
+// renderFactsTranscript is the Facts extraction view: temporary tool use and
+// attachment metadata are filtered out before the model sees the text.
+func renderFactsTranscript(turns []MemoryTurn) string {
+	return memoryagent.RenderFactsTranscript(memoryAgentTurns(turns))
+}
+
+func memoryAgentTurns(turns []MemoryTurn) []memoryagent.Turn {
+	out := make([]memoryagent.Turn, 0, len(turns))
 	for _, turn := range turns {
-		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
-			lines = append(lines, memoryConversationTimePrefix+when)
-		}
-		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
+		out = append(out, memoryagent.Turn{
+			UserInput:        turn.UserInput,
+			AgentResponse:    turn.AgentResponse,
+			Progress:         turn.Progress,
+			ConversationAt:   turn.CreatedAt,
+			Execution:        turn.Execution,
+			ExecutionOmitted: turn.ExecutionOmitted,
+			Attachments:      turn.Attachments,
+			TurnStatus:       turn.TurnStatus,
+		})
 	}
-	return strings.Join(lines, "\n")
+	return out
 }
 
 const (
@@ -485,11 +511,21 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 		return errors.New("memory task publisher is not initialized")
 	}
 
+	var reconcileErr error
+	if s.memories.db.Migrator().HasTable(&entity.MemoryCaptureOperation{}) {
+		reconcileErr = errors.Join(reconcileErr, s.memories.ReconcileRawWrites(ctx, limit))
+	}
+	if s.memories.db.Migrator().HasTable(&entity.MemoryRawSource{}) {
+		vectorCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if err := s.memories.ReconcileRawVectors(vectorCtx, limit); err != nil {
+			common.Warn(fmt.Sprintf("memory: raw vectors remain pending: %v", err))
+		}
+		cancel()
+	}
 	tasks, err := s.memoryTaskDAO.ListDue(ctx, s.memories.db, memoryNow(), limit)
 	if err != nil {
-		return fmt.Errorf("memory: list due tasks: %w", err)
+		return errors.Join(reconcileErr, fmt.Errorf("memory: list due tasks: %w", err))
 	}
-	var reconcileErr error
 	// Per-pass cache so repeated tasks for the same memory look the config up
 	// once, not once per task.
 	tenantByMemory := make(map[string]string)
@@ -708,6 +744,21 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 			}
 			if turn.OriginalConversationAt != "" {
 				turnInput["original_conversation_at"] = turn.OriginalConversationAt
+			}
+			if len(turn.Execution) > 0 {
+				turnInput["execution"] = turn.Execution
+			}
+			if len(turn.Progress) > 0 {
+				turnInput["progress"] = turn.Progress
+			}
+			if turn.ExecutionOmitted > 0 {
+				turnInput["execution_omitted"] = turn.ExecutionOmitted
+			}
+			if len(turn.Attachments) > 0 {
+				turnInput["attachments"] = turn.Attachments
+			}
+			if turn.TurnStatus != "" {
+				turnInput["turn_status"] = turn.TurnStatus
 			}
 			encoded = append(encoded, turnInput)
 		}

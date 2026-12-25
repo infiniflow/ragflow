@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "codex-session-1",
+  "turn_id": "turn-1",
+  "cwd": "/repo",
+  "prompt": "Investigate the flaky memory test.",
+  "transcript_path": "/must/never/be/read.jsonl"
+}

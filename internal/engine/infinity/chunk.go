@@ -92,6 +92,9 @@ func chunkMappingFileName(baseName, datasetID, configured string) string {
 }
 
 func (e *Engine) createChunkStoreWithDB(db *infinity.Database, baseName, datasetID string, vectorSize int, parserID, language string) error {
+	if isMemoryIndexName(baseName) && vectorSize <= 0 {
+		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
+	}
 	vecSize := vectorSize
 
 	// Determine table name and mapping file based on index type
@@ -334,6 +337,9 @@ var memoryRowExtraColumns = []struct {
 	Type    string
 	Default interface{}
 }{
+	{Name: "origin_kwd", Type: "varchar", Default: ""},
+	{Name: "host_kwd", Type: "varchar", Default: ""},
+	{Name: "raw_input_json", Type: "varchar", Default: ""},
 	{Name: "fact_type_kwd", Type: "varchar", Default: ""},
 	{Name: "consolidated_at", Type: "varchar", Default: ""},
 	{Name: "consolidation_failed_at", Type: "varchar", Default: ""},
@@ -1312,7 +1318,8 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				Type    string
 				Default interface{}
 			}
-			if wildcardSelect || (len(filterCopy) > 0 && hasJSONListFilter(filterCopy)) {
+			memoryOptionalCompat := isMemoryIndex && memoryNeedsOptionalColumnCompat(outputColumns, filterCopy)
+			if wildcardSelect || memoryOptionalCompat || (len(filterCopy) > 0 && hasJSONListFilter(filterCopy)) {
 				tableColumns, err = loadTableColumns(tbl)
 				if err != nil {
 					common.Warn("Failed to load Infinity columns for search",
@@ -1329,6 +1336,12 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			}
 			if wildcardSelect {
 				tableOutputColumns = expandSelectWildcards(tableOutputColumns, tableColumns)
+			}
+			if memoryOptionalCompat && tableColumns != nil {
+				if memoryHostFilterUnmatchable(filterCopy, tableColumns) {
+					continue
+				}
+				tableOutputColumns = pruneMemoryOptionalProjection(tableOutputColumns, tableColumns)
 			}
 			tableFilterParts := append([]string(nil), filterParts...)
 			if len(filterCopy) > 0 {
@@ -2359,6 +2372,14 @@ func memoryMessageStatusInt(value interface{}) int {
 // mapMemoryMessageStorageFields renames the logical message fields onto the
 // message mapping's storage columns.
 func mapMemoryMessageStorageFields(row map[string]interface{}) {
+	if val, ok := row["origin"]; ok {
+		row["origin_kwd"] = val
+		delete(row, "origin")
+	}
+	if val, ok := row["host"]; ok {
+		row["host_kwd"] = val
+		delete(row, "host")
+	}
 	if val, ok := row["message_type"]; ok {
 		row["message_type_kwd"] = val
 		delete(row, "message_type")
@@ -2390,6 +2411,14 @@ func normalizeMemoryMessageRows(rows []map[string]interface{}) {
 		if val, ok := row["fact_type_kwd"]; ok {
 			row["fact_type"] = val
 			delete(row, "fact_type_kwd")
+		}
+		if val, ok := row["origin_kwd"]; ok {
+			row["origin"] = val
+			delete(row, "origin_kwd")
+		}
+		if val, ok := row["host_kwd"]; ok {
+			row["host"] = val
+			delete(row, "host_kwd")
 		}
 		if val, ok := row["status_int"]; ok {
 			row["status"] = memoryMessageStatusBool(val)
@@ -3054,6 +3083,7 @@ func convertSelectFields(output []string, isSkillIndex, isMemoryIndex bool) []st
 		"authors_sm_tks":      "authors",
 		"message_type":        "message_type_kwd",
 		"fact_type":           "fact_type_kwd",
+		"host":                "host_kwd",
 	}
 	if isMemoryIndex {
 		fieldMapping["status"] = "status_int"
@@ -3100,6 +3130,70 @@ func convertSelectFields(output []string, isSkillIndex, isMemoryIndex bool) []st
 	}
 
 	return result
+}
+
+// memoryOptionalAgentColumns are the optional message columns added with the
+// Agent Memory capture path. Older Infinity memory tables never had them.
+var memoryOptionalAgentColumns = []string{"origin_kwd", "host_kwd", "raw_input_json"}
+
+// memoryNeedsOptionalColumnCompat limits old-table compatibility work to
+// queries that project one of the newly added optional columns or apply a host
+// source filter. Ordinary memory queries keep their original path and cost.
+func memoryNeedsOptionalColumnCompat(columns []string, filter map[string]interface{}) bool {
+	for _, column := range columns {
+		for _, optional := range memoryOptionalAgentColumns {
+			if column == optional {
+				return true
+			}
+		}
+	}
+	if value, ok := filter["host"]; ok && !utility.IsEmpty(value) {
+		return true
+	}
+	return false
+}
+
+// pruneMemoryOptionalProjection drops only the missing optional Agent Memory
+// columns from the projection. Service readers treat them as empty/unknown,
+// while projecting them on an old table would make Infinity fail the query.
+// Every other requested column is left untouched.
+func pruneMemoryOptionalProjection(columns []string, tableColumns map[string]struct {
+	Type    string
+	Default interface{}
+}) []string {
+	missing := map[string]bool{}
+	for _, optional := range memoryOptionalAgentColumns {
+		if _, ok := tableColumns[optional]; !ok {
+			missing[optional] = true
+		}
+	}
+	if len(missing) == 0 {
+		return columns
+	}
+	out := make([]string, 0, len(columns))
+	for _, column := range columns {
+		if missing[column] {
+			continue
+		}
+		out = append(out, column)
+	}
+	return out
+}
+
+// memoryHostFilterUnmatchable reports whether a host source filter was
+// requested on an old table that has no host_kwd. Skipping that table keeps the
+// source filter strict (no rows match) instead of dropping the filter and
+// returning every row.
+func memoryHostFilterUnmatchable(filter map[string]interface{}, tableColumns map[string]struct {
+	Type    string
+	Default interface{}
+}) bool {
+	value, ok := filter["host"]
+	if !ok || utility.IsEmpty(value) {
+		return false
+	}
+	_, exists := tableColumns["host_kwd"]
+	return !exists
 }
 
 // rowFieldNames returns the sorted field names of the first row, so a failed
@@ -3548,6 +3642,8 @@ func equivalentConditionToStrRaw(condition map[string]interface{}, tableColumns 
 			k = "message_type_kwd"
 		} else if k == "fact_type" {
 			k = "fact_type_kwd"
+		} else if k == "host" {
+			k = "host_kwd"
 		} else if k == "status" {
 			k = "status_int"
 		}
@@ -4192,6 +4288,10 @@ func transformChunkFields(chunk map[string]interface{}, embeddingCols [][2]inter
 			d["questions"] = strings.Join(utility.ConvertToStringSlice(v), "\n")
 		case "tag_kwd":
 			d["tag_kwd"] = strings.Join(utility.ConvertToStringSlice(v), "###")
+		case "origin":
+			d["origin_kwd"] = v
+		case "host":
+			d["host_kwd"] = v
 		case "message_type":
 			d["message_type_kwd"] = v
 		case "fact_type":

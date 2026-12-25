@@ -6,6 +6,8 @@
     ],
     "resources": [
       "binaries/ragflow-desktop",
+      "binaries/ragflow-desktop-cli",
+      "plugins",
       "resource",
       "conf",
       "deepdoc",

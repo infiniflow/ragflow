@@ -836,6 +836,10 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 //
 
 func (h *MemoryHandler) GetMessageContent(c *gin.Context) {
+	if view, hasView := c.GetQuery("view"); hasView {
+		h.getAgentMessageContent(c, view)
+		return
+	}
 
 	memoryID, messageID, err := parseMemoryMessagePath(c.Param("memory_message"))
 	if err != nil {

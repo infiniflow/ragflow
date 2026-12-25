@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -29,6 +30,7 @@ import (
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/memoryagent"
 )
 
 // The memory graph is three networks written next to the fact rows they describe:
@@ -781,7 +783,7 @@ func (s *MemoryMessageService) memorySessionContext(ctx context.Context, mem *Cr
 	search := enginetypes.SearchRequest{
 		IndexNames:   memoryRowIndexNames(mem, s.memories.docEngine),
 		Limit:        memoryWindowSessionTurn,
-		SelectFields: []string{"content", "valid_at", "valid_at_flt"},
+		SelectFields: []string{"message_id", "content", "valid_at", "valid_at_flt", "raw_input_json"},
 		Filter:       filter,
 		OrderBy:      (&enginetypes.OrderByExpr{}).Desc("valid_at").Desc("message_id"),
 	}
@@ -809,7 +811,17 @@ pages:
 				pastCutoff = pastCutoff || (len(wallTime) == len(memoryTimeLayout) && wallTime < wallFloor)
 				continue
 			}
-			content := memoryStringParam(chunk["content"])
+			rawContent := memoryStringParam(chunk["content"])
+			content := ""
+			if rawInput := strings.TrimSpace(memoryStringParam(chunk["raw_input_json"])); rawInput != "" {
+				var prior MemoryMessage
+				if json.Unmarshal([]byte(rawInput), &prior) == nil && len(prior.turns()) > 0 {
+					content = renderFactsTranscript(prior.turns())
+				}
+			}
+			if content == "" && rawContent != "" {
+				content = memoryagent.FilterRenderedTranscriptForFacts(rawContent)
+			}
 			if content == "" {
 				continue
 			}

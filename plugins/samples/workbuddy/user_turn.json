@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "workbuddy-session-1",
+  "generation_id": "generation-7",
+  "cwd": "/repo",
+  "prompt": "Record the release checklist.",
+  "messageId": "message-should-not-be-used",
+  "traceId": "trace-should-not-be-used"
+}

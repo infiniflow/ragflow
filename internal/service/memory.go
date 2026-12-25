@@ -1251,6 +1251,13 @@ func (s *MemoryService) DeleteMemory(ctx context.Context, memoryID string) error
 		if _, err := dao.NewTaskDAO().DeleteMemoryTasksByMemoryID(ctx, tx, memoryID); err != nil {
 			return fmt.Errorf("failed to delete memory UI tasks: %w", err)
 		}
+		for _, model := range []any{&entity.MemoryCaptureOperation{}, &entity.MemoryRawSource{}} {
+			if tx.Migrator().HasTable(model) {
+				if err := tx.Where("memory_id = ?", memoryID).Delete(model).Error; err != nil {
+					return fmt.Errorf("failed to delete memory capture ledger rows: %w", err)
+				}
+			}
+		}
 		if err := s.memoryDAO.DeleteByID(ctx, tx, memoryID); err != nil {
 			return fmt.Errorf("failed to delete memory: %w", err)
 		}
@@ -1273,6 +1280,9 @@ func (s *MemoryService) ForgetMessage(ctx context.Context, memoryID string, mess
 
 	if s.docEngine == nil {
 		return errors.New("message store is not initialized")
+	}
+	if err := s.transitionRawSource(ctx, memory, messageID, false, true); err != nil {
+		return err
 	}
 
 	// forget_at is stamped as server-local wall clock, not UTC. forget_at_flt
@@ -1558,6 +1568,9 @@ func (s *MemoryService) UpdateMessageStatus(ctx context.Context, memoryID string
 	if message == nil {
 		return false, &ResourceNotFoundError{Resource: "Message", ID: messageDocID}
 	}
+	if err := s.transitionRawSource(ctx, memory, messageID, status, false); err != nil {
+		return false, err
+	}
 	statusValue := 0
 	if status {
 		statusValue = 1
@@ -1614,6 +1627,7 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 	if !ok {
 		return nil, fmt.Errorf("unexpected message content type %T", res)
 	}
+	delete(message, "raw_input_json")
 	return common.ConvertFloatsToPyFormat(message).(map[string]interface{}), nil
 }
 
@@ -1655,6 +1669,7 @@ type MemoryRetrieveRequest struct {
 	Limit, Offset                                 int
 	Types                                         []string
 	AgentID, SessionID, UserID                    string
+	Host                                          string
 	AsOf, ValidAtFrom, ValidAtTo, QueryDate       string
 	FactTraceID                                   string
 	SimilarityThreshold, KeywordsSimilarityWeight *float64
@@ -1677,7 +1692,11 @@ type MemoryRetrieveOverrides struct {
 }
 
 func (r MemoryRetrieveRequest) scope() map[string]any {
-	return map[string]any{"agent_id": strings.TrimSpace(r.AgentID), "session_id": strings.TrimSpace(r.SessionID), "user_id": strings.TrimSpace(r.UserID), "message_type": r.Types}
+	scope := map[string]any{"agent_id": strings.TrimSpace(r.AgentID), "session_id": strings.TrimSpace(r.SessionID), "user_id": strings.TrimSpace(r.UserID), "message_type": r.Types}
+	if host := strings.TrimSpace(r.Host); host != "" {
+		scope["host"] = host
+	}
+	return scope
 }
 
 func (r MemoryRetrieveRequest) validityParams() map[string]any {
@@ -1967,7 +1986,7 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 	if len(messageTypes) > 0 {
 		conditionDict["message_type"] = messageTypes
 	}
-	for _, key := range []string{"agent_id", "session_id", "user_id"} {
+	for _, key := range []string{"agent_id", "session_id", "user_id", "host"} {
 		value := strings.TrimSpace(memoryStringParam(filterDict[key]))
 		if value != "" {
 			conditionDict[key] = value

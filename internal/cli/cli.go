@@ -730,6 +730,15 @@ Commands:
     install-skill <space> <path|url> [options]  Install a skill from local path or remote URL
     uninstall-skill <space> <skill-name>         Remove an installed skill
     search skills -q <query> [--space space1]   Search skills in a space
+  Agent Memory commands (trusted config, Hook strictly local):
+    memory setup --agent-host codex|dsh|workbuddy --memory-id ID [--mode read_capture|read_only|disabled]
+    memory hook --host codex|dsh|workbuddy < event.json
+    memory flush
+    memory status
+    memory queue list|retry|discard
+    memory search-facts [query] [--limit N] [--preview-chars N] [--filter-host HOST] [--agent-id ID] [--session-id ID] [--user-id ID] [--output json|plain]
+    memory search-messages [query] [--limit N] [--preview-chars N] [--filter-host HOST] [--agent-id ID] [--session-id ID] [--user-id ID] [--output json|plain]
+    memory read-record <id> [--output json|plain]
   If no command is provided, CLI runs in interactive mode.`)
 }
 

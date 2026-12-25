@@ -70,11 +70,28 @@ func Credential(headers http.Header) string {
 // NewHandler authenticates every request and binds legacy SSE sessions to their
 // owner. Wire framing, initialization and dispatch remain SDK responsibilities.
 func NewHandler(resolve func(context.Context, string) (string, error), connector func() Connector, opts Options) *Handler {
+	return newHandler(resolve, func(ctx context.Context) *sdk.Server { return newServer(ctx, connector()) }, opts)
+}
+
+// NewMemoryHandler serves the read-only Memory MCP tool group. The target
+// memory is a trusted entrypoint binding and never a tool argument.
+func NewMemoryHandler(resolve func(context.Context, string) (string, error), connector MemoryConnector, memoryID string, opts Options) *Handler {
+	return NewMemoryHandlerWithTools(resolve, connector, memoryID, opts, nil)
+}
+
+// NewMemoryHandlerWithTools serves the same read-only Memory group with an
+// optional enabled-tool filter. A nil map enables every tool; an empty map
+// disables tools/list and tools/call while keeping the MCP transport usable.
+func NewMemoryHandlerWithTools(resolve func(context.Context, string) (string, error), connector MemoryConnector, memoryID string, opts Options, enabledTools map[string]bool) *Handler {
+	return newHandler(resolve, func(ctx context.Context) *sdk.Server { return newMemoryServer(ctx, connector, memoryID, enabledTools) }, opts)
+}
+
+func newHandler(resolve func(context.Context, string) (string, error), serverFor func(context.Context) *sdk.Server, opts Options) *Handler {
 	lifetime, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
 	sessions := make(map[string]sseSession)
 	streamable := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
-		return newServer(r.Context(), connector())
+		return serverFor(r.Context())
 	}, &sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: opts.JSONResponse, MaxRequestBodyBytes: 1 << 20, PropagateRequestCancellation: true})
 	mux := http.NewServeMux()
 	if opts.StreamableHTTP {
@@ -91,7 +108,7 @@ func NewHandler(resolve func(context.Context, string) (string, error), connector
 			// Hold the registry lock through Connect: it publishes the endpoint before
 			// returning, so a fast client's first POST must wait until it is ready.
 			mu.Lock()
-			session, err := newServer(r.Context(), connector()).Connect(r.Context(), transport, nil)
+			session, err := serverFor(r.Context()).Connect(r.Context(), transport, nil)
 			if err == nil {
 				sessions[id] = sseSession{owner, transport}
 			}

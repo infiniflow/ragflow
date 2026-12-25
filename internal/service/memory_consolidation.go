@@ -179,6 +179,10 @@ type consolidationSourceRow struct {
 	ID          string
 	MessageID   int64
 	MessageType string
+	UserID      string
+	AgentID     string
+	SessionID   string
+	Host        string
 	// MergeGroup is the row's consolidation partition, derived from its message
 	// type and fact_type when it is read. One pass merges one group only, so a
 	// world fact is never rewritten into an experience.
@@ -564,6 +568,7 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 		SelectFields: []string{
 			"id", "message_id", "message_type", "fact_type", "content",
 			"valid_at", "mentioned_at", "invalid_at", "meta", "consolidation_failed_at",
+			"user_id", "agent_id", "session_id", "host",
 		},
 		Filter: map[string]interface{}{
 			"memory_id":    []string{mem.ID},
@@ -600,6 +605,10 @@ func (s *MemoryService) loadUnconsolidatedRows(ctx context.Context, mem *CreateM
 			MentionedAt: memoryStringParam(chunk["mentioned_at"]),
 			InvalidAt:   memoryStringParam(chunk["invalid_at"]),
 			MessageID:   memoryInt64Param(chunk["message_id"]),
+			UserID:      memoryStringParam(chunk["user_id"]),
+			AgentID:     memoryStringParam(chunk["agent_id"]),
+			SessionID:   memoryStringParam(chunk["session_id"]),
+			Host:        memoryStringParam(chunk["host"]),
 			Meta:        meta,
 		}
 		if row.MessageID == 0 {
@@ -1089,9 +1098,10 @@ applyActions:
 			if key == "" {
 				key = observationKeyFromText(text)
 			}
+			attribution := commonSourceAttribution(sourceDocIDs, rowByDocID)
 			docID, err := s.insertObservation(ctx, mem, group, key, text, sourceMessages,
 				latestSourceValidAt(sourceDocIDs, rowByDocID, stamp),
-				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), batchContext, stamp)
+				latestSourceMentionedAt(sourceDocIDs, rowByDocID, stamp), batchContext, stamp, attribution)
 			if err != nil {
 				return applied, err
 			}
@@ -1298,8 +1308,48 @@ func consolidationRowsContext(rows []consolidationSourceRow) string {
 	return ""
 }
 
+type sourceAttribution struct {
+	UserID    string
+	AgentID   string
+	SessionID string
+	Host      string
+}
+
+// commonSourceAttribution inherits attribution only when every source row
+// agrees, so a host/agent/session filter keeps observations whose evidence is
+// entirely in scope and never invents a match for mixed-scope observations.
+func commonSourceAttribution(ids []string, rows map[string]consolidationSourceRow) sourceAttribution {
+	var out sourceAttribution
+	first := true
+	for _, id := range ids {
+		row, ok := rows[id]
+		if !ok {
+			return sourceAttribution{}
+		}
+		current := sourceAttribution{UserID: strings.TrimSpace(row.UserID), AgentID: strings.TrimSpace(row.AgentID), SessionID: strings.TrimSpace(row.SessionID), Host: strings.TrimSpace(row.Host)}
+		if first {
+			out = current
+			first = false
+			continue
+		}
+		if current.UserID != out.UserID {
+			out.UserID = ""
+		}
+		if current.AgentID != out.AgentID {
+			out.AgentID = ""
+		}
+		if current.SessionID != out.SessionID {
+			out.SessionID = ""
+		}
+		if current.Host != out.Host {
+			out.Host = ""
+		}
+	}
+	return out
+}
+
 // insertObservation writes a new observation row.
-func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, validAt, mentionedAt, context, stamp string) (string, error) {
+func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *CreateMemoryResponse, group, key, text string, sourceMessages []int64, validAt, mentionedAt, context, stamp string, attribution sourceAttribution) (string, error) {
 	messageID := generateRawMessageID(ctx, s.kvrocksClient)
 	docID := fmt.Sprintf("%s_%d", mem.ID, messageID)
 	meta := observationMeta(key, group, sourceMessages, nil)
@@ -1311,9 +1361,10 @@ func (s *MemoryMessageService) insertObservation(ctx context.Context, mem *Creat
 		"fact_type":    memoryFactTypeObservation,
 		"source_id":    0,
 		"memory_id":    mem.ID,
-		"user_id":      mem.Memory.UserID,
-		"agent_id":     "",
-		"session_id":   "",
+		"user_id":      firstNonEmptyString(attribution.UserID, mem.Memory.UserID),
+		"agent_id":     attribution.AgentID,
+		"session_id":   attribution.SessionID,
+		"host":         attribution.Host,
 		"content":      text,
 		"valid_at":     validAt,
 		"mentioned_at": mentionedAt,
@@ -2210,4 +2261,13 @@ func (s *MemoryService) listMemoryObservations(ctx context.Context, memory *enti
 		})
 	}
 	return observations, nil
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
