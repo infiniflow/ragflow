@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 const (
@@ -106,6 +108,18 @@ func GetSSRFHTTPClient() *http.Client {
 }
 
 func newSSRFHTTPClient() *http.Client {
+	t := newSSRFTransport()
+
+	var rt http.RoundTripper = t
+	rt = &strictSSRFTransport{base: rt}
+	rt = NewProviderLoggingTransport(rt)
+	return &http.Client{Transport: rt}
+}
+
+// newSSRFTransport builds the transport the SSRF client uses: the standard
+// dialer with the address check in its Control hook, and no proxy, because a
+// proxy resolves the target itself.
+func newSSRFTransport() *http.Transport {
 	var t *http.Transport
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		t = dt.Clone()
@@ -132,12 +146,37 @@ func newSSRFHTTPClient() *http.Client {
 	}).DialContext
 	// A proxied request is dialed to the proxy, which resolves the target
 	// itself, so the hook would never see the address the request ends up at.
+	// Clearing the proxy changes the egress of every caller of this client, so
+	// say once which variable was ignored rather than switching silently.
+	if proxyVar := ssrfProxyVariable(); proxyVar != "" {
+		noteSSRFProxyBypass(proxyVar)
+	}
 	t.Proxy = nil
 
-	var rt http.RoundTripper = t
-	rt = &strictSSRFTransport{base: rt}
-	rt = NewProviderLoggingTransport(rt)
-	return &http.Client{Transport: rt}
+	return t
+}
+
+var noteSSRFProxyBypassOnce sync.Once
+
+// ssrfProxyVariable names the environment variable that would have supplied a
+// proxy for this client, so the warning can say what was ignored.
+func ssrfProxyVariable() string {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// noteSSRFProxyBypass logs once that a configured proxy does not apply to the
+// SSRF client, which is the price of validating the address that is dialed.
+func noteSSRFProxyBypass(name string) {
+	noteSSRFProxyBypassOnce.Do(func() {
+		zap.L().Warn("SSRF HTTP client ignores the configured proxy so the dialed address can be validated",
+			zap.String("variable", name),
+		)
+	})
 }
 
 func GetSchemeSafeHTTPClient() *http.Client {
