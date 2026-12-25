@@ -4767,6 +4767,83 @@ func TestDeleteSourceChunksUsesNoRefreshForNonFinalBatches(t *testing.T) {
 	}
 }
 
+type explicitRefreshDeleteEngine struct {
+	refreshTrackingDeleteEngine
+	failOnBatch int
+	refreshes   int
+}
+
+func (e *explicitRefreshDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	if e.failOnBatch > 0 && e.noRefreshBatches == e.failOnBatch {
+		return 0, errors.New("delete batch failed")
+	}
+	return 1, nil
+}
+
+func (e *explicitRefreshDeleteEngine) RefreshChunkIndex(_ context.Context, _ string) error {
+	e.refreshes++
+	return nil
+}
+
+func TestDeleteSourceChunksExplicitRefreshBarrier(t *testing.T) {
+	t.Run("single batch uses DeleteChunks directly", func(t *testing.T) {
+		eng := &explicitRefreshDeleteEngine{}
+		svc := &DocumentService{docEngine: eng}
+		if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", []string{"c-1", "c-2"}); err != nil {
+			t.Fatalf("deleteSourceChunks failed: %v", err)
+		}
+		if eng.refreshBatches != 1 || eng.noRefreshBatches != 0 || eng.refreshes != 0 {
+			t.Fatalf("got refreshBatches=%d noRefresh=%d refreshes=%d, want 1/0/0", eng.refreshBatches, eng.noRefreshBatches, eng.refreshes)
+		}
+	})
+
+	t.Run("multi batch flushes once via RefreshChunkIndex", func(t *testing.T) {
+		eng := &explicitRefreshDeleteEngine{}
+		svc := &DocumentService{docEngine: eng}
+		ids := make([]string, sourceChunkAvailabilityBatchSize*2+3)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("chunk-%d", i)
+		}
+		if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err != nil {
+			t.Fatalf("deleteSourceChunks failed: %v", err)
+		}
+		if eng.noRefreshBatches != 3 || eng.refreshBatches != 0 || eng.refreshes != 1 {
+			t.Fatalf("got noRefresh=%d refreshBatches=%d refreshes=%d, want 3/0/1", eng.noRefreshBatches, eng.refreshBatches, eng.refreshes)
+		}
+	})
+
+	t.Run("mid-batch failure refreshes earlier unflushed deletes", func(t *testing.T) {
+		eng := &explicitRefreshDeleteEngine{failOnBatch: 2}
+		svc := &DocumentService{docEngine: eng}
+		ids := make([]string, sourceChunkAvailabilityBatchSize*2+3)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("chunk-%d", i)
+		}
+		if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err == nil {
+			t.Fatal("expected deleteSourceChunks error on batch 2")
+		}
+		if eng.noRefreshBatches != 2 || eng.refreshes != 1 {
+			t.Fatalf("got noRefresh=%d refreshes=%d, want 2/1", eng.noRefreshBatches, eng.refreshes)
+		}
+	})
+
+	t.Run("first-batch failure skips unnecessary refresh", func(t *testing.T) {
+		eng := &explicitRefreshDeleteEngine{failOnBatch: 1}
+		svc := &DocumentService{docEngine: eng}
+		ids := make([]string, sourceChunkAvailabilityBatchSize*2+3)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("chunk-%d", i)
+		}
+		if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err == nil {
+			t.Fatal("expected deleteSourceChunks error on batch 1")
+		}
+		if eng.noRefreshBatches != 1 || eng.refreshes != 0 {
+			t.Fatalf("got noRefresh=%d refreshes=%d, want 1/0", eng.noRefreshBatches, eng.refreshes)
+		}
+	})
+}
+
 func TestApplyDocumentMetadataUpdatesReplacesListWithScalar(t *testing.T) {
 	for _, tc := range []struct {
 		valueType string

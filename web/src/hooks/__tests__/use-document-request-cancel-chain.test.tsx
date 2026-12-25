@@ -282,6 +282,87 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
     ).toBe(IngestionTaskStatus.SCHEDULED);
   });
 
+  it('does not cancel an unrelated search query started while ingest is pending', async () => {
+    let resolveIngest!: (value: unknown) => void;
+    const pendingIngest = new Promise((resolve) => {
+      resolveIngest = resolve;
+    });
+    let resolveSearch!: (value: unknown) => void;
+    const pendingSearch = new Promise((resolve) => {
+      resolveSearch = resolve;
+    });
+
+    mockList
+      .mockResolvedValueOnce(
+        listResult(makeDoc('doc-1', IngestionTaskStatus.UNSTART)) as never,
+      )
+      .mockReturnValueOnce(pendingSearch as never);
+    mockIngest.mockReturnValueOnce(pendingIngest as never);
+
+    const { result } = renderHook(useCancelChain, { wrapper: makeWrapper() });
+    await waitFor(() => expect(result.current.list.documents).toHaveLength(1));
+
+    let runPromise!: Promise<unknown>;
+    act(() => {
+      runPromise = result.current.run.runDocumentByIds({
+        documentIds: ['doc-1'],
+        run: 1,
+      });
+    });
+
+    // User switches search keywords before ingest resolves; the new query
+    // starts with empty initialData and must survive ingest's cache update.
+    act(() => {
+      result.current.list.handleInputChange({
+        target: { value: 'other' },
+      } as never);
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(600);
+    });
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveIngest({ data: { code: 0 } });
+      await runPromise;
+    });
+
+    await act(async () => {
+      resolveSearch(
+        listResult(makeDoc('doc-other', IngestionTaskStatus.COMPLETED)),
+      );
+    });
+
+    await waitFor(() =>
+      expect(result.current.list.documents.map((d) => d.id)).toEqual([
+        'doc-other',
+      ]),
+    );
+  });
+
+  it('does not overwrite an active or stopping status when ingest responds', async () => {
+    mockList.mockResolvedValue(
+      listResult(
+        makeDoc('doc-stopping', IngestionTaskStatus.STOPPING),
+      ) as never,
+    );
+    mockIngest.mockResolvedValue({ data: { code: 0 } } as never);
+
+    const { result } = renderHook(useCancelChain, { wrapper: makeWrapper() });
+    await waitFor(() => expect(result.current.list.documents).toHaveLength(1));
+
+    await act(async () => {
+      await result.current.run.runDocumentByIds({
+        documentIds: ['doc-stopping'],
+        run: 1,
+      });
+    });
+
+    expect(result.current.list.documents[0].ingestion_status).toBe(
+      IngestionTaskStatus.STOPPING,
+    );
+  });
+
   it('keeps polling fast after the click and re-sends the cancel once it is overdue', async () => {
     const docId = 'doc-chain-overdue';
     mockList.mockResolvedValueOnce(

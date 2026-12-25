@@ -599,8 +599,21 @@ export const useRunDocument = () => {
             ),
           );
           if (documentIds.every((id) => cachedDocIds.has(id))) {
-            await queryClient.cancelQueries({ queryKey: DocumentKeys.all() });
             const documentIdSet = new Set(documentIds);
+            // Cancel only cached list queries that hold the started documents,
+            // so an unrelated search or page fetch started while ingest was in
+            // flight is not aborted and left empty.
+            await queryClient.cancelQueries({
+              queryKey: DocumentKeys.all(),
+              predicate: (query) => {
+                const page = query.state.data as
+                  | { docs?: IDocumentInfo[] }
+                  | undefined;
+                return Boolean(
+                  page?.docs?.some((doc) => documentIdSet.has(doc.id)),
+                );
+              },
+            });
             queryClient.setQueriesData<{
               docs: IDocumentInfo[];
               total: number;
@@ -611,7 +624,7 @@ export const useRunDocument = () => {
               return {
                 ...current,
                 docs: current.docs.map((doc) =>
-                  documentIdSet.has(doc.id)
+                  documentIdSet.has(doc.id) && !isDocumentProcessing(doc)
                     ? {
                         ...doc,
                         ingestion_status: IngestionTaskStatus.CREATED,
