@@ -63,14 +63,19 @@ func TestHTTPServerClosesSilentConnections(t *testing.T) {
 				defer time.Sleep(time.Second)
 				defer srv.Close()
 
+				start := time.Now()
 				if _, err := io.WriteString(client, tc.sent); err != nil {
 					t.Fatal(err)
 				}
-				if err := client.SetReadDeadline(time.Now().Add(tc.limit + time.Second)); err != nil {
+				if err := client.SetReadDeadline(start.Add(tc.limit + time.Second)); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := io.Copy(io.Discard, client); err != nil {
 					t.Errorf("the connection is still open after %s: %v", tc.limit, err)
+				}
+				// Without IdleTimeout, net/http would use the shorter ReadTimeout.
+				if open := time.Since(start); open < tc.limit {
+					t.Errorf("the connection was closed after %s, want %s", open, tc.limit)
 				}
 			})
 		})
