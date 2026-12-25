@@ -28,7 +28,14 @@ func TestUploadEmptyDocumentUsesDatasetTenantForFolders(t *testing.T) {
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-upload", "team-1", 0, 0, 0)
 	kb := &entity.Knowledgebase{ID: "kb-upload", TenantID: "team-1", ParserID: "manual"}
-	ctx := permission.WithIdentity(t.Context(), "member-1", kb.TenantID)
+	member := &entity.UserTenant{
+		ID: "ut-1", UserID: "member-1", TenantID: kb.TenantID,
+		Role: "normal", Status: sptr(entity.TenantMembershipStatusJoined),
+	}
+	if err := db.Create(member).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := permission.WithIdentity(t.Context(), member.UserID, kb.TenantID)
 	if _, _, err := testDocumentService(t).UploadEmptyDocument(ctx, kb, "draft.md"); err != nil {
 		t.Fatal(err)
 	}
