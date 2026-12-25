@@ -87,3 +87,37 @@ const child = { id: 'child-1', header: { origin: 'subagent', parentSession: samp
 assert.equal(isSubagentSession(child), true)
 assert.equal(parentSessionID(child), samples.session_id)
 console.log('dsh plugin adapter tests passed')
+
+// Mixed sample: injected skill/runtime messages never become human prompts,
+// hidden reasoning never enters captured text, and an out-of-order tool result
+// still carries its id/status while the later call carries the tool name/input.
+const mixed = JSON.parse(readFileSync(path.join(here, '..', 'samples', 'dsh', 'session_events_mixed.json'), 'utf8'))
+const humanMessages = mixed.events
+  .filter((event) => event.type === 'user/message')
+  .map((event) => ({ id: String(event.seq), role: event.data.role, source: event.data.source, content: event.data.content }))
+const mixedPrompt = preStepPromptEvent({ id: mixed.session_id, session: { meta: { cwd: mixed.cwd } } }, { turn: 1, messages: humanMessages })
+assert.equal(mixedPrompt.prompt, 'real user question')
+assert.equal(isHumanMessage({ role: 'user', source: { kind: 'skill-catalog' } }), false)
+assert.equal(isHumanMessage({ role: 'user', source: { kind: 'runtime-context' } }), false)
+assert.equal(isHumanMessage({ role: 'developer', source: { kind: 'user' } }), false)
+const mixedState = { lastAssistant: new Map(), assistantEntries: new Map(), toolCalls: new Map(), lastResponse: new Map() }
+const mixedSession = { id: mixed.session_id, meta: { cwd: mixed.cwd } }
+const mixedOut = []
+for (const event of mixed.events) {
+  const normalized = digestSessionEvent(mixedState, mixedSession, event)
+  if (normalized) mixedOut.push(normalized)
+}
+const lateResult = mixedOut.find((event) => event.tool_use_id === 'late-call')
+assert.equal(lateResult.is_error, true)
+assert.equal(lateResult.tool_name, undefined)
+const lateCall = mixedOut.find((event) => event.hook_event_name === 'PreToolUse' && event.tool_use_id === 'late-call')
+assert.equal(lateCall.tool_name, 'bash')
+assert.deepEqual(lateCall.tool_input, { command: 'go test ./...' })
+const ownResult = mixedOut.find((event) => event.tool_use_id === 'mcp-own')
+assert.equal(ownResult.tool_name, 'mcp__ragflow__memory_search_facts')
+const mixedStop = mixedOut.find((event) => event.hook_event_name === 'Stop')
+assert.equal(mixedStop.last_assistant_message, 'public intermediate reply')
+assert.ok(!JSON.stringify(mixedOut).includes('hidden reasoning must not be captured'))
+assert.ok(!JSON.stringify(mixedOut).includes('injected skill must not enter facts'))
+assert.ok(!JSON.stringify(mixedOut).includes('runtime injection must not enter facts'))
+console.log('dsh mixed adapter tests passed')

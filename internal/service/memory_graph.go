@@ -816,7 +816,11 @@ pages:
 			if rawInput := strings.TrimSpace(memoryStringParam(chunk["raw_input_json"])); rawInput != "" {
 				var prior MemoryMessage
 				if json.Unmarshal([]byte(rawInput), &prior) == nil && len(prior.turns()) > 0 {
-					content = renderFactsTranscript(prior.turns())
+					if prior.Origin == memoryagent.OriginHook {
+						content = renderAgentFactsHistory(prior.turns())
+					} else {
+						content = renderFactsTranscript(prior.turns())
+					}
 				}
 			}
 			if content == "" && rawContent != "" {

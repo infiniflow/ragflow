@@ -174,6 +174,8 @@ type ExecutionItem struct {
 	FailedTests []string `json:"failed_tests,omitempty"`
 	Summary     string   `json:"summary,omitempty"`
 	Output      string   `json:"output,omitempty"`
+	Input       string   `json:"input,omitempty"`
+	Diff        string   `json:"diff,omitempty"`
 	Tool        string   `json:"tool,omitempty"`
 	Task        string   `json:"task,omitempty"`
 	AgentType   string   `json:"agent_type,omitempty"`

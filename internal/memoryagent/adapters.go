@@ -223,10 +223,8 @@ func normalizeClaudeStyle(m map[string]any, host, eventName string, workBuddy bo
 	if isErr := boolFromAny(m["is_error"]); isErr != nil {
 		ev.IsError = *isErr
 	}
-	if resp, ok := ev.ToolResponse.(map[string]any); ok {
-		if ec := intFromAny(resp["exit_code"]); ec != 0 {
-			ev.IsError = true
-		}
+	if toolResponseIsError(ev.ToolResponse) {
+		ev.IsError = true
 	}
 	ev.Attachments = extractAttachments(m)
 	return ev, nil
@@ -271,6 +269,9 @@ func normalizeDSH(raw []byte) (*Event, *Error) {
 		ev.EventSeq = intFromAny(m["event_seq"])
 		if isErr := boolFromAny(m["is_error"]); isErr != nil {
 			ev.IsError = *isErr
+		}
+		if toolResponseIsError(ev.ToolResponse) {
+			ev.IsError = true
 		}
 		ev.Attachments = extractAttachments(m)
 		return ev, nil
@@ -332,17 +333,38 @@ func normalizeDSH(raw []byte) (*Event, *Error) {
 	case "tool/result":
 		ev.HookEventName = EventPostTool
 		ev.TurnID = fmt.Sprint(data["turn"])
-		ev.ToolUseID = firstString(data, "callId")
+		ev.ToolName = firstString(data, "name", "tool_name", "toolName")
+		ev.ToolUseID = firstString(data, "callId", "call_id", "tool_use_id", "toolUseId")
 		message, _ := data["message"].(map[string]any)
 		if message != nil {
+			if ev.ToolName == "" {
+				ev.ToolName = firstString(message, "name", "tool_name", "toolName")
+				if source, _ := message["source"].(map[string]any); source != nil {
+					ev.ToolName = firstString(source, "name", "toolName")
+					if ev.ToolUseID == "" {
+						ev.ToolUseID = firstString(source, "callId", "call_id", "toolUseId")
+					}
+				}
+			}
+			if ev.ToolUseID == "" {
+				ev.ToolUseID = firstString(message, "toolCallId", "tool_call_id")
+			}
 			ev.ToolResponse = contentText(message["content"])
 			if isErr, ok := message["isError"].(bool); ok && isErr {
 				ev.IsError = true
 			}
-			if errObj, ok := data["error"].(map[string]any); ok && errObj != nil {
-				ev.IsError = true
-				ev.ToolResponse = map[string]any{"error": firstString(errObj, "name", "code", "reason")}
+		}
+		if errVal, ok := data["error"]; ok && errVal != nil {
+			ev.IsError = true
+			switch errObj := errVal.(type) {
+			case map[string]any:
+				ev.ToolResponse = map[string]any{"error": firstString(errObj, "name", "code", "reason", "message")}
+			default:
+				ev.ToolResponse = map[string]any{"error": fmt.Sprint(errVal)}
 			}
+		}
+		if toolResponseIsError(ev.ToolResponse) {
+			ev.IsError = true
 		}
 	case "turn/end":
 		ev.HookEventName = EventStop
@@ -542,7 +564,7 @@ func contentText(content any) string {
 			blockType, _ := m["type"].(string)
 			// Text blocks only: reasoning/thinking blocks are hidden internal
 			// reasoning and are excluded from capture.
-			if blockType == "text" || blockType == "" {
+			if blockType == "text" || blockType == "input_text" || blockType == "output_text" || blockType == "" {
 				if text, ok := m["text"].(string); ok && text != "" {
 					parts = append(parts, text)
 				}
@@ -581,4 +603,47 @@ func contentAttachments(content any) []Attachment {
 		out = append(out, RedactAttachment(att))
 	}
 	return out
+}
+
+func toolResponseIsError(v any) bool {
+	switch typed := v.(type) {
+	case map[string]any:
+		for _, key := range []string{"isError", "is_error"} {
+			if b, ok := typed[key].(bool); ok && b {
+				return true
+			}
+		}
+		if errVal, ok := typed["error"]; ok && errVal != nil {
+			if s, ok := errVal.(string); ok {
+				if strings.TrimSpace(s) != "" {
+					return true
+				}
+			} else {
+				return true
+			}
+		}
+		if status := strings.ToLower(strings.TrimSpace(stringField(typed, "status"))); status == "failed" || status == "error" || status == "errored" {
+			return true
+		}
+		for _, key := range []string{"message", "result", "data", "content", "tool_response"} {
+			if nested, ok := typed[key]; ok && toolResponseIsError(nested) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range typed {
+			if toolResponseIsError(elem) {
+				return true
+			}
+		}
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var decoded any
+			if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+				return toolResponseIsError(decoded)
+			}
+		}
+	}
+	return false
 }

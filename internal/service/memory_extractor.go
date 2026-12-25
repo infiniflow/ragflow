@@ -47,6 +47,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/memoryagent"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -698,7 +699,6 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// clock. A batched session renders as one multi-turn transcript, so a later
 	// turn can refine or contradict an earlier one inside a single extraction.
 	turns := msg.turns()
-	conversation := renderFactsTranscript(turns)
 	// The compiler stamps provenance with the chunk id; the task id identifies
 	// the conversation, and each window adds its own index.
 	taskID := task.TaskID
@@ -716,17 +716,24 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	// conversation instead of extracting it. Duplicates that per-window calls
 	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
 	// across conversations, by consolidation.
-	windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	windowSources := memoryWindowSources(taskID, conversation, turns, windows)
-	for i := range windows {
-		source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
-		windows[i] = memoryWindowPromptText(source, turns)
-	}
 	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
-	chunks := memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
+	var chunks []kccommon.Chunk
+	var windowSources map[string]memoryFactSource
+	if msg.Origin == memoryagent.OriginHook {
+		chunks, windowSources = agentFactsChunks(taskID, turns, earlier, memoryScopeContext(mem))
+	} else {
+		conversation := renderFactsTranscript(turns)
+		windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)
+		if len(windows) == 0 {
+			windows = []string{conversation}
+		}
+		windowSources = memoryWindowSources(taskID, conversation, turns, windows)
+		for i := range windows {
+			source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
+			windows[i] = memoryWindowPromptText(source, turns)
+		}
+		chunks = memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
+	}
 	clock := msg.lastTurnAt()
 	if !clock.valid {
 		clock.at = memoryNow()
@@ -897,6 +904,8 @@ func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
 		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
 		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
 		Turns:                  turnsFromTaskInput(input["turns"]),
+		Origin:                 stringFromJSONMap(input, "origin"),
+		Host:                   stringFromJSONMap(input, "host"),
 	}
 	if msg.AgentID == "" {
 		return MemoryMessage{}, errors.New("agent_id is required")

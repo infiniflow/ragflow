@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-session-nested",
+  "turn_id": "turn-nested",
+  "cwd": "/repo",
+  "tool_name": "Bash",
+  "tool_use_id": "nested-fail-1",
+  "tool_input": {"command": "go test ./..."},
+  "tool_response": {"result": {"stdout": "running", "stderr": "--- FAIL: TestNestedTail\nfinal line", "exit_code": 2}}
+}

@@ -32,7 +32,7 @@ export function contentText(content) {
     if (!block || typeof block !== 'object') continue
     // Only public text blocks: hidden reasoning/thinking and tool-use blocks are
     // deliberately excluded from captured text.
-    if ((block.type === 'text' || block.type === '') && typeof block.text === 'string') {
+    if ((block.type === 'text' || block.type === 'input_text' || block.type === 'output_text' || block.type === '') && typeof block.text === 'string') {
       out.push(block.text)
     }
   }
@@ -58,7 +58,12 @@ export function contentAttachments(content) {
 }
 
 export function isHumanMessage(message) {
-  return Boolean(message && message.role === 'user' && (!message.source || message.source.kind === 'user'))
+  if (!message || message.role !== 'user') return false
+  if (!message.source) return true
+  // Only real human prompts are captured. Skill catalogs, runtime/system
+  // injections, compact checkpoints, subagent messages and RAGFlow's own
+  // recall reminders all carry a non-user source kind.
+  return message.source.kind === 'user'
 }
 
 export function buildEvent(host, sessionId, eventName, data = {}) {
@@ -169,6 +174,12 @@ export function digestSessionEvent(state, session, event) {
       return null
     }
     case 'tool/call':
+      if (data.callId && state.toolCalls?.set) {
+        state.toolCalls.set(String(data.callId), {
+          name: data.name,
+          arguments: toolArguments(data.arguments),
+        })
+      }
       return buildEvent('dsh', sessionId, 'PreToolUse', {
         turn_id: String(data.turn),
         tool_name: data.name,
@@ -177,13 +188,17 @@ export function digestSessionEvent(state, session, event) {
       })
     case 'tool/result': {
       const response = toolResultContent(data)
-      const error = data.message?.isError || Boolean(data.error)
+      const structuredError = data.message?.isError || data.message?.error || data.error
       const callId = data.callId || data.message?.source?.callId || data.message?.toolCallId
+      const cached = callId && state.toolCalls?.get ? state.toolCalls.get(String(callId)) : undefined
+      if (callId && state.toolCalls?.delete) state.toolCalls.delete(String(callId))
       return buildEvent('dsh', sessionId, 'PostToolUse', {
         turn_id: String(data.turn),
+        tool_name: data.name || data.message?.name || cached?.name || undefined,
         tool_use_id: callId,
+        tool_input: cached?.arguments,
         tool_response: data.error ? { error: data.error.reason || data.error.name || data.error.code || 'tool error' } : response,
-        is_error: error || undefined,
+        is_error: structuredError || undefined,
       })
     }
     case 'turn/end': {

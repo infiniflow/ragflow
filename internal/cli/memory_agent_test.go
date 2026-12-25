@@ -1423,3 +1423,172 @@ func TestMemoryCLILocalDiscoverySetupReadFlushRestartAndOffline(t *testing.T) {
 		t.Fatalf("offline read exit=%d err=%s", code, stderr.String())
 	}
 }
+
+func readAgentSampleMap(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "plugins", "samples", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func agentTurnRaw(t *testing.T, te *agentTestEnv, host, session, turnID string) []memoryagent.ExecutionItem {
+	t.Helper()
+	st := te.state(t)
+	key := agentSessionKey(host, "mem-1", session)
+	sess := st.Sessions[key]
+	if sess == nil {
+		t.Fatalf("session %s missing", key)
+	}
+	if turn := sess.ActiveTurns[turnID]; turn != nil {
+		return turn.RawExecution
+	}
+	for _, ready := range sess.ReadyTurns {
+		if ready.TurnID == turnID {
+			return ready.Turn.Execution
+		}
+	}
+	t.Fatalf("turn %s missing in %+v", turnID, sess)
+	return nil
+}
+
+func TestMemoryHookToolPairingAcrossHostsAndOrdering(t *testing.T) {
+	te := newAgentTestEnv(t)
+	cfg := te.baseConfig("http://127.0.0.1:1")
+	cfg.Hosts[memoryagent.HostWorkBuddy] = memoryagent.HostTarget{MemoryID: "mem-1", Mode: memoryagent.ModeReadCapture, UserID: "user-1", AgentID: "workbuddy"}
+	te.writeConfig(t, cfg)
+
+	// Codex offline patch sample: pre/post pair yields two path-attributed edits.
+	prePatch := readAgentSampleMap(t, "codex/pre_tool_patch.json")
+	postPatch := readAgentSampleMap(t, "codex/post_tool_patch.json")
+	te.hook(t, memoryagent.HostCodex, promptEvent(memoryagent.HostCodex, "codex-session-patch", "turn-patch", "apply the patch"))
+	te.hook(t, memoryagent.HostCodex, prePatch)
+	te.hook(t, memoryagent.HostCodex, postPatch)
+	te.hook(t, memoryagent.HostCodex, stopEvent(memoryagent.HostCodex, "codex-session-patch", "turn-patch", "patched"))
+	patchRaw := agentTurnRaw(t, te, memoryagent.HostCodex, "codex-session-patch", "turn-patch")
+	if len(patchRaw) != 2 {
+		t.Fatalf("codex patch raw = %+v", patchRaw)
+	}
+	first, second := patchRaw[0], patchRaw[1]
+	if first.Path != "src/a.go" || first.Type != "edit" || first.Diff == "" || len(first.Symbols) == 0 {
+		t.Fatalf("codex patch edit item = %+v", first)
+	}
+	if second.Path != "src/b.go" || second.Type != "create" || second.Added == nil || *second.Added != 2 {
+		t.Fatalf("codex patch create item = %+v", second)
+	}
+
+	// WorkBuddy nested return + credential redaction + unknown tool low priority.
+	te.hook(t, memoryagent.HostWorkBuddy, promptEvent(memoryagent.HostWorkBuddy, "workbuddy-session-1", "generation-7", "run nested"))
+	te.hook(t, memoryagent.HostWorkBuddy, readAgentSampleMap(t, "workbuddy/post_tool_nested.json"))
+	te.hook(t, memoryagent.HostWorkBuddy, stopEvent(memoryagent.HostWorkBuddy, "workbuddy-session-1", "generation-7", "nested done"))
+	wbRaw := agentTurnRaw(t, te, memoryagent.HostWorkBuddy, "workbuddy-session-1", "generation-7")
+	if len(wbRaw) != 1 || wbRaw[0].Type != "tool" || wbRaw[0].Tool != "custom_tool" || wbRaw[0].Output != "nested done" {
+		t.Fatalf("workbuddy nested raw = %+v", wbRaw)
+	}
+	if strings.Contains(wbRaw[0].Input, "abcdefghijklmnopqrstuvwxyz") {
+		t.Fatalf("workbuddy secret leaked: %+v", wbRaw[0])
+	}
+
+	// DSH: out-of-order result/pre, duplicate transport delivery, parallel
+	// distinct ids, duplicate id queues, missing result, and own recall body.
+	session := "dsh-pairing"
+	turn := "1"
+	te.hook(t, memoryagent.HostDSH, promptEvent(memoryagent.HostDSH, session, turn, "verify pairing"))
+	latePost := map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "late", "tool_response": map[string]any{"result": map[string]any{"stderr": "--- FAIL: TestLate", "exit_code": 1}}}
+	te.hook(t, memoryagent.HostDSH, latePost)
+	te.hook(t, memoryagent.HostDSH, latePost) // transport duplicate
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "late", "tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./..."}})
+	// Parallel, out of order.
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "p1", "tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./one/..."}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "p2", "tool_name": "Read", "tool_input": map[string]any{"file_path": "two.go"}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "p2", "tool_response": map[string]any{"stdout": "two content"}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "p1", "tool_response": map[string]any{"exit_code": 1, "stderr": "--- FAIL: TestOne"}})
+	// Same id retried twice with different commands and results (FIFO).
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "dup", "tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./first/..."}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "dup", "tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./second/..."}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "dup", "tool_response": map[string]any{"stdout": "first result"}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "dup", "tool_response": map[string]any{"stdout": "second result"}})
+	// Missing result (pre only).
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "missing", "tool_name": "Bash", "tool_input": map[string]any{"command": "go test ./missing/..."}})
+	// Own RAGFlow recall call: Raw keeps behavior/status, no response body.
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PreToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "own", "tool_name": "mcp__ragflow__memory_search_facts", "tool_input": map[string]any{"query": "decision"}})
+	te.hook(t, memoryagent.HostDSH, map[string]any{"hook_event_name": "PostToolUse", "session_id": session, "turn_id": turn, "tool_use_id": "own", "tool_response": map[string]any{"content": []any{map[string]any{"type": "text", "text": "SECRET RECALL BODY"}}}})
+	te.hook(t, memoryagent.HostDSH, stopEvent(memoryagent.HostDSH, session, turn, "verified pairing"))
+	dshRaw := agentTurnRaw(t, te, memoryagent.HostDSH, session, turn)
+	if len(dshRaw) != 7 {
+		t.Fatalf("dsh raw count=%d: %+v", len(dshRaw), dshRaw)
+	}
+	var late, one, two, dupFirst, dupSecond, missing, own memoryagent.ExecutionItem
+	for _, item := range dshRaw {
+		switch {
+		case item.Command == "go test ./..." && item.Status == "failed":
+			late = item
+		case item.Command == "go test ./one/...":
+			one = item
+		case item.Path == "two.go":
+			two = item
+		case item.Command == "go test ./first/...":
+			dupFirst = item
+		case item.Command == "go test ./second/...":
+			dupSecond = item
+		case item.Command == "go test ./missing/...":
+			missing = item
+		case item.Tool == "mcp__ragflow__memory_search_facts":
+			own = item
+		}
+	}
+	if late.Type != "test" || late.Status != "failed" || len(late.FailedTests) != 1 {
+		t.Fatalf("late paired failure = %+v", late)
+	}
+	if one.Status != "failed" || len(one.FailedTests) != 1 || !strings.Contains(two.Output, "two content") {
+		t.Fatalf("parallel pairing = one:%+v two:%+v", one, two)
+	}
+	if dupFirst.Status != "completed" || dupSecond.Status != "completed" || !strings.Contains(dupFirst.Output, "first result") || !strings.Contains(dupSecond.Output, "second result") {
+		t.Fatalf("duplicate id pairing = first:%+v second:%+v", dupFirst, dupSecond)
+	}
+	if missing.Status != "unknown" || !strings.Contains(missing.Error, "tool result missing") {
+		t.Fatalf("missing result assumed success: %+v", missing)
+	}
+	if own.Output != "" || own.Summary != "" || own.Error != "" || memoryagent.IncludeExecutionInFacts(own) {
+		t.Fatalf("own recall item = %+v", own)
+	}
+}
+
+func TestAgentPromptAttachmentEnrichment(t *testing.T) {
+	te := newAgentTestEnv(t)
+	cfg := te.baseConfig("http://127.0.0.1:1")
+	host := memoryagent.HostWorkBuddy
+	cfg.Hosts[host] = memoryagent.HostTarget{MemoryID: "mem-1", Mode: memoryagent.ModeReadCapture, UserID: "user-1", AgentID: "workbuddy"}
+	te.writeConfig(t, cfg)
+	for _, id := range []string{"g1", ""} {
+		session := "enrich-" + id
+		ev := promptEvent(host, session, id, "analyze")
+		ev["attachments"] = []memoryagent.Attachment{{Filename: "a.txt"}}
+		te.hook(t, host, ev)
+		ev["attachments"] = []memoryagent.Attachment{{Filename: "a.txt"}, {Filename: "b.png"}}
+		te.hook(t, host, ev)
+		te.hook(t, host, ev)
+		key := agentSessionKey(host, "mem-1", session)
+		sess := te.state(t).Sessions[key]
+		if len(sess.ActiveTurnOrder) != 1 {
+			t.Fatalf("turns %+v", sess.ActiveTurnOrder)
+		}
+		turn := sess.ActiveTurns[sess.ActiveTurnOrder[0]]
+		if len(turn.UserInputs) != 1 || len(turn.Attachments) != 2 || turn.Attachments[1].Filename != "b.png" {
+			t.Fatalf("inputs %v attachments %v", turn.UserInputs, turn.Attachments)
+		}
+		if id != "" {
+			ev["event_seq"] = 2
+			te.hook(t, host, ev)
+			turn = te.state(t).Sessions[key].ActiveTurns[id]
+			if len(turn.UserInputs) != 2 || len(turn.Attachments) != 2 {
+				t.Fatalf("distinct event lost: %+v", turn)
+			}
+		}
+	}
+}

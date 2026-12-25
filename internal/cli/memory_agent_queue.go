@@ -17,6 +17,7 @@
 package cli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +67,47 @@ type agentPendingTool struct {
 	ToolInput map[string]any `json:"tool_input,omitempty"`
 }
 
+type agentPendingToolList []agentPendingTool
+
+func (l *agentPendingToolList) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*l = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []agentPendingTool
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		*l = list
+		return nil
+	}
+	var legacy map[string]agentPendingTool
+	if err := json.Unmarshal(trimmed, &legacy); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(legacy))
+	for key := range legacy {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]agentPendingTool, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, legacy[key])
+	}
+	*l = out
+	return nil
+}
+
+type agentPendingToolResult struct {
+	ToolUseID    string         `json:"tool_use_id"`
+	ToolName     string         `json:"tool_name,omitempty"`
+	ToolInput    map[string]any `json:"tool_input,omitempty"`
+	ToolResponse any            `json:"tool_response,omitempty"`
+	IsError      bool           `json:"is_error,omitempty"`
+}
+
 type agentPendingSubagent struct {
 	AgentID   string   `json:"agent_id"`
 	AgentType string   `json:"agent_type,omitempty"`
@@ -79,7 +122,8 @@ type agentInFlightTurn struct {
 	UserInputs          []string                        `json:"user_inputs,omitempty"`
 	Progress            []string                        `json:"progress,omitempty"`
 	Attachments         []memoryagent.Attachment        `json:"attachments,omitempty"`
-	PendingTools        map[string]agentPendingTool     `json:"pending_tools,omitempty"`
+	PendingTools        agentPendingToolList            `json:"pending_tools,omitempty"`
+	PendingToolResults  []agentPendingToolResult        `json:"pending_tool_results,omitempty"`
 	PendingSubagents    map[string]agentPendingSubagent `json:"pending_subagents,omitempty"`
 	RawExecution        []memoryagent.ExecutionItem     `json:"raw_execution,omitempty"`
 	ExecutionOmitted    int                             `json:"execution_omitted,omitempty"`
@@ -450,10 +494,11 @@ func agentRemoveFromOrder(order *[]string, target string) {
 	*order = out
 }
 
-func agentFinalizeTurn(turn *agentInFlightTurn) (memoryagent.Turn, bool) {
+func agentFinalizeTurn(turn *agentInFlightTurn, sess *agentSessionBuffer) (memoryagent.Turn, bool) {
 	if turn == nil {
 		return memoryagent.Turn{}, false
 	}
+	agentFlushPendingToolEvents(turn, sess)
 	userInput := strings.Join(turn.UserInputs, "\n")
 	attachments := append([]memoryagent.Attachment(nil), turn.Attachments...)
 	execution, omitted := memoryagent.CompactExecution(turn.RawExecution, 200)
@@ -479,6 +524,142 @@ func agentFinalizeTurn(turn *agentInFlightTurn) (memoryagent.Turn, bool) {
 		return memoryagent.Turn{}, false
 	}
 	return memoryagent.RedactTurn(out), true
+}
+
+func agentExecutionSession(sess, target *agentSessionBuffer) *agentSessionBuffer {
+	if target != nil {
+		return target
+	}
+	return sess
+}
+
+func agentCWDForTurn(sess *agentSessionBuffer) string {
+	if sess == nil {
+		return ""
+	}
+	return sess.CWD
+}
+
+func agentAppendToolExecution(turn *agentInFlightTurn, sess *agentSessionBuffer, host string, pending agentPendingTool, result agentPendingToolResult, hasResult bool) {
+	if turn == nil {
+		return
+	}
+	toolName := strings.TrimSpace(pending.ToolName)
+	if toolName == "" {
+		toolName = strings.TrimSpace(result.ToolName)
+	}
+	toolInput := pending.ToolInput
+	if len(toolInput) == 0 && len(result.ToolInput) > 0 {
+		toolInput = result.ToolInput
+	}
+	var toolResult any
+	isError := false
+	if hasResult {
+		toolResult = result.ToolResponse
+		isError = result.IsError
+	}
+	items := memoryagent.ExtractExecution(memoryagent.ToolEvent{
+		Host: host, CWD: agentCWDForTurn(sess), ToolName: toolName, ToolInput: toolInput,
+		ToolResult: toolResult, IsError: isError, ResultMissing: !hasResult,
+	})
+	turn.RawExecution = append(turn.RawExecution, items...)
+}
+
+func agentTakePendingTool(turn *agentInFlightTurn, toolUseID, toolName, host string, sess *agentSessionBuffer) bool {
+	if turn == nil || len(turn.PendingTools) == 0 {
+		return false
+	}
+	index := -1
+	for i, pending := range turn.PendingTools {
+		if toolUseID != "" {
+			if pending.ToolUseID != toolUseID {
+				continue
+			}
+			if toolName != "" && pending.ToolName != "" && !strings.EqualFold(pending.ToolName, toolName) {
+				continue
+			}
+			index = i
+			break
+		}
+		if len(turn.PendingTools) == 1 && (toolName == "" || pending.ToolName == "" || strings.EqualFold(pending.ToolName, toolName)) {
+			index = 0
+			break
+		}
+	}
+	if index < 0 {
+		return false
+	}
+	pending := turn.PendingTools[index]
+	if len(turn.PendingToolResults) == 0 {
+		return false
+	}
+	for i, result := range turn.PendingToolResults {
+		if toolUseID != "" && result.ToolUseID != toolUseID {
+			continue
+		}
+		if toolUseID == "" && result.ToolUseID != "" {
+			continue
+		}
+		if pending.ToolName != "" && result.ToolName != "" && !strings.EqualFold(pending.ToolName, result.ToolName) {
+			continue
+		}
+		turn.PendingTools = append(turn.PendingTools[:index], turn.PendingTools[index+1:]...)
+		turn.PendingToolResults = append(turn.PendingToolResults[:i], turn.PendingToolResults[i+1:]...)
+		agentAppendToolExecution(turn, sess, host, pending, result, true)
+		return true
+	}
+	return false
+}
+
+func agentTakePendingToolResult(turn *agentInFlightTurn, sess *agentSessionBuffer, host string, result agentPendingToolResult) bool {
+	if turn == nil || len(turn.PendingTools) == 0 {
+		return false
+	}
+	toolName := strings.TrimSpace(result.ToolName)
+	index := -1
+	for i, pending := range turn.PendingTools {
+		if result.ToolUseID != "" {
+			if pending.ToolUseID != result.ToolUseID {
+				continue
+			}
+		} else if len(turn.PendingTools) != 1 {
+			continue
+		}
+		if toolName != "" && pending.ToolName != "" && !strings.EqualFold(toolName, pending.ToolName) {
+			continue
+		}
+		index = i
+		break
+	}
+	if index < 0 {
+		return false
+	}
+	pending := turn.PendingTools[index]
+	turn.PendingTools = append(turn.PendingTools[:index], turn.PendingTools[index+1:]...)
+	agentAppendToolExecution(turn, sess, host, pending, result, true)
+	return true
+}
+
+func agentFlushPendingToolEvents(turn *agentInFlightTurn, sess *agentSessionBuffer) {
+	if turn == nil {
+		return
+	}
+	for _, pending := range turn.PendingTools {
+		agentAppendToolExecution(turn, sess, "", pending, agentPendingToolResult{}, false)
+	}
+	for _, result := range turn.PendingToolResults {
+		toolName := strings.TrimSpace(result.ToolName)
+		if toolName == "" {
+			toolName = "unknown_tool"
+		}
+		items := memoryagent.ExtractExecution(memoryagent.ToolEvent{
+			CWD: agentCWDForTurn(sess), ToolName: toolName, ToolInput: result.ToolInput,
+			ToolResult: result.ToolResponse, IsError: result.IsError,
+		})
+		turn.RawExecution = append(turn.RawExecution, items...)
+	}
+	turn.PendingTools = nil
+	turn.PendingToolResults = nil
 }
 
 func agentTurnAt(turn *agentInFlightTurn) time.Time {
@@ -511,7 +692,7 @@ func agentExpireIncompleteLocked(state *agentQueueState, now time.Time, expiryHo
 				// A completed/interrupted turn already has a valid outcome: promote
 				// it to ready and let normal idle flushing seal it instead of
 				// dropping valid evidence as an incomplete temporary record.
-				if finalized, ok := agentFinalizeTurn(turn); ok {
+				if finalized, ok := agentFinalizeTurn(turn, sess); ok {
 					turn.Promoted = true
 					sess.CompletedTurns[turn.TurnID] = true
 					delete(sess.ActiveTurns, turnID)
@@ -596,7 +777,7 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 				if len(existing.ActiveTurnOrder) > 0 {
 					lastID := existing.ActiveTurnOrder[len(existing.ActiveTurnOrder)-1]
 					if last := existing.ActiveTurns[lastID]; last != nil && !last.CandidateValid && !last.ExplicitInterrupted {
-						fp := agentEventFingerprint("prompt", lastID, memoryagent.RedactText(ev.Prompt), agentAttachmentsFingerprint(ev.Attachments))
+						fp := agentPromptFingerprint(lastID, memoryagent.RedactText(ev.Prompt), ev.EventSeq, ev.Attachments)
 						if last.SeenEvents[fp] {
 							reused = lastID
 						}
@@ -755,8 +936,9 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 				if len(sess.ActiveTurnOrder) > 0 {
 					lastID := sess.ActiveTurnOrder[len(sess.ActiveTurnOrder)-1]
 					if last := sess.ActiveTurns[lastID]; last != nil && !last.CandidateValid && !last.ExplicitInterrupted {
-						fp := agentEventFingerprint("prompt", lastID, prompt, agentAttachmentsFingerprint(ats))
+						fp := agentPromptFingerprint(lastID, prompt, ev.EventSeq, ats)
 						if last.SeenEvents[fp] {
+							res.Captured = last.mergeAttachments(ats)
 							return nil
 						}
 					}
@@ -783,24 +965,22 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 			if turn == nil {
 				turn = &agentInFlightTurn{
 					TurnID: turnID, ConversationAt: agentConversationAt(ev, now),
-					LastActivityAt: agentActivityStamp(ev, now),
-					PendingTools:   map[string]agentPendingTool{}, PendingSubagents: map[string]agentPendingSubagent{},
-					SeenEvents: map[string]bool{},
+					LastActivityAt:   agentActivityStamp(ev, now),
+					PendingSubagents: map[string]agentPendingSubagent{}, SeenEvents: map[string]bool{},
 				}
 				sess.ActiveTurns[turnID] = turn
 				sess.ActiveTurnOrder = append(sess.ActiveTurnOrder, turnID)
 			}
-			fp := agentEventFingerprint("prompt", turnID, prompt, agentAttachmentsFingerprint(ats))
+			fp := agentPromptFingerprint(turnID, prompt, ev.EventSeq, ats)
 			if turn.SeenEvents[fp] {
+				res.Captured = turn.mergeAttachments(ats)
 				return nil
 			}
 			turn.SeenEvents[fp] = true
 			if strings.TrimSpace(prompt) != "" {
 				turn.UserInputs = append(turn.UserInputs, prompt)
 			}
-			if len(ats) > 0 {
-				turn.Attachments = append(turn.Attachments, ats...)
-			}
+			turn.mergeAttachments(ats)
 			turn.CandidateValid = false
 			turn.Progress = nil
 			turn.LastActivityAt = agentActivityStamp(ev, now)
@@ -839,12 +1019,9 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 			turn.SeenEvents[fp] = true
 			turn.CandidateValid = false
 			turn.LastActivityAt = agentActivityStamp(ev, now)
-			if ev.ToolUseID != "" {
-				if turn.PendingTools == nil {
-					turn.PendingTools = map[string]agentPendingTool{}
-				}
-				turn.PendingTools[ev.ToolUseID] = agentPendingTool{ToolUseID: ev.ToolUseID, ToolName: ev.ToolName, ToolInput: toolInput}
-			}
+			pending := agentPendingTool{ToolUseID: ev.ToolUseID, ToolName: ev.ToolName, ToolInput: toolInput}
+			turn.PendingTools = append(turn.PendingTools, pending)
+			agentTakePendingTool(turn, ev.ToolUseID, ev.ToolName, host, agentExecutionSession(sess, targetSess))
 			res.Captured = true
 
 		case memoryagent.EventPostTool:
@@ -877,28 +1054,13 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 			turn.SeenEvents[fp] = true
 			turn.CandidateValid = false
 			turn.LastActivityAt = agentActivityStamp(ev, now)
-			toolName := ev.ToolName
-			toolInput := ev.ToolInput
-			if ev.ToolUseID != "" && turn.PendingTools != nil {
-				if pending, exists := turn.PendingTools[ev.ToolUseID]; exists {
-					if toolName == "" {
-						toolName = pending.ToolName
-					}
-					if len(toolInput) == 0 {
-						toolInput = pending.ToolInput
-					}
-					delete(turn.PendingTools, ev.ToolUseID)
-				}
+			result := agentPendingToolResult{
+				ToolUseID: ev.ToolUseID, ToolName: ev.ToolName, ToolInput: ev.ToolInput,
+				ToolResponse: ev.ToolResponse, IsError: ev.IsError,
 			}
-			cwd := ev.CWD
-			if cwd == "" {
-				cwd = targetSess.CWD
+			if !agentTakePendingToolResult(turn, agentExecutionSession(sess, targetSess), host, result) {
+				turn.PendingToolResults = append(turn.PendingToolResults, result)
 			}
-			execItems := memoryagent.ExtractExecution(memoryagent.ToolEvent{
-				Host: host, CWD: cwd, ToolName: toolName, ToolInput: toolInput,
-				ToolResult: ev.ToolResponse, IsError: ev.IsError,
-			})
-			turn.RawExecution = append(turn.RawExecution, execItems...)
 			res.Captured = true
 
 		case memoryagent.EventSubagentStart:
@@ -989,7 +1151,7 @@ func (q *agentQueueStore) ingestEvent(now time.Time, ev *memoryagent.Event, sett
 				turn.LastActivityAt = agentActivityStamp(ev, now)
 				sess.LastEnqueuedAt = now.Format(time.RFC3339)
 				res.Captured = true
-				if finalized, ok := agentFinalizeTurn(turn); ok {
+				if finalized, ok := agentFinalizeTurn(turn, sess); ok {
 					thresholds := agentBatchThresholds(cfg)
 					turnRunes := memoryagent.EstimateTurnRunes(finalized)
 					curRunes := 0
@@ -1085,9 +1247,23 @@ func agentActivityStamp(ev *memoryagent.Event, now time.Time) string {
 	return now.Format(time.RFC3339)
 }
 
-func agentAttachmentsFingerprint(atts []memoryagent.Attachment) string {
-	encoded, _ := json.Marshal(atts)
-	return string(encoded)
+func agentPromptFingerprint(turnID, prompt string, seq int, atts []memoryagent.Attachment) string {
+	// A later delivery may enrich the same text with more attachments.
+	if prompt == "" && seq == 0 {
+		encoded, _ := json.Marshal(atts)
+		return agentEventFingerprint("attachments", turnID, string(encoded))
+	}
+	return agentEventFingerprint("prompt", turnID, prompt, strconv.Itoa(seq))
+}
+
+func (turn *agentInFlightTurn) mergeAttachments(atts []memoryagent.Attachment) bool {
+	before := len(turn.Attachments)
+	for _, att := range atts {
+		if !slices.Contains(turn.Attachments, att) {
+			turn.Attachments = append(turn.Attachments, att)
+		}
+	}
+	return len(turn.Attachments) != before
 }
 
 // agentLookupTurn searches all buffers for the same host+session and turn id.
@@ -1198,7 +1374,7 @@ func promoteFinalizedActiveTurnsLocked(sess *agentSessionBuffer) {
 			agentRemoveFromOrder(&sess.ActiveTurnOrder, turnID)
 			continue
 		}
-		finalized, ok := agentFinalizeTurn(turn)
+		finalized, ok := agentFinalizeTurn(turn, sess)
 		if !ok {
 			continue
 		}
@@ -1221,7 +1397,7 @@ func (q *agentQueueStore) promoteOtherQualifiedTurnsLocked(state *agentQueueStat
 			agentRemoveFromOrder(&sess.ActiveTurnOrder, turnID)
 			continue
 		}
-		finalized, ok := agentFinalizeTurn(turn)
+		finalized, ok := agentFinalizeTurn(turn, sess)
 		if !ok {
 			continue
 		}
@@ -1284,7 +1460,7 @@ func (q *agentQueueStore) sealIdleSessionLocked(state *agentQueueState, sess *ag
 			agentRemoveFromOrder(&sess.ActiveTurnOrder, turnID)
 			continue
 		}
-		finalized, ok := agentFinalizeTurn(turn)
+		finalized, ok := agentFinalizeTurn(turn, sess)
 		if !ok {
 			continue
 		}
@@ -1337,7 +1513,7 @@ func (q *agentQueueStore) promoteAndSealSessionEndLocked(state *agentQueueState,
 		if turn == nil {
 			continue
 		}
-		finalized, ok := agentFinalizeTurn(turn)
+		finalized, ok := agentFinalizeTurn(turn, sess)
 		if !ok {
 			continue
 		}

@@ -121,6 +121,25 @@ func TruncateRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes])
 }
 
+// TruncateHeadTail keeps both ends of a long value: logs and test failures put
+// the final verdict at the tail, while command context is usually at the head.
+func TruncateHeadTail(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	const marker = "..."
+	if maxRunes <= len(marker)+2 {
+		return string(runes[:maxRunes])
+	}
+	head := (maxRunes - len(marker)) / 2
+	tail := maxRunes - len(marker) - head
+	return string(runes[:head]) + marker + string(runes[len(runes)-tail:])
+}
+
 func redactAnyMap(m map[string]any) map[string]any {
 	if len(m) == 0 {
 		return nil
@@ -170,7 +189,16 @@ func RedactExecutionItem(item ExecutionItem) ExecutionItem {
 	for _, field := range []*string{&item.Path, &item.FromPath, &item.ToPath, &item.Query, &item.Scope, &item.Command, &item.Branch, &item.Commit, &item.Error, &item.Summary, &item.Tool, &item.Task, &item.AgentType, &item.Question, &item.Decision} {
 		*field = RedactText(*field)
 	}
-	item.Output = TruncateRunes(RedactText(item.Output), FailureOutputMaxRunes)
+	item.Output = TruncateHeadTail(RedactText(item.Output), FailureOutputMaxRunes)
+	item.Input = TruncateHeadTail(RedactText(item.Input), ExecutionFieldMaxRunes)
+	item.Diff = TruncateHeadTail(RedactText(item.Diff), ExecutionFieldMaxRunes)
+	if IsSelfMemoryRecall(item) {
+		item.Output = ""
+		item.Summary = ""
+		item.Error = ""
+		item.Diff = ""
+		item.FailedTests = nil
+	}
 	for i := range item.Paths {
 		item.Paths[i] = RedactText(item.Paths[i])
 	}

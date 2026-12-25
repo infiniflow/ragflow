@@ -52,6 +52,7 @@ export function apply(ctx, rawConfig = {}) {
   const state = {
     lastAssistant: new Map(),
     assistantEntries: new Map(),
+    toolCalls: new Map(),
     pendingReminder: new Map(),
     subagents: new Map(),
     subagentEvidence: new Map(),
@@ -150,10 +151,12 @@ export function apply(ctx, rawConfig = {}) {
           state.subagentStarted.delete(sessionId)
           state.subagentDone.delete(sessionId)
           state.lastResponse?.delete(sessionId)
+          state.toolCalls?.delete(sessionId)
           return
         }
         state.lastAssistant.delete(sessionId)
         state.assistantEntries.delete(sessionId)
+        state.toolCalls?.clear?.()
         state.pendingReminder.delete(sessionId)
         runHook(config, {
           host: 'dsh',

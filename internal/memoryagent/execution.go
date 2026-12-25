@@ -21,31 +21,33 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-const FailureOutputMaxRunes = 512
+const (
+	FailureOutputMaxRunes  = 512
+	ExecutionFieldMaxRunes = 512
+)
 
 var allowedExecutionFields = map[string]map[string]bool{
-	"read":          {"path": true, "paths": true},
-	"search":        {"query": true, "queries": true, "scope": true, "paths": true},
-	"edit":          {"path": true, "added": true, "removed": true, "symbols": true},
-	"create":        {"path": true, "added": true, "removed": true, "symbols": true},
-	"delete":        {"path": true},
-	"move":          {"from_path": true, "to_path": true},
+	"read":          {"path": true, "paths": true, "status": true, "error": true, "summary": true, "output": true},
+	"search":        {"query": true, "queries": true, "scope": true, "paths": true, "status": true, "error": true, "summary": true, "output": true},
+	"edit":          {"path": true, "added": true, "removed": true, "symbols": true, "status": true, "diff": true, "error": true, "repeat_count": true},
+	"create":        {"path": true, "added": true, "removed": true, "symbols": true, "status": true, "diff": true, "error": true, "repeat_count": true},
+	"delete":        {"path": true, "status": true, "error": true, "repeat_count": true},
+	"move":          {"from_path": true, "to_path": true, "added": true, "removed": true, "symbols": true, "status": true, "diff": true, "error": true, "repeat_count": true},
 	"build":         {"command": true, "status": true, "exit_code": true, "error": true, "failed_tests": true, "summary": true, "output": true, "repeat_count": true},
 	"test":          {"command": true, "status": true, "exit_code": true, "error": true, "failed_tests": true, "summary": true, "output": true, "repeat_count": true},
 	"git":           {"action": true, "command": true, "branch": true, "commit": true, "status": true, "exit_code": true, "error": true, "summary": true, "output": true, "repeat_count": true},
 	"dependency":    {"command": true, "status": true, "exit_code": true, "error": true, "summary": true, "output": true, "repeat_count": true},
 	"env_issue":     {"command": true, "status": true, "exit_code": true, "error": true, "summary": true, "output": true, "repeat_count": true},
-	"web_search":    {"query": true, "queries": true, "urls": true},
-	"mcp":           {"tool": true, "status": true, "summary": true, "error": true, "output": true, "repeat_count": true},
-	"subagent":      {"task": true, "agent_type": true, "status": true, "summary": true, "output": true},
+	"web_search":    {"query": true, "queries": true, "urls": true, "status": true, "error": true, "output": true, "repeat_count": true},
+	"mcp":           {"tool": true, "status": true, "summary": true, "error": true, "output": true, "input": true, "repeat_count": true},
+	"subagent":      {"task": true, "agent_type": true, "status": true, "summary": true, "output": true, "error": true, "repeat_count": true},
 	"user_decision": {"question": true, "decision": true},
-	"tool":          {"tool": true, "status": true, "repeat_count": true},
+	"tool":          {"tool": true, "command": true, "exit_code": true, "status": true, "summary": true, "error": true, "output": true, "input": true, "repeat_count": true},
 }
 
 var factsGitActions = map[string]bool{
@@ -73,6 +75,7 @@ func ValidateExecutionItem(item ExecutionItem, turnIdx, itemIdx int) *Error {
 		"exit_code": item.ExitCode != nil, "error": item.Error != "",
 		"failed_tests": len(item.FailedTests) > 0, "summary": item.Summary != "",
 		"output": item.Output != "", "tool": item.Tool != "",
+		"input": item.Input != "", "diff": item.Diff != "",
 		"task": item.Task != "", "agent_type": item.AgentType != "",
 		"question": item.Question != "", "decision": item.Decision != "",
 		"repeat_count": item.RepeatCount != 0,
@@ -85,7 +88,7 @@ func ValidateExecutionItem(item ExecutionItem, turnIdx, itemIdx int) *Error {
 	for _, s := range []string{
 		item.Path, item.FromPath, item.ToPath, item.Query, item.Scope, item.Command,
 		item.Action, item.Branch, item.Commit, item.Status, item.Error, item.Summary,
-		item.Output, item.Tool, item.Task, item.AgentType, item.Question, item.Decision,
+		item.Output, item.Input, item.Diff, item.Tool, item.Task, item.AgentType, item.Question, item.Decision,
 	} {
 		if !utf8.ValidString(s) {
 			return InvalidArgument(prefix + ": string fields must be valid UTF-8")
@@ -109,6 +112,12 @@ func ValidateExecutionItem(item ExecutionItem, turnIdx, itemIdx int) *Error {
 	}
 	if utf8.RuneCountInString(item.Output) > FailureOutputMaxRunes {
 		return InvalidArgument(fmt.Sprintf("%s: output exceeds %d Unicode code points", prefix, FailureOutputMaxRunes))
+	}
+	if utf8.RuneCountInString(item.Input) > ExecutionFieldMaxRunes {
+		return InvalidArgument(fmt.Sprintf("%s: input exceeds %d Unicode code points", prefix, ExecutionFieldMaxRunes))
+	}
+	if utf8.RuneCountInString(item.Diff) > ExecutionFieldMaxRunes {
+		return InvalidArgument(fmt.Sprintf("%s: diff exceeds %d Unicode code points", prefix, ExecutionFieldMaxRunes))
 	}
 	switch item.Type {
 	case "read":
@@ -165,21 +174,115 @@ func ValidateExecutionItem(item ExecutionItem, turnIdx, itemIdx int) *Error {
 	return nil
 }
 
-// IncludeExecutionInFacts keeps durable choices, edits, builds, tests, commits
-// and blocking environment failures; temporary reads, searches, web lookups and
-// progress chatter stay Raw-only.
+// IncludeExecutionInFacts keeps durable choices, successful edits, builds,
+// tests, commits, blocking environment failures and bounded reports. Normal
+// successful reads/searches and explicit anomalies follow the same boundary:
+// normal reads and no-match searches stay Raw-only, while failures and explicit
+// errors stay in Facts. Unknown tools are low-priority Facts evidence (they are
+// never classified as builds), and RAGFlow's own recall/read-record calls are
+// Raw-only in both current and historical contexts.
 func IncludeExecutionInFacts(item ExecutionItem) bool {
+	if IsSelfMemoryRecall(item) {
+		return false
+	}
+	failed := executionFailed(item)
 	switch item.Type {
-	case "edit", "create", "delete", "move", "build", "test", "dependency", "user_decision":
+	case "edit", "create", "delete", "move":
+		return !failed && executionSucceeded(item.Status)
+	case "build", "test", "dependency", "user_decision":
 		return true
 	case "git":
-		return factsGitActions[strings.ToLower(strings.TrimSpace(item.Action))]
+		return failed || factsGitActions[strings.ToLower(strings.TrimSpace(item.Action))]
 	case "env_issue":
 		status := strings.ToLower(strings.TrimSpace(item.Status))
 		return strings.TrimSpace(item.Error) != "" || status == "failed" || status == "error"
+	case "read", "search", "web_search":
+		return failed
+	case "tool":
+		if isShellTool(item.Tool) && readOnlyShellCommand(item.Command) != "" {
+			return item.Status != "no_match" && failed
+		}
+		return true
+	case "mcp", "subagent":
+		return true
 	default:
 		return false
 	}
+}
+
+func executionFailed(item ExecutionItem) bool {
+	status := strings.ToLower(strings.TrimSpace(item.Status))
+	switch status {
+	case "failed", "failure", "error", "errored", "denied", "blocked", "timeout", "timed_out":
+		return true
+	}
+	if item.ExitCode != nil && *item.ExitCode != 0 {
+		return true
+	}
+	return strings.TrimSpace(item.Error) != ""
+}
+
+func executionSucceeded(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "completed", "complete", "success", "succeeded", "applied", "ok", "done":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsSelfMemoryRecall reports whether an execution item is RAGFlow's own
+// recall/read-record CLI or MCP call. Raw keeps its invocation and status; Facts
+// never includes its response or the call itself.
+func IsSelfMemoryRecall(item ExecutionItem) bool {
+	return isOwnMemoryToolName(item.Tool) || isOwnMemoryCommand(item.Command)
+}
+
+func isOwnMemoryToolName(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	return IsDesktopMemoryTool(strings.TrimPrefix(name, "mcp__ragflow__"))
+}
+
+// Keep quoted arguments together so searches for CLI examples are not calls.
+var commandWords = regexp.MustCompile(`"[^"]*"|'[^']*'|[;&|\n]+|[^\s;&|"']+`)
+
+func isOwnMemoryCommand(text string) bool {
+	if !strings.Contains(text, "ragflow") {
+		return false
+	}
+	position := 0
+	for _, token := range commandWords.FindAllString(text, -1) {
+		if strings.ContainsAny(token[:1], ";&|\n") {
+			position = 0
+			continue
+		}
+		word := strings.Trim(token, "'\"")
+		switch position {
+		case 0:
+			if word == "env" || word == "command" || strings.Contains(word, "=") {
+				continue
+			}
+			base := strings.TrimSuffix(word[strings.LastIndexAny(word, "/\\")+1:], ".exe")
+			if base != "ragflow-cli" && base != "ragflow-desktop-cli" {
+				position = -1
+				continue
+			}
+			position++
+		case 1:
+			if word != "memory" {
+				position = -1
+				continue
+			}
+			position++
+		case 2:
+			switch word {
+			case "search-facts", "search-messages", "read-record":
+				return true
+			}
+			position = -1
+		}
+	}
+	return false
 }
 
 func singleLine(s string) string {
@@ -191,6 +294,13 @@ func singleLine(s string) string {
 
 // RenderExecutionLine renders one evidence item deterministically.
 func RenderExecutionLine(item ExecutionItem) string {
+	if IsSelfMemoryRecall(item) {
+		item.Output = ""
+		item.Summary = ""
+		item.Error = ""
+		item.Diff = ""
+		item.FailedTests = nil
+	}
 	var parts []string
 	switch item.Type {
 	case "read":
@@ -199,6 +309,18 @@ func RenderExecutionLine(item ExecutionItem) string {
 			paths = []string{item.Path}
 		}
 		parts = append(parts, singleLine(strings.Join(paths, ", ")))
+		if item.Status != "" {
+			parts = append(parts, "status: "+singleLine(item.Status))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
+		if item.Summary != "" {
+			parts = append(parts, "summary: "+singleLine(item.Summary))
+		}
+		if item.Output != "" {
+			parts = append(parts, "output: "+singleLine(item.Output))
+		}
 	case "search":
 		qs := item.Queries
 		if len(qs) == 0 && item.Query != "" {
@@ -213,8 +335,23 @@ func RenderExecutionLine(item ExecutionItem) string {
 		if len(item.Paths) > 0 {
 			parts = append(parts, "paths: "+singleLine(strings.Join(item.Paths, ", ")))
 		}
+		if item.Status != "" {
+			parts = append(parts, "status: "+singleLine(item.Status))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
+		if item.Summary != "" {
+			parts = append(parts, "summary: "+singleLine(item.Summary))
+		}
+		if item.Output != "" {
+			parts = append(parts, "output: "+singleLine(item.Output))
+		}
 	case "edit", "create":
 		s := singleLine(item.Path)
+		if item.Status != "" {
+			s += " (" + singleLine(item.Status) + ")"
+		}
 		if item.Added != nil || item.Removed != nil {
 			added, removed := 0, 0
 			if item.Added != nil {
@@ -229,10 +366,46 @@ func RenderExecutionLine(item ExecutionItem) string {
 		if len(item.Symbols) > 0 {
 			parts = append(parts, "symbols: "+singleLine(strings.Join(item.Symbols, ", ")))
 		}
+		if item.Diff != "" {
+			parts = append(parts, "diff: "+singleLine(item.Diff))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
 	case "delete":
-		parts = append(parts, singleLine(item.Path))
+		s := singleLine(item.Path)
+		if item.Status != "" {
+			s += " (" + singleLine(item.Status) + ")"
+		}
+		parts = append(parts, s)
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
 	case "move":
-		parts = append(parts, singleLine(item.FromPath)+" -> "+singleLine(item.ToPath))
+		s := singleLine(item.FromPath) + " -> " + singleLine(item.ToPath)
+		if item.Status != "" {
+			s += " (" + singleLine(item.Status) + ")"
+		}
+		parts = append(parts, s)
+		if item.Added != nil || item.Removed != nil {
+			added, removed := 0, 0
+			if item.Added != nil {
+				added = *item.Added
+			}
+			if item.Removed != nil {
+				removed = *item.Removed
+			}
+			parts = append(parts, fmt.Sprintf("+%d/-%d", added, removed))
+		}
+		if len(item.Symbols) > 0 {
+			parts = append(parts, "symbols: "+singleLine(strings.Join(item.Symbols, ", ")))
+		}
+		if item.Diff != "" {
+			parts = append(parts, "diff: "+singleLine(item.Diff))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
 	case "build", "test", "dependency":
 		head := singleLine(item.Status)
 		if item.ExitCode != nil {
@@ -309,10 +482,22 @@ func RenderExecutionLine(item ExecutionItem) string {
 		if len(item.URLs) > 0 {
 			parts = append(parts, "urls: "+singleLine(strings.Join(item.URLs, ", ")))
 		}
+		if item.Status != "" {
+			parts = append(parts, "status: "+singleLine(item.Status))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
+		if item.Output != "" {
+			parts = append(parts, "output: "+singleLine(item.Output))
+		}
 	case "mcp":
-		parts = append(parts, singleLine(item.Tool)+" ("+singleLine(item.Status)+")")
+		parts = append(parts, "MCP "+singleLine(item.Tool)+" ("+singleLine(item.Status)+")")
+		if item.Input != "" {
+			parts = append(parts, "input: "+singleLine(item.Input))
+		}
 		if item.Summary != "" {
-			parts = append(parts, "summary: "+singleLine(item.Summary))
+			parts = append(parts, "reported result: "+singleLine(item.Summary))
 		}
 		if item.Error != "" {
 			parts = append(parts, "error: "+singleLine(item.Error))
@@ -325,15 +510,18 @@ func RenderExecutionLine(item ExecutionItem) string {
 		if label == "" {
 			label = "subagent"
 		}
-		parts = append(parts, label+" ("+singleLine(item.Status)+")")
+		parts = append(parts, label+" report ("+singleLine(item.Status)+")")
 		if item.Task != "" {
 			parts = append(parts, "task: "+singleLine(item.Task))
 		}
 		if item.Summary != "" {
-			parts = append(parts, "result: "+singleLine(item.Summary))
+			parts = append(parts, "reported result: "+singleLine(item.Summary))
 		}
 		if item.Output != "" {
-			parts = append(parts, "evidence: "+singleLine(item.Output))
+			parts = append(parts, "reported evidence: "+singleLine(item.Output))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
 		}
 	case "user_decision":
 		if item.Question != "" {
@@ -342,6 +530,21 @@ func RenderExecutionLine(item ExecutionItem) string {
 		parts = append(parts, "decision: "+singleLine(item.Decision))
 	case "tool":
 		parts = append(parts, singleLine(item.Tool)+" ("+singleLine(item.Status)+")")
+		if item.Command != "" {
+			parts = append(parts, "cmd: "+singleLine(item.Command))
+		}
+		if item.Input != "" {
+			parts = append(parts, "input: "+singleLine(item.Input))
+		}
+		if item.Summary != "" {
+			parts = append(parts, "summary: "+singleLine(item.Summary))
+		}
+		if item.Error != "" {
+			parts = append(parts, "error: "+singleLine(item.Error))
+		}
+		if item.Output != "" {
+			parts = append(parts, "output: "+singleLine(item.Output))
+		}
 	}
 	if item.RepeatCount >= 2 {
 		parts = append(parts, fmt.Sprintf("repeated x%d", item.RepeatCount))
@@ -527,12 +730,13 @@ func isFactsBullet(line string) bool {
 // ToolEvent is the host-independent tool call/result pair passed to the
 // execution extractor.
 type ToolEvent struct {
-	Host       string
-	CWD        string
-	ToolName   string
-	ToolInput  map[string]any
-	ToolResult any
-	IsError    bool
+	Host          string
+	CWD           string
+	ToolName      string
+	ToolInput     map[string]any
+	ToolResult    any
+	IsError       bool
+	ResultMissing bool
 }
 
 var (
@@ -602,211 +806,10 @@ func stringSliceField(m map[string]any, keys ...string) []string {
 	return nil
 }
 
-func flattenStrings(v any) []string {
-	switch tv := v.(type) {
-	case string:
-		return []string{tv}
-	case []any:
-		var out []string
-		for _, elem := range tv {
-			out = append(out, flattenStrings(elem)...)
-		}
-		return out
-	case map[string]any:
-		var keys []string
-		for k := range tv {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		var out []string
-		for _, k := range keys {
-			out = append(out, flattenStrings(tv[k])...)
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
 // ExtractExecution builds deterministic execution items from one host tool
 // event. It never reads transcripts and never retains raw binary payloads.
 func ExtractExecution(ev ToolEvent) []ExecutionItem {
-	input := ev.ToolInput
-	if input == nil {
-		input = map[string]any{}
-	}
-	name := strings.ToLower(strings.TrimSpace(ev.ToolName))
-	cwd := ev.CWD
-	resultStr := ""
-	resultMap := map[string]any{}
-	switch r := ev.ToolResult.(type) {
-	case map[string]any:
-		resultMap = r
-	case string:
-		resultStr = r
-	case nil:
-	default:
-		encoded, _ := json.Marshal(r)
-		resultStr = string(encoded)
-	}
-	stdout := stringField(resultMap, "stdout", "output", "content", "text")
-	stderr := stringField(resultMap, "stderr")
-	switch {
-	case stdout != "" && stderr != "":
-		resultStr = stdout + "\n" + stderr
-	case stdout != "":
-		resultStr = stdout
-	case stderr != "":
-		resultStr = stderr
-	}
-	status := "completed"
-	if ev.IsError {
-		status = "failed"
-	}
-	if s := strings.ToLower(stringField(resultMap, "status")); s != "" {
-		status = s
-	}
-	if ec := intField(resultMap, "exit_code", "exitCode", "code"); ec != nil && *ec != 0 {
-		status = "failed"
-	}
-	errorText := stringField(resultMap, "error", "stderr")
-	output := RedactAndTruncate(resultStr, FailureOutputMaxRunes)
-	if len([]rune(output)) >= FailureOutputMaxRunes {
-		output = TruncateRunes(output, FailureOutputMaxRunes)
-	}
-	path := NormalizeRelativePath(cwd, stringField(input, "file_path", "filePath", "path", "target_file", "absolute_path"))
-	paths := stringSliceField(input, "paths", "files", "file_paths")
-	for i := range paths {
-		paths[i] = NormalizeRelativePath(cwd, paths[i])
-	}
-
-	switch {
-	case name == "read" || name == "read_file" || name == "view_file" || name == "readfile" || name == "cat":
-		if path == "" && len(paths) == 0 {
-			return nil
-		}
-		item := ExecutionItem{Type: "read", Path: path}
-		if len(paths) > 0 {
-			item.Paths = paths
-		}
-		return []ExecutionItem{RedactExecutionItem(item)}
-
-	case name == "grep" || name == "glob" || name == "search" || name == "find" || name == "web_search" || name == "websearch" || name == "tavily_search":
-		query := stringField(input, "query", "pattern", "q")
-		queries := stringSliceField(input, "queries")
-		if name == "web_search" || name == "websearch" || name == "tavily_search" {
-			urls := stringSliceField(input, "urls")
-			if query == "" && len(queries) == 0 && len(urls) == 0 {
-				return nil
-			}
-			return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "web_search", Query: query, Queries: queries, URLs: urls})}
-		}
-		if query == "" && len(queries) == 0 {
-			return nil
-		}
-		return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "search", Query: query, Queries: queries, Scope: name, Paths: paths})}
-
-	case name == "edit" || name == "multiedit" || name == "edit_file" || name == "replace_in_file":
-		if path == "" {
-			return nil
-		}
-		item := ExecutionItem{Type: "edit", Path: path, Added: intField(input, "added", "lines_added"), Removed: intField(input, "removed", "lines_removed"), Symbols: stringSliceField(input, "symbols")}
-		return []ExecutionItem{RedactExecutionItem(item)}
-
-	case name == "write" || name == "write_file" || name == "create_file" || name == "create":
-		if path == "" {
-			return nil
-		}
-		item := ExecutionItem{Type: "create", Path: path, Added: intField(input, "added", "lines_added"), Removed: intField(input, "removed", "lines_removed"), Symbols: stringSliceField(input, "symbols")}
-		return []ExecutionItem{RedactExecutionItem(item)}
-
-	case name == "delete" || name == "delete_file" || name == "remove_file":
-		if path == "" {
-			return nil
-		}
-		return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "delete", Path: path})}
-
-	case name == "move" || name == "move_file" || name == "rename":
-		from := NormalizeRelativePath(cwd, stringField(input, "from_path", "from", "source"))
-		to := NormalizeRelativePath(cwd, stringField(input, "to_path", "to", "destination"))
-		if from == "" || to == "" {
-			return nil
-		}
-		return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "move", FromPath: from, ToPath: to})}
-
-	case name == "bash" || name == "shell" || name == "exec" || name == "exec_command" || name == "run_command" || name == "terminal" || name == "command":
-		cmd := stringField(input, "command", "cmd")
-		if cmd == "" {
-			return nil
-		}
-		cmd = RedactText(cmd)
-		lower := strings.ToLower(cmd)
-		exitCode := intField(resultMap, "exit_code", "exitCode", "code")
-		item := ExecutionItem{
-			Command: cmd, Status: status, ExitCode: exitCode,
-			Error:   RedactAndTruncate(errorText, FailureOutputMaxRunes),
-			Summary: RedactAndTruncate(RedactText(resultStr), 200),
-			Output:  output,
-		}
-		if strings.Contains(lower, "git ") {
-			if match := reGitCommand.FindStringSubmatch(cmd); len(match) == 2 {
-				item.Type = "git"
-				item.Action = strings.ToLower(match[1])
-				item.Branch = stringField(resultMap, "branch")
-				item.Commit = stringField(resultMap, "commit")
-				return []ExecutionItem{RedactExecutionItem(item)}
-			}
-		}
-		switch {
-		case strings.Contains(lower, "go test") || strings.Contains(lower, "pytest") || strings.Contains(lower, "npm test") || strings.Contains(lower, "cargo test") || strings.Contains(lower, "test ./") || strings.Contains(lower, "build.sh --test"):
-			item.Type = "test"
-		case strings.Contains(lower, "go build") || strings.Contains(lower, "npm run build") || strings.Contains(lower, "cargo build") || strings.Contains(lower, "make ") || strings.Contains(lower, "build.sh"):
-			item.Type = "build"
-		case strings.Contains(lower, "go get") || strings.Contains(lower, "npm install") || strings.Contains(lower, "go mod") || strings.Contains(lower, "pip install") || strings.Contains(lower, "uv "):
-			item.Type = "dependency"
-		case status == "failed" && (strings.Contains(lower, "ld.lld") || strings.Contains(lower, "command not found") || strings.Contains(lower, "no such file") || strings.Contains(lower, "permission denied") || strings.Contains(lower, "not found")):
-			item.Type = "env_issue"
-		default:
-			item.Type = "build"
-		}
-		if failed := extractFailedTests(item.Output); len(failed) > 0 {
-			item.FailedTests = failed
-		}
-		if item.Status == "failed" && item.Error == "" && item.Output != "" {
-			item.Error = TruncateRunes(item.Output, 200)
-		}
-		return []ExecutionItem{RedactExecutionItem(item)}
-
-	case name == "web_fetch" || name == "webfetch" || name == "fetch":
-		u := stringField(input, "url")
-		if u == "" {
-			return nil
-		}
-		if isSafeHTTPURL(u) {
-			return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "web_search", URLs: []string{u}})}
-		}
-		return nil
-
-	case name == "task" || name == "subagent" || name == "agent" || name == "dispatch_agent":
-		item := ExecutionItem{Type: "subagent", AgentType: stringField(input, "agent_type", "subagent_type", "type"), Task: RedactAndTruncate(stringField(input, "task", "prompt", "description"), 200), Status: status, Summary: RedactAndTruncate(RedactText(resultStr), 300)}
-		if item.AgentType == "" && item.Task == "" && item.Summary == "" {
-			item.AgentType = "subagent"
-		}
-		return []ExecutionItem{RedactExecutionItem(item)}
-
-	default:
-		if strings.HasPrefix(name, "mcp__") || strings.Contains(name, "__") {
-			summary := RedactAndTruncate(RedactText(resultStr), 200)
-			item := ExecutionItem{Type: "mcp", Tool: RedactAndTruncate(ev.ToolName, 120), Status: status, Summary: summary, Error: RedactAndTruncate(errorText, 200), Output: output}
-			return []ExecutionItem{RedactExecutionItem(item)}
-		}
-		// Unknown tool calls remain a compact tool summary; temporary reads and
-		// searches can never become durable facts evidence.
-		if strings.TrimSpace(ev.ToolName) == "" {
-			return nil
-		}
-		return []ExecutionItem{RedactExecutionItem(ExecutionItem{Type: "tool", Tool: RedactAndTruncate(ev.ToolName, 120), Status: status})}
-	}
+	return extractExecutionItems(ev, true)
 }
 
 func isSafeHTTPURL(raw string) bool {
@@ -835,45 +838,24 @@ func extractFailedTests(output string) []string {
 	return out
 }
 
-// CompactExecution renumbers repeated identical items into repeat_count and
-// enforces a bound so a noisy turn cannot grow without limit.
+// CompactExecution redacts and bounds a turn's Raw execution items. It keeps
+// repeated real attempts intact (retry compression belongs to the Facts input),
+// and drops from the oldest end so a long turn still ends with its final
+// verification.
 func CompactExecution(items []ExecutionItem, maxItems int) ([]ExecutionItem, int) {
 	if maxItems <= 0 {
 		maxItems = 200
 	}
 	var out []ExecutionItem
 	for _, item := range items {
-		item = RedactExecutionItem(item)
-		merged := false
-		for i := range out {
-			if sameExecution(out[i], item) {
-				if out[i].RepeatCount == 0 {
-					out[i].RepeatCount = 2
-				} else {
-					out[i].RepeatCount++
-				}
-				merged = true
-				break
-			}
-		}
-		if !merged {
-			out = append(out, item)
-		}
+		out = append(out, RedactExecutionItem(item))
 	}
 	omitted := 0
 	if len(out) > maxItems {
 		omitted = len(out) - maxItems
-		out = out[:maxItems]
+		out = out[omitted:]
 	}
 	return out, omitted
-}
-
-func sameExecution(a, b ExecutionItem) bool {
-	ac, bc := a, b
-	ac.RepeatCount, bc.RepeatCount = 0, 0
-	aj, _ := json.Marshal(ac)
-	bj, _ := json.Marshal(bc)
-	return string(aj) == string(bj)
 }
 
 // EstimateTurnRunes measures the redacted rendered turn size used by the batch

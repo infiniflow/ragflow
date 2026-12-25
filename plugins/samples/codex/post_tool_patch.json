@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-session-patch",
+  "turn_id": "turn-patch",
+  "cwd": "/repo",
+  "tool_name": "apply_patch",
+  "tool_use_id": "patch-1",
+  "tool_input": {
+    "input": "*** Begin Patch\n*** Update File: src/a.go\n@@\n-func oldThing() {}\n+func NewThing() {}\n*** Add File: src/b.go\n+package b\n+func Added() {}\n*** End Patch"
+  },
+  "tool_response": {"stdout": "Success"}
+}

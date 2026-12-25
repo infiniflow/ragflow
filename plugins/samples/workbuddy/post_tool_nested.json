@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "workbuddy-session-1",
+  "generation_id": "generation-7",
+  "tool_name": "custom_tool",
+  "tool_use_id": "wb-call-nested",
+  "tool_input": {"target": "x", "token": "Bearer abcdefghijklmnopqrstuvwxyz"},
+  "tool_response": {"content": [{"type": "text", "text": "nested done"}], "isError": false}
+}
