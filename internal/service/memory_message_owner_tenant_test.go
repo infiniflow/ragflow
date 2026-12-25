@@ -97,7 +97,7 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 	if err := dao.DB.Create(&entity.Memory{
 		ID: "mem-paired", Name: "Paired model memory", TenantID: "owner-1", MemoryType: dao.MemoryTypeRaw,
 		StorageType: "table", EmbdID: "resolved-embd", LLMID: "resolved-llm",
-		TenantEmbdID: ptrString("resolved-embd"), TenantLLMID: ptrString("resolved-llm"),
+		TenantEmbdID: sptr("resolved-embd"), TenantLLMID: sptr("resolved-llm"),
 		Permissions: string(entity.TenantPermissionTeam), MemorySize: MemorySizeLimit,
 	}).Error; err != nil {
 		t.Fatalf("seed memory: %v", err)
@@ -154,5 +154,3 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 		t.Fatalf("embd_id=%q tenant_embd_id=%v, want both %q", updated.EmbdID, updated.TenantEmbdID, resolvedEmbd)
 	}
 }
-
-func ptrString(s string) *string { return &s }

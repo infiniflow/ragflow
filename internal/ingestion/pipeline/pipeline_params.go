@@ -143,13 +143,12 @@ func extractJSONTags(v any) map[string]struct{} {
 	return tags
 }
 
-// NormalizeParserConfigSetups flattens stored Parser setups before preview
-// limits are applied and per-component overrides are merged into the DSL.
+// NormalizeParserConfigSetups cleans stored Parser setups before applying overrides.
 func NormalizeParserConfigSetups(parserConfig map[string]any) map[string]any {
 	result := maps.Clone(parserConfig)
 	for id, raw := range parserConfig {
 		if params, ok := raw.(map[string]any); ok && common.IsParserComponentID(id) {
-			result[id] = schema.FlattenLegacyParserSetups(params)
+			result[id] = schema.NormalizeParserSetups(params)
 		}
 	}
 	return result
@@ -213,13 +212,9 @@ func cleanComponentParams(schemas []ComponentParamsSchema, rawConfig map[string]
 		if component.ComponentName == schema.ComponentNameGeneralChunker {
 			params = normalizeGeneralComponentParams(params)
 		}
-		// Legacy parser_config rows (or canvases) saved by the -era
-		// frontend nest the Parser's setups under a "setups" key; lift them
-		// before filtering, otherwise the families are dropped as unknown
-		// params against the flat DSL schema keys.
 		isParser := common.IsParserComponent(key, component.ComponentName)
 		if isParser {
-			params = schema.FlattenLegacyParserSetups(params)
+			params = schema.NormalizeParserSetups(params)
 		}
 		var dynamicWhitelist map[string]struct{}
 		switch {

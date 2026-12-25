@@ -29,3 +29,5 @@ func init() {
 		return deepDocAnalyzerFromEnv()
 	}
 }
+
+func rejectExplicitDeepDocInstanceWithoutResolver() bool { return false }

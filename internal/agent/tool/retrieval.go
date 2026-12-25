@@ -461,11 +461,17 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 }
 
 // renderChunks concatenates the retrieved chunks into a human-
-// readable content string, prefixing each chunk with its `[ID:...]` header.
+// readable content string, prefixing each chunk with its `[ID:...]` header
+// and, when it is known, the name of its document.
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
+	lineBreaks := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 	for _, c := range chunks {
-		fmt.Fprintf(&sb, "[ID:%s] %s\n", c.ID, c.Content+c.ImageEvidence)
+		fmt.Fprintf(&sb, "[ID:%s] ", c.ID)
+		if c.DocumentName != "" {
+			fmt.Fprintf(&sb, "Title: %s\n", lineBreaks.Replace(c.DocumentName))
+		}
+		fmt.Fprintf(&sb, "%s\n", c.Content+c.ImageEvidence)
 	}
 	return sb.String()
 }

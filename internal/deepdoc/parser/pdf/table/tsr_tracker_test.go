@@ -43,15 +43,20 @@ func (a *trackerAssembler) detectCells(context.Context, image.Image) ([]pdf.TSRC
 }
 func (a *trackerAssembler) groupCells([]pdf.TSRCell) [][]pdf.TSRCell { return nil }
 func (a *trackerAssembler) finalizeGrid(g [][]pdf.TSRCell, _ []pdf.TextBox) [][]pdf.TSRCell {
+	if a.finishPtr != nil && *a.finishPtr {
+		a.spanOps = append(a.spanOps, "post-processing")
+	} else {
+		a.spanOps = append(a.spanOps, "post-processing-span-open")
+	}
 	return g
 }
 func (a *trackerAssembler) attachSpanInfo(*pdf.TableItem) {}
 func (a *trackerAssembler) rendersOwnHTML() bool          { return false }
 
 // TestAssembleTableTSRSpanTiming is the RED test for R2': the TSR model-call
-// span must be opened before detectCells and closed after it (within the
-// inference permit). A naive implementation that never calls the tracker, or
-// that closes it after detectCells returns via a different path, fails here.
+// span must be opened before detectCells and closed before table post-processing
+// begins (within the inference permit). A naive implementation that never calls
+// the tracker, or that closes it only when assembleTable returns, fails here.
 func TestAssembleTableTSRSpanTiming(t *testing.T) {
 	finishCalled := false
 	a := &trackerAssembler{finishPtr: &finishCalled}
@@ -73,7 +78,8 @@ func TestAssembleTableTSRSpanTiming(t *testing.T) {
 	if !finishCalled {
 		t.Fatal("TSR span finish was never called")
 	}
-	if len(a.spanOps) != 3 || a.spanOps[0] != "start" || a.spanOps[1] != "detect-active" || a.spanOps[2] != "finish" {
-		t.Errorf("span event order = %v, want [start detect-active finish]", a.spanOps)
+	if len(a.spanOps) != 4 || a.spanOps[0] != "start" || a.spanOps[1] != "detect-active" ||
+		a.spanOps[2] != "finish" || a.spanOps[3] != "post-processing" {
+		t.Errorf("span event order = %v, want [start detect-active finish post-processing]", a.spanOps)
 	}
 }
