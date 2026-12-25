@@ -178,15 +178,20 @@ func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
 		return ssrfDialControl(network, address, raw)
 	}}
 	conn, err := dialer.Dial("tcp", "localhost:"+port)
+	// A losing attempt can still be appending when Dial returns, so the reads
+	// below work from a snapshot taken under the same lock.
+	mu.Lock()
+	snapshot := append([]string(nil), attempted...)
+	mu.Unlock()
 	if err != nil {
-		t.Fatalf("dial localhost:%s: %v (attempted %v)", port, err, attempted)
+		t.Fatalf("dial localhost:%s: %v (attempted %v)", port, err, snapshot)
 	}
 	conn.Close()
-	if len(attempted) < 2 {
-		t.Fatalf("attempted %v, want the dialer to try more than one address before connecting", attempted)
+	if len(snapshot) < 2 {
+		t.Fatalf("attempted %v, want the dialer to try more than one address before connecting", snapshot)
 	}
-	if !strings.Contains(attempted[0], ":") || !strings.HasSuffix(attempted[len(attempted)-1], ":"+port) {
-		t.Fatalf("attempted %v, want the last attempt to be the listening address", attempted)
+	if !strings.Contains(snapshot[0], ":") || !strings.HasSuffix(snapshot[len(snapshot)-1], ":"+port) {
+		t.Fatalf("attempted %v, want the last attempt to be the listening address", snapshot)
 	}
 }
 
