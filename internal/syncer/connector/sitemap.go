@@ -118,10 +118,14 @@ func NewSitemapConnector(config map[string]any) (*SitemapConnector, error) {
 }
 
 // Validate validates sitemap settings and checks that the root sitemap can be
-// fetched and parsed. An empty listing is valid here: a site that has removed
-// its last page must still reach OpenPrune so the stale documents are deleted.
-// Whether the sitemap lists any matching URL is checked when settings are
-// saved, in ValidateConnectorSetting.
+// fetched and parsed. A sitemap that lists no URL at all is valid here: a site
+// that has removed its last page must still reach OpenPrune so the stale
+// documents are deleted. A sitemap that lists URLs of which none passes the
+// filter is not, because prune would delete every indexed document for it, as
+// it would after a mistyped filter edit; the same applies when the listing is
+// empty only because part of the sitemap could not be read. Whether a saved
+// configuration lists any matching URL at all is checked in
+// ValidateConnectorSetting.
 func (c *SitemapConnector) Validate(ctx context.Context) error {
 	_, err := c.validate(ctx)
 	return err
@@ -151,6 +155,9 @@ func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error)
 		// so pages that did not change during the outage would never be picked up.
 		return nil, fmt.Errorf("sitemap lists no URLs, but part of it could not be read (nested sitemap failed, was skipped or is malformed)")
 	}
+	if len(entries) > 0 && !c.anyURLMatches(entries) {
+		return nil, fmt.Errorf("sitemap contains no URLs matching the filter")
+	}
 	return entries, nil
 }
 
@@ -163,12 +170,20 @@ func (c *SitemapConnector) ValidateConnectorSetting(ctx context.Context, request
 	if err != nil {
 		return err
 	}
+	if !c.anyURLMatches(entries) {
+		return fmt.Errorf("sitemap contains no URLs matching the filter")
+	}
+	return nil
+}
+
+// anyURLMatches reports whether at least one entry passes the URL filters.
+func (c *SitemapConnector) anyURLMatches(entries []sitemapEntry) bool {
 	for _, entry := range entries {
 		if c.urlMatches(entry.loc) {
-			return nil
+			return true
 		}
 	}
-	return fmt.Errorf("sitemap contains no URLs matching the filter")
+	return false
 }
 
 // OpenSync opens one sitemap sync session.
@@ -312,7 +327,6 @@ func (c *SitemapConnector) listEntriesDetailed(ctx context.Context, complete boo
 	walk = func(sitemapURL string, depth int) error {
 		if depth > maxSitemapDepth {
 			common.Warn("sitemap: max depth reached, stopping", zap.String("url", sitemapURL))
-			degraded = true
 			unreached[sitemapURL] = struct{}{}
 			return nil
 		}
@@ -328,7 +342,6 @@ func (c *SitemapConnector) listEntriesDetailed(ctx context.Context, complete boo
 			if fetched >= maxSitemapFetches {
 				common.Warn("sitemap: maximum number of sitemap fetches reached, stopping",
 					zap.String("url", sitemapURL), zap.Int("max", maxSitemapFetches))
-				degraded = true
 				unreached[sitemapURL] = struct{}{}
 				return nil
 			}
@@ -394,11 +407,15 @@ func (c *SitemapConnector) listEntriesDetailed(ctx context.Context, complete boo
 	if fetched == 0 {
 		return nil, false, fmt.Errorf("failed to fetch sitemap %s", c.sitemapURL)
 	}
-	if complete {
-		for sitemapURL := range unreached {
-			if _, done := visited[sitemapURL]; !done {
+	// A limit only leaves a gap in the listing for a sitemap that no other
+	// reference reached: a cycle back to the root, or a sitemap that a shorter
+	// path visited later, is not one.
+	for sitemapURL := range unreached {
+		if _, done := visited[sitemapURL]; !done {
+			if complete {
 				return nil, false, fmt.Errorf("sitemap listing is incomplete: %s was not fetched because the depth or fetch limit was reached", sitemapURL)
 			}
+			degraded = true
 		}
 	}
 	return entries, degraded, nil
@@ -735,31 +752,15 @@ type sitemapXMLRoot struct {
 	XMLName  xml.Name
 	Sitemaps []sitemapXMLLoc `xml:"sitemap"`
 	URLs     []sitemapXMLURL `xml:"url"`
-	// Other collects root children that are neither <sitemap> nor <url>. The
-	// decoder would otherwise drop them together with everything inside them.
-	Other []sitemapXMLElement `xml:",any"`
-}
-
-type sitemapXMLElement struct {
-	XMLName xml.Name
-}
-
-// sitemapXMLNested collects <url> and <sitemap> elements that appear inside an
-// entry, where the decoder would otherwise silently drop them.
-type sitemapXMLNested struct {
-	NestedSitemaps []sitemapXMLElement `xml:"sitemap"`
-	NestedURLs     []sitemapXMLElement `xml:"url"`
 }
 
 type sitemapXMLLoc struct {
 	Loc string `xml:"loc"`
-	sitemapXMLNested
 }
 
 type sitemapXMLURL struct {
 	Loc     string `xml:"loc"`
 	Lastmod string `xml:"lastmod"`
-	sitemapXMLNested
 }
 
 // decodeSitemapPayload transparently gunzips .xml.gz payloads (detected by the
@@ -787,12 +788,9 @@ func decodeSitemapPayload(data []byte) ([]byte, error) {
 // parseSitemapXML parses a urlset or sitemapindex payload, gzipped or plain.
 //
 // With strict set, anything that is not a well-formed, structurally valid
-// sitemap is an error: mismatched or stray tags, content after the root
-// element, elements the decoder would have to skip (unknown children of the
-// root, <url> or <sitemap> where they do not belong), and nested <url> or
-// <sitemap> elements. Only such a document can yield a valid empty listing;
-// prune relies on that, because an empty listing makes it delete every
-// indexed document.
+// sitemap is an error (see checkStrictSitemapStructure). Only such a document
+// can yield a valid empty listing; prune relies on that, because an empty
+// listing makes it delete every indexed document.
 //
 // Without strict the parser is best effort, which suits a sync that indexes
 // whatever it can read: a document that fails the strict checks is read
@@ -816,33 +814,25 @@ func parseSitemapXML(data []byte, strict bool) (*sitemapDocument, error) {
 }
 
 func decodeSitemapDocument(data []byte, strict bool) (*sitemapDocument, error) {
+	if strict {
+		// encoding/xml drops whatever it does not bind (unknown elements with
+		// everything inside them, text, and everything after the first root),
+		// so a decoded document can look complete without being so.
+		if err := checkStrictSitemapStructure(data); err != nil {
+			return nil, err
+		}
+	}
 	var root sitemapXMLRoot
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = strict
 	if err := decoder.Decode(&root); err != nil {
 		return nil, err
 	}
-	if strict {
-		// Decode stops after the root's end tag and never looks at the rest of
-		// the body, so a second root or trailing garbage would go unnoticed.
-		if err := requireOnlyTrailingMisc(decoder); err != nil {
-			return nil, err
-		}
-		if len(root.Other) > 0 {
-			return nil, fmt.Errorf("unexpected <%s> element in <%s>", root.Other[0].XMLName.Local, root.XMLName.Local)
-		}
-	}
 	document := &sitemapDocument{}
 	switch strings.ToLower(root.XMLName.Local) {
 	case "sitemapindex":
-		if strict && len(root.URLs) > 0 {
-			return nil, fmt.Errorf("unexpected <url> element in <sitemapindex>")
-		}
 		document.isIndex = true
 		for _, item := range root.Sitemaps {
-			if strict && item.hasNested() {
-				return nil, fmt.Errorf("unexpected nested <url> or <sitemap> element in <sitemap>")
-			}
 			loc := strings.TrimSpace(item.Loc)
 			if loc == "" {
 				document.blankLocs++
@@ -851,13 +841,7 @@ func decodeSitemapDocument(data []byte, strict bool) (*sitemapDocument, error) {
 			document.sitemaps = append(document.sitemaps, loc)
 		}
 	case "urlset":
-		if strict && len(root.Sitemaps) > 0 {
-			return nil, fmt.Errorf("unexpected <sitemap> element in <urlset>")
-		}
 		for _, item := range root.URLs {
-			if strict && item.hasNested() {
-				return nil, fmt.Errorf("unexpected nested <url> or <sitemap> element in <url>")
-			}
 			loc := strings.TrimSpace(item.Loc)
 			if loc == "" {
 				document.blankLocs++
@@ -872,30 +856,74 @@ func decodeSitemapDocument(data []byte, strict bool) (*sitemapDocument, error) {
 	return document, nil
 }
 
-func (n sitemapXMLNested) hasNested() bool {
-	return len(n.NestedSitemaps) > 0 || len(n.NestedURLs) > 0
-}
-
-// requireOnlyTrailingMisc consumes the rest of the document after the root
-// element and rejects anything but whitespace, comments and processing
-// instructions.
-func requireOnlyTrailingMisc(decoder *xml.Decoder) error {
+// checkStrictSitemapStructure walks every token of a payload and accepts only
+// a well-formed document of this shape:
+//
+//	<urlset>      one root, whose children are all <url>
+//	<sitemapindex> one root, whose children are all <sitemap>
+//
+// Inside an entry any other element is allowed (<loc>, <lastmod>, and the
+// extension elements such as image:image or news:news), but not another <url>
+// or <sitemap>, at any depth, since the decoder reads only direct children.
+// Text outside the entries, a second root, content after the root other than
+// whitespace, comments and processing instructions, and mismatched or stray
+// tags (the strict decoder reports those) are errors.
+func checkStrictSitemapStructure(data []byte) error {
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.Strict = true
+	var (
+		depth     int
+		seenRoot  bool
+		rootName  string
+		childName string
+	)
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
+			if !seenRoot {
+				return fmt.Errorf("no root element")
+			}
 			return nil
 		}
 		if err != nil {
 			return err
 		}
 		switch t := token.(type) {
-		case xml.Comment, xml.ProcInst:
-		case xml.CharData:
-			if len(bytes.TrimSpace(t)) > 0 {
-				return fmt.Errorf("unexpected content after the root element")
+		case xml.StartElement:
+			local := t.Name.Local
+			switch {
+			case depth == 0:
+				if seenRoot {
+					return fmt.Errorf("unexpected content after the root element")
+				}
+				switch strings.ToLower(local) {
+				case "urlset":
+					childName = "url"
+				case "sitemapindex":
+					childName = "sitemap"
+				default:
+					return fmt.Errorf("unexpected root element <%s>", local)
+				}
+				seenRoot = true
+				rootName = local
+			case depth == 1:
+				if local != childName {
+					return fmt.Errorf("unexpected <%s> element in <%s>", local, rootName)
+				}
+			case strings.EqualFold(local, "url") || strings.EqualFold(local, "sitemap"):
+				return fmt.Errorf("unexpected nested <%s> element inside <%s>", local, childName)
 			}
-		default:
-			return fmt.Errorf("unexpected content after the root element")
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth <= 1 && len(bytes.TrimSpace(t)) > 0 {
+				return fmt.Errorf("unexpected text outside the sitemap entries")
+			}
+		case xml.Directive:
+			if seenRoot {
+				return fmt.Errorf("unexpected directive after the root element")
+			}
 		}
 	}
 }
