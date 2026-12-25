@@ -1392,6 +1392,18 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 		}
 	}
 
+	// Message exports emit their file attachment descriptor on the
+	// message_end event, while the waiting_for_user payload has no
+	// attachment field. Preserve it so a paused run does not lose
+	// the exported file link when we return the waiting event below.
+	var pausedAttachment any
+	if waitingForUser != nil && finalAns != nil && finalAns.Type == "message_end" {
+		var endData map[string]any
+		if json.Unmarshal([]byte(finalAns.Data), &endData) == nil {
+			pausedAttachment = endData["attachment"]
+		}
+	}
+
 	// A paused run outranks message_end: return the waiting_for_user
 	// event so its form fields reach the client. Accumulated content,
 	// reference, usage and structured output are injected below as usual.
@@ -1434,6 +1446,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	if len(structuredOutput) > 0 {
 		ansData["structured"] = structuredOutput
+	}
+	if pausedAttachment != nil {
+		ansData["attachment"] = pausedAttachment
 	}
 
 	result := gin.H{

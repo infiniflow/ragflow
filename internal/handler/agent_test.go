@@ -1201,7 +1201,7 @@ func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *test
 
 	runner := &stubChatRunner{events: []canvas.RunEvent{
 		{Type: "message", MessageID: "msg-1", SessionID: "sess-1", Data: `{"content":"Select a city","reference":{"ref":1}}`},
-		{Type: "message_end", MessageID: "msg-1", SessionID: "sess-1", Data: `{}`},
+		{Type: "message_end", MessageID: "msg-1", SessionID: "sess-1", Data: `{"attachment":{"doc_id":"doc-1"}}`},
 		{Type: "waiting_for_user", MessageID: "msg-wait", SessionID: "sess-1", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
 		{Type: "done", Data: ""},
 	}}
@@ -1224,6 +1224,10 @@ func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *test
 	}
 	if _, ok := ansData["reference"].(map[string]any); !ok {
 		t.Errorf("reference should be preserved alongside waiting_for_user, got %v", ansData["reference"])
+	}
+	attachment, _ := ansData["attachment"].(map[string]any)
+	if got, _ := attachment["doc_id"].(string); got != "doc-1" {
+		t.Errorf("attachment doc_id = %q, want doc-1 from message_end preserved", got)
 	}
 }
 
