@@ -266,3 +266,71 @@ func TestWalkMetadataScansWithScrollNotOffset(t *testing.T) {
 		t.Fatalf("query = %v, want the datasets' kb_id terms filter", query)
 	}
 }
+
+func TestDecodeScrollPageRejectsIncompleteShards(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{
+			name: "complete",
+			body: `{"_scroll_id":"s","timed_out":false,"_shards":{"total":2,"successful":2,"skipped":0,"failed":0},"hits":{"hits":[]}}`,
+		},
+		{
+			name: "skipped shard is accounted for",
+			body: `{"_scroll_id":"s","timed_out":false,"_shards":{"total":2,"successful":2,"skipped":1,"failed":0},"hits":{"hits":[]}}`,
+		},
+		{
+			name:    "timed out",
+			body:    `{"_scroll_id":"s","timed_out":true,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"hits":[]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "failed shard",
+			body:    `{"_scroll_id":"s","timed_out":false,"_shards":{"total":2,"successful":1,"skipped":0,"failed":1},"hits":{"hits":[]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing shard result",
+			body:    `{"_scroll_id":"s","timed_out":false,"_shards":{"total":2,"successful":1,"skipped":0,"failed":0},"hits":{"hits":[]}}`,
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page, err := decodeScrollPage(strings.NewReader(tc.body))
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "incomplete") {
+					t.Fatalf("decodeScrollPage() error = %v, want an incomplete-scroll error", err)
+				}
+				if page.scrollID != "s" {
+					t.Fatalf("decodeScrollPage() scrollID = %q, want %q so the rejected cursor can be cleared", page.scrollID, "s")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decodeScrollPage() unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestScrollPaginateClearsRejectedFirstPageCursor(t *testing.T) {
+	var closed []string
+	rejected := errors.New("incomplete scroll")
+	err := scrollPaginate(
+		context.Background(),
+		func(context.Context, string) (scrollPage, error) {
+			return scrollPage{scrollID: "rejected-cursor"}, rejected
+		},
+		func(_ context.Context, scrollID string) { closed = append(closed, scrollID) },
+		func([]map[string]interface{}) error { return nil },
+	)
+	if !errors.Is(err, rejected) {
+		t.Fatalf("scrollPaginate error = %v, want %v", err, rejected)
+	}
+	if len(closed) != 1 || closed[0] != "rejected-cursor" {
+		t.Fatalf("closed cursors = %v, want the rejected page's cursor", closed)
+	}
+}
