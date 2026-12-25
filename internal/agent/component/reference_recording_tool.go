@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	einotool "github.com/cloudwego/eino/components/tool"
@@ -40,19 +41,38 @@ const maxToolLogInvocations = 64
 var sensitiveToolLogText = regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|authorization|auth|token|password|secret)(["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:bearer|basic)\s+[^\s,}]+|[^"'\s,}]+)`)
 var bearerToolLogText = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[^\s"',}]+`)
 
+type recordedInvocation struct {
+	sequence uint64
+	fields   map[string]any
+}
+
 type toolInvocationRecorder struct {
+	next    atomic.Uint64
 	mu      sync.Mutex
-	entries []map[string]any
+	entries []recordedInvocation
 }
 
 func (r *toolInvocationRecorder) snapshot() []map[string]any {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries := append([]map[string]any(nil), r.entries...)
-	sort.SliceStable(entries, func(i, j int) bool {
-		return entries[i]["started_at"].(int64) < entries[j]["started_at"].(int64)
+	if len(r.entries) == 0 {
+		return nil
+	}
+	// Results arrive in completion order. Parallel calls can share the
+	// public millisecond timestamp; use the invocation sequence for ties.
+	sort.Slice(r.entries, func(i, j int) bool {
+		a, b := r.entries[i], r.entries[j]
+		at, bt := a.fields["started_at"].(int64), b.fields["started_at"].(int64)
+		if at == bt {
+			return a.sequence < b.sequence
+		}
+		return at < bt
 	})
-	return entries
+	rows := make([]map[string]any, len(r.entries))
+	for i, entry := range r.entries {
+		rows[i] = entry.fields
+	}
+	return rows
 }
 
 type toolInvocationRecordingTool struct {
@@ -71,6 +91,7 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 		}
 		finish(result, observationErr)
 	}()
+	sequence := t.recorder.next.Add(1)
 	started := time.Now()
 	result, err = t.InvokableTool.InvokableRun(ctx, argsJSON, opts...)
 	observationErr = err
@@ -113,7 +134,7 @@ func (t *toolInvocationRecordingTool) InvokableRun(ctx context.Context, argsJSON
 	}
 	t.recorder.mu.Lock()
 	if len(t.recorder.entries) < maxToolLogInvocations {
-		t.recorder.entries = append(t.recorder.entries, entry)
+		t.recorder.entries = append(t.recorder.entries, recordedInvocation{sequence: sequence, fields: entry})
 	}
 	t.recorder.mu.Unlock()
 	return result, err
