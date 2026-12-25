@@ -120,6 +120,20 @@ func TestCreateChunkStoreMapsNewVectorFieldOnExistingIndex(t *testing.T) {
 	}
 }
 
+// The skill index keeps its fixed mapping, and its existence check passes no
+// dimension; that supported call must not fail as a zero-dimension mapping.
+func TestCreateChunkStoreAcceptsExistingSkillIndexWithoutDimension(t *testing.T) {
+	server, putBody := vectorMappingServer(t, true, nil)
+	engine := newVectorMappingEngine(t, server)
+
+	if err := engine.CreateChunkStore(t.Context(), "skill_tenant_1", "skill", 0, "", ""); err != nil {
+		t.Fatalf("CreateChunkStore: %v", err)
+	}
+	if len(*putBody) != 0 {
+		t.Fatalf("unexpected mapping update: %#v", *putBody)
+	}
+}
+
 // A field that already holds the right dense_vector mapping needs no write.
 func TestCreateChunkStoreKeepsCompatibleVectorMapping(t *testing.T) {
 	server, putBody := vectorMappingServer(t, true, map[string]interface{}{

@@ -18,11 +18,14 @@ package oceanbase
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+
+	"ragflow/internal/engine/types"
 )
 
 func TestInsertChunksFindsLaterVectorAndWaitsForSeekDBIndexRefresh(t *testing.T) {
@@ -70,6 +73,51 @@ func TestInsertChunksFindsLaterVectorAndWaitsForSeekDBIndexRefresh(t *testing.T)
 	}, tableName, "memory-1", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The transaction commits before the SeekDB refresh runs, so a refresh failure
+// leaves the rows stored and must be reported as an unknown outcome.
+func TestInsertChunksMarksRefreshFailureAfterCommitAsUnknownOutcome(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	engine := newEngineWithDB("seekdb", "legacy_doc", db)
+	engine.flags.enableFullTextSearch = false
+	engine.indexRefreshEnabled = true
+	tableName := "memory_tenant_1"
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?")).
+		WithArgs("legacy_doc", tableName).
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+	for _, column := range memoryIndexColumns {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?")).
+			WithArgs("legacy_doc", tableName, regularIndexName(tableName, column)).
+			WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?")).
+		WithArgs("legacy_doc", tableName, "q_2_vec").
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?")).
+		WithArgs("legacy_doc", tableName, "q_2_vec_idx").
+		WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(1))
+	mock.ExpectBegin()
+	mock.ExpectExec("REPLACE INTO `memory_tenant_1`").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	mock.ExpectExec(regexp.QuoteMeta("CALL DBMS_INDEX_MANAGER.REFRESH()")).
+		WillReturnError(errors.New("refresh failed"))
+
+	_, err = engine.InsertChunks(t.Context(), []map[string]interface{}{{
+		"id": "memory-1_1", "message_id": "1", "memory_id": "memory-1",
+		"content": "hello", "content_embed": []float64{0.1, 0.2},
+	}}, tableName, "memory-1", "")
+	if !errors.Is(err, types.ErrInsertOutcomeUnknown) {
+		t.Fatalf("InsertChunks() error = %v, want ErrInsertOutcomeUnknown", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)

@@ -114,7 +114,10 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	}
 	if vectorSize > 0 {
 		if err := e.waitForIndexRefresh(ctx); err != nil {
-			return nil, err
+			// The transaction is already committed, so the rows are stored even
+			// though the refresh failed. Mark the outcome unknown so callers do
+			// not compensate for a write that landed.
+			return nil, fmt.Errorf("%w: %w", types.ErrInsertOutcomeUnknown, err)
 		}
 	}
 	return []string{}, nil

@@ -62,6 +62,13 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 			common.Info("Memory index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
 			return nil
 		}
+		if datasetID == "skill" || strings.HasPrefix(baseName, "skill_") {
+			// The skill index carries its fixed mapping and the existing-index
+			// check passes no dimension, so there is no per-model vector field
+			// to ensure here.
+			common.Info("Skill index already exists, skipping vector mapping", zap.String("index_name", baseName))
+			return nil
+		}
 		// A tenant index outlives the model it was created for. Map the new
 		// dimension explicitly: Elasticsearch infers dense_vector only for float
 		// arrays of 128 values or more, so a smaller model would be stored as a
