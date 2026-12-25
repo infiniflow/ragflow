@@ -421,6 +421,18 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenDimension, Value: ident}
 	case "OCR":
 		return Token{Type: TokenOCR, Value: ident}
+	case "OCR_DET":
+		return Token{Type: TokenOCRDetect, Value: ident}
+	case "OCR_REC":
+		return Token{Type: TokenOCRRecognition, Value: ident}
+	case "DLA":
+		return Token{Type: TokenDLA, Value: ident}
+	case "WORKER":
+		return Token{Type: TokenWorker, Value: ident}
+	case "WORKERS":
+		return Token{Type: TokenWorkers, Value: ident}
+	case "DEVICES":
+		return Token{Type: TokenDevices, Value: ident}
 	case "DOC_PARSE":
 		return Token{Type: TokenDocParse, Value: ident}
 	case "ASYNC":
@@ -547,6 +559,12 @@ func (l *Lexer) lookupIdent(ident string) Token {
 		return Token{Type: TokenTree, Value: ident}
 	case "ORPHAN":
 		return Token{Type: TokenOrphan, Value: ident}
+	case "LOAD":
+		return Token{Type: TokenLoad, Value: ident}
+	case "UNLOAD":
+		return Token{Type: TokenUnload, Value: ident}
+	case "GPU":
+		return Token{Type: TokenGPU, Value: ident}
 	case "DAYS":
 		return Token{Type: TokenDays, Value: ident}
 	case "HOUR":

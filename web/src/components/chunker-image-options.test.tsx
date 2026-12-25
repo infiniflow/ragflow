@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   mergePipelineOperatorForm,
   transformFormConfigToApi,
@@ -21,7 +37,7 @@ jest.mock('./pipeline-operator-tabs/pipeline-operator-form', () => ({
     <button
       onClick={() =>
         onValuesChange({
-          setups: [{ fileFormat: 'spreadsheet', parse_method: 'TCADP Parser' }],
+          setups: [{ fileFormat: 'spreadsheet' }],
         })
       }
     >
@@ -178,8 +194,7 @@ it('offers row image references only to a TableChunker with spreadsheet input', 
     )?.data.form;
   expect(setup()).toMatchObject({ image_strategy: 'standard' });
   table.data.form.image_strategy = 'references';
-  parser.data.form.setups[0].parse_method = 'TCADP Parser';
-  expect(setup()).not.toHaveProperty('image_strategy');
+  expect(setup()).toHaveProperty('image_strategy', 'references');
   parser.data.form.setups = [{ fileFormat: 'pdf' }];
   expect(setup()).not.toHaveProperty('image_strategy');
 });
@@ -195,7 +210,7 @@ it('preserves the other dataset settings in the standalone image form', () => {
   expect(onValuesChange).toHaveBeenCalledWith(form);
 });
 
-it('overrides a saved template default when the parser loses row positions', () => {
+it('keeps the table image strategy for the built-in spreadsheet parser', () => {
   const nodes = [
     {
       id: '',
@@ -203,7 +218,7 @@ it('overrides a saved template default when the parser loses row positions', () 
         operatorId: 'Parser:p',
         label: Operator.Parser,
         form: {
-          setups: [{ fileFormat: 'spreadsheet', parse_method: 'DeepDOC' }],
+          setups: [{ fileFormat: 'spreadsheet' }],
         },
       },
     },
@@ -226,8 +241,12 @@ it('overrides a saved template default when the parser loses row positions', () 
     />,
   );
   fireEvent.click(screen.getByText('Change parser'));
-  expect(save).toHaveBeenCalledWith('TableChunker:t', {
-    image_strategy: 'standard',
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith('Parser:p', {
+    setups: [{ fileFormat: 'spreadsheet' }],
+  });
+  expect(withChunkerImageDefaults(nodes[1], nodes)?.data.form).toMatchObject({
+    image_strategy: 'references',
     rows_per_chunk: 3,
   });
 });

@@ -180,6 +180,9 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 	// forwarded so the service also trims each cluster's returned coverage to it
 	// (a cluster that merely OVERLAPS the scope must not surface extra docs).
 	for _, datasetID := range datasetIDs {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		hits, err := ns.Search(ctx, tenantID, datasetID, query, nil, docScope, maxDocs)
 		if err != nil {
 			continue
@@ -203,6 +206,9 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 	// real chunk text catches it. The caller's doc scope is forwarded as
 	// DocScope, and collect()'s inScope still applies.
 	if len(docs) == 0 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		threshold := datasetNavRecallMinScore
 		keywordsWeight := 1 - datasetNavRecallVectorWeight
 		chunks, err := GetRetrievalService().Search(ctx, dao.DB, RetrievalRequest{
@@ -249,11 +255,17 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 	// scope still applies — collect() filters these leaves.
 	if len(docs) == 0 {
 		for _, datasetID := range datasetIDs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			clusters, _, err := ns.ListClusters(ctx, tenantID, datasetID, "", 0, 100)
 			if err != nil {
 				continue
 			}
 			for _, c := range clusters {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
 				children, _, err := ns.ListChildren(ctx, tenantID, datasetID, c.Name, "", 0, 100)
 				if err != nil {
 					continue
@@ -274,6 +286,9 @@ func (d *DatasetNavigationByTree) InvokableRun(ctx context.Context, argumentsInJ
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if len(docs) == 0 {
 		return datasetNavigationJSON(datasetNavigationResult{NotFound: true}), nil
 	}

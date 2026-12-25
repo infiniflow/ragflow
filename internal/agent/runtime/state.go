@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -916,11 +917,22 @@ func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
 		asAny = append(asAny, c)
 	}
 	s.Retrieval["chunks"] = asAny
+	delete(s.Retrieval, "agentic_search_excerpts")
 }
 
 // SetRetrievalReferences records the chunks and document aggregates emitted by
 // a canvas search component.
 func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
+	s.setRetrievalReferences(chunks, docAggs, nil)
+}
+
+// SetAgenticSearchReferences retains distinct excerpts when successive
+// keyword searches return different passages under the same chunk ID.
+func (s *CanvasState) SetAgenticSearchReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
+	s.setRetrievalReferences(chunks, docAggs, excerpts)
+}
+
+func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, excerpts map[string][]string) {
 	if s == nil {
 		return
 	}
@@ -933,29 +945,49 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	if chunkValues == nil {
 		chunkValues = make([]any, 0, len(chunks))
 	}
-	seenChunkIDs := make(map[string]struct{}, len(chunkValues)+len(chunks))
-	for _, value := range chunkValues {
+	seenChunkIDs := make(map[string]int, len(chunkValues)+len(chunks))
+	for i, value := range chunkValues {
 		chunk, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			seenChunkIDs[id] = struct{}{}
+			seenChunkIDs[id] = i
 		}
 	}
+	// Excerpts can contain newlines or be prefixes of one another. Keep
+	// their boundaries across checkpoints, outside the chat references.
+	published, _ := s.Retrieval["agentic_search_excerpts"].(map[string]any)
+	if excerpts != nil && published == nil {
+		published = make(map[string]any)
+		s.Retrieval["agentic_search_excerpts"] = published
+	}
 	for _, chunk := range chunks {
+		if excerpts != nil {
+			id, _ := chunk["chunk_id"].(string)
+			if i, found := seenChunkIDs[id]; !found {
+				parts := make([]any, 0, len(excerpts[id]))
+				for _, excerpt := range excerpts[id] {
+					parts = append(parts, excerpt)
+				}
+				published[id] = parts
+			} else if parts, owned := published[id].([]any); owned {
+				existing := chunkValues[i].(map[string]any)
+				chunkValues[i], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
+			}
+		}
 		if id, ok := retrievalReferenceID(chunk); ok {
 			if _, exists := seenChunkIDs[id]; exists {
-				for _, value := range chunkValues {
+				for i, value := range chunkValues {
 					existing, ok := value.(map[string]any)
 					if ok && retrievalReferenceIDEquals(existing, id) {
-						mergeRetrievalImageReferences(existing, chunk)
+						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
 						break
 					}
 				}
 				continue
 			}
-			seenChunkIDs[id] = struct{}{}
+			seenChunkIDs[id] = len(chunkValues)
 		}
 		chunkValues = append(chunkValues, chunk)
 	}
@@ -995,15 +1027,32 @@ func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {
 	s.Retrieval["doc_aggs"] = docAggValues
 }
 
+func mergeSearchExcerpts(existing map[string]any, parts []any, excerpts []string) (map[string]any, []any) {
+	old, _ := existing["content"].(string)
+	text := old
+	for _, excerpt := range excerpts {
+		if !slices.Contains(parts, any(excerpt)) {
+			parts = append(parts, excerpt)
+			text += "\n" + excerpt
+		}
+	}
+	if text == old {
+		return existing, parts
+	}
+	updated := maps.Clone(existing)
+	updated["content"], updated["content_with_weight"] = text, text
+	return updated, parts
+}
+
 func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
 	got, ok := retrievalReferenceID(chunk)
 	return ok && got == id
 }
 
-func mergeRetrievalImageReferences(dst, src map[string]any) {
+func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 	incoming := entity.DecodeChunkImageRefs(src)
 	if len(incoming) == 0 {
-		return
+		return dst
 	}
 	merged := entity.DecodeChunkImageRefs(dst)
 	positions := make(map[string]int, len(merged))
@@ -1020,7 +1069,10 @@ func mergeRetrievalImageReferences(dst, src map[string]any) {
 		positions[ref.ImageID] = len(merged)
 		merged = append(merged, ref)
 	}
-	dst[entity.ChunkImageRefsKey] = merged
+	// Earlier retrieval snapshots still share the original chunk map.
+	updated := maps.Clone(dst)
+	updated[entity.ChunkImageRefsKey] = merged
+	return updated
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
@@ -1087,9 +1139,9 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 	case ref == "index":
 		return s.Globals["__index__"], nil
 	case strings.HasPrefix(ref, "sys."):
-		return dotTraverse(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
+		return ValueAtPath(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
 	case strings.HasPrefix(ref, "env."):
-		return dotTraverse(s.Env, strings.TrimPrefix(ref, "env.")), nil
+		return ValueAtPath(s.Env, strings.TrimPrefix(ref, "env.")), nil
 	case strings.Contains(ref, "@"):
 		idx := strings.Index(ref, "@")
 		cpnID, tail := ref[:idx], ref[idx+1:]
@@ -1097,7 +1149,7 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 		if !ok {
 			return nil, nil
 		}
-		return dotTraverse(outputs, tail), nil
+		return ValueAtPath(outputs, tail), nil
 	default:
 		return nil, fmt.Errorf("agent: invalid variable reference %q", ref)
 	}
@@ -1126,7 +1178,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 	}
 }
 
-// dotTraverse walks a dot-path inside a generic Go value. The path is split
+// ValueAtPath walks a dot-path inside a generic Go value. The path is split
 // on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
@@ -1136,7 +1188,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
-func dotTraverse(root any, path string) any {
+func ValueAtPath(root any, path string) any {
 	if path == "" {
 		return root
 	}

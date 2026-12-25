@@ -20,6 +20,8 @@ import queritLogo from '@/assets/querit.png';
 import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import exaLogo from '@/assets/exa.png';
+import gainflowLogo from '@/assets/svg/gainflow.svg';
+import battleTrainingLogo from '@/assets/svg/battle-training.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -93,6 +95,8 @@ export const SVGIconMap = {
   [Operator.TinyFishSearch]: 'tinyfish',
   [Operator.OctenSearch]: 'octen',
   [Operator.ExaSearch]: 'exa',
+  [Operator.GainflowSearch]: 'gainflow',
+  [Operator.BattleTraining]: 'battle-training',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -118,6 +122,25 @@ export const LucideIconMap = {
   [Operator.TokenChunker]: LucideBlocks,
   [Operator.TitleChunker]: LucideHeading,
   [Operator.Extractor]: LucideFileStack,
+};
+
+export const LogoIconMap: Partial<Record<Operator, string>> = {
+  [Operator.QueritContents]: queritLogo,
+  [Operator.QueritSearch]: queritLogo,
+  [Operator.Search1APISearch]: search1apiLogo,
+  [Operator.Search1APICrawl]: search1apiLogo,
+  [Operator.SearchApiSearch]: searchapiLogo,
+  [Operator.ExaSearch]: exaLogo,
+  [Operator.BattleTraining]: battleTrainingLogo,
+  [Operator.GainflowSearch]: gainflowLogo,
+  [Operator.OctenSearch]: octenLogo,
+  [Operator.TinyFishSearch]: tinyfishLogo,
+  [Operator.SpecStreamSearch]: specstreamLogo,
+  [Operator.SpecStreamExtract]: specstreamLogo,
+  [Operator.AnySearchSearch]: anySearchLogo,
+  [Operator.AnySearchDiscover]: anySearchLogo,
+  [Operator.AnySearchExtract]: anySearchLogo,
+  [Operator.OneCLIRequest]: onecliLogo,
 };
 
 function ScoredSwitchMark({ className }: { className?: string }) {
@@ -170,97 +193,11 @@ const OperatorIcon = ({ name, className }: IProps) => {
     LucideIconMap[name as keyof typeof LucideIconMap] ??
     EnterpriseOperatorIconMap[name];
 
-  if (name === Operator.QueritContents || name === Operator.QueritSearch) {
+  const logo = LogoIconMap[name];
+  if (logo) {
     return (
       <img
-        src={queritLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.Search1APISearch || name === Operator.Search1APICrawl) {
-    return (
-      <img
-        src={search1apiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.SearchApiSearch) {
-    return (
-      <img
-        src={searchapiLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.ExaSearch) {
-    return (
-      <img
-        src={exaLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OctenSearch) {
-    return (
-      <img
-        src={octenLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.TinyFishSearch) {
-    return (
-      <img
-        src={tinyfishLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.SpecStreamSearch ||
-    name === Operator.SpecStreamExtract
-  ) {
-    return (
-      <img
-        src={specstreamLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (
-    name === Operator.AnySearchSearch ||
-    name === Operator.AnySearchDiscover ||
-    name === Operator.AnySearchExtract
-  ) {
-    return (
-      <img
-        src={anySearchLogo}
-        alt=""
-        className={cn('size-5 object-contain', className)}
-      />
-    );
-  }
-
-  if (name === Operator.OneCLIRequest) {
-    return (
-      <img
-        src={onecliLogo}
+        src={logo}
         alt=""
         className={cn('size-5 object-contain', className)}
       />

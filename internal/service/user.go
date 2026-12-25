@@ -41,7 +41,6 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/service/billing"
 )
 
 // UserService user service
@@ -113,6 +112,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
+	req.Email = common.NormalizeEmail(req.Email)
 	if !common.IsValidEmail(req.Email) {
 		return nil, common.CodeOperatingError, fmt.Errorf("invalid email address: %s", req.Email)
 	}
@@ -242,9 +242,18 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	}
 
 	db := dao.GetDB()
-
-	createdUser, err := transaction.CreateUser(ctx, db, user, tenant, userTenant, rootFile, s.tenantDAO)
+	registrationCode := common.CodeSuccess
+	createdUser, err := transaction.CreateUser(ctx, db, user, tenant, userTenant, rootFile, s.tenantDAO, func(tx *gorm.DB) error {
+		if err := linkExternalIdentitiesEE(tx, ctx, user, []string{req.Email}, "", "", "", ""); err != nil {
+			registrationCode = externalIdentityErrorCode(err)
+			return fmt.Errorf("link registered account to external identities: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
+		if registrationCode != common.CodeSuccess {
+			return nil, registrationCode, err
+		}
 		return nil, common.CodeServerError, err
 	}
 
@@ -328,19 +337,25 @@ func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User
 	}
 	user.AccessToken = &token
 	user.LastLoginTime = &now
-	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-		billingService.SyncLoginTokenRateLimit(ctx, user.ID, token)
-	}
 	return user, common.CodeSuccess, nil
 }
 
 func validateLoginTenant(ctx context.Context, user *entity.User) (common.ErrorCode, error) {
-	if _, err := ResolveLoginTenantID(ctx, user); err != nil {
+	if user != nil {
+		if code, err := linkExternalIdentitiesForUserEE(ctx, user, []string{user.Email}); err != nil {
+			return code, err
+		}
+	}
+	tenantID, err := ResolveLoginTenantID(ctx, user)
+	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
 			return coded.Code, err
 		}
 		return common.CodeServerError, err
+	}
+	if user != nil {
+		user.LoginTenantID = &tenantID
 	}
 	return common.CodeSuccess, nil
 }

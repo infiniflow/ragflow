@@ -67,10 +67,6 @@ func (s *Service) CheckResources(ctx context.Context, tenantID string, delta Res
 	return nil
 }
 
-// SyncLoginTokenRateLimit applies the tenant plan to a freshly issued login
-// token.
-func (s *Service) SyncLoginTokenRateLimit(ctx context.Context, tenantID, accessToken string) {}
-
 // SyncAPITokenAccess applies the tenant plan and per-token rate limits to a
 // freshly issued set of API tokens.
 func (s *Service) SyncAPITokenAccess(ctx context.Context, tenantID string, tokens ...string) {}
@@ -84,9 +80,20 @@ func (s *Service) APIAuthAllowed(ctx context.Context, tenantID string) (bool, er
 	return true, nil
 }
 
-// ChargeParsedDocument meters a parsed DeepDOC PDF.
-func (s *Service) ChargeParsedDocument(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool) error {
-	return nil
+// BeginParseHold reserves parse points before parsing. The community build
+// never enables billing, so it does not create a hold.
+func (s *Service) BeginParseHold(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool) (string, error) {
+	return "", nil
+}
+
+// FinalizeParseHold commits or releases a parse hold.
+func (s *Service) FinalizeParseHold(ctx context.Context, holdID string, success bool) (bool, error) {
+	return false, nil
+}
+
+// FinalizeParseHoldPages settles a parse hold for the parsed pages.
+func (s *Service) FinalizeParseHoldPages(ctx context.Context, holdID string, parsedPages int64) (bool, error) {
+	return false, nil
 }
 
 // ReleaseDocumentHold releases a document's uncommitted parse hold.

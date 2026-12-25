@@ -15,6 +15,7 @@
  */
 
 import { NextMessageInput } from '@/components/message-input/next';
+import { ontologyBindingActive } from '@/pages/next-chats/chat/app-settings/ontology-binding';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
@@ -30,6 +31,8 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Info } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   useGetSendButtonDisabled,
   useSendButtonDisabled,
@@ -56,6 +59,7 @@ interface IProps {
 }
 
 export function SingleChatBox({ conversation }: IProps) {
+  const { t } = useTranslation();
   const { data: userInfo } = useFetchUserInfo();
   const composerWrapperRef = useRef<HTMLDivElement>(null);
   const trailingSpacerRef = useRef<HTMLDivElement>(null);
@@ -86,6 +90,9 @@ export function SingleChatBox({ conversation }: IProps) {
     trailingSpacerRef,
   );
   const { data: currentDialog } = useFetchChat();
+  const knowledgeLayerActive = ontologyBindingActive(
+    currentDialog.prompt_config?.ontology,
+  );
   const { conversationId, isNew } = useGetChatSearchParams();
   const hasQueue = useChatStreamStore(
     (state) => !!state.sessions[conversationId]?.queue?.length,
@@ -469,6 +476,15 @@ export function SingleChatBox({ conversation }: IProps) {
               restoring={restoring}
               userId={userInfo.id}
             />
+          )}
+          {knowledgeLayerActive && (
+            <p
+              data-testid="chat-ontology-agentic-hint"
+              className="mb-1.5 flex items-center gap-1.5 px-1 text-xs text-text-secondary"
+            >
+              <Info className="size-3.5 shrink-0" />
+              <span>{t('chat.knowledgeLayerActiveHint')}</span>
+            </p>
           )}
           <NextMessageInput
             allowDraft

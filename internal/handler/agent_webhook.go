@@ -118,7 +118,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 		jsonInternalError(c, errors.New("agent webhook: loader not configured"))
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := permission.NewBotExecutionContext(c.Request.Context())
 	if isTest {
 	} else {
 		// Production webhooks are mounted outside AuthMiddleware. External
@@ -134,6 +134,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			return
 		}
 		ctx = permission.WithIdentity(ctx, credential.UserID, credential.TenantID)
+		ctx = permission.WithPublicExecution(permission.WithRequestCache(ctx))
 		// The URL credential is transport authentication, not Agent input.
 		query := c.Request.URL.Query()
 		query.Del("credential")
@@ -245,6 +246,14 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	clean, schemaErr := applyWebhookSchema(parsed, schema)
 	if schemaErr != nil {
 		common.RespondError(c, common.CodeDataError, schemaErr.Error())
+		return
+	}
+
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+	if err != nil {
+		if !respondPermissionErrorIf(c, err, true) {
+			jsonInternalError(c, err)
+		}
 		return
 	}
 

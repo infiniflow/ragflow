@@ -479,11 +479,20 @@ func (c *SlackConnector) resolvedChannels(ctx context.Context) ([]slackChannel, 
 	return filtered, nil
 }
 
-// listChannels lists public and private channels, falling back to public-only
-// when private channel enumeration fails.
+// listChannels lists public and private channels. It falls back to public-only
+// only when Slack reports that the token lacks the scope for private channels
+// (missing_scope), which is a stable property of the token. Any other failure
+// (rate limit, server error, malformed or truncated response, cancellation) is
+// returned: a public-only list taken after such a failure would silently drop
+// every private channel from the sync, and from the prune snapshot, whose
+// runner deletes the indexed documents of channels that are not in it.
 func (c *SlackConnector) listChannels(ctx context.Context) ([]slackChannel, error) {
 	channels, err := c.collectChannels(ctx, []string{"public_channel", "private_channel"})
 	if err != nil {
+		var apiErr *slackAPIError
+		if !errors.As(err, &apiErr) || apiErr.code != "missing_scope" {
+			return nil, err
+		}
 		channels, err = c.collectChannels(ctx, []string{"public_channel"})
 	}
 	return channels, err
@@ -759,6 +768,9 @@ var (
 	slackUserMentionRe     = regexp.MustCompile(`<@(.*?)>`)
 	slackChannelMentionRe  = regexp.MustCompile(`<#(.*?)\|(.*?)>`)
 	slackSpecialCatchallRe = regexp.MustCompile(`<!([^|]+)\|([^>]+)>`)
+	// Slack escapes only these three characters in text objects.
+	slackEntityReplacer = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
+	slackEntityEscaper  = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
 
 // indexClean normalizes Slack markdown links and mentions into readable text.
@@ -770,7 +782,8 @@ func (c *SlackConnector) indexClean(ctx context.Context, text string) (string, e
 	cleaned = slackReplaceChannelsBasic(cleaned)
 	cleaned = slackReplaceSpecialMentions(cleaned)
 	cleaned = slackReplaceSpecialCatchall(cleaned)
-	return cleaned, nil
+	// Decode after mention processing so escaped literal mention syntax stays text.
+	return slackEntityReplacer.Replace(cleaned), nil
 }
 
 func (c *SlackConnector) replaceUserIDsWithNames(ctx context.Context, text string) (string, error) {
@@ -785,7 +798,9 @@ func (c *SlackConnector) replaceUserIDsWithNames(ctx context.Context, text strin
 			return "", err
 		}
 		if name != "" {
-			text = strings.ReplaceAll(text, match[0], "@"+name)
+			// Display names are plain fields, not encoded message text.
+			// Protect them from the final message-text decoding pass.
+			text = strings.ReplaceAll(text, match[0], "@"+slackEntityEscaper.Replace(name))
 		}
 	}
 	return text, nil

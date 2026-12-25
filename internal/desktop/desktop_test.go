@@ -56,38 +56,32 @@ func TestStartBootsEveryBackend(t *testing.T) {
 	t.Run("infinity", func(t *testing.T) { assertInfinity(t, ctx, rt) })
 }
 
-// The RESP store used to live in <data>/kvrocks. Starting on such a directory
-// must adopt it under the new name, or the installation would look empty.
-//
-// The migration is exercised on its own rather than through Start: Pebble
-// rejects any stray file in its directory ("invalid marker filename"), so a
-// marker inside the store cannot coexist with opening it.
-func TestLegacyKvrocksDirectoryIsAdopted(t *testing.T) {
+// ensureLayout must leave old Pebble-backed stores untouched: Ratis v0.2 uses
+// Badger, so renaming pebbis/kvrocks into ratis would only mix incompatible
+// files with the new store.
+func TestEnsureLayoutKeepsLegacyStoresUntouched(t *testing.T) {
 	dir := t.TempDir()
-	legacy := filepath.Join(dir, legacyPebbisdDirName)
-	if err := os.MkdirAll(legacy, 0o755); err != nil {
-		t.Fatalf("create legacy dir: %v", err)
-	}
-	marker := filepath.Join(legacy, "marker.txt")
-	if err := os.WriteFile(marker, []byte("store"), 0o644); err != nil {
-		t.Fatalf("write marker: %v", err)
-	}
-
-	if err := migrateLegacyLayout(dir); err != nil {
-		t.Fatalf("migrate legacy layout: %v", err)
+	for _, name := range []string{"kvrocks", "pebbis"} {
+		legacy := filepath.Join(dir, name)
+		if err := os.MkdirAll(legacy, 0o755); err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(legacy, "marker.txt"), []byte("store"), 0o644); err != nil {
+			t.Fatalf("write %s marker: %v", name, err)
+		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, pebbisDirName, "marker.txt")); err != nil {
-		t.Fatalf("the store was not moved to %s: %v", pebbisDirName, err)
-	}
-	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy directory still exists: %v", err)
+	if err := ensureLayout(dir); err != nil {
+		t.Fatalf("ensureLayout: %v", err)
 	}
 
-	// A second call is a no-op, and an existing pebbis directory is never
-	// overwritten by a stale legacy one.
-	if err := migrateLegacyLayout(dir); err != nil {
-		t.Fatalf("second migrate: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, ratisDirName)); err != nil {
+		t.Fatalf("ratis directory was not created: %v", err)
+	}
+	for _, name := range []string{"kvrocks", "pebbis"} {
+		if _, err := os.Stat(filepath.Join(dir, name, "marker.txt")); err != nil {
+			t.Fatalf("legacy %s directory was removed or changed: %v", name, err)
+		}
 	}
 }
 

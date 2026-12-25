@@ -63,6 +63,7 @@ type ChatService struct {
 	kbDAO             *dao.KnowledgebaseDAO
 	tenantDAO         *dao.TenantDAO
 	permissionChecker *permission.Checker
+	userTenantDAO     *dao.UserTenantDAO
 }
 
 // NewChatService create chat service
@@ -72,6 +73,7 @@ func NewChatService() *ChatService {
 		kbDAO:             dao.NewKnowledgebaseDAO(),
 		tenantDAO:         dao.NewTenantDAO(),
 		permissionChecker: permission.NewDatabaseChecker(dao.DB),
+		userTenantDAO:     dao.NewUserTenantDAO(),
 	}
 }
 
@@ -285,7 +287,7 @@ func (s *ChatService) Create(ctx context.Context, req map[string]interface{}) (m
 	if _, err := s.tenantDAO.GetByID(ctx, dao.DB, tenantID); err != nil {
 		return nil, common.CodeDataError, errors.New("tenant not found")
 	}
-	membership, err := dao.NewUserTenantDAO().FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+	membership, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
 	if err != nil {
 		return nil, common.CodeForbidden, err
 	}
@@ -1487,13 +1489,23 @@ func (s *ChatService) DeleteChat(ctx context.Context, chatID string) error {
 	if _, err := s.getChatForOperation(ctx, chatID, permission.OperationDelete); err != nil {
 		return err
 	}
-	if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-		"status": string(entity.StatusInvalid),
-	}); err != nil {
+	if err := s.deleteChat(ctx, chatID); err != nil {
 		return fmt.Errorf("failed to delete chat %s: %w", chatID, err)
 	}
 
 	return nil
+}
+
+func (s *ChatService) deleteChat(ctx context.Context, chatID string) error {
+	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// The resource update locks before state cleanup, serializing first settings writes.
+		if err := s.chatDAO.UpdateByID(ctx, tx, chatID, map[string]interface{}{
+			"status": string(entity.StatusInvalid),
+		}); err != nil {
+			return err
+		}
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chatID})
+	})
 }
 
 // BulkDeleteChatsRequest matches DELETE /api/v1/chats request semantics.
@@ -1551,9 +1563,7 @@ func (s *ChatService) BulkDeleteChats(ctx context.Context, req *BulkDeleteChatsR
 			errorsList = append(errorsList, fmt.Sprintf("Chat(%s) not found.", chatID))
 			continue
 		}
-		if err := s.chatDAO.UpdateByID(ctx, dao.DB, chatID, map[string]interface{}{
-			"status": string(entity.StatusInvalid),
-		}); err != nil {
+		if err := s.deleteChat(ctx, chatID); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("Failed to delete chat %s: %v", chatID, err))
 			continue
 		}

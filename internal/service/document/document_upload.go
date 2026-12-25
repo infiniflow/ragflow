@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
@@ -63,7 +64,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// Resolve (and create if needed) the dataset's file-manager folder up front.
 	// Without the File / file2document linkage the document list (which inner-joins
 	// file2document + file) would never surface the uploaded files.
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, []string{err.Error()}
 	}
@@ -274,7 +275,7 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 		return nil, common.CodeServerError, err
 	}
 
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -305,6 +306,18 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 	return docToRawMap(doc), common.CodeSuccess, nil
 }
 
+// uploadTenantID scopes a dataset's file-manager tree to the dataset tenant,
+// not the uploading member, so files uploaded by a team member live in the
+// same tenant-owned tree as the dataset.
+func uploadTenantID(kb *entity.Knowledgebase, userID string) string {
+	if kb != nil {
+		if tenantID := strings.TrimSpace(kb.TenantID); tenantID != "" {
+			return tenantID
+		}
+	}
+	return userID
+}
+
 // ensureKBFolder resolves (creating as needed) the per-dataset file-manager
 // folder: root -> .knowledgebase -> <dataset name>.
 func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowledgebase, tenantID string) (*entity.File, error) {
@@ -320,7 +333,7 @@ func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowled
 		if err != nil {
 			return err
 		}
-		kbRoot, err := s.newAFileFromKB(ctx, tx, tenantID, "", knowledgebaseFolderName, root.ID)
+		kbRoot, err := s.newAFileFromKB(ctx, tx, tenantID, "", knowledgebaseFolderName, root.ID, "")
 		if err != nil {
 			return err
 		}
@@ -328,17 +341,16 @@ func (s *DocumentService) ensureKBFolder(ctx context.Context, kb *entity.Knowled
 		if ownerUserID == "" {
 			ownerUserID = current.CreatedBy
 		}
-		kbFolder, err = s.newAFileFromKB(ctx, tx, current.TenantID, ownerUserID, current.Name, kbRoot.ID)
+		kbFolder, err = s.newAFileFromKB(ctx, tx, current.TenantID, ownerUserID, current.Name, kbRoot.ID, current.ID)
 		return err
 	})
 	return kbFolder, err
 }
 
-// newAFileFromKB returns the existing folder named name under parentID, or
-// creates it.
-func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID string) (*entity.File, error) {
+// newAFileFromKB resolves a dataset folder by identity, or the generated root by name.
+func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenantID, ownerUserID, name, parentID, datasetID string) (*entity.File, error) {
 	var existingFolders []*entity.File
-	err := db.WithContext(ctx).Where("name = ? AND parent_id = ? AND tenant_id = ? AND type = ?", name, parentID, tenantID, "folder").
+	err := db.WithContext(ctx).Where("parent_id = ? AND tenant_id = ? AND type = ? AND ((dataset_id = ? AND dataset_id <> ?) OR (name = ? AND ? = ? AND source_type = ?))", parentID, tenantID, "folder", datasetID, "", name, datasetID, "", string(entity.FileSourceKnowledgebase)).
 		Order("create_time ASC").Find(&existingFolders).Error
 	if err != nil {
 		return nil, err
@@ -349,25 +361,27 @@ func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenan
 			isSharedRoot := f.SourceType == string(entity.FileSourceKnowledgebase) && f.UserID == ""
 			isRequestersManualRoot := requesterID != "" && (f.UserID == requesterID || (f.UserID == "" && f.CreatedBy == requesterID))
 			if isSharedRoot || isRequestersManualRoot {
-				if !isSharedRoot {
+				if !isSharedRoot || f.DatasetID == nil {
 					if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", f.ID).Updates(map[string]interface{}{
-						"user_id": "", "source_type": string(entity.FileSourceKnowledgebase),
+						"user_id": "", "source_type": string(entity.FileSourceKnowledgebase), "dataset_id": datasetID,
 					}).Error; err != nil {
 						return nil, err
 					}
 					f.UserID = ""
 					f.SourceType = string(entity.FileSourceKnowledgebase)
+					f.DatasetID = &datasetID
 				}
 				return f, nil
 			}
 			continue
 		}
-		if f.UserID == ownerUserID || (f.UserID == tenantID && f.CreatedBy == ownerUserID) || (f.UserID == "" && f.CreatedBy == ownerUserID) {
-			if f.UserID != ownerUserID {
-				if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", f.ID).Update("user_id", ownerUserID).Error; err != nil {
+		if f.DatasetID != nil && *f.DatasetID == datasetID || f.UserID == ownerUserID || (f.UserID == tenantID && f.CreatedBy == ownerUserID) || (f.UserID == "" && f.CreatedBy == ownerUserID) {
+			if f.UserID != ownerUserID || f.DatasetID == nil {
+				if err := db.WithContext(ctx).Model(&entity.File{}).Where("id = ?", f.ID).Updates(map[string]interface{}{"user_id": ownerUserID, "dataset_id": datasetID}).Error; err != nil {
 					return nil, err
 				}
 				f.UserID = ownerUserID
+				f.DatasetID = &datasetID
 			}
 			return f, nil
 		}
@@ -384,6 +398,7 @@ func (s *DocumentService) newAFileFromKB(ctx context.Context, db *gorm.DB, tenan
 		Size:       0,
 		Location:   &loc,
 		SourceType: string(entity.FileSourceKnowledgebase),
+		DatasetID:  &datasetID,
 	}
 	if err := db.WithContext(ctx).Create(folder).Error; err != nil {
 		return nil, err
@@ -475,7 +490,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	// version, allocated at the end of the request (see InsertDocument).
 	ctx = datasetversion.WithStateSink(ctx)
 
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -644,7 +659,7 @@ func docToRawMap(doc *entity.Document) map[string]interface{} {
 		"id":               doc.ID,
 		"kb_id":            doc.KbID,
 		"parser_id":        doc.ParserID,
-		"parser_config":    map[string]interface{}(doc.ParserConfig),
+		"parser_config":    map[string]interface{}(pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig)),
 		"created_by":       doc.CreatedBy,
 		"type":             doc.Type,
 		"source_type":      doc.SourceType,

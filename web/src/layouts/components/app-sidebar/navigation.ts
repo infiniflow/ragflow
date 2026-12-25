@@ -87,20 +87,24 @@ export const NavItems: NavItem[] = [
     icon: LucideLayoutGrid,
     activeAliases: [Routes.Chat, Routes.Searches, Routes.Search],
   },
-  {
-    key: NavItemKey.Studio,
-    path: Routes.Agents,
-    search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
-    labelKey: 'sidebar.studio',
-    icon: LucideSparkles,
-    activeAliases: [
-      Routes.AgentTemplates,
-      Routes.Agent,
-      Routes.Pipeline,
-      Routes.AgentLogPage,
-      Routes.CompilationTemplatesEditNext,
-    ],
-  },
+  ...(IS_DESKTOP_BUILD
+    ? []
+    : [
+        {
+          key: NavItemKey.Studio,
+          path: Routes.Agents,
+          search: `?${AgentQuery.CanvasCategory}=${AgentListItemType.CompilationTemplateGroup}`,
+          labelKey: 'sidebar.studio',
+          icon: LucideSparkles,
+          activeAliases: [
+            Routes.AgentTemplates,
+            Routes.Agent,
+            Routes.Pipeline,
+            Routes.AgentLogPage,
+            Routes.CompilationTemplatesEditNext,
+          ],
+        },
+      ]),
   ...(IS_DESKTOP_BUILD
     ? []
     : [

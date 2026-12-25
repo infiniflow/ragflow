@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"ragflow/internal/entity"
@@ -400,11 +402,38 @@ func ChunkDocsToMaps(in []ChunkDoc) []map[string]any {
 	return out
 }
 
-// Transient parent metadata consumed when materializing hidden rows.
+// Transient metadata removed before indexing.
 const (
+	// ParentOffsetKey locates the child's trimmed text in the visible parent
+	// in bytes, excluding position tags but counting dropped separators.
+	ParentOffsetKey = "_parent_offset"
+	BodyLanguageKey = "_body_language"
+	// ParentContentKey overrides the indexed body while mom remains the source
+	// used to identify the parent and its previously attached images.
+	ParentContentKey       = "_parent_content"
 	ParentImageIdentityKey = "_parent_image_identity"
 	ParentImageRefsKey     = "_parent_image_refs"
 )
+
+var positionTag = regexp.MustCompile(`@@[\t0-9.-]+?##`)
+
+// StripPositionTags removes parser coordinates from display text.
+func StripPositionTags(text string) string {
+	if !strings.Contains(text, "@@") {
+		return text
+	}
+	return positionTag.ReplaceAllString(text, "")
+}
+
+// ParentText returns the source text used for grouping and parent identity.
+func ParentText(chunk map[string]any) string {
+	for _, field := range []string{"mom", "mom_with_weight"} {
+		if value, ok := chunk[field].(string); ok && strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
 
 // ContextualText joins a chunk's body with its surrounding media context in
 // the order materializes it:
