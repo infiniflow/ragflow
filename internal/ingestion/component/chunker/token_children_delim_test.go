@@ -150,3 +150,42 @@ func TestTokenChunker_ChildrenDelimiterDroppedText(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenChunkerChildOffsets(t *testing.T) {
+	const source = "甲@@1\t2\t3\t4\t5##[END]E@@2\t2\t3\t4\t5##cho"
+	c, err := NewTokenChunker(map[string]any{"children_delimiters": []string{"`[END]`"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "doc.pdf", "json": []map[string]any{
+		{"text": source, "doc_type_kwd": "text"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	offset, ok := schema.NumericFromAny(rows[1][schema.ParentOffsetKey])
+	if !ok || int(offset) != len("甲[END]") || rows[1]["text"] != "Echo" || rows[0]["mom"] != source || rows[1]["mom"] != source {
+		t.Fatal(rows)
+	}
+}
+
+func TestTokenChunkerChildOffsetAndPDFPosition(t *testing.T) {
+	rows := invokeTokenChunks(t, map[string]any{"children_delimiters": []string{"`##`"}}, map[string]any{
+		"name": "custom.pdf", "file_type": "pdf", "output_format": "json",
+		"json": []map[string]any{
+			{"text": "甲###", "doc_type_kwd": "text", "positions": [][]float64{{1, 10, 200, 0, 100}}},
+		},
+	})
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	offset, ok := schema.NumericFromAny(rows[1][schema.ParentOffsetKey])
+	pos := decodeChunkMatrix(t, rows[1]["positions"])
+	if !ok || int(offset) != len("甲##") || len(pos) != 1 || pos[0][3] != 75 || pos[0][4] != 100 {
+		t.Fatalf("offset=%v positions=%v", offset, pos)
+	}
+}

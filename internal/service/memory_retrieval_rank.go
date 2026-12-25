@@ -125,7 +125,7 @@ func fuseMemoryArms(arms []memoryArmResult, k int, limit int, trace *memoryFactT
 		return memoryRowSortKey(scores[i].Row) > memoryRowSortKey(scores[j].Row)
 	})
 
-	out := memoryFusionPool(scores, limit)
+	out := memoryFusionPool(scores, limit, limit)
 	trace.fusionDecisions(scores, out)
 
 	return out
@@ -401,17 +401,20 @@ func memoryDuplicateStatement(content string, fact bool) string {
 
 // memoryFusionPool reserves slots for potential duplicates and keeps looking
 // for unique candidates. Nothing is removed at this stage; the reranker sees
-// both rows. The existing pool cap bounds the extra work.
-func memoryFusionPool(scores []*memoryFusionScore, limit int) []*memoryFusionScore {
+// both rows. capLimit bounds physical rows inspected.
+func memoryFusionPool(scores []*memoryFusionScore, limit, capLimit int) []*memoryFusionScore {
 	if limit <= 0 {
 		return scores
+	}
+	if capLimit <= 0 {
+		capLimit = len(scores)
 	}
 	type pair struct{ fact, observation bool }
 	seen := make(map[memoryDuplicateKey]pair)
 	unique := 0
 	end := 0
 	for _, entry := range scores {
-		if unique >= limit || end >= memoryRerankPoolCap {
+		if unique >= limit || end >= capLimit {
 			break
 		}
 		k, grouped, fact := memoryPageDuplicateKey(entry.Row)

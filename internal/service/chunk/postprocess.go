@@ -775,13 +775,9 @@ func extractorDisabledFields(dsl, componentParams entity.JSONMap) (map[string]bo
 	if extractorParams == nil {
 		return all, nil
 	}
-	comp, err := component.NewExtractorComponent(extractorParams)
+	ext, err := component.NewExtractorForEdit(extractorParams)
 	if err != nil {
 		return nil, err
-	}
-	ext, ok := comp.(*component.ExtractorComponent)
-	if !ok {
-		return nil, fmt.Errorf("post-process: unexpected Extractor component type %T", comp)
 	}
 	p := ext.Param
 	return map[string]bool{

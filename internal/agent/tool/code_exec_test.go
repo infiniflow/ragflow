@@ -548,6 +548,37 @@ func TestCodeExec_ResultUsesStructuredResultValue(t *testing.T) {
 	}
 }
 
+func TestCodeExec_ContentKeepsLargeNumbers(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		response *SandboxResponse
+		want     string
+	}{
+		{"returned integer", &SandboxResponse{StructuredResult: map[string]any{"present": true, "value": float64(1234567)}}, "1234567"},
+		{"returned decimal", &SandboxResponse{StructuredResult: map[string]any{"present": true, "value": -2500000.75}}, "-2500000.75"},
+		{"exact integer", &SandboxResponse{StructuredResult: map[string]any{"present": true, "value": json.Number("9007199254740993")}}, "9007199254740993"},
+		{"printed integer", &SandboxResponse{Stdout: "1234567\n"}, "1234567"},
+		{"small number", &SandboxResponse{Stdout: "0.5"}, "0.5"},
+		{"boolean", &SandboxResponse{Stdout: "true"}, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := codeExecResultJSON(t.Context(), tc.response)
+			if err != nil {
+				t.Fatalf("codeExecResultJSON: %v", err)
+			}
+			var got codeExecResult
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatalf("output not valid JSON: %v", err)
+			}
+			if got.Content != tc.want {
+				t.Errorf("content = %q, want %q", got.Content, tc.want)
+			}
+		})
+	}
+}
+
 func TestCodeExec_ResultPrecedence(t *testing.T) {
 	t.Parallel()
 

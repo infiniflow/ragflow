@@ -758,6 +758,8 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonShowSyncerClient(commandCount, cmd)
 	case "syncer_show_ingestor_client":
 		return c.CommonShowIngestorClient(commandCount, cmd)
+	case "syncer_show_deepdoc_client":
+		return c.CommonShowDeepDocClient(commandCount, cmd)
 
 	case "syncer_list_api_clients":
 		return c.CommonListAPIClients(commandCount, cmd)
@@ -781,6 +783,8 @@ func (c *CLI) ExecuteFileSyncerCommand(commandCount int, cmd *Command) (Response
 		return c.CommonUseIngestorServerCommand(commandCount, cmd)
 	case "syncer_use_syncer_server":
 		return c.CommonUseSyncerServerCommand(commandCount, cmd)
+	case "syncer_use_deepdoc_server":
+		return c.CommonUseDeepDocServerCommand(commandCount, cmd)
 	case "syncer_add_admin_client":
 		return c.CommonAddAdminClient(commandCount, cmd)
 	case "syncer_delete_admin_client":

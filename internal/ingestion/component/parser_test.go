@@ -207,8 +207,11 @@ func TestNewParserComponentFlattensNestedSetups(t *testing.T) {
 	component, err := NewParserComponent(map[string]any{
 		"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 		"setups": map[string]any{
-			"pdf":         map[string]any{"parse_method": "vision"},
-			"spreadsheet": map[string]any{"parse_method": "tcadp"},
+			"pdf": map[string]any{"parse_method": "vision"},
+			"spreadsheet": map[string]any{
+				"parse_method":           "tcadp",
+				"llm_header_recognition": true,
+			},
 		},
 	})
 	if err != nil {
@@ -222,8 +225,11 @@ func TestNewParserComponentFlattensNestedSetups(t *testing.T) {
 	if got := parserComponent.setups["pdf"]["parse_method"]; got != "vision" {
 		t.Errorf("pdf parse_method = %v, want vision (nested setups not flattened)", got)
 	}
-	if got := parserComponent.setups["spreadsheet"]["parse_method"]; got != "tcadp" {
-		t.Errorf("spreadsheet parse_method = %v, want tcadp (nested setups not flattened)", got)
+	if _, ok := parserComponent.setups["spreadsheet"]["parse_method"]; ok {
+		t.Error("spreadsheet parse_method must be removed from the backend setup")
+	}
+	if got := parserComponent.setups["spreadsheet"]["llm_header_recognition"]; got != true {
+		t.Errorf("spreadsheet llm_header_recognition = %v, want true", got)
 	}
 
 	// When both shapes carry the same family, the top-level (Go-native, flat)

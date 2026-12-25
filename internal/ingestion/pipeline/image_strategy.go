@@ -61,9 +61,9 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 	if parent.Obj.ComponentName != common.ComponentNameParser {
 		return false
 	}
-	params := schema.FlattenLegacyParserSetups(parent.Obj.Params)
+	params := schema.NormalizeParserSetups(parent.Obj.Params)
 	overrides, _ := raw[parserID].(map[string]any)
-	overrides = schema.FlattenLegacyParserSetups(overrides)
+	overrides = schema.NormalizeParserSetups(overrides)
 	for _, family := range families {
 		// Parser overrides for undeclared families are dropped by cleanComponentParams.
 		v, declared := params[family]
@@ -77,12 +77,11 @@ func supportsImageReferences(c *canvas.Canvas, id string, raw map[string]any) bo
 		if !ok {
 			continue
 		}
+		if family == "spreadsheet" {
+			return true
+		}
 		method, _ := setup["parse_method"].(string)
 		method = strings.ToLower(strings.TrimSpace(method))
-		if family == "spreadsheet" {
-			// Only the local XLSX parser supplies worksheet and row anchors.
-			return method == "" || method == "deepdoc" || method == "deepdoc parser" || method == "excelize"
-		}
 		if family == "pdf" && parser.IsPlainTextPDFMethod(method) {
 			continue
 		}

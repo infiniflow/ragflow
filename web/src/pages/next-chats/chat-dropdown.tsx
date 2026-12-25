@@ -76,6 +76,7 @@ export function ChatDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <ChatDropdownGuard
+          resourceId={chat.id}
           showPrivilegeModal={showPrivilegeModal}
           canManage={canManageAll}
           canDelete={canDeleteChat}
