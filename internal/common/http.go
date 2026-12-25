@@ -173,10 +173,21 @@ func ssrfProxyVariable() string {
 // SSRF client, which is the price of validating the address that is dialed.
 func noteSSRFProxyBypass(name string) {
 	noteSSRFProxyBypassOnce.Do(func() {
-		zap.L().Warn("SSRF HTTP client ignores the configured proxy so the dialed address can be validated",
-			zap.String("variable", name),
-		)
+		logSSRFProxyBypass(name)
 	})
+}
+
+// logSSRFProxyBypass writes the warning through the logger InitLogger sets up.
+// zap.L() is not wired in this service, so a message sent there would never be
+// seen; the global is kept only as a fallback for a caller that runs before
+// InitLogger.
+func logSSRFProxyBypass(name string) {
+	const msg = "SSRF HTTP client dials directly: the configured proxy is not used, so the address checked is the address dialed"
+	if Logger != nil {
+		Logger.Warn(msg, zap.String("variable", name))
+		return
+	}
+	zap.L().Warn(msg, zap.String("variable", name))
 }
 
 func GetSchemeSafeHTTPClient() *http.Client {
