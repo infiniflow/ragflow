@@ -231,23 +231,28 @@ func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
 		return nil, nil
 	}
 	grid := make([][]entity.TableCell, len(rows))
+	remaining := maxGridCells
 	for r, row := range rows {
-		grid[r] = buildGridRow(r, row, covered[r], width)
+		cells, used, ok := buildGridRow(r, row, covered[r], width, remaining)
+		if !ok {
+			return nil, ErrTableTooLarge
+		}
+		grid[r] = cells
+		remaining -= used
 	}
 	clampGridSpans(grid)
 	return trimEmptyGridRows(grid), nil
 }
 
-func gridCellBudgetExceeded(rowCount, width int) bool {
-	return rowCount > 0 && int64(rowCount)*int64(width) > maxGridCells
-}
-
 // gridCoveragePass discovers the columns ancestor rowspans occupy in each
 // later row and the true grid width. Placement mirrors buildGridRow exactly
-// so the width matches what the main pass reaches.
+// so the width matches what the main pass reaches. Its covered-slot writes are
+// bounded separately so a hostile rowspan cannot exhaust memory before the
+// materialized-cell budget runs.
 func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 	covered := make([]map[int]origin, len(rows))
 	width := 0
+	coverageBudget := maxGridCells
 	for r, row := range rows {
 		col := 0
 		ci := 0
@@ -261,10 +266,11 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 				rs := spanOf(c.RowSpan)
 				originCol := col
 				col += cs
-				if gridCellBudgetExceeded(len(rows), max(width, col)) {
+				var ok bool
+				coverageBudget, ok = registerGridRowSpans(covered, r, originCol, cs, rs, coverageBudget)
+				if !ok {
 					return nil, 0, ErrTableTooLarge
 				}
-				registerGridRowSpans(covered, r, originCol, cs, rs)
 			} else {
 				// No real cell at this column. An ancestor may still own
 				// columns further right, so jump to the next covered column
@@ -283,15 +289,19 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, int, error) {
 	return covered, width, nil
 }
 
-func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs int) {
+func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, budget int) (int, bool) {
 	if rs <= 1 {
-		return
+		return budget, true
 	}
 	for dr := 1; dr < rs; dr++ {
 		rr := r + dr
 		if rr >= len(covered) {
-			return
+			return budget, true
 		}
+		if cs > budget {
+			return 0, false
+		}
+		budget -= cs
 		if covered[rr] == nil {
 			covered[rr] = map[int]origin{}
 		}
@@ -299,9 +309,10 @@ func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs int) {
 			covered[rr][originCol+cs-1-dc] = origin{r, originCol}
 		}
 	}
+	return budget, true
 }
 
-func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) []entity.TableCell {
+func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width, budget int) ([]entity.TableCell, int, bool) {
 	// Size this row to its OWN column count, not the whole-table width: a wide
 	// row elsewhere must not make every short row allocate megabytes of unused
 	// backing capacity. The real-colspan sum plus covered markers is a lower
@@ -311,11 +322,18 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) 
 	for _, c := range row {
 		realCols += spanOf(c.ColSpan)
 	}
-	cells := make([]entity.TableCell, 0, realCols+len(coveredRow))
+	capacity := realCols + len(coveredRow)
+	if budget < capacity {
+		capacity = budget
+	}
+	cells := make([]entity.TableCell, 0, capacity)
 	col := 0
 	ci := 0
 	for col < width {
 		if o, ok := coveredRow[col]; ok {
+			if len(cells) == budget {
+				return nil, 0, false
+			}
 			cells = append(cells, entity.TableCell{
 				Covered:   true,
 				OriginRow: o.row,
@@ -334,6 +352,9 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) 
 			if next < 0 {
 				break
 			}
+			if next-col > budget-len(cells) {
+				return nil, 0, false
+			}
 			for ; col < next; col++ {
 				cells = append(cells, entity.TableCell{})
 			}
@@ -343,6 +364,9 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) 
 		ci++
 		cs := spanOf(c.ColSpan)
 		rs := spanOf(c.RowSpan)
+		if cs > budget-len(cells) {
+			return nil, 0, false
+		}
 		cells = append(cells, entity.TableCell{
 			Text:    c.Text,
 			ColSpan: cs,
@@ -363,7 +387,7 @@ func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, width int) 
 		col += cs
 	}
 	// Rows are NOT padded to a uniform width: trailing gaps stay ragged.
-	return cells
+	return cells, len(cells), true
 }
 
 // clampGridSpans clamps stored spans to the grid so every claimed position is

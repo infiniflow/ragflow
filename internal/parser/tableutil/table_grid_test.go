@@ -504,3 +504,21 @@ func TestGridCellBudgetRejected(t *testing.T) {
 		t.Fatalf("ParseTableHTML() error = %v, want ErrTableTooLarge", err)
 	}
 }
+
+// A sparse table with many short rows must be admitted when its materialized
+// cells fit the budget, even if rows*width would exceed it.
+func TestGridSparseTableWithinMaterializedBudget(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<table><tr><td colspan="1000">wide</td></tr>`)
+	for i := 0; i < 1000; i++ {
+		b.WriteString(`<tr><td>x</td></tr>`)
+	}
+	b.WriteString(`</table>`)
+	td := mustParse(t, b.String())
+	if len(td.Grid) != 1001 || len(td.Grid[0]) != 1000 || len(td.Grid[1]) != 1 {
+		t.Fatalf("sparse grid shape: rows=%d row0=%d row1=%d", len(td.Grid), len(td.Grid[0]), len(td.Grid[1]))
+	}
+	if td.Grid[1][0].Text != "x" {
+		t.Fatalf("short row cell = %+v, want x", td.Grid[1][0])
+	}
+}
