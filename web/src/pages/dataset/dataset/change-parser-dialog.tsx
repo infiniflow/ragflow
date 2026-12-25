@@ -61,10 +61,12 @@ export function ChangeParserDialog({
 // confirm dropping them and re-parsing with the saved settings.
 export function ReparseConfirmDialog({
   visible,
+  loading = false,
   onOk,
   onCancel,
 }: {
   visible: boolean;
+  loading?: boolean;
   onOk: () => void | Promise<void>;
   onCancel: () => void;
 }) {
@@ -72,6 +74,7 @@ export function ReparseConfirmDialog({
   return (
     <ConfirmDeleteDialog
       open={visible}
+      confirmLoading={loading}
       title={t('knowledgeDetails.parseFile')}
       content={{ title: t('knowledgeDetails.parserConfigReparseTip') }}
       okButtonText={t('common.yes')}

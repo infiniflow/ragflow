@@ -536,37 +536,7 @@ export const useRunDocument = () => {
       run: number;
       option?: { delete: boolean; apply_kb: boolean };
     }) => {
-      // Optimistically move started documents into an active state so the
-      // 5s list polling starts immediately and the row leaves its idle
-      // action. The task lifecycle is reported via ingestion_status, so
-      // CREATED renders as QUEUED until the next poll observes the real
-      // status (SCHEDULED/RUNNING/COMPLETED/...).
-      if (run === 1) {
-        const documentIdSet = new Set(documentIds);
-        queryClient.setQueriesData<{
-          docs: IDocumentInfo[];
-          total: number;
-        }>({ queryKey: DocumentKeys.all() }, (current) => {
-          if (!current) {
-            return current;
-          }
-          return {
-            ...current,
-            docs: current.docs.map((doc) =>
-              documentIdSet.has(doc.id)
-                ? {
-                    ...doc,
-                    ingestion_status: IngestionTaskStatus.CREATED,
-                    progress: 0,
-                    process_duration: 0,
-                    process_begin_at: dayjs().format('YYYY-MM-DD HH:mm:ss'),
-                    progress_msg: '',
-                  }
-                : doc,
-            ),
-          };
-        });
-      } else if (run === 2) {
+      if (run === 2) {
         // Optimistic STOPPING so the row locks immediately; a fast poll then
         // picks up the real status. Stage timestamps in the same pass so the
         // list's stop-loss can downgrade the interval and retry an overdue
@@ -611,11 +581,55 @@ export const useRunDocument = () => {
       );
       const code = get(ret, 'data.code');
       if (code === 0) {
-        // For a start request, keep the optimistic running state until the
-        // polling query observes the worker's state. Invalidating here can
-        // immediately fetch the pre-worker "not started" row and disable
-        // polling again.
-        if (run !== 1) {
+        if (run === 1) {
+          // Move started documents to CREATED (rendered as QUEUED) only after
+          // the server confirms cleanup + enqueue succeeded, so a failed or
+          // still-cleaning request never flashes a bogus queued state that the
+          // 5s list poll would overwrite back to COMPLETED. When every started
+          // id is already in the list cache, drop any in-flight pre-enqueue
+          // refetch before updating in place; if a newly uploaded document is
+          // not cached yet, invalidate instead so its list fetch is not dropped.
+          const cachedLists = queryClient.getQueriesData<{
+            docs: IDocumentInfo[];
+            total: number;
+          }>({ queryKey: DocumentKeys.all() });
+          const cachedDocIds = new Set(
+            cachedLists.flatMap(
+              ([, page]) => page?.docs.map((doc) => doc.id) ?? [],
+            ),
+          );
+          if (documentIds.every((id) => cachedDocIds.has(id))) {
+            await queryClient.cancelQueries({ queryKey: DocumentKeys.all() });
+            const documentIdSet = new Set(documentIds);
+            queryClient.setQueriesData<{
+              docs: IDocumentInfo[];
+              total: number;
+            }>({ queryKey: DocumentKeys.all() }, (current) => {
+              if (!current) {
+                return current;
+              }
+              return {
+                ...current,
+                docs: current.docs.map((doc) =>
+                  documentIdSet.has(doc.id)
+                    ? {
+                        ...doc,
+                        ingestion_status: IngestionTaskStatus.CREATED,
+                        progress: 0,
+                        process_duration: 0,
+                        process_begin_at: dayjs().format('YYYY-MM-DD HH:mm:ss'),
+                        progress_msg: '',
+                      }
+                    : doc,
+                ),
+              };
+            });
+          } else {
+            queryClient.invalidateQueries({
+              queryKey: DocumentKeys.all(),
+            });
+          }
+        } else {
           queryClient.invalidateQueries({
             queryKey: DocumentKeys.all(),
           });

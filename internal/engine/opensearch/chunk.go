@@ -752,8 +752,17 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 // formatOrderedTagFeas formats tag_feas as json.RawMessage with keys ordered
 // strictly descending by score, preventing jsoniter map-key randomized output.
 
-// DeleteChunks deletes chunks from a dataset index by condition
+// DeleteChunks deletes chunks from a dataset index by condition and refreshes.
 func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+	return e.deleteChunks(ctx, condition, indexName, datasetID, true)
+}
+
+// DeleteChunksNoRefresh deletes chunks without waiting for an index refresh.
+func (e *Engine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+	return e.deleteChunks(ctx, condition, indexName, datasetID, false)
+}
+
+func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string, refresh bool) (int64, error) {
 	if datasetID == "" {
 		return 0, fmt.Errorf("dataset_id is required")
 	}
@@ -879,7 +888,7 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 		return 0, fmt.Errorf("failed to marshal delete body: %w", err)
 	}
 
-	result, err := e.doDeleteByQuery(ctx, []string{fullIndexName}, bytes.NewReader(bodyBytes))
+	result, err := e.doDeleteByQueryWithRefresh(ctx, []string{fullIndexName}, bytes.NewReader(bodyBytes), refresh)
 	if err != nil {
 		return 0, err
 	}

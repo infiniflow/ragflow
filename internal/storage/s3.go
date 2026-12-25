@@ -131,6 +131,49 @@ func (s *S3Storage) resolveBucketAndPath(bucket, fnm string) (string, string) {
 	return actualBucket, actualPath
 }
 
+const s3MaxDeleteBatch = 1000
+
+// RemoveMany deletes keys from bucket using S3's DeleteObjects API (up to 1000
+// keys per request). Missing objects and buckets are ignored.
+// Defined on S3Storage rather than s3Base so OSSStorage falls back to bounded
+// concurrent DeleteObject calls and avoids OSS Content-MD5 checksum quirks.
+func (s *S3Storage) RemoveMany(ctx context.Context, bucket string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	resolvedBucket, _ := s.resolveBucketAndPath(bucket, keys[0])
+	for start := 0; start < len(keys); start += s3MaxDeleteBatch {
+		end := min(start+s3MaxDeleteBatch, len(keys))
+		objs := make([]types.ObjectIdentifier, 0, end-start)
+		for _, key := range keys[start:end] {
+			_, resolvedKey := s.resolveBucketAndPath(bucket, key)
+			objs = append(objs, types.ObjectIdentifier{Key: aws.String(resolvedKey)})
+		}
+		out, err := s.s3Base.client().DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(resolvedBucket),
+			Delete: &types.Delete{
+				Objects: objs,
+				Quiet:   aws.Bool(true),
+			},
+		})
+		if err != nil {
+			if isS3NotFound(err) {
+				return nil
+			}
+			common.Error("Failed to batch delete objects", err, zap.String("bucket", resolvedBucket), zap.Int("count", len(objs)))
+			return err
+		}
+		for _, objErr := range out.Errors {
+			code := aws.ToString(objErr.Code)
+			if code == "NoSuchKey" || code == "NoSuchBucket" {
+				continue
+			}
+			return fmt.Errorf("delete object %s/%s: %s: %s", resolvedBucket, aws.ToString(objErr.Key), code, aws.ToString(objErr.Message))
+		}
+	}
+	return nil
+}
+
 func (s *S3Storage) createBucket(ctx context.Context, bucket string) error {
 	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
 	region := s.client.Options().Region

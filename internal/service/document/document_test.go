@@ -4683,15 +4683,87 @@ func TestChunkImageStorageKeyHandlesHyphenatedDatasetID(t *testing.T) {
 	}
 }
 
-func TestChunkImageStorageKeyFallsBackToChunkID(t *testing.T) {
+func TestChunkImageStorageKeySkipsChunksWithoutImgID(t *testing.T) {
 	key, ok := chunkImageStorageKey("kb-1", map[string]interface{}{
+		"id":  "chunk-no-img",
 		"_id": "chunk-fallback",
 	})
-	if !ok {
-		t.Fatal("expected fallback storage key")
+	if ok || key != "" {
+		t.Fatalf("chunkImageStorageKey without img_id = (%q, %v), want (\"\", false)", key, ok)
 	}
-	if key != "chunk-fallback" {
-		t.Fatalf("key = %q, want %q", key, "chunk-fallback")
+}
+
+type countingStorage struct {
+	storage.Storage
+	objExistCalls int
+	removeCalls   int
+}
+
+func (c *countingStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
+	c.objExistCalls++
+	return c.Storage.ObjExist(ctx, bucket, fnm, tenantID...)
+}
+
+func (c *countingStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
+	c.removeCalls++
+	return c.Storage.Remove(ctx, bucket, fnm, tenantID...)
+}
+
+func TestClearDocumentParseResultsSkipsStorageForTextOnlyChunks(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-1", "tenant-1", 0, 0, 0)
+	insertTestDoc(t, "doc-1", "kb-1", 0, 0)
+
+	store := &countingStorage{Storage: storage.NewMemoryStorage()}
+	factory := storage.GetStorageFactory()
+	prev := factory.GetStorage()
+	factory.SetStorage(store)
+	t.Cleanup(func() { factory.SetStorage(prev) })
+
+	svc := testDocumentService(t)
+	svc.docEngine = &rerunDeleteDocEngine{}
+	doc, err := svc.documentDAO.GetByID(t.Context(), db, "doc-1")
+	if err != nil {
+		t.Fatalf("load document: %v", err)
+	}
+
+	if err := svc.clearDocumentParseResults(t.Context(), doc, "tenant-1", taskTerminalMessageSuperseded); err != nil {
+		t.Fatalf("clearDocumentParseResults failed: %v", err)
+	}
+	if store.objExistCalls != 0 || store.removeCalls != 0 {
+		t.Fatalf("text-only reparse made objExist=%d remove=%d storage calls, want 0/0", store.objExistCalls, store.removeCalls)
+	}
+}
+
+type refreshTrackingDeleteEngine struct {
+	rerunDeleteDocEngine
+	noRefreshBatches int
+	refreshBatches   int
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunksNoRefresh(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.noRefreshBatches++
+	return 1, nil
+}
+
+func (e *refreshTrackingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _ string, _ string) (int64, error) {
+	e.refreshBatches++
+	return 1, nil
+}
+
+func TestDeleteSourceChunksUsesNoRefreshForNonFinalBatches(t *testing.T) {
+	eng := &refreshTrackingDeleteEngine{}
+	svc := &DocumentService{docEngine: eng}
+	ids := make([]string, sourceChunkAvailabilityBatchSize*2+3)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("chunk-%d", i)
+	}
+	if err := svc.deleteSourceChunks(t.Context(), "ragflow_tenant-1", "kb-1", ids); err != nil {
+		t.Fatalf("deleteSourceChunks failed: %v", err)
+	}
+	if eng.noRefreshBatches != 2 || eng.refreshBatches != 1 {
+		t.Fatalf("noRefresh=%d refresh=%d, want 2/1", eng.noRefreshBatches, eng.refreshBatches)
 	}
 }
 

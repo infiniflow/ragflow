@@ -157,14 +157,25 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 	return ids, nil
 }
 
+type noRefreshChunkDeleter interface {
+	DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error)
+}
+
 func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, datasetID string, ids []string) error {
+	noRefresh, hasNoRefresh := s.docEngine.(noRefreshChunkDeleter)
 	for start := 0; start < len(ids); start += sourceChunkAvailabilityBatchSize {
 		end := min(start+sourceChunkAvailabilityBatchSize, len(ids))
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
-		_, err := s.docEngine.DeleteChunks(batchCtx, map[string]any{
+		cond := map[string]any{
 			"id":    ids[start:end],
 			"kb_id": datasetID,
-		}, indexName, datasetID)
+		}
+		var err error
+		if hasNoRefresh && end < len(ids) {
+			_, err = noRefresh.DeleteChunksNoRefresh(batchCtx, cond, indexName, datasetID)
+		} else {
+			_, err = s.docEngine.DeleteChunks(batchCtx, cond, indexName, datasetID)
+		}
 		cancel()
 		if err != nil {
 			return err
