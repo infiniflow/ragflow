@@ -1083,6 +1083,10 @@ func defaultOtherCategorizeParams() map[string]any {
 	}
 }
 
+func defaultOtherCategorizeRoutes() map[string][]string {
+	return map[string][]string{"A": {"a"}, "Other": {"b"}}
+}
+
 func initialCategorizeEditSaved(t *testing.T) map[string]any {
 	t.Helper()
 	params := defaultOtherCategorizeParams()
@@ -1373,78 +1377,35 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 }
 
 func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing.T) {
-	params := defaultOtherCategorizeParams()
-	components := map[string]any{
-		"cat": map[string]any{
-			"downstream": []any{"a", "b"},
-			"obj":        map[string]any{"component_name": "Categorize", "params": params},
-		},
-		"a": map[string]any{"name": "Message"},
-		"b": map[string]any{"name": "Message"},
-	}
-	canvas := NormalizeForCanvas(map[string]any{"components": components})
-	form := findCategorizeForm(t, canvas, "cat")
-	if categories, ok := form["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
-		t.Fatalf("implicit allowed categories not preserved: %v", form["categories"])
-	}
-	meta, _ := form["__normalize_meta"].(map[string]any)
-	if inferred, _ := meta["categoriesInferred"].(bool); !inferred {
-		t.Fatalf("implicit categories not marked inferred: %v", meta)
-	}
-	items := form["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("items = %v, want A plus default Other", items)
-	}
-	handles := map[string]string{}
-	for _, raw := range items {
-		item := raw.(map[string]any)
-		handles[item["name"].(string)] = item["uuid"].(string)
-	}
-	if fallback, _ := meta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles["Other"]}) {
-		t.Fatalf("fallbackUuids = %v, want [%s]", meta["fallbackUuids"], handles["Other"])
-	}
-	if meta["defaultUuid"] != handles["Other"] {
-		t.Fatalf("defaultUuid = %v, want %s", meta["defaultUuid"], handles["Other"])
-	}
-	routes := categorizeEdgeRoutes(canvas, "cat")
-	if !reflect.DeepEqual(routes[handles["A"]], []string{"a"}) || !reflect.DeepEqual(routes[handles["Other"]], []string{"b"}) {
-		t.Fatalf("routes = %v", routes)
-	}
-	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
-	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
-		t.Fatalf("saved allowed categories expanded: %v", saved["categories"])
-	}
-	savedDesc := saved["category_description"].(map[string]any)
-	if other, _ := savedDesc["Other"].(map[string]any); other == nil || !reflect.DeepEqual(other["to"], []any{"b"}) {
-		t.Fatalf("saved default route lost: %v", savedDesc)
-	}
-	reloaded := NormalizeForCanvas(map[string]any{"components": map[string]any{
-		"cat": map[string]any{
-			"downstream": []any{"a", "b"},
-			"obj":        map[string]any{"component_name": "Categorize", "params": saved},
-		},
-		"a": map[string]any{"name": "Message"},
-		"b": map[string]any{"name": "Message"},
-	}})
-	reloadForm := findCategorizeForm(t, reloaded, "cat")
-	if categories, ok := reloadForm["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A"}) {
-		t.Fatalf("reloaded allowed categories changed: %v", reloadForm["categories"])
-	}
-	reloadItems := reloadForm["items"].([]any)
-	if len(reloadItems) != 2 {
-		t.Fatalf("reloaded items = %v", reloadItems)
-	}
-	reloadRoutes := categorizeEdgeRoutes(reloaded, "cat")
-	foundFallback := false
-	for _, raw := range reloadItems {
-		item := raw.(map[string]any)
-		if item["name"] == "Other" && reflect.DeepEqual(reloadRoutes[item["uuid"].(string)], []string{"b"}) {
-			foundFallback = true
+	t.Run("projects inferred categories and fallback metadata", func(t *testing.T) {
+		canvas := normalizeCategorizeComponents(defaultOtherCategorizeParams(), []string{"a", "b"})
+		form := findCategorizeForm(t, canvas, "cat")
+		assertCategorizeStringList(t, "initial", form, "categories", []any{"A"})
+		assertCategorizeInferredFlag(t, "initial", form)
+		handles, order := categorizeItemsByName(t, form)
+		if len(order) != 2 {
+			t.Fatalf("items = %v, want A plus default Other", order)
 		}
-	}
-	if !foundFallback {
-		t.Fatalf("reloaded default fallback route lost: %v", reloadRoutes)
-	}
+		assertCategorizeInferredMeta(t, "initial", form, handles, "Other")
+		assertCategorizeRoutesByName(t, "initial", canvas, "cat", defaultOtherCategorizeRoutes())
+	})
+
+	t.Run("save and reload keep fallback outside allowed set", func(t *testing.T) {
+		canvas := normalizeCategorizeComponents(defaultOtherCategorizeParams(), []string{"a", "b"})
+		saved := simulateCategorizeCanvasSave(t, canvas, "cat")
+		assertCategorizeStringList(t, "saved", saved, "categories", []any{"A"})
+		assertCategorizeDescriptionEntry(t, saved["category_description"].(map[string]any), "Other", []any{"b"}, "", nil)
+
+		reloaded := normalizeCategorizeComponents(saved, []string{"a", "b"})
+		reloadForm := findCategorizeForm(t, reloaded, "cat")
+		assertCategorizeStringList(t, "reloaded", reloadForm, "categories", []any{"A"})
+		handles, order := categorizeItemsByName(t, reloadForm)
+		if len(order) != 2 {
+			t.Fatalf("reloaded items = %v, want A and Other", order)
+		}
+		assertCategorizeRoutesByName(t, "reloaded", reloaded, "cat", defaultOtherCategorizeRoutes())
+		assertCategorizeInferredMeta(t, "reloaded", reloadForm, handles, "Other")
+	})
 }
 
 func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing.T) {
