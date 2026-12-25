@@ -42,6 +42,7 @@ var registry = map[string]Factory{
 	"anysearch_search":           buildAnySearchTool,
 	"arxiv":                      buildArxivTool,
 	"bgpt":                       buildBGPTTool,
+	"battle_training":            buildBattleTrainingTool,
 	"code_exec":                  noConfig("code_exec", func() einotool.BaseTool { return NewCodeExecTool() }),
 	"crawler":                    noConfig("crawler", func() einotool.BaseTool { return NewCrawlerTool() }),
 	"datacircle":                 buildDatacircleTool,
@@ -101,6 +102,7 @@ var canvasToolNames = map[string]string{
 	"anysearchdiscover": "anysearch_discover",
 	"anysearchextract":  "anysearch_extract",
 	"anysearchsearch":   "anysearch_search",
+	"battletraining":    "battle_training",
 	"codeexec":          "code_exec",
 	"exasearch":         "exa",
 	"exa_search":        "exa",
@@ -297,6 +299,35 @@ func buildArxivTool(params map[string]any) (einotool.BaseTool, error) {
 		return nil, fmt.Errorf("agent tool: tool %q has unsupported sort_by %q", "arxiv", sortBy)
 	}
 	return NewArxivToolWithParams(nil, topN, sortBy), nil
+}
+
+func buildBattleTrainingTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := battleTrainingDefaults{}
+	if value, ok := params["operation"]; ok && value != nil {
+		operation, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(operation))
+		if !valid || (normalized != "" && !slices.Contains(battleTrainingOperations, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires operation to be ladder, bot, matches, live, or blank for the default", "battle_training")
+		}
+		defaults.Operation = normalized
+	}
+	if value, ok := params["bot_name"]; ok && value != nil {
+		botName, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param bot_name", "battle_training")
+		}
+		defaults.BotName = strings.TrimSpace(botName)
+	}
+	for _, key := range []string{"top_n", "limit"} {
+		if value, ok := params[key]; ok && value != nil {
+			limit, valid := strictInt(value)
+			if !valid || limit <= 0 || limit > battleTrainingMaxLimit {
+				return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [1, %d]", "battle_training", key, battleTrainingMaxLimit)
+			}
+			defaults.Limit = limit
+		}
+	}
+	return newBattleTrainingTool(nil, defaults), nil
 }
 
 func buildBGPTTool(params map[string]any) (einotool.BaseTool, error) {
