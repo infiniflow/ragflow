@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
@@ -37,12 +38,20 @@ const (
 	// alive between requests. Every request refreshes it, so it only bounds
 	// how long a stalled walk may be resumed.
 	allRowsScrollKeepAlive = "1m"
+	// scrollCloseTimeout bounds best-effort DELETE /_search/scroll cleanup so a
+	// stalled response body cannot block Walk/WalkMetadata after cancellation.
+	scrollCloseTimeout = 5 * time.Second
 )
 
-// scrollResponse is a search response plus the cursor scroll continues from.
+// scrollResponse is a search response plus the cursor and completeness
+// indicators scroll uses to verify whole-result-set integrity.
 type scrollResponse struct {
 	SearchResponse
 	ScrollID string `json:"_scroll_id"`
+	TimedOut bool   `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 }
 
 // Walk hands the whole result set of a filter-only request to visit, one page
@@ -135,6 +144,7 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 	req.Header.Set("Content-Type", "application/json")
 	q := req.URL.Query()
 	q.Set("scroll", allRowsScrollKeepAlive)
+	q.Set("allow_partial_search_results", "false")
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)
@@ -145,10 +155,10 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusNotFound {
+		if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(raw) {
 			return esoscommon.ScrollPage{}, nil
 		}
-		return esoscommon.ScrollPage{}, fmt.Errorf("opensearch scroll open: %s", strings.TrimSpace(string(raw)))
+		return esoscommon.ScrollPage{}, fmt.Errorf("opensearch scroll open (status %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	return decodeScrollPage(resp.Body)
 }
@@ -181,11 +191,13 @@ func (e *Engine) scrollNext(ctx context.Context, scrollID string) (esoscommon.Sc
 }
 
 func (e *Engine) scrollClose(ctx context.Context, scrollID string) {
+	closeCtx, cancel := context.WithTimeout(ctx, scrollCloseTimeout)
+	defer cancel()
 	payload, err := json.Marshal(map[string][]string{"scroll_id": {scrollID}})
 	if err != nil {
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "/_search/scroll", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(closeCtx, http.MethodDelete, "/_search/scroll", bytes.NewReader(payload))
 	if err != nil {
 		return
 	}
@@ -206,6 +218,12 @@ func decodeScrollPage(body io.Reader) (esoscommon.ScrollPage, error) {
 	page := esoscommon.ScrollPage{
 		ScrollID: resp.ScrollID,
 		Rows:     make([]map[string]interface{}, 0, len(resp.Hits.Hits)),
+	}
+	if resp.TimedOut {
+		return page, fmt.Errorf("opensearch scroll timed out")
+	}
+	if resp.Shards.Failed > 0 {
+		return page, fmt.Errorf("opensearch scroll partial response: %d shard(s) failed", resp.Shards.Failed)
 	}
 	for _, hit := range resp.Hits.Hits {
 		row := hit.Source

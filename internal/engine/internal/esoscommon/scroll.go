@@ -42,12 +42,12 @@ func ScrollPaginate(
 	var scrollID string
 	for {
 		page, err := fetch(ctx, scrollID)
+		if page.ScrollID != "" {
+			scrollID = page.ScrollID
+		}
 		if err != nil {
 			CloseScrollOnExit(ctx, closeScroll, scrollID)
 			return err
-		}
-		if page.ScrollID != "" {
-			scrollID = page.ScrollID
 		}
 		if len(page.Rows) == 0 {
 			break

@@ -38,6 +38,9 @@ func TestWalkScrollsMultiplePagesAndClearsCursor(t *testing.T) {
 			if got := r.URL.Query().Get("scroll"); got != allRowsScrollKeepAlive {
 				t.Errorf("scroll query param = %q, want %q", got, allRowsScrollKeepAlive)
 			}
+			if got := r.URL.Query().Get("allow_partial_search_results"); got != "false" {
+				t.Errorf("allow_partial_search_results = %q, want false", got)
+			}
 			raw, _ := io.ReadAll(r.Body)
 			if err := json.Unmarshal(raw, &openBody); err != nil {
 				t.Errorf("decode open body: %v", err)
@@ -140,6 +143,68 @@ func TestWalkMissingIndexReturnsNil(t *testing.T) {
 	})
 	if err != nil || called {
 		t.Fatalf("Walk(missing) err=%v called=%t, want nil/false", err, called)
+	}
+}
+
+func TestWalkRejectsNonIndexNotFound404(t *testing.T) {
+	eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		return searchErrorResponse(404, `{"error":{"type":"route_not_found","reason":"no handler"},"status":404}`), nil
+	})
+	err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"ragflow_t"}}, func([]map[string]any) error {
+		t.Fatal("visitor must not be called on non-index 404")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("Walk returned nil for non-index 404 response")
+	}
+}
+
+func TestWalkRejectsPartialAndTimedOutPagesAndClearsLatestCursor(t *testing.T) {
+	cases := []struct {
+		name     string
+		nextBody string
+	}{
+		{"timed_out", `{"_scroll_id":"s-latest","timed_out":true,"_shards":{"failed":0},"hits":{"hits":[{"_id":"c2","_source":{}}]}}`},
+		{"shard_failure", `{"_scroll_id":"s-latest","timed_out":false,"_shards":{"failed":1},"hits":{"hits":[{"_id":"c2","_source":{}}]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var closedIDs []string
+			visitedPages := 0
+			eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/ragflow_t/_search":
+					return searchErrorResponse(200, `{"_scroll_id":"s1","timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"c1","_source":{}}]}}`), nil
+				case r.Method == http.MethodPost && r.URL.Path == "/_search/scroll":
+					return searchErrorResponse(200, tc.nextBody), nil
+				case r.Method == http.MethodDelete && r.URL.Path == "/_search/scroll":
+					var body struct {
+						ScrollID []string `json:"scroll_id"`
+					}
+					raw, _ := io.ReadAll(r.Body)
+					_ = json.Unmarshal(raw, &body)
+					closedIDs = append(closedIDs, body.ScrollID...)
+					return searchErrorResponse(200, `{"succeeded":true}`), nil
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					return searchErrorResponse(500, `{}`), nil
+				}
+			})
+
+			err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"ragflow_t"}}, func([]map[string]any) error {
+				visitedPages++
+				return nil
+			})
+			if err == nil {
+				t.Fatalf("Walk(%s) returned nil, want error", tc.name)
+			}
+			if visitedPages != 1 {
+				t.Fatalf("visitedPages = %d, want 1 (partial second page must not reach visitor)", visitedPages)
+			}
+			if !reflect.DeepEqual(closedIDs, []string{"s-latest"}) {
+				t.Fatalf("closed scroll IDs = %v, want [s-latest]", closedIDs)
+			}
+		})
 	}
 }
 
