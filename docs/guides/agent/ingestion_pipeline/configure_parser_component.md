@@ -40,6 +40,7 @@ Some selections expose additional controls:
 
 - **Language** appears for parsers that support this setting. Select the document language when the field is shown.
 - For **Unlimited-OCR-2**, choose a model under the instance that should receive the PDF. The saved setup uses `parse_method` = `unlimited-ocr-2` and stores the tenant model ID in `layout_recognizer`. If the selected model is unavailable or inaccessible, parsing stops. An engine-only setup uses the default configuration.
+  During a rolling upgrade, update all ingestion workers before saving a new instance selection. Older workers can send the PDF to the default instance when the engine and model ID are stored separately. Migration `000032` leaves existing model IDs in place.
 - **TCADP Parser** shows **Table result type** (Markdown or HTML) and **Markdown image response type** (URL or Text).
 - A configured **MinerU** model exposes **Formula recognition** and **Table recognition**. These are conditional model settings; MinerU is not a fixed entry in the parser catalog. Add and configure the service in model settings before selecting its model.
 

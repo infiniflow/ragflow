@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -36,33 +37,14 @@ const unlimitedOCREngine = "unlimited-ocr-2"
 
 var unlimitedOCRNames = []string{unlimitedOCREngine, "unlimited-ocr", "unlimited_ocr"}
 
-// Match only a model ID owned by the dataset tenant. Keep the reference
-// unchanged so model access is still checked at dispatch.
-func unlimitedOCRModelTenants(db *gorm.DB) (map[string]string, error) {
-	if !db.Migrator().HasTable("tenant_model") || !db.Migrator().HasTable("tenant_model_provider") ||
-		!modelReferenceHasColumn(db, "tenant_model", "model_type") {
-		return nil, nil
+func normalizedUnlimitedOCRConfig(raw *string) (entity.JSONMap, bool) {
+	cfg, ok := dao.DecodeMigrationParserConfig(raw)
+	if !ok {
+		return nil, false
 	}
-	var rows []struct{ ID, TenantID string }
-	if err := db.Table("tenant_model AS m").Select("m.id, p.tenant_id").
-		Joins("JOIN tenant_model_provider AS p ON p.id = m.provider_id").
-		Where("(m.model_type & ?) <> 0 AND LOWER(p.provider_name) IN ?", entity.ModelTypeOCR, unlimitedOCRNames).
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	tenants := make(map[string]string, len(rows))
-	for _, row := range rows {
-		if common.IsUUID(row.ID) {
-			tenants[row.ID] = row.TenantID
-		}
-	}
-	return tenants, nil
-}
-
-func normalizeUnlimitedOCRInParserConfig(cfg entity.JSONMap, tenant string, tenants map[string]string) bool {
 	changed := false
-	for _, raw := range cfg {
-		node, _ := raw.(map[string]any)
+	for _, value := range cfg {
+		node, _ := value.(map[string]any)
 		pdf, _ := node["pdf"].(map[string]any)
 		method, methodOK := pdf["parse_method"].(string)
 		layout, layoutOK := pdf["layout_recognizer"].(string)
@@ -74,54 +56,61 @@ func normalizeUnlimitedOCRInParserConfig(cfg entity.JSONMap, tenant string, tena
 			continue
 		}
 		ref := method
-		if method == "" || strings.EqualFold(method, "deepdoc") || slices.Contains(unlimitedOCRNames, strings.ToLower(method)) {
+		if method == "" || slices.Contains(unlimitedOCRNames, strings.ToLower(method)) {
 			ref = layout
 		} else if layout != "" && layout != method {
 			// Never choose between conflicting references.
 			continue
 		}
-		if strings.Contains(ref, "@") {
-			model, instance, provider, err := common.ParseCompositeModelName(ref)
-			if err != nil || strings.TrimSpace(model) == "" || strings.TrimSpace(instance) == "" ||
-				!slices.Contains(unlimitedOCRNames, strings.ToLower(provider)) {
-				continue
-			}
-		} else if tenant == "" || tenants[ref] != tenant {
+		// An engine match skips the UUID probe on older workers. Only
+		// composite references are forwarded unchanged by both readers.
+		if !strings.Contains(ref, "@") {
+			continue
+		}
+		model, instance, provider, err := common.ParseCompositeModelName(ref)
+		if err != nil || strings.TrimSpace(model) == "" || strings.TrimSpace(instance) == "" ||
+			!slices.Contains(unlimitedOCRNames, strings.ToLower(provider)) {
+			continue
+		}
+		// A layout model with this prefix selects a different backend first.
+		if strings.HasPrefix(strings.ToLower(model), "monkeyocrv2") {
 			continue
 		}
 		pdf["parse_method"], pdf["layout_recognizer"] = unlimitedOCREngine, ref
 		changed = true
 	}
-	return changed
+	return cfg, changed
 }
 
 func normalizeUnlimitedOCRParserConfigs(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
-	if !db.Migrator().HasTable("knowledgebase") || !modelReferenceHasColumn(db, "knowledgebase", "tenant_id") {
-		return nil
-	}
-	tenants, err := unlimitedOCRModelTenants(db)
-	if err != nil {
-		return err
-	}
 	for _, table := range []string{"knowledgebase", "document"} {
 		if !db.Migrator().HasTable(table) || !modelReferenceHasColumn(db, table, "parser_config") {
 			continue
 		}
-		query := db.Table(table).Select("id, tenant_id, parser_config")
-		if table == "document" {
-			query = query.Select("document.id, knowledgebase.tenant_id, document.parser_config").
-				Joins("JOIN knowledgebase ON knowledgebase.id = document.kb_id")
-		}
-		var rows []struct {
-			ID, TenantID string
-			ParserConfig *string
-		}
-		err := query.FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
+		var rows []parserConfigRow
+		err := db.Table(table).Select("id", "parser_config").FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
+			var ids []string
+			for _, row := range rows {
+				if _, changed := normalizedUnlimitedOCRConfig(row.ParserConfig); changed {
+					ids = append(ids, row.ID)
+				}
+			}
+			if len(ids) == 0 {
+				return nil
+			}
+			// The migration lock does not exclude API writers. Re-read just the
+			// candidates under row locks and normalize the latest saved values.
 			return tx.Transaction(func(batch *gorm.DB) error {
-				for _, row := range rows {
-					cfg, ok := dao.DecodeMigrationParserConfig(row.ParserConfig)
-					if !ok || !normalizeUnlimitedOCRInParserConfig(cfg, row.TenantID, tenants) {
+				var current []parserConfigRow
+				if err := batch.Table(table).Select("id", "parser_config").
+					Clauses(clause.Locking{Strength: "UPDATE"}).
+					Where("id IN ?", ids).Order("id").Find(&current).Error; err != nil {
+					return err
+				}
+				for _, row := range current {
+					cfg, changed := normalizedUnlimitedOCRConfig(row.ParserConfig)
+					if !changed {
 						continue
 					}
 					if err := batch.Table(table).Where("id = ?", row.ID).Update("parser_config", cfg).Error; err != nil {
