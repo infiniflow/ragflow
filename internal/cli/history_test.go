@@ -72,6 +72,10 @@ func TestHistoryFileIsReadableByOwnerOnly(t *testing.T) {
 				if err := os.WriteFile(HistoryFile(), []byte(tt.existing), 0o644); err != nil {
 					t.Fatal(err)
 				}
+				// A strict umask would already make the file private.
+				if err := os.Chmod(HistoryFile(), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			typeInCLI(t, command+"\\q\n")
