@@ -383,7 +383,7 @@ func (p *Parser) ParsePageFromRender(ctx context.Context, pageImg image.Image, c
 		return res
 	}
 	issue := &pageIssue{}
-	ctx = context.WithValue(ctx, issueKey{}, issue)
+	ctx = doctype.WithPageIssue(ctx, issue)
 	if docAnalyzer == nil || !docAnalyzer.Health() {
 		res.Err = "deepdoc: analyzer unavailable"
 		return res
@@ -607,6 +607,7 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 
 	overviewZoom := 4096 / math.Max(w, h)
 	issue := &pageIssue{}
+	ctx = doctype.WithPageIssue(ctx, issue)
 	digital := len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars)
 	if digital {
 		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
@@ -642,7 +643,7 @@ func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, 
 		}
 		im, rerr := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
 		if rerr != nil {
-			issue.record(fmt.Errorf("render %v: %w", tile.clip, rerr))
+			doctype.RecordPageIssue(ctx, fmt.Errorf("render %v: %w", tile.clip, rerr))
 			continue
 		}
 		region := &doctype.Region{
@@ -683,7 +684,7 @@ func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, 
 func (p *Parser) applyOversizedOverview(ctx context.Context, engine pdf.PDFEngine, pg int, overviewZoom float64, pageParser PageParser, res *pageResult, issue *pageIssue) {
 	overviewImg, oerr := engine.RenderPageImage(pg, overviewZoom*72)
 	if oerr != nil {
-		issue.record(oerr)
+		doctype.RecordPageIssue(ctx, oerr)
 		return
 	}
 	if overviewImg == nil {

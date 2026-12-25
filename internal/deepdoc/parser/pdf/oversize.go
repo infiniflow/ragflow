@@ -75,13 +75,12 @@ func oversized(engine pdf.PDFEngine, pg int) (float64, float64, bool) {
 	return 0, 0, false
 }
 
-type issueKey struct{}
 type pageIssue struct {
 	once sync.Once
 	err  error
 }
 
-func (i *pageIssue) record(err error) {
+func (i *pageIssue) Record(err error) {
 	if err != nil {
 		i.once.Do(func() { i.err = err })
 	}

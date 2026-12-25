@@ -34,3 +34,7 @@ func ConstructTableVH(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string) 
 func ConstructTableVHPaged(cells []pdf.TSRCell, boxes []pdf.TextBox, spans []pdf.VHPageSpan, caption string) string {
 	return ""
 }
+
+func ConstructTableVHPagedFromCells(cells []pdf.TSRCell, spans []pdf.VHPageSpan, caption string) string {
+	return ""
+}
