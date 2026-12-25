@@ -324,6 +324,57 @@ func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
 	}
 }
 
+func TestRSSConnectorPrefersItemElementsOverExtensions(t *testing.T) {
+	const feed = `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:g="http://base.google.com/ns/1.0" xmlns:media="http://search.yahoo.com/mrss/"%s><channel><item>%s</item></channel></rss>`
+	const own = `<title>Release 2.1</title><link>https://example.com/2.1</link><description>Faster imports.</description>`
+	const caption = `<media:title>Screenshot</media:title><media:description>The import page.</media:description>`
+	const extension = `<g:title>Release 2.1</g:title><g:link>https://example.com/2.1</g:link><g:description>Faster imports.</g:description>`
+	tests := []struct {
+		name, xmlns, item string
+	}{
+		{"link", "", own + `<atom:link href="https://example.com/2.1" rel="standout"/>`},
+		{"title", "", own + `<media:title>Screenshot</media:title>`},
+		{"description", "", own + `<media:description>The import page.</media:description>`},
+		{"empty extension", "", own + `<media:description/>`},
+		{"unknown extension", "", own + `<x:title xmlns:x="https://example.com/ns">Screenshot</x:title>`},
+		{"default namespace", ` xmlns="http://backend.userland.com/rss2"`, own + caption},
+		{"extension first", "", caption + own},
+		{"repeated element", "", `<title>Draft</title>` + own + `<title/>`},
+		{"extension only", "", extension},
+		{"own elements empty", "", `<title/><link/><description/>` + extension},
+		{"padded text", "", "<title>\n Release 2.1\n</title><link>\n https://example.com/2.1\n</link><description>\n Faster imports.\n</description>"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			connector.fetchFeed = func(context.Context, string) ([]byte, error) {
+				return []byte(fmt.Sprintf(feed, tc.xmlns, tc.item)), nil
+			}
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			batch, err := session.NextBatch(t.Context())
+			if err != nil || len(batch.Documents) != 1 {
+				t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
+			}
+			doc := batch.Documents[0]
+			if doc.SourceID != expectedRSSSourceID("https://example.com/2.1") {
+				t.Errorf("source id = %s", doc.SourceID)
+			}
+			if doc.Metadata["link"] != "https://example.com/2.1" {
+				t.Errorf("link metadata = %v", doc.Metadata["link"])
+			}
+			if string(doc.Blob) != "Release 2.1\n\nFaster imports." {
+				t.Errorf("blob = %q", doc.Blob)
+			}
+		})
+	}
+}
+
 func TestRSSConnectorOpenSyncResumeRejectsMissingCheckpoint(t *testing.T) {
 	connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml", "batch_size": 2})
 	if err != nil {

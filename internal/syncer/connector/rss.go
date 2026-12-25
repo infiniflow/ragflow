@@ -337,18 +337,24 @@ type rssChannel struct {
 }
 
 type rssXMLItem struct {
+	XMLName     xml.Name
 	GUID        string        `xml:"guid"`
-	Title       string        `xml:"title"`
-	Link        string        `xml:"link"`
+	Title       []rssText     `xml:"title"`
+	Link        []rssText     `xml:"link"`
 	Author      string        `xml:"author"`
 	Creator     string        `xml:"creator"`
 	PubDate     string        `xml:"pubDate"`
 	Published   string        `xml:"published"`
 	Updated     string        `xml:"updated"`
-	Description string        `xml:"description"`
+	Description []rssText     `xml:"description"`
 	Summary     string        `xml:"summary"`
 	Encoded     string        `xml:"encoded"`
 	Categories  []rssCategory `xml:"category"`
+}
+
+type rssText struct {
+	XMLName xml.Name
+	Text    string `xml:",chardata"`
 }
 
 type rssCategory struct {
@@ -428,14 +434,15 @@ func parseRSSXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, err
 	}
 	entries := make([]rssEntry, 0, len(root.Channel.Items))
 	for _, item := range root.Channel.Items {
+		description := item.preferOwn(item.Description)
 		entry := rssEntry{
 			id:         strings.TrimSpace(item.GUID),
-			link:       strings.TrimSpace(item.Link),
-			title:      strings.TrimSpace(item.Title),
+			link:       item.preferOwn(item.Link),
+			title:      item.preferOwn(item.Title),
 			author:     firstNonEmpty(item.Author, item.Creator),
 			categories: rssCategories(item.Categories),
-			content:    firstNonEmpty(item.Encoded, item.Description),
-			summary:    firstNonEmpty(item.Summary, item.Description),
+			content:    firstNonEmpty(item.Encoded, description),
+			summary:    firstNonEmpty(item.Summary, description),
 			updatedAt:  parseFeedTime(firstNonEmpty(item.Updated, item.Published, item.PubDate)),
 		}
 		entries = append(entries, entry.withDefaults())
@@ -469,6 +476,20 @@ func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, er
 // withDefaults fills missing stable fields with deterministic fallbacks.
 func (e rssEntry) withDefaults() rssEntry {
 	return e
+}
+
+// preferOwn returns the text of the item's own element, or else of an extension
+// such as <media:title>. The field tags name no namespace, so they match both.
+func (i rssXMLItem) preferOwn(elements []rssText) string {
+	var own, extension string
+	for _, element := range elements {
+		if element.XMLName.Space == i.XMLName.Space {
+			own = firstNonEmpty(element.Text, own)
+		} else {
+			extension = firstNonEmpty(element.Text, extension)
+		}
+	}
+	return firstNonEmpty(own, extension)
 }
 
 // rssCategories returns RSS category labels.
