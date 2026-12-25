@@ -43,9 +43,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/utility/sqllex"
 )
 
@@ -171,11 +173,19 @@ type exesqlArgs struct {
 }
 
 // exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
-// `Columns` lets the caller preserve order even when `Rows` is empty.
+// `Columns` lists the columns of every statement and lets the caller preserve
+// order even when `Rows` is empty.
+// `MessageRows` holds the indexes of the `Rows` that are messages, not data.
 type exesqlResult struct {
-	Columns []string         `json:"columns,omitempty"`
-	Rows    []map[string]any `json:"rows,omitempty"`
-	Error   string           `json:"_ERROR,omitempty"`
+	Columns     []string         `json:"columns,omitempty"`
+	Rows        []map[string]any `json:"rows,omitempty"`
+	MessageRows []int            `json:"message_rows,omitempty"`
+	Error       string           `json:"_ERROR,omitempty"`
+}
+
+func (r *exesqlResult) addMessage(message string) {
+	r.MessageRows = append(r.MessageRows, len(r.Rows))
+	r.Rows = append(r.Rows, map[string]any{"content": message})
 }
 
 // exesqlDialer abstracts `sql.Open` for test injection. Production code
@@ -352,56 +362,64 @@ func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 		jsonResult = append(jsonResult, rows)
 	}
 	return map[string]any{
-		"formalized_content": renderExeSQLMarkdown(columns, rows),
+		"formalized_content": renderExeSQLMarkdown(columns, rows, envelopeSlice(envelope, "message_rows")),
 		"json":               jsonResult,
 	}
 }
 
-func renderExeSQLMarkdown(columns, rows []any) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	for _, value := range rows {
-		if row, ok := value.(map[string]any); ok && len(row) == 1 {
-			if message, exists := row["content"]; exists {
-				return fmt.Sprint(message)
-			}
-		}
-	}
+// renderExeSQLMarkdown renders one table per run of rows with the same columns,
+// and the rows listed in messageRows as plain text between them.
+func renderExeSQLMarkdown(columns, rows, messageRows []any) string {
 	columnNames := make([]string, 0, len(columns))
 	for _, column := range columns {
 		columnNames = append(columnNames, fmt.Sprint(column))
 	}
-	if len(columnNames) == 0 {
-		if first, ok := rows[0].(map[string]any); ok {
-			for column := range first {
-				columnNames = append(columnNames, column)
-			}
-			sort.Strings(columnNames)
+	isMessage := make(map[int]bool, len(messageRows))
+	for _, value := range messageRows {
+		if i, ok := common.ToFloat(value); ok {
+			isMessage[int(i)] = true
 		}
 	}
-	if len(columnNames) == 0 {
-		return ""
-	}
+
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(columnNames, " | "))
-	separators := make([]string, len(columnNames))
-	for i := range separators {
-		separators[i] = "---"
-	}
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(separators, " | "))
-	for _, value := range rows {
+	var header []string
+	for i, value := range rows {
 		row, ok := value.(map[string]any)
-		if !ok {
+		if !ok || len(row) == 0 {
 			continue
 		}
-		cells := make([]string, len(columnNames))
-		for i, column := range columnNames {
+		if isMessage[i] {
+			header = nil
+			fmt.Fprintf(&builder, "\n%v\n", row["content"])
+			continue
+		}
+		names := exesqlRowColumns(columnNames, row)
+		if !slices.Equal(names, header) {
+			header = names
+			fmt.Fprintf(&builder, "\n| %s |\n|%s\n", strings.Join(names, " | "), strings.Repeat(" --- |", len(names)))
+		}
+		cells := make([]string, len(names))
+		for i, column := range names {
 			cells[i] = strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(row[column]), "|", "\\|"), "\n", "<br>")
 		}
 		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
 	}
-	return strings.TrimSuffix(builder.String(), "\n")
+	return strings.Trim(builder.String(), "\n")
+}
+
+// exesqlRowColumns returns the columns present in row, in query order, or
+// sorted when the envelope carries no column list.
+func exesqlRowColumns(columnNames []string, row map[string]any) []string {
+	if len(columnNames) == 0 {
+		return slices.Sorted(maps.Keys(row))
+	}
+	names := make([]string, 0, len(columnNames))
+	for _, column := range columnNames {
+		if _, ok := row[column]; ok {
+			names = append(names, column)
+		}
+	}
+	return names
 }
 
 // exesqlExecute splits the SQL on statement-delimiting semicolons and runs
@@ -422,13 +440,17 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		if err != nil {
 			// Keep going; the Python tool appends {"content": msg}
 			// and continues with the next statement.
-			res.Rows = append(res.Rows, map[string]any{
-				"content": "SQL Execution Failed: " + stmt + "\n" + err.Error(),
-			})
+			res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error())
 			continue
 		}
-		if len(res.Columns) == 0 && len(cols) > 0 {
+		if len(res.Columns) == 0 {
 			res.Columns = cols
+		} else {
+			for _, col := range cols {
+				if !slices.Contains(res.Columns, col) {
+					res.Columns = append(res.Columns, col)
+				}
+			}
 		}
 		res.Rows = append(res.Rows, rows...)
 	}
@@ -437,7 +459,7 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		// nodes (VariableAggregator, Message) can match on it.
 		// Trigger on zero row data; keep any columns that the first
 		// statement populated so the schema survives.
-		res.Rows = []map[string]any{{"content": "No record in the database!"}}
+		res.addMessage("No record in the database!")
 	}
 	return res, nil
 }

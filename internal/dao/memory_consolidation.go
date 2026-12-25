@@ -28,9 +28,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// MemoryConsolidationDAO persists the per-memory consolidation state. It never
-// schedules work: the durable memory_task row (kind=consolidate) does, and this
-// row only reports what happened.
+// MemoryConsolidationDAO persists per-memory work and its UI projection.
+// Writers run under WithMemoryLock so even the first insert is serialized.
 type MemoryConsolidationDAO struct{}
 
 // NewMemoryConsolidationDAO creates a consolidation state DAO.
@@ -55,126 +54,68 @@ func (d *MemoryConsolidationDAO) Get(ctx context.Context, db *gorm.DB, memoryID 
 	return &row, nil
 }
 
-// Request marks a memory as having rows to consolidate. A running pass keeps
-// running: the pass that already holds the memory will fold these rows before
-// it finishes, so flipping it back to pending would only queue a redundant
-// pass.
-func (d *MemoryConsolidationDAO) Request(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
+// Save records the work still owed to a memory. Preserve the timestamp of
+// the last successful pass across requests, failures and retries.
+func (d *MemoryConsolidationDAO) Save(ctx context.Context, db *gorm.DB, row *entity.MemoryConsolidation, now time.Time) error {
+	if db == nil || row == nil || row.MemoryID == "" {
+		return errors.New("memory consolidation: database and memory id are required")
 	}
-	if memoryID == "" {
-		return errors.New("memory consolidation: memory id is required")
+	ms := now.UnixMilli()
+	row.UpdateTime, row.UpdateDate = &ms, &now
+	fields := []string{"status", "owner_task_id", "attempt_count", "last_error", "update_time", "update_date"}
+	if row.ConsolidatedAt != nil {
+		fields = append(fields, "consolidated_at")
 	}
 	return db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "memory_id"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"status": gorm.Expr("CASE WHEN status = ? THEN status ELSE ? END",
-				entity.MemoryConsolidationRunning, entity.MemoryConsolidationPending),
-			"last_error":  "",
-			"update_time": now.UnixMilli(),
-			"update_date": now,
-		}),
-	}).Create(&entity.MemoryConsolidation{
-		MemoryID: memoryID,
-		Status:   entity.MemoryConsolidationPending,
-		BaseModel: entity.BaseModel{
-			CreateTime: memoryConsolidationMillisPtr(now.UnixMilli()),
-			CreateDate: memoryConsolidationTimePtr(now),
-		},
-	}).Error
+		Columns:   []clause.Column{{Name: "memory_id"}},
+		DoUpdates: clause.AssignmentColumns(fields),
+	}).Create(row).Error
 }
 
-// MarkRunning claims the memory for one pass owned by taskID. It returns false
-// when a live pass already holds the memory, so the caller can finish its task
-// without doing the work twice.
-//
-// A running state whose owning task no longer holds a lease is stale (the
-// worker crashed mid-pass), so this task takes it over instead of waiting for a
-// state that nobody will clear.
-func (d *MemoryConsolidationDAO) MarkRunning(ctx context.Context, db *gorm.DB, memoryID, taskID string, now time.Time) (bool, error) {
-	if db == nil {
-		return false, errors.New("memory consolidation: nil database")
-	}
-	if memoryID == "" || taskID == "" {
-		return false, errors.New("memory consolidation: memory id and task id are required")
-	}
-	updates := func() map[string]any {
-		return map[string]any{
-			"status":        entity.MemoryConsolidationRunning,
-			"owner_task_id": taskID,
-			"attempt_count": gorm.Expr("attempt_count + 1"),
-			"last_error":    "",
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}
-	}
-	result := db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ? AND (status IN ? OR (status = ? AND owner_task_id = ?))",
-			memoryID,
-			[]entity.MemoryConsolidationStatus{entity.MemoryConsolidationPending, entity.MemoryConsolidationFailed},
-			entity.MemoryConsolidationRunning, taskID).
-		Updates(updates())
-	if result.Error != nil || result.RowsAffected == 1 {
-		return result.RowsAffected == 1, result.Error
-	}
+// Request starts a fresh pass when no worker owns this memory.
+func (d *MemoryConsolidationDAO) Request(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
+	return d.Save(ctx, db, &entity.MemoryConsolidation{MemoryID: memoryID, Status: entity.MemoryConsolidationPending}, now)
+}
 
-	var state entity.MemoryConsolidation
-	if err := db.WithContext(ctx).Where("memory_id = ?", memoryID).Take(&state).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	if state.Status != entity.MemoryConsolidationRunning || state.OwnerTaskID == "" {
-		return false, nil
-	}
-	ownerActive, err := d.ownerTaskIsActive(ctx, db, state.OwnerTaskID, now)
+// MarkRunning mirrors the durable task's attempt number. Keep the same
+// task through backoff and lease expiry. A leftover duplicate cannot start
+// a fresh round when the original task has finished or exhausted its budget.
+func (d *MemoryConsolidationDAO) MarkRunning(ctx context.Context, db *gorm.DB, memoryID, taskID string, attempts int, now time.Time) (bool, error) {
+	state, err := d.Get(ctx, db, memoryID)
 	if err != nil {
 		return false, err
 	}
-	if ownerActive {
-		return false, nil
+	if state != nil {
+		if state.Status == entity.MemoryConsolidationIdle || state.Status == entity.MemoryConsolidationExhausted {
+			return false, nil
+		}
+		if state.OwnerTaskID != "" && state.OwnerTaskID != taskID {
+			active, err := d.ownerTaskIsActive(ctx, db, memoryID, state.OwnerTaskID)
+			if err != nil || active {
+				return false, err
+			}
+		}
 	}
-	result = db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ? AND status = ? AND owner_task_id = ?",
-			memoryID, entity.MemoryConsolidationRunning, state.OwnerTaskID).
-		Updates(updates())
-	return result.RowsAffected == 1, result.Error
+	err = d.Save(ctx, db, &entity.MemoryConsolidation{MemoryID: memoryID, Status: entity.MemoryConsolidationRunning,
+		OwnerTaskID: taskID, AttemptCount: attempts}, now)
+	return err == nil, err
 }
 
-// ownerTaskIsActive reports whether the task that owns the running pass still
-// exists in a working state with a live lease.
-func (d *MemoryConsolidationDAO) ownerTaskIsActive(ctx context.Context, db *gorm.DB, taskID string, now time.Time) (bool, error) {
+// ownerTaskIsActive follows the durable task through lease takeovers and
+// backoff. Only that task's worker lease can expire between attempts.
+func (d *MemoryConsolidationDAO) ownerTaskIsActive(ctx context.Context, db *gorm.DB, memoryID, taskID string) (bool, error) {
 	var task entity.MemoryTask
-	err := db.WithContext(ctx).Where("task_id = ?", taskID).Take(&task).Error
+	err := db.WithContext(ctx).Select("task_id").
+		Where("task_id = ? AND memory_id = ? AND kind = ? AND state = ?", taskID, memoryID, entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).
+		Take(&task).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if task.State != entity.MemoryTaskStatePending {
-		return false, nil
-	}
-	return task.LeaseExpiresAt != nil && task.LeaseExpiresAt.After(now), nil
+	return err == nil, err
 }
 
-// ListStale returns memories whose consolidation state has not moved for longer
-// than the caller's cutoff, oldest first.
-//
-// A pending row only turns into a task when extraction (or an operator) asks for
-// one. If that wake-up is lost — the queue dropped it, the process died between
-// the two writes — nothing would ever look at the rows again. This query is what
-// makes the state recoverable.
-//
-// A running row is listed too. It usually means its owning pass is alive and the
-// caller is expected to skip it after checking the owner task's lease (see
-// ownerTaskIsActive), but the same row is what a pass leaves behind when its
-// worker dies between MarkRunning and the final write: the task either still
-// exists (and is republished on its own) or was already completed elsewhere, and
-// without this arm the state would read "running" forever — the poller in front
-// of it never settles and the memory never re-consolidates.
+// ListStale includes legacy waiting rows. Skip memories already covered by
+// the task scanner so a long-running backlog cannot starve orphan states.
 func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, staleBefore time.Time, limit int) ([]*entity.MemoryConsolidation, error) {
 	if db == nil {
 		return nil, errors.New("memory consolidation: nil database")
@@ -187,10 +128,13 @@ func (d *MemoryConsolidationDAO) ListStale(ctx context.Context, db *gorm.DB, sta
 		Where("status IN ?", []entity.MemoryConsolidationStatus{
 			entity.MemoryConsolidationPending,
 			entity.MemoryConsolidationFailed,
+			entity.MemoryConsolidationWaiting,
 			entity.MemoryConsolidationRunning,
 		}).
 		Where("update_time IS NOT NULL AND update_time < ?", staleBefore.UnixMilli()).
-		Order("update_date ASC").
+		Where("NOT EXISTS (?)", db.Model(&entity.MemoryTask{}).Select("1").
+			Where("memory_task.memory_id = memory_consolidation.memory_id AND kind = ? AND state IN ?", entity.MemoryTaskKindConsolidate, activeMemoryTaskStates)).
+		Order("update_time ASC, memory_id ASC").
 		Limit(limit).
 		Find(&rows).Error
 	if err != nil {
@@ -216,148 +160,3 @@ func (d *MemoryConsolidationDAO) Delete(ctx context.Context, db *gorm.DB, memory
 		Where("memory_id = ?", memoryID).
 		Delete(&entity.MemoryConsolidation{}).Error
 }
-
-// OwnerTaskActive reports whether the task holding a running pass is still
-// alive: it must exist, still be waiting to run, and hold a lease that has not
-// expired.
-func (d *MemoryConsolidationDAO) OwnerTaskActive(ctx context.Context, db *gorm.DB, taskID string, now time.Time) (bool, error) {
-	if db == nil {
-		return false, errors.New("memory consolidation: nil database")
-	}
-	if taskID == "" {
-		return false, nil
-	}
-	return d.ownerTaskIsActive(ctx, db, taskID, now)
-}
-
-// MarkConsolidated records a successful pass: everything stored at that moment
-// has been folded, so the memory is idle until new rows arrive.
-func (d *MemoryConsolidationDAO) MarkConsolidated(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
-	}
-	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ?", memoryID).
-		Updates(map[string]any{
-			"status":          entity.MemoryConsolidationIdle,
-			"owner_task_id":   "",
-			"consolidated_at": now,
-			"last_error":      "",
-			// A successful pass clears the failure budget. Without this the count
-			// only ever grows: a healthy memory that failed six times over a week
-			// would be retired as exhausted.
-			"attempt_count": 0,
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}).Error
-}
-
-// MarkPending hands the memory back to the queue after a pass that folded its
-// batch but left newer rows for the next one.
-func (d *MemoryConsolidationDAO) MarkPending(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
-	}
-	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ?", memoryID).
-		Updates(map[string]any{
-			"status":        entity.MemoryConsolidationPending,
-			"owner_task_id": "",
-			// A pass that finished its batch did not fail, even when it left
-			// rows for the next one. Counting it would make a busy memory look
-			// poisoned: a conversation split into eight merge groups retires
-			// itself on the eighth pass. Only consecutive failures accumulate.
-			"attempt_count": 0,
-			"last_error":    "",
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}).Error
-}
-
-// MarkFailed records a failed pass. The durable task keeps the retry schedule;
-// this row only tells the UI what the last error was.
-func (d *MemoryConsolidationDAO) MarkFailed(ctx context.Context, db *gorm.DB, memoryID, lastError string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
-	}
-	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ?", memoryID).
-		Updates(map[string]any{
-			"status":        entity.MemoryConsolidationFailed,
-			"owner_task_id": "",
-			"last_error":    lastError,
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}).Error
-}
-
-// MarkWaiting parks a pass that cannot run yet because extraction still owns
-// part of the row set. The reconciler skips this status entirely; the last
-// extraction of the memory promotes the row back to pending.
-func (d *MemoryConsolidationDAO) MarkWaiting(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
-	}
-	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ? AND status IN ?", memoryID, []entity.MemoryConsolidationStatus{
-			entity.MemoryConsolidationPending,
-			entity.MemoryConsolidationFailed,
-			entity.MemoryConsolidationRunning,
-		}).
-		Updates(map[string]any{
-			"status":        entity.MemoryConsolidationWaiting,
-			"owner_task_id": "",
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}).Error
-}
-
-// MarkExhausted retires a row that has failed too often to be worth a timer.
-// The error stays on the row so the reason is visible; a later extraction
-// promotes it again with a fresh budget.
-func (d *MemoryConsolidationDAO) MarkExhausted(ctx context.Context, db *gorm.DB, memoryID, lastError string, now time.Time) error {
-	if db == nil {
-		return errors.New("memory consolidation: nil database")
-	}
-	return db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ?", memoryID).
-		Updates(map[string]any{
-			"status":        entity.MemoryConsolidationExhausted,
-			"owner_task_id": "",
-			"last_error":    lastError,
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		}).Error
-}
-
-// Promote moves a waiting or exhausted row back to pending with a fresh retry
-// budget. It is the extraction's signal that the row set just changed, so a
-// parked pass now has something new to fold.
-func (d *MemoryConsolidationDAO) Promote(ctx context.Context, db *gorm.DB, memoryID string, now time.Time) (bool, error) {
-	if db == nil {
-		return false, errors.New("memory consolidation: nil database")
-	}
-	result := db.WithContext(ctx).Model(&entity.MemoryConsolidation{}).
-		Where("memory_id = ? AND status IN ?", memoryID, []entity.MemoryConsolidationStatus{
-			entity.MemoryConsolidationWaiting,
-			entity.MemoryConsolidationExhausted,
-			entity.MemoryConsolidationPending,
-			entity.MemoryConsolidationFailed,
-		}).
-		Updates(map[string]any{
-			"status":        entity.MemoryConsolidationPending,
-			"owner_task_id": "",
-			"attempt_count": 0,
-			"last_error":    "",
-			"update_time":   now.UnixMilli(),
-			"update_date":   now,
-		})
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected > 0, nil
-}
-
-func memoryConsolidationTimePtr(value time.Time) *time.Time { return &value }
-
-func memoryConsolidationMillisPtr(value int64) *int64 { return &value }

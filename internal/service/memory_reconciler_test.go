@@ -78,7 +78,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-1", staleAt); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-dead", staleAt); err != nil || !acquired {
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-1", "task-dead", 1, staleAt); err != nil || !acquired {
 		t.Fatalf("MarkRunning = %v, %v", acquired, err)
 	}
 	if err := db.Create(&entity.MemoryTask{
@@ -94,7 +94,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	}
 
 	publisher := &recordingTaskPublisher{}
-	svc := NewMemoryMessageService(NewMemoryService(db, nil))
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
 	svc.taskPublisher = publisher
 	svc.tierResolver = (&fakeTierResolver{tier: common.TierDefault}).resolve
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
@@ -127,7 +127,7 @@ func TestReconcileMemoryConsolidationsRecoversAStuckRunningState(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-2", staleAt); err != nil {
 		t.Fatalf("Request mem-2: %v", err)
 	}
-	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-2", "task-live", staleAt); err != nil || !acquired {
+	if acquired, err := stateDAO.MarkRunning(t.Context(), db, "mem-2", "task-live", 1, staleAt); err != nil || !acquired {
 		t.Fatalf("MarkRunning mem-2 = %v, %v", acquired, err)
 	}
 	if err := db.Model(&entity.MemoryConsolidation{}).

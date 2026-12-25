@@ -39,6 +39,7 @@ import (
 	"ragflow/internal/ingestion/component/knowledge_compiler/wiki"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/ingestion/llmcache"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -123,6 +124,16 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	cacheBefore := llmcache.Snapshot()
+	defer func() {
+		delta := llmcache.Snapshot().Sub(cacheBefore)
+		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
+			clog.Info("knowledge_compiler: LLM cache stats",
+				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
+				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
+				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
+		}
+	}()
 	param := c.Param
 	// Resolve the run-level tenant scope from the shared CanvasState.Globals
 	// bag first (seeded by the pipeline at run start), falling back to the
@@ -190,7 +201,9 @@ func (c *KnowledgeCompilerComponent) Invoke(ctx context.Context, db *gorm.DB, in
 		specParam.Variant = variant
 		specParam.TemplateID = spec.ID
 		specParam.TemplateConfig = spec.Config
-		overlayTemplateConfig(&specParam, spec.Config)
+		if err := overlayTemplateConfig(&specParam, spec.Config); err != nil {
+			return nil, err
+		}
 		if specParam.EmbeddingModel == "" {
 			specParam.EmbeddingModel = datasetEmbeddingModelFromContext(ctx)
 		}
@@ -413,13 +426,16 @@ func narrowSpecs(specs []common.TemplateInfo, param common.Param) ([]common.Temp
 
 // overlayTemplateConfig layers scalar fields from the resolved template config
 // (the template "content") onto the param. For self-documenting defaults
-// (language, similarity_threshold, max_workers, enable_historical_dedup) the
-// config value wins when the param is unset. For llm_id / embedding_model, the
-// caller's per-call override always wins; the config only fills them in when
-// the caller left them empty.
-func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
+// (language, similarity_threshold, enable_historical_dedup) the config value
+// wins when the param is unset. For llm_id / embedding_model, the caller's
+// per-call override always wins; the config only fills them in when the caller
+// left them empty.
+//
+// Wiki mode is a single boolean: entity mode = no plan (false), topic mode =
+// plan (true). The template's `mode` field maps onto Plan.
+func overlayTemplateConfig(param *common.Param, cfg map[string]any) error {
 	if cfg == nil {
-		return
+		return nil
 	}
 	if v, ok := cfg["language"].(string); ok && v != "" {
 		param.Language = v
@@ -427,20 +443,14 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	if v, ok := cfg["similarity_threshold"].(float64); ok && v > 0 {
 		param.SimilarityThreshold = v
 	}
-	if v, ok := cfg["max_workers"].(float64); ok && int(v) > 0 {
-		param.MaxWorkers = int(v)
-	}
 	if v, ok := cfg["enable_historical_dedup"].(bool); ok {
 		param.EnableHistoricalDedup = v
 	}
-	if param.Plan == nil {
-		if v, ok := cfg["no_plan"].(bool); ok && v {
-			disabled := false
-			param.Plan = &disabled
-		} else if v, ok := cfg["plan"].(bool); ok {
-			param.Plan = &v
-		}
+	modePlan, err := templateModePlan(cfg)
+	if err != nil {
+		return err
 	}
+	param.Plan = modePlan
 	// llm_id / embedding_model are optional per-call overrides documented on
 	// Invoke. The template config supplies defaults, so only apply them when
 	// the caller has not already provided an explicit value (the caller wins).
@@ -449,6 +459,28 @@ func overlayTemplateConfig(param *common.Param, cfg map[string]any) {
 	}
 	if v, ok := cfg["embedding_model"].(string); ok && v != "" && param.EmbeddingModel == "" {
 		param.EmbeddingModel = v
+	}
+	return nil
+}
+
+// templateModePlan maps the template's `mode` (entity/topic) onto the plan
+// boolean. Absent or empty mode means no plan (entity).
+func templateModePlan(cfg map[string]any) (bool, error) {
+	raw, ok := cfg["mode"]
+	if !ok || raw == nil {
+		return false, nil
+	}
+	value, isString := raw.(string)
+	if !isString {
+		return false, fmt.Errorf("knowledge_compiler: template mode must be a string")
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "entity":
+		return false, nil
+	case "topic":
+		return true, nil
+	default:
+		return false, fmt.Errorf("knowledge_compiler: unsupported wiki mode %q (expected entity or topic)", value)
 	}
 }
 
