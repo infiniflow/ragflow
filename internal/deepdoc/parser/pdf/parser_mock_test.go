@@ -80,13 +80,19 @@ func TestEnrichOnePageWithDeepDoc_Noop(t *testing.T) {
 
 // ── enrichOnePageWithDeepDoc with mock ───────────────────────────────────
 
-func TestEnrichOnePageWithDeepDoc_Mock(t *testing.T) {
-	boxes := []pdf.TextBox{
+// testTableBoxes is a shared page-text fixture used by both the OSS mock tests
+// and the EE page-issue warning tests.
+func testTableBoxes() []pdf.TextBox {
+	return []pdf.TextBox{
 		{PageNumber: 0, X0: 80, X1: 500, Top: 200, Bottom: 550, Text: "cell 1"},
 		{PageNumber: 0, X0: 80, X1: 500, Top: 550, Bottom: 760, Text: "cell 2"},
 		{PageNumber: 0, X0: 50, X1: 550, Top: 100, Bottom: 180, Text: "heading"},
 		{PageNumber: 0, X0: 50, X1: 550, Top: 780, Bottom: 850, Text: "below"},
 	}
+}
+
+func TestEnrichOnePageWithDeepDoc_Mock(t *testing.T) {
+	boxes := testTableBoxes()
 	mock := &MockDocAnalyzer{
 		Healthy: true,
 		DLARegions: []pdf.DLARegion{
