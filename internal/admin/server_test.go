@@ -44,6 +44,10 @@ func (l pipeListener) Close() error {
 func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
 
 func TestHTTPServerClosesSilentConnections(t *testing.T) {
+	// The half second that net/http lingers below would hide a slightly shorter ReadTimeout.
+	if got := newHTTPServer("", nil).ReadTimeout; got != 60*time.Second {
+		t.Errorf("ReadTimeout = %s, want 1m0s", got)
+	}
 	for name, tc := range map[string]struct {
 		sent  string
 		limit time.Duration
