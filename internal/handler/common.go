@@ -18,15 +18,34 @@ package handler
 
 import (
 	"errors"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+// activeRequestTenantID returns the tenant the request is operating in. The
+// auth middleware attaches the validated active tenant to the request; callers
+// without tenant context fall back to the supplied personal tenant/user ID.
+func activeRequestTenantID(c *gin.Context, fallback string) string {
+	if c != nil {
+		if tenantID := strings.TrimSpace(c.GetString("tenant_id")); tenantID != "" {
+			return tenantID
+		}
+		if c.Request != nil {
+			if tenantID := strings.TrimSpace(permission.TenantIDFromContext(c.Request.Context())); tenantID != "" {
+				return tenantID
+			}
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
 
 func permissionErrorResult(err error, hideResource bool) (common.ErrorCode, string) {
 	normalize := permissionresponse.Normalize
