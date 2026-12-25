@@ -1640,12 +1640,18 @@ def test_download_ort_archive_keeps_extracted_dir_until_atomic_swap(tmp_path, mo
     assert (version_dir / "lib" / "libonnxruntime.a").read_bytes() == b"!<arch>\nold-ort"
 
 
-def test_extract_onnxruntime_refreshes_on_sha_mismatch_and_skips_on_match(tmp_path):
+@pytest.fixture
+def ort_version_pair(tmp_path):
     static_lib = _ort_static_lib(tmp_path)
     zip_v1, dir_name = ort_archive(tmp_path / "v1", version=native.ORT_VERSION, payload=b"!<arch>\nv1")
     sha_v1 = native._sha256_of(str(zip_v1))
     zip_v2, _ = ort_archive(tmp_path / "v2", version=native.ORT_VERSION, payload=b"!<arch>\nv2")
     sha_v2 = native._sha256_of(str(zip_v2))
+    return static_lib, dir_name, zip_v1, sha_v1, zip_v2, sha_v2
+
+
+def test_extract_onnxruntime_refreshes_on_sha_mismatch_and_skips_on_match(ort_version_pair):
+    static_lib, dir_name, zip_v1, sha_v1, zip_v2, sha_v2 = ort_version_pair
 
     assert native.extract_onnxruntime(str(static_lib), str(zip_v1), dir_name, archive_sha=sha_v1) is True
     lib_file = static_lib / dir_name / "lib" / "libonnxruntime.a"
@@ -1662,14 +1668,10 @@ def test_extract_onnxruntime_refreshes_on_sha_mismatch_and_skips_on_match(tmp_pa
     assert (static_lib / dir_name / native.ORT_ARCHIVE_SHA_FILE).read_text(encoding="utf-8").strip() == sha_v2
 
 
-def test_concurrent_extract_onnxruntime_is_serialized(tmp_path):
+def test_concurrent_extract_onnxruntime_is_serialized(ort_version_pair):
     from concurrent.futures import ThreadPoolExecutor
 
-    static_lib = _ort_static_lib(tmp_path)
-    zip_v1, dir_name = ort_archive(tmp_path / "v1", version=native.ORT_VERSION, payload=b"!<arch>\nv1")
-    sha_v1 = native._sha256_of(str(zip_v1))
-    zip_v2, _ = ort_archive(tmp_path / "v2", version=native.ORT_VERSION, payload=b"!<arch>\nv2")
-    sha_v2 = native._sha256_of(str(zip_v2))
+    static_lib, dir_name, zip_v1, sha_v1, zip_v2, sha_v2 = ort_version_pair
     args = [(zip_v1, sha_v1), (zip_v2, sha_v2)] * 4
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -1802,3 +1804,49 @@ def test_swap_dir_into_place_restores_dangling_symlink_and_preserves_original_er
     monkeypatch.setattr(os, "rename", fail_on_extracted_and_rollback)
     with pytest.raises(OSError, match="primary failure"):
         native._swap_dir_into_place(str(extracted), str(target), str(work))
+
+
+def test_native_lib_provisioned_returns_false_when_stamp_unreadable(tmp_path, monkeypatch):
+    target = tmp_path / "pdfium-static" / "v7809"
+    (target / "lib").mkdir(parents=True)
+    (target / "lib" / "libpdfium.a").write_bytes(b"lib")
+    stamp = target / ".ragflow_platform"
+    stamp.write_text("linux/amd64\nhash\n", encoding="utf-8")
+
+    real_open = open
+
+    def fail_stamp_open(path, *args, **kwargs):
+        if str(path) == str(stamp):
+            raise FileNotFoundError("removed during swap")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fail_stamp_open)
+    assert native.native_lib_provisioned(str(target), ["lib/libpdfium.a"], platform=("linux", "amd64")) is False
+
+
+def test_extract_onnxruntime_rejects_staged_zip_without_nonempty_library(tmp_path):
+    static_lib = _ort_static_lib(tmp_path)
+    dir_name = native.ort_normalized_dir(native.ORT_VERSION, "linux", "amd64")
+    expected = static_lib / dir_name
+    _seed_ort_dir(expected, b"!<arch>\nkeep-me")
+
+    bad_zip = tmp_path / "empty-ort.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("onnxruntime-release/README.txt", "no library here")
+
+    with pytest.raises(RuntimeError, match="lib/libonnxruntime.a"):
+        native.extract_onnxruntime(str(static_lib), str(bad_zip), dir_name, archive_sha=native._sha256_of(str(bad_zip)))
+    assert (expected / "lib" / "libonnxruntime.a").read_bytes() == b"!<arch>\nkeep-me"
+
+
+def test_download_ort_archive_returns_local_sha_for_fresh_download_without_sidecar(tmp_path, monkeypatch):
+    cache_root = tmp_path / "native-libs"
+    monkeypatch.setenv("RAGFLOW_NATIVE_LIBS_DIR", str(cache_root))
+    fresh_zip, _ = ort_archive(tmp_path / "src", version=native.ORT_VERSION, payload=b"!<arch>\nnew-ort")
+    fresh_sha = native._sha256_of(str(fresh_zip))
+    dest_zip = tmp_path / "downloaded.zip"
+
+    monkeypatch.setattr(native, "_fetch_ort_sidecar_sha", lambda _url: None)
+    monkeypatch.setattr(native, "download_with_progress", lambda _url, dst: shutil.copyfile(fresh_zip, dst))
+
+    assert native._download_ort_archive(str(dest_zip), "linux", "amd64") == fresh_sha

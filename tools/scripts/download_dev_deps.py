@@ -680,10 +680,11 @@ def native_lib_provisioned(directory, required_files, version=None, stamp_format
     """
     if platform is not None or archive_hash is not None:
         stamp_path = os.path.join(directory, ".ragflow_platform")
-        if not os.path.isfile(stamp_path):
+        try:
+            with open(stamp_path, encoding="utf-8") as stamp_file:
+                lines = stamp_file.read().splitlines()
+        except OSError:
             return False
-        with open(stamp_path, encoding="utf-8") as stamp_file:
-            lines = stamp_file.read().splitlines()
         stamp_platform = lines[0].strip() if lines else ""
         stamp_hash = lines[1].strip() if len(lines) > 1 else ""
         if platform is not None:
@@ -907,6 +908,9 @@ def extract_onnxruntime(static_lib_dir, archive_path, expected_dir, *, archive_s
                 candidate = os.path.join(staging, top_level.pop())
                 if os.path.isdir(candidate):
                     extracted = candidate
+            primary = os.path.join(extracted, "lib", "libonnxruntime.a")
+            if not os.path.isfile(primary) or os.path.getsize(primary) == 0:
+                raise RuntimeError(f"{archive_path} is missing required nonempty lib/libonnxruntime.a")
             if archive_sha is not None:
                 with open(os.path.join(extracted, ORT_ARCHIVE_SHA_FILE), "w", encoding="utf-8") as sha_file:
                     sha_file.write(f"{archive_sha}\n")
@@ -964,9 +968,10 @@ def _download_ort_archive(archive_path, goos, goarch):
     """Download the ORT release zip, verifying it against the published
     .sha256 sidecar so a re-issued archive is always refreshed.
 
-    Returns the verified archive sha256 (or None when no sidecar was fetched)
-    so extract_onnxruntime can atomically replace an outdated extracted dir
-    under the shared cache lock instead of deleting it in advance.
+    Returns the verified archive sha256 (or local sha256 for a newly downloaded
+    zip when no sidecar was fetched; None when reusing a local zip without a
+    sidecar) so extract_onnxruntime can atomically replace an outdated extracted
+    dir under the shared cache lock instead of deleting it in advance.
 
     Skips downloading when the extracted shared cache dir already holds `.a`
     archives stamped with the published sha256, avoiding redundant downloads
@@ -998,7 +1003,7 @@ def _download_ort_archive(archive_path, goos, goarch):
     if not _valid_download(archive_path):
         os.unlink(archive_path)
         raise RuntimeError(f"Invalid downloaded dependency: {os.path.basename(archive_path)}")
-    return expected_sha
+    return expected_sha if expected_sha is not None else _sha256_of(archive_path)
 
 
 # ── Runtime resources the local Go dev server also needs ───────────────────
@@ -1337,13 +1342,14 @@ def main():
             platform=platform,
         )
 
+    ort_archive_path = os.path.join(RAGFLOW_DEPS_DIR, ort_zip)
     ort_static_dir = os.path.join(native_libs_dir(), "onnxruntime", "static_lib")
-    if not extract_onnxruntime(
-        ort_static_dir,
-        os.path.join(RAGFLOW_DEPS_DIR, ort_zip),
-        ort_dir,
-        archive_sha=ort_sha,
-    ):
+    ort_ready = extract_onnxruntime(ort_static_dir, ort_archive_path, ort_dir, archive_sha=ort_sha)
+    if not ort_ready and not os.path.isfile(ort_archive_path):
+        # A concurrent prune can remove a cache hit between download skip and extraction.
+        ort_sha = _download_ort_archive(ort_archive_path, goos, goarch)
+        ort_ready = extract_onnxruntime(ort_static_dir, ort_archive_path, ort_dir, archive_sha=ort_sha)
+    if not ort_ready:
         # The archive was not downloaded or failed to extract, so no .a landed.
         # Fail loud instead of exiting 0: build.sh's ORT guard would otherwise
         # reject the build later with a less actionable message, and a missing
