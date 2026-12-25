@@ -6565,6 +6565,13 @@ Failure
 }
 ```
 
+```json
+{
+    "code": 404,
+    "message": "Message '{memory_id}_{message_id}' not found."
+}
+```
+
 ### Search Message
 
 **GET** `/api/v1/messages/search?query={query}&memory_id={memory_id}&similarity_threshold={similarity_threshold}&keywords_similarity_weight={keywords_similarity_weight}&top_n={top_n}`
