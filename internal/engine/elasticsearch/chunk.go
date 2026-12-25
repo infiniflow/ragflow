@@ -927,178 +927,74 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	if datasetID == "" {
 		return 0, fmt.Errorf("dataset_id is required")
 	}
-	// For ES, index name is just indexName (e.g., "ragflow_{tenantID}"), not indexName_datasetID
-	fullIndexName := indexName
-	common.Info("Deleting chunks from Elasticsearch index", zap.String("index_name", fullIndexName), zap.Any("condition", condition))
+	common.Info("Deleting chunks from Elasticsearch index", zap.String("index_name", indexName), zap.Any("condition", condition))
 
-	// Check if index exists
-	exists, err := e.indexExists(ctx, fullIndexName)
+	exists, err := e.indexExists(ctx, indexName)
 	if err != nil {
 		return 0, fmt.Errorf("failed to check index existence: %w", err)
 	}
 	if !exists {
-		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", fullIndexName))
+		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", indexName))
 		return 0, nil
 	}
 
-	// Scope the delete to the dataset the caller asked for. The tenant index is
-	// shared by every dataset, so without this a condition that omits kb_id
-	// deletes matching chunks in other datasets too.
-	condition = esoscommon.CopyFields(condition)
-	if idVal, ok := condition["id"]; ok {
-		items, isList := esoscommon.ConditionTermsList(idVal)
-		if idVal == nil || (isList && len(items) == 0) {
-			return 0, fmt.Errorf("ES delete aborted: empty id list on index %s", fullIndexName)
-		}
-	}
-	condition["kb_id"] = datasetID
-	condition = types.CompilationFilter(condition)
-	// Build bool query from condition
-	var mustClauses []map[string]interface{}
-	var filterClauses []map[string]interface{}
-	var mustNotClauses []map[string]interface{}
-
-	// Handle chunk IDs - use terms query on "id" field instead of ids query on _id
-	if idVal, ok := condition["id"]; ok && idVal != nil {
-		if id, isString := idVal.(string); isString {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"term": map[string]interface{}{"id": id},
-			})
-		} else if items, isList := esoscommon.ConditionTermsList(idVal); isList {
-			ids := make([]interface{}, 0, len(items))
-			for _, item := range items {
-				if id, isString := item.(string); isString {
-					ids = append(ids, id)
-				}
-			}
-			if len(ids) > 0 {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"terms": map[string]interface{}{"id": ids},
-				})
-			}
-		}
-	}
-
-	// Handle kb_id - add as term filter
-	if kbID, ok := condition["kb_id"].(string); ok && kbID != "" {
-		filterClauses = append(filterClauses, map[string]interface{}{
-			"term": map[string]interface{}{"kb_id": kbID},
-		})
-	}
-
-	// Add all other conditions as filters/must/must_not
-	for k, v := range condition {
-		if k == "and" || k == "or" {
-			filterClauses = append(filterClauses, buildBoolQueryFromConditionRaw(map[string]interface{}{k: v}, nil, false, false))
-			continue
-		}
-		if k == "id" || k == "kb_id" {
-			continue // Already handled above
-		}
-		if k == "exists" {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"exists": map[string]interface{}{"field": v},
-			})
-		} else if k == "must_not" {
-			mustNotClauses = append(mustNotClauses, mustNotExistsClauses(v)...)
-		} else if v != nil {
-			if items, ok := esoscommon.ConditionTermsList(v); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"terms": map[string]interface{}{k: items},
-				})
-			} else if _, ok := v.(string); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"term": map[string]interface{}{k: v},
-				})
-			} else if _, ok := v.(int); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"term": map[string]interface{}{k: v},
-				})
-			}
-		}
-	}
-
-	// Build the query
-	var qry map[string]interface{}
-	if len(filterClauses) == 0 && len(mustClauses) == 0 && len(mustNotClauses) == 0 {
-		if len(condition) > 0 {
-			return 0, fmt.Errorf("ES delete aborted: non-empty condition yielded match_all query on index %s", fullIndexName)
-		}
-		qry = map[string]interface{}{"match_all": map[string]interface{}{}}
-	} else {
-		boolMap := map[string]interface{}{}
-		if len(filterClauses) > 0 {
-			boolMap["filter"] = filterClauses
-		}
-		if len(mustClauses) > 0 {
-			boolMap["must"] = mustClauses
-		}
-		if len(mustNotClauses) > 0 {
-			boolMap["must_not"] = mustNotClauses
-		}
-		qry = map[string]interface{}{"bool": boolMap}
-	}
-
-	// Build delete by query body
-	deleteBody := map[string]interface{}{
-		"query": qry,
-	}
-
-	bodyBytes, err := json.Marshal(deleteBody)
+	bodyBytes, err := esoscommon.BuildDeleteChunksBody(
+		condition,
+		indexName,
+		datasetID,
+		"ES",
+		func(cond map[string]interface{}) map[string]interface{} {
+			return buildBoolQueryFromConditionRaw(cond, nil, false, false)
+		},
+		mustNotExistsClauses,
+	)
 	if err != nil {
-		return 0, fmt.Errorf("failed to marshal delete body: %w", err)
+		return 0, err
 	}
 
-	// Execute delete by query with the caller's refresh mode.
+	result, ok, err := e.execDeleteByQuery(ctx, indexName, bodyBytes, refresh)
+	if err != nil || !ok {
+		return 0, err
+	}
+	deleted, err := esoscommon.ParseDeleteByQueryResult(result, indexName, "elasticsearch")
+	if err != nil {
+		return deleted, err
+	}
+	common.Info("Successfully deleted chunks", zap.String("index_name", indexName), zap.Int64("deleted_count", deleted))
+	return deleted, nil
+}
+
+func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
 	req := esapi.DeleteByQueryRequest{
-		Index:   []string{fullIndexName},
+		Index:   []string{indexName},
 		Body:    bytes.NewReader(bodyBytes),
 		Refresh: &refresh,
 	}
-
 	res, err := req.Do(ctx, e.client)
 	if err != nil {
 		common.Error("Failed to execute delete by query", err)
 		if strings.Contains(err.Error(), "not_found") {
-			return 0, nil
+			return nil, false, nil
 		}
-		return 0, fmt.Errorf("failed to execute delete by query: %w", err)
+		return nil, false, fmt.Errorf("failed to execute delete by query: %w", err)
 	}
 	defer res.Body.Close()
 
 	if res.IsError() {
-		bodyBytes, _ := io.ReadAll(res.Body)
-		errStr := string(bodyBytes)
-		if strings.Contains(errStr, "not_found") {
-			return 0, nil
+		errBody, _ := io.ReadAll(res.Body)
+		if strings.Contains(string(errBody), "not_found") {
+			return nil, false, nil
 		}
 		common.Sugar.Errorw("Elasticsearch delete by query returned error", "status", res.Status())
-		return 0, fmt.Errorf("elasticsearch delete by query returned error: %s", res.Status())
+		return nil, false, fmt.Errorf("elasticsearch delete by query returned error: %s", res.Status())
 	}
 
-	// Parse response
 	var result map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		common.Error("Failed to parse delete response", err)
-		return 0, fmt.Errorf("failed to parse delete response: %w", err)
+		return nil, false, fmt.Errorf("failed to parse delete response: %w", err)
 	}
-
-	deleted := int64(0)
-	if d, ok := result["deleted"].(float64); ok {
-		deleted = int64(d)
-	}
-
-	// delete_by_query can answer 200 while only part of the work was done.
-	// Surface that so callers do not treat leftover chunks as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("elasticsearch delete by query timed out after deleting %d chunks from %s", deleted, fullIndexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("elasticsearch delete by query reported %d failures after deleting %d chunks from %s", len(failures), deleted, fullIndexName)
-	}
-
-	common.Info("Successfully deleted chunks", zap.String("index_name", fullIndexName), zap.Int64("deleted_count", deleted))
-	return deleted, nil
+	return result, true, nil
 }
 
 // SearchResponse Elasticsearch search response

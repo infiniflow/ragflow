@@ -48,6 +48,54 @@ import { buildParserGapModalContent } from './parser-gap-content';
 import { useParserGapValidation } from './use-parser-gap-validation';
 import { isDocumentProcessing } from './utils';
 
+function buildBulkRunActionItems({
+  runLabel,
+  cancelLabel,
+  runLoading,
+  pendingRunAction,
+  onRun,
+  onCancel,
+}: {
+  runLabel: string;
+  cancelLabel: string;
+  runLoading: boolean;
+  pendingRunAction: number | null;
+  onRun: () => void;
+  onCancel: () => void;
+}) {
+  const guardClick = (handler: () => void) => () => {
+    if (!runLoading) {
+      handler();
+    }
+  };
+  return [
+    {
+      id: 'run',
+      label: runLabel,
+      icon:
+        runLoading && pendingRunAction === 1 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucidePlayCircle />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onRun),
+    },
+    {
+      id: 'cancel',
+      label: cancelLabel,
+      icon:
+        runLoading && pendingRunAction === 2 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucideCircleX />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onCancel),
+    },
+  ];
+}
+
 export function useBulkOperateDataset({
   rowSelection,
   setRowSelection,
@@ -88,9 +136,6 @@ export function useBulkOperateDataset({
 
   const runDocument = useCallback(
     async (run: number) => {
-      if (runLoading) {
-        return;
-      }
       const nonVirtualKeys = selectedRowKeys.filter(
         (x) =>
           !documents.some((y) => x === y.id && y.type === DocumentType.Virtual),
@@ -169,14 +214,7 @@ export function useBulkOperateDataset({
 
       await executeRun(nonVirtualKeys, run);
     },
-    [
-      documents,
-      executeRun,
-      findDocumentParseGaps,
-      runLoading,
-      selectedRowKeys,
-      t,
-    ],
+    [documents, executeRun, findDocumentParseGaps, selectedRowKeys, t],
   );
 
   // Wired straight to the run button's onClick: keep it parameterless so the
@@ -243,30 +281,14 @@ export function useBulkOperateDataset({
   }, [selectedRowKeys, removeDocument, documents, t, setRowSelection]);
 
   const list = [
-    {
-      id: 'run',
-      label: t('knowledgeDetails.run'),
-      icon:
-        runLoading && pendingRunAction === 1 ? (
-          <Loader2 className="animate-spin" />
-        ) : (
-          <LucidePlayCircle />
-        ),
-      disabled: runLoading,
-      onClick: handleRunClick,
-    },
-    {
-      id: 'cancel',
-      label: t('knowledgeDetails.cancel'),
-      icon:
-        runLoading && pendingRunAction === 2 ? (
-          <Loader2 className="animate-spin" />
-        ) : (
-          <LucideCircleX />
-        ),
-      disabled: runLoading,
-      onClick: handleCancelClick,
-    },
+    ...buildBulkRunActionItems({
+      runLabel: t('knowledgeDetails.run'),
+      cancelLabel: t('knowledgeDetails.cancel'),
+      runLoading,
+      pendingRunAction,
+      onRun: handleRunClick,
+      onCancel: handleCancelClick,
+    }),
     ...extraBulkActions,
     {
       id: 'enabled',

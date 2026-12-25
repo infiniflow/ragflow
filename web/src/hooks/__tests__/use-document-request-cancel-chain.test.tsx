@@ -155,6 +155,14 @@ const advanceSeconds = async (seconds: number) => {
   }
 };
 
+async function renderLoadedCancelChain() {
+  const rendered = renderHook(useCancelChain, { wrapper: makeWrapper() });
+  await waitFor(() =>
+    expect(rendered.result.current.list.documents).toHaveLength(1),
+  );
+  return rendered;
+}
+
 describe('document cancel chain (list polling + stop-loss retry)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -265,8 +273,7 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
       } as never);
     mockIngest.mockResolvedValue({ data: { code: 0 } } as never);
 
-    const { result } = renderHook(useCancelChain, { wrapper: makeWrapper() });
-    await waitFor(() => expect(result.current.list.documents).toHaveLength(1));
+    const { result } = await renderLoadedCancelChain();
 
     await act(async () => {
       await result.current.run.runDocumentByIds({
@@ -299,8 +306,7 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
       .mockReturnValueOnce(pendingSearch as never);
     mockIngest.mockReturnValueOnce(pendingIngest as never);
 
-    const { result } = renderHook(useCancelChain, { wrapper: makeWrapper() });
-    await waitFor(() => expect(result.current.list.documents).toHaveLength(1));
+    const { result } = await renderLoadedCancelChain();
 
     let runPromise!: Promise<unknown>;
     act(() => {
@@ -340,20 +346,30 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
     );
   });
 
-  it('does not overwrite an active or stopping status when ingest responds', async () => {
+  it('does not overwrite an active or stopping status or re-fire overdue cancel after restart', async () => {
+    const docId = 'doc-stopping-restart';
     mockList.mockResolvedValue(
-      listResult(
-        makeDoc('doc-stopping', IngestionTaskStatus.STOPPING),
-      ) as never,
+      listResult(makeDoc(docId, IngestionTaskStatus.STOPPING)) as never,
     );
     mockIngest.mockResolvedValue({ data: { code: 0 } } as never);
 
-    const { result } = renderHook(useCancelChain, { wrapper: makeWrapper() });
-    await waitFor(() => expect(result.current.list.documents).toHaveLength(1));
+    const { result } = await renderLoadedCancelChain();
+
+    // Arm a user cancel tracker, let it become overdue, then accept a restart
+    // while the cached row still holds STOPPING. Clearing the stop-loss tracker
+    // prevents the cache write from immediately firing a stale run=2 retry.
+    await act(async () => {
+      await result.current.run.runDocumentByIds({
+        documentIds: [docId],
+        run: 2,
+      });
+    });
+    await advanceSeconds(35);
+    const ingestCallsBeforeRestart = mockIngest.mock.calls.length;
 
     await act(async () => {
       await result.current.run.runDocumentByIds({
-        documentIds: ['doc-stopping'],
+        documentIds: [docId],
         run: 1,
       });
     });
@@ -361,6 +377,12 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
     expect(result.current.list.documents[0].ingestion_status).toBe(
       IngestionTaskStatus.STOPPING,
     );
+    expect(mockIngest).toHaveBeenCalledTimes(ingestCallsBeforeRestart + 1);
+    expect(mockIngest).toHaveBeenLastCalledWith({
+      doc_ids: [docId],
+      run: 1,
+      delete: true,
+    });
   });
 
   it('keeps polling fast after the click and re-sends the cancel once it is overdue', async () => {

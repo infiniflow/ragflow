@@ -45,6 +45,17 @@ export const markCancelRequested = (documentIds: string[]) => {
   });
 };
 
+// Drop stop-loss trackers for documents whose restart was accepted by the
+// server, so a stale overdue cancel marker can never re-send run=2 against the
+// new task.
+export const clearCancelRequested = (documentIds: string[]) => {
+  documentIds.forEach((id) => {
+    cancelRequestedAt.delete(id);
+    userRequestedCancelIds.delete(id);
+    cancelRetrySent.delete(id);
+  });
+};
+
 export const getCancelRequestInterval = (stoppingIds: string[]) => {
   const now = Date.now();
   // An untracked id counts as freshly observed, so a stopping document that

@@ -190,10 +190,10 @@ func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, dat
 		}
 		var err error
 		if hasNoRefresh && multiBatch && (hasRefresher || end < len(ids)) {
+			// Mark unflushed before dispatching: ES/OpenSearch delete_by_query
+			// can partially delete chunks and still return a timeout/failure error.
+			unflushed = true
 			_, err = noRefresh.DeleteChunksNoRefresh(batchCtx, cond, indexName, datasetID)
-			if err == nil {
-				unflushed = true
-			}
 		} else {
 			_, err = s.docEngine.DeleteChunks(batchCtx, cond, indexName, datasetID)
 		}

@@ -71,6 +71,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IHighlight } from 'react-pdf-highlighter';
 import { useParams } from 'react-router';
 import {
+  clearCancelRequested,
   getCancelRequestInterval,
   markCancelRequested,
   observeStoppingDocuments,
@@ -517,6 +518,28 @@ export const useSetDocumentStatus = () => {
   return { setDocumentStatus: mutateAsync, data, loading };
 };
 
+const updateCachedDocumentRows = (
+  queryClient: ReturnType<typeof useQueryClient>,
+  documentIds: string[],
+  updateDoc: (doc: IDocumentInfo) => IDocumentInfo,
+) => {
+  const documentIdSet = new Set(documentIds);
+  queryClient.setQueriesData<{
+    docs: IDocumentInfo[];
+    total: number;
+  }>({ queryKey: DocumentKeys.all() }, (current) => {
+    if (!current) {
+      return current;
+    }
+    return {
+      ...current,
+      docs: current.docs.map((doc) =>
+        documentIdSet.has(doc.id) ? updateDoc(doc) : doc,
+      ),
+    };
+  });
+};
+
 // This hook is used to run a document by its IDs
 export const useRunDocument = () => {
   const queryClient = useQueryClient();
@@ -550,26 +573,10 @@ export const useRunDocument = () => {
         // refetches are dropped the same way.
         await queryClient.cancelQueries({ queryKey: DocumentKeys.all() });
         markCancelRequested(documentIds);
-        const documentIdSet = new Set(documentIds);
-        queryClient.setQueriesData<{
-          docs: IDocumentInfo[];
-          total: number;
-        }>({ queryKey: DocumentKeys.all() }, (current) => {
-          if (!current) {
-            return current;
-          }
-          return {
-            ...current,
-            docs: current.docs.map((doc) =>
-              documentIdSet.has(doc.id)
-                ? {
-                    ...doc,
-                    ingestion_status: IngestionTaskStatus.STOPPING,
-                  }
-                : doc,
-            ),
-          };
-        });
+        updateCachedDocumentRows(queryClient, documentIds, (doc) => ({
+          ...doc,
+          ingestion_status: IngestionTaskStatus.STOPPING,
+        }));
       }
       if (run !== 1 && run !== 2) {
         queryClient.invalidateQueries({
@@ -582,6 +589,10 @@ export const useRunDocument = () => {
       const code = get(ret, 'data.code');
       if (code === 0) {
         if (run === 1) {
+          // Clear any leftover cancel stop-loss trackers before updating cache
+          // so an overdue cancel marker from an earlier run cannot fire run=2
+          // against the accepted restart.
+          clearCancelRequested(documentIds);
           // Move started documents to CREATED (rendered as QUEUED) only after
           // the server confirms cleanup + enqueue succeeded, so a failed or
           // still-cleaning request never flashes a bogus queued state that the
@@ -614,29 +625,18 @@ export const useRunDocument = () => {
                 );
               },
             });
-            queryClient.setQueriesData<{
-              docs: IDocumentInfo[];
-              total: number;
-            }>({ queryKey: DocumentKeys.all() }, (current) => {
-              if (!current) {
-                return current;
-              }
-              return {
-                ...current,
-                docs: current.docs.map((doc) =>
-                  documentIdSet.has(doc.id) && !isDocumentProcessing(doc)
-                    ? {
-                        ...doc,
-                        ingestion_status: IngestionTaskStatus.CREATED,
-                        progress: 0,
-                        process_duration: 0,
-                        process_begin_at: dayjs().format('YYYY-MM-DD HH:mm:ss'),
-                        progress_msg: '',
-                      }
-                    : doc,
-                ),
-              };
-            });
+            updateCachedDocumentRows(queryClient, documentIds, (doc) =>
+              isDocumentProcessing(doc)
+                ? doc
+                : {
+                    ...doc,
+                    ingestion_status: IngestionTaskStatus.CREATED,
+                    progress: 0,
+                    process_duration: 0,
+                    process_begin_at: dayjs().format('YYYY-MM-DD HH:mm:ss'),
+                    progress_msg: '',
+                  },
+            );
           } else {
             queryClient.invalidateQueries({
               queryKey: DocumentKeys.all(),
