@@ -1061,10 +1061,7 @@ func renameCategorizeItems(items []any, renames map[string]string) {
 
 func appendCategorizeItemAndEdge(canvas, form map[string]any, item map[string]any, edgeID, handle, target string) {
 	form["items"] = append(form["items"].([]any), item)
-	graph := canvas["graph"].(map[string]any)
-	graph["edges"] = append(graph["edges"].([]any), map[string]any{
-		"id": edgeID, "source": "cat", "sourceHandle": handle, "target": target,
-	})
+	appendCategorizeEdge(canvas, edgeID, handle, target)
 }
 
 func appendCategorizeEdge(canvas map[string]any, edgeID, handle, target string) {
@@ -1074,9 +1071,8 @@ func appendCategorizeEdge(canvas map[string]any, edgeID, handle, target string) 
 	})
 }
 
-func initialCategorizeEditSaved(t *testing.T) map[string]any {
-	t.Helper()
-	params := map[string]any{
+func defaultOtherCategorizeParams() map[string]any {
+	return map[string]any{
 		"default_category": "Other",
 		"items": []any{
 			map[string]any{"name": "A", "uuid": "a1", "to": []any{"a"}},
@@ -1085,6 +1081,11 @@ func initialCategorizeEditSaved(t *testing.T) map[string]any {
 			"Other": map[string]any{"description": "fallback", "to": []any{"b"}},
 		},
 	}
+}
+
+func initialCategorizeEditSaved(t *testing.T) map[string]any {
+	t.Helper()
+	params := defaultOtherCategorizeParams()
 	canvas := normalizeCategorizeComponents(params, []string{"a", "b"})
 	form := findCategorizeForm(t, canvas, "cat")
 	items := form["items"].([]any)
@@ -1372,15 +1373,7 @@ func TestNormalizeForCanvasCategorizeImplicitDefaultPreserved(t *testing.T) {
 }
 
 func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing.T) {
-	params := map[string]any{
-		"default_category": "Other",
-		"items": []any{
-			map[string]any{"name": "A", "uuid": "a1", "to": []any{"a"}},
-		},
-		"category_description": map[string]any{
-			"Other": map[string]any{"description": "fallback", "to": []any{"b"}},
-		},
-	}
+	params := defaultOtherCategorizeParams()
 	components := map[string]any{
 		"cat": map[string]any{
 			"downstream": []any{"a", "b"},
