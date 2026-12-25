@@ -1106,8 +1106,9 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 }
 
 // Record the old location before metadata publication can make it unreachable.
-// A crash or an ambiguous commit can leave a marker even after rollback. It
-// identifies a recovery candidate only. Recheck live references before removal.
+// A marker can outlive a rollback or successful cleanup. Its digest identifies
+// a reusable key across versions. Never replay it as a delete. See the storage
+// administrator guidance in docs/guides/file/file_operations.md.
 const (
 	pendingMoveCleanup = "file-move-source-cleanup:"
 	moveCleanupTTL     = 24 * time.Hour
