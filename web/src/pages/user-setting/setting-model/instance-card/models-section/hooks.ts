@@ -123,6 +123,11 @@ export const hasToolFeature = (
 export const normalizeModelTypes = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw : raw ? [raw as string] : [];
 
+// An empty array explicitly disables tools. Only missing capabilities use
+// the draft default. User edits in extra.is_tools take precedence over both.
+const modelToolsEnabled = (model: IProviderModelItem, fallback: boolean) =>
+  Array.isArray(model.features) ? hasToolFeature(model.features) : fallback;
+
 /**
  * Build an `IModelInfo[]` (the shape the PUT
  * `/providers/{name}/instances/{name}` endpoint expects) from a list of
@@ -131,8 +136,6 @@ export const normalizeModelTypes = (raw: unknown): string[] =>
  */
 export const buildModelInfo = (
   items: IProviderModelItem[],
-  // New (draft) instances default every model to tool-calling enabled;
-  // an explicit per-model `extra.is_tools` below still overrides it.
   defaultToolsEnabled = false,
 ): IModelInfo[] =>
   items.map((m) => ({
@@ -140,7 +143,7 @@ export const buildModelInfo = (
     model_type: m.model_types ?? [],
     max_tokens: m.max_tokens ?? 0,
     extra: {
-      is_tools: defaultToolsEnabled || hasToolFeature(m.features),
+      is_tools: modelToolsEnabled(m, defaultToolsEnabled),
       ...(m.extra ?? {}),
     },
   }));
@@ -569,12 +572,15 @@ export function useModelsDerived({
   const catalogFeatures = useMemo(() => {
     const map = new Map<string, string[]>();
     catalog.forEach((m) => {
-      if (Array.isArray(m.features) && m.features.length > 0) {
+      if (
+        Array.isArray(m.features) &&
+        (isDraftInstance || m.features.length > 0)
+      ) {
         map.set(modelNameKey(m.name), m.features);
       }
     });
     return map;
-  }, [catalog]);
+  }, [catalog, isDraftInstance]);
 
   // For drafts the backend has no per-instance models yet, so the local
   // `draftModels` array stands in. For saved cards the backend list is
@@ -1133,12 +1139,7 @@ interface UseModelEditArgs {
   instanceID?: string;
   isModelAdded: (name: string) => boolean;
   isDraftInstance?: boolean;
-  /**
-   * Default tool-calling state for models without an explicit
-   * `extra.is_tools`. Draft instances persist tool calling enabled for
-   * every model (see `buildModelInfo`), so the edit dialog must mirror
-   * that default instead of showing the switch off.
-   */
+  /** Draft fallback when neither the provider nor the user specified tools. */
   defaultToolsEnabled?: boolean;
   updateCatalogModel: (name: string, item: IProviderModelItem) => void;
   clearCatalogOverride: (name: string) => void;
@@ -1215,10 +1216,12 @@ export function useModelEdit({
         }
       }
     }
-    // Mirror the persisted default for models that carry no explicit
-    // `extra.is_tools` flag - otherwise the switch reads "off" here but
-    // turns on as soon as the instance is saved.
-    if (defaultToolsEnabled && !featureBooleans.has('is_tools')) {
+    // Mirror draft saves without enabling catalog features on saved instances.
+    if (
+      isDraftInstance &&
+      !featureBooleans.has('is_tools') &&
+      modelToolsEnabled(editingModel, defaultToolsEnabled)
+    ) {
       features.push('is_tools');
     }
     // Remaining extra fields (non-feature: element-format selects, etc.).
@@ -1232,7 +1235,7 @@ export function useModelEdit({
       features,
       ...remainingExtra,
     };
-  }, [editingModel, providerFeatureKeys, defaultToolsEnabled]);
+  }, [editingModel, providerFeatureKeys, isDraftInstance, defaultToolsEnabled]);
 
   // Persist edits to an existing model. For drafts the backend has no
   // instance yet, so we update the local `draftModels` list instead of

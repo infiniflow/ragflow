@@ -18,6 +18,8 @@ package models
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
@@ -48,6 +50,24 @@ func TestBeatAPIFactory(t *testing.T) {
 	}
 	if _, ok := driver.NewInstance(map[string]string{"default": "http://other"}).(*BeatAPIModel); !ok {
 		t.Fatal("NewInstance did not return *BeatAPIModel")
+	}
+}
+
+func TestBeatAPIRejectsNonPublicEndpoints(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
+	driver := newBeatAPIForTest("https://api.beatapi.io/v1")
+	if driver.baseModel.httpClient != common.GetSSRFHTTPClient() {
+		t.Fatal("BeatAPI must use the cloud provider HTTP client")
+	}
+	for _, host := range []string{"127.0.0.1", "10.0.0.1", "::1"} {
+		t.Run(host, func(t *testing.T) {
+			instance := driver.NewInstance(map[string]string{"default": "http://" + net.JoinHostPort(host, "8080")})
+			_, err := instance.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+			var blocked *common.NonPublicAddressError
+			if !errors.As(err, &blocked) || blocked.Address != host {
+				t.Fatalf("ListModels error = %v, want non-public address rejection for %s", err, host)
+			}
+		})
 	}
 }
 

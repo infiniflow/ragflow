@@ -391,8 +391,8 @@ func TestMergeProviderModelsRespectsExplicitRemoteNoTools(t *testing.T) {
 	if _, hasTools := merged["tools"]; hasTools {
 		t.Errorf("tools = %v, want none when remote explicitly declared no tools", merged["tools"])
 	}
-	if _, hasFeatures := merged["features"]; hasFeatures {
-		t.Errorf("features = %v, want none when remote explicitly declared no tools", merged["features"])
+	if features, err := json.Marshal(merged["features"]); err != nil || string(features) != "[]" {
+		t.Errorf("features = %s, err = %v, want an explicit empty array", features, err)
 	}
 	if _, hasHint := merged["features_declared"]; hasHint {
 		t.Errorf("internal features_declared hint should be stripped from merged output")
