@@ -396,22 +396,14 @@ func (c *AzureBlobStorageConnector) collectBlobNames(ctx context.Context) ([]str
 	return names, nil
 }
 
-// downloadSizeLimit is the largest blob download returns.
-func (c *AzureBlobStorageConnector) downloadSizeLimit() int64 {
-	if c.sizeThreshold <= 0 {
-		return azureBlobDefaultSizeThreshold
-	}
-	return c.sizeThreshold
-}
-
 // download returns the body of one blob. A body above the size threshold is an
 // errDownloadOverCap error; it is never read to the end.
 func (c *AzureBlobStorageConnector) download(ctx context.Context, name string) ([]byte, error) {
-	limit := c.downloadSizeLimit()
+	limit := effectiveSizeThreshold(c.sizeThreshold, azureBlobDefaultSizeThreshold)
 	if c.downloadBlob != nil {
 		blob, err := c.downloadBlob(ctx, name)
 		if err == nil && int64(len(blob)) > limit {
-			return nil, fmt.Errorf("%w of %d bytes", errDownloadOverCap, limit)
+			return nil, overCapError(limit)
 		}
 		return blob, err
 	}

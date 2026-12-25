@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 // errDownloadOverCap reports a body longer than the connector's size
@@ -28,16 +29,37 @@ import (
 // the file itself changes.
 var errDownloadOverCap = errors.New("download exceeds the size threshold")
 
+// effectiveSizeThreshold returns value, or fallback when value is not positive
+// (an omitted setting, or a connector built without its constructor).
+func effectiveSizeThreshold(value, fallback int64) int64 {
+	if value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+// overCapError reports a body longer than limit bytes.
+func overCapError(limit int64) error {
+	return fmt.Errorf("%w of %d bytes", errDownloadOverCap, limit)
+}
+
 // readCappedBody reads body into memory, but never more than limit bytes plus
 // the one extra byte that shows it is too long. A longer body is not read to
 // the end, so a single huge file cannot exhaust the memory of the syncer.
 func readCappedBody(body io.Reader, limit int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	// limit+1 would wrap to a negative number for the largest int64, and
+	// io.LimitReader would then return nothing. No body can be longer than
+	// that limit, so no look-ahead byte is needed there.
+	readLimit := limit
+	if limit < math.MaxInt64 {
+		readLimit = limit + 1
+	}
+	data, err := io.ReadAll(io.LimitReader(body, readLimit))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%w of %d bytes", errDownloadOverCap, limit)
+		return nil, overCapError(limit)
 	}
 	return data, nil
 }

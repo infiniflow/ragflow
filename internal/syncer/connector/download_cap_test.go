@@ -20,9 +20,52 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
+
+const (
+	oversizedBodyChunks = 16384 // 64 MiB in 4 KiB chunks
+	oversizedBodyChunk  = 4096
+)
+
+// newOversizedBodyServer serves a 64 MiB body. wasCutShort waits for the
+// handler to finish and reports whether the client hung up before the whole
+// body was written. A client that buffers the body first writes all of it; one
+// that stops at a small threshold leaves the server blocked on a full socket,
+// which ends when the client closes the connection. Socket buffers hold a few
+// MiB at most, so half the body is a safe boundary.
+func newOversizedBodyServer(t *testing.T) (server *httptest.Server, wasCutShort func() bool) {
+	t.Helper()
+	var written atomic.Int64
+	done := make(chan struct{})
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		chunk := bytes.Repeat([]byte("x"), oversizedBodyChunk)
+		for i := 0; i < oversizedBodyChunks; i++ {
+			n, err := w.Write(chunk)
+			written.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, func() bool {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("server handler still writing 10s after the client finished")
+		}
+		return written.Load() < oversizedBodyChunks*oversizedBodyChunk/2
+	}
+}
 
 // countingReader serves an endless stream of 'x' and records how much was read.
 type countingReader struct{ read int64 }
@@ -52,10 +95,15 @@ func TestReadCappedBody(t *testing.T) {
 		if _, err := readCappedBody(source, 1024); !errors.Is(err, errDownloadOverCap) {
 			t.Fatalf("readCappedBody error = %v, want errDownloadOverCap", err)
 		}
-		// io.ReadAll over a LimitReader asks for at most limit+1 bytes in total,
-		// plus at most one buffer's worth of read-ahead.
-		if source.read > 1024+1+512 {
-			t.Fatalf("read %d bytes from the source, want at most about the limit", source.read)
+		// io.LimitReader shortens every read to what is left of limit+1.
+		if source.read > 1024+1 {
+			t.Fatalf("read %d bytes from the source, want at most %d", source.read, 1024+1)
+		}
+	})
+	t.Run("the largest limit does not wrap and reads the whole body", func(t *testing.T) {
+		got, err := readCappedBody(strings.NewReader("hello"), math.MaxInt64)
+		if err != nil || string(got) != "hello" {
+			t.Fatalf("readCappedBody = %q, %v, want the body", got, err)
 		}
 	})
 	t.Run("a read error is returned as is", func(t *testing.T) {
@@ -81,5 +129,19 @@ func TestDownloadOverCapAsIneligible(t *testing.T) {
 	}
 	if got := downloadOverCapAsIneligible(nil, "a.txt"); got != nil {
 		t.Fatalf("nil error = %v, want nil", got)
+	}
+}
+
+func TestEffectiveSizeThreshold(t *testing.T) {
+	for name, tc := range map[string]struct{ value, want int64 }{
+		"positive value is kept": {4096, 4096},
+		"zero uses the fallback": {0, 20},
+		"negative uses fallback": {-1, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := effectiveSizeThreshold(tc.value, 20); got != tc.want {
+				t.Fatalf("effectiveSizeThreshold(%d, 20) = %d, want %d", tc.value, got, tc.want)
+			}
+		})
 	}
 }

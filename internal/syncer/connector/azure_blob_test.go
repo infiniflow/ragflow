@@ -22,7 +22,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
@@ -575,15 +574,7 @@ func TestAzureBlobFetchSkipsBlobsOverSizeThreshold(t *testing.T) {
 // TestAzureBlobDownloadStopsReadingAtSizeThreshold exercises the real SDK
 // download path against a local server that streams far more than the threshold.
 func TestAzureBlobDownloadStopsReadingAtSizeThreshold(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		chunk := bytes.Repeat([]byte("x"), 4096)
-		for i := 0; i < 2048; i++ { // 8 MiB, far above the threshold
-			if _, err := w.Write(chunk); err != nil {
-				return
-			}
-		}
-	}))
-	defer server.Close()
+	server, wasCutShort := newOversizedBodyServer(t)
 	restore := azureAssertURLSafe
 	azureAssertURLSafe = func(rawURL string) (string, string, error) { return "host", "1.2.3.4", nil }
 	defer func() { azureAssertURLSafe = restore }()
@@ -598,6 +589,9 @@ func TestAzureBlobDownloadStopsReadingAtSizeThreshold(t *testing.T) {
 	}
 	if _, err := connector.download(context.Background(), "big.bin"); !errors.Is(err, errDownloadOverCap) {
 		t.Fatalf("download error = %v, want errDownloadOverCap", err)
+	}
+	if !wasCutShort() {
+		t.Fatal("the whole body was read, want the read to stop near the threshold")
 	}
 }
 

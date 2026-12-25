@@ -333,22 +333,14 @@ func (c *GitlabConnector) getJSON(ctx context.Context, apiURL string, out any) (
 	return resp.Header.Clone(), nil
 }
 
-// rawSizeLimit is the largest raw file getRaw returns.
-func (c *GitlabConnector) rawSizeLimit() int64 {
-	if c.sizeThreshold <= 0 {
-		return defaultGitlabSizeThreshold
-	}
-	return c.sizeThreshold
-}
-
 // getRaw fetches raw bytes from a GitLab API URL. A body above the size
 // threshold is an errDownloadOverCap error; it is never read to the end.
 func (c *GitlabConnector) getRaw(ctx context.Context, apiURL string) ([]byte, error) {
-	limit := c.rawSizeLimit()
+	limit := effectiveSizeThreshold(c.sizeThreshold, defaultGitlabSizeThreshold)
 	if c.doRaw != nil {
 		blob, err := c.doRaw(ctx, apiURL)
 		if err == nil && int64(len(blob)) > limit {
-			return nil, fmt.Errorf("%w of %d bytes", errDownloadOverCap, limit)
+			return nil, overCapError(limit)
 		}
 		return blob, err
 	}

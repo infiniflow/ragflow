@@ -23,7 +23,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -508,15 +507,7 @@ func TestGitlabGetRawStopsReadingAtSizeThreshold(t *testing.T) {
 	t.Cleanup(func() { connectorAllowLoopbackForTest = previous })
 
 	const threshold = 1024
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		chunk := bytes.Repeat([]byte("x"), 4096)
-		for i := 0; i < 2048; i++ { // 8 MiB, far above the threshold
-			if _, err := w.Write(chunk); err != nil {
-				return
-			}
-		}
-	}))
-	defer server.Close()
+	server, wasCutShort := newOversizedBodyServer(t)
 
 	connector, err := NewGitlabConnector(map[string]any{
 		"project_owner":  "owner",
@@ -529,6 +520,9 @@ func TestGitlabGetRawStopsReadingAtSizeThreshold(t *testing.T) {
 	}
 	if _, err := connector.getRaw(context.Background(), server.URL+"/raw"); !errors.Is(err, errDownloadOverCap) {
 		t.Fatalf("getRaw error = %v, want errDownloadOverCap", err)
+	}
+	if !wasCutShort() {
+		t.Fatal("the whole body was read, want the read to stop near the threshold")
 	}
 }
 
