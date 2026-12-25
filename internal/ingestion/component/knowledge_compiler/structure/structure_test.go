@@ -300,7 +300,6 @@ func testParam() common.Param {
 	p := common.Param{}.Defaults()
 	p.Variant = common.VariantStructure
 	p.SimilarityThreshold = 0.99
-	p.MaxWorkers = 1
 	return p
 }
 
@@ -2084,5 +2083,45 @@ func TestStructureChunksPerBatchWinsOverTheWindow(t *testing.T) {
 	}
 	if got := nodeCalls(1); got != len(chunks) {
 		t.Fatalf("node extraction calls with ChunksPerBatch=1 = %d, want %d (one call per chunk)", got, len(chunks))
+	}
+}
+
+type structureTemperatureChat struct {
+	requests []common.ChatRequest
+}
+
+func (c *structureTemperatureChat) Chat(_ context.Context, req common.ChatRequest) (*common.ChatResponse, error) {
+	c.requests = append(c.requests, req)
+	return &common.ChatResponse{Content: `{"items":[]}`}, nil
+}
+
+func TestStructureExtractionTemperature(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options map[string]any
+		want    float64
+	}{
+		{"template default", nil, 0.1},
+		{"explicit setting", map[string]any{"temperature": 0.4}, 0.4},
+		{"explicit zero", map[string]any{"temperature": 0.0}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &structureTemperatureChat{}
+			parser := graphParserConfig()
+			if tc.options != nil {
+				parser["options"] = tc.options
+			}
+			inputs := common.Inputs{
+				DocID: "doc-1", Chunks: []common.Chunk{{ID: "c1", Text: "Alpha is a Beta."}},
+				VariantSpecific: map[string]any{"parser_config": parser},
+			}
+			deps := common.Deps{Chat: chat, Embed: hashEmbedder{dim: 16}}
+			if _, err := Run(t.Context(), deps, testParam(), inputs); err != nil {
+				t.Fatal(err)
+			}
+			if len(chat.requests) != 1 || chat.requests[0].Temperature == nil || *chat.requests[0].Temperature != tc.want {
+				t.Fatalf("chat requests = %+v, want one at temperature %g", chat.requests, tc.want)
+			}
+		})
 	}
 }

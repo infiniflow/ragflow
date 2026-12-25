@@ -273,6 +273,10 @@ func (p *Parser) parseSyncerCommand() (*Command, error) {
 		return p.parseSyncerSet()
 	case TokenUse:
 		return p.parseSyncerUse()
+	case TokenAdd:
+		return p.parseSyncerAddCommands()
+	case TokenDelete:
+		return p.parseSyncerDeleteCommands()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}
@@ -281,10 +285,6 @@ func (p *Parser) parseSyncerCommand() (*Command, error) {
 func (p *Parser) parseDeepDocCommand() (*Command, error) {
 
 	switch p.curToken.Type {
-	case TokenLogin:
-		return p.parseDeepDocLoginUser()
-	case TokenLogout:
-		return p.parseDeepDocLogout()
 	case TokenPing:
 		return p.parseDeepDocPingServer()
 	case TokenList:
@@ -295,6 +295,18 @@ func (p *Parser) parseDeepDocCommand() (*Command, error) {
 		return p.parseDeepDocSetCommands()
 	case TokenUse:
 		return p.parseDeepDocUseCommands()
+	case TokenAdd:
+		return p.parseDeepDocAddCommand()
+	case TokenDelete:
+		return p.parseDeepDocDeleteCommands()
+	case TokenLoad:
+		return p.parseDeepDocLoadModel()
+	case TokenUnload:
+		return p.parseDeepDocUnloadModel()
+	case TokenStart:
+		return p.parseDeepDocStartService()
+	case TokenStop:
+		return p.parseDeepDocStopService()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

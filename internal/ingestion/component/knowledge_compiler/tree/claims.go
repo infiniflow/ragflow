@@ -36,8 +36,7 @@ import (
 // the batch is a TARGET and the model attributes each claim by chunk id.
 const claimBatchSize = 4
 
-// EvidenceGateMode decides what happens to a claim whose evidence all failed to
-// locate.
+// EvidenceGateMode decides what happens to a claim without verified evidence.
 type EvidenceGateMode string
 
 const (
@@ -201,10 +200,9 @@ type EvidenceRef struct {
 // buildClaimContent).
 //
 // Chunks are packed into batches of claimBatchSize and each batch is harvested
-// by one LLM call. Every chunk in
-// a batch is a TARGET and the model reports which chunk each claim came from
-// through source_chunk_ids; the validation gate then checks each quote against
-// that chunk's text.
+// by one LLM call. Every chunk in a batch is a TARGET. The model proposes source
+// ids, and the validation gate locates the evidence against the batch's text.
+// A verified quote determines the claim's primary source when one is available.
 //
 // The calls are independent, so the batches are submitted to the shared
 // knowledge-compilation pool. This keeps Tree's LLM fan-out bounded together
@@ -276,7 +274,7 @@ func ExtractClaimsForChunks(ctx context.Context, deps common.Deps, llmID string,
 			return nil
 		})
 	}
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return nil
 	}
 
@@ -363,22 +361,15 @@ func extractClaimsForBatch(ctx context.Context, deps common.Deps, llmID, claimPr
 		zap.String("batch", claimBatchLabel(batch)), zap.Int("chunks", len(batch)), zap.Int("claims", len(claims)),
 		zap.Int("emitted_evidence", emitted), zap.Int("verified", verified), zap.Int("rejected", rejected))
 
-	// Recover attribution from the evidence that survived the gate: the chunk a
-	// quote was located in IS where the claim came from. A claim that neither the
-	// model nor its evidence can place is dropped — filing it under an arbitrary
-	// chunk would cite text it never came from.
+	// File a claim under the chunk of its first verified quote. The model's
+	// batch-local attribution is useful for soft claims without evidence.
 	out := make(map[string][]Claim)
 	for _, c := range claims {
 		id := ""
-		if len(c.SourceChunkIDs) > 0 {
+		if len(c.Evidence) > 0 {
+			id = c.Evidence[0].ChunkID
+		} else if len(c.SourceChunkIDs) > 0 {
 			id = c.SourceChunkIDs[0]
-		} else {
-			for _, e := range c.Evidence {
-				if batchIDs[e.ChunkID] {
-					id = e.ChunkID
-					break
-				}
-			}
 		}
 		if id == "" {
 			rfcommon.Warn("tree: dropped claim with no attributable source", zap.String("claim", c.Name))
@@ -470,13 +461,10 @@ func ValidateClaims(claims []Claim, textByID map[string]string, mode EvidenceGat
 	if mode != EvidenceGateSoft && mode != EvidenceGateHard {
 		mode = evidenceGateDefault
 	}
-	if len(textByID) == 0 {
-		return claims, verified, rejected
-	}
 	survivors := make([]Claim, 0, len(claims))
 	for i := range claims {
 		c := &claims[i]
-		if len(c.Evidence) == 0 {
+		if len(c.Evidence) == 0 && mode == EvidenceGateSoft {
 			survivors = append(survivors, *c)
 			continue
 		}
@@ -499,11 +487,12 @@ func ValidateClaims(claims []Claim, textByID map[string]string, mode EvidenceGat
 				sort.Strings(candidates)
 			}
 			for _, id := range candidates {
-				start, end, ok := LocateEvidence(e.Quote, textByID[id])
+				text := textByID[id]
+				start, end, ok := LocateEvidence(e.Quote, text)
 				if !ok {
 					continue
 				}
-				kept = append(kept, EvidenceRef{Quote: e.Quote, ChunkID: id, Start: start, End: end})
+				kept = append(kept, EvidenceRef{Quote: text[start:end], ChunkID: id, Start: start, End: end})
 				break
 			}
 		}

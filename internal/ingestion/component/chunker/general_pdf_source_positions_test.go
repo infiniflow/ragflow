@@ -65,6 +65,32 @@ func TestGeneralPDFChildPositionsFollowSourceText(t *testing.T) {
 	}
 }
 
+func TestGeneralChildOffsetsSkipLeadingAndRepeatedDelimiters(t *testing.T) {
+	pattern := compileDelimPattern([]string{"`[END]`"})
+	for _, tc := range []struct {
+		text        string
+		want        []string
+		offset, top int
+	}{
+		{"[END]E", []string{"E"}, 5, 100},
+		{"甲[END][END]E", []string{"甲[END]", "E"}, 13, 110},
+	} {
+		chunks := []schema.ChunkDoc{{Text: tc.text, DocType: "text"}}
+		positions := json.RawMessage(`[[1,10,20,0,120]]`)
+		sources := [][]pdfSourceSpan{{{end: len(tc.text), positions: positions}}}
+		children := splitGeneralChildren(chunks, sources, pattern)
+		if !reflect.DeepEqual(childDocTexts(children), tc.want) {
+			t.Fatal(children)
+		}
+		last := children[len(children)-1]
+		offset, ok := schema.NumericFromAny(last.ToMap()[schema.ParentOffsetKey])
+		pos := decodeGeneralMatrix(t, last.Positions)
+		if !ok || int(offset) != tc.offset || last.Mom != tc.text || len(pos) != 1 || pos[0][3] != float64(tc.top) {
+			t.Errorf("%q: child=%q offset=%v positions=%v", tc.text, last.Text, offset, pos)
+		}
+	}
+}
+
 func TestGeneralPDFOverlapChildPositionsIncludeSourceTail(t *testing.T) {
 	firstPosition := json.RawMessage(`[[1,10,20,0,100]]`)
 	secondPosition := json.RawMessage(`[[1,10,20,200,300]]`)
@@ -74,7 +100,7 @@ func TestGeneralPDFOverlapChildPositionsIncludeSourceTail(t *testing.T) {
 	}
 	sources := [][]pdfSourceSpan{{{start: 0, end: 5, positions: firstPosition}}, {{start: 0, end: 5, positions: secondPosition}}}
 	chunks, sources = applyGeneralOverlapWithSources(chunks, sources, 40, "\n")
-	children := splitGeneralChildrenWithSources(chunks, sources, compileDelimPattern([]string{"#"}))
+	children := splitGeneralChildren(chunks, sources, compileDelimPattern([]string{"#"}))
 	if len(children) != 2 || children[1].Text != "DE\nFGHIJ" {
 		t.Fatalf("unexpected overlapped children: %#v", children)
 	}

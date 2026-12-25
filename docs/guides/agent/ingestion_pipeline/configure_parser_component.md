@@ -58,7 +58,7 @@ To turn OCR off, enable vision enhancement first. The panel rejects a configurat
 
 | Category | Configuration |
 | --- | --- |
-| Spreadsheet | Choose **Parser**. The fixed choices are DeepDOC and TCADP Parser; configured models may also be listed. TCADP Parser exposes the table and image response controls described above. |
+| Spreadsheet | Uses the built-in structured spreadsheet parser. |
 | Email | Select the required entries in **Field**: `from`, `to`, `cc`, `bcc`, `date`, `subject`, `body`, and `attachments`. |
 | Markdown / Text & Code | These sections have no additional parsing controls in the current panel. |
 | HTML / DOC / DOCX | Set **Remove header and footer** as required. |

@@ -68,6 +68,22 @@ func (r *PruneRunner) Run(ctx context.Context, taskContext dao.SyncTaskContext, 
 	}
 	defer session.Close()
 
+	// Deleting against a temporary narrower selection would invalidate the
+	// previous wider watermark if the selection were restored before sync.
+	if scoped, ok := session.(interface{ PollScope() string }); ok {
+		last, err := r.taskDAO.LastPollScope(ctx, taskContext.Connector.ID, taskContext.Knowledgebase.ID)
+		if err != nil {
+			return "", err
+		}
+		if last == "" || last != scoped.PollScope() {
+			if err := checkTaskCanceled(r.taskDAO, ctx, taskContext.Task.ID); err != nil {
+				return "", err
+			}
+			recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "prune", "Waiting for a successful sync of the selected folders")
+			return r.taskService.CompletePrune(ctx, taskContext, 0)
+		}
+	}
+
 	retain := map[string]struct{}{}
 	sourceIDs := map[string]struct{}{}
 	for {

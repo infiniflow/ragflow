@@ -196,6 +196,10 @@ type OCRFileResponse struct {
 	Warnings []string `json:"-"`
 }
 
+// FeatureTools marks a listed model as supporting tool calling. The model
+// settings page reads it from a listing's `features` to set `is_tools`.
+const FeatureTools = "is_tools"
+
 type ListModelResponse struct {
 	Name          string   `json:"name"`
 	ContextLength *int     `json:"context_length"`
@@ -209,6 +213,9 @@ type ListModelResponse struct {
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
+	// Features names the capabilities the provider's listing declares, such as
+	// FeatureTools. Empty means the listing does not say.
+	Features []string `json:"features,omitempty"`
 }
 
 type ParseFileResponse struct {

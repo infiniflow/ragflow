@@ -31,6 +31,7 @@ import (
 //
 //   - preprocess: no Go reader; chunk preprocessing is a chunker option.
 //   - suffix: no Go reader; file routing uses the document's own suffix.
+//   - spreadsheet parser and TCADP options: spreadsheets use the built-in parser.
 //   - vlm on any family except audio: the vision model is the Parser's
 //     top-level vlm block, and audio's family vlm is the ASR model.
 //
@@ -119,6 +120,13 @@ func assertNoRetiredFamilyKeys(t *testing.T, ref, cpnID, family string, setup ma
 	}
 	if value, found := setup["suffix"]; found {
 		t.Errorf("%s: Parser %s family %q declares suffix = %v; file routing uses the document's own suffix", ref, cpnID, family, value)
+	}
+	if family == "spreadsheet" {
+		for _, key := range []string{"parse_method", "tcadp_apiserver", "tcadp_api_key", "table_result_type", "markdown_image_response_type"} {
+			if _, found := setup[key]; found {
+				t.Errorf("%s: Parser %s spreadsheet declares retired option %q", ref, cpnID, key)
+			}
+		}
 	}
 	if family == "audio" {
 		return

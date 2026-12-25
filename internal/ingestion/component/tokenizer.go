@@ -1033,7 +1033,11 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 			}
 			ck.ContentSmLtks = smt
 		} else if t := schema.ContextualText(*ck); strings.TrimSpace(t) != "" {
-			tt, err := tok.Tokenize(t)
+			bodyTok := tok
+			if lang, ok := ck.GetExtraString(schema.BodyLanguageKey); ok {
+				bodyTok = tokenizer.New(lang)
+			}
+			tt, err := bodyTok.Tokenize(t)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text tokenize: %w", err)
 			}
@@ -1041,7 +1045,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				tt = t
 			}
 			ck.ContentLtks = tt
-			smt, err := tok.FineGrainedTokenize(tt)
+			smt, err := bodyTok.FineGrainedTokenize(tt)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text fine-grain: %w", err)
 			}

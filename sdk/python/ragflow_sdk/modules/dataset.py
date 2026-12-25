@@ -44,6 +44,12 @@ class DataSet(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _update_from_dict(self, rag, res_dict):
+        super()._update_from_dict(rag, res_dict)
+        # Base wraps nested dicts in a plain Base, which create_dataset() rejects.
+        if isinstance(res_dict.get("parser_config"), dict):
+            self.parser_config = self.ParserConfig(rag, res_dict["parser_config"])
+
     @property
     def parse_type(self) -> int:
         """1 when parsed by a builtin parser, 2 when parsed by an ingestion pipeline."""
@@ -162,9 +168,26 @@ class DataSet(Base):
             self.async_parse_documents(document_ids)
             return self._get_documents_status(document_ids)
         except KeyboardInterrupt:
-            self.async_cancel_parse_documents(document_ids)
+            self._cancel_unfinished_documents(document_ids)
 
         return self._get_documents_status(document_ids)
+
+    def _cancel_unfinished_documents(self, document_ids):
+        # A stop request fails at the first document that has already finished and
+        # leaves the others parsing, so send one request per document.
+        error = None
+        for doc_id in dict.fromkeys(document_ids):
+            try:
+                self.async_cancel_parse_documents([doc_id])
+            except Exception as e:  # noqa: BLE001 - SDK raises plain Exception; re-raised below.
+                try:
+                    docs = self.list_documents(id=doc_id)
+                except Exception:  # noqa: BLE001 - keep the stop error and go on with the next document.
+                    docs = []
+                if not docs or docs[0].ingestion_status not in {"COMPLETED", "FAILED"}:
+                    error = error or e
+        if error:
+            raise error
 
     def async_cancel_parse_documents(self, document_ids):
         res = self.rm(f"/datasets/{self.id}/chunks", {"document_ids": document_ids})

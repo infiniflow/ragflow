@@ -104,6 +104,10 @@ func (h *SystemHandler) DeleteKey(c *gin.Context) {
 
 	// Delete key
 	if err = h.systemService.DeleteAPIKey(ctx, key); err != nil {
+		if errors.Is(err, service.ErrAPITokenNotFound) {
+			common.Respond(c, http.StatusNotFound, common.CodeNotFound, nil, "API key not found")
+			return
+		}
 		common.Respond(c, http.StatusInternalServerError, 500, nil, "Failed to delete key: "+err.Error())
 		return
 	}

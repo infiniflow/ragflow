@@ -132,7 +132,7 @@ func parserComponentFamilies(root map[string]any) (map[string]bool, bool) {
 			continue
 		}
 		params, _ := obj["params"].(map[string]any)
-		params = schema.FlattenLegacyParserSetups(params)
+		params = schema.NormalizeParserSetups(params)
 		families := map[string]bool{}
 		for key, rawSetup := range params {
 			if parserSetupParamsKeys[key] {

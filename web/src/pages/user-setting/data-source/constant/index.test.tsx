@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { fireEvent, render } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { FormFieldType } from '@/components/dynamic-form';
 import {
@@ -470,5 +471,65 @@ describe.each([
     expect(DataSourceFormDefaultValues[key].config).toMatchObject({
       batch_size: 32,
     });
+  });
+});
+
+describe('SharePoint data source', () => {
+  it('keeps a semicolon inside one folder name', () => {
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      render?: (props: {
+        value: string[];
+        onChange: jest.Mock;
+      }) => React.ReactElement;
+    }>;
+    const field = fields.find((item) => item.name === 'config.folder_paths');
+    const onChange = jest.fn();
+    const view = render(field!.render!({ value: [], onChange }));
+    fireEvent.click(view.getByRole('button'));
+    const input = view.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '/Documents/Design;Review' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith(['/Documents/Design;Review']);
+  });
+
+  it('exposes optional folder scoping with recursive sync enabled by default', () => {
+    const defaults = DataSourceFormDefaultValues[DataSourceKey.SHAREPOINT];
+    expect(defaults.config).toMatchObject({
+      folder_paths: [],
+      include_subfolders: true,
+    });
+
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      type?: FormFieldType;
+      required?: boolean;
+      defaultValue?: boolean;
+      shouldRender?: (values: any) => boolean;
+    }>;
+    const folderPaths = fields.find((f) => f.name === 'config.folder_paths');
+    const includeSubfolders = fields.find(
+      (f) => f.name === 'config.include_subfolders',
+    );
+
+    expect(folderPaths?.type).toBe(FormFieldType.Tag);
+    expect(folderPaths?.required).toBe(false);
+    expect(includeSubfolders?.type).toBe(FormFieldType.Switch);
+    expect(includeSubfolders?.required).toBe(false);
+    expect(includeSubfolders?.defaultValue).toBe(true);
+    expect(
+      includeSubfolders?.shouldRender?.({ config: { folder_paths: [] } }),
+    ).toBe(false);
+    expect(
+      includeSubfolders?.shouldRender?.({
+        config: { folder_paths: ['/Shared Documents/ProjectA'] },
+      }),
+    ).toBe(true);
   });
 });

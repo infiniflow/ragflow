@@ -347,6 +347,13 @@ func (s *ChatPipelineService) AsyncChat(
 	if role, _ := lastMsg["role"].(string); role != "user" {
 		return nil, fmt.Errorf("the last content of this conversation is not from user")
 	}
+	if chat.ID != "" {
+		var err error
+		ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID})
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := validateChatDatasetAccess(ctx, chat.KBIDs); err != nil {
 		return nil, err
 	}
@@ -436,7 +443,7 @@ func (s *ChatPipelineService) AsyncChat(
 	userID := permission.UserIDFromContext(ctx)
 	if selectedEngine == engineCodex {
 		var fallback *chatModeFallback
-		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs, ontology != nil)
 		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
 			report(fallback)
 		}

@@ -24,7 +24,6 @@ import (
 
 	modelModule "ragflow/internal/entity/models"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/permission"
 )
 
 // navNamingTemperature is the decoding temperature pinned for both cluster
@@ -218,23 +217,12 @@ func (c navChatInvoker) Chat(ctx context.Context, req kccommon.ChatRequest) (*kc
 	return &kccommon.ChatResponse{Content: content}, nil
 }
 
-// navChatText dispatches one non-streaming chat call. system may be empty
-// since both nav prompts are single-turn.
+// navChatText dispatches one non-streaming chat call under the shared gp-
+// group failover orchestration. system may be empty since both nav prompts
+// are single-turn.
 func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, modelRef, system, user string, temperature *float64) (string, error) {
 	if modelFactory == nil {
 		return "", fmt.Errorf("datasetnav: model factory not initialized")
-	}
-	var (
-		chatModel *modelModule.ChatModel
-		err       error
-	)
-	if strings.TrimSpace(modelRef) == "" {
-		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantID))
-	} else {
-		chatModel, err = modelFactory.NewChatModel(permission.WithTenantID(ctx, tenantID), modelRef)
-	}
-	if err != nil {
-		return "", err
 	}
 	config := &modelModule.ChatConfig{}
 	if temperature != nil {
@@ -244,12 +232,19 @@ func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, mode
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	}
-	resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil)
-	if err != nil {
-		return "", err
-	}
-	if resp == nil || resp.Answer == nil {
-		return "", nil
-	}
-	return strings.TrimSpace(*resp.Answer), nil
+	ref := &ChatModelRef{TenantID: tenantID, Ref: modelRef, Factory: modelFactory}
+	var content string
+	err := ref.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil)
+		if err != nil {
+			return err
+		}
+		if resp == nil || resp.Answer == nil {
+			content = ""
+			return nil
+		}
+		content = strings.TrimSpace(*resp.Answer)
+		return nil
+	})
+	return content, err
 }

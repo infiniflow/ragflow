@@ -195,6 +195,8 @@ type SyncLogs struct {
 	// never consume another class's budget. ErrorCount keeps the total
 	// failure count for diagnostics.
 	RetryCount int64 `gorm:"column:retry_count;default:0" json:"retry_count"`
+	// PollScope identifies the selection covered by the polling boundary.
+	PollScope string `gorm:"column:poll_scope;size:64" json:"-"`
 	// FetchRetrySet is the JSON list of documents the run failed to fetch. It
 	// rides on the next scheduled task so the advance of the completion
 	// watermark and the retry obligation commit in one transaction, and it is
