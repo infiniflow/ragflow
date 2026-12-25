@@ -214,6 +214,8 @@ func TestUpdateDatasetDocumentMonkeyOCRPDFPatch(t *testing.T) {
 	const old = "read@a@MonkeyOCR"
 	const next = "read@b@MonkeyOCR"
 	const nextV2 = "read@b@MonkeyOCRv2"
+	const oldID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const nextID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	for _, tc := range []struct {
 		name, method, layout string
 		patch                map[string]any
@@ -222,16 +224,22 @@ func TestUpdateDatasetDocumentMonkeyOCRPDFPatch(t *testing.T) {
 	}{
 		{"replace v1", "monkeyocr", old, map[string]any{"parse_method": next}, "monkeyocr", next},
 		{"replace v2", "monkeyocrv2", "read@a@MonkeyOCRv2", map[string]any{"parse_method": nextV2}, "monkeyocrv2", nextV2},
+		{"replace UUID", "monkeyocr", oldID, map[string]any{"parse_method": nextID}, nextID, ""},
+		{"replace UUID v2", "monkeyocrv2", oldID, map[string]any{"parse_method": " " + nextID + " "}, nextID, ""},
+		{"explicit UUID layout", "monkeyocr", oldID, map[string]any{"parse_method": nextID, "layout_recognizer": oldID}, nextID, oldID},
 		{"default instance", "monkeyocr", old, map[string]any{"parse_method": "read@MonkeyOCR"}, "monkeyocr", "read@MonkeyOCR"},
 		{"two fields", "monkeyocr", old, map[string]any{"parse_method": "monkeyocrv2", "layout_recognizer": nextV2}, "monkeyocrv2", nextV2},
 		{"explicit layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": "model-c"}, next, "model-c"},
 		{"layout only", "monkeyocr", old, map[string]any{"layout_recognizer": next}, "monkeyocr", next},
 		{"clear only", "monkeyocr", old, map[string]any{"layout_recognizer": ""}, "monkeyocr", ""},
+		{"clear inherited composite", next, oldID, map[string]any{"layout_recognizer": ""}, "monkeyocr", ""},
+		{"null inherited composite v2", nextV2, oldID, map[string]any{"layout_recognizer": nil}, "monkeyocrv2", nil},
 		{"clear", "monkeyocr", old, map[string]any{"parse_method": "monkeyocr", "layout_recognizer": ""}, "monkeyocr", ""},
 		{"empty layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": ""}, next, ""},
 		{"null layout", "monkeyocr", old, map[string]any{"parse_method": next, "layout_recognizer": nil}, next, nil},
 		{"unrelated change", "monkeyocr", old, map[string]any{"lang": "English"}, "monkeyocr", old},
 		{"keep DeepDoc", "DeepDoc", old, map[string]any{"lang": "English"}, "DeepDoc", old},
+		{"keep MinerU", "mineru", oldID, map[string]any{"lang": "English"}, "mineru", oldID},
 	} {
 		for _, shape := range []string{"flat", "setups"} {
 			t.Run(shape+"/"+tc.name, func(t *testing.T) {
@@ -239,20 +247,25 @@ func TestUpdateDatasetDocumentMonkeyOCRPDFPatch(t *testing.T) {
 				pushServiceDB(t, db)
 				insertTestKB(t, "kb-1", "tenant-1", 1, 0, 0)
 				insertNamedTestDoc(t, "doc-1", "kb-1", "report.pdf", 0, 0)
-				cfg := entity.JSONMap{node: map[string]any{"pdf": map[string]any{
-					"parse_method": tc.method, "layout_recognizer": tc.layout, "remove_toc": true,
-				}}}
-				if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").
-					Updates(map[string]any{"parser_id": "general", "parser_config": cfg}).Error; err != nil {
-					t.Fatal(err)
+				ctx := documentTestContext(t.Context())
+				svc := testDocumentService(t)
+				initial := &UpdateDatasetDocumentRequest{
+					ParseType: new(1), ParserID: new("general"),
+					ParserConfig: map[string]any{node: map[string]any{"pdf": map[string]any{
+						"parse_method": tc.method, "layout_recognizer": tc.layout, "remove_toc": true, "lang": "Chinese",
+					}}},
+				}
+				_, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", initial,
+					map[string]bool{"parse_type": true, "parser_id": true, "parser_config": true})
+				if err != nil || code != common.CodeSuccess {
+					t.Fatalf("initial save: code=%d err=%v", code, err)
 				}
 				params := map[string]any{"pdf": tc.patch}
 				if shape == "setups" {
 					params = map[string]any{"setups": params}
 				}
 				req := &UpdateDatasetDocumentRequest{ParserConfig: map[string]any{node: params}}
-				resp, code, err := testDocumentService(t).UpdateDatasetDocument(documentTestContext(t.Context()),
-					"kb-1", "doc-1", req, map[string]bool{"parser_config": true})
+				resp, code, err := svc.UpdateDatasetDocument(ctx, "kb-1", "doc-1", req, map[string]bool{"parser_config": true})
 				if err != nil || code != common.CodeSuccess {
 					t.Fatalf("update: code=%d err=%v", code, err)
 				}
@@ -260,11 +273,15 @@ func TestUpdateDatasetDocumentMonkeyOCRPDFPatch(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				wantLang, ok := tc.patch["lang"]
+				if !ok {
+					wantLang = "Chinese"
+				}
 				for _, saved := range []map[string]any{resp.ParserConfig, doc.ParserConfig} {
 					params, _ := saved[node].(map[string]any)
 					pdf, _ := params["pdf"].(map[string]any)
-					if lang, ok := tc.patch["lang"]; ok && pdf["lang"] != lang {
-						t.Fatalf("language patch was lost: %v", pdf)
+					if pdf["lang"] != wantLang {
+						t.Fatalf("language = %v, want %v", pdf["lang"], wantLang)
 					}
 					layout, present := pdf["layout_recognizer"]
 					if !present || pdf["parse_method"] != tc.wantMethod || layout != tc.wantLayout || pdf["remove_toc"] != true {

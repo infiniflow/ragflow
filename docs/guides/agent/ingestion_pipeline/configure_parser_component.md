@@ -44,6 +44,8 @@ Some selections expose additional controls:
 
 For **MonkeyOCR** and **MonkeyOCRv2**, select the model under the instance you want to use. In a PDF setup, `parse_method` identifies the engine (`monkeyocr` or `monkeyocrv2`) and `layout_recognizer` holds the selected tenant model ID. If that model is unavailable or inaccessible, parsing fails. Leave the instance unset to use the engine's default configuration.
 
+Before deleting previous results and rerunning a parse, verify the selected instance's server URL. RAGFlow clears the previous results before the worker checks this URL. If the URL is missing, parsing fails without using the deployment-wide endpoint.
+
 Configured OCR and vision models depend on the pipeline owner's available providers and permissions. If a required model is missing or parsing fails, check its availability and connection settings. Selecting a parser does not configure its external service.
 
 ## Image
