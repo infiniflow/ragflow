@@ -297,7 +297,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -305,6 +305,7 @@ func (h *SearchBotHandler) Ask(c *gin.Context) {
 			common.RespondError(c, common.CodeDataError, err.Error())
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig := searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)
@@ -431,7 +432,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			return
 		}
 		ctx := c.Request.Context()
-		detail, err := h.searchSvc.GetDetail(ctx, req.SearchID)
+		ctx, detail, err := h.searchSvc.ResolveExecution(ctx, req.SearchID)
 		if err != nil {
 			if respondPermissionErrorIf(c, err, true) {
 				return
@@ -439,6 +440,7 @@ func (h *SearchBotHandler) MindMap(c *gin.Context) {
 			jsonInternalError(c, err)
 			return
 		}
+		c.Request = c.Request.WithContext(ctx)
 		searchConfig = searchConfigFromDetail(detail)
 		if tenantID, ok := detail["tenant_id"].(string); ok && strings.TrimSpace(tenantID) != "" {
 			modelTenantID = strings.TrimSpace(tenantID)

@@ -115,15 +115,15 @@ func TestMigratedIngestionConfigReachesRuntime(t *testing.T) {
 		}
 	})
 
-	t.Run("TCADP matches the existing runtime", func(t *testing.T) {
+	t.Run("TCADP remains a PDF-only runtime choice", func(t *testing.T) {
 		effective := effectiveComponentParams(t, "general", migratedConfig(t, db, "kb-tcadp"))
 		node := effective["Parser:HipSignsRhyme"]
 		pdf := node["pdf"].(map[string]any)["parse_method"].(string)
 		if pdf != "tcadp parser" || !parser.IsPDFParseMethod(pdf) {
 			t.Fatalf("migrated PDF engine would be dispatched as a VLM: %q", pdf)
 		}
-		if got := node["spreadsheet"].(map[string]any)["parse_method"]; got != "tcadp" {
-			t.Fatalf("spreadsheet engine=%v; want tcadp", got)
+		if spreadsheet := node["spreadsheet"].(map[string]any); len(spreadsheet) != 0 {
+			t.Fatalf("spreadsheet setup=%v; want no parser selector", spreadsheet)
 		}
 	})
 
@@ -395,7 +395,7 @@ func TestIngestionMigrationMatchesBuiltinTemplates(t *testing.T) {
 				{
 					name:     "engine",
 					config:   `{"layout_recognize":"TCADP Parser"}`,
-					families: map[string]bool{"pdf": true, "spreadsheet": true},
+					families: map[string]bool{"pdf": true},
 				},
 				{
 					name:     "columns",
@@ -660,7 +660,7 @@ var overriddenFamilyKeys = map[string]bool{
 // the value the migration writes differ from the template's").
 var inertFamilyKeys = map[string]string{
 	"pages":        "the only template that bakes it lists every page ([[1,100000]]), which is what an absent pages means",
-	"parse_method": "a written pdf family always restates it; for the spreadsheet family defaultSetups() re-derives the same deepdoc engine",
+	"parse_method": "a written PDF family always restates it",
 	"column_mode":  "the table template bakes auto, which is what an absent column_mode means to indexdoc's resolveTableColumnConfig",
 	"column_roles": "the table template bakes the empty role map, which is what an absent column_roles means",
 	"column_names": "the table template bakes the empty name list, which is what an absent column_names means",

@@ -18,7 +18,11 @@ package utility
 
 import "regexp"
 
-var markdownImageMarkup = regexp.MustCompile(`(?is)!\[[^\]]*\]\(([^()]|\([^()]*\))*\)|<div[^>]*>\s*<img[^>]*>\s*</div>|<img[^>]*>`)
+// Only a quote after '=' opens a quoted value. Its '>' is part of the value.
+const imageTagEnd = `(?:[\s/](?:=\s*(?:"[^"]*"|'[^']*')|[^>])*)?>`
+const htmlImage = `<img` + imageTagEnd
+
+var markdownImageMarkup = regexp.MustCompile(`(?is)!\[[^\]]*\]\(([^()]|\([^()]*\))*\)|<div` + imageTagEnd + `\s*` + htmlImage + `\s*</div>|` + htmlImage)
 
 // StripMarkdownImages removes inline Markdown images and HTML image markup.
 // Inline destinations may contain one level of balanced parentheses.

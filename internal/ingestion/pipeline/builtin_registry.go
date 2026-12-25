@@ -119,8 +119,10 @@ type Registry struct {
 	// dataset rows runnable after the hardcoded parser list is removed;
 	// they are hidden from List/Refs so the front end only sees canonical
 	// templates.
-	aliases map[string]string
-	list    []*BuiltinPipelineMeta
+	aliases  map[string]string
+	list     []*BuiltinPipelineMeta
+	schemaMu sync.RWMutex
+	schemas  map[string][]ComponentParamsSchema
 }
 
 var (
@@ -304,6 +306,45 @@ func (r *Registry) DatasetTemplate(ref string) (*BuiltinPipeline, bool) {
 		return nil, false
 	}
 	return tpl, true
+}
+
+// DatasetComponentSchemas returns the cached ComponentParamsSchema list for a
+// dataset parsing template (aliases included). Memory pipelines resolve to
+// false. Callers must deep-copy any ParamsDefaults map before mutating it.
+func (r *Registry) DatasetComponentSchemas(ref string) ([]ComponentParamsSchema, bool) {
+	if r == nil {
+		return nil, false
+	}
+	canonical := r.canonicalRef(strings.TrimSpace(ref))
+	tpl, ok := r.templates[canonical]
+	if !ok || tpl == nil || !tpl.IsParserPipeline() {
+		return nil, false
+	}
+	r.schemaMu.RLock()
+	cached, found := r.schemas[canonical]
+	r.schemaMu.RUnlock()
+	if found {
+		return cached, true
+	}
+	dslBytes, err := json.Marshal(tpl.DSL)
+	if err != nil {
+		return nil, false
+	}
+	schemas, err := ExtractAllComponentParams(dslBytes)
+	if err != nil {
+		return nil, false
+	}
+	r.schemaMu.Lock()
+	if r.schemas == nil {
+		r.schemas = make(map[string][]ComponentParamsSchema, len(r.templates))
+	}
+	if existing, exists := r.schemas[canonical]; exists {
+		r.schemaMu.Unlock()
+		return existing, true
+	}
+	r.schemas[canonical] = schemas
+	r.schemaMu.Unlock()
+	return schemas, true
 }
 
 func parseTemplate(filename string, raw []byte) (*BuiltinPipeline, error) {

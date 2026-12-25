@@ -137,3 +137,17 @@ func TestMaterializeParentImagesAfterChildReordering(t *testing.T) {
 		t.Fatal("a hidden parent must not be counted as a numbered source")
 	}
 }
+
+func TestMaterializeParentContent(t *testing.T) {
+	chunks := []map[string]any{
+		{"doc_id": "d", "mom": "source"},
+		{"doc_id": "d", "mom": "source", schema.ParentContentKey: "revised"},
+	}
+	parents := MaterializeParentChunks("kb", chunks)
+	if len(parents) != 1 || parents[0]["content_with_weight"] != "revised" || parents[0]["id"] != common.ParentChunkID("kb", "d", "source", "") {
+		t.Fatal(parents)
+	}
+	if _, ok := chunks[1][schema.ParentContentKey]; ok {
+		t.Fatal("parent content leaked into child")
+	}
+}

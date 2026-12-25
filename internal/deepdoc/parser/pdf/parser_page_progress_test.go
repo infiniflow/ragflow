@@ -17,6 +17,8 @@
 package pdf
 
 import (
+	"context"
+	"errors"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -40,7 +42,7 @@ func TestParseRaw_OnPageDone_ReportsEveryPage(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -71,7 +73,7 @@ func TestParseRaw_OnPageDone_TotalIsSubmittedPages(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 
@@ -91,12 +93,36 @@ func TestParseRaw_OnPageDone_NilIsNoop(t *testing.T) {
 	eng := makePageTaggedEngine(4)
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
+	result, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 	if len(result.PageHeight) != 4 {
 		t.Errorf("expected 4 parsed pages, got %d", len(result.PageHeight))
+	}
+}
+
+// TestParseRaw_OnPageDone_SkipsCanceledPage verifies a page interrupted by
+// cancellation is not reported as completed, so metering does not charge it.
+func TestParseRaw_OnPageDone_SkipsCanceledPage(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	eng := makePageTaggedEngine(1)
+	eng.RenderPageImageFunc = func(_ int, _ float64) (image.Image, error) {
+		cancel()
+		return image.NewRGBA(image.Rect(0, 0, eng.RenderW, eng.RenderH)), nil
+	}
+	var calls atomic.Int32
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(_, _ int) { calls.Add(1) }
+	p := NewParser(cfg)
+
+	_, err := p.ParseRawViaPageClient(ctx, eng, &MockDocAnalyzer{Healthy: true})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ParseRawViaPageClient err = %v, want context.Canceled", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("OnPageDone calls = %d, want 0 for a canceled page", calls.Load())
 	}
 }
 
@@ -136,7 +162,7 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 	p := NewParser(cfg)
 
-	if _, err := p.ParseRaw(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
+	if _, err := p.ParseRawViaPageClient(t.Context(), eng, &MockDocAnalyzer{Healthy: true}); err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
 	if late.Load() {
