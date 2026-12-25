@@ -166,6 +166,37 @@ def test_agent_stream_surfaces_pause_without_tips():
     assert messages[0].waiting_for_user == {"cpn_id": "form"}
 
 
+def test_agent_non_stream_surfaces_waiting_for_user():
+    rag = MockRAG()
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "code": 0,
+        "data": {
+            "event": "waiting_for_user",
+            "message_id": "m1",
+            "data": {
+                "content": "One step left.",
+                "cpn_id": "form",
+                "tips": "Pick a city",
+                "inputs": {"city": {"type": "line"}},
+            },
+        },
+    }
+    rag.post = MagicMock(return_value=mock_response)
+    session = Session(rag, {"id": "s", "agent_id": "a"})
+    messages = list(session.ask("Start", stream=False))
+
+    assert len(messages) == 1
+    assert messages[0].id == "m1"
+    assert messages[0].content == "One step left."
+    assert messages[0].waiting_for_user == {
+        "content": "One step left.",
+        "cpn_id": "form",
+        "tips": "Pick a city",
+        "inputs": {"city": {"type": "line"}},
+    }
+
+
 def test_chat_stream_still_filters_agent_input_requests():
     rag = MockRAG()
     rag.post = MagicMock()

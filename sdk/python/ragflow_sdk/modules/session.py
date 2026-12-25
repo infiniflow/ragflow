@@ -170,9 +170,12 @@ class Session(Base):
         answer = ""
         event = None
         message_id = None
+        waiting_payload = None
         if self.__session_type == "agent":
             event = json_data.get("event")
             message_id = json_data.get("message_id")
+            if event == "waiting_for_user" and isinstance(json_data.get("data"), dict):
+                waiting_payload = json_data["data"]
             if isinstance(json_data.get("data"), dict):
                 json_data = json_data["data"]
             answer = json_data.get("content", "")
@@ -192,6 +195,10 @@ class Session(Base):
                 reference_count = len(chunks) if isinstance(chunks, list) else 0
                 logger.debug("Session.ask parsed agent references session_id=%s event=%s reference_count=%s", self.id, event, reference_count)
         message = Message(self.rag, temp_dict)
+        if event == "waiting_for_user" and isinstance(waiting_payload, dict):
+            # Surface the pause form like the streaming path does, so
+            # non-streaming callers do not lose cpn_id/tips/inputs.
+            message.waiting_for_user = waiting_payload
         return message
 
     def _ask_chat(self, question: str, stream: bool, **kwargs):
