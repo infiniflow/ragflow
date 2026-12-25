@@ -143,7 +143,7 @@ func TestDatasetOwnerLabelsMatchListAndFilter(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	for _, team := range []entity.Tenant{
-		{ID: "ops", Name: sptr("Operations")},
+		{ID: "ops", Name: sptr("\u3000Operations\t")},
 		{ID: "eng", Name: sptr("Engineering")},
 		{ID: "legacy", Name: sptr("Unjoined workspace")},
 	} {
@@ -166,10 +166,10 @@ func TestDatasetOwnerLabelsMatchListAndFilter(t *testing.T) {
 		}
 		grantDatasetTestResource(t, row.team, "kb", row.id, "viewer", "read")
 	}
-	if err := db.Model(&entity.User{}).Where("id = ?", "ops").Update("nickname", "   ").Error; err != nil {
+	if err := db.Model(&entity.User{}).Where("id = ?", "ops").Update("nickname", " \t\u3000\n").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&entity.User{ID: "bob", Nickname: "Bob", Email: "bob@example.test"}).Error; err != nil {
+	if err := db.Create(&entity.User{ID: "bob", Nickname: "\u00a0Bob\t", Email: "bob@example.test"}).Error; err != nil {
 		t.Fatal(err)
 	}
 

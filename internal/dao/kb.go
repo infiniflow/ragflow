@@ -17,6 +17,7 @@
 package dao
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -261,11 +262,13 @@ func (dao *KnowledgebaseDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB,
 	return dao.ListByQuery(ctx, query, ownerIDs, pageNumber, itemsPerPage, terms, keywords, parserID, name)
 }
 
-// Owner options group by user_id across workspaces. Only fall back to the
-// owner's team name if the caller has joined it. The dataset's own tenant
-// may be different for each of the owner's datasets.
-const datasetOwnerLabel = `COALESCE(NULLIF(TRIM(owner.nickname), ''), NULLIF(TRIM(owner_team.name), ''), knowledgebase.user_id)`
+// SQL TRIM can leave tabs and Unicode spaces in an otherwise blank label.
+func datasetOwnerLabel(nickname, teamName, ownerID string) string {
+	return cmp.Or(strings.TrimSpace(nickname), strings.TrimSpace(teamName), ownerID)
+}
 
+// An owner can have datasets in multiple workspaces. Only use the owner's
+// own team for the fallback, and only if the caller has joined it.
 func joinDatasetOwner(ctx context.Context, query *gorm.DB) *gorm.DB {
 	return query.Joins("LEFT JOIN user AS owner ON knowledgebase.user_id = owner.id").
 		Joins(`LEFT JOIN tenant AS owner_team ON owner_team.id = knowledgebase.user_id
@@ -281,7 +284,6 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 	if query == nil {
 		return nil, 0, errors.New("dataset list query is nil")
 	}
-	var kbs []*entity.KnowledgebaseListItem
 	var total int64
 
 	query = query.WithContext(ctx).Where("knowledgebase.status = ?", string(entity.StatusValid))
@@ -322,18 +324,24 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 		knowledgebase.vector_similarity_weight, knowledgebase.parser_id, knowledgebase.parser_config,
 		knowledgebase.pagerank, knowledgebase.embd_id,
 		knowledgebase.tenant_embd_id, knowledgebase.pipeline_id, knowledgebase.pipeline_version_id,
-		` + datasetOwnerLabel + ` AS nickname, tenant.avatar as tenant_avatar, knowledgebase.update_time`).
+		owner.nickname, owner_team.name AS owner_team_name, tenant.avatar as tenant_avatar, knowledgebase.update_time`).
 		Joins("LEFT JOIN user AS tenant ON knowledgebase.tenant_id = tenant.id")
 
 	if pageNumber > 0 && itemsPerPage > 0 {
-		offset := (pageNumber - 1) * itemsPerPage
-		if err := query.Offset(offset).Limit(itemsPerPage).Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
-	} else {
-		if err := query.Scan(&kbs).Error; err != nil {
-			return nil, 0, err
-		}
+		query = query.Offset((pageNumber - 1) * itemsPerPage).Limit(itemsPerPage)
+	}
+	var rows []struct {
+		entity.KnowledgebaseListItem
+		OwnerTeamName string
+	}
+	if err := query.Scan(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	kbs := make([]*entity.KnowledgebaseListItem, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		row.Nickname = datasetOwnerLabel(row.Nickname, row.OwnerTeamName, row.UserID)
+		kbs[i] = &row.KnowledgebaseListItem
 	}
 
 	return kbs, total, nil
@@ -341,15 +349,25 @@ func (dao *KnowledgebaseDAO) ListByQuery(ctx context.Context, query *gorm.DB, ow
 
 // GetOwnerFilterByQuery groups the datasets matched by query by resource owner.
 func (dao *KnowledgebaseDAO) GetOwnerFilterByQuery(ctx context.Context, query *gorm.DB) ([]*entity.DatasetOwnerFilter, error) {
-	owners := make([]*entity.DatasetOwnerFilter, 0)
-
+	var rows []struct {
+		entity.DatasetOwnerFilter
+		OwnerTeamName string
+	}
 	err := joinDatasetOwner(ctx, query.WithContext(ctx).Model(&entity.Knowledgebase{})).
-		Select("knowledgebase.user_id as id, "+datasetOwnerLabel+" as label, COUNT(knowledgebase.id) as count").
+		Select("knowledgebase.user_id AS id, owner.nickname AS label, owner_team.name AS owner_team_name, COUNT(knowledgebase.id) AS count").
 		Where("knowledgebase.status = ?", string(entity.StatusValid)).
 		Group("knowledgebase.user_id, owner.nickname, owner_team.name").
-		Scan(&owners).Error
-
-	return owners, err
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	owners := make([]*entity.DatasetOwnerFilter, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		row.Label = datasetOwnerLabel(row.Label, row.OwnerTeamName, row.ID)
+		owners[i] = &row.DatasetOwnerFilter
+	}
+	return owners, nil
 }
 
 // GetDetail retrieves detailed knowledge base information with joined pipeline data
