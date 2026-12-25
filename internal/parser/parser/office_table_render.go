@@ -303,13 +303,25 @@ func sheetRowIndex(records [][]string, headerRow int, dataRows []int) (map[int][
 }
 
 // buildCanonicalTableData normalizes the sheet segment and keeps its cell text
-// if the expanded grid exceeds the tableutil memory budget.
-func buildCanonicalTableData(rows [][]tableutil.CellInput, headerFlags []bool, sheet string) *entity.TableData {
+// if the expanded grid exceeds the tableutil memory budget. The fallback skips
+// the header-width padding so a rejected grid cannot regrow past the budget.
+func buildCanonicalTableData(rows [][]tableutil.CellInput, headerFlags []bool, sheet string, width int) *entity.TableData {
 	td, err := tableutil.BuildTableData(rows, headerFlags, sheet)
 	if err != nil {
 		return tableutil.BuildUnexpandedTableData(rows, headerFlags, sheet)
 	}
+	padCanonicalTableGrid(td.Grid, width)
 	return td
+}
+
+// padCanonicalTableGrid pads short rows to the column-header width so cells
+// stay column-aligned. Only appending is done, so existing indices are kept.
+func padCanonicalTableGrid(grid [][]entity.TableCell, width int) {
+	for r := range grid {
+		for len(grid[r]) < width {
+			grid[r] = append(grid[r], entity.TableCell{})
+		}
+	}
 }
 
 // buildCanonicalTable assembles one segment's TableData from the segment's
@@ -371,19 +383,7 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 		headerFlags = append(headerFlags, src.num <= headerRow)
 	}
 
-	td := buildCanonicalTableData(logical, headerFlags, sheet)
-	if td == nil || len(td.Grid) == 0 {
-		return td
-	}
-	// Pad rows to the column-header width so short rows stay column-aligned.
-	// Only appending is done here, so every existing cell keeps its index.
-	width := len(header)
-	for r := 0; r < len(td.Grid); r++ {
-		for len(td.Grid[r]) < width {
-			td.Grid[r] = append(td.Grid[r], entity.TableCell{})
-		}
-	}
-	return td
+	return buildCanonicalTableData(logical, headerFlags, sheet, len(header))
 }
 
 // clampMergeRanges keeps only the consecutive rows of each merge that are
