@@ -600,6 +600,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 	}
 
+	configPatch := req.ParserConfig
 	parserUpdates := map[string]interface{}{}
 	if sel != nil || hasConfig {
 		dslJSON, err := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effectiveVersionID)
@@ -608,7 +609,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 		rawConfig := req.ParserConfig
 		if !selectionChanged {
-			rawConfig = common.DeepMergeMaps(doc.ParserConfig, req.ParserConfig)
+			configPatch = normalizeMonkeyOCRPDFPatch(doc.ParserConfig, configPatch)
+			rawConfig = common.DeepMergeMaps(doc.ParserConfig, configPatch)
 		}
 		cleaned, err := pipelinepkg.BuildParserConfig(dslJSON, rawConfig)
 		if err != nil {
@@ -786,7 +788,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	// the rebuild's business, not the user's: the template fills it in.
 	parserSettingsChanged := len(parserUpdates) > 0 &&
 		(selectionChanged || versionChanged ||
-			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, req.ParserConfig)))
+			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, configPatch)))
 	if len(parserUpdates) > 0 {
 		// The settings and the version that records them commit together: what the
 		// document parses under next and the history entry saying when it changed
@@ -1563,6 +1565,42 @@ func documentNameOf(doc *entity.Document) string {
 		return ""
 	}
 	return *doc.Name
+}
+
+// A MonkeyOCR composite in parse_method selects both the engine and the
+// instance. Expand it before merging so an omitted layout cannot inherit
+// the previous deployment. An explicit layout, including a clear, wins.
+func normalizeMonkeyOCRPDFPatch(stored entity.JSONMap, patch map[string]any) map[string]any {
+	normalized := maps.Clone(patch)
+	// Lift setups.pdf before the saved top-level pdf can shadow the patch.
+	for id, raw := range pipelinepkg.NormalizeParserConfigSetups(patch) {
+		if !common.IsParserComponentID(id) {
+			continue
+		}
+		params, _ := raw.(map[string]any)
+		pdf, _ := params["pdf"].(map[string]any)
+		_, explicitLayout := pdf["layout_recognizer"]
+		method, _ := pdf["parse_method"].(string)
+		if _, supplied := pdf["parse_method"]; !supplied && explicitLayout {
+			// A layout-only patch targets the engine already on the document.
+			prev, _ := stored[id].(map[string]any)
+			prevPDF, _ := prev["pdf"].(map[string]any)
+			method, _ = prevPDF["parse_method"].(string)
+		}
+		ref := strings.TrimSpace(method)
+		at := strings.LastIndexByte(ref, '@')
+		engine := strings.ToLower(ref[at+1:])
+		if engine != "monkeyocr" && engine != "monkeyocrv2" {
+			continue
+		}
+		if !explicitLayout && at >= 0 {
+			params, pdf = maps.Clone(params), maps.Clone(pdf)
+			pdf["parse_method"], pdf["layout_recognizer"] = engine, ref
+			params["pdf"] = pdf
+		}
+		normalized[id] = params
+	}
+	return normalized
 }
 
 // parserConfigSubmittedChanged reports whether the configuration a save carries
