@@ -19,6 +19,10 @@ package models
 import (
 	"regexp"
 	"strings"
+
+	"ragflow/internal/common"
+
+	"go.uber.org/zap"
 )
 
 // The document_markdown mode returns HTML tables and LaTeX directly.
@@ -27,17 +31,19 @@ const ovisOCR3Prompt = `Transcribe this page faithfully in natural reading order
 
 func newOvisOCR3Model(urls map[string]string, suffix URLSuffix) *pageOCRModel {
 	return &pageOCRModel{
-		VllmModel: NewVllmModel(urls, suffix),
-		provider:  "OvisOCR3",
-		prompt:    ovisOCR3Prompt,
-		settings:  map[string]any{"temperature": 0, "max_tokens": 16384},
-		markdown:  ovisOCR3Markdown,
+		VllmModel:      NewVllmModel(urls, suffix),
+		provider:       "OvisOCR3",
+		prompt:         ovisOCR3Prompt,
+		settings:       map[string]any{"temperature": 0, "max_tokens": 16384},
+		markdown:       ovisOCR3Markdown,
+		sameOriginOnly: true,
 	}
 }
 
 // The model names regions of the input image, not files a reader can open.
 var ovisOCR3Region = regexp.MustCompile(`<img\s+src="images/bbox_\d+_\d+_\d+_\d+\.jpg"\s*/?>`)
-var ovisOCR3TableEnd = regexp.MustCompile(`(?i)</table\s*>`)
+var ovisOCR3Table = regexp.MustCompile(`(?is)<table(?:\s[^>]*)?>.*?</table\s*>`)
+var ovisOCR3ClosingTag = regexp.MustCompile(`(?i)^\s*</table\s*>$`)
 
 func ovisOCR3Markdown(text string) string {
 	text = strings.TrimSpace(ovisOCR3Region.ReplaceAllString(text, ""))
@@ -57,12 +63,22 @@ func ovisOCR3Markdown(text string) string {
 		}
 		length := n - start
 		if length >= 100 && length/period >= 5 {
-			// Identical tables can be intentional. Only collapse text tails
-			// that do not cross a table boundary.
-			if ovisOCR3TableEnd.MatchString(string(chars[start:])) {
+			// The period can start inside a tag. Two adjacent periods cover
+			// a complete repeated table even when the boundary is offset.
+			if ovisOCR3Table.MatchString(string(chars[n-2*period:])) {
 				return text
 			}
-			return string(chars[:start+period+length%period])
+			removed := length/period - 1
+			// TrimSpace can leave a full closing tag as the partial period
+			// when only its trailing separator is missing.
+			split := start + length%period
+			if ovisOCR3ClosingTag.MatchString(string(chars[start:split])) &&
+				strings.TrimSpace(string(chars[split:start+period])) == "" {
+				removed++
+			}
+			common.Info("OvisOCR3 collapsed a repeated tail",
+				zap.Int("period_runes", period), zap.Int("removed_repeats", removed))
+			return string(chars[:n-removed*period])
 		}
 	}
 	return text

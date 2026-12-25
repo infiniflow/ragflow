@@ -26,6 +26,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"maps"
+	"net/http"
 	"strings"
 	"time"
 
@@ -40,10 +41,11 @@ const pageOCRMaxEdge = 2048
 // supply their own inference settings and Markdown conversion.
 type pageOCRModel struct {
 	*VllmModel
-	provider string
-	prompt   string
-	settings map[string]any
-	markdown func(string) string
+	provider       string
+	prompt         string
+	settings       map[string]any
+	markdown       func(string) string
+	sameOriginOnly bool
 }
 
 func (m *pageOCRModel) Name() string { return strings.ToLower(m.provider) }
@@ -148,6 +150,17 @@ func (m *pageOCRModel) recognizePage(ctx context.Context, endpoint, model, image
 	// echo document content in an HTTP error.
 	base := m.baseModel
 	base.hideAPIErrorBody = true
+	if m.sameOriginOnly {
+		// A 307 or 308 can replay the page even on a keyless endpoint.
+		client := *base.httpClient
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) == 0 || len(via) >= 10 || !sameURLOrigin(req.URL, via[0].URL) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
+		base.httpClient = &client
+	}
 	body, err := base.doRequest(common.WithoutProviderLogging(ctx), endpoint, config, payload, 5*time.Minute)
 	if err != nil {
 		return "", err

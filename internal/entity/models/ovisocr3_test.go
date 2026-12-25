@@ -22,9 +22,11 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,6 +72,112 @@ func TestOvisOCR3Markdown(t *testing.T) {
 	if got := ovisOCR3Markdown(tables + strings.Repeat("数量", 52)); got != tables+"数量" {
 		t.Error("expected only the repeated text after the tables to collapse")
 	}
+	// The scan can start inside a tag if the preceding text shares the
+	// suffix of a table, or in the whitespace between complete tables.
+	for _, page := range []string{
+		prefix + "ble>" + strings.Repeat(table, 6),
+		prefix + "\n" + strings.Repeat("  <TABLE class=\"a\"><tr><td>2</td></tr></TABLE >\n", 6),
+	} {
+		if got := ovisOCR3Markdown(page); got != strings.TrimSpace(page) {
+			t.Error("lost complete tables when the detected period was offset")
+		}
+	}
+	for _, sep := range []string{"", "\n", " \n\t"} {
+		for _, lead := range []string{"", sep} {
+			page := prefix + lead + strings.Repeat("</table>"+sep, 20)
+			if got := ovisOCR3Markdown(page); got != prefix+lead+"</table>" {
+				t.Errorf("retained %d closing tags with leading %q and separator %q", strings.Count(got, "</table>"), lead, sep)
+			}
+		}
+	}
+}
+
+func TestOvisOCR3TailDiagnostics(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	prefix := strings.Repeat("甲乙丙丁", 2000) + "\n"
+	if got := ovisOCR3Markdown(prefix + strings.Repeat(".", 100)); got != prefix+"." {
+		t.Fatal("expected dot leader to match the existing collapse threshold")
+	}
+	entries := logs.All()
+	if len(entries) != 1 || entries[0].Message != "OvisOCR3 collapsed a repeated tail" {
+		t.Fatal("expected one content-free collapse diagnostic")
+	}
+	fields := entries[0].ContextMap()
+	if len(fields) != 2 || fields["period_runes"] != int64(1) || fields["removed_repeats"] != int64(99) {
+		t.Error("expected only the period and number of removed repeats")
+	}
+}
+
+func ovisOCR3TestPNG(t *testing.T) []byte {
+	t.Helper()
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	return input.Bytes()
+}
+
+func TestOvisOCR3PageRedirects(t *testing.T) {
+	const answer = `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`
+	var forwarded atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(body, []byte("data:image/png;base64,")) {
+			t.Error("unexpected cross-origin request without a page")
+		}
+		forwarded.Add(1)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer other.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/same":
+			http.Redirect(w, r, "/ocr", http.StatusTemporaryRedirect)
+		case "/ocr":
+			body, _ := io.ReadAll(r.Body)
+			if r.Method != http.MethodPost || !bytes.Contains(body, []byte("data:image/png;base64,")) {
+				t.Error("same-origin request lost the image")
+			}
+			_, _ = io.WriteString(w, answer)
+		case "/chain":
+			http.Redirect(w, r, "/away", http.StatusPermanentRedirect)
+		case "/away":
+			http.Redirect(w, r, other.URL+"/?token=private-location", http.StatusTemporaryRedirect)
+		case "/permanent":
+			http.Redirect(w, r, other.URL+"/?token=private-location", http.StatusPermanentRedirect)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	input := ovisOCR3TestPNG(t)
+	model, key := "ATH-MaaS/OvisOCR3", "test-key"
+	for _, path := range []string{"same", "away", "permanent", "chain"} {
+		driver := newOvisOCR3Model(nil, URLSuffix{Chat: path})
+		for _, instance := range []ModelDriver{driver, driver.NewInstance(nil)} {
+			for _, credential := range []*string{nil, &key} {
+				cfg := &APIConfig{BaseURL: &server.URL, ApiKey: credential}
+				res, err := instance.OCRFile(t.Context(), &model, input, nil, cfg, nil, nil)
+				if path == "same" {
+					if err != nil || res == nil || res.Text == nil || *res.Text != "ok" {
+						t.Fatal("same-origin redirect failed")
+					}
+				} else if err == nil || res != nil {
+					t.Errorf("accepted cross-origin redirect via %s (key set: %t)", path, credential != nil)
+				} else if strings.Contains(err.Error(), "private-location") {
+					t.Error("redirect error exposed the destination query")
+				}
+			}
+		}
+	}
+	if got := forwarded.Load(); got != 0 {
+		t.Errorf("another origin received %d OCR requests", got)
+	}
 }
 
 func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
@@ -79,10 +187,7 @@ func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
 	common.Logger = zap.New(core)
 	t.Cleanup(func() { common.Logger = previous })
 
-	var input bytes.Buffer
-	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	input := ovisOCR3TestPNG(t)
 	const transcript = "synthetic-ocr-transcript"
 	const rejected = "synthetic-rejected-page"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,13 +208,13 @@ func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
 	driver.baseModel.httpClient = client
 	model := "ATH-MaaS/OvisOCR3"
 	cfg := &APIConfig{BaseURL: &server.URL}
-	result, err := driver.OCRFile(t.Context(), &model, input.Bytes(), nil, cfg, nil, nil)
+	result, err := driver.OCRFile(t.Context(), &model, input, nil, cfg, nil, nil)
 	if err != nil || result == nil || result.Text == nil || *result.Text != transcript {
 		t.Fatal("expected the synthetic transcript")
 	}
 
 	driver.baseModel.URLSuffix.Chat = "denied"
-	_, err = driver.OCRFile(t.Context(), &model, input.Bytes(), nil, cfg, nil, nil)
+	_, err = driver.OCRFile(t.Context(), &model, input, nil, cfg, nil, nil)
 	var status *APIStatusError
 	if !errors.As(err, &status) || status.Status != http.StatusForbidden {
 		t.Fatal("expected HTTP 403")
@@ -130,10 +235,7 @@ func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
 }
 
 func TestOvisOCR3RequestErrors(t *testing.T) {
-	var imageData bytes.Buffer
-	if err := png.Encode(&imageData, image.NewGray(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	imageData := ovisOCR3TestPNG(t)
 	const truncated = `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
@@ -147,7 +249,7 @@ func TestOvisOCR3RequestErrors(t *testing.T) {
 	cfg := &APIConfig{BaseURL: &server.URL}
 	model := "ATH-MaaS/OvisOCR3"
 	recognize := func(ctx context.Context, opts *OCRConfig) error {
-		result, err := driver.OCRFile(ctx, &model, imageData.Bytes(), nil, cfg, opts, nil)
+		result, err := driver.OCRFile(ctx, &model, imageData, nil, cfg, opts, nil)
 		if result != nil {
 			t.Errorf("unexpected partial result: %+v", result)
 		}
