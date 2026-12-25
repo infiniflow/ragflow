@@ -173,7 +173,7 @@ func (s *FileService) UploadFile(ctx context.Context, parentID string, files []*
 			}
 			fileRecord.Name, fileRecord.Location = name, &location
 			if err := storageImpl.Put(writeCtx, lastFolder.ID, location, data); err != nil {
-				return "", fmt.Errorf("failed to store file: %w", err)
+				return location, fmt.Errorf("failed to store file: %w", err)
 			}
 			return location, s.saveFolderEntry(db.WithContext(writeCtx), fileRecord, false, func(tx *gorm.DB) error {
 				if err := s.fileDAO.Insert(writeCtx, tx, fileRecord); err != nil {

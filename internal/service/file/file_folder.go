@@ -431,8 +431,7 @@ func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *e
 		return parentFolder, nil
 	}
 
-	var newFolder *entity.File
-	newFolder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentFolder.ID, tenantID, permission.UserIDFromContext(ctx), names[count], FileTypeFolder)
+	newFolder, _, err := s.destinationFolder(ctx, parentFolder.ID, tenantID, names[count])
 	if err != nil {
 		return nil, err
 	}
@@ -484,25 +483,27 @@ func (s *FileService) CreateFolder(ctx context.Context, name, parentID, fileType
 		fileType = FileTypeVirtual
 	}
 
-	existsInParent := func(candidate string) (bool, error) {
-		return s.fileDAO.NameExists(ctx, dao.DB, candidate, parentID, tenantID, "")
-	}
-	var uniqueName string
-	if fileType == FileTypeFolder {
-		// A folder is not a file: append the counter to the whole name.
-		uniqueName, err = common.UniqueName(name, common.NameLimit255, existsInParent)
-	} else {
-		uniqueName, err = common.UniqueFileName(name, common.NameLimit255, existsInParent)
-	}
+	var folder *entity.File
+	err = withFolderMetadata(ctx, parentID, tenantID, func(db *gorm.DB) error {
+		existsInParent := func(candidate string) (bool, error) {
+			return s.fileDAO.NameExists(ctx, db, candidate, parentID, tenantID, "")
+		}
+		unique := common.UniqueFileName
+		if fileType == FileTypeFolder {
+			unique = common.UniqueName
+		}
+		uniqueName, err := unique(name, common.NameLimit255, existsInParent)
+		if err != nil {
+			return err
+		}
+		folder, err = s.fileDAO.CreateFolder(ctx, db, parentID, tenantID, userID, uniqueName, fileType)
+		if err != nil {
+			return fmt.Errorf("failed to create folder: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	name = uniqueName
-
-	var folder *entity.File
-	folder, err = s.fileDAO.CreateFolder(ctx, dao.DB, parentID, tenantID, userID, name, fileType)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create folder: %w", err)
 	}
 
 	return s.toFileResponse(folder), nil
@@ -640,7 +641,7 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 			}
 		}
 	} else if destFolder != nil {
-		if err := s.checkMergeNames(ctx, files, false); err != nil {
+		if err := checkMergeNames(ctx, srcFileIDs, false); err != nil {
 			return err
 		}
 		for _, file := range files {
@@ -675,39 +676,53 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 	return nil
 }
 
-// Only same-named folders will be merged. Check their overlapping subtrees
-// before moving any sibling, since each file commits independently.
-func (s *FileService) checkMergeNames(ctx context.Context, entries []*entity.File, nested bool) error {
-	if len(entries) < 2 {
+// Use the same column collation as the folder lookup during a move. At the
+// top level IDs select entries. For overlapping folders, compare their children.
+func checkMergeNames(ctx context.Context, ids []string, nested bool) error {
+	if len(ids) < 2 {
 		return nil
 	}
-	groups := make(map[string][]*entity.File)
-	for _, entry := range entries {
-		name := strings.ToLower(entry.Name)
-		groups[name] = append(groups[name], entry)
+	entries := dao.DB.WithContext(ctx).Model(&entity.File{})
+	if nested {
+		entries = entries.Where("parent_id IN ? AND id <> parent_id", ids)
+	} else {
+		entries = entries.Where("id IN ?", ids)
+	}
+	entries = entries.Session(&gorm.Session{})
+	if !nested {
+		// Top-level file moves use NameExists, which folds case even on
+		// databases where two folders differing only by case stay separate.
+		var conflict int
+		if err := entries.Select("1").Group("LOWER(name)").
+			Having("COUNT(*) > 1 AND SUM(CASE WHEN type = ? THEN 0 ELSE 1 END) > 0", FileTypeFolder).
+			Limit(1).Scan(&conflict).Error; err != nil {
+			return err
+		}
+		if conflict != 0 {
+			return errors.New("duplicated file name in the same folder")
+		}
+	}
+	var groups []struct {
+		Name    string
+		Total   int64
+		Folders int64
+	}
+	if err := entries.Select("name, COUNT(*) AS total, SUM(CASE WHEN type = ? THEN 1 ELSE 0 END) AS folders", FileTypeFolder).
+		Group("name").Having("COUNT(*) > 1").Scan(&groups).Error; err != nil {
+		return err
 	}
 	for _, group := range groups {
-		if len(group) < 2 {
-			continue
-		}
-		folders := group[0].Type == FileTypeFolder
-		for _, entry := range group {
-			if (entry.Type == FileTypeFolder) != folders || (!folders && !nested) {
-				return errors.New("duplicated file name in the same folder")
-			}
-		}
-		if !folders {
+		if nested && group.Folders == 0 {
 			continue // Same-named child files keep separate storage keys.
 		}
-		var children []*entity.File
-		for _, entry := range group {
-			files, err := s.fileDAO.ListAllFilesByParentID(ctx, dao.DB, entry.ID)
-			if err != nil {
-				return err
-			}
-			children = append(children, files...)
+		if group.Folders != group.Total {
+			return errors.New("duplicated file name in the same folder")
 		}
-		if err := s.checkMergeNames(ctx, children, true); err != nil {
+		var folders []string
+		if err := entries.Where("name = ? AND type = ?", group.Name, FileTypeFolder).Pluck("id", &folders).Error; err != nil {
+			return err
+		}
+		if err := checkMergeNames(ctx, folders, true); err != nil {
 			return err
 		}
 	}
@@ -773,6 +788,10 @@ func (s *FileService) renameLinkedDocuments(ctx context.Context, db *gorm.DB, fi
 // process so slow object I/O never holds SQLite's database-wide writer lock.
 var sqliteFolderWrites sync.Map // folder ID -> chan struct{} closed on release
 
+// Cross-process writers need a database row lock during storage I/O. Leave
+// at least half of each bounded pool available to other metadata requests.
+var folderWriteSlots sync.Map // configured pool size -> chan struct{}
+
 func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*gorm.DB) error) error {
 	if dao.DB.Name() == "sqlite" {
 		done := make(chan struct{})
@@ -793,6 +812,20 @@ func withLockedFolder(ctx context.Context, folderID, tenantID string, run func(*
 			}
 		}
 	}
+	pool, err := dao.DB.DB()
+	if err != nil {
+		return err
+	}
+	if limit := pool.Stats().MaxOpenConnections; limit > 1 {
+		slots, _ := folderWriteSlots.LoadOrStore(limit, make(chan struct{}, limit/2))
+		budget := slots.(chan struct{})
+		select {
+		case budget <- struct{}{}:
+			defer func() { <-budget }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	// Wait for a connection and the row lock under the request context. Once
 	// copying starts, cancellation must not release the lock under the write.
 	return dao.DB.WithContext(ctx).Connection(func(conn *gorm.DB) error {
@@ -810,7 +843,35 @@ func checkWriteFolder(db *gorm.DB, folderID, tenantID string) error {
 		Where("id = ? AND tenant_id = ? AND type = ?", folderID, tenantID, FileTypeFolder).Take(&entity.File{}).Error
 }
 
-func (s *FileService) checkEntryName(db *gorm.DB, entry *entity.File) error {
+// Folder creation may have queued behind a long copy. On SQLite validate
+// the parent inside the same short transaction as the child insertion.
+func withFolderMetadata(ctx context.Context, folderID, tenantID string, run func(*gorm.DB) error) error {
+	return withLockedFolder(ctx, folderID, tenantID, func(db *gorm.DB) error {
+		if db.Name() != "sqlite" {
+			return run(db)
+		}
+		return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := checkWriteFolder(tx, folderID, tenantID); err != nil {
+				return err
+			}
+			return run(tx)
+		})
+	})
+}
+
+func (s *FileService) checkEntryName(db *gorm.DB, entry *entity.File, nested bool) error {
+	if nested {
+		// Only other files can share the name of a merged child.
+		var folders int64
+		if err := db.Model(&entity.File{}).Where("name = ? AND parent_id = ? AND tenant_id = ? AND type = ?",
+			entry.Name, entry.ParentID, entry.TenantID, FileTypeFolder).Count(&folders).Error; err != nil {
+			return err
+		}
+		if folders > 0 {
+			return errors.New("duplicated file name in the same folder")
+		}
+		return nil
+	}
 	taken, err := s.fileDAO.NameExists(db.Statement.Context, db, entry.Name, entry.ParentID, entry.TenantID, entry.ID)
 	if err != nil {
 		return err
@@ -834,16 +895,12 @@ func (s *FileService) saveFolderEntry(db *gorm.DB, entry *entity.File, nested bo
 		if err := checkWriteFolder(tx, entry.ParentID, entry.TenantID); err != nil {
 			return err
 		}
-		if !nested {
-			return s.checkEntryName(tx, entry)
-		}
-		return nil
+		return s.checkEntryName(tx, entry, nested)
 	})
 }
 
-// The callback returns the key only after a successful storage write. A commit
-// error can mean the server committed but the acknowledgement was lost. Take
-// the same reservation again and check the durable rows before compensating.
+// Return the attempted key even when the storage response is lost. Either
+// the storage write or the database commit may have succeeded on the server.
 func writeFolderObject(ctx context.Context, store storage.Storage, folderID, tenantID string, write func(context.Context, *gorm.DB) (string, error)) error {
 	var written string
 	err := withLockedFolder(ctx, folderID, tenantID, func(db *gorm.DB) error {
@@ -853,26 +910,36 @@ func writeFolderObject(ctx context.Context, store storage.Storage, folderID, ten
 		written, err = write(writeCtx, db)
 		return err
 	})
-	if err == nil || written == "" {
-		return err
+	if err != nil && written != "" {
+		removeUnreferencedObject(ctx, store, folderID, tenantID, written)
 	}
+	return err
+}
+
+// Compensation and source cleanup can race to delete the same key. Reserve
+// its folder through the entire delete (including retries) so a newer write
+// cannot reuse the key between the reference check and the last attempt.
+func removeUnreferencedObject(ctx context.Context, store storage.Storage, folderID, tenantID, key string) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	cleanupErr := withLockedFolder(cleanupCtx, folderID, tenantID, func(db *gorm.DB) error {
 		var refs int64
-		if err := db.WithContext(cleanupCtx).Model(&entity.File{}).
-			Where("parent_id = ? AND location = ?", folderID, written).Count(&refs).Error; err != nil {
+		query := db.WithContext(cleanupCtx).Model(&entity.File{}).Where("parent_id = ? AND location = ?", folderID, key)
+		if db.Name() == "mysql" {
+			// Object keys are byte-exact even under a case-insensitive collation.
+			query = query.Where("CAST(location AS BINARY) = CAST(? AS BINARY)", key)
+		}
+		if err := query.Count(&refs).Error; err != nil {
 			return err
 		}
 		if refs != 0 {
 			return nil
 		}
-		return store.Remove(cleanupCtx, folderID, written)
+		return store.Remove(cleanupCtx, folderID, key)
 	})
 	if cleanupErr != nil {
-		common.Warn("Failed to reconcile file write", zap.String("bucket", folderID), zap.String("key", written), zap.Error(cleanupErr))
+		common.Warn("Failed to clean up file object", zap.String("bucket", folderID), zap.String("key", key), zap.Error(cleanupErr))
 	}
-	return err
 }
 
 // Moves preserve a free name that fits, then use a flat ID prefix. A bare
@@ -898,6 +965,34 @@ func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, f
 	}
 }
 
+// Resolve a path component under its parent's reservation. Release it before
+// descending to avoid holding two folder locks during a recursive operation.
+func (s *FileService) destinationFolder(ctx context.Context, parentID, tenantID, name string) (*entity.File, bool, error) {
+	var folder *entity.File
+	var existing bool
+	err := withFolderMetadata(ctx, parentID, tenantID, func(db *gorm.DB) error {
+		matches, err := s.fileDAO.Query(ctx, db, name, parentID, tenantID)
+		if err != nil {
+			return fmt.Errorf("failed to query existing folders: %w", err)
+		}
+		for _, match := range matches {
+			if match.Type != FileTypeFolder {
+				return errors.New("duplicated file name in the same folder")
+			}
+		}
+		if len(matches) != 0 {
+			folder, existing = matches[0], true
+			return checkFileAccessWithDB(ctx, db, folder, permission.OperationCreate, permission.UserIDFromContext(ctx))
+		}
+		folder, err = s.fileDAO.CreateFolder(ctx, db, parentID, tenantID, permission.UserIDFromContext(ctx), name, FileTypeFolder)
+		if err != nil {
+			return fmt.Errorf("failed to create destination folder: %w", err)
+		}
+		return nil
+	})
+	return folder, existing, err
+}
+
 // moveEntryRecursive recursively moves a file or folder entry
 func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity.File, destFolder *entity.File, overrideName string, nested bool) error {
 	if sourceFile.Type == FileTypeFolder {
@@ -905,29 +1000,17 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		if effectiveName == "" {
 			effectiveName = sourceFile.Name
 		}
-		existingFolders, err := s.fileDAO.Query(ctx, dao.DB, effectiveName, destFolder.ID, sourceFile.TenantID)
+		newFolder, existing, err := s.destinationFolder(ctx, destFolder.ID, sourceFile.TenantID, effectiveName)
 		if err != nil {
-			return fmt.Errorf("failed to query existing folders: %w", err)
+			return err
 		}
-		var newFolder *entity.File
-		if len(existingFolders) > 0 {
-			if existingFolders[0].Type != FileTypeFolder {
-				return errors.New("duplicated file name in the same folder")
-			}
+		if existing {
 			// Prevent moving a folder into itself (self-target merge)
-			if existingFolders[0].ID == sourceFile.ID {
+			if newFolder.ID == sourceFile.ID {
 				return fmt.Errorf("cannot move folder into itself")
 			}
-			newFolder = existingFolders[0]
-			if err := checkFileAccess(ctx, newFolder, permission.OperationCreate); err != nil {
+			if err := checkMergeNames(ctx, []string{sourceFile.ID, newFolder.ID}, true); err != nil {
 				return err
-			}
-		} else {
-			// Create new folder
-			var err error
-			newFolder, err = s.fileDAO.CreateFolder(ctx, dao.DB, destFolder.ID, sourceFile.TenantID, permission.UserIDFromContext(ctx), effectiveName, FileTypeFolder)
-			if err != nil {
-				return fmt.Errorf("failed to create destination folder: %w", err)
 			}
 		}
 
@@ -985,17 +1068,15 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 		}
 		// Top-level moves reject duplicates. Folder merges retain both child
 		// names and disambiguate their storage keys instead.
-		if !nested {
-			if err := s.checkEntryName(db.WithContext(ctx), &dest); err != nil {
-				return "", err
-			}
+		if err := s.checkEntryName(db.WithContext(ctx), &dest, nested); err != nil {
+			return "", err
 		}
 		key, err := uniqueStorageLocation(ctx, store, destID, file.ID, dest.Name)
 		if err != nil {
 			return "", fmt.Errorf("check move destination: %w", err)
 		}
 		if !store.Copy(writeCtx, file.ParentID, *file.Location, destID, key) {
-			return "", errors.New("move file failed at storage layer")
+			return key, errors.New("move file failed at storage layer")
 		}
 		return key, s.saveFolderEntry(db.WithContext(writeCtx), &dest, nested, func(tx *gorm.DB) error {
 			// On desktop the source could have changed during the copy.
@@ -1018,13 +1099,6 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 		return err
 	}
 
-	// Only a committed move owns source cleanup. Never undo a published
-	// destination if deletion fails or the request was cancelled.
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-	if err := store.Remove(cleanupCtx, file.ParentID, *file.Location); err != nil {
-		common.Warn("Failed to remove source after file move", zap.String("file_id", file.ID),
-			zap.String("bucket", file.ParentID), zap.String("key", *file.Location), zap.Error(err))
-	}
+	removeUnreferencedObject(ctx, store, file.ParentID, file.TenantID, *file.Location)
 	return nil
 }

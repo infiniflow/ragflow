@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"ragflow/internal/dao"
@@ -265,6 +266,82 @@ func TestMoveFilesRollsBackRenameOnCopyFailure(t *testing.T) {
 	}
 }
 
+func TestMoveFilesPreservesReferencedSourceDuringCleanup(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	// By cleanup time a different row owns the original location.
+	insertFolderTestFile(t, "other", "pf1", "report.txt")
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	requireParent(t, "s1", "d1")
+	if data, err := store.Get(ctx, "pf1", "report.txt"); err != nil || string(data) != "payload" {
+		t.Fatalf("cleanup deleted a referenced object: %q, %v", data, err)
+	}
+}
+
+type lostCopyResponse struct{ storage.Storage }
+
+func (s lostCopyResponse) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
+	s.Storage.Copy(ctx, srcBucket, srcPath, destBucket, destPath)
+	return false
+}
+
+func TestMoveFilesReconcilesLostCopyResponse(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	storage.GetStorageFactory().SetStorage(lostCopyResponse{store})
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", ""); err == nil {
+		t.Fatal("expected copy error")
+	}
+	requireParent(t, "s1", "pf1")
+	if !store.ObjExist(ctx, "pf1", "report.txt") || store.ObjExist(ctx, "d1", "report.txt") {
+		t.Fatal("lost copy response left an orphan or deleted the source")
+	}
+}
+
+type retryingRemoveStorage struct {
+	storage.Storage
+	betweenAttempts func()
+}
+
+func (s retryingRemoveStorage) Remove(ctx context.Context, bucket, key string, tenantID ...string) error {
+	if bucket == "pf1" {
+		if err := s.Storage.Remove(ctx, bucket, key, tenantID...); err != nil {
+			return err
+		}
+		s.betweenAttempts()
+	}
+	return s.Storage.Remove(ctx, bucket, key, tenantID...)
+}
+
+func TestMoveFilesReservesSourceAcrossDeleteRetries(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	store := installCountingStorage(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	svc := testFileService()
+	var moveBackErr error
+	storage.GetStorageFactory().SetStorage(retryingRemoveStorage{store, func() {
+		waitCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		moveBackErr = svc.MoveFiles(waitCtx, []string{"s1"}, "pf1", "")
+	}})
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(moveBackErr, context.DeadlineExceeded) {
+		t.Fatalf("move back did not wait for delete retry: %v", moveBackErr)
+	}
+	if err := svc.MoveFiles(ctx, []string{"s1"}, "pf1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := store.Get(ctx, "pf1", "report.txt"); err != nil || string(data) != "payload" {
+		t.Fatalf("returned file missing: %q, %v", data, err)
+	}
+}
+
 func TestMoveFilesKeepsCommittedCopyWhenSourceRemovalFails(t *testing.T) {
 	seedMoveUniqueTestDB(t)
 	store := &countingRemoveStorage{Storage: installCountingStorage(t), removeErr: errors.New("delete failed")}
@@ -331,6 +408,9 @@ func TestMoveFilesRejectsFolderDeletedDuringCopy(t *testing.T) {
 	if !store.ObjExist(ctx, "pf1", "report.txt") || store.ObjExist(ctx, "d1", "report.txt") {
 		t.Fatal("failed move did not restore the original object layout")
 	}
+	if _, _, err := testFileService().destinationFolder(ctx, "d1", "tenant-1", "sub"); !errors.Is(err, gorm.ErrRecordNotFound) || countChildren(t, "d1") != 0 {
+		t.Fatalf("created a child under a deleted folder: %v", err)
+	}
 }
 
 func TestMoveFilesRejectsNameTakenDuringCopy(t *testing.T) {
@@ -369,12 +449,51 @@ func seedMergeFolders(t *testing.T) {
 	}
 }
 
-func TestMoveFilesRejectsMixedMergeBeforeMovingSiblings(t *testing.T) {
+func TestMoveFilesRejectsCaseVariantBatchBeforeMovingFiles(t *testing.T) {
+	seedMergeFolders(t)
+	insertFolderTestFile(t, "a1", "a", "Report.txt")
+	insertFolderTestFile(t, "b1", "b", "report.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	for id, name := range map[string]string{"a": "Report.txt", "b": "report.txt"} {
+		if err := store.Put(ctx, id, name, []byte(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"a1", "b1"}, "d1", ""); err == nil || !strings.Contains(err.Error(), "duplicated file name") {
+		t.Fatalf("expected case-insensitive file conflict, got %v", err)
+	}
+	requireParent(t, "a1", "a")
+	requireParent(t, "b1", "b")
+	if store.objExistCalls != 0 || !store.ObjExist(ctx, "a", "Report.txt") || !store.ObjExist(ctx, "b", "report.txt") {
+		t.Fatal("a case-variant conflict modified storage")
+	}
+}
+
+func seedMixedMerge(t *testing.T) {
+	t.Helper()
 	seedMergeFolders(t)
 	insertFolderTestFile(t, "a1", "a", "notes")
 	if err := dao.DB.Create(&entity.File{ID: "b1", ParentID: "b", TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "notes", Type: FileTypeFolder}).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestMoveEntryRecursiveChecksExistingDestinationChildren(t *testing.T) {
+	seedMixedMerge(t)
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	source, dest := childByName(t, "pf1", "photos"), childByName(t, "pf1", "other")
+	err := testFileService().moveEntryRecursive(ctx, source, dest, "", true)
+	if err == nil || !strings.Contains(err.Error(), "duplicated file name") || store.objExistCalls != 0 {
+		t.Fatalf("expected conflict before copying into existing folder, got %v, probes %d", err, store.objExistCalls)
+	}
+	requireParent(t, "a1", "a")
+	requireParent(t, "b1", "b")
+}
+
+func TestMoveFilesRejectsMixedMergeBeforeMovingSiblings(t *testing.T) {
+	seedMixedMerge(t)
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	store := installCountingStorage(t)
 	if err := store.Put(ctx, "a", "notes", []byte("original")); err != nil {
@@ -387,6 +506,25 @@ func TestMoveFilesRejectsMixedMergeBeforeMovingSiblings(t *testing.T) {
 	requireParent(t, "b1", "b")
 	if !store.ObjExist(ctx, "a", "notes") || store.objExistCalls != 0 {
 		t.Fatal("conflicting merge started moving files before preflight finished")
+	}
+}
+
+func TestMoveFilesDoesNotMergeCaseDistinctSQLiteFolders(t *testing.T) {
+	seedMixedMerge(t)
+	if err := dao.DB.Model(&entity.File{}).Where("id = ?", "b").Update("name", "Photos").Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	store := installCountingStorage(t)
+	if err := store.Put(ctx, "a", "notes", []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := testFileService().MoveFiles(ctx, []string{"a", "b"}, "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	requireParent(t, "a1", childByName(t, "d1", "photos").ID)
+	if childByName(t, childByName(t, "d1", "Photos").ID, "notes").Type != FileTypeFolder {
+		t.Fatal("case-distinct folder lost its nested folder")
 	}
 }
 
