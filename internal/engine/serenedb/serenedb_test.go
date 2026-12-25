@@ -484,6 +484,28 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) limit + 1 OFFSET 2",
 		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) limit(1)",
 		"SELECT * FROM t QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x LIKE by ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE zone ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE zone ESCAPE limit + 1",
+		"SELECT * FROM t WHERE x LIKE over ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE filter ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE at ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE between ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE t.zone ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE t.by ESCAPE limit + 1 OFFSET 2",
+		"SELECT * FROM t WHERE x LIKE zone ESCAPE limit(1) FOR SHARE",
+		"SELECT * FROM t WHERE x LIKE ? ESCAPE limit(1)",
+		"SELECT * FROM t AS by QUALIFY limit + 1",
+		"SELECT * FROM t by QUALIFY limit + 1",
+		"SELECT * FROM t AS filter QUALIFY limit + 1",
+		"SELECT * FROM t AS over QUALIFY limit + 1",
+		"SELECT * FROM t AS zone QUALIFY limit + 1",
+		"SELECT * FROM t AS at QUALIFY limit + 1",
+		"SELECT * FROM t AS between QUALIFY limit + 1",
+		"SELECT * FROM t AS by QUALIFY limit + 1 OFFSET 2",
+		"SELECT * FROM t WHERE x = zone QUALIFY limit + 1",
+		"SELECT * FROM t WHERE zone QUALIFY limit + 1",
+		"SELECT * FROM t AS by QUALIFY limit(1)",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -504,10 +526,29 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM (VALUES (1)) AS every FETCH FIRST 5 ROWS ONLY",
 		"SELECT * FROM (VALUES (1)) t(by) ORDER BY by FETCH FIRST 5 ROWS ONLY",
 		"SELECT * FROM (VALUES (1)) t(every) ORDER BY every FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE escape LIMIT 5",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE zone LIMIT 5",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE qualify LIMIT 5",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE escape LIMIT 5 OFFSET 2",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE zone FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t QUALIFY zone LIMIT 5",
+		"SELECT * FROM t QUALIFY escape LIMIT 5",
+		"SELECT * FROM t QUALIFY qualify LIMIT 5",
+		"SELECT * FROM t QUALIFY zone FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) zone LIMIT 5",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) escape LIMIT 5",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) qualify LIMIT 5",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) zone FETCH FIRST 5 ROWS ONLY",
+		"SELECT pg_catalog.operator(1) LIMIT 5",
+		"SELECT public.operator(x) LIMIT 5",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT after identifier use must be kept: %q -> %q, error = %v", query, got, err)
 		}
+	}
+	if got, err := boundRunSQL("SELECT * FROM t WHERE x LIKE 'a%' ESCAPE escape LIMIT ALL", 1024); err != nil || got != "SELECT * FROM t WHERE x LIKE 'a%' ESCAPE escape LIMIT 1024" {
+		t.Errorf("real LIMIT ALL after identifier use must be bounded once: %q -> %q, error = %v", "escape LIMIT ALL", got, err)
 	}
 	for _, query := range []string{
 		"SELECT * FROM (SELECT 1 LIMIT 1) s FETCH FIRST 1 ROW ONLY",
