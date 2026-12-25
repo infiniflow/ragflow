@@ -1149,6 +1149,84 @@ func TestAgentChatCompletions_NonStreamingPreservesThinkMarkers(t *testing.T) {
 	}
 }
 
+// TestAgentChatCompletions_NonStreamingReturnsWaitingForUser covers a run
+// that pauses for user input: the non-streaming response must return the
+// waiting_for_user event, including its form fields (cpn_id/tips/inputs),
+// instead of dropping them behind workflow_started.
+func TestAgentChatCompletions_NonStreamingReturnsWaitingForUser(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
+		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("user", &entity.User{ID: "u1"})
+	c.Set("user_id", "u1")
+
+	runner := &stubChatRunner{events: []canvas.RunEvent{
+		{Type: "workflow_started", Data: `{"inputs":"hello"}`},
+		{Type: "waiting_for_user", MessageID: "msg-wait", SessionID: "sess-wait", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+		{Type: "done", Data: ""},
+	}}
+	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
+
+	body := w.Body.String()
+	for _, want := range []string{
+		`"code":0`,
+		`"event":"waiting_for_user"`,
+		`"cpn_id":"form-1"`,
+		`"tips":"Where?"`,
+		`"message_id":"msg-wait"`,
+		`"session_id":"sess-wait"`,
+		`"city"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body should contain %s, got %q", want, body)
+		}
+	}
+}
+
+// TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent covers
+// a run that emits a message and then pauses: returning waiting_for_user
+// must not lose the accumulated message content and reference.
+func TestAgentChatCompletions_NonStreamingWaitingForUserPreservesContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/api/v1/agents/chat/completions",
+		strings.NewReader(`{"agent_id":"a1","query":"hello","stream":false}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("user", &entity.User{ID: "u1"})
+	c.Set("user_id", "u1")
+
+	runner := &stubChatRunner{events: []canvas.RunEvent{
+		{Type: "message", MessageID: "msg-1", SessionID: "sess-1", Data: `{"content":"Select a city","reference":{"ref":1}}`},
+		{Type: "message_end", MessageID: "msg-1", SessionID: "sess-1", Data: `{}`},
+		{Type: "waiting_for_user", MessageID: "msg-wait", SessionID: "sess-1", Data: `{"cpn_id":"form-1","tips":"Where?","inputs":{"city":{"type":"line"}}}`},
+		{Type: "done", Data: ""},
+	}}
+	(&AgentHandler{chatRunner: runner}).AgentChatCompletions(c)
+
+	var response map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	data, _ := response["data"].(map[string]any)
+	if got, _ := data["event"].(string); got != "waiting_for_user" {
+		t.Errorf("event = %q, want waiting_for_user", got)
+	}
+	ansData, _ := data["data"].(map[string]any)
+	if got, _ := ansData["content"].(string); got != "Select a city" {
+		t.Errorf("content = %q, want accumulated message content preserved", got)
+	}
+	if got, _ := ansData["cpn_id"].(string); got != "form-1" {
+		t.Errorf("cpn_id = %q, want form-1 from waiting_for_user", got)
+	}
+	if _, ok := ansData["reference"].(map[string]any); !ok {
+		t.Errorf("reference should be preserved alongside waiting_for_user, got %v", ansData["reference"])
+	}
+}
+
 type emptySessionCaptureRunner struct {
 	sessionID        string
 	trustedSessionID string
