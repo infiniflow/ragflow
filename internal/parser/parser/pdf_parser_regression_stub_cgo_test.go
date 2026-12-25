@@ -19,20 +19,13 @@
 package parser
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
 // T4: a persisted layout_recognizer still resolves locally with native backend injected.
 func TestPDFParserParseWithResultPersistedRefLocalSuccess(t *testing.T) {
 	useMockDocAnalyzer(t)
-
-	path := filepath.Join("..", "..", "..", "test", "benchmark", "test_docs", "Doc1.pdf")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", path, err)
-	}
+	data := readDoc1PDF(t)
 
 	p := NewPDFParser()
 	p.ConfigureFromSetup(map[string]any{

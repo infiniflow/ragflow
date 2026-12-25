@@ -40,6 +40,11 @@ func (r *regressionPageParser) ParsePage(ctx context.Context, in doctype.PageInp
 	return doctype.PageParseResult{PageNumber: in.PageNumber}, nil
 }
 
+func oversizedRegressionSetup() (*wideEngine, *regressionPageParser) {
+	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
+	return eng, &regressionPageParser{}
+}
+
 func TestParsePageFromRenderOCROnlyReturnsBoxes(t *testing.T) {
 	analyzer := &MockDocAnalyzer{
 		Healthy:  true,
@@ -122,20 +127,18 @@ func TestParsePageViaParserRemoteHTTPErrorNoRetry(t *testing.T) {
 }
 
 func TestParseOversizedViaParserForwardsPerCallWarnings(t *testing.T) {
-	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
-	fp := &regressionPageParser{
-		parseFunc: func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
-			for _, f := range in.Features {
-				if f == doctype.PageFeatureOCR {
-					// perr != nil means pr is a zero-value PageParseResult.
-					return doctype.PageParseResult{}, errors.New("tile oom")
-				}
+	eng, fp := oversizedRegressionSetup()
+	fp.parseFunc = func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+		for _, f := range in.Features {
+			if f == doctype.PageFeatureOCR {
+				// perr != nil means pr is a zero-value PageParseResult.
+				return doctype.PageParseResult{}, errors.New("tile oom")
 			}
-			return doctype.PageParseResult{
-				Boxes:    []doctype.TextBox{{Text: "overview"}},
-				Warnings: []string{"overview warn"},
-			}, nil
-		},
+		}
+		return doctype.PageParseResult{
+			Boxes:    []doctype.TextBox{{Text: "overview"}},
+			Warnings: []string{"overview warn"},
+		}, nil
 	}
 	r := NewParser(doctype.DefaultParserConfig()).parseOversizedViaParser(
 		t.Context(), eng, 0, doctype.DlaScale, fp, 10148.39, 2000)
@@ -322,19 +325,17 @@ func TestParseWithPageClientOCRUsedCharsSurvive(t *testing.T) {
 // T7a: an oversized page whose tile reports an explicit Err must fold it into
 // Warnings and keep usable content from the overview (O6=A two-level contract).
 func TestParseWithPageClientOversizedTileErrDegrades(t *testing.T) {
-	eng := &wideEngine{MockEngine: &MockEngine{NumPages: 1, RenderW: 100, RenderH: 100}}
-	fp := &regressionPageParser{
-		parseFunc: func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
-			for _, f := range in.Features {
-				if f == doctype.PageFeatureOCR {
-					return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "tile explicit failure"}, nil
-				}
+	eng, fp := oversizedRegressionSetup()
+	fp.parseFunc = func(_ context.Context, in doctype.PageInput) (doctype.PageParseResult, error) {
+		for _, f := range in.Features {
+			if f == doctype.PageFeatureOCR {
+				return doctype.PageParseResult{PageNumber: in.PageNumber, Err: "tile explicit failure"}, nil
 			}
-			return doctype.PageParseResult{
-				PageNumber: in.PageNumber,
-				Boxes:      []doctype.TextBox{{Text: "overview-content", X0: 1, X1: 40, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
-			}, nil
-		},
+		}
+		return doctype.PageParseResult{
+			PageNumber: in.PageNumber,
+			Boxes:      []doctype.TextBox{{Text: "overview-content", X0: 1, X1: 40, Top: 1, Bottom: 8, PageNumber: in.PageNumber}},
+		}, nil
 	}
 	res, err := NewParser(doctype.DefaultParserConfig()).ParseWithPageClient(t.Context(), eng, fp)
 	if err != nil {
