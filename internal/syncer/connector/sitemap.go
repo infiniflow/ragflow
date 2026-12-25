@@ -23,6 +23,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -131,6 +132,13 @@ func (c *SitemapConnector) Validate(ctx context.Context) error {
 	return err
 }
 
+// errUnreadableEmptyListing is returned for a listing that is empty only because
+// part of the sitemap could not be read. An empty listing is valid (the site may
+// have removed its last page), but sync would complete such a listing with
+// nothing to index and advance its window, so pages that did not change during
+// the outage would never be picked up after it recovers.
+var errUnreadableEmptyListing = errors.New("sitemap lists no URLs, but part of it could not be read (nested sitemap failed, was skipped or is malformed)")
+
 func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error) {
 	if c == nil {
 		return nil, fmt.Errorf("sitemap connector is nil")
@@ -149,11 +157,7 @@ func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error)
 		return nil, err
 	}
 	if len(entries) == 0 && degraded {
-		// An empty listing is valid (the site may have removed its last page), but
-		// not when it is empty because part of the sitemap could not be read. Sync
-		// would otherwise complete with nothing to index and advance its window,
-		// so pages that did not change during the outage would never be picked up.
-		return nil, fmt.Errorf("sitemap lists no URLs, but part of it could not be read (nested sitemap failed, was skipped or is malformed)")
+		return nil, errUnreadableEmptyListing
 	}
 	if len(entries) > 0 && !c.anyURLMatches(entries) {
 		return nil, fmt.Errorf("sitemap contains no URLs matching the filter")
@@ -193,9 +197,14 @@ func (c *SitemapConnector) anyURLMatches(entries []sitemapEntry) bool {
 // content fingerprint, so unchanged pages are skipped by the runner before
 // being re-indexed even when the sitemap exposes no usable <lastmod>.
 func (c *SitemapConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	entries, err := c.listEntries(ctx, false)
+	entries, degraded, err := c.listEntriesDetailed(ctx, false)
 	if err != nil {
 		return nil, err
+	}
+	// Validate runs before every task but lists the sitemap on its own, so a
+	// child that fails only for this listing is caught here, not there.
+	if len(entries) == 0 && degraded {
+		return nil, errUnreadableEmptyListing
 	}
 
 	incremental := !request.FromBeginning && request.WindowStart != nil
@@ -801,6 +810,9 @@ func parseSitemapXML(data []byte, strict bool) (*sitemapDocument, error) {
 	if err != nil {
 		return nil, err
 	}
+	// XML allows one UTF-8 byte order mark at the very start, and the decoder
+	// reports it as text. Drop it here so only a misplaced one is rejected.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	document, err := decodeSitemapDocument(data, true)
 	if err == nil || strict {
 		return document, err
