@@ -463,6 +463,37 @@ func TestOllamaListModels(t *testing.T) {
 	}
 }
 
+func TestOllamaDiscoveryProtectsAPIKey(t *testing.T) {
+	key := "test-key"
+	for _, tc := range []struct {
+		name, endpoint, wantError string
+		wantCalls                 int
+	}{
+		{"remote HTTP", "http://models.example", "HTTPS", 0},
+		{"HTTPS", "https://models.example", "", 1},
+		{"downgrade", "https://models.example", "refusing redirect", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := newOllamaForListModelsTest(tc.endpoint)
+			calls := 0
+			driver.baseModel.httpClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Scheme != "https" || req.Header.Get("Authorization") != "Bearer test-key" {
+					t.Error("expected authenticated HTTPS discovery")
+				}
+				if tc.name == "downgrade" && calls == 1 {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://models.example/api/tags"}}, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"llama3"}]}`))}, nil
+			})}
+			err := driver.CheckConnection(t.Context(), &APIConfig{ApiKey: &key})
+			if calls != tc.wantCalls || (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+				t.Fatalf("calls=%d, err=%v; want %d calls and error substring %q", calls, err, tc.wantCalls, tc.wantError)
+			}
+		})
+	}
+}
+
 func TestOllamaListModelsSendsAuthorizationWithAPIKey(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()

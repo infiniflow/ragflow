@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"ragflow/internal/common"
 	"strings"
@@ -596,11 +597,20 @@ func (o *OllamaModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	client := o.baseModel.httpClient
 	if auth := BearerAuth(apiConfig); auth != "" {
+		host := req.URL.Hostname()
+		if req.URL.Scheme != "https" && !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			return nil, fmt.Errorf("use HTTPS for remote Ollama model discovery with an API key")
+		}
+		// Limit credentialed redirects without changing the shared provider client.
+		guarded := *client
+		guarded.CheckRedirect = refuseCrossOriginRedirect
+		client = &guarded
 		req.Header.Set("Authorization", auth)
 	}
 
-	resp, err := o.baseModel.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
