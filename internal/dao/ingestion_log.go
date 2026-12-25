@@ -216,12 +216,15 @@ type TaskProgress struct {
 	Percent float64 `json:"percent"`
 }
 
-// AggregateProgressByPipelineLogID computes component progress for one run.
-// Detailed messages and terminal/system events deliberately do not affect a
-// component's latest lifecycle state.
+// AggregateProgressByPipelineLogID computes component progress for one run in
+// a single statement. Joining against a derived table that computes MAX(id)
+// per component avoids MySQL's non-semijoinable IN (SELECT ... GROUP BY ...)
+// subquery while reading each component's winning lifecycle row in one
+// consistent snapshot. Detailed messages and terminal/system events
+// deliberately do not affect a component's latest lifecycle state.
 func (dao *IngestionTaskLogDAO) AggregateProgressByPipelineLogID(ctx context.Context, db *gorm.DB, pipelineLogID string, total int) (*TaskProgress, error) {
 	latestIDs := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
-		Select("MAX(id)").
+		Select("MAX(id) AS id").
 		Where("pipeline_log_id = ? AND event_type = ? AND component <> ?", pipelineLogID, EventTypeLifecycle, "").
 		Group("component")
 
@@ -230,8 +233,8 @@ func (dao *IngestionTaskLogDAO) AggregateProgressByPipelineLogID(ctx context.Con
 	}
 	var rows []phaseRow
 	err := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
-		Select("phase").
-		Where("id IN (?)", latestIDs).
+		Select("ingestion_task_log.phase").
+		Joins("INNER JOIN (?) AS latest ON ingestion_task_log.id = latest.id", latestIDs).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
