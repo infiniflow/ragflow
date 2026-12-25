@@ -42,7 +42,10 @@ func TestMergeTopicProductsPreservesEvidenceAndStableTopicIdentity(t *testing.T)
 			},
 		},
 	}
-	merged, stale := mergeTopicProducts("tenant", "kb", products)
+	merged, stale, err := mergeTopicProducts("tenant", "kb", products)
+	if err != nil {
+		t.Fatalf("mergeTopicProducts: %v", err)
+	}
 	if len(merged) != 1 {
 		t.Fatalf("merged pages = %d, want 1", len(merged))
 	}
@@ -68,7 +71,10 @@ func TestMergeTopicProductsKeepsDifferentTopicsSeparate(t *testing.T) {
 		{ID: "a", Variant: kccommon.VariantWiki, Content: "a", Meta: map[string]any{"kind": "page", "page_type": "topic", "topic": "History"}},
 		{ID: "b", Variant: kccommon.VariantWiki, Content: "b", Meta: map[string]any{"kind": "page", "page_type": "topic", "topic": "Science"}},
 	}
-	merged, _ := mergeTopicProducts("tenant", "kb", products)
+	merged, _, err := mergeTopicProducts("tenant", "kb", products)
+	if err != nil {
+		t.Fatalf("mergeTopicProducts: %v", err)
+	}
 	if len(merged) != 2 {
 		t.Fatalf("merged pages = %d, want 2", len(merged))
 	}
@@ -90,7 +96,10 @@ func TestMergeTopicProductsRemovesSupersededDatasetPage(t *testing.T) {
 			"kind": "page", "page_type": "topic", "topic": "History", "slug": "topic/new",
 		}},
 	}
-	merged, stale := mergeTopicProducts("tenant", "kb", products)
+	merged, stale, err := mergeTopicProducts("tenant", "kb", products)
+	if err != nil {
+		t.Fatalf("mergeTopicProducts: %v", err)
+	}
 	if len(merged) != 2 || len(stale) != 0 {
 		t.Fatalf("merged=%#v stale=%#v, want two separate pages", merged, stale)
 	}

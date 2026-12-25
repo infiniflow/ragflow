@@ -244,10 +244,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		if s.searchService == nil {
 			return nil, fmt.Errorf("search service not configured")
 		}
-		searchDetail, err := s.searchService.GetDetail(ctx, *req.SearchID)
+		executionCtx, searchDetail, err := s.searchService.ResolveExecution(ctx, *req.SearchID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get search app %s: %w", *req.SearchID, err)
 		}
+		ctx = executionCtx
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
 			searchTenantID, _ = searchDetail["tenant_id"].(string)

@@ -32,19 +32,10 @@ import (
 // which applies the same magic check to legacy .xls tag files.
 var CompoundDocumentSignature = []byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1}
 
-type XLSParser struct {
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
-}
+type XLSParser struct{}
 
 func NewXLSParser(_ string) (*XLSParser, error) {
-	return &XLSParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}, nil
+	return &XLSParser{}, nil
 }
 
 func (p *XLSParser) String() string {
@@ -55,43 +46,13 @@ func (p *XLSParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
 }
 
 func (p *XLSParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
 	}
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "XLS",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "excelize", "biff", "biff8":
-		// Continue with the local BIFF8 parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLS; fall through to the default BIFF8 path.
-	}
-
 	items, sheetsCount, err := parseBIFF8Bytes(ctx, data)
 	if err := ctx.Err(); err != nil {
 		return ParseResult{Err: err}

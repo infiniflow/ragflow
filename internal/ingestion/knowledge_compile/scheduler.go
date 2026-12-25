@@ -52,6 +52,7 @@ const (
 	DatasetStatePending   = entity.DatasetStatePending
 	DatasetStateRunning   = entity.DatasetStateRunning
 	DatasetStateCompleted = entity.DatasetStateCompleted
+	DatasetStateFailed    = entity.DatasetStateFailed
 )
 
 // BacklogEntry is one scheduling unit appended to a KB's backlog.
@@ -128,6 +129,12 @@ type Claimer interface {
 	// live, so a stale worker whose lease was reclaimed cannot overwrite the
 	// status of the worker that took over.
 	SetError(ctx context.Context, datasetID, token, errMsg string) error
+	// FailClaim records a failed batch attempt, requeues the claimed inflight
+	// entries into backlog, and applies exponential retry backoff. When the
+	// durable attempt count reaches maxAttempts the dataset is marked failed and
+	// automatic retries stop. It returns the attempt number and whether the
+	// failure is terminal.
+	FailClaim(ctx context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (attempt int, terminal bool, err error)
 	// UpdateProgress records the current batch phase and progress while the
 	// claim is live. Updates from a stale worker are ignored by token.
 	UpdateProgress(ctx context.Context, datasetID, token string, progress float64, phase, message string) error
@@ -277,6 +284,10 @@ func (s *mysqlScheduler) publishEntry(ctx context.Context, tenantID, datasetID s
 		if row.TenantID == "" {
 			row.TenantID = tenantID
 		}
+		if row.State == DatasetStateFailed {
+			row.RetryCount = 0
+			row.ErrorMsg = ""
+		}
 		if err := appendQueueEntries(tx, (entity.KnowledgeCompileBacklog{}).TableName(), datasetID,
 			[]entity.KnowledgeCompileEntry{{DocID: entry.DocID, EventType: entry.EventType, Variants: entry.Variants, TaskTypes: entry.TaskTypes}}); err != nil {
 			return err
@@ -346,9 +357,11 @@ func (s *mysqlScheduler) claimRow(ctx context.Context, tx *gorm.DB, datasetID st
 		return ClaimResult{}, false, err
 	}
 	now := time.Now()
-	liveLease := row.ClaimOwner != "" && row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now)
-	if liveLease {
-		return ClaimResult{}, false, nil // a live lease means some worker is already processing this KB
+	if row.State == DatasetStateFailed {
+		return ClaimResult{}, false, nil // retry budget exhausted; wait for new work
+	}
+	if row.ClaimExpiresAt != nil && row.ClaimExpiresAt.After(now) {
+		return ClaimResult{}, false, nil // live lease or retry backoff window
 	}
 	var backlog []entity.KnowledgeCompileEntry
 	if err := tx.Table((entity.KnowledgeCompileBacklog{}).TableName()).
@@ -451,6 +464,7 @@ func (s *mysqlScheduler) Ack(ctx context.Context, datasetID, token string, batch
 			row.ClaimToken = ""
 			row.ClaimExpiresAt = nil
 		}
+		row.RetryCount = 0
 		var backlog int64
 		if err := tx.Model(&entity.KnowledgeCompileBacklog{}).Where("dataset_id = ?", datasetID).Count(&backlog).Error; err != nil {
 			return err
@@ -509,6 +523,71 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 			zap.String("dataset_id", datasetID))
 	}
 	return nil
+}
+
+// FailClaim releases a failed claim back into the backlog, increments the
+// durable retry counter and applies exponential backoff. When maxAttempts is
+// reached the dataset is marked failed and no longer claimed automatically.
+func (s *mysqlScheduler) FailClaim(ctx context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (int, bool, error) {
+	if s.db == nil {
+		return 0, false, nil
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	if retryBackoff < 0 {
+		retryBackoff = 0
+	}
+	var attempt int
+	var terminal bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row entity.KnowledgeCompileDataset
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("dataset_id = ?", datasetID).First(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrClaimTokenMismatch
+			}
+			return err
+		}
+		if row.ClaimToken != token {
+			return ErrClaimTokenMismatch
+		}
+		if _, err := requeueInflight(tx, datasetID); err != nil {
+			return err
+		}
+		row.RetryCount++
+		attempt = row.RetryCount
+		terminal = attempt >= maxAttempts
+		row.ClaimOwner = ""
+		row.ClaimToken = ""
+		if len(errMsg) > 4000 {
+			errMsg = errMsg[:4000]
+		}
+		row.ErrorMsg = errMsg
+		if terminal {
+			row.State = DatasetStateFailed
+			row.ClaimExpiresAt = nil
+			row.CurrentPhase = "failed"
+		} else {
+			row.State = DatasetStatePending
+			backoff := retryBackoff
+			for i := 1; i < attempt && backoff > 0; i++ {
+				backoff *= 2
+				if backoff > 10*time.Minute {
+					backoff = 10 * time.Minute
+					break
+				}
+			}
+			expires := time.Now().Add(backoff)
+			row.ClaimExpiresAt = &expires
+			row.CurrentPhase = "retry_wait"
+		}
+		return tx.Save(&row).Error
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return attempt, terminal, nil
 }
 
 const progressMessageMaxLength = 3000
@@ -672,7 +751,7 @@ func (s *mysqlScheduler) findClaimableID(ctx context.Context, tx *gorm.DB, now t
 	backlog := tx.Model(&entity.KnowledgeCompileBacklog{}).Select("1").
 		Where("dataset_id = knowledge_compile_docs.dataset_id")
 	err := tx.Model(&entity.KnowledgeCompileDataset{}).
-		Where("(claim_expires_at IS NULL OR claim_expires_at <= ?) AND EXISTS (?)", now, backlog).
+		Where("(claim_expires_at IS NULL OR claim_expires_at <= ?) AND state <> ? AND EXISTS (?)", now, DatasetStateFailed, backlog).
 		Order("priority DESC, updated_at ASC").
 		Limit(1).
 		Pluck("dataset_id", &id).Error
@@ -792,6 +871,7 @@ type fakeRow struct {
 	progress     float64
 	currentPhase string
 	progressMsg  string
+	retryCount   int
 	// writeMu serializes per-dataset writer side effects and rebuilds, mirroring
 	// the MySQL scheduler's WithDatasetLock row lock.
 	writeMu sync.Mutex
@@ -847,6 +927,10 @@ func (f *FakeScheduler) publishEntry(tenantID, datasetID string, entry BacklogEn
 		r.tenant = tenantID
 	}
 	r.backlog = append(r.backlog, entry)
+	if r.state == DatasetStateFailed {
+		r.retryCount = 0
+		r.errorMsg = ""
+	}
 	// Mirror the MySQL scheduler: surface pending unless a worker is running.
 	if r.state != DatasetStateRunning {
 		r.state = DatasetStatePending
@@ -866,8 +950,10 @@ func (f *FakeScheduler) Claim(_ context.Context, datasetID string) (ClaimResult,
 		return ClaimResult{}, false, nil
 	}
 	now := time.Now()
-	live := r.owner != "" && r.expires != nil && r.expires.After(now)
-	if live {
+	if r.state == DatasetStateFailed {
+		return ClaimResult{}, false, nil
+	}
+	if r.expires != nil && r.expires.After(now) {
 		return ClaimResult{}, false, nil
 	}
 	if len(r.backlog) == 0 {
@@ -903,6 +989,7 @@ func (f *FakeScheduler) Ack(_ context.Context, datasetID, token string, batch []
 	if len(r.inflight) == 0 {
 		r.owner, r.token, r.expires = "", "", nil
 	}
+	r.retryCount = 0
 	// Mirror the MySQL scheduler: backlog still has work -> pending; drained -> completed.
 	if len(r.backlog) > 0 {
 		r.state = DatasetStatePending
@@ -933,6 +1020,44 @@ func (f *FakeScheduler) SetError(_ context.Context, datasetID, token, errMsg str
 	}
 	r.errorMsg = errMsg
 	return nil
+}
+
+func (f *FakeScheduler) FailClaim(_ context.Context, datasetID, token, errMsg string, maxAttempts int, retryBackoff time.Duration) (int, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.rows[datasetID]
+	if !ok || r.token != token {
+		return 0, false, ErrClaimTokenMismatch
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	r.backlog = append(r.backlog, r.inflight...)
+	r.inflight = nil
+	r.owner, r.token = "", ""
+	r.retryCount++
+	attempt := r.retryCount
+	terminal := attempt >= maxAttempts
+	r.errorMsg = errMsg
+	if terminal {
+		r.state = DatasetStateFailed
+		r.expires = nil
+		r.currentPhase = "failed"
+	} else {
+		backoff := retryBackoff
+		for i := 1; i < attempt && backoff > 0; i++ {
+			backoff *= 2
+			if backoff > 10*time.Minute {
+				backoff = 10 * time.Minute
+				break
+			}
+		}
+		exp := time.Now().Add(backoff)
+		r.expires = &exp
+		r.state = DatasetStatePending
+		r.currentPhase = "retry_wait"
+	}
+	return attempt, terminal, nil
 }
 
 func (f *FakeScheduler) UpdateProgress(_ context.Context, datasetID, token string, progress float64, phase, message string) error {
@@ -1024,7 +1149,7 @@ func (f *FakeScheduler) TryClaim(ctx context.Context) (ClaimResult, bool, error)
 	now := time.Now()
 	var readyID, expiredID string
 	for id, r := range f.rows {
-		if len(r.backlog) > 0 && (r.owner == "" || r.expires == nil || !r.expires.After(now)) {
+		if r.state != DatasetStateFailed && len(r.backlog) > 0 && (r.expires == nil || !r.expires.After(now)) {
 			readyID = id
 			break
 		}

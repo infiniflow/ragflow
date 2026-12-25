@@ -552,6 +552,188 @@ func TestStructureGraphFromRawBuildsNodesAndRels(t *testing.T) {
 	}
 }
 
+func TestStructureGraphFromRawRelationEndpoints(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  map[string]any
+		want []structureRel
+	}{
+		{"compiler", map[string]any{"source": " Gateway Guide ", "target": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"projected", map[string]any{"from": " Gateway Guide ", "to": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"short aliases", map[string]any{"src": "Gateway Guide", "tgt": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"precedence", map[string]any{"source": "Gateway Guide", "src": "wrong source", "from": "wrong parent", "target": "Certificate rotation", "tgt": "wrong target", "to": "wrong child", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"short alias precedence", map[string]any{"src": "Gateway Guide", "from": "wrong parent", "tgt": "Certificate rotation", "to": "wrong child", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"empty aliases", map[string]any{"source": "  ", "src": 42, "from": "Gateway Guide", "target": nil, "tgt": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"missing endpoint", map[string]any{"source": "Gateway Guide", "target": " "}, nil},
+		{"self loop", map[string]any{"source": "Gateway Guide", "target": " Gateway Guide "}, nil},
+		{"compiler sentinel", map[string]any{"from": "-1", "to": "Certificate rotation"}, nil},
+		{"sentinel alias fallback", map[string]any{"source": "-1", "from": "Gateway Guide", "target": "Certificate rotation", "type": "include"}, []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}},
+		{"compiler sentinel target", map[string]any{"from": "Gateway Guide", "to": " -1 "}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, rels := structureGraphFromRaw(nil, []map[string]any{tt.raw})
+			if !slices.Equal(rels, tt.want) {
+				t.Fatalf("relations = %+v, want %+v", rels, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseCompiledStructureRelationColumns(t *testing.T) {
+	want := []structureRel{{from: "Gateway Guide", to: "Certificate rotation", relType: "include"}}
+	for _, tt := range []struct {
+		name    string
+		content string
+		from    string
+		to      string
+		want    []structureRel
+	}{
+		{"custom members", `{"left":"Gateway Guide","right":"Certificate rotation","type":"include"}`, "Gateway Guide", "Certificate rotation", want},
+		{"extended compiler aliases", `{"head":"Gateway Guide","tail":"Certificate rotation","type":"include"}`, "Gateway Guide", "Certificate rotation", want},
+		{"incomplete payload uses stored pair", `{"source":"wrong parent","type":"include"}`, "Gateway Guide", "Certificate rotation", want},
+		{"sentinel uses stored pair", `{"source":"-1","target":"wrong child","type":"include"}`, "Gateway Guide", "Certificate rotation", want},
+		{"valid payload precedes columns", `{"source":"Gateway Guide","target":"Certificate rotation","type":"include"}`, "wrong parent", "wrong child", want},
+		{"incomplete columns", `{"source":"Gateway Guide","type":"include"}`, "", "Certificate rotation", nil},
+		{"invalid columns", `{"type":"include"}`, "Gateway Guide", "-1", nil},
+		{"self loop columns", `{"type":"include"}`, "Gateway Guide", " Gateway Guide ", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, raw := parseCompiledStructure([]structureRow{{
+				KnowledgeGraphKwd: "relation", Content: tt.content,
+				FromEntity: tt.from, ToEntity: tt.to,
+			}}, nil)
+			_, rels := structureGraphFromRaw(nil, raw)
+			if !slices.Equal(rels, tt.want) {
+				t.Fatalf("relations = %+v, want %+v", rels, tt.want)
+			}
+		})
+	}
+}
+
+// A compiler-generated entity name can be any nonempty string except "-1".
+func TestStructureGraphPreservesCompilerEntityNames(t *testing.T) {
+	for _, name := range []string{"Other", "None", "Unknown", "Null", "NaN", "N/A", "Undefined"} {
+		t.Run(name, func(t *testing.T) {
+			entities := []map[string]any{{"name": "Root"}, {"name": name}, {"name": "Leaf"}}
+			parent, _ := json.Marshal(map[string]any{"from": "Root", "to": name, "type": "include"})
+			child, _ := json.Marshal(map[string]any{"source": name, "target": "Leaf", "type": "include"})
+			for _, tt := range []struct {
+				name string
+				rows []structureRow
+			}{
+				{"payload", []structureRow{
+					{KnowledgeGraphKwd: "relation", Content: string(parent)},
+					{KnowledgeGraphKwd: "relation", Content: string(child)},
+				}},
+				{"stored columns", []structureRow{
+					{KnowledgeGraphKwd: "relation", Content: `{"type":"include"}`, FromEntity: "Root", ToEntity: name},
+					{KnowledgeGraphKwd: "relation", Content: `{"type":"include"}`, FromEntity: name, ToEntity: "Leaf"},
+				}},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					_, raw := parseCompiledStructure(tt.rows, nil)
+					nodes, rels := structureGraphFromRaw(entities, raw)
+					want := []structureRel{
+						{from: "Root", to: name, relType: "include"},
+						{from: name, to: "Leaf", relType: "include"},
+					}
+					if len(nodes) != 3 || !slices.Equal(rels, want) {
+						t.Fatalf("nodes=%d relations=%+v, want 3 nodes and %+v", len(nodes), rels, want)
+					}
+					_, _, parents, roots := buildTocTree(nodes, rels)
+					if !slices.Equal(roots, []string{"Root"}) || parents[name] != "Root" || parents["Leaf"] != name {
+						t.Fatalf("unexpected hierarchy: roots=%v parents=%v", roots, parents)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNavigateStructureToolCompiledParentChildRelations(t *testing.T) {
+	entities := []map[string]any{
+		{"name": "Gateway Guide", "type": "title", "description": "Certificate rotation and emergency recovery", "source_chunk_ids": []string{"c1", "c2"}},
+		{"name": "Certificate rotation", "type": "title", "source_chunk_ids": []string{"c1"}},
+		{"name": "Emergency recovery", "type": "title", "source_chunk_ids": []string{"c2"}},
+	}
+	relationPayloads := []map[string]any{
+		{"source": "Gateway Guide", "target": "Certificate rotation", "type": "include"},
+		{"source": "Gateway Guide", "target": "Emergency recovery", "type": "include"},
+	}
+	var splitRows []structureRow
+	for _, e := range entities {
+		content, _ := json.Marshal(e)
+		splitRows = append(splitRows, structureRow{KnowledgeGraphKwd: "entity", Content: string(content)})
+	}
+	for _, r := range relationPayloads {
+		content, _ := json.Marshal(r)
+		splitRows = append(splitRows, structureRow{KnowledgeGraphKwd: "relation", Content: string(content)})
+	}
+	blob, _ := json.Marshal(map[string]any{"entities": entities, "relations": relationPayloads})
+	for _, tt := range []struct {
+		name string
+		rows []structureRow
+	}{
+		{"individual rows", splitRows},
+		{"graph blob", []structureRow{{KnowledgeGraphKwd: "graph", Content: string(blob)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rawEntities, rawRelations := parseCompiledStructure(tt.rows, nil)
+			nodes, rels := structureGraphFromRaw(rawEntities, rawRelations)
+			wantRels := []structureRel{
+				{from: "Gateway Guide", to: "Certificate rotation", relType: "include"},
+				{from: "Gateway Guide", to: "Emergency recovery", relType: "include"},
+			}
+
+			installFakeStructureReader(t, fakeStructureReader{byDoc: map[string][]structureRow{"d1": tt.rows}})
+			tool := NewNavigateStructureTool("tenant-1", []string{"kb1"})
+			out, err := tool.InvokableRun(context.Background(), `{"query":"Certificate rotation Emergency recovery","doc_id":"d1"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out, `entities="3" relations="2"`) {
+				t.Errorf("unexpected entity/relation counts:\n%s", out)
+			}
+			if len(nodes) != 3 || !slices.Equal(rels, wantRels) {
+				t.Fatalf("nodes=%d rels=%+v, want 3 nodes and %+v", len(nodes), rels, wantRels)
+			}
+			byName, children, parents, roots := buildTocTree(nodes, rels)
+			if !slices.Equal(roots, []string{"Gateway Guide"}) ||
+				!slices.Equal(children["Gateway Guide"], []string{"Certificate rotation", "Emergency recovery"}) ||
+				parents["Certificate rotation"] != "Gateway Guide" || parents["Emergency recovery"] != "Gateway Guide" {
+				t.Fatalf("unexpected hierarchy: roots=%v children=%v parents=%v", roots, children, parents)
+			}
+			if !slices.Equal(byName["Gateway Guide"].sourceChunkIDs, []string{"c1", "c2"}) ||
+				!slices.Equal(byName["Certificate rotation"].sourceChunkIDs, []string{"c1"}) ||
+				!slices.Equal(byName["Emergency recovery"].sourceChunkIDs, []string{"c2"}) {
+				t.Fatalf("unexpected chunk pointers: %+v", byName)
+			}
+			for _, line := range []string{
+				"  - Certificate rotation (title) [chunks: c1]",
+				"  - Emergency recovery (title) [chunks: c2]",
+				"- Gateway Guide (title): Certificate rotation and emergency recovery [chunks: c1,c2]",
+			} {
+				if !strings.Contains(out, line) {
+					t.Errorf("missing outline line %q:\n%s", line, out)
+				}
+			}
+
+			var loaded []string
+			outline := renderTocDrilldown(queryTerms("certificate"), nodes, rels, func(ids []string) []chunkWithText {
+				loaded = append(loaded, ids...)
+				return []chunkWithText{{id: "c1", text: "Rotate the certificate."}}
+			})
+			if !slices.Equal(loaded, []string{"c1", "c2"}) ||
+				!strings.Contains(outline, "- [chunk c1]: Rotate the certificate.") ||
+				strings.Contains(outline, "Emergency recovery (title)") ||
+				!strings.Contains(outline, "  - Certificate rotation (title)") {
+				t.Errorf("unexpected drill-down: loaded=%v outline=%q", loaded, outline)
+			}
+		})
+	}
+}
+
 func TestBuildTocTreeAndOutline(t *testing.T) {
 	entities, relations := parseCompiledStructure([]structureRow{graphRow()}, nil)
 	nodes, rels := structureGraphFromRaw(entities, relations)

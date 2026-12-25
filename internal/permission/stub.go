@@ -63,3 +63,14 @@ func ApplyDatasetFileAvailability(_ context.Context, _, query *gorm.DB) *gorm.DB
 // Model groups are unsupported in OSS, so the group resolver returns its
 // usual unsupported-reference error after this no-op.
 func CheckModelGroupUse(context.Context, *gorm.DB, string, entity.ModelType) error { return nil }
+
+// NewBotExecutionContext keeps independent execution boundaries edition-neutral.
+func NewBotExecutionContext(ctx context.Context) context.Context { return ctx }
+
+// AdmitBotExecution leaves ordinary community authorization unchanged.
+func AdmitBotExecution(ctx context.Context, _ *gorm.DB, _ ResourceRef) (context.Context, error) {
+	return ctx, nil
+}
+
+// DeleteBotExecutionAccess has no persisted community state to remove.
+func DeleteBotExecutionAccess(context.Context, *gorm.DB, ResourceRef) error { return nil }

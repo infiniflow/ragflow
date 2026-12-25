@@ -17,10 +17,15 @@
 package wiki
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
 
 	ragflowcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -92,7 +97,6 @@ func (p *wikiPipeline) runVersionedMap() error {
 	extracts := make([]wikiExtract, len(p.inputs.Chunks))
 	resolved := make([]bool, len(p.inputs.Chunks))
 	misses := make([]common.Chunk, 0, len(versions))
-	toSave := make([]common.WikiMapVersion, 0, len(versions))
 	versionByChunkID := make(map[string]wikiMapChunkVersion, len(versions))
 	for _, version := range versions {
 		versionByChunkID[version.chunk.ID] = version
@@ -110,8 +114,58 @@ func (p *wikiPipeline) runVersionedMap() error {
 		resolved[version.index] = true
 	}
 
+	// Persist each completed MAP batch immediately so a later batch failure or
+	// cancellation does not discard already-paid LLM work. The final compile
+	// still requires all batches; this only makes the cache resumable.
+	var saveMu sync.Mutex
+	saveBatch := func(batch []common.Chunk, extract wikiExtract) {
+		perChunk := splitWikiExtractByChunk(extract, batch)
+		versions := make([]common.WikiMapVersion, 0, len(batch))
+		for _, chunk := range batch {
+			version, ok := versionByChunkID[chunk.ID]
+			if !ok {
+				continue
+			}
+			payload, err := json.Marshal(perChunk[chunk.ID])
+			if err != nil {
+				ragflowcommon.Warn("wiki: encode MAP version failed",
+					zap.String("chunk_id", chunk.ID), zap.Error(err))
+				continue
+			}
+			versions = append(versions, common.WikiMapVersion{
+				Key:                 version.key,
+				TenantID:            p.tenantID,
+				DatasetID:           p.datasetID,
+				DocumentID:          p.docID,
+				ChunkID:             chunk.ID,
+				ContentHash:         version.contentHash,
+				TemplateFingerprint: templateFingerprint,
+				LLMFingerprint:      llmFingerprint,
+				Payload:             payload,
+			})
+		}
+		if len(versions) == 0 {
+			return
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(p.ctx), 30*time.Second)
+		defer cancel()
+		saveMu.Lock()
+		defer saveMu.Unlock()
+		if err := p.deps.WikiMapVersions.PutWikiMapVersions(saveCtx, versions); err != nil {
+			ragflowcommon.Warn("wiki: save MAP batch versions failed; continuing without this batch in cache",
+				zap.String("dataset_id", p.datasetID), zap.String("doc_id", p.docID), zap.Error(err))
+		}
+	}
+	mapBatchWithCache := func(batch []common.Chunk) (wikiExtract, error) {
+		extract, err := p.mapBatch(batch)
+		if err != nil {
+			return wikiExtract{}, err
+		}
+		saveBatch(batch, extract)
+		return extract, nil
+	}
 	batches := common.PackBatches(misses, wikiMapTokenBudget, p.deps.Tokenizer)
-	batchExtracts, err := runMapBatches(p.ctx, batches, p.deps.Progress.Sub(0, 6).Sub(0, 2), p.mapBatch)
+	batchExtracts, err := runMapBatches(p.ctx, p.deps.BatchSubmitter, batches, p.deps.Progress.Sub(0, 6).Sub(0, 2), mapBatchWithCache)
 	if err != nil {
 		return err
 	}
@@ -125,28 +179,9 @@ func (p *wikiPipeline) runVersionedMap() error {
 			if !ok {
 				continue
 			}
-			extract := perChunk[chunk.ID]
-			payload, err := json.Marshal(extract)
-			if err != nil {
-				return fmt.Errorf("wiki: encode MAP version for chunk %s: %w", chunk.ID, err)
-			}
-			extracts[version.index] = extract
+			extracts[version.index] = perChunk[chunk.ID]
 			resolved[version.index] = true
-			toSave = append(toSave, common.WikiMapVersion{
-				Key:                 version.key,
-				TenantID:            p.tenantID,
-				DatasetID:           p.datasetID,
-				DocumentID:          p.docID,
-				ChunkID:             chunk.ID,
-				ContentHash:         version.contentHash,
-				TemplateFingerprint: templateFingerprint,
-				LLMFingerprint:      llmFingerprint,
-				Payload:             payload,
-			})
 		}
-	}
-	if err := p.deps.WikiMapVersions.PutWikiMapVersions(p.ctx, toSave); err != nil {
-		return fmt.Errorf("wiki: save MAP versions: %w", err)
 	}
 
 	// Chunks without a stable id cannot form a reusable cache identity. Keep the
@@ -159,7 +194,7 @@ func (p *wikiPipeline) runVersionedMap() error {
 		uncacheable = append(uncacheable, chunk)
 	}
 	uncacheableBatches := common.PackBatches(uncacheable, wikiMapTokenBudget, p.deps.Tokenizer)
-	uncachedExtracts, err := runMapBatches(p.ctx, uncacheableBatches, p.deps.Progress.Sub(0, 6).Sub(1, 2), p.mapBatch)
+	uncachedExtracts, err := runMapBatches(p.ctx, p.deps.BatchSubmitter, uncacheableBatches, p.deps.Progress.Sub(0, 6).Sub(1, 2), p.mapBatch)
 	if err != nil {
 		return err
 	}

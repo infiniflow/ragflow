@@ -43,7 +43,7 @@ func TestDeepdocPageParserConsultsResolverForEmptyRef(t *testing.T) {
 			return dispatchPageParser{}, nil
 		},
 	}
-	got, err := p.deepdocPageParser()
+	got, err := p.deepdocPageParser(deepdocpdf.NewParser(doctype.DefaultParserConfig()))
 	if !called {
 		t.Fatal("resolver was not consulted for an empty instance id (startup URL path)")
 	}
@@ -59,7 +59,7 @@ func TestDeepdocPageParserConsultsResolverForEmptyRef(t *testing.T) {
 // selector falls back to the default local page parser (never nil).
 func TestDeepdocPageParserNilResolver(t *testing.T) {
 	p := &PDFParser{}
-	got, err := p.deepdocPageParser()
+	got, err := p.deepdocPageParser(deepdocpdf.NewParser(doctype.DefaultParserConfig()))
 	if err != nil {
 		t.Fatalf("deepdocPageParser: %v", err)
 	}

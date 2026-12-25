@@ -1283,6 +1283,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := parseOrderByExpr(req.OrderBy)
+		if isMemoryIndex && len(req.IndexNames) == 1 {
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.getIndexProperties); err != nil {
+				return nil, err
+			}
+		}
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// OpenSearch omits _score (returns null) when explicit sort is
@@ -1563,8 +1568,8 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	searchResult, err := e.doSearch(ctx, []string{indexName}, bytes.NewReader(payload), nil)
-	if err != nil {
+	var esResp SearchResponse
+	if err := e.decodeSearch(ctx, []string{indexName}, bytes.NewReader(payload), nil, &esResp); err != nil {
 		var nf *indexNotFoundError
 		if errors.As(err, &nf) {
 			// A tenant without indexed documents has no physical index yet.
@@ -1573,11 +1578,6 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 			return nil, 0, nil
 		}
 		return nil, 0, fmt.Errorf("search failed: %w", err)
-	}
-	esResp, err := mapToSearchResponse(searchResult)
-	if err != nil {
-		common.Warn("OpenSearch failed to parse response", zap.String("index", indexName), zap.Error(err))
-		return nil, 0, err
 	}
 
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
@@ -1788,13 +1788,9 @@ func (e *Engine) executeSearchRequest(
 		return SearchResponse{}, fmt.Errorf("error encoding query: %w", err)
 	}
 
-	searchResult, err := e.doSearch(ctx, req.IndexNames, &buf, nil)
-	if err != nil {
+	var esResp SearchResponse
+	if err := e.decodeSearch(ctx, req.IndexNames, &buf, nil, &esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
-	}
-	esResp, err := mapToSearchResponse(searchResult)
-	if err != nil {
-		return SearchResponse{}, fmt.Errorf("opensearch failed to parse response: %w", err)
 	}
 	return esResp, nil
 }

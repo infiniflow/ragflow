@@ -40,36 +40,6 @@ import (
 
 const mindmapJSONRetryMax = 3
 
-// batchSubmitter fans out the batch extraction jobs on the process-wide
-// knowledge-compilation pool. It is injected by the knowledge_compiler wiring
-// (component.go) so every stage shares one vCPU-sized concurrency bound; when
-// nil the batches run sequentially (the historic default).
-var batchSubmitter func(ctx context.Context, jobs []func() error) error
-
-// SetBatchSubmitter installs the shared-pool fan-out used by Run's extraction
-// stage. Pass nil to revert to serial execution.
-func SetBatchSubmitter(submit func(ctx context.Context, jobs []func() error) error) {
-	batchSubmitter = submit
-}
-
-// runBatches mirrors structure.runBatches: concurrent under the wired global
-// compiler pool, or serial when no submitter is set. The first error is
-// returned after all jobs settle; the global pool is never StopWait'd.
-func runBatches(ctx context.Context, jobs []func() error) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	if batchSubmitter != nil {
-		return batchSubmitter(ctx, jobs)
-	}
-	for _, j := range jobs {
-		if err := j(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Run executes the mindmap variant.
 func Run(ctx context.Context, deps common.Deps, param common.Param, inputs common.Inputs) (common.Outputs, error) {
 	docID := common.FirstNonEmpty(inputs.DocID, deps.DatasetID)
@@ -125,7 +95,7 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 	// The extraction batches are LLM-bounded, not CPU-bounded: run them on the
 	// shared global compiler pool (vCPU-sized) when a submitter is wired in,
 	// otherwise fall back to serial execution (historic default).
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return common.Outputs{}, err
 	}
 
