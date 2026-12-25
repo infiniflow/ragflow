@@ -918,6 +918,108 @@ func categorizeEdgeRoutes(canvas map[string]any, nodeID string) map[string][]str
 	return routes
 }
 
+func copyCategorizeForm(form map[string]any) map[string]any {
+	saved := map[string]any{}
+	for key, value := range form {
+		if key != "items" {
+			saved[key] = value
+		}
+	}
+	return saved
+}
+
+func addCategorizeFallbackUUID(fallback map[string]bool, raw any) {
+	if uuid, _ := raw.(string); uuid != "" {
+		fallback[uuid] = true
+	}
+}
+
+func categorizeFallbackUUIDs(meta map[string]any) map[string]bool {
+	fallback := map[string]bool{}
+	switch uuids := meta["fallbackUuids"].(type) {
+	case []any:
+		for _, raw := range uuids {
+			addCategorizeFallbackUUID(fallback, raw)
+		}
+	case []string:
+		for _, uuid := range uuids {
+			addCategorizeFallbackUUID(fallback, uuid)
+		}
+	}
+	return fallback
+}
+
+func inferredCategorizeCategories(meta map[string]any, items []any) []any {
+	fallback := categorizeFallbackUUIDs(meta)
+	categories := make([]any, 0, len(items))
+	for _, rawItem := range items {
+		item := rawItem.(map[string]any)
+		uuid, _ := item["uuid"].(string)
+		if fallback[uuid] {
+			continue
+		}
+		categories = append(categories, item["name"])
+	}
+	return categories
+}
+
+func syncSavedCategorizeDefault(saved map[string]any, items []any, defaultUUID string) {
+	for _, rawItem := range items {
+		item := rawItem.(map[string]any)
+		if item["uuid"] == defaultUUID {
+			saved["default_category"] = item["name"]
+			return
+		}
+	}
+	delete(saved, "default_category")
+}
+
+func applyCategorizeNormalizeMeta(saved, meta map[string]any, items []any) {
+	if inferred, _ := meta["categoriesInferred"].(bool); inferred {
+		saved["categories"] = inferredCategorizeCategories(meta, items)
+	}
+	if defaultUUID, _ := meta["defaultUuid"].(string); defaultUUID != "" {
+		syncSavedCategorizeDefault(saved, items, defaultUUID)
+	}
+}
+
+func categorizeRouteTargets(nodeID, handle string, edges []any) []any {
+	targets := []any{}
+	for _, rawEdge := range edges {
+		edge := rawEdge.(map[string]any)
+		if edge["source"] == nodeID && edge["sourceHandle"] == handle {
+			targets = append(targets, edge["target"])
+		}
+	}
+	return targets
+}
+
+func categorizeDescriptionEntry(item map[string]any, targets []any) map[string]any {
+	entry := map[string]any{"examples": []any{}, "to": targets}
+	if examples, _ := item["examples"].([]any); examples != nil {
+		values := make([]any, 0, len(examples))
+		for _, rawExample := range examples {
+			values = append(values, rawExample.(map[string]any)["value"])
+		}
+		entry["examples"] = values
+	}
+	if value, ok := item["description"]; ok {
+		entry["description"] = value
+	}
+	return entry
+}
+
+func buildCategorizeDescription(nodeID string, items, edges []any) map[string]any {
+	desc := map[string]any{}
+	for _, rawItem := range items {
+		item := rawItem.(map[string]any)
+		name, _ := item["name"].(string)
+		handle, _ := item["uuid"].(string)
+		desc[name] = categorizeDescriptionEntry(item, categorizeRouteTargets(nodeID, handle, edges))
+	}
+	return desc
+}
+
 // simulateCategorizeCanvasSave mirrors buildCategorize in build-dsl-components.ts:
 // it applies the inferred-override marker to edited items, rebuilds
 // category_description from the canvas form items and matching edges, drops the
@@ -926,84 +1028,187 @@ func simulateCategorizeCanvasSave(t *testing.T, canvas map[string]any, nodeID st
 	t.Helper()
 	form := findCategorizeForm(t, canvas, nodeID)
 	graph := canvas["graph"].(map[string]any)
-	edges := graph["edges"].([]any)
 	items, _ := form["items"].([]any)
-	saved := map[string]any{}
-	for key, value := range form {
-		if key != "items" {
-			saved[key] = value
-		}
-	}
+	saved := copyCategorizeForm(form)
 	if meta, _ := form["__normalize_meta"].(map[string]any); meta != nil {
-		if inferred, _ := meta["categoriesInferred"].(bool); inferred {
-			fallback := map[string]bool{}
-			switch uuids := meta["fallbackUuids"].(type) {
-			case []any:
-				for _, raw := range uuids {
-					if uuid, _ := raw.(string); uuid != "" {
-						fallback[uuid] = true
-					}
-				}
-			case []string:
-				for _, uuid := range uuids {
-					if uuid != "" {
-						fallback[uuid] = true
-					}
-				}
-			}
-			categories := make([]any, 0, len(items))
-			for _, rawItem := range items {
-				item := rawItem.(map[string]any)
-				uuid, _ := item["uuid"].(string)
-				if fallback[uuid] {
-					continue
-				}
-				categories = append(categories, item["name"])
-			}
-			saved["categories"] = categories
-		}
-		if defaultUUID, _ := meta["defaultUuid"].(string); defaultUUID != "" {
-			found := false
-			for _, rawItem := range items {
-				item := rawItem.(map[string]any)
-				if item["uuid"] == defaultUUID {
-					saved["default_category"] = item["name"]
-					found = true
-					break
-				}
-			}
-			if !found {
-				delete(saved, "default_category")
-			}
-		}
+		applyCategorizeNormalizeMeta(saved, meta, items)
 	}
-	desc := map[string]any{}
-	for _, rawItem := range items {
-		item := rawItem.(map[string]any)
-		name, _ := item["name"].(string)
-		handle, _ := item["uuid"].(string)
-		targets := []any{}
-		for _, rawEdge := range edges {
-			edge := rawEdge.(map[string]any)
-			if edge["source"] == nodeID && edge["sourceHandle"] == handle {
-				targets = append(targets, edge["target"])
-			}
-		}
-		entry := map[string]any{"examples": []any{}, "to": targets}
-		if examples, _ := item["examples"].([]any); examples != nil {
-			values := make([]any, 0, len(examples))
-			for _, rawExample := range examples {
-				values = append(values, rawExample.(map[string]any)["value"])
-			}
-			entry["examples"] = values
-		}
-		if value, ok := item["description"]; ok {
-			entry["description"] = value
-		}
-		desc[name] = entry
-	}
-	saved["category_description"] = desc
+	saved["category_description"] = buildCategorizeDescription(nodeID, items, graph["edges"].([]any))
 	return saved
+}
+
+func normalizeCategorizeComponents(params map[string]any, downstream []string) map[string]any {
+	components := map[string]any{
+		"cat": map[string]any{
+			"downstream": stringsToAny(downstream),
+			"obj":        map[string]any{"component_name": "Categorize", "params": params},
+		},
+	}
+	for _, dst := range downstream {
+		components[dst] = map[string]any{"name": "Message"}
+	}
+	return NormalizeForCanvas(map[string]any{"components": components})
+}
+
+func renameCategorizeItems(items []any, renames map[string]string) {
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		if name, ok := renames[item["name"].(string)]; ok {
+			item["name"] = name
+		}
+	}
+}
+
+func appendCategorizeItemAndEdge(canvas, form map[string]any, item map[string]any, edgeID, handle, target string) {
+	form["items"] = append(form["items"].([]any), item)
+	graph := canvas["graph"].(map[string]any)
+	graph["edges"] = append(graph["edges"].([]any), map[string]any{
+		"id": edgeID, "source": "cat", "sourceHandle": handle, "target": target,
+	})
+}
+
+func appendCategorizeEdge(canvas map[string]any, edgeID, handle, target string) {
+	graph := canvas["graph"].(map[string]any)
+	graph["edges"] = append(graph["edges"].([]any), map[string]any{
+		"id": edgeID, "source": "cat", "sourceHandle": handle, "target": target,
+	})
+}
+
+func initialCategorizeEditSaved(t *testing.T) map[string]any {
+	t.Helper()
+	params := map[string]any{
+		"default_category": "Other",
+		"items": []any{
+			map[string]any{"name": "A", "uuid": "a1", "to": []any{"a"}},
+		},
+		"category_description": map[string]any{
+			"Other": map[string]any{"description": "fallback", "to": []any{"b"}},
+		},
+	}
+	canvas := normalizeCategorizeComponents(params, []string{"a", "b"})
+	form := findCategorizeForm(t, canvas, "cat")
+	items := form["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("initial items = %v, want A and Other", items)
+	}
+	renameCategorizeItems(items, map[string]string{"A": "A2", "Other": "Other2"})
+	appendCategorizeItemAndEdge(
+		canvas,
+		form,
+		map[string]any{"name": "B", "uuid": "b1", "description": "added", "examples": []any{map[string]any{"value": "b"}}},
+		"cat-b1-b",
+		"b1",
+		"b",
+	)
+	return simulateCategorizeCanvasSave(t, canvas, "cat")
+}
+
+func assertCategorizeStringList(t *testing.T, label string, form map[string]any, key string, want []any) {
+	t.Helper()
+	got, ok := form[key].([]any)
+	if !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s %s = %v, want %v", label, key, form[key], want)
+	}
+}
+
+func assertCategorizeStringField(t *testing.T, label string, form map[string]any, key, want string) {
+	t.Helper()
+	if form[key] != want {
+		t.Fatalf("%s %s = %v, want %s", label, key, form[key], want)
+	}
+}
+
+func assertCategorizeDescriptionEntry(t *testing.T, desc map[string]any, name string, wantTo []any, wantDescription string, wantExamples []any) {
+	t.Helper()
+	entry, _ := desc[name].(map[string]any)
+	if entry == nil {
+		t.Fatalf("category_description missing %s: %v", name, desc)
+	}
+	if !reflect.DeepEqual(entry["to"], wantTo) {
+		t.Fatalf("%s route = %v, want %v", name, entry["to"], wantTo)
+	}
+	if wantDescription != "" && entry["description"] != wantDescription {
+		t.Fatalf("%s description = %v, want %s", name, entry["description"], wantDescription)
+	}
+	if wantExamples != nil && !reflect.DeepEqual(entry["examples"], wantExamples) {
+		t.Fatalf("%s examples = %v, want %v", name, entry["examples"], wantExamples)
+	}
+}
+
+func assertCategorizeInferredFlag(t *testing.T, label string, form map[string]any) {
+	t.Helper()
+	meta, _ := form["__normalize_meta"].(map[string]any)
+	if inferred, _ := meta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("%s lost inferred marker: %v", label, form["__normalize_meta"])
+	}
+}
+
+func categorizeItemsByName(t *testing.T, form map[string]any) (map[string]string, []string) {
+	t.Helper()
+	items := form["items"].([]any)
+	handles := make(map[string]string, len(items))
+	order := make([]string, 0, len(items))
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		name := item["name"].(string)
+		order = append(order, name)
+		handles[name] = item["uuid"].(string)
+	}
+	return handles, order
+}
+
+func assertCategorizeOverrides(t *testing.T, label string, form map[string]any, categories []any, defaultCategory string) {
+	t.Helper()
+	assertCategorizeStringList(t, label, form, "categories", categories)
+	assertCategorizeStringField(t, label, form, "default_category", defaultCategory)
+}
+
+func assertCategorizeRoutesByName(t *testing.T, label string, canvas map[string]any, nodeID string, want map[string][]string) {
+	t.Helper()
+	form := findCategorizeForm(t, canvas, nodeID)
+	handles, _ := categorizeItemsByName(t, form)
+	routes := categorizeEdgeRoutes(canvas, nodeID)
+	got := make(map[string][]string, len(handles))
+	for name, handle := range handles {
+		got[name] = routes[handle]
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s routes = %v, want %v (handles=%v)", label, got, want, handles)
+	}
+}
+
+func assertCategorizeInferredMeta(t *testing.T, label string, form map[string]any, handles map[string]string, fallbackName string) {
+	t.Helper()
+	meta, _ := form["__normalize_meta"].(map[string]any)
+	if meta == nil {
+		t.Fatalf("%s normalize marker missing", label)
+	}
+	if inferred, _ := meta["categoriesInferred"].(bool); !inferred {
+		t.Fatalf("%s lost inferred flag: %v", label, meta)
+	}
+	wantFallback := []any{handles[fallbackName]}
+	if fallback, _ := meta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, wantFallback) {
+		t.Fatalf("%s fallbackUuids = %v, want %v", label, meta["fallbackUuids"], wantFallback)
+	}
+	if meta["defaultUuid"] != handles[fallbackName] {
+		t.Fatalf("%s defaultUuid = %v, want %s", label, meta["defaultUuid"], handles[fallbackName])
+	}
+}
+
+func assertCategorizeItemMetadata(t *testing.T, label string, form map[string]any, name, wantDescription string, wantExamples []any) {
+	t.Helper()
+	items := form["items"].([]any)
+	for _, raw := range items {
+		item := raw.(map[string]any)
+		if item["name"] != name {
+			continue
+		}
+		if item["description"] != wantDescription || !reflect.DeepEqual(item["examples"], wantExamples) {
+			t.Fatalf("%s %s metadata = %v, want description=%s examples=%v", label, name, item, wantDescription, wantExamples)
+		}
+		return
+	}
+	t.Fatalf("%s missing item %s in %v", label, name, items)
 }
 
 func TestNormalizeForCanvasCategorizeDefaultCategoryRoute(t *testing.T) {
@@ -1250,198 +1455,57 @@ func TestNormalizeForCanvasCategorizeDefaultWithoutExplicitCategories(t *testing
 }
 
 func TestNormalizeForCanvasCategorizeCanvasEditsSyncInferredOverrides(t *testing.T) {
-	components := map[string]any{
-		"cat": map[string]any{
-			"downstream": []any{"a", "b"},
-			"obj": map[string]any{"component_name": "Categorize", "params": map[string]any{
-				"default_category": "Other",
-				"items": []any{
-					map[string]any{"name": "A", "uuid": "a1", "to": []any{"a"}},
-				},
-				"category_description": map[string]any{
-					"Other": map[string]any{"description": "fallback", "to": []any{"b"}},
-				},
-			}},
-		},
-		"a": map[string]any{"name": "Message"},
-		"b": map[string]any{"name": "Message"},
-	}
-	canvas := NormalizeForCanvas(map[string]any{"components": components})
-	form := findCategorizeForm(t, canvas, "cat")
-	items := form["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("initial items = %v, want A and Other", items)
-	}
-	for _, raw := range items {
-		item := raw.(map[string]any)
-		switch item["name"] {
-		case "A":
-			item["name"] = "A2"
-		case "Other":
-			item["name"] = "Other2"
+	t.Run("first edit syncs generated categories on save and components-only reload", func(t *testing.T) {
+		saved := initialCategorizeEditSaved(t)
+		assertCategorizeInferredFlag(t, "first save", saved)
+		assertCategorizeOverrides(t, "first save", saved, []any{"A2", "B"}, "Other2")
+		desc := saved["category_description"].(map[string]any)
+		assertCategorizeDescriptionEntry(t, desc, "A2", []any{"a"}, "", nil)
+		assertCategorizeDescriptionEntry(t, desc, "B", []any{"b"}, "added", []any{"b"})
+		assertCategorizeDescriptionEntry(t, desc, "Other2", []any{"b"}, "", nil)
+
+		reloaded := normalizeCategorizeComponents(saved, []string{"a", "b"})
+		reloadForm := findCategorizeForm(t, reloaded, "cat")
+		assertCategorizeOverrides(t, "first reload", reloadForm, []any{"A2", "B"}, "Other2")
+		handles, order := categorizeItemsByName(t, reloadForm)
+		if !reflect.DeepEqual(order, []string{"A2", "B", "Other2"}) {
+			t.Fatalf("first reload item order = %v, want A2,B,Other2", order)
 		}
-	}
-	items = append(items, map[string]any{"name": "B", "uuid": "b1", "description": "added", "examples": []any{map[string]any{"value": "b"}}})
-	form["items"] = items
-	graph := canvas["graph"].(map[string]any)
-	graph["edges"] = append(graph["edges"].([]any), map[string]any{
-		"id": "cat-b1-b", "source": "cat", "sourceHandle": "b1", "target": "b",
+		assertCategorizeRoutesByName(t, "first reload", reloaded, "cat", map[string][]string{
+			"A2": {"a"}, "B": {"b"}, "Other2": {"b"},
+		})
+		assertCategorizeInferredMeta(t, "first reload", reloadForm, handles, "Other2")
 	})
 
-	saved := simulateCategorizeCanvasSave(t, canvas, "cat")
-	savedMeta, _ := saved["__normalize_meta"].(map[string]any)
-	if inferred, _ := savedMeta["categoriesInferred"].(bool); !inferred {
-		t.Fatalf("saved components lost inferred marker: %v", saved["__normalize_meta"])
-	}
-	if categories, ok := saved["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B"}) {
-		t.Fatalf("saved inferred categories did not follow edits: %v", saved["categories"])
-	}
-	if saved["default_category"] != "Other2" {
-		t.Fatalf("saved inferred default = %v, want Other2", saved["default_category"])
-	}
-	savedDesc := saved["category_description"].(map[string]any)
-	if entry, _ := savedDesc["A2"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"a"}) {
-		t.Fatalf("renamed A2 route lost: %v", savedDesc)
-	}
-	if entry, _ := savedDesc["B"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
-		t.Fatalf("added B route lost: %v", savedDesc)
-	} else if entry["description"] != "added" || !reflect.DeepEqual(entry["examples"], []any{"b"}) {
-		t.Fatalf("added B metadata lost: %v", entry)
-	}
-	if entry, _ := savedDesc["Other2"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
-		t.Fatalf("renamed default Other2 route lost: %v", savedDesc)
-	}
+	t.Run("second edit after components-only reload keeps syncing", func(t *testing.T) {
+		reloaded := normalizeCategorizeComponents(initialCategorizeEditSaved(t), []string{"a", "b"})
+		reloadForm := findCategorizeForm(t, reloaded, "cat")
+		items := append(reloadForm["items"].([]any), map[string]any{
+			"name": "C", "uuid": "c1", "description": "second", "examples": []any{map[string]any{"value": "c"}},
+		})
+		reloadForm["items"] = items
+		appendCategorizeEdge(reloaded, "cat-c1-c", "c1", "c")
 
-	reloaded := NormalizeForCanvas(map[string]any{"components": map[string]any{
-		"cat": map[string]any{
-			"downstream": []any{"a", "b"},
-			"obj":        map[string]any{"component_name": "Categorize", "params": saved},
-		},
-		"a": map[string]any{"name": "Message"},
-		"b": map[string]any{"name": "Message"},
-	}})
-	reloadForm := findCategorizeForm(t, reloaded, "cat")
-	if categories, ok := reloadForm["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B"}) {
-		t.Fatalf("reloaded categories = %v, want edited A2,B", reloadForm["categories"])
-	}
-	if reloadForm["default_category"] != "Other2" {
-		t.Fatalf("reloaded default = %v, want Other2", reloadForm["default_category"])
-	}
-	reloadItems := reloadForm["items"].([]any)
-	if len(reloadItems) != 3 {
-		t.Fatalf("reloaded items = %v, want A2,B,Other2", reloadItems)
-	}
-	handles := map[string]string{}
-	order := make([]string, 0, len(reloadItems))
-	for _, raw := range reloadItems {
-		item := raw.(map[string]any)
-		name := item["name"].(string)
-		order = append(order, name)
-		handles[name] = item["uuid"].(string)
-	}
-	if !reflect.DeepEqual(order, []string{"A2", "B", "Other2"}) {
-		t.Fatalf("reloaded item order = %v, want A2,B,Other2", order)
-	}
-	if handles["A2"] == "" || handles["B"] == "" || handles["Other2"] == "" {
-		t.Fatalf("reloaded handles = %v", handles)
-	}
-	reloadRoutes := categorizeEdgeRoutes(reloaded, "cat")
-	if !reflect.DeepEqual(reloadRoutes[handles["A2"]], []string{"a"}) || !reflect.DeepEqual(reloadRoutes[handles["B"]], []string{"b"}) {
-		t.Fatalf("reloaded edited routes = %v, handles=%v", reloadRoutes, handles)
-	}
-	if !reflect.DeepEqual(reloadRoutes[handles["Other2"]], []string{"b"}) {
-		t.Fatalf("reloaded default route = %v (handle %q)", reloadRoutes[handles["Other2"]], handles["Other2"])
-	}
-	reloadMeta, _ := reloadForm["__normalize_meta"].(map[string]any)
-	if reloadMeta == nil {
-		t.Fatal("reloaded normalize marker missing")
-	}
-	if inferred, _ := reloadMeta["categoriesInferred"].(bool); !inferred {
-		t.Fatalf("reloaded generated categories lost inferred flag: %v", reloadMeta)
-	}
-	if fallback, _ := reloadMeta["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles["Other2"]}) {
-		t.Fatalf("reloaded fallbackUuids = %v, want [%s]", reloadMeta["fallbackUuids"], handles["Other2"])
-	}
-	if reloadMeta["defaultUuid"] != handles["Other2"] {
-		t.Fatalf("reloaded defaultUuid = %v, want %s", reloadMeta["defaultUuid"], handles["Other2"])
-	}
+		saved2 := simulateCategorizeCanvasSave(t, reloaded, "cat")
+		assertCategorizeInferredFlag(t, "second save", saved2)
+		assertCategorizeOverrides(t, "second save", saved2, []any{"A2", "B", "C"}, "Other2")
+		desc2 := saved2["category_description"].(map[string]any)
+		assertCategorizeDescriptionEntry(t, desc2, "C", []any{"c"}, "", nil)
+		assertCategorizeDescriptionEntry(t, desc2, "Other2", []any{"b"}, "", nil)
 
-	// A second edit after the components-only rebuild must keep syncing, not
-	// treat the saved generated category list as immutable explicit config.
-	reloadItems = append(reloadItems, map[string]any{"name": "C", "uuid": "c1", "description": "second", "examples": []any{map[string]any{"value": "c"}}})
-	reloadForm["items"] = reloadItems
-	reloadedGraph := reloaded["graph"].(map[string]any)
-	reloadedGraph["edges"] = append(reloadedGraph["edges"].([]any), map[string]any{
-		"id": "cat-c1-c", "source": "cat", "sourceHandle": "c1", "target": "c",
-	})
-	saved2 := simulateCategorizeCanvasSave(t, reloaded, "cat")
-	if categories, ok := saved2["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B", "C"}) {
-		t.Fatalf("second save categories = %v, want A2,B,C", saved2["categories"])
-	}
-	if saved2["default_category"] != "Other2" {
-		t.Fatalf("second save default = %v, want Other2", saved2["default_category"])
-	}
-	saved2Desc := saved2["category_description"].(map[string]any)
-	if entry, _ := saved2Desc["C"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"c"}) {
-		t.Fatalf("second save added C route lost: %v", saved2Desc)
-	}
-	if entry, _ := saved2Desc["Other2"].(map[string]any); entry == nil || !reflect.DeepEqual(entry["to"], []any{"b"}) {
-		t.Fatalf("second save fallback default route lost: %v", saved2Desc)
-	}
-	if meta, _ := saved2["__normalize_meta"].(map[string]any); meta == nil || meta["categoriesInferred"] != true {
-		t.Fatalf("second save lost inferred marker: %v", saved2["__normalize_meta"])
-	}
-
-	reloaded2 := NormalizeForCanvas(map[string]any{"components": map[string]any{
-		"cat": map[string]any{
-			"downstream": []any{"a", "b", "c"},
-			"obj":        map[string]any{"component_name": "Categorize", "params": saved2},
-		},
-		"a": map[string]any{"name": "Message"},
-		"b": map[string]any{"name": "Message"},
-		"c": map[string]any{"name": "Message"},
-	}})
-	reloadForm2 := findCategorizeForm(t, reloaded2, "cat")
-	if categories, ok := reloadForm2["categories"].([]any); !ok || !reflect.DeepEqual(categories, []any{"A2", "B", "C"}) {
-		t.Fatalf("second reload categories = %v, want A2,B,C", reloadForm2["categories"])
-	}
-	if reloadForm2["default_category"] != "Other2" {
-		t.Fatalf("second reload default = %v, want Other2", reloadForm2["default_category"])
-	}
-	reloadItems2 := reloadForm2["items"].([]any)
-	if len(reloadItems2) != 4 {
-		t.Fatalf("second reload items = %v, want A2,B,C,Other2", reloadItems2)
-	}
-	handles2 := map[string]string{}
-	order2 := make([]string, 0, len(reloadItems2))
-	for _, raw := range reloadItems2 {
-		item := raw.(map[string]any)
-		name := item["name"].(string)
-		order2 = append(order2, name)
-		handles2[name] = item["uuid"].(string)
-		if name == "B" && (item["description"] != "added" || !reflect.DeepEqual(item["examples"], []any{map[string]any{"value": "b"}})) {
-			t.Fatalf("second reload B metadata lost: %v", item)
+		reloaded2 := normalizeCategorizeComponents(saved2, []string{"a", "b", "c"})
+		reloadForm2 := findCategorizeForm(t, reloaded2, "cat")
+		assertCategorizeOverrides(t, "second reload", reloadForm2, []any{"A2", "B", "C"}, "Other2")
+		handles2, order2 := categorizeItemsByName(t, reloadForm2)
+		if !reflect.DeepEqual(order2, []string{"A2", "B", "C", "Other2"}) {
+			t.Fatalf("second reload item order = %v, want A2,B,C,Other2", order2)
 		}
-	}
-	if !reflect.DeepEqual(order2, []string{"A2", "B", "C", "Other2"}) {
-		t.Fatalf("second reload item order = %v, want A2,B,C,Other2", order2)
-	}
-	reloadRoutes2 := categorizeEdgeRoutes(reloaded2, "cat")
-	if !reflect.DeepEqual(reloadRoutes2[handles2["A2"]], []string{"a"}) ||
-		!reflect.DeepEqual(reloadRoutes2[handles2["B"]], []string{"b"}) ||
-		!reflect.DeepEqual(reloadRoutes2[handles2["C"]], []string{"c"}) {
-		t.Fatalf("second reload routes = %v, handles=%v", reloadRoutes2, handles2)
-	}
-	if !reflect.DeepEqual(reloadRoutes2[handles2["Other2"]], []string{"b"}) {
-		t.Fatalf("second reload fallback route = %v (handle %q)", reloadRoutes2[handles2["Other2"]], handles2["Other2"])
-	}
-	reloadMeta2, _ := reloadForm2["__normalize_meta"].(map[string]any)
-	if inferred, _ := reloadMeta2["categoriesInferred"].(bool); !inferred {
-		t.Fatalf("second reload lost inferred marker: %v", reloadMeta2)
-	}
-	if fallback, _ := reloadMeta2["fallbackUuids"].([]any); !reflect.DeepEqual(fallback, []any{handles2["Other2"]}) {
-		t.Fatalf("second reload fallbackUuids = %v, want [%s]", reloadMeta2["fallbackUuids"], handles2["Other2"])
-	}
+		assertCategorizeItemMetadata(t, "second reload", reloadForm2, "B", "added", []any{map[string]any{"value": "b"}})
+		assertCategorizeRoutesByName(t, "second reload", reloaded2, "cat", map[string][]string{
+			"A2": {"a"}, "B": {"b"}, "C": {"c"}, "Other2": {"b"},
+		})
+		assertCategorizeInferredMeta(t, "second reload", reloadForm2, handles2, "Other2")
+	})
 }
 
 func TestNormalizeForCanvasCategorizeUsesOuterDownstreamOnly(t *testing.T) {

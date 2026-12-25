@@ -328,10 +328,12 @@ func graphHasNodes(dsl map[string]any) bool {
 // Layout strategy: simple left-to-right single row, x = 50 + i*350,
 // y = 200. React Flow requires parents to appear before their children.
 func buildGraphFromComponents(components map[string]any) (nodes []any, edges []any, normalized map[string]any) {
-	nodes = make([]any, 0, len(components))
-	edges = make([]any, 0)
-	normalized = make(map[string]any, len(components))
-
+	b := graphBuilder{
+		components: components,
+		nodes:      make([]any, 0, len(components)),
+		edges:      make([]any, 0),
+		normalized: make(map[string]any, len(components)),
+	}
 	// Go's map iteration is randomised. Sort the component ids before
 	// iterating so the layout (x = 50 + i*350) is a stable function of
 	// the input dsl, not of Go's runtime iteration lottery. Two
@@ -343,123 +345,155 @@ func buildGraphFromComponents(components map[string]any) (nodes []any, edges []a
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-
-	const xStep = 350.0
-	const yBase = 200.0
-	var addNode func(string)
-	addNode = func(key string) {
-		if _, seen := normalized[key]; seen {
-			return
-		}
-		comp, _ := components[key].(map[string]any)
-		if comp == nil {
-			return
-		}
-		// Mark the node in progress so a cyclic parent reference stops here.
-		normalized[key] = nil
-		parentID, _ := comp["parent_id"].(string)
-		if parentID != "" {
-			addNode(parentID)
-		}
-		name, params, downstream := extractComponent(comp)
-		if name == "" {
-			name = key
-		}
-		form := params
-		var categorizeRoutes []categorizeRoute
-		hasCategorize := false
-		runtimeDownstream := toStringSlice(comp["downstream"])
-		if name == "Categorize" {
-			if items, routes, allowed, ok := categorizeCanvasData(key, params, runtimeDownstream); ok {
-				form = make(map[string]any, len(params)+2)
-				for k, v := range params {
-					if k != "category_description" && k != "__normalize_meta" {
-						form[k] = v
-					}
-				}
-				form["items"] = items
-				inferredCategories := true
-				if explicit, hasExplicit := explicitCategorizeCategories(params); hasExplicit && len(explicit) > 0 {
-					inferredCategories = markerCategoriesInferred(params)
-				}
-				if inferredCategories && len(allowed) > 0 {
-					form["categories"] = stringsToAny(allowed)
-				}
-				if meta := categorizeNormalizeMeta(params, items, allowed, inferredCategories); len(meta) > 0 {
-					form["__normalize_meta"] = meta
-				}
-				categorizeRoutes = routes
-				hasCategorize = true
-			}
-		}
-		node := map[string]any{
-			"id":       key,
-			"type":     componentNameToNodeType(name),
-			"position": map[string]any{"x": 50.0 + float64(len(nodes))*xStep, "y": yBase},
-			// Always emit `data.form` (even when empty) so the React
-			// Flow node shape is byte-equal between the Python v1
-			// fallback (which reads `obj.params` and may be `{}`) and
-			// the Go v2 path. The same invariant applies to the
-			// normalised components map above.
-			"data":           map[string]any{"label": name, "name": name, "form": form},
-			"sourcePosition": "right",
-			"targetPosition": "left",
-		}
-		nodes = append(nodes, node)
-
-		addEdge := func(dst, handle, prefix string, encodeHandleLength bool) {
-			id := "xy-edge__" + key + "-" + dst
-			if handle != "start" {
-				// Component IDs and Categorize UUID handles may contain
-				// hyphens; length-prefix key/handle boundaries where needed.
-				id = prefix + strconv.Itoa(len(key)) + "-" + key + "-"
-				if encodeHandleLength {
-					id += strconv.Itoa(len(handle)) + "-"
-				}
-				id += handle + "-" + dst
-			}
-			edges = append(edges, map[string]any{
-				"id":           id,
-				"source":       key,
-				"target":       dst,
-				"sourceHandle": handle,
-				"targetHandle": "end",
-			})
-		}
-		switch {
-		case name == "Switch":
-			addSwitchEdges(params, downstream, func(dst, handle string) {
-				addEdge(dst, handle, "xy-switch__", false)
-			})
-		case hasCategorize:
-			addCategorizeEdges(categorizeRoutes, runtimeDownstream, func(dst, handle string) {
-				addEdge(dst, handle, "xy-categorize__", true)
-			})
-		default:
-			for _, dst := range downstream {
-				addEdge(dst, "start", "", false)
-			}
-		}
-
-		flat := map[string]any{
-			"id":         key,
-			"name":       name,
-			"downstream": toStringSlice(comp["downstream"]),
-			"upstream":   toStringSlice(comp["upstream"]),
-			// Always emit `params` (even when empty) so the normalised
-			// component shape matches the Python v1 server byte-for-byte.
-			"params": params,
-		}
-		if parentID != "" && normalized[parentID] != nil {
-			node["parentId"] = parentID
-			flat["parent_id"] = parentID
-		}
-		normalized[key] = flat
-	}
 	for _, key := range keys {
-		addNode(key)
+		b.addNode(key)
 	}
-	return nodes, edges, normalized
+	return b.nodes, b.edges, b.normalized
+}
+
+type graphBuilder struct {
+	components map[string]any
+	nodes      []any
+	edges      []any
+	normalized map[string]any
+}
+
+func (b *graphBuilder) addNode(key string) {
+	if _, seen := b.normalized[key]; seen {
+		return
+	}
+	comp, _ := b.components[key].(map[string]any)
+	if comp == nil {
+		return
+	}
+	// Mark the node in progress so a cyclic parent reference stops here.
+	b.normalized[key] = nil
+	parentID, _ := comp["parent_id"].(string)
+	if parentID != "" {
+		b.addNode(parentID)
+	}
+	name, params, downstream := extractComponent(comp)
+	if name == "" {
+		name = key
+	}
+	runtimeDownstream := toStringSlice(comp["downstream"])
+	form, routes, hasCategorize := categorizeComponentForm(key, name, params, runtimeDownstream)
+	node := graphNode(key, name, form, len(b.nodes))
+	b.nodes = append(b.nodes, node)
+	b.addComponentEdges(key, name, params, downstream, runtimeDownstream, routes, hasCategorize)
+	b.normalized[key] = normalizedComponent(key, name, comp, params, node, parentID, b.normalized)
+}
+
+func categorizeComponentForm(key, name string, params map[string]any, downstream []string) (map[string]any, []categorizeRoute, bool) {
+	if name != "Categorize" {
+		return params, nil, false
+	}
+	items, routes, allowed, ok := categorizeCanvasData(key, params, downstream)
+	if !ok {
+		return params, nil, false
+	}
+	form := make(map[string]any, len(params)+2)
+	for k, v := range params {
+		if k != "category_description" && k != "__normalize_meta" {
+			form[k] = v
+		}
+	}
+	form["items"] = items
+	inferredCategories := categorizeCategoriesInferred(params)
+	if inferredCategories && len(allowed) > 0 {
+		form["categories"] = stringsToAny(allowed)
+	}
+	if meta := categorizeNormalizeMeta(params, items, allowed, inferredCategories); len(meta) > 0 {
+		form["__normalize_meta"] = meta
+	}
+	return form, routes, true
+}
+
+func categorizeCategoriesInferred(params map[string]any) bool {
+	explicit, hasExplicit := explicitCategorizeCategories(params)
+	if hasExplicit && len(explicit) > 0 {
+		return markerCategoriesInferred(params)
+	}
+	return true
+}
+
+func graphNode(key, name string, form map[string]any, index int) map[string]any {
+	return map[string]any{
+		"id":       key,
+		"type":     componentNameToNodeType(name),
+		"position": map[string]any{"x": 50.0 + float64(index)*350.0, "y": 200.0},
+		// Always emit `data.form` (even when empty) so the React
+		// Flow node shape is byte-equal between the Python v1
+		// fallback (which reads `obj.params` and may be `{}`) and
+		// the Go v2 path. The same invariant applies to the
+		// normalised components map above.
+		"data":           map[string]any{"label": name, "name": name, "form": form},
+		"sourcePosition": "right",
+		"targetPosition": "left",
+	}
+}
+
+func (b *graphBuilder) addComponentEdges(
+	key, name string,
+	params map[string]any,
+	downstream, runtimeDownstream []string,
+	routes []categorizeRoute,
+	hasCategorize bool,
+) {
+	add := func(dst, handle, prefix string, encodeHandleLength bool) {
+		b.edges = append(b.edges, componentEdge(key, dst, handle, prefix, encodeHandleLength))
+	}
+	switch {
+	case name == "Switch":
+		addSwitchEdges(params, downstream, func(dst, handle string) {
+			add(dst, handle, "xy-switch__", false)
+		})
+	case hasCategorize:
+		addCategorizeEdges(routes, runtimeDownstream, func(dst, handle string) {
+			add(dst, handle, "xy-categorize__", true)
+		})
+	default:
+		for _, dst := range downstream {
+			add(dst, "start", "", false)
+		}
+	}
+}
+
+func componentEdge(source, dst, handle, prefix string, encodeHandleLength bool) map[string]any {
+	id := "xy-edge__" + source + "-" + dst
+	if handle != "start" {
+		// Component IDs and Categorize UUID handles may contain
+		// hyphens; length-prefix key/handle boundaries where needed.
+		id = prefix + strconv.Itoa(len(source)) + "-" + source + "-"
+		if encodeHandleLength {
+			id += strconv.Itoa(len(handle)) + "-"
+		}
+		id += handle + "-" + dst
+	}
+	return map[string]any{
+		"id":           id,
+		"source":       source,
+		"target":       dst,
+		"sourceHandle": handle,
+		"targetHandle": "end",
+	}
+}
+
+func normalizedComponent(key, name string, comp, params, node map[string]any, parentID string, normalized map[string]any) map[string]any {
+	flat := map[string]any{
+		"id":         key,
+		"name":       name,
+		"downstream": toStringSlice(comp["downstream"]),
+		"upstream":   toStringSlice(comp["upstream"]),
+		// Always emit `params` (even when empty) so the normalised
+		// component shape matches the Python v1 server byte-for-byte.
+		"params": params,
+	}
+	if parentID != "" && normalized[parentID] != nil {
+		node["parentId"] = parentID
+		flat["parent_id"] = parentID
+	}
+	return flat
 }
 
 // The canvas rebuilds Switch targets from source handles in edge order.
