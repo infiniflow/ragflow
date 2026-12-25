@@ -138,6 +138,7 @@ type fakeTaskHandle struct {
 	acks       int
 	nacks      int
 	inProgress int
+	onAck      func()
 }
 
 func (h *fakeTaskHandle) GetMessage() common.TaskMessage { return h.msg }
@@ -146,6 +147,9 @@ func (h *fakeTaskHandle) Ack() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.acks++
+	if h.onAck != nil {
+		h.onAck()
+	}
 	return nil
 }
 func (h *fakeTaskHandle) Nack() error {
@@ -316,6 +320,25 @@ func insertTaskContext(t *testing.T, db *gorm.DB, connectorID, kbID, taskID, tas
 	}
 }
 
+// markTaskRunningForTest transitions a task to RUNNING with a live claim
+// token. Settlement writes require claim ownership, so a test that drives the
+// worker without an envelope handle must stamp a token on the row; the worker
+// adopts it from the reloaded task context.
+func markTaskRunningForTest(t *testing.T, db *gorm.DB, taskID string, extra map[string]any) {
+	t.Helper()
+	updates := map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"claim_token":      "test-claim-" + taskID,
+		"claim_expires_at": time.Now().Add(time.Hour),
+	}
+	for key, value := range extra {
+		updates[key] = value
+	}
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Updates(updates).Error; err != nil {
+		t.Fatalf("mark task running: %v", err)
+	}
+}
+
 func insertKnowledgebaseMapping(t *testing.T, db *gorm.DB, connectorID, kbID string) {
 	t.Helper()
 	if err := db.Create(&entity.Knowledgebase{
@@ -384,14 +407,14 @@ func TestClaimBlocksSameConnectorKBRunningTasks(t *testing.T) {
 	insertSyncLog(t, db, "conn-1", "kb-1", "task-2", dao.TaskTypePrune)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
-	claimed, err := taskService.Claim(t.Context(), "task-1")
+	_, claimed, err := taskService.Claim(t.Context(), "task-1")
 	if err != nil {
 		t.Fatalf("claim task-1: %v", err)
 	}
 	if !claimed {
 		t.Fatalf("task-1 not claimed")
 	}
-	claimed, err = taskService.Claim(t.Context(), "task-2")
+	_, claimed, err = taskService.Claim(t.Context(), "task-2")
 	if err != nil {
 		t.Fatalf("claim task-2: %v", err)
 	}
@@ -406,10 +429,16 @@ func TestClaimAllowsSameConnectorDifferentKB(t *testing.T) {
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
 	insertKnowledgebaseMapping(t, db, "conn-1", "kb-2")
 	insertSyncLog(t, db, "conn-1", "kb-2", "task-2", dao.TaskTypeSync)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-2").Updates(map[string]any{"update_time": nil, "update_date": nil}).Error; err != nil {
+		t.Fatalf("clear sibling timestamp: %v", err)
+	}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Updates(map[string]any{"refresh_freq": 5, "status": dao.SyncStatusRunning}).Error; err != nil {
+		t.Fatalf("set connector running: %v", err)
+	}
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	for _, taskID := range []string{"task-1", "task-2"} {
-		claimed, err := taskService.Claim(t.Context(), taskID)
+		_, claimed, err := taskService.Claim(t.Context(), taskID)
 		if err != nil {
 			t.Fatalf("claim %s: %v", taskID, err)
 		}
@@ -461,7 +490,7 @@ func TestNATSSchedulerStartupPaginatesScheduledTasks(t *testing.T) {
 
 	taskDAO := dao.NewSyncTaskDAO(db)
 	broker := &fakeSyncTaskBroker{onPublish: func(taskID string) {
-		claimed, err := taskDAO.ClaimTask(t.Context(), taskID, time.Now())
+		_, claimed, err := taskDAO.ClaimTask(t.Context(), taskID, time.Now())
 		if err != nil {
 			t.Errorf("claim published task %s: %v", taskID, err)
 			return
@@ -675,7 +704,7 @@ func TestWorkersRunDifferentConnectorsInParallel(t *testing.T) {
 	taskService := service.NewSyncTaskService(taskDAO)
 	now := time.Now()
 	for _, id := range []string{"task-1", "task-2"} {
-		claimed, err := taskDAO.ClaimTask(t.Context(), id, now)
+		_, claimed, err := taskDAO.ClaimTask(t.Context(), id, now)
 		if err != nil || !claimed {
 			t.Fatalf("claim %s: %v %v", id, claimed, err)
 		}
@@ -731,12 +760,60 @@ func TestNATSTaskWorkerClaimsAndAcksOnSuccess(t *testing.T) {
 	}
 }
 
+// TestNATSTaskWorkerRepublishesLiveLeaseMessage verifies that a redelivery for
+// a RUNNING row whose lease is still live does not burn the delivery: the
+// worker acks and republishes the task once the lease can expire.
+func TestNATSTaskWorkerRepublishesLiveLeaseMessage(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"claim_token":      "live-owner",
+		"claim_expires_at": time.Now().Add(time.Hour),
+	}).Error; err != nil {
+		t.Fatalf("mark running: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), taskDAO, &fakeSyncTaskBroker{})
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, newCoordinator(taskDAO, taskService, newTestRegistry(nil), &fakeSink{}, nil, fakeStore{}), NewConnectorLock()).WithScheduler(scheduler)
+	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer}}
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
+
+	if handle.acks != 1 || handle.nacks != 0 {
+		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != dao.SyncStatusRunning || task.ClaimToken != "live-owner" {
+		t.Fatalf("live claim disturbed: status=%s token=%q", task.Status, task.ClaimToken)
+	}
+	scheduler.timerMu.Lock()
+	timer := scheduler.timers["task-1"]
+	if timer != nil {
+		timer.Stop()
+		delete(scheduler.timers, "task-1")
+	}
+	scheduler.timerMu.Unlock()
+	if timer == nil {
+		t.Fatalf("live lease retry timer was not registered")
+	}
+}
+
 // TestNATSTaskWorkerNacksRunningUnclaimableMessage keeps a delivery pending
-// until the active owner completes or restores the task to schedule state.
+// when the RUNNING row carries a live claim lease and no scheduler exists to
+// republish it later.
 func TestNATSTaskWorkerNacksRunningUnclaimableMessage(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error; err != nil {
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"claim_token":      "live-owner",
+		"claim_expires_at": time.Now().Add(time.Hour),
+	}).Error; err != nil {
 		t.Fatalf("mark running: %v", err)
 	}
 	taskDAO := dao.NewSyncTaskDAO(db)
@@ -746,6 +823,109 @@ func TestNATSTaskWorkerNacksRunningUnclaimableMessage(t *testing.T) {
 	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
 	if handle.acks != 0 || handle.nacks != 1 {
 		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+}
+
+// TestNATSTaskWorkerReclaimsExpiredRunningMessage verifies that a redelivered
+// message for a RUNNING row whose claim lease expired reschedules the orphan
+// instead of nacking until delivery budget exhaustion.
+func TestNATSTaskWorkerReclaimsExpiredRunningMessage(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"status":           dao.SyncStatusRunning,
+		"claim_token":      "dead-owner",
+		"claim_expires_at": time.Now().Add(-time.Hour),
+	}).Error; err != nil {
+		t.Fatalf("mark running: %v", err)
+	}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", dao.SyncStatusRunning).Error; err != nil {
+		t.Fatalf("mark connector running: %v", err)
+	}
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), taskDAO, &fakeSyncTaskBroker{})
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, newCoordinator(taskDAO, taskService, newTestRegistry(nil), &fakeSink{}, nil, fakeStore{}), NewConnectorLock()).WithScheduler(scheduler)
+	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer}}
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
+
+	if handle.acks != 1 || handle.nacks != 0 {
+		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != dao.SyncStatusSchedule || task.ClaimToken != "" || task.ClaimExpiresAt != nil {
+		t.Fatalf("orphan not rescheduled: status=%s token=%q expires=%v", task.Status, task.ClaimToken, task.ClaimExpiresAt)
+	}
+	scheduler.timerMu.Lock()
+	timer := scheduler.timers["task-1"]
+	if timer != nil {
+		timer.Stop()
+		delete(scheduler.timers, "task-1")
+	}
+	scheduler.timerMu.Unlock()
+	if timer == nil {
+		t.Fatalf("reclaimed task retry timer was not registered")
+	}
+}
+
+// TestNATSTaskWorkerAbortsWhenClaimLeaseLost verifies that a worker whose
+// claim lease was taken over aborts without settling the row the new owner
+// now holds.
+func TestNATSTaskWorkerAbortsWhenClaimLeaseLost(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	connector := &connectormock.Connector{
+		SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "a", UpdatedAt: time.Now()}}}},
+		OnSyncBatch: func(int) {
+			close(started)
+			<-release
+		},
+	}
+	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer}}
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService,
+		newCoordinator(taskDAO, taskService, newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), &fakeSink{}, nil, fakeStore{}),
+		NewConnectorLock())
+	worker.leaseHeartbeat = 5 * time.Millisecond
+	leaseLost := make(chan struct{})
+	worker.leaseLostHook = func() { close(leaseLost) }
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
+	}()
+	<-started
+	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
+		"claim_token":      "new-owner",
+		"claim_expires_at": time.Now().Add(time.Hour),
+	}).Error; err != nil {
+		t.Fatalf("simulate takeover: %v", err)
+	}
+	select {
+	case <-leaseLost:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lease loss was not detected before the connector was released")
+	}
+	close(release)
+	<-done
+
+	if handle.acks != 0 || handle.nacks != 1 {
+		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != dao.SyncStatusRunning || task.ClaimToken != "new-owner" {
+		t.Fatalf("stale worker settled the new owner's row: status=%s token=%q", task.Status, task.ClaimToken)
 	}
 }
 
@@ -799,6 +979,145 @@ func TestNATSTaskWorkerRetriesStillScheduledUnclaimedTask(t *testing.T) {
 
 // TestNATSTaskWorkerPublishesLockErrorRetryAfterCancellation verifies that a
 // restored task is still published when worker cancellation races with a lock error.
+func TestNATSTaskWorkerPublishesConnectorsAfterSetupFailure(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	insertKnowledgebaseMapping(t, db, "conn-1", "kb-2")
+	insertSyncLog(t, db, "conn-1", "kb-2", "task-2", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	published := make(chan string, 2)
+	var eventMu sync.Mutex
+	var events []string
+	record := func(event string) {
+		eventMu.Lock()
+		defer eventMu.Unlock()
+		events = append(events, event)
+	}
+	broker := &fakeSyncTaskBroker{onPublish: func(taskID string) {
+		record("publish:" + taskID)
+		published <- taskID
+	}}
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), taskDAO, broker)
+	t.Cleanup(scheduler.stopTimers)
+	// Fail only the worker's own GetTaskContext (the third connector2kb
+	// lookup: claim lock, claim reload, worker reload), leaving the claim
+	// committed. task-2 has its own mapping and stays discoverable.
+	const cbName = "test:fail_worker_context_load"
+	mappingQueries := 0
+	if err := db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+		if tx.Statement.Table != "connector2kb" {
+			return
+		}
+		mappingQueries++
+		if mappingQueries == 3 {
+			tx.AddError(errors.New("simulated connector2kb load failure"))
+		}
+	}); err != nil {
+		t.Fatalf("register query callback: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Query().Remove(cbName) })
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, nil, nil).WithScheduler(scheduler)
+	handle := &fakeTaskHandle{
+		msg:   common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer},
+		onAck: func() { record("ack") },
+	}
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
+
+	if handle.acks != 1 || handle.nacks != 0 {
+		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load failed task: %v", err)
+	}
+	if task.Status != dao.SyncStatusFail {
+		t.Fatalf("task status = %s, want fail", task.Status)
+	}
+	select {
+	case taskID := <-published:
+		if taskID != "task-2" {
+			t.Fatalf("published task ID = %q, want task-2", taskID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sibling was not published before the ack")
+	}
+	eventMu.Lock()
+	got := append([]string(nil), events...)
+	eventMu.Unlock()
+	if len(got) != 2 || got[0] != "publish:task-2" || got[1] != "ack" {
+		t.Fatalf("event order = %v, want [publish:task-2 ack]", got)
+	}
+}
+
+type contendedLocker struct{}
+
+func (contendedLocker) TryLock(connectorID, kbID string) (ConnectorLockLease, bool, error) {
+	return ConnectorLockLease{}, false, nil
+}
+
+func (contendedLocker) Unlock(connectorID, kbID string) {}
+
+func TestNATSTaskWorkerKeepsRestoredRetryTimer(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), taskDAO, &fakeSyncTaskBroker{})
+	t.Cleanup(scheduler.stopTimers)
+	// Leave the task SCHEDULE so the worker claims it itself, then report
+	// lock contention to reach the restore path.
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService, nil, contendedLocker{}).WithScheduler(scheduler)
+	handle := &fakeTaskHandle{msg: common.TaskMessage{TaskID: "task-1", TaskType: common.TaskTypeSyncer}}
+
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1", Handle: handle})
+
+	if handle.acks != 1 || handle.nacks != 0 {
+		t.Fatalf("settlement acks=%d nacks=%d", handle.acks, handle.nacks)
+	}
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load restored task: %v", err)
+	}
+	if task.Status != dao.SyncStatusSchedule {
+		t.Fatalf("task status = %s, want schedule after restoration", task.Status)
+	}
+	scheduler.timerMu.Lock()
+	timer := scheduler.timers["task-1"]
+	scheduler.timerMu.Unlock()
+	if timer == nil {
+		t.Fatal("restored task timer was not registered")
+	}
+	if !timer.Stop() {
+		t.Fatal("restored task timer was not active")
+	}
+}
+
+type failingPublishBroker struct{ *fakeSyncTaskBroker }
+
+func (b *failingPublishBroker) PublishSyncerTask(taskID string) error {
+	return errors.New("temporary publish failure")
+}
+
+func TestScheduleConnectorPendingArmsRetryAfterPublishFailure(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	taskDAO := dao.NewSyncTaskDAO(db)
+	scheduler := NewNATSScheduler(make(chan TaskEnvelope, 1), taskDAO, &failingPublishBroker{&fakeSyncTaskBroker{}})
+	t.Cleanup(scheduler.stopTimers)
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, nil, nil, nil).WithScheduler(scheduler)
+
+	worker.scheduleConnectorPendingExcept(t.Context(), "conn-1", "")
+
+	scheduler.timerMu.Lock()
+	timer := scheduler.timers["task-1"]
+	scheduler.timerMu.Unlock()
+	if timer == nil {
+		t.Fatal("failed immediate publish did not arm a retry timer")
+	}
+}
+
 func TestNATSTaskWorkerPublishesLockErrorRetryAfterCancellation(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
@@ -819,10 +1138,20 @@ func TestNATSTaskWorkerPublishesLockErrorRetryAfterCancellation(t *testing.T) {
 			cancel: cancel,
 			beforeError: func() {
 				if err := db.Callback().Update().Before("gorm:update").Register("test:fail_first_reschedule", func(tx *gorm.DB) {
-					if !failedReschedule && tx.Statement.Table == "sync_logs" {
-						failedReschedule = true
-						tx.AddError(errors.New("temporary reschedule failure"))
+					if failedReschedule || tx.Statement.Table != "sync_logs" {
+						return
 					}
+					// The claim heartbeat also updates sync_logs; fail only the
+					// reschedule write, which changes status.
+					updates, ok := tx.Statement.Dest.(map[string]any)
+					if !ok {
+						return
+					}
+					if _, changesStatus := updates["status"]; !changesStatus {
+						return
+					}
+					failedReschedule = true
+					tx.AddError(errors.New("temporary reschedule failure"))
 				}); err != nil {
 					t.Fatalf("register reschedule failure callback: %v", err)
 				}
@@ -915,7 +1244,7 @@ func TestSameConnectorDifferentKBsRunInParallel(t *testing.T) {
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	for _, id := range []string{"task-1", "task-2"} {
-		if _, err := taskDAO.ClaimTask(t.Context(), id, time.Now()); err != nil {
+		if _, _, err := taskDAO.ClaimTask(t.Context(), id, time.Now()); err != nil {
 			t.Fatalf("claim %s: %v", id, err)
 		}
 	}
@@ -960,7 +1289,7 @@ func TestConnectorKBLockSerializesSyncAndPrune(t *testing.T) {
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	for _, id := range []string{"task-1", "task-2"} {
-		if _, err := taskDAO.ClaimTask(t.Context(), id, time.Now()); err != nil {
+		if _, _, err := taskDAO.ClaimTask(t.Context(), id, time.Now()); err != nil {
 			t.Fatalf("claim %s: %v", id, err)
 		}
 	}
@@ -1014,7 +1343,7 @@ func TestSyncRunnerSubmitsBatchesBeforeWaiting(t *testing.T) {
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	start := time.Now()
 	var secondBatchAt time.Time
 	connector := &connectormock.Connector{
@@ -1043,7 +1372,7 @@ func TestSyncRunnerSubmitsBatchesBeforeWaiting(t *testing.T) {
 func TestSyncRunnerProcessesBatchJobsInParallel(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	now := time.Now()
@@ -1085,12 +1414,7 @@ func TestHash128MatchesPythonGolden(t *testing.T) {
 func TestFingerprintSkipsUnchangedDocument(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
-		"status":             dao.SyncStatusRunning,
-		"total_docs_indexed": int64(1),
-	}).Error; err != nil {
-		t.Fatalf("set running task: %v", err)
-	}
+	markTaskRunningForTest(t, db, "task-1", map[string]any{"total_docs_indexed": int64(1)})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	legacyID := service.Hash128("conn-1:source-1")
@@ -1128,7 +1452,7 @@ func TestAutoParseFlagFlowsToSink(t *testing.T) {
 	if err := db.Model(&entity.Connector2Kb{}).Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Update("auto_parse", "0").Error; err != nil {
 		t.Fatalf("disable auto_parse: %v", err)
 	}
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "source-1", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
@@ -1147,7 +1471,7 @@ func TestAutoParseFlagFlowsToSink(t *testing.T) {
 func TestCompleteSyncSchedulesNextRun(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	_ = db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", dao.SyncStatusRunning).Error
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
@@ -1181,7 +1505,7 @@ func TestCompleteSyncSchedulesNextRun(t *testing.T) {
 func TestCancelStopsRunningSync(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	_ = db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", dao.SyncStatusRunning).Error
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
@@ -1276,7 +1600,7 @@ func TestCheckTaskCanceledDuringQuery(t *testing.T) {
 func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
@@ -1315,7 +1639,7 @@ func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
 func TestBatchFailureDoesNotAdvanceWaterline(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{"status": dao.SyncStatusRunning, "error_count": int64(2), "retry_count": int64(2), "error_class": "non_transient"}).Error
+	markTaskRunningForTest(t, db, "task-1", map[string]any{"error_count": int64(2), "retry_count": int64(2), "error_class": "non_transient"})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "bad", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
@@ -1345,7 +1669,7 @@ func TestBatchFailureDoesNotAdvanceWaterline(t *testing.T) {
 func TestTransientFailureReschedulesTask(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncErrAt: 1}
@@ -1372,7 +1696,7 @@ func TestTransientFailureReschedulesTask(t *testing.T) {
 func TestNonTransientFailureReschedulesTask(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "bad", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
@@ -1400,9 +1724,7 @@ func TestNonTransientFailureReschedulesTask(t *testing.T) {
 func TestTransientFailureFailsAfterThreeRetries(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{"status": dao.SyncStatusRunning, "error_count": int64(3), "retry_count": int64(3), "error_class": "transient"}).Error; err != nil {
-		t.Fatalf("mark running: %v", err)
-	}
+	markTaskRunningForTest(t, db, "task-1", map[string]any{"error_count": int64(3), "retry_count": int64(3), "error_class": "transient"})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncErrAt: 1}
@@ -1456,7 +1778,7 @@ func TestEncryptedCredentialsWithoutKeyFailAfterRetries(t *testing.T) {
 
 	var task entity.SyncLogs
 	for attempt := 1; attempt <= 3; attempt++ {
-		claimed, err := taskService.Claim(t.Context(), "task-1")
+		_, claimed, err := taskService.Claim(t.Context(), "task-1")
 		if err != nil || !claimed {
 			t.Fatalf("attempt %d: claim = (%v, %v), want (true, nil)", attempt, claimed, err)
 		}
@@ -1489,12 +1811,11 @@ func TestErrorClassSwitchResetsRetryBudget(t *testing.T) {
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
 	// The task already exhausted the non-transient budget (3 failures), then
 	// hits a transient error with its own larger budget.
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
-		"status":      dao.SyncStatusRunning,
+	markTaskRunningForTest(t, db, "task-1", map[string]any{
 		"error_count": int64(3),
 		"retry_count": int64(3),
 		"error_class": "non_transient",
-	}).Error
+	})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{SyncErrAt: 1} // unexpected EOF (transient)
@@ -1523,7 +1844,7 @@ func TestErrorClassSwitchResetsRetryBudget(t *testing.T) {
 func TestTransientFetchFailureSavesCompletedBatchCheckpoint(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1565,7 +1886,7 @@ func TestTransientFetchFailureSavesCompletedBatchCheckpoint(t *testing.T) {
 func TestSyncCheckpointDeletedAfterSuccess(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1598,7 +1919,7 @@ func TestSyncCheckpointDeletedAfterSuccess(t *testing.T) {
 func TestSyncCheckpointStopsBeforeFailedBatch(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1636,9 +1957,7 @@ func TestSyncCheckpointStopsBeforeFailedBatch(t *testing.T) {
 		t.Fatalf("checkpoint stats added/updated = %d/%d, want 1/0", state.Added, state.Updated)
 	}
 
-	if err = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error; err != nil {
-		t.Fatalf("mark running: %v", err)
-	}
+	markTaskRunningForTest(t, db, "task-1", nil)
 	thirdTime := secondTime.Add(time.Minute)
 	resumeConnector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{
 		Documents:  []syncerconnector.SourceDocument{{SourceID: "second-good", Blob: []byte("c"), UpdatedAt: thirdTime}},
@@ -1673,7 +1992,7 @@ func TestSyncCheckpointStopsBeforeFailedBatch(t *testing.T) {
 func TestSyncRunnerRestartsAfterInvalidOpenSyncResume(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1751,7 +2070,7 @@ func TestSyncRunnerRestartsAfterInvalidOpenSyncResume(t *testing.T) {
 func TestSyncRunnerRestartsAfterInvalidNextBatchResume(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1830,7 +2149,7 @@ func TestSyncRunnerRestartsAfterInvalidNextBatchResume(t *testing.T) {
 func TestSyncRunnerStopsAfterRepeatedInvalidResumeAnchors(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -1891,11 +2210,7 @@ func TestSyncRunnerClampsWaterlineToWindowEnd(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
 	start := time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC)
-	if err := db.Model(&entity.SyncLogs{}).
-		Where("id = ?", "task-1").
-		Updates(map[string]any{"status": dao.SyncStatusRunning, "poll_range_start": &start}).Error; err != nil {
-		t.Fatalf("mark running: %v", err)
-	}
+	markTaskRunningForTest(t, db, "task-1", map[string]any{"poll_range_start": &start})
 
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
@@ -1926,11 +2241,7 @@ func TestFullSyncWaterlineUsesWindowEnd(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
 	fromBeginning := "1"
-	if err := db.Model(&entity.SyncLogs{}).
-		Where("id = ?", "task-1").
-		Updates(map[string]any{"status": dao.SyncStatusRunning, "from_beginning": &fromBeginning}).Error; err != nil {
-		t.Fatalf("mark running: %v", err)
-	}
+	markTaskRunningForTest(t, db, "task-1", map[string]any{"from_beginning": &fromBeginning})
 
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
@@ -1960,7 +2271,7 @@ func TestFullSyncWaterlineUsesWindowEnd(t *testing.T) {
 func TestPruneSourceFailureDoesNotDelete(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypePrune)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	deleter := &fakeDeleter{}
@@ -2024,7 +2335,7 @@ func testLockLease() ConnectorLockLease {
 func TestFetchSkippedDocumentDoesNotFailSync(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{
@@ -2062,7 +2373,7 @@ func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
 	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{
@@ -2078,9 +2389,7 @@ func TestFetchSkippedDocumentRidesOnTheNextTask(t *testing.T) {
 
 	taskID := "task-1"
 	for run := 1; run <= maxFetchRetryAttempts+1; run++ {
-		if err := db.Model(&entity.SyncLogs{}).Where("id = ?", taskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
-			t.Fatalf("claim task %s: %v", taskID, err)
-		}
+		markTaskRunningForTest(t, db, taskID, nil)
 		taskContext, err := taskDAO.GetTaskContext(t.Context(), taskID)
 		if err != nil {
 			t.Fatalf("load task context %s: %v", taskID, err)
@@ -2145,7 +2454,7 @@ func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
 	failedAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{
@@ -2174,9 +2483,7 @@ func TestFetchRetrySetClearsAfterARecoveredFetch(t *testing.T) {
 	connector.SyncBatches = []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{
 		{SourceID: "source-bad", Blob: []byte("recovered"), UpdatedAt: failedAt},
 	}}}
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", outcome.NextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
-		t.Fatalf("claim retry task: %v", err)
-	}
+	markTaskRunningForTest(t, db, outcome.NextTaskID, nil)
 	retryContext, err := taskDAO.GetTaskContext(t.Context(), outcome.NextTaskID)
 	if err != nil {
 		t.Fatalf("load retry task context: %v", err)
@@ -2203,7 +2510,7 @@ func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
 	staleAt := time.Date(2026, 8, 10, 10, 0, 0, 0, time.UTC)
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	connector := &connectormock.Connector{
@@ -2245,7 +2552,7 @@ func TestIneligibleDocumentDoesNotHoldTheWatermark(t *testing.T) {
 func TestFetchSkipHoldsCheckpointBeforeSkippedBatch(t *testing.T) {
 	db := setupSyncerDB(t)
 	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
-	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	markTaskRunningForTest(t, db, "task-1", nil)
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	taskContext, err := taskDAO.GetTaskContext(t.Context(), "task-1")
@@ -2438,13 +2745,10 @@ func TestWebDAVResumedTaskVisitsRetryAttachedBeforeCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode retry set: %v", err)
 	}
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
-		"status":           dao.SyncStatusRunning,
+	markTaskRunningForTest(t, db, "task-1", map[string]any{
 		"poll_range_start": &windowStart,
 		"fetch_retry_set":  retrySet,
-	}).Error; err != nil {
-		t.Fatalf("mark task running: %v", err)
-	}
+	})
 	anchor := server.sourceID("/z.txt")
 	anchorTime := now.Add(-3 * time.Hour)
 	checkpoints := newMemorySyncCheckpointStore()
@@ -2507,12 +2811,9 @@ func TestWebDAVTwoPollRetriesFailedFetchAndSkipsUnchangedFile(t *testing.T) {
 		t.Fatalf("update connector source: %v", err)
 	}
 	fromBeginning := "1"
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
-		"status":         dao.SyncStatusRunning,
+	markTaskRunningForTest(t, db, "task-1", map[string]any{
 		"from_beginning": &fromBeginning,
-	}).Error; err != nil {
-		t.Fatalf("mark task running: %v", err)
-	}
+	})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	registry := newSyncerWebDAVRegistry(t, server)
@@ -2562,9 +2863,7 @@ func TestWebDAVTwoPollRetriesFailedFetchAndSkipsUnchangedFile(t *testing.T) {
 	secondCoordinator := newCoordinator(taskDAO, taskService, registry, sink, nil, fakeStore{
 		fingerprints: map[string]string{storedFingerprintID: lateFingerprint},
 	})
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", outcome.NextTaskID).Update("status", dao.SyncStatusRunning).Error; err != nil {
-		t.Fatalf("mark next task running: %v", err)
-	}
+	markTaskRunningForTest(t, db, outcome.NextTaskID, nil)
 	secondContext, err := taskDAO.GetTaskContext(t.Context(), outcome.NextTaskID)
 	if err != nil {
 		t.Fatalf("load second task context: %v", err)
@@ -2684,7 +2983,7 @@ func TestWebDAVResumedOlderTaskKeepsFreshScanRetry(t *testing.T) {
 	}
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
-	claimed, err := taskService.Claim(t.Context(), "task-a")
+	_, claimed, err := taskService.Claim(t.Context(), "task-a")
 	if err != nil || !claimed {
 		t.Fatalf("claim resumed task-a = %v, err = %v", claimed, err)
 	}
@@ -2728,7 +3027,7 @@ func TestWebDAVResumedOlderTaskKeepsFreshScanRetry(t *testing.T) {
 	server.setFailGET("/a.txt", false)
 	server.resetGETs()
 	sink.calls = nil
-	claimed, err = taskService.Claim(t.Context(), "task-c")
+	_, claimed, err = taskService.Claim(t.Context(), "task-c")
 	if err != nil || !claimed {
 		t.Fatalf("claim task-c = %v, err = %v", claimed, err)
 	}
@@ -2779,12 +3078,9 @@ func TestWebDAVBatchErrorContinuesLaterBatches(t *testing.T) {
 		t.Fatalf("update connector source: %v", err)
 	}
 	fromBeginning := "1"
-	if err := db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Updates(map[string]any{
-		"status":         dao.SyncStatusRunning,
+	markTaskRunningForTest(t, db, "task-1", map[string]any{
 		"from_beginning": &fromBeginning,
-	}).Error; err != nil {
-		t.Fatalf("mark task running: %v", err)
-	}
+	})
 	taskDAO := dao.NewSyncTaskDAO(db)
 	taskService := service.NewSyncTaskService(taskDAO)
 	registry := newSyncerWebDAVRegistryWithBatchSize(t, server, 2)
