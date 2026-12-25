@@ -49,6 +49,7 @@ func TestCheckWerkzeugPassword(t *testing.T) {
 		"no iterations":         "pbkdf2:sha256$DEIhQB9zVHUV9QW3$1d31",
 		"zero iterations":       "pbkdf2:sha256:0$DEIhQB9zVHUV9QW3$1d31",
 		"unknown digest method": "pbkdf2:md4:1000$DEIhQB9zVHUV9QW3$1d31",
+		"empty scrypt digest":   "scrypt:1024:8:1$H3QOSccp0YQLGFkz$",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if CheckWerkzeugPassword("correct horse", hash) {

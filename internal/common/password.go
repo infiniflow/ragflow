@@ -82,9 +82,9 @@ func checkScryptPassword(password, hashStr string) bool {
 	// This is the key difference from standard implementations
 	salt := []byte(saltB64)
 
-	// Decode hash from hex
+	// Decode hash from hex; scrypt.Key panics for an empty one
 	expectedHash, err := hex.DecodeString(hashHex)
-	if err != nil {
+	if err != nil || len(expectedHash) == 0 {
 		return false
 	}
 
