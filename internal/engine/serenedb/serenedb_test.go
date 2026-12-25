@@ -473,6 +473,17 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t QUALIFY limit + 1 > 0",
 		"SELECT * FROM t OFFSET limit + 1",
 		"SELECT * FROM t TABLESAMPLE limit(10)",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit(1)",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit(10)",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit + 1",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit(1) OFFSET 2",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit(1) FOR SHARE",
+		"SELECT * FROM t WHERE x AT TIME ZONE limit(1)",
+		"SELECT * FROM t WHERE x AT TIME ZONE limit(1) OFFSET 5",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) limit + 1",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) limit + 1 OFFSET 2",
+		"SELECT * FROM t WHERE x OPERATOR(pg_catalog.=) limit(1)",
+		"SELECT * FROM t QUALIFY limit + 1",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -484,6 +495,15 @@ func TestBoundRunSQL(t *testing.T) {
 		"SELECT * FROM t WHERE limit > 10 LIMIT 10",
 		"SELECT 1. LIMIT 5",
 		"SELECT * FROM (SELECT 1 AS x) filter FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) t(by) ORDER BY by LIMIT 5",
+		"SELECT * FROM (VALUES (1)) t(every) ORDER BY every LIMIT 5",
+		"SELECT * FROM (VALUES (1)) AS by LIMIT 5",
+		"SELECT * FROM (VALUES (1)) AS every LIMIT 5",
+		"SELECT * FROM t WHERE x LIKE 'a%' ESCAPE limit(1) LIMIT 5",
+		"SELECT * FROM (VALUES (1)) AS by FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) AS every FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) t(by) ORDER BY by FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) t(every) ORDER BY every FETCH FIRST 5 ROWS ONLY",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT after identifier use must be kept: %q -> %q, error = %v", query, got, err)

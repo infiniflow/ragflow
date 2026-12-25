@@ -277,7 +277,7 @@ var runSQLClauseBlockedPredecessors = map[string]struct{}{
 	"ON": {}, "HAVING": {}, "BY": {}, "WHEN": {}, "THEN": {}, "ELSE": {}, "CASE": {},
 	"WITH": {}, "WINDOW": {}, "UNION": {}, "INTERSECT": {}, "EXCEPT": {},
 	"LIKE": {}, "ILIKE": {}, "SIMILAR": {}, "IS": {}, "IN": {},
-	"ANY": {}, "SOME": {}, "EVERY": {}, "ALL": {}, "DISTINCT": {},
+	"ANY": {}, "SOME": {}, "ALL": {}, "DISTINCT": {},
 	"LATERAL": {}, "ORDER": {}, "GROUP": {},
 	"JOIN": {}, "LEFT": {}, "RIGHT": {}, "INNER": {}, "OUTER": {}, "CROSS": {}, "FULL": {},
 	"NATURAL": {}, "USING": {}, "TABLE": {}, "COLLATE": {}, "TO": {},
@@ -289,6 +289,58 @@ func runSQLIsClauseStopWord(word string) bool {
 	return blocked
 }
 
+var runSQLIdentifierContextWords = map[string]struct{}{
+	"AS": {}, "FROM": {}, "JOIN": {}, "BY": {}, "ON": {}, "USING": {},
+	"SELECT": {}, "WHERE": {}, "AND": {}, "OR": {}, "NOT": {}, "HAVING": {},
+	"WHEN": {}, "THEN": {}, "ELSE": {}, "LIKE": {}, "ILIKE": {}, "IN": {},
+	"IS": {}, "BETWEEN": {}, "TO": {}, "ZONE": {}, "DISTINCT": {}, "LATERAL": {},
+	"TABLE": {}, "WITH": {}, "UNION": {}, "EXCEPT": {}, "INTERSECT": {},
+	"CASE": {}, "AT": {}, "FILTER": {}, "OVER": {},
+}
+
+func runSQLPredecessorIsIdentifierContext(tokens []runSQLToken, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	prev := tokens[idx-1]
+	if prev.word {
+		_, ok := runSQLIdentifierContextWords[prev.text]
+		return ok
+	}
+	switch prev.text {
+	case "=", "<", ">", "!", "|", "+", "-", "*", "/", "%", ",", "(", "[", ".", "&", "^", "~", "@", "?":
+		return true
+	}
+	return false
+}
+
+func runSQLPredecessorIsClauseBy(tokens []runSQLToken, idx int) bool {
+	if idx <= 0 || !tokens[idx-1].word {
+		return false
+	}
+	switch tokens[idx-1].text {
+	case "ORDER", "GROUP", "PARTITION":
+		return true
+	}
+	return false
+}
+
+func runSQLCloseParenFollowsKeyword(tokens []runSQLToken, closeIdx int, keyword string) bool {
+	depth := 0
+	for j := closeIdx; j >= 0; j-- {
+		switch tokens[j].text {
+		case ")":
+			depth++
+		case "(":
+			depth--
+			if depth == 0 {
+				return j > 0 && tokens[j-1].word && tokens[j-1].text == keyword
+			}
+		}
+	}
+	return false
+}
+
 func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
 	if i <= 0 {
 		return false
@@ -298,7 +350,16 @@ func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
 		return i >= 2 && isRunSQLDigitToken(tokens[i-2])
 	}
 	if prev.word {
+		switch prev.text {
+		case "BY":
+			return !runSQLPredecessorIsClauseBy(tokens, i-1)
+		case "ESCAPE", "ZONE", "QUALIFY":
+			return runSQLPredecessorIsIdentifierContext(tokens, i-1)
+		}
 		return !runSQLIsClauseStopWord(prev.text)
+	}
+	if prev.text == ")" && runSQLCloseParenFollowsKeyword(tokens, i-1, "OPERATOR") {
+		return false
 	}
 	if isRunSQLDigitToken(prev) {
 		return true
