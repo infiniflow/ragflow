@@ -153,6 +153,7 @@ func TestFileService_MoveFiles_RejectsSlashInNewName(t *testing.T) {
 
 func TestFileService_MoveFilesRejectsDuplicateName(t *testing.T) {
 	setupFolderTestDB(t)
+	insertRenameParent(t, "pf1")
 
 	if err := dao.DB.Create(&entity.File{ID: "t1", ParentID: "pf1", TenantID: "tenant-1", Name: "target", Type: FileTypeFolder}).Error; err != nil {
 		t.Fatalf("seed target folder: %v", err)
@@ -264,6 +265,15 @@ func fileTestContext(t *testing.T, userID, tenantID string, memberIDs ...string)
 		t.Fatalf("prepare permission fixture: %v", err)
 	}
 	return permission.WithIdentity(t.Context(), userID, tenantID)
+}
+
+func insertRenameParent(t *testing.T, id string) *entity.File {
+	t.Helper()
+	folder := &entity.File{ID: id, ParentID: id, TenantID: "tenant-1", CreatedBy: "tenant-1", Name: "root", Type: FileTypeFolder}
+	if err := dao.DB.Create(folder).Error; err != nil {
+		t.Fatal(err)
+	}
+	return folder
 }
 
 func insertFolderTestFile(t *testing.T, id, parentID, name string) {
@@ -515,6 +525,7 @@ func insertFolderTestFile2Document(t *testing.T, id, fileID, docID string) {
 // every linked document, not just the first one.
 func TestMoveFilesRenameUpdatesAllLinkedDocuments(t *testing.T) {
 	db := setupFolderTestDB(t)
+	insertRenameParent(t, "folder-1")
 	valid := string(entity.StatusValid)
 	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
 		t.Fatal(err)
@@ -596,6 +607,7 @@ func TestMoveFilesRenameRejectsOverlongName(t *testing.T) {
 // linked documents keep stale names.
 func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 	db := setupFolderTestDB(t)
+	insertRenameParent(t, "folder-1")
 	valid := string(entity.StatusValid)
 	if err := db.Create(&entity.UserTenant{ID: "tenant-owner", UserID: "tenant-1", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid}).Error; err != nil {
 		t.Fatal(err)
@@ -616,7 +628,7 @@ func TestRenameLinkedDocumentsLookupErrorPropagates(t *testing.T) {
 
 	svc := testFileService()
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
-	if err := svc.renameLinkedDocuments(ctx, db, "file-1", "new.pdf"); err == nil {
+	if err := svc.renameLinkedDocuments(ctx, db, "file-1", "folder-1", "new.pdf"); err == nil {
 		t.Fatal("renameLinkedDocuments returned nil error on update failure")
 	}
 
@@ -651,12 +663,7 @@ func TestMoveEntryRecursiveRenameUpdatesAllLinkedDocuments(t *testing.T) {
 
 	svc := testFileService()
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
-	destFolder, err := dao.NewFileDAO().GetByID(ctx, db, "folder-1")
-	if err != nil {
-		// folder-1 does not exist as a row; construct the minimal folder entity
-		// with the same parent id so no storage move happens.
-		destFolder = &entity.File{ID: "folder-1", Type: FileTypeFolder}
-	}
+	destFolder := insertRenameParent(t, "folder-1")
 	srcFile, err := dao.NewFileDAO().GetByID(ctx, db, "file-1")
 	if err != nil {
 		t.Fatalf("get file: %v", err)

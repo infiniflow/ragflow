@@ -18,9 +18,11 @@ package file
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mime/multipart"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,12 +30,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/server/config"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 
+	"github.com/alicebob/miniredis/v2"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 )
 
@@ -356,6 +364,91 @@ func TestMoveFilesReportsCleanupWarningAlongsideLaterFailure(t *testing.T) {
 	requireParent(t, "s2", "pf1")
 }
 
+type interruptedCleanupStorage struct{ storage.Storage }
+
+func (s interruptedCleanupStorage) Remove(context.Context, string, string, ...string) error {
+	panic("interrupted before delete")
+}
+
+func TestMoveFilesRecordsSourceForCleanup(t *testing.T) {
+	for _, mode := range []string{"success", "interruption", "rejected update"} {
+		t.Run(mode, func(t *testing.T) {
+			seedMoveUniqueTestDB(t)
+			store := installCountingStorage(t)
+			ctx := fileTestContext(t, "tenant-1", "tenant-1")
+			server := miniredis.RunT(t)
+			port, _ := strconv.Atoi(server.Port())
+			kv, err := kvrocks.Dial(ctx, config.KvrocksConfig{Host: server.Host(), Port: port})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer kv.GetClient().Close()
+			svc := testFileService()
+			svc.moveCleanup = kv
+			if mode == "interruption" {
+				storage.GetStorageFactory().SetStorage(interruptedCleanupStorage{store})
+			} else if mode == "rejected update" {
+				if err := dao.DB.Exec(`CREATE TRIGGER reject_publish BEFORE UPDATE OF location ON file
+					BEGIN SELECT RAISE(ABORT, 'update rejected'); END`).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := dao.DB.Callback().Update().Before("gorm:update").Register("test:cleanup_marker", func(*gorm.DB) {
+				if keys, err := kv.SMembers(ctx, pendingMoveCleanup); err != nil || len(keys) != 1 {
+					t.Errorf("missing source marker before metadata write: %v, %v", keys, err)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			func() {
+				if mode == "interruption" {
+					defer func() {
+						if got := recover(); got != "interrupted before delete" {
+							t.Fatalf("unexpected interruption: %v", got)
+						}
+					}()
+				}
+				err := svc.MoveFiles(ctx, []string{"s1"}, "d1", "")
+				if (err != nil) != (mode == "rejected update") {
+					t.Fatalf("move: %v", err)
+				}
+			}()
+			keys, err := kv.SMembers(ctx, pendingMoveCleanup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "interruption" {
+				if len(keys) != 0 {
+					t.Fatalf("stale cleanup record: %v", keys)
+				}
+				return
+			}
+			requireParent(t, "s1", "d1")
+			var record moveCleanupRecord
+			if len(keys) != 1 || json.Unmarshal([]byte(keys[0]), &record) != nil ||
+				record.MoveID == "" || record.FileID != "s1" || record.Bucket != "pf1" || record.Key != "report.txt" {
+				t.Fatalf("missing recovery information: %v", keys)
+			}
+		})
+	}
+}
+
+func TestMoveFilesWarnsWhenCleanupJournalUnavailable(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	installCountingStorage(t)
+	core, logs := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	if err := testFileService().MoveFiles(ctx, []string{"s1"}, "d1", "renamed.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if logs.FilterMessage("Unable to record pending file move cleanup").Len() != 1 {
+		t.Fatalf("missing fallback warning: %v", logs.All())
+	}
+}
+
 func TestMoveFilesKeepsCommittedCopyWhenSourceRemovalFails(t *testing.T) {
 	seedMoveUniqueTestDB(t)
 	store := &countingRemoveStorage{Storage: installCountingStorage(t), removeErr: errors.New("delete failed")}
@@ -496,6 +589,30 @@ func TestMoveFilesRejectsFolderDeletedDuringCopy(t *testing.T) {
 	}
 }
 
+func TestMoveFilesSerializesRenameWithCopy(t *testing.T) {
+	seedMoveUniqueTestDB(t)
+	insertFolderTestFile(t, "s2", "d1", "other.txt")
+	store := installCountingStorage(t, "other.txt")
+	ctx := fileTestContext(t, "tenant-1", "tenant-1")
+	svc := testFileService()
+	var competingErr error
+	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
+		waitCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		competingErr = svc.MoveFiles(waitCtx, []string{"s2"}, "", "report.txt")
+	}})
+	err := svc.MoveFiles(ctx, []string{"s1"}, "d1", "")
+	if err != nil || !errors.Is(competingErr, context.DeadlineExceeded) {
+		t.Fatalf("move: %v, competing rename: %v", err, competingErr)
+	}
+	if err := svc.MoveFiles(ctx, []string{"s2"}, "d1", "report.txt"); err == nil || !strings.Contains(err.Error(), "duplicated file name") {
+		t.Fatalf("expected conflict after move, got %v", err)
+	}
+	if childByName(t, "d1", "report.txt").ID != "s1" || childByName(t, "d1", "other.txt").ID != "s2" {
+		t.Fatal("competing rename changed the destination")
+	}
+}
+
 func TestMoveFilesRejectsNameTakenDuringCopy(t *testing.T) {
 	seedMoveUniqueTestDB(t)
 	insertFolderTestFile(t, "s2", "d1", "other.txt")
@@ -503,7 +620,8 @@ func TestMoveFilesRejectsNameTakenDuringCopy(t *testing.T) {
 	ctx := fileTestContext(t, "tenant-1", "tenant-1")
 	svc := testFileService()
 	storage.GetStorageFactory().SetStorage(&interleavedMoveStorage{Storage: store, beforeFirstCopy: func() {
-		if err := svc.MoveFiles(ctx, []string{"s2"}, "", "report.txt"); err != nil {
+		// Simulate a metadata change outside the File Service reservation.
+		if err := dao.DB.Model(&entity.File{}).Where("id = ?", "s2").Update("name", "report.txt").Error; err != nil {
 			t.Fatal(err)
 		}
 	}})

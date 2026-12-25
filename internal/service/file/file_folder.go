@@ -18,6 +18,7 @@ package file
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -632,29 +633,15 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 			return errors.New("The extension of file can't be changed")
 		}
 
-		targetParentID := file.ParentID
-		if destFolder != nil {
-			targetParentID = destFolder.ID
+		if destFolder == nil || destFolder.ID == file.ParentID {
+			return s.renameInPlace(ctx, file, newName)
 		}
-		existsInTarget := func(candidate string) (bool, error) {
-			return s.fileDAO.NameExists(ctx, dao.DB, candidate, targetParentID, file.TenantID, file.ID)
+		taken, err := s.fileDAO.NameExists(ctx, dao.DB, newName, destFolder.ID, file.TenantID, file.ID)
+		if err != nil {
+			return fmt.Errorf("failed to query existing files: %w", err)
 		}
-		if targetParentID == file.ParentID {
-			available, err := common.NameAvailable(file.Name, newName, existsInTarget)
-			if err != nil {
-				return fmt.Errorf("failed to query existing files: %w", err)
-			}
-			if !available {
-				return errors.New("duplicated file name in the same folder")
-			}
-		} else {
-			taken, err := existsInTarget(newName)
-			if err != nil {
-				return fmt.Errorf("failed to query existing files: %w", err)
-			}
-			if taken {
-				return errors.New("duplicated file name in the same folder")
-			}
+		if taken {
+			return errors.New("duplicated file name in the same folder")
 		}
 	} else if destFolder != nil {
 		if err := checkMergeNames(ctx, srcFileIDs, false); err != nil {
@@ -671,29 +658,19 @@ func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFi
 		}
 	}
 
-	if destFolder != nil {
-		var warning error
-		for _, fileID := range srcFileIDs {
-			err := s.moveEntryRecursive(ctx, filesByID[fileID], destFolder, newName, false)
-			if errors.Is(err, ErrMoveCleanup) {
-				warning = ErrMoveCleanup
-			} else if err != nil {
-				return moveResult(err, warning)
-			}
-		}
-		return warning
-	}
-	if newName == "" {
+	if destFolder == nil {
 		return errors.New("new_name is required for rename")
 	}
-	if len(srcFileIDs) == 0 {
-		return errors.New("Source files not found!")
+	var warning error
+	for _, fileID := range srcFileIDs {
+		err := s.moveEntryRecursive(ctx, filesByID[fileID], destFolder, newName, false)
+		if errors.Is(err, ErrMoveCleanup) {
+			warning = ErrMoveCleanup
+		} else if err != nil {
+			return moveResult(err, warning)
+		}
 	}
-	file := filesByID[srcFileIDs[0]]
-	if err := s.renameLinkedDocuments(ctx, dao.DB, file.ID, newName); err != nil {
-		return fmt.Errorf("Database error (Document rename)!: %w", err)
-	}
-	return nil
+	return warning
 }
 
 // Use the same column collation as the folder lookup during a move. At the
@@ -783,11 +760,34 @@ func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.
 	return true, ""
 }
 
+// In-place renames share the destination reservation with moves and uploads.
+// Cross-folder moves already hold it when they rename linked documents.
+func (s *FileService) renameInPlace(ctx context.Context, file *entity.File, name string) error {
+	return withFolderMetadata(ctx, file.ParentID, file.TenantID, func(db *gorm.DB) error {
+		if err := s.renameLinkedDocuments(ctx, db, file.ID, file.ParentID, name); err != nil {
+			return fmt.Errorf("Document rename: %w", err)
+		}
+		return nil
+	})
+}
+
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
 // document name is synced; no other denormalized field is updated on rename.
-func (s *FileService) renameLinkedDocuments(ctx context.Context, db *gorm.DB, fileID, newName string) error {
+func (s *FileService) renameLinkedDocuments(ctx context.Context, db *gorm.DB, fileID, parentID, newName string) error {
 	return s.withLockedFileLinks(ctx, db, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
+		if file.ParentID != parentID {
+			return errors.New("file changed during rename, retry the operation")
+		}
+		available, err := common.NameAvailable(file.Name, newName, func(candidate string) (bool, error) {
+			return s.fileDAO.NameExists(ctx, tx, candidate, parentID, file.TenantID, file.ID)
+		})
+		if err != nil {
+			return err
+		}
+		if !available {
+			return errors.New("duplicated file name in the same folder")
+		}
 		if err := s.fileDAO.UpdateByID(ctx, tx, file.ID, map[string]interface{}{"name": newName}); err != nil {
 			return err
 		}
@@ -1074,13 +1074,50 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 
 	if destFolder.ID == sourceFile.ParentID {
 		if overrideName != "" {
-			if err := s.renameLinkedDocuments(ctx, dao.DB, sourceFile.ID, overrideName); err != nil {
-				return fmt.Errorf("database error (Document rename): %w", err)
-			}
+			return s.renameInPlace(ctx, sourceFile, overrideName)
 		}
 		return nil
 	}
 	return s.moveFile(ctx, sourceFile, destFolder.ID, overrideName, nested)
+}
+
+// Record the old location before metadata publication can make it unreachable.
+// A crash or an ambiguous commit can leave a marker even after rollback. It
+// identifies a recovery candidate only. Recheck live references before removal.
+const pendingMoveCleanup = "file-move-source-cleanup"
+
+type moveCleanupRecord struct {
+	MoveID    string `json:"move_id"`
+	FileID    string `json:"file_id"`
+	TenantID  string `json:"tenant_id"`
+	Bucket    string `json:"bucket"`
+	Key       string `json:"key"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *FileService) recordMoveSource(ctx context.Context, file *entity.File) string {
+	record := moveCleanupRecord{
+		MoveID: common.GenerateToken(), FileID: file.ID, TenantID: file.TenantID,
+		Bucket: file.ParentID, Key: *file.Location, CreatedAt: time.Now().Unix(),
+	}
+	data, err := json.Marshal(record)
+	saveCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err != nil || s.moveCleanup == nil || !s.moveCleanup.SAdd(saveCtx, pendingMoveCleanup, string(data)) {
+		// Preserve the operator's recovery information during a queue outage.
+		common.Warn("Unable to record pending file move cleanup", zap.Any("source", record))
+		return ""
+	}
+	return string(data)
+}
+
+func (s *FileService) clearMoveSource(ctx context.Context, record string) {
+	if record == "" {
+		return
+	}
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	s.moveCleanup.SRem(clearCtx, pendingMoveCleanup, record)
 }
 
 func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, overrideName string, nested bool) error {
@@ -1097,6 +1134,8 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 	if overrideName != "" {
 		dest.Name = overrideName
 	}
+	var record string
+	var mayHaveCommitted bool
 	err := writeFolderObject(ctx, store, destID, file.TenantID, func(writeCtx context.Context, db *gorm.DB) (string, error) {
 		// A second move may have finished while we waited for the folder.
 		source := func(tx *gorm.DB) *gorm.DB {
@@ -1121,6 +1160,7 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 		if !store.Copy(writeCtx, file.ParentID, *file.Location, destID, key) {
 			return key, errors.New("move file failed at storage layer")
 		}
+		record = s.recordMoveSource(writeCtx, file)
 		return key, s.saveFolderEntry(db.WithContext(writeCtx), &dest, nested, func(tx *gorm.DB) error {
 			// On desktop the source could have changed during the copy.
 			result := source(tx).Updates(map[string]any{"parent_id": destID, "location": key})
@@ -1131,19 +1171,24 @@ func (s *FileService) moveFile(ctx context.Context, file *entity.File, destID, o
 				return errors.New("file changed during move; retry")
 			}
 			if overrideName != "" {
-				if err := s.renameLinkedDocuments(writeCtx, tx, file.ID, dest.Name); err != nil {
+				if err := s.renameLinkedDocuments(writeCtx, tx, file.ID, destID, dest.Name); err != nil {
 					return fmt.Errorf("database error (Document rename): %w", err)
 				}
 			}
+			mayHaveCommitted = true
 			return nil
 		})
 	})
 	if err != nil {
+		if !mayHaveCommitted {
+			s.clearMoveSource(ctx, record)
+		}
 		return err
 	}
 
 	if err := removeUnreferencedObject(ctx, store, file.ParentID, file.TenantID, *file.Location); err != nil {
 		return ErrMoveCleanup
 	}
+	s.clearMoveSource(ctx, record)
 	return nil
 }

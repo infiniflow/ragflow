@@ -20,6 +20,7 @@ import (
 	"context"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/utility"
 )
@@ -43,6 +44,7 @@ type FileService struct {
 	userTenantDAO    *dao.UserTenantDAO
 	documentDAO      *dao.DocumentDAO
 	documentService  DocRemover
+	moveCleanup      *kvrocks.Client
 }
 
 // NewFileService creates a file service. dr may be nil when file deletion is
@@ -54,6 +56,7 @@ func NewFileService(dr DocRemover) *FileService {
 		userTenantDAO:    dao.NewUserTenantDAO(),
 		documentDAO:      dao.NewDocumentDAO(),
 		documentService:  dr,
+		moveCleanup:      kvrocks.Get(),
 	}
 }
 
