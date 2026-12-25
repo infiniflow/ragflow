@@ -198,11 +198,8 @@ func ParseDeleteByQueryResult(result map[string]interface{}, indexName, engineLa
 	if d, ok := result["deleted"].(float64); ok {
 		deleted = int64(d)
 	}
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("%s delete by query timed out after deleting %d chunks from %s", engineLabel, deleted, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("%s delete by query reported %d failures after deleting %d chunks from %s", engineLabel, len(failures), deleted, indexName)
+	if err := CheckDeleteByQueryResult(engineLabel, result, indexName, "delete by query"); err != nil {
+		return deleted, err
 	}
 	return deleted, nil
 }

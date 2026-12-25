@@ -31,6 +31,11 @@ var ErrDocumentNotFound = errors.New("document not found")
 // tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
 
+// ErrVersionConflict marks a write that lost a version race without modifying
+// any target document, so callers must not overwrite the concurrent winner
+// with a stale pre-image.
+var ErrVersionConflict = errors.New("version conflict")
+
 // ScopedCondition copies a SQL mutation filter and binds it to the target dataset.
 func ScopedCondition(condition map[string]any, kind, datasetID string) map[string]any {
 	scoped := make(map[string]any, len(condition)+1)
