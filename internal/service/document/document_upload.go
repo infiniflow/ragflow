@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
@@ -646,7 +647,7 @@ func docToRawMap(doc *entity.Document) map[string]interface{} {
 		"id":               doc.ID,
 		"kb_id":            doc.KbID,
 		"parser_id":        doc.ParserID,
-		"parser_config":    map[string]interface{}(doc.ParserConfig),
+		"parser_config":    map[string]interface{}(pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig)),
 		"created_by":       doc.CreatedBy,
 		"type":             doc.Type,
 		"source_type":      doc.SourceType,
