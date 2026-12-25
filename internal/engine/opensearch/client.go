@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/utility"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/opensearch-project/opensearch-go/v4"
@@ -91,7 +92,7 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 		Addresses: parseAddresses(osConfig.Hosts),
 		Username:  osConfig.Username,
 		Password:  osConfig.Password,
-		Transport: transport,
+		Transport: &attemptCountingTransport{next: transport},
 	}
 
 	client, err := opensearch.NewClient(osCfg)
@@ -397,11 +398,38 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 	return nil
 }
 
+// requestAttempts counts the transport attempts made for one request. doBulk
+// attaches it to the request context so it can tell a first-attempt error
+// response from one returned after a retry, where an earlier attempt may have
+// been applied even though the final status looks like a rejection.
+type requestAttempts struct {
+	n atomic.Int32
+}
+
+func (a *requestAttempts) Load() int32 { return a.n.Load() }
+
+type requestAttemptsKey struct{}
+
+// attemptCountingTransport increments the per-request counter, when the
+// request carries one, before every attempt the OpenSearch transport sends.
+type attemptCountingTransport struct {
+	next http.RoundTripper
+}
+
+func (t *attemptCountingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if a, ok := req.Context().Value(requestAttemptsKey{}).(*requestAttempts); ok && a != nil {
+		a.n.Add(1)
+	}
+	return t.next.RoundTrip(req)
+}
+
 func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (map[string]interface{}, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/_bulk", body)
 	if err != nil {
 		return nil, err
 	}
+	attempts := &requestAttempts{}
+	req = req.WithContext(context.WithValue(req.Context(), requestAttemptsKey{}, attempts))
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	if refresh != "" {
 		q := req.URL.Query()
@@ -411,23 +439,70 @@ func (e *Engine) doBulk(ctx context.Context, body io.Reader, refresh string) (ma
 
 	resp, err := e.client.Perform(req)
 	if err != nil {
-		return nil, fmt.Errorf("bulk request failed: %w", err)
+		// The request may have reached the cluster before the transport
+		// failed, so the write is not known to be absent.
+		return nil, fmt.Errorf("bulk request failed: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read bulk response: %w", err)
+		// The cluster already accepted the request; only the response was lost.
+		return nil, fmt.Errorf("failed to read bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 	}
 	if resp.StatusCode >= 400 {
+		if attempts.Load() > 1 || isRetriedBulkStatus(resp.StatusCode) {
+			// The transport retries both configured statuses and network
+			// failures (EOF and non-timeout errors). Once more than one attempt
+			// was sent, an earlier one may have been applied before its
+			// connection broke, so even a final status that is not itself
+			// retried (429, 400) does not prove the write is absent.
+			return nil, fmt.Errorf("bulk error (status %d): %s: %w", resp.StatusCode, string(respBody), types.ErrInsertOutcomeUnknown)
+		}
 		return nil, fmt.Errorf("bulk error (status %d): %s", resp.StatusCode, string(respBody))
 	}
 
 	var result map[string]interface{}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("failed to parse bulk response: %w", err)
+		// The bulk request was already executed: the documents are stored
+		// even though the response could not be read.
+		return nil, fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
+	}
+	if attempts.Load() > 1 {
+		if hasErrs, ok := result["errors"].(bool); ok && hasErrs {
+			// Only a retried request reaches here after an earlier attempt
+			// failed: that attempt may have stored the rows this 200 response
+			// reports as rejected (for example an item-level 429), so the
+			// outcome is not known to be absent. A first-attempt rejection is
+			// definite and stays with the caller's item-error path, and a
+			// retried response without item errors is a successful write.
+			return nil, fmt.Errorf("bulk response reported item errors after %d attempts: %s: %w",
+				attempts.Load(), truncateBulkBody(respBody), types.ErrInsertOutcomeUnknown)
+		}
 	}
 	return result, nil
+}
+
+// truncateBulkBody bounds the response snippet carried in an error message.
+func truncateBulkBody(body []byte) string {
+	const maxBulkErrorBody = 512
+	if len(body) <= maxBulkErrorBody {
+		return string(body)
+	}
+	return string(body[:maxBulkErrorBody]) + "..."
+}
+
+// isRetriedBulkStatus reports whether the OpenSearch transport retries a
+// response with this status by default (RetryOnStatus: 502, 503, 504). A final
+// response with such a status can follow an earlier attempt whose outcome is
+// unknown, which makes the bulk write ambiguous.
+func isRetriedBulkStatus(code int) bool {
+	switch code {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *Engine) doIndex(ctx context.Context, index, docID string, body io.Reader, refresh string) (map[string]interface{}, error) {

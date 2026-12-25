@@ -56,13 +56,20 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	}
 	if exists {
 		if strings.HasPrefix(baseName, "memory_") {
-			if err := e.ensureMemoryMessageVectorMapping(ctx, baseName, vectorSize); err != nil {
+			if err := e.ensureVectorFieldMapping(ctx, baseName, vectorSize); err != nil {
 				return fmt.Errorf("failed to ensure memory vector mapping: %w", err)
 			}
 			common.Info("Memory index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
 			return nil
 		}
-		common.Info("Index already exists, skipping creation", zap.String("index_name", baseName))
+		// A tenant index outlives the model it was created for. Map the new
+		// dimension explicitly: Elasticsearch infers dense_vector only for float
+		// arrays of 128 values or more, so a smaller model would be stored as a
+		// plain numeric field and every kNN search on it would fail.
+		if err := e.ensureVectorFieldMapping(ctx, baseName, vectorSize); err != nil {
+			return fmt.Errorf("failed to ensure vector mapping: %w", err)
+		}
+		common.Info("Index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
 		return nil
 	}
 
@@ -141,6 +148,13 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	}
 
 	common.Info("Successfully created Elasticsearch index", zap.String("index_name", baseName))
+	if strings.HasPrefix(baseName, "memory_") {
+		// getMemoryMessageMapping already declares the vector field.
+		return nil
+	}
+	if err := e.ensureVectorFieldMapping(ctx, baseName, vectorSize); err != nil {
+		return fmt.Errorf("failed to ensure vector mapping: %w", err)
+	}
 	return nil
 }
 
@@ -215,7 +229,9 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		res, err := req.Do(ctx, e.client)
 		if err != nil {
 			common.Error("Failed to execute bulk request", err)
-			return fmt.Errorf("failed to execute bulk request: %w", err)
+			// The request may have reached the cluster before the transport
+			// failed, so the write is not known to be absent.
+			return fmt.Errorf("failed to execute bulk request: %w: %w", types.ErrInsertOutcomeUnknown, err)
 		}
 		defer res.Body.Close()
 
@@ -229,7 +245,9 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		var bulkResponse map[string]interface{}
 		if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
 			common.Error("Failed to parse bulk response", err)
-			return fmt.Errorf("failed to parse bulk response: %w", err)
+			// The bulk request was already executed: the documents are stored
+			// even though the response could not be read.
+			return fmt.Errorf("failed to parse bulk response: %w: %w", types.ErrInsertOutcomeUnknown, err)
 		}
 
 		// Check for errors in bulk response. ES reports a 200 at the
@@ -891,6 +909,25 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 		return fmt.Errorf("elasticsearch update by query error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
+	// An update-by-query can answer 200 while incomplete: conflicts=proceed
+	// reports a document changed after the snapshot in version_conflicts, and
+	// a partial run reports timed_out or per-shard entries in failures. None of
+	// them is a complete update, so the caller must not read it as success.
+	var result struct {
+		VersionConflicts int           `json:"version_conflicts"`
+		TimedOut         bool          `json:"timed_out"`
+		Failures         []interface{} `json:"failures"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("failed to parse update by query response: %w", err)
+	}
+	if result.VersionConflicts > 0 {
+		return fmt.Errorf("elasticsearch update by query skipped %d document(s) due to version conflicts on index %s", result.VersionConflicts, indexName)
+	}
+	if result.TimedOut || len(result.Failures) > 0 {
+		return fmt.Errorf("elasticsearch update by query did not complete on index %s: timed_out=%t, %d failure(s)", indexName, result.TimedOut, len(result.Failures))
+	}
+
 	common.Debug("ElasticsearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil
 }
@@ -1295,7 +1332,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
 		if isMemoryIndex && len(req.IndexNames) == 1 {
-			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.memoryMessageIndexProperties); err != nil {
+			properties := func(ctx context.Context, indexName string) (map[string]interface{}, error) {
+				stored, _, err := e.memoryMessageIndexProperties(ctx, indexName)
+				return stored, err
+			}
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, properties); err != nil {
 				return nil, err
 			}
 		}
@@ -2685,61 +2726,87 @@ func (e *Engine) GetScores(knnResult map[string]interface{}) map[string]float64 
 // loadSkillMapping loads the skill index mapping from config file
 
 // memoryMessageIndexProperties returns the stored properties of one index, so a
-// caller can add only the columns the index does not have yet. An empty map with
-// a nil error means the index does not exist.
-func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, error) {
+// caller can add only the columns the index does not have yet. exists is false
+// only for a 404; an existing index without a properties key yields a nil map
+// with exists true, so the caller still adds the missing columns.
+func (e *Engine) memoryMessageIndexProperties(ctx context.Context, indexName string) (map[string]interface{}, bool, error) {
 	req := esapi.IndicesGetMappingRequest{
 		Index: []string{indexName},
 	}
 	res, err := req.Do(ctx, e.client)
 	defer closeESBody(res)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get memory index mapping: %w", err)
+		return nil, false, fmt.Errorf("failed to get index mapping: %w", err)
 	}
 
 	if res.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, false, nil
 	}
 	if res.IsError() {
 		bodyBytes, _ := io.ReadAll(res.Body)
 		reason := extractErrorReason(bodyBytes)
 		if reason != "" {
-			return nil, fmt.Errorf("elasticsearch error getting memory index mapping %s: %s", indexName, reason)
+			return nil, false, fmt.Errorf("elasticsearch error getting index mapping %s: %s", indexName, reason)
 		}
-		return nil, fmt.Errorf("elasticsearch returned error getting memory index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
+		return nil, false, fmt.Errorf("elasticsearch returned error getting index mapping %s: %s, body: %s", indexName, res.Status(), string(bodyBytes))
 	}
 
 	var mappings map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&mappings); err != nil {
-		return nil, fmt.Errorf("failed to decode memory index mapping: %w", err)
+		return nil, false, fmt.Errorf("failed to decode index mapping: %w", err)
 	}
 
 	indexMapping, ok := mappings[indexName].(map[string]interface{})
 	if !ok {
-		return nil, nil
+		return nil, true, nil
 	}
 	mapping, ok := indexMapping["mappings"].(map[string]interface{})
 	if !ok {
-		return nil, nil
+		return nil, true, nil
 	}
 	properties, _ := mapping["properties"].(map[string]interface{})
-	return properties, nil
+	return properties, true, nil
 }
 
-func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName string, vectorSize int) error {
+// ensureVectorFieldMapping maps q_<size>_vec as a dense_vector field. A field
+// the index already holds is accepted only as an indexed dense_vector of the
+// same dimension: Elasticsearch cannot change a mapped field, a plain numeric
+// field (what a float array under 128 values becomes under dynamic mapping)
+// would reject every kNN search on it, and index:false is not searchable at
+// all.
+func (e *Engine) ensureVectorFieldMapping(ctx context.Context, indexName string, vectorSize int) error {
 	if vectorSize <= 0 {
-		return fmt.Errorf("memory vector size must be positive, got %d", vectorSize)
+		return fmt.Errorf("vector size must be positive, got %d", vectorSize)
 	}
 
 	fieldName := esoscommon.MemoryMessageVectorField(vectorSize)
-	stored, err := e.memoryMessageIndexProperties(ctx, indexName)
+	stored, exists, err := e.memoryMessageIndexProperties(ctx, indexName)
 	if err != nil {
 		return err
 	}
-	if stored == nil {
-		// The index is gone (or was never created): there is nothing to amend.
-		// Creation builds the full mapping from GetMemoryMessageMapping.
-		return nil
+	if !exists {
+		// The index vanished between the caller's existence check and this
+		// mapping read; report an error so the caller retries preparation
+		// instead of recording a store that does not exist.
+		return fmt.Errorf("elasticsearch index %s not found while ensuring %s mapping", indexName, fieldName)
+	}
+
+	if property, ok := stored[fieldName].(map[string]interface{}); ok {
+		mappedType, _ := property["type"].(string)
+		if mappedType != "dense_vector" {
+			return fmt.Errorf("elasticsearch index %s maps %s as %q, not a %d-dimension dense_vector; reindex it before switching models",
+				indexName, fieldName, mappedType, vectorSize)
+		}
+		if dims, ok := common.GetInt(property["dims"]); ok && dims != vectorSize {
+			return fmt.Errorf("elasticsearch index %s maps %s with %d dimensions, not %d",
+				indexName, fieldName, dims, vectorSize)
+		}
+		// The top-level knn option searches an indexed field only, and an
+		// explicit index:false cannot be changed on an existing mapping.
+		if indexed, ok := property["index"].(bool); ok && !indexed {
+			return fmt.Errorf("elasticsearch index %s maps %s with index: false; kNN search needs an indexed field, reindex it before switching models",
+				indexName, fieldName)
+		}
 	}
 
 	// Only the columns the index does not have yet are sent. Re-asserting an
@@ -2752,19 +2819,21 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	// Sending nothing when nothing is missing also keeps the write path free of
 	// a mapping update per insert.
 	additions := make(map[string]interface{})
-	for name, property := range esoscommon.MemoryMessageBaseProperties() {
-		if _, ok := stored[name]; ok {
-			continue
+	if strings.HasPrefix(indexName, "memory_") {
+		for name, property := range esoscommon.MemoryMessageBaseProperties() {
+			if _, ok := stored[name]; ok {
+				continue
+			}
+			additions[name] = property
 		}
-		additions[name] = property
-	}
-	for name, property := range esoscommon.MemoryMessageExtraProperties() {
-		if _, ok := stored[name]; ok {
-			continue
+		for name, property := range esoscommon.MemoryMessageExtraProperties() {
+			if _, ok := stored[name]; ok {
+				continue
+			}
+			// A dynamic mapping may have already guessed this column's type from a
+			// first write, so only the missing ones are offered.
+			additions[name] = property
 		}
-		// A dynamic mapping may have already guessed this column's type from a
-		// first write, so only the missing ones are offered.
-		additions[name] = property
 	}
 	if _, ok := stored[fieldName]; !ok {
 		additions[fieldName] = esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.ESVectorField)
@@ -2775,7 +2844,7 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	body := map[string]interface{}{"properties": additions}
 	data, err := json.Marshal(body)
 	if err != nil {
-		return fmt.Errorf("failed to marshal memory vector mapping: %w", err)
+		return fmt.Errorf("failed to marshal vector mapping: %w", err)
 	}
 
 	req := esapi.IndicesPutMappingRequest{
@@ -2785,16 +2854,16 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 	res, err := req.Do(ctx, e.client)
 	defer closeESBody(res)
 	if err != nil {
-		return fmt.Errorf("failed to update memory vector mapping: %w", err)
+		return fmt.Errorf("failed to update vector mapping: %w", err)
 	}
 
 	if res.IsError() {
 		bodyBytes, _ := io.ReadAll(res.Body)
 		reason := extractErrorReason(bodyBytes)
 		if reason != "" {
-			return fmt.Errorf("elasticsearch error updating memory vector mapping %s.%s: %s", indexName, fieldName, reason)
+			return fmt.Errorf("elasticsearch error updating vector mapping %s.%s: %s", indexName, fieldName, reason)
 		}
-		return fmt.Errorf("elasticsearch returned error updating memory vector mapping %s.%s: %s, body: %s", indexName, fieldName, res.Status(), string(bodyBytes))
+		return fmt.Errorf("elasticsearch returned error updating vector mapping %s.%s: %s, body: %s", indexName, fieldName, res.Status(), string(bodyBytes))
 	}
 
 	return nil
@@ -2811,7 +2880,7 @@ func (e *Engine) ensureMemoryMessageVectorMappingsForDocs(ctx context.Context, i
 			if _, ok := seen[vectorSize]; ok {
 				continue
 			}
-			if err := e.ensureMemoryMessageVectorMapping(ctx, indexName, vectorSize); err != nil {
+			if err := e.ensureVectorFieldMapping(ctx, indexName, vectorSize); err != nil {
 				return err
 			}
 			seen[vectorSize] = struct{}{}
@@ -2840,7 +2909,7 @@ func (e *Engine) ensureMemoryMessageSearchVectorMappings(ctx context.Context, in
 		if !exists {
 			continue
 		}
-		if err = e.ensureMemoryMessageVectorMapping(ctx, indexName, vectorSize); err != nil {
+		if err = e.ensureVectorFieldMapping(ctx, indexName, vectorSize); err != nil {
 			return err
 		}
 	}

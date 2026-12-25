@@ -25,6 +25,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ import (
 	"ragflow/internal/service"
 
 	"ragflow/internal/engine/types"
+
+	"gorm.io/gorm"
 )
 
 type embeddingCheckRoundTripper func(*http.Request) (*http.Response, error)
@@ -272,35 +275,91 @@ func (e *embeddingCheckCandidateEngine) GetChunk(_ context.Context, _, id string
 	return nil, nil
 }
 
-// switchProbeEngine answers the two calls the dimension check makes: a one-hit
-// search and the chunk read that follows it.
+// switchProbeEngine answers the two calls the dimension check makes: the
+// sampled search and the chunk reads that follow it.
 type switchProbeEngine struct {
 	fakeChatDocEngine
 	chunk      map[string]interface{}
+	chunks     []map[string]interface{}
 	searchErr  error
 	searchHits int
+	// unreadable lists chunk ids the search returns but the read cannot produce,
+	// which is how Infinity answers a failed table query: no row, no error.
+	unreadable map[string]bool
+	// includeUnavailable records whether the scan asked the engine for the rows
+	// the retrieval path hides.
+	includeUnavailable bool
+	// onGetChunk runs after the stored chunk was read, inside the preflight
+	// window before the update takes its row lock.
+	onGetChunk func()
+}
+
+// scanSeesRow mirrors how the engines treat availability: an explicit
+// available_int filter keeps only the rows it matches, and a caller that does
+// not opt out of the retrieval default never sees a disabled chunk.
+func scanSeesRow(row map[string]interface{}, req *types.SearchRequest) bool {
+	avail, ok := row["available_int"].(int)
+	if !ok {
+		return true
+	}
+	if wanted, explicit := req.Filter["available_int"]; explicit {
+		if w, ok := wanted.(int); ok {
+			return avail == w
+		}
+	}
+	return req.IncludeUnavailable || avail != 0
 }
 
 func (e *switchProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchHits++
+	e.includeUnavailable = req.IncludeUnavailable
 	if e.searchErr != nil {
 		return nil, e.searchErr
 	}
-	if e.chunk == nil || (e.chunk["available_int"] == 0 && !req.IncludeUnavailable) {
-		return &types.SearchResult{}, nil
+	rows := e.chunks
+	if rows == nil && e.chunk != nil {
+		rows = []map[string]interface{}{e.chunk}
 	}
-	id, _ := e.chunk["id"].(string)
-	return &types.SearchResult{
-		Chunks: []map[string]interface{}{{"id": id, "chunk_id": id}},
-		Total:  1,
-	}, nil
+	visible := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		if scanSeesRow(row, req) {
+			visible = append(visible, row)
+		}
+	}
+	rows = visible
+	total := len(rows)
+	start := req.Offset
+	if start > total {
+		start = total
+	}
+	end := total
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range rows[start:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: int64(total)}, nil
 }
 
-func (e *switchProbeEngine) GetChunk(context.Context, string, string, []string) (interface{}, error) {
-	if e.chunk == nil {
+func (e *switchProbeEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
+	if e.onGetChunk != nil {
+		e.onGetChunk()
+	}
+	if e.unreadable[chunkID] {
 		return nil, nil
 	}
-	return e.chunk, nil
+	if e.chunk != nil && e.chunk["id"] == chunkID {
+		return e.chunk, nil
+	}
+	for _, row := range e.chunks {
+		if row["id"] == chunkID {
+			return row, nil
+		}
+	}
+	return nil, nil
 }
 
 // chunkWithVector builds a stored chunk carrying a vector of the given size.
@@ -406,12 +465,239 @@ func TestValidateEmbeddingSwitchAllowsWhenNoStoredVector(t *testing.T) {
 	stubDimensionProbe(t, 1024, nil)
 
 	svc := &DatasetService{docEngine: engine}
-	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(5), "big-1024@Builtin")
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(1), "big-1024@Builtin")
 	if err != nil {
 		t.Fatalf("expected the switch to be allowed, got %v", err)
 	}
 	if code != common.CodeSuccess {
 		t.Fatalf("expected CodeSuccess, got %v", code)
+	}
+}
+
+// A complete scan reads every chunk the row counts. Fewer inspected rows than
+// chunks means an offset page moved under the walk (a row was deleted after it
+// was read) or the index is behind the count; neither proves absence.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanSeesFewerChunksThanCounted(t *testing.T) {
+	engine := &switchProbeEngine{chunk: map[string]interface{}{"id": "chunk-1", "content_with_weight": "hello"}}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(2), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected as unproven", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+}
+
+// The chunk count alone cannot prove the vector state stayed still: a delete
+// followed by a reservation restores the count while the reserved write is
+// still about to store the old model's vector. The write sequence advances on
+// every reservation, so the locked check must ask for a retry here.
+func TestUpdateDatasetRetriesWhenADeleteAndReservationRestoreTheChunkCount(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("chunk_num", 5).Error; err != nil {
+		t.Fatalf("seed chunk_num: %v", err)
+	}
+	stubDimensionProbe(t, 384, nil)
+
+	eng := &switchProbeEngine{chunk: chunkWithVector(384)}
+	eng.onGetChunk = func() {
+		// Delete one chunk and reserve another: the count returns to 5 while
+		// the reservation advances the write sequence.
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Updates(map[string]interface{}{
+				"chunk_num":       4,
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
+			}).Error; err != nil {
+			t.Fatalf("delete a chunk: %v", err)
+		}
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Updates(map[string]interface{}{
+				"chunk_num":       5,
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
+			}).Error; err != nil {
+			t.Fatalf("reserve a chunk: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+
+	embeddingModel := "big-384@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a retry request", code, err)
+	}
+	if !strings.Contains(err.Error(), "retry the request") {
+		t.Fatalf("error %q does not ask for a retry", err)
+	}
+
+	var persisted entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&persisted).Error; err != nil {
+		t.Fatalf("load dataset: %v", err)
+	}
+	if persisted.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the binding kept until the reservation settles", persisted.EmbdID)
+	}
+}
+
+// shiftingTotalEngine answers pages from a fixed row set while reporting a
+// total that shrinks between pages, which is how offset paging sees a row
+// deleted mid-walk: the next offset starts past a row it never read.
+type shiftingTotalEngine struct {
+	fakeChatDocEngine
+	rows   []map[string]interface{}
+	totals []int64
+	calls  int
+}
+
+func (e *shiftingTotalEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	total := e.totals[len(e.totals)-1]
+	if e.calls < len(e.totals) {
+		total = e.totals[e.calls]
+	}
+	e.calls++
+	start := req.Offset
+	if start > len(e.rows) {
+		start = len(e.rows)
+	}
+	end := len(e.rows)
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range e.rows[start:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: total}, nil
+}
+
+func (e *shiftingTotalEngine) GetChunk(_ context.Context, _ string, chunkID string, _ []string) (interface{}, error) {
+	for _, row := range e.rows {
+		if row["id"] == chunkID {
+			return row, nil
+		}
+	}
+	return nil, nil
+}
+
+// Hidden parent rows are scanned but not counted in the dataset's chunk count.
+// If a delete shrinks the set between pages, the offset walk skips a row while
+// the scanned count still reaches the chunk count. The changed total must turn
+// that walk into an unproven scan instead of a vectorless verdict.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanSetShrinksMidWalk(t *testing.T) {
+	rows := make([]map[string]interface{}, 0, 51)
+	rows = append(rows, map[string]interface{}{"id": "parent-1", "content_with_weight": "parent", "available_int": 0})
+	for i := 0; i < 50; i++ {
+		rows = append(rows, map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%02d", i),
+			"content_with_weight": "no vector",
+		})
+	}
+	// First page reports 51 rows (50 chunks + 1 hidden parent); the second
+	// reports 50 after a row was deleted. scanned reaches the 50 counted
+	// chunks either way, so only the total check can refuse the switch.
+	engine := &shiftingTotalEngine{rows: rows, totals: []int64{51, 50}}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(50), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected as unproven", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+}
+
+// A chunk write reserves its count while the old model is bound and inserts
+// its vector afterwards. A reservation that lands after the preflight scan
+// leaves the validated chunk count stale, so the locked check must ask for a
+// retry instead of committing a binding the in-flight write did not see.
+func TestUpdateDatasetRetriesWhenAChunkReservationLandsDuringPreflight(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("chunk_num", 5).Error; err != nil {
+		t.Fatalf("seed chunk_num: %v", err)
+	}
+	stubDimensionProbe(t, 384, nil)
+
+	eng := &switchProbeEngine{chunk: chunkWithVector(384)}
+	eng.onGetChunk = func() {
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Update("chunk_num", 6).Error; err != nil {
+			t.Fatalf("reserve a chunk: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+
+	embeddingModel := "big-384@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a retry request", code, err)
+	}
+	if !strings.Contains(err.Error(), "retry the request") {
+		t.Fatalf("error %q does not ask for a retry", err)
+	}
+
+	var persisted entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&persisted).Error; err != nil {
+		t.Fatalf("load dataset: %v", err)
+	}
+	if persisted.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
+		t.Fatalf("embd_id = %q, want the binding kept until the reservation settles", persisted.EmbdID)
+	}
+}
+
+func TestValidateEmbeddingSwitchFindsVectorBeyondAVectorlessSample(t *testing.T) {
+	// The first sampled row carries no vector; the dataset still stores one in
+	// its neighbour, so the switch into another dimension must be rejected.
+	vectorless := map[string]interface{}{"id": "chunk-1", "content_with_weight": "no vector"}
+	withVector := chunkWithVector(384)
+	withVector["id"] = "chunk-2"
+	engine := &switchProbeEngine{chunks: []map[string]interface{}{vectorless, withVector}}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(5), "big-1024@Builtin")
+	if err == nil {
+		t.Fatal("expected the dimension change to be rejected once a stored vector is found")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected CodeDataError, got %v", code)
+	}
+	if !strings.Contains(err.Error(), "q_384_vec") {
+		t.Fatalf("expected the error to name the stored vector column, got %q", err.Error())
+	}
+}
+
+// A model switch can leave an empty vector column next to a populated one on
+// the same row. Go does not fix map iteration order, so reading a single
+// column could sample the empty one and let an incompatible switch through.
+func TestValidateEmbeddingSwitchReadsEveryVectorColumnOfARow(t *testing.T) {
+	chunk := chunkWithVector(384)
+	chunk["q_1024_vec"] = []float64{}
+	engine := &switchProbeEngine{chunk: chunk}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(5), "big-1024@Builtin")
+	if err == nil {
+		t.Fatal("expected the dimension change to be rejected despite the empty vector column")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected CodeDataError, got %v", code)
+	}
+	if !strings.Contains(err.Error(), "q_384_vec") {
+		t.Fatalf("expected the error to name the populated vector column, got %q", err.Error())
 	}
 }
 
@@ -474,5 +760,298 @@ func TestUpdateDatasetRejectsIncompatibleEmbeddingSwitch(t *testing.T) {
 	}
 	if persisted.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
 		t.Fatalf("expected embd_id to stay unchanged, got %q", persisted.EmbdID)
+	}
+}
+
+// The probe compared the vectors of the binding it read. When another update
+// moves that binding before the row lock is taken, the stored vectors were
+// rebuilt or replaced in between: the recorded validation no longer describes
+// them, so the switch is rejected and the caller reopens the settings against
+// the current row.
+func TestUpdateDatasetRejectsSwitchWhenBindingMovesBeforeTheRowLock(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+	if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").Update("chunk_num", 5).Error; err != nil {
+		t.Fatalf("seed chunk_num: %v", err)
+	}
+	stubDimensionProbe(t, 384, nil)
+
+	engine := &switchProbeEngine{chunk: chunkWithVector(384)}
+	engine.onGetChunk = func() {
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", "kb-1").
+			Update("embd_id", "rebuilt-384@Builtin").Error; err != nil {
+			t.Fatalf("move the binding: %v", err)
+		}
+	}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = engine
+
+	embeddingModel := "big-384@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &embeddingModel})
+	if err == nil || code != common.CodeConflict {
+		t.Fatalf("UpdateDataset = (%d, %v), want the switch rejected until the row is re-validated", code, err)
+	}
+	if !strings.Contains(err.Error(), "embedding model changed") {
+		t.Fatalf("error %q does not report the moved binding", err)
+	}
+
+	var persisted entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").First(&persisted).Error; err != nil {
+		t.Fatalf("load dataset: %v", err)
+	}
+	if persisted.EmbdID != "rebuilt-384@Builtin" {
+		t.Fatalf("embd_id = %q, want the concurrent binding kept", persisted.EmbdID)
+	}
+}
+
+// vectorlessChunks builds n stored chunks that carry no vector column, as a
+// dataset whose pipeline skipped embedding would hold.
+func vectorlessChunks(n int) []map[string]interface{} {
+	rows := make([]map[string]interface{}, n)
+	for i := range rows {
+		rows[i] = map[string]interface{}{
+			"id":                  fmt.Sprintf("chunk-%d", i),
+			"kb_id":               "kb-1",
+			"content_with_weight": "x",
+		}
+	}
+	return rows
+}
+
+// A scan that never meets a vector must not be read as proof that the dataset
+// holds none: approving the switch there strands the chunks the scan did not
+// reach.
+func TestValidateEmbeddingSwitchRejectsWhenTheScanCannotProveVectorless(t *testing.T) {
+	engine := &switchProbeEngine{chunks: vectorlessChunks(vectorScanRows + 100)}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	kb := switchTestKB(int64(vectorScanRows + 100))
+
+	code, err := svc.validateEmbeddingSwitch(context.Background(), kb, "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch rejected", code, err)
+	}
+	if !strings.Contains(err.Error(), "cannot be proven safe") {
+		t.Fatalf("error %q does not explain that the switch is unproven", err)
+	}
+	if engine.searchHits < 2 {
+		t.Fatalf("search hits = %d, want the scan to read past the first page", engine.searchHits)
+	}
+}
+
+// A dataset with no bound model never wrote a vector, so the check has nothing
+// to protect and must not spend a scan on it.
+func TestValidateEmbeddingSwitchSkipsDatasetWithoutABoundModel(t *testing.T) {
+	engine := &switchProbeEngine{chunks: vectorlessChunks(3)}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	kb := switchTestKB(3)
+	kb.EmbdID = ""
+
+	code, err := svc.validateEmbeddingSwitch(context.Background(), kb, "big-1024@Builtin")
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the switch accepted", code, err)
+	}
+	if engine.searchHits != 0 {
+		t.Fatalf("search hits = %d, want no scan for a dataset without a model", engine.searchHits)
+	}
+}
+
+// The vector may sit beyond the first page: the scan must keep reading instead
+// of reporting the dataset as vectorless after one bounded sample.
+func TestValidateEmbeddingSwitchFindsVectorOnALaterPage(t *testing.T) {
+	rows := vectorlessChunks(vectorScanPageSize + 5)
+	rows = append(rows, map[string]interface{}{
+		"id":                  "chunk-with-vector",
+		"kb_id":               "kb-1",
+		"q_384_vec":           make([]float64, 384),
+		"content_with_weight": "hello",
+	})
+	engine := &switchProbeEngine{chunks: rows}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+}
+
+// A disabled chunk keeps its vector. SwitchChunks re-enables chunks without
+// re-embedding them, so a vector that only sits in a disabled row comes back
+// into the index in the old space. The proof of absence must cover it.
+func TestValidateEmbeddingSwitchCountsVectorOfDisabledChunk(t *testing.T) {
+	disabled := chunkWithVector(384)
+	disabled["id"] = "chunk-disabled"
+	disabled["available_int"] = 0
+	rows := append(vectorlessChunks(3), disabled)
+	engine := &switchProbeEngine{chunks: rows}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the disabled chunk's vector to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if !engine.includeUnavailable {
+		t.Fatal("the scan must ask the engine for disabled rows, not only the retrievable ones")
+	}
+}
+
+// cursorProbeEngine answers the scan through the engine cursor capability, so
+// the test can tell a cursor walk from offset paging.
+type cursorProbeEngine struct {
+	*switchProbeEngine
+	pages     [][]map[string]interface{}
+	walkCalls int
+}
+
+func (e *cursorProbeEngine) Walk(_ context.Context, req *types.SearchRequest, visit func([]map[string]interface{}) error) error {
+	e.walkCalls++
+	e.includeUnavailable = req.IncludeUnavailable
+	for _, page := range e.pages {
+		if err := visit(page); err != nil {
+			if errors.Is(err, types.ErrStopWalk) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// Offset paging cannot prove absence: with no total order, a replica serving a
+// later page with a different tie order can return a row the previous page
+// already handed back and skip the vector-bearing row behind it. The scan must
+// take the engine cursor when one is offered.
+func TestValidateEmbeddingSwitchScansThroughTheEngineCursor(t *testing.T) {
+	first := vectorlessChunks(3)
+	vector := chunkWithVector(384)
+	vector["id"] = "chunk-vector"
+	second := []map[string]interface{}{vector}
+	all := append(append([]map[string]interface{}{}, first...), second...)
+	probe := &cursorProbeEngine{
+		switchProbeEngine: &switchProbeEngine{chunks: all},
+		pages:             [][]map[string]interface{}{first, second},
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: probe}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(all))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if probe.walkCalls != 1 {
+		t.Fatalf("walk calls = %d, want 1", probe.walkCalls)
+	}
+	if probe.searchHits != 0 {
+		t.Fatalf("offset searches = %d, want 0 when the engine offers a cursor", probe.searchHits)
+	}
+	if !probe.includeUnavailable {
+		t.Fatal("the walk must ask the engine for disabled rows")
+	}
+}
+
+// A chunk the scan listed but the engine cannot read back must abort the proof
+// instead of counting as vectorless. Infinity answers a failed table query with
+// an empty result, so the vector such a chunk may hold would otherwise go
+// unseen and be stranded by the switch.
+func TestValidateEmbeddingSwitchRejectsUnreadableChunk(t *testing.T) {
+	hidden := chunkWithVector(384)
+	hidden["id"] = "chunk-unreadable"
+	rows := append(vectorlessChunks(3), hidden)
+	engine := &switchProbeEngine{
+		chunks:     rows,
+		unreadable: map[string]bool{"chunk-unreadable": true},
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: engine}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil {
+		t.Fatal("a chunk the engine cannot return must not prove the dataset vectorless")
+	}
+	if code != common.CodeServerError {
+		t.Fatalf("expected CodeServerError, got %v", code)
+	}
+	if !strings.Contains(err.Error(), "chunk-unreadable") {
+		t.Fatalf("error %q does not name the unreadable chunk", err)
+	}
+}
+
+// reorderingProbeEngine simulates an offset engine without a total order on
+// filter-only requests: every later page is served in a different tie order, so
+// an unsorted page 2 can repeat a row from page 1 and skip the vector-bearing
+// row behind it. A request sorted by the unique chunk id enumerates one stable
+// order across pages.
+type reorderingProbeEngine struct {
+	*switchProbeEngine
+	rows   []map[string]interface{}
+	orders []*types.OrderByExpr
+}
+
+func (e *reorderingProbeEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.orders = append(e.orders, req.OrderBy)
+	rows := slices.Clone(e.rows)
+	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 && req.OrderBy.Fields[0].Field == "id" {
+		slices.SortFunc(rows, func(a, b map[string]interface{}) int {
+			return strings.Compare(a["id"].(string), b["id"].(string))
+		})
+	} else if req.Offset > 0 {
+		slices.Reverse(rows)
+	}
+	total := len(rows)
+	start := min(max(req.Offset, 0), total)
+	end := total
+	if req.Limit > 0 && start+req.Limit < end {
+		end = start + req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end-start)
+	for _, row := range rows[start:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: int64(total)}, nil
+}
+
+// On an offset-only engine the proof of absence needs a total order: without
+// one, a later page served in a different tie order repeats an earlier row and
+// hides the vector-bearing row behind it. The scan must ask for the unique
+// chunk id ascending, and the reordered page must still surface the vector.
+func TestValidateEmbeddingSwitchSortsOffsetPagesByUniqueID(t *testing.T) {
+	rows := vectorlessChunks(vectorScanPageSize + 2)
+	vector := chunkWithVector(384)
+	vector["id"] = "chunk-vector"
+	rows = append(rows, vector)
+	probe := &reorderingProbeEngine{
+		switchProbeEngine: &switchProbeEngine{chunks: rows},
+		rows:              rows,
+	}
+	stubDimensionProbe(t, 1024, nil)
+
+	svc := &DatasetService{docEngine: probe}
+	code, err := svc.validateEmbeddingSwitch(context.Background(), switchTestKB(int64(len(rows))), "big-1024@Builtin")
+	if err == nil || code != common.CodeDataError {
+		t.Fatalf("validateEmbeddingSwitch = (%d, %v), want the 384-dimension vectors to block the switch", code, err)
+	}
+	if !strings.Contains(err.Error(), "384-dimensional") {
+		t.Fatalf("error %q does not name the stored dimension", err)
+	}
+	if len(probe.orders) == 0 || probe.orders[0] == nil || len(probe.orders[0].Fields) == 0 ||
+		probe.orders[0].Fields[0].Field != "id" || probe.orders[0].Fields[0].Type != types.SortAsc {
+		t.Fatalf("scan order_by = %+v, want the unique chunk id ascending", probe.orders)
 	}
 }

@@ -25,6 +25,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component"
@@ -289,6 +290,12 @@ func (d *DatasetService) validateEmbeddingSwitch(ctx context.Context, kb *entity
 	if candidateID == "" || candidateID == kb.EmbdID {
 		return common.CodeSuccess, nil
 	}
+	if kb.EmbdID == "" {
+		// No model was ever bound to the dataset, so no vector was written and
+		// none can be stranded. This is the only state in which a chunk without
+		// a vector proves that the dataset holds no vectors.
+		return common.CodeSuccess, nil
+	}
 	if d.docEngine == nil {
 		// Nothing to check against. The switch itself still succeeds; a
 		// deployment without a document engine holds no chunk vectors.
@@ -297,8 +304,17 @@ func (d *DatasetService) validateEmbeddingSwitch(ctx context.Context, kb *entity
 		return common.CodeSuccess, nil
 	}
 
-	storedDim, storedField, err := d.storedVectorDimension(ctx, kb.TenantID, kb.ID)
+	storedDim, storedField, err := d.storedVectorDimension(ctx, kb.TenantID, kb.ID, kb.ChunkNum)
 	if err != nil {
+		if errors.Is(err, errVectorsNotProven) {
+			// A sample that never met a vector is not proof that the dataset
+			// holds none: approving the switch here is how a vector-bearing
+			// chunk gets stranded in a column retrieval no longer reads.
+			return common.CodeDataError, fmt.Errorf(
+				"embedding model switch rejected: the dataset holds %d chunks but none of the %d scanned chunks carries a vector, "+
+					"so the switch cannot be proven safe. Run the embedding check and rebuild the dataset's vectors before switching in place",
+				kb.ChunkNum, vectorScanRows)
+		}
 		// Fail closed: an unreadable sample means the switch cannot be proven
 		// safe, and letting it through is exactly the silent breakage this
 		// check exists to stop.
@@ -323,53 +339,202 @@ func (d *DatasetService) validateEmbeddingSwitch(ctx context.Context, kb *entity
 	)
 }
 
-// storedVectorDimension returns the dimension of the vector one stored chunk of
+// errVectorsNotProven reports that the scan could not establish that the
+// dataset holds no vector. The switch is refused rather than approved on a
+// sample that merely failed to find one.
+var errVectorsNotProven = errors.New("could not prove the dataset holds no vectors")
+
+const (
+	// vectorScanPageSize is one engine page while the scan looks for a chunk
+	// that carries a vector.
+	vectorScanPageSize = 50
+	// vectorScanRows bounds the whole scan. A model switch is a rare, explicit
+	// action, but it must not walk a multi-million-row dataset.
+	vectorScanRows = 500
+)
+
+// storedVectorDimension returns the dimension of the vector a stored chunk of
 // the dataset carries, together with the column it lives in. A dimension of 0
-// means no chunk of the dataset holds a vector.
+// with a nil error means the dataset provably holds no vector.
 //
-// A dataset that somehow carries several vector columns answers with whichever
-// column the engine enumerates first: the columns can only disagree after a
-// switch this check let through, and any of them still tells whether the
-// candidate lands in the space the dataset is indexed in.
-func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string) (int, string, error) {
+// The scan reads pages until it meets a chunk with a vector or exhausts the
+// dataset. A bounded sample is not enough: a chunk the pipeline skipped
+// embedding for would let the check pass while its neighbours still hold
+// vectors in the old space, and a dataset whose first page happens to be
+// vectorless would pass the same way. Reaching vectorScanRows without a vector
+// returns errVectorsNotProven instead of reporting the dataset as vectorless.
+//
+// A chunk can carry several vector columns once a model switch left an empty
+// column next to a populated one. Every column is inspected before the row
+// counts as vectorless, because Go does not fix map iteration order and an
+// empty column must not hide its neighbour. The answer names the first
+// populated column: such columns can only disagree after a switch this check
+// let through, and any of them still tells whether the candidate lands in the
+// space the dataset is indexed in.
+//
+// The scan reads disabled chunks as well. They are out of the retrieval path,
+// but their vectors are still stored: re-enabling one through SwitchChunks
+// puts it back without re-embedding, which would serve old-space vectors under
+// the new model. Only an empty dataset, disabled rows included, proves absence.
+//
+// A row the scan listed but the engine cannot return aborts the scan instead of
+// counting as vectorless. Infinity answers a failed table read with an empty
+// result rather than an error, so the two states are indistinguishable here and
+// the check has to fail closed on both.
+func (d *DatasetService) storedVectorDimension(ctx context.Context, tenantID, datasetID string, expectedChunks int64) (int, string, error) {
 	indexName := fmt.Sprintf("ragflow_%s", tenantID)
-	found, err := d.docEngine.Search(ctx, &enginetypes.SearchRequest{
+	// Offset paging cannot prove absence without a total order: a filter-only
+	// request carries none, so a replica serving a later page with a different
+	// tie order can return a row the previous page already handed back and skip
+	// the vector-bearing row behind it. WalkRows uses a scroll cursor where the
+	// engine offers one (Elasticsearch, Infinity), which enumerates the set
+	// without an offset or a sort; the offset fallback (OpenSearch and the SQL
+	// engines) needs a unique key, so the request sorts by the chunk id. Cursor
+	// walks ignore OrderBy.
+	req := &enginetypes.SearchRequest{
 		IndexNames: []string{indexName},
 		KbIDs:      []string{datasetID},
-		Offset:     0,
-		Limit:      1,
+		Limit:      vectorScanPageSize,
+		OrderBy:    (&enginetypes.OrderByExpr{}).Asc("id"),
+		// A disabled chunk keeps its vector. SwitchChunks re-enables chunks
+		// without re-embedding them, so a vector that only sits in a disabled
+		// row returns to the index in the old space once that row is enabled
+		// again. The proof of absence must therefore cover every row, not just
+		// the retrievable ones.
+		IncludeUnavailable: true,
 		Filter: map[string]interface{}{
-			"kb_id":         datasetID,
-			"available_int": 1,
+			"kb_id": datasetID,
 		},
-	})
-	if err != nil {
-		return 0, "", fmt.Errorf("failed to sample a chunk: %w", err)
-	}
-	if found == nil || len(found.Chunks) == 0 {
-		return 0, "", nil
-	}
-	chunkID := datasetChunkID(found.Chunks[0])
-	if chunkID == "" {
-		return 0, "", nil
 	}
 
-	// The search returns the projected fields only, so the vector column is
-	// read from the chunk itself.
-	raw, err := d.docEngine.GetChunk(ctx, indexName, chunkID, []string{datasetID})
-	if err != nil {
-		return 0, "", fmt.Errorf("failed to load chunk %s: %w", chunkID, err)
+	// errScanDone ends the walk once the answer is known. It is a local
+	// sentinel rather than types.ErrStopWalk because the offset fallback in
+	// engine.WalkRows propagates visitor errors unchanged.
+	errScanDone := errors.New("vector scan finished")
+	scanned := 0
+	truncated := false
+	dim, field := 0, ""
+	visit := func(page []map[string]interface{}) error {
+		for _, row := range page {
+			if scanned >= vectorScanRows {
+				// The bound is reached without a vector: the dataset is not
+				// proven vectorless, and the walk stops here rather than read
+				// a multi-million-row set.
+				truncated = true
+				return errScanDone
+			}
+			scanned++
+
+			// The search returns the projected fields only, so the vector
+			// column is read from the chunk itself.
+			chunkID := datasetChunkID(row)
+			if chunkID == "" {
+				continue
+			}
+			raw, err := d.docEngine.GetChunk(ctx, indexName, chunkID, []string{datasetID})
+			if err != nil {
+				return fmt.Errorf("failed to load chunk %s: %w", chunkID, err)
+			}
+			if raw == nil {
+				// Some engines answer a failed read with an empty result instead
+				// of an error, so a missing row here does not mean the chunk is
+				// gone. Reading it as vectorless would let a vector-bearing
+				// chunk pass the absence proof and be stranded by the switch.
+				return fmt.Errorf(
+					"failed to load chunk %s: the engine returned no row for a chunk the scan just listed", chunkID)
+			}
+			chunk := datasetMap(raw)
+			if chunk == nil {
+				return fmt.Errorf("failed to load chunk %s: unexpected stored row type %T", chunkID, raw)
+			}
+			if foundDim, foundField := datasetFirstStoredVector(chunk); foundDim > 0 {
+				dim, field = foundDim, foundField
+				return errScanDone
+			}
+		}
+		return nil
 	}
-	chunk := datasetMap(raw)
-	field := datasetGuessVecField(chunk)
-	if field == "" {
-		return 0, "", nil
+	var err error
+	if _, isWalker := d.docEngine.(enginetypes.RowWalker); isWalker {
+		err = engine.WalkRows(ctx, d.docEngine, req, visit)
+	} else {
+		err = d.walkVectorScanPages(ctx, req, visit)
 	}
-	vector := datasetAsFloatVec(chunk[field])
-	if len(vector) == 0 {
-		return 0, "", nil
+	if err != nil && !errors.Is(err, errScanDone) {
+		if errors.Is(err, errVectorsNotProven) {
+			return 0, "", errVectorsNotProven
+		}
+		return 0, "", fmt.Errorf("failed to sample a chunk: %w", err)
 	}
-	return len(vector), field, nil
+	if dim > 0 {
+		return dim, field, nil
+	}
+	if truncated {
+		return 0, "", errVectorsNotProven
+	}
+	// A walk over an unchanged set reads every row, so fewer inspected rows
+	// than the dataset's chunk count means the set moved underneath the scan
+	// and the absence is unproven; the switch must not commit on it.
+	if int64(scanned) < expectedChunks {
+		return 0, "", errVectorsNotProven
+	}
+	// The walk exhausted the set without a vector: proven vectorless.
+	return 0, "", nil
+}
+
+// walkVectorScanPages reads the scan's rows through offset paging for engines
+// without a cursor and refuses a walk whose result set changes underneath it.
+// A row deleted between two pages shifts every later offset back by one, so
+// the next page starts past a row the walk never read; the engine's reported
+// total moves with the set, and a changed total turns that silent skip into an
+// unproven scan. The total stays stable across the pages of an unchanged set,
+// which is what lets a completed walk count as the whole set.
+func (d *DatasetService) walkVectorScanPages(ctx context.Context, req *enginetypes.SearchRequest, visit func([]map[string]interface{}) error) error {
+	page := *req
+	offset := 0
+	total := int64(-1)
+	for {
+		page.Offset = offset
+		res, err := d.docEngine.Search(ctx, &page)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			return nil
+		}
+		// Compare the reported total before anything else: a shrinking set
+		// can answer the next page with no rows, and that empty page is the
+		// shift this check exists to catch, not the end of the walk.
+		if res.Total > 0 {
+			if total < 0 {
+				total = res.Total
+			} else if res.Total != total {
+				return errVectorsNotProven
+			}
+		} else if total >= 0 {
+			// The engine reported a total on an earlier page and none now: the
+			// walk can no longer tell a shrinking set from a short page.
+			return errVectorsNotProven
+		}
+		if len(res.Chunks) == 0 {
+			return nil
+		}
+		if err := visit(res.Chunks); err != nil {
+			return err
+		}
+		offset += len(res.Chunks)
+		// Total is authoritative when the engine reports one; a short page is
+		// the only end-of-result signal the others give.
+		if res.Total > 0 {
+			if int64(offset) >= res.Total {
+				return nil
+			}
+			continue
+		}
+		if len(res.Chunks) < page.Limit {
+			return nil
+		}
+	}
 }
 
 func (d *DatasetService) sampleRandomChunksWithVectors(ctx context.Context, tenantID, datasetID string, n int) ([]embeddingCheckSample, error) {
@@ -492,4 +657,26 @@ func (d *DatasetService) verifyEmbeddingAvailability(ctx context.Context, embdID
 		return false, err.Error()
 	}
 	return true, ""
+}
+
+// canonicalEmbeddingModelRef resolves a requested embedding reference to the
+// identity the dataset row stores. A tenant model alias persists as its model
+// row id, so resubmitting that alias must compare equal to the stored id
+// instead of looking like a model change that probes the provider again. Group
+// references stay intact: resolving one would pin the dataset to a single
+// member and drop failover. An unresolvable reference is returned unchanged so
+// the caller's own availability check reports the error.
+func canonicalEmbeddingModelRef(ctx context.Context, tenantID, modelRef string) string {
+	if modelRef == "" || tenantID == "" {
+		return modelRef
+	}
+	if _, isGroup := common.ParseGroupModelRef(modelRef); isGroup {
+		return modelRef
+	}
+	modelCtx := permission.WithIdentity(ctx, permission.UserIDFromContext(ctx), tenantID)
+	info, err := service.NewModelFactory().ResolveInfo(modelCtx, entity.ModelTypeEmbedding, modelRef)
+	if err != nil || info == nil {
+		return modelRef
+	}
+	return service.ModelWriteRef(modelRef, info.ID)
 }

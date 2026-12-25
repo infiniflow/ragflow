@@ -647,7 +647,11 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 			if isConnectionLevelError(err) {
 				e.client.dropConnectionFor(db, "InsertChunks")
 			}
-			return nil, fmt.Errorf("failed to insert chunks to dataset: %w", err)
+			// A connection-level failure leaves the outcome open: the rows may
+			// have been written before the connection dropped. A server-side
+			// rejection stays a definite error, so the caller can release the
+			// reservation it made for the write.
+			return nil, fmt.Errorf("failed to insert chunks to dataset: %w", classifyInsertError(err))
 		}
 	}
 
@@ -658,6 +662,17 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 // vectorColumnPattern matches the q_<dim>_vec columns the engine adds per
 // embedding size; no mapping file declares them.
 var vectorColumnPattern = regexp.MustCompile(`^q_\d+_vec$`)
+
+// classifyInsertError marks a connection-level insert failure as an unknown
+// outcome: the SDK reports the dropped connection instead of the server's
+// answer, so the batch may already be stored. A server-side rejection keeps
+// its error, so the caller can release the reservation it made for the write.
+func classifyInsertError(err error) error {
+	if err == nil || !isConnectionLevelError(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrInsertOutcomeUnknown, err)
+}
 
 // dedupeByChunkID keeps the last row of each chunk id, mirroring Elasticsearch, where
 // a repeated _id overwrites the earlier document. Rows without an id are all kept.
