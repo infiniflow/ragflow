@@ -22,9 +22,13 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // The dial hook is the one place where the checked address and the dialed
@@ -163,9 +167,14 @@ func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	// net.Dialer runs Control from the goroutines racing the addresses, so the
+	// recorder is guarded.
+	var mu sync.Mutex
 	var attempted []string
 	dialer := &net.Dialer{Control: func(network, address string, raw syscall.RawConn) error {
+		mu.Lock()
 		attempted = append(attempted, address)
+		mu.Unlock()
 		return ssrfDialControl(network, address, raw)
 	}}
 	conn, err := dialer.Dial("tcp", "localhost:"+port)
@@ -246,5 +255,27 @@ func TestSSRFProxyVariableIsEmptyWithoutAProxy(t *testing.T) {
 	}
 	if got := ssrfProxyVariable(); got != "" {
 		t.Fatalf("ssrfProxyVariable() = %q, want empty", got)
+	}
+}
+
+// The warning has to reach the logger the service actually uses: zap.L() is
+// never wired by InitLogger, so a message sent there is lost.
+func TestSSRFProxyBypassWarningReachesTheServiceLogger(t *testing.T) {
+	var buf strings.Builder
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{MessageKey: "msg", LevelKey: "level", EncodeLevel: zapcore.LowercaseLevelEncoder})
+	logger := zap.New(zapcore.NewCore(encoder, zapcore.AddSync(&buf), zapcore.DebugLevel))
+
+	previous := Logger
+	Logger = logger
+	t.Cleanup(func() { Logger = previous })
+
+	logSSRFProxyBypass("HTTPS_PROXY")
+
+	got := buf.String()
+	if !strings.Contains(got, "the configured proxy is not used") {
+		t.Fatalf("logged %q, want the proxy-bypass warning", got)
+	}
+	if !strings.Contains(got, "HTTPS_PROXY") {
+		t.Fatalf("logged %q, want the ignored variable named", got)
 	}
 }
