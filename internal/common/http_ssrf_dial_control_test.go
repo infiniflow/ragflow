@@ -20,9 +20,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The dial hook is the one place where the checked address and the dialed
@@ -86,37 +88,63 @@ func TestSSRFClientRefusesAConnectionToAnAddressValidationDidNotSee(t *testing.T
 	}
 }
 
-// The standard dialer still walks the addresses a name resolves to: the server
-// listens on IPv4 loopback only, and localhost resolves to ::1 first.
-func TestSSRFClientKeepsMultiAddressDialing(t *testing.T) {
-	t.Setenv(EnvAllowAnyHost, "1")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-
-	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
-	response, err := GetSSRFHTTPClient().Get("http://localhost:" + port + "/")
+// firstDialFamily reports the loopback family the standard dialer tries first
+// for a name, so the server can be put on the other one and the first attempt
+// is refused whatever order the resolver returns.
+func firstDialFamily(t *testing.T) string {
+	t.Helper()
+	var first string
+	probe := &net.Dialer{Timeout: 2 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		if first == "" {
+			first = address
+		}
+		return nil
+	}}
+	// Port 1 is closed, so the probe fails; only the order of its attempts matters.
+	if conn, err := probe.Dial("tcp", "localhost:1"); err == nil {
+		conn.Close()
+	}
+	if first == "" {
+		t.Skip("the dialer reported no attempt for localhost")
+	}
+	host, _, err := net.SplitHostPort(first)
 	if err != nil {
-		t.Fatalf("multi-address dial failed: %v", err)
+		t.Skipf("cannot read the probed address %q: %v", first, err)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return "tcp4"
 	}
+	return "tcp6"
 }
 
-// The standard dialer walks the addresses a name resolves to. localhost
-// resolves to ::1 first here while the listener is IPv4 only, so reaching it
-// means the dialer moved on from the first address; the hook is the production
-// one, wrapped only to record what it was asked about.
+// listenOnTheOtherFamily starts a server on the loopback family the dialer does
+// not try first, so reaching it proves the dialer moved on from an address it
+// could not use. Independent of which family the resolver returns first.
+func listenOnTheOtherFamily(t *testing.T, handler http.Handler) (*httptest.Server, string) {
+	t.Helper()
+	network, host := "tcp6", "[::1]"
+	if firstDialFamily(t) == "tcp6" {
+		network, host = "tcp4", "127.0.0.1"
+	}
+	listener, err := net.Listen(network, host+":0")
+	if err != nil {
+		t.Skipf("cannot listen on %s %s: %v", network, host, err)
+	}
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: handler}}
+	server.Start()
+	t.Cleanup(server.Close)
+	return server, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+}
+
+// The standard dialer walks the addresses a name resolves to. The listener
+// sits on the family the resolver does not return first, so reaching it means
+// the dialer moved on from an address it could not use; the hook is the
+// production one, wrapped only to record what it was asked about.
 func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
 	t.Setenv(EnvAllowAnyHost, "1")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	_, port := listenOnTheOtherFamily(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	defer server.Close()
-	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
 
 	var attempted []string
 	dialer := &net.Dialer{Control: func(network, address string, raw syscall.RawConn) error {
@@ -130,5 +158,76 @@ func TestSSRFDialerFallsBackToTheNextAddress(t *testing.T) {
 	conn.Close()
 	if len(attempted) < 2 {
 		t.Fatalf("attempted %v, want the dialer to try more than one address before connecting", attempted)
+	}
+	if !strings.Contains(attempted[0], ":") || !strings.HasSuffix(attempted[len(attempted)-1], ":"+port) {
+		t.Fatalf("attempted %v, want the last attempt to be the listening address", attempted)
+	}
+}
+
+// The client built by GetSSRFHTTPClient goes through the same dialer, so a name
+// with several addresses still connects once the first one is unusable.
+func TestSSRFClientReachesANameWithSeveralAddresses(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "1")
+	_, port := listenOnTheOtherFamily(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	response, err := newSSRFHTTPClient().Get("http://localhost:" + port + "/")
+	if err != nil {
+		t.Fatalf("multi-address dial failed: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusNoContent)
+	}
+}
+
+// The hook runs for TLS connections too: the request-level check is satisfied
+// by a public answer while the socket reaches loopback, and the connection is
+// refused before the handshake.
+func TestSSRFClientValidatesTheAddressOfATLSConnection(t *testing.T) {
+	t.Setenv(EnvAllowAnyHost, "")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+
+	lookup := LookupHost
+	LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	t.Cleanup(func() { LookupHost = lookup })
+
+	if _, err := newSSRFHTTPClient().Get(server.URL); err == nil {
+		t.Fatal("want the TLS connection to a loopback address to be refused")
+	} else if !strings.Contains(err.Error(), "non-public address") {
+		t.Fatalf("err = %v, want the dial-time refusal", err)
+	}
+}
+
+// Clearing the proxy is what makes the hook see the address the request ends
+// up at, but it must not happen silently: the transport has no proxy, and the
+// variable that was ignored is named for the warning.
+func TestSSRFTransportIgnoresTheEnvironmentProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:9")
+	t.Setenv("http_proxy", "http://127.0.0.1:9")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+
+	if got := ssrfProxyVariable(); got != "HTTP_PROXY" {
+		t.Fatalf("ssrfProxyVariable() = %q, want HTTP_PROXY", got)
+	}
+	transport := newSSRFTransport()
+	if transport.Proxy != nil {
+		t.Fatal("want the SSRF transport to carry no proxy, so the dialed address is the one validated")
+	}
+	if transport.DialContext == nil {
+		t.Fatal("want the SSRF transport to dial through the checked dialer")
+	}
+}
+
+// With no proxy configured there is nothing to warn about.
+func TestSSRFProxyVariableIsEmptyWithoutAProxy(t *testing.T) {
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		t.Setenv(name, "")
+	}
+	if got := ssrfProxyVariable(); got != "" {
+		t.Fatalf("ssrfProxyVariable() = %q, want empty", got)
 	}
 }
