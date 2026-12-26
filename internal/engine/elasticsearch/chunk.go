@@ -1189,6 +1189,12 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	queryBody := make(map[string]interface{})
 
 	hasVectorMatch := matchDense != nil && len(matchDense.EmbeddingData) > 0
+	// Snapshot structural filters before appending full-text matchText so knn.filter
+	// does not gate semantic vector retrieval on full-text minimum_should_match.
+	var knnFilter map[string]interface{}
+	if hasVectorMatch && boolQuery != nil {
+		knnFilter = cloneFilterSnapshot(boolQuery)
+	}
 
 	if matchText != nil {
 		textQuery := esoscommon.BuildQueryStringQuery(matchText, isSkillIndex, isMemoryIndex)
@@ -1252,7 +1258,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 			"k":              k,
 			"num_candidates": numCandidates,
 			"similarity":     similarity,
-			"filter":         cloneFilterSnapshot(boolQuery),
+			"filter":         knnFilter,
 		}
 
 		queryBody["knn"] = knnQuery
