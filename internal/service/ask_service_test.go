@@ -109,8 +109,8 @@ func TestAskService_EmptyResult(t *testing.T) {
 	llm := &fakeStreamLLM{chunks: []string{"answer"}}
 	svc := NewAskService(ret, nil, 0, 0)
 	deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
-	if len(deltas) < 1 || !strings.Contains(deltas[0].Value, "no relevant information") {
-		t.Fatalf("expected 'no relevant information', got %+v", deltas)
+	if len(deltas) < 1 || deltas[0].Kind != AskDeltaAnswer || deltas[0].Value != "answer" {
+		t.Fatalf("expected the model's reply, got %+v", deltas)
 	}
 }
 
