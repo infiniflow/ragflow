@@ -82,7 +82,6 @@ export const ImagePreviewer: React.FC<ImagePreviewerProps> = ({
           src={imageSrc}
           alt={'image'}
           className="w-full h-auto max-w-full object-contain"
-          onLoad={() => URL.revokeObjectURL(imageSrc!)}
         />
       )}
     </div>
