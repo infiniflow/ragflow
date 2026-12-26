@@ -68,19 +68,23 @@ export function formatIsoDateTime(timestamp_ms: number): string {
 }
 
 export function formatSecondsToHumanReadable(seconds: number): string {
-  if (isNaN(seconds) || seconds < 0) {
+  if (!Number.isFinite(seconds) || seconds < 0) {
     return '0s';
   }
 
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  // const s = toFixed(seconds % 60, 3);
-  const s = seconds % 60;
-  const formattedSeconds = s === 0 ? '0' : s.toFixed(3).replace(/\.?0+$/, '');
-  const parts = [];
+  const totalMs = Math.round(seconds * 1000);
+  const h = Math.floor(totalMs / 3_600_000);
+  const m = Math.floor((totalMs % 3_600_000) / 60_000);
+  const remainingMs = totalMs % 60_000;
+  const parts: string[] = [];
   if (h > 0) parts.push(`${h}h`);
   if (m > 0) parts.push(`${m}m`);
-  if (s || parts.length === 0) parts.push(`${formattedSeconds}s`);
+  if (remainingMs > 0 || parts.length === 0) {
+    const formattedSeconds = (remainingMs / 1000)
+      .toFixed(3)
+      .replace(/\.?0+$/, '');
+    parts.push(`${formattedSeconds}s`);
+  }
 
   return parts.join(' ');
 }
