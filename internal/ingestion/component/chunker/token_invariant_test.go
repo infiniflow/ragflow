@@ -19,6 +19,7 @@ package chunker
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // tagSlackTokens bounds how far past target a piece may legitimately go when a
@@ -40,10 +41,8 @@ const tagSlackTokens = 16
 //     now-removed neighbors; the test self-calibrates that overshoot from the
 //     longest token in the input instead of hardcoding a vocabulary fact.
 //  2. Lossless at the byte level: the pieces concatenate back to the input
-//     exactly. Pieces are byte-prefixes, not rune-prefixes — a cut may land
-//     mid-multibyte and leave raw continuation bytes at a piece's tail
-//     (observed with emoji/CJK corpora), repaired by the next piece's head;
-//     the downstream JSON layer replaces any residual invalid tail.
+//     exactly, and no cut lands inside a multibyte rune: each piece is
+//     indexed on its own, so a halved rune would reach the index as U+FFFD.
 //  3. Monotone progress: pieces are non-empty and each is a true byte prefix
 //     of the not-yet-emitted remainder — the split never revisits or reorders
 //     bytes.
@@ -55,12 +54,14 @@ func TestHardSplitPieceInvariants(t *testing.T) {
 		strings.Repeat("中文中文中文无句读", 200),
 		strings.Repeat("prelude @@12,34## body @@56,78## tail ", 80),
 		strings.Repeat("mid-char🎉emoji🎉run-", 80),
+		strings.Repeat("鮨売りの女が酔いつぶれて鮒鮓を食べ", 80),
+		strings.Repeat("鮨鮓@@12,34##鮒鱒", 80),
 		strings.Repeat("a", 600),
 		"single-token",
 		"",
 		"\n\n\n",
 	}
-	for _, target := range []int{32, 64, 128, 512} {
+	for _, target := range []int{1, 32, 64, 128, 512} {
 		for _, in := range inputs {
 			hasTags := strings.Contains(in, "@@")
 			got := hardSplitPiece(in, "", target)
@@ -81,6 +82,9 @@ func TestHardSplitPieceInvariants(t *testing.T) {
 			for i, p := range got {
 				if p.Text == "" {
 					t.Fatalf("target=%d in=%d bytes: piece %d is empty", target, len(in), i)
+				}
+				if !utf8.ValidString(p.Text) {
+					t.Fatalf("target=%d in=%d bytes: piece %d cuts a rune in half: %q", target, len(in), i, p.Text)
 				}
 				if !strings.HasPrefix(in[progress:], p.Text) {
 					t.Fatalf("target=%d in=%d bytes: piece %d is not a prefix of the remainder (monotone progress broken)", target, len(in), i)

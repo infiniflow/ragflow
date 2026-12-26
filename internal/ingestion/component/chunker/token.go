@@ -1333,12 +1333,13 @@ func splitSentencesLossless(text string) []string {
 // where the former loop re-encoded a shrinking remainder every round and went
 // quadratic on long boundary-less inputs. Pieces concatenate back to the input
 // exactly, and every cut lands on an original token boundary, so a piece is a
-// true byte prefix of the remainder (a cut may leave raw UTF-8 continuation
-// bytes at the tail when the boundary splits a multibyte rune; the next
-// piece's head repairs them). A token cut never lands inside a @@...##
-// coordinate tag: the cut is extended past the closing "##" when the budget
-// allows, otherwise backed off to before the "@@" — so a tag is never split
-// across two pieces.
+// true byte prefix of the remainder. A token cut never lands inside a
+// multibyte rune, which cl100k often spreads over two or three tokens: each
+// piece is indexed on its own, so half a rune would become U+FFFD and the
+// character would be lost. The cut backs off to the last token boundary
+// between two runes. It never lands inside a @@...## coordinate tag either:
+// the cut is extended past the closing "##" when the budget allows, otherwise
+// backed off to before the "@@" — so a tag is never split across two pieces.
 //
 // When the encoder is unavailable, hardSplitPieceByteLoop (the former
 // per-round-trim loop) takes over and degrades to byte-length trimming.
@@ -1411,11 +1412,11 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		if tagIdx < len(tags) && tags[tagIdx].start < offsets[q] && offsets[q] < tags[tagIdx].end {
 			tag := tags[tagIdx]
 			endTok := q
-			for endTok < len(tokens) && offsets[endTok] < tag.end {
+			for endTok < len(tokens) && (offsets[endTok] < tag.end || isInsideRune(text, offsets[endTok])) {
 				endTok++
 			}
 			startTok := q
-			for startTok > p && offsets[startTok] > tag.start {
+			for startTok > p && (offsets[startTok] > tag.start || isInsideRune(text, offsets[startTok])) {
 				startTok--
 			}
 			// Extend past the tag when the piece stays within budget, or when
@@ -1429,6 +1430,16 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 			} else {
 				q = startTok
 			}
+		} else if isInsideRune(text, offsets[q]) {
+			cut := q
+			for q > p && isInsideRune(text, offsets[q]) {
+				q--
+			}
+			if q == p {
+				// The budget is smaller than one rune: keep the rune whole.
+				for q = cut; isInsideRune(text, offsets[q]); q++ {
+				}
+			}
 		}
 		if q <= p {
 			q = p + 1 // never stall (defensive; unreachable above)
@@ -1438,6 +1449,22 @@ func hardSplitPiece(text string, docType string, target int) []schema.ChunkDoc {
 		p = q
 	}
 	return out
+}
+
+// isInsideRune reports whether byte offset i of text falls inside a multibyte
+// rune. Bytes that are not part of a valid rune never count,
+// so malformed input cannot push a cut away from its token boundary.
+func isInsideRune(text string, i int) bool {
+	if i <= 0 || i >= len(text) || utf8.RuneStart(text[i]) {
+		return false
+	}
+	for s := i - 1; s >= 0 && i-s < utf8.UTFMax; s-- {
+		if utf8.RuneStart(text[s]) {
+			_, size := utf8.DecodeRuneInString(text[s:])
+			return s+size > i
+		}
+	}
+	return false
 }
 
 // hardSplitPieceByteLoop is the pre-O(L) body of hardSplitPiece, kept as the
