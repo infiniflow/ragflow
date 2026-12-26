@@ -666,6 +666,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		}
 		return nil
 	}
+	branchTargets := wireMultiBranches(wf, c, macroMembers)
 	wired := make(map[pendingEdge]struct{}, len(pending))
 	first := make(map[string]bool, len(c.Components))
 	wireOne := func(e pendingEdge) error {
@@ -683,6 +684,7 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 		if cpnNode == nil {
 			return fmt.Errorf("agent: pending edge references unknown cpn %q", e.cpn)
 		}
+		branched := branchTargets[e.up][e.cpn]
 		if messageEdgeIsOrderingOnly(c, e.up) {
 			// This edge leaves a Message. Wait for it, but do not copy
 			// its output. Edges into a Message are wired above and still
@@ -690,7 +692,9 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			// When nothing else supplies data, read the workflow input
 			// without a direct edge from START, so an unselected branch
 			// does not run this node.
-			cpnNode.AddDependency(e.up)
+			if !branched {
+				cpnNode.AddDependency(e.up)
+			}
 			if !first[e.cpn] {
 				cpnNode.AddInputWithOptions(compose.START, nil, compose.WithNoDirectDependency())
 				first[e.cpn] = true
@@ -698,9 +702,9 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			return nil
 		}
 		if !first[e.cpn] {
-			cpnNode.AddInput(e.up)
+			addWorkflowInput(cpnNode, e.up, branched)
 			first[e.cpn] = true
-		} else {
+		} else if !branched {
 			cpnNode.AddDependency(e.up)
 		}
 		return nil
@@ -720,16 +724,6 @@ func BuildWorkflow(ctx context.Context, c *Canvas) (*compose.Workflow[map[string
 			return nil, err
 		}
 	}
-
-	// Pass 2.5: install MultiBranch edges for runtime-control parents.
-	// Switch / Categorize produce a `_next` output identifying which
-	// downstream child should run at runtime. Without this pass every
-	// declared child fires unconditionally (Pass 2 wired AddInput from
-	// parent to every child); the branch adds a control-only gate so
-	// only the chosen child is executed. The AddInput edges stay in
-	// place — they carry the data path; the branch carries the control
-	// path. See multibranch.go for the full rationale.
-	wireMultiBranches(wf, c, macroMembers)
 
 	// Pass 3: wire start nodes (no upstream) from compose.START, and wire
 	// terminal nodes (no downstream) to compose.END. eino
