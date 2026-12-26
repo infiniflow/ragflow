@@ -625,6 +625,12 @@ func (r *SyncRunner) processDocuments(ctx context.Context, taskContext dao.SyncT
 					"[WARN] Skipped oversized file "+sourceDocumentName(sourceDocument)+": "+err.Error())
 				continue
 			}
+			if errors.Is(err, service.ErrInvalidDocumentParser) {
+				stats.Skipped++
+				recordTaskEvent(taskContext.Task.ID, dao.EventTypeMessage, "file",
+					"[WARN] Skipped document with invalid parser "+sourceDocumentName(sourceDocument)+": "+err.Error())
+				continue
+			}
 			if firstErr == nil {
 				firstErr = err
 			}

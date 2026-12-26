@@ -5617,8 +5617,8 @@ func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
 	if err != nil || current == nil || current.ChunkNum != 5 || current.TokenNum != 10 {
 		t.Fatalf("document counters were changed: doc=%v, err=%v", current, err)
 	}
-	if parseErr == nil || !strings.Contains(parseErr.Error(), "knowledge_graph") {
-		t.Fatalf("StartParseDocuments() error=%v; want retired parser error", parseErr)
+	if !errors.Is(parseErr, service.ErrInvalidDocumentParser) || !strings.Contains(parseErr.Error(), "knowledge_graph") {
+		t.Fatalf("StartParseDocuments() error=%v; want ErrInvalidDocumentParser for knowledge_graph", parseErr)
 	}
 }
 

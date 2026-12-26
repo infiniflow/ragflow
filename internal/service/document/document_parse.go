@@ -143,7 +143,7 @@ func ValidateDocumentParseSelection(doc *entity.Document) error {
 		return fmt.Errorf("builtin pipeline registry: %w", err)
 	}
 	if !registry.IsValid(parserID) {
-		return fmt.Errorf("document %s: unknown builtin parser_id %q", doc.ID, parserID)
+		return fmt.Errorf("%w: document %s: unknown builtin parser_id %q", service.ErrInvalidDocumentParser, doc.ID, parserID)
 	}
 	return nil
 }
