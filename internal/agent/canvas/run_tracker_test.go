@@ -99,7 +99,7 @@ func TestRunTracker_StateTransitions(t *testing.T) {
 }
 
 func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
-	tracker, _ := newTestTracker(t, time.Hour)
+	tracker, mr := newTestTracker(t, time.Hour)
 	ctx := t.Context()
 	check := func(wantID string, wantWaiting bool) {
 		t.Helper()
@@ -113,10 +113,6 @@ func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
 	if err := tracker.AttachInterrupt(ctx, "run", "form"); err != nil {
 		t.Fatal(err)
 	}
-	check("form", false)
-	if err := tracker.MarkWaiting(ctx, "run"); err != nil {
-		t.Fatal(err)
-	}
 	check("form", true)
 	if err := tracker.MarkCancelled(ctx, "run"); err != nil {
 		t.Fatal(err)
@@ -125,7 +121,37 @@ func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
 	if err := tracker.MarkSucceeded(ctx, "run"); err != nil {
 		t.Fatal(err)
 	}
-	check("", false) // Completion is visible before the separate ID cleanup.
+	check("", false)
+	mr.HSet(runKey("run"), runFieldInterruptID, "stale-form")
+	check("", false)
+
+	t.Run("new pause without a successful Start or MarkWaiting", func(t *testing.T) {
+		if err := tracker.AttachInterrupt(ctx, "run", "next-form"); err != nil {
+			t.Fatal(err)
+		}
+		id, waiting, err := tracker.GetInterruptState(ctx, "run")
+		if err != nil || id != "next-form" || !waiting {
+			t.Fatalf("new interrupt = (%q, %v, %v)", id, waiting, err)
+		}
+	})
+	t.Run("completion survives a later cancellation without a separate delete", func(t *testing.T) {
+		if err := tracker.AttachInterrupt(ctx, "other", "old-form"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.MarkSucceeded(ctx, "other"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.Start(ctx, "other", "canvas", "tenant", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.MarkCancelled(ctx, "other"); err != nil {
+			t.Fatal(err)
+		}
+		id, waiting, err := tracker.GetInterruptState(ctx, "other")
+		if err != nil || id != "" || waiting {
+			t.Fatalf("consumed interrupt returned (%q, %v, %v)", id, waiting, err)
+		}
+	})
 }
 
 func TestRunTracker_FailedAndCancelled(t *testing.T) {

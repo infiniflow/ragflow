@@ -2787,8 +2787,10 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 					)
 				}
 				if resumeID != "" && s.runTracker != nil {
-					_ = s.runTracker.AttachInterrupt(ctx2, runID, resumeID)
-					_ = s.runTracker.MarkWaiting(ctx2, runID)
+					if err := s.runTracker.AttachInterrupt(ctx2, runID, resumeID); err != nil {
+						// Keep the local resume path available if the ID write failed.
+						_ = s.runTracker.MarkWaiting(ctx2, runID)
+					}
 				}
 				if answer != "" && shouldEmitMessage {
 					if !messageEventsEmitted {
@@ -3448,8 +3450,8 @@ func (s *AgentService) markRunSucceeded(ctx context.Context, runID string) {
 		common.Warn("service: RunAgent runTracker.MarkSucceeded (best-effort, run not blocked)",
 			zap.String("run_id", runID),
 			zap.Error(err))
+		_ = s.runTracker.ClearInterruptID(ctx, runID)
 	}
-	_ = s.runTracker.ClearInterruptID(ctx, runID)
 }
 
 // markRunFailed records the run as failed (with reason) via the

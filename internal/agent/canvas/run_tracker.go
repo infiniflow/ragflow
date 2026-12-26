@@ -151,16 +151,17 @@ func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID s
 // metadata — no new Redis key — so a process that crashes between "Invoke
 // returned an interrupt" and "the next loop iteration resumes" can recover:
 // the next process reads GetInterruptState at the top of its resume loop and
-// calls compose.ResumeWithData with it. The ONLY writer of "interrupt_id".
+// calls compose.ResumeWithData with it. Publish the ID and waiting status
+// together even when Start failed to replace a previous turn's status.
 func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
 	}
-	return t.setRunFields(ctx, runID, runFieldInterruptID, interruptID)
+	return t.setRunFields(ctx, runID, runFieldInterruptID, interruptID, "status", runStatusWaiting)
 }
 
 // GetInterruptState reads the interrupt ID and waiting status together.
-// Either write can succeed independently when a workflow pauses.
+// A failed ID write can leave only the waiting status.
 func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id string, waiting bool, err error) {
 	if t == nil || t.client == nil {
 		return "", false, errors.New("run tracker: kvrocks client not initialized")
@@ -169,7 +170,7 @@ func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id st
 	if err != nil {
 		return "", false, err
 	}
-	// Completion consumes the interrupt even if ClearInterruptID failed.
+	// A completed run cannot resume, even if its hash still contains an ID.
 	if fields[1] == runStatusSucceeded {
 		return "", false, nil
 	}
@@ -177,9 +178,7 @@ func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id st
 	return id, fields[1] == runStatusWaiting, nil
 }
 
-// ClearInterruptID removes the persisted interrupt id after a resumed run
-// completes. Cancelling an unrelated turn does not discard the session's
-// UserFillUp checkpoint.
+// ClearInterruptID is a fallback when recording completion fails.
 func (t *RunTracker) ClearInterruptID(ctx context.Context, runID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
@@ -187,13 +186,15 @@ func (t *RunTracker) ClearInterruptID(ctx context.Context, runID string) error {
 	return t.client.HDel(ctx, runKey(runID), runFieldInterruptID).Err()
 }
 
-// MarkSucceeded transitions the run to status=1 and stamps finished_at.
+// MarkSucceeded consumes the interrupt in the same HSET as completion.
+// A subsequent Start can replace the status without reviving the old ID.
 func (t *RunTracker) MarkSucceeded(ctx context.Context, runID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
 	}
 	return t.setRunFields(ctx, runID,
 		"status", runStatusSucceeded,
+		runFieldInterruptID, "",
 		"finished_at", time.Now().UnixMilli(),
 	)
 }

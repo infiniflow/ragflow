@@ -46,6 +46,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,7 @@ import (
 	"ragflow/internal/storage"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -806,6 +808,15 @@ func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
+	if localIDOnly {
+		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
+			if strings.EqualFold(command, "HSET") && len(args) > 1 && slices.Contains(args[1:], "interrupt_id") {
+				peer.WriteError("ERR cannot store interrupt ID")
+				return true
+			}
+			return false
+		})
+	}
 	events1, err := svc.RunAgent(
 		WithAgentSessionID(serviceTestContext(t, "user-1", "tenant-1"), "session-fillup-events"),
 		"canvas-fillup-events",
@@ -829,10 +840,10 @@ func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 	}
 
 	if localIDOnly {
-		// AttachInterrupt and MarkWaiting are separate best-effort writes.
+		mr.Server().SetPreHook(nil)
 		runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
-		if err := tracker.ClearInterruptID(t.Context(), runID); err != nil {
-			t.Fatal(err)
+		if id, waiting, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !waiting {
+			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, waiting, err)
 		}
 	}
 	resumer := svc
