@@ -17,9 +17,13 @@
 package models
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,13 +100,9 @@ func TestUnlimitedOCRModel_CheckConnection(t *testing.T) {
 		t.Fatalf("unexpected models: %#v", models)
 	}
 
-	// Verification probe test (empty content)
-	verifyResp, err := driver.OCRFile(ctx, nil, nil, nil, apiConfig, nil, nil)
-	if err != nil {
-		t.Fatalf("verification probe OCRFile failed: %v", err)
-	}
-	if verifyResp == nil {
-		t.Fatal("expected non-nil OCRFile response for probe")
+	// Verification now goes through VerifyOCRConnection, not a probe image.
+	if err := driver.VerifyOCRConnection(ctx, apiConfig); err != nil {
+		t.Fatalf("VerifyOCRConnection failed: %v", err)
 	}
 
 	// Actual OCR request test
@@ -411,5 +411,86 @@ func TestUnlimitedOCRModel_OCRFile_ContentListFallback(t *testing.T) {
 	}
 	if !strings.Contains(*resp.Text, "Only Content List Paragraph") {
 		t.Errorf("expected text to contain 'Only Content List Paragraph', got: %q", *resp.Text)
+	}
+}
+
+func TestUnlimitedOCRVerifyOCRConnectionDoesNotSubmitOCR(t *testing.T) {
+	var submitCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health", "/v1/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"status":"ok","engine":"Unlimited-OCR-2"}`)
+		case "/file_parse":
+			submitCalls++
+			_, _ = fmt.Fprint(w, `{"code":0,"task_id":"task_verify"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	driver := NewUnlimitedOCRModel(
+		map[string]string{"default": server.URL},
+		URLSuffix{DocumentParse: "file_parse", Task: "tasks"},
+	)
+	cfg := &APIConfig{BaseURL: &server.URL}
+	verifier, ok := any(driver).(interface {
+		VerifyOCRConnection(context.Context, *APIConfig) error
+	})
+	if !ok {
+		t.Fatal("UnlimitedOCRModel does not implement VerifyOCRConnection")
+	}
+	if err := verifier.VerifyOCRConnection(t.Context(), cfg); err != nil {
+		t.Fatalf("VerifyOCRConnection: %v", err)
+	}
+	if submitCalls != 0 {
+		t.Fatalf("verification submitted %d OCR tasks, want 0", submitCalls)
+	}
+}
+
+func TestUnlimitedOCRSmallPNGUsesParseFile(t *testing.T) {
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode PNG: %v", err)
+	}
+	small := buf.Bytes()
+	if len(small) >= 100 {
+		t.Fatalf("fixture PNG is %d bytes, want <100", len(small))
+	}
+
+	var submitCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health", "/v1/health":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"status":"ok","engine":"Unlimited-OCR-2"}`)
+		case "/file_parse":
+			submitCalls++
+			_, _ = fmt.Fprint(w, `{"code":0,"task_id":"task_small"}`)
+		case "/tasks/task_small/result":
+			_, _ = fmt.Fprint(w, `{"code":0,"state":"done","results":{"image.png":{"md_content":"Small PNG OCR"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	driver := NewUnlimitedOCRModel(
+		map[string]string{"default": server.URL},
+		URLSuffix{DocumentParse: "file_parse", Task: "tasks"},
+	)
+	cfg := &APIConfig{BaseURL: &server.URL}
+	resp, err := driver.OCRFile(t.Context(), nil, small, nil, cfg, nil, nil)
+	if err != nil {
+		t.Fatalf("OCRFile: %v", err)
+	}
+	if submitCalls == 0 {
+		t.Fatal("small PNG did not reach ParseFile")
+	}
+	if resp == nil || resp.Text == nil || !strings.Contains(*resp.Text, "Small PNG OCR") {
+		t.Fatalf("small PNG OCR text = %+v, want parsed text", resp)
 	}
 }

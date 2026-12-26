@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package component
@@ -27,6 +27,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1405,5 +1406,172 @@ func TestDOCXVisionUsesCellContextWithinWindow(t *testing.T) {
 		if strings.Contains(prompt, "Sample") != (size > 0) || strings.Contains(prompt, "Sample B") != (size == 64) {
 			t.Errorf("size %d prompt %q", size, prompt)
 		}
+	}
+}
+
+func TestSlideVisionUsesIncrementalPromptAndDropsNoOp(t *testing.T) {
+	makeInvoker := func(ans string) (*[]modelModule.Message, func(context.Context, modelModule.ModelDriver, string, []modelModule.Message, *modelModule.APIConfig) (*modelModule.ChatResponse, error)) {
+		var captured []modelModule.Message
+		return &captured, func(_ context.Context, _ modelModule.ModelDriver, _ string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+			captured = append(captured, messages...)
+			a := ans
+			return &modelModule.ChatResponse{Answer: &a}, nil
+		}
+	}
+
+	// Case 1: VLM returns incremental description; prompt must carry slide context.
+	captured, inv := makeInvoker("Architecture shows Gateway routing to Kafka.")
+	swapVisionGlobals(t, fakeResolver, inv, fakePrompt)
+	items := parser.MapsToItems([]map[string]any{{
+		"doc_type_kwd":               "image",
+		"text":                       "",
+		"image":                      visionTestPNGBase64(t),
+		"slide_number":               1,
+		entity.SlideVisionContextKey: "Order Pipeline\nPeak 50k TPS",
+	}})
+	res, modified, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1", "lang": "Chinese"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || !modified || len(*captured) != 1 {
+		t.Fatalf("modified=%v calls=%d err=%v", modified, len(*captured), err)
+	}
+	prompt := (*captured)[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+	if !strings.Contains(prompt, "Order Pipeline") || !strings.Contains(prompt, "DO NOT REPEAT") {
+		t.Errorf("slide vision prompt missing context or dedup rule: %q", prompt)
+	}
+	if got := res.JSON[0].ToMap()["text"]; got != "Architecture shows Gateway routing to Kafka." {
+		t.Errorf("enhanced text = %q, want incremental VLM description", got)
+	}
+
+	// Case 2: VLM returns NONE (substantive chart already covered by native text)
+	// -> no redundant text, no failure warning, and source image attachment is PRESERVED.
+	_, noopInv := makeInvoker("NONE.")
+	swapVisionGlobals(t, fakeResolver, noopInv, fakePrompt)
+	res2, modified2, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil {
+		t.Fatalf("NONE answer should not error: %v", err)
+	}
+	if modified2 {
+		t.Fatalf("NONE answer should not mark text modified")
+	}
+	if len(res2.Warnings) != 0 {
+		t.Fatalf("NONE answer should not emit failure warning: %v", res2.Warnings)
+	}
+	if got := res2.JSON[0].ToMap()["text"]; got != "" {
+		t.Errorf("NONE answer text = %q, want empty", got)
+	}
+	if got, _ := res2.JSON[0].ToMap()["image"].(string); got == "" {
+		t.Errorf("NONE answer must preserve image attachment, got empty")
+	}
+
+	// Case 3: VLM returns DECORATIVE -> no text, no failure warning, AND strips media_ref/image.
+	_, decoInv := makeInvoker("DECORATIVE.")
+	swapVisionGlobals(t, fakeResolver, decoInv, fakePrompt)
+	res3, modified3, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || modified3 || len(res3.Warnings) != 0 {
+		t.Fatalf("DECORATIVE answer unexpected state: modified=%v warnings=%v err=%v", modified3, res3.Warnings, err)
+	}
+	if got := res3.JSON[0].ToMap()["text"]; got != "" {
+		t.Errorf("DECORATIVE answer text = %q, want empty", got)
+	}
+	if got := res3.JSON[0].ToMap()["image"]; got != nil && got != "" {
+		t.Errorf("DECORATIVE answer must strip image payload, got %#v", got)
+	}
+	if got := res3.JSON[0].ToMap()["media_ref"]; got != nil {
+		t.Errorf("DECORATIVE answer must strip media_ref, got %#v", got)
+	}
+
+	// Case 4: Custom vlm.system_prompt does not opt into built-in DECORATIVE/NONE sentinels.
+	_, customInv := makeInvoker("NONE")
+	swapVisionGlobals(t, fakeResolver, customInv, fakePrompt)
+	res4, modified4, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: items},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{systemPrompt: "Custom slide instructions."}, progress.Window{},
+	)
+	if err != nil || !modified4 {
+		t.Fatalf("custom prompt NONE should be kept verbatim: modified=%v err=%v", modified4, err)
+	}
+	if got := res4.JSON[0].ToMap()["text"]; got != "NONE" {
+		t.Errorf("custom prompt text = %q, want NONE", got)
+	}
+	if got, _ := res4.JSON[0].ToMap()["image"].(string); got == "" {
+		t.Errorf("custom prompt must preserve image attachment")
+	}
+}
+
+func TestSlideVisionMixedUseReusedImageEvaluatesEachSlideIndependently(t *testing.T) {
+	sharedImg := visionTestPNGBase64(t)
+	sharedRef := &entity.MediaRef{
+		Format: "pptx",
+		Kind:   entity.MediaKindKV,
+		Scope:  "scope-photo-lesson",
+		SHA256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+		MIME:   "image/png",
+		Size:   50_000,
+	}
+	slides := parser.MapsToItems([]map[string]any{
+		{"doc_type_kwd": "text", "text": "Photography Lesson", "slide_number": 1},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 1, entity.SlideVisionContextKey: "Photography Lesson"},
+		{"doc_type_kwd": "text", "text": "Section 1: Lighting", "slide_number": 2},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 2, entity.SlideVisionContextKey: "Section 1: Lighting"},
+		{"doc_type_kwd": "text", "text": "Identify the light source and the direction of the shadows.", "slide_number": 3},
+		{"doc_type_kwd": "image", "text": "", "image": sharedImg, "media_ref": sharedRef, "slide_number": 3, entity.SlideVisionContextKey: "Identify the light source and the direction of the shadows."},
+	})
+
+	// Cover and section divider return DECORATIVE, while the exercise slide
+	// evaluates the same photo against its own context and returns a factual
+	// description. Each occurrence must be evaluated independently.
+	var calls atomic.Int64
+	inv := func(_ context.Context, _ modelModule.ModelDriver, _ string, messages []modelModule.Message, _ *modelModule.APIConfig) (*modelModule.ChatResponse, error) {
+		calls.Add(1)
+		promptText := messages[0].Content.([]interface{})[0].(map[string]any)["text"].(string)
+		ans := "DECORATIVE"
+		if strings.Contains(promptText, "Identify the light source") {
+			ans = "Light enters from the upper left, casting long shadows toward the lower right."
+		}
+		return &modelModule.ChatResponse{Answer: &ans}, nil
+	}
+	swapVisionGlobals(t, fakeResolver, inv, fakePrompt)
+	res, modified, err := maybeDispatchVisionEnhancement(
+		t.Context(), dao.DB, utility.FileTypePPTX,
+		parser.ParseResult{JSON: slides},
+		map[string]any{"tenant_id": "t1"},
+		visionSettings{}, progress.Window{},
+	)
+	if err != nil || !modified || len(res.Warnings) != 0 || calls.Load() != 3 {
+		t.Fatalf("mixed-use reused photo: modified=%v calls=%d warnings=%v err=%v (want 3 calls)", modified, calls.Load(), res.Warnings, err)
+	}
+	// Cover and divider image items are stripped as DECORATIVE.
+	for _, idx := range []int{1, 3} {
+		m := res.JSON[idx].ToMap()
+		if got, _ := m["text"].(string); got != "" {
+			t.Errorf("decorative slide item %d text = %q, want empty", idx, got)
+		}
+		if m["image"] != nil || m["media_ref"] != nil {
+			t.Errorf("decorative slide item %d must strip media, got image=%#v media_ref=%#v", idx, m["image"], m["media_ref"])
+		}
+	}
+	// Exercise slide image item keeps both its factual description and media_ref.
+	ex := res.JSON[5].ToMap()
+	if got, _ := ex["text"].(string); !strings.Contains(got, "upper left") {
+		t.Errorf("exercise slide item missing factual description: %q", got)
+	}
+	if ref := entity.MediaRefFromAny(ex["media_ref"]); ref == nil || ref.SHA256 != sharedRef.SHA256 {
+		t.Errorf("exercise slide item lost media_ref: %#v", ex["media_ref"])
 	}
 }

@@ -1,11 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -15,10 +28,10 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/parser/parser"
 )
 
-func TestParserCorrectionUsesTargetSetupForRemoteParsing(t *testing.T) {
-	withSSRFBypass(t)
+func TestParserComponentCorrectsXLSXUploadedAsDOC(t *testing.T) {
 	f := excelize.NewFile()
 	defer f.Close()
 	if err := f.SetCellValue("Sheet1", "A1", "Workbook"); err != nil {
@@ -28,42 +41,18 @@ func TestParserCorrectionUsesTargetSetupForRemoteParsing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := tcadpZipFixtureForComponent(t)
-	var receivedType string
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/reconstruct_document":
-			var request struct {
-				FileType string `json:"file_type"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Error(err)
-			}
-			receivedType = request.FileType
-			_, _ = w.Write([]byte(`{"DocumentRecognizeResultUrl":"` + server.URL + `/download.zip"}`))
-		case "/download.zip":
-			_, _ = w.Write(payload)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	setups := defaultSetups()
-	setups["spreadsheet"]["parse_method"] = "tcadp"
-	setups["spreadsheet"]["tcadp_apiserver"] = server.URL
-	c := &ParserComponent{setups: setups}
+	c, err := NewParserComponent(map[string]any{"spreadsheet": map[string]any{"parse_method": "TCADP Parser"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{"name": "renamed.doc", "binary": data.Bytes()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receivedType != "XLSX" {
-		t.Fatalf("remote file_type=%q, want XLSX", receivedType)
+	items, _ := out["json"].([]parser.DocItem)
+	if out["file_type"] != "xlsx" || len(items) != 1 || items[0].ToMap()["sheet"] != "Sheet1" {
+		t.Fatalf("expected the locally parsed XLSX sheet, got %v %v", out["file_type"], items)
 	}
-	if out["file_type"] != "xlsx" {
-		t.Fatalf("output file_type=%v", out["file_type"])
-	}
-	requireJSONText(t, out, "Hello TCADP")
 }
 
 func TestParserComponentCorrectsDOCXUploadedAsDOC(t *testing.T) {

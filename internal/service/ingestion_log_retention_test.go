@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -152,6 +168,28 @@ func TestFoldIngestionRunSkipsWhenProtectedRowsReachLimit(t *testing.T) {
 	}
 	if got := countFoldEvents(t, db, "run-1"); got != 5 {
 		t.Fatalf("event count = %d, want 5", got)
+	}
+}
+
+func TestRecordTerminalLocksTaskBeforeRun(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestIngestionTask(t, "task-1", "user-1", "doc-1", "kb-1")
+	insertFoldPipelineLog(t, db, "run-1", entity.TaskStatusDone, 1)
+	var reads []string
+	if err := db.Callback().Query().Before("gorm:query").Register("test:terminal_order", func(tx *gorm.DB) {
+		if tx.Statement.Table == "ingestion_task" || tx.Statement.Table == (&entity.PipelineOperationLog{}).TableName() {
+			reads = append(reads, tx.Statement.Table)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewIngestionTaskService()
+	if err := svc.ensureTerminalEvent(t.Context(), db, "run-1", "task-1", "done", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 2 || reads[0] != "ingestion_task" || reads[1] != (&entity.PipelineOperationLog{}).TableName() {
+		t.Fatalf("lock order = %v", reads)
 	}
 }
 

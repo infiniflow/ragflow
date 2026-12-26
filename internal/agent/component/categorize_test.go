@@ -19,12 +19,15 @@ package component
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -65,6 +68,22 @@ func TestCategorize_ChosenCategory(t *testing.T) {
 	}
 	if len(next) != 0 {
 		t.Errorf("_next=%v, want [] (placeholder; MultiBranch wires the actual routing)", next)
+	}
+}
+
+func TestCategorize_NonGroupChatErrorDoesNotRetry(t *testing.T) {
+	stub := &stubInvoker{err: errors.New("temporary chat failure")}
+	withStubInvoker(t, stub)
+
+	c := NewCategorizeComponent(CategorizeParam{
+		ModelID:    "plain-chat-model",
+		Categories: []string{"a", "b"},
+	})
+	if _, err := c.Invoke(t.Context(), nil, map[string]any{}); err == nil {
+		t.Fatal("expected chat invocation failure")
+	}
+	if stub.calls != 1 {
+		t.Fatalf("invoker calls = %d, want exactly one attempt for a non-group reference", stub.calls)
 	}
 }
 
@@ -729,7 +748,7 @@ func stateWithTenant(tenantID string) context.Context {
 
 func setupComponentTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -741,6 +760,9 @@ func setupComponentTestDB(t *testing.T) *gorm.DB {
 		&entity.UserCanvas{},
 	); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "tenant-1", "user-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	return db
 }

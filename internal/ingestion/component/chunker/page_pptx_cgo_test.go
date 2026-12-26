@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package chunker
@@ -11,6 +27,7 @@ import (
 
 	officeOxide "github.com/yfedoseev/office_oxide/go"
 
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
@@ -64,11 +81,16 @@ func TestPageChunkerPPTXTableEndToEnd(t *testing.T) {
 		t.Fatal(parsed.Err)
 	}
 	chunks := slideChunksOf(t, map[string]any{"name": "deck.pptx", "file_type": "pptx", "output_format": "json", "json": parsed.JSON})
-	if len(chunks) != 3 {
-		t.Fatalf("items=%#v chunks=%#v", parser.ItemsToMaps(parsed.JSON), chunks)
+	if len(chunks) != 1 {
+		t.Fatalf("items=%#v chunks=%#v, want 1 merged chunk for 1 slide", parser.ItemsToMaps(parsed.JSON), chunks)
 	}
-	text, _ := chunks[1]["text"].(string)
-	if chunks[0]["text"] != "Revenue 2026" || chunks[1]["doc_type_kwd"] != "table" || chunks[1]["table"] == nil || !strings.Contains(text, "<th>Q1</th><th>100</th>") || chunks[2]["text"] != "Revenue rose" {
-		t.Fatalf("PPTX slide contents lost: items=%#v chunks=%#v", parser.ItemsToMaps(parsed.JSON), chunks)
+	text, _ := chunks[0]["text"].(string)
+	pageNum, _ := schema.NumericFromAny(chunks[0]["page_number"])
+	if chunks[0]["doc_type_kwd"] != "text" ||
+		int(pageNum) != 1 ||
+		!strings.Contains(text, "Revenue 2026") ||
+		!strings.Contains(text, "<th>Q1</th><th>100</th>") ||
+		!strings.Contains(text, "Revenue rose") {
+		t.Fatalf("PPTX slide contents lost or not merged: items=%#v chunks=%#v", parser.ItemsToMaps(parsed.JSON), chunks)
 	}
 }

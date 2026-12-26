@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -118,7 +119,7 @@ func TestMigrateGeneralChunkerConfigIgnoresOtherChunkers(t *testing.T) {
 }
 
 func TestMigrateGeneralChunkerParserConfigsUpdatesBuiltinRows(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

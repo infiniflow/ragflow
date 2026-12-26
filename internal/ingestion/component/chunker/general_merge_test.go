@@ -42,6 +42,33 @@ func TestMergeGeneralUnitsAllowsOneBoundaryOverflow(t *testing.T) {
 	}
 }
 
+func TestMergeGeneralUnitsWithSourcesCompactsRowsAndTracksPDFSpans(t *testing.T) {
+	page1 := json.RawMessage(`[[1,10,20,30,40]]`)
+	page2 := json.RawMessage(`[[2,11,21,31,41]]`)
+	page3 := json.RawMessage(`[[3,12,22,32,42]]`)
+	units := []schema.ChunkDoc{
+		{Text: " "},
+		{Text: "甲", TKNums: intPtr(2), PDFPositions: page1},
+		{Text: "beta", TKNums: intPtr(2), PDFPositions: page2},
+		{Text: "tail", TKNums: intPtr(2), PDFPositions: page3},
+	}
+	first := &units[0]
+	rows, spans := mergeGeneralUnitsWithSources(units, pdfUnitSources(units), 3, 0, "\n")
+	if got := generalChunkTexts(rows); !reflect.DeepEqual(got, []string{"甲\nbeta", "tail"}) {
+		t.Fatalf("merged text = %q", got)
+	}
+	if &rows[0] != first {
+		t.Fatal("merged rows did not reuse the input backing array")
+	}
+	want := [][]pdfSourceSpan{
+		{{start: 0, end: len("甲"), pdfPositions: page1}, {start: len("甲\n"), end: len("甲\nbeta"), pdfPositions: page2}},
+		{{start: 0, end: len("tail"), pdfPositions: page3}},
+	}
+	if !reflect.DeepEqual(spans, want) {
+		t.Fatalf("source spans = %+v, want %+v", spans, want)
+	}
+}
+
 // TestSameSpreadsheetTableUsesPositionSheet covers the media-context sheet
 // guard once carried by merged row runs: identity falls through to the
 // positions matrix when the sheet fields are absent.

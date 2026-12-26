@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { useFetchDatasetPipelineConfiguration } from '@/hooks/use-knowledge-request';
 import {
   ModelResourceAccessUserIdContext,
@@ -42,6 +58,7 @@ import {
 import { FieldErrors, useForm, useFormState, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import ChunkMethodLearnMore from './chunk-method-learn-more';
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import LinkDataSource, {
   IDataSourceNodeProps,
 } from './components/link-data-source';
@@ -433,13 +450,17 @@ function DatasetSettingForm() {
                   </div>
                   <GeneralForm></GeneralForm>
 
-                  <Divider />
-                  <LinkDataSource
-                    data={pipelineDataList}
-                    handleLinkOrEditSubmit={handleLinkOrEditSubmit}
-                    unbindFunc={unbindFunc}
-                    handleAutoParse={handleAutoParse}
-                  />
+                  {!IS_DESKTOP_BUILD && (
+                    <>
+                      <Divider />
+                      <LinkDataSource
+                        data={pipelineDataList}
+                        handleLinkOrEditSubmit={handleLinkOrEditSubmit}
+                        unbindFunc={unbindFunc}
+                        handleAutoParse={handleAutoParse}
+                      />
+                    </>
+                  )}
                 </fieldset>
 
                 <Divider />
@@ -456,7 +477,7 @@ function DatasetSettingForm() {
                     <FormLabel className="text-sm text-text-secondary whitespace-wrap w-1/4">
                       {t('knowledgeConfiguration.parsingMode')}
                     </FormLabel>
-                    <div className="text-muted-foreground w-3/4">
+                    <div className="text-text-secondary w-3/4">
                       <FormField
                         control={form.control}
                         name={

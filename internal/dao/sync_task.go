@@ -1,28 +1,29 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package dao
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
-	"ragflow/internal/utility"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -30,28 +31,28 @@ import (
 )
 
 const (
-	// TaskTypeSync is the Python-compatible SYNC task type.
+	// TaskTypeSync is the SYNC task type stored in sync_logs.
 	TaskTypeSync = "sync"
-	// TaskTypePrune is the Python-compatible PRUNE task type.
+	// TaskTypePrune is the PRUNE task type stored in sync_logs.
 	TaskTypePrune = "prune"
-	// SyncStatusSchedule is the Python TaskStatus.SCHEDULE value for sync_logs.
+	// SyncStatusSchedule is the scheduled TaskStatus value for sync_logs.
 	SyncStatusSchedule = "5"
-	// SyncStatusRunning is the Python TaskStatus.RUNNING value for sync_logs.
+	// SyncStatusRunning is the running TaskStatus value for sync_logs.
 	SyncStatusRunning = "1"
-	// SyncStatusCancel is the Python TaskStatus.CANCEL value for sync_logs.
+	// SyncStatusCancel is the cancelled TaskStatus value for sync_logs.
 	SyncStatusCancel = "2"
-	// SyncStatusDone is the Python TaskStatus.DONE value for sync_logs.
+	// SyncStatusDone is the completed TaskStatus value for sync_logs.
 	SyncStatusDone = "3"
-	// SyncStatusFail is the Python TaskStatus.FAIL value for sync_logs.
+	// SyncStatusFail is the failed TaskStatus value for sync_logs.
 	SyncStatusFail = "4"
 )
 
-// SyncTask is the Python-compatible sync task row.
+// SyncTask represents a sync task row backed by sync_logs.
 type SyncTask struct {
 	entity.SyncLogs `gorm:"embedded"`
 }
 
-// TableName returns the Python-compatible sync task table.
+// TableName returns the database table name for SyncTask.
 func (SyncTask) TableName() string {
 	return "sync_logs"
 }
@@ -80,6 +81,16 @@ func NewSyncTaskDAO(db *gorm.DB) *SyncTaskDAO {
 // DB returns the DAO database handle.
 func (d *SyncTaskDAO) DB() *gorm.DB {
 	return d.db
+}
+
+// LastPollScope returns the selection covered by the most recent successful sync.
+func (d *SyncTaskDAO) LastPollScope(ctx context.Context, connectorID, kbID string) (string, error) {
+	var last entity.SyncLogs
+	err := d.db.WithContext(ctx).Select("poll_scope").Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, TaskTypeSync, SyncStatusDone).Order("update_time DESC").Take(&last).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return last.PollScope, err
 }
 
 // ListDatasetSyncTasks returns running sync tasks and the latest non-scheduled
@@ -115,6 +126,7 @@ type dueSyncTaskRow struct {
 	ConnectorRefreshFreq int64          `gorm:"column:connector_refresh_freq"`
 	ConnectorPruneFreq   int64          `gorm:"column:connector_prune_freq"`
 	ConnectorConfig      entity.JSONMap `gorm:"column:connector_config"`
+	ConnectorSource      string         `gorm:"column:connector_source"`
 }
 
 // ScheduledSyncTask contains one scheduled task and its connector scheduling settings.
@@ -123,6 +135,7 @@ type ScheduledSyncTask struct {
 	ConnectorRefreshFreq int64
 	ConnectorPruneFreq   int64
 	ConnectorConfig      entity.JSONMap
+	ConnectorSource      string
 }
 
 // ScheduledSyncTaskCursor identifies the last row from a scheduled task page.
@@ -145,7 +158,7 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 	var rows []dueSyncTaskRow
 	query := d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config").
+		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
@@ -166,6 +179,7 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 			ConnectorRefreshFreq: row.ConnectorRefreshFreq,
 			ConnectorPruneFreq:   row.ConnectorPruneFreq,
 			ConnectorConfig:      row.ConnectorConfig,
+			ConnectorSource:      row.ConnectorSource,
 		})
 	}
 	return tasks, nil
@@ -176,7 +190,7 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 	var row dueSyncTaskRow
 	if err := d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config").
+		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
@@ -189,6 +203,7 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 		ConnectorRefreshFreq: row.ConnectorRefreshFreq,
 		ConnectorPruneFreq:   row.ConnectorPruneFreq,
 		ConnectorConfig:      row.ConnectorConfig,
+		ConnectorSource:      row.ConnectorSource,
 	}, nil
 }
 
@@ -473,17 +488,51 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 	return attempts, failed, err
 }
 
-// CompleteSyncTask marks SYNC done and creates the next schedule task.
-func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, newDocs, totalDocs, errorCount int64, errorMsg string) (string, error) {
+// CompleteSyncTask marks SYNC done and creates the next schedule task. The
+// fetch retry set rides on the next task row inside the same transaction, so a
+// crash can never advance the watermark past a failure without keeping its
+// retry obligation.
+func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTaskContext, pollRangeEnd time.Time, fetchRetrySet string, processedSources map[string]struct{}, newDocs, totalDocs, errorCount int64, errorMsg string) (string, error) {
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// A sibling scheduled row may carry retries another scan failed to
+		// fetch. Lock it before touching the completing row so the merge sees
+		// the current obligation, and reuse the same lock order as
+		// createScheduledTask (scheduled row, then connector/KB mapping).
+		var pending entity.SyncLogs
+		pendingQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			pendingQuery = pendingQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		pendingErr := pendingQuery.
+			Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, SyncStatusSchedule).
+			Order("update_time DESC").
+			First(&pending).Error
+		if pendingErr != nil && !errors.Is(pendingErr, gorm.ErrRecordNotFound) {
+			return pendingErr
+		}
+		pendingRetrySet := ""
+		if pendingErr == nil {
+			pendingRetrySet = pending.FetchRetrySet
+		}
+		mergedRetrySet, err := mergePendingFetchRetrySet(pendingRetrySet, fetchRetrySet, processedSources)
+		if err != nil {
+			return err
+		}
+
 		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskContext.Task.ID, SyncStatusRunning).Updates(map[string]any{
 			"status":             SyncStatusDone,
 			"poll_range_end":     entity.FlexibleTime(pollRangeEnd),
+			"poll_scope":         taskContext.Task.PollScope,
 			"new_docs_indexed":   newDocs,
 			"total_docs_indexed": totalDocs,
 			"error_msg":          errorMsg,
 			"error_count":        errorCount,
+			// The completing row keeps the merged retry set as well: a
+			// reschedule cancels the next scheduled row and builds a
+			// replacement from this row's watermark, so the obligation has to
+			// travel with it.
+			"fetch_retry_set": mergedRetrySet,
 		})
 		if result.Error != nil {
 			return result.Error
@@ -495,11 +544,85 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 			return err
 		}
 
-		var err error
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.TotalDocsIndexed+totalDocs)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
 		return err
 	})
 	return nextTaskID, err
+}
+
+// mergePendingFetchRetrySet keeps the pending retries of a scheduled row that
+// the completing run never processed. An older task resumed while a fresher
+// scan's next task is already scheduled must not overwrite that task's retry
+// set with its own: its scan never visited those sources, so their entries and
+// failure counts stay. Entries this run processed are governed by its own
+// result (recovered entries drop out, repeated failures carry their new
+// count). Entries are kept as raw JSON so every field round-trips unchanged.
+func mergePendingFetchRetrySet(pendingRaw, completedRaw string, processed map[string]struct{}) (string, error) {
+	if pendingRaw == "" {
+		return completedRaw, nil
+	}
+	var pending []json.RawMessage
+	if err := json.Unmarshal([]byte(pendingRaw), &pending); err != nil {
+		return "", fmt.Errorf("decode pending fetch retry set: %w", err)
+	}
+	if len(pending) == 0 {
+		return completedRaw, nil
+	}
+	var completed []json.RawMessage
+	if completedRaw != "" {
+		if err := json.Unmarshal([]byte(completedRaw), &completed); err != nil {
+			return "", fmt.Errorf("decode completed fetch retry set: %w", err)
+		}
+	}
+
+	type retryEntry struct {
+		SourceID string `json:"SourceID"`
+	}
+	type mergedRetry struct {
+		sourceID string
+		raw      json.RawMessage
+	}
+	seen := make(map[string]struct{}, len(completed)+len(processed))
+	for sourceID := range processed {
+		seen[sourceID] = struct{}{}
+	}
+	entries := make([]mergedRetry, 0, len(completed)+len(pending))
+	for _, raw := range completed {
+		var entry retryEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return "", fmt.Errorf("decode completed fetch retry entry: %w", err)
+		}
+		if entry.SourceID != "" {
+			seen[entry.SourceID] = struct{}{}
+		}
+		entries = append(entries, mergedRetry{sourceID: entry.SourceID, raw: raw})
+	}
+	for _, raw := range pending {
+		var entry retryEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return "", fmt.Errorf("decode pending fetch retry entry: %w", err)
+		}
+		if entry.SourceID != "" {
+			if _, ok := seen[entry.SourceID]; ok {
+				continue
+			}
+			seen[entry.SourceID] = struct{}{}
+		}
+		entries = append(entries, mergedRetry{sourceID: entry.SourceID, raw: raw})
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].sourceID < entries[j].sourceID })
+	merged := make([]json.RawMessage, len(entries))
+	for i, entry := range entries {
+		merged[i] = entry.raw
+	}
+	encoded, err := json.Marshal(merged)
+	if err != nil {
+		return "", fmt.Errorf("encode merged fetch retry set: %w", err)
+	}
+	return string(encoded), nil
 }
 
 // CompletePruneTask marks PRUNE done and creates the next schedule task.
@@ -519,11 +642,11 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 		if err := settleConnectorStatus(ctx, tx, taskContext.Connector.ID, SyncStatusDone); err != nil {
 			return err
 		}
-		if !utility.ConfigBool(taskContext.Connector.Config, "sync_deleted_files") {
+		if !SyncDeletedFilesEnabled(taskContext.Connector.Source, taskContext.Connector.Config) {
 			return nil
 		}
 		var err error
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, taskContext.Task.TotalDocsIndexed)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
 		return err
 	})
 	return nextTaskID, err
@@ -591,19 +714,8 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	return recovered, nil
 }
 
-// createScheduledTask creates the next Python-compatible scheduled task.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, totalDocsIndexed int64) (string, error) {
-	var lockRow entity.Connector2Kb
-	query := tx.WithContext(ctx)
-	if tx.Dialector.Name() != "sqlite" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	if err := query.
-		Where("connector_id = ? AND kb_id = ?", connectorID, kbID).
-		First(&lockRow).Error; err != nil {
-		return "", err
-	}
-
+// createScheduledTask creates the next scheduled task row in sync_logs.
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
@@ -613,7 +725,41 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		return "", err
 	}
 	if err == nil {
+		// Lock the reused row before the connector-to-KB mapping. ClaimTask
+		// takes that pair in this order, so locking the mapping first here
+		// would let a competing claim and this completion deadlock.
+		lockQuery := tx.WithContext(ctx)
+		if tx.Dialector.Name() != "sqlite" {
+			lockQuery = lockQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := lockQuery.Where("id = ?", existing.ID).First(&existing).Error; err != nil {
+			return "", err
+		}
+		if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
+			return "", err
+		}
+		// The scheduled row is reused, so it must carry this run's retry set:
+		// leaving the previous value would re-select documents that already
+		// succeeded, and dropping the update would lose the new failures.
+		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+		// A prune following this completion can invalidate the older selection's
+		// lower bound, even if the user restores that selection before the next run.
+		if existing.PollScope != pollScope {
+			updates["poll_scope"] = ""
+			updates["poll_range_start"] = nil
+		}
+		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+			Where("id = ?", existing.ID).
+			Updates(updates).Error; updateErr != nil {
+			return "", updateErr
+		}
 		return existing.ID, nil
+	}
+
+	// No scheduled row can be claimed yet, so the mapping lock alone serializes
+	// the create against a concurrent scheduler.
+	if err := lockConnectorKbMapping(ctx, tx, connectorID, kbID); err != nil {
+		return "", err
 	}
 
 	identities, err := loadSyncLogIdentities(ctx, tx, connectorID, []string{kbID})
@@ -641,10 +787,25 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		Status:           SyncStatusSchedule,
 		FromBeginning:    &reindex,
 		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
+		PollScope:        pollScope,
 		TimeStarted:      &now,
 		ErrorMsg:         "",
+		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
 	}, identities[kbID])
+}
+
+// lockConnectorKbMapping serializes task creation for one connector/KB pair by
+// holding the mapping row until the transaction ends.
+func lockConnectorKbMapping(ctx context.Context, tx *gorm.DB, connectorID, kbID string) error {
+	var lockRow entity.Connector2Kb
+	query := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	return query.
+		Where("connector_id = ? AND kb_id = ?", connectorID, kbID).
+		First(&lockRow).Error
 }
 
 type syncLogIdentity struct {

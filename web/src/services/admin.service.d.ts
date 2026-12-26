@@ -16,7 +16,6 @@
 
 declare namespace AdminService {
   export type LoginData = {
-    access_token: string;
     avatar: unknown;
     color_schema: 'Bright' | 'Dark';
     create_date: string;
@@ -39,6 +38,7 @@ declare namespace AdminService {
   };
 
   export type ListUsersItem = {
+    id: string;
     create_date: number;
     email: string;
     is_active: '0' | '1';

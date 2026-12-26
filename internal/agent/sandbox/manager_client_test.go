@@ -31,6 +31,7 @@ import (
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 type managerClientStubProvider struct{}
@@ -127,7 +128,7 @@ func (managerClientResultKeyProvider) HealthCheck(context.Context) error { retur
 func (managerClientResultKeyProvider) SupportedLanguages() []string      { return []string{"python"} }
 
 func TestManagerClient_RefreshDuringExecution(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

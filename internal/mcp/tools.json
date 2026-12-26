@@ -1,7 +1,7 @@
 [
   {
     "name": "ragflow_retrieval",
-    "description": "Retrieve relevant chunks from the RAGFlow retrieve interface based on the question. You can optionally specify dataset_ids to search only specific datasets, or omit dataset_ids entirely to search across ALL available datasets. You can also optionally specify document_ids to search within specific documents. When dataset_ids is not provided or is empty, the system will automatically search across all available datasets. Below is the list of all available datasets, including their descriptions and IDs:",
+    "description": "Retrieve passages from one or more datasets. Choose exactly one scope: pass dataset_ids, or set search_all=true only when explicitly asked to search all datasets. For unknown IDs, use ragflow_list_datasets if available or ask the user. Read citations from source when present, otherwise from each chunk. If pagination.truncated is true, results are partial. For full text, repeat the same scoped query and page with compact=false and omit max_chars. Results may change.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -9,9 +9,12 @@
         "dataset_ids": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
           },
-          "description": "Optional array of dataset IDs to search. If not provided or empty, all datasets will be searched."
+          "description": "One or more dataset IDs, e.g. [\"id1\",\"id2\"]. Cross-dataset retrieval requires compatible embedding models.",
+          "minItems": 1
         },
         "document_ids": {
           "type": "array",
@@ -22,7 +25,9 @@
         },
         "question": {
           "type": "string",
-          "description": "The question or query to search for."
+          "description": "The question to retrieve, e.g. \"Which receipts are required?\"",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "page": {
           "type": "integer",
@@ -41,15 +46,15 @@
           "type": "number",
           "description": "Minimum similarity threshold for results",
           "default": 0.2,
-          "minimum": 0.0,
-          "maximum": 1.0
+          "minimum": 0,
+          "maximum": 1
         },
         "vector_similarity_weight": {
           "type": "number",
-          "description": "Weight for vector similarity vs term similarity",
+          "description": "Weight of vector similarity in hybrid ranking",
           "default": 0.3,
-          "minimum": 0.0,
-          "maximum": 1.0
+          "minimum": 0,
+          "maximum": 1
         },
         "keyword": {
           "type": "boolean",
@@ -58,7 +63,7 @@
         },
         "top_k": {
           "type": "integer",
-          "description": "Maximum results to consider before ranking",
+          "description": "Number of candidates before ranking",
           "default": 1024,
           "minimum": 1,
           "maximum": 1024
@@ -66,16 +71,54 @@
         "rerank_id": {
           "type": "string",
           "description": "Optional reranking model identifier"
+        },
+        "search_all": {
+          "type": "boolean",
+          "default": false,
+          "description": "Search all accessible datasets; cannot be combined with dataset_ids"
+        },
+        "compact": {
+          "type": "boolean",
+          "default": true,
+          "description": "Return up to 500 characters per passage. Set compact=false and omit max_chars for full results."
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 100000,
+          "description": "Compact mode defaults to at most 1,600 characters per page and 500 per passage. This limit includes citations, JSON escaping and pagination"
+        },
+        "shared_source": {
+          "type": "boolean",
+          "description": "Merge identical sources in compact mode; disable for per-chunk citations",
+          "default": true
         }
       },
       "required": [
         "question"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "dataset_ids"
+          ]
+        },
+        {
+          "required": [
+            "search_all"
+          ],
+          "properties": {
+            "search_all": {
+              "const": true
+            }
+          }
+        }
       ]
     }
   },
   {
     "name": "ragflow_list_datasets",
-    "description": "List all accessible datasets (knowledge bases) in RAGFlow. Returns dataset IDs, names, and descriptions. Use this tool to discover which datasets are available before performing retrieval.",
+    "description": "List accessible datasets with IDs, names and descriptions. Use this first when the dataset ID is unknown.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -87,7 +130,7 @@
         },
         "page_size": {
           "type": "integer",
-          "description": "Results per page",
+          "description": "Requested page size, capped at 100 results per call",
           "default": 100,
           "minimum": 1,
           "maximum": 1000
@@ -97,7 +140,7 @@
   },
   {
     "name": "ragflow_list_chats",
-    "description": "List all accessible chat assistants in RAGFlow. Returns chat assistant IDs, names, and descriptions. Use this tool to discover available chat assistants that can be used for conversations.",
+    "description": "List accessible chat assistants",
     "inputSchema": {
       "type": "object",
       "properties": {

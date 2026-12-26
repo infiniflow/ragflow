@@ -47,6 +47,10 @@ func (c *recordingClaimer) Ack(context.Context, string, string, []BacklogEntry) 
 
 func (c *recordingClaimer) SetError(context.Context, string, string, string) error { return nil }
 
+func (c *recordingClaimer) FailClaim(context.Context, string, string, string, int, time.Duration) (int, bool, error) {
+	return 0, false, nil
+}
+
 func (c *recordingClaimer) UpdateProgress(context.Context, string, string, float64, string, string) error {
 	return nil
 }

@@ -1,6 +1,27 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import EditTag from '@/components/edit-tag';
 import { FileUploader } from '@/components/file-uploader';
 import Image from '@/components/image';
+import { TagFeatureItem } from '@/components/tag-feature-item';
+import {
+  transformTagFeaturesArrayToObject,
+  transformTagFeaturesObjectToArray,
+} from '@/components/tag-feature-item/utils';
 import Divider from '@/components/ui/divider';
 import {
   Form,
@@ -26,11 +47,6 @@ import type { ChunkDocType } from '@/interfaces/database/dataset';
 import React, { useCallback, useEffect, useState } from 'react';
 import { FieldValues, FormProvider, useForm } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import {
-  transformTagFeaturesArrayToObject,
-  transformTagFeaturesObjectToArray,
-} from '../../utils';
-import { TagFeatureItem } from './tag-feature-item';
 
 interface kFProps {
   doc_id: string;
@@ -287,9 +303,6 @@ const ChunkCreatingModal: React.FC<IModalProps<any> & kFProps> = ({
               {t('chunk.enabled')}
               <Switch checked={checked} onCheckedChange={handleCheck} />
             </div>
-            {/* <div className="flex items-center gap-1" onClick={handleRemove}>
-              <Trash2 size={16} /> {t('common.delete')}
-            </div> */}
           </Space>
         </section>
       )}

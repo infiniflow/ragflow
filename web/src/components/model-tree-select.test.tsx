@@ -28,14 +28,14 @@ jest.mock('@/hooks/use-llm-request', () => ({
 }));
 
 // eslint-disable-next-line import/first
-import { buildModelTree } from './model-tree-select';
+import { buildModelTree, ModelTypeMap } from './model-tree-select';
 
 // Declared locally rather than imported as IAddedModel: this suite's transformer
 // rejects a type that arrives through a value import. Only the fields the tree
 // reads are modelled.
 function addedModel(overrides: Record<string, unknown>) {
   return {
-    model_id: '',
+    model_id: 'model-uuid',
     model_type: ['chat'],
     name: 'm',
     provider_id: 'p',
@@ -80,6 +80,7 @@ describe('buildModelTree', () => {
     const models = [
       addedModel({ name: 'chat-model', model_type: ['chat'] }),
       addedModel({
+        model_id: 'decision-uuid',
         name: 'decision-model',
         model_type: ['decision'],
         provider_name: 'SystemOne',
@@ -87,8 +88,7 @@ describe('buildModelTree', () => {
     ];
 
     const onlyDecision = leaves(build(models, ['decision'], ['SystemOne']));
-    expect(onlyDecision).toHaveLength(1);
-    expect(onlyDecision[0]).toContain('decision-model');
+    expect(onlyDecision).toEqual(['decision-uuid']);
   });
 
   // The decision slot speaks TypeSafe System One, which only SystemOne
@@ -134,22 +134,46 @@ describe('buildModelTree', () => {
     ]);
   });
 
-  it('requires persistent model ids only when explicitly requested', () => {
+  it('omits models without a persistent model id', () => {
     const models = [
       addedModel({ model_id: 'model-uuid', name: 'uuid-model' }),
       addedModel({
         model_id: '',
-        name: 'builtin-tei',
+        name: 'legacy-model',
         provider_name: 'Builtin',
       }),
     ];
 
-    expect(leaves(build(models, ['chat']))).toEqual([
-      'model-uuid',
-      'builtin-tei@default@Builtin',
-    ]);
+    expect(leaves(build(models, ['chat']))).toEqual(['model-uuid']);
     expect(leaves(build(models, ['chat'], undefined, true))).toEqual([
       'model-uuid',
     ]);
+  });
+});
+
+describe('ModelTypeMap — ocr_id', () => {
+  // The OCR default-model picker must filter on the 'ocr' model type; using
+  // the wrong type (e.g. vlm) would render an empty or incorrect picker.
+  it('maps ocr_id to the ocr model type', () => {
+    expect(ModelTypeMap['ocr_id']).toEqual(['ocr']);
+  });
+
+  // Adversarial: an ocr-typed model must be selectable and a chat-typed model
+  // must not leak into the OCR picker. This fails if the map points elsewhere.
+  it('the ocr_id type filter selects only ocr-typed models', () => {
+    const models = [
+      addedModel({
+        model_id: 'ocr-uuid',
+        name: 'ocr-model',
+        model_type: ['ocr'],
+      }),
+      addedModel({
+        model_id: 'chat-uuid',
+        name: 'chat-model',
+        model_type: ['chat'],
+      }),
+    ];
+
+    expect(leaves(build(models, ModelTypeMap['ocr_id']))).toEqual(['ocr-uuid']);
   });
 });

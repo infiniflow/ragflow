@@ -109,6 +109,53 @@ func TestFetchRemoteFileSafely_ReturnsContentAndHeaders(t *testing.T) {
 	}
 }
 
+func TestFetchRemoteFileSafelyTimeout(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	originalClient := PinnedHTTPClient
+	var clientTimeout time.Duration
+	PinnedHTTPClient = func(hostname, resolvedIP string, timeout time.Duration) *http.Client {
+		client := originalClient(hostname, resolvedIP, timeout)
+		clientTimeout = client.Timeout
+		return client
+	}
+	t.Cleanup(func() { PinnedHTTPClient = originalClient })
+
+	for _, tc := range []struct {
+		name     string
+		env      string
+		explicit time.Duration
+		want     time.Duration
+	}{
+		{name: "default", want: 60 * time.Second},
+		{name: "configured", env: "2m", want: 2 * time.Minute},
+		{name: "malformed", env: "invalid", want: 60 * time.Second},
+		{name: "zero", env: "0s", want: 60 * time.Second},
+		{name: "negative", env: "-1s", want: 60 * time.Second},
+		{name: "explicit", env: "2m", explicit: 30 * time.Second, want: 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("REMOTE_FILE_DOWNLOAD_TIMEOUT", tc.env)
+			var err error
+			if tc.explicit > 0 {
+				_, _, _, err = FetchRemoteFileSafelyWithTimeout(t.Context(), server.URL, 1024, tc.explicit)
+			} else {
+				_, _, _, err = FetchRemoteFileSafely(t.Context(), server.URL, 1024)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if clientTimeout != tc.want {
+				t.Fatalf("HTTP client timeout = %v, want %v", clientTimeout, tc.want)
+			}
+		})
+	}
+}
+
 func TestFetchRemoteFileSafelyCancelsDNS(t *testing.T) {
 	for _, redirect := range []bool{false, true} {
 		t.Run(fmt.Sprintf("redirect=%t", redirect), func(t *testing.T) {

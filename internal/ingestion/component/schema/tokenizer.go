@@ -50,6 +50,11 @@ type TokenizerFromUpstream struct {
 	JSONResult []ChunkDoc `json:"json,omitempty"`
 }
 
+// DecodeInputs reads a Canvas envelope into a fresh Tokenizer input.
+func (in *TokenizerFromUpstream) DecodeInputs(inputs map[string]any) error {
+	return decodeChunkInputs(chunkInputFields(inputs), in, &in.Chunks, &in.JSONResult)
+}
+
 // Validate is a no-op: the active payload is selected by PickChunks from
 // Chunks/JSONResult, and an empty chunk list is a valid no-op input for the
 // Tokenizer (the component short-circuits silently).

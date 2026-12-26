@@ -23,13 +23,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"ragflow/internal/common"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"ragflow/internal/dao"
+	"ragflow/internal/common"
+	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/service"
 )
 
@@ -47,8 +48,8 @@ func NewChatSessionHandler(chatSessionService *service.ChatSessionService, userS
 	}
 }
 
-func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error) {
-	var options dao.ConversationHistoryOptions
+func sessionHistoryQuery(c *gin.Context) (entity.ConversationHistoryOptions, error) {
+	var options entity.ConversationHistoryOptions
 	for name, target := range map[string]*bool{
 		"include_reference": &options.IncludeReference,
 		"include_prompt":    &options.IncludePrompt,
@@ -68,11 +69,11 @@ func sessionHistoryQuery(c *gin.Context) (dao.ConversationHistoryOptions, error)
 // @Tags chat_session
 // @Accept json
 // @Produce json
-// @Param chat_id query string true "chat ID"
+// @Param chat_id path string true "chat ID"
 // @Success 200 {object} service.ListChatSessionsResponse
 // @Router /api/v1/chats/<chat_id>/sessions [get]
 func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
-	// Get chat_id from query parameter
+	// Get chat_id from path parameter
 	chatID := c.Param("chat_id")
 	if chatID == "" {
 		common.Respond(c, http.StatusBadRequest, 400, nil, "chat_id is required")
@@ -129,6 +130,7 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 }
 
 type ChatCompletionsRequest struct {
+	service.TurnOptions
 	ChannelContext   *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
 	ChatID           string                               `json:"chat_id,omitempty"`
 	SessionID        string                               `json:"session_id,omitempty"`
@@ -163,6 +165,7 @@ type ChatCompletionsRequest struct {
 // @Success 200 {string} text/event-stream "Streaming SSE response"
 // @Router /api/v1/chat/completions [post]
 func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
+	c.Request = c.Request.WithContext(permission.NewBotExecutionContext(c.Request.Context()))
 	common.StartOperationLog(c, "request_chat_completion")
 	defer common.FinishOperationLog(c)
 
@@ -189,6 +192,13 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	if req.Question == "" {
 		req.Question = req.Query
+	}
+	if req.Version != 0 || req.ClientMessageID != "" || req.ConfigVersion != "" {
+		if req.Version != 1 || req.Legacy || req.ChannelContext != nil || req.SessionID == "" || req.ChatID == "" || (req.StoreHistoryMessages != nil && !*req.StoreHistoryMessages) || !service.ValidTurnID(req.ClientMessageID) {
+			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, gin.H{"creation": "rejected", "error_code": "invalid_turn"}, "Invalid chat turn request")
+			return
+		}
+		c.Request = c.Request.WithContext(service.WithTurnOptions(c.Request.Context(), req.TurnOptions))
 	}
 
 	// Normalize session_id / conversation_id
@@ -254,6 +264,7 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 
 	// Remove known keys from rawBody; what remains is passthrough kwargs
 	knownKeys := []string{
+		"turn_view_version", "client_message_id", "config_version",
 		"chat_id", "session_id", "conversation_id", "channel_context",
 		"messages", "question", "query", "files",
 		"llm_id",
@@ -325,6 +336,10 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			false, nil,
 		)
 		if err != nil {
+			if req.Version == 1 && result != nil {
+				common.Respond(c, http.StatusOK, common.CodeDataError, result, err.Error())
+				return
+			}
 			var codedErr *common.CodedError
 			if errors.As(err, &codedErr) {
 				common.RespondError(c, codedErr.Code, codedErr.Message)
@@ -374,7 +389,7 @@ func (h *ChatSessionHandler) CreateSession(c *gin.Context) {
 		if errors.Is(err, io.EOF) {
 			req = map[string]interface{}{}
 		} else {
-			// Mirror Python's malformed-JSON contract message.
+			// Return the expected malformed-JSON argument error message.
 			common.RespondError(c, common.CodeArgumentError, "Malformed JSON syntax: Missing commas/brackets or invalid encoding")
 			return
 		}
@@ -414,7 +429,7 @@ func (h *ChatSessionHandler) DeleteSessions(c *gin.Context) {
 		if errors.Is(err, io.EOF) {
 			req = map[string]interface{}{}
 		} else {
-			// Mirror Python's malformed-JSON contract message.
+			// Return the expected malformed-JSON argument error message.
 			common.RespondError(c, common.CodeArgumentError, "Malformed JSON syntax: Missing commas/brackets or invalid encoding")
 			return
 		}
@@ -454,7 +469,7 @@ func (h *ChatSessionHandler) UpdateSession(c *gin.Context) {
 
 	chatID, sessionID := c.Param("chat_id"), c.Param("session_id")
 
-	// An empty payload is a valid no-op (mirrors Python's update_session).
+	// An empty payload is a valid no-op.
 	req := map[string]any{}
 	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 		common.RespondError(c, common.CodeArgumentError, "Invalid request: "+err.Error())

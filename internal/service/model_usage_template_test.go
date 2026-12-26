@@ -21,7 +21,28 @@ import (
 	"testing"
 
 	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
+
+func TestDecisionUsageForContext(t *testing.T) {
+	apiKey := "sk-test"
+	apiConfig := &modelModule.APIConfig{ApiKey: &apiKey}
+	ctx := permission.WithIdentity(context.Background(), "user-1", "tenant-1")
+
+	usage := decisionUsageForContext(ctx, "decision-model", apiConfig)
+	if usage.UserID != "user-1" || usage.TenantID != "tenant-1" {
+		t.Fatalf("identity = %q/%q, want user-1/tenant-1", usage.UserID, usage.TenantID)
+	}
+	if usage.ModelName != "decision-model" || usage.APIKey != apiKey || usage.Type != "decision" || usage.StartAt.IsZero() {
+		t.Fatalf("usage metadata = %+v", usage)
+	}
+	// Each call must get its own pointer so async collection never sees a
+	// shared object mutated by a later call.
+	second := decisionUsageForContext(ctx, "decision-model", apiConfig)
+	if second == usage {
+		t.Fatal("decisionUsageForContext must return a fresh usage per call")
+	}
+}
 
 func TestAttachUsageTemplateWithoutAttacher(t *testing.T) {
 	usageTemplateAttacher = nil

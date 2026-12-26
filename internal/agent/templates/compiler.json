@@ -7,7 +7,6 @@
         "params": {
           "compilation_template_group_id": "",
           "llm_id": "",
-          "plan": false,
           "outputs": {
             "chunks": {
               "type": "Array<Object>",
@@ -98,8 +97,7 @@
               "parse_method": "DeepDOC"
             },
             "spreadsheet": {
-              "order_index": 1,
-              "parse_method": "DeepDOC"
+              "order_index": 1
             },
             "text&code": {
               "order_index": 5
@@ -215,8 +213,7 @@
                 "remove_header_footer": false
               },
               {
-                "fileFormat": "spreadsheet",
-                "parse_method": "DeepDOC"
+                "fileFormat": "spreadsheet"
               },
               {
                 "fileFormat": "image",
@@ -319,7 +316,6 @@
           "form": {
             "compilation_template_group_id": "",
             "llm_id": "",
-            "plan": false,
             "outputs": {
               "chunks": {
                 "type": "Array<Object>",

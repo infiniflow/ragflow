@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -16,6 +32,35 @@ func buildTestParserConfig(t *testing.T, dsl []byte, overrides map[string]any) e
 		t.Fatal(err)
 	}
 	return config
+}
+
+func TestBuildParserConfigStripsSpreadsheetParserOptions(t *testing.T) {
+	dsl := []byte(`{"components":{"Parser:p":{"obj":{"component_name":"Parser","params":{
+		"pdf":{"parse_method":"TCADP Parser","table_result_type":"1"},
+		"spreadsheet":{"parse_method":"DeepDOC","column_mode":"manual"}
+	}}}}}`)
+	sheet := map[string]any{
+		"parse_method": "TCADP Parser", "tcadp_api_key": "unused", "tcadp_apiserver": "unused",
+		"table_result_type": "1", "markdown_image_response_type": "1", "column_mode": "auto",
+	}
+	for _, tc := range []struct {
+		raw  map[string]any
+		mode string
+	}{
+		{nil, "manual"},
+		{map[string]any{"Parser:p": map[string]any{"setups": map[string]any{"spreadsheet": sheet}}}, "auto"},
+	} {
+		params := buildTestParserConfig(t, dsl, tc.raw)["Parser:p"].(map[string]any)
+		if !reflect.DeepEqual(params["spreadsheet"], map[string]any{"column_mode": tc.mode}) {
+			t.Errorf("unexpected spreadsheet setup: %v", params["spreadsheet"])
+		}
+		if !reflect.DeepEqual(params["pdf"], map[string]any{"parse_method": "TCADP Parser", "table_result_type": "1"}) {
+			t.Errorf("PDF setup changed: %v", params["pdf"])
+		}
+	}
+	if sheet["parse_method"] != "TCADP Parser" {
+		t.Fatal("modified the caller's setup")
+	}
 }
 
 // generalDSL returns a minimal DSL resembling the "general" template's component
@@ -263,7 +308,7 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 						"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 						"setups": map[string]any{
 							"pdf":         map[string]any{"parse_method": "deepdoc", "lang": "Chinese"},
-							"spreadsheet": map[string]any{"parse_method": "deepdoc"},
+							"spreadsheet": map[string]any{},
 						},
 					},
 				},
@@ -310,15 +355,15 @@ func TestBuildParserConfig_FlattensNestedParserSetups(t *testing.T) {
 	if !ok {
 		t.Fatal("spreadsheet family from DSL defaults missing")
 	}
-	if spreadsheet["parse_method"] != "deepdoc" {
-		t.Errorf("spreadsheet parse_method = %v, want deepdoc from DSL defaults", spreadsheet["parse_method"])
+	if len(spreadsheet) != 0 {
+		t.Errorf("spreadsheet defaults = %v, want no parser selector", spreadsheet)
 	}
 }
 
 // The runtime passes Doc.ParserConfig as override_params, where top-level
 // keys from the override replace the DSL-baked ones. A legacy nested Parser
 // entry must be lifted BEFORE that merge — otherwise the DSL's flat families
-// win over the user's override once FlattenLegacyParserSetups applies its
+// win over the user's override once NormalizeParserSetups applies its
 // top-level-wins rule inside NewParserComponent.
 func TestNormalizeParserConfigSetups(t *testing.T) {
 	raw := map[string]any{
@@ -834,7 +879,7 @@ func TestNormalizeExtractorOverrides_TableDriven(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out := normalizeExtractorOverrides(tc.input)
+			out := normalizeExtractorOverrides(tc.input, nil)
 			tc.validate(t, out)
 		})
 	}
@@ -852,7 +897,6 @@ func compilerDSL(t *testing.T) []byte {
 						"outputs":                       map[string]any{},
 						"compilation_template_group_id": "",
 						"llm_id":                        "",
-						"plan":                          false,
 					},
 				},
 			},
@@ -939,8 +983,8 @@ func TestBuildParserConfig_CompilerRuntimeParamsSurvive(t *testing.T) {
 	if params["thinking"] != "disabled" {
 		t.Errorf("expected thinking override to survive, got %#v", params)
 	}
-	if plan, ok := params["plan"].(bool); !ok || plan {
-		t.Errorf("expected DSL default plan=false to be baked in, got %#v", params["plan"])
+	if _, hasPlan := params["plan"]; hasPlan {
+		t.Errorf("compiler DSL must not bake plan; wiki mode comes from template config, got %#v", params["plan"])
 	}
 }
 
@@ -1174,6 +1218,7 @@ var componentParamWhitelistExemptions = map[string]string{
 	"PageChunker":    "no user-editable params",
 	"Extractor":      "covered by the cpnID-prefixed dynamic whitelist",
 	"Compiler":       "covered by the cpnID-prefixed dynamic whitelist",
+	"MemoryMessage":  "no user-editable params",
 }
 
 // TestBuiltinTemplateComponentsHaveWhitelistCoverage pins the component-name

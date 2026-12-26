@@ -37,8 +37,8 @@ const csvSheetName = "Data"
 
 // csvDelimiters are the separators a spreadsheet actually writes into a file
 // named ".csv". Excel writes the list separator of the machine's locale, which
-// is a semicolon across most of Europe, and a tab separated export is routinely
-// saved as .csv. Mirrors CSV_DELIMITERS in deepdoc/parser/excel_parser.py.
+// is a semicolon across most of Europe, and a tab-separated export is routinely
+// saved as .csv.
 var csvDelimiters = []rune{',', ';', '\t', '|'}
 
 // How much of the file the separator detection looks at. A separator that
@@ -49,19 +49,10 @@ const (
 )
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
-type CSVParser struct {
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
-}
+type CSVParser struct{}
 
 func NewCSVParser() *CSVParser {
-	return &CSVParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}
+	return &CSVParser{}
 }
 
 func (p *CSVParser) String() string {
@@ -72,45 +63,12 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
 }
 
 // ParseWithResult implements ParseResultProducer. It reads CSV rows and emits
 // a header item followed by ordered data-row items.
-// When TCADP parse_method is configured, the file is dispatched to
-// the Tencent Cloud Document Parsing API.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "CSV",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "csv":
-		// Continue with the local CSV parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for CSV; treat them as the default CSV path,
-		// matching Python's behaviour where parse_method is irrelevant
-		// for CSV processing.
-	}
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
@@ -162,7 +120,7 @@ func newCSVReader(text string, comma rune) *csv.Reader {
 	// TrimLeadingSpace also trims a tab when the tab is the separator, which
 	// would swallow the empty field in "Widget\t\t12".
 	reader.TrimLeadingSpace = comma != '\t'
-	reader.FieldsPerRecord = -1 // Allow variable column counts, matching Python csv.reader behaviour.
+	reader.FieldsPerRecord = -1 // Allow variable column counts per record.
 	return reader
 }
 

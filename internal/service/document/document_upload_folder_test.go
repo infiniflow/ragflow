@@ -1,10 +1,52 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 )
+
+func TestUploadEmptyDocumentUsesDatasetTenantForFolders(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	insertTestKB(t, "kb-upload", "team-1", 0, 0, 0)
+	kb := &entity.Knowledgebase{ID: "kb-upload", TenantID: "team-1", ParserID: "manual"}
+	member := &entity.UserTenant{
+		ID: "ut-1", UserID: "member-1", TenantID: kb.TenantID,
+		Role: "normal", Status: sptr(entity.TenantMembershipStatusJoined),
+	}
+	if err := db.Create(member).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := permission.WithIdentity(t.Context(), member.UserID, kb.TenantID)
+	if _, _, err := testDocumentService(t).UploadEmptyDocument(ctx, kb, "draft.md"); err != nil {
+		t.Fatal(err)
+	}
+	var folder entity.File
+	if err := db.Where("name = ? AND type = ?", knowledgebaseFolderName, "folder").Take(&folder).Error; err != nil {
+		t.Fatal(err)
+	}
+	if folder.TenantID != kb.TenantID {
+		t.Fatalf("dataset root tenant = %q, want %q", folder.TenantID, kb.TenantID)
+	}
+}
 
 func TestEnsureKBFolderUsesCurrentName(t *testing.T) {
 	for _, existing := range []bool{false, true} {

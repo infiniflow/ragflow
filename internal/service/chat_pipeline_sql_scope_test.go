@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 const (
@@ -474,7 +475,7 @@ func TestBuildChunkFetchSQLTopLevelPredicate(t *testing.T) {
 }
 
 func TestAggregateReferencesStayInAuthorizedKB(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

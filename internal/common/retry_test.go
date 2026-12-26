@@ -259,3 +259,62 @@ func TestRetryWithBackoff_NegativeDelayNoDelay(t *testing.T) {
 		t.Errorf("negative initialDelay caused %v of delay, want near-zero (no-delay contract)", elapsed)
 	}
 }
+
+type retryAfterTestError struct {
+	status     int
+	retryAfter time.Duration
+	message    string
+}
+
+func (e retryAfterTestError) Error() string {
+	if e.message != "" {
+		return e.message
+	}
+	return "provider failed"
+}
+
+func (e retryAfterTestError) HTTPStatus() int { return e.status }
+
+func (e retryAfterTestError) RetryAfterDuration() time.Duration { return e.retryAfter }
+
+func TestIsRateLimitErrorAndRetryAfter(t *testing.T) {
+	textErr := errors.New("SILICONFLOW API error: 429 Too Many Requests, retry-after: 30, body: {}")
+	if !IsRateLimitError(textErr) {
+		t.Fatal("textual 429 was not classified as rate limit")
+	}
+	if got, ok := RetryAfter(textErr); !ok || got != 30*time.Second {
+		t.Fatalf("RetryAfter(text) = %v, %v; want 30s", got, ok)
+	}
+	if !IsRateLimitError(retryAfterTestError{status: 429}) {
+		t.Fatal("typed 429 was not classified as rate limit")
+	}
+	if got, ok := RetryAfter(retryAfterTestError{status: 429, retryAfter: 45 * time.Second}); !ok || got != 45*time.Second {
+		t.Fatalf("RetryAfter(typed) = %v, %v; want 45s", got, ok)
+	}
+	if IsRateLimitError(errors.New("API request failed with status 400: bad request")) {
+		t.Fatal("400 was classified as rate limit")
+	}
+	if !IsTransientError(retryAfterTestError{status: 429}) {
+		t.Fatal("typed 429 must be transient")
+	}
+	if IsTransientError(retryAfterTestError{status: 400}) {
+		t.Fatal("typed 400 must not be transient")
+	}
+}
+
+func TestRetryWithBackoffHonorsRetryAfter(t *testing.T) {
+	var calls atomic.Int32
+	start := time.Now()
+	err := RetryWithBackoff(t.Context(), 1, time.Millisecond, func() error {
+		if calls.Add(1) == 1 {
+			return retryAfterTestError{status: 429, retryAfter: 80 * time.Millisecond, message: "API request failed with status 429"}
+		}
+		return nil
+	}, IsTransientError)
+	if err != nil {
+		t.Fatalf("RetryWithBackoff: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 60*time.Millisecond {
+		t.Fatalf("retry waited %v, want at least the 80ms Retry-After hint", elapsed)
+	}
+}

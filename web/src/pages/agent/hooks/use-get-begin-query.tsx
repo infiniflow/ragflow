@@ -1,6 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { AgentGlobals, AgentStructuredOutputField } from '@/constants/agent';
 import { useFetchAgent } from '@/hooks/use-agent-request';
-import { DefaultOptionType } from '@/interfaces/antd-compat';
 import { RAGFlowNodeType } from '@/interfaces/database/agent';
 import {
   buildNodeOutputOptions,
@@ -194,13 +209,15 @@ function splitOperatorOutputValue(value?: string) {
   return { nodeId, output };
 }
 
-function filterDocGeneratorDownloadOutputOptions(
-  groups: Array<{
+function filterDocGeneratorDownloadOutputOptions<
+  Group extends {
     options: Array<{ value?: string } & Record<string, any>>;
-  }>,
+  },
+>(
+  groups: Group[],
   allowDocGeneratorDownloadOutput: boolean,
   getOperatorTypeFromId: (nodeId?: string) => string | undefined,
-) {
+): Group[] {
   return groups.map((group) => ({
     ...group,
     options: group.options.filter((option) => {
@@ -458,9 +475,7 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   const options = useBuildComponentIdAndBeginOptions(nodeId);
 
   const flattenOptions = useMemo(() => {
-    return options.reduce<DefaultOptionType[]>((pre, cur) => {
-      return [...pre, ...cur.options];
-    }, []);
+    return flatOptions(options);
   }, [options]);
 
   const getLabel = useCallback(
@@ -472,8 +487,10 @@ export const useGetComponentLabelByValue = (nodeId: string) => {
   return getLabel;
 };
 
-export function flatOptions(options: DefaultOptionType[]) {
-  return options.reduce<DefaultOptionType[]>((pre, cur) => {
+export function flatOptions<
+  Option extends { value?: string } & Record<string, any>,
+>(groups: Array<{ options: Option[] }>) {
+  return groups.reduce<Option[]>((pre, cur) => {
     return [...pre, ...cur.options];
   }, []);
 }

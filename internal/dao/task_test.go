@@ -24,7 +24,9 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // setupTaskTestDB initializes an in-memory SQLite database for Task DAO tests.
@@ -33,6 +35,7 @@ func setupTaskTestDB(t *testing.T) *gorm.DB {
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -258,5 +261,37 @@ func TestDeleteIngestionTasksByDocIDs_MultipleIDs(t *testing.T) {
 	}
 	if len(remaining) != 1 || remaining[0].ID != "itask-4" {
 		t.Fatalf("expected only itask-4 to remain, got %d tasks", len(remaining))
+	}
+}
+
+func TestDeleteMemoryTasksByMemoryID(t *testing.T) {
+	db := setupTaskTestDB(t)
+	d := NewTaskDAO()
+	ctx := t.Context()
+
+	tasks := []*entity.Task{
+		{ID: "t-mem-1", DocID: "mem-1", TaskType: common.TaskTypeMemory},
+		{ID: "t-mem-other-type", DocID: "mem-1", TaskType: "standard"},
+		{ID: "t-mem-2", DocID: "mem-2", TaskType: common.TaskTypeMemory},
+	}
+	for _, tk := range tasks {
+		if err := d.Create(ctx, db, tk); err != nil {
+			t.Fatalf("seed task %s: %v", tk.ID, err)
+		}
+	}
+	deleted, err := d.DeleteMemoryTasksByMemoryID(ctx, db, "  ")
+	if err != nil || deleted != 0 {
+		t.Fatalf("blank memory id = (%d, %v), want (0, nil)", deleted, err)
+	}
+	deleted, err = d.DeleteMemoryTasksByMemoryID(ctx, db, "mem-1")
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteMemoryTasksByMemoryID = (%d, %v), want (1, nil)", deleted, err)
+	}
+	var remaining []*entity.Task
+	if err := db.Order("id ASC").Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 2 || remaining[0].ID != "t-mem-2" || remaining[1].ID != "t-mem-other-type" {
+		t.Fatalf("remaining tasks = %+v, want t-mem-2 and t-mem-other-type", remaining)
 	}
 }

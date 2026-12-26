@@ -35,6 +35,7 @@ func TestEmbeddedLoaderCanonicalTemplates(t *testing.T) {
 		"related_question",
 		"vision_llm_describe_prompt",
 		"vision_llm_figure_describe_prompt",
+		"vision_llm_slide_describe_prompt",
 	}
 	for _, name := range names {
 		got, err := (EmbeddedPromptLoader{}).Load(name)

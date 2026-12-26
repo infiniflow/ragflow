@@ -40,8 +40,8 @@ func TestCommonArguments(t *testing.T) {
 		}
 		// kingpin allocates a fresh pointer for every flag registration, so
 		// compare the pointed-to values instead of struct identity.
-		gotVals := []any{*got.LogLevel, *got.ConfigPath, *got.DeepdocDevice, *got.EnablePProf, got.InitSuperUser}
-		wantVals := []any{*want.LogLevel, *want.ConfigPath, *want.DeepdocDevice, *want.EnablePProf, want.InitSuperUser}
+		gotVals := []any{*got.LogLevel, *got.ConfigPath, *got.EnablePProf, got.InitSuperUser}
+		wantVals := []any{*want.LogLevel, *want.ConfigPath, *want.EnablePProf, want.InitSuperUser}
 		if !reflect.DeepEqual(gotVals, wantVals) {
 			t.Fatalf("%v: got values %+v, want %+v (structs: %+v vs %+v)", argv, gotVals, wantVals, got, want)
 		}

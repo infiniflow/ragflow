@@ -14,9 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component implements the RAGFlow agent canvas components
-// in Go following the 5-tier porting strategy (T1–T5; see
-// docs/develop/agent-go-port-design.md §4.1).
+// Package component implements the RAGFlow agent canvas components.
 //
 // Component is the runtime contract every RAGFlow component
 // implements; it is a richer interface than
@@ -39,10 +37,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// Component is the runtime contract every RAGFlow component implements.
-// Mirrors the Python ComponentBase.invoke / invoke_async surface
-// (agent/component/base.py:365, 408, 422) plus a Stream variant for SSE
-// output (the Message component).
+// Component is the runtime contract every RAGFlow component implements,
+// covering synchronous Invoke and a Stream variant for SSE output
+// (the Message component).
 //
 // Inputs() and Outputs() return parameter metadata for tooling / docs /
 // graph introspection — name → human description. Not used at runtime.
@@ -77,8 +74,6 @@ type Component interface {
 // ParamBase is the optional parameter validation/serialization surface.
 // Components that need validation can embed *BaseParam (below) or implement
 // this directly. Components that don't need it (e.g. ExitLoop) can omit.
-//
-// Mirrors agent/component/param_base.py:ComponentParamBase (Python).
 type ParamBase interface {
 	// Update copies conf into the receiver, validating types. Used by
 	// editors / APIs that hand-craft a params map.
@@ -102,10 +97,8 @@ type ParamError = runtime.ParamError
 
 // BeOutput wraps a single output value into the canonical
 // {"content": v} frame downstream components (Message, VariableAggregator)
-// consume. Mirrors agent/component/base.py:ComponentBase.be_output
-// (restored by PR #16363 after the agent refactor dropped it). Most
-// components can just return `map[string]any{"content": v}` inline,
-// but this helper keeps the wrapper construction in one place so
+// consume. Most components can just return `map[string]any{"content": v}`
+// inline, but this helper keeps the wrapper construction in one place so
 // error/empty paths can produce a uniform output shape without
 // duplicating the literal everywhere.
 func BeOutput(v any) map[string]any {

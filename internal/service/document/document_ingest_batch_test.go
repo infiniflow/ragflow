@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -171,7 +172,7 @@ func TestIngestPreservesMissingDocumentError(t *testing.T) {
 // cost on the ingest hot path. Dataset rows are fetched in one batch, but the
 // write check is intentionally per document through the shared seam.
 func BenchmarkIngestDocumentAuthorization(b *testing.B) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		b.Fatal(err)
 	}

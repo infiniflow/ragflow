@@ -22,13 +22,16 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
+	"context"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func setupFileTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -311,5 +314,75 @@ func TestFileDAO_GetByIDAndTenant(t *testing.T) {
 	// the lookup the tag-source loader must not use with a user-supplied ID.
 	if _, err := d.GetByID(ctx, db, "f-t2"); err != nil {
 		t.Fatalf("unscoped GetByID should still see the row: %v", err)
+	}
+}
+
+// A mirrored file row shared with a second dataset must keep its originating
+// owner when the secondary dataset's repair path runs.
+func TestMirroredFileRowOwnerIsPreserved(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.File{}, &entity.File2Document{}); err != nil {
+		t.Fatal(err)
+	}
+	locator := "2024/report.md"
+	file := &entity.File{
+		ID:            "file-mirror",
+		ParentID:      "dataset-folder-a",
+		UserID:        "owner-A",
+		TenantID:      "tenant-1",
+		CreatedBy:     "owner-A",
+		Name:          "report.md",
+		Type:          "md",
+		SourceType:    "filesystem/conn-1",
+		SourceLocator: &locator,
+	}
+	if err := db.Create(file).Error; err != nil {
+		t.Fatal(err)
+	}
+	docID := "doc-b"
+	if err := db.Create(&entity.File2Document{ID: "f2d-b", FileID: &file.ID, DocumentID: &docID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	doc := &entity.Document{ID: docID, KbID: "kb-b", Type: "md", SourceType: "filesystem/conn-1", SourceLocator: &locator}
+	fileDAO := NewFileDAO()
+	if err := fileDAO.addFileFromKB(context.Background(), db, doc, "dataset-folder-b", "tenant-1", "owner-B", NewFile2DocumentDAO()); err != nil {
+		t.Fatalf("repair secondary link: %v", err)
+	}
+	reloaded, err := fileDAO.GetByID(context.Background(), db, file.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.UserID != "owner-A" || reloaded.ParentID != "dataset-folder-a" {
+		t.Fatalf("mirror row changed by secondary link: owner=%q parent=%q", reloaded.UserID, reloaded.ParentID)
+	}
+}
+
+// Removing a local source must find documents linked into other datasets too:
+// they carry the same source_type and would otherwise point at a deleted
+// connector.
+func TestListDocumentsBySourceTypeCoversEveryDataset(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	if err := db.AutoMigrate(&entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []entity.Document{
+		{ID: "doc-a", KbID: "kb-a", UserID: "u", ParserID: "naive", ParserConfig: entity.JSONMap{}, SourceType: "filesystem/conn-1", Type: "md", CreatedBy: "u", Suffix: "md"},
+		{ID: "doc-b", KbID: "kb-b", UserID: "u", ParserID: "naive", ParserConfig: entity.JSONMap{}, SourceType: "filesystem/conn-1", Type: "md", CreatedBy: "u", Suffix: "md"},
+		{ID: "doc-other", KbID: "kb-a", UserID: "u", ParserID: "naive", ParserConfig: entity.JSONMap{}, SourceType: "filesystem/conn-2", Type: "md", CreatedBy: "u", Suffix: "md"},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatalf("create doc %s: %v", row.ID, err)
+		}
+	}
+	docs, err := NewConnectorDAO().ListDocumentsBySourceType(context.Background(), db, "filesystem/conn-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, doc := range docs {
+		ids[doc.ID] = true
+	}
+	if len(ids) != 2 || !ids["doc-a"] || !ids["doc-b"] {
+		t.Fatalf("documents for source = %v, want doc-a and doc-b", ids)
 	}
 }

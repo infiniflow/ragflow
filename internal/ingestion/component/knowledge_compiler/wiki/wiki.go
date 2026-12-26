@@ -16,15 +16,12 @@
 
 // Package wiki implements the "wiki" variant of KnowledgeCompiler: a
 // document artifact pipeline MAP -> REDUCE -> PLAN -> REFINE that produces a
-// wiki-style page (and supporting section products). MAP results may be reused
-// from the immutable per-chunk version store; later stages remain in memory.
-// The stage semantics are aligned with the design, but the Go
-// port keeps all intermediate artifacts in memory instead of persisting them to
-// ES between stages.
+// wiki-style page (and supporting section products). MAP extraction history is
+// stored as durable per-chunk state; LLM responses are cached by the shared
+// prompt-keyed llmcache wrapper and derived artifacts are rebuilt deterministically.
 package wiki
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,36 +41,6 @@ import (
 
 	"go.uber.org/zap"
 )
-
-// batchSubmitter fans out the MAP-stage extraction jobs on the process-wide
-// knowledge-compilation pool. It is injected by the knowledge_compiler wiring
-// so every variant shares one vCPU-sized concurrency bound; when nil the
-// batches run sequentially (the historic default).
-var batchSubmitter func(ctx context.Context, jobs []func() error) error
-
-// SetBatchSubmitter installs the shared-pool fan-out used by Run's MAP stage.
-// Pass nil to revert to serial execution.
-func SetBatchSubmitter(submit func(ctx context.Context, jobs []func() error) error) {
-	batchSubmitter = submit
-}
-
-// runBatches mirrors the other compiler variants: concurrent under the wired
-// global compiler pool, or serial when no submitter is set. The first error is
-// returned after all jobs settle; the global pool is never StopWait'd.
-func runBatches(ctx context.Context, jobs []func() error) error {
-	if len(jobs) == 0 {
-		return nil
-	}
-	if batchSubmitter != nil {
-		return batchSubmitter(ctx, jobs)
-	}
-	for _, j := range jobs {
-		if err := j(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // wikiMapTokenBudget is the input-token budget per MAP extraction batch. It is
 // intentionally well below the chat model's context window so the LLM has
@@ -104,6 +71,7 @@ type wikiPipeline struct {
 	// hard cap; testable and reported for observability.
 	planCapacityExcluded int
 	neighborCache        map[string]*common.WikiPageCandidate
+	neighborMu           sync.Mutex
 	incremental          bool
 	activeStateKey       string
 	previousActiveState  wikiMapActiveSnapshot
@@ -607,14 +575,6 @@ func entitiesDebug(es []wikiEntity) []string {
 	return out
 }
 
-func entityNamesDebug(es []wikiEntity) []string {
-	out := make([]string, 0, len(es))
-	for _, e := range es {
-		out = append(out, e.Name)
-	}
-	return out
-}
-
 func conceptsDebug(cs []wikiConcept) []string {
 	out := make([]string, 0, len(cs))
 	for _, c := range cs {
@@ -663,7 +623,7 @@ func (p *wikiPipeline) runMap() error {
 	// extraction payload; oversize batches caused truncated, unparseable JSON
 	// (unexpected end of JSON input) on the real pipeline.
 	batches := common.PackBatches(p.inputs.Chunks, wikiMapTokenBudget, p.deps.Tokenizer)
-	extracts, err := runMapBatches(p.ctx, batches, p.deps.Progress.Sub(0, 6), p.mapBatch)
+	extracts, err := runMapBatches(p.ctx, p.deps.BatchSubmitter, batches, p.deps.Progress.Sub(0, 6), p.mapBatch)
 	if err != nil {
 		return err
 	}
@@ -674,8 +634,13 @@ func (p *wikiPipeline) runMap() error {
 	return nil
 }
 
+// runBatches submits compiler jobs through the Deps batch submitter.
+func (p *wikiPipeline) runBatches(jobs []func() error) error {
+	return common.RunBatches(p.ctx, p.deps.BatchSubmitter, jobs)
+}
+
 func (p *wikiPipeline) wikiMode() string {
-	if p.param.PlanEnabled() {
+	if p.param.Plan {
 		return "topic"
 	}
 	return "entity"
@@ -683,6 +648,7 @@ func (p *wikiPipeline) wikiMode() string {
 
 func runMapBatches(
 	ctx context.Context,
+	submit common.BatchSubmitter,
 	batches [][]common.Chunk,
 	window progress.Window,
 	mapBatch func([]common.Chunk) (wikiExtract, error),
@@ -709,7 +675,7 @@ func runMapBatches(
 			return nil
 		})
 	}
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, submit, jobs); err != nil {
 		return nil, err
 	}
 	return extracts, nil
@@ -735,10 +701,10 @@ func (p *wikiPipeline) runPlan() (wikiPlan, error) {
 	if p.wikiMode() == "entity" {
 		return p.runEntityPlan()
 	}
-	if p.wikiMode() == "topic" && p.deps.Embed != nil {
-		return p.runTopicPlan()
+	if p.deps.Embed == nil {
+		return wikiPlan{}, fmt.Errorf("wiki: topic mode requires an embedding model")
 	}
-	return p.runLegacyPlan()
+	return p.runTopicPlan()
 }
 
 // runEntityPlan builds one page for every reduced entity or concept. Entity
@@ -834,86 +800,83 @@ func selectWikiIdentityTopic(name, pageType string, sourceChunkIDs []string, top
 	return bestPath
 }
 
-func (p *wikiPipeline) runLegacyPlan() (wikiPlan, error) {
-	batches := packWikiPlanBatches(p.reduced, wikiPlanTokenBudget)
-	if len(batches) == 0 {
-		batches = []wikiExtract{p.reduced}
-	}
-	totalItems := 0
-	for _, b := range batches {
-		totalItems += wikiExtractItemCount(b)
-	}
-	p.planBudget = deriveWikiPlanBudget(p.deps.ModelMaxOutput, totalItems)
-	// Quota allocation must use the achievable cap (min(Target, Max)): when the
-	// model's output capacity is smaller than the item-count-derived target, the
-	// planner must be asked for at most Max pages so the sum of per-batch
-	// max_pages never exceeds the capacity that can actually be emitted. Using
-	// Target here would re-introduce the truncated-JSON risk the budget exists
-	// to eliminate.
-	quotas := allocatePlanQuotas(batches, p.planBudget.Cap())
-
-	// approvedReduced is the set of items that actually got a non-zero quota.
-	// It is what the fallback/normalization may reference so zero-quota items
-	// can never leak back into the plan via buildWikiFallbackPages.
-	approved := wikiExtract{}
-	plans := make([]wikiPlan, len(batches))
-	var planDone func()
-	jobs := make([]func() error, 0, len(batches))
-	for i, batch := range batches {
-		i, batch := i, batch
-		quota := quotas[i]
-		if quota <= 0 {
-			// Zero-quota batch: no planner call and no fallback page. It is
-			// intentionally left as the zero wikiPlan{} so the merge sees no
-			// pages from it.
-			continue
-		}
-		approved.Entities = append(approved.Entities, batch.Entities...)
-		approved.Concepts = append(approved.Concepts, batch.Concepts...)
-		approved.Claims = append(approved.Claims, batch.Claims...)
-		approved.Relations = append(approved.Relations, batch.Relations...)
-		approved.Topics = append(approved.Topics, batch.Topics...)
-		jobs = append(jobs, func() error {
-			if err := p.ctx.Err(); err != nil {
-				return err
-			}
-			plan, err := p.runPlanBatch(batch, i+1, len(batches), quota)
-			if err != nil {
-				return err
-			}
-			// Distinct slice index keeps results stable without locks.
-			plans[i] = plan
-			planDone()
-			return nil
-		})
-	}
-	planDone = p.deps.Progress.Sub(2, 6).WithPhase("job:plan").Counter(p.ctx, len(jobs))
-	if err := runBatches(p.ctx, jobs); err != nil {
-		return wikiPlan{}, err
-	}
-
-	merged := p.mergePlanCandidates(plans, approved)
-	var excluded int
-	merged.Pages, excluded = truncatePlanPagesByCap(merged.Pages, p.planBudget.Max, approved)
-	p.planCapacityExcluded += excluded
-	merged.Pages = normalizeWikiPlanPageLinks(merged.Pages)
-	reconciled, err := p.reconcilePlan(merged)
-	if err != nil {
-		return wikiPlan{}, err
-	}
-	// reconcilePlan rewrites page.Slug to the matched existing page's slug, which
-	// can re-introduce self-referential or plan-absent related links; normalize
-	// once more so stale links don't reach the stored pages.
-	reconciled.Pages = normalizeWikiPlanPageLinks(reconciled.Pages)
-	return reconciled, nil
-}
-
 // runRefine fans the REFINE stage out to page-level jobs on the shared compiler
 // pool, mirroring the P1 error model: all jobs are submitted, awaited, and the
 // first error is returned; each job checks ctx before starting. Results are
 // written to pre-allocated per-index slots so the output is in normalized-plan
 // order regardless of completion order (no concurrent append to a shared slice).
 // When no submitter is wired, jobs run serially (historic default).
+func (p *wikiPipeline) wikiRefineSystemPrompt() string {
+	var example, instruction string
+	if cfg := p.param.TemplateConfig; cfg != nil {
+		if v, ok := cfg["example"]; ok {
+			example = common.Localize(v, p.param.Language)
+		}
+		if v, ok := cfg["instruction"]; ok {
+			instruction = common.Localize(v, p.param.Language)
+		}
+	}
+	return buildWikiRefineWriterSystem(example, instruction)
+}
+
+// wikiRefineAvailableSlugLines selects the cross-link candidates shown in one
+// page's writer prompt. Related pages come first, then same-topic pages, then
+// the rest of the plan, capped so the prompt stays O(1) in the plan size.
+func wikiRefineAvailableSlugLines(planItem wikiPlanPage, allPages []wikiPlanPage) []string {
+	const maxAvailable = 64
+	valid := make(map[string]struct{}, len(allPages))
+	pageBySlug := make(map[string]wikiPlanPage, len(allPages))
+	order := make([]string, 0, len(allPages))
+	for _, page := range allPages {
+		slug := strings.TrimSpace(page.Slug)
+		if slug == "" || slug == planItem.Slug {
+			continue
+		}
+		if _, exists := valid[slug]; !exists {
+			valid[slug] = struct{}{}
+			pageBySlug[slug] = page
+			order = append(order, slug)
+		}
+	}
+	if len(order) == 0 {
+		return []string{"(none — this is the only page)"}
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, min(len(order), maxAvailable))
+	add := func(slug string) {
+		if len(out) >= maxAvailable {
+			return
+		}
+		slug = strings.TrimSpace(slug)
+		if _, ok := valid[slug]; !ok {
+			return
+		}
+		if _, dup := seen[slug]; dup {
+			return
+		}
+		seen[slug] = struct{}{}
+		out = append(out, "- [["+slug+"]]")
+	}
+	for _, slug := range planItem.RelatedKB {
+		add(slug)
+	}
+	pageTopic := wikiTopicKey(planItem.Topic)
+	if pageTopic != "" {
+		for _, slug := range order {
+			if wikiTopicKey(pageBySlug[slug].Topic) == pageTopic {
+				add(slug)
+			}
+		}
+	}
+	for _, slug := range order {
+		add(slug)
+	}
+	if len(out) == 0 {
+		return []string{"(none — this is the only page)"}
+	}
+	return out
+}
+
 func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 	allPages := normalizeWikiPlanPages(p.plan.Pages, p.reduced)
 	if len(allPages) == 0 {
@@ -930,12 +893,10 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 	}
 	pageTitles := map[string]string{}
 	slugToPageType := map[string]string{}
-	allPlanSlugs := make([]string, 0, len(allPages))
 	for _, page := range allPages {
 		if page.Slug == "" {
 			continue
 		}
-		allPlanSlugs = append(allPlanSlugs, page.Slug)
 		pageTitles[page.Slug] = page.Title
 		// Every planned page carries its type (entity/concept/...); the link
 		// renderer needs it so artifact/<kb>/<page_type>/<slug> links are
@@ -957,7 +918,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			if err := p.ctx.Err(); err != nil {
 				return err
 			}
-			res, err := p.runRefinePage(planItem, allPlanSlugs, pageTitles, slugToPageType, entityLookup, conceptLookup)
+			res, err := p.runRefinePage(planItem, allPages, pageTitles, slugToPageType, entityLookup, conceptLookup)
 			if err != nil {
 				return err
 			}
@@ -972,7 +933,7 @@ func (p *wikiPipeline) runRefine() ([]wikiPageResult, error) {
 			return nil
 		})
 	}
-	if err := runBatches(p.ctx, jobs); err != nil {
+	if err := p.runBatches(jobs); err != nil {
 		return nil, err
 	}
 	return results, nil
@@ -986,7 +947,7 @@ func shouldReportRefineProgress(completed, total int) bool {
 // when the complete prompt would exceed the model's input budget.
 func (p *wikiPipeline) runRefinePage(
 	planItem wikiPlanPage,
-	allPlanSlugs []string,
+	allPages []wikiPlanPage,
 	pageTitles map[string]string,
 	slugToPageType map[string]string,
 	entityLookup map[string]wikiExtractItem,
@@ -1000,21 +961,14 @@ func (p *wikiPipeline) runRefinePage(
 		contextChunkIDs = p.reduced.sourceChunkIDs()
 		sourceContext = buildSourceContext(p.inputs.Chunks, contextChunkIDs)
 	}
-	available := make([]string, 0, len(allPlanSlugs))
-	for _, slug := range allPlanSlugs {
-		if slug != planItem.Slug {
-			available = append(available, "- [["+slug+"]]")
-		}
-	}
-	if len(available) == 0 {
-		available = []string{"(none — this is the only page)"}
-	}
+	available := wikiRefineAvailableSlugLines(planItem, allPages)
+	systemPrompt := p.wikiRefineSystemPrompt()
 	fields := map[string]string{
 		"action":           common.FirstNonEmpty(planItem.Action, "CREATE"),
 		"slug":             planItem.Slug,
 		"title":            common.FirstNonEmpty(planItem.Title, planItem.Slug),
 		"page_type":        common.FirstNonEmpty(planItem.PageType, "concept"),
-		"all_plan_slugs":   strings.Join(available, "\n"),
+		"available_pages":  strings.Join(available, "\n"),
 		"related_kb_pages": formatWikiRelatedKB(planItem.RelatedKB, pageTitles),
 		"evidence_count":   fmt.Sprintf("%d", len(evidence)),
 		"evidence_blocks":  formatWikiEvidenceBlocks(evidence),
@@ -1026,7 +980,7 @@ func (p *wikiPipeline) runRefinePage(
 			fields["previous_draft_section"] = "## Previous draft from earlier source batches (use only to continue this rewrite)\n\n" + draft + "\n"
 		}
 		return common.ChatRequest{
-			LLMID: p.llmID, SystemPrompt: buildWikiRefineWriterSystem(""),
+			LLMID: p.llmID, SystemPrompt: systemPrompt,
 			UserPrompt: renderWikiRefineTemplate(wikiRefineWriterUserTemplate, fields),
 		}
 	}
@@ -1060,17 +1014,37 @@ func (p *wikiPipeline) runRefinePage(
 			batch = wikiRefineSourcePrefix(pending, inputBudget-overhead, wikiRefineTokenizer{p.deps.Tokenizer})
 		}
 		var req common.ChatRequest
+		shrunkOnce := false
 		for {
 			req = request(joinWikiRefineSources(batch), contentRaw)
-			if err := p.checkWikiRefineBudget(req); err != nil {
-				if len(batch) == 1 {
-					return wikiPageResult{}, err
-				}
+			err := p.checkWikiRefineBudget(req)
+			if err == nil {
+				break
+			}
+			if len(batch) > 1 {
 				// Token counts need not be additive at source boundaries.
 				batch = batch[:len(batch)-1]
 				continue
 			}
-			break
+			if shrunkOnce {
+				return wikiPageResult{}, err
+			}
+			// A single source block can itself exceed the input budget. Truncate
+			// it to the available allowance instead of failing the whole run and
+			// triggering an infinite batch retry.
+			inputBudget, _ := p.wikiRefineTokenBudget()
+			base := request("", contentRaw)
+			overhead := p.wikiRefineTokenCount(base.SystemPrompt + "\n" + base.UserPrompt)
+			allowed := inputBudget - overhead - wikiRefineSafetyTokens
+			if allowed <= 0 {
+				return wikiPageResult{}, err
+			}
+			shrunk := truncateTextToTokenBudget(joinWikiRefineSources(batch), allowed, p.deps.Tokenizer)
+			if strings.TrimSpace(shrunk) == "" {
+				return wikiPageResult{}, err
+			}
+			batch = []common.Chunk{{Text: shrunk}}
+			shrunkOnce = true
 		}
 		resp, err := p.deps.Chat.Chat(p.ctx, req)
 		if err != nil {
@@ -1099,7 +1073,7 @@ func (p *wikiPipeline) runRefinePage(
 	contentRendered, outlinks = appendWikiSeeAlso(contentRendered, outlinks, planItem.RelatedKB, p.datasetID, pageTitles, slugToPageType)
 	sourceDocIDs := collectWikiSourceDocIDs(p.inputs.Chunks, sourceChunkIDs, p.docID)
 	topic := common.FirstNonEmpty(planItem.Topic, planItem.Title, planItem.Slug)
-	return wikiPageResult{
+	result := wikiPageResult{
 		Slug:           planItem.Slug,
 		Title:          common.FirstNonEmpty(planItem.Title, planItem.Slug),
 		PageType:       common.FirstNonEmpty(planItem.PageType, "concept"),
@@ -1113,7 +1087,8 @@ func (p *wikiPipeline) runRefinePage(
 		SourceChunkIDs: sourceChunkIDs,
 		SourceDocIDs:   sourceDocIDs,
 		PlanGroup:      planItem.PlanGroup,
-	}, nil
+	}
+	return result, nil
 }
 
 // maxPagesForBatch is the per-batch planner ceiling. It is the allocated quota
@@ -1286,36 +1261,49 @@ func (p *wikiPipeline) reconcilePlan(plan wikiPlan) (wikiPlan, error) {
 	if err != nil {
 		return wikiPlan{}, err
 	}
+	jobs := make([]func() error, 0, len(pageIdx))
 	for i, idx := range pageIdx {
 		if idx >= len(plan.Pages) || i >= len(vectors) {
 			continue
 		}
+		i, idx := i, idx
 		page := plan.Pages[idx]
-		existing, err := p.reconcilePlanPage(page, vectors[i])
-		if err != nil {
-			return wikiPlan{}, err
-		}
-		if existing == nil {
-			continue
-		}
-		page.Action = "UPDATE"
-		page.Slug = common.FirstNonEmpty(existing.Slug, page.Slug)
-		page.Title = common.FirstNonEmpty(existing.Title, page.Title)
-		page.PageType = common.FirstNonEmpty(existing.PageType, page.PageType)
-		if existing.RoutedTopic != "" {
-			page.Topic = common.NormalizeWikiTopicPath(existing.RoutedTopic)
-		} else {
-			page.Topic = common.NormalizeWikiTopicPath(common.FirstNonEmpty(existing.Topic, page.Topic))
-		}
-		page.RelatedKB = mergeStrings(page.RelatedKB, existing.RelatedKBPages)
-		if len(existing.RoutedEntityNames) > 0 {
-			// An explicit route membership set is authoritative: this is a
-			// migration, so do not union members that the LLM removed.
-			page.EntityNames = appcommon.DeduplicateTrimmed(existing.RoutedEntityNames)
-		} else {
-			page.EntityNames = mergeStrings(page.EntityNames, existing.EntityNames)
-		}
-		plan.Pages[idx] = page
+		vec := vectors[i]
+		jobs = append(jobs, func() error {
+			if err := p.ctx.Err(); err != nil {
+				return err
+			}
+			existing, err := p.reconcilePlanPage(page, vec)
+			if err != nil {
+				return err
+			}
+			if existing == nil {
+				return nil
+			}
+			updated := page
+			updated.Action = "UPDATE"
+			updated.Slug = common.FirstNonEmpty(existing.Slug, updated.Slug)
+			updated.Title = common.FirstNonEmpty(existing.Title, updated.Title)
+			updated.PageType = common.FirstNonEmpty(existing.PageType, updated.PageType)
+			if existing.RoutedTopic != "" {
+				updated.Topic = common.NormalizeWikiTopicPath(existing.RoutedTopic)
+			} else {
+				updated.Topic = common.NormalizeWikiTopicPath(common.FirstNonEmpty(existing.Topic, updated.Topic))
+			}
+			updated.RelatedKB = mergeStrings(updated.RelatedKB, existing.RelatedKBPages)
+			if len(existing.RoutedEntityNames) > 0 {
+				// An explicit route membership set is authoritative: this is a
+				// migration, so do not union members that the LLM removed.
+				updated.EntityNames = appcommon.DeduplicateTrimmed(existing.RoutedEntityNames)
+			} else {
+				updated.EntityNames = mergeStrings(updated.EntityNames, existing.EntityNames)
+			}
+			plan.Pages[idx] = updated
+			return nil
+		})
+	}
+	if err := p.runBatches(jobs); err != nil {
+		return wikiPlan{}, err
 	}
 	plan.Pages = normalizeWikiPlanPages(plan.Pages, p.reduced)
 	return plan, nil
@@ -1393,24 +1381,43 @@ func (p *wikiPipeline) expandTopicNeighborCandidates(page wikiPlanPage, candidat
 			if _, exists := seen[slug]; exists {
 				continue
 			}
-			var neighbor *common.WikiPageCandidate
-			if cached, ok := p.neighborCache[slug]; ok {
-				neighbor = cached
+			var neighbor common.WikiPageCandidate
+			found := false
+			p.neighborMu.Lock()
+			cached, ok := p.neighborCache[slug]
+			p.neighborMu.Unlock()
+			if ok {
+				if cached != nil {
+					neighbor = *cached
+					found = true
+				}
 			} else {
 				loaded, err := p.deps.WikiPages.GetPageBySlug(p.ctx, p.tenantID, p.datasetID, slug)
 				if err != nil {
+					p.neighborMu.Lock()
 					p.neighborCache[slug] = nil
+					p.neighborMu.Unlock()
 					continue
 				}
-				neighbor = loaded
-				p.neighborCache[slug] = loaded
+				if loaded != nil {
+					neighbor = *loaded
+					snapshot := neighbor
+					p.neighborMu.Lock()
+					p.neighborCache[slug] = &snapshot
+					p.neighborMu.Unlock()
+					found = true
+				} else {
+					p.neighborMu.Lock()
+					p.neighborCache[slug] = nil
+					p.neighborMu.Unlock()
+				}
 			}
-			if neighbor == nil {
+			if !found {
 				continue
 			}
 			seen[neighbor.Slug] = struct{}{}
 			neighbor.Score = candidate.Score * 0.95
-			out = append(out, *neighbor)
+			out = append(out, neighbor)
 		}
 	}
 	if store, ok := p.deps.WikiPages.(common.WikiPageCooccurrenceStore); ok {
@@ -1435,6 +1442,12 @@ func (p *wikiPipeline) expandTopicNeighborCandidates(page wikiPlanPage, candidat
 }
 
 func (p *wikiPipeline) sourceChunksForPlanPage(page wikiPlanPage) []string {
+	return pageSourceChunks(page, p.reduced)
+}
+
+// pageSourceChunks returns the deduplicated source chunk ids that mention any
+// entity/concept/claim subject/relation endpoint named by the page.
+func pageSourceChunks(page wikiPlanPage, reduced wikiExtract) []string {
 	names := normalizedStringSet(page.EntityNames)
 	for _, name := range []string{page.Title, page.Topic, common.WikiTopicLeaf(page.Topic)} {
 		if key := normKey(name); key != "" {
@@ -1442,22 +1455,22 @@ func (p *wikiPipeline) sourceChunksForPlanPage(page wikiPlanPage) []string {
 		}
 	}
 	chunks := make([]string, 0)
-	for _, entity := range p.reduced.Entities {
+	for _, entity := range reduced.Entities {
 		if _, ok := names[normKey(entity.Name)]; ok {
 			chunks = append(chunks, entity.SourceChunkIDs...)
 		}
 	}
-	for _, concept := range p.reduced.Concepts {
+	for _, concept := range reduced.Concepts {
 		if _, ok := names[normKey(concept.Term)]; ok {
 			chunks = append(chunks, concept.SourceChunkIDs...)
 		}
 	}
-	for _, claim := range p.reduced.Claims {
+	for _, claim := range reduced.Claims {
 		if _, ok := names[normKey(claim.Subject)]; ok {
 			chunks = append(chunks, claim.SourceChunkIDs...)
 		}
 	}
-	for _, relation := range p.reduced.Relations {
+	for _, relation := range reduced.Relations {
 		if _, fromOK := names[normKey(relation.From)]; fromOK {
 			chunks = append(chunks, relation.SourceChunkIDs...)
 			continue
@@ -1530,29 +1543,45 @@ func (p *wikiPipeline) resolveMaybePlanPage(page wikiPlanPage, candidates []comm
 	if err != nil {
 		return nil, err
 	}
-	action := strings.ToUpper(strings.TrimSpace(firstString(raw["action"])))
-	if action != "UPDATE" {
-		return nil, nil
+	return applyWikiPlanReconcileDecision(candidates, wikiPlanReconcileDecisionFromRaw(raw)), nil
+}
+
+type wikiPlanReconcileDecision struct {
+	Action      string
+	Slug        string
+	Topic       string
+	EntityNames []string
+}
+
+func wikiPlanReconcileDecisionFromRaw(raw map[string]any) wikiPlanReconcileDecision {
+	return wikiPlanReconcileDecision{
+		Action:      strings.ToUpper(strings.TrimSpace(firstString(raw["action"]))),
+		Slug:        strings.TrimSpace(firstString(raw["slug"])),
+		Topic:       firstString(raw["topic"]),
+		EntityNames: parseWikiStrings(raw["entity_names"]),
 	}
-	slug := strings.TrimSpace(firstString(raw["slug"]))
-	if slug == "" {
-		return nil, nil
+}
+
+func applyWikiPlanReconcileDecision(candidates []common.WikiPageCandidate, decision wikiPlanReconcileDecision) *common.WikiPageCandidate {
+	if decision.Action != "UPDATE" || decision.Slug == "" {
+		return nil
 	}
 	for i := range candidates {
-		if candidates[i].Slug == slug {
-			if topic := common.NormalizeWikiTopicPath(candidates[i].Topic); topic != "" {
-				// UPDATE preserves the existing page's materialized topic path.
-				candidates[i].RoutedTopic = topic
-			} else if topic := common.NormalizeWikiTopicPath(firstString(raw["topic"])); topic != "" {
-				candidates[i].RoutedTopic = topic
-			}
-			if names := parseWikiStrings(raw["entity_names"]); len(names) > 0 {
-				candidates[i].RoutedEntityNames = names
-			}
-			return &candidates[i], nil
+		if candidates[i].Slug != decision.Slug {
+			continue
 		}
+		if topic := common.NormalizeWikiTopicPath(candidates[i].Topic); topic != "" {
+			// UPDATE preserves the existing page's materialized topic path.
+			candidates[i].RoutedTopic = topic
+		} else if topic := common.NormalizeWikiTopicPath(decision.Topic); topic != "" {
+			candidates[i].RoutedTopic = topic
+		}
+		if len(decision.EntityNames) > 0 {
+			candidates[i].RoutedEntityNames = decision.EntityNames
+		}
+		return &candidates[i]
 	}
-	return nil, nil
+	return nil
 }
 
 func buildWikiPageQueryText(page wikiPlanPage) string {
@@ -1779,12 +1808,17 @@ func normalizeWikiPlanPages(pages []wikiPlanPage, reduced wikiExtract) []wikiPla
 	byTitle := map[string]int{}
 	out := make([]wikiPlanPage, 0, len(pages))
 	for _, page := range pages {
+		rawSlug := strings.TrimSpace(page.Slug)
 		page = normalizeWikiPlanPage(page)
 		page.Topic = selectWikiTopicPath(page.Topic, page.Title, page.PageType, wikiTopicPaths(reduced.Topics))
+		if rawSlug == "" && normKey(page.PageType) == "topic" {
+			page.Slug = topicPageSlug(page.Topic, page.Title)
+		}
 		if page.Slug == "" {
 			continue
 		}
 		if idx, ok := existing[page.Slug]; ok {
+			out[idx].EntityNames = appcommon.DeduplicateTrimmed(append(out[idx].EntityNames, page.EntityNames...))
 			out[idx].RelatedKB = appcommon.DeduplicateTrimmed(append(out[idx].RelatedKB, page.RelatedKB...))
 			continue
 		}
@@ -1793,6 +1827,7 @@ func normalizeWikiPlanPages(pages []wikiPlanPage, reduced wikiExtract) []wikiPla
 			key = page.PageType + "\x00" + page.Slug
 		}
 		if idx, ok := byTitle[key]; ok {
+			out[idx].EntityNames = appcommon.DeduplicateTrimmed(append(out[idx].EntityNames, page.EntityNames...))
 			out[idx].RelatedKB = appcommon.DeduplicateTrimmed(append(out[idx].RelatedKB, page.RelatedKB...))
 			continue
 		}
@@ -1924,6 +1959,24 @@ func selectWikiTopicPath(topic, title, pageType string, candidates []string) str
 	return common.GeneralWikiTopic
 }
 
+// topicPageSlug returns a stable page identity for a topic page. A concrete
+// materialized topic path is the identity so the same topic path from different
+// documents or runs maps to the same slug; General falls back to the title.
+func topicPageSlug(topic, title string) string {
+	topic = common.NormalizeWikiTopicPath(topic)
+	if topic != "" && normKey(topic) != normKey(common.GeneralWikiTopic) {
+		return "topic/" + slugify(strings.NewReplacer("/", " ").Replace(topic))
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = topic
+	}
+	if title == "" {
+		title = "page"
+	}
+	return "topic/" + slugify(title)
+}
+
 func normalizeWikiPlanPage(page wikiPlanPage) wikiPlanPage {
 	page.Action = strings.ToUpper(strings.TrimSpace(page.Action))
 	if page.Action == "" {
@@ -2029,7 +2082,7 @@ func buildWikiFallbackPages(reduced wikiExtract) []wikiPlanPage {
 			lead := common.FirstNonEmpty(t.Description, title)
 			appendPage(wikiPlanPage{
 				Action:   "CREATE",
-				Slug:     "topic/" + slugify(title),
+				Slug:     topicPageSlug(t.Path, title),
 				Title:    title,
 				PageType: "topic",
 				Topic:    t.Path,
@@ -2073,64 +2126,6 @@ func firstPlanTitle(pages []wikiPlanPage, reduced wikiExtract, docID string) str
 		return docID
 	}
 	return "wiki"
-}
-
-func (p wikiPlan) firstPageCandidate() wikiPlanPage {
-	if len(p.Pages) > 0 {
-		return p.Pages[0]
-	}
-	return wikiPlanPage{
-		Action:      "CREATE",
-		Slug:        p.Slug,
-		Title:       p.Title,
-		PageType:    p.PageType,
-		Topic:       p.Topic,
-		EntityNames: appcommon.DeduplicateTrimmed(p.Entities),
-		RelatedKB:   appcommon.DeduplicateTrimmed(p.Related),
-		Priority:    1,
-		Lead:        p.Lead,
-		Sections:    p.Sections,
-	}
-}
-
-func packWikiPlanBatches(reduced wikiExtract, budget int) []wikiExtract {
-	if budget <= 0 {
-		budget = wikiPlanTokenBudget
-	}
-	var batches []wikiExtract
-	cur := wikiExtract{}
-	curTokens := 0
-	flush := func() {
-		if len(cur.Entities)+len(cur.Concepts)+len(cur.Claims)+len(cur.Relations)+len(cur.Topics) > 0 {
-			batches = append(batches, cur)
-			cur = wikiExtract{}
-			curTokens = 0
-		}
-	}
-	add := func(itemTokens int, addFn func()) {
-		if curTokens > 0 && curTokens+itemTokens > budget {
-			flush()
-		}
-		addFn()
-		curTokens += itemTokens
-	}
-	for _, e := range reduced.Entities {
-		add(common.EstimateTokens(utility.MustJSON(e)), func() { cur.Entities = append(cur.Entities, e) })
-	}
-	for _, c := range reduced.Concepts {
-		add(common.EstimateTokens(utility.MustJSON(c)), func() { cur.Concepts = append(cur.Concepts, c) })
-	}
-	for _, c := range reduced.Claims {
-		add(common.EstimateTokens(utility.MustJSON(c)), func() { cur.Claims = append(cur.Claims, c) })
-	}
-	for _, r := range reduced.Relations {
-		add(common.EstimateTokens(utility.MustJSON(r)), func() { cur.Relations = append(cur.Relations, r) })
-	}
-	for _, t := range reduced.Topics {
-		add(common.EstimateTokens(utility.MustJSON(t)), func() { cur.Topics = append(cur.Topics, t) })
-	}
-	flush()
-	return batches
 }
 
 func parseWikiPlanPages(raw any) []wikiPlanPage {
@@ -2428,29 +2423,6 @@ func buildSourceContext(chunks []common.Chunk, sourceChunkIDs []string) string {
 	return b.String()
 }
 
-func buildEvidenceChecklist(reduced wikiExtract) string {
-	var lines []string
-	for _, e := range reduced.Entities {
-		lines = append(lines, fmt.Sprintf("- entity: %s (%s)", e.Name, e.Type))
-	}
-	for _, c := range reduced.Concepts {
-		lines = append(lines, fmt.Sprintf("- concept: %s", c.Term))
-	}
-	for _, c := range reduced.Claims {
-		lines = append(lines, fmt.Sprintf("- claim: %s", c.Statement))
-	}
-	for _, r := range reduced.Relations {
-		lines = append(lines, fmt.Sprintf("- relation: %s -> %s (%s)", r.From, r.To, r.Type))
-	}
-	for _, t := range reduced.Topics {
-		lines = append(lines, fmt.Sprintf("- topic: %s", t.Path))
-	}
-	if len(lines) == 0 {
-		return "- (none)"
-	}
-	return strings.Join(lines, "\n")
-}
-
 type wikiEvidenceItem struct {
 	Statement  string
 	Subject    string
@@ -2472,10 +2444,26 @@ func assembleWikiPageEvidence(planItem wikiPlanPage, claims []wikiClaim, entityB
 		return nil
 	}
 
-	namesLower := make([]string, 0, len(rawNames))
-	patterns := make([]*regexp.Regexp, 0, len(rawNames))
+	expandedNames := append([]string{}, rawNames...)
 	for _, n := range rawNames {
-		namesLower = append(namesLower, strings.ToLower(n))
+		key := strings.ToLower(strings.TrimSpace(n))
+		if entityByName != nil {
+			if hit, ok := entityByName[key]; ok {
+				expandedNames = append(expandedNames, hit.Aliases...)
+			}
+		}
+	}
+	expandedNames = appcommon.DeduplicateTrimmed(expandedNames)
+	namesLower := make([]string, 0, len(expandedNames))
+	patterns := make([]*regexp.Regexp, 0, len(expandedNames))
+	seenPatterns := map[string]struct{}{}
+	for _, n := range expandedNames {
+		lower := strings.ToLower(n)
+		if _, dup := seenPatterns[lower]; dup {
+			continue
+		}
+		seenPatterns[lower] = struct{}{}
+		namesLower = append(namesLower, lower)
 		// RE2's \b only knows ASCII word characters, so it never fires next to
 		// CJK and fires inside a CJK run around a Latin name. Spell out the
 		// Unicode boundary the Python version got from \b.
@@ -2554,20 +2542,20 @@ func assembleWikiPageEvidence(planItem wikiPlanPage, claims []wikiClaim, entityB
 
 type wikiExtractItem struct {
 	SourceChunkIDs []string
+	Aliases        []string
 }
 
 func buildWikiEntityLookup(items []wikiEntity) map[string]wikiExtractItem {
 	out := map[string]wikiExtractItem{}
 	for _, item := range items {
-		hit := wikiExtractItem{SourceChunkIDs: appcommon.DeduplicateTrimmed(item.SourceChunkIDs)}
+		aliases := appcommon.DeduplicateTrimmed(item.Aliases)
+		hit := wikiExtractItem{SourceChunkIDs: appcommon.DeduplicateTrimmed(item.SourceChunkIDs), Aliases: aliases}
 		name := strings.TrimSpace(item.Name)
 		if name != "" {
 			out[strings.ToLower(name)] = hit
 		}
-		for _, alias := range item.Aliases {
-			if alias = strings.TrimSpace(alias); alias != "" {
-				out[strings.ToLower(alias)] = hit
-			}
+		for _, alias := range aliases {
+			out[strings.ToLower(alias)] = hit
 		}
 	}
 	return out
@@ -2948,16 +2936,16 @@ func mustPrettyJSON(v any) string {
 }
 
 func renderWikiTemplate(tmpl string, values map[string]string) string {
-	out := tmpl
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	pairs := make([]string, 0, 2*len(keys))
 	for _, k := range keys {
-		out = strings.ReplaceAll(out, "{"+k+"}", values[k])
+		pairs = append(pairs, "{"+k+"}", values[k])
 	}
-	return out
+	return strings.NewReplacer(pairs...).Replace(tmpl)
 }
 
 func prefixWithDash(items []string) []string {
@@ -3070,41 +3058,6 @@ func (e wikiExtract) sourceChunkIDs() []string {
 	return out
 }
 
-func (e wikiExtract) asPlanPayload() map[string]any {
-	return map[string]any{
-		"entities":  e.Entities,
-		"concepts":  e.Concepts,
-		"claims":    e.Claims,
-		"relations": e.Relations,
-		"topics":    e.Topics,
-	}
-}
-
-func compactJSON(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return "{}"
-	}
-	return string(bytes.TrimSpace(b))
-}
-
-func (p *wikiPipeline) maybeSourceIDs() []string {
-	if ids := p.reduced.sourceChunkIDs(); len(ids) > 0 {
-		return ids
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, ch := range p.inputs.Chunks {
-		id := strings.TrimSpace(ch.ID)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
-}
-
 // dedupHistorical drops products that are near-duplicates of existing historical
 // artifacts, implementing cross-run dedup for the wiki variant. This remains a
 // read-only historical lookup and does not store any wiki intermediate state.
@@ -3189,6 +3142,3 @@ func cosine32(a, b []float32) float64 {
 
 // wikiHistoricalK is the K used for the historical-dedup KNN lookup.
 const wikiHistoricalK = 5
-
-// wikiPlanTokenBudget caps one planning round's approximate token load.
-const wikiPlanTokenBudget = 3500

@@ -74,6 +74,7 @@ Enterprise-only code lives in the downstream enterprise repository, never here: 
 - The frontend follows the same naming split: OSS no-op modules live under `web/src/ee-stub/`, shared imports stay `@/ee/...`, and directory-level aliases resolve them to the stubs. The enterprise repository keeps real implementations under `web/src/ee/`.
 - Both trees must build: this one with `bash build.sh --go`, the enterprise one with `RAGFLOW_GO_TAGS=ee bash build.sh --go`.
 - New tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation — no mocks or stubs of the code under test.
+- Validate every CE/EE PR pair with `go run ./tools/try_merge_ee <ee-pr> <ce-pr> <ce-worktree>` from the enterprise checkout before submission or update. Use `--skip-build`, `--skip-path-coverage`, or `--skip-stub-check` only when the corresponding checks are intentionally unavailable, and record every skipped check with the validation result.
 
 ### Desktop vs. server split
 The `desktop` build tag selects the single-process desktop product, not an edition, and it never goes through `_stub.go` — that suffix is reserved for the open-source/enterprise split above.
@@ -94,7 +95,6 @@ The Go services own the MySQL/PostgreSQL schema. GORM derives `idx_<table>_<colu
 `hasUniqueIndex` (`internal/dao/migration.go`) accepts an existing index only when its full column set equals the requested one, so a pre-existing index with a different name over the same columns is not a defect. Do not "fix" it by renaming inside a migration; that rewrites live databases for no functional gain. Do not add a second index over a column set an existing one already covers.
 
 - In Go, declare single-column uniqueness with a named `uniqueIndex:`, not a bare `unique` tag. A bare `unique` becomes a table-level constraint in DDL, which SQLite materializes as an implicit index that cannot be dropped by name, and which GORM's `MigrateColumnUnique` then tries to drop under its own `uni_<table>_<column>` name — MySQL answers 1091 every startup. `namedIndexMigrator` (`internal/dao/database.go`) suppresses exactly that phantom drop; see `TestNamedIndexMigratorSkipsPhantomUniqueDrop`.
-- When you add or change a migration — especially a version-gated step with a new target-version constant — update `docs/administrator/upgrade_and_migration/database_change_log.md` in the same change: the baseline execution order and the "Version overview" table must reflect what the code actually runs, including the new constant and gate.
 
 ## Go Test Tiers
 Go tests are classified by build tag. Tag a test file with `//go:build <tier>` placed before the `package` clause. Run them through `build.sh` so the required CGO configuration and native libraries are available.
@@ -121,6 +121,9 @@ Rules:
 - `unit` (no tag) must stay free of external-service dependencies so `bash build.sh --test` runs without MySQL/MinIO/ES/Infinity/LLM. The native CGO static libraries (`office_oxide`/`pdfium`/`pdf_oxide`) are still required at build time and are wired by `build.sh --test`; that is expected, not an external service.
 
 ## Working Rules
+- Follow `.github/pull_request_template.md` when creating or updating a PR description.
+- Describe the full diff against the target branch. Refresh the description and evidence when the scope or behavior changes.
+- Preserve relevant human edits and keep verified results tied to the revisions tested. Replace stale text in place to avoid duplicate sections.
 - When reviewing documentation or code, inspect the full affected path and report all verifiable findings in one review; do not return after only a few findings and expose further issues in later rounds.
 - When handling review comments, independently verify each substantive claim against the current code or tests before accepting, rejecting, or acting on it.
 - Before editing, inspect the nearest code path that actually owns the behavior.

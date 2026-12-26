@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Tests exercise the component catalog HTTP envelope and category filters
 // against the registered agent and ingestion components.
 package handler_test

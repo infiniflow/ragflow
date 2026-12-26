@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
+	"ragflow/internal/testutil"
 )
 
 // userIDHex is a real RAGFlow user id: a 32-char hex UUID string. The previous
@@ -41,7 +42,7 @@ const userIDHex = "0a1b2c3d4e5f60718293a4b5c6d7e8f90"
 func TestGetUserByIDResolvesUUIDString(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -92,7 +93,7 @@ func TestGetUserByIDResolvesUUIDString(t *testing.T) {
 func TestGetUserByIDMissingUUIDReturnsNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

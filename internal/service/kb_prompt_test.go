@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -168,7 +184,7 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 		},
 	}
 
-	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000)
+	blocks := svc.kbPrompt(map[string]interface{}{"chunks": chunks}, 8000, 8000)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %d, want 2", len(blocks))
 	}
@@ -191,5 +207,49 @@ func TestKBPromptRendersPythonBlockShape(t *testing.T) {
 	}
 	if strings.Contains(second, "\n标题.docx") || strings.Contains(second, "a\nb") {
 		t.Errorf("block 1 kept raw newlines in a single-line field: %q", second)
+	}
+}
+
+func TestImageDescriptionPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		name, description string
+		want              bool
+	}{
+		{"match", "ERR_10086", true},
+		{"over budget", strings.Repeat("ERR_10086 ", 300), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := []map[string]any{{"content_with_weight": "Original text", "matched_image_descriptions": []string{tc.description}}}
+			input := NewSourcedChunks(chunks)
+			ask := KbPrompt(input, 100)
+			chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": chunks}, 100, 100), "")
+			for _, got := range []string{ask, chat} {
+				if !strings.Contains(got, "Original text") || strings.Contains(got, "ERR_10086") != tc.want {
+					t.Errorf("wrong evidence: %s", got)
+				}
+			}
+			if input[0].Content != "Original text" {
+				t.Fatal("citation content changed")
+			}
+		})
+	}
+}
+
+func TestImageEvidenceReservesQuestion(t *testing.T) {
+	rows := []map[string]any{{"content_with_weight": "passage", "matched_image_descriptions": []string{"description"}}}
+	got := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": rows}, 100, 0), "")
+	if !strings.Contains(got, "passage") || strings.Contains(got, "description") {
+		t.Fatal(got)
+	}
+}
+
+func TestImageDescriptionPreservesPassages(t *testing.T) {
+	rows := []map[string]any{{"content_with_weight": "first", "matched_image_descriptions": []string{strings.Repeat(" evidence", 31)}}, {"content_with_weight": "second " + strings.Repeat(" result", 20)}, {"content_with_weight": "third"}}
+	ask := KbPrompt(NewSourcedChunks(rows), 60)
+	chat := strings.Join((&ChatPipelineService{}).kbPrompt(map[string]any{"chunks": rows}, 60, 60), "")
+	for _, got := range []string{ask, chat} {
+		if !strings.Contains(got, "third") || strings.Contains(got, "evidence") {
+			t.Errorf("lost original passage: %q", got)
+		}
 	}
 }

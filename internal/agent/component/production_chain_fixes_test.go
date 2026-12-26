@@ -30,6 +30,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -43,6 +44,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 )
 
 type codeExecSandboxRecorder struct {
@@ -220,7 +222,7 @@ func TestRetrieval_NodeQueryResolvedFromCanvasState(t *testing.T) {
 }
 
 func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -289,7 +291,7 @@ func TestRetrieval_LegacyQueryStringNormalized(t *testing.T) {
 }
 
 func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -360,7 +362,7 @@ func TestRetrieval_StructuredUserFillInputNormalized(t *testing.T) {
 }
 
 func TestRetrieval_ResolveDatasetIDByTenantName(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
@@ -411,7 +413,7 @@ func TestRetrieval_ResolveDatasetIDByUserPermission(t *testing.T) {
 		{name: "private-denied", visibility: string(entity.TenantPermissionMe)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+			db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 			if err != nil {
 				t.Fatalf("failed to open sqlite: %v", err)
 			}
@@ -676,6 +678,37 @@ func TestCodeExec_LegacyDSLWrapperBridgesParamsAndOutputs(t *testing.T) {
 	}
 	if got := out["result"]; got != float64(14) {
 		t.Errorf("CodeExec result = %v, want numeric 14", got)
+	}
+}
+
+// A Code node with a declared output renders its content again from the decoded
+// result, where every number is a float64.
+func TestCodeExec_LegacyDSLWrapperKeepsLargeNumberContent(t *testing.T) {
+	prev := agenttool.GetSandboxClient()
+	agenttool.SetSandboxClient(&codeExecSandboxRecorder{
+		resp: &agenttool.SandboxResponse{
+			StructuredResult: map[string]any{"present": true, "value": json.Number("1234567")},
+		},
+	})
+	t.Cleanup(func() { agenttool.SetSandboxClient(prev) })
+
+	c, err := New(componentNameCodeExec, map[string]any{
+		"lang":    "python",
+		"script":  "def main():\n    return 1234567\n",
+		"outputs": map[string]any{"total": map[string]any{"type": "Number", "value": ""}},
+	})
+	if err != nil {
+		t.Fatalf("New(CodeExec): %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, nil)
+	if err != nil {
+		t.Fatalf("CodeExec.Invoke: %v", err)
+	}
+	if got := out["content"]; got != "1234567" {
+		t.Errorf("CodeExec content = %v, want 1234567", got)
+	}
+	if got := out["total"]; got != float64(1234567) {
+		t.Errorf("CodeExec total = %#v, want numeric 1234567", got)
 	}
 }
 

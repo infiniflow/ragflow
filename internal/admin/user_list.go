@@ -42,6 +42,7 @@ func (s *Service) ListUsers(ctx context.Context, pageIndex, pageSize int, name, 
 	result := make([]map[string]interface{}, 0, len(users))
 	for _, user := range users {
 		result = append(result, map[string]interface{}{
+			"id":           user.ID,
 			"email":        user.Email,
 			"nickname":     user.Nickname,
 			"create_date":  user.CreateTime,

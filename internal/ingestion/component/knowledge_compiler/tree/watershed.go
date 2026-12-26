@@ -1,11 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // watershed is the sole clustering method used by the RAPTOR tree.
 //
 // It is the algorithm historically named "AHC" in the original
 // RAPTOR implementation;
 // the name "watershed" reflects what the code actually does, which is not
 // agglomerative hierarchical clustering.
-//
-// See PORT_PLAN.md §3.3 and the M6 validation gate (缺口 C).
 package tree
 
 import (

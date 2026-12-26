@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package parser
@@ -162,10 +162,11 @@ type PDFParser struct {
 	// in-memory-only behavior, while a routing build sends it to the
 	// selected inference instance.
 	DeepDocInstanceID string
-	// InstanceResolver, when set by the ingestion component, resolves a
-	// deepdoc_instance_id to a tenant-scoped analyzer. Runtime-only; never
-	// persisted. Takes priority over the package-level resolver hook.
-	InstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
+	// PageServiceResolver resolves a deepdoc_instance_id to the single PageParser
+	// used for all parsing. It returns a non-nil parser (local in-process or
+	// remote HTTP); local in-process is represented by *LocalPageParser.
+	// Runtime-only; never persisted.
+	PageServiceResolver func(instanceID string) (deepdocpdf.PageParser, error)
 	// UseTenantModelConfig disables global endpoint/credential/option fallback
 	// for explicitly resolved SoMark/OpenDataLoader instances. Runtime-only;
 	// ConfigureFromSetup does not accept this flag from persisted settings.
@@ -410,6 +411,7 @@ var pdfParseMethodSpellings = map[string]string{
 	"tcadp parser":    "tcadp",
 	"paddleocr":       "paddleocr",
 	"somark":          "somark",
+	"xiaomiocr":       "xiaomiocr",
 }
 
 // IsPDFParseMethod reports whether raw names a PDF parse method rather than
@@ -421,6 +423,11 @@ func IsPDFParseMethod(raw string) bool {
 		return true
 	}
 	return HasParseMethod(utility.FileTypePDF, raw)
+}
+
+// IsPlainTextPDFMethod recognizes the plain-text spellings saved by PDF forms.
+func IsPlainTextPDFMethod(raw string) bool {
+	return normalizePDFParseMethod(raw) == "plain_text"
 }
 
 func normalizePDFParseMethod(raw string) string {
@@ -465,6 +472,34 @@ func (p *PDFParser) ParseWithResult(ctx context.Context, filename string, data [
 	return result
 }
 
+// deepdocPageParser resolves the single PageParser for this parse: the
+// configured resolver (local in-process via *LocalPageParser or remote via the
+// HTTP parser), or the default local parser built from deepdocParser when no
+// resolver is installed and no explicit instance was selected. An explicit
+// reference with no resolver is a configuration error in builds that route
+// DeepDoc instances; builds without instance routing ignore persisted
+// references and stay in-memory-only. A resolver returning (nil, nil) fails
+// loud rather than silently falling back to in-process parsing.
+func (p *PDFParser) deepdocPageParser(deepdocParser *deepdocpdf.Parser) (deepdocpdf.PageParser, error) {
+	if p.PageServiceResolver == nil {
+		if strings.TrimSpace(p.DeepDocInstanceID) != "" && rejectExplicitDeepDocInstanceWithoutResolver() {
+			return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", p.DeepDocInstanceID)
+		}
+		return deepdocpdf.NewLocalPageParser(
+			deepdocParser,
+			deepdoctype.NativeDocAnalyzerFactory,
+		), nil
+	}
+	pp, err := p.PageServiceResolver(p.DeepDocInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	if pp == nil {
+		return nil, fmt.Errorf("deepdoc: page service resolver returned no parser for instance %q", p.DeepDocInstanceID)
+	}
+	return pp, nil
+}
+
 func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := p.validateParseMethod(); err != nil {
 		return ParseResult{Err: err}
@@ -497,13 +532,18 @@ func (p *PDFParser) parseWithResult(ctx context.Context, filename string, data [
 	cfg.RemoveHeaderFooter = p.RemoveHeaderFooter
 	cfg.OnPageDone = p.OnPageDone
 	cfg.OnModelCall = p.OnModelCall
+	deepdocParser := deepdocpdf.NewParser(cfg)
+	pp, perr := p.deepdocPageParser(deepdocParser)
+	if perr != nil {
+		return ParseResult{Err: perr}
+	}
+	parseFn := func(ctx context.Context, data []byte) (*deepdoctype.ParseResult, error) {
+		return deepdocParser.ParsePageService(ctx, data, pp)
+	}
 	res := parsePDFWithDeepDocOptions(ctx, filename, data, pdfPostProcessOptions{
 		zoom:              cfg.Zoom,
 		enableMultiColumn: p.EnableMultiColumn,
-		parseMethod:       p.ParseMethod,
-		deepDocInstanceID: p.DeepDocInstanceID,
-		instanceResolver:  p.InstanceResolver,
-	}, deepdocpdf.NewParser(cfg).Parse)
+	}, parseFn)
 	if res.Err != nil {
 		if errors.Is(res.Err, deepdocpdf.ErrNoPDFData) ||
 			strings.Contains(res.Err.Error(), "deepdoc/pdf: cgo required") ||
@@ -525,15 +565,6 @@ func emptyPDFResult(filename string) ParseResult {
 	}
 }
 
-// deepDocAnalyzerFromEnv resolves the configured DeepDoc analyzer. It is a thin
-// wrapper over resolveDocAnalyzer that feeds the registered in-process factory
-// (production is in-process only). The factory itself is owned by the
-// dependency-free deepdoctype package so the native backend can register
-// without the parser importing onnxruntime.
-func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
-	return resolveDocAnalyzer(deepdoctype.NativeDocAnalyzerFactory)
-}
-
 // resolveDocAnalyzer applies the DeepDoc backend policy:
 //   - the in-process factory is the ONLY production backend; it is used
 //     directly when registered (serving),
@@ -548,7 +579,7 @@ func deepDocAnalyzerFromEnv() (deepdoctype.DocAnalyzer, error) {
 // globals, so the policy is unit-testable in isolation. It never returns a
 // mock: if no backend is available it returns an error (MockDocAnalyzer is
 // test-only infrastructure and must never sit in this production path).
-func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoctype.DocAnalyzer, error) {
+func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoctype.OCRAnalyzer, error) {
 	if factory != nil {
 		if a, ok := factory(); ok {
 			return a, nil
@@ -557,21 +588,11 @@ func resolveDocAnalyzer(factory func() (deepdoctype.DocAnalyzer, bool)) (deepdoc
 	return nil, fmt.Errorf("deepdoc: no in-process DeepDoc backend available: build with -tags cgo and provide ORT + models")
 }
 
-// ReportsPageProgress reports whether a PDF parse method drives the per-page
-// completion callback (ParserConfig.OnPageDone). The in-process "deepdoc" path
-// and the default method do; whole-document engines do not. This is the single
-// source of truth for the ingest progress bridge, so callers never hard-code
-// method names.
-func ReportsPageProgress(method string) bool {
-	m := normalizePDFParseMethod(method)
-	return m == "" || m == "deepdoc"
-}
-
 // deepDocInstanceResolver, when installed by a routing build, resolves a
 // parser_config deepdoc_instance_id reference to the selected DocAnalyzer.
 // It is nil by default (any build without instance routing), so the
 // normal method-based path is preserved with zero behavior change.
-var deepDocInstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, error)
+var deepDocInstanceResolver func(instanceID string) (deepdoctype.OCRAnalyzer, error)
 
 // resolveAnalyzerForInstanceWithField is the single selection policy. A
 // resolver (per-parser field first, then package-level hook) owns every
@@ -581,7 +602,7 @@ var deepDocInstanceResolver func(instanceID string) (deepdoctype.DocAnalyzer, er
 // Hosted deployments rely on the startup URL; when none is configured the
 // caller skips resolver installation and local inference is used or, where
 // local inference is disabled, fails loud.
-func resolveAnalyzerForInstanceWithField(instanceID, method string, nativeFactory func() (deepdoctype.DocAnalyzer, bool), fieldResolver func(string) (deepdoctype.DocAnalyzer, error)) (deepdoctype.DocAnalyzer, error) {
+func resolveAnalyzerForInstanceWithField(instanceID, method string, nativeFactory func() (deepdoctype.DocAnalyzer, bool), fieldResolver func(string) (deepdoctype.OCRAnalyzer, error)) (deepdoctype.OCRAnalyzer, error) {
 	ref := strings.TrimSpace(instanceID)
 	if fieldResolver != nil {
 		return fieldResolver(ref)
@@ -597,10 +618,29 @@ func resolveAnalyzerForInstanceWithField(instanceID, method string, nativeFactor
 	return nil, fmt.Errorf("parser: deepdoc instance %q specified but no instance resolver is installed", instanceID)
 }
 
+// deepDocAnalyzerFromEnv resolves the configured DeepDoc analyzer. It is a thin
+// wrapper over resolveDocAnalyzer that feeds the registered in-process factory
+// (production is in-process only). The factory itself is owned by the
+// dependency-free deepdoctype package so the native backend can register
+// without the parser importing onnxruntime.
+func deepDocAnalyzerFromEnv() (deepdoctype.OCRAnalyzer, error) {
+	return resolveDocAnalyzer(deepdoctype.NativeDocAnalyzerFactory)
+}
+
 // GetDocAnalyzer returns the configured in-process DeepDoc analyzer. It is the
 // in-process entry point used by PDF (deepdoc method) and non-PDF image parsers.
-func GetDocAnalyzer() (deepdoctype.DocAnalyzer, error) {
+func GetDocAnalyzer() (deepdoctype.OCRAnalyzer, error) {
 	return deepDocAnalyzerFromEnv()
+}
+
+// ReportsPageProgress reports whether a PDF parse method drives the per-page
+// completion callback (ParserConfig.OnPageDone). The in-process "deepdoc" path
+// and the default method do; whole-document engines do not. This is the single
+// source of truth for the ingest progress bridge, so callers never hard-code
+// method names.
+func ReportsPageProgress(method string) bool {
+	m := normalizePDFParseMethod(method)
+	return m == "" || m == "deepdoc"
 }
 
 func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseResult, opts pdfPostProcessOptions) ParseResult {
@@ -615,12 +655,8 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 	}
 	applyPDFPostProcess(&processed, opts)
 	defer processed.Close()
-	// NOTE: PDF media (figure/table) is intentionally NOT cropped here under
-	// cgo. The parser no longer inlines base64 images — that is what bounded
-	// the parser-phase memory peak. Image/table sections keep only their PDF
-	// positions; the chunker re-acquires the source PDF and crops on demand at
-	// index time, and the VLM path crops on demand when it needs to describe a
-	// figure/table.
+	// Keep geometry here. The ingestion parser caches figures after all PDF
+	// backends have normalized their results. Table previews remain on demand.
 
 	items := pdflayout.SectionsToJSON(processed.Sections)
 	if len(items) == 0 {
@@ -647,7 +683,8 @@ func pdfParseResultToJSONWithOptions(filename string, parsed *deepdoctype.ParseR
 			"page_count": len(processed.PageHeight),
 			"outline":    outlinesToFileMeta(processed.Outlines),
 		},
-		JSON: MapsToItems(items),
+		Warnings: processed.Warnings,
+		JSON:     MapsToItems(items),
 	}
 }
 
@@ -783,15 +820,11 @@ func ExtractPDFPositions(item map[string]any) ([][]any, bool) {
 	return nil, false
 }
 
-func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byte, opts pdfPostProcessOptions, parseFn func(context.Context, []byte, deepdoctype.DocAnalyzer) (*deepdoctype.ParseResult, error)) ParseResult {
+func parsePDFWithDeepDocOptions(ctx context.Context, filename string, data []byte, opts pdfPostProcessOptions, parseFn func(context.Context, []byte) (*deepdoctype.ParseResult, error)) ParseResult {
 	if len(data) == 0 {
 		return emptyPDFResult(filename)
 	}
-	analyzer, aerr := resolveAnalyzerForInstanceWithField(opts.deepDocInstanceID, opts.parseMethod, deepdoctype.NativeDocAnalyzerFactory, opts.instanceResolver)
-	if aerr != nil {
-		return ParseResult{Err: aerr}
-	}
-	parsed, err := parseFn(ctx, data, analyzer)
+	parsed, err := parseFn(ctx, data)
 	if err != nil {
 		return ParseResult{Err: err}
 	}

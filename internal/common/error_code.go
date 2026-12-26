@@ -52,6 +52,7 @@ const (
 	CodeConflict                ErrorCode = 409
 	CodeServerError             ErrorCode = 500
 	CodeNotImplemented          ErrorCode = 501
+	CodeWarning                 ErrorCode = 999
 
 	// Billing error codes match the Python RetCode values the web client
 	// already handles in showPriceModal.
@@ -136,4 +137,8 @@ var (
 	// ErrBucketNotFound is returned when a bucket is not found
 	ErrBucketNotFound = errors.New("bucket not found")
 	ErrTaskNotFound   = errors.New("task id not found")
+	// ErrTaskCanceledByUser is the cancellation cause set when a user stops a
+	// running task. Other cancellation causes (shutdown, lease loss) leave it
+	// unset so metering can tell an intentional stop from an interruption.
+	ErrTaskCanceledByUser = errors.New("task canceled by user")
 )

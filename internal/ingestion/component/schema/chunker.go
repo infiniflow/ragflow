@@ -21,6 +21,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"ragflow/internal/parser/parser"
 )
 
 // ChunkerFromUpstream is the shared upstream payload consumed by the chunker
@@ -75,6 +77,29 @@ type ChunkerFromUpstream struct {
 
 	// JSONResult is the parser-produced structured payload (alias "json").
 	JSONResult []ChunkDoc `json:"json,omitempty"`
+}
+
+// DecodeInputs reads a Canvas envelope into a fresh Chunker input.
+func (in *ChunkerFromUpstream) DecodeInputs(inputs map[string]any) error {
+	fields := chunkInputFields(inputs)
+	if items, ok := fields[KeyParseItems].([]parser.DocItem); ok && len(items) > 0 {
+		rows, _, err := ChunkDocsFromDocItem(items)
+		if err != nil {
+			return err
+		}
+		if hasChunkKeyAlias(fields, KeyParseItems) {
+			// Keep both spellings in the envelope for JSON's field resolution.
+			fields[KeyParseItems] = rows
+		} else {
+			// This projection belongs to the chunker. Normalize it in place.
+			if err := decodeChunkRows(rows, rows); err != nil {
+				return err
+			}
+			in.JSONResult = rows
+			delete(fields, KeyParseItems)
+		}
+	}
+	return decodeChunkInputs(fields, in, &in.Chunks, &in.JSONResult)
 }
 
 // Validate enforces the only required field in ChunkerFromUpstream: Name.
@@ -245,7 +270,7 @@ func clampOverlappedPercent(value float64) float64 {
 		value = 90
 	}
 	// Round rather than truncate so fraction inputs like 0.29 normalize
-	// to 29 (user expectation) rather than 28, per the fix for #17418. We still clamp
+	// to 29 (matching user expectation) rather than 28. We still clamp
 	// before rounding so out-of-int-range values (e.g. 1e300) land on
 	// 90, not an implementation-defined int.
 	value = math.Round(value)
@@ -264,7 +289,7 @@ func (p *TokenChunkerParam) Validate() error {
 	// fraction passed to a struct bypassed normalization.
 	if v := p.OverlappedPercent; 0 < v && v < 1 {
 		// Round rather than truncate so fraction inputs like 0.29 normalize
-		// to 29 (user expectation) rather than 28, per the fix for #17418.
+		// to 29 (matching user expectation) rather than 28.
 		p.OverlappedPercent = math.Round(v * 100)
 	}
 	// Backward-compat: removed the standalone "token_size" mode and
@@ -329,8 +354,7 @@ type TitleChunkerParam struct {
 	RootChunkAsHeading bool `json:"root_chunk_as_heading"`
 
 	// ChunkTokenCap is the hard ceiling on each emitted text chunk's token
-	// count (mirrors chunk_token_cap, added in
-	// #18455). A built text chunk exceeding it is re-split on sentence
+	// count. A built text chunk exceeding it is re-split on sentence
 	// boundaries into <= cap sub-chunks. The default is 512; the accepted
 	// range is 128..8000.
 	ChunkTokenCap int `json:"chunk_token_cap"`
@@ -344,7 +368,7 @@ type TitleChunkerParam struct {
 // Defaults returns the default TitleChunkerParam. `Method` is
 // not initialized in the `__init__` (it is set externally); the
 // default is left as the empty string and the component must supply it.
-// `ChunkTokenCap` defaults to 512, matching #18455
+// `ChunkTokenCap` defaults to 512.
 func (TitleChunkerParam) Defaults() TitleChunkerParam {
 	return TitleChunkerParam{
 		Levels:                [][]string{},
@@ -365,9 +389,8 @@ func (p *TitleChunkerParam) Validate() error {
 	if p.ImageContextSize < 0 {
 		return errInvalidValue{Field: "image_context_size", Value: fmt.Sprintf("%d", p.ImageContextSize)}
 	}
-	// chunk_token_cap must be a positive integer in [128, 8000] (mirrors
-	// title_chunker #18455). Checked BEFORE the method switch so an unset
-	// method cannot bypass the range.
+	// chunk_token_cap must be a positive integer in [128, 8000]. Checked
+	// BEFORE the method switch so an unset method cannot bypass the range.
 	if p.ChunkTokenCap < 128 || p.ChunkTokenCap > 8000 {
 		return errInvalidValue{Field: "chunk_token_cap", Value: fmt.Sprintf("%d", p.ChunkTokenCap)}
 	}

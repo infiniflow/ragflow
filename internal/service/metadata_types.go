@@ -194,6 +194,102 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 	return result, nil
 }
 
+// GetMetadataFieldTypeNames is the filter-facing view of GetMetadataFieldTypes.
+// Agents and services that only need operator selection use this shape so they
+// do not have to depend on the HTTP response type.
+func (s *MetadataService) GetMetadataFieldTypeNames(ctx context.Context, kbIDs []string) (map[string]string, error) {
+	fields, err := s.GetMetadataFieldTypes(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(fields))
+	for key, field := range fields {
+		if field.Type != "" {
+			out[key] = field.Type
+		}
+	}
+	return out, nil
+}
+
+// pushdownUnknownUnsafeOps are negative operators that require a known field
+// type. An unregistered key may still be multi-valued in historical data, so
+// there is no proof that push-down and the in-memory filter agree.
+var pushdownUnknownUnsafeOps = map[string]bool{
+	"≠":            true,
+	"not in":       true,
+	"not contains": true,
+}
+
+// pushdownListUnsafeOps are negative operators whose in-memory meaning differs
+// on a list. NormalizeMetaConditions has already rewritten list equality to
+// not in, so this normally only guards defensively. "not in" and
+// "not contains" are set-level complements in both memory and the engines and
+// are therefore safe for a known list.
+var pushdownListUnsafeOps = map[string]bool{
+	"≠": true,
+}
+
+// metaFiltersNeedFieldTypes reports whether any condition's push-down safety
+// depends on the declared field type, i.e. whether the type table has to be read
+// at all. Positive operators never need it, so the common filter costs no extra
+// query.
+func metaFiltersNeedFieldTypes(filters []map[string]interface{}) bool {
+	for _, filter := range filters {
+		op, _ := filter["op"].(string)
+		if pushdownUnknownUnsafeOps[common.NormalizeOperator(op)] {
+			return true
+		}
+	}
+	return false
+}
+
+// canPushDownMetaFiltersWithTypes is the type-checked half of
+// canPushDownMetaFilters: negative operators need a known type, and only the
+// per-value "≠" additionally requires a non-list field. fieldTypes may be nil
+// when no condition needed it (metaFiltersNeedFieldTypes said false).
+func canPushDownMetaFiltersWithTypes(filters []map[string]interface{}, fieldTypes map[string]string) bool {
+	for _, filter := range filters {
+		op, _ := filter["op"].(string)
+		op = common.NormalizeOperator(op)
+		if !pushdownUnknownUnsafeOps[op] {
+			continue
+		}
+		key, _ := filter["key"].(string)
+		fieldType, known := fieldTypes[key]
+		if !known || (fieldType == common.MetadataTypeList && pushdownListUnsafeOps[op]) {
+			return false
+		}
+	}
+	return true
+}
+
+// metaFilterMatchesRowlessDocs reports whether a document the metadata index
+// holds no row for satisfies the filter, which is what tells the push-down how
+// many documents it still owes the caller.
+//
+// Such a document has no value for any key, so every operator but `empty` is
+// false for it: an AND is satisfied only when every condition is `empty`, an OR
+// as soon as one is. That answer is the same for every row-less document, which
+// is why the whole set can be added as one.
+func metaFilterMatchesRowlessDocs(filters []map[string]any, logic string) bool {
+	if len(filters) == 0 {
+		return false
+	}
+	or := logic == "or"
+	matched := false
+	for _, filter := range filters {
+		op, _ := filter["op"].(string)
+		if common.NormalizeOperator(op) != "empty" {
+			if or {
+				continue
+			}
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
 // mergeDeclaredMetadataType folds one dataset's declaration into the merged
 // map. A declared list absorbs a scalar declaration (the list can hold those
 // values); two scalar declarations keep the first one, so the answer stays

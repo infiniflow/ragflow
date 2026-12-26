@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package document
 
 import (
@@ -101,7 +117,7 @@ func TestConfigDeclaredFamily(t *testing.T) {
 
 func TestSelectionGovernsFamilyMissesAnUndeclaredFamily(t *testing.T) {
 	sel := service.CurrentSelection("presentation", nil)
-	if selectionGovernsFamily(t.Context(), sel, presentationParserConfig(), "text&code") {
+	if selectionGovernsFamily(sel, presentationParserConfig(), "text&code") {
 		t.Fatal("selectionGovernsFamily reported an undeclared family as declared")
 	}
 }
@@ -156,7 +172,8 @@ func seedDocumentParserTenant(t *testing.T, tenantID, ownerID string) {
 // support (a canvas without a Parser node) keeps the selection, and so does an
 // extension the pipeline vocabulary cannot name unless an owning pipeline takes
 // it.
-func TestResolveDocumentParser_Priority(t *testing.T) {
+func setupDocumentParserSelectionDB(t *testing.T) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	if err := dao.DB.Create(&entity.Tenant{ID: "tenant-1"}).Error; err != nil {
@@ -166,6 +183,10 @@ func TestResolveDocumentParser_Priority(t *testing.T) {
 	if err := dao.DB.Create(&entity.UserTenant{ID: "ut-tenant1", UserID: "tenant-1", TenantID: "tenant-1", Role: "owner", Status: &joined, LLMID: "llm-default"}).Error; err != nil {
 		t.Fatalf("insert tenant owner membership: %v", err)
 	}
+}
+
+func TestResolveDocumentParser_Priority(t *testing.T) {
+	setupDocumentParserSelectionDB(t)
 
 	canvasID := "canvas-1"
 	legacyConfig := entity.JSONMap{"llm_id": "ministral", "chunk_token_num": 512}
@@ -484,7 +505,7 @@ func TestUploadLocalDocuments_RoutesFileTypesToDedicatedParsers(t *testing.T) {
 		makeTestFileHeader(t, "file", "talk.mp3", []byte("mp3-bytes")),
 		makeTestFileHeader(t, "file", "notes.txt", []byte("plain text")),
 	}
-	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil)
+	got, errs := svc.UploadLocalDocuments(ctx, kb, files, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -575,7 +596,7 @@ func TestUploadLocalDocuments_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 	got, errs := svc.UploadLocalDocuments(ctx, presentationKB, []*multipart.FileHeader{
 		makeTestFileHeader(t, "file", "laws.txt", []byte("plain text")),
 		makeTestFileHeader(t, "file", "deck.pptx", []byte("pptx-bytes")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -604,7 +625,7 @@ func TestUploadLocalDocuments_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 	got, errs = svc.UploadLocalDocuments(ctx, canvasKB, []*multipart.FileHeader{
 		makeTestFileHeader(t, "file", "report.pdf", []byte("%PDF-1.4")),
 		makeTestFileHeader(t, "file", "laws.txt", []byte("plain text")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -663,7 +684,7 @@ func TestUploadLocalDocuments_SwitchesVideoToPicture(t *testing.T) {
 		makeTestFileHeader(t, "file", "movie.mp4", []byte("mp4-bytes")),
 		makeTestFileHeader(t, "file", "legacy.rmvb", []byte("rmvb-bytes")),
 		makeTestFileHeader(t, "file", "notes.txt", []byte("plain text")),
-	}, "", nil)
+	}, "", nil, "")
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errs: %v", errs)
 	}
@@ -715,7 +736,7 @@ func TestInsertSyncDocument_FallsBackWhenSelectionLacksFamily(t *testing.T) {
 		SourceDocument: syncerconnector.SourceDocument{Blob: []byte("plain text")},
 	}
 	svc := testDocumentService(t)
-	res, err := svc.insertSyncDocument(documentTestContext(t.Context()), input, "laws.txt", "", "txt", "", "tenant-1", nil)
+	res, err := svc.insertSyncDocument(documentTestContext(t.Context()), input, "laws.txt", "laws.txt", syncWrite{}, "txt", "", "tenant-1", nil)
 	if err != nil {
 		t.Fatalf("insertSyncDocument: %v", err)
 	}
@@ -761,4 +782,107 @@ func parserFamilySetup(t *testing.T, doc map[string]interface{}, family string) 
 	}
 	t.Fatalf("%v parser_config has no %q setup on a Parser node: %#v", doc["name"], family, cfg)
 	return nil
+}
+
+func TestResolveDocumentParser_UpgradedSparseTableKB(t *testing.T) {
+	setupDocumentParserSelectionDB(t)
+	kb := &entity.Knowledgebase{
+		ID:       "kb-table-sparse",
+		TenantID: "tenant-1",
+		ParserID: "table",
+		ParserConfig: entity.JSONMap{
+			"Parser:HipSignsRhyme": map[string]any{
+				"spreadsheet": map[string]any{"column_mode": "manual"},
+			},
+		},
+	}
+	sel, cfg := resolveDocumentParser(t.Context(), kb, "notes.txt", utility.FileTypeDOC, cloneParserConfigForDocument(kb.ParserConfig))
+	if sel.ParserID != "table" || sel.IsPipeline() {
+		t.Fatalf("selection = %+v, want builtin table", sel)
+	}
+	if !configHasParserFamily(cfg, "text&code") || !configHasParserFamily(cfg, "spreadsheet") {
+		t.Fatalf("normalized table doc config missing families: %#v", cfg)
+	}
+	ss := cfg["Parser:HipSignsRhyme"].(map[string]any)["spreadsheet"].(map[string]any)
+	if ss["column_mode"] != "manual" {
+		t.Fatalf("spreadsheet.column_mode = %v, want manual", ss["column_mode"])
+	}
+}
+
+func TestResolveDocumentParser_UpgradedSparseGeneralKB(t *testing.T) {
+	setupDocumentParserSelectionDB(t)
+	kb := &entity.Knowledgebase{
+		ID:       "kb-general-sparse",
+		TenantID: "tenant-1",
+		ParserID: "general",
+		ParserConfig: entity.JSONMap{
+			"Parser:HipSignsRhyme": map[string]any{
+				"pdf": map[string]any{"parse_method": "deepdoc"},
+			},
+		},
+	}
+	sel, cfg := resolveDocumentParser(t.Context(), kb, "report.docx", utility.FileTypeDOC, cloneParserConfigForDocument(kb.ParserConfig))
+	if sel.ParserID != "general" || sel.IsPipeline() {
+		t.Fatalf("selection = %+v, want builtin general", sel)
+	}
+	for _, family := range []string{"pdf", "docx", "text&code"} {
+		if !configHasParserFamily(cfg, family) {
+			t.Fatalf("normalized general doc config missing %q: %#v", family, cfg)
+		}
+	}
+	pdf := cfg["Parser:HipSignsRhyme"].(map[string]any)["pdf"].(map[string]any)
+	if pdf["parse_method"] != "deepdoc" {
+		t.Fatalf("pdf.parse_method = %v, want deepdoc", pdf["parse_method"])
+	}
+}
+
+func TestResolveDocumentParser_UpgradedAudioKBWithoutParserNode(t *testing.T) {
+	setupDocumentParserSelectionDB(t)
+	kb := &entity.Knowledgebase{
+		ID:       "kb-audio-sparse",
+		TenantID: "tenant-1",
+		ParserID: "audio",
+		ParserConfig: entity.JSONMap{
+			"Extractor:AutoExtractDefault": map[string]any{"keywords": map[string]any{"top_n": 3}},
+		},
+	}
+	txtSel, _ := resolveDocumentParser(t.Context(), kb, "notes.txt", utility.FileTypeDOC, cloneParserConfigForDocument(kb.ParserConfig))
+	if txtSel.ParserID != "general" {
+		t.Fatalf("txt selection = %+v, want general", txtSel)
+	}
+	mp3Sel, mp3Cfg := resolveDocumentParser(t.Context(), kb, "clip.mp3", utility.FileTypeAURAL, cloneParserConfigForDocument(kb.ParserConfig))
+	if mp3Sel.ParserID != "audio" {
+		t.Fatalf("mp3 selection = %+v, want audio", mp3Sel)
+	}
+	if !configHasParserFamily(mp3Cfg, "audio") {
+		t.Fatalf("normalized audio doc config missing audio family: %#v", mp3Cfg)
+	}
+}
+
+func TestResolveDocumentParser_UpgradedTableKBPreservesUploadColumnOverrides(t *testing.T) {
+	setupDocumentParserSelectionDB(t)
+	kb := &entity.Knowledgebase{
+		ID:           "kb-table-no-parser",
+		TenantID:     "tenant-1",
+		ParserID:     "table",
+		ParserConfig: entity.JSONMap{"raptor": map[string]any{"use_raptor": false}},
+	}
+	merged := cloneParserConfigForDocument(kb.ParserConfig)
+	merged["table_column_mode"] = "manual"
+	merged["table_column_roles"] = map[string]any{"colA": "indexing"}
+
+	sel, cfg := resolveDocumentParser(t.Context(), kb, "sheet.xlsx", utility.FileTypeDOC, merged)
+	if sel.ParserID != "table" || sel.IsPipeline() {
+		t.Fatalf("selection = %+v, want builtin table", sel)
+	}
+	if !configHasParserFamily(cfg, "spreadsheet") || !configHasParserFamily(cfg, "text&code") {
+		t.Fatalf("normalized table doc config missing families: %#v", cfg)
+	}
+	if cfg["table_column_mode"] != "manual" {
+		t.Fatalf("table_column_mode = %v, want manual", cfg["table_column_mode"])
+	}
+	roles, _ := cfg["table_column_roles"].(map[string]any)
+	if roles["colA"] != "indexing" {
+		t.Fatalf("table_column_roles = %#v, want colA=indexing", cfg["table_column_roles"])
+	}
 }

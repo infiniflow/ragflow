@@ -10,11 +10,11 @@ sidebar_custom_props: {
 
 # Configure the Extractor Component
 
-**Extractor** uses an LLM to enrich document chunks with keywords, questions, tags, summaries, and metadata. Configure it on the **Agent > Ingestion pipeline** canvas. One Extractor can enable several extraction functions at the same time.
+**Extractor** uses an LLM to enrich document chunks with keywords, questions, tags, summaries, and metadata. Configure it on the **Studio > Pipeline** canvas. One Extractor can enable several extraction functions at the same time.
 
 ## Open the Configuration Panel
 
-1. Open **Agent**, select **Ingestion pipeline**, and open the pipeline you want to edit.
+1. Open the pipeline under **Studio > Pipeline**.
 2. Add **Extractor** after a chunking component, or click an existing Extractor node to open its configuration panel.
 3. In **Model**, select an available chat model. Configure the model provider first if the required model is not listed.
 4. Expand each function you need and turn on its switch. Expanding a section only shows its settings; use the switch beside the section name to enable processing.

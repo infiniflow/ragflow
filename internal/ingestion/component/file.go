@@ -271,10 +271,9 @@ func getString(m map[string]any, key string) (string, bool) {
 	return "", false
 }
 
-// init registers File under CategoryIngestion (per plan §4
-// Phase 2.1). Metadata is derived from the Inputs()/Outputs()
-// methods on FileComponent so the API layer (Phase 4) can
-// enumerate the catalog without instantiating the component.
+// init registers File under CategoryIngestion. Metadata is derived from the
+// Inputs()/Outputs() methods on FileComponent so the API layer can enumerate
+// the catalog without instantiating the component.
 func init() {
 	c := &FileComponent{}
 	runtime.MustRegister(ComponentNameFile, runtime.CategoryIngestion,

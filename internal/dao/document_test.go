@@ -31,11 +31,13 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 func setupDocumentTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
+		Logger:         testutil.NewDBLogger(),
 		TranslateError: true,
 	})
 	if err != nil {
@@ -272,13 +274,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 	}{
 		{id: "unstart", run: "0", want: "UNSTART"},
 		{id: "empty", want: "UNSTART"},
-		{id: "running", run: "1", want: common.RUNNING},
+		{id: "running", run: "1", want: common.FAILED},
 		{id: "stopped", run: "2", want: common.STOPPED},
 		{id: "completed", run: "3", want: common.COMPLETED},
 		{id: "failed", run: "4", want: common.FAILED},
-		{id: "scheduled", run: "5", want: common.SCHEDULED},
+		{id: "scheduled", run: "5", want: common.FAILED},
 		{id: "unknown", run: "9", want: "UNSTART"},
 		{id: "task-wins", run: "3", task: common.RUNNING, hasTask: true, want: common.RUNNING},
+		{id: "requeued", run: "1", task: common.SCHEDULED, hasTask: true, want: common.SCHEDULED},
 		{id: "empty-task-wins", run: "3", hasTask: true, want: "UNSTART"},
 	}
 
@@ -364,14 +367,14 @@ func TestDocumentListFallsBackToReadOnlyLegacyRun(t *testing.T) {
 		t.Fatalf("get legacy filter counts: total %d, err %v", filterTotal, err)
 	}
 	counts := filters["ingestion_status"].(map[string]int64)
-	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 2, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 1, common.SCHEDULED: 1}
+	wantCounts := map[string]int64{"UNSTART": 4, common.RUNNING: 1, common.STOPPED: 1, common.COMPLETED: 1, common.FAILED: 3, common.SCHEDULED: 1}
 	for status, want := range wantCounts {
 		if got := counts[status]; got != want {
 			t.Errorf("filter count for %s = %d, want %d", status, got, want)
 		}
 	}
 
-	wantAscending := []string{common.COMPLETED, common.FAILED, common.RUNNING, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
+	wantAscending := []string{common.COMPLETED, common.FAILED, common.FAILED, common.FAILED, common.RUNNING, common.SCHEDULED, common.STOPPED, "UNSTART", "UNSTART", "UNSTART", "UNSTART"}
 	for _, desc := range []bool{false, true} {
 		documents, total, err = dao.ListByKBIDWithOptions(t.Context(), db, DocumentListOptions{
 			KbID: "kb-legacy", OrderBy: "ingestion_status", Desc: desc, Limit: len(tests),
@@ -636,9 +639,14 @@ func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
 	ctx := t.Context()
 
 	// Empty kbIDs returns nil, nil
-	res, err := dao.ListParserConfigsByKBIDs(ctx, db, nil)
+	res, err := dao.ListParserConfigsByKBIDs(ctx, db, nil, nil)
 	if err != nil || res != nil {
 		t.Fatalf("expected nil, nil for empty kbIDs, got res=%v, err=%v", res, err)
+	}
+
+	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1"}, nil)
+	if err != nil || len(res) != 0 {
+		t.Fatalf("expected no parser configs for empty document IDs, got res=%v, err=%v", res, err)
 	}
 
 	// Doc 1: no tag_file_id (should be filtered out by SQL query)
@@ -688,7 +696,9 @@ func TestDocumentListParserConfigsByKBIDs(t *testing.T) {
 		},
 	})
 
-	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1", "kb-2"})
+	res, err = dao.ListParserConfigsByKBIDs(ctx, db, []string{"kb-1", "kb-2"}, []string{
+		"doc-no-tag", "doc-empty-config", "doc-with-tag-1", "doc-with-tag-1-dup", "doc-with-tag-2", "doc-with-tag-kb2",
+	})
 	if err != nil {
 		t.Fatalf("ListParserConfigsByKBIDs failed: %v", err)
 	}

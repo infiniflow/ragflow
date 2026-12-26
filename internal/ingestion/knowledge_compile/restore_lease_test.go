@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestIsLeaseConflictSeparatesContentionFromAFailure pins what the restore reports
@@ -57,7 +58,7 @@ func TestIsLeaseConflictSeparatesContentionFromAFailure(t *testing.T) {
 
 func openLeaseTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -248,5 +249,62 @@ func TestClaimWikiDirtySkipsADatasetUnderRestoreLease(t *testing.T) {
 	}
 	if !claimed || row.DocumentID != "doc-a" {
 		t.Fatalf("claimed = %v (%q), want the edit picked up once the lease is gone", claimed, row.DocumentID)
+	}
+}
+
+func TestPublishFailedDatasetPreservesLiveRestoreLease(t *testing.T) {
+	db := openLeaseTestDB(t)
+	if err := db.AutoMigrate(&entity.WikiDocumentDirty{}); err != nil {
+		t.Fatalf("migrate the wiki edit backlog: %v", err)
+	}
+	if err := db.Create(&entity.KnowledgeCompileDataset{
+		DatasetID: "ds-1", TenantID: "tenant", State: DatasetStateFailed,
+		RetryCount: 2, ErrorMsg: "retry budget exhausted",
+	}).Error; err != nil {
+		t.Fatalf("seed a failed dataset: %v", err)
+	}
+	if err := db.Create(&entity.WikiDocumentDirty{
+		DocumentID: "doc-a", DatasetID: "ds-1", TenantID: "tenant", AffectedChunkIDs: "[]",
+		State: entity.WikiDirtyStatePending, RunAfter: time.Now().Add(-time.Minute),
+	}).Error; err != nil {
+		t.Fatalf("seed a pending edit: %v", err)
+	}
+
+	token, err := BeginRestoreLease(t.Context(), "ds-1", time.Hour)
+	if err != nil {
+		t.Fatalf("BeginRestoreLease: %v", err)
+	}
+	scheduler := &mysqlScheduler{db: db}
+	if err := scheduler.publish(t.Context(), "tenant", "ds-1", "doc-new", "doc_completed", nil, nil); err != nil {
+		t.Fatalf("publish new work for failed dataset: %v", err)
+	}
+
+	var row entity.KnowledgeCompileDataset
+	if err := db.First(&row, "dataset_id = ?", "ds-1").Error; err != nil {
+		t.Fatalf("load dataset row: %v", err)
+	}
+	if row.State != DatasetStatePending || row.RetryCount != 0 || row.ErrorMsg != "" {
+		t.Fatalf("published row = state=%q retry=%d error=%q, want pending/0/empty", row.State, row.RetryCount, row.ErrorMsg)
+	}
+	if row.ClaimToken != token || row.ClaimExpiresAt == nil || !row.ClaimExpiresAt.After(time.Now()) {
+		t.Fatalf("published row lost the restore lease: token=%q expires=%v", row.ClaimToken, row.ClaimExpiresAt)
+	}
+	if renewed, err := TouchRestoreLease(t.Context(), "ds-1", token, time.Minute); err != nil || !renewed {
+		t.Fatalf("TouchRestoreLease = %v, %v; want the lease still renewed", renewed, err)
+	}
+	if _, claimable, err := scheduler.findClaimableID(t.Context(), db, time.Now()); err != nil {
+		t.Fatalf("findClaimableID: %v", err)
+	} else if claimable {
+		t.Fatal("published failed dataset became claimable under a live restore lease")
+	}
+	if _, claimed, err := scheduler.Claim(t.Context(), "ds-1"); err != nil {
+		t.Fatalf("Claim: %v", err)
+	} else if claimed {
+		t.Fatal("worker claimed the published failed dataset under a live restore lease")
+	}
+	if _, claimed, err := claimWikiDirty(t.Context(), db, "worker"); err != nil {
+		t.Fatalf("claimWikiDirty: %v", err)
+	} else if claimed {
+		t.Fatal("dirty wiki worker claimed an edit under a live restore lease")
 	}
 }

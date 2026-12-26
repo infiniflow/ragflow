@@ -61,7 +61,7 @@ func TestBuiltinTemplatesKeepParserFamilyDeclarationsInSync(t *testing.T) {
 }
 
 // TestAgentTemplatesKeepParserFamilyDeclarationsInSync extends the pin to the
-// seeded canvas templates under internal/agent/templates. Only templates with a
+// embedded agent templates under internal/agent/templates. Only templates with a
 // Parser component are checked; the rest have no parser families to compare.
 func TestAgentTemplatesKeepParserFamilyDeclarationsInSync(t *testing.T) {
 	dir := filepath.Join("..", "..", "agent", "templates")
@@ -132,7 +132,7 @@ func parserComponentFamilies(root map[string]any) (map[string]bool, bool) {
 			continue
 		}
 		params, _ := obj["params"].(map[string]any)
-		params = schema.FlattenLegacyParserSetups(params)
+		params = schema.NormalizeParserSetups(params)
 		families := map[string]bool{}
 		for key, rawSetup := range params {
 			if parserSetupParamsKeys[key] {

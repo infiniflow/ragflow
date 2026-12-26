@@ -6,8 +6,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build --mode production",
+    "build:desktop": "vite build --mode desktop --outDir dist-desktop",
     "build-storybook": "storybook build",
     "dev": "vite --host",
+    "dev:desktop": "vite --host --mode desktop",
     "format": "oxfmt src",
     "format:check": "oxfmt --check src",
     "lint": "oxlint src",

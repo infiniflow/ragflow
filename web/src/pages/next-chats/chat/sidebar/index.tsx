@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 import { ConversationList } from '@/components/conversation-list';
 import {
@@ -7,6 +23,7 @@ import {
 } from '@/components/secondary-sidebar';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { TruncatedText } from '@/components/truncated-text';
 import { SearchInput } from '@/components/ui/input';
 import { ChatSessionSource } from '@/constants/chat';
 import { useChatSessionAccess } from '@/ee/pages/next-chats/chat-session-access';
@@ -23,7 +40,7 @@ import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar
 import { Routes } from '@/routes';
 import {
   LucideActivity,
-  LucideCopyX,
+  LucideLayoutList,
   LucideListChecks,
   LucideLoader2,
   LucidePlus,
@@ -365,7 +382,7 @@ export function ChatSidebar({
                     : 'chat-detail-session-selection-enable'
                 }
               >
-                {selectionMode ? <LucideListChecks /> : <LucideCopyX />}
+                {selectionMode ? <LucideListChecks /> : <LucideLayoutList />}
               </Button>
             )}
           </div>
@@ -385,12 +402,13 @@ export function ChatSidebar({
               {conversationList.map((x) => (
                 <li
                   key={x.id}
-                  className="py-2"
+                  className="flex min-w-0 items-center rounded-xl px-3 py-2 hover:bg-bg-card data-[selected=true]:bg-bg-card"
                   role="option"
                   aria-selected={selectedIds.has(x.id)}
+                  data-selected={selectedIds.has(x.id)}
                   data-session-id={x.id}
                 >
-                  <label className="flex items-center gap-2">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 has-[>button:disabled]:cursor-default">
                     <Checkbox
                       checked={selectedIds.has(x.id)}
                       onCheckedChange={() => toggleSelection(x.id)}
@@ -399,7 +417,14 @@ export function ChatSidebar({
                       data-session-id={x.id}
                     />
 
-                    <span className="truncate">{x.name}</span>
+                    <TruncatedText
+                      as="span"
+                      className="min-w-0 truncate"
+                      tooltip={x.name}
+                      tooltipSide="right"
+                    >
+                      {x.name}
+                    </TruncatedText>
                   </label>
                 </li>
               ))}

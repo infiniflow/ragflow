@@ -27,7 +27,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"ragflow/internal/utility"
+	"ragflow/internal/common"
 )
 
 // legacyTruncateRunes mirrors the former per-tool two-argument helper
@@ -69,12 +69,12 @@ func TestTruncateRunesEquivalence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := utility.TruncateRunes(tc.value, tc.limit)
+			got := common.TruncateRunes(tc.value, tc.limit)
 			if got != tc.want {
-				t.Fatalf("utility.TruncateRunes(%q, %d) = %q, want %q", tc.value, tc.limit, got, tc.want)
+				t.Fatalf("common.TruncateRunes(%q, %d) = %q, want %q", tc.value, tc.limit, got, tc.want)
 			}
 			if !utf8.ValidString(got) {
-				t.Fatalf("utility.TruncateRunes(%q, %d) produced invalid UTF-8: %q", tc.value, tc.limit, got)
+				t.Fatalf("common.TruncateRunes(%q, %d) produced invalid UTF-8: %q", tc.value, tc.limit, got)
 			}
 			if tc.limit > 0 {
 				if legacy := legacyTruncateRunes(tc.value, tc.limit); legacy != got {
@@ -137,7 +137,7 @@ func TestAgentToolRunesTruncationConverged(t *testing.T) {
 					leftovers = append(leftovers, fmt.Sprintf("%s: call %s still present", name, ident.Name))
 				}
 				if sel, ok := expr.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "TruncateRunes" {
-					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "utility" && len(expr.Args) == 2 {
+					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "common" && len(expr.Args) == 2 {
 						sharedCalls++
 						assertPositiveRunesLimit(t, fset, expr.Args[1])
 					}
@@ -151,7 +151,7 @@ func TestAgentToolRunesTruncationConverged(t *testing.T) {
 		t.Errorf("legacy per-tool rune truncation is not fully converged:\n  %s", strings.Join(leftovers, "\n  "))
 	}
 	if sharedCalls < 16 {
-		t.Errorf("expected at least 16 call sites migrated to utility.TruncateRunes, found %d", sharedCalls)
+		t.Errorf("expected at least 16 call sites migrated to common.TruncateRunes, found %d", sharedCalls)
 	}
 }
 
@@ -160,11 +160,11 @@ func assertPositiveRunesLimit(t *testing.T, fset *token.FileSet, arg ast.Expr) {
 
 	lit, ok := arg.(*ast.BasicLit)
 	if !ok || lit.Kind != token.INT {
-		t.Errorf("%s: utility.TruncateRunes limit must be an integer literal, got %T", fset.Position(arg.Pos()), arg)
+		t.Errorf("%s: common.TruncateRunes limit must be an integer literal, got %T", fset.Position(arg.Pos()), arg)
 		return
 	}
 	limit, err := strconv.Atoi(lit.Value)
 	if err != nil || limit <= 0 {
-		t.Errorf("%s: utility.TruncateRunes limit must be a positive integer, got %s", fset.Position(arg.Pos()), lit.Value)
+		t.Errorf("%s: common.TruncateRunes limit must be a positive integer, got %s", fset.Position(arg.Pos()), lit.Value)
 	}
 }

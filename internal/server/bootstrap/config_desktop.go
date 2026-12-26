@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -16,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build desktop
+
 package bootstrap
 
 import (
@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"ragflow/internal/desktop"
 	"ragflow/internal/server/config"
 )
 
@@ -38,6 +39,9 @@ type DesktopEndpoints struct {
 	S3SecretKey     string
 	InfinityAddr    string
 	DataDir         string
+	// SettingsFile is the UI-editable settings file that names DataDir. The
+	// handler writes it; startup reads it.
+	SettingsFile string
 }
 
 var desktopEndpoints *DesktopEndpoints
@@ -47,6 +51,15 @@ var desktopEndpoints *DesktopEndpoints
 // rewrite the parsed values instead of relying on environment variables: viper's
 // nested lookups (kvrocks.host, nats.host) do not see env overrides.
 func SetDesktopEndpoints(ep DesktopEndpoints) { desktopEndpoints = &ep }
+
+// GetDesktopEndpoints returns the endpoints recorded at startup. It is the zero
+// value when the backends did not start (a test binary, or migrate mode).
+func GetDesktopEndpoints() DesktopEndpoints {
+	if desktopEndpoints == nil {
+		return DesktopEndpoints{}
+	}
+	return *desktopEndpoints
+}
 
 // ApplyConfigOverrides points the cache, queue and storage settings at the
 // in-process backends. Everything else (database, document engine) is left as
@@ -72,6 +85,9 @@ func ApplyConfigOverrides(cfg *config.Config) {
 	})
 
 	cfg.SetMinioEndpoint(desktopEndpoints.S3Endpoint, desktopEndpoints.S3AccessKey, desktopEndpoints.S3SecretKey)
+	// The gateway is versitygw, not MinIO: probe its own unauthenticated
+	// health route instead of MinIO's.
+	cfg.SetMinioHealthPath(desktop.S3HealthPath)
 
 	// A desktop installation has exactly one metadata store and exactly one
 	// document engine, both in this process. Pinning the type here (rather than

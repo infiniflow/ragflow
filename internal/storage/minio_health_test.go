@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package storage
 
@@ -26,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 )
 
@@ -72,6 +75,79 @@ func TestMinioStorageHealthUsesLivenessEndpoint(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNewMinioStorageDefaultsAndValidatesHealthPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	t.Cleanup(server.Close)
+	base := config.MinioConfig{
+		Host:     strings.TrimPrefix(server.URL, "http://"),
+		User:     "test-access",
+		Password: "test-secret",
+	}
+
+	// Empty path defaults to MinIO's liveness route.
+	storage, err := NewMinioStorage(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(storage.healthClient.CloseIdleConnections)
+	if got := storage.config.HealthPath; got != common.DefaultMinioHealthPath {
+		t.Errorf("HealthPath = %q, want %q", got, common.DefaultMinioHealthPath)
+	}
+
+	// A missing leading slash is normalized, not fatal.
+	slashless := base
+	slashless.HealthPath = "healthz"
+	storage, err = NewMinioStorage(slashless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(storage.healthClient.CloseIdleConnections)
+	if got := storage.config.HealthPath; got != "/healthz" {
+		t.Errorf("HealthPath = %q, want /healthz", got)
+	}
+
+	// Full URLs and query strings fail construction instead of probing a
+	// mangled URL silently.
+	for _, invalid := range []string{"http://gw:8333/healthz", "/healthz?ready=1", "/healthz#frag"} {
+		bad := base
+		bad.HealthPath = invalid
+		if _, err := NewMinioStorage(bad); err == nil {
+			t.Errorf("NewMinioStorage(HealthPath: %q) succeeded, want error", invalid)
+		}
+	}
+}
+
+func TestMinioStorageHealthUsesConfiguredLivenessPath(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodHead || r.URL.Path != "/healthz" {
+			t.Errorf("expected HEAD /healthz, got %s %s", r.Method, r.URL)
+		}
+		if r.Header.Get("Authorization") != "" {
+			t.Error("liveness probe sent S3 credentials")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	storage, err := NewMinioStorage(config.MinioConfig{
+		Host:       strings.TrimPrefix(server.URL, "http://"),
+		User:       "test-access",
+		Password:   "test-secret",
+		HealthPath: "/healthz",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(storage.healthClient.CloseIdleConnections)
+	if !storage.Health(t.Context()) {
+		t.Error("Health() = false for HTTP 200 on configured path /healthz")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("probe requests = %d, want 1", got)
 	}
 }
 

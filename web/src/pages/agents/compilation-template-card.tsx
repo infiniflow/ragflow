@@ -1,14 +1,27 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { HomeCard } from '@/components/home-card';
 import { MoreButton } from '@/components/more-button';
-import { RAGFlowAvatar } from '@/components/ragflow-avatar';
-import { TruncatedText } from '@/components/truncated-text';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent } from '@/components/ui/card';
 import { ICompilationTemplateGroup } from '@/interfaces/database/compilation-template';
-import { formatDate } from '@/utils/date';
+import { formatKindLabel } from '@/utils/compilation-template-util';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { formatKindLabel } from '@/utils/compilation-template-util';
 import { CompilationTemplateDropdown } from './compilation-template-dropdown';
 
 type CompilationTemplateCardProps = {
@@ -29,37 +42,17 @@ export function CompilationTemplateCard({
   );
 
   return (
-    <Card className="group cursor-pointer h-full" onClick={onClick}>
-      <CardContent className="py-4 px-2.5 flex gap-3">
-        <RAGFlowAvatar
-          avatar={data.avatar}
-          name={data.name}
-          className="w-8 h-8 shrink-0"
-        />
-
-        <div className="flex-1 min-w-0 flex flex-col gap-1">
-          <section className="flex items-center justify-between gap-2">
-            <TruncatedText
-              as="h3"
-              className="flex-1 min-w-0 truncate text-base font-bold leading-snug"
-              tooltip={data.name}
-            >
-              {data.name}
-            </TruncatedText>
-
-            <CompilationTemplateDropdown data={data} onDelete={onDelete}>
-              <MoreButton />
-            </CompilationTemplateDropdown>
-          </section>
-
-          <TruncatedText
-            as="p"
-            className="text-sm text-text-secondary line-clamp-1"
-            tooltip={data.description}
-          >
-            {data.description}
-          </TruncatedText>
-
+    <HomeCard
+      data={data}
+      showReleaseTime
+      onClick={onClick}
+      moreDropdown={
+        <CompilationTemplateDropdown data={data} onDelete={onDelete}>
+          <MoreButton />
+        </CompilationTemplateDropdown>
+      }
+      extra={
+        kinds.length > 0 ? (
           <div className="flex flex-wrap gap-2 mt-2">
             {kinds.map((kind) => (
               <Badge key={kind} variant="secondary">
@@ -67,13 +60,8 @@ export function CompilationTemplateCard({
               </Badge>
             ))}
           </div>
-
-          <div className="flex items-center gap-2 mt-1 min-w-0 text-sm text-text-secondary">
-            <span className="whitespace-nowrap">{t('flow.lastSavedAt')}:</span>
-            <p className="truncate">{formatDate(data.update_time)}</p>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+        ) : null
+      }
+    />
   );
 }

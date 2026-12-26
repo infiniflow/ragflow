@@ -232,7 +232,12 @@ export const UserGroupButton = ({
         </ToggleGroupItem>
       )}
       {removeMessageById && (
-        <ToggleGroupItem value="c" onClick={onRemoveMessage} disabled={loading}>
+        <ToggleGroupItem
+          value="c"
+          className="text-state-error hover:bg-state-error/10 hover:text-state-error"
+          onClick={onRemoveMessage}
+          disabled={loading}
+        >
           <Tooltip>
             <TooltipTrigger asChild>
               <DeleteOutlined spin={loading} />

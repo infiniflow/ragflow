@@ -269,8 +269,7 @@ type nvidiaRerankResponse struct {
 }
 
 // Rerank scores documents against the query using an NVIDIA NIM
-// reranking model. Mirrors the Python NvidiaRerank class in
-// rag/llm/rerank_model.py for payload shape (passages/query/logit).
+// reranking model (passages/query/logit payload shape).
 // Defaults top_n to len(documents) so the API returns a score per
 // input; callers may shrink it via RerankConfig.TopN, in which case
 // only the top RerankConfig.TopN entries come back. Returned

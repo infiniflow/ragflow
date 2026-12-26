@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FileType } from '@/constants/file';
 import { ModelTypeToField } from '@/constants/llm';
 import cloneDeep from 'lodash/cloneDeep';
@@ -23,6 +39,21 @@ export const VisionEnhancementFileTypes: FileType[] = [
   FileType.TextMarkdown,
   FileType.Video,
 ];
+
+export function stripRetiredParserOptions(setup: Record<string, any>) {
+  if (setup?.fileFormat === FileType.TextMarkdown) {
+    return omit(setup, 'remove_toc');
+  }
+  if (setup?.fileFormat !== FileType.Spreadsheet) return setup;
+
+  return omit(setup, [
+    'parse_method',
+    'tcadp_api_key',
+    'tcadp_apiserver',
+    'table_result_type',
+    'markdown_image_response_type',
+  ]);
+}
 
 // Lifts the per-setup vision model onto the top level and migrates the image family onto its own contract:
 // `ocr_enabled` replaces parse_method, and the prompt the image setup used to
@@ -74,7 +105,8 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
       return omit(x, ['output_format', 'preprocess', 'suffix']);
     }
     const stripped = omit(x, ['vlm', 'output_format', 'preprocess', 'suffix']);
-    if (x?.fileFormat !== FileType.Image) return stripped;
+    if (x?.fileFormat !== FileType.Image)
+      return stripRetiredParserOptions(stripped);
     // Keep only the four contract fields (plus fileFormat); the family
     // language and prompt are retired — captions follow the knowledge base.
     const base = omit(stripped, [
