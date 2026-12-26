@@ -73,6 +73,7 @@ class Document(Base):
         res = self.get(f"/datasets/{self.dataset_id}/documents/{self.id}")
         content_disposition = res.headers.get("Content-Disposition", "")
         if content_disposition.lstrip().lower().startswith("attachment"):
+            res.raise_for_status()
             logger.debug("Document.download returning attachment content dataset_id=%s document_id=%s", self.dataset_id, self.id)
             return res.content
 
@@ -82,6 +83,7 @@ class Document(Base):
                 raise Exception(response.get("message"))
         except ValueError:
             pass
+        res.raise_for_status()
         logger.debug("Document.download returning non-attachment content dataset_id=%s document_id=%s", self.dataset_id, self.id)
         return res.content
 
