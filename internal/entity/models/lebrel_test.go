@@ -260,6 +260,8 @@ func TestLebrelReasoningSwitchPerModelFamily(t *testing.T) {
 // The driver is for a public cloud endpoint: a base URL on a loopback or
 // private address is refused unless the deployment allows any host.
 func TestLebrelRefusesPrivateHosts(t *testing.T) {
+	// Closed here, so the test holds where the environment allows any host.
+	t.Setenv(common.EnvAllowAnyHost, "")
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
