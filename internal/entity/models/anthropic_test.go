@@ -25,6 +25,7 @@ import (
 	"ragflow/internal/common"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newAnthropicServer(t *testing.T, expectedPath string, handler func(t *testing.T, body map[string]interface{}, w http.ResponseWriter)) *httptest.Server {
@@ -97,7 +98,7 @@ func TestAnthropicToolOptionalFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := make(map[string]any)
-			err := applyAnthropicChatConfig(body, &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": tc.function}}})
+			err := applyAnthropicChatConfig(body, "claude-sonnet-4-5-20250929", &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": tc.function}}}, 0)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected invalid parameters to be rejected")
@@ -124,12 +125,13 @@ func TestAnthropicToolOptionalFields(t *testing.T) {
 
 func TestAnthropicChatHappyPath(t *testing.T) {
 	withSSRFBypass(t)
+	withAnthropicCatalog(t)
 	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
 		if body["model"] != "claude-sonnet-4-5-20250929" {
 			t.Errorf("model=%v", body["model"])
 		}
-		if body["max_tokens"] != float64(1024) {
-			t.Errorf("max_tokens=%v want 1024", body["max_tokens"])
+		if body["max_tokens"] != float64(anthropicNonStreamingMaxTokens) {
+			t.Errorf("max_tokens=%v want %d", body["max_tokens"], anthropicNonStreamingMaxTokens)
 		}
 		msgs, ok := body["messages"].([]interface{})
 		if !ok || len(msgs) != 1 {
@@ -711,6 +713,195 @@ func TestAnthropicFactoryRegistration(t *testing.T) {
 	}
 	if _, ok := driver.(*AnthropicModel); !ok {
 		t.Fatalf("driver type=%T, want *AnthropicModel", driver)
+	}
+}
+
+func withAnthropicCatalog(t *testing.T) {
+	t.Helper()
+	orig := GetProviderManager()
+	dir, restore := setupProviderTestDir(t, "anthropic.json")
+	t.Cleanup(func() {
+		restore()
+		setProviderManager(orig)
+	})
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+}
+
+func TestAnthropicChatDefaultsMaxTokensFromCatalogAndDisablesThinking(t *testing.T) {
+	withSSRFBypass(t)
+	withAnthropicCatalog(t)
+
+	explicit := 4096
+	thinkingOff := false
+	for _, tc := range []struct {
+		name       string
+		model      string
+		config     *ChatConfig
+		wantTokens float64
+		wantThink  string
+	}{
+		{
+			name:       "haiku 5.5 unset max_tokens uses catalog budget and thinking off",
+			model:      "claude-haiku-5-5",
+			config:     &ChatConfig{Thinking: &thinkingOff},
+			wantTokens: 21333,
+			wantThink:  "disabled",
+		},
+		{
+			name:       "explicit max_tokens overrides catalog budget",
+			model:      "claude-haiku-5-5",
+			config:     &ChatConfig{MaxTokens: &explicit, Thinking: &thinkingOff},
+			wantTokens: 4096,
+			wantThink:  "disabled",
+		},
+		{
+			name:       "unknown model keeps fallback max_tokens",
+			model:      "custom-model-unknown",
+			config:     &ChatConfig{},
+			wantTokens: 1024,
+		},
+		{
+			name:       "legacy model omits thinking when disabled",
+			model:      "claude-3-5-haiku-20241022",
+			config:     &ChatConfig{Thinking: &thinkingOff},
+			wantTokens: 8192,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
+				if body["max_tokens"] != tc.wantTokens {
+					t.Errorf("max_tokens=%v, want %v", body["max_tokens"], tc.wantTokens)
+				}
+				thinking, present := body["thinking"]
+				if tc.wantThink == "" {
+					if present {
+						t.Errorf("thinking=%v, want omitted", thinking)
+					}
+				} else {
+					m, ok := thinking.(map[string]interface{})
+					if !ok || m["type"] != tc.wantThink {
+						t.Errorf("thinking=%v, want type %s", thinking, tc.wantThink)
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"content": []map[string]interface{}{{"type": "text", "text": "compiled"}},
+				})
+			})
+			defer srv.Close()
+
+			apiKey := "test-key"
+			resp, err := newAnthropicForTest(srv.URL).ChatWithMessages(
+				t.Context(), tc.model, []Message{{Role: "user", Content: "ping"}},
+				&APIConfig{ApiKey: &apiKey}, tc.config, &common.ModelUsage{},
+			)
+			if err != nil {
+				t.Fatalf("ChatWithMessages: %v", err)
+			}
+			if resp.Answer == nil || *resp.Answer != "compiled" {
+				t.Fatalf("answer=%v, want compiled", resp.Answer)
+			}
+		})
+	}
+}
+
+func TestAnthropicStreamDefaultsMaxTokensFromCatalogAndDisablesThinking(t *testing.T) {
+	withSSRFBypass(t)
+	withAnthropicCatalog(t)
+
+	thinkingOff := false
+	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
+		if body["max_tokens"] != float64(128000) {
+			t.Errorf("max_tokens=%v, want 128000", body["max_tokens"])
+		}
+		thinking, ok := body["thinking"].(map[string]interface{})
+		if !ok || thinking["type"] != "disabled" {
+			t.Errorf("thinking=%v, want disabled", body["thinking"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for _, event := range []string{
+			`{"type":"message_start","message":{"usage":{"input_tokens":5}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"pong"}}`,
+			`{"type":"message_stop"}`,
+		} {
+			fmt.Fprintf(w, "data: %s\n\n", event)
+			flusher.Flush()
+		}
+	})
+	defer srv.Close()
+
+	apiKey := "test-key"
+	var answer strings.Builder
+	err := newAnthropicForTest(srv.URL).ChatStreamlyWithSender(
+		t.Context(), "claude-haiku-5-5", []Message{{Role: "user", Content: "ping"}},
+		&APIConfig{ApiKey: &apiKey}, &ChatConfig{Thinking: &thinkingOff}, nil,
+		func(text, _ *string) error {
+			if text != nil && *text != "[DONE]" {
+				answer.WriteString(*text)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("ChatStreamlyWithSender: %v", err)
+	}
+	if answer.String() != "pong" {
+		t.Fatalf("streamed answer=%q, want pong", answer.String())
+	}
+}
+
+func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
+	withAnthropicCatalog(t)
+	thinkingOn := true
+	thinkingOff := false
+	explicitLarge := 96000
+	for _, tc := range []struct {
+		name      string
+		model     string
+		config    *ChatConfig
+		derived   int
+		want      int
+		wantThink bool
+	}{
+		{"stream uses full catalog max_output", "claude-haiku-5-5", nil, 0, 128000, false},
+		{"non-stream caps derived catalog budget", "claude-haiku-5-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
+		{"caller max_tokens above derived cap kept", "claude-haiku-5-5", &ChatConfig{MaxTokens: &explicitLarge}, anthropicNonStreamingMaxTokens, explicitLarge, false},
+		{"context_length in max_output ignored", "claude-haiku-4-5", nil, 0, anthropicDefaultMaxTokens, false},
+		{"all_models alias max_output equal to context ignored", "claude-fable-latest", nil, 0, anthropicDefaultMaxTokens, false},
+		{"thinking enabled stays server default", "claude-haiku-5-5", &ChatConfig{Thinking: &thinkingOn}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
+		{"RequireThinkingOff disables thinking", "claude-haiku-5-5", &ChatConfig{RequireThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
+		{"claude 3.7 supports thinking off", "claude-3-7-sonnet-20250219", &ChatConfig{Thinking: &thinkingOff}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := anthropicMaxTokens(tc.model, tc.config, tc.derived); got != tc.want {
+				t.Errorf("anthropicMaxTokens(%q) = %d, want %d", tc.model, got, tc.want)
+			}
+			body := map[string]any{}
+			if err := applyAnthropicChatConfig(body, tc.model, tc.config, tc.derived); err != nil {
+				t.Fatalf("applyAnthropicChatConfig: %v", err)
+			}
+			_, present := body["thinking"]
+			if present != tc.wantThink {
+				t.Errorf("thinking present=%v, want %v (body=%v)", present, tc.wantThink, body["thinking"])
+			}
+		})
+	}
+}
+
+func TestAnthropicStreamTimeoutFollowsBudget(t *testing.T) {
+	for _, tc := range []struct {
+		maxTokens int
+		want      time.Duration
+	}{
+		{1024, streamCallTimeout},
+		{64000, 30 * time.Minute},
+		{128000, time.Hour},
+	} {
+		if got := anthropicStreamTimeout(tc.maxTokens); got != tc.want {
+			t.Errorf("anthropicStreamTimeout(%d) = %v, want %v", tc.maxTokens, got, tc.want)
+		}
 	}
 }
 

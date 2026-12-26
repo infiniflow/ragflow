@@ -28,9 +28,20 @@ import (
 	"ragflow/internal/common"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const anthropicVersion = "2023-06-01"
+
+// anthropicDefaultMaxTokens is the fallback budget when neither the caller nor
+// the model catalog declares one. The Messages API requires max_tokens.
+const anthropicDefaultMaxTokens = 1024
+
+// anthropicNonStreamingMaxTokens bounds catalog-derived budgets on
+// non-streaming calls: Anthropic expects a non-streaming reply to finish within
+// ten minutes and estimates 128k output tokens per hour, which is 21333 tokens
+// in 600s; above that bound it asks callers to stream instead.
+const anthropicNonStreamingMaxTokens = 21333
 
 // decodeToolInput unmarshals tool-call arguments with UseNumber so integer
 // literals survive the string → object → request-body round trip; plain
@@ -120,7 +131,7 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, chatModelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, chatModelConfig), anthropicNonStreamingMaxTokens); err != nil {
 		return nil, err
 	}
 
@@ -151,15 +162,56 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, parseAnthropicChatResponse)
 }
 
-func applyAnthropicChatConfig(reqBody map[string]interface{}, chatModelConfig *ChatConfig) error {
-	reqBody["max_tokens"] = 1024
+// anthropicMaxTokens resolves max_tokens: an explicit caller value wins,
+// otherwise the catalog max_output (bounded by derivedCap when positive, 0
+// meaning uncapped for streaming). Catalog aliases that repeat context_length
+// as max_output are ignored in favor of anthropicDefaultMaxTokens.
+func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCap int) int {
+	if chatModelConfig != nil && chatModelConfig.MaxTokens != nil {
+		return *chatModelConfig.MaxTokens
+	}
+	if pm := GetProviderManager(); pm != nil {
+		model, err := pm.GetModelByName("Anthropic", modelName)
+		if err != nil || model == nil {
+			model = pm.GetModelByNameOrAlias(modelName)
+		}
+		if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
+			(model.ContextLength == nil || *model.MaxOutput < *model.ContextLength) {
+			if derivedCap > 0 && *model.MaxOutput > derivedCap {
+				return derivedCap
+			}
+			return *model.MaxOutput
+		}
+	}
+	return anthropicDefaultMaxTokens
+}
+
+// anthropicSupportsThinking accepts the thinking parameter on Claude 3.7 and
+// later; older Claude 3.x models reject the field outright.
+func anthropicSupportsThinking(modelName string) bool {
+	major, minor, ok := claudeVersion(strings.ToLower(modelName))
+	return ok && (major > 3 || (major == 3 && minor >= 7))
+}
+
+// anthropicStreamTimeout sizes a streaming deadline from its max_tokens budget
+// at 128k tokens per hour, keeping streamCallTimeout as the minimum.
+func anthropicStreamTimeout(maxTokens int) time.Duration {
+	budget := time.Duration(maxTokens) * time.Hour / 128000
+	if budget < streamCallTimeout {
+		return streamCallTimeout
+	}
+	return budget
+}
+
+func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, chatModelConfig *ChatConfig, derivedCap int) error {
+	reqBody["max_tokens"] = anthropicMaxTokens(modelName, chatModelConfig, derivedCap)
 	if chatModelConfig == nil {
 		return nil
 	}
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	} else {
-		reqBody["max_tokens"] = 1024 // default when not configured
+	// Unset or enabled thinking keeps the server-side default, since manual
+	// extended thinking needs a budget_tokens the caller did not supply.
+	if (chatModelConfig.RequireThinkingOff || (chatModelConfig.Thinking != nil && !*chatModelConfig.Thinking)) && anthropicSupportsThinking(modelName) {
+		reqBody["thinking"] = map[string]any{"type": "disabled"}
 	}
 	if chatModelConfig.Temperature != nil {
 		reqBody["temperature"] = *chatModelConfig.Temperature
@@ -690,7 +742,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, modelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, modelConfig), 0); err != nil {
 		return err
 	}
 
@@ -699,7 +751,8 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, streamCallTimeout)
+	maxTokens, _ := reqBody["max_tokens"].(int)
+	ctx, cancel := context.WithTimeout(ctx, anthropicStreamTimeout(maxTokens))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(jsonData))
