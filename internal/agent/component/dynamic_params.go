@@ -112,6 +112,9 @@ func validateDynamicParams(component string, params map[string]any, draft bool) 
 					return fmt.Errorf("[%s] %s[%d] must be an object", component, field, i)
 				}
 				for _, key := range required {
+					if key == "value" && (row["operator"] == "empty" || row["operator"] == "not empty") {
+						continue
+					}
 					if !draft && (row[key] == nil || isBlank(row[key])) {
 						return fmt.Errorf("[%s] %s[%d] is incomplete", component, field, i)
 					}

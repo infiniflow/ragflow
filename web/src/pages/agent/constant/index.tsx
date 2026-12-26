@@ -1507,6 +1507,11 @@ export enum LoopTerminationComparisonOperator {
   IsNot = 'is not',
 }
 
+export const LoopUnaryOperators = [
+  ComparisonOperator.Empty,
+  ComparisonOperator.NotEmpty,
+];
+
 export const LoopTerminationStringComparisonOperator = [
   LoopTerminationComparisonOperator.Contains,
   LoopTerminationComparisonOperator.NotContains,
@@ -1514,35 +1519,26 @@ export const LoopTerminationStringComparisonOperator = [
   LoopTerminationComparisonOperator.EndWith,
   LoopTerminationComparisonOperator.Is,
   LoopTerminationComparisonOperator.IsNot,
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
+  ...LoopUnaryOperators,
 ];
 
 export const LoopTerminationBooleanComparisonOperator = [
   LoopTerminationComparisonOperator.Is,
   LoopTerminationComparisonOperator.IsNot,
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
-];
-// object or object array
-export const LoopTerminationObjectComparisonOperator = [
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
+  ...LoopUnaryOperators,
 ];
 
 // string array or number array
 export const LoopTerminationStringArrayComparisonOperator = [
   LoopTerminationComparisonOperator.Contains,
   LoopTerminationComparisonOperator.NotContains,
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
+  ...LoopUnaryOperators,
 ];
 
 export const LoopTerminationBooleanArrayComparisonOperator = [
   LoopTerminationComparisonOperator.Is,
   LoopTerminationComparisonOperator.IsNot,
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
+  ...LoopUnaryOperators,
 ];
 
 export const LoopTerminationNumberComparisonOperator = [
@@ -1552,19 +1548,18 @@ export const LoopTerminationNumberComparisonOperator = [
   ComparisonOperator.LessThan,
   ComparisonOperator.GreatEqual,
   ComparisonOperator.LessEqual,
-  ComparisonOperator.Empty,
-  ComparisonOperator.NotEmpty,
+  ...LoopUnaryOperators,
 ];
 
 export const LoopTerminationStringComparisonOperatorMap = {
   [TypesWithArray.String]: LoopTerminationStringComparisonOperator,
   [TypesWithArray.Number]: LoopTerminationNumberComparisonOperator,
   [TypesWithArray.Boolean]: LoopTerminationBooleanComparisonOperator,
-  [TypesWithArray.Object]: LoopTerminationObjectComparisonOperator,
+  [TypesWithArray.Object]: LoopUnaryOperators,
   [TypesWithArray.ArrayString]: LoopTerminationStringArrayComparisonOperator,
   [TypesWithArray.ArrayNumber]: LoopTerminationStringArrayComparisonOperator,
   [TypesWithArray.ArrayBoolean]: LoopTerminationBooleanArrayComparisonOperator,
-  [TypesWithArray.ArrayObject]: LoopTerminationObjectComparisonOperator,
+  [TypesWithArray.ArrayObject]: LoopUnaryOperators,
 };
 
 export enum AgentVariableType {

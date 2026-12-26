@@ -291,6 +291,32 @@ describe('collectCanvasIssues: dangling variable references', () => {
     );
   });
 
+  it.each(['empty', 'not empty', 'is'])(
+    'checks only visible Loop condition references for %s',
+    (operator) => {
+      const left = 'Retrieval:missingLeft@content';
+      const right = 'Retrieval:missingRight@content';
+      const issues = collect({
+        nodes: [
+          makeNode('Loop:l', 'Loop', {
+            loop_termination_condition: [
+              {
+                variable: left,
+                operator,
+                value: right,
+                input_mode: 'variable',
+              },
+            ],
+          }),
+        ],
+      });
+      const invalid = issues
+        .filter((issue) => issue.type === CanvasIssueType.InvalidVariable)
+        .map((issue) => issue.messageParams?.variable);
+      expect(invalid).toEqual(operator === 'is' ? [left, right] : [left]);
+    },
+  );
+
   it('ignores brace-like text inside the Code code field', () => {
     const issues = collect({
       nodes: [
@@ -529,6 +555,40 @@ describe('collectCanvasIssues: iteration/loop children references', () => {
 });
 
 describe('collectCanvasIssues: missing required fields', () => {
+  it.each([
+    { variable: 'Loop:l@answer', operator: 'empty', value: '', blocked: false },
+    { variable: 'Loop:l@answer', operator: 'not empty', blocked: false },
+    { variable: 'Loop:l@answer', operator: 'is', value: ' ', blocked: true },
+    {
+      variable: 'Loop:l@answer',
+      operator: 'is',
+      value: 'ready',
+      blocked: false,
+    },
+    { variable: '', operator: 'empty', blocked: true },
+    { variable: 'Loop:l@answer', operator: '', blocked: true },
+  ])(
+    'checks Loop row $variable $operator (blocked: $blocked)',
+    ({ blocked, ...row }) => {
+      const issues = collect({
+        nodes: [
+          makeNode('begin', 'Begin'),
+          makeNode('Loop:l', 'Loop', {
+            outputs: { answer: { type: 'string' } },
+            loop_termination_condition: [row],
+          }),
+        ],
+        edges: [makeEdge('begin', 'Loop:l')],
+      });
+
+      expect(
+        issues
+          .filter((issue) => issue.blocksRun)
+          .map((issue) => issue.messageKey),
+      ).toEqual(blocked ? ['flow.loopRowsIncomplete'] : []);
+    },
+  );
+
   it('flags an empty Message', () => {
     const issues = collect({
       nodes: [makeNode('Message:m1', 'Message', { content: [''] })],

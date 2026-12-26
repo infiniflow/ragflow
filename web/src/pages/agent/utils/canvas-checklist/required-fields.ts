@@ -15,6 +15,7 @@
  */
 
 import { extraExtractorIssue } from '@/ee/utils/extractor-params-private';
+import { LoopUnaryOperators } from '../../constant';
 import { isValidInvokeUrl } from '../../form/invoke-form/schema';
 import { FormSchema as ParserFormSchema } from '../../form/parser-form/schema';
 import { FormSchema as VariableAssignerFormSchema } from '../../form/variable-assigner-form/schema';
@@ -146,8 +147,8 @@ export function collectLoopIssues(
       (row: Record<string, any>) =>
         !row?.variable?.trim() ||
         !row?.operator?.trim() ||
-        row.value == null ||
-        (typeof row.value === 'string' && !row.value.trim()),
+        (!LoopUnaryOperators.includes(row.operator) &&
+          isBlankRowValue(row.value)),
     );
   return incomplete
     ? [missingRequired(target, 'flow.loopRowsIncomplete', true)]

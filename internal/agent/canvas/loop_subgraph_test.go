@@ -507,6 +507,30 @@ func TestTranslateLoopCondition_VariableInputMode(t *testing.T) {
 	}
 }
 
+func TestLoopConditionWithoutComparisonValue(t *testing.T) {
+	state := NewCanvasState("", "")
+	state.SetVar("L", "zero", 0)
+	state.SetVar("L", "flag", false)
+	state.SetVar("L", "answer", "")
+	for _, tc := range []struct {
+		variable, op, mode string
+		want               bool
+	}{
+		{"zero", "empty", "constant", false},
+		{"zero", "not empty", "constant", true},
+		{"flag", "empty", "constant", false},
+		{"flag", "not empty", "constant", true},
+		{"answer", "empty", "variable", true},
+	} {
+		got, err := evalOneLoopCondition(state, "L", loopConditionSpec{
+			Variable: tc.variable, Operator: tc.op, InputMode: tc.mode,
+		})
+		if err != nil || got != tc.want {
+			t.Errorf("%s %s: got %v, %v; want %v", tc.variable, tc.op, got, err, tc.want)
+		}
+	}
+}
+
 // ---- evaluateCondition operator dispatch ----
 
 func TestEvaluateCondition_StringOps(t *testing.T) {

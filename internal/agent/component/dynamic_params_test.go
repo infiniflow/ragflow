@@ -97,6 +97,8 @@ func TestValidateDynamicEntries(t *testing.T) {
 		{"malformed aggregated variable", componentDSL("VariableAggregator", map[string]any{"groups": []any{map[string]any{"group_name": "answer", "variables": []any{nil}}}}), "groups[0].variables[0]"},
 		{"loop variable", componentDSL("Loop", map[string]any{"loop_variables": []any{map[string]any{"variable": ""}}}), "loop_variables[0]"},
 		{"loop operator", componentDSL("Loop", map[string]any{"loop_termination_condition": []any{map[string]any{"variable": "count", "operator": "", "value": 3}}}), "loop_termination_condition[0]"},
+		{"loop unary without variable", componentDSL("Loop", map[string]any{"loop_termination_condition": []any{map[string]any{"operator": "empty"}}}), "loop_termination_condition[0]"},
+		{"loop binary without value", componentDSL("Loop", map[string]any{"loop_termination_condition": []any{map[string]any{"variable": "answer", "operator": "is", "value": " "}}}), "loop_termination_condition[0]"},
 		{"iteration output", componentDSL("Iteration", map[string]any{"outputs": map[string]any{"result": map[string]any{"ref": ""}}}), "outputs.result"},
 		{"input option", componentDSL("UserFillUp", map[string]any{"inputs": map[string]any{"choice": map[string]any{"options": []any{"one", ""}}}}), "inputs.choice.options"},
 		{"empty delimiter entry", componentDSL("TokenChunker", map[string]any{"delimiters": []any{"ok", ""}}), "delimiters"},
