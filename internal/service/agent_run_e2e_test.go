@@ -755,6 +755,7 @@ type waitForUserCase struct {
 	name            string
 	resumeElsewhere bool
 	localIDOnly     bool
+	dropReply       bool
 	failExpiry      bool
 	failReadback    bool
 	cancelAfter     int
@@ -767,6 +768,7 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 		{name: "local pause without readback", localIDOnly: true, failReadback: true},
 		{name: "cancelled after local pause", localIDOnly: true, cancelAfter: 1},
 		{name: "resume on another runner", resumeElsewhere: true},
+		{name: "resume remotely after lost write reply", resumeElsewhere: true, dropReply: true},
 		{name: "resume remotely after expiry failure", resumeElsewhere: true, failExpiry: true},
 		{name: "cancelled after remote completion", resumeElsewhere: true, cancelAfter: 2},
 		{name: "cancelled after remote completion and expiry failure", resumeElsewhere: true, failExpiry: true, cancelAfter: 2},
@@ -836,8 +838,8 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 			t.Fatal(err)
 		}
 	}
-	if tc.localIDOnly || tc.failExpiry {
-		var failedWrite atomic.Bool
+	var failedWrite atomic.Bool
+	if tc.localIDOnly || tc.failExpiry || tc.dropReply {
 		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
 			if len(args) == 0 || args[0] != "agent:run:"+runID {
 				return false
@@ -846,8 +848,14 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 				peer.WriteError("ERR cannot refresh expiry")
 				return true
 			}
-			if tc.localIDOnly && strings.EqualFold(command, "HSET") && slices.Contains(args[1:], "interrupt_id") {
+			if (tc.localIDOnly || tc.dropReply) && strings.EqualFold(command, "HSET") && slices.Contains(args[1:], "interrupt_id") {
 				failedWrite.Store(true)
+				if tc.dropReply {
+					// Apply the write, then drop the connection on every retry.
+					mr.HSet(args[0], args[1:]...)
+					peer.Close()
+					return true
+				}
 				peer.WriteError("ERR cannot store interrupt ID")
 				return true
 			}
@@ -884,6 +892,12 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 		t.Fatalf("run 1: tail events = %v, want ... waiting_for_user", types1)
 	}
 
+	if tc.dropReply {
+		mr.Server().SetPreHook(nil)
+		if !failedWrite.Load() || mr.HGet("agent:run:"+runID, "interrupt_id") == "" {
+			t.Fatal("expected a persisted ID with no write reply")
+		}
+	}
 	if tc.localIDOnly {
 		mr.Server().SetPreHook(nil)
 		if id, allowLocal, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !allowLocal {

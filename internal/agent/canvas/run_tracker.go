@@ -168,7 +168,15 @@ func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID str
 	_, err := pipe.Exec(ctx)
 	// EXPIRE can fail after HSET succeeds. Keep that ID available to other runners.
 	if saved.Err() != nil {
-		return errors.Join(saved.Err(), t.MarkWaiting(ctx, runID))
+		// A lost reply can also look like a failed HSET. Mark the pause
+		// local only if the server did not store this interrupt ID.
+		const repair = `if redis.call("HGET", KEYS[1], "interrupt_id") ~= ARGV[1] then
+  redis.call("HSET", KEYS[1], "status", ARGV[2], "local_pause", 1)
+end
+return redis.call("PEXPIRE", KEYS[1], ARGV[3])`
+		repairErr := t.client.Eval(ctx, repair, []string{key},
+			interruptID, runStatusWaiting, t.ttl.Milliseconds()).Err()
+		return errors.Join(saved.Err(), repairErr)
 	}
 	return err
 }
