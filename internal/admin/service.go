@@ -662,84 +662,102 @@ func serviceEndpoint(raw string, defaultPort int) (string, int) {
 	return raw, defaultPort
 }
 
-// ListServices get all services
+// ListServices reports all configured services and registered servers.
 func (s *Service) ListServices(ctx context.Context) ([]ServiceStatus, error) {
+	return s.GetServicesByType(ctx, "")
+}
 
-	var results []ServiceStatus
-
+// GetServicesByType selects by ServiceStatus.Type. An empty type lists all
+// services. Skip unrelated health checks before dialing infrastructure.
+func (s *Service) GetServicesByType(ctx context.Context, serviceType string) ([]ServiceStatus, error) {
+	matches := func(t string) bool { return serviceType == "" || serviceType == t }
+	results := make([]ServiceStatus, 0)
 	globalConfig := server.GetConfig()
-	// Database
-	databaseType := globalConfig.DatabaseType()
-	switch databaseType {
-	case "mysql":
-		mysqlStatus := s.getMySQLStatus(ctx)
-		results = append(results, mysqlStatus)
-	case "vastbase":
-		vastbaseConfig := globalConfig.GetVastbaseMetaConfig()
-		results = append(results, s.pingDatabaseStatus(ctx, "vastbase", vastbaseConfig.Host, vastbaseConfig.Port))
-	default:
-		mysqlConfig := globalConfig.GetMySQLConfig()
-		results = append(results, newServiceStatus("database", databaseType, mysqlConfig.Host, mysqlConfig.Port, "not available", time.Now(), "not supported database type"))
+
+	if matches("database") {
+		databaseType := globalConfig.DatabaseType()
+		switch databaseType {
+		case "mysql":
+			mysqlStatus := s.getMySQLStatus(ctx)
+			results = append(results, mysqlStatus)
+		case "vastbase":
+			vastbaseConfig := globalConfig.GetVastbaseMetaConfig()
+			results = append(results, s.pingDatabaseStatus(ctx, "vastbase", vastbaseConfig.Host, vastbaseConfig.Port))
+		default:
+			mysqlConfig := globalConfig.GetMySQLConfig()
+			results = append(results, newServiceStatus("database", databaseType, mysqlConfig.Host, mysqlConfig.Port, "not available", time.Now(), "not supported database type"))
+		}
 	}
 
-	// Doc engine
-	docEngineImpl := engine.Get()
-	docHost, docPort := "-", 0
-	if docEngineImpl.GetType() == "infinity" {
-		docHost, docPort = serviceEndpoint(globalConfig.GetInfinityConfig().URI, 0)
-	} else if docEngineImpl.GetType() == "elasticsearch" {
-		docHost, docPort = serviceEndpoint(globalConfig.GetElasticsearchConfig().Hosts, 0)
-	} else if docEngineImpl.GetType() == "opensearch" {
-		docHost, docPort = serviceEndpoint(globalConfig.GetOpenSearchConfig().Hosts, 0)
-	}
-	err := docEngineImpl.Ping(ctx)
-	if err == nil {
-		results = append(results, newServiceStatus("doc_engine", docEngineImpl.GetType(), docHost, docPort, "alive", time.Now(), ""))
-	} else {
-		results = append(results, newServiceStatus("doc_engine", docEngineImpl.GetType(), docHost, docPort, "timeout", time.Now(), err.Error()))
-	}
-
-	// storage engine
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	storageHost, storagePort := "-", 0
-	if storageImpl.Type() == "minio" {
-		storageHost, storagePort = serviceEndpoint(globalConfig.GetMinioConfig().Host, 0)
-	}
-	storageHealth := storageImpl.Health(ctx)
-	if storageHealth {
-		results = append(results, newServiceStatus("storage_engine", storageImpl.Type(), storageHost, storagePort, "alive", time.Now(), ""))
-	} else {
-		results = append(results, newServiceStatus("storage_engine", storageImpl.Type(), storageHost, storagePort, "timeout", time.Now(), ""))
+	if matches("doc_engine") {
+		docEngineImpl := engine.Get()
+		docHost, docPort := "-", 0
+		if docEngineImpl.GetType() == "infinity" {
+			docHost, docPort = serviceEndpoint(globalConfig.GetInfinityConfig().URI, 0)
+		} else if docEngineImpl.GetType() == "elasticsearch" {
+			docHost, docPort = serviceEndpoint(globalConfig.GetElasticsearchConfig().Hosts, 0)
+		} else if docEngineImpl.GetType() == "opensearch" {
+			docHost, docPort = serviceEndpoint(globalConfig.GetOpenSearchConfig().Hosts, 0)
+		}
+		err := docEngineImpl.Ping(ctx)
+		if err == nil {
+			results = append(results, newServiceStatus("doc_engine", docEngineImpl.GetType(), docHost, docPort, "alive", time.Now(), ""))
+		} else {
+			results = append(results, newServiceStatus("doc_engine", docEngineImpl.GetType(), docHost, docPort, "timeout", time.Now(), err.Error()))
+		}
 	}
 
-	// cache engine
-	cacheType := globalConfig.CacheEngineType()
-	switch cacheType {
-	// The Go stack talks to Kvrocks. "redis" is accepted for backwards
-	// compatibility with the shared service_conf.yaml.template; both map to
-	// the same Kvrocks backend, so probe the same connection.
-	case "redis", "kvrocks":
-		kvrocksStatus := s.getKvrocksStatus(ctx)
-		results = append(results, kvrocksStatus)
-	default:
-		redisConfig := globalConfig.GetKvrocksConfig()
-		results = append(results, newServiceStatus("cache", cacheType, redisConfig.Host, redisConfig.Port, "not available", time.Now(), "not supported cache type"))
+	if matches("storage_engine") {
+		storageImpl := storage.GetStorageFactory().GetStorage()
+		storageHost, storagePort := "-", 0
+		if storageImpl.Type() == "minio" {
+			storageHost, storagePort = serviceEndpoint(globalConfig.GetMinioConfig().Host, 0)
+		}
+		storageHealth := storageImpl.Health(ctx)
+		if storageHealth {
+			results = append(results, newServiceStatus("storage_engine", storageImpl.Type(), storageHost, storagePort, "alive", time.Now(), ""))
+		} else {
+			results = append(results, newServiceStatus("storage_engine", storageImpl.Type(), storageHost, storagePort, "timeout", time.Now(), ""))
+		}
 	}
 
-	// message queue
-	messageQueueImpl := engine.GetMessageQueueEngine()
-	messageQueueStatus := messageQueueImpl.CheckStatus()
-	if messageQueueStatus == "CONNECTED" {
-		messageQueueStatus = "alive"
+	if matches("cache") {
+		cacheType := globalConfig.CacheEngineType()
+		switch cacheType {
+		// The Go stack talks to Kvrocks. "redis" is accepted for backwards
+		// compatibility with the shared service_conf.yaml.template; both map to
+		// the same Kvrocks backend, so probe the same connection.
+		case "redis", "kvrocks":
+			kvrocksStatus := s.getKvrocksStatus(ctx)
+			results = append(results, kvrocksStatus)
+		default:
+			redisConfig := globalConfig.GetKvrocksConfig()
+			results = append(results, newServiceStatus("cache", cacheType, redisConfig.Host, redisConfig.Port, "not available", time.Now(), "not supported cache type"))
+		}
 	}
-	natsConfig := globalConfig.GetNATSConfig()
-	results = append(results, newServiceStatus("message_queue", messageQueueImpl.Type(), natsConfig.Host, natsConfig.Port, messageQueueStatus, time.Now(), ""))
 
-	results = append(results, s.GetEEServicesStatus(ctx)...)
+	if matches("message_queue") {
+		messageQueueImpl := engine.GetMessageQueueEngine()
+		messageQueueStatus := messageQueueImpl.CheckStatus()
+		if messageQueueStatus == "CONNECTED" {
+			messageQueueStatus = "alive"
+		}
+		natsConfig := globalConfig.GetNATSConfig()
+		results = append(results, newServiceStatus("message_queue", messageQueueImpl.Type(), natsConfig.Host, natsConfig.Port, messageQueueStatus, time.Now(), ""))
+	}
+
+	for _, status := range s.GetEEServicesStatus(ctx) {
+		if matches(status.Type) {
+			results = append(results, status)
+		}
+	}
 
 	serverList := GlobalServerStore.ListInfos()
 	serverList = AppendServiceList(serverList)
 	for _, serverStatus := range serverList {
+		if !matches(string(serverStatus.ServerType)) {
+			continue
+		}
 		now := time.Now()
 		serverItem := newServiceStatus(string(serverStatus.ServerType), serverStatus.ServerName, serverStatus.Host, serverStatus.Port, "", serverStatus.Timestamp, "")
 		// the difference between now and serverStatus.Timestamp is less than 5 seconds, then the server is alive
@@ -752,11 +770,6 @@ func (s *Service) ListServices(ctx context.Context) ([]ServiceStatus, error) {
 	}
 
 	return results, nil
-}
-
-// GetServicesByType get services by type
-func (s *Service) GetServicesByType(serviceType string) ([]map[string]interface{}, error) {
-	return nil, errors.New("get_services_by_type: not implemented")
 }
 
 // getMySQLStatus gets MySQL service status
