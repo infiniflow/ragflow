@@ -3672,6 +3672,14 @@
             "url": "https://api.bf16.ai/v1"
         },
         {
+            "name": "Nodecode",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.nodecode.ai/v1"
+        },
+        {
             "name": "StepFun",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT,SPEECH2TEXT,TTS",
