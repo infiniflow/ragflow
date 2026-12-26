@@ -38,6 +38,9 @@ export function getToolOperatorName(toolName?: string | null) {
   if (normalizedName === Operator.SearchApiSearch.toLowerCase()) {
     return Operator.SearchApiSearch;
   }
+  if (normalizedName === Operator.SerpWizSearch.toLowerCase()) {
+    return Operator.SerpWizSearch;
+  }
   if (normalizedName === Operator.ExaSearch.toLowerCase()) {
     return Operator.ExaSearch;
   }

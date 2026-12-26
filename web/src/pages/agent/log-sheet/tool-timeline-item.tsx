@@ -55,6 +55,7 @@ type IToolIcon =
   | Operator.Search1APISearch
   | Operator.Search1APICrawl
   | Operator.SearchApiSearch
+  | Operator.SerpWizSearch
   | Operator.TinyFishSearch
   | Operator.OctenSearch
   | Operator.ExaSearch
