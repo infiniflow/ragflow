@@ -39,3 +39,16 @@ export function embeddedToolName(tool: unknown): string | undefined {
   }
   return undefined;
 }
+
+// Like subAgentToolObject, only `component_name` marks a sub-Agent; a record
+// that says "Agent" in another name field still builds a tool.
+export function isSubAgentRecord(tool: unknown): boolean {
+  if (!tool || typeof tool !== 'object') {
+    return false;
+  }
+  const { component_name: componentName } = tool as Record<string, unknown>;
+  return (
+    typeof componentName === 'string' &&
+    componentName.trim().toLowerCase() === 'agent'
+  );
+}

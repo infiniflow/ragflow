@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { embeddedToolName } from './perplexity-tool-name';
+import { embeddedToolName, isSubAgentRecord } from './perplexity-tool-name';
 import { agentToolFunctionName, goAgentToolNames } from './tinyfish-tool-name';
 
 export function isExaOperator(value: unknown): boolean {
@@ -26,10 +26,10 @@ export function isExaOperator(value: unknown): boolean {
 
 // BuildByName prefers a registered component over the function name.
 export function isExaToolRecord(tool: unknown): boolean {
-  const componentName = embeddedToolName(tool);
-  if (componentName?.toLowerCase() === 'agent') {
+  if (isSubAgentRecord(tool)) {
     return false;
   }
+  const componentName = embeddedToolName(tool);
   if (isExaOperator(componentName)) {
     return true;
   }

@@ -16,7 +16,11 @@
 
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
-import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import {
+  embeddedToolName,
+  isPerplexityOperator,
+  isSubAgentRecord,
+} from './perplexity-tool-name';
 import { isExaOperator, isExaToolRecord } from './exa-tool-name';
 import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
@@ -235,11 +239,7 @@ export function clearSensitiveFields<T>(obj: T): T {
     }
 
     // A sub-Agent can have both a model key and nested tool credentials.
-    if (
-      typeof value.component_name === 'string' &&
-      value.component_name.trim().toLowerCase() === 'agent' &&
-      value.params?.api_key
-    ) {
+    if (isSubAgentRecord(value) && value.params?.api_key) {
       return clearSensitiveFields({
         ...value,
         params: { ...value.params, api_key: '' },
@@ -259,9 +259,13 @@ export function clearSensitiveFields<T>(obj: T): T {
         isGainflowToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
-      get(value, 'params.api_key')
+      value.params?.api_key
     ) {
-      return { ...value, params: { ...value.params, api_key: '' } };
+      // cloneDeepWith does not visit a returned value, so sanitize the rest here.
+      return clearSensitiveFields({
+        ...value,
+        params: { ...value.params, api_key: '' },
+      });
     }
 
     if (

@@ -575,6 +575,73 @@ describe('clearSensitiveFields', () => {
     expect(params.tools[0].params.api_key).toBe('');
   });
 
+  // The backend takes only `component_name` as the sub-Agent marker, so these
+  // records build the tool their function name selects.
+  it.each([
+    ['exa', { tool_name: 'Agent' }],
+    ['exa', { component_name: ' ', name: 'agent' }],
+    ['gainflow', { tool_name: 'Agent' }],
+    ['gainflow', { component_name: ' ', name: 'agent' }],
+    ['onecli', { tool_name: 'Agent' }],
+    ['tinyfish', { tool_name: 'Agent' }],
+  ])('clears the %s key when the record is named by %j', (tool, names) => {
+    const dsl = {
+      tools: [
+        {
+          ...names,
+          function_name: tool,
+          params: { api_key: 'secret', top_n: 5 },
+        },
+      ],
+    };
+
+    expect(clearSensitiveFields(dsl).tools[0].params).toEqual({
+      api_key: '',
+      top_n: 5,
+    });
+    expect(dsl.tools[0].params.api_key).toBe('secret');
+  });
+
+  it.each(['exa', 'gainflow', 'tinyfish'])(
+    'clears the %s key and the keys nested below it',
+    (tool) => {
+      const dsl = {
+        tools: [
+          {
+            tool_name: 'Agent',
+            function_name: tool,
+            params: {
+              api_key: 'secret',
+              tools: [
+                {
+                  component_name: 'TavilySearch',
+                  params: { api_key: 'nested-secret' },
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      const { params } = clearSensitiveFields(dsl).tools[0];
+      expect(params.api_key).toBe('');
+      expect(params.tools[0].params.api_key).toBe('');
+    },
+  );
+
+  it('clears a tool key next to a property literally named params.api_key', () => {
+    const tool = {
+      component_name: 'ExaSearch',
+      'params.api_key': 'literal',
+      params: { api_key: 'secret', top_n: 5 },
+    };
+
+    expect(clearSensitiveFields(tool).params).toEqual({
+      api_key: '',
+      top_n: 5,
+    });
+  });
+
   it('clears Gainflow keys in tool_params, including custom function names', () => {
     const dsl = {
       tools: [
