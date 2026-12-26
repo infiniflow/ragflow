@@ -302,8 +302,8 @@ func (t *TogetherAIModel) Rerank(ctx context.Context, modelName *string, request
 		return nil, err
 	}
 
-	var topN = rerankConfig.TopN
-	if rerankConfig.TopN != 0 {
+	topN := len(documents)
+	if rerankConfig != nil && rerankConfig.TopN > 0 {
 		topN = rerankConfig.TopN
 	}
 
