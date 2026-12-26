@@ -320,3 +320,30 @@ func TestCSVParser_GBK(t *testing.T) {
 		t.Errorf("CSV File.encoding = %q, want gbk/gb2312/gb18030", enc)
 	}
 }
+
+// Excel for Mac's "CSV (Macintosh)" export ends rows with a bare CR, which
+// encoding/csv does not treat as a record terminator.
+func TestCSVParser_BareCarriageReturnRows(t *testing.T) {
+	for name, data := range map[string]string{
+		"comma":     "Name,Age\rAlice,30\rBob,25\r",
+		"semicolon": "Name;Age\rAlice;30\rBob;25\r",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := NewCSVParser().ParseWithResult(context.Background(), "mac.csv", []byte(data))
+			if res.Err != nil {
+				t.Fatalf("ParseWithResult failed: %v", res.Err)
+			}
+			if len(res.JSON) != 1 {
+				t.Fatalf("items = %#v, want one table item", res.JSON)
+			}
+			want := "<table><caption>Data</caption>\n" +
+				"<tr><th>Name</th><th>Age</th></tr>\n" +
+				"<tr><td>Alice</td><td>30</td></tr>\n" +
+				"<tr><td>Bob</td><td>25</td></tr>\n" +
+				"</table>\n"
+			if got := tableItemHTML(t, res.JSON[0].ToMap()); got != want {
+				t.Errorf("table HTML = %q, want %q", got, want)
+			}
+		})
+	}
+}
