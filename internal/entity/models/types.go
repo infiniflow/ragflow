@@ -408,6 +408,9 @@ type ChatConfig struct {
 	// RequireThinkingOff distinguishes an explicit off request from the default
 	// false Thinking value supplied when no preference was given.
 	RequireThinkingOff bool `json:"-"`
+	// PreferThinkingOff is a best-effort compiler preference; providers that cannot
+	// disable thinking or require adaptive thinking may ignore it.
+	PreferThinkingOff bool `json:"-"`
 	// JSONMode asks an OpenAI-compatible provider for a JSON object reply
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request

@@ -164,6 +164,10 @@ func TestChatConfigForRequestCarriesJSONMode(t *testing.T) {
 		t.Fatalf("config = %+v, want JSONMode enabled so response_format is requested", cfg)
 	}
 
+	if cfg.RequireThinkingOff || cfg.PreferThinkingOff {
+		t.Fatalf("unexpected thinking-off flags: %+v", cfg)
+	}
+
 	if cfg := chatConfigForRequest(kc.ChatRequest{}); cfg != nil {
 		t.Fatalf("config = %+v, want nil so the driver defaults apply", cfg)
 	}
@@ -177,11 +181,13 @@ func TestChatConfigForRequestThinking(t *testing.T) {
 		request    kc.ChatRequest
 		wantNil    bool
 		wantOffReq bool
+		wantPrefer bool
 		wantThink  *bool
 	}{
-		{name: "disable thinking", request: kc.ChatRequest{DisableThinking: true}, wantOffReq: true, wantThink: &off},
+		{name: "disable thinking", request: kc.ChatRequest{DisableThinking: true}, wantPrefer: true, wantThink: &off},
 		{name: "explicit thinking off", request: kc.ChatRequest{Thinking: &off}, wantOffReq: true, wantThink: &off},
 		{name: "explicit thinking on", request: kc.ChatRequest{Thinking: &on}, wantThink: &on},
+		{name: "explicit on overrides compiler default", request: kc.ChatRequest{Thinking: &on, DisableThinking: true}, wantThink: &on},
 		{name: "plain default", request: kc.ChatRequest{}, wantNil: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,6 +203,9 @@ func TestChatConfigForRequestThinking(t *testing.T) {
 			}
 			if cfg.RequireThinkingOff != tc.wantOffReq {
 				t.Errorf("RequireThinkingOff = %v, want %v", cfg.RequireThinkingOff, tc.wantOffReq)
+			}
+			if cfg.PreferThinkingOff != tc.wantPrefer {
+				t.Errorf("PreferThinkingOff = %v, want %v", cfg.PreferThinkingOff, tc.wantPrefer)
 			}
 			if cfg.Thinking == nil || *cfg.Thinking != *tc.wantThink {
 				t.Errorf("Thinking = %v, want %v", cfg.Thinking, *tc.wantThink)
@@ -247,6 +256,38 @@ func TestChatConfigForRequestAnthropicThinkingPayload(t *testing.T) {
 			model := models.NewChatModel(driver, &modelName, &models.APIConfig{ApiKey: &apiKey})
 			if _, err := model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "ping"}}, chatConfigForRequest(tc.request), nil); err != nil {
 				t.Fatalf("ChatWithMessages: %v", err)
+			}
+		})
+	}
+}
+
+func TestChatConfigForRequestMinimaxAdaptiveThinking(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	for _, modelName := range []string{"MiniMax-M4", "MiniMax-M3.1-Flash"} {
+		t.Run(modelName, func(t *testing.T) {
+			called := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+					return
+				}
+				thinking, ok := body["thinking"].(map[string]any)
+				if !ok || thinking["type"] != "adaptive" {
+					t.Errorf("thinking = %v, want adaptive", body["thinking"])
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": "compiled"}}}})
+			}))
+			defer srv.Close()
+			apiKey := "test-key"
+			driver := models.NewMinimaxModel(map[string]string{"default": srv.URL}, models.URLSuffix{Chat: "v1/text/chatcompletion_v2"})
+			_, err := driver.ChatWithMessages(t.Context(), modelName, []models.Message{{Role: "user", Content: "ping"}}, &models.APIConfig{ApiKey: &apiKey}, chatConfigForRequest(kc.ChatRequest{DisableThinking: true}), nil)
+			if err != nil {
+				t.Fatalf("ChatWithMessages: %v", err)
+			}
+			if !called {
+				t.Error("provider received no request")
 			}
 		})
 	}

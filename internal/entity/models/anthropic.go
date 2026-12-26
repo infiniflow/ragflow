@@ -232,7 +232,7 @@ func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, 
 	}
 	// Unset or enabled thinking keeps the server-side default, since manual
 	// extended thinking needs a budget_tokens the caller did not supply.
-	if chatModelConfig.RequireThinkingOff && anthropicSupportsThinkingDisabled(modelName) {
+	if (chatModelConfig.RequireThinkingOff || chatModelConfig.PreferThinkingOff) && anthropicSupportsThinkingDisabled(modelName) {
 		reqBody["thinking"] = map[string]any{"type": "disabled"}
 	}
 	if chatModelConfig.Temperature != nil {
