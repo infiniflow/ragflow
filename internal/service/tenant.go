@@ -591,9 +591,17 @@ func (s *TenantService) AcceptInvite(ctx context.Context, tenantID string) (comm
 	return common.CodeSuccess, nil
 }
 
+// legacyTenantMembershipStatusLeft is read as TenantMembershipStatusRemoved.
+// Rows that carry it stay as they are, so every read goes through
+// tenantMembershipStatus.
+const legacyTenantMembershipStatusLeft = "5"
+
 func tenantMembershipStatus(status *string) string {
 	if status == nil {
 		return ""
+	}
+	if *status == legacyTenantMembershipStatusLeft {
+		return entity.TenantMembershipStatusRemoved
 	}
 	return *status
 }
