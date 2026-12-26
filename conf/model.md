@@ -212,6 +212,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Runcrate** | GPU cloud with an OpenAI-compatible inference API for open models |
 | **Sarvam** | India-first OpenAI-compatible API: Sarvam 105B plus open-weight GLM, Gemma, DeepSeek and Qwen models on `/v2` |
 | **Scaleway** | European cloud provider: serverless, OpenAI-compatible inference for open-weight models (Llama, Mistral, Qwen, DeepSeek, etc.), optionally scoped to a Scaleway Project |
+| **Sidehop** | OpenAI-compatible inference API for open-weight and uncensored models (DeepSeek, GLM, Kimi, Qwen, Gemma, gpt-oss and more) |
 | **SiliconFlow** | Chinese aggregator |
 | **Straitly** | OpenAI-compatible AI gateway: one key for 150+ models including Claude, GPT, Gemini, Grok and DeepSeek |
 | **Synap** | Linkrra's OpenAI-compatible router for open-weight models served on self-operated GPUs |
