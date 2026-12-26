@@ -54,8 +54,9 @@ class Agent(Base):
         if res.get("code") == 0:
             result_list = []
             for data in res.get("data"):
-                temp_agent = Session(self.rag, data)
-                result_list.append(temp_agent)
+                # Metadata-only rows omit history. Only an explicit [] means empty.
+                history = data.get("messages", data.get("message"))
+                result_list.append(Session(self.rag, {**data, "messages": history}))
             return result_list
         raise Exception(res.get("message"))
 

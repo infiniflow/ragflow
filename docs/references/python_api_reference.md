@@ -1795,7 +1795,7 @@ Agent.list_sessions(
 ) -> List[Session]
 ```
 
-Lists sessions associated with the current agent.
+Lists sessions associated with the current agent. Read the returned conversation history from `session.messages`. An empty history is an empty list. If the server returns only session metadata, `session.messages` is `None` because history is unavailable.
 
 #### Parameters
 
