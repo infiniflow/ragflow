@@ -35,6 +35,7 @@
 package canvas
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -259,6 +260,9 @@ func buildSubWorkflow(
 		if err != nil {
 			return nil, err
 		}
+		if strings.EqualFold(name, "ExitLoop") {
+			body = exitLoopBody(loopID, body)
+		}
 		nodes[cpnID] = sub.AddLambdaNode(cpnID,
 			compose.InvokableLambda[map[string]any, map[string]any](withStateBracket(cpnID, name, body)),
 			compose.WithNodeName(cpnID),
@@ -358,18 +362,44 @@ func buildSubWorkflow(
 	return sub, nil
 }
 
+// snapshotLoopVariables saves the loop variables when the loop body is
+// interrupted, as a JSON object of the loop's variables. A pending
+// ExitLoop request must survive too, because the ExitLoop node has already
+// run and does not run again on resume; it is saved as the array
+// [variables, true], so no variable name can be mistaken for it.
 func snapshotLoopVariables(ctx context.Context, loopID string) ([]byte, error) {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return nil, err
 	}
-	return json.Marshal(state.Snapshot()[loopID])
+	values := state.Snapshot()[loopID]
+	if exitLoopRequested(state, loopID) {
+		return json.Marshal([]any{values, true})
+	}
+	return json.Marshal(values)
 }
 
 func restoreLoopVariables(ctx context.Context, loopID string, data []byte) error {
 	state, err := GetStateFromContext(ctx)
 	if err != nil || state == nil {
 		return err
+	}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+		var parts []json.RawMessage
+		if err := json.Unmarshal(trimmed, &parts); err != nil {
+			return err
+		}
+		if len(parts) != 2 {
+			return fmt.Errorf("agent: loop %q: checkpoint has %d parts, want 2", loopID, len(parts))
+		}
+		var exitRequested bool
+		if err := json.Unmarshal(parts[1], &exitRequested); err != nil {
+			return err
+		}
+		if exitRequested {
+			state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, true)
+		}
+		data = parts[0]
 	}
 	var values map[string]any
 	if err := runtime.UnmarshalCheckpointJSON(data, &values); err != nil {
@@ -397,6 +427,47 @@ func subCanvasForMembers(c *Canvas, members map[string]bool) *Canvas {
 	}
 	return sub
 }
+
+// exitLoopBody wraps the body of an ExitLoop member of loopID's
+// sub-graph. Running it records a break request for that loop, which
+// the loop condition (translateLoopCondition) consumes at the end of the
+// current iteration.
+func exitLoopBody(loopID string, body nodeBodyFn) nodeBodyFn {
+	return func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		state, err := GetStateFromContext(ctx)
+		if err != nil || state == nil {
+			return nil, fmt.Errorf("agent: loop %q: exit loop: no canvas state in context", loopID)
+		}
+		state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, true)
+		return body(ctx, in)
+	}
+}
+
+// exitLoopRequested reports whether an ExitLoop member of loopID ran in
+// the current iteration.
+func exitLoopRequested(state *CanvasState, loopID string) bool {
+	requested, _ := state.GetVar(exitLoopBucket(loopID) + "@" + exitLoopRequestedKey)
+	return requested == true
+}
+
+// takeExitLoopRequest reports whether an ExitLoop member of loopID ran
+// in the current iteration, and clears the request.
+func takeExitLoopRequest(state *CanvasState, loopID string) bool {
+	if !exitLoopRequested(state, loopID) {
+		return false
+	}
+	state.SetVar(exitLoopBucket(loopID), exitLoopRequestedKey, false)
+	return true
+}
+
+// exitLoopBucket is the state bucket holding loopID's pending break
+// request. No component has this ID, so the bucket is not part of any
+// node's outputs, and canvas globals cannot seed it.
+func exitLoopBucket(loopID string) string {
+	return "__exit_loop__:" + loopID
+}
+
+const exitLoopRequestedKey = "requested"
 
 // loopInitKey is the synthetic cpn_id used for the LoopInit entry node
 // inside the sub-workflow. Using a reserved key avoids collisions with
@@ -573,6 +644,9 @@ func translateLoopCondition(loopID string, params map[string]any) (workflowx.Loo
 		state, err := GetStateFromContext(ctx)
 		if err != nil || state == nil {
 			return false, fmt.Errorf("loop %q: condition eval: no canvas state in context", loopID)
+		}
+		if takeExitLoopRequest(state, loopID) {
+			return true, nil
 		}
 		if len(conditions) == 0 {
 			// No conditions mean the loop only stops at max count
