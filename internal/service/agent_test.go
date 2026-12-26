@@ -1283,6 +1283,11 @@ func TestAgentModelValidationUsesCanvasTenant(t *testing.T) {
 			t.Fatalf("create permission test table: %v", err)
 		}
 	}
+	if models := permissionChangeLogTestModels(); len(models) > 0 {
+		if err := dao.DB.AutoMigrate(models...); err != nil {
+			t.Fatalf("migrate enterprise permission tables: %v", err)
+		}
+	}
 
 	const tenantID = "tenant-scope"
 	const creatorID = "creator-user"
