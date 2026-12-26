@@ -127,6 +127,7 @@ func buildSheetItems(records [][]string, sheet string, sheetIndex, headerRow int
 	headerTuple := []float64{float64(sheetIndex), float64(headerRow), float64(headerRow), 1, float64(headerColEnd)} // [sheet, rowStart, rowEnd, colStart, colEnd]
 
 	rows := make([]spreadsheetSegmentRow, 0, len(records)-1)
+	merges := newMergeRangeCursor(ranges)
 	for i := range records[1:] {
 		rowNum := rowNums[i]
 		cells := append([]string(nil), rowByNum[rowNum]...)
@@ -137,10 +138,7 @@ func buildSheetItems(records [][]string, sheet string, sheetIndex, headerRow int
 		// it copied the master value into the slave cell. Do this before the
 		// empty-row skip: a row with no cells of its own is still a real grid
 		// row when a non-blank merge master covers it.
-		for _, m := range ranges {
-			if m.sr > rowNum || m.er < rowNum {
-				continue
-			}
+		for _, m := range merges.forRow(rowNum) {
 			masterRow := rowByNum[m.sr]
 			if m.sc < 1 || m.sc > len(masterRow) || strings.TrimSpace(masterRow[m.sc-1]) == "" {
 				continue
@@ -321,28 +319,41 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 
 	// Header detection must not move titles or metadata below the column labels.
 	slices.SortFunc(sources, func(a, b sourceRow) int { return cmp.Compare(a.num, b.num) })
-	present := make(map[int]bool, len(sources))
-	for _, src := range sources {
-		present[src.num] = true
+	var merges mergeRangeCursor
+	if len(ranges) > 0 {
+		present := make(map[int]bool, len(sources))
+		for _, src := range sources {
+			present[src.num] = true
+		}
+		merges = newMergeRangeCursor(clampMergeRanges(ranges, present))
 	}
-	localRanges := clampMergeRanges(ranges, present)
 
-	logical := make([][]tableutil.CellInput, 0, len(sources))
-	headerFlags := make([]bool, 0, len(sources))
-	for _, src := range sources {
+	logical := make([][]tableutil.CellInput, len(sources))
+	headerFlags := make([]bool, len(sources))
+	for i, src := range sources {
+		headerFlags[i] = src.num <= headerRow
 		cells := trimCells(src.cells)
+		rowMerges := merges.forRow(src.num)
+		if len(rowMerges) == 0 {
+			row := make([]tableutil.CellInput, len(cells))
+			for j, text := range cells {
+				row[j].Text = text
+			}
+			logical[i] = row
+			continue
+		}
 		// A merge origin past the row's truncation point still has to be
 		// emitted so the grid can place the span; GetRows truncates at the
 		// last valued cell.
 		width := len(cells)
-		for _, m := range localRanges {
+		for _, m := range rowMerges {
 			if m.sr == src.num && m.sc > width {
 				width = m.sc
 			}
 		}
 		row := make([]tableutil.CellInput, 0, width)
 		for c := 0; c < width; c++ {
-			m, origin := mergeAt(localRanges, src.num, c+1)
+			m, origin := mergeAt(rowMerges, src.num, c+1)
 			if m != nil && !origin {
 				continue
 			}
@@ -357,8 +368,7 @@ func buildCanonicalTable(headerRow int, header []string, body []spreadsheetSegme
 			}
 			row = append(row, in)
 		}
-		logical = append(logical, row)
-		headerFlags = append(headerFlags, src.num <= headerRow)
+		logical[i] = row
 	}
 
 	td := tableutil.BuildTableData(logical, headerFlags, sheet)
@@ -415,12 +425,43 @@ func mergeTouchesRow(ranges []mergeRange, row int) bool {
 	return false
 }
 
-// mergeAt returns the merge rectangle covering (row, col), both 1-based, and
-// whether that position is the rectangle's origin.
+// mergeRangeCursor tracks merges covering the current row without expanding
+// tall merges into a per-row index. Its zero value represents no merges.
+type mergeRangeCursor struct {
+	pending []mergeRange
+	active  []mergeRange
+}
+
+func newMergeRangeCursor(ranges []mergeRange) mergeRangeCursor {
+	byStart := func(a, b mergeRange) int { return cmp.Compare(a.sr, b.sr) }
+	if !slices.IsSortedFunc(ranges, byStart) {
+		ranges = slices.Clone(ranges)
+		slices.SortStableFunc(ranges, byStart)
+	}
+	return mergeRangeCursor{pending: ranges}
+}
+
+// forRow must be called in increasing row order. The next call reuses the returned slice.
+func (c *mergeRangeCursor) forRow(row int) []mergeRange {
+	if len(c.active) > 0 {
+		c.active = slices.DeleteFunc(c.active, func(m mergeRange) bool { return m.er < row })
+	}
+	for len(c.pending) > 0 && c.pending[0].sr <= row {
+		m := c.pending[0]
+		c.pending = c.pending[1:]
+		if m.er >= row {
+			c.active = append(c.active, m)
+		}
+	}
+	return c.active
+}
+
+// mergeAt searches the current row's ranges for the 1-based column and
+// reports whether the cell is the rectangle's origin.
 func mergeAt(ranges []mergeRange, row, col int) (*mergeRange, bool) {
 	for i := range ranges {
 		m := &ranges[i]
-		if row >= m.sr && row <= m.er && col >= m.sc && col <= m.ec {
+		if col >= m.sc && col <= m.ec {
 			return m, row == m.sr && col == m.sc
 		}
 	}
