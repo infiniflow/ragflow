@@ -54,6 +54,13 @@ var errStalePDFLayout = errors.New("parser: deleted layout model for plain text"
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
 	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+	if engine, _ := monkeyOCRSelection(method, ""); engine != "" {
+		if _, ok := setup[keyLayoutRecognizer].(string); !ok && setup[keyLayoutRecognizer] != nil {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: %s layout_recognizer must be a string", engine)
+		}
+		// A conflicting SoMark/OpenDataLoader instance must not take over.
+		return parser.ParseResult{}, false, nil
+	}
 	if strings.EqualFold(method, "xiaomiocr") {
 		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
 		if selector == "" {

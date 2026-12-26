@@ -61,6 +61,10 @@ const deepDocProviderName = 'DeepDoc';
 const deepDocInMemoryRef = 'deepdoc@default@infiniflow';
 const minerUProviderNames = ['MinerU', 'MinerU.Net'];
 const xiaomiOCREngine = LLMFactory.XiaomiOCR.toLowerCase();
+const MonkeyOCREngines = new Set([
+  'monkeyocr',
+  ParseDocumentType.MonkeyOCRv2.toLowerCase(),
+]);
 
 /**
  * Collapses the model layer for providers whose instances each carry a single
@@ -94,7 +98,9 @@ function collapseInstanceModels(nodes: TreeSelectNode[]): TreeSelectNode[] {
 }
 
 function pdfEngineForProvider(provider: string): string | undefined {
-  switch (provider.toLowerCase()) {
+  const engine = provider.toLowerCase();
+  if (MonkeyOCREngines.has(engine)) return engine;
+  switch (engine) {
     case LLMFactory.MinerU.toLowerCase():
     case LLMFactory.MinerUNet.toLowerCase():
       return 'mineru';
@@ -251,23 +257,35 @@ export function LayoutRecognizeFormField({
             )?.model_id ?? ''
           );
         };
-        const nodeIDForLayout = (reference: string) => {
+        const nodeIDForLayout = (reference: string, engine = method) => {
           if (method === 'mineru') {
             return nodeIDForInstance(reference) || reference;
           }
           const selector = parseModelValue(reference);
-          if (selector?.model_provider.toLowerCase() !== xiaomiOCREngine) {
+          if (selector?.model_provider.toLowerCase() !== engine) {
             return reference;
           }
-          return (
-            allAddedModels.find(
-              (model) =>
-                model.provider_name.toLowerCase() === xiaomiOCREngine &&
-                model.name === selector.model_name &&
-                model.instance_name === selector.model_instance,
-            )?.model_id ?? reference
+          const matches = allAddedModels.filter(
+            (model) =>
+              model.provider_name.toLowerCase() === engine &&
+              model.name === selector.model_name &&
+              model.instance_name === selector.model_instance,
           );
+          if (engine === xiaomiOCREngine)
+            return matches[0]?.model_id ?? reference;
+          const tenant =
+            selector.tenant_id || (matches.length > 1 && resourceTenantId);
+          const scoped = tenant
+            ? matches.filter((model) => model.tenant_id === tenant)
+            : matches;
+          return scoped.length === 1 ? scoped[0].model_id : reference;
         };
+        const legacyMonkeyEngine =
+          method.includes('@') &&
+          typeof provider === 'string' &&
+          MonkeyOCREngines.has(provider.toLowerCase())
+            ? provider.toLowerCase()
+            : undefined;
         const normalizedValue =
           layoutRecognizerField && isDeepDocMethod
             ? typeof watchedInstanceID === 'string' &&
@@ -279,11 +297,16 @@ export function LayoutRecognizeFormField({
                   ? deepDocInMemoryRef
                   : ParseDocumentType.DeepDOC.toLowerCase()
             : layoutRecognizerField &&
-                (method === 'mineru' || method === xiaomiOCREngine) &&
+                (method === 'mineru' ||
+                  method === xiaomiOCREngine ||
+                  MonkeyOCREngines.has(method) ||
+                  legacyMonkeyEngine) &&
                 typeof watchedLayoutRecognizer === 'string' &&
                 watchedLayoutRecognizer.trim() !== ''
-              ? nodeIDForLayout(watchedLayoutRecognizer)
-              : field.value;
+              ? nodeIDForLayout(watchedLayoutRecognizer, legacyMonkeyEngine)
+              : layoutRecognizerField && legacyMonkeyEngine
+                ? nodeIDForLayout(field.value, legacyMonkeyEngine)
+                : field.value;
         const handleChange = (value: string) => {
           const selectedProvider = allAddedModels.find(
             (model) => model.model_id === value,

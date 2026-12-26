@@ -600,6 +600,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 	}
 
+	configPatch := req.ParserConfig
 	parserUpdates := map[string]interface{}{}
 	if sel != nil || hasConfig {
 		dslJSON, err := service.LoadPipelineDSL(ctx, isPipeline, effParserID, effPipelineID, effectiveVersionID)
@@ -608,7 +609,8 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 		}
 		rawConfig := req.ParserConfig
 		if !selectionChanged {
-			rawConfig = common.DeepMergeMaps(doc.ParserConfig, req.ParserConfig)
+			configPatch = normalizeDocumentParserPatch(doc.ParserConfig, configPatch)
+			rawConfig = common.DeepMergeMaps(doc.ParserConfig, configPatch)
 		}
 		cleaned, err := pipelinepkg.BuildParserConfig(dslJSON, rawConfig)
 		if err != nil {
@@ -786,7 +788,7 @@ func (s *DocumentService) UpdateDatasetDocument(ctx context.Context, datasetID, 
 	// the rebuild's business, not the user's: the template fills it in.
 	parserSettingsChanged := len(parserUpdates) > 0 &&
 		(selectionChanged || versionChanged ||
-			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, req.ParserConfig)))
+			(hasConfig && parserConfigSubmittedChanged(doc.ParserConfig, configPatch)))
 	if len(parserUpdates) > 0 {
 		// The settings and the version that records them commit together: what the
 		// document parses under next and the history entry saying when it changed
@@ -1563,6 +1565,60 @@ func documentNameOf(doc *entity.Document) string {
 		return ""
 	}
 	return *doc.Name
+}
+
+// Lift setups before merging so a saved flat field cannot shadow a new value.
+func normalizeDocumentParserPatch(stored entity.JSONMap, patch map[string]any) map[string]any {
+	normalized := pipelinepkg.NormalizeParserConfigSetups(patch)
+	for id, raw := range normalized {
+		if !common.IsParserComponentID(id) {
+			continue
+		}
+		params, _ := raw.(map[string]any)
+		pdf, _ := params["pdf"].(map[string]any)
+		method, hasMethod := pdf["parse_method"]
+		_, hasLayout := pdf["layout_recognizer"]
+		if hasMethod == hasLayout {
+			// Both fields were supplied explicitly, or neither was edited.
+			continue
+		}
+
+		submitted, _ := method.(string)
+		submitted = strings.TrimSpace(submitted)
+		byID := common.IsUUID(submitted)
+		ref := submitted
+		if hasLayout || byID {
+			prev, _ := stored[id].(map[string]any)
+			prevPDF, _ := prev["pdf"].(map[string]any)
+			savedMethod, _ := prevPDF["parse_method"].(string)
+			ref = strings.TrimSpace(savedMethod)
+		}
+		at := strings.LastIndexByte(ref, '@')
+		engine := strings.ToLower(ref[at+1:])
+		if engine != "monkeyocr" && engine != "monkeyocrv2" {
+			continue
+		}
+		if !byID && at < 0 {
+			continue
+		}
+
+		params, pdf = maps.Clone(params), maps.Clone(pdf)
+		if byID {
+			// Let dispatch resolve the new ID's provider and access. The saved
+			// layout would otherwise take precedence over the new ID.
+			pdf["parse_method"], pdf["layout_recognizer"] = submitted, ""
+		} else {
+			// A layout-only edit must not fall back to an inherited composite
+			// when the caller clears the instance.
+			pdf["parse_method"] = engine
+			if !hasLayout {
+				pdf["layout_recognizer"] = ref
+			}
+		}
+		params["pdf"] = pdf
+		normalized[id] = params
+	}
+	return normalized
 }
 
 // parserConfigSubmittedChanged reports whether the configuration a save carries

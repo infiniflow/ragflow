@@ -80,6 +80,29 @@ func (b backendSelector) isUUIDProbeCandidate() bool {
 	return candidate != "" && !parser.IsPDFParseMethod(candidate)
 }
 
+func isMonkeyOCREngine(s string) bool {
+	return strings.EqualFold(s, "monkeyocr") || strings.EqualFold(s, "monkeyocrv2")
+}
+
+// An explicit MonkeyOCR engine owns its selector even if the model is
+// unavailable. Inferring another engine here would bypass its resolver.
+// layout_recognizer takes precedence over a composite in parse_method.
+func monkeyOCRSelection(method, layout string) (engine, ref string) {
+	method = strings.TrimSpace(method)
+	engine = strings.ToLower(method[strings.LastIndexByte(method, '@')+1:])
+	if !isMonkeyOCREngine(engine) {
+		return "", ""
+	}
+	ref = strings.TrimSpace(layout)
+	if strings.EqualFold(ref, engine) {
+		ref = ""
+	}
+	if ref == "" && strings.Contains(method, "@") {
+		ref = method
+	}
+	return engine, ref
+}
+
 // modelRef builds the model reference handed to a backend resolver. A
 // resolved UUID always wins; a composite selector is forwarded only for
 // backends that accept it (PaddleOCR deliberately accepts UUIDs only).
