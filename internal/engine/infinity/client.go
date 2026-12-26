@@ -412,6 +412,10 @@ func isConnectionLevelError(err error) bool {
 		"tprotocolexception",
 		"transport is not open",
 		"no route to host",
+		// The SDK wraps a Thrift MISSING_RESULT (the call was sent but no
+		// result came back) as a protocol error with "unknown result", so the
+		// server may have executed the statement.
+		"unknown result",
 	} {
 		if strings.Contains(msg, marker) {
 			return true
