@@ -28,10 +28,10 @@
     <a href="https://docker.com" target="_blank">
         <img src="https://img.shields.io/docker/pulls/infiniflow/ragflow?logo=docker&color=2496ED" alt="RAGFlow Docker image downloads">
     </a>
-    <a href="https://github.com">
+    <a href="https://github.com" target="_blank">
         <img src="https://shields.io" alt="Son Sürüm">
     </a>
-    <a href="https://github.com">
+    <a href="https://github.com" target="_blank">
         <img height="21" src="https://img.shields.io/badge/Lisans-Apache--2.0-blue" alt="lisans">
     </a>
 </p>
@@ -179,7 +179,7 @@ Docker; hızlı değerlendirme, entegrasyon testi ve üretim ortamları için, k
 
    ```bash
    cd ragflow/docker
-   git checkout v1.1.0
+   git checkout v1.0.0
    docker compose -f docker-compose.yml up -d
    ```
 
@@ -198,7 +198,7 @@ Ayrıntılar için [hızlı başlangıç kılavuzuna](./docs/quickstart.mdx) bak
 
 #### ⚙️ Docker Yapılandırması ve Ayarlama
 
-`docker/.env` ve `docker/docker-compose.yml` dosyalarını kullanın. [Docker yapılandırmasına](./docker/README.md) ve [imaj oluşturma ve platform desteğine](./docs/develop/build_docker_image.mdx) bakın. macOS şu anda desteklenmemektedir.
+`docker/.env` ve `docker/docker-compose.yml` dosyalarını kullanın. [Docker yapılandırmasına](./docker/README.md) ve [imaj oluşturma ve platform desteğine](./docs/develop/build_docker_image.md) bakın. macOS şu anda desteklenmemektedir.
 
 ### 🔨 Kaynaktan Başlatma
 
