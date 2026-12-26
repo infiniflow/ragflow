@@ -165,6 +165,7 @@ const svgIcons = [
   LLMFactory.AtmoRouter,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
+  LLMFactory.Xindu,
 ];
 
 export const LlmIcon = ({

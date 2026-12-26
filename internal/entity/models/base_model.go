@@ -560,6 +560,30 @@ func ParseSSEStreamTolerant[T any](r io.Reader, onEvent func(event T) error) (do
 	return false, scanner.Err()
 }
 
+// isMediaGenerationOnlyEndpointList reports whether a non-empty
+// supported_endpoint_types slice from an OpenAI-compatible /v1/models entry
+// advertises exclusively image, video, or music generation endpoints (e.g.
+// "openai-video", "midjourney", "suno") rather than LLM/embedding/audio APIs.
+func isMediaGenerationOnlyEndpointList(endpoints []string) bool {
+	hasNonEmpty := false
+	for _, raw := range endpoints {
+		ep := strings.ToLower(strings.TrimSpace(raw))
+		if ep == "" {
+			continue
+		}
+		hasNonEmpty = true
+		switch ep {
+		case "image", "images", "image-generation", "dall-e", "dalle", "flux", "ideogram", "midjourney", "mj",
+			"video", "videos", "video-generation", "openai-video", "kling", "veo", "sora",
+			"music", "suno":
+			continue
+		default:
+			return false
+		}
+	}
+	return hasNonEmpty
+}
+
 // ParseListModel Parse model list. Empty/whitespace IDs are skipped so
 // upstream typos do not surface as blank entries in the UI.
 //
@@ -571,6 +595,9 @@ func ParseListModel(modelList ModelList) []ListModelResponse {
 	for _, model := range modelList.Models {
 		modelName := strings.TrimSpace(model.ID)
 		if modelName == "" {
+			continue
+		}
+		if len(model.SupportedEndpointTypes) > 0 && isMediaGenerationOnlyEndpointList(model.SupportedEndpointTypes) {
 			continue
 		}
 		var modelResponse ListModelResponse
@@ -597,6 +624,10 @@ func ParseListModel(modelList ModelList) []ListModelResponse {
 		}
 		if model.MaxTokens != nil && *model.MaxTokens > 0 {
 			modelResponse.MaxOutput = model.MaxTokens
+		} else if model.MaxCompletionTokens != nil && *model.MaxCompletionTokens > 0 {
+			modelResponse.MaxOutput = model.MaxCompletionTokens
+		} else if model.MaxOutputTokens != nil && *model.MaxOutputTokens > 0 {
+			modelResponse.MaxOutput = model.MaxOutputTokens
 		}
 
 		// The provider-list merge treats remote entries as authoritative

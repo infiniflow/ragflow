@@ -218,3 +218,38 @@ func TestIsRequestRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestParseListModelFiltersMediaOnlyEndpointsAndReadsOutputTokenAliases(t *testing.T) {
+	maxCompletion := 16384
+	maxOutput := 32768
+	got := ParseListModel(ModelList{Models: []ModelListItem{
+		{
+			ID:                     "chat-with-completion-limit",
+			MaxCompletionTokens:    &maxCompletion,
+			SupportedEndpointTypes: []string{"openai", "image-generation"},
+		},
+		{
+			ID:                     "chat-with-output-limit",
+			MaxOutputTokens:        &maxOutput,
+			SupportedEndpointTypes: []string{"chat-completions"},
+		},
+		{
+			ID:                     "video-only-model",
+			SupportedEndpointTypes: []string{"openai-video"},
+		},
+		{
+			ID:                     "image-only-model",
+			SupportedEndpointTypes: []string{"dall-e", "midjourney"},
+		},
+	}})
+
+	if len(got) != 2 {
+		t.Fatalf("ParseListModel returned %d entries, want 2 (%v)", len(got), got)
+	}
+	if got[0].Name != "chat-with-completion-limit" || got[0].MaxOutput == nil || *got[0].MaxOutput != maxCompletion {
+		t.Errorf("got[0] = %+v, want MaxOutput=%d", got[0], maxCompletion)
+	}
+	if got[1].Name != "chat-with-output-limit" || got[1].MaxOutput == nil || *got[1].MaxOutput != maxOutput {
+		t.Errorf("got[1] = %+v, want MaxOutput=%d", got[1], maxOutput)
+	}
+}

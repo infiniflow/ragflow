@@ -356,12 +356,15 @@ type DecideResponse struct {
 }
 
 type ModelListItem struct {
-	ID            string `json:"id"`
-	ContextLength *int   `json:"context_length"`
-	ContextWindow *int   `json:"context_window"`
-	MaxTokens     *int   `json:"max_tokens"`
-	Object        string `json:"object"`
-	OwnedBy       string `json:"owned_by"`
+	ID                     string   `json:"id"`
+	ContextLength          *int     `json:"context_length"`
+	ContextWindow          *int     `json:"context_window"`
+	MaxTokens              *int     `json:"max_tokens"`
+	MaxCompletionTokens    *int     `json:"max_completion_tokens"`
+	MaxOutputTokens        *int     `json:"max_output_tokens"`
+	SupportedEndpointTypes []string `json:"supported_endpoint_types"`
+	Object                 string   `json:"object"`
+	OwnedBy                string   `json:"owned_by"`
 }
 
 type ModelList struct {
