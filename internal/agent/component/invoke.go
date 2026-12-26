@@ -132,12 +132,18 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	if rawURL == "" {
 		return nil, errors.New("Invoke: url is required")
 	}
+	// Only the node's own URL is a template; one supplied by upstream is data.
+	if _, configured := i.params["url"]; configured {
+		resolved, err := resolveInvokeURL(ctx, rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("Invoke: url: %w", err)
+		}
+		rawURL = resolved
+	}
 	// Bare hostnames (no scheme) are rejected — the Python fix
 	// prefixes "http://" before validating, but the Go side treats
 	// the absence of a scheme as a programmer error so a canvas
-	// author must be explicit. url.Parse is a sanity check; we
-	// trust the orchestrator to have already resolved any
-	// {{...}} refs.
+	// author must be explicit.
 	if _, err := url.Parse(rawURL); err != nil {
 		return nil, fmt.Errorf("Invoke: parse url: %w", err)
 	}
@@ -437,6 +443,50 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	}, nil
 }
 
+// resolveInvokeURL substitutes the variable references in a configured URL.
+func resolveInvokeURL(ctx context.Context, rawURL string) (string, error) {
+	if !runtime.VarRefPattern.MatchString(rawURL) {
+		return rawURL, nil
+	}
+	state, err := runtime.GetStateFromContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	var firstErr error
+	resolved := runtime.VarRefPattern.ReplaceAllStringFunc(rawURL, func(ref string) string {
+		value, err := runtime.ResolveTemplate(ref, state)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		return escapeURLValue(value)
+	})
+	return resolved, firstErr
+}
+
+// escapeURLValue percent-encodes the bytes that may not appear in a URL.
+// Delimiters such as "/" and "&" are kept, so a variable can still supply a
+// base URL or a path.
+func escapeURLValue(value string) string {
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			strings.IndexByte("-._~:/?#[]@!$&'()*+,;=", c) >= 0:
+			out.WriteByte(c)
+		case c == '%' && i+2 < len(value) && isHexDigit(value[i+1]) && isHexDigit(value[i+2]):
+			out.WriteByte(c)
+		default:
+			fmt.Fprintf(&out, "%%%02X", c)
+		}
+	}
+	return out.String()
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
 // GetInputForm returns the variables an Invoke node accepts from the
 // surrounding canvas. The HTTP method, URL, headers, and timeout are node
 // configuration, while variables are supplied at run time.
@@ -725,7 +775,7 @@ func invokeScalarStrings(value any) []string {
 func (i *InvokeComponent) Inputs() map[string]string {
 	return map[string]string{
 		"method":       "HTTP method: GET, POST, PUT, or DELETE (case-insensitive).",
-		"url":          "Target URL; can be a {{...}} reference resolved upstream.",
+		"url":          "Target URL; {...} variable references are resolved before the request.",
 		"headers":      "Optional map of string headers.",
 		"body":         "Optional request body (string).",
 		"timeout":      "Per-request timeout in seconds; default 30.",

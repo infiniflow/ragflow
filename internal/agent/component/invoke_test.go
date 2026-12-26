@@ -1486,3 +1486,61 @@ func TestInvoke_StringTypeKeepsJSONArrayText(t *testing.T) {
 		t.Errorf("embedded = %#v, want JSON array for the untyped ref", seenBody["embedded"])
 	}
 }
+
+// TestInvokeResolvesURLReferences covers the variable references the editor
+// inserts into the URL field.
+func TestInvokeResolvesURLReferences(t *testing.T) {
+	t.Setenv("ALLOW_ANY_HOST", "true")
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.URL.RequestURI()
+	}))
+	defer srv.Close()
+
+	state := runtime.NewCanvasState("run", "task")
+	state.Sys["query"] = "rain in 東京\n100% sure"
+	state.Env["base_url"] = srv.URL
+	state.SetVar("Code:A", "id", 1234567)
+	state.SetVar("Code:A", "path", "docs/a%20b")
+	ctx := runtime.WithState(context.Background(), state)
+
+	for _, tc := range []struct{ name, url, want string }{
+		{"query value", srv.URL + "/search?q={sys.query}", "/search?q=rain%20in%20%E6%9D%B1%E4%BA%AC%0A100%25%20sure"},
+		{"base URL and number", "{env.base_url}/items/{Code:A@id}", "/items/1234567"},
+		{"path keeps delimiters and escapes", srv.URL + "/{{Code:A@path}}", "/docs/a%20b"},
+		{"literal URL", srv.URL + "/{plain}?q=%7Bsys.query%7D", "/%7Bplain%7D?q=%7Bsys.query%7D"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got = ""
+			c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": tc.url})
+			if err != nil {
+				t.Fatalf("NewInvokeComponent: %v", err)
+			}
+			if _, err := c.Invoke(ctx, nil, nil); err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("request URI = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestInvokeUnresolvedURLReferenceFailsBeforeRequest keeps a missing variable
+// from reaching the endpoint.
+func TestInvokeUnresolvedURLReferenceFailsBeforeRequest(t *testing.T) {
+	t.Setenv("ALLOW_ANY_HOST", "true")
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL.RequestURI())
+	}))
+	defer srv.Close()
+
+	c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": srv.URL + "/{Code:A@missing}"})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	ctx := runtime.WithState(context.Background(), runtime.NewCanvasState("run", "task"))
+	if _, err := c.Invoke(ctx, nil, nil); err == nil || !strings.Contains(err.Error(), "Code:A@missing") {
+		t.Errorf("error = %v, want one naming the missing variable", err)
+	}
+}
