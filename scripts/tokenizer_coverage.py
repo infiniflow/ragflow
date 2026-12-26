@@ -41,10 +41,14 @@ IMPLEMENTED = {
 # which is worse than leaving it calibrated. Anything not matched lands in
 # "arch-mismatch" (a family we do not implement) or "hosted" (no downloadable artifact).
 FAMILY_HINTS = [
-    ("xlmr-spm", ("bge-m3", "multilingual-e5", "m3e", "gte-multilingual", "jina-embeddings-v3", "paraphrase-multilingual", "labse", "infgrad", "bge-multilingual")),
-    ("bert-wordpiece", ("bge-", "e5-", "gte-", "jina-embeddings-v2", "bce-", "text2vec-", "mxbai", "gte-base", "gte-large", "gte-small", "arabic-", "multilingual-e5-small")),
+    # More-specific prefixes must come before broader family prefixes
+    # (e.g. gte-qwen / e5-mistral / bge-en-icl before gte- / e5- / bge-,
+    # and multilingual-e5-small before multilingual-e5).
     ("qwen-bpe", ("qwen3-embedding", "gte-qwen", "qwen3-reranker")),
     ("llama-bpe", ("e5-mistral", "mistral-embed", "nomic-embed", "nemoretriever", "sfr-embedding", "linq-embed", "llama-embed", "bge-en-icl", "stella")),
+    ("bert-wordpiece", ("multilingual-e5-small",)),
+    ("xlmr-spm", ("bge-m3", "multilingual-e5", "m3e", "gte-multilingual", "jina-embeddings-v3", "paraphrase-multilingual", "labse", "infgrad", "bge-multilingual")),
+    ("bert-wordpiece", ("bge-", "e5-", "gte-", "jina-embeddings-v2", "bce-", "text2vec-", "mxbai", "gte-base", "gte-large", "gte-small", "arabic-")),
     ("cl100k_base", ("text-embedding-3", "text-embedding-ada")),
 ]
 
