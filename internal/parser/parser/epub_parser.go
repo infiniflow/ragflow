@@ -343,14 +343,57 @@ func resolveEPUBEntry(baseDir, ref string) (string, bool) {
 
 var epubSpaceEntity = regexp.MustCompile(`&(?:nbsp|#0*160|#[xX]0*[aA]0);`)
 
-// epubSelfClosingRawText matches a self-closing non-void XHTML element whose
-// content HTML parsers treat as raw text. HTML5 parsing turns <script src="x"/>
-// into an unclosed start tag, so the rest of the chapter becomes script text
-// and the walker drops it. Restoring the end tag keeps the chapter body.
-var epubSelfClosingRawText = regexp.MustCompile(`(?is)<(script|style|title|textarea)(\s[^<>]*?)?\s*/>`)
+var epubTextQuotes = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"")
 
-func normalizeEPUBSelfClosing(source string) string {
-	return epubSelfClosingRawText.ReplaceAllString(source, "<$1$2></$1>")
+// HTML treats <script src="x"/> as an open script and swallows the rest
+// of the chapter. Expand these tags and normalize named quotes only in text,
+// where a literal quote cannot terminate an attribute.
+func normalizeEPUBMarkup(source string) string {
+	if !strings.Contains(source, "/>") && !strings.Contains(source, "quo;") {
+		return source
+	}
+	z := html.NewTokenizer(strings.NewReader(source))
+	z.AllowCDATA(true)
+	var out strings.Builder
+	start, offset, svgDepth := 0, 0, 0
+	for kind := z.Next(); kind != html.ErrorToken; kind = z.Next() {
+		pos := offset
+		offset += len(z.Raw())
+		raw := source[pos:offset]
+		if kind == html.TextToken {
+			if strings.Contains(raw, "quo;") {
+				out.WriteString(source[start:pos])
+				out.WriteString(epubTextQuotes.Replace(raw))
+				start = offset
+			}
+			continue
+		}
+		name, _ := z.TagName()
+		switch string(name) {
+		case "svg":
+			if kind == html.StartTagToken {
+				svgDepth++
+			} else if kind == html.EndTagToken && svgDepth > 0 {
+				svgDepth--
+			}
+		case "script", "style", "title", "textarea":
+			if kind == html.SelfClosingTagToken {
+				z.NextIsNotRawText()
+				out.WriteString(source[start:pos])
+				out.WriteString(strings.TrimSuffix(raw, "/>"))
+				out.WriteString("></" + string(name) + ">")
+				start = offset
+			} else if svgDepth > 0 && string(name) == "title" {
+				// Like html.Parse, read markup inside an SVG title.
+				z.NextIsNotRawText()
+			}
+		}
+	}
+	if start == 0 {
+		return source
+	}
+	out.WriteString(source[start:])
+	return out.String()
 }
 
 // extractEPUBTextItems reads chapters in spine order and preserves their blocks.
@@ -507,7 +550,7 @@ func readEPUBTOCPlan(r *zip.Reader, opf *opfManifest) epubTOCPlan {
 		plan.navEntry = opened
 	}
 	decoded, _ := charset.DecodeToUTF8(raw, "application/xhtml+xml")
-	doc, err := html.Parse(strings.NewReader(normalizeEPUBSelfClosing(string(decoded))))
+	doc, err := html.Parse(strings.NewReader(normalizeEPUBMarkup(string(decoded))))
 	if err != nil {
 		return plan
 	}
@@ -665,8 +708,8 @@ func readEPUBChapter(r *zip.Reader, dir, href string) (*html.Node, string, strin
 	}
 	decoded, enc := charset.DecodeToUTF8(raw, "application/xhtml+xml")
 	source := epubSpaceEntity.ReplaceAllString(string(decoded), " ")
-	source = strings.NewReplacer("&lsquo;", "'", "&rsquo;", "'", "&ldquo;", "\"", "&rdquo;", "\"").Replace(source)
-	doc, err := html.Parse(strings.NewReader(normalizeEPUBSelfClosing(source)))
+	source = normalizeEPUBMarkup(source)
+	doc, err := html.Parse(strings.NewReader(source))
 	return doc, entry, enc, err
 }
 

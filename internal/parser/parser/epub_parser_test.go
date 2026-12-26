@@ -529,7 +529,7 @@ func TestEPUBParser_SeparatesBlockElements(t *testing.T) {
 func TestEPUBParser_SelfClosingRawTextKeepsFollowingContent(t *testing.T) {
 	res := parseTestEPUB(t, []epubTestChapter{
 		{name: "ch1.xhtml", content: epubTestHTML(
-			`<script src="chapter.js"/><style type="text/css"/><p>After self-closing.</p>` +
+			`<script src="chapter.js" title="Screen 27&rdquo;"/><style type="text/css" media="(width > 600px)"/><p>After self-closing.</p>` +
 				`<table><tr><td>Owner</td><td>RET</td></tr></table>`)},
 	})
 	if res.Err != nil {
@@ -546,6 +546,34 @@ func TestEPUBParser_SelfClosingRawTextKeepsFollowingContent(t *testing.T) {
 	}
 	if tables != 1 {
 		t.Fatalf("table after self-closing raw-text element lost: %#v", ItemsToMaps(res.JSON))
+	}
+}
+
+func TestEPUBParser_SelfClosingStyleEntities(t *testing.T) {
+	for _, tag := range []string{`<style&#160;type="text/css"/>`, `<style title="a &rdquo;x=' >"/>`, `<style title="a &rdquo;x=' >"></style>`} {
+		res := parseTestEPUB(t, []epubTestChapter{
+			{name: "ch.xhtml", content: epubTestHTML(tag + "<p>After</p>")},
+		})
+		if res.Err != nil || !strings.Contains(epubTestText(res), "After") {
+			t.Errorf("text after %s lost: %q, err = %v", tag, epubTestText(res), res.Err)
+		}
+	}
+}
+
+func TestEPUBParser_SelfClosingMarkupInRawText(t *testing.T) {
+	res := parseTestEPUB(t, []epubTestChapter{
+		{name: "ch.xhtml", content: epubTestHTML(
+			`<script><![CDATA[const tag = '<script src="a>b"/>'; hidden();]]></script>` +
+				`<svg><text><![CDATA[A > <title media="a>b"/> Z]]></text></svg>` +
+				`<svg><title>Legend<style/></title><text>Chart</text></svg>` +
+				`<xmp>&ldquo;hello&rdquo;</xmp>`)},
+	})
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	text := epubTestText(res)
+	if strings.Contains(text, "hidden") || !strings.Contains(text, `"hello"`) || !strings.Contains(text, `<title media="a>b"/>`) {
+		t.Errorf("unexpected raw text: %q", text)
 	}
 }
 
