@@ -408,16 +408,30 @@ func (h *FileHandler) MoveFiles(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	if err := h.fileService.MoveFiles(ctx, req.SrcFileIDs, req.DestFileID, req.NewName); err != nil {
-		if respondPermissionErrorIf(c, err, true) {
+	err := h.fileService.MoveFiles(c.Request.Context(), req.SrcFileIDs, req.DestFileID, req.NewName)
+	respondMoveFiles(c, err)
+}
+
+func respondMoveFiles(c *gin.Context, err error) {
+	switch {
+	case err == nil:
+		common.RespondSuccess(c, nil, common.CodeSuccess.Message())
+	case errors.Is(err, file.ErrMoveCleanup):
+		common.RespondSuccess(c, gin.H{"source_cleanup_incomplete": true},
+			"Files moved, but an old copy may remain in storage. Contact your storage administrator.")
+	default:
+		code, message, denied := permissionErrorDetails(err, true)
+		if !denied {
+			common.RespondError(c, common.CodeBadRequest, err.Error())
 			return
 		}
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
+		// Only the independent cleanup warning is safe to carry past
+		// permission normalization. Never append the underlying error.
+		if errors.Is(err, file.ErrPartialMoveCleanup) {
+			message += " (" + file.ErrPartialMoveCleanup.Error() + ")"
+		}
+		common.RespondError(c, code, message)
 	}
-
-	common.RespondSuccess(c, nil, common.CodeSuccess.Message())
 }
 
 // Download handles file download

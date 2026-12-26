@@ -61,17 +61,24 @@ func respondPermissionError(c *gin.Context, err error, hideResource bool) {
 	common.RespondError(c, code, message)
 }
 
-func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool {
+func permissionErrorDetails(err error, hideResource bool) (common.ErrorCode, string, bool) {
 	var coded *common.CodedError
 	if errors.As(err, &coded) && coded.Code == common.CodeForbidden {
-		common.RespondError(c, coded.Code, coded.Message)
-		return true
+		return coded.Code, coded.Message, true
 	}
 	if !permissionresponse.IsPermissionError(err) {
-		return false
+		return 0, "", false
 	}
-	respondPermissionError(c, err, hideResource)
-	return true
+	code, message := permissionErrorResult(err, hideResource)
+	return code, message, true
+}
+
+func respondPermissionErrorIf(c *gin.Context, err error, hideResource bool) bool {
+	code, message, ok := permissionErrorDetails(err, hideResource)
+	if ok {
+		common.RespondError(c, code, message)
+	}
+	return ok
 }
 
 // respondCodedError writes a synchronous validation error with its application

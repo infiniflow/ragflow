@@ -19,6 +19,8 @@ Checkboxes are available on the left side of the file list. After you select at 
 3. Select the target folder in the directory tree.
 4. Click **Save** to save the move result.
 
+If a warning says an old copy may remain, follow the [move cleanup guidance](./file_operations.md#when-a-move-leaves-an-old-copy). Check which files moved before retrying a partially completed batch.
+
 ![Move selected files](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/batch_move.jpg)
 
 ## Batch Delete
