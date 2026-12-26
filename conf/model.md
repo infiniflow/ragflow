@@ -191,6 +191,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **GreenNode** | VNG Cloud model-as-a-service: OpenAI-compatible chat, embedding and rerank for self-hosted (GLM, Qwen, Gemma) and third-party (DeepSeek, MiniMax, Kimi, Claude, GPT, etc.) models, with a 10 requests/minute default account limit |
 | **GreenPT** | GLM-based models |
 | **HopBase** | Enterprise AI gateway: one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, Qwen, GLM, Kimi and more, with high-concurrency routing and automatic failover |
+| **Hopscotch** | OpenAI-compatible LLM router with 500+ models at provider rate-card prices; model IDs are pinned as `provider/model` (e.g. `z-ai/glm-5.3`). Chat models only; Hopscotch also serves embeddings, but they are not wired up here. No rerank models |
 | **Hostinger Router** | OpenAI-compatible router with EU/US regional model variants |
 | **Huawei Cloud** | Hosts GLM, Kimi, etc. |
 | **Infer** | OpenAI-compatible API for Claude, GPT, Gemini and Grok models, with up to four routes per model (Low cost, Balanced, Stable, Official) chosen by a suffix on the model ID |
