@@ -397,11 +397,17 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 	}
 	grouped := make([]schema.ChunkDoc, 0, len(units))
 	var current *schema.ChunkDoc
+	var paragraphs []string
 	flush := func() {
 		if current == nil {
 			return
 		}
+		// Records have no token cap. Join once; the prefix split that follows
+		// counts tokens on the final text, after removing delimiters.
+		current.Text = strings.Join(paragraphs, "\n")
+		current.TKNums = nil
 		grouped = append(grouped, *current)
+		paragraphs = paragraphs[:0]
 		current = nil
 	}
 	for _, unit := range units {
@@ -421,11 +427,12 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 		if docxTextStartsRecordBoundary(text.Text, recordPrefixes) {
 			flush()
 		}
+		paragraphs = append(paragraphs, text.Text)
 		if current == nil {
 			current = &text
 			continue
 		}
-		mergeGeneralChunk(current, text, "\n")
+		mergeGeneralPositionsAndMetadata(current, text)
 	}
 	flush()
 	return grouped, true
@@ -1033,6 +1040,10 @@ func mergeGeneralChunk(dst *schema.ChunkDoc, src schema.ChunkDoc, joinSep string
 	}
 	dst.Text += src.Text
 	dst.TKNums = intPtr(intValue(dst.TKNums) + generalUnitTokens(src))
+	mergeGeneralPositionsAndMetadata(dst, src)
+}
+
+func mergeGeneralPositionsAndMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
 	dst.PDFPositions = mergeGeneralPositions(dst.PDFPositions, src.PDFPositions)
 	dst.Positions = mergeGeneralPositions(dst.Positions, src.Positions)
 	mergeGeneralMetadata(dst, src)
