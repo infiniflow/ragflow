@@ -50,20 +50,13 @@ func (e *APIStatusError) Error() string {
 	return fmt.Sprintf("API request failed with status %d: %s", e.Status, e.Body)
 }
 
-// localInputError marks an input that the driver could not process locally.
-// Keep the underlying error available without inventing an HTTP status.
-type localInputError struct{ error }
-
-func (e *localInputError) Unwrap() error { return e.error }
-
-// IsRequestRejected reports whether the driver rejected the input locally
-// or received an HTTP 4xx payload refusal other than the transient 408/429
-// and the member-health 401/402/403. The payload itself was refused — too
-// long, malformed, unsupported parameter — so replaying it on another
-// model-group member would fail identically, and failover must not
-// deactivate a healthy member over it. 401/402/403, by contrast, speak
-// about the member (bad credentials, exhausted quota, forbidden model
-// access), so another member may well succeed and they stay flip-eligible.
+// IsRequestRejected reports whether the failure is a client request
+// rejection. This includes local input errors and HTTP 4xx payload refusals
+// except for transient 408/429 and member-health 401/402/403 responses.
+// Replaying a malformed or oversized payload on another group member
+// would fail again, so it must not deactivate a healthy member.
+// Bad credentials, exhausted quota or forbidden model access can be
+// specific to one member, so 401/402/403 stay eligible for failover.
 // Unclassified errors (drivers with bespoke HTTP handling) report false,
 // keeping the conservative flip behavior.
 func IsRequestRejected(err error) bool {
@@ -80,6 +73,12 @@ func IsRequestRejected(err error) bool {
 	return s >= http.StatusBadRequest && s < http.StatusInternalServerError &&
 		s != http.StatusRequestTimeout && s != http.StatusTooManyRequests
 }
+
+// localInputError marks an input that the driver could not process locally.
+// Keep the underlying error available without inventing an HTTP status.
+type localInputError struct{ error }
+
+func (e *localInputError) Unwrap() error { return e.error }
 
 type BaseModel struct {
 	BaseURL          map[string]string
