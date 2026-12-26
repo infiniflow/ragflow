@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/xuri/excelize/v2"
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -708,6 +709,38 @@ func TestParseTagSourceByFilename_CommaCSVWithTabInField(t *testing.T) {
 		got, err := parseTagSourceByFilename([]byte(data), "tags.csv")
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: got %+v (err=%v), want %+v", data, got, err, want)
+		}
+	}
+}
+
+// A .csv or .txt tag set is decoded to UTF-8 first. A UTF-8 BOM from an
+// Excel "CSV UTF-8" export must not move the opening quote off the field
+// start, and a GBK file must not produce invalid UTF-8.
+func TestParseTagSourceByFilename_DecodesTextBeforeSplitting(t *testing.T) {
+	gbk, err := simplifiedchinese.GBK.NewEncoder().String("\u673a\u5668\u5b66\u4e60\u5165\u95e8\u6559\u7a0b,\u4eba\u5de5\u667a\u80fd\n\u6df1\u5ea6\u5b66\u4e60\u5b9e\u8df5\u6307\u5357,\u795e\u7ecf\u7f51\u7edc\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, filename, data string
+		want                 []schema.TagLabel
+	}{
+		{"bom quoted csv", "tags.csv", "\ufeff\"hello, world\",greeting\nplain text,misc\n", []schema.TagLabel{
+			{Content: "hello, world", Tags: []string{"greeting"}},
+			{Content: "plain text", Tags: []string{"misc"}},
+		}},
+		{"bom txt", "tags.txt", "\ufeffhello,greeting\nplain text,misc\n", []schema.TagLabel{
+			{Content: "hello", Tags: []string{"greeting"}},
+			{Content: "plain text", Tags: []string{"misc"}},
+		}},
+		{"gbk csv", "tags.csv", gbk, []schema.TagLabel{
+			{Content: "\u673a\u5668\u5b66\u4e60\u5165\u95e8\u6559\u7a0b", Tags: []string{"\u4eba\u5de5\u667a\u80fd"}},
+			{Content: "\u6df1\u5ea6\u5b66\u4e60\u5b9e\u8df5\u6307\u5357", Tags: []string{"\u795e\u7ecf\u7f51\u7edc"}},
+		}},
+	} {
+		got, err := parseTagSourceByFilename([]byte(tc.data), tc.filename)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v (err=%v), want %+v", tc.name, got, err, tc.want)
 		}
 	}
 }

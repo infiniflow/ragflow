@@ -52,6 +52,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/charset"
 	"ragflow/internal/parser/parser"
 	"ragflow/internal/tokenizer"
 
@@ -356,8 +357,10 @@ func parseTagSourceByFilename(data []byte, filename string) ([]schema.TagLabel, 
 	case ".xlsx", ".xls":
 		return parseXLSXTagSource(data), nil
 	case ".csv":
+		data, _ = charset.DecodeToUTF8(data, "text/csv")
 		return parseCSVQuoteAwareReader(bytes.NewReader(data), csvTagSourceDelimiter(data)), nil
 	case ".txt":
+		data, _ = charset.DecodeToUTF8(data, "text/plain")
 		delimiter := detectCSVDelimiterBytes(data)
 		return parseCSVTagSourceReader(bytes.NewReader(data), delimiter), nil
 	default:
