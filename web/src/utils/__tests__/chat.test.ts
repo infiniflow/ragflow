@@ -15,6 +15,7 @@
  */
 
 import { MessageType } from '@/constants/chat';
+import DOMPurify from 'dompurify';
 import type { IReference } from '@/interfaces/database/chat';
 import {
   buildMessageListWithUuid,
@@ -23,6 +24,7 @@ import {
   escapeUnmatchedAngleBrackets,
   mergeAnswerChunk,
   preprocessLaTeX,
+  replaceRetrievingToSection,
   replaceThinkToSection,
   unescapeAngleBrackets,
 } from '../chat';
@@ -140,11 +142,11 @@ describe('decodeAngleBracketEntities', () => {
     // Code renderers rely on this: unescapeAngleBrackets restores entities
     // (so prose parsing keeps <, > as text), and code content is literal,
     // so the entities must be decoded back at render time.
-    const original = 'if (a > b) return a - b < c;';
+    const original = 'if (a > b) return a - b <c;';
     const escaped = unescapeAngleBrackets(
       escapeUnmatchedAngleBrackets(original),
     );
-    expect(escaped).toBe('if (a &gt; b) return a - b &lt; c;');
+    expect(escaped).toBe('if (a > b) return a - b &lt;c;');
     expect(decodeAngleBracketEntities(escaped)).toBe(original);
   });
 
@@ -222,5 +224,123 @@ describe('message references', () => {
     expect(reference.chunks.citation).toBe(chunk);
     expect(reference.doc_aggs.document).toBe(document);
     expect(buildReferenceObject()).toEqual({ chunks: {}, doc_aggs: {} });
+  });
+});
+
+// The text pipeline of the assistant markdown renderers
+// (components/next-markdown-content, components/markdown-content and
+// pages/next-search/markdown-content).
+const renderAssistantText = (content: string) => {
+  const sanitized = DOMPurify.sanitize(escapeUnmatchedAngleBrackets(content), {
+    ADD_TAGS: ['think', 'section', 'details', 'summary', 'retrieving'],
+    ADD_ATTR: ['class'],
+  });
+  return unescapeAngleBrackets(
+    escapeUnmatchedAngleBrackets(
+      preprocessLaTeX(
+        replaceRetrievingToSection(replaceThinkToSection(sanitized, 'Thought')),
+      ),
+    ),
+  );
+};
+
+describe('angle brackets in assistant text (#23551)', () => {
+  it.each([
+    [
+      '<think>Check whether U<Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].',
+      '<details class="think"><summary>Thought</summary>Check whether U&lt;Ue holds first.</details>\n\nThe limit is 90 μm [ID:1].',
+    ],
+    [
+      '<think>Speed classes: 100<n≤250, 250<n≤375 r/min.</think>\n\nVertical: 110 μm.',
+      '<details class="think"><summary>Thought</summary>Speed classes: 100&lt;n≤250, 250&lt;n≤375 r/min.</details>\n\nVertical: 110 μm.',
+    ],
+    [
+      '<think>Check whether U<Ue</think>\n\nCheck whether U<Ue',
+      '<details class="think"><summary>Thought</summary>Check whether U&lt;Ue</details>\n\nCheck whether U&lt;Ue',
+    ],
+  ])('keeps the answer out of the think block: %j', (content, expected) => {
+    expect(renderAssistantText(content)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'When U<Ue and x>3, the limit is 0.05 mm.',
+      'When U&lt;Ue and x>3, the limit is 0.05 mm.',
+    ],
+    [
+      'When U<Ue, use table 4.\n\n## Shaft runout\n\n- n>750: separate rule.',
+      'When U&lt;Ue, use table 4.\n\n## Shaft runout\n\n- n>750: separate rule.',
+    ],
+    ['List<Map<String, Object>> list', 'List&lt;Map&lt;String, Object>> list'],
+    ['for (i<n && j>m) { swap(); }', 'for (i&lt;n && j>m) { swap(); }'],
+    [
+      '```c\nif (a<b && c>d) { run(); }\n```',
+      '```c\nif (a&lt;b && c>d) { run(); }\n```',
+    ],
+    ['a <!b and c> d', 'a &lt;!b and c> d'],
+    ['x<a/b>y', 'x&lt;a/b>y'],
+    ['a </b and c> d', 'a &lt;/b and c> d'],
+    ['A<B and C>D; <B>x</B>', 'A&lt;B and C>D; <b>x</b>'],
+    [
+      '<configuration><name>x</name></configuration>',
+      '&lt;configuration>&lt;name>x&lt;/name>&lt;/configuration>',
+    ],
+    ['Use &lt;b&gt; for bold.', 'Use &lt;b> for bold.'],
+  ])('shows %j literally', (content, expected) => {
+    expect(renderAssistantText(content)).toBe(expected);
+  });
+
+  it('keeps the code text intact for the code renderers', () => {
+    const code = 'if (a<b && c>d) { run(); }';
+    expect(decodeAngleBracketEntities(renderAssistantText(code))).toBe(code);
+  });
+
+  it('leaves a Markdown autolink for the Markdown parser', () => {
+    expect(
+      renderAssistantText('See <https://example.com/docs> for details.'),
+    ).toBe('See <https://example.com/docs> for details.');
+  });
+
+  it.each([
+    [
+      'H<sub>2</sub>O, x<sup>2</sup><br>next line',
+      'H<sub>2</sub>O, x<sup>2</sup><br>next line',
+    ],
+    ['<b>bold</b> and <i>italic</i>', '<b>bold</b> and <i>italic</i>'],
+    [
+      '<table><tr><td>90</td></tr></table>',
+      '<table><tbody><tr><td>90</td></tr></tbody></table>',
+    ],
+    [
+      '<table><tr><td>a < b</td></tr></table>',
+      '<table><tbody><tr><td>a < b</td></tr></tbody></table>',
+    ],
+    [
+      '<b>Note:</b> when U<Ue, see <a href="https://example.com">table 4</a>.',
+      '<b>Note:</b> when U&lt;Ue, see <a href="https://example.com">table 4</a>.',
+    ],
+    [
+      '<think>Compare <b>A</b> and <i>B</i>.</think>\n\nDone.',
+      '<details class="think"><summary>Thought</summary>Compare <b>A</b> and <i>B</i>.</details>\n\nDone.',
+    ],
+    ['<p>first paragraph', '<p>first paragraph</p>'],
+    ['one<br/>two<hr />three', 'one<br>two<hr>three'],
+    ['When n<375 and x>3.', 'When n<375 and x>3.'],
+    ['$a < b$, a <-> b, a <= b', '$a < b$, a <-> b, a <= b'],
+    ['$a < b$ and $c > d$', '$a < b$ and $c > d$'],
+    ['$0 < x < 1$', '$0 < x < 1$'],
+    ['&gt; not a quote', '&gt; not a quote'],
+    ['line\n> not a quote', 'line\n&gt; not a quote'],
+    ['<!-- note -->Visible', 'Visible'],
+    [
+      '<a href="https://example.com" title="a<b">link</a>',
+      '<a href="https://example.com" title="a<b">link</a>',
+    ],
+    [
+      '<img src="a.png" alt="a > b"> caption',
+      '<img src="a.png" alt="a > b"> caption',
+    ],
+  ])('keeps rendering %j as before', (content, expected) => {
+    expect(renderAssistantText(content)).toBe(expected);
   });
 });
