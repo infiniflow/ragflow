@@ -54,8 +54,12 @@
                             }
                         },
                         "doc": {},
-                        "docx": {},
-                        "html": {},
+                        "docx": {
+                            "remove_toc": true
+                        },
+                        "html": {
+                            "remove_toc": true
+                        },
                         "pdf": {
                             "parse_method": "DeepDOC",
                             "remove_toc": true
