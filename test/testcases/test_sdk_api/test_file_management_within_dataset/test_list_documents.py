@@ -18,17 +18,7 @@ from unittest.mock import Mock
 
 import pytest
 from beartype.roar import BeartypeCallHintParamViolation
-from ragflow_sdk import DataSet, Document
-
-
-def raw_document_values_by_id(dataset, field, desc):
-    response = dataset.rag.get(
-        f"/datasets/{dataset.id}/documents",
-        params={"page": 1, "page_size": 100, "orderby": field, "desc": desc},
-    )
-    result = response.json()
-    assert result["code"] == 0, result
-    return {document["id"]: document[field] for document in result["data"]["docs"]}
+from ragflow_sdk import DataSet
 
 
 class TestDocumentsList:
@@ -100,9 +90,9 @@ class TestDocumentsList:
             field = params["orderby"]
             documents = dataset.list_documents(**params)
             assert {document.id for document in documents} == {doc.id for doc in fixture_documents}
-            raw_values = raw_document_values_by_id(dataset, field, desc=True)
-            assert set(raw_values) == {doc.id for doc in fixture_documents}
-            values = [raw_values[document.id] for document in documents]
+            values = [getattr(document, field) for document in documents]
+            if field in ("create_time", "update_time"):
+                assert all(value > 0 for value in values), values
             assert values == sorted(values, reverse=True), values
 
     @pytest.mark.p3
@@ -111,9 +101,8 @@ class TestDocumentsList:
         dataset, fixture_documents = add_documents
         documents = dataset.list_documents(desc=desc)
         assert {document.id for document in documents} == {doc.id for doc in fixture_documents}
-        raw_values = raw_document_values_by_id(dataset, "create_time", desc)
-        assert set(raw_values) == {doc.id for doc in fixture_documents}
-        create_times = [raw_values[document.id] for document in documents]
+        create_times = [document.create_time for document in documents]
+        assert all(value > 0 for value in create_times), create_times
         assert create_times == sorted(create_times, reverse=desc), create_times
 
     @pytest.mark.p2
@@ -259,21 +248,28 @@ class TestDocumentsList:
 
 
 class TestDocumentListSDKTypes:
-    def test_timestamp_ordering_uses_raw_rows_by_sdk_document_id(self):
+    @pytest.mark.p2
+    def test_list_preserves_document_timestamps(self):
         rows = [
-            {"id": "second", "name": "second.txt", "create_time": 20},
-            {"id": "first", "name": "first.txt", "create_time": 10},
+            {
+                "id": "first",
+                "create_time": 1700000000123,
+                "create_date": "2023-11-14 22:13:20",
+                "update_time": 1700000010456,
+                "update_date": "2023-11-14 22:13:30",
+            },
+            {"id": "second"},
         ]
         rag = Mock()
         rag.get.return_value.json.return_value = {"code": 0, "data": {"docs": rows}}
         dataset = DataSet(rag, {"id": "dataset"})
-        documents = [Document(rag, row.copy()) for row in rows]
-        values = raw_document_values_by_id(dataset, "create_time", True)
-        assert [values[document.id] for document in documents] == [20, 10]
-        rag.get.assert_called_once_with(
-            "/datasets/dataset/documents",
-            params={"page": 1, "page_size": 100, "orderby": "create_time", "desc": True},
-        )
+
+        first, second = dataset.list_documents(orderby="update_time")
+
+        assert (first.create_time, first.create_date) == (1700000000123, "2023-11-14 22:13:20")
+        assert (first.update_time, first.update_date) == (1700000010456, "2023-11-14 22:13:30")
+        assert (second.create_time, second.create_date) == (0, "")
+        assert (second.update_time, second.update_date) == (0, "")
 
     @pytest.mark.parametrize(
         "params",

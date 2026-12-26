@@ -37,6 +37,10 @@ class Document(Base):
         self.source_type = "local"
         self.type = ""
         self.created_by = ""
+        self.create_time = 0
+        self.create_date = ""
+        self.update_time = 0
+        self.update_date = ""
         self.size = 0
         self.token_count = 0
         self.chunk_count = 0
