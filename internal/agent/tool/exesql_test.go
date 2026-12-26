@@ -64,6 +64,14 @@ func sqlmockDialer(t *testing.T) (exesqlDialer, sqlmock.Sqlmock, func()) {
 	return d, mock, func() { _ = db.Close() }
 }
 
+func rejectingExeSQLTool(t *testing.T, conn exesqlConnParams) *ExeSQLTool {
+	t.Helper()
+	return NewExeSQLTool(conn).WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
+		t.Fatal("dialer called for rejected SQL")
+		return nil, nil
+	})
+}
+
 func TestExeSQL_NoCredentials(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -113,11 +121,7 @@ func TestExeSQL_RejectsNonSelect(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			e := NewExeSQLTool(testConn()).
-				WithExeSQLDialer(func(_, _ string) (*sql.DB, error) {
-					t.Fatal("dialer called for rejected SQL")
-					return nil, nil
-				})
+			e := rejectingExeSQLTool(t, testConn())
 			_, err := e.InvokableRun(ctx,
 				`{"sql":`+jsonString(c.sql)+`}`)
 			if !errors.Is(err, ErrExeSQLNotSelect) {
@@ -310,6 +314,47 @@ func TestExeSQL_RejectsMySQLExecutableComment(t *testing.T) {
 	_, err := e.InvokableRun(ctx, `{"sql":"SELECT 1 /*!; DROP TABLE users */"}`)
 	if !errors.Is(err, ErrExeSQLNotSelect) {
 		t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
+	}
+}
+
+func TestExeSQL_RejectsWriteAfterBacktickEndingWithBackslash(t *testing.T) {
+	t.Parallel()
+
+	rejected := []struct {
+		name string
+		sql  string
+	}{
+		{"into_outfile", "SELECT `col\\` INTO OUTFILE '/tmp/pwn' -- `"},
+		{"stacked_drop", "SELECT `col\\`; DROP TABLE users -- `"},
+		{"executable_comment", "SELECT `col\\` /*!50000 DROP TABLE users */ -- `"},
+	}
+
+	ctx := t.Context()
+	for _, dbType := range []string{"mysql", "mariadb", "oceanbase"} {
+		for _, tc := range rejected {
+			t.Run(dbType+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				conn := testConn()
+				conn.DBType = dbType
+				e := rejectingExeSQLTool(t, conn)
+				_, err := e.InvokableRun(ctx, `{"sql":`+jsonString(tc.sql)+`}`)
+				if !errors.Is(err, ErrExeSQLNotSelect) {
+					t.Fatalf("err = %v, want ErrExeSQLNotSelect", err)
+				}
+			})
+		}
+
+		t.Run(dbType+"/allows_doubled_backtick_and_trailing_backslash_select", func(t *testing.T) {
+			t.Parallel()
+			for _, sqlText := range []string{
+				"SELECT `col``; DROP` FROM t",
+				"SELECT `path\\` FROM t",
+			} {
+				if err := validateExeSQLStatements(sqlText, dbType); err != nil {
+					t.Errorf("validateExeSQLStatements(%q, %q) = %v, want nil", sqlText, dbType, err)
+				}
+			}
+		})
 	}
 }
 
