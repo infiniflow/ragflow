@@ -35,10 +35,13 @@ import (
 )
 
 const (
-	azureBlobSource            = "azure_blob"
-	azureBlobDefaultBatchSize  = 2
-	azureBlobEndpointSuffix    = "blob.core.windows.net"
-	azureBlobErrorMessageLimit = 300
+	azureBlobSource           = "azure_blob"
+	azureBlobDefaultBatchSize = 2
+	// azureBlobDefaultSizeThreshold is the largest blob the connector reads into
+	// memory; larger blobs are skipped. size_threshold overrides it.
+	azureBlobDefaultSizeThreshold = 20 * 1024 * 1024
+	azureBlobEndpointSuffix       = "blob.core.windows.net"
+	azureBlobErrorMessageLimit    = 300
 )
 
 // azureAssertURLSafe is the SSRF guard used for caller-supplied endpoint URLs.
@@ -82,9 +85,10 @@ var azureBlobImageExtensions = map[string]struct{}{
 // absent, the mode is derived from whichever credential fields are populated,
 // mirroring the blob connector's fallback precedence.
 type AzureBlobStorageConnector struct {
-	batchSize   int
-	prefix      string
-	allowImages bool
+	batchSize     int
+	sizeThreshold int64
+	prefix        string
+	allowImages   bool
 
 	authMode         string
 	containerName    string
@@ -108,8 +112,13 @@ func NewAzureBlobStorageConnector(config map[string]any) (*AzureBlobStorageConne
 	if batchSize <= 0 {
 		batchSize = azureBlobDefaultBatchSize
 	}
+	sizeThreshold := int64(configInt(config["size_threshold"], azureBlobDefaultSizeThreshold))
+	if sizeThreshold <= 0 {
+		sizeThreshold = azureBlobDefaultSizeThreshold
+	}
 	connector := &AzureBlobStorageConnector{
 		batchSize:        batchSize,
+		sizeThreshold:    sizeThreshold,
 		prefix:           normalizeAzureBlobPrefix(stringConfig(config["prefix"])),
 		allowImages:      configBoolDefault(config["allow_images"], false),
 		authMode:         strings.ToLower(strings.TrimSpace(stringConfig(config["auth_mode"]))),
@@ -211,7 +220,8 @@ func (c *AzureBlobStorageConnector) Fetch(ctx context.Context, ref FetchReferenc
 	if err := json.Unmarshal([]byte(ref.Key), &fetch); err != nil {
 		return nil, err
 	}
-	return c.download(ctx, fetch.Name)
+	blob, err := c.download(ctx, fetch.Name)
+	return blob, downloadOverCapAsIneligible(err, fetch.Name)
 }
 
 // validateCredentials checks that the selected auth mode has all required
@@ -386,9 +396,16 @@ func (c *AzureBlobStorageConnector) collectBlobNames(ctx context.Context) ([]str
 	return names, nil
 }
 
+// download returns the body of one blob. A body above the size threshold is an
+// errDownloadOverCap error; it is never read to the end.
 func (c *AzureBlobStorageConnector) download(ctx context.Context, name string) ([]byte, error) {
+	limit := effectiveSizeThreshold(c.sizeThreshold, azureBlobDefaultSizeThreshold)
 	if c.downloadBlob != nil {
-		return c.downloadBlob(ctx, name)
+		blob, err := c.downloadBlob(ctx, name)
+		if err == nil && int64(len(blob)) > limit {
+			return nil, overCapError(limit)
+		}
+		return blob, err
 	}
 	client, err := c.ensureClient(ctx)
 	if err != nil {
@@ -399,7 +416,7 @@ func (c *AzureBlobStorageConnector) download(ctx context.Context, name string) (
 		return nil, err
 	}
 	defer response.Body.Close()
-	return io.ReadAll(response.Body)
+	return readCappedBody(response.Body, limit)
 }
 
 func (c *AzureBlobStorageConnector) sourceDocument(name string, object azureBlobObject) (SourceDocument, bool) {
