@@ -1383,8 +1383,9 @@ func (e *Ingestor) deferTransientTask(ctx context.Context, taskCtx *taskpkg.Task
 		// on a stale limit would fail a task the broker would still redeliver.
 		// A limit that cannot be confirmed is treated as unknown, which leaves
 		// the message for redelivery instead of failing the task on the cached
-		// value. If the broker is already at its limit and the read failed, the
-		// task stays RUNNING: that is the tracked #22196 gap.
+		// value. If the broker is already at its limit and the read failed, no
+		// terminal write follows, so the task stays RUNNING until an operator
+		// intervenes; the stale-task reconciler only republishes SCHEDULED rows.
 		if refresher, ok := taskCtx.Handle.(interface {
 			LiveDeliveryLimit(context.Context) (uint64, bool)
 		}); ok {
