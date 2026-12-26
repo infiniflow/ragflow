@@ -99,6 +99,39 @@ type agentWebhookCredentialManager interface {
 	Revoke(ctx context.Context, canvasID string) error
 }
 
+// Reasons carried in `data.reason` of a 102 envelope on the operator's test
+// route. They name *which* gate refused the call so the panel can offer a fix
+// instead of repeating the engine's sentence back at the operator.
+//
+// The public trigger never gets this field: `security_fail_closed` covers both
+// the "no security block" and the "auth_type none without allow_anonymous"
+// branch, and letting an unauthenticated caller tell those apart is the probe
+// that errWebhookFailClosed exists to prevent.
+const (
+	webhookReasonBeginMissing     = "begin_missing"
+	webhookReasonModeNotWebhook   = "begin_mode_not_webhook"
+	webhookReasonFailClosed       = "security_fail_closed"
+	webhookReasonSecurityRejected = "security_rejected"
+	webhookReasonMethodNotAllowed = "method_not_allowed"
+	webhookReasonContentType      = "content_type_mismatch"
+	webhookReasonRequestInvalid   = "request_invalid"
+	webhookReasonSchema           = "schema_invalid"
+	webhookReasonResponse         = "response_invalid"
+)
+
+// respondWebhookRejected answers a refused webhook call with the 102 envelope.
+//
+// Production callers get the message alone; the operator's test route also gets
+// `data.reason`, because that is the only place where knowing which gate fired
+// is both safe and useful.
+func respondWebhookRejected(c *gin.Context, isTest bool, reason, message string) {
+	if !isTest {
+		common.RespondError(c, common.CodeDataError, message)
+		return
+	}
+	common.Respond(c, http.StatusOK, common.CodeDataError, map[string]any{"reason": reason}, message)
+}
+
 // Webhook handles the public credential-authenticated trigger and the
 // authenticated test trigger mounted at:
 //
@@ -172,23 +205,38 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	}
 	dsl = dslpkg.NormalizeForCanvas(dsl)
 
-	// 4. Find Begin component with mode=="Webhook".
-	webhookCfg := findWebhookBegin(dsl)
+	// 4. Find Begin component with mode=="Webhook". Both ways this fails (no
+	// Begin at all / a Begin in another mode) answer one sentence, because from
+	// outside they are the same "not configured"; only the operator's test route
+	// is told which one it is (see respondWebhookRejected).
+	webhookCfg, beginFound := lookupWebhookBegin(dsl)
 	if webhookCfg == nil {
-		common.RespondError(c, common.CodeDataError, "Webhook not configured for this agent.")
+		reason := webhookReasonModeNotWebhook
+		if !beginFound {
+			reason = webhookReasonBeginMissing
+		}
+		respondWebhookRejected(c, isTest, reason, "Webhook not configured for this agent.")
 		return
 	}
 
 	// 5. Method gate.
 	if !methodAllowed(webhookCfg["methods"], c.Request.Method) {
-		common.RespondError(c, common.CodeDataError, fmt.Sprintf("HTTP method '%s' not allowed for this webhook.", c.Request.Method))
+		respondWebhookRejected(c, isTest, webhookReasonMethodNotAllowed,
+			fmt.Sprintf("HTTP method '%s' not allowed for this webhook.", c.Request.Method))
 		return
 	}
 
 	// 6. Security gate (strict; surfaces all errors as 102).
 	securityCfg := stringMap(webhookCfg["security"])
 	if err = validateWebhookSecurity(securityCfg, c, canvasID); err != nil {
-		common.RespondError(c, common.CodeDataError, err.Error())
+		reason := webhookReasonSecurityRejected
+		if errors.Is(err, errWebhookFailClosed) {
+			// Both fail-closed branches share one reason on purpose: telling
+			// "no security block" from "auth_type none without allow_anonymous"
+			// is the probe errWebhookFailClosed refuses to answer.
+			reason = webhookReasonFailClosed
+		}
+		respondWebhookRejected(c, isTest, reason, err.Error())
 		return
 	}
 
@@ -233,10 +281,10 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, nil, parseErr.Error())
 			return
 		case errors.Is(parseErr, ErrWebhookContentTypeMismatch):
-			common.RespondError(c, common.CodeDataError, parseErr.Error())
+			respondWebhookRejected(c, isTest, webhookReasonContentType, parseErr.Error())
 			return
 		default:
-			common.RespondError(c, common.CodeDataError, parseErr.Error())
+			respondWebhookRejected(c, isTest, webhookReasonRequestInvalid, parseErr.Error())
 			return
 		}
 	}
@@ -245,7 +293,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	schema, _ := webhookCfg["schema"].(map[string]any)
 	clean, schemaErr := applyWebhookSchema(parsed, schema)
 	if schemaErr != nil {
-		common.RespondError(c, common.CodeDataError, schemaErr.Error())
+		respondWebhookRejected(c, isTest, webhookReasonSchema, schemaErr.Error())
 		return
 	}
 
@@ -265,7 +313,7 @@ func (h *AgentHandler) Webhook(c *gin.Context) {
 	if mode == "Immediately" {
 		status, contentType, payload, perr := renderImmediatelyResponse(stringMap(webhookCfg["response"]))
 		if perr != nil {
-			common.RespondError(c, common.CodeDataError, perr.Error())
+			respondWebhookRejected(c, isTest, webhookReasonResponse, perr.Error())
 			return
 		}
 		// Detached background run — does NOT inherit c.Request.Context()
@@ -350,12 +398,26 @@ func (h *AgentHandler) webhookCredentialManager() agentWebhookCredentialManager 
 // carry whatever casing that editor used. An exact comparison made those
 // canvases answer 102 "Webhook not configured" while their DSL looked correct.
 func findWebhookBegin(dsl map[string]any) map[string]any {
+	cfg, _ := lookupWebhookBegin(dsl)
+	return cfg
+}
+
+// lookupWebhookBegin is findWebhookBegin plus whether *any* Begin component was
+// found. That one bit is what the operator's test route needs to explain a
+// refusal: a canvas with no Begin and a canvas whose Begin sits in Chat mode get
+// the same sentence and need different fixes.
+//
+// The mode comparison is case-insensitive because canvases imported from
+// RAGFlow's own editor carry whatever casing that editor used; an exact
+// comparison made them answer 102 "Webhook not configured" while their DSL
+// looked correct.
+func lookupWebhookBegin(dsl map[string]any) (params map[string]any, found bool) {
 	if dsl == nil {
-		return nil
+		return nil, false
 	}
 	components, _ := dsl["components"].(map[string]any)
 	if components == nil {
-		return nil
+		return nil, false
 	}
 	for _, raw := range components {
 		entry, _ := raw.(map[string]any)
@@ -375,14 +437,15 @@ func findWebhookBegin(dsl map[string]any) map[string]any {
 		if !strings.EqualFold(name, "begin") {
 			continue
 		}
+		found = true
 		if params == nil {
 			continue
 		}
 		if beginMode, _ := params["mode"].(string); strings.EqualFold(beginMode, "Webhook") {
-			return params
+			return params, true
 		}
 	}
-	return nil
+	return nil, found
 }
 
 // methodAllowed returns true when `requestMethod` is in the configured
