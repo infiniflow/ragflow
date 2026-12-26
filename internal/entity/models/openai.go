@@ -63,6 +63,62 @@ func (o *OpenAIModel) Name() string {
 	return "openai"
 }
 
+// openAIParams describes how a model family's chat request body differs from
+// the classic chat-completions shape.
+type openAIParams struct {
+	// unsupported lists body fields the model rejects.
+	unsupported []string
+	// rename maps a body field to the name the model expects instead.
+	rename map[string]string
+}
+
+var (
+	// openAIClassicParams: gpt-3/gpt-4 accept the body as built.
+	openAIClassicParams = openAIParams{}
+	// openAIReasoningParams: gpt-5+ and o-series reject sampling params and
+	// take max_completion_tokens instead of max_tokens.
+	openAIReasoningParams = openAIParams{
+		unsupported: []string{"temperature", "top_p"},
+		rename:      map[string]string{"max_tokens": "max_completion_tokens"},
+	}
+	// openAIParamsByPrefix overrides the default (reasoning) profile for model
+	// names, matched case-insensitively by prefix.
+	openAIParamsByPrefix = []struct {
+		prefix string
+		params openAIParams
+	}{
+		{"gpt-3", openAIClassicParams},
+		{"gpt-4", openAIClassicParams},
+	}
+)
+
+func openAIParamsFor(modelName string) openAIParams {
+	m := strings.ToLower(modelName)
+	for _, e := range openAIParamsByPrefix {
+		if strings.HasPrefix(m, e.prefix) {
+			return e.params
+		}
+	}
+	return openAIReasoningParams
+}
+
+// applyOpenAIParams adapts reqBody to the model's parameter profile.
+func applyOpenAIParams(reqBody map[string]any, modelName string) {
+	openAIParamsFor(modelName).apply(reqBody)
+}
+
+func (p openAIParams) apply(reqBody map[string]any) {
+	for _, field := range p.unsupported {
+		delete(reqBody, field)
+	}
+	for from, to := range p.rename {
+		if v, ok := reqBody[from]; ok {
+			delete(reqBody, from)
+			reqBody[to] = v
+		}
+	}
+}
+
 // ChatWithMessages sends multiple messages with roles and returns the response
 func (o *OpenAIModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := o.baseModel.APIConfigCheck(apiConfig); err != nil {
@@ -80,6 +136,7 @@ func (o *OpenAIModel) ChatWithMessages(ctx context.Context, modelName string, me
 
 	// Build request body
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
+	applyOpenAIParams(reqBody, modelName)
 
 	if strings.Contains(strings.ToLower(modelName), "qwen3") {
 		if chatModelConfig != nil && chatModelConfig.Thinking != nil {
@@ -113,6 +170,7 @@ func (o *OpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	}
 
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
+	applyOpenAIParams(reqBody, modelName)
 	reqBody["stream_options"] = map[string]interface{}{
 		"include_usage": true,
 	}
