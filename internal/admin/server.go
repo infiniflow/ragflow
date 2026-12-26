@@ -34,6 +34,18 @@ import (
 	"ragflow/internal/server/bootstrap"
 )
 
+// newHTTPServer limits how long a client can hold a connection without sending
+// a complete request.
+func newHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+}
+
 // Run starts the RAGFlow admin HTTP server. It blocks until ctx is canceled,
 // then gracefully shuts the HTTP server down.
 func Run(ctx context.Context, serverType common.ServerType, serverName string, arguments *bootstrap.ServerArgs) error {
@@ -80,10 +92,7 @@ func Run(ctx context.Context, serverType common.ServerType, serverName string, a
 
 	adminConfig := globalConfig.GetAdminServerConfig()
 	addr := fmt.Sprintf(":%d", adminConfig.HTTPPort)
-	srv := &http.Server{
-		Addr:    addr,
-		Handler: handler,
-	}
+	srv := newHTTPServer(addr, handler)
 	adminListener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen admin server on %s: %w", addr, err)
