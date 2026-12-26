@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,12 +46,8 @@ type scrollResponse struct {
 	ScrollID string `json:"_scroll_id"`
 }
 
-// scrollPage is one response of a scroll walk, already shimmed to the row shape
-// the rest of the engine returns. An empty page ends the walk.
-type scrollPage struct {
-	rows     []map[string]interface{}
-	scrollID string
-}
+// scrollPage is an alias for the shared ES/OpenSearch scroll page shape.
+type scrollPage = esoscommon.ScrollPage
 
 // Walk hands the whole result set of a filter-only request to visit, one page at
 // a time, with scroll.
@@ -114,48 +109,13 @@ func (e *Engine) walk(ctx context.Context, req *types.SearchRequest, visit func(
 	)
 }
 
-// scrollPaginate drives a scroll walk to its end, one page at a time. It is
-// separate from the HTTP calls so the walk itself can be tested without an
-// Elasticsearch.
 func scrollPaginate(
 	ctx context.Context,
 	fetch func(context.Context, string) (scrollPage, error),
 	closeScroll func(context.Context, string),
 	visit func([]map[string]interface{}) error,
 ) error {
-	var scrollID string
-	for {
-		page, err := fetch(ctx, scrollID)
-		if err != nil {
-			closeOnExit(ctx, closeScroll, scrollID)
-			return err
-		}
-		if page.scrollID != "" {
-			scrollID = page.scrollID
-		}
-		if len(page.rows) == 0 {
-			break
-		}
-		if err := visit(page.rows); err != nil {
-			closeOnExit(ctx, closeScroll, scrollID)
-			if errors.Is(err, types.ErrStopWalk) {
-				return nil
-			}
-			return err
-		}
-	}
-	closeOnExit(ctx, closeScroll, scrollID)
-	return nil
-}
-
-// closeOnExit clears the cursor even when the walk was abandoned, so a cancelled
-// or failed request does not leave Elasticsearch holding it until the keep-alive
-// expires.
-func closeOnExit(ctx context.Context, closeScroll func(context.Context, string), scrollID string) {
-	if scrollID == "" || closeScroll == nil {
-		return
-	}
-	closeScroll(context.WithoutCancel(ctx), scrollID)
+	return esoscommon.ScrollPaginate(ctx, fetch, closeScroll, visit)
 }
 
 // scrollOpen issues the first request of a walk, which both returns the first
@@ -220,18 +180,18 @@ func decodeScrollPage(body io.Reader) (scrollPage, error) {
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll decode: %w", err)
 	}
-	page := scrollPage{scrollID: resp.ScrollID, rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}
+	page := scrollPage{ScrollID: resp.ScrollID, Rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}
 	for _, hit := range resp.Hits.Hits {
 		row := hit.Source
 		if row == nil {
 			row = map[string]interface{}{}
 		}
-		mergeHitFields(row, hit.Fields)
+		esoscommon.MergeHitFields(row, hit.Fields)
 		row["_score"] = hit.Score
 		row["_id"] = hit.ID
 		row["id"] = hit.ID // shim id to _id, matching the paged search path
 		row["_index"] = hit.Index
-		page.rows = append(page.rows, row)
+		page.Rows = append(page.Rows, row)
 	}
 	return page, nil
 }
