@@ -140,6 +140,40 @@ When `extra_body.reference` is `true`, the streamed final chunk may include `cho
 
 When `extra_body.reference_metadata.include` is `true`, each reference chunk may include a `document_metadata` object in both streaming and non-streaming responses.
 
+## MODEL DISCOVERY
+
+---
+
+### List models
+
+```python
+RAGFlow.list_models(model_type: str | None = None) -> list[dict[str, Any]]
+```
+
+Lists models visible to the current user on provider instances configured in the current tenant. Both the model and its instance must be active. This excludes built-in entries without a tenant-configured instance. Listing models does not check whether the provider is online.
+
+#### Parameters
+
+##### model_type: `str | None`
+
+Omit this parameter to include all model types. To filter by one capability, pass `chat`, `embedding`, `asr`, `vlm`, `rerank`, `tts`, `ocr`, `decision`, or `scoring`. The aliases `speech2text` for `asr` and `vision` or `image2text` for `vlm` are also accepted.
+
+#### Returns
+
+A list of dictionaries with fields including `name`, `provider_name`, `instance_name`, and `model_type`. A model can support multiple capabilities. Models with the same name on different instances appear as separate entries. An empty list means no models matched.
+
+An unsupported type raises `ValueError`. An API error raises `RuntimeError` with the server's message.
+
+#### Examples
+
+```python
+from ragflow_sdk import RAGFlow
+
+rag_object = RAGFlow(api_key="<YOUR_API_KEY>", base_url="http://<YOUR_BASE_URL>:9380")
+for model in rag_object.list_models(model_type="chat"):
+    print(model["provider_name"], model["instance_name"], model["name"])
+```
+
 ## DATASET MANAGEMENT
 
 ---

@@ -57,6 +57,26 @@ class RAGFlow:
         res = requests.patch(url=self.api_url + path, json=json, headers=self.authorization_header)
         return res
 
+    def list_models(self, model_type: str | None = None) -> list[dict[str, Any]]:
+        """List active models on configured, active provider instances in the current tenant."""
+        if model_type is not None:
+            model_type = model_type.strip().lower()
+            # The server treats an unknown type as an unfiltered query.
+            if model_type not in ("chat", "embedding", "asr", "speech2text", "vlm", "vision", "image2text", "rerank", "tts", "ocr", "decision", "scoring"):
+                raise ValueError(f"Unsupported model_type: {model_type!r}")
+
+        res = self.get("/models", params={"type": model_type}).json()
+        if res.get("code") != 0:
+            raise RuntimeError(res["message"])
+        models = []
+        for model in res["data"]:
+            # The server also lists built-ins without a tenant-configured provider instance.
+            if not (model.get("tenant_id") and model.get("provider_id") and model.get("instance_id")):
+                continue
+            if model.get("status") == "active" and model.get("instance_status") == "active":
+                models.append(model)
+        return models
+
     def create_dataset(
         self,
         name: str,
