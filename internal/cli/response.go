@@ -1416,7 +1416,8 @@ func (r *adminIngestionLogResponse) PrintOut() {
 
 func printAdminIngestionLogRows(rows []map[string]interface{}, format OutputFormat, columns ...string) {
 	if format != OutputFormatPlain || len(rows) == 0 {
-		PrintTableSimpleByFormat(rows, format)
+		// Keep diagnostic messages in full, including the last line.
+		printTableByFormat(rows, format, false)
 		return
 	}
 	fmt.Println(strings.Join(columns, "  "))
