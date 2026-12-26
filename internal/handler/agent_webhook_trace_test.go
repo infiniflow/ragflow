@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,14 +149,14 @@ func TestAppendWebhookTracePersistsReadableEvents(t *testing.T) {
 
 	ctx := t.Context()
 	start := time.Unix(1_700_000_000, 0)
-	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 		Type:      "message",
 		Data:      `{"content":"hello"}`,
 		SessionID: "task-1",
 	}); err != nil {
 		t.Fatalf("append message trace: %v", err)
 	}
-	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 		Type: "finished",
 		Data: `{"success":true}`,
 	}); err != nil {
@@ -197,7 +198,9 @@ func TestAppendWebhookTracePreservesConcurrentRuns(t *testing.T) {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	const runCount = 32
+	// Below the retention cap on purpose: this test is about overlapping writers,
+	// not about eviction (see TestAppendWebhookTraceKeepsTheNewestRuns).
+	const runCount = 12
 	ctx := t.Context()
 	errorsByRun := make(chan error, runCount)
 	var wg sync.WaitGroup
@@ -206,7 +209,7 @@ func TestAppendWebhookTracePreservesConcurrentRuns(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			start := time.Unix(1_700_000_000, int64(index)*int64(time.Millisecond))
-			errorsByRun <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+			errorsByRun <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 				Type:      "message",
 				SessionID: "task-" + strconv.Itoa(index),
 			})
@@ -261,7 +264,7 @@ func TestAppendWebhookTraceOrdersConcurrentEvents(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errorsByEvent <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, canvas.RunEvent{
+			errorsByEvent <- appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
 				Type:      "message",
 				SessionID: "task-" + strconv.Itoa(index),
 			})
@@ -436,15 +439,19 @@ func TestGetAgentWebhookLogsHandlesMissingAndInvalidState(t *testing.T) {
 // TestGetAgentWebhookLogsStopsAfterExpiry checks the lifecycle of an expired selected trace.
 func TestGetAgentWebhookLogsStopsAfterExpiry(t *testing.T) {
 	h, rdb := newWebhookTraceTestHandler(t)
+	base := recentWebhookTraceBase()
+	baseKey := strconv.FormatFloat(base, 'f', -1, 64)
 	seedWebhookTrace(t, rdb, "c1", map[string]any{
-		"50": map[string]any{"start_ts": 50, "events": []any{}},
+		baseKey: map[string]any{"start_ts": base, "events": []any{}},
 	})
-	discovery := requestWebhookTrace(t, h, "c1", "u1", url.Values{"since_ts": {"42"}})
+	discovery := requestWebhookTrace(t, h, "c1", "u1", url.Values{
+		"since_ts": {strconv.FormatFloat(base-1, 'f', -1, 64)},
+	})
 	if discovery.Data == nil || discovery.Data.WebhookID == nil || discovery.Data.Finished {
 		t.Fatalf("discovery = %+v, want an active trace", discovery)
 	}
 	id := *discovery.Data.WebhookID
-	query := url.Values{"since_ts": {"50"}, "webhook_id": {id}}
+	query := url.Values{"since_ts": {baseKey}, "webhook_id": {id}}
 	key := "webhook-trace-c1-logs"
 	// Expire deterministically without sleeping or changing the wall clock.
 	if err := rdb.ExpireAt(t.Context(), key, time.Unix(1, 0)).Err(); err != nil {
@@ -459,7 +466,7 @@ func TestGetAgentWebhookLogsStopsAfterExpiry(t *testing.T) {
 			t.Fatalf("expired trace response = %+v", poll)
 		}
 		data := poll.Data
-		if !data.Finished || data.WebhookID == nil || *data.WebhookID != id || data.NextSinceTS != 50 {
+		if !data.Finished || data.WebhookID == nil || *data.WebhookID != id || data.NextSinceTS != base {
 			t.Fatalf("expired trace = %+v, want finished with original ID and cursor", data)
 		}
 		if data.Events == nil || len(data.Events) != 0 {
@@ -512,5 +519,64 @@ func TestEncodeWebhookIDUsesStableEncoding(t *testing.T) {
 	const want = "7a7-Rfe0PSB5OwV10qD7SWcmrtbFhfQKTZajRny8STM"
 	if got := encodeWebhookID("123.5"); got != want {
 		t.Fatalf("encodeWebhookID = %q, want %q", got, want)
+	}
+}
+
+// TestAppendWebhookTraceKeepsNumbersWiderThanFloat64 pins that a traced payload
+// is a JSON document, not a float64 one.
+//
+// Two things went wrong when both trace paths decoded with json.Unmarshal:
+// an ID above 2^53 was rounded on the way back out, and a literal wider than
+// float64 (10^400, accepted by the schema) failed to decode at all - so one
+// accepted request made every later append and poll for that canvas fail until
+// the trace key expired. The read-modify-write has to preserve the digits.
+func TestAppendWebhookTraceKeepsNumbersWiderThanFloat64(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatalf("miniredis.Run: %v", err)
+	}
+	t.Cleanup(mr.Close)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	ctx := t.Context()
+	start := time.Unix(1_700_000_000, 0)
+	wide := "1" + strings.Repeat("0", 400)
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
+		Type: "message",
+		Data: `{"order_id":1234567890123456789,"amount":` + wide + `}`,
+	}); err != nil {
+		t.Fatalf("append wide-number trace: %v", err)
+	}
+	// A second append is the regression: the first event's numbers have to
+	// survive the read-modify-write, or tracing stays broken for the TTL.
+	if err = appendWebhookTraceWithClient(ctx, rdb, "c1", start, false, canvas.RunEvent{
+		Type: "finished",
+		Data: `{"success":true}`,
+	}); err != nil {
+		t.Fatalf("append after a wide number: %v", err)
+	}
+
+	raw, err := rdb.Get(ctx, "webhook-trace-c1-logs").Result()
+	if err != nil {
+		t.Fatalf("read persisted trace: %v", err)
+	}
+	sinceTS := float64(start.Unix() - 1)
+	poll, err := pollWebhookTrace(raw, sinceTS, encodeWebhookID(strconv.FormatFloat(float64(start.UnixNano())/1e9, 'f', -1, 64)))
+	if err != nil {
+		t.Fatalf("poll persisted trace: %v", err)
+	}
+	if len(poll.Events) != 2 {
+		t.Fatalf("events = %+v, want 2", poll.Events)
+	}
+	data, ok := poll.Events[0]["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("first event data = %#v, want an object", poll.Events[0]["data"])
+	}
+	if id, ok := data["order_id"].(int64); !ok || id != 1234567890123456789 {
+		t.Fatalf("order_id = %#v (%T), want the exact int64", data["order_id"], data["order_id"])
+	}
+	if amount, ok := data["amount"].(json.Number); !ok || amount.String() != wide {
+		t.Fatalf("amount = %#v (%T), want the exact digits", data["amount"], data["amount"])
 	}
 }
