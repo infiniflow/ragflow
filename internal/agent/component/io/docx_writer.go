@@ -37,6 +37,7 @@ import (
 	"html"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -147,7 +148,7 @@ func WriteDOCX(content string, opts DOCXOptions) ([]byte, error) {
 		HasFooter:      opts.FooterText != "" || opts.AddPageNumbers || opts.AddTimestamp,
 		FontSize:       opts.FontSize,
 		FontFamily:     opts.CJKFontFamily,
-		Timestamp:      nowUTC(),
+		Timestamp:      time.Now().UTC().Format(time.RFC3339),
 	}
 
 	for _, block := range model.Blocks {
@@ -323,8 +324,3 @@ func writeZipTmpl(zw *zip.Writer, name string, tmpl *template.Template, model an
 	}
 	return nil
 }
-
-// nowUTC returns a stable timestamp string for footer / watermark
-// metadata. Format: "2026-06-03T14:45:06Z" (RFC3339 in UTC).
-// The var is package-scoped so tests can override it.
-var nowUTC = func() string { return "2026-06-03T00:00:00Z" }
