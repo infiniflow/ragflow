@@ -20,6 +20,7 @@ package schema
 import (
 	"fmt"
 	"io"
+	"sync"
 )
 
 // RoleType represents the role of a message in a conversation.
@@ -165,8 +166,9 @@ func RegisterName[T any](name string) {
 
 // StreamReader is a generic buffered stream reader.
 type StreamReader[M any] struct {
-	ch     chan streamFrame[M]
-	closed bool
+	ch        chan streamFrame[M]
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 type streamFrame[M any] struct {
@@ -176,33 +178,55 @@ type streamFrame[M any] struct {
 
 // NewStreamReader creates a new StreamReader.
 func NewStreamReader[M any]() *StreamReader[M] {
-	return &StreamReader[M]{ch: make(chan streamFrame[M], 64)}
+	return &StreamReader[M]{
+		ch:   make(chan streamFrame[M], 64),
+		done: make(chan struct{}),
+	}
 }
 
 // Recv reads the next item, blocking until available.
 func (sr *StreamReader[M]) Recv() (M, error) {
-	frame, ok := <-sr.ch
-	if !ok {
+	select {
+	case frame, ok := <-sr.ch:
+		if !ok {
+			var zero M
+			return zero, io.EOF
+		}
+		return frame.Data, frame.Err
+	default:
+	}
+	select {
+	case frame, ok := <-sr.ch:
+		if !ok {
+			var zero M
+			return zero, io.EOF
+		}
+		return frame.Data, frame.Err
+	case <-sr.done:
 		var zero M
 		return zero, io.EOF
 	}
-	return frame.Data, frame.Err
 }
 
 // Send pushes an item to the stream.
 func (sr *StreamReader[M]) Send(data M, err error) {
-	if sr.closed {
+	select {
+	case <-sr.done:
 		return
+	default:
 	}
-	sr.ch <- streamFrame[M]{Data: data, Err: err}
+	select {
+	case <-sr.done:
+		return
+	case sr.ch <- streamFrame[M]{Data: data, Err: err}:
+	}
 }
 
-// Close closes the stream.
+// Close closes the stream. Safe to call multiple times or concurrently with Send/Recv.
 func (sr *StreamReader[M]) Close() {
-	if !sr.closed {
-		sr.closed = true
-		close(sr.ch)
-	}
+	sr.closeOnce.Do(func() {
+		close(sr.done)
+	})
 }
 
 // StreamReaderFromArray creates a stream pre-populated with items.

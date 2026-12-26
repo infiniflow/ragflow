@@ -18,6 +18,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -33,8 +34,9 @@ type FailoverConfig[M MessageType] struct {
 	// GetFailoverModel is called to dynamically select a failover model.
 	// If BindTools was called on the failover wrapper, it is also applied to the
 	// returned model before Generate or Stream. Implementations that reuse a
-	// model instance across concurrent calls must synchronize BindTools with
-	// Generate and Stream, or return a fresh model per call.
+	// model instance across calls must synchronize BindTools with Generate and
+	// Stream (and re-bind each run's intended tool set to avoid carryover), or
+	// return a fresh model per call.
 	GetFailoverModel func(ctx context.Context, err error) Model[M]
 }
 
@@ -111,6 +113,9 @@ func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...Mode
 		if err == nil {
 			return r, nil
 		}
+		if errors.Is(err, ErrStreamCanceled) {
+			return zero, err
+		}
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
 	}
 	if len(m.models) == 1 && m.getFailoverModel != nil {
@@ -154,6 +159,9 @@ func (m *failoverModel[M]) Stream(ctx context.Context, input []M, opts ...ModelO
 		s, err := model.Stream(ctx, input, opts...)
 		if err == nil {
 			return s, nil
+		}
+		if errors.Is(err, ErrStreamCanceled) {
+			return nil, err
 		}
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
 	}

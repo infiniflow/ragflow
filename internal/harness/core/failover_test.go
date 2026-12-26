@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -819,5 +820,113 @@ func TestFailover_BuildModelWrapperChain_ShouldFailoverMatchesProviderErrorAfter
 	}
 	if !matchedProvider || !matchedExhausted {
 		t.Fatalf("matchedProvider=%v matchedExhausted=%v, want both true", matchedProvider, matchedExhausted)
+	}
+}
+
+func TestFailover_ErrStreamCanceledDoesNotFailover(t *testing.T) {
+	primary := &errPrimaryModel{err: ErrStreamCanceled}
+	var fallbackCalled int32
+	fallback := &countingModelFailover{name: "fallback"}
+	cfg := &FailoverConfig[*schema.Message]{
+		Models: []Model[*schema.Message]{fallback},
+		GetFailoverModel: func(_ context.Context, _ error) Model[*schema.Message] {
+			atomic.AddInt32(&fallbackCalled, 1)
+			return fallback
+		},
+	}
+	wrapped := newFailoverModel([]Model[*schema.Message]{primary, fallback}, cfg)
+
+	if _, err := wrapped.Generate(t.Context(), []*schema.Message{{Content: "hi"}}); !errors.Is(err, ErrStreamCanceled) {
+		t.Fatalf("Generate err = %v, want ErrStreamCanceled", err)
+	}
+	if _, err := wrapped.Stream(t.Context(), []*schema.Message{{Content: "hi"}}); !errors.Is(err, ErrStreamCanceled) {
+		t.Fatalf("Stream err = %v, want ErrStreamCanceled", err)
+	}
+	if got := atomic.LoadInt32(&fallbackCalled); got != 0 {
+		t.Fatalf("GetFailoverModel calls = %d, want 0", got)
+	}
+	if got := atomic.LoadInt32(&fallback.callCount); got != 0 {
+		t.Fatalf("fallback callCount = %d, want 0", got)
+	}
+}
+
+func TestRetry_NestedRetryEmitsOnce(t *testing.T) {
+	newCountExecCtx := func(events *int32) *reActExecCtx {
+		return &reActExecCtx{
+			sendTypedEvent: func(ev any) bool {
+				if e, ok := ev.(*TypedAgentEvent[*schema.Message]); ok && e.Output != nil && e.Output.MessageOutput != nil {
+					atomic.AddInt32(events, 1)
+				}
+				return true
+			},
+		}
+	}
+	retryCfg := &ModelRetryConfig{
+		MaxRetries: 1,
+		ShouldRetry: func(_ context.Context, _ *RetryContext) *RetryDecision {
+			return &RetryDecision{Retry: false}
+		},
+	}
+
+	t.Run("Generate", func(t *testing.T) {
+		var outputEvents int32
+		ec := newCountExecCtx(&outputEvents)
+		callCtx := withReActExecCtx(t.Context(), ec)
+		base := &mockModel{}
+		base.addResp("ok")
+		innerRetry := WithModelRetry(base, retryCfg)
+		outerRetry := WithModelRetry(innerRetry, retryCfg)
+
+		if _, err := outerRetry.Generate(callCtx, []*schema.Message{{Content: "hi"}}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := atomic.LoadInt32(&outputEvents); got != 1 {
+			t.Fatalf("outputEvents = %d, want 1", got)
+		}
+	})
+
+	t.Run("Stream", func(t *testing.T) {
+		var outputEvents int32
+		ec := newCountExecCtx(&outputEvents)
+		callCtx := withReActExecCtx(t.Context(), ec)
+		base := &mockModel{}
+		base.addResp("stream ok")
+		innerRetry := WithModelRetry(base, retryCfg)
+		outerRetry := WithModelRetry(innerRetry, retryCfg)
+
+		sr, err := outerRetry.Stream(callCtx, []*schema.Message{{Content: "hi"}})
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		drainStream(t, sr)
+		time.Sleep(25 * time.Millisecond)
+		if got := atomic.LoadInt32(&outputEvents); got != 1 {
+			t.Fatalf("outputEvents = %d, want 1", got)
+		}
+	})
+}
+
+func TestStreamReader_ConcurrentSendCloseNoPanic(t *testing.T) {
+	sr := schema.NewStreamReader[*schema.Message]()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				sr.Send(&schema.Message{Content: "chunk"}, nil)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			sr.Close()
+		}()
+	}
+	wg.Wait()
+	// Drain without hanging.
+	for {
+		if _, err := sr.Recv(); err != nil {
+			break
+		}
 	}
 }

@@ -174,6 +174,7 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 	var zero M
 
 	for attempt := 0; attempt <= r.config.MaxRetries; attempt++ {
+		suppressOutput := r.suppressOutputEvent || (execCtx != nil && execCtx.suppressEventSend)
 		out, err := func() (M, error) {
 			if execCtx != nil {
 				prev := execCtx.suppressEventSend
@@ -203,7 +204,7 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 			if err != nil {
 				return zero, err
 			}
-			if !r.suppressOutputEvent && execCtx != nil && execCtx.canSend() && !isNilMessage(out) {
+			if !suppressOutput && execCtx != nil && execCtx.canSend() && !isNilMessage(out) {
 				execCtx.send(typedModelOutputEvent(out, nil))
 			}
 			return out, nil
@@ -329,6 +330,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 	}
 
 	for attempt := 0; attempt <= r.config.MaxRetries; attempt++ {
+		suppressOutput := r.suppressOutputEvent || (execCtx != nil && execCtx.suppressEventSend)
 		stream, err := func() (*schema.StreamReader[M], error) {
 			if execCtx != nil {
 				prev := execCtx.suppressEventSend
@@ -432,7 +434,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 				callerCh.Send(c, nil)
 			}
 			// Send output event with merged message
-			if !r.suppressOutputEvent && execCtx != nil && execCtx.canSend() && len(allChunks) > 0 {
+			if !suppressOutput && execCtx != nil && execCtx.canSend() && len(allChunks) > 0 {
 				if merged, err := mergeChunks(allChunks); err == nil {
 					execCtx.send(typedModelOutputEvent(merged, nil))
 				}
