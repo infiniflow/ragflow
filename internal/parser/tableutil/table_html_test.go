@@ -69,6 +69,19 @@ func TestParseTableHTMLFooterRowsComeLast(t *testing.T) {
 	assertRowsEqual(t, td.CellTexts(), want)
 }
 
+// A mixed first row (a row-scoped <th> beside a column-header <th>) is still a
+// column header, so RowScopedFirstRow must stay false and stitching can trim it
+// when it repeats.
+func TestParseTableHTMLMixedScopeFirstRowIsColumnHeader(t *testing.T) {
+	html := `<table><tr><th scope="row">Metric</th><th scope="col">Value</th></tr>` +
+		`<tr><td>Rows</td><td>42</td></tr></table>`
+	td := mustParse(t, html)
+	if td.HeaderRows != 1 || td.RowScopedFirstRow {
+		t.Fatalf("headerRows=%d rowScopedFirstRow=%v, want 1/false", td.HeaderRows, td.RowScopedFirstRow)
+	}
+	assertRowsEqual(t, td.CellTexts(), [][]string{{"Metric", "Value"}, {"Rows", "42"}})
+}
+
 // A footer-only table whose rows carry row-scoped <th> must keep HeaderRows == 0
 // so splitting does not repeat its first footer row as a column header.
 func TestParseTableHTMLFooterOnlyRowHeadersAreData(t *testing.T) {

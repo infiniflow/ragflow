@@ -358,7 +358,11 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	// must never be treated as a repeated header and dropped. Producers without
 	// row scopes (e.g. PDF) leave RowScopedFirstRow false, so repeated-header
 	// trimming still applies there.
-	if t1.Table.HeaderRows > 0 && !t2.Table.RowScopedFirstRow &&
+	// Bound the trim by the continuation's own declared header count: when t2
+	// declares fewer headers than t1 (but at least one), trimming t1's full run
+	// could delete a data row from t2, so keep the rows instead.
+	canTrimContinuationHeaders := t2.Table.HeaderRows == 0 || t2.Table.HeaderRows >= t1.Table.HeaderRows
+	if t1.Table.HeaderRows > 0 && !t2.Table.RowScopedFirstRow && canTrimContinuationHeaders &&
 		len(grid1) >= t1.Table.HeaderRows && len(grid2) > t1.Table.HeaderRows {
 		repeatsHeader := true
 		for r := 0; r < t1.Table.HeaderRows; r++ {

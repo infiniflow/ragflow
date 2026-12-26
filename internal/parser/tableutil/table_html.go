@@ -154,7 +154,13 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	// fallback only when they are the table's first row.
 	rowScopedFirstRow := len(rowScopedFlags) > 0 && rowScopedFlags[0]
 	td := buildTableData(rows, headerFlags, caption, !rowScopedFirstRow)
-	td.RowScopedFirstRow = rowScopedFirstRow
+	// Only signal data when the scoped first row actually lands outside the
+	// header block: a mixed first row (row-scoped <th> beside a column-header
+	// <th>, e.g. scope="col") is still a column header, so stitching must be
+	// able to trim it when it repeats.
+	if rowScopedFirstRow && td.HeaderRows == 0 {
+		td.RowScopedFirstRow = true
+	}
 	return td, nil
 }
 
