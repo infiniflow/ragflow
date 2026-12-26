@@ -355,5 +355,5 @@ func (c *CLI) DeepDocShowService(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("failed to show service: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("show service"))
+	return HandleCommonResponse(resp, fmt.Sprintf("show service"))
 }
