@@ -121,7 +121,9 @@ func cachePDFInline(sink *media.Sink, payload string, result *parser.ParseResult
 			return "", nil, false
 		}
 		if mime == "" {
-			mime = media.DetectImageMIME(data)
+			// Detect both standard images (including AVIF/SVG) and WMF/EMF
+			// metafiles so the sink can hand metafiles to the registered transcoder.
+			mime = media.DetectImageOrMetafileMIME(data)
 			if mime == "" {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("PDF figure %d: unsupported inline image", i))
 				return "", nil, false
