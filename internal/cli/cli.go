@@ -740,6 +740,28 @@ func HistoryFile() string {
 
 const historyFileName = ".ragflow_cli_history"
 
+// createHistoryFile opens the history file for writing. Commands can contain
+// passwords and API keys, so only the owner may read the file.
+func createHistoryFile(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	// An existing file keeps its mode, so narrow it before writing. Leave a
+	// device alone: the path can be a link to /dev/null, to keep no history.
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		if err = f.Chmod(0o600); err == nil {
+			err = f.Truncate(0)
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // CLI represents the command line interface
 type CLI struct {
 	running bool
@@ -1084,7 +1106,7 @@ func (c *CLI) Run() error {
 
 	// Save history on exit
 	defer func() {
-		if f, err := os.Create(histFile); err == nil {
+		if f, err := createHistoryFile(histFile); err == nil {
 			c.line.WriteHistory(f)
 			f.Close()
 		}
