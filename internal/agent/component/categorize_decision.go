@@ -65,6 +65,24 @@ func categorizeWithDecision(ctx context.Context, p CategorizeParam, query string
 	timeout := categorizeDecisionBudget(p.Driver, len(p.Categories))
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	tenantID := ""
+	if p.ModelInfo != nil && p.ModelInfo.TenantID != "" {
+		tenantID = p.ModelInfo.TenantID
+	} else if p.InstanceID == "" {
+		tenantID = permission.TenantIDFromContext(ctx)
+	}
+	userID := permission.UserIDFromContext(ctx)
+	if tenantID != "" {
+		ctx = permission.WithTenantID(ctx, tenantID)
+	}
+	if userID != "" {
+		ctx = permission.WithUserID(ctx, userID)
+	}
+	if p.ModelInfo != nil {
+		ctx = models.WithModelInfo(ctx, p.ModelInfo)
+	}
+
 	instructions := buildCategorizeDecisionInstructions(p)
 	state := map[string]string{"query": query, "conversation": buildCategorizePrompt(history)}
 	// The decision driver is built directly (GetPreconfiguredDriver), so no

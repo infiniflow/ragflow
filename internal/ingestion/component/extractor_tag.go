@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -457,7 +458,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	if len(chunks) == 0 {
 		return nil
 	}
-	driver, model, memberID, apiKey, baseURL, err := resolveExtractorChatTarget(ctx, db, in.llmID)
+	driver, model, memberID, apiKey, baseURL, info, err := resolveExtractorChatTarget(ctx, db, in.llmID)
 	if err != nil {
 		common.Warn("extractor tag: resolve model failed, skipping LLM tagging", zap.Error(err))
 	}
@@ -469,7 +470,7 @@ func (c *ExtractorComponent) runLLMTags(ctx context.Context, db *gorm.DB, in ext
 	futs := make([]utility.WorkerPoolFuture[extractorJob, struct{}], 0, len(chunks))
 	for _, chunk := range chunks {
 		f, err := extractorPool.Submit(ctx, func() error {
-			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, memberID, driver, model, apiKey, baseURL, topN, indexed)
+			llmTagChunk(ctx, db, inv, chunk, indexed.allTags, examples, in.cache, in.llmID, in.modelID, memberID, driver, model, apiKey, baseURL, info, topN, indexed)
 			return nil
 		})
 		if err != nil {
@@ -667,6 +668,7 @@ func llmTagChunk(
 	examples []schema.TaggedChunk,
 	cache chunkcache.Store,
 	llmID, modelID, memberID, driver, model, apiKey, baseURL string,
+	info *models.ModelInfo,
 	topN int,
 	idx *MemoryTagIndex,
 ) {
@@ -738,14 +740,14 @@ func llmTagChunk(
 	// uncached resolver so the retired member is not served from the run cache,
 	// which would stall the cascade on the first failure.
 	resolveFirst := func(context.Context) (extractorChatTarget, error) {
-		return extractorChatTarget{driver: driver, modelName: model, memberID: memberID, apiKey: apiKey, baseURL: baseURL}, nil
+		return extractorChatTarget{driver: driver, modelName: model, memberID: memberID, apiKey: apiKey, baseURL: baseURL, info: info}, nil
 	}
 	resolveAfterFlip := func(c context.Context) (extractorChatTarget, error) {
 		if cache := extractorModelCacheFromCtx(c); cache != nil {
 			cache.invalidate(llmID)
 		}
-		d, m, mid, k, u, rerr := resolveExtractorChatTargetUncached(c, db, llmID)
-		return extractorChatTarget{driver: d, modelName: m, memberID: mid, apiKey: k, baseURL: u}, rerr
+		d, m, mid, k, u, minfo, rerr := resolveExtractorChatTargetUncached(c, db, llmID)
+		return extractorChatTarget{driver: d, modelName: m, memberID: mid, apiKey: k, baseURL: u, info: minfo}, rerr
 	}
 	chatErr := dao.InvokeWithGroupFailover(ctx, db, extractorTenantIDFromCtx(ctx), entity.ModelTypeChat, llmID,
 		resolveFirst, resolveAfterFlip,
@@ -759,6 +761,7 @@ func llmTagChunk(
 					BaseURL:     target.baseURL,
 					Messages:    msgs,
 					Temperature: &temperature,
+					ModelInfo:   target.info,
 				})
 				if e != nil {
 					return e

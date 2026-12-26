@@ -28,6 +28,8 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 	"gorm.io/gorm"
+
+	"ragflow/internal/entity/models"
 )
 
 // Invoker abstracts a chat-model call so callers can inject a stub in tests and
@@ -93,6 +95,7 @@ type Request struct {
 	// was resolved from a gp- group reference; the model-group failover flip
 	// retires exactly it. Empty for non-group references.
 	ModelID          string
+	ModelInfo        *models.ModelInfo
 	Messages         []schema.Message
 	Temperature      *float64
 	TopP             *float64

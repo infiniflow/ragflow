@@ -51,12 +51,12 @@ type chatGroupFailover struct {
 // name and credentials. Messages and sampling parameters are carried over
 // unchanged — only the endpoint identity is swapped.
 func reresolveChatRequest(ctx context.Context, db *gorm.DB, fo chatGroupFailover, base ChatInvokeRequest) (ChatInvokeRequest, error) {
-	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
+	modelName, driver, apiKey, baseURL, memberID, info, err := resolveChatModelRefWithInfo(ctx, db, fo.modelRef, fo.driver, fo.apiKey, fo.baseURL)
 	if err != nil {
 		return ChatInvokeRequest{}, err
 	}
 	next := base
-	next.ModelName, next.Driver, next.APIKey, next.BaseURL, next.ModelID = modelName, driver, apiKey, baseURL, memberID
+	next.ModelName, next.Driver, next.APIKey, next.BaseURL, next.ModelID, next.ModelInfo = modelName, driver, apiKey, baseURL, memberID, info
 	return next, nil
 }
 

@@ -43,6 +43,7 @@ import (
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/permission"
 	"ragflow/internal/rag/prompts"
 	"ragflow/internal/tokenizer"
 	"ragflow/internal/utility"
@@ -212,6 +213,9 @@ func maybeDispatchVisionEnhancement(
 	useDefaultSlidePrompt := false
 	vlmReady := false
 	var resolveErr error
+	if tenantID != "" && permission.TenantIDFromContext(ctx) == "" {
+		ctx = permission.WithTenantID(ctx, tenantID)
+	}
 	if tenantID != "" {
 		gateTarget, err := resolveModelWithTenantFallback(
 			ctx, db, tenantID, entity.ModelTypeImage2Text, vision.modelID,
@@ -232,7 +236,7 @@ func maybeDispatchVisionEnhancement(
 			}
 			vlmReady = err == nil && gateTarget != nil && gateTarget.driver != nil
 			if vlmReady {
-				seed.store(gateTarget.driver, gateTarget.modelName, gateTarget.modelID, gateTarget.apiConfig, gateTarget.fromGroup)
+				seed.store(gateTarget.driver, gateTarget.modelName, gateTarget.modelID, gateTarget.apiConfig, gateTarget.modelInfo, gateTarget.fromGroup)
 			}
 		}
 		resolveErr = err
@@ -601,7 +605,8 @@ func defaultVisionChatInvoker(
 	chatCtx, cancel := context.WithTimeout(ctx, visionChatTimeout())
 	defer cancel()
 	config := &modelModule.ChatConfig{Vision: new(true), Thinking: new(false)}
-	chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
+	info := modelModule.ModelInfoFromContext(ctx)
+	chatModel := modelModule.NewChatModelWithInfo(driver, &modelName, apiConfig, info, "")
 	finish := agentruntime.TrackIO(chatCtx, "Parser", "VLM", "operation=vision_enhancement")
 	resp, err := chatModel.ChatWithMessages(chatCtx, messages, config, nil)
 	finish()
@@ -617,6 +622,7 @@ type resolvedModelTarget struct {
 	// group) the target resolved from; the flip retires exactly it.
 	modelID   string
 	apiConfig *modelModule.APIConfig
+	modelInfo *modelModule.ModelInfo
 	fromGroup bool
 }
 
@@ -637,7 +643,7 @@ func resolveModelWithTenantFallback(
 	var err error
 	primary := false
 	if modelRef != "" {
-		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, modelType, modelRef)
+		target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveModelConfigFull(ctx, db, tenantID, modelType, modelRef)
 		if err == nil {
 			primary = true
 		} else {
@@ -645,10 +651,10 @@ func resolveModelWithTenantFallback(
 			fields = append(fields, extraFields...)
 			fields = append(fields, zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
 			common.Warn(warnMsg, fields...)
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+			target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveTenantModelFull(ctx, db, tenantID, modelType)
 		}
 	} else {
-		target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, modelType)
+		target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveTenantModelFull(ctx, db, tenantID, modelType)
 	}
 	if err == nil && target.driver == nil {
 		if modelType == entity.ModelTypeImage2Text {
@@ -681,23 +687,24 @@ type chatModelSeed struct {
 	// default that is not a resolvable member identity.
 	modelID   string
 	apiConfig *modelModule.APIConfig
+	modelInfo *modelModule.ModelInfo
 	fromGroup bool
 }
 
-func (s *chatModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, fromGroup bool) {
+func (s *chatModelSeed) store(driver modelModule.ModelDriver, modelName, modelID string, apiConfig *modelModule.APIConfig, modelInfo *modelModule.ModelInfo, fromGroup bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ready, s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup = true, driver, modelName, modelID, apiConfig, fromGroup
+	s.ready, s.driver, s.modelName, s.modelID, s.apiConfig, s.modelInfo, s.fromGroup = true, driver, modelName, modelID, apiConfig, modelInfo, fromGroup
 }
 
-func (s *chatModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, bool, bool) {
+func (s *chatModelSeed) take() (modelModule.ModelDriver, string, string, *modelModule.APIConfig, *modelModule.ModelInfo, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.ready {
-		return nil, "", "", nil, false, false
+		return nil, "", "", nil, nil, false, false
 	}
 	s.ready = false
-	return s.driver, s.modelName, s.modelID, s.apiConfig, s.fromGroup, true
+	return s.driver, s.modelName, s.modelID, s.apiConfig, s.modelInfo, s.fromGroup, true
 }
 
 // visionChatWithFailover wraps one VLM invocation with model-group failover:
@@ -741,11 +748,11 @@ func chatWithModelFailover(
 	}
 	resolveTarget := func(ctx context.Context) (*resolvedModelTarget, error) {
 		if seed != nil {
-			if driver, modelName, modelID, apiConfig, fromGroup, ok := seed.take(); ok {
+			if driver, modelName, modelID, apiConfig, modelInfo, fromGroup, ok := seed.take(); ok {
 				// fromGroup is tracked at seed time: true only when the gate
 				// resolved the per-ref model itself, so a fallback to the
 				// tenant default can never claim to be a group member.
-				return &resolvedModelTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, fromGroup: fromGroup}, nil
+				return &resolvedModelTarget{driver: driver, modelName: modelName, modelID: modelID, apiConfig: apiConfig, modelInfo: modelInfo, fromGroup: fromGroup}, nil
 			}
 		}
 		return resolveModelWithTenantFallback(ctx, db, tenantID, modelType, modelRef, warnMsg, warnFields...)
@@ -761,7 +768,11 @@ func chatWithModelFailover(
 		},
 		func(ctx context.Context, t *resolvedModelTarget) error {
 			target = t
-			r, invErr := invoker(ctx, t.driver, t.modelName, messages, t.apiConfig)
+			invokeCtx := ctx
+			if t.modelInfo != nil {
+				invokeCtx = modelModule.WithModelInfo(invokeCtx, t.modelInfo)
+			}
+			r, invErr := invoker(invokeCtx, t.driver, t.modelName, messages, t.apiConfig)
 			if invErr == nil {
 				resp = r
 			}
