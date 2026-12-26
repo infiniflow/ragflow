@@ -140,7 +140,7 @@ func WritePDF(content string, opts PDFOptions) ([]byte, error) {
 			if bodyY > bodyTop {
 				bodyY += block.spaceBefore
 			}
-			if err := drawPDFTable(pdf, fonts, block.table, bodyX+block.indent, &bodyY, bodyWidth-block.indent, bodyBottom, opts.FontSize, newPage); err != nil {
+			if err := drawPDFTable(pdf, fonts, block.table, bodyX+block.indent, &bodyY, bodyWidth-block.indent, bodyTop, bodyBottom, opts.FontSize, newPage); err != nil {
 				return nil, err
 			}
 			bodyY += float64(opts.FontSize)
@@ -301,7 +301,7 @@ func normalizeMarkdownTableSeparators(content string) string {
 	return strings.Join(lines, "\n")
 }
 
-func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64, y *float64, width, bottom float64, fontSize int, newPage func() error) error {
+func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64, y *float64, width, top, bottom float64, fontSize int, newPage func() error) error {
 	columns := 0
 	for _, row := range rows {
 		columns = max(columns, len(row))
@@ -329,6 +329,11 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 		}
 	}
 	lineHeight := float64(fontSize) * 1.5
+	const verticalPadding = 8
+	pageLines := int((bottom - top - verticalPadding) / lineHeight)
+	if pageLines < 1 {
+		return fmt.Errorf("PDF: font size %d leaves no usable table row area", fontSize)
+	}
 	tableWidth := sumPDFWidths(cellWidths)
 	for rowIndex, row := range rows {
 		wrapped := make([][]string, columns)
@@ -346,27 +351,35 @@ func drawPDFTable(pdf *gopdf.GoPdf, fonts pdfFontSet, rows [][]string, x float64
 				rowLines = max(rowLines, len(lines))
 			}
 		}
-		rowHeight := float64(rowLines)*lineHeight + 8
-		if *y > 72 && *y+rowHeight > bottom {
-			pdf.Line(x, *y, x+tableWidth, *y)
-			if err := newPage(); err != nil {
-				return err
-			}
-		}
-		if rowIndex == 0 || *y == 72 {
-			pdf.Line(x, *y, x+tableWidth, *y)
-		}
-		columnX := x
-		for column, lines := range wrapped {
-			for line, text := range lines {
-				pdf.SetXY(columnX+4, *y+4+float64(fontSize)+float64(line)*lineHeight)
-				if err := drawPDFText(pdf, fonts, text, fontSize); err != nil {
-					return fmt.Errorf("PDF: draw table cell: %w", err)
+		for first := 0; first < rowLines; {
+			available := int((bottom - *y - verticalPadding) / lineHeight)
+			// Keep rows together when they fit on a fresh page.
+			if available < 1 || (first == 0 && available < rowLines && rowLines <= pageLines) {
+				if rowIndex > 0 || first > 0 {
+					pdf.Line(x, *y, x+tableWidth, *y)
 				}
+				if err := newPage(); err != nil {
+					return err
+				}
+				available = pageLines
 			}
-			columnX += cellWidths[column]
+			if rowIndex == 0 || *y == top {
+				pdf.Line(x, *y, x+tableWidth, *y)
+			}
+			end := min(first+available, rowLines)
+			columnX := x
+			for column, lines := range wrapped {
+				for line := first; line < min(end, len(lines)); line++ {
+					pdf.SetXY(columnX+4, *y+4+float64(fontSize)+float64(line-first)*lineHeight)
+					if err := drawPDFText(pdf, fonts, lines[line], fontSize); err != nil {
+						return fmt.Errorf("PDF: draw table cell: %w", err)
+					}
+				}
+				columnX += cellWidths[column]
+			}
+			*y += float64(end-first)*lineHeight + verticalPadding
+			first = end
 		}
-		*y += rowHeight
 		if rowIndex == 0 {
 			pdf.Line(x, *y, x+tableWidth, *y)
 		}
