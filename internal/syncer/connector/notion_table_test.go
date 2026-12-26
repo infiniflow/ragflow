@@ -49,6 +49,7 @@ func TestNotionSyncPreservesSimpleTableRows(t *testing.T) {
 				]}`
 			case "page-2":
 				body = `{"results":[
+					{"id":"blank","type":"table_row","table_row":{"cells":[[],[],[]]}},
 					{"id":"data","type":"table_row","table_row":{"cells":[[{"type":"text","plain_text":"New "},{"type":"text","plain_text":"York","annotations":{"bold":true}}],[],[{"type":"text","plain_text":"Ready"}]]}}
 				]}`
 			default:
@@ -75,9 +76,59 @@ func TestNotionSyncPreservesSimpleTableRows(t *testing.T) {
 	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "root" {
 		t.Fatalf("documents = %+v, want only the source page", batch.Documents)
 	}
-	want := []string{"Release matrix", "| Region | Owner | Status |", "| New York |  | Ready |", "End of matrix"}
+	want := []string{"Release matrix", "| Region | Owner | Status |", "|  |  |  |", "| New York |  | Ready |", "End of matrix"}
 	got := strings.Split(strings.TrimSpace(string(batch.Documents[0].Blob)), "\n\n")
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("indexed rows = %q, want %q", got, want)
+	}
+}
+
+func TestNotionSyncTableOnlyPageKeepsProperties(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cells string
+		want  string
+	}{
+		{"populated", `[[{"type":"text","plain_text":"East"}],[]]`, "\n\n| East |  |"},
+		{"empty", `[[],[]]`, "\n\n|  |  |"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newTestNotionConnector(t)
+			connector.rootPageID = "root"
+			connector.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				var body string
+				switch req.URL.Path {
+				case "/v1/pages/root":
+					body = `{"id":"root","object":"page","last_edited_time":"2026-01-03T00:00:00Z","properties":{
+						"Name":{"type":"title","title":[{"type":"text","plain_text":"Rollout"}]},
+						"Status":{"type":"select","select":{"name":"Approved"}}
+					}}`
+				case "/v1/blocks/root/children":
+					body = `{"results":[{"id":"table","type":"table","has_children":true,"table":{"table_width":2}}]}`
+				case "/v1/blocks/table/children":
+					body = `{"results":[{"id":"row","type":"table_row","table_row":{"cells":` + tc.cells + `}}]}`
+				default:
+					return nil, fmt.Errorf("unexpected Notion request: %s", req.URL.Path)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.Documents) != 1 || batch.Documents[0].SourceID != "root" {
+				t.Fatalf("expected one root document, got %+v", batch.Documents)
+			}
+			want := "Rollout\n\nName: Rollout\nStatus: Approved" + tc.want
+			if got := string(batch.Documents[0].Blob); got != want {
+				t.Fatalf("page body = %q, want %q", got, want)
+			}
+		})
 	}
 }
