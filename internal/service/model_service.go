@@ -317,28 +317,34 @@ func (m *ModelProviderService) DeleteModelProvider(ctx context.Context, provider
 			}
 		}
 	}
-	if len(instances) > 0 {
-		instanceIDs := make([]string, len(instances))
-		for i, inst := range instances {
-			instanceIDs[i] = inst.ID
-		}
-		if _, err = m.modelDAO.DeleteByInstanceIDs(ctx, dao.DB, instanceIDs); err != nil {
-			return common.CodeServerError, err
-		}
-		if _, err = m.modelInstanceDAO.DeleteByProviderID(ctx, dao.DB, provider.ID); err != nil {
-			return common.CodeServerError, err
-		}
+	instanceIDs := make([]string, len(instances))
+	for i, inst := range instances {
+		instanceIDs[i] = inst.ID
 	}
+	return m.removeInstances(ctx, provider, instanceIDs, true)
+}
 
-	deleted, err := m.modelProviderDAO.DeleteByID(ctx, dao.DB, provider.ID)
-	if err != nil {
-		return common.CodeServerError, err
-	}
-	if deleted != 1 {
-		return common.CodeNotFound, fmt.Errorf("provider %s not found", providerName)
-	}
-
-	return common.CodeSuccess, nil
+func (m *ModelProviderService) removeInstances(ctx context.Context, provider *entity.TenantModelProvider, instanceIDs []string, removeProvider bool) (common.ErrorCode, error) {
+	return withModelDeletion(ctx, dao.DB, provider.TenantID, func(tx *gorm.DB) *gorm.DB {
+		return tx.Where("instance_id IN ?", instanceIDs)
+	}, func(tx *gorm.DB) error {
+		if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
+			return err
+		}
+		if _, err := m.modelInstanceDAO.DeleteByIDs(ctx, tx, instanceIDs); err != nil {
+			return err
+		}
+		if removeProvider {
+			deleted, err := m.modelProviderDAO.DeleteByID(ctx, tx, provider.ID)
+			if err != nil {
+				return err
+			}
+			if deleted != 1 {
+				return fmt.Errorf("provider %s not found: %w", provider.ProviderName, gorm.ErrRecordNotFound)
+			}
+		}
+		return nil
+	})
 }
 
 // SavedProviderModelOptions contains owner-only overrides for a saved
@@ -2492,23 +2498,7 @@ func (m *ModelProviderService) DropProviderInstances(ctx context.Context, provid
 		return common.CodeNotFound, fmt.Errorf("no instance found for provider %q and instances %q", providerIDOrName, notExistInstances)
 	}
 
-	// Second pass: delete models and instances by IDs atomically.
-	// Both deletes share one transaction so a failure of the instance delete
-	// cannot leave the tenant models already removed (partial deletion).
-	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := m.modelDAO.DeleteByInstanceIDs(ctx, tx, instanceIDs); err != nil {
-			return err
-		}
-		if _, err := m.modelInstanceDAO.DeleteByIDs(ctx, tx, instanceIDs); err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		return common.CodeServerError, err
-	}
-
-	return common.CodeSuccess, nil
+	return m.removeInstances(ctx, provider, instanceIDs, false)
 }
 
 func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerIDOrName, instanceIDOrName string, modelNames []string) (common.ErrorCode, error) {
@@ -2579,11 +2569,12 @@ func (m *ModelProviderService) DropInstanceModels(ctx context.Context, providerI
 		}
 	}
 
-	if _, err = m.modelDAO.UpdateStatusByIDsAndScope(ctx, dao.DB, idsToDelete, provider.ID, instance.ID, "inactive"); err != nil {
-		return common.CodeServerError, err
-	}
-
-	return common.CodeSuccess, nil
+	return withModelDeletion(ctx, dao.DB, provider.TenantID, func(tx *gorm.DB) *gorm.DB {
+		return tx.Where("id IN ?", idsToDelete)
+	}, func(tx *gorm.DB) error {
+		_, err := m.modelDAO.UpdateStatusByIDsAndScope(ctx, tx, idsToDelete, provider.ID, instance.ID, "inactive")
+		return err
+	})
 }
 
 func (m *ModelProviderService) ListInstanceModels(ctx context.Context, providerName, instanceName string) ([]map[string]interface{}, error) {
