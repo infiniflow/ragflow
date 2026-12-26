@@ -489,6 +489,7 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 			InputTokens  int `json:"input_tokens"`
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
+		StopReason string `json:"stop_reason"`
 	}
 	// UseNumber keeps tool input integers intact across the
 	// decode → re-marshal round trip below; a plain Unmarshal widens every
@@ -552,7 +553,27 @@ func parseAnthropicChatResponse(body []byte, _ *ChatConfig) (chatResponseParts, 
 		ReasonContent: &reason,
 		ToolCalls:     toolCalls,
 		Usage:         usage,
+		FinishReason:  normalizeAnthropicStopReason(result.StopReason),
 	}, nil
+}
+
+// normalizeAnthropicStopReason maps an Anthropic Messages API stop_reason
+// onto the OpenAI vocabulary used by ChatResponse.FinishReason. An empty
+// or unknown value maps to "" so the response reports unknown rather
+// than inventing a reason.
+func normalizeAnthropicStopReason(stopReason string) string {
+	switch stopReason {
+	case "end_turn", "stop_sequence":
+		return "stop"
+	case "max_tokens":
+		return "length"
+	case "tool_use":
+		return "tool_calls"
+	case "refusal":
+		return "content_filter"
+	default:
+		return ""
+	}
 }
 
 // anthropicModelsPageSize is the largest page the models endpoint allows; the
@@ -722,6 +743,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	sawTerminal := false
 	var streamUsage TokenUsage
 	sawUsage := false
+	var streamStopReason string
 	type toolBlock struct {
 		id, name string
 		input    map[string]any
@@ -808,7 +830,14 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 		case "message_delta":
 			// message_delta carries the running total of output tokens
 			// generated so far; the last event before message_stop is
-			// authoritative.
+			// authoritative. Its delta also carries the terminal
+			// stop_reason, which surfaces truncation ("max_tokens")
+			// through ChatConfig.FinishReasonResult.
+			if delta, ok := event["delta"].(map[string]interface{}); ok {
+				if stopReason, ok := delta["stop_reason"].(string); ok && stopReason != "" {
+					streamStopReason = stopReason
+				}
+			}
 			if usage, ok := event["usage"].(map[string]interface{}); ok {
 				if outputTokens, ok := usage["output_tokens"].(float64); ok {
 					streamUsage.CompletionTokens = int(outputTokens)
@@ -834,6 +863,10 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 		return fmt.Errorf("anthropic: stream ended before tool content_block_stop")
 	}
 	setSortedToolCallsResult(modelConfig, toolCalls)
+	if modelConfig != nil && modelConfig.FinishReasonResult != nil {
+		// Assign even when empty so a reused destination reflects this stream.
+		*modelConfig.FinishReasonResult = normalizeAnthropicStopReason(streamStopReason)
+	}
 
 	if sawUsage {
 		streamUsage.TotalTokens = streamUsage.PromptTokens + streamUsage.CompletionTokens
