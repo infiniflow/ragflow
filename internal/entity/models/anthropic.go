@@ -164,8 +164,10 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 
 // anthropicMaxTokens resolves max_tokens: an explicit caller value wins,
 // otherwise the catalog max_output (bounded by derivedCap when positive, 0
-// meaning uncapped for streaming). Catalog aliases that repeat context_length
-// as max_output are ignored in favor of anthropicDefaultMaxTokens.
+// meaning uncapped for streaming). If an alias resolves to a canonical model
+// in the Anthropic provider catalog, that entry supplies max_output; otherwise
+// the global alias entry is used. Entries repeating context_length as
+// max_output are ignored in favor of anthropicDefaultMaxTokens.
 func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCap int) int {
 	if chatModelConfig != nil && chatModelConfig.MaxTokens != nil {
 		return *chatModelConfig.MaxTokens
@@ -173,7 +175,19 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCa
 	if pm := GetProviderManager(); pm != nil {
 		model, err := pm.GetModelByName("Anthropic", modelName)
 		if err != nil || model == nil {
-			model = pm.GetModelByNameOrAlias(modelName)
+			aliasModel := pm.GetModelByNameOrAlias(modelName)
+			if aliasModel != nil {
+				canonicalBase := aliasModel.Name
+				if slash := strings.LastIndex(canonicalBase, "/"); slash >= 0 {
+					canonicalBase = canonicalBase[slash+1:]
+				}
+				canonical, canonicalErr := pm.GetModelByName("Anthropic", canonicalBase)
+				if canonicalErr == nil && canonical != nil {
+					model = canonical
+				} else {
+					model = aliasModel
+				}
+			}
 		}
 		if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
 			(model.ContextLength == nil || *model.MaxOutput < *model.ContextLength) {
