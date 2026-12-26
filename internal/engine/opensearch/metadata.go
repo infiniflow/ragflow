@@ -137,27 +137,11 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 		return nil, fmt.Errorf("failed to execute bulk request: %w", err)
 	}
 
-	// A bulk request can index some documents and reject others, so a
-	// top-level "errors": true must surface the failed items to the caller
-	// instead of only producing a warning.
-	if hasErrors, ok := bulkResponse["errors"].(bool); ok && hasErrors {
-		items, _ := bulkResponse["items"].([]interface{})
-		for _, item := range items {
-			itemMap, _ := item.(map[string]interface{})
-			for _, op := range itemMap {
-				opMap, _ := op.(map[string]interface{})
-				errInfo, ok := opMap["error"].(map[string]interface{})
-				if !ok {
-					continue
-				}
-				common.Error("Bulk metadata insert failed",
-					fmt.Errorf("reason: %v", errInfo["reason"]),
-					zap.Any("_id", opMap["_id"]),
-					zap.String("index_name", indexName))
-				return nil, fmt.Errorf("bulk metadata insert failed for _id %v: %v", opMap["_id"], errInfo["reason"])
-			}
-		}
-		return nil, fmt.Errorf("bulk metadata insert reported errors")
+	// A bulk request can index some documents and reject or omit others, so
+	// validate the response shape and every item status.
+	if err := esoscommon.CheckBulkResult("opensearch", bulkResponse, indexName, len(metadata)); err != nil {
+		common.Error("Bulk metadata insert failed", err, zap.String("index_name", indexName))
+		return nil, err
 	}
 
 	common.Info("OpenSearchConnection.InsertMetadata result", zap.String("index_name", indexName), zap.Int("count", len(metadata)))
@@ -286,11 +270,8 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover metadata as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("opensearch delete metadata by query timed out after deleting %d metadata documents from %s", deleted, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("opensearch delete metadata by query reported %d failures after deleting %d metadata documents from %s", len(failures), deleted, indexName)
+	if err := esoscommon.CheckDeleteByQueryResult("opensearch", result, indexName, "delete metadata by query"); err != nil {
+		return deleted, err
 	}
 
 	common.Info("OpenSearchConnection.DeleteMetadata completes", zap.String("index_name", indexName), zap.Int64("deleted_count", deleted))
@@ -471,16 +452,10 @@ func (e *Engine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID
 }
 
 // checkUpdateByQueryResult rejects a 200 update_by_query response that still
-// signals a timeout or per-document failures. Without this the caller sees
-// success while documents keep their previous values.
+// signals a timeout, version conflicts, or per-document failures. Without this
+// the caller sees success while documents keep their previous values.
 func checkUpdateByQueryResult(result map[string]interface{}, indexName, operation string) error {
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return fmt.Errorf("opensearch %s timed out on %s", operation, indexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return fmt.Errorf("opensearch %s reported %d failures on %s", operation, len(failures), indexName)
-	}
-	return nil
+	return esoscommon.CheckByQueryResult("opensearch", result, indexName, operation)
 }
 
 // DropMetadataStore drops a metadata index

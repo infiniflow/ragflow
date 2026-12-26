@@ -1,0 +1,211 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+package esoscommon
+
+import (
+	"fmt"
+	"strings"
+
+	"ragflow/internal/engine/types"
+)
+
+// CheckBulkResult validates an HTTP 200 _bulk response body. Every submitted
+// document must be acknowledged with a 2xx status and no error object, and the
+// response must carry a boolean `errors` field and at least expectedItems items.
+func CheckBulkResult(engineName string, bulkResponse map[string]interface{}, indexName string, expectedItems int) error {
+	hasErrs, ok := bulkResponse["errors"].(bool)
+	if !ok {
+		return fmt.Errorf("%s bulk response missing boolean errors field (index %s)", engineName, indexName)
+	}
+	items, itemsOK := bulkResponse["items"].([]interface{})
+	if !itemsOK {
+		return fmt.Errorf("%s bulk response missing items array (index %s)", engineName, indexName)
+	}
+
+	var failures []string
+	failed := 0
+	for _, it := range items {
+		im, ok := it.(map[string]interface{})
+		if !ok || len(im) == 0 {
+			failed++
+			failures = append(failures, "malformed bulk item")
+			continue
+		}
+		for _, op := range im {
+			om, ok := op.(map[string]interface{})
+			if !ok {
+				failed++
+				failures = append(failures, "malformed bulk item operation")
+				continue
+			}
+			errObj, hasErrObj := om["error"]
+			status := int64Field(om, "status")
+			badStatus := status < 200 || status >= 300
+			if !hasErrObj && !badStatus {
+				continue
+			}
+			failed++
+			failures = append(failures, formatBulkItemFailure(om, status, errObj))
+		}
+	}
+
+	if failed > 0 {
+		shown := failures
+		if len(shown) > 5 {
+			shown = shown[:5]
+		}
+		return fmt.Errorf("%s bulk request had %d item errors (index %s); first failures: %v",
+			engineName, failed, indexName, shown)
+	}
+	if hasErrs {
+		return fmt.Errorf("%s bulk request reported errors (index %s)", engineName, indexName)
+	}
+	if expectedItems > 0 && len(items) < expectedItems {
+		return fmt.Errorf("%s bulk response incomplete (index %s): expected %d items, got %d",
+			engineName, indexName, expectedItems, len(items))
+	}
+	return nil
+}
+
+func formatBulkItemFailure(om map[string]interface{}, status int64, errObj interface{}) string {
+	docID, _ := om["_id"].(string)
+	var reason string
+	switch e := errObj.(type) {
+	case map[string]interface{}:
+		if r, ok := e["reason"].(string); ok && r != "" {
+			reason = r
+		} else if t, ok := e["type"].(string); ok && t != "" {
+			reason = t
+		}
+	case string:
+		reason = e
+	}
+	if status > 0 && reason != "" {
+		reason = fmt.Sprintf("%s (status=%d)", reason, status)
+	} else if status > 0 {
+		reason = fmt.Sprintf("status=%d", status)
+	}
+	switch {
+	case docID != "" && reason != "":
+		return docID + ": " + reason
+	case docID != "":
+		return docID
+	case reason != "":
+		return reason
+	default:
+		return "unknown item error"
+	}
+}
+
+// CheckByQueryResult rejects an HTTP 200 _update_by_query response whose body
+// reports a timeout, version conflicts, or per-document failures. When both a
+// timeout/conflict and failures[] are present, the failure summary is appended
+// so callers keep the failed document ID, status, and reason.
+//
+// When a response reports version conflicts with zero updated/deleted documents
+// and no timeout or failures, the returned error wraps types.ErrVersionConflict
+// so callers know this write lost a version race without modifying the target.
+func CheckByQueryResult(engineName string, result map[string]interface{}, indexName, operation string) error {
+	return checkByQueryResult(engineName, result, indexName, operation, true)
+}
+
+// CheckDeleteByQueryResult validates an HTTP 200 _delete_by_query response for
+// timeouts and per-document failures while preserving conflicts=proceed delete
+// behavior for multi-document batches.
+func CheckDeleteByQueryResult(engineName string, result map[string]interface{}, indexName, operation string) error {
+	return checkByQueryResult(engineName, result, indexName, operation, false)
+}
+
+func checkByQueryResult(engineName string, result map[string]interface{}, indexName, operation string, failOnConflicts bool) error {
+	failureSummary := formatByQueryFailureSummary(result, indexName)
+
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		if failureSummary != "" {
+			return fmt.Errorf("%s %s timed out on %s; %s", engineName, operation, indexName, failureSummary)
+		}
+		return fmt.Errorf("%s %s timed out on %s", engineName, operation, indexName)
+	}
+	if failOnConflicts {
+		if conflicts := int64Field(result, "version_conflicts"); conflicts > 0 {
+			if failureSummary != "" {
+				return fmt.Errorf("%s %s reported %d version conflicts on %s; %s", engineName, operation, conflicts, indexName, failureSummary)
+			}
+			if int64Field(result, "updated") == 0 && int64Field(result, "deleted") == 0 {
+				return fmt.Errorf("%w: %s %s reported %d version conflicts on %s", types.ErrVersionConflict, engineName, operation, conflicts, indexName)
+			}
+			return fmt.Errorf("%s %s reported %d version conflicts on %s", engineName, operation, conflicts, indexName)
+		}
+	}
+	if failureSummary != "" {
+		return fmt.Errorf("%s %s %s", engineName, operation, failureSummary)
+	}
+	return nil
+}
+
+func formatByQueryFailureSummary(result map[string]interface{}, indexName string) string {
+	failures, ok := result["failures"].([]interface{})
+	if !ok || len(failures) == 0 {
+		return ""
+	}
+	if detail := formatByQueryFailure(failures[0]); detail != "" {
+		return fmt.Sprintf("reported %d failures on %s (%s)", len(failures), indexName, detail)
+	}
+	return fmt.Sprintf("reported %d failures on %s", len(failures), indexName)
+}
+
+func int64Field(m map[string]interface{}, key string) int64 {
+	switch v := m[key].(type) {
+	case float64:
+		return int64(v)
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	default:
+		return 0
+	}
+}
+
+func formatByQueryFailure(raw interface{}) string {
+	item, ok := raw.(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	var parts []string
+	if id, ok := item["id"].(string); ok && id != "" {
+		parts = append(parts, "id="+id)
+	}
+	if status := int64Field(item, "status"); status > 0 {
+		parts = append(parts, fmt.Sprintf("status=%d", status))
+	}
+	switch cause := item["cause"].(type) {
+	case map[string]interface{}:
+		reason, _ := cause["reason"].(string)
+		errType, _ := cause["type"].(string)
+		switch {
+		case reason != "":
+			parts = append(parts, reason)
+		case errType != "":
+			parts = append(parts, errType)
+		}
+	case string:
+		if cause != "" {
+			parts = append(parts, cause)
+		}
+	}
+	return strings.Join(parts, ", ")
+}

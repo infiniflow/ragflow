@@ -30,6 +30,11 @@ var ErrDocumentNotFound = errors.New("document not found")
 // tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
 
+// ErrVersionConflict marks a write that lost a version race without modifying
+// any target document, so callers must not overwrite the concurrent winner
+// with a stale pre-image.
+var ErrVersionConflict = errors.New("version conflict")
+
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
 	// Search target

@@ -18,6 +18,7 @@ package document
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	enginetypes "ragflow/internal/engine/types"
 )
 
 // discardMetadataIntents drops the intents of a write that no longer needs
@@ -61,6 +63,13 @@ func (s *DocumentService) failMetadataWrites(ctx context.Context, applied []meta
 // before it is written (see documentMetadataBeforeWrite), so there is nothing to
 // put back - and writing an empty map would clear values nobody asked about.
 func (s *DocumentService) failDocumentMetadataWrite(ctx context.Context, docID string, before map[string]interface{}, intents []string, cause error) error {
+	if errors.Is(cause, enginetypes.ErrVersionConflict) {
+		// Another concurrent writer won the version race before this write
+		// modified the document; leave the winner intact rather than
+		// overwriting it with our stale pre-image.
+		s.discardMetadataIntents(ctx, intents)
+		return cause
+	}
 	if before == nil {
 		return cause
 	}

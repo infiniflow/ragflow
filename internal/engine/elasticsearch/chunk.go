@@ -891,6 +891,14 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 		return fmt.Errorf("elasticsearch update by query error: %s, body: %s", res.Status(), string(bodyBytes))
 	}
 
+	var result map[string]interface{}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("failed to parse update by query response: %w", err)
+	}
+	if err := esoscommon.CheckByQueryResult("elasticsearch", result, indexName, "update chunks by query"); err != nil {
+		return err
+	}
+
 	common.Debug("ElasticsearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil
 }
@@ -1080,11 +1088,8 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 	// delete_by_query can answer 200 while only part of the work was done.
 	// Surface that so callers do not treat leftover chunks as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("elasticsearch delete by query timed out after deleting %d chunks from %s", deleted, fullIndexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("elasticsearch delete by query reported %d failures after deleting %d chunks from %s", len(failures), deleted, fullIndexName)
+	if err := esoscommon.CheckDeleteByQueryResult("elasticsearch", result, fullIndexName, "delete by query"); err != nil {
+		return deleted, err
 	}
 
 	common.Info("Successfully deleted chunks", zap.String("index_name", fullIndexName), zap.Int64("deleted_count", deleted))
