@@ -196,6 +196,14 @@ func TestDecodeToUTF8_HZGB2312Hint(t *testing.T) {
 	}
 }
 
+func TestDecodeToUTF8_XMLStylesheetDoesNotSetEncoding(t *testing.T) {
+	const src = `<?xml-stylesheet type="text/xsl" href="style.xsl?encoding=iso-8859-1"?><html><body>café</body></html>`
+	out, label := DecodeToUTF8([]byte(src), "application/xhtml+xml")
+	if string(out) != src || label != "utf-8" {
+		t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
+	}
+}
+
 func TestDecodeToUTF8_XMLEncoding_HZGB2312(t *testing.T) {
 	// XML encoding declaration for HZ-GB-2312 must be evaluated before the UTF-8 fast path.
 	xml := []byte("<?xml version=\"1.0\" encoding=\"HZ-GB-2312\"?><html><body>~{<4Ky~}</body></html>")
