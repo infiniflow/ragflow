@@ -149,7 +149,7 @@ func (s *ModelCallService) EmbedText(ctx context.Context, modelRef string, texts
 				callCode = common.CodeBadRequest
 				return errors.New("embedding model metadata is unavailable")
 			}
-			if verr := validateEmbeddingModel(info.Catalog, config.Dimension, len(texts)); verr != nil {
+			if verr := validateEmbeddingRequest(info.Catalog, config.Dimension, len(texts)); verr != nil {
 				invalid = true
 				callCode = common.CodeBadRequest
 				return verr

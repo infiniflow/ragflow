@@ -2904,10 +2904,25 @@ func validateEmbeddingModel(model *modelModule.Model, requestedDimension, reques
 		return fmt.Errorf("input embedding max batch size is nil, %s", model.Name)
 	}
 
-	if *model.MaxBatchSize < requestedBatchSize {
+	return validateEmbeddingRequest(model, requestedDimension, requestedBatchSize)
+}
+
+// A zero dimension lets the provider choose its native size. Custom models
+// may advertise only a subset of the catalog limits.
+func validateEmbeddingRequest(model *modelModule.Model, requestedDimension, requestedBatchSize int) error {
+	if requestedDimension < 0 {
+		return fmt.Errorf("input dimension <= 0")
+	}
+	if requestedBatchSize <= 0 {
+		return fmt.Errorf("input batch size <= 0")
+	}
+	if model.MaxBatchSize != nil && *model.MaxBatchSize < requestedBatchSize {
 		return fmt.Errorf("input embedding max batch size is more than limitation, %s", model.Name)
 	}
 
+	if requestedDimension == 0 {
+		return nil
+	}
 	if len(model.Dimensions) > 0 {
 		for _, dim := range model.Dimensions {
 			if dim == requestedDimension {

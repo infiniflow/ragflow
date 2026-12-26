@@ -1257,7 +1257,7 @@ type EmbedTextRequest struct {
 	ModelName    *string  `json:"model_name"`
 	ModelID      *string  `json:"model_id"`
 	Texts        []string `json:"texts"`
-	Dimension    int      `json:"dimension"`
+	Dimension    *int     `json:"dimension"`
 }
 
 func (h *ProviderHandler) EmbedText(c *gin.Context) {
@@ -1298,8 +1298,13 @@ func (h *ProviderHandler) EmbedText(c *gin.Context) {
 		modelRef = fmt.Sprintf("%s@%s@%s", *req.ModelName, *req.InstanceName, *req.ProviderName)
 	}
 
-	embeddingConfig := models.EmbeddingConfig{
-		Dimension: req.Dimension,
+	var embeddingConfig models.EmbeddingConfig
+	if req.Dimension != nil {
+		if *req.Dimension <= 0 {
+			common.RespondError(c, common.CodeBadRequest, "input dimension <= 0")
+			return
+		}
+		embeddingConfig.Dimension = *req.Dimension
 	}
 
 	// Non-stream response
