@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"ragflow/internal/common"
 	"strings"
 	"testing"
 )
@@ -351,6 +352,42 @@ func TestAzureEmbedHappyPath(t *testing.T) {
 	}
 	if len(embeddings[0].Embedding) != 3 || embeddings[0].Index != 0 {
 		t.Errorf("embedding=%#v", embeddings[0])
+	}
+}
+
+func TestAzureEmbedRecordsUsage(t *testing.T) {
+	driver := newAzureForTest("https://azure.example/openai")
+	driver.baseModel.httpClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != "https://azure.example/openai/deployments/text-embedding-3-small/embeddings?api-version=2024-10-21" {
+			t.Fatalf("unexpected URL: %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{
+				"data":[{"index":0,"embedding":[0.1,0.2]}],
+				"usage":{"prompt_tokens":7,"total_tokens":7}
+			}`)),
+			Header: make(http.Header),
+		}, nil
+	})}
+
+	modelName := "text-embedding-3-small"
+	apiKey := "test-key"
+	usage := &common.ModelUsage{}
+	_, err := driver.Embed(
+		t.Context(),
+		&modelName,
+		EmbedRequest{Texts: []string{"hello"}},
+		&APIConfig{ApiKey: &apiKey}, nil, usage,
+	)
+	if err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if usage.InputTokens != 7 || usage.TotalTokens != 7 {
+		t.Fatalf("usage=(%d,%d), want (7,7)", usage.InputTokens, usage.TotalTokens)
+	}
+	if usage.Type != "embedding" {
+		t.Fatalf("usage type=%q, want embedding", usage.Type)
 	}
 }
 

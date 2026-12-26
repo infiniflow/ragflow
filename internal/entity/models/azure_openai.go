@@ -234,6 +234,7 @@ type azureEmbeddingResponse struct {
 		Embedding []float64 `json:"embedding"`
 		Index     int       `json:"index"`
 	} `json:"data"`
+	Usage *TokenUsage `json:"usage"`
 }
 
 // Embed turns a list of texts into embedding vectors
@@ -285,6 +286,7 @@ func (a *AzureOpenAIModel) Embed(ctx context.Context, modelName *string, request
 			Index:     d.Index,
 		}
 	}
+	recordResponseUsage(modelUsage, "", parsed.Usage, "embedding")
 
 	return embeddings, nil
 }
