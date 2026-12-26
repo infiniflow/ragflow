@@ -143,30 +143,50 @@ func buildUserFillUpResumeOutput(cpnID string, inputSpec map[string]any, data an
 	}
 
 	fields, _ := inputSpec["inputs"].(map[string]any)
-	if _, hasValue := fields["value"]; hasValue {
-		out["value"] = data
-	}
-	if len(fields) == 1 {
-		for name := range fields {
-			if values, ok := data.(map[string]any); ok {
-				if value, exists := values[name]; exists {
-					out[name] = value
-					return out
-				}
-			}
+	values, named := data.(map[string]any)
+	for name := range fields {
+		if value, supplied := values[name]; supplied {
+			out[name] = value
+		} else if len(fields) == 1 || (!named && name == "value") {
+			// Keep the existing single-field and scalar reply conventions.
 			out[name] = data
 		}
-		return out
 	}
+	clearOmittedFormFields(out, fields)
+	return out
+}
 
-	if values, ok := data.(map[string]any); ok {
-		for name := range fields {
-			if v, exists := values[name]; exists {
-				out[name] = v
+// CanvasState persists output keys as dot-separated paths. Clear omitted
+// fields without writing over a supplied parent/child or a raw-input alias.
+func clearOmittedFormFields(out, fields map[string]any) {
+	suppliedParents := make(map[string]bool)
+	for name := range out {
+		for i := range name {
+			if name[i] == '.' {
+				suppliedParents[name[:i]] = true
 			}
 		}
 	}
-	return out
+
+fields:
+	for name := range fields {
+		if _, supplied := out[name]; supplied || suppliedParents[name] {
+			continue
+		}
+		for i := range name {
+			if name[i] != '.' {
+				continue
+			}
+			parent := name[:i]
+			_, written := out[parent]
+			_, declared := fields[parent]
+			if written || (declared && !suppliedParents[parent]) {
+				// The parent was supplied, or will be cleared as a whole.
+				continue fields
+			}
+		}
+		out[name] = nil
+	}
 }
 
 // IsInterruptError reports whether err carries an eino interrupt signal.
