@@ -15,7 +15,7 @@
  */
 
 import { render } from '@testing-library/react';
-import { Position } from '@xyflow/react';
+import { Position, ReactFlowProvider } from '@xyflow/react';
 import { ReadonlyEdge } from './readonly-edge';
 
 // Minimal EdgeProps payload; BaseEdge only needs the geometry to build the
@@ -35,9 +35,11 @@ const baseEdgeProps: any = {
 describe('ReadonlyEdge', () => {
   it('renders the edge path without any delete button', () => {
     const { container } = render(
-      <svg>
-        <ReadonlyEdge {...baseEdgeProps} />
-      </svg>,
+      <ReactFlowProvider>
+        <svg>
+          <ReadonlyEdge {...baseEdgeProps} />
+        </svg>
+      </ReactFlowProvider>,
     );
 
     expect(container.querySelector('path')).not.toBeNull();
@@ -46,9 +48,11 @@ describe('ReadonlyEdge', () => {
 
   it('highlights with the selected marker when selected', () => {
     const { container } = render(
-      <svg>
-        <ReadonlyEdge {...baseEdgeProps} selected />
-      </svg>,
+      <ReactFlowProvider>
+        <svg>
+          <ReadonlyEdge {...baseEdgeProps} selected />
+        </svg>
+      </ReactFlowProvider>,
     );
 
     const path = container.querySelector('path');
