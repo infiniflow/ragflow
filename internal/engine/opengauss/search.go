@@ -125,16 +125,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		if len(fields) == 0 {
 			switch {
 			case kind == "chunk" && !scored:
-				// Parent promotion reads unavailable rows and needs the stored
-				// embedding, whose column depends on the dataset's model.
-				fields = []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int"}
-				if req.IncludeUnavailable {
-					for column := range columns {
-						if vectorColumnPattern.MatchString(column) {
-							fields = append(fields, column)
-						}
-					}
-				}
+				fields = defaultChunkSelectFields(req.IncludeUnavailable, columns)
 			case kind == "skill":
 				fields = []string{"*"}
 			}
@@ -251,6 +242,29 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		}
 	}
 	return result, nil
+}
+func defaultChunkSelectFields(includeUnavailable bool, columns map[string]columnMeta) []string {
+	fields := []string{
+		"doc_id",
+		"docnm_kwd",
+		"kb_id",
+		"content_with_weight",
+		"doc_type_kwd",
+		"img_id",
+		"position_int",
+	}
+
+	if includeUnavailable {
+		fields = append(fields, "extra", "available_int", "chunk_order_int")
+
+		for column := range columns {
+			if vectorColumnPattern.MatchString(column) {
+				fields = append(fields, column)
+			}
+		}
+	}
+
+	return fields
 }
 
 // searchTable runs one table's query. offset/limit form the per-table SQL

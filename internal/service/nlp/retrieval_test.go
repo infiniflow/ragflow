@@ -1280,11 +1280,35 @@ func TestRetrievalByChildrenScopesParentLookupToChildDocument(t *testing.T) {
 		{engineType: engine.EngineElasticsearch, wantTerm: 0.4, wantVector: 0.8},
 		{engineType: engine.EngineInfinity, wantTerm: 0.7, wantVector: 0.7},
 		{engineType: engine.EngineOpenSearch, wantTerm: 0.7, wantVector: 0.7},
+		{engineType: engine.EngineOpenGauss, wantTerm: 0.7, wantVector: 0.7},
+		{engineType: engine.EngineVastbase, wantTerm: 0.7, wantVector: 0.7},
 	} {
 		docEngine.engineType = tc.engineType
 		got = RetrievalByChildren([]map[string]interface{}{child, sibling}, []string{"tenant-1", "tenant-2"}, docEngine, t.Context())
 		if tc.engineType == engine.EngineInfinity && !slices.Contains(docEngine.parentSearch.SelectFields, "extra") {
 			t.Fatal("Infinity parent lookup must request stored image references")
+		}
+		if tc.engineType == engine.EngineVastbase {
+			for _, field := range []string{
+				"content_with_weight",
+				"doc_id",
+				"docnm_kwd",
+				"kb_id",
+				"img_id",
+				"position_int",
+				"doc_type_kwd",
+				"extra",
+				"available_int",
+				"chunk_order_int",
+			} {
+				if !slices.Contains(docEngine.parentSearch.SelectFields, field) {
+					t.Errorf("Vastbase parent lookup missing requested field %q", field)
+				}
+			}
+		}
+
+		if tc.engineType == engine.EngineOpenGauss && len(docEngine.parentSearch.SelectFields) != 0 {
+			t.Error("OpenGauss parent lookup should preserve its dynamic default projection")
 		}
 		if len(got) != 1 || got[0]["chunk_id"] != "legacy-shared-parent-id" || got[0]["content_with_weight"] != "parent text" {
 			t.Fatalf("%s retrieval result = %#v, want aggregated parent", tc.engineType, got)
