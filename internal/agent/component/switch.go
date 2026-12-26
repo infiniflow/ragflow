@@ -34,6 +34,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -543,7 +544,7 @@ func numericize(v any) (float64, bool) {
 }
 
 // isEmptyValue reports whether a value is "empty" by the canvas DSL
-// definition: nil, empty string, empty slice, empty map.
+// definition: nil, empty string, or an empty slice, array, or map.
 func isEmptyValue(v any) bool {
 	switch x := v.(type) {
 	case nil:
@@ -554,6 +555,11 @@ func isEmptyValue(v any) bool {
 		return len(x) == 0
 	case map[string]any:
 		return len(x) == 0
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array, reflect.Map:
+		return rv.Len() == 0
 	}
 	return false
 }
