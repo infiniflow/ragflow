@@ -276,14 +276,15 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 	}
 
 	wantMeta := []struct {
-		name      string
-		ctxLen    int
-		maxOutput int
-		types     []string
-		features  []string
+		name           string
+		ctxLen         int
+		maxOutput      int
+		types          []string
+		features       []string
+		explicitNoTool bool
 	}{
-		{"gemini/gemini-4-carbon", 1048576, 65536, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}},
-		{"kimi-k3", 1000000, 131072, []string{modelTypeChat, modelTypeVision}, nil},
+		{"gemini/gemini-4-carbon", 1048576, 65536, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}, false},
+		{"kimi-k3", 1000000, 131072, []string{modelTypeChat, modelTypeVision}, []string{}, true},
 	}
 	if len(list) != len(wantMeta) {
 		t.Fatalf("len(list)=%d, want %d (%v)", len(list), len(wantMeta), list)
@@ -305,9 +306,31 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 		if !slices.Equal(got.ModelTypes, want.types) {
 			t.Errorf("%s ModelTypes=%v, want %v", want.name, got.ModelTypes, want.types)
 		}
-		if !slices.Equal(got.Features, want.features) {
+		if want.explicitNoTool {
+			if got.Features == nil || len(got.Features) != 0 {
+				t.Errorf("%s Features=%#v, want non-nil empty slice", want.name, got.Features)
+			}
+		} else if !slices.Equal(got.Features, want.features) {
 			t.Errorf("%s Features=%v, want %v", want.name, got.Features, want.features)
 		}
+	}
+}
+
+func TestAinestraBlocksLoopbackWithoutSSRFOptIn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected loopback request reached server")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+
+	base := newAinestraForTest(srv.URL)
+	if _, err := base.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		t.Fatal("expected SSRF error for loopback URL on initial AinestraModel")
+	}
+
+	derived := base.NewInstance(map[string]string{"default": srv.URL})
+	if _, err := derived.(*AinestraModel).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+		t.Fatal("expected SSRF error for loopback URL on NewInstance AinestraModel")
 	}
 }
 

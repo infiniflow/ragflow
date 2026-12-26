@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"ragflow/internal/common"
 	"strings"
 )
 
@@ -30,8 +31,10 @@ type AinestraModel struct {
 }
 
 func NewAinestraModel(baseURL map[string]string, urlSuffix URLSuffix) *AinestraModel {
+	compat := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	compat.baseModel.httpClient = common.GetSSRFHTTPClient()
 	return &AinestraModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
+		OpenAIAPICompatibleModel: compat,
 	}
 }
 
@@ -162,9 +165,7 @@ func (m *AinestraModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([
 			resp.ModelTypesInferred = true
 		}
 
-		if ainestraSupportsTools(item, entry) {
-			resp.Features = []string{FeatureTools}
-		}
+		resp.Features = ainestraResolvedFeatures(item, entry)
 
 		models = append(models, resp)
 	}
@@ -287,11 +288,17 @@ func ainestraDeclaredVision(item ainestraModelListItem) (bool, bool) {
 	return false, false
 }
 
-func ainestraSupportsTools(item ainestraModelListItem, entry *Model) bool {
+func ainestraResolvedFeatures(item ainestraModelListItem, entry *Model) []string {
 	if item.SupportsTools != nil {
-		return *item.SupportsTools
+		if *item.SupportsTools {
+			return []string{FeatureTools}
+		}
+		return []string{}
 	}
-	return entry != nil && entry.Tools != nil && entry.Tools.Support
+	if entry != nil && entry.Tools != nil && entry.Tools.Support {
+		return []string{FeatureTools}
+	}
+	return nil
 }
 
 func ainestraContainsFold(values []string, target string) bool {
