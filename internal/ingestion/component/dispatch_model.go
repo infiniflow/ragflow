@@ -274,6 +274,9 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if err != nil {
 		return nil, err
 	}
+	if instance.ProviderID != modelObj.ProviderID {
+		return nil, fmt.Errorf("model instance does not belong to the selected provider")
+	}
 	// A disabled instance must not be used: its credentials are no longer
 	// accepted by the provider, and running against it would hide that the
 	// selected deployment is unavailable. Mirrors the service-layer check.
@@ -334,6 +337,13 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
 	}
+	requireOCRModel := modelType == entity.ModelTypeOCR && strings.EqualFold(catalogName, "Unlimited-OCR-2")
+	if requireOCRModel {
+		ctx, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		if err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
 	instance, err := instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("instance %q lookup failed: %w", instanceName, err)
@@ -346,20 +356,30 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 		return nil, "", nil, 0, fmt.Errorf("model instance %q is disabled", instanceName)
 	}
 
+	modelObj, modelErr := modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
+		ctx, db, provider.ID, instance.ID, int(modelType), pureModelName,
+	)
+	// A static catalog entry cannot authorize a selected tenant OCR model.
+	if requireOCRModel {
+		if modelErr != nil {
+			return nil, "", nil, 0, fmt.Errorf("selected OCR model lookup failed: %w", modelErr)
+		}
+		if err := authorizeTenantModelDispatch(ctx, db, tenantID, modelObj, provider, instance); err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
+	if modelErr == nil && (modelObj.Status == "inactive" || (requireOCRModel && modelObj.Status != "active")) {
+		return nil, "", nil, 0, fmt.Errorf("model %q is disabled", modelName)
+	}
+
 	apiKey := instance.APIKey
 	var extra map[string]string
 	_ = json.Unmarshal([]byte(instance.Extra), &extra)
 	region := extra["region"]
 	baseURL := extra["base_url"]
 
-	modelObj, modelErr := modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
-		ctx, db, provider.ID, instance.ID, int(modelType), pureModelName,
-	)
 	switch {
 	case modelErr == nil:
-		if modelObj.Status == "inactive" {
-			return nil, "", nil, 0, fmt.Errorf("model %q is disabled", modelName)
-		}
 		providerInfo := dao.GetModelProviderManager().FindProvider(catalogName)
 		if providerInfo == nil {
 			return nil, "", nil, 0, fmt.Errorf("provider %q driver not found", providerName)
