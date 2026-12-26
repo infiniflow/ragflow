@@ -2200,6 +2200,13 @@ run_go_tests_tagged() {
     if [ "$#" -eq 0 ]; then
         set -- ./...
     fi
+    # The integration job publishes MinIO on the runner's Docker host.
+    # Keep requests to that local port out of the runner's HTTP proxy.
+    if [[ "$tags" == "integration" && "${RAGFLOW_MINIO_HOST:-}" =~ ^host\.docker\.internal:[0-9]+$ ]]; then
+        local no_proxy_hosts="${NO_PROXY:-${no_proxy:-}}"
+        local -x NO_PROXY="${no_proxy_hosts:+$no_proxy_hosts,}$RAGFLOW_MINIO_HOST"
+    fi
+
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
         go test -tags "${tags} static${EXTRA_TAGS_SPACE}" -count=1 "$@"
