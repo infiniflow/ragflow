@@ -180,3 +180,19 @@ def test_chat_stream_still_filters_agent_input_requests():
     messages = list(session.ask("Start", stream=True))
 
     assert [msg.content for msg in messages] == ["Chat reply"]
+
+
+def test_agent_stream_preserves_reasoning_boundaries():
+    rag = MockRAG()
+    rag.post = MagicMock()
+    rag.post.return_value.iter_lines.return_value = [
+        'data: {"event":"message","data":{"start_to_think":true}}',
+        'data: {"event":"message","data":{"content":"draft"}}',
+        'data: {"event":"message","data":{"end_to_think":true}}',
+        'data: {"event":"message","data":{"content":"answer"}}',
+        "data:[DONE]",
+    ]
+    messages = list(Session(rag, {"id": "s", "agent_id": "a"}).ask("Run", stream=True))
+    assert [msg.content for msg in messages] == ["", "draft", "", "answer"]
+    assert [msg.start_to_think for msg in messages] == [True, False, False, False]
+    assert [msg.end_to_think for msg in messages] == [False, False, True, False]

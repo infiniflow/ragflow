@@ -1685,6 +1685,8 @@ Returns an iterator of `Message` objects. The request starts when you consume th
 - With `stream=False`, use `next()` to read the single response.
 - With `stream=True`, iterate over the responses as they arrive.
 
+In an agent stream, check `message.start_to_think` and `message.end_to_think` before skipping empty messages. These flags mark the start and end of a reasoning segment and default to `False`. The SDK leaves the content unchanged.
+
 When an agent pauses for input, the stream yields a `Message` whose `waiting_for_user` attribute is a dictionary containing the server-provided `cpn_id` and, when provided, `tips` and `inputs`. Normally `cpn_id` identifies the component that requested input. For a raw interrupt, it can contain error text instead, so do not assume it is a valid component ID. The message content is the prompt text or an empty string. Check `message.waiting_for_user is not None` before skipping empty messages. Other messages have `waiting_for_user=None`.
 
 The following shows the attributes of a `Message` object:

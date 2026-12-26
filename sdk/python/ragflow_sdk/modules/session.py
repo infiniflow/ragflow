@@ -148,6 +148,9 @@ class Session(Base):
                             yield message
                         continue
                     message = self._structure_answer(json_data)
+                    if event == "message" and isinstance(json_data.get("data"), dict):
+                        message.start_to_think = json_data["data"].get("start_to_think") is True
+                        message.end_to_think = json_data["data"].get("end_to_think") is True
                     if event == "message_end":
                         message.content = ""
                         if message.reference:
@@ -225,6 +228,8 @@ class Message(Base):
         self.reference = None
         self.role = "assistant"
         self.prompt = None
+        self.start_to_think = False
+        self.end_to_think = False
         self.waiting_for_user = None
         self.id = None
         super().__init__(rag, res_dict)
