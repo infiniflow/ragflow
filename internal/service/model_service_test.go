@@ -1569,10 +1569,158 @@ func TestModelFactoryResolveModelConfigPropagatesLookupFailure(t *testing.T) {
 	}
 }
 
+func checkProviderInstanceRows(t *testing.T, db *gorm.DB, instanceID, modelID string, want int64) {
+	t.Helper()
+	for id, row := range map[string]any{instanceID: &entity.TenantModelInstance{}, modelID: &entity.TenantModel{}} {
+		var count int64
+		if err := db.Model(row).Where("id = ?", id).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != want {
+			t.Errorf("%s: got %d rows, want %d", id, count, want)
+		}
+	}
+}
+
+func TestDropProviderInstancesRequiresClearingDecisionDefault(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Update("model_type", int(entity.ModelTypeDecision)).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	settings := NewUserTenantService()
+	code, err := settings.SetModelSettings(ctx, &SetModelSettingsRequest{
+		Raw: map[string]interface{}{"tenant_decision_id": "model-1"},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("SetModelSettings() = (%v, %v), want success", code, err)
+	}
+	service := NewModelProviderService()
+	code, err = service.DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if code != common.CodeConflict || err == nil || !strings.Contains(err.Error(), "change or clear") || !strings.Contains(err.Error(), "Decision Model") {
+		t.Errorf("DropProviderInstances() = (%v, %v), want an actionable conflict", code, err)
+	}
+	checkProviderInstanceRows(t, db, "instance-1", "model-1", 1)
+	checkDecisionDefault(t, db, "user-tenant-1", "model-1", "model-1")
+
+	code, err = settings.SetModelSettings(ctx, &SetModelSettingsRequest{
+		Raw: map[string]interface{}{"tenant_decision_id": nil},
+	})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("clear default = (%v, %v), want success", code, err)
+	}
+	code, err = service.DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("retry after clearing = (%v, %v), want success", code, err)
+	}
+	checkProviderInstanceRows(t, db, "instance-1", "model-1", 0)
+}
+
+func TestDropProviderInstancesChecksMemberDefaultsAcrossBatch(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+
+	first, selected := "model-1", "model-2"
+	removed := entity.TenantMembershipStatusRemoved
+	for _, row := range []any{
+		&entity.TenantModelInstance{ID: "instance-2", ProviderID: "provider-1", InstanceName: "other", Status: "active"},
+		&entity.TenantModel{ID: selected, ProviderID: "provider-1", InstanceID: "instance-2", ModelName: "gpt-test", ModelType: int(entity.ModelTypeDecision), Status: "active"},
+		&entity.UserTenant{ID: "membership-2", UserID: "user-2", TenantID: "user-1", Role: "normal", DecisionID: &selected},
+		&entity.UserTenant{ID: "former", UserID: "user-3", TenantID: "user-1", Status: &removed, DecisionID: &first, TenantDecisionID: &first},
+		&entity.UserTenant{ID: "unrelated", UserID: "user-4", TenantID: "user-1", Status: &removed, DecisionID: &selected, TenantDecisionID: &selected},
+		&entity.UserTenant{ID: "foreign", UserID: "user-1", TenantID: "tenant-2", Role: "normal", DecisionID: &first, TenantDecisionID: &first},
+		&entity.UserTenant{ID: "foreign-removed", UserID: "user-3", TenantID: "tenant-2", Status: &removed, DecisionID: &first, TenantDecisionID: &first},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	service := NewModelProviderService()
+	member := serviceTestContext(t, "user-2", "user-1")
+	code, err := service.DropProviderInstances(member, "provider-1", []string{"instance-2"})
+	if code != common.CodeNotFound || err == nil {
+		t.Fatalf("unauthorized deletion = (%v, %v), want hidden denial", code, err)
+	}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	code, err = service.DropProviderInstances(ctx, "provider-1", []string{"instance-1", "other"})
+	if code != common.CodeConflict || err == nil || strings.Contains(err.Error(), "user-2") || strings.Contains(err.Error(), "membership-2") {
+		t.Fatalf("batch deletion = (%v, %v), want conflict without member details", code, err)
+	}
+	checkProviderInstanceRows(t, db, "instance-1", "model-1", 1)
+	checkProviderInstanceRows(t, db, "instance-2", "model-2", 1)
+	checkDecisionDefault(t, db, "former", first, first)
+	checkDecisionDefault(t, db, "membership-2", selected, "")
+
+	// Only the former member in this tenant needs cleanup for instance-1.
+	code, err = service.DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("DropProviderInstances() = (%v, %v), want success", code, err)
+	}
+	checkProviderInstanceRows(t, db, "instance-1", "model-1", 0)
+	checkProviderInstanceRows(t, db, "instance-2", "model-2", 1)
+	checkDecisionDefault(t, db, "former", "", "")
+	checkDecisionDefault(t, db, "membership-2", selected, "")
+	checkDecisionDefault(t, db, "unrelated", selected, selected)
+	checkDecisionDefault(t, db, "foreign", first, first)
+	checkDecisionDefault(t, db, "foreign-removed", first, first)
+}
+
+func checkDecisionDefault(t *testing.T, db *gorm.DB, id, want, wantTenant string) {
+	t.Helper()
+	var membership entity.UserTenant
+	if err := db.Where("id = ?", id).First(&membership).Error; err != nil {
+		t.Fatal(err)
+	}
+	if membership.DecisionID == nil || *membership.DecisionID != want {
+		t.Errorf("%s decision_id = %q, want %q", id, ptrStringValue(membership.DecisionID), want)
+	}
+	if got := ptrStringValue(membership.TenantDecisionID); got != wantTenant || (wantTenant == "" && membership.TenantDecisionID != nil) {
+		t.Errorf("%s tenant_decision_id = %q, want %q (NULL when empty)", id, got, wantTenant)
+	}
+}
+
+func TestDropProviderInstancesClearsInactiveDecisionDefaults(t *testing.T) {
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	seedModelProviderServiceScope(t, db)
+	modelID := "model-1"
+	statuses := map[string]string{
+		"left":      entity.TenantMembershipStatusLeft,
+		"invited":   entity.TenantMembershipStatusInvited,
+		"no-status": entity.TenantMembershipStatusRemoved,
+	}
+	for id, status := range statuses {
+		if err := db.Create(&entity.UserTenant{ID: id, UserID: id, TenantID: "user-1", Status: &status, DecisionID: &modelID, TenantDecisionID: &modelID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A nil status on Create would use the column's joined default.
+	if err := db.Model(&entity.UserTenant{}).Where("id = ?", "no-status").Update("status", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	code, err := NewModelProviderService().DropProviderInstances(ctx, "provider-1", []string{"instance-1"})
+	if code != common.CodeSuccess || err != nil {
+		t.Fatalf("inactive defaults blocked deletion: (%v, %v)", code, err)
+	}
+	checkProviderInstanceRows(t, db, "instance-1", modelID, 0)
+	for id := range statuses {
+		checkDecisionDefault(t, db, id, "", "")
+	}
+}
+
 func TestDropProviderInstancesRollsBackWhenInstanceDeleteFails(t *testing.T) {
 	db := setupModelProviderServiceTestDB(t)
 	useModelProviderServiceTestDB(t, db)
 	seedModelProviderServiceScope(t, db)
+	removed, modelID := entity.TenantMembershipStatusRemoved, "model-1"
+	if err := db.Create(&entity.UserTenant{ID: "former", UserID: "user-2", TenantID: "user-1", Status: &removed, DecisionID: &modelID, TenantDecisionID: &modelID}).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	// Force the second delete (tenant_model_instance) to fail so the
 	// transaction must roll back the already-applied tenant_model delete.
@@ -1598,13 +1746,8 @@ func TestDropProviderInstancesRollsBackWhenInstanceDeleteFails(t *testing.T) {
 		t.Fatalf("code = %v, want %v", code, common.CodeServerError)
 	}
 
-	var modelCount int64
-	if err := db.Model(&entity.TenantModel{}).Where("instance_id = ?", "instance-1").Count(&modelCount).Error; err != nil {
-		t.Fatalf("failed to count tenant models: %v", err)
-	}
-	if modelCount != 1 {
-		t.Fatalf("rollback must keep tenant models for the instance, got %d rows", modelCount)
-	}
+	checkProviderInstanceRows(t, db, "instance-1", modelID, 1)
+	checkDecisionDefault(t, db, "former", modelID, modelID)
 }
 
 // seedDeepSeekProvidersForeignFirst inserts a DeepSeek provider plus a "ds"

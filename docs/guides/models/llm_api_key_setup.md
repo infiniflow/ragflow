@@ -118,13 +118,17 @@ If you have configured a rerank model, it is also recommended to set a default r
 
 ### Decision Model
 
-**Decision model** selects the default model used to judge whether retrieved passages are relevant enough to pass to the LLM. It is separate from the LLM that generates the answer and from the rerank model that scores and orders candidates. Leave it unset if you do not need this filtering.
+**Decision model** selects the default model used to judge whether retrieved passages are relevant enough to pass to the LLM. It is separate from the LLM that generates the answer and from the rerank model that scores and orders candidates.
 
 1. Add and verify a model that supports the **Decision** type under **Integrations > Models**.
 2. Open **Set default models** and select the model in **Decision model**.
 3. Check that the selected model and provider instance are displayed in the field.
 
 For a particular Chat, you can select its decision model under **Configuration > Advanced settings > Agentic > Decision model** and save the Configurations. See [Chat Configuration](../chat/chat_configuration.md#agentic-settings).
+
+For Agentic RAG, the Chat selection takes precedence over the member's default. If both are unset, RAGFlow checks for a role default where supported. If there is no model selection, the [environment-configured judge](#decision-models) can receive the user's question and retrieved passages. A selected model that fails to resolve does not trigger this environment fallback.
+
+**For administrators:** Before deleting a provider instance, ask joined members who use one of its models as their default Decision model to change or clear that selection. Otherwise, RAGFlow blocks the entire deletion request. Deletion clears matching defaults on inactive memberships. Before those members resume Agentic RAG after rejoining, check the applicable role defaults and the deployment's `RAGFLOW_DECISION_URL`. If the destination is unsuitable, have them select an approved replacement first.
 
 ## Model Types and Usage
 
