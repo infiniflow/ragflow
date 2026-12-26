@@ -56,7 +56,7 @@ func NewEngine(ctx context.Context, esConfig config.ElasticsearchConfig) (*Engin
 			MaxConnsPerHost:       500,
 			IdleConnTimeout:       60 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:       &tls.Config{InsecureSkipVerify: !esConfig.VerifyCerts},
 			ForceAttemptHTTP2:     true,
 		},
 	}
