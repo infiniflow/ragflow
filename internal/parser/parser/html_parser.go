@@ -171,6 +171,7 @@ type htmlWalkState struct {
 	// skipImages drops every image source before resolution. Text-only
 	// callers use it when no run media cache is available.
 	skipImages   bool
+	parseTable   func(string) (*entity.TableData, error)
 	resolveMedia func(string) (*entity.MediaRef, bool)
 	resolveImage func(string) (string, bool)
 	err          error
@@ -668,13 +669,15 @@ func emitHTMLTable(n *html.Node, out *[]map[string]any, state *htmlWalkState) {
 	if strings.TrimSpace(markup) == "" {
 		return
 	}
-	// Emit the structured TableData contract so the chunker reads rows
-	// directly instead of re-parsing markup. ParseTableHTML mirrors the
-	// legacy chunker extraction, so the recovered rows/caption are identical
-	// to what the old HTML path produced. html.Parse (used by ParseTableHTML)
-	// is infallible, so the parse always yields a non-nil TableData and no
-	// legacy HTML `text` is kept.
-	td, _ := tableutil.ParseTableHTML(markup)
+	parseTable := state.parseTable
+	if parseTable == nil {
+		parseTable = tableutil.ParseTableHTML
+	}
+	td, err := parseTable(markup)
+	if err != nil {
+		state.err = err
+		return
+	}
 	table := map[string]any{
 		"doc_type_kwd": "table",
 		"table":        td,
