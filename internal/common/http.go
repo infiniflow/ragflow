@@ -182,7 +182,18 @@ type providerLoggingTransport struct {
 	now  func() time.Time
 }
 
+type skipProviderLoggingKey struct{}
+
+// WithoutProviderLogging keeps sensitive requests and responses out of
+// LLM_DEBUG without changing the shared client's transport or URL checks.
+func WithoutProviderLogging(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipProviderLoggingKey{}, true)
+}
+
 func (t *providerLoggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Context().Value(skipProviderLoggingKey{}) == true {
+		return t.base.RoundTrip(req)
+	}
 	providerURL := redactProviderURL(req.URL)
 	payload, err := readAndRestoreRequestBody(req)
 	if err != nil {

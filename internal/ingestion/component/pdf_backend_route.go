@@ -269,7 +269,7 @@ type visionKind uint8
 const (
 	visionNone visionKind = iota
 	visionSelectedOCR
-	visionXiaomiBypass
+	visionExplicitOCRBypass
 	visionGeneric
 )
 
@@ -287,8 +287,8 @@ func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, set
 		return nil
 	}
 	if provider := selectedPDFOCRProvider(ctx, db, tenantID, modelID); provider != "" {
-		if provider == "XiaomiOCR" {
-			return &visionSelection{kind: visionXiaomiBypass, modelID: modelID}
+		if explicitPDFOCRProvider(provider) != "" {
+			return &visionSelection{kind: visionExplicitOCRBypass, modelID: modelID}
 		}
 		return &visionSelection{kind: visionSelectedOCR, modelID: modelID, provider: provider}
 	}
@@ -297,7 +297,7 @@ func resolveVisionBackend(ctx context.Context, db *gorm.DB, tenantID string, set
 
 func runVision(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup, sel *visionSelection) (parser.ParseResult, bool, error) {
 	switch sel.kind {
-	case visionXiaomiBypass:
+	case visionExplicitOCRBypass:
 		return parser.ParseResult{}, false, nil
 	case visionSelectedOCR:
 		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, sel.modelID, sel.provider, setup)

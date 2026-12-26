@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -315,6 +316,119 @@ func TestVerifyProviderModelNamesUnverifiableTypes(t *testing.T) {
 	if !strings.Contains(err.Error(), "quantum") {
 		t.Fatalf("verifyProviderModel() error = %v, want it to name the unverifiable type", err)
 	}
+}
+
+// A successful /models lookup does not imply the selected model can run.
+func TestVerifyProviderModelWithOvisOCR3(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	const alias = "custom-ocr"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"custom-ocr"}]}`)
+		case "/v1/chat/completions":
+			var req struct {
+				Model    string
+				Messages []struct{ Content []struct{ Type, Text string } }
+				Template map[string]bool `json:"chat_template_kwargs"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			thinking, set := req.Template["enable_thinking"]
+			if r.Method != http.MethodPost || req.Model != alias || !set || thinking || len(req.Messages) != 1 ||
+				len(req.Messages[0].Content) != 2 || req.Messages[0].Content[0].Type != "image_url" ||
+				!strings.Contains(req.Messages[0].Content[1].Text, "Markdown") {
+				t.Error("expected an image followed by the OvisOCR3 Markdown prompt for the selected alias")
+			}
+			if r.Header.Get("Authorization") != "Bearer test-key" {
+				http.Error(w, "denied", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	driver, err := modelModule.NewModelFactory().CreateModelDriver("OvisOCR3", nil, modelModule.URLSuffix{Chat: "chat/completions", Models: "models"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver = driver.NewInstance(map[string]string{"default": server.URL + "/v1"})
+	key := "read-only"
+	cfg := &modelModule.APIConfig{ApiKey: &key}
+	models, err := driver.ListModels(t.Context(), cfg)
+	if err != nil || len(models) != 1 || models[0].Name != alias || !reflect.DeepEqual(models[0].ModelTypes, []string{"ocr"}) {
+		t.Fatalf("discovery returned %+v, err=%v", models, err)
+	}
+	info := []CheckConnectionModelInfo{{ModelName: alias, ModelTypes: models[0].ModelTypes}}
+	if result, err := verifyProviderModel(t.Context(), driver, nil, cfg, info); err == nil || result[alias] != entity.ModelVerifyFail {
+		t.Fatalf("forbidden model: result=%v, err=%v", result, err)
+	}
+	key = "test-key"
+	if result, err := verifyProviderModel(t.Context(), driver, nil, cfg, info); err != nil || result[alias] != entity.ModelVerifySuccess {
+		t.Fatalf("authorized model: result=%v, err=%v", result, err)
+	}
+}
+
+func TestOvisOCR3RequiresEnrolledModel(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer server.Close()
+
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	ctx := serviceTestContext(t, "owner", "owner")
+	provider := &entity.TenantModelProvider{ID: "p", TenantID: "owner", UserID: "owner", ProviderName: "OvisOCR3"}
+	instance := &entity.TenantModelInstance{ID: "i", ProviderID: provider.ID, InstanceName: "default", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, server.URL)}
+	for _, row := range []any{provider, instance} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "ATH-MaaS/OvisOCR3"
+	const ref = name + "@default@OvisOCR3"
+	service := NewModelCallService()
+	check := func(ctx context.Context, ref string, allowed bool) {
+		t.Helper()
+		before := calls.Load()
+		result, code, err := service.OCRFile(ctx, ref, minimalPNG(), nil, nil)
+		sent := calls.Load() - before
+		if allowed {
+			if err != nil || code != common.CodeSuccess || result == nil || sent != 1 {
+				t.Errorf("enrolled %q: code=%v err=%v requests=%d", ref, code, err, sent)
+			}
+		} else if !errors.Is(err, errModelConfigUnavailable) || code != common.CodeNotFound || result != nil || sent != 0 {
+			t.Errorf("unauthorized %q: code=%v err=%v requests=%d", ref, code, err, sent)
+		}
+	}
+	check(ctx, ref, false)
+	check(ctx, name+"@OvisOCR3", false)
+	model := &entity.TenantModel{ID: "m", ProviderID: provider.ID, InstanceID: instance.ID, ModelName: name, ModelType: int(entity.ModelTypeOCR), Status: "active"}
+	if err := db.Create(model).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, true)
+	check(ctx, name+"@OvisOCR3", true)
+	check(ctx, model.ID, true)
+	check(serviceTestContext(t, "other", "other"), model.ID, false)
+	if err := db.Model(model).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, false)
+	check(ctx, model.ID, false)
+	if err := db.Model(model).Updates(map[string]any{"status": "active", "model_type": int(entity.ModelTypeChat)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, false)
+	check(ctx, model.ID, false)
 }
 
 func TestVerifyProviderModelWithPaddleOCR(t *testing.T) {

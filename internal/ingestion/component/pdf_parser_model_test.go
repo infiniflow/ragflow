@@ -131,8 +131,17 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	return db, provider + "-model@b@" + provider, requests
 }
 
-func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
-	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+func TestPDFPlainTextIgnoresPageOCRLayoutReference(t *testing.T) {
+	for _, provider := range []string{"XiaomiOCR", "OvisOCR3"} {
+		t.Run(provider, func(t *testing.T) {
+			checkPlainTextIgnoresPageOCR(t, provider)
+		})
+	}
+}
+
+func checkPlainTextIgnoresPageOCR(t *testing.T, provider string) {
+	t.Helper()
+	db, composite, _ := tenantPDFParserFixture(t, provider)
 	assertPlainText := func(t *testing.T, method, ref string) {
 		t.Helper()
 		setups := map[string]schema.ParserSetup{

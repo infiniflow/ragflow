@@ -92,6 +92,14 @@ Configure how PDF documents are parsed. You can select a parsing method based on
 
 To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with the inference server's base URL and select the served model in your Parser. Environment variables no longer register a provider automatically; set the endpoint through **Model providers** for both the default and custom served model names, and for endpoints that require an API key.
 
+**OvisOCR3 (whole-page OCR).** Serve [ATH-MaaS/OvisOCR3](https://huggingface.co/ATH-MaaS/OvisOCR3) (Apache-2.0) with an OpenAI-compatible server such as vLLM. Use a dedicated endpoint with image input and enough context for the page and up to 16,384 output tokens.
+
+1. In **Model providers**, add **OvisOCR3**. Enter a base URL reachable from RAGFlow (for example, `http://ocr:8000/v1`) and a bearer API key if the server requires one.
+2. Select the served model name from `GET /models`. Verification sends a small test image to `POST /chat/completions` using the selected name.
+3. Choose the model as the PDF parsing method or the image OCR model. RAGFlow sends one PNG per selected PDF page or input image (PNG or JPEG). The server receives the document content, so use a trusted endpoint.
+
+Each page returns Markdown with HTML tables and LaTeX formulas. PDF results retain source page numbers. Figure placeholders are removed because the model does not supply the corresponding image files. A truncated response fails the page. Cross-page table reconstruction is outside this mode.
+
 ##### Table Parsing
 
 Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.
@@ -99,7 +107,7 @@ Spreadsheet files use RAGFlow's built-in structured parser. Vision models are co
 ##### Image Parsing
 
 - **OCR**: Extracts text from images and is enabled by default.
-- **OCR model**: Select **DeepDoc** for local OCR or an available **PaddleOCR** model.
+- **OCR model**: Select **DeepDoc** for local OCR or a configured OCR model such as **PaddleOCR** or **OvisOCR3**.
 - **Enable vision enhancement**: Adds visual descriptions using the shared model and prompt settings above. It can run together with OCR.
 
 Keep OCR or vision enhancement enabled so images can produce searchable text. To turn OCR off, first enable vision enhancement.

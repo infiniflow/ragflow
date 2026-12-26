@@ -274,6 +274,9 @@ func resolveModelConfigByID(ctx context.Context, db *gorm.DB, tenantID string, m
 	if err != nil {
 		return nil, err
 	}
+	if instance.ProviderID != provider.ID {
+		return nil, fmt.Errorf("model instance does not belong to the model provider")
+	}
 	// A disabled instance must not be used: its credentials are no longer
 	// accepted by the provider, and running against it would hide that the
 	// selected deployment is unavailable. Mirrors the service-layer check.
@@ -334,6 +337,14 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("provider %q lookup failed: %w", providerName, err)
 	}
+	// OvisOCR3 requires an enrolled tenant model. A provider catalog entry
+	// by itself does not authorize the use of an instance or its credentials.
+	requireEnrolled := strings.EqualFold(catalogName, "OvisOCR3")
+	if requireEnrolled {
+		if _, err := authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider); err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
 	instance, err := instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
 	if err != nil {
 		return nil, "", nil, 0, fmt.Errorf("instance %q lookup failed: %w", instanceName, err)
@@ -355,6 +366,17 @@ func resolveModelConfigFromProviderInstance(ctx context.Context, db *gorm.DB, te
 	modelObj, modelErr := modelDAO.GetByProviderIDAndInstanceIDAndModelTypeAndModelName(
 		ctx, db, provider.ID, instance.ID, int(modelType), pureModelName,
 	)
+	if requireEnrolled {
+		if modelErr != nil {
+			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 model lookup: %w", modelErr)
+		}
+		if modelType != entity.ModelTypeOCR || modelObj.ID == "" || modelObj.Status != "active" {
+			return nil, "", nil, 0, fmt.Errorf("OvisOCR3 requires an active OCR model")
+		}
+		if err := authorizeTenantModelDispatch(ctx, db, tenantID, modelObj, provider, instance); err != nil {
+			return nil, "", nil, 0, err
+		}
+	}
 	switch {
 	case modelErr == nil:
 		if modelObj.Status == "inactive" {
