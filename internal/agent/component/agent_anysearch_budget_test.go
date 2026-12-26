@@ -45,13 +45,15 @@ func TestAnySearchAgentFitsActualModelRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, toolName string
-		streaming      bool
+		name, toolName           string
+		streaming, retainCatalog bool
 	}{
-		{"search", "anysearch_search", false},
-		{"search stream", "anysearch_search", true},
-		{"extract", "anysearch_extract", false},
-		{"extract stream", "anysearch_extract", true},
+		{"search", "anysearch_search", false, false},
+		{"search stream", "anysearch_search", true, false},
+		{"extract", "anysearch_extract", false, false},
+		{"extract stream", "anysearch_extract", true, false},
+		{"two results", "anysearch_extract", false, true},
+		{"two results stream", "anysearch_extract", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const window = 1024
@@ -65,6 +67,29 @@ func TestAnySearchAgentFitsActualModelRequest(t *testing.T) {
 				}
 				received = true
 				encoded, _ := json.Marshal(request["messages"])
+				if tc.retainCatalog {
+					var contents []struct {
+						CallID  string          `json:"tool_call_id"`
+						Content json.RawMessage `json:"content"`
+					}
+					if err := json.Unmarshal(encoded, &contents); err != nil {
+						t.Error(err)
+						return
+					}
+					outputs := map[string]string{}
+					for _, msg := range contents {
+						if msg.CallID != "" {
+							var content string
+							if err := json.Unmarshal(msg.Content, &content); err != nil {
+								t.Error(err)
+							}
+							outputs[msg.CallID] = content
+						}
+					}
+					if !strings.Contains(outputs["catalog"], "14 copies") || !strings.Contains(outputs["call-1"], "_ERROR") {
+						t.Errorf("wrong evidence on the model wire: catalog=%.120q extract=%.120q", outputs["catalog"], outputs["call-1"])
+					}
+				}
 				toolDefinitions, _ := json.Marshal(request["tools"])
 				if tokenizer.NumTokensFromString(string(encoded))+tokenizer.NumTokensFromString(string(toolDefinitions))+128 > window {
 					w.WriteHeader(400)
@@ -92,6 +117,13 @@ func TestAnySearchAgentFitsActualModelRequest(t *testing.T) {
 			wrapper = bound.(*roundLimitedChatModel)
 			original := strings.Repeat("evidence ", 5000)
 			input := []*schema.Message{schema.UserMessage("Find evidence"), {Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "call-1", Type: "function", Function: schema.FunctionCall{Name: tc.toolName, Arguments: `{}`}}}}, {Role: schema.Tool, ToolCallID: "call-1", ToolName: tc.toolName, Content: original}}
+			if tc.retainCatalog {
+				catalog := `{"queries":[{"query":"library","results":[{"content":"The library owns 14 copies. ` + strings.Repeat("catalogue ", 170) + `end."}]}]}`
+				original = `{"url":"https://example.org/counts","title":"Table","content":"` + strings.Repeat("1,", 550) + `","content_chars":1100,"truncated":false,"request_id":"r1"}`
+				input[1].ToolCalls = append(input[1].ToolCalls, schema.ToolCall{ID: "catalog", Type: "function", Function: schema.FunctionCall{Name: "anysearch_search", Arguments: `{}`}})
+				input[2].Content = original
+				input = append(input, &schema.Message{Role: schema.Tool, ToolCallID: "catalog", ToolName: "anysearch_search", Content: catalog})
+			}
 			if tc.streaming {
 				stream, err := wrapper.Stream(t.Context(), input)
 				if err != nil {
@@ -219,6 +251,31 @@ func TestAnySearchAgentBudgetPreservesImageAndEvidence(t *testing.T) {
 				t.Fatal("original image or tool evidence was mutated")
 			}
 		})
+	}
+}
+
+func TestAnySearchBudgetKeepsEvidenceThatCostsFewTokens(t *testing.T) {
+	evidence := "The catalog lists 14 copies." + strings.Repeat(" ", 3000)
+	dense := strings.Repeat("1,", 600)
+	input := []*schema.Message{
+		schema.UserMessage("How many copies are listed?"),
+		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{
+			{ID: "catalog", Function: schema.FunctionCall{Name: "anysearch_search"}},
+			{ID: "numbers", Function: schema.FunctionCall{Name: "anysearch_extract"}},
+		}},
+		{Role: schema.Tool, ToolCallID: "catalog", Content: evidence},
+		{Role: schema.Tool, ToolCallID: "numbers", Content: dense},
+	}
+	model := &roundLimitedChatModel{contextLength: 512, outputTokens: 128}
+	fitted, err := model.fitAnySearchInput(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fitted[2].Content != evidence || !strings.Contains(fitted[3].Content, "insufficient remaining context") {
+		t.Fatalf("expected only the token-heavy result to be omitted, catalog = %q, numbers = %.150q", strings.TrimSpace(fitted[2].Content), fitted[3].Content)
+	}
+	if input[2].Content != evidence || input[3].Content != dense {
+		t.Fatal("budgeting modified the recorded evidence")
 	}
 }
 
