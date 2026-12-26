@@ -92,13 +92,48 @@ function buildAgentTools(edges: Edge[], nodes: Node[], nodeId: string) {
   };
 }
 
+type CategorizeNormalizeMeta = {
+  categoriesInferred?: boolean;
+  fallbackUuids?: string[];
+  defaultUuid?: string;
+};
+
+type CategorizeFormWithInferred = ICategorizeForm & {
+  categories?: string[];
+  default_category?: string;
+  __normalize_meta?: CategorizeNormalizeMeta;
+};
+
 function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
   const node = nodes.find((x) => x.id === nodeId);
-  const params = { ...(node?.data.form ?? {}) } as ICategorizeForm;
+  const params = { ...(node?.data.form ?? {}) } as CategorizeFormWithInferred;
   if (node && node.data.label === Operator.Categorize) {
     const subEdges = edges.filter((x) => x.source === nodeId);
 
     const items = params.items || [];
+    const meta = params.__normalize_meta;
+    if (meta) {
+      if (meta.categoriesInferred === true) {
+        const fallback = new Set(
+          Array.isArray(meta.fallbackUuids) ? meta.fallbackUuids : [],
+        );
+        params.categories = items
+          .filter((item) => !fallback.has(item.uuid))
+          .map((item) => item.name);
+      }
+      if (typeof meta.defaultUuid === 'string' && meta.defaultUuid) {
+        const defaultItem = items.find(
+          (item) => item.uuid === meta.defaultUuid,
+        );
+        if (defaultItem) {
+          params.default_category = defaultItem.name;
+        } else {
+          delete params.default_category;
+        }
+      }
+      // Retain the marker in component params so a components-only reload can
+      // keep synchronizing generated categories/defaults on later edits.
+    }
 
     const nextCategoryDescription = items.reduce<
       ICategorizeForm['category_description']

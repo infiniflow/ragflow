@@ -166,7 +166,7 @@ func (s *MemoryMessageService) judgeRow(ctx context.Context, target *modelTarget
 	response, err := target.Driver.Decide(ctx, &name, &modelModule.DecideRequest{
 		State:     triageState(row, candidates),
 		Questions: questions,
-	}, target.APIConfig, nil)
+	}, target.APIConfig, decisionUsageForContext(ctx, name, target.APIConfig))
 	if err != nil {
 		return nil, err
 	}

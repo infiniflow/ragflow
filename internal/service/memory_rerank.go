@@ -251,7 +251,7 @@ func (s *MemoryService) rerankWithDecisionModel(ctx context.Context, mem *entity
 						"passages": passages,
 					},
 					Questions: questions,
-				}, target.APIConfig, nil)
+				}, target.APIConfig, decisionUsageForContext(ctx, name, target.APIConfig))
 				if decideErr != nil {
 					results[index] = outcome{err: decideErr}
 					continue
