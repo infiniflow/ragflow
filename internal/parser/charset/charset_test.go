@@ -348,3 +348,29 @@ func TestDecodeToUTF8_CP949Hint(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeWithCharset_ValidUTF8WithReplacementChar(t *testing.T) {
+	// Valid UTF-8 containing a literal U+FFFD (0xEF 0xBF 0xBD) must be accepted
+	// rather than rejected as invalid UTF-8 and sent into fallback decoders.
+	const want = "price: \ufffd100"
+	payload := []byte(want)
+
+	for _, cs := range []string{"utf-8", "UTF-8", ""} {
+		got, err := decodeWithCharset(payload, cs)
+		if err != nil || got != want {
+			t.Errorf("decodeWithCharset(%q, %q) = (%q, %v), want (%q, nil)", payload, cs, got, err, want)
+		}
+	}
+
+	got, label, ok := decodeFirstCharsetMatch(payload, []string{"utf-8", "gb18030", "iso-8859-1"})
+	if !ok || label != "utf-8" || got != want {
+		t.Errorf("decodeFirstCharsetMatch = (%q, %q, %v), want (%q, %q, true)", got, label, ok, want, "utf-8")
+	}
+
+	// Genuinely invalid UTF-8 byte sequences must still be rejected.
+	for _, invalid := range [][]byte{{0xff, 0xfe}, {0xe4, 0xb8}, {0xA4, 0xA4, 0xA4, 0xE5}} {
+		if _, err := decodeWithCharset(invalid, "utf-8"); err == nil {
+			t.Errorf("decodeWithCharset(%x, \"utf-8\") succeeded, want error", invalid)
+		}
+	}
+}
