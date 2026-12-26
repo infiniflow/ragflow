@@ -62,6 +62,7 @@ interface Props {
   placeholder?: string;
   onToggleSource?: () => void;
   showSource?: boolean;
+  wikiOutlinks?: readonly string[];
   onWikiLinkClick?: (pageType: WikiPageType, slug: string) => void;
 }
 
@@ -167,6 +168,7 @@ export default function LexicalEditor({
   placeholder = 'Start writing...',
   onToggleSource,
   showSource = false,
+  wikiOutlinks,
   onWikiLinkClick,
 }: Props): JSX.Element {
   const transformers = useMemo(() => CORE_TRANSFORMERS, []);
@@ -214,7 +216,10 @@ export default function LexicalEditor({
             <MarkdownShortcutPlugin transformers={transformers} />
             <ListPlugin />
             <LinkPlugin />
-            <WikiLinkClickPlugin onWikiLinkClick={onWikiLinkClick} />
+            <WikiLinkClickPlugin
+              wikiOutlinks={wikiOutlinks}
+              onWikiLinkClick={onWikiLinkClick}
+            />
             <HashtagPlugin />
             <TablePlugin />
             <TableActionsPlugin />

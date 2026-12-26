@@ -24,6 +24,7 @@ interface MarkdownEditorProps {
   content: string;
   onChange?: (content: string) => void;
   readOnly?: boolean;
+  wikiOutlinks?: readonly string[];
   onWikiLinkClick?: (pageType: WikiPageType, slug: string) => void;
 }
 
@@ -31,6 +32,7 @@ export default function MarkdownEditor({
   content,
   onChange,
   readOnly = false,
+  wikiOutlinks,
   onWikiLinkClick,
 }: MarkdownEditorProps) {
   const [showSource, setShowSource] = useState(false);
@@ -85,6 +87,7 @@ export default function MarkdownEditor({
             placeholder={readOnly ? '' : 'Start writing...'}
             onToggleSource={toggleSource}
             showSource={showSource}
+            wikiOutlinks={wikiOutlinks}
             onWikiLinkClick={onWikiLinkClick}
           />
         </div>

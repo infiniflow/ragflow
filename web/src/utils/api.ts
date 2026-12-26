@@ -217,7 +217,7 @@ const apiEndpoints = {
   artifactsTopicList: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/topics`,
   getArtifactPage: (datasetId: string, pageType: string, slug: string) =>
-    `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug}`,
+    `${restAPIv1}/datasets/${datasetId}/artifacts/${pageType}/${slug.replaceAll('%', '%25').replaceAll('#', '%23').replaceAll('?', '%3F')}`,
   getArtifactGraph: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/artifacts/graph`,
   artifactsStructure: (datasetId: string) =>

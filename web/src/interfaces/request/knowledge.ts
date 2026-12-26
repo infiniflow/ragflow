@@ -81,6 +81,7 @@ export interface IFetchArtifactGraphRequestParams {
 
 export interface IUpdateArtifactPageRequestBody {
   content_md: string;
+  outlinks?: string[];
   comments: string;
   title?: string;
 }
