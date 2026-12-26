@@ -952,6 +952,7 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 	thinkingOn := true
 	thinkingOff := false
 	explicitLarge := 96000
+	explicitSmall := 4096
 	for _, tc := range []struct {
 		name      string
 		model     string
@@ -963,7 +964,9 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 		{"stream uses full catalog max_output", "claude-haiku-5-5", nil, 0, 128000, false},
 		{"non-stream caps derived catalog budget", "claude-haiku-5-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"caller max_tokens above derived cap kept", "claude-haiku-5-5", &ChatConfig{MaxTokens: &explicitLarge}, anthropicNonStreamingMaxTokens, explicitLarge, false},
-		{"context_length in max_output ignored", "claude-haiku-4-5", nil, 0, anthropicDefaultMaxTokens, false},
+		{"alias uses canonical Anthropic provider budget", "claude-haiku-4-5", nil, 0, 64000, false},
+		{"non-stream caps alias canonical budget", "claude-haiku-4-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
+		{"explicit max_tokens wins for alias", "claude-haiku-4-5", &ChatConfig{MaxTokens: &explicitSmall}, anthropicNonStreamingMaxTokens, explicitSmall, false},
 		{"all_models alias max_output equal to context ignored", "claude-fable-latest", nil, 0, anthropicDefaultMaxTokens, false},
 		{"thinking enabled stays server default", "claude-haiku-5-5", &ChatConfig{Thinking: &thinkingOn}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"PreferThinkingOff disables thinking", "claude-haiku-5-5", &ChatConfig{PreferThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
@@ -984,6 +987,9 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 			body := map[string]any{}
 			if err := applyAnthropicChatConfig(body, tc.model, tc.config, tc.derived); err != nil {
 				t.Fatalf("applyAnthropicChatConfig: %v", err)
+			}
+			if body["max_tokens"] != tc.want {
+				t.Errorf("request max_tokens=%v, want %d", body["max_tokens"], tc.want)
 			}
 			_, present := body["thinking"]
 			if present != tc.wantThink {
