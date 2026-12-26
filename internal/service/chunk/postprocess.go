@@ -644,7 +644,7 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
 	for key, value := range updated[0] {
-		if !isDerivedColumn(key) {
+		if !isDerivedColumn(key) && !common.IsVectorColumn(key) {
 			continue
 		}
 		// A skip placeholder exists only to short-circuit the Extractor; it is
