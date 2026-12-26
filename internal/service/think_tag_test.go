@@ -340,3 +340,46 @@ func TestReasoningChannelWrapsThinkTags(t *testing.T) {
 		t.Errorf("ExtractVisibleAnswer(%q) = %q, want %q", state.fullText, got, wantVisible)
 	}
 }
+
+// Deltas are incremental: one that repeats everything streamed so far is
+// still new text. Qwen/DeepSeek stream "11" as "1", "1".
+func TestNextThinkDelta_KeepsDeltaRepeatingStreamedText(t *testing.T) {
+	cases := [][]string{
+		{"1", "1", " apples"},
+		{"1", "1", "1", "1"},
+		{"\n", "\n", "Answer"},
+		{"<think>", "a", "</think>", "2", "2"},
+	}
+	for _, chunks := range cases {
+		state := &ThinkStreamState{}
+		var got strings.Builder
+		var deltas []ThinkDelta
+		for _, c := range chunks {
+			deltas = append(deltas, NextThinkDelta(state, c, 0)...)
+		}
+		deltas = append(deltas, FlushRemaining(state)...)
+		for _, d := range deltas {
+			got.WriteString(d.Value)
+		}
+		if want := strings.Join(chunks, ""); got.String() != want {
+			t.Errorf("chunks %q: got %q, want %q", chunks, got.String(), want)
+		}
+	}
+}
+
+func TestStreamThinkTagDelta_KeepsDeltaRepeatingStreamedText(t *testing.T) {
+	ch := make(chan string, 3)
+	for _, c := range []string{"1", "1", " apples"} {
+		ch <- c
+	}
+	close(ch)
+	var got strings.Builder
+	for d := range StreamThinkTagDelta(t.Context(), ch, 16) {
+		if d.Kind == ThinkDeltaText {
+			got.WriteString(d.Value)
+		}
+	}
+	if got.String() != "11 apples" {
+		t.Errorf("got %q, want %q", got.String(), "11 apples")
+	}
+}

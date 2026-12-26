@@ -34,8 +34,6 @@ var stripThinkReplacer = strings.NewReplacer("<think>", "", "</think>", "")
 type ThinkStreamState struct {
 	// fullText accumulates all text received so far.
 	fullText string
-	// lastModelFull is the previous model-full snapshot for diffing
-	lastModelFull string
 	// inThink is true when we are currently inside a <think> block.
 	inThink bool
 	// closePending defers emission of </think> when no visible text follows the tag
@@ -159,26 +157,16 @@ func tagPrefixLen(s string) int {
 	return 0
 }
 
-// NextThinkDelta processes the next chunk of LLM output and returns any
-// visible text or tag boundary markers that should be emitted.
+// NextThinkDelta processes the next delta of LLM output and returns any
+// visible text or tag boundary markers that should be emitted. chunk is an
+// incremental delta, never a cumulative snapshot: a delta that repeats the
+// text streamed so far ("1" after "1" in "11") is new text.
 func NextThinkDelta(state *ThinkStreamState, chunk string, minTokens int) []ThinkDelta {
-	if state == nil {
+	if state == nil || chunk == "" {
 		return nil
 	}
-
-	var newPart string
-	if strings.HasPrefix(chunk, state.lastModelFull) {
-		newPart = chunk[len(state.lastModelFull):]
-		state.lastModelFull = chunk
-	} else {
-		newPart = chunk
-		state.lastModelFull += chunk
-	}
-	if newPart == "" {
-		return nil
-	}
-	state.fullText += newPart
-	return processThinkDelta(state, newPart, minTokens)
+	state.fullText += chunk
+	return processThinkDelta(state, chunk, minTokens)
 }
 
 // processThinkDelta consumes incremental text without snapshot deduplication.
