@@ -115,6 +115,25 @@ func TestWikiMapPromptTypeGuidanceLocalization(t *testing.T) {
 	}
 }
 
+func TestWikiMapPromptPreservesBlankTypeRules(t *testing.T) {
+	// The versioned MAP cache assumes the same type guidance for the same
+	// template. An explicit blank must keep suppressing the English rule.
+	cfg := map[string]any{
+		"entity": map[string]any{"fields": []any{map[string]any{
+			"type": "sensor", "rule": map[string]any{"zh": "  ", "en": "Unexpected entity rule."},
+		}}},
+		"relation": map[string]any{"fields": []any{map[string]any{
+			"type": "calibrates", "rule": map[string]string{"zh": "", "en": "Unexpected relation rule."},
+		}}},
+	}
+	prompt, _ := buildWikiMapPrompt("doc-1", nil, cfg, "Chinese")
+	for _, rule := range []string{"Unexpected entity rule.", "Unexpected relation rule."} {
+		if strings.Contains(prompt, rule) {
+			t.Errorf("blank localized rule fell back to %q", rule)
+		}
+	}
+}
+
 func TestWikiMapPromptTypeGuidanceUnknownLanguage(t *testing.T) {
 	cfg := map[string]any{"entity": map[string]any{"fields": []any{
 		map[string]any{"type": "sensor", "description": map[string]any{"custom-language": "Custom guidance.", "en": "English fallback."}, "rule": map[string]any{"en": "Fallback rule."}},

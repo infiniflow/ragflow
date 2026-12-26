@@ -268,6 +268,32 @@ func TestLocalize(t *testing.T) {
 	}
 }
 
+func TestLocalizeGuidanceLanguageFallback(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{map[string]any{"Chinese": "exact", "zh": "short", "en": "fallback"}, "exact"},
+		{map[string]string{"Chinese": "exact", "zh": "short", "en": "fallback"}, "exact"},
+		{map[string]any{"Chinese": "", "zh": "short", "en": "fallback"}, "short"},
+		{map[string]string{"Chinese": "  ", "zh": "short", "en": "fallback"}, "short"},
+		{map[string]any{"Chinese": "  ", "zh": []any{"a", "b"}}, "1. a\n2. b"},
+		{map[string]any{"Chinese": []any{map[string]any{}}, "zh": "Keep dates."}, "Keep dates."},
+		{map[string]any{"Chinese": []any{[]any{}}, "en": "Keep names."}, "Keep names."},
+		{map[string]any{"Chinese": []any{map[string]any{}, "a", []any{}, "b"}, "zh": "unused"}, "1. a\n2. b"},
+		{[]any{map[string]any{}, []any{}, nil}, ""},
+		{[]any{"[]", "map[]"}, "1. []\n2. map[]"},
+		{[]any{"Step", 2, []string{}, map[string]string{}}, "1. Step\n2. 2"},
+		{map[string]any{"Chinese": nil, "zh": "  ", "en": "fallback"}, "fallback"},
+		{map[string]string{"Chinese": "", "zh": "", "en": "fallback"}, "fallback"},
+		{map[string]string{"Chinese": "  ", "zh": "", "fr": "other"}, ""},
+	} {
+		if got := LocalizeGuidance(tc.value, "Chinese"); got != tc.want {
+			t.Errorf("LocalizeGuidance(%#v, Chinese) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
+
 func TestPackBatches(t *testing.T) {
 	chunks := []Chunk{
 		{ID: "1", Text: "aaaa"},
