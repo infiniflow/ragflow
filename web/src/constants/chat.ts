@@ -64,6 +64,7 @@ export enum DatasetMetadata {
 
 export enum WebSearchProvider {
   AnySearch = 'anysearch',
+  Autom = 'autom',
   Brave = 'brave',
   Exa = 'exa',
   Firecrawl = 'firecrawl',

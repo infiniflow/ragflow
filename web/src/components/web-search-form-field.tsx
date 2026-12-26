@@ -15,6 +15,7 @@
  */
 
 import anysearchLogo from '@/assets/anysearch.webp';
+import automLogo from '@/assets/svg/autom.svg';
 import braveLogo from '@/assets/svg/brave.svg';
 import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
@@ -49,6 +50,11 @@ const webSearchProviderCatalog = [
     name: 'AnySearch',
     logo: anysearchLogo,
     value: WebSearchProvider.AnySearch,
+  },
+  {
+    name: 'Autom',
+    logo: automLogo,
+    value: WebSearchProvider.Autom,
   },
   {
     name: 'Brave Search',
@@ -153,6 +159,12 @@ const providerKeyConfig = {
     tip: 'anysearchApiKeyTip',
     placeholder: 'anysearchApiKeyMessage',
     helpUrl: 'https://anysearch.com/console/api-keys',
+  },
+  [WebSearchProvider.Autom]: {
+    name: 'prompt_config.autom_api_key',
+    tip: 'automApiKeyTip',
+    placeholder: 'automApiKeyMessage',
+    helpUrl: 'https://app.autom.dev',
   },
   [WebSearchProvider.Brave]: {
     name: 'prompt_config.brave_api_key',
