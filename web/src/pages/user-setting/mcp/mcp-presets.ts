@@ -43,6 +43,14 @@ export const McpServerPresets: McpServerPreset[] = [
     apiKeyUrl: 'https://aimlapi.com/app/keys',
     icon: 'llm/aimlapi',
   },
+  {
+    id: 'magic-hour',
+    label: 'Magic Hour',
+    name: 'magic-hour',
+    url: 'https://mcp.magichour.ai/?profile=core',
+    server_type: ServerType.StreamableHttp,
+    apiKeyUrl: 'https://magichour.ai/developer',
+  },
 ];
 
 export function getMcpServerPreset(id: string) {

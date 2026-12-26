@@ -125,7 +125,10 @@ export function EditMcpDialog({
       setPresetId(value);
       const next = getMcpServerPreset(value);
       if (next) {
-        // The token is left as is: the user enters their own.
+        if (form.getValues('url') !== next.url) {
+          // The token was entered for another address, so never carry it over.
+          form.setValue('authorization_token', '');
+        }
         form.setValue('name', next.name, { shouldValidate: true });
         form.setValue('url', next.url, { shouldValidate: true });
         form.setValue('server_type', next.server_type, {
