@@ -221,14 +221,8 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("no model type")
 	}
 
-	modelName, ok := cmd.Params["model_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no model name")
-	}
-
 	payload := map[string]interface{}{
 		"model_type": modelType,
-		"model_name": modelName,
 	}
 
 	gpuNumber, ok := cmd.Params["gpu"].(int)
@@ -245,7 +239,7 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		return nil, fmt.Errorf("failed to add worker: %w", err)
 	}
 
-	return HandleCommonDataResponse(resp, fmt.Sprintf("add worker"))
+	return HandleSimpleResponse(resp, fmt.Sprintf("add worker"))
 }
 
 func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -268,14 +262,8 @@ func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("no model type")
 	}
 
-	modelName, ok := cmd.Params["model_name"].(string)
-	if !ok {
-		return nil, fmt.Errorf("no model name")
-	}
-
 	payload := map[string]interface{}{
 		"model_type": modelType,
-		"model_name": modelName,
 	}
 
 	gpuNumber, ok := cmd.Params["gpu"].(int)
@@ -291,7 +279,7 @@ func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, e
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete worker: %w", err)
 	}
-	return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+	return HandleSimpleResponse(resp, fmt.Sprintf("delete worker"))
 }
 
 func (c *CLI) DeepDocListWorkers(commandCount int, cmd *Command) (ResponseIf, error) {

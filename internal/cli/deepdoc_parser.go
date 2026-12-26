@@ -747,8 +747,8 @@ func (p *Parser) parseDeepDocAddDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
-// syntax: add worker ocr-det 'abc'
-// syntax: add worker ocr-det 'abc' gpu 0
+// syntax: add worker ocr-det
+// syntax: add worker ocr-det gpu 0
 func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 	p.nextToken() // consume WORKER
 
@@ -768,18 +768,9 @@ func (p *Parser) parseDeepDocAddWorker() (*Command, error) {
 	}
 	p.nextToken() // consume model type
 
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken() // consume model name
-
-	cmd.Params["model_name"] = modelName
-
 	if p.curToken.Type == TokenGPU {
 		p.nextToken() // consume GPU
-		var gpuNumber int
-		gpuNumber, err = p.parseNumber()
+		gpuNumber, err := p.parseNumber()
 		if err != nil {
 			return nil, err
 		}
@@ -907,7 +898,7 @@ func (p *Parser) parseDeepDocDeleteDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
-// syntax: delete worker dla 'abc';
+// syntax: delete worker dla;
 func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
 	p.nextToken() // consume WORKER
 
@@ -934,18 +925,9 @@ func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
 	}
 	p.nextToken() // consume model type
 
-	modelName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-	p.nextToken() // consume model name
-
-	cmd.Params["model_name"] = modelName
-
 	if p.curToken.Type == TokenGPU {
 		p.nextToken() // consume GPU
-		var gpuNumber int
-		gpuNumber, err = p.parseNumber()
+		gpuNumber, err := p.parseNumber()
 		if err != nil {
 			return nil, err
 		}
