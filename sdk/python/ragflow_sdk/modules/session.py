@@ -144,6 +144,7 @@ class Session(Base):
                         request = json_data.get("data")
                         if isinstance(request, dict):
                             message = Message(self.rag, {"id": json_data.get("message_id"), "content": request.get("tips", "")})
+                            message.session_id = json_data.get("session_id")
                             message.waiting_for_user = request
                             yield message
                         continue
@@ -169,6 +170,7 @@ class Session(Base):
         """Construct a Message object from streaming or non-streaming response payloads."""
         answer = ""
         event = None
+        session_id = json_data.get("session_id")
         message_id = None
         if self.__session_type == "agent":
             event = json_data.get("event")
@@ -182,7 +184,7 @@ class Session(Base):
             answer = json_data.get("answer", "")
             message_id = json_data.get("id")
         reference = json_data.get("reference", {})
-        temp_dict = {"id": message_id, "content": answer, "role": "assistant"}
+        temp_dict = {"session_id": session_id, "id": message_id, "content": answer, "role": "assistant"}
         if reference and "chunks" in reference:
             chunks = reference["chunks"]
             if isinstance(chunks, dict):
@@ -226,5 +228,6 @@ class Message(Base):
         self.role = "assistant"
         self.prompt = None
         self.waiting_for_user = None
+        self.session_id = None
         self.id = None
         super().__init__(rag, res_dict)

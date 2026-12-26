@@ -1693,6 +1693,10 @@ The following shows the attributes of a `Message` object:
 
 The auto-generated message ID.
 
+##### session_id: `string` or `None`
+
+The session ID returned by the server, when present. This can be used to resume an agent run even when the response contains no answer text. It does not replace the message ID or change the original `Session`.
+
 ##### content: `string`
 
 The content of the message. Defaults to `"Hi! I am your assistant, can I help you?"`.
