@@ -224,19 +224,41 @@ func BuildModelWrapperChain[M MessageType](ctx context.Context, base Model[M], e
 	model := base
 
 	// 1. Event sender (skip if user middlewares provide their own to avoid duplicates)
-	if !HasUserEventSenderModelWrapper(cfg.Middlewares) {
-		model = wrapModelWithEventSender(model, ec)
+	useEventSender := !HasUserEventSenderModelWrapper(cfg.Middlewares)
+	wrapAttempt := func(m Model[M]) Model[M] {
+		if m == nil {
+			return nil
+		}
+		if useEventSender {
+			m = wrapModelWithEventSender(m, ec)
+		}
+		// 2. Retry (wraps event sender so retries replay the entire inner chain)
+		if cfg.RetryConfig != nil {
+			rw := newTypedRetryModelWrapper(m, cfg.RetryConfig)
+			// When a user event-sender middleware sits outside retry/failover,
+			// let that outer wrapper be the sole response-event emitter.
+			rw.suppressOutputEvent = !useEventSender
+			m = rw
+		}
+		return m
 	}
-
-	// 2. Retry (wraps event sender so retries replay the entire inner chain)
-	if cfg.RetryConfig != nil {
-		model = newTypedRetryModelWrapper(model, cfg.RetryConfig)
-	}
+	model = wrapAttempt(model)
 
 	// 3. Failover (wraps retry so each failover attempt gets retry behavior)
-	if cfg.FailoverConfig != nil && len(cfg.FailoverConfig.Models) > 0 {
-		allModels := append([]Model[M]{base}, cfg.FailoverConfig.Models...)
-		model = newFailoverModel(allModels, cfg.FailoverConfig)
+	if cfg.FailoverConfig != nil && (len(cfg.FailoverConfig.Models) > 0 || cfg.FailoverConfig.GetFailoverModel != nil) {
+		foCfg := *cfg.FailoverConfig
+		if foCfg.GetFailoverModel != nil {
+			origGet := foCfg.GetFailoverModel
+			foCfg.GetFailoverModel = func(ctx context.Context, err error) Model[M] {
+				return wrapAttempt(origGet(ctx, err))
+			}
+		}
+		allModels := make([]Model[M], 0, 1+len(cfg.FailoverConfig.Models))
+		allModels = append(allModels, model)
+		for _, backup := range cfg.FailoverConfig.Models {
+			allModels = append(allModels, wrapAttempt(backup))
+		}
+		model = newFailoverModel(allModels, &foCfg)
 	}
 
 	// 4. User middleware wrappers (outermost)

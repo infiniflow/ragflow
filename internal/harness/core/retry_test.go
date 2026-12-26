@@ -112,9 +112,13 @@ func TestWithModelRetry_Exhausted(t *testing.T) {
 }
 
 func TestRetryExhaustedError_Unwrap(t *testing.T) {
-	e := &RetryExhaustedError{LastErr: errors.New("boom"), TotalRetries: 3}
-	if !errors.Is(errors.Unwrap(e), ErrExceedMaxRetries) {
-		t.Error("Unwrap should return ErrExceedMaxRetries")
+	lastErr := errors.New("boom")
+	e := &RetryExhaustedError{LastErr: lastErr, TotalRetries: 3}
+	if !errors.Is(e, ErrExceedMaxRetries) {
+		t.Error("Unwrap should match ErrExceedMaxRetries")
+	}
+	if !errors.Is(e, lastErr) {
+		t.Error("Unwrap should match LastErr")
 	}
 	if e.Error() == "" {
 		t.Error("non-empty Error() expected")
