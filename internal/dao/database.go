@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"reflect"
@@ -915,12 +914,11 @@ func InitDB() error {
 		if err := registerSQLiteRegexp(); err != nil {
 			return fmt.Errorf("failed to register the SQLite REGEXP function: %w", err)
 		}
-		// WAL lets a reader proceed while a write is in flight, and the busy
-		// timeout covers the short overlaps that remain; the desktop process is
-		// the only writer.
-		dsn := "file:" + filepath.ToSlash(sqliteConfig.Path) +
-			"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
-		dialector = sqlite.Open(dsn)
+		pool, err := openSQLiteMetaDB(sqliteConfig.Path)
+		if err != nil {
+			return fmt.Errorf("open sqlite metadata: %w", err)
+		}
+		dialector = &sqlite.Dialector{Conn: pool}
 		maxConnections = 6
 		staleTimeout = 0
 	default:
