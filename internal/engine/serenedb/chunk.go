@@ -321,11 +321,34 @@ func (e *serenedbEngine) UpdateChunks(ctx context.Context, condition, newValue m
 		return fmt.Errorf("serenedb: refusing to update %s without a filter", tableName)
 	}
 	sets := buildUpdateSets(newValue)
+	// Search reads the normalized shadow. Update it alongside the raw
+	// vector in the same statement, including an explicit null on clear.
+	var args []any
+	for key, value := range newValue {
+		match := vectorColumnPattern.FindStringSubmatch(key)
+		if match == nil {
+			continue
+		}
+		size, err := strconv.Atoi(match[1])
+		if err != nil || size <= 0 || key != rawVectorColumn(size) {
+			return fmt.Errorf("serenedb: invalid vector column %q", key)
+		}
+		var raw, normalized any
+		if value != nil {
+			vec, ok := toFloatSlice(value)
+			if !ok || len(vec) != size {
+				return fmt.Errorf("serenedb: expected a %d-dimensional vector for %s", size, key)
+			}
+			raw, normalized = pq.Array(vec), pq.Array(l2Normalize(vec))
+		}
+		args = append(args, raw, normalized)
+		sets = append(sets, fmt.Sprintf("%s = $%d, %s = $%d", key, len(args)-1, normColumn(size), len(args)))
+	}
 	if len(sets) == 0 {
 		return nil
 	}
 	query := fmt.Sprintf("UPDATE %s SET %s WHERE %s", tableName, strings.Join(sets, ", "), strings.Join(filters, " AND "))
-	return e.exec(ctx, query)
+	return e.exec(ctx, query, args...)
 }
 
 // buildUpdateSets renders the SET clause fragments. Pure for tests.

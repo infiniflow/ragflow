@@ -375,7 +375,17 @@ func (c *TokenizerComponent) Outputs() map[string]string {
 //
 //	continue`), but the chunk still carries tokenized fields if
 //	`full_text` is in `search_method`.
-func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
+func (c *TokenizerComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	return c.invoke(ctx, inputs, false)
+}
+
+// InvokeForEdit keeps a row for each existing chunk. Clearing its text must
+// still reach the index update, even though ingestion would drop a blank row.
+func (c *TokenizerComponent) InvokeForEdit(ctx context.Context, inputs map[string]any) (map[string]any, error) {
+	return c.invoke(ctx, inputs, true)
+}
+
+func (c *TokenizerComponent) invoke(ctx context.Context, inputs map[string]any, keepEmpty bool) (map[string]any, error) {
 	// Run-level metadata lives in the workflow-wide CanvasState.Globals
 	// bag (seeded at pipeline start, published by the File component),
 	// not in the upstream output map — see GlobalOrInput.
@@ -395,7 +405,12 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	if err != nil {
 		return nil, err
 	}
-	chunks := chunksFromTokenizerUpstream(upstream)
+	var chunks []schema.ChunkDoc
+	if keepEmpty {
+		chunks = schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	} else {
+		chunks = chunksFromTokenizerUpstream(upstream)
+	}
 	common.Debug("tokenizer stage",
 		zap.String("component", "Tokenizer"),
 		zap.Int("input_chunks", len(chunks)),

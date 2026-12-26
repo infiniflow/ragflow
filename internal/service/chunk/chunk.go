@@ -1113,9 +1113,15 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 			case "docnm":
 				result["docnm_kwd"] = v
 			case "important_keywords":
-				utility.SetFieldArray(result, "important_kwd", v)
+				// Infinity returns both the raw columns and the decoded lists.
+				// Prefer the lists regardless of map iteration order.
+				if _, ok := chunk["important_kwd"]; !ok {
+					utility.SetFieldArray(result, "important_kwd", v)
+				}
 			case "questions":
-				utility.SetFieldArray(result, "question_kwd", v)
+				if _, ok := chunk["question_kwd"]; !ok {
+					utility.SetFieldArray(result, "question_kwd", v)
+				}
 			case "entities_kwd", "entity_kwd", "entity_type_kwd", "from_entity_kwd",
 				"name_kwd", "raptor_kwd", "removed_kwd",
 				"source_id", "tag_kwd", "to_entity_kwd", "toc_kwd", "doc_type_kwd":
@@ -1477,6 +1483,16 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	targetTenantID := kb.TenantID
 	language := datasetLanguageOf(kb)
 
+	// A vector built from text and annotations must see the same source
+	// throughout derivation and the index write, even on different servers.
+	if req.Content != nil || req.ImportantKwd != nil || req.Questions != nil {
+		unlock, err := lockChunkEmbeddingInputs(ctx, req.ChunkID)
+		if err != nil {
+			return fmt.Errorf("lock chunk for edit: %w", err)
+		}
+		defer unlock()
+	}
+
 	// A write that died between its history and the engine left a note: apply it
 	// before the row is read, or this edit snapshots the content the note was about
 	// to put back and records it as the state the store holds.
@@ -1551,7 +1567,9 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	}
 
 	if req.TagKwd != nil {
-		d["tag_kwd"] = req.TagKwd
+		// Infinity drops empty entries when decoding its joined tag column.
+		// Drop them before writing so all engines clear tags the same way.
+		d["tag_kwd"] = slices.DeleteFunc(slices.Clone(req.TagKwd), func(tag string) bool { return tag == "" })
 	}
 
 	// Tag features
@@ -1636,6 +1654,12 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			code:    common.CodeServerError,
 			message: "failed to derive the edited content, nothing was saved: " + err.Error(),
 		}
+	}
+
+	// The stored body was input for image handling and derivation. Sending
+	// it in a metadata patch could undo a clear on another server.
+	if req.Content == nil {
+		delete(d, "content_with_weight")
 	}
 
 	condition := map[string]any{"id": req.ChunkID, "doc_id": req.DocumentID}
