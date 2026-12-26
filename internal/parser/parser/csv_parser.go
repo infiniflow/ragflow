@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"ragflow/internal/parser/charset"
+	"ragflow/internal/parser/tableutil"
 )
 
 const csvSheetName = "Data"
@@ -92,13 +93,6 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 	// Clean illegal control characters from all cells.
 	records = trimTrailingEmptyColumns(cleanIllegalControlChars(records))
 
-	dataRows := make([]int, len(records)-1)
-	for i := range dataRows {
-		dataRows[i] = i + 2
-	}
-	// One wire shape for csv as for xlsx: a single segmented HTML table with
-	// row-aligned positions (csv has no in-cell image anchors).
-	items := buildSheetItems(records, csvSheetName, 1, 1, dataRows, nil, nil)
 	return ParseResult{
 		File: map[string]any{
 			"name":     filename,
@@ -107,7 +101,37 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			"format":   "csv",
 			"sheets":   1,
 		},
-		JSON: MapsToItems(items),
+		JSON: []DocItem{csvTableItem(records)},
+	}
+}
+
+// CSV has no merged cells or image anchors. Build the same table and position
+// matrix as a worksheet, without padding short records to the header width.
+// QA needs to distinguish a continuation ("more") from an empty answer ("more,").
+func csvTableItem(records [][]string) TableItem {
+	rows := make([][]tableutil.CellInput, 0, len(records))
+	matrix := make([][]float64, 0, len(records))
+	for i, record := range records {
+		start, end := 1, len(record)
+		if i > 0 {
+			start, end = nonEmptyColumnRange(record)
+			if start == 0 {
+				continue
+			}
+		}
+		row := make([]tableutil.CellInput, len(record))
+		for j, cell := range record {
+			row[j].Text = strings.TrimSpace(cell)
+		}
+		rows = append(rows, row)
+		n := float64(i + 1)
+		matrix = append(matrix, []float64{1, n, n, float64(start), float64(end)})
+	}
+	return TableItem{
+		Table:     tableutil.BuildTableData(rows, []bool{true}, csvSheetName),
+		Sheet:     csvSheetName,
+		Positions: SpreadsheetPositions(matrix),
+		Extra:     map[string]any{"sheet_index": 1},
 	}
 }
 
@@ -138,51 +162,62 @@ func detectCSVDelimiter(text string) rune {
 		sample, truncated = text[:cut], true
 	}
 	best, bestColumns := ',', 0
+	fallback, candidates := ',', 0
 	for _, delimiter := range csvDelimiters {
-		if columns := consistentColumnCount(sample, delimiter, truncated); columns > bestColumns {
+		columns, matches, rows := csvSampleWidth(sample, delimiter, truncated)
+		if columns < 2 {
+			continue
+		}
+		candidates++
+		if matches == rows && columns > bestColumns {
 			best, bestColumns = delimiter, columns
+		} else if matches*2 > rows {
+			fallback = delimiter
+		}
+	}
+	// A continuation in a Q&A export can break an otherwise stable table.
+	// Only relax the consistency rule if a single separator splits the first
+	// record and a strict majority of records agree with that width.
+	if bestColumns == 0 && candidates == 1 && fallback != ',' {
+		// Punctuation followed by a space throughout the sample is also
+		// common in plain prose. Require at least one unpadded separator.
+		sep := string(fallback)
+		if strings.Count(sample, sep) > strings.Count(sample, sep+" ") {
+			return fallback
 		}
 	}
 	return best
 }
 
-// consistentColumnCount returns the columns per row under delimiter, or 0 when
-// the rows disagree. A separator the file was not written with either does not
-// occur at all (one column) or occurs by accident, and then the rows do not
-// line up. Requiring the same count on every row is what keeps a comma inside a
-// sentence, or a semicolon inside a quoted field, from being read as a
-// separator.
+// csvSampleWidth reports the first nonblank record's width, the number of
+// records with that width and the total number of nonblank records sampled.
 //
 // When truncated is set, the sample is a prefix of a longer file, so the row it
 // ends in stops wherever the read did, between two fields or inside a quoted
 // one. That row is left out rather than counted as having fewer columns, also
 // when it is the last of the csvSampleRows rows sampled.
-func consistentColumnCount(sample string, delimiter rune, truncated bool) int {
+func csvSampleWidth(sample string, delimiter rune, truncated bool) (columns, matches, rows int) {
 	reader := newCSVReader(sample, delimiter)
-	var rows [][]string
-	for len(rows) < csvSampleRows {
+	for rows < csvSampleRows {
 		row, err := reader.Read()
 		if err != nil {
 			break
 		}
-		if !isBlankCSVRow(row) {
-			rows = append(rows, row)
+		if truncated && rows > 0 && reader.InputOffset() == int64(len(sample)) {
+			break
 		}
-	}
-	if truncated && len(rows) > 1 && reader.InputOffset() == int64(len(sample)) {
-		rows = rows[:len(rows)-1]
-	}
-	count := 0
-	for _, row := range rows {
-		if count != 0 && len(row) != count {
-			return 0
+		if isBlankCSVRow(row) {
+			continue
 		}
-		count = len(row)
+		if rows == 0 {
+			columns = len(row)
+		}
+		if len(row) == columns {
+			matches++
+		}
+		rows++
 	}
-	if count > 1 {
-		return count
-	}
-	return 0
+	return columns, matches, rows
 }
 
 // isBlankCSVRow reports whether every cell of row is empty or whitespace; such
