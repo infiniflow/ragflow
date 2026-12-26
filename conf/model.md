@@ -185,6 +185,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Crusoe** | Open-weight model hosting on its own GPU cloud, with an OpenAI-compatible API |
 | **DeepInfra** | Open-source model hosting |
 | **Demon Route** | OpenAI-compatible router |
+| **DropRouter** | Prepaid OpenAI-compatible API for models from several labs |
 | **EmpirioLabs AI** | AI inference provider |
 | **FuturMix** | Multi-provider aggregator |
 | **GiteeAI** | Chinese aggregator |

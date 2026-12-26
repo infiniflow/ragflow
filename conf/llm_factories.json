@@ -5743,6 +5743,14 @@
             "llm": []
         },
         {
+            "name": "DropRouter",
+            "logo": "",
+            "tags": "LLM",
+            "status": "1",
+            "llm": [],
+            "url": "https://droprouter.com/v1"
+        },
+        {
             "name": "Anthropic",
             "logo": "",
             "tags": "LLM",
