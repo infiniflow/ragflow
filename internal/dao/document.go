@@ -378,6 +378,22 @@ func (dao *DocumentDAO) ListIDsByKBIDWithOptions(ctx context.Context, db *gorm.D
 	return ids, nil
 }
 
+// FilterCompletedDocumentIDs returns enabled candidates whose current content
+// is complete. A document can have compiled rows before its ingestion succeeds.
+// Use the document list's latest-task and restore rules without requiring a file.
+func (dao *DocumentDAO) FilterCompletedDocumentIDs(ctx context.Context, db *gorm.DB, kbID string, candidates []string) ([]string, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	var ids []string
+	err := db.WithContext(ctx).Table("document").Joins(latestIngestionTaskJoin).
+		Where("document.kb_id = ? AND document.id IN ?", kbID, candidates).
+		Where("document.status IS NULL OR document.status <> ?", "0").
+		Where("("+buildDocumentListIngestionStatusExpression(db)+") = ?", common.COMPLETED).
+		Pluck("document.id", &ids).Error
+	return ids, err
+}
+
 // ListValidDocumentIDsByKBID pages the enabled documents of one dataset in
 // ascending id order.
 //

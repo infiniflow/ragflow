@@ -47,6 +47,17 @@ func TestVectorFromChunkMap(t *testing.T) {
 		}
 	})
 
+	t.Run("Infinity returns boxed float32 coordinates", func(t *testing.T) {
+		m := map[string]any{"q_2_vec": []any{float32(-0.5), float32(0.25)}}
+		got, err := VectorFromChunkMap(m, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0] != -0.5 || got[1] != 0.25 {
+			t.Fatalf("got %v, want [-0.5 0.25]", got)
+		}
+	})
+
 	t.Run("dim=0 scans for any q_*_vec", func(t *testing.T) {
 		m := map[string]any{"q_1536_vec": []float64{9}}
 		got, err := VectorFromChunkMap(m, 0)

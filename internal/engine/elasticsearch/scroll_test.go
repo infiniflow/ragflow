@@ -196,6 +196,78 @@ func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	}
 }
 
+func TestWalkRejectsPartialScrollPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure string
+		goodPages     int
+	}{
+		{"open shard failure", `"_shards":{"failed":1}`, 0},
+		{"open timeout", `"timed_out":true`, 0},
+		{"next shard failure", `"_shards":{"failed":1}`, 1},
+		{"next timeout", `"timed_out":true`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var closed []string
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodDelete {
+					closed = append(closed, r.URL.Path)
+					return searchErrorResponse(http.StatusOK, `{"succeeded":true}`), nil
+				}
+				if r.URL.Path == "/ragflow_tenant/_search" {
+					if r.URL.Query().Get("allow_partial_search_results") != "false" {
+						t.Error("scroll must reject partial search results")
+					}
+					if tc.goodPages == 1 {
+						return searchErrorResponse(http.StatusOK, `{"_scroll_id":"first","hits":{"hits":[{"_id":"ok"}]}}`), nil
+					}
+				}
+				return searchErrorResponse(http.StatusOK, `{"_scroll_id":"latest",`+tc.failure+`,"hits":{"hits":[{"_id":"partial"}]}}`), nil
+			})
+			visited := 0
+			err := engine.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"ragflow_tenant"}}, func(rows []map[string]any) error {
+				visited++
+				if visited > tc.goodPages {
+					t.Errorf("visited incomplete page %v", rows)
+					return types.ErrStopWalk
+				}
+				return nil
+			})
+			if err == nil || visited != tc.goodPages {
+				t.Errorf("walk returned %v after %d pages, want an error after %d", err, visited, tc.goodPages)
+			}
+			if !reflect.DeepEqual(closed, []string{"/_search/scroll/latest"}) {
+				t.Errorf("cleared %v, want only the latest cursor", closed)
+			}
+		})
+	}
+}
+
+func TestWalkRequestsVectorFields(t *testing.T) {
+	server, request := newCapturingServer(t, http.StatusOK,
+		`{"hits":{"hits":[{"_id":"a","_source":{"doc_id":"doc"},"fields":{"q_2_vec":[[1,2]]}}]}}`)
+	engine := newTestEngine(t, server.URL)
+	req := &types.SearchRequest{IndexNames: []string{"ragflow_tenant"}, SelectFields: []string{"doc_id", "q_*_vec"}}
+	var rows []map[string]any
+	if err := engine.Walk(t.Context(), req, func(page []map[string]any) error {
+		rows = append(rows, page...)
+		return types.ErrStopWalk
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	request.mu.Lock()
+	defer request.mu.Unlock()
+	if err := json.Unmarshal([]byte(request.body), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(body["fields"], []any{"q_*_vec"}) {
+		t.Fatalf("fields = %v, want only the vector projection", body["fields"])
+	}
+	if len(rows) != 1 || rows[0]["doc_id"] != "doc" || !reflect.DeepEqual(rows[0]["q_2_vec"], []any{1.0, 2.0}) {
+		t.Fatalf("expected a row with its source and unwrapped vector, got %v", rows)
+	}
+}
+
 // TestWalkMetadataScansWithScrollNotOffset pins the metadata scan on the doc-meta
 // index: SearchMetadata's from/size paging is refused past
 // index.max_result_window, so a caller that must read the whole store has to be

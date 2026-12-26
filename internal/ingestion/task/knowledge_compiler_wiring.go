@@ -162,15 +162,22 @@ func recordDatasetArtifactVersions(ctx context.Context, datasetID string, datase
 
 // recordDatasetArtifactRemovals records the dataset-level rows a merge retracted,
 // on the same axis recordDatasetArtifactVersions writes.
-func recordDatasetArtifactRemovals(ctx context.Context, datasetID string, datasetVersion int64, ids []string) {
-	if datasetID == "" || len(ids) == 0 || kcWiringDeps.DB == nil {
-		return
+func recordDatasetArtifactRemovals(ctx context.Context, datasetID string, datasetVersion int64, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if datasetID == "" || datasetVersion <= 0 || kcWiringDeps.DB == nil {
+		return fmt.Errorf("dataset artifact removal requires a database, dataset and version")
 	}
 	version, _, err := datasetArtifactHistorySubject(ctx, datasetID, datasetVersion)
-	if err != nil || version <= 0 {
-		return
+	if err != nil {
+		return err
+	}
+	if version <= 0 {
+		return fmt.Errorf("dataset %q has no artifact history version", datasetID)
 	}
 	chunkversion.AppendDatasetArtifactRemovals(ctx, kcWiringDeps.DB, datasetID, version, ids)
+	return nil
 }
 
 // datasetArtifactHistorySubject resolves what the artifact history needs from the

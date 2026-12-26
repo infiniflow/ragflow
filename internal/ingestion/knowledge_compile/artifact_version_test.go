@@ -18,6 +18,9 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"testing"
 
@@ -45,10 +48,11 @@ func (s *artifactHistoryStub) recordVersions(_ context.Context, _ string, versio
 	return nil
 }
 
-func (s *artifactHistoryStub) recordRemovals(_ context.Context, _ string, version int64, ids []string) {
+func (s *artifactHistoryStub) recordRemovals(_ context.Context, _ string, version int64, ids []string) error {
 	sorted := append([]string(nil), ids...)
 	sort.Strings(sorted)
 	s.removals[version] = append(s.removals[version], sorted...)
+	return nil
 }
 
 // installArtifactHistory swaps the package-level recorders for a stub answering
@@ -138,7 +142,7 @@ func TestArtifactVersionBatchClosesRowsUnderTheBatchVersion(t *testing.T) {
 	stub := installArtifactHistory(t, 7)
 	writer := engineWriter{}
 
-	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1", nil)
 	writer.recordArtifactVersions(ctx, "kb-1", []map[string]any{
 		artifactRow("entity-1", compileKwdWikiEntity),
 		artifactRow("page-1", compileKwdWikiPage),
@@ -168,7 +172,7 @@ func TestArtifactVersionBatchKeepsOnlyTheLastState(t *testing.T) {
 	stub := installArtifactHistory(t, 3)
 	writer := engineWriter{}
 
-	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1", nil)
 	writer.recordArtifactVersions(ctx, "kb-1", []map[string]any{artifactRow("gone-1", compileKwdWikiEntity)})
 	writer.recordArtifactRemovals(ctx, "kb-1", []string{"gone-1"})
 	writer.recordArtifactRemovals(ctx, "kb-1", []string{"kept-1"})
@@ -206,7 +210,7 @@ func TestWriteMergedRecordsMergedRowsAndSkipsPages(t *testing.T) {
 	engine := &fakeEngine{}
 	writer := engineWriter{eng: engine, pageVersionRecorder: silentPageHistory{}}
 
-	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1", nil)
 	ctx = WithArtifactVersion(ctx, 4)
 	products := []kccommon.Product{
 		{
@@ -263,7 +267,7 @@ func TestWikiStagingAndPointerCloseOnTheBatchVersion(t *testing.T) {
 		SetWikiActiveVersionRecorder(nil)
 	})
 
-	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1", nil)
 	if !RecordWikiStagingChanges(ctx, "kb-1", "doc-1", "embd-1", "en", []map[string]any{{"id": "page-1"}}) {
 		t.Fatal("RecordWikiStagingChanges = false, want the batch to own the rows")
 	}
@@ -431,42 +435,23 @@ func TestDeleteMergedForVariantRecordsStructureAndNavRemovals(t *testing.T) {
 	}
 }
 
-// structureCleanupEngine answers the three scans DeleteStructureForDocs makes: the
-// ghost scan (one row whose only source document is being deleted), the
-// marker-survives check (none left), and the marker read-back that names the
-// build marker before it goes.
-type structureCleanupEngine struct {
-	*fakeEngine
-	kgScans int
-}
-
-func (e *structureCleanupEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	if marker, ok := req.Filter["type_kwd"].(string); ok && marker == "kg_build_meta" {
-		return &types.SearchResult{Chunks: []map[string]interface{}{{"id": "marker-1"}}}, nil
-	}
-	if _, ok := req.Filter["type_kwd"].([]string); ok {
-		e.kgScans++
-		if e.kgScans == 1 {
-			return &types.SearchResult{Chunks: []map[string]interface{}{{
-				"id": "entity-1", "compile_kwd": "timeline", "source_doc_ids": []string{"doc-1"},
-			}}}, nil
-		}
-		return &types.SearchResult{}, nil
-	}
-	return &types.SearchResult{}, nil
-}
-
-// TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals pins the document-delete
+// TestMergeStructureRecordsGhostAndMarkerRemovals pins the document-delete
 // cleanup: the ghost row and the now-empty kind's build marker are dataset-level
 // rows, so both retractions have to reach the history or a restore brings them
 // back.
-func TestDeleteStructureForDocsRecordsGhostAndMarkerRemovals(t *testing.T) {
+func TestMergeStructureRecordsGhostAndMarkerRemovals(t *testing.T) {
 	stub := installArtifactHistory(t, 9)
-	engine := &structureCleanupEngine{fakeEngine: &fakeEngine{engineType: "infinity"}}
+	engine := &structureStore{fakeEngine: &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		{"id": "entity-1", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "timeline", "source_doc_ids": []string{"doc-1"}},
+		{"id": "marker-1", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "timeline"},
+	}}}
 	writer := engineWriter{eng: engine, artifactRemovalRecorder: stub.recordRemovals, artifactVersionRecorder: stub.recordVersions}
 
-	if err := writer.DeleteStructureForDocs(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", []string{"doc-1"}); err != nil {
-		t.Fatalf("DeleteStructureForDocs: %v", err)
+	if err := writer.MergeStructure(WithArtifactVersion(context.Background(), 5), "tenant-1", "kb-1", nil, map[string][]string{"doc-1": nil}); err != nil {
+		t.Fatalf("MergeStructure: %v", err)
+	}
+	if ids := engine.ids(); len(ids) > 0 {
+		t.Fatalf("remaining graph or pending rows: %v", ids)
 	}
 	got := stub.removals[5]
 	sort.Strings(got)
@@ -493,7 +478,7 @@ func TestArtifactVersionBatchWithoutPageChangesOpensNoVersion(t *testing.T) {
 	t.Cleanup(func() { artifactHeadVersion = previousHead })
 
 	writer := engineWriter{}
-	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1")
+	ctx, flush := withArtifactVersionBatch(context.Background(), "kb-1", nil)
 	writer.recordArtifactRemovals(ctx, "kb-1", []string{"entity-2"})
 	flush()
 
@@ -505,5 +490,374 @@ func TestArtifactVersionBatchWithoutPageChangesOpensNoVersion(t *testing.T) {
 	}
 	if len(stub.removals[99]) != 0 {
 		t.Fatalf("removals at version 99 = %v, want nothing", stub.removals[99])
+	}
+}
+
+// structureStore keeps the engine state across failed attempts and retries.
+type structureStore struct {
+	*fakeEngine
+	failDelete     bool
+	failRead       bool
+	contributorErr error
+}
+
+func (s *structureStore) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	rowTypes := docIDSet(req.Filter["type_kwd"])
+	if s.contributorErr != nil && req.Filter["scope_kwd"] == "doc" && rowTypes["entity"] {
+		return nil, s.contributorErr
+	}
+	if s.failRead && req.Filter["id"] != nil {
+		return nil, fmt.Errorf("confirmation unavailable")
+	}
+	result, err := s.fakeEngine.Search(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	ids := docIDSet(req.Filter["id"])
+	var rows []map[string]any
+	for _, row := range result.Chunks {
+		if len(ids) > 0 && !ids[asString(row["id"])] {
+			continue
+		}
+		if len(rowTypes) > 0 && !rowTypes[asString(row["type_kwd"])] {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return &types.SearchResult{Chunks: rows, Total: int64(len(rows))}, nil
+}
+
+func (s *structureStore) InsertChunks(_ context.Context, rows []map[string]any, _, _, _ string) ([]string, error) {
+	for _, row := range rows {
+		s.searchChunks = slices.DeleteFunc(s.searchChunks, func(old map[string]any) bool { return old["id"] == row["id"] })
+		s.searchChunks = append(s.searchChunks, row)
+	}
+	return nil, nil
+}
+
+func (s *structureStore) DeleteChunks(_ context.Context, filter map[string]any, _, _ string) (int64, error) {
+	s.deleteConds = append(s.deleteConds, filter)
+	ids := docIDSet(filter["id"])
+	before := len(s.searchChunks)
+	s.searchChunks = slices.DeleteFunc(s.searchChunks, func(row map[string]any) bool {
+		id := asString(row["id"])
+		return ids[id] && (!s.failDelete || id != "kept")
+	})
+	count := int64(before - len(s.searchChunks))
+	if s.failDelete {
+		s.failDelete = false
+		return count, fmt.Errorf("partial delete")
+	}
+	return count, nil
+}
+
+func (s *structureStore) ids() []string {
+	var ids []string
+	for _, row := range s.searchChunks {
+		ids = append(ids, asString(row["id"]))
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func TestMergeStructureRecordsOnlyConfirmedRemovals(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	eng := &structureStore{failDelete: true, fakeEngine: &fakeEngine{engineType: "opensearch", searchChunks: []map[string]any{
+		{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+		{"id": "kept", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+	}}}
+	w := engineWriter{eng: eng, artifactRemovalRecorder: stub.recordRemovals}
+	if err := w.MergeStructure(WithArtifactVersion(t.Context(), 5), "tenant", "kb", nil, map[string][]string{"old": nil}); err == nil {
+		t.Fatal("partial delete must retry")
+	}
+	if got := stub.removals[5]; len(got) != 1 || got[0] != "gone" {
+		t.Fatalf("tombstones %v, want [gone]", got)
+	}
+	if got := eng.ids(); !slices.Equal(got, []string{"kept"}) {
+		t.Fatalf("remaining rows %v, want [kept]", got)
+	}
+}
+
+func TestMergeStructureRetriesMarkerCleanup(t *testing.T) {
+	eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "orphan", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "graph"},
+		{"id": "live", "scope_kwd": "dataset", "type_kwd": "kg_build_meta", "compile_kwd": "mind_map"},
+		{"id": "other", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "mind_map", "source_doc_ids": []string{"keep"}},
+	}}}
+	w := engineWriter{eng: eng}
+	if err := w.MergeStructure(t.Context(), "tenant", "kb", nil, map[string][]string{"removed": nil}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, cond := range eng.deleteConds {
+		ids = append(ids, firstStringSlice(cond["id"])...)
+	}
+	if !slices.Equal(ids, []string{"orphan"}) || !slices.Equal(eng.ids(), []string{"live", "other"}) {
+		t.Fatalf("marker deletes %v, remaining rows %v", ids, eng.ids())
+	}
+}
+
+func TestMergeStructureRetriesUnconfirmedRemoval(t *testing.T) {
+	stub := installArtifactHistory(t, 9)
+	rebuilt := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
+	eng := &structureStore{failDelete: true, failRead: true, fakeEngine: &fakeEngine{engineType: "opensearch", searchChunks: []map[string]any{
+		{"id": "gone", "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "graph", "from_entity_kwd": "a", "to_entity_kwd": "missing", "source_doc_ids": []string{"other"}},
+		{"id": rebuilt, "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+	}}}
+	run := func(products []kccommon.Product, changed map[string][]string) error {
+		ctx, flush := withArtifactVersionBatch(t.Context(), "kb", nil)
+		err := (engineWriter{eng: eng}).MergeStructure(ctx, "tenant", "kb", products, changed)
+		return errors.Join(err, flush())
+	}
+	if err := run(nil, map[string][]string{"old": nil}); err == nil || len(stub.removals[9]) != 0 {
+		t.Fatalf("unconfirmed deletion: err=%v history=%v", err, stub.removals)
+	}
+	eng.failRead = false
+	// The previous attempt resolved version 9 even though its read-back
+	// failed. A later claim may only confirm which IDs are still missing.
+	oldHead := artifactHeadVersion
+	artifactHeadVersion = func(context.Context, string) (int64, error) { return 12, nil }
+	t.Cleanup(func() { artifactHeadVersion = oldHead })
+	product := kccommon.Product{DocID: "other", Kind: "graph", Variant: kccommon.VariantStructure, Content: "again", Meta: map[string]any{"kind": "entity", "name": "a"}}
+	if err := run([]kccommon.Product{product}, map[string][]string{"old": nil, "other": {"structure"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(stub.removals[9], []string{"gone"}) || len(stub.removals) != 1 {
+		t.Fatalf("tombstones %v, want only the missing edge at version 9", stub.removals)
+	}
+	if ids := eng.ids(); len(ids) != 2 || !slices.Contains(ids, rebuilt) {
+		t.Fatalf("expected regenerated entity and marker, got %v", ids)
+	}
+	if err := run(nil, map[string][]string{"old": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stub.removals[9]; len(got) != 1 {
+		t.Fatalf("duplicate tombstones %v", got)
+	}
+}
+
+func TestProcessBatchRetractsUnsharedGraphRowsBeforeContributorFailure(t *testing.T) {
+	recorder := installRecordingNav(t)
+	stub := installArtifactHistory(t, 9)
+	failure := errors.New("contributor read failed")
+	eng := &structureStore{contributorErr: failure, fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "entity", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"disabled"}},
+		{"id": "edge", "scope_kwd": "dataset", "type_kwd": "relation", "compile_kwd": "graph", "from_entity_kwd": "a", "to_entity_kwd": "b", "source_doc_ids": []string{"deleted", "disabled"}},
+		{"id": "shared", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "b", "source_doc_ids": []string{"deleted", "live"}},
+	}}}
+	consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(engineWriter{eng: eng}),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	events := []BacklogEntry{
+		{DocID: "deleted", EventType: string(EventTypeDeleted)},
+		{DocID: "disabled", EventType: string(EventTypeDisabled)},
+	}
+	if err := consumer.processBatch(t.Context(), "tenant", "kb", "", events, nil); !errors.Is(err, failure) {
+		t.Fatalf("want contributor error for retry, got %v", err)
+	}
+	if !slices.Equal(recorder.removed, []string{"deleted", "disabled"}) {
+		t.Fatalf("removed navigation docs %v, want [deleted disabled]", recorder.removed)
+	}
+	if got := eng.ids(); !slices.Equal(got, []string{"shared"}) {
+		t.Fatalf("remaining graph rows %v, want only shared", got)
+	}
+	if ids := firstStringSlice(eng.searchChunks[0]["source_doc_ids"]); !slices.Equal(ids, []string{"deleted", "live"}) {
+		t.Fatalf("shared row lost retry provenance: %v", ids)
+	}
+	if got := stub.removals[9]; !slices.Equal(got, []string{"edge", "entity"}) {
+		t.Fatalf("unexpected tombstones: %v", got)
+	}
+}
+
+// Retiring a sole source can be followed by another document supplying the
+// same identity. The version must keep that row and retire the other IDs once.
+func TestStructureRetractionAndReplacementShareOneBatch(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replace_only_row_%t", keep), func(t *testing.T) {
+			stub := installArtifactHistory(t, 9)
+			id := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
+			rows := []map[string]any{{"id": id, "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"old"}}}
+			var wantRemoved []string
+			if !keep {
+				rows = append(rows, map[string]any{"id": "other", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "b", "source_doc_ids": []string{"old"}})
+				wantRemoved = []string{"other"}
+			}
+			eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: rows}}
+			w := engineWriter{eng: eng}
+			ctx, flush := withArtifactVersionBatch(t.Context(), "kb", nil)
+			if err := w.StripMergedSources(ctx, "tenant", "kb", []string{"old"}); err != nil {
+				t.Fatal(err)
+			}
+			// Confirmed deletes staged by this batch need no second read while
+			// waiting for the batch to record their final state.
+			eng.failRead = true
+			newRow := kccommon.Product{DocID: "new", Kind: "graph", Variant: kccommon.VariantStructure, Content: "new source", Meta: map[string]any{"kind": "entity", "name": "a"}}
+			if err := w.MergeStructure(ctx, "tenant", "kb", []kccommon.Product{newRow}, map[string][]string{"old": nil, "new": {"structure"}}); err != nil {
+				t.Fatal(err)
+			}
+			flush()
+			if !slices.Equal(stub.removals[9], wantRemoved) {
+				t.Errorf("recorded removals %v, want %v", stub.removals[9], wantRemoved)
+			}
+			if got := eng.ids(); len(got) != 2 || !slices.Contains(got, id) {
+				t.Errorf("want replacement and build marker, got %v", got)
+			}
+			if len(eng.deleteConds) != 2 {
+				t.Errorf("want one graph delete and one confirmation cleanup, got %v", eng.deleteConds)
+			}
+		})
+	}
+}
+
+func TestStructureRetainsPendingRemovalOnHistoryFailure(t *testing.T) {
+	for _, stage := range []string{"direct", "batch", "batch head lookup"} {
+		t.Run(stage, func(t *testing.T) {
+			installRecordingNav(t)
+			stub := installArtifactHistory(t, 9)
+			eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+				{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+			}}}
+			writer := engineWriter{eng: eng}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(writer),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			run := func() error {
+				if stage != "direct" {
+					return consumer.processBatch(t.Context(), "tenant", "kb", "",
+						[]BacklogEntry{{DocID: "old", EventType: string(EventTypeDisabled)}}, nil)
+				}
+				return writer.MergeStructure(WithArtifactVersion(t.Context(), 9), "tenant", "kb", nil, map[string][]string{"old": nil})
+			}
+			failure := errors.New("dataset lookup failed")
+			previousHead := artifactHeadVersion
+			t.Cleanup(func() { artifactHeadVersion = previousHead })
+			if stage == "batch head lookup" {
+				artifactHeadVersion = func(context.Context, string) (int64, error) { return 0, failure }
+			} else {
+				artifactRemovalRecorder = func(context.Context, string, int64, []string) error { return failure }
+			}
+			if err := run(); !errors.Is(err, failure) {
+				t.Fatalf("want history failure for retry, got %v", err)
+			}
+			if len(eng.searchChunks) != 1 || eng.searchChunks[0]["type_kwd"] != pendingStructureRemoval {
+				t.Fatalf("pending record lost on history failure, remaining rows %v", eng.ids())
+			}
+			artifactHeadVersion = previousHead
+			artifactRemovalRecorder = stub.recordRemovals
+			for range 2 {
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(eng.searchChunks) != 0 || !slices.Equal(stub.removals[9], []string{"gone"}) {
+				t.Fatalf("expected one tombstone after retry, rows %v, history %v", eng.ids(), stub.removals)
+			}
+		})
+	}
+}
+
+func (s *structureStore) UpdateChunks(_ context.Context, filter, values map[string]any, _, _ string) error {
+	for _, row := range s.searchChunks {
+		if row["id"] == filter["id"] {
+			for key, value := range values {
+				row[key] = value
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("missing pending removal %v", filter["id"])
+}
+
+func TestStructureReplayKeepsRemovalVersion(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		for _, next := range []int64{9, 12} {
+			t.Run(fmt.Sprintf("batch_%t_version_%d", batch, next), func(t *testing.T) {
+				stub := installArtifactHistory(t, 9)
+				id := datasetLevelStructureID("tenant", "kb", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
+				eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+					{"id": id, "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+					{"id": "gone", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "b", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+				}}}
+				oldHead := artifactHeadVersion
+				t.Cleanup(func() { artifactHeadVersion = oldHead })
+				run := func(version int64, products []kccommon.Product) error {
+					ctx := WithArtifactVersion(t.Context(), version)
+					flush := func() error { return nil }
+					if batch {
+						artifactHeadVersion = func(context.Context, string) (int64, error) { return version, nil }
+						ctx, flush = withArtifactVersionBatch(t.Context(), "kb", nil)
+					}
+					err := (engineWriter{eng: eng}).MergeStructure(ctx, "tenant", "kb", products, map[string][]string{"old": nil, "new": nil})
+					return errors.Join(err, flush())
+				}
+				failure := errors.New("recorder unavailable")
+				artifactRemovalRecorder = func(context.Context, string, int64, []string) error { return failure }
+				if err := run(9, nil); !errors.Is(err, failure) {
+					t.Fatalf("want history failure, got %v", err)
+				}
+				artifactRemovalRecorder = stub.recordRemovals
+				replacement := kccommon.Product{DocID: "new", Kind: "graph", Variant: kccommon.VariantStructure, Content: "new source", Meta: map[string]any{"kind": "entity", "name": "a"}}
+				for range 2 {
+					if err := run(next, []kccommon.Product{replacement}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := []string{"gone"}
+				if next > 9 {
+					want = append(want, id)
+					slices.Sort(want)
+				}
+				if !slices.Equal(stub.removals[9], want) || len(stub.removals) != 1 {
+					t.Fatalf("history %v, want %v at version 9 only", stub.removals, want)
+				}
+				if ids := eng.ids(); len(ids) != 2 || !slices.Contains(ids, id) {
+					t.Fatalf("expected replacement and build marker, got %v", ids)
+				}
+			})
+		}
+	}
+}
+
+type replaceBeforeFlush struct {
+	*FakeScheduler
+	eng *structureStore
+}
+
+func (s *replaceBeforeFlush) UpdateProgress(ctx context.Context, kb, token string, progress float64, phase, message string) error {
+	if phase == "completed" {
+		if err := s.CancelInflight(ctx, kb, token); err != nil {
+			return err
+		}
+		s.eng.searchChunks = append(s.eng.searchChunks, map[string]any{
+			"id": "reused", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"new"},
+		})
+	}
+	return s.FakeScheduler.UpdateProgress(ctx, kb, token, progress, phase, message)
+}
+
+func TestSupersededClaimCannotFlushGraphTombstones(t *testing.T) {
+	installRecordingNav(t)
+	stub := installArtifactHistory(t, 9)
+	eng := &structureStore{fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+		{"id": "reused", "scope_kwd": "dataset", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "source_doc_ids": []string{"old"}},
+	}}}
+	scheduler := &replaceBeforeFlush{FakeScheduler: NewFakeScheduler(), eng: eng}
+	ctx := t.Context()
+	if err := scheduler.Publish(ctx, "tenant", "kb", "old", string(EventTypeDisabled), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := scheduler.Claim(ctx, "kb")
+	if err != nil || !ok {
+		t.Fatalf("failed to claim: %v", err)
+	}
+	consumer := NewConsumer(scheduler, WithReader(&fakeReader{}), WithWriter(engineWriter{eng: eng}),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	err = consumer.processBatch(ctx, "tenant", "kb", claim.Token, claim.Entries, nil)
+	if !errors.Is(err, errClaimSuperseded) || len(stub.removals) != 0 {
+		t.Fatalf("stale flush: err=%v tombstones=%v", err, stub.removals)
+	}
+	if err := (engineWriter{eng: eng}).MergeStructure(WithArtifactVersion(ctx, 12), "tenant", "kb", nil, map[string][]string{"old": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.removals) != 0 || !slices.Equal(eng.ids(), []string{"reused"}) {
+		t.Fatalf("replacement affected by stale claim: tombstones=%v rows=%v", stub.removals, eng.ids())
 	}
 }

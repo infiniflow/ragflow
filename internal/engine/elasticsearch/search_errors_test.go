@@ -81,6 +81,31 @@ func TestSearchPropagatesIndexErrors(t *testing.T) {
 	}
 }
 
+func TestSearchRejectsPartialPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, failure, want string
+		limit               int
+	}{
+		{"ordinary", `"_shards":{"failed":1}`, "failed shards", 1},
+		{"search_after", `"timed_out":true`, "timed out", common.MAX_RESULT_WINDOW + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("allow_partial_search_results") != "false" {
+					t.Error("search must reject partial results")
+				}
+				return searchErrorResponse(http.StatusOK, `{`+tc.failure+`,"hits":{"hits":[{"_id":"partial"}]}}`), nil
+			})
+			result, err := engine.Search(t.Context(), &types.SearchRequest{
+				IndexNames: []string{"ragflow_tenant"}, Limit: tc.limit, OrderBy: (&types.OrderByExpr{}).Asc("id"),
+			})
+			if result != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("result=%+v err=%v, want %q and no rows", result, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestSearchPreservesTransportError lets callers distinguish transport failures through errors.Is.
 func TestSearchPreservesTransportError(t *testing.T) {
 	controlled := errors.New("controlled transport failure")

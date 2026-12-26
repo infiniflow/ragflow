@@ -18,16 +18,16 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/service/nav"
 )
 
-// fakeWriter is a Writer double that records the last WriteMergedStructure
-// buckets so a test can assert the grouping behavior without an engine.
 type fakeWriter struct {
-	buckets               []StructureBucket
 	writeMergedCalls      int
 	projectWikiGraphCalls int
 }
@@ -36,14 +36,11 @@ func (f *fakeWriter) WriteMerged(context.Context, string, string, []kccommon.Pro
 	f.writeMergedCalls++
 	return nil
 }
-func (f *fakeWriter) WriteMergedStructure(_ context.Context, _, _ string, buckets []StructureBucket) error {
-	f.buckets = buckets
+func (f *fakeWriter) SupportsDatasetStructure() bool { return true }
+func (f *fakeWriter) MergeStructure(context.Context, string, string, []kccommon.Product, map[string][]string) error {
 	return nil
 }
 func (f *fakeWriter) DeleteMergedForVariant(context.Context, string, string, []kccommon.Variant) error {
-	return nil
-}
-func (f *fakeWriter) DeleteStructureForDocs(context.Context, string, string, []string) error {
 	return nil
 }
 func (f *fakeWriter) DeleteMerged(context.Context, string, string) error { return nil }
@@ -66,7 +63,6 @@ func (f *fakeWriter) removeMergedWikiLinksToPages(context.Context, string, strin
 // bucketed by name, descriptions folded, source ids unioned, and only
 // scope_kwd="dataset" structure rows written.
 func TestMergeStructureDataset_GroupsByName(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1",
 			Content: "Engine desc A",
@@ -74,7 +70,7 @@ func TestMergeStructureDataset_GroupsByName(t *testing.T) {
 		{Variant: kccommon.VariantStructure, DocID: "d2",
 			Content: "Engine desc B",
 			Meta:    map[string]any{"name": "Engine", "entity_type": "component", "source_chunk_ids": []string{"c2"}}},
-		// same name with a different type still belongs to the same graph node
+		// An unclassified mention joins the only known class for this name.
 		{Variant: kccommon.VariantStructure, DocID: "d3",
 			Content: "Engine desc C",
 			Meta:    map[string]any{"name": "Engine", "entity_type": "other", "source_chunk_ids": []string{"c3"}}},
@@ -82,31 +78,47 @@ func TestMergeStructureDataset_GroupsByName(t *testing.T) {
 		{Variant: kccommon.VariantWiki, DocID: "d4", Content: "wiki page",
 			Meta: map[string]any{"name": "Ignored", "kind": "page"}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket (Engine), got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket (Engine), got %d", len(fw.buckets))
-	}
-	var engineBucket *StructureBucket
-	for i := range fw.buckets {
-		switch fw.buckets[i].Name {
+	var engineBucket *structureBucket
+	for i := range buckets {
+		switch buckets[i].Name {
 		case "Engine":
-			engineBucket = &fw.buckets[i]
+			engineBucket = &buckets[i]
 		}
 	}
 	if engineBucket == nil {
-		t.Fatalf("missing expected buckets: %+v", fw.buckets)
+		t.Fatalf("missing expected buckets: %+v", buckets)
 	}
 	if engineBucket.Type != "component" {
 		t.Errorf("Engine type = %q, want component", engineBucket.Type)
 	}
-	if !strings.Contains(engineBucket.Description, "Engine desc A") || !strings.Contains(engineBucket.Description, "Engine desc B") || !strings.Contains(engineBucket.Description, "Engine desc C") {
+	if engineBucket.Description != "Engine desc A\nEngine desc B\nEngine desc C" {
 		t.Errorf("Engine descriptions not folded: %q", engineBucket.Description)
 	}
 	if len(engineBucket.SourceDocIDs) != 3 {
 		t.Errorf("Engine source doc union = %v, want [d1 d2 d3]", engineBucket.SourceDocIDs)
+	}
+}
+
+func TestStructureBucketsSkipNonGraphProducts(t *testing.T) {
+	products := []kccommon.Product{
+		{Variant: kccommon.VariantStructure, Kind: "ontology", DocID: "d1", Content: "first",
+			Meta: map[string]any{"kind": "entity", "name": "A", "mention_count": 1}},
+		{Variant: kccommon.VariantStructure, Kind: "ontology", DocID: "d1", Content: "second",
+			Meta: map[string]any{"kind": "entity", "name": "B", "mention_count": 1}},
+		{Variant: kccommon.VariantStructure, Kind: "ontology", DocID: "d1", Content: "rejected assertion",
+			Meta: map[string]any{"kind": "held", "held_kind": "relation", "from": "A", "to": "B", "relation_type": "knows"}},
+	}
+	for _, kind := range []string{"hyperedge", "hypernode", "summary", "graph"} {
+		products = append(products, kccommon.Product{Variant: kccommon.VariantStructure, Kind: "ontology", DocID: "d1", Content: kind,
+			Meta: map[string]any{"kind": kind, "name": "A", "mention_count": 1}})
+	}
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 2 || buckets[0].Name != "A" || buckets[0].MentionCount != 1 || buckets[0].Description != "first" || buckets[1].Name != "B" {
+		t.Fatalf("non-graph products leaked into graph: %+v", buckets)
 	}
 }
 
@@ -116,7 +128,6 @@ func TestMergeStructureDataset_GroupsByName(t *testing.T) {
 // would make a class filter answer with one class's instances while dropping the
 // other's (ontology2.md §3.2, 同名不同义).
 func TestMergeStructureDataset_SplitsSameNameDifferentClasses(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	entity := func(docID, typ, chunk string) kccommon.Product {
 		return kccommon.Product{
 			Variant: kccommon.VariantStructure, DocID: docID, Content: "Apple desc " + typ,
@@ -124,21 +135,18 @@ func TestMergeStructureDataset_SplitsSameNameDifferentClasses(t *testing.T) {
 		}
 	}
 	products := []kccommon.Product{entity("d1", "fruit", "c1"), entity("d2", "company", "c2")}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 2 {
+		t.Fatalf("want one bucket per class, got %d: %+v", len(buckets), buckets)
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 2 {
-		t.Fatalf("want one bucket per class, got %d: %+v", len(fw.buckets), fw.buckets)
-	}
-	byType := map[string]StructureBucket{}
-	for _, b := range fw.buckets {
+	byType := map[string]structureBucket{}
+	for _, b := range buckets {
 		byType[b.Type] = b
 	}
 	for _, want := range []struct{ typ, doc string }{{"fruit", "d1"}, {"company", "d2"}} {
 		b, ok := byType[want.typ]
 		if !ok {
-			t.Fatalf("missing class %q in %+v", want.typ, fw.buckets)
+			t.Fatalf("missing class %q in %+v", want.typ, buckets)
 		}
 		if len(b.SourceDocIDs) != 1 || b.SourceDocIDs[0] != want.doc {
 			t.Errorf("class %q sources = %v, want [%s]", want.typ, b.SourceDocIDs, want.doc)
@@ -152,35 +160,27 @@ func TestMergeStructureDataset_SplitsSameNameDifferentClasses(t *testing.T) {
 // has two, the unclassified row stays its own row instead of being guessed into
 // one class.
 func TestMergeStructureDataset_ResolvesTheUnclassifiedFallback(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	entity := func(docID, typ string) kccommon.Product {
 		return kccommon.Product{
 			Variant: kccommon.VariantStructure, DocID: docID, Content: "Engine desc " + typ,
 			Meta: map[string]any{"name": "Engine", "entity_type": typ},
 		}
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", []kccommon.Product{entity("d1", "component"), entity("d2", "other")}); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets([]kccommon.Product{entity("d1", "component"), entity("d2", "other")}, nil)
+	if len(buckets) != 1 || buckets[0].Type != "component" {
+		t.Fatalf("unclassified instance should join the name's only class: %+v", buckets)
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 || fw.buckets[0].Type != "component" {
-		t.Fatalf("unclassified instance should join the name's only class: %+v", fw.buckets)
-	}
-	if len(fw.buckets[0].SourceDocIDs) != 2 {
-		t.Errorf("sources = %v, want both documents", fw.buckets[0].SourceDocIDs)
+	if len(buckets[0].SourceDocIDs) != 2 {
+		t.Errorf("sources = %v, want both documents", buckets[0].SourceDocIDs)
 	}
 
-	c = &Consumer{writer: &fakeWriter{}}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", []kccommon.Product{
+	buckets = structureBuckets([]kccommon.Product{
 		entity("d1", "component"), entity("d2", "pump"), entity("d3", "other"),
-	}); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	}, nil)
+	if len(buckets) != 3 {
+		t.Fatalf("ambiguous names must keep the unclassified row: got %d buckets: %+v", len(buckets), buckets)
 	}
-	fw = c.writer.(*fakeWriter)
-	if len(fw.buckets) != 3 {
-		t.Fatalf("ambiguous names must keep the unclassified row: got %d buckets: %+v", len(fw.buckets), fw.buckets)
-	}
-	for _, b := range fw.buckets {
+	for _, b := range buckets {
 		if len(b.SourceDocIDs) != 1 {
 			t.Errorf("class %q absorbed another class's sources: %v", b.Type, b.SourceDocIDs)
 		}
@@ -192,7 +192,6 @@ func TestMergeStructureDataset_ResolvesTheUnclassifiedFallback(t *testing.T) {
 // bucket can fold rows extracted by different model versions. It reports the
 // newest, which is the version its latest rows come from.
 func TestMergeStructureDataset_KeepsTheNewestModelVersion(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	entity := func(docID string, version int) kccommon.Product {
 		return kccommon.Product{
 			Variant: kccommon.VariantStructure, DocID: docID, Content: "Engine desc",
@@ -203,28 +202,21 @@ func TestMergeStructureDataset_KeepsTheNewestModelVersion(t *testing.T) {
 		}
 	}
 	products := []kccommon.Product{entity("d1", 2), entity("d2", 5), entity("d3", 3)}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket, got %d", len(fw.buckets))
-	}
-	if fw.buckets[0].TemplateVersion != 5 {
-		t.Errorf("TemplateVersion = %d, want the newest 5", fw.buckets[0].TemplateVersion)
+	if buckets[0].TemplateVersion != 5 {
+		t.Errorf("TemplateVersion = %d, want the newest 5", buckets[0].TemplateVersion)
 	}
 }
 
 func TestMergeStructureDataset_IsolatesTemplates(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1", TemplateID: "tpl1", Kind: "knowledge_graph", Content: "first", Meta: map[string]any{"name": "Engine", "entity_type": "component", "compile_kwd": "hypergraph"}},
 		{Variant: kccommon.VariantStructure, DocID: "d2", TemplateID: "tpl2", Kind: "knowledge_graph", Content: "second", Meta: map[string]any{"name": "engine", "entity_type": "system", "compile_kwd": "hypergraph"}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
-	}
-	buckets := c.writer.(*fakeWriter).buckets
+	buckets := structureBuckets(products, nil)
 	if len(buckets) != 2 {
 		t.Fatalf("same-name entities from different templates must remain isolated: %+v", buckets)
 	}
@@ -237,11 +229,29 @@ func TestMergeStructureDataset_IsolatesTemplates(t *testing.T) {
 	}
 }
 
+func TestStructureBucketsFilterOrphanRelations(t *testing.T) {
+	products := []kccommon.Product{
+		{Variant: kccommon.VariantStructure, TemplateID: "graph", Meta: map[string]any{"kind": "entity", "name": "A", "entity_type": "person"}},
+		{Variant: kccommon.VariantStructure, TemplateID: "graph", Meta: map[string]any{"kind": "entity", "name": "B"}},
+		{Variant: kccommon.VariantStructure, TemplateID: "graph", DocID: "valid", Meta: map[string]any{"kind": "relation", "from": " A ", "to": "B"}},
+		{Variant: kccommon.VariantStructure, TemplateID: "graph", DocID: "orphan", Meta: map[string]any{"kind": "relation", "from": "A", "to": "Missing"}},
+		{Variant: kccommon.VariantStructure, TemplateID: "other", DocID: "cross-template", Meta: map[string]any{"kind": "relation", "from": "A", "to": "B"}},
+		{Variant: kccommon.VariantStructure, TemplateID: "graph", DocID: "wrong-class", Meta: map[string]any{"kind": "relation", "from": "A", "from_type": "company", "to": "B"}},
+	}
+	got := structureBuckets(products, nil)
+	found := slices.ContainsFunc(got, func(edge structureBucket) bool {
+		return edge.FromEntity == "A" && edge.FromType == "person" && edge.ToEntity == "B" &&
+			edge.TemplateID == "graph" && slices.Equal(edge.SourceDocIDs, []string{"valid"})
+	})
+	if len(got) != 3 || !found {
+		t.Fatalf("want two entities and only the matching edge, got %+v", got)
+	}
+}
+
 // TestMergeStructureDataset_RelationsNotDropped covers review issue 3: structure
 // relation products (kind=relation with from/to, no name) must be folded into a
 // dataset-level relation bucket instead of being silently dropped.
 func TestMergeStructureDataset_RelationsNotDropped(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity A",
 			Meta: map[string]any{"kind": "entity", "name": "A"}},
@@ -252,22 +262,19 @@ func TestMergeStructureDataset_RelationsNotDropped(t *testing.T) {
 		{Variant: kccommon.VariantStructure, DocID: "d2", Content: "rel desc 2",
 			Meta: map[string]any{"kind": "relation", "from": "A", "to": "B", "source_chunk_ids": []string{"c2"}}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 3 {
+		t.Fatalf("want 2 entity buckets and 1 relation bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 3 {
-		t.Fatalf("want 2 entity buckets and 1 relation bucket, got %d", len(fw.buckets))
-	}
-	var b *StructureBucket
-	for i := range fw.buckets {
-		if fw.buckets[i].Type == "relation" {
-			b = &fw.buckets[i]
+	var b *structureBucket
+	for i := range buckets {
+		if buckets[i].Type == "relation" {
+			b = &buckets[i]
 			break
 		}
 	}
 	if b == nil {
-		t.Fatalf("missing relation bucket: %+v", fw.buckets)
+		t.Fatalf("missing relation bucket: %+v", buckets)
 	}
 	if b.Type != "relation" || b.FromEntity != "A" || b.ToEntity != "B" {
 		t.Errorf("relation bucket = %+v, want Type=relation From=A To=B", b)
@@ -278,7 +285,6 @@ func TestMergeStructureDataset_RelationsNotDropped(t *testing.T) {
 }
 
 func TestMergeStructureDataset_NormalizesRelationIdentity(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity A",
 			Meta: map[string]any{"kind": "entity", "name": "A"}},
@@ -289,14 +295,11 @@ func TestMergeStructureDataset_NormalizesRelationIdentity(t *testing.T) {
 		{Variant: kccommon.VariantStructure, DocID: "d2", Content: "second",
 			Meta: map[string]any{"kind": "relation", "from": "a", "to": "b", "relation_type": "related", "source_chunk_ids": []string{"c2"}}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
-	}
-	buckets := c.writer.(*fakeWriter).buckets
+	buckets := structureBuckets(products, nil)
 	if len(buckets) != 3 {
 		t.Fatalf("normalized relation identity should produce two entity buckets and one relation bucket, got %d: %v", len(buckets), buckets)
 	}
-	var relationBucket *StructureBucket
+	var relationBucket *structureBucket
 	for i := range buckets {
 		if buckets[i].Type == "relation" {
 			relationBucket = &buckets[i]
@@ -316,20 +319,16 @@ func TestMergeStructureDataset_NormalizesRelationIdentity(t *testing.T) {
 // row's folded description must be the plain-text "description" field, NOT the raw
 // JSON object (which would leak the whole entity payload into the rendered graph).
 func TestMergeStructureDataset_DescriptionIsPlainText(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1",
 			Content: `{"category":"Person","description":"汉桓帝，禁锢善类","name":"桓帝","type":"entity"}`,
 			Meta:    map[string]any{"name": "桓帝", "entity_type": "Person", "compile_kwd": "list", "source_chunk_ids": []string{"c1"}}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket, got %d", len(fw.buckets))
-	}
-	got := fw.buckets[0].Description
+	got := buckets[0].Description
 	if got != "汉桓帝，禁锢善类" {
 		t.Errorf("description = %q, want plain-text \"汉桓帝，禁锢善类\" (not the raw JSON payload)", got)
 	}
@@ -338,8 +337,33 @@ func TestMergeStructureDataset_DescriptionIsPlainText(t *testing.T) {
 	}
 }
 
+func TestStructureBucketDescriptionOrder(t *testing.T) {
+	entity := map[string]any{"name": "Engine"}
+	products := []kccommon.Product{
+		{DocID: "d2", ID: "a", Variant: kccommon.VariantStructure, Content: "last", Meta: entity},
+		{DocID: "d1", ID: "b", Variant: kccommon.VariantStructure, Content: `{"description":"middle"}`, Meta: entity},
+		{DocID: "d1", ID: "a", Variant: kccommon.VariantStructure, Content: `{"description":"first"}`, Meta: entity},
+	}
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 || buckets[0].Description != "first\nmiddle\nlast" {
+		t.Fatalf("expected descriptions in document and product order, got %+v", buckets)
+	}
+}
+
+func BenchmarkStructureBucketDescription(b *testing.B) {
+	product := kccommon.Product{DocID: "doc", Variant: kccommon.VariantStructure,
+		Content: strings.Repeat("x", 1024), Meta: map[string]any{"name": "Engine"}}
+	products := make([]kccommon.Product, 512)
+	for i := range products {
+		products[i] = product
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		structureBuckets(products, nil)
+	}
+}
+
 func TestMergeStructureDataset_DescriptionFallbacks(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantMindmap, DocID: "d1",
 			Content: `{"name":"Root","type":"mindmap"}`,
@@ -351,14 +375,11 @@ func TestMergeStructureDataset_DescriptionFallbacks(t *testing.T) {
 			Content: `{"from":"Root","to":"Child","type":"related"}`,
 			Meta:    map[string]any{"kind": "relation", "from": "Root", "to": "Child", "relation_type": "related"}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 3 {
+		t.Fatalf("want two entity and one relation bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 3 {
-		t.Fatalf("want two entity and one relation bucket, got %d", len(fw.buckets))
-	}
-	for _, b := range fw.buckets {
+	for _, b := range buckets {
 		switch b.Type {
 		case "mindmap":
 			want := b.Name
@@ -381,7 +402,6 @@ func TestMergeStructureDataset_DescriptionFallbacks(t *testing.T) {
 // repeated the same name as many times as the bucket had rows ("korean war\n
 // korean war\nkorean war…"), which is what the instance view then rendered.
 func TestMergeStructureDataset_DescriptionFallbackAppliedOnce(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	entity := func(docID string, attrs map[string]any) kccommon.Product {
 		return kccommon.Product{
 			Variant: kccommon.VariantStructure, DocID: docID,
@@ -391,14 +411,11 @@ func TestMergeStructureDataset_DescriptionFallbackAppliedOnce(t *testing.T) {
 		}
 	}
 	products := []kccommon.Product{entity("d1", nil), entity("d2", nil), entity("d3", nil)}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket, got %d", len(fw.buckets))
-	}
-	if got := fw.buckets[0].Description; got != "Korean War" {
+	if got := buckets[0].Description; got != "Korean War" {
 		t.Errorf("fallback description = %q, want exactly the name once", got)
 	}
 }
@@ -408,7 +425,6 @@ func TestMergeStructureDataset_DescriptionFallbackAppliedOnce(t *testing.T) {
 // actually stated, so the folded description stays the plain text of the rows
 // that had one.
 func TestMergeStructureDataset_DescriptionKeepsRealTextOnly(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	withDesc := kccommon.Product{
 		Variant: kccommon.VariantStructure, DocID: "d1",
 		Content: `{"description":"Eisenhower ended the fighting in 1953.","name":"Korean War","type":"event"}`,
@@ -419,15 +435,11 @@ func TestMergeStructureDataset_DescriptionKeepsRealTextOnly(t *testing.T) {
 		Content: `{"name":"Korean War","type":"event"}`,
 		Meta:    map[string]any{"kind": "entity", "name": "Korean War", "entity_type": "event"},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1",
-		[]kccommon.Product{withoutDesc, withDesc, withoutDesc}); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets([]kccommon.Product{withoutDesc, withDesc, withoutDesc}, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket, got %d", len(fw.buckets))
-	}
-	if got, want := fw.buckets[0].Description, "Eisenhower ended the fighting in 1953."; got != want {
+	if got, want := buckets[0].Description, "Eisenhower ended the fighting in 1953."; got != want {
 		t.Errorf("description = %q, want %q", got, want)
 	}
 }
@@ -437,7 +449,6 @@ func TestMergeStructureDataset_DescriptionKeepsRealTextOnly(t *testing.T) {
 // all, so the instance views (which read dataset scope by default) showed every
 // class with no attribute values.
 func TestMergeStructureDataset_FoldsAttributes(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	entity := func(docID string, attrs map[string]any) kccommon.Product {
 		return kccommon.Product{
 			Variant: kccommon.VariantStructure, DocID: docID,
@@ -452,14 +463,11 @@ func TestMergeStructureDataset_FoldsAttributes(t *testing.T) {
 		// stated, so a second document cannot overwrite it.
 		entity("d2", map[string]any{"occupation": []any{"writer", "publisher"}, "birth_date": "1900-01-01"}),
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 1 {
+		t.Fatalf("want 1 bucket, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 1 {
-		t.Fatalf("want 1 bucket, got %d", len(fw.buckets))
-	}
-	attrs := fw.buckets[0].Attr
+	attrs := buckets[0].Attr
 	occupations, _ := bucketAttrList(attrs["occupation"])
 	if len(occupations) != 2 || occupations[0] != "writer" || occupations[1] != "publisher" {
 		t.Errorf("occupation = %v, want [writer publisher]", attrs["occupation"])
@@ -472,7 +480,6 @@ func TestMergeStructureDataset_FoldsAttributes(t *testing.T) {
 // TestMergeStructureDataset_CompileKwdIsAutotypeNotTemplateKind covers the
 // Dataset rows retain the producing compilation kind, independent of extraction shape.
 func TestMergeStructureDataset_CompileKwdIsCanonicalKind(t *testing.T) {
-	c := &Consumer{writer: &fakeWriter{}}
 	products := []kccommon.Product{
 		{Variant: kccommon.VariantStructure, DocID: "d1", Kind: "knowledge_graph", TemplateID: "tpl-graph",
 			Content: "Engine desc",
@@ -481,15 +488,12 @@ func TestMergeStructureDataset_CompileKwdIsCanonicalKind(t *testing.T) {
 			Content: "Fuel desc",
 			Meta:    map[string]any{"name": "Fuel", "entity_type": "substance", "compile_kwd": "mindmap", "source_chunk_ids": []string{"c2"}}},
 	}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
+	buckets := structureBuckets(products, nil)
+	if len(buckets) != 2 {
+		t.Fatalf("want 2 buckets, got %d", len(buckets))
 	}
-	fw := c.writer.(*fakeWriter)
-	if len(fw.buckets) != 2 {
-		t.Fatalf("want 2 buckets, got %d", len(fw.buckets))
-	}
-	for i := range fw.buckets {
-		b := fw.buckets[i]
+	for i := range buckets {
+		b := buckets[i]
 		switch b.Name {
 		case "Engine":
 			if b.CompileKwd != "graph" {
@@ -518,11 +522,11 @@ func TestMergeStructureDataset_CompileKwdIsCanonicalKind(t *testing.T) {
 // TestDatasetLevelStructureID_StableAndCaseInsensitive covers G1: the id is
 // deterministic and case-insensitive on name so merges hit the same row.
 func TestDatasetLevelStructureID_StableAndCaseInsensitive(t *testing.T) {
-	entity := func(name, typ, ckwd string) StructureBucket {
-		return StructureBucket{Name: name, Type: typ, CompileKwd: ckwd}
+	entity := func(name, typ, ckwd string) structureBucket {
+		return structureBucket{Name: name, Type: typ, CompileKwd: ckwd}
 	}
-	relation := func(name, relType, fromType, toType string) StructureBucket {
-		return StructureBucket{Name: name, Type: "relation", RelationType: relType, CompileKwd: "graph", FromType: fromType, ToType: toType}
+	relation := func(name, relType, fromType, toType string) structureBucket {
+		return structureBucket{Name: name, Type: "relation", RelationType: relType, CompileKwd: "graph", FromType: fromType, ToType: toType}
 	}
 	a := datasetLevelStructureID("t1", "kb1", "tpl1", entity("Engine", "component", "timeline"))
 	b := datasetLevelStructureID("t1", "kb1", "tpl1", entity("engine", "component", "timeline"))
@@ -730,11 +734,7 @@ func TestProductFromChunkMap_PreservesStructurePayloadFieldsThroughMerge(t *test
 		products = append(products, product)
 	}
 
-	c := &Consumer{writer: &fakeWriter{}}
-	if err := c.mergeStructureDataset(context.Background(), "t1", "kb1", products); err != nil {
-		t.Fatalf("mergeStructureDataset: %v", err)
-	}
-	buckets := c.writer.(*fakeWriter).buckets
+	buckets := structureBuckets(products, nil)
 	if len(buckets) != 4 {
 		t.Fatalf("want 2 entities and 2 typed relations, got %d: %+v", len(buckets), buckets)
 	}
@@ -755,5 +755,153 @@ func TestProductFromChunkMap_PreservesStructurePayloadFieldsThroughMerge(t *test
 	}
 	if !relations["supplies"] || !relations["owns"] {
 		t.Errorf("relation types = %v, want supplies and owns", relations)
+	}
+}
+
+func TestReparseRetiresPreviousGraphWhenNewOutputIsWikiOnly(t *testing.T) {
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{{
+		"id": "old-entity", "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "scope_kwd": "dataset", "source_doc_ids": []string{"doc"},
+	}}}
+	consumer := NewConsumer(NewFakeScheduler(),
+		WithReader(&fakeReader{}),
+		WithWriter(engineWriter{eng: eng}),
+		WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	wiki := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"wiki"}}
+	if err := consumer.processBatch(t.Context(), "t1", "kb1", "", []BacklogEntry{wiki}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.deleteConds) != 0 {
+		t.Fatalf("wiki-only refresh touched the graph: %v", eng.deleteConds)
+	}
+	events := []BacklogEntry{{DocID: "doc", EventType: string(EventTypeDeleted)}, wiki}
+	if err := consumer.processBatch(t.Context(), "t1", "kb1", "", events, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.deleteConds) != 1 {
+		t.Fatalf("expected one retraction, got %v", eng.deleteConds)
+	}
+	if ids := firstStringSlice(eng.deleteConds[0]["id"]); len(ids) != 1 || ids[0] != "old-entity" {
+		t.Fatalf("wrong retraction: %v", eng.deleteConds)
+	}
+}
+
+func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
+	previous := nav.GetNavService()
+	nav.SetNavService(&recordingNavService{})
+	t.Cleanup(func() { nav.SetNavService(previous) })
+
+	graph := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"structure"}}
+	wiki := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"wiki"}}
+	all := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted)}
+	deleted := BacklogEntry{DocID: "doc", EventType: string(EventTypeDeleted), Variants: []string{"structure"}}
+	disabled := BacklogEntry{DocID: "doc", EventType: string(EventTypeDisabled), Variants: []string{"structure"}}
+	enabled := BacklogEntry{DocID: "doc", EventType: string(EventTypeEnabled), Variants: []string{"structure"}}
+	for _, tc := range []struct {
+		name   string
+		events []BacklogEntry
+		want   []string
+	}{
+		{"graph then wiki", []BacklogEntry{graph, wiki}, []string{"graph"}},
+		{"graph after deletion", []BacklogEntry{deleted, graph, wiki}, []string{"graph"}},
+		{"graph before deletion", []BacklogEntry{graph, deleted, wiki}, nil},
+		{"all variants first", []BacklogEntry{deleted, all, wiki}, []string{"graph", "mind_map"}},
+		{"all variants last", []BacklogEntry{graph, all}, []string{"graph", "mind_map"}},
+		{"deleted", []BacklogEntry{graph, deleted}, nil},
+		{"disabled", []BacklogEntry{graph, disabled}, nil},
+		{"enabled then wiki", []BacklogEntry{disabled, enabled, wiki}, []string{"graph"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &fakeEngine{engineType: "infinity"}
+			reader := &fakeReader{products: []kccommon.Product{
+				{DocID: "doc", Variant: kccommon.VariantStructure, Kind: "graph", Content: "new graph", Meta: map[string]any{"kind": "entity", "name": "A"}},
+				{DocID: "doc", Variant: kccommon.VariantMindmap, Kind: "mind_map", Content: "map", Meta: map[string]any{"kind": "entity", "name": "B"}},
+			}}
+			consumer := NewConsumer(NewFakeScheduler(), WithReader(reader), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			if err := consumer.processBatch(t.Context(), "t1", "kb1", "", tc.events, nil); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, row := range eng.insertedChunks {
+				if row["type_kwd"] == "entity" {
+					got = append(got, asString(row["compile_kwd"]))
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("merged entity kinds = %v, want %v", got, tc.want)
+			}
+			deletedDoc := slices.ContainsFunc(eng.deleteConds, func(filter map[string]any) bool {
+				return slices.Contains(firstStringSlice(filter["doc_id"]), "doc")
+			})
+			if deletedDoc != (tc.events[len(tc.events)-1].EventType == string(EventTypeDeleted)) {
+				t.Fatalf("unexpected document deletion filters: %v", eng.deleteConds)
+			}
+		})
+	}
+}
+
+// An enable arriving while the disabled document's graph is being rebuilt
+// must still win when the contributor read fails and the batch is retried.
+func TestGraphRetryPreservesNewerEnable(t *testing.T) {
+	installRecordingNav(t)
+	for name, scheduler := range map[string]interface {
+		Publisher
+		Claimer
+	}{
+		"sql":    newSQLTestScheduler(t),
+		"memory": NewFakeScheduler(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng := &structureStore{contributorErr: errors.New("contributor read failed"), fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
+				{"id": "old", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"d1", "d2"}},
+				{"id": "one", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d1", "available_int": 1, "mention_count_int": 2, "content_with_weight": "first"},
+				{"id": "two", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d2", "available_int": 1, "mention_count_int": 3, "content_with_weight": "second"},
+			}}}
+			consumer := NewConsumer(scheduler, WithReader(engineReader{eng: eng}), WithWriter(engineWriter{eng: eng}),
+				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			consumer.claimRetryBackoff = 0
+			publish := func(event EventType) {
+				t.Helper()
+				if err := scheduler.Publish(ctx, "tenant", "kb", "d1", string(event), []string{"structure"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			claim := func() ClaimResult {
+				t.Helper()
+				batch, ok, err := scheduler.Claim(ctx, "kb")
+				if err != nil || !ok {
+					t.Fatalf("claim ok=%v, err=%v", ok, err)
+				}
+				return batch
+			}
+			// Both events precede the new enable. The retry must preserve
+			// duplicates even when the queued enable is at position one.
+			publish(EventTypeDisabled)
+			publish(EventTypeDisabled)
+			first := claim()
+			publish(EventTypeEnabled)
+			consumer.processClaim(ctx, first)
+			eng.contributorErr = nil
+			retry := claim()
+			if len(retry.Entries) != 3 {
+				t.Fatalf("missing events on retry: %v", retry.Entries)
+			}
+			consumer.processClaim(ctx, retry)
+			if _, ok, err := scheduler.Claim(ctx, "kb"); err != nil || ok {
+				t.Fatalf("retry did not drain the batch: acquired=%v err=%v", ok, err)
+			}
+			if !slices.ContainsFunc(eng.searchChunks, func(row map[string]any) bool {
+				return row["scope_kwd"] == "dataset" && row["mention_count_int"] == 5 &&
+					structureRowPayload(row)["description"] == "first\nsecond" &&
+					slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d2"})
+			}) {
+				t.Fatalf("retry %v lost graph contributions: %v", retry.Entries, eng.searchChunks)
+			}
+		})
 	}
 }

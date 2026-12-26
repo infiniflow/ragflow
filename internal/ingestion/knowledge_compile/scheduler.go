@@ -130,7 +130,7 @@ type Claimer interface {
 	// status of the worker that took over.
 	SetError(ctx context.Context, datasetID, token, errMsg string) error
 	// FailClaim records a failed batch attempt, requeues the claimed inflight
-	// entries into backlog, and applies exponential retry backoff. When the
+	// entries before newer work, and applies exponential retry backoff. When the
 	// durable attempt count reaches maxAttempts the dataset is marked failed and
 	// automatic retries stop. It returns the attempt number and whether the
 	// failure is terminal.
@@ -211,18 +211,40 @@ func appendQueueEntries(tx *gorm.DB, table, datasetID string, entries []entity.K
 // cancellation and lease recovery do. The caller holds the dataset row lock.
 func requeueInflight(tx *gorm.DB, datasetID string) (int64, error) {
 	backlogTable := (entity.KnowledgeCompileBacklog{}).TableName()
-	inflightTable := (entity.KnowledgeCompileInflight{}).TableName()
 	var lastPosition int64
 	if err := tx.Table(backlogTable).Where("dataset_id = ?", datasetID).
 		Select("COALESCE(MAX(queue_position), 0)").Scan(&lastPosition).Error; err != nil {
 		return 0, err
 	}
+	return moveInflightToBacklog(tx, datasetID, lastPosition)
+}
+
+// retryInflight puts failed events before newer work. The last event for a
+// document wins, so replaying an older disable last would erase a re-enable.
+func retryInflight(tx *gorm.DB, datasetID string) error {
+	backlogTable := (entity.KnowledgeCompileBacklog{}).TableName()
+	inflightTable := (entity.KnowledgeCompileInflight{}).TableName()
+	// Shift the failed batch so it ends just before the first pending event.
+	// Positions are signed. An empty backlog needs no shift.
+	var offset int64
+	if err := tx.Raw("SELECT COALESCE((SELECT MIN(queue_position) FROM "+backlogTable+
+		" WHERE dataset_id = ?) - MAX(queue_position) - 1, 0) FROM "+inflightTable+
+		" WHERE dataset_id = ?", datasetID, datasetID).Scan(&offset).Error; err != nil {
+		return err
+	}
+	_, err := moveInflightToBacklog(tx, datasetID, offset)
+	return err
+}
+
+func moveInflightToBacklog(tx *gorm.DB, datasetID string, offset int64) (int64, error) {
+	backlogTable := (entity.KnowledgeCompileBacklog{}).TableName()
+	inflightTable := (entity.KnowledgeCompileInflight{}).TableName()
 	// Both table names are fixed entity names. Copying within SQL also bounds
 	// memory when recovering an unusually large inflight queue.
 	res := tx.Exec("INSERT INTO "+backlogTable+
 		" (dataset_id, doc_id, queue_position, event_type, variants, task_types) "+
 		"SELECT dataset_id, doc_id, queue_position + ?, event_type, variants, task_types FROM "+inflightTable+
-		" WHERE dataset_id = ?", lastPosition, datasetID)
+		" WHERE dataset_id = ?", offset, datasetID)
 	if res.Error != nil {
 		return 0, res.Error
 	}
@@ -552,7 +574,7 @@ func (s *mysqlScheduler) FailClaim(ctx context.Context, datasetID, token, errMsg
 		if row.ClaimToken != token {
 			return ErrClaimTokenMismatch
 		}
-		if _, err := requeueInflight(tx, datasetID); err != nil {
+		if err := retryInflight(tx, datasetID); err != nil {
 			return err
 		}
 		row.RetryCount++
@@ -1032,7 +1054,7 @@ func (f *FakeScheduler) FailClaim(_ context.Context, datasetID, token, errMsg st
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
-	r.backlog = append(r.backlog, r.inflight...)
+	r.backlog = append(r.inflight, r.backlog...)
 	r.inflight = nil
 	r.owner, r.token = "", ""
 	r.retryCount++

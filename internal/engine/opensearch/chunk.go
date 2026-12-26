@@ -904,6 +904,10 @@ func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse OpenSearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1565,11 +1569,28 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // used for deterministic ordering of regexp results. Numeric fields sort
 // numerically, string fields lexicographically.
 
+// fetchSearchPage requires a complete page even when OpenSearch returns HTTP
+// 200. A missing hit during a graph merge can remove a document's contribution.
+func (e *Engine) fetchSearchPage(ctx context.Context, indices []string, body io.Reader) (SearchResponse, error) {
+	var page SearchResponse
+	params := map[string]string{"allow_partial_search_results": "false"}
+	if err := e.decodeSearch(ctx, indices, body, params, &page); err != nil {
+		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
+	}
+	if page.TimedOut {
+		return SearchResponse{}, fmt.Errorf("opensearch search timed out on %v", indices)
+	}
+	if page.Shards.Failed > 0 {
+		return SearchResponse{}, fmt.Errorf("opensearch search on %v reported %d failed shards", indices, page.Shards.Failed)
+	}
+	return page, nil
+}
+
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
-	var esResp SearchResponse
-	if err := e.decodeSearch(ctx, []string{indexName}, bytes.NewReader(payload), nil, &esResp); err != nil {
+	esResp, err := e.fetchSearchPage(ctx, []string{indexName}, bytes.NewReader(payload))
+	if err != nil {
 		var nf *indexNotFoundError
 		if errors.As(err, &nf) {
 			// A tenant without indexed documents has no physical index yet.
@@ -1577,7 +1598,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 			// (mirrors the Elasticsearch engine's missing-index handling).
 			return nil, 0, nil
 		}
-		return nil, 0, fmt.Errorf("search failed: %w", err)
+		return nil, 0, err
 	}
 
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
@@ -1788,11 +1809,7 @@ func (e *Engine) executeSearchRequest(
 		return SearchResponse{}, fmt.Errorf("error encoding query: %w", err)
 	}
 
-	var esResp SearchResponse
-	if err := e.decodeSearch(ctx, req.IndexNames, &buf, nil, &esResp); err != nil {
-		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
-	}
-	return esResp, nil
+	return e.fetchSearchPage(ctx, req.IndexNames, &buf)
 }
 
 // sortValuesEqual reports whether two sort cursors are identical.

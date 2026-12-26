@@ -54,12 +54,12 @@ const (
 // queue item report an empty dataset and every verdict is refused as "not a
 // compiled assertion of this model".
 var GraphEntityFields = []string{"id", "kb_id", "content_with_weight", "name_kwd", "entity_type_kwd", "mention_count_int", "source_chunk_ids", "doc_id", "source_doc_ids", "attr", "contract", "compilation_template_version_int", "scope_kwd", "review_status_kwd", "review_by_kwd", "review_at_flt", "review_note"}
-var GraphRelationFields = []string{"id", "kb_id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "prop_kwd", "from_type_kwd", "to_type_kwd", "doc_id", "source_doc_ids", "source_chunk_ids", "compilation_template_version_int", "scope_kwd", "review_status_kwd", "review_by_kwd", "review_at_flt", "review_note"}
+var GraphRelationFields = []string{"id", "kb_id", "content_with_weight", "from_entity_kwd", "to_entity_kwd", "prop_kwd", "from_type_kwd", "to_type_kwd", "mention_count_int", "doc_id", "source_doc_ids", "source_chunk_ids", "compilation_template_version_int", "scope_kwd", "review_status_kwd", "review_by_kwd", "review_at_flt", "review_note"}
 var GraphAllFields = []string{
 	"id", "content_with_weight", "name_kwd", "mention_count_int", "source_chunk_ids",
 	"from_entity_kwd", "to_entity_kwd", "type_kwd", "doc_id", "source_doc_ids",
 	"compile_kwd", "compilation_template_ids", "compilation_template_version_int",
-	"entity_type_kwd", "prop_kwd", "from_type_kwd", "to_type_kwd", "scope_kwd",
+	"entity_type_kwd", "prop_kwd", "from_type_kwd", "to_type_kwd", "scope_kwd", "attr", "contract",
 	"review_status_kwd", "review_by_kwd", "review_at_flt", "review_note",
 }
 
@@ -303,19 +303,14 @@ func GraphMentionCount(row map[string]interface{}) (int, bool) {
 			return 0, false
 		}
 	}
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int64:
-		return int(n), true
-	case float64:
-		return int(n), true
-	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return int(i), true
+	if n, ok := v.(json.Number); ok {
+		i, err := n.Int64()
+		if err != nil {
+			return 0, false
 		}
+		return int(i), true
 	}
-	return 0, false
+	return common.GetInt(v)
 }
 
 // GraphSourceDocIDs reports the documents a row was compiled from, so a
@@ -366,6 +361,8 @@ func GraphSourceDocIDs(payload, row map[string]interface{}) []string {
 func GraphTemplateVersion(row map[string]interface{}) int64 {
 	switch v := row["compilation_template_version_int"].(type) {
 	case int:
+		return int64(v)
+	case int32:
 		return int64(v)
 	case int64:
 		return v
@@ -429,6 +426,12 @@ func relationNode(src, tgt, typ string, payload, row map[string]interface{}) Str
 		"type":             typ,
 		"source_chunk_ids": GraphSourceChunkIDs(payload, row),
 		"document_ids":     GraphSourceDocIDs(payload, row),
+	}
+	if mc, ok := GraphMentionCount(row); ok {
+		node["mention_count"] = mc
+	}
+	if desc, ok := payload["description"].(string); ok && strings.TrimSpace(desc) != "" {
+		node["description"] = strings.TrimSpace(desc)
 	}
 	// A reified relation names the class that carries its own attributes. It is
 	// read from the payload first because that is where a compiler that emitted
@@ -544,17 +547,21 @@ func mergeEntities(entities []StructureGraphNode) []StructureGraphNode {
 	return out
 }
 
+// A property between homonyms can connect several different class pairs.
+func graphRelationKey(r StructureGraphRelation) [5]string {
+	return [5]string{
+		normalizeEndpointKey(GraphStr(r["from"])), normalizeEndpointKey(GraphStr(r["source_type"])),
+		normalizeEndpointKey(common.FirstNonEmpty(GraphStr(r["property"]), GraphStr(r["type"]))),
+		normalizeEndpointKey(GraphStr(r["to"])), normalizeEndpointKey(GraphStr(r["target_type"])),
+	}
+}
+
 // mergeRelations folds the rows describing one assertion into a single edge.
-// The document-level rows and the dataset-level fold of one (from, property, to)
-// are the same assertion seen twice: without this the ontology view listed the
-// same edge twice and the class-level counts disagreed with the rows shown.
 func mergeRelations(relations []StructureGraphRelation) []StructureGraphRelation {
 	out := make([]StructureGraphRelation, 0, len(relations))
-	index := map[string]int{}
+	index := map[[5]string]int{}
 	for _, r := range relations {
-		key := strings.ToLower(strings.TrimSpace(GraphStr(r["from"]))) + "\x00" +
-			strings.ToLower(strings.TrimSpace(GraphStr(r["property"]))) + "\x00" +
-			strings.ToLower(strings.TrimSpace(GraphStr(r["to"])))
+		key := graphRelationKey(r)
 		if at, ok := index[key]; ok {
 			mergeStructureNode(out[at], r)
 			continue
@@ -585,7 +592,9 @@ func mergeStructureNode(into, extra map[string]interface{}) {
 	if attrs := mergeNodeAttributes(into["attributes"], extra["attributes"]); len(attrs) > 0 {
 		into["attributes"] = attrs
 	}
-	if GraphStr(into["description"]) == "" {
+	// A mixed-scope query may return an individual document before the row
+	// containing every contributor's description.
+	if GraphStr(into["description"]) == "" || (extra["scope"] == "dataset" && into["scope"] != "dataset") {
 		if desc := GraphStr(extra["description"]); desc != "" {
 			into["description"] = desc
 		}
@@ -817,28 +826,29 @@ func normalizeRelationEndpoints(entities []StructureGraphNode, relations []Struc
 	if len(entities) == 0 || len(relations) == 0 {
 		return relations
 	}
-	lookup := map[string]string{}
-	ambiguous := map[string]bool{}
+	// An untyped endpoint can use the name only if it resolves to a single id.
+	lookup := map[[2]string]string{}
 	for _, entity := range entities {
 		respID := entityResponseID(entity)
 		if respID == "" {
 			continue
 		}
+		class := normalizeEndpointKey(GraphStr(entity["type"]))
 		for _, f := range []string{"id", "name", "slug"} {
 			v, ok := entity[f].(string)
 			if !ok || strings.TrimSpace(v) == "" {
 				continue
 			}
-			key := normalizeEndpointKey(v)
-			if cur, exists := lookup[key]; exists && cur != respID {
-				ambiguous[key] = true
-				continue
+			name := normalizeEndpointKey(v)
+			for _, typ := range []string{"", class} {
+				key := [2]string{name, typ}
+				if cur, exists := lookup[key]; exists && cur != respID {
+					lookup[key] = ""
+				} else {
+					lookup[key] = respID
+				}
 			}
-			lookup[key] = respID
 		}
-	}
-	for k := range ambiguous {
-		delete(lookup, k)
 	}
 	normalized := make([]StructureGraphRelation, 0, len(relations))
 	for _, rel := range relations {
@@ -846,11 +856,10 @@ func normalizeRelationEndpoints(entities []StructureGraphNode, relations []Struc
 		for k, v := range rel {
 			item[k] = v
 		}
-		for _, f := range []string{"from", "to"} {
-			if v, ok := item[f].(string); ok {
-				if mapped, found := lookup[normalizeEndpointKey(v)]; found {
-					item[f] = mapped
-				}
+		for _, side := range [][2]string{{"from", "source_type"}, {"to", "target_type"}} {
+			key := [2]string{normalizeEndpointKey(GraphStr(item[side[0]])), normalizeEndpointKey(GraphStr(item[side[1]]))}
+			if mapped := lookup[key]; mapped != "" {
+				item[side[0]] = mapped
 			}
 		}
 		normalized = append(normalized, item)
@@ -1884,7 +1893,7 @@ func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, 
 	structureKind := structureKindForBucket(GraphStr(bucketMeta["kind"]))
 
 	var relations []StructureGraphRelation
-	seenRel := map[string]bool{}
+	seenRel := map[[5]string]bool{}
 	neighborNamesLower := map[string]bool{}
 	matchedNames := map[string]bool{}
 	for _, n := range matchedNodes {
@@ -1909,7 +1918,7 @@ func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, 
 						continue
 					}
 					if edge := projectRelation(row); edge != nil {
-						key := GraphStr(edge["from"]) + "\x00" + GraphStr(edge["to"]) + "\x00" + GraphStr(edge["type"])
+						key := graphRelationKey(edge)
 						if seenRel[key] {
 							continue
 						}
@@ -1957,7 +1966,7 @@ func (s *DatasetArtifactService) keywordSubgraph(ctx context.Context, tenantID, 
 					continue
 				}
 				if edge := projectRelation(row); edge != nil {
-					key := GraphStr(edge["from"]) + "\x00" + GraphStr(edge["to"]) + "\x00" + GraphStr(edge["type"])
+					key := graphRelationKey(edge)
 					if seenRel[key] {
 						continue
 					}

@@ -18,6 +18,7 @@ package datasetartifact
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestProjectEntity_FromPayload(t *testing.T) {
 	row := map[string]interface{}{
 		"content_with_weight": `{"name":"NVIDIA","type":"tree_node","description":"chip maker","source_chunk_ids":["c1","c2"]}`,
 		"source_chunk_ids":    []string{"c1"},
-		"mention_count_int":   3,
+		"mention_count_int":   int32(3),
 	}
 	n := projectEntity(row)
 	if n == nil {
@@ -98,6 +99,39 @@ func TestProjectRelation_CarriesItsEvidence(t *testing.T) {
 	}
 	if docs, _ := r["document_ids"].([]string); !reflect.DeepEqual(docs, []string{"d1"}) {
 		t.Errorf("document_ids = %v, want [d1]", docs)
+	}
+}
+
+func TestMergedGraphRetainsTypedEdgeContributions(t *testing.T) {
+	if !slices.Contains(GraphRelationFields, "mention_count_int") {
+		t.Fatal("missing relation count in graph query")
+	}
+	edge := projectRelation(map[string]any{
+		"content_with_weight": `{"from":"Alex","to":"Acme","type":"owns","description":"first\nsecond"}`,
+		"prop_kwd":            "owns", "from_type_kwd": "Person", "to_type_kwd": "Company",
+		"mention_count_int": int32(5), "compilation_template_version_int": int32(2),
+		"source_doc_ids": []string{"a", "b"}, "scope_kwd": "dataset",
+	})
+	edges := mergeRelations([]StructureGraphRelation{
+		{"from": "Alex", "to": "Acme", "type": "owns", "source_type": "person", "target_type": "company", "mention_count": 2,
+			"description": "first", "scope": "doc"},
+		edge,
+		{"from": "Alex", "to": "Acme", "type": "owns", "source_type": "Company", "target_type": "Company"},
+		{"from": "Alex", "to": "Acme", "type": "owns", "source_type": "Person", "target_type": "Product"},
+	})
+	if len(edges) != 3 || edges[0]["mention_count"] != 5 || edges[0]["version"] != int64(2) ||
+		edges[0]["description"] != "first\nsecond" || !reflect.DeepEqual(edges[0]["document_ids"], []string{"a", "b"}) {
+		t.Fatalf("projected edges = %+v", edges)
+	}
+	nodes := []StructureGraphNode{
+		{"name": "Alex", "type": "Person", "id": "p1"}, {"name": "Alex", "type": "Company", "id": "c1"},
+		{"name": "Acme", "type": "Company", "id": "c2"}, {"name": "Acme", "type": "Product", "id": "p2"},
+	}
+	edges = normalizeRelationEndpoints(nodes, append(edges, StructureGraphRelation{"from": "Alex", "to": "Acme"}))
+	for i, pair := range [][2]string{{"p1", "c2"}, {"c1", "c2"}, {"p1", "p2"}, {"Alex", "Acme"}} {
+		if edges[i]["from"] != pair[0] || edges[i]["to"] != pair[1] {
+			t.Errorf("edge %d = %+v, want %v", i, edges[i], pair)
+		}
 	}
 }
 

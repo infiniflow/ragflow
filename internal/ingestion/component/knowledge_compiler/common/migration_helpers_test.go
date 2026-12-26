@@ -67,16 +67,19 @@ func TestMetaString(t *testing.T) {
 	}
 }
 
-// TestMetaInt locks the canonical int64 MetaInt: tolerant of int64, int,
-// float64, and numeric string boxings; missing/non-numeric yields (0, false).
+// TestMetaInt covers numeric values from document engines and JSON.
 func TestMetaInt(t *testing.T) {
 	m := map[string]any{
+		"i32": int32(6),
 		"i64": int64(7),
 		"i":   int(8),
 		"f":   float64(9.0),
 		"s":   "42",
 		"bad": "abc",
 		"non": true,
+	}
+	if v, ok := MetaInt(m, "i32"); v != 6 || !ok {
+		t.Fatalf("MetaInt(i32) = %d,%v want 6,true", v, ok)
 	}
 	if v, ok := MetaInt(m, "i64"); v != 7 || !ok {
 		t.Fatalf("MetaInt(i64) = %d,%v want 7,true", v, ok)

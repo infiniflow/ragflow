@@ -123,6 +123,7 @@ var compiledSelectFields = []string{
 	"content_with_weight",
 	"source_chunk_ids", "source_doc_ids",
 	"name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
+	"prop_kwd", "from_type_kwd", "to_type_kwd",
 	"slug_kwd",
 	// attr round-trips an entity's declared datatype attributes (the ontology
 	// template's `kind: datatype` properties) so the dataset-level fold can
@@ -138,9 +139,6 @@ var compiledSelectFields = []string{
 	// (tree: root/summary). Without these the reader cannot restore Meta["kind"]
 	// and the dataset-nav dispatch would skip structure/tree products (B2).
 	"type_kwd", "knowledge_graph_kwd", "raptor_kwd",
-	// mention_count_int round-trips the entity mention count for reprojection.
-	// (relation type lives in the content_with_weight payload, matching
-	// there is NO relation_type_kwd column.)
 	"mention_count_int",
 	// compilation_template_version_int round-trips the published model version
 	// that extracted the row, so the dataset-level merged row can name it.
@@ -501,6 +499,11 @@ func (r engineReader) LoadDocumentWikiPagesBySlugs(ctx context.Context, tenant, 
 	return pages, nil
 }
 
+// A declared class or property can differ from the alias in the raw payload.
+func structureKeyword(row, payload map[string]any, column, field string) string {
+	return common.FirstNonEmpty(common.FirstEngineString(row[column]), common.FirstEngineString(payload[field]))
+}
+
 // productFromChunkMap reconstructs a kccommon.Product from a stored compiled
 // chunk document. It reads the payload from content_with_weight and the
 // embedding from the q_<dim>_vec column.
@@ -535,6 +538,11 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	meta := map[string]any{}
 	var payload map[string]any
 	if expect == kccommon.VariantStructure || expect == kccommon.VariantMindmap {
+		// A disabled document can finish recompiling. Its structure rows stay
+		// stored for re-enabling, but must not re-enter the dataset graph.
+		if c["available_int"] != nil && !merged {
+			return kccommon.Product{}, false
+		}
 		if err := json.Unmarshal([]byte(content), &payload); err != nil {
 			if strings.HasPrefix(strings.TrimSpace(content), "{") {
 				common.Warn("knowledge_compile: failed to decode structure payload",
@@ -546,7 +554,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	if v := asString(c["compile_kwd"]); v != "" {
 		meta["compile_kwd"] = v
 	}
-	if v, ok := c["name_kwd"].(string); ok && v != "" {
+	if v := structureKeyword(c, payload, "name_kwd", "name"); v != "" {
 		name := v
 		for _, key := range []string{"name", "text", "term", "title"} {
 			if extracted, ok := payload[key].(string); ok && extracted != "" && normalizedStructureEntityName(extracted) == normalizedStructureEntityName(v) {
@@ -556,11 +564,15 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 		}
 		meta["name"] = name
 	}
-	if v, ok := c["entity_type_kwd"].(string); ok && v != "" {
-		if expect == kccommon.VariantMindmap && v == "mindmap" {
-			v = "mind_map"
+	entityType := strings.TrimSpace(common.FirstEngineString(c["entity_type_kwd"]))
+	if entityType == "" && meta["name"] != nil {
+		entityType = strings.TrimSpace(common.FirstEngineString(payload["type"]))
+	}
+	if entityType != "" {
+		if expect == kccommon.VariantMindmap && entityType == "mindmap" {
+			entityType = "mind_map"
 		}
-		meta["entity_type"] = v
+		meta["entity_type"] = entityType
 	}
 	if attrs := chunkJSONObject(c["attr"]); len(attrs) > 0 {
 		meta["attr"] = attrs
@@ -571,17 +583,23 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	if action := common.ParseActionContract(c["contract"]); !action.IsEmpty() {
 		meta["contract"] = action
 	}
-	if v, ok := c["from_entity_kwd"].(string); ok && v != "" {
+	if v := structureKeyword(c, payload, "from_entity_kwd", "from"); v != "" {
 		meta["from"] = v
 		meta["kind"] = "relation"
 	}
-	if v, ok := c["to_entity_kwd"].(string); ok && v != "" {
+	if v := structureKeyword(c, payload, "to_entity_kwd", "to"); v != "" {
 		meta["to"] = v
 		meta["kind"] = "relation"
 	}
 	if kccommon.MetaString(meta, "kind") == "relation" {
-		if v, ok := payload["type"].(string); ok && v != "" {
+		if v := structureKeyword(c, payload, "prop_kwd", "type"); v != "" {
 			meta["relation_type"] = v
+		}
+		if v := structureKeyword(c, payload, "from_type_kwd", "from_type"); v != "" {
+			meta["from_type"] = v
+		}
+		if v := structureKeyword(c, payload, "to_type_kwd", "to_type"); v != "" {
+			meta["to_type"] = v
 		}
 	}
 	if v, ok := kccommon.MetaInt(c, "mention_count_int"); ok {
@@ -802,6 +820,8 @@ func isAvailable(v interface{}) bool {
 		}
 		return false
 	case int:
+		return t > 0
+	case int32:
 		return t > 0
 	case int64:
 		return t > 0

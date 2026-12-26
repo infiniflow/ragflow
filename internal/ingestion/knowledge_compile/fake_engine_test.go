@@ -30,9 +30,8 @@ import (
 // Search filter/SelectFields and the DeleteChunks condition so tests can assert
 // the structural scope of a reader/writer call, and returns a canned chunk set.
 type fakeEngine struct {
-	// engineType overrides GetType; defaults to "fake" (unsupported for
-	// dataset-structure writes). Tests of structure write/delete paths set
-	// this to "infinity" so the guard permits the operation.
+	// Leave engineType empty for an engine with no reported type.
+	// Use a concrete type to exercise the graph capability check.
 	engineType string
 	// searchChunks is the result returned by Search.
 	searchChunks []map[string]interface{}
@@ -53,9 +52,7 @@ type fakeEngine struct {
 	// deleteConds accumulates every DeleteChunks condition in call order, so a
 	// test can assert on a multi-delete clean (e.g. the full-set clean that
 	// sweeps compile_kwd buckets and the scope_kwd="dataset" bucket separately).
-	deleteConds []map[string]interface{}
-	// deleteCount is the number returned by DeleteChunks.
-	deleteCount    int64
+	deleteConds    []map[string]interface{}
 	insertedChunks []map[string]interface{}
 }
 
@@ -93,13 +90,21 @@ func (f *fakeEngine) Search(_ context.Context, req *types.SearchRequest) (*types
 
 // applyEngineFilters mirrors the production engine's bool.filter handling for the
 // clauses the knowledge_compile reader relies on: doc_id IN (terms) and exists.
-// Other clauses (scope_kwd, type_kwd, slug_kwd, available_int, …) are
+// Other clauses (type_kwd, slug_kwd, available_int, …) are
 // pass-through. It never mutates the input slice.
 func applyEngineFilters(chunks []map[string]interface{}, filter map[string]interface{}) []map[string]interface{} {
 	if len(filter) == 0 {
 		return chunks
 	}
 	out := chunks
+	if scope, ok := filter["scope_kwd"].(string); ok {
+		out = nil
+		for _, row := range chunks {
+			if value, set := row["scope_kwd"]; !set || value == scope {
+				out = append(out, row)
+			}
+		}
+	}
 	if raw, ok := filter["doc_id"]; ok {
 		ids := docIDSet(raw)
 		if len(ids) > 0 {
@@ -148,7 +153,7 @@ func docIDSet(raw interface{}) map[string]bool {
 func (f *fakeEngine) DeleteChunks(_ context.Context, condition map[string]interface{}, _, _ string) (int64, error) {
 	f.lastDeleteCond = condition
 	f.deleteConds = append(f.deleteConds, condition)
-	return f.deleteCount, nil
+	return int64(len(firstStringSlice(condition["id"]))), nil
 }
 
 // --- stubs: the reader/writer path under test never exercises these. ---
@@ -213,10 +218,6 @@ func (f *fakeEngine) GetScores(map[string]interface{}) map[string]float64 { retu
 func (f *fakeEngine) Ping(context.Context) error                          { return nil }
 func (f *fakeEngine) Close() error                                        { return nil }
 
-// GetType reports the engine type. It defaults to "fake"; tests that exercise
-// dataset-structure write/delete paths override engineType to "infinity" so
-// the datasetStructureSupported guard (which mirrors the production engine
-// type) lets the operation proceed.
 func (f *fakeEngine) GetType() string        { return f.engineType }
 func (f *fakeEngine) SupportsPageRank() bool { return false }
 func (f *fakeEngine) FilterDocIdsByMetaPushdown(context.Context, *gorm.DB, []string, []map[string]interface{}, string) []string {
