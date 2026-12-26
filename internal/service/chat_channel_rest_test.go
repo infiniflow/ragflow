@@ -31,8 +31,20 @@ import (
 )
 
 func TestChatChannelRESTExecution(t *testing.T) {
-	for _, agent := range []bool{false, true} {
-		t.Run(fmt.Sprint(agent), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, channel, mode string
+		agent               bool
+		wantReasoning       any
+	}{
+		{"existing WeCom", "wecom", "", false, nil},
+		{"assistant default", "wecom", "default", false, nil},
+		{"naive", "wecom", "naive", false, float64(0)},
+		{"agentic", "wecom", "agentic", false, float64(reasoningLevelAgentic)},
+		{"other channel", "telegram", "agentic", false, nil},
+		{"agent target", "wecom", "agentic", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := tc.agent
 			db := setupChatChannelServiceTestDB(t)
 			if err := db.AutoMigrate(&entity.APIToken{}); err != nil {
 				t.Fatal(err)
@@ -49,6 +61,10 @@ func TestChatChannelRESTExecution(t *testing.T) {
 			}
 			serviceTestContext(t, "owner", "owner", "member")
 			channel := &entity.ChatChannel{Config: entity.JSONMap{}, ID: "channel", TenantID: "owner", Name: "Support", Status: 1, ChatID: new("target")}
+			channel.Channel = tc.channel
+			if tc.mode != "" {
+				channel.Config["rag_mode"] = tc.mode
+			}
 			if agent {
 				channel.ChatID = nil
 				channel.AgentID = new("target")
@@ -74,6 +90,9 @@ func TestChatChannelRESTExecution(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 					return
+				}
+				if got, present := body["reasoning"]; got != tc.wantReasoning || present != (tc.wantReasoning != nil) {
+					t.Errorf("reasoning = %v (present=%v), want %v", got, present, tc.wantReasoning)
 				}
 				cc, _ := body["channel_context"].(map[string]any)
 				if cc["channel_id"] != "channel" || cc["chat_id"] != "external" || body["stream"] != true {

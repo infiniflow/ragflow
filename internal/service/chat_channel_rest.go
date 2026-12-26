@@ -96,6 +96,15 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 		body["agent_id"] = *channel.AgentID
 	} else {
 		body["chat_id"] = *channel.ChatID
+		// Omitting reasoning lets the assistant supply its own default.
+		if channel.Channel == "wecom" {
+			switch channel.Config["rag_mode"] {
+			case "naive":
+				body["reasoning"] = 0
+			case "agentic":
+				body["reasoning"] = reasoningLevelAgentic
+			}
+		}
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
