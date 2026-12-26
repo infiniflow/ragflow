@@ -19,6 +19,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -30,6 +31,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
+	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
@@ -417,6 +419,56 @@ func TestAddMessageIngestLimits(t *testing.T) {
 				if err := db.Model(model).Count(&count).Error; err != nil || count != queued {
 					t.Fatalf("%T count = %d, err = %v, want %d", model, count, err, queued)
 				}
+			}
+		})
+	}
+}
+
+type missingMessageStore struct {
+	mockDocEngine
+	err error
+}
+
+func (e *missingMessageStore) GetChunk(context.Context, string, string, []string) (interface{}, error) {
+	return nil, e.err
+}
+
+// TestUpdateMessageMissingMessage pins that a message the store does not hold
+// is reported as not found, while a store failure stays a server error.
+func TestUpdateMessageMissingMessage(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	seedProviderHandlerModel(t, db)
+	if err := db.AutoMigrate(&entity.Memory{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Memory{ID: "m", Name: "Memory", TenantID: "tenant-1", UserID: "user-1", Permissions: "me"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		err     error
+		code    common.ErrorCode
+		message string
+	}{
+		{"document not found", enginetypes.ErrDocumentNotFound, common.CodeNotFound, "Message 'm_7' not found."},
+		{"empty document", nil, common.CodeNotFound, "Message 'm_7' not found."},
+		{"store failure", errors.New("store unavailable"), common.CodeServerError, "Internal server error:failed to load message before status update: store unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewMemoryHandler(service.NewMemoryService(db, &missingMessageStore{err: tc.err}))
+			router := gin.New()
+			router.PUT("/api/v1/messages/:memory_message", h.UpdateMessage)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/messages/m:7", strings.NewReader(`{"status":false}`))
+			req = req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1"))
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, req)
+			resp := decodeBody(t, recorder)
+			if resp["code"] != float64(tc.code) || resp["message"] != tc.message {
+				t.Fatalf("response = %s, want code %d and message %q", recorder.Body, tc.code, tc.message)
 			}
 		})
 	}

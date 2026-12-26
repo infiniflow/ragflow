@@ -812,7 +812,9 @@ func (h *MemoryHandler) UpdateMessage(c *gin.Context) {
 		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		if isMemoryServiceNotFound(err) {
+		// Either the memory or the message itself can be missing.
+		var notFoundErr *service.ResourceNotFoundError
+		if errors.As(err, &notFoundErr) {
 			common.RespondError(c, common.CodeNotFound, err.Error())
 			return
 		}
