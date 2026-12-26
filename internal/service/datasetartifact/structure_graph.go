@@ -950,14 +950,14 @@ func (s *DatasetArtifactService) buildBucket(ctx context.Context, tenantID, data
 	// Count, then fetch the whole bucket in one request at the exact limit. That
 	// lets the engine walk the result set in a single cursor pass (search_after
 	// past index.max_result_window) instead of re-skipping from the start on
-	// every offset page. Asc("id") is the stable cursor search_after needs.
+	// every offset page. AscStored("id") is the stable cursor search_after needs.
 	_, total, err := GraphRowSearch(ctx, tenantID, datasetID, []string{"id"}, bothCond, nil, 0, 1, nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	fieldMap := map[string]map[string]interface{}{}
 	if total > 0 {
-		orderBy := (&types.OrderByExpr{}).Asc("id")
+		orderBy := (&types.OrderByExpr{}).AscStored("id")
 		fieldMap, _, err = GraphRowSearch(ctx, tenantID, datasetID, GraphAllFields, bothCond, orderBy, 0, int(total), nil)
 		if err != nil {
 			return nil, nil, err
@@ -965,7 +965,7 @@ func (s *DatasetArtifactService) buildBucket(ctx context.Context, tenantID, data
 	}
 
 	// fieldMap is keyed by id (the engine returns rows in a map), so ranging it
-	// would discard the requested Asc("id") order. Walk the ids in sorted order
+	// would discard the requested AscStored("id") order. Walk the ids in sorted order
 	// to fix a deterministic base: the stable source-position sort below then
 	// orders by reading position, and equal/absent positions keep THIS id order
 	// instead of map iteration order.
@@ -1040,10 +1040,10 @@ func (s *DatasetArtifactService) structureSourceOrder(ctx context.Context, tenan
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	// One fetch at the exact id count; Asc("id") keeps the engine's cursor
+	// One fetch at the exact id count; AscStored("id") keeps the engine's cursor
 	// pagination (search_after) available past index.max_result_window.
 	page, _, err := GraphRowSearch(ctx, tenantID, datasetID, []string{"id", "chunk_order_int"},
-		map[string]interface{}{"id": ids}, (&types.OrderByExpr{}).Asc("id"), 0, len(ids), nil)
+		map[string]interface{}{"id": ids}, (&types.OrderByExpr{}).AscStored("id"), 0, len(ids), nil)
 	if err != nil {
 		return nil, err
 	}

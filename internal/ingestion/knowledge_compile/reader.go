@@ -197,8 +197,9 @@ func pageThrough(ctx context.Context, eng engine.DocEngine, req *types.SearchReq
 
 // LoadDocProducts returns the per-document compiled rows for a single document.
 // It is bounded to one document, so the consumer never loads the whole KB. The
-// results are paged so a document with more than loadDocProductsLimit rows is
-// not silently truncated.
+// read walks the matching rows through the engine cursor (scroll on Elasticsearch)
+// so a document with more than index.max_result_window rows is not truncated by
+// from/size offset paging.
 func (r engineReader) LoadDocProducts(ctx context.Context, tenant, kb, docID string) ([]kccommon.Product, error) {
 	if r.eng == nil {
 		return nil, errEngineNotConfigured
@@ -212,7 +213,7 @@ func (r engineReader) LoadDocProducts(ctx context.Context, tenant, kb, docID str
 		SelectFields: append(append([]string(nil), compiledSelectFields...), wikiSelectFields...),
 		Limit:        loadDocProductsLimit,
 	}
-	if err := pageThrough(ctx, eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
+	if err := engine.WalkRows(ctx, eng, req, func(chunks []map[string]interface{}) error {
 		for _, c := range chunks {
 			// Only compiled products carry compile_kwd; skip ordinary source chunks.
 			if _, ok := c["compile_kwd"]; !ok || types.IsNavigationRow(c) {
@@ -357,19 +358,7 @@ func (r engineReader) loadDocProductsBatch(ctx context.Context, tenant, kb strin
 		SelectFields: fields,
 		Limit:        loadDocProductsLimit,
 	}
-	overflow := false
-	err := pageThrough(ctx, r.eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
-		// The next page would land at offset+limit, and that fetch needs
-		// (offset+limit)+limit <= MAX_RESULT_WINDOW. If it would not, stop now
-		// and let the caller fall back to per-document reads for this batch.
-		// A next page (offset+limit) is only fetched when this page is full, and
-		// only then could a deep page exceed the engine result window. Signal
-		// overflow only in that case, so a short final page never triggers the
-		// per-document fallback.
-		if len(chunks) == loadDocProductsLimit && req.Offset+2*loadDocProductsLimit > common.MAX_RESULT_WINDOW {
-			overflow = true
-			return errBatchOverflow
-		}
+	collect := func(chunks []map[string]interface{}) error {
 		for _, c := range chunks {
 			// Only compiled products carry compile_kwd; skip ordinary source chunks.
 			if _, ok := c["compile_kwd"]; !ok || types.IsNavigationRow(c) {
@@ -386,6 +375,29 @@ func (r engineReader) loadDocProductsBatch(ctx context.Context, tenant, kb strin
 			}
 		}
 		return nil
+	}
+	if _, ok := r.eng.(types.RowWalker); ok {
+		// A cursor engine can read the whole doc_id IN set in one walk without
+		// touching the result window.
+		if err := engine.WalkRows(ctx, r.eng, req, collect); err != nil {
+			return nil, false, err
+		}
+		return local, false, nil
+	}
+	overflow := false
+	err := pageThrough(ctx, r.eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
+		// The next page would land at offset+limit, and that fetch needs
+		// (offset+limit)+limit <= MAX_RESULT_WINDOW. If it would not, stop now
+		// and let the caller fall back to per-document reads for this batch.
+		// A next page (offset+limit) is only fetched when this page is full, and
+		// only then could a deep page exceed the engine result window. Signal
+		// overflow only in that case, so a short final page never triggers the
+		// per-document fallback.
+		if len(chunks) == loadDocProductsLimit && req.Offset+2*loadDocProductsLimit > common.MAX_RESULT_WINDOW {
+			overflow = true
+			return errBatchOverflow
+		}
+		return collect(chunks)
 	})
 	if err != nil {
 		if errors.Is(err, errBatchOverflow) {
@@ -445,7 +457,7 @@ func (r engineReader) LoadMergedWikiPages(ctx context.Context, tenant, kb string
 		SelectFields: append(append([]string(nil), compiledSelectFields...), wikiSelectFields...),
 		Filter:       map[string]interface{}{"available_int": 1, "scope_kwd": "dataset", "type_kwd": compileKwdWikiPage},
 	}
-	if err := pageThrough(ctx, eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
+	if err := engine.WalkRows(ctx, eng, req, func(chunks []map[string]interface{}) error {
 		for _, row := range chunks {
 			if product, ok := productFromChunkMap(row, tenant, kccommon.VariantWiki); ok && kccommon.MetaString(product.Meta, "kind") == "page" {
 				pages = append(pages, product)
@@ -488,7 +500,7 @@ func (r engineReader) LoadDocumentWikiPagesBySlugs(ctx context.Context, tenant, 
 		SelectFields: append(append([]string(nil), compiledSelectFields...), wikiSelectFields...),
 		Filter:       filter,
 	}
-	if err := pageThrough(ctx, eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
+	if err := engine.WalkRows(ctx, eng, req, func(chunks []map[string]interface{}) error {
 		for _, row := range chunks {
 			if product, ok := productFromChunkMap(row, tenant, kccommon.VariantWiki); ok && kccommon.MetaString(product.Meta, "kind") == "page" {
 				pages = append(pages, product)

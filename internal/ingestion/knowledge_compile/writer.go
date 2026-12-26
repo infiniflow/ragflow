@@ -797,36 +797,31 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 
 	const pageSize = 500
 	stale := map[string]bool{}
-	for offset := 0; ; offset += pageSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			SelectFields: []string{
-				"id", "compile_kwd", "compilation_template_ids",
-				"type_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
-				"prop_kwd", "from_type_kwd", "to_type_kwd",
-				"content_with_weight", "kc_payload", "source_doc_ids", "source_chunk_ids",
-				// The stored attributes are folded in below: a batch that
-				// recompiles one document still has to keep the attribute values
-				// the other documents contributed to the same instance.
-				"attr",
-				// Same reason for the contract, with a stricter rule: the stored
-				// value wins unless this batch quotes the field again.
-				"contract",
-			},
-			Filter: map[string]interface{}{
-				"kb_id":       kb,
-				"scope_kwd":   "dataset",
-				"compile_kwd": compileKinds,
-				"type_kwd":    []string{"entity", "relation"},
-			},
-			Offset: offset,
-			Limit:  pageSize,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("structure merge load existing rows: %w", err)
-		}
-		for _, row := range res.Chunks {
+	err := engine.WalkRows(ctx, eng, &types.SearchRequest{
+		IndexNames: []string{baseName},
+		KbIDs:      []string{kb},
+		SelectFields: []string{
+			"id", "compile_kwd", "compilation_template_ids",
+			"type_kwd", "name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
+			"prop_kwd", "from_type_kwd", "to_type_kwd",
+			"content_with_weight", "kc_payload", "source_doc_ids", "source_chunk_ids",
+			// The stored attributes are folded in below: a batch that
+			// recompiles one document still has to keep the attribute values
+			// the other documents contributed to the same instance.
+			"attr",
+			// Same reason for the contract, with a stricter rule: the stored
+			// value wins unless this batch quotes the field again.
+			"contract",
+		},
+		Filter: map[string]interface{}{
+			"kb_id":       kb,
+			"scope_kwd":   "dataset",
+			"compile_kwd": compileKinds,
+			"type_kwd":    []string{"entity", "relation"},
+		},
+		Limit: pageSize,
+	}, func(rows []map[string]interface{}) error {
+		for _, row := range rows {
 			identity := structureRowIdentity(row)
 			idx, ok := byIdentity[identity]
 			if !ok {
@@ -882,9 +877,10 @@ func mergeExistingStructureBuckets(ctx context.Context, eng engine.DocEngine, ba
 				stale[id] = true
 			}
 		}
-		if len(res.Chunks) < pageSize {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("structure merge load existing rows: %w", err)
 	}
 	ids := make([]string, 0, len(stale))
 	for id := range stale {
@@ -1091,31 +1087,23 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 	// Raw compile kinds whose entity/relation rows were declared ghosts; used to
 	// drop a now-empty kind's kg_build_meta build marker after cleanup.
 	affectedKinds := map[string]bool{}
-	for offset := 0; ; offset += pageSize {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames:   []string{baseName},
-			KbIDs:        []string{kb},
-			SelectFields: []string{"id", "source_doc_ids", "compile_kwd"},
-			// Match dataset-scope entity/relation rows across ALL structure kinds
-			// (timeline/graph/memory_facts/mindmap), which now each stamp their
-			// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd=dataset
-			// is the kind-agnostic predicate: it selects those rows whichever
-			// template produced them.
-			Filter: map[string]interface{}{
-				"kb_id":     kb,
-				"scope_kwd": "dataset",
-				"type_kwd":  []string{"entity", "relation"},
-			},
-			Offset: offset,
-			Limit:  pageSize,
-		})
-		if err != nil {
-			return fmt.Errorf("structure ghost scan: %w", err)
-		}
-		if len(res.Chunks) == 0 {
-			break
-		}
-		for _, c := range res.Chunks {
+	err := engine.WalkRows(ctx, eng, &types.SearchRequest{
+		IndexNames:   []string{baseName},
+		KbIDs:        []string{kb},
+		SelectFields: []string{"id", "source_doc_ids", "compile_kwd"},
+		// Match dataset-scope entity/relation rows across ALL structure kinds
+		// (timeline/graph/memory_facts/mindmap), which now each stamp their
+		// raw compile_kwd; type_kwd ∈ {entity,relation} + scope_kwd=dataset
+		// is the kind-agnostic predicate: it selects those rows whichever
+		// template produced them.
+		Filter: map[string]interface{}{
+			"kb_id":     kb,
+			"scope_kwd": "dataset",
+			"type_kwd":  []string{"entity", "relation"},
+		},
+		Limit: pageSize,
+	}, func(rows []map[string]interface{}) error {
+		for _, c := range rows {
 			id, _ := c["id"].(string)
 			if id == "" {
 				continue
@@ -1138,9 +1126,10 @@ func (w engineWriter) DeleteStructureForDocs(ctx context.Context, tenant, kb str
 				}
 			}
 		}
-		if len(res.Chunks) < pageSize {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("structure ghost scan: %w", err)
 	}
 	if len(ghostIDs) == 0 {
 		return nil
@@ -1367,33 +1356,21 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 	var toDeleteIDs []string
 	var artifactDeleteIDs []string
 	var jobs []CompilerJob
-	offset := 0
-	for {
-		res, err := eng.Search(ctx, &types.SearchRequest{
-			IndexNames: []string{baseName},
-			KbIDs:      []string{kb},
-			// available_int=1 isolates dataset-level rows; source_doc_ids IN
-			// deletedDocIDs pushes the intersection test into the engine so only
-			// rows that actually reference a deleted doc are returned (Infinity
-			// array IN means "contains at least one of").
-			Filter: map[string]interface{}{
-				"available_int":  1,
-				"source_doc_ids": deletedDocIDs,
-			},
-			SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
-			// Same reason as the clear sweep: an unordered offset scan can miss a
-			// row, and the survivor keeps a deleted document in its sources.
-			OrderBy: (&types.OrderByExpr{}).Asc("id"),
-			Limit:   batchSize,
-			Offset:  offset,
-		})
-		if err != nil {
-			return err
-		}
-		if len(res.Chunks) == 0 {
-			break
-		}
-		for _, c := range res.Chunks {
+	err := engine.WalkRows(ctx, eng, &types.SearchRequest{
+		IndexNames: []string{baseName},
+		KbIDs:      []string{kb},
+		// available_int=1 isolates dataset-level rows; source_doc_ids IN
+		// deletedDocIDs pushes the intersection test into the engine so only
+		// rows that actually reference a deleted doc are returned (Infinity
+		// array IN means "contains at least one of").
+		Filter: map[string]interface{}{
+			"available_int":  1,
+			"source_doc_ids": deletedDocIDs,
+		},
+		SelectFields: []string{"id", "source_doc_ids", "type_kwd", "compile_kwd"},
+		Limit:        batchSize,
+	}, func(rows []map[string]interface{}) error {
+		for _, c := range rows {
 			id, _ := c["id"].(string)
 			if id == "" {
 				continue
@@ -1440,10 +1417,10 @@ func (w engineWriter) StripMergedSources(ctx context.Context, tenant, kb string,
 				return nil
 			})
 		}
-		if len(res.Chunks) < batchSize {
-			break
-		}
-		offset += batchSize
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := runCompilerJobs(ctx, jobs); err != nil {
 		return err

@@ -723,7 +723,7 @@ func (s *DatasetArtifactService) wikiPageRows(ctx context.Context, tenantID, dat
 				"type_kwd":      []string{CompileKwdWikiPage},
 				"slug_kwd":      slugs,
 				"available_int": 1, // merged dataset-level page only
-			}, fields, offset, len(slugs), (&types.OrderByExpr{}).Asc("id"))
+			}, fields, offset, len(slugs), (&types.OrderByExpr{}).AscStored("id"))
 			if err != nil {
 				return nil, err
 			}
