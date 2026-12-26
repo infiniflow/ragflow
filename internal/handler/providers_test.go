@@ -274,6 +274,21 @@ func TestMergeProviderModelsInheritsCatalogFeatures(t *testing.T) {
 	}
 }
 
+func TestMergeProviderModelsPreservesExplicitEmptyRemoteFeatures(t *testing.T) {
+	static := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{modelModule.FeatureTools}},
+	}
+	remote := []map[string]interface{}{
+		{"name": "tool-model", "model_types": []string{"chat"}, "features": []string{}},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	features, ok := got["tool-model"]["features"].([]string)
+	if !ok || len(features) != 0 {
+		t.Errorf("tool-model features = %#v, want explicit empty []string{}", got["tool-model"]["features"])
+	}
+}
+
 func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	static := []map[string]interface{}{
 		{"name": "vision-chat", "model_types": []string{"chat", "vision"}},

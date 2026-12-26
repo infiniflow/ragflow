@@ -334,7 +334,7 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 							"max_output":           m.MaxOutput,
 							"max_tokens":           legacyMaxTokens,
 						}
-						if len(m.Features) > 0 {
+						if m.Features != nil {
 							remoteModel["features"] = m.Features
 						}
 						remoteModels = append(remoteModels, remoteModel)
