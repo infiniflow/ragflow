@@ -17,8 +17,6 @@
 package dao
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"ragflow/internal/entity"
@@ -28,23 +26,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestAPITokenLimitCheckedInSeed(t *testing.T) {
-	seeds, err := loadSystemSettingsSeedFile(filepath.Join("..", "..", "conf", "system_settings.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, seed := range seeds {
-		if seed.Name == "api_key.max_count" {
-			if seed.Value != "16" || seed.DataType != "integer" || seed.Source != "variable" {
-				t.Fatalf("unexpected API key limit seed: %+v", seed)
-			}
-			return
-		}
-	}
-	t.Fatal("API key limit missing from checked-in system settings")
-}
-
-func TestSeedSystemSettingsInsertsMissingAndKeepsExisting(t *testing.T) {
+func TestInsertMissingSystemSettingsInsertsMissingAndKeepsExisting(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
@@ -52,32 +34,27 @@ func TestSeedSystemSettingsInsertsMissingAndKeepsExisting(t *testing.T) {
 	if err = db.AutoMigrate(&entity.SystemSettings{}); err != nil {
 		t.Fatalf("migrate system settings: %v", err)
 	}
-
-	body := `{"system_settings":[
-		{"name":"enable_whitelist","source":"variable","data_type":"bool","value":"true"},
-		{"name":"mail.timeout","source":"variable","data_type":"integer","value":"10"},
-		{"name":"sandbox.provider_type","source":"variable","data_type":"string","value":"self_managed"},
-		{"name":"","source":"variable","data_type":"string","value":""}
-	]}`
-	path := filepath.Join(t.TempDir(), "system_settings.json")
-	if err = os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write seed file: %v", err)
-	}
-	seeds, err := loadSystemSettingsSeedFile(path)
-	if err != nil {
-		t.Fatalf("load seed file: %v", err)
-	}
-	if len(seeds) != 3 {
-		t.Fatalf("got %d seeds after dropping empty-name entries, want 3", len(seeds))
+	seeds := []entity.SystemSettings{
+		{Name: "enable_whitelist", Source: "variable", DataType: "bool", Value: "true"},
+		{Name: "mail.timeout", Source: "variable", DataType: "integer", Value: "10"},
+		{Name: "sandbox.provider_type", Source: "variable", DataType: "string", Value: "self_managed"},
 	}
 
 	ctx := t.Context()
-	if err = insertMissingSystemSettings(ctx, db, seeds); err != nil {
-		t.Fatalf("seed system settings: %v", err)
+	rows, err := InsertMissingSystemSettings(ctx, db, seeds)
+	if err != nil {
+		t.Fatalf("insert system settings: %v", err)
+	}
+	if rows != 3 {
+		t.Fatalf("inserted %d rows, want 3", rows)
 	}
 	// Idempotent: a second run must not duplicate rows.
-	if err = insertMissingSystemSettings(ctx, db, seeds); err != nil {
-		t.Fatalf("re-seed system settings: %v", err)
+	rows, err = InsertMissingSystemSettings(ctx, db, seeds)
+	if err != nil {
+		t.Fatalf("re-insert system settings: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("re-insert affected %d rows, want 0", rows)
 	}
 
 	var count int64
@@ -94,8 +71,8 @@ func TestSeedSystemSettingsInsertsMissingAndKeepsExisting(t *testing.T) {
 		Update("value", "false").Error; err != nil {
 		t.Fatalf("edit seeded row: %v", err)
 	}
-	if err = insertMissingSystemSettings(ctx, db, seeds); err != nil {
-		t.Fatalf("re-seed after edit: %v", err)
+	if _, err = InsertMissingSystemSettings(ctx, db, seeds); err != nil {
+		t.Fatalf("re-insert after edit: %v", err)
 	}
 	var setting entity.SystemSettings
 	if err = db.Where("name = ?", "enable_whitelist").Take(&setting).Error; err != nil {
@@ -103,23 +80,5 @@ func TestSeedSystemSettingsInsertsMissingAndKeepsExisting(t *testing.T) {
 	}
 	if setting.Value != "false" {
 		t.Fatalf("existing row was overwritten: got value %q, want \"false\"", setting.Value)
-	}
-}
-
-func TestLoadSystemSettingsSeedFileInfersMissingDataType(t *testing.T) {
-	body := `{"system_settings":[{"name":"mail.port","value":""}]}`
-	path := filepath.Join(t.TempDir(), "system_settings.json")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write seed file: %v", err)
-	}
-	seeds, err := loadSystemSettingsSeedFile(path)
-	if err != nil {
-		t.Fatalf("load seed file: %v", err)
-	}
-	if len(seeds) != 1 {
-		t.Fatalf("got %d seeds, want 1", len(seeds))
-	}
-	if seeds[0].DataType != entity.InferSystemSettingDataType("mail.port") {
-		t.Fatalf("data_type not inferred: got %q", seeds[0].DataType)
 	}
 }

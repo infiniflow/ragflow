@@ -18,6 +18,7 @@ package migration
 
 import (
 	"context"
+	"fmt"
 
 	"gorm.io/gorm"
 
@@ -25,5 +26,11 @@ import (
 )
 
 func migrateLegacy(ctx context.Context, db *gorm.DB) error {
-	return dao.MigrateLegacy(ctx, db)
+	if err := dao.MigrateLegacy(ctx, db); err != nil {
+		return err
+	}
+	if err := seedSystemSettings(ctx, db); err != nil {
+		return fmt.Errorf("failed to seed system settings: %w", err)
+	}
+	return nil
 }

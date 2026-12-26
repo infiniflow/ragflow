@@ -84,7 +84,7 @@ func TestAPITokenLimitConcurrentMySQL(t *testing.T) {
 		if err := db.Create(&existing).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := insertMissingSystemSettings(t.Context(), db, []entity.SystemSettings{seed}); err != nil {
+		if _, err := InsertMissingSystemSettings(t.Context(), db, []entity.SystemSettings{seed}); err != nil {
 			t.Fatal(err)
 		}
 		var stored entity.SystemSettings
@@ -102,7 +102,7 @@ func TestAPITokenLimitConcurrentMySQL(t *testing.T) {
 		for range 16 {
 			wg.Go(func() {
 				<-start
-				if err := insertMissingSystemSettings(t.Context(), db, []entity.SystemSettings{seed}); err != nil {
+				if _, err := InsertMissingSystemSettings(t.Context(), db, []entity.SystemSettings{seed}); err != nil {
 					t.Errorf("concurrent seed: %v", err)
 				}
 			})
