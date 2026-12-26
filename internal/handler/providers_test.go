@@ -471,6 +471,31 @@ func TestListModelsSavedCredentialsUsesProviderCatalogMerge(t *testing.T) {
 	}
 }
 
+func TestDiscoverModelsUsesCredentialsFromBody(t *testing.T) {
+	useProviderHandlerTestDB(t, setupProviderHandlerTestDB(t))
+	provider := dao.GetModelProviderManager().FindProvider("OpenAI")
+	if provider == nil {
+		t.Fatal("OpenAI provider is not configured")
+	}
+	probe := &providerModelListProbe{DummyModel: modelModule.NewDummyModel(nil, modelModule.URLSuffix{})}
+	originalDriver := provider.ModelDriver
+	provider.ModelDriver = probe
+	t.Cleanup(func() { provider.ModelDriver = originalDriver })
+	ctx, recorder := newProviderHandlerRequest(t,
+		map[string]interface{}{"api_key": " draft-key ", "base_url": "http://models.example/v1", "region": "draft-region"},
+		gin.Param{Key: "provider_id_or_name", Value: "OpenAI"},
+	)
+
+	NewProviderHandler(nil, service.NewModelProviderService(), service.NewModelCallService()).DiscoverModels(ctx)
+	body := decodeProviderHandlerResponse(t, recorder)
+	if common.ErrorCode(body["code"].(float64)) != common.CodeSuccess {
+		t.Fatalf("DiscoverModels() response = %v, want success", body)
+	}
+	if probe.calls != 1 || probe.apiKey != "draft-key" || probe.region != "draft-region" {
+		t.Fatalf("provider list calls=%d key=%q region=%q, want one call with the body credentials", probe.calls, probe.apiKey, probe.region)
+	}
+}
+
 func TestProviderHandlerAlterModelRejectsInvalidStatus(t *testing.T) {
 	ctx, recorder := newProviderHandlerRequest(
 		t,
