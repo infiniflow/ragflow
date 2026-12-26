@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -867,13 +869,9 @@ func dingTalkExtractText(data any) string {
 	if content := dingTalkString(text); content != "" {
 		return content
 	}
-	if richText := dingTalkRichText(dataMap["richText"]); richText != "" {
-		return richText
-	}
-	if recognition := dingTalkString(dataMap["recognition"]); recognition != "" {
-		return recognition
-	}
-
+	// Existing content shapes keep precedence over the new top-level
+	// richText/recognition fields, so a payload carrying both still
+	// resolves the way it did before richText support.
 	content := dataMap["content"]
 	if contentMap := dingTalkMap(content); len(contentMap) > 0 {
 		for _, key := range []string{"text", "content", "recognition"} {
@@ -881,9 +879,21 @@ func dingTalkExtractText(data any) string {
 				return value
 			}
 		}
+	}
+	if value, ok := content.(string); ok && strings.TrimSpace(value) != "" {
+		return value
+	}
+	if richText := dingTalkRichText(dataMap["richText"]); richText != "" {
+		return richText
+	}
+	if recognition := dingTalkString(dataMap["recognition"]); recognition != "" {
+		return recognition
+	}
+	if contentMap := dingTalkMap(content); len(contentMap) > 0 {
 		if richText := dingTalkRichText(contentMap["richText"]); richText != "" {
 			return richText
 		}
+		return ""
 	}
 	return dingTalkString(content)
 }
