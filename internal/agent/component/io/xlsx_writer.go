@@ -65,7 +65,11 @@ func xlsxCell(cell string) any {
 	}
 	if intRe.MatchString(candidate) {
 		if n, err := strconv.Atoi(candidate); err == nil {
-			return n
+			// Excel numbers have 15 significant decimal digits and use binary64.
+			digits := strings.TrimRight(strings.TrimLeft(candidate, "+-0"), "0")
+			if len(digits) <= 15 && int(float64(n)) == n {
+				return n
+			}
 		}
 		return cell
 	}
