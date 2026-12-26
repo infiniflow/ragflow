@@ -1413,8 +1413,7 @@ export default {
       GoogleModelIDMessage: 'Пожалуйста, введите ваш ID модели!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Пожалуйста, введите ваш Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Оставьте пустым, если используете Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
         'Пожалуйста, введите Google Cloud Service Account Key в формате base64',
       addGoogleRegion: 'Google Cloud Region',

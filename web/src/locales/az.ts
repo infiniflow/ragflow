@@ -2302,8 +2302,7 @@ Nümunə: Virtual host üslubu`,
       GoogleModelIDMessage: 'Model ID-nizi daxil edin!',
       addGoogleProjectID: 'Layihə ID-si',
       GoogleProjectIDMessage: 'Layihə ID-nizi daxil edin',
-      addGoogleServiceAccountKey:
-        'Xidmət hesabı açarı (Application Default Credentials-dən istifadə edirsinizsə, boş saxlayın)',
+      addGoogleServiceAccountKey: 'Xidmət hesabı açarı',
       GoogleServiceAccountKeyMessage:
         'Google Cloud xidmət hesabı açarını base64 formatında daxil edin',
       addGoogleRegion: 'Google Cloud regionu',

@@ -40,6 +40,49 @@ const buildMineruApiKey = (values: Record<string, any>) => {
 export const SCALEWAY_BASE_URL_TEMPLATE =
   'https://api.scaleway.ai/<project_id>/v1';
 
+// Vertex AI locations serving Gemini models. "global" serves most models,
+// including ones not yet released regionally; "eu" and "us" are
+// multi-regions for data residency. Model availability varies by location,
+// and any other valid location ID can be typed in.
+const GOOGLE_CLOUD_DEFAULT_REGION = 'global';
+const GOOGLE_CLOUD_REGION_OPTIONS = [
+  { label: 'global (recommended, most models)', value: 'global' },
+  { label: 'us (United States multi-region)', value: 'us' },
+  { label: 'eu (European Union multi-region)', value: 'eu' },
+  { label: 'us-central1 (Iowa)', value: 'us-central1' },
+  { label: 'us-east1 (South Carolina)', value: 'us-east1' },
+  { label: 'us-east4 (Northern Virginia)', value: 'us-east4' },
+  { label: 'us-east5 (Columbus)', value: 'us-east5' },
+  { label: 'us-south1 (Dallas)', value: 'us-south1' },
+  { label: 'us-west1 (Oregon)', value: 'us-west1' },
+  { label: 'us-west4 (Las Vegas)', value: 'us-west4' },
+  {
+    label: 'northamerica-northeast1 (Montréal)',
+    value: 'northamerica-northeast1',
+  },
+  { label: 'southamerica-east1 (São Paulo)', value: 'southamerica-east1' },
+  { label: 'europe-west1 (Belgium)', value: 'europe-west1' },
+  { label: 'europe-west2 (London)', value: 'europe-west2' },
+  { label: 'europe-west3 (Frankfurt)', value: 'europe-west3' },
+  { label: 'europe-west4 (Netherlands)', value: 'europe-west4' },
+  { label: 'europe-west6 (Zürich)', value: 'europe-west6' },
+  { label: 'europe-west8 (Milan)', value: 'europe-west8' },
+  { label: 'europe-west9 (Paris)', value: 'europe-west9' },
+  { label: 'europe-north1 (Finland)', value: 'europe-north1' },
+  { label: 'europe-central2 (Warsaw)', value: 'europe-central2' },
+  { label: 'europe-southwest1 (Madrid)', value: 'europe-southwest1' },
+  { label: 'me-central1 (Doha)', value: 'me-central1' },
+  { label: 'me-central2 (Dammam)', value: 'me-central2' },
+  { label: 'me-west1 (Tel Aviv)', value: 'me-west1' },
+  { label: 'asia-east1 (Taiwan)', value: 'asia-east1' },
+  { label: 'asia-east2 (Hong Kong)', value: 'asia-east2' },
+  { label: 'asia-northeast1 (Tokyo)', value: 'asia-northeast1' },
+  { label: 'asia-northeast3 (Seoul)', value: 'asia-northeast3' },
+  { label: 'asia-south1 (Mumbai)', value: 'asia-south1' },
+  { label: 'asia-southeast1 (Singapore)', value: 'asia-southeast1' },
+  { label: 'australia-southeast1 (Sydney)', value: 'australia-southeast1' },
+];
+
 /**
  * Factory configuration mapping table
  * key: LLMFactory value
@@ -218,9 +261,12 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
       {
         name: 'google_region',
         label: 'addGoogleRegion',
-        type: FormFieldType.Text,
+        type: 'inputSelect',
         required: true,
         placeholder: 'GoogleRegionMessage',
+        tooltip: 'GoogleRegionTip',
+        defaultValue: GOOGLE_CLOUD_DEFAULT_REGION,
+        options: GOOGLE_CLOUD_REGION_OPTIONS,
         shouldRender: 'hideWhenInstanceExists',
         validation: { message: 'GoogleRegionMessage' },
       },
@@ -254,7 +300,7 @@ export const ProviderConfigMap: Record<string, ProviderConfig> = {
     }),
     echoTransform: (instance) => ({
       google_project_id: instance.google_project_id ?? '',
-      google_region: instance.google_region ?? '',
+      google_region: instance.google_region || GOOGLE_CLOUD_DEFAULT_REGION,
       google_service_account_key: instance.google_service_account_key ?? '',
     }),
   },

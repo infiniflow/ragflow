@@ -1294,8 +1294,7 @@ The above is the content you need to summarize.`,
       GoogleModelIDMessage: 'Моля, въведете вашия model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Моля, въведете вашия Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key (Оставете празно, ако използвате Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
         'Моля, въведете Google Cloud Service Account Key в base64 формат',
       addGoogleRegion: 'Google Cloud регион',

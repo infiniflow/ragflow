@@ -70,6 +70,12 @@ const methods = {
     url: listProviderModels,
     method: 'get',
   },
+  // Same endpoint, with unsaved credentials in the request body instead of
+  // the query string.
+  listProviderModelsWithCredentials: {
+    url: listProviderModels,
+    method: 'post',
+  },
   listProviderInstances: {
     url: listProviderInstances,
     method: 'get',

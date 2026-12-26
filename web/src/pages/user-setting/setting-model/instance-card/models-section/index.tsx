@@ -134,25 +134,50 @@ export function ModelsSection(props: ModelsSectionProps) {
   // auto-adds incoming models EXCEPT the names in this set, so removed
   // models stay removed while newly listed models are added by default.
   const removedDraftModelsRef = useRef<Set<string>>(new Set());
+  // Names any listing has returned for this draft, and names the user typed in
+  // as custom models. A live listing drops the draft models it no longer
+  // returns (e.g. after the region changed), except the custom ones.
+  const listedDraftModelsRef = useRef<Set<string>>(new Set());
+  const customDraftModelsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     setDraftModels([]);
     removedDraftModelsRef.current = new Set();
+    listedDraftModelsRef.current = new Set();
+    customDraftModelsRef.current = new Set();
   }, [providerName, instanceName]);
 
   // Merge a freshly fetched catalog batch into the draft list, skipping
-  // already-added models and ones the user has previously removed.
-  const mergeCatalogIntoDraft = useCallback((items: IProviderModelItem[]) => {
-    const removed = removedDraftModelsRef.current;
-    setDraftModels((prev) => {
-      const existing = new Set(prev.map((m) => modelNameKey(m.name)));
-      const incoming = items.filter(
-        (m) =>
-          !existing.has(modelNameKey(m.name)) &&
-          !removed.has(modelNameKey(m.name)),
+  // already-added models and ones the user has previously removed. Only a live
+  // listing drops models: the bundled catalog, which the backend also returns
+  // when a live fetch fails, says nothing about availability.
+  const mergeCatalogIntoDraft = useCallback(
+    (items: IProviderModelItem[], isLive: boolean) => {
+      const removed = removedDraftModelsRef.current;
+      const listed = new Set(items.map((m) => modelNameKey(m.name)));
+      const unavailable = new Set(
+        isLive
+          ? [...listedDraftModelsRef.current].filter(
+              (key) =>
+                !listed.has(key) && !customDraftModelsRef.current.has(key),
+            )
+          : [],
       );
-      return incoming.length === 0 ? prev : [...prev, ...incoming];
-    });
-  }, []);
+      listed.forEach((key) => listedDraftModelsRef.current.add(key));
+      setDraftModels((prev) => {
+        const kept = prev.filter((m) => !unavailable.has(modelNameKey(m.name)));
+        const existing = new Set(kept.map((m) => modelNameKey(m.name)));
+        const incoming = items.filter(
+          (m) =>
+            !existing.has(modelNameKey(m.name)) &&
+            !removed.has(modelNameKey(m.name)),
+        );
+        return incoming.length === 0 && kept.length === prev.length
+          ? prev
+          : [...kept, ...incoming];
+      });
+    },
+    [],
+  );
 
   // 3. Upstream catalog + auto-fetch on mount.
   const {
@@ -187,6 +212,7 @@ export function ModelsSection(props: ModelsSectionProps) {
   }, []);
   const removeDraftModel = useCallback((name: string) => {
     removedDraftModelsRef.current.add(modelNameKey(name));
+    customDraftModelsRef.current.delete(modelNameKey(name));
     setDraftModels((prev) =>
       prev.filter((m) => modelNameKey(m.name) !== modelNameKey(name)),
     );
@@ -210,6 +236,7 @@ export function ModelsSection(props: ModelsSectionProps) {
       prev.forEach((m) => {
         if (!nextNames.has(modelNameKey(m.name))) {
           removed.add(modelNameKey(m.name));
+          customDraftModelsRef.current.delete(modelNameKey(m.name));
         }
       });
       next.forEach((m) => removed.delete(modelNameKey(m.name)));
@@ -495,6 +522,7 @@ export function ModelsSection(props: ModelsSectionProps) {
         existingNames={models.map((m) => m.name)}
         providerFeatureKeys={providerFeatureKeys}
         onSubmit={async (item) => {
+          customDraftModelsRef.current.add(modelNameKey(item.name));
           await handleAddCustom(item);
           setDialogOpen(false);
         }}

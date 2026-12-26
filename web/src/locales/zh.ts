@@ -2371,8 +2371,7 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       GoogleModelIDMessage: '请输入模型 ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: '请输入 Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Leave blank if you use Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
         '请输入 Google Cloud Service Account Key in base64 format',
       addGoogleRegion: 'Google Cloud 区域',

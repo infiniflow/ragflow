@@ -256,6 +256,55 @@ func (h *ProviderHandler) ListModels(c *gin.Context) {
 	common.RespondSuccessList(c, result, "success")
 }
 
+// listModelsWithCredentialsRequest carries credentials that have not been
+// saved yet. They travel in the request body, never in the URL, so a service
+// account key or API key does not reach access logs or browser history.
+type listModelsWithCredentialsRequest struct {
+	APIKey  json.RawMessage `json:"api_key"`
+	BaseURL string          `json:"base_url"`
+	Region  string          `json:"region"`
+}
+
+// ListModelsWithCredentials lists a provider's models with credentials given
+// in the request body (an unsaved instance form). A JSON object api_key, such
+// as Google Cloud's project, location and service account key, is passed to
+// the driver as its JSON text.
+func (h *ProviderHandler) ListModelsWithCredentials(c *gin.Context) {
+	providerName := c.Param("provider_id_or_name")
+	if providerName == "" {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "Provider name is required")
+		return
+	}
+	if !h.requireModelProviderFeature(c) {
+		return
+	}
+	var req listModelsWithCredentialsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.Respond(c, http.StatusBadRequest, 400, nil, "invalid request body")
+		return
+	}
+	apiKey := ""
+	if raw := strings.TrimSpace(string(req.APIKey)); raw != "" && raw != "null" {
+		var text string
+		if err := json.Unmarshal(req.APIKey, &text); err == nil {
+			apiKey = text
+		} else {
+			apiKey = raw
+		}
+	}
+	result, err := FetchProviderModels(c.Request.Context(), providerName, apiKey, req.BaseURL, req.Region)
+	if err != nil {
+		var codedErr *common.CodedError
+		if errors.As(err, &codedErr) {
+			common.RespondError(c, codedErr.Code, codedErr.Message)
+		} else {
+			common.RespondError(c, common.CodeServerError, err.Error())
+		}
+		return
+	}
+	common.RespondSuccessList(c, result, "success")
+}
+
 func (h *ProviderHandler) fetchSavedProviderModels(ctx context.Context, providerName, instanceName string, options service.SavedProviderModelOptions) ([]map[string]interface{}, error) {
 	config, err := h.modelProviderService.ResolveSavedProviderModelConfig(ctx, providerName, instanceName, options)
 	if err != nil {
@@ -303,6 +352,11 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 		}
 	}
 
+	// Google Cloud lists the models served in the instance's location; the
+	// bundled catalog only supplies their types and limits.
+	googleCloudLive := strings.EqualFold(providerName, "Google Cloud") && apiKey != ""
+	liveCatalog := bedrockAPIKeyAuth || googleCloudLive
+
 	canFetchRemote := baseURL != "" || apiKey != ""
 	if bedrockProvider {
 		// Bedrock's existing SigV4 modes keep using the static catalog. Only
@@ -341,6 +395,8 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 					}
 				} else if bedrockAPIKeyAuth {
 					return nil, common.NewCodedError(common.CodeServerError, err.Error())
+				} else if googleCloudLive {
+					return nil, common.NewCodedError(common.CodeDataError, err.Error())
 				} else if strings.EqualFold(providerName, "MinerU") {
 					return nil, common.NewCodedError(common.CodeDataError, err.Error())
 				} else {
@@ -349,25 +405,14 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 			}
 		}
 	}
-	if remoteFetched && bedrockAPIKeyAuth {
+	if remoteFetched && liveCatalog {
 		if len(remoteModels) == 0 {
+			if googleCloudLive {
+				return nil, common.NewCodedError(common.CodeDataError, "No Gemini or embedding model is available in this Google Cloud location")
+			}
 			return nil, common.NewCodedError(common.CodeDataError, "No Bedrock models were discovered")
 		}
-		remoteNames := make(map[string]struct{}, len(remoteModels))
-		for _, model := range remoteModels {
-			if name, ok := model["name"].(string); ok {
-				remoteNames[providerModelKey(name)] = struct{}{}
-			}
-		}
-		filtered := staticModels[:0]
-		for _, model := range staticModels {
-			if name, ok := model["name"].(string); ok {
-				if _, exists := remoteNames[providerModelKey(name)]; exists {
-					filtered = append(filtered, model)
-				}
-			}
-		}
-		staticModels = filtered
+		staticModels = keepLiveCatalogModels(staticModels, remoteModels)
 	}
 
 	// 3. Nothing to show. A failed live fetch is reported here rather than being
@@ -388,6 +433,27 @@ func FetchProviderModels(ctx context.Context, providerName, apiKey, baseURL, reg
 	fillProviderModelMapTypes(result)
 
 	return result, nil
+}
+
+// keepLiveCatalogModels returns the catalog models the live listing also
+// returned, for providers whose live list is authoritative: a catalog model
+// the credentials or location cannot use must not be offered.
+func keepLiveCatalogModels(staticModels, remoteModels []map[string]interface{}) []map[string]interface{} {
+	remoteNames := make(map[string]struct{}, len(remoteModels))
+	for _, model := range remoteModels {
+		if name, ok := model["name"].(string); ok {
+			remoteNames[providerModelKey(name)] = struct{}{}
+		}
+	}
+	kept := make([]map[string]interface{}, 0, len(staticModels))
+	for _, model := range staticModels {
+		if name, ok := model["name"].(string); ok {
+			if _, exists := remoteNames[providerModelKey(name)]; exists {
+				kept = append(kept, model)
+			}
+		}
+	}
+	return kept
 }
 
 // mergeProviderModels collapses the bundled catalog listing and a live upstream

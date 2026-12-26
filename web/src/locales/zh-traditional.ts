@@ -2291,8 +2291,7 @@ export default {
       GoogleModelIDMessage: '請輸入 model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: '請輸入 Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key(Leave blank if you use Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
         '請輸入 Google Cloud Service Account Key in base64 format',
       addGoogleRegion: 'Google Cloud 區域',

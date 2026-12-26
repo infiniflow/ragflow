@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -188,7 +189,7 @@ func (t *providerLoggingTransport) RoundTrip(req *http.Request) (*http.Response,
 	if err != nil {
 		return nil, err
 	}
-	logPayload := redactProviderBody(payload)
+	logPayload := redactProviderRequestBody(req.Header.Get("Content-Type"), payload)
 
 	startedAt := t.now()
 	resp, err := t.base.RoundTrip(req)
@@ -281,6 +282,26 @@ func redactProviderURL(requestURL *url.URL) string {
 	}
 	redacted.RawQuery = query.Encode()
 	return redacted.String()
+}
+
+// redactProviderRequestBody redacts a request payload for logging. OAuth token
+// requests are form-encoded and carry credentials, so a form that cannot be
+// parsed is withheld as a whole.
+func redactProviderRequestBody(contentType string, body []byte) string {
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if mediaType != "application/x-www-form-urlencoded" {
+		return redactProviderBody(body)
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return redactedLogValue
+	}
+	for key := range form {
+		if isSensitiveLogKey(key) {
+			form.Set(key, redactedLogValue)
+		}
+	}
+	return form.Encode()
 }
 
 func redactProviderBody(body []byte) string {
@@ -386,7 +407,7 @@ func isNumericVector(value []any) bool {
 func isSensitiveLogKey(key string) bool {
 	normalized := strings.NewReplacer("-", "", "_", "", ".", "").Replace(strings.ToLower(key))
 	switch normalized {
-	case "apikey", "authorization", "accesstoken", "refreshtoken", "password", "secret", "token", "key":
+	case "apikey", "authorization", "accesstoken", "refreshtoken", "password", "secret", "clientsecret", "token", "key", "assertion", "clientassertion":
 		return true
 	default:
 		return false

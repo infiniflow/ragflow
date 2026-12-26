@@ -2435,8 +2435,7 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       GoogleModelIDMessage: 'Lütfen model kimliğinizi girin!',
       addGoogleProjectID: 'Proje Kimliği',
       GoogleProjectIDMessage: 'Lütfen Proje Kimliğinizi girin',
-      addGoogleServiceAccountKey:
-        'Hizmet Hesabı Anahtarı (Uygulama Varsayılan Kimlik Bilgilerini kullanıyorsanız boş bırakın)',
+      addGoogleServiceAccountKey: 'Hizmet Hesabı Anahtarı',
       GoogleServiceAccountKeyMessage:
         'Lütfen Google Cloud Hizmet Hesabı Anahtarını base64 formatında girin',
       addGoogleRegion: 'Google Cloud Bölgesi',

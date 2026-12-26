@@ -731,8 +731,7 @@ export default {
       GoogleModelIDMessage: 'Vui lòng nhập ID mô hình của bạn!',
       addGoogleProjectID: 'ID Dự án',
       GoogleProjectIDMessage: 'Vui lòng nhập ID Dự án của bạn',
-      addGoogleServiceAccountKey:
-        'Khóa Tài khoản Dịch vụ (Để trống nếu bạn sử dụng Ứng dụng mặc định Tín hiệu)',
+      addGoogleServiceAccountKey: 'Khóa Tài khoản Dịch vụ',
       GoogleServiceAccountKeyMessage:
         'Vui lòng nhập Khóa Tài khoản Dịch vụ Google Cloud ở định dạng base64',
       addGoogleRegion: 'Vùng Google Cloud',

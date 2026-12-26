@@ -252,8 +252,25 @@ export function useResolveCreds(
         }
       }
     }
+    // An unsaved Google Cloud form lists models with the typed project,
+    // location and service account key, so the list shows the models that
+    // location serves. Saved instances use their stored credentials.
+    const googleCloudDraftKey =
+      providerName === LLMFactory.GoogleCloud &&
+      !instance?.id &&
+      typeof fv.google_service_account_key === 'string' &&
+      fv.google_service_account_key.trim() !== ''
+        ? {
+            google_project_id: fv.google_project_id ?? '',
+            google_region: fv.google_region ?? '',
+            google_service_account_key: fv.google_service_account_key,
+          }
+        : undefined;
     return {
-      apiKey: (buildApiKeyValue(fv, credentialStatus) as string | object) ?? '',
+      apiKey:
+        googleCloudDraftKey ??
+        (buildApiKeyValue(fv, credentialStatus) as string | object) ??
+        '',
       apiKeyConfig,
       baseUrl: (fv.base_url as string) ?? instance?.base_url,
       region: (fv.region as string) ?? instance?.region,
@@ -297,7 +314,7 @@ interface UseModelsCatalogArgs {
    * draft cards to auto-merge new models while skipping names the user
    * has already removed.
    */
-  onCatalogFetched?: (items: IProviderModelItem[]) => void;
+  onCatalogFetched?: (items: IProviderModelItem[], isLive: boolean) => void;
 }
 
 export function useModelsCatalog({
@@ -422,12 +439,29 @@ export function useModelsCatalog({
           ? { instance_name: instanceName }
           : {}),
       });
-      if (ret?.code === 0) {
+      // With credentials, Google Cloud returns the models the location serves
+      // or an error. Other providers may return their bundled catalog when the
+      // live fetch fails.
+      const isGoogleCloud = providerName === LLMFactory.GoogleCloud;
+      const isLive = isGoogleCloud && hasUnsavedProviderCredential(apiKey);
+      // The form may have changed while the request was running: a list for
+      // another location or key must not replace the current one.
+      const current = resolveCreds();
+      const isStale =
+        isGoogleCloud &&
+        (!useStoredCredentials || canOverrideSavedCredentials) &&
+        JSON.stringify([
+          current.apiKey,
+          current.apiKeyConfig,
+          current.baseUrl,
+          current.region,
+        ]) !== JSON.stringify([apiKey, apiKeyConfig, baseUrl, region]);
+      if (ret?.code === 0 && !isStale) {
         const merged = applyCatalogOverrides(
           (ret.data as IProviderModelItem[]) ?? [],
         );
         setCatalog(merged);
-        onCatalogFetchedRef.current?.(merged);
+        onCatalogFetchedRef.current?.(merged, isLive);
       }
       setHasFetched(true);
     } catch {
@@ -456,8 +490,12 @@ export function useModelsCatalog({
     if (hasAutoFetchedRef.current) return;
     if (hideActions) return;
     if (!providerName) return;
+    // Bedrock and Google Cloud drafts list models only from the credentials
+    // the user types (List models): the bundled catalog would offer models
+    // the credentials or location cannot use.
     if (
-      providerName === LLMFactory.Bedrock &&
+      (providerName === LLMFactory.Bedrock ||
+        providerName === LLMFactory.GoogleCloud) &&
       instanceName === DRAFT_INSTANCE_SENTINEL
     )
       return;

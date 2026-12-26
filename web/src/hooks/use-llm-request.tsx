@@ -15,7 +15,7 @@
  */
 
 import message from '@/components/ui/message';
-import { ModelTypeToField } from '@/constants/llm';
+import { LLMFactory, ModelTypeToField } from '@/constants/llm';
 import { useAdditionalModelValidIds } from '@/ee/hooks/use-additional-model-valid-ids';
 import {
   IAddedModel,
@@ -497,6 +497,30 @@ export const useListProviderModels = () => {
         instance_id,
         skipGlobalErrorNotification,
       } = params;
+      // Unsaved Google Cloud credentials hold a service account key: send
+      // them in a POST body so the key never appears in a URL.
+      if (
+        !use_saved_credentials &&
+        provider_name === LLMFactory.GoogleCloud &&
+        api_key !== null &&
+        typeof api_key === 'object'
+      ) {
+        const { data } = await llmService.listProviderModelsWithCredentials(
+          {
+            provider_name,
+            data: {
+              api_key,
+              ...(base_url !== undefined ? { base_url } : {}),
+              ...(region !== undefined ? { region } : {}),
+            },
+            ...(skipGlobalErrorNotification
+              ? { skipGlobalErrorNotification }
+              : {}),
+          },
+          true,
+        );
+        return data;
+      }
       // GET /api/v1/providers/<provider_name>/models
       // The API accepts api_key and base_url as optional query parameters.
       // api_key is expected as a string; values in {} object form must be

@@ -811,8 +811,7 @@ export default {
       GoogleModelIDMessage: 'Silakan masukkan ID model Anda!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Silakan masukkan Project ID Anda',
-      addGoogleServiceAccountKey:
-        'Kunci Akun Layanan (Biarkan kosong jika Anda menggunakan Kredensial Default Aplikasi)',
+      addGoogleServiceAccountKey: 'Kunci Akun Layanan',
       GoogleServiceAccountKeyMessage:
         'Silakan masukkan Kunci Akun Layanan Google Cloud dalam format base64',
       addGoogleRegion: 'Wilayah Google Cloud',

@@ -2544,8 +2544,7 @@ export default {
       GoogleModelIDMessage: '모델 ID를 입력해 주세요',
       addGoogleProjectID: '프로젝트 ID',
       GoogleProjectIDMessage: '프로젝트 ID를 입력해 주세요',
-      addGoogleServiceAccountKey:
-        '서비스 계정 키 (애플리케이션 기본 자격 증명을 사용하는 경우 비워두세요)',
+      addGoogleServiceAccountKey: '서비스 계정 키',
       GoogleServiceAccountKeyMessage:
         'Google Cloud 서비스 계정 키를 base64 형식으로 입력해 주세요',
       addGoogleRegion: 'Google Cloud 리전',

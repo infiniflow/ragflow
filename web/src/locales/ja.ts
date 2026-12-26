@@ -1556,8 +1556,7 @@ export default {
       addGoogleProjectID: 'プロジェクトID',
       GoogleProjectIDMessage: 'プロジェクトIDを入力してください',
 
-      addGoogleServiceAccountKey:
-        'サービスアカウントキー（アプリケーションデフォルト認証情報を使用する場合は空白のままにしてください）',
+      addGoogleServiceAccountKey: 'サービスアカウントキー',
 
       GoogleServiceAccountKeyMessage:
         'Google Cloudサービスアカウントキーをbase64形式で入力してください',

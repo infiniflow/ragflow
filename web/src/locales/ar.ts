@@ -1286,8 +1286,7 @@ export default {
       GoogleModelIDMessage: 'الرجاء إدخال معرف النموذج الخاص بك!',
       addGoogleProjectID: 'معرف المشروع',
       GoogleProjectIDMessage: 'الرجاء إدخال معرف المشروع الخاص بك',
-      addGoogleServiceAccountKey:
-        'مفتاح حساب الخدمة (اتركه فارغًا إذا كنت تستخدم بيانات اعتماد التطبيق الافتراضية)',
+      addGoogleServiceAccountKey: 'مفتاح حساب الخدمة',
       GoogleServiceAccountKeyMessage:
         'يرجى إدخال مفتاح حساب خدمة Google Cloud بتنسيق base64',
       addGoogleRegion: 'منطقة جوجل السحابية',

@@ -1335,8 +1335,7 @@ Beispiel: Virtual Hosted Style`,
       GoogleModelIDMessage: 'Bitte geben Sie Ihre Modell-ID ein!',
       addGoogleProjectID: 'Projekt-ID',
       GoogleProjectIDMessage: 'Bitte geben Sie Ihre Projekt-ID ein',
-      addGoogleServiceAccountKey:
-        'Dienstkontoschlüssel (Lassen Sie das Feld leer, wenn Sie Anwendungsstandardanmeldedaten verwenden)',
+      addGoogleServiceAccountKey: 'Dienstkontoschlüssel',
       GoogleServiceAccountKeyMessage:
         'Bitte geben Sie den Google Cloud Dienstkontoschlüssel im base64-Format ein',
       addGoogleRegion: 'Google Cloud Region',

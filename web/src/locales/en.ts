@@ -2808,11 +2808,13 @@ Example: Virtual Hosted Style`,
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Please input your Project ID',
       addGoogleServiceAccountKey:
-        'Service Account Key(Leave blank if you use Application Default Credentials)',
+        'Service account key (JSON key file, raw or base64)',
       GoogleServiceAccountKeyMessage:
-        'Please input Google Cloud Service Account Key in base64 format',
+        'Please paste the service account JSON key, raw or base64-encoded',
       addGoogleRegion: 'Google Cloud Region',
       GoogleRegionMessage: 'Please input Google Cloud Region',
+      GoogleRegionTip:
+        'Vertex AI location. global (default) serves most Gemini models but gives no data residency guarantee. With a multi-region (eu, us) or a region, check the residency commitments Google gives for each model: processing may not stay in the selected region or country. Model availability varies by location.',
       modelProvidersWarn: `Please add both embedding model and LLM in <b>Settings > Model providers</b> first. Then, set them in 'Set default models'.`,
       apiVersion: 'API-Version',
       apiVersionMessage: 'Please input API version',

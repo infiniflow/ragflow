@@ -489,8 +489,7 @@ export default {
       GoogleModelIDMessage: '¡Por favor ingresa el ID de tu modelo',
       addGoogleProjectID: 'ID del Proyecto',
       GoogleProjectIDMessage: '¡Por favor ingresa tu ID de Proyecto',
-      addGoogleServiceAccountKey:
-        'Clave de Cuenta de Servicio (deja en blanco si usas las Credenciales Predeterminadas de la Aplicación)',
+      addGoogleServiceAccountKey: 'Clave de Cuenta de Servicio',
       GoogleServiceAccountKeyMessage:
         '¡Por favor ingresa la Clave de Cuenta de Servicio de Google Cloud en formato base64',
       addGoogleRegion: 'Región de Google Cloud',

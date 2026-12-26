@@ -2196,8 +2196,7 @@ export default {
       GoogleModelIDMessage: 'Iltimos, model ID’ni kiriting!',
       addGoogleProjectID: 'Loyiha ID’si',
       GoogleProjectIDMessage: 'Iltimos, Loyiha ID’ni kiriting',
-      addGoogleServiceAccountKey:
-        'Service Account kaliti(Application Default Credentials ishlatsangiz bo‘sh qoldiring)',
+      addGoogleServiceAccountKey: 'Service Account kaliti',
       GoogleServiceAccountKeyMessage:
         'Iltimos, Google Cloud Service Account kalitini base64 formatida kiriting',
       addGoogleRegion: 'Google Cloud regioni',

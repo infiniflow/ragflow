@@ -1714,8 +1714,7 @@ Esempio: Virtual Hosted Style`,
       GoogleModelIDMessage: 'Inserisci il tuo model ID!',
       addGoogleProjectID: 'Project ID',
       GoogleProjectIDMessage: 'Inserisci il tuo Project ID',
-      addGoogleServiceAccountKey:
-        'Service Account Key (lascia vuoto se usi Application Default Credentials)',
+      addGoogleServiceAccountKey: 'Service Account Key',
       GoogleServiceAccountKeyMessage:
         'Inserisci la Google Cloud Service Account Key in formato base64',
       addGoogleRegion: 'Google Cloud Region',
