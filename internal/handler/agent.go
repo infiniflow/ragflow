@@ -1317,6 +1317,7 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	structuredOutput := map[string]any{}
 	var runUsage any
 	var finalAns *canvas.RunEvent
+	var waitingForUser *canvas.RunEvent
 	hasEvents := false
 	for ev := range events {
 		h.persistAgentToolInvocations(c.Request.Context(), req.AgentID, ev)
@@ -1367,6 +1368,14 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			}
 		}
 
+		// Track "waiting_for_user": when a run pauses for user input, the
+		// response must surface that event (cpn_id/tips/inputs) instead of
+		// an earlier message_end or workflow_started event.
+		if ev.Type == "waiting_for_user" {
+			copy := ev
+			waitingForUser = &copy
+		}
+
 		// Select finalAns: prefer "message_end" event, skip
 		// "workflow_finished" (emitted last by the canvas but not the
 		// final answer), and fall back to the first non-terminal event.
@@ -1381,6 +1390,31 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 			copy := ev
 			finalAns = &copy
 		}
+	}
+
+	// Message exports emit their file attachment descriptor on the
+	// message_end event, while the waiting_for_user payload has no
+	// attachment field. Preserve it so a paused run does not lose
+	// the exported file link when we return the waiting event below.
+	var pausedAttachment any
+	if waitingForUser != nil && finalAns != nil && finalAns.Type == "message_end" {
+		var endData map[string]any
+		if json.Unmarshal([]byte(finalAns.Data), &endData) == nil {
+			pausedAttachment = endData["attachment"]
+		}
+	}
+
+	// A paused run outranks message_end: return the waiting_for_user
+	// event so its form fields reach the client. Accumulated content,
+	// reference, usage and structured output are injected below as usual.
+	if waitingForUser != nil {
+		if waitingForUser.MessageID == "" && finalAns != nil {
+			waitingForUser.MessageID = finalAns.MessageID
+		}
+		if waitingForUser.SessionID == "" && finalAns != nil {
+			waitingForUser.SessionID = finalAns.SessionID
+		}
+		finalAns = waitingForUser
 	}
 
 	if !hasEvents || finalAns == nil {
@@ -1412,6 +1446,9 @@ func (h *AgentHandler) AgentChatCompletions(c *gin.Context) {
 	}
 	if len(structuredOutput) > 0 {
 		ansData["structured"] = structuredOutput
+	}
+	if pausedAttachment != nil {
+		ansData["attachment"] = pausedAttachment
 	}
 
 	result := gin.H{
