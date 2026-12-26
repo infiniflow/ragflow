@@ -114,13 +114,15 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 	// and the DDL with a different dimension: CREATE TABLE IF NOT EXISTS then
 	// succeeds without touching it. Verify the requested vector column after
 	// the DDL so the switch fails instead of committing to a table its inserts
-	// cannot use. When the table did not exist before this call, a failed check
-	// leaves a table that was created with the requested dimension only, so the
-	// still-bound model has no vector column in it either; name that state in
-	// the error instead of reporting a bare column check failure.
+	// cannot use. When the table did not exist before this call, this call may
+	// have created it with the requested dimension only, leaving the still-bound
+	// model without a vector column, or another dataset may have created it
+	// concurrently with vector columns this code never inspected. Other columns
+	// are therefore reported as unknown rather than asserted, and the error does
+	// not promise that a retry completes the switch.
 	if err := requireColumn(); err != nil {
 		if !exists {
-			return fmt.Errorf("%w: chunk store %s was created with %d-dimension vector columns only, so the previously bound model has no vector column in it until the switch is retried",
+			return fmt.Errorf("%w: chunk store %s did not exist before this call, so the requested %d-dimension column is missing now either because this call created the table with that dimension only, so the previously bound model has no vector column, or because another dataset created the shared table concurrently with unknown vector columns; retry the request to re-check the store",
 				err, tableName, size)
 		}
 		return err

@@ -1637,6 +1637,17 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			message: "failed to derive the edited content, nothing was saved: " + err.Error(),
 		}
 	}
+	if chunkUpdateWritesVector(d) {
+		// A body edit re-derives the chunk's vector with the model the dataset
+		// is bound to. The embedding-model switch compares chunk_write_seq under
+		// the row lock against the value its preflight scanned; without this
+		// bump an edit landing after that scan would leave an old-space vector
+		// the switch never compared. Advancing before the write keeps the guard
+		// fail-closed: an edit that then fails costs only a retry.
+		if err := s.advanceChunkWriteSeq(req.DatasetID); err != nil {
+			return fmt.Errorf("failed to record the chunk vector write: %w", err)
+		}
+	}
 
 	condition := map[string]any{"id": req.ChunkID, "doc_id": req.DocumentID}
 	// An edit carrying expected_version CASes the chunk's history version: the
@@ -1690,6 +1701,48 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// The object is dropped with the history that refers to it, by the
 	// removed-document cleanup.
 
+	return nil
+}
+
+// chunkUpdateWritesVector reports whether the edit dict carries a fresh vector
+// to store. A nil or empty vector column clears a stale vector instead of
+// writing one.
+func chunkUpdateWritesVector(d map[string]interface{}) bool {
+	for key, value := range d {
+		if !common.IsVectorColumn(key) || value == nil {
+			continue
+		}
+		switch vector := value.(type) {
+		case []float32:
+			if len(vector) > 0 {
+				return true
+			}
+		case []float64:
+			if len(vector) > 0 {
+				return true
+			}
+		case []interface{}:
+			if len(vector) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// advanceChunkWriteSeq bumps the dataset's chunk write sequence, the counter an
+// embedding-model switch compares against its preflight scan to reject a
+// switch that raced a chunk write.
+func (s *ChunkService) advanceChunkWriteSeq(kbID string) error {
+	result := dao.DB.Model(&entity.Knowledgebase{}).
+		Where("id = ?", kbID).
+		Update("chunk_write_seq", gorm.Expr("chunk_write_seq + 1"))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("knowledgebase not found")
+	}
 	return nil
 }
 

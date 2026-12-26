@@ -826,17 +826,23 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				// store again. Which model the row names by now is not stated: a
 				// concurrent update may have moved it since the transaction.
 				if chunkStoreHoldsOneDimension(d.docEngine) {
-					// The store keeps a single vector dimension, so a failed
-					// creation can leave it with the requested dimension only.
-					// The still-bound model then has no vector column to write
-					// to until a retry completes the switch; name that state.
+					// The store keeps a single vector dimension. Only a creation
+					// attempt can leave it with the requested dimension only and
+					// the still-bound model without a vector column; a failure
+					// before the DDL (an unprobeable model, a failed read) left
+					// the store untouched. Name each state only when it is known.
 					bound := "the previously bound model"
 					if previousKB != nil && previousKB.EmbdID != "" {
 						bound = fmt.Sprintf("the still-bound model %s", previousKB.EmbdID)
 					}
+					if errors.Is(createErr, errChunkStoreCreateAttempted) {
+						return nil, common.CodeServerError, fmt.Errorf(
+							"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; the shared store keeps one vector dimension, so %s has no vector column in it until a retry completes the switch: %w",
+							storePlan.createEmbdID, bound, createErr)
+					}
 					return nil, common.CodeServerError, fmt.Errorf(
-						"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; the shared store keeps one vector dimension, so %s has no vector column in it until a retry completes the switch: %w",
-						storePlan.createEmbdID, bound, createErr)
+						"dataset settings were saved, but the chunk store for embedding model %s could not be prepared and the embedding model was not switched; preparation stopped before any schema change, so the shared store was left untouched; retry the request to switch: %w",
+						storePlan.createEmbdID, createErr)
 				}
 				return nil, common.CodeServerError, fmt.Errorf(
 					"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; retry the request to switch: %w",
@@ -1282,6 +1288,12 @@ func chunkStoreHoldsOneDimension(eng interface{}) bool {
 	return ok && store.ChunkStoreSingleDimension()
 }
 
+// errChunkStoreCreateAttempted marks a chunk store failure that happened after
+// a creation request reached the engine, so callers can tell it apart from a
+// failure before any DDL ran (a probe or a read): only the former can have left
+// a single-dimension store without the still-bound model's vector column.
+var errChunkStoreCreateAttempted = errors.New("chunk store creation attempted")
+
 func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate, tolerateUnprobeable bool) error {
 	if d.docEngine == nil || kb == nil {
 		return nil
@@ -1326,7 +1338,7 @@ func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowle
 					d.deleteDatasetEngineData(ctx, kb)
 				}
 			}
-			return fmt.Errorf("prepare chunk store for embedding model %s: %w", embdID, retryErr)
+			return fmt.Errorf("%w: prepare chunk store for embedding model %s: %w", errChunkStoreCreateAttempted, embdID, retryErr)
 		}
 	}
 	// The creation runs outside any transaction, so the dataset can be deleted

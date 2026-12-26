@@ -1549,6 +1549,41 @@ func TestUpdateDatasetReportsBoundModelColumnMissingWhenSingleDimensionStoreFail
 	}
 }
 
+// A failure before any DDL ran (an unprobeable requested model) leaves a
+// single-dimension store untouched. The error must not claim the still-bound
+// model lost its vector column, while still warning that settings were saved.
+func TestUpdateDatasetSingleDimensionPreDDLFailureDoesNotClaimMissingColumn(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	rec := &recordingChunkStoreEngine{storeMissing: true}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = &singleDimensionChunkStoreEngine{recordingChunkStoreEngine: rec}
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 0, errors.New("embedding provider unreachable")
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
+	}
+	if strings.Contains(err.Error(), "has no vector column") {
+		t.Fatalf("error %q claims the bound model lost its vector column before any DDL ran", err)
+	}
+	if !strings.Contains(err.Error(), "dataset settings were saved") || !strings.Contains(err.Error(), "left untouched") {
+		t.Fatalf("error %q does not report the partial save and the untouched store", err)
+	}
+	if len(rec.vectorSizes) != 0 {
+		t.Fatalf("CreateChunkStore calls = %v, want none before the probe succeeded", rec.vectorSizes)
+	}
+}
+
 // A still-bound model whose dimension cannot be probed cannot encode a chunk
 // anyway, so it must not block switching away from it: the switch proceeds and
 // the store is created for the new model alone.
