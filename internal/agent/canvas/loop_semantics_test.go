@@ -542,6 +542,7 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 		{name: "string array contains digits", typ: "array<string>", value: `["x", "1"]`, operator: "contains", operand: "1", want: []any{"x", "1"}, wantRuns: 1},
 		{name: "boolean array is", typ: "array<boolean>", value: "[true]", appended: false, operator: "is", operand: "[true, false]", want: []any{true, false}, wantRuns: 1},
 		{name: "object array is", typ: "array<object>", value: `[{"a": 1}]`, operator: "is", operand: `[{"a": 1}]`, want: []any{map[string]any{"a": 1.0}}, wantRuns: 1},
+		{name: "object array is, large number in another notation", typ: "array<object>", value: `[{"a": [10000000000000000]}]`, operator: "is", operand: `[{"a": [1e16]}]`, want: []any{map[string]any{"a": []any{json.Number("10000000000000000")}}}, wantRuns: 1},
 		{name: "object", typ: "object", value: `{"a": 1}`, want: map[string]any{"a": 1.0}, wantRuns: 3},
 		{name: "text that is not JSON", typ: "array<string>", value: "a, b", want: "a, b", wantRuns: 3},
 	}

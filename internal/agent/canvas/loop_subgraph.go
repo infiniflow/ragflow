@@ -38,6 +38,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"ragflow/internal/common"
 	"reflect"
 	"slices"
@@ -857,6 +858,13 @@ func loopElementEqual(a, b any) bool {
 	if aPreserved || bPreserved {
 		ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
 		return ar != nil && br != nil && ar.Cmp(br) == 0
+	}
+	switch av := a.(type) {
+	case []any:
+		return listEqual(av, b)
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		return ok && maps.EqualFunc(av, bv, loopElementEqual)
 	}
 	return reflect.DeepEqual(a, b)
 }
