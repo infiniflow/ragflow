@@ -106,9 +106,9 @@ var (
 	metaFilterDescriptionsBlock = metaFilterIfBlock("metadata_descriptions")
 )
 
-// renderMetaFilterTemplate renders the Jinja2-like template from meta_filter.md
-func renderMetaFilterTemplate(currentDate, metadataKeys, question, constraints, descriptions string) (string, error) {
-	templateContent, err := (prompts.EmbeddedPromptLoader{}).Load("meta_filter")
+// renderMetaFilterTemplate renders a Jinja2-like meta filter template by name.
+func renderMetaFilterTemplate(name, currentDate, metadataKeys, question, constraints, descriptions string) (string, error) {
+	templateContent, err := (prompts.EmbeddedPromptLoader{}).Load(name)
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +148,7 @@ func renderMetaFilterTemplate(currentDate, metadataKeys, question, constraints, 
 
 // genMetaFilterPrompt builds the prompt for LLM-based metadata filter generation
 func genMetaFilterPrompt(metaDataJSON, question, constraintsJSON, descriptionsJSON, currentDate string) string {
-	prompt, err := renderMetaFilterTemplate(currentDate, metaDataJSON, question, constraintsJSON, descriptionsJSON)
+	prompt, err := renderMetaFilterTemplate("meta_filter", currentDate, metaDataJSON, question, constraintsJSON, descriptionsJSON)
 	if err != nil {
 		common.Warn("Failed to render meta filter template, using fallback", zap.Error(err))
 		// Fallback to empty prompt
@@ -161,38 +161,53 @@ func genMetaFilterPrompt(metaDataJSON, question, constraintsJSON, descriptionsJS
 // description that reach the meta_filter prompt.
 const metaFilterDescriptionLimit = 1024
 
+// capMetaFilterDescription truncates a description to metaFilterDescriptionLimit.
+//
+// A description is a legend for a value space, but the dataset config accepts
+// 65535 characters per key. This prompt carries no token budgeting, and a
+// description long enough to crowd out the value space, the question or the
+// answer costs the filter entirely.
+func capMetaFilterDescription(description string) string {
+	if runes := []rune(description); len(runes) > metaFilterDescriptionLimit {
+		return string(runes[:metaFilterDescriptionLimit]) + "…"
+	}
+	return description
+}
+
+// marshalMetaFilterPromptJSON encodes v for a prompt. HTML escaping is off so
+// text reaches the model as written, not with "&" turned into "\u0026".
+func marshalMetaFilterPromptJSON(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(buf.String()), nil
+}
+
 // offeredMetaKeyDescriptions renders the key descriptions for the prompt, as a
 // JSON object, or "" when none apply.
 //
 // Only the keys actually offered are kept: a semi_auto call narrows the key
 // set deliberately, and a description for a key the model cannot filter on is
-// noise it may act upon. HTML escaping is off so a description reaches the
-// model as written, not with "&" turned into "\u0026".
+// noise it may act upon.
 func offeredMetaKeyDescriptions(offeredKeys map[string][]string, descriptions map[string]string) string {
 	offered := make(map[string]string, len(descriptions))
 	for key, description := range descriptions {
 		if _, ok := offeredKeys[key]; !ok || strings.TrimSpace(description) == "" {
 			continue
 		}
-		// A description is a legend for a value space, but the dataset config
-		// accepts 65535 characters per key. Cap it: this prompt carries no
-		// token budgeting, and a description long enough to crowd out the
-		// value space, the question or the answer costs the filter entirely.
-		if runes := []rune(description); len(runes) > metaFilterDescriptionLimit {
-			description = string(runes[:metaFilterDescriptionLimit]) + "…"
-		}
-		offered[key] = description
+		offered[key] = capMetaFilterDescription(description)
 	}
 	if len(offered) == 0 {
 		return ""
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(offered); err != nil {
+	encoded, err := marshalMetaFilterPromptJSON(offered)
+	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(buf.String())
+	return encoded
 }
 
 // GenMetaFilter generates filter conditions using LLM based on metadata and question.
@@ -231,6 +246,16 @@ func GenMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, metaDa
 	currentDate := time.Now().Format("2006-01-02")
 	descriptionsJSON := offeredMetaKeyDescriptions(metaDataStructure, descriptions)
 	systemPrompt := genMetaFilterPrompt(string(metaDataJSON), question, constraintsJSON, descriptionsJSON, currentDate)
+
+	return requestMetaFilter(ctx, chatModel, systemPrompt)
+}
+
+// requestMetaFilter sends a rendered meta filter prompt to the model and parses
+// the conditions it answers with.
+func requestMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, systemPrompt string) (*MetaFilterResult, error) {
+	if chatModel == nil {
+		return nil, fmt.Errorf("chat model is nil")
+	}
 
 	// Build user message
 	userMessage := "Generate filters:"
@@ -682,15 +707,21 @@ func MetadataConditionToDocIDs(metaData common.MetaData, metadataCondition map[s
 // nothing, and the first non-empty description for a key wins when several
 // datasets are searched together. A variable so tests can stub the database.
 var loadMetaKeyDescriptions = func(ctx context.Context, kbIDs []string) map[string]string {
+	return metaKeyDescriptions(loadDeclaredMetaFields(ctx, kbIDs))
+}
+
+// loadDeclaredMetaFields reads the metadata fields the datasets declare, or nil
+// when they cannot be read. It never touches the stored metadata values.
+func loadDeclaredMetaFields(ctx context.Context, kbIDs []string) []common.MetadataFieldDef {
 	if len(kbIDs) == 0 || dao.DB == nil {
 		return nil
 	}
 	fields, err := NewMetadataService().DeclaredMetadataFields(ctx, kbIDs)
 	if err != nil {
-		common.Warn("Metadata key descriptions could not be read", zap.Strings("kb_ids", kbIDs), zap.Error(err))
+		common.Warn("Declared metadata fields could not be read", zap.Strings("kb_ids", kbIDs), zap.Error(err))
 		return nil
 	}
-	return metaKeyDescriptions(fields)
+	return fields
 }
 
 // metaKeyDescriptions folds declared metadata fields into {key: description},
@@ -805,8 +836,14 @@ type MetaDataLoader func(ctx context.Context) (metaData common.MetaData, univers
 // uses the supplied conditions. When kbIDs is supplied, conditions are pushed
 // down to the metadata index first; the in-memory filter is the fallback.
 //
-// load is called at most once and only when the filter needs the stored values
-// (always for auto/semi_auto, only when push-down is not viable for manual).
+// With "schema_only": true, auto and semi_auto generate the conditions from the
+// metadata fields the datasets declare instead of from the stored values. A field
+// no dataset declares is then not filterable, and when nothing is declared the
+// search stays unnarrowed without an LLM call.
+//
+// load is called at most once and only when the filter needs the stored values:
+// always for auto/semi_auto, and only when push-down is not viable for manual
+// and schema-only filters.
 //
 // The return value carries three outcomes:
 //
@@ -874,6 +911,7 @@ func applyMetaDataFilterWithLoader(
 	}
 
 	method, _ := metaDataFilter["method"].(string)
+	schemaOnly, _ := metaDataFilter["schema_only"].(bool)
 
 	// runMetadataFilter evaluates conditions via push-down first and falls back
 	// to in-memory filtering. nil means "not answered" (fall back); an empty
@@ -950,8 +988,30 @@ func applyMetaDataFilterWithLoader(
 		return ApplyMetaFilterWithDocUniverse(storedMeta, conditions, logic, fallbackUniverse)
 	}
 
+	// runSchemaOnlyFilter generates the conditions from the declared schema and
+	// evaluates them like any other generated conditions.
+	runSchemaOnlyFilter := func(schema map[string]metaFilterFieldSchema, constraints map[string]string) []string {
+		if len(schema) == 0 {
+			// Nothing is declared to filter on, so there is nothing to ask.
+			return baseDocIDs
+		}
+		filters, err := genMetaFilterFromSchema(ctx, chatRef, schema, question, constraints)
+		if err != nil {
+			common.Warn("Failed to generate meta filter from the metadata schema", zap.Error(err))
+			return baseDocIDs
+		}
+		docIDs := constrainDocIDs(baseDocIDs, runMetadataFilter(filters.Conditions, filters.Logic, true))
+		if len(docIDs) == 0 {
+			return nil
+		}
+		return docIDs
+	}
+
 	switch method {
 	case "auto":
+		if schemaOnly {
+			return runSchemaOnlyFilter(declaredMetaFilterSchema(loadDeclaredMetaFields(ctx, kbIDs)), nil)
+		}
 		// The generator reads the stored values, so this method always loads.
 		storedMeta, _ := meta.get()
 		if meta.err != nil {
@@ -989,6 +1049,19 @@ func applyMetaDataFilterWithLoader(
 					}
 				}
 			}
+		}
+
+		if schemaOnly {
+			declared := declaredMetaFilterSchema(loadDeclaredMetaFields(ctx, kbIDs))
+			selected := make(map[string]metaFilterFieldSchema, len(selectedKeys))
+			for _, key := range selectedKeys {
+				if field, ok := declared[key]; ok {
+					selected[key] = field
+				} else {
+					delete(constraints, key)
+				}
+			}
+			return runSchemaOnlyFilter(selected, constraints)
 		}
 
 		if len(selectedKeys) > 0 {

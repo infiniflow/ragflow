@@ -41,7 +41,7 @@ func applyMetaDataFilterForTest(t *testing.T, ctx context.Context, filter map[st
 
 func TestRenderMetaFilterTemplate(t *testing.T) {
 	t.Chdir(t.TempDir())
-	prompt, err := renderMetaFilterTemplate("2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents", "", "")
+	prompt, err := renderMetaFilterTemplate("meta_filter", "2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents", "", "")
 	if err != nil {
 		t.Fatalf("renderMetaFilterTemplate: %v", err)
 	}
