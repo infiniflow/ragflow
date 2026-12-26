@@ -1489,7 +1489,11 @@ curl -G \
 
 #### Response
 
-Success:
+On success, `data.docs` contains the current page and `data.total` counts list rows across pages. A document linked to multiple files can appear more than once, with each row contributing to `data.total`. Use the document ID to identify distinct documents. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
+
+The server applies `create_time_from` and `create_time_to` after counting and paging. With either filter, `data.total` includes documents outside the time range. A later page can still contain matches even when `data.docs` is empty. Use `page`, `page_size`, and `data.total` to decide when to stop.
+
+Success (selected fields):
 
 ```json
 {
@@ -1497,46 +1501,29 @@ Success:
     "data": {
         "docs": [
             {
-                "chunk_count": 0,
-                "create_date": "Mon, 14 Oct 2024 09:11:01 GMT",
-                "create_time": 1728897061948,
-                "created_by": "69736c5e723611efb51b0242ac120007",
                 "id": "3bcfbf8a8a0c11ef8aba0242ac120006",
-                "knowledgebase_id": "7898da028a0511efbf750242ac120005",
-                "location": "Test_2.txt",
+                "dataset_id": "7898da028a0511efbf750242ac120005",
                 "name": "Test_2.txt",
-                "parser_config": {
-                    "chunk_token_count": 128,
-                    "delimiter": "\n",
-                    "layout_recognize": "DeepDOC"
-                },
-                "chunk_method": "naive",
-                "process_begin_at": null,
-                "process_duration": 0.0,
-                "progress": 0.0,
-                "progress_msg": "",
-                "run": "UNSTART",
                 "size": 7,
-                "source_type": "local",
-                "status": "1",
-                "thumbnail": null,
-                "token_count": 0,
                 "type": "doc",
-                "update_date": "Mon, 14 Oct 2024 09:11:01 GMT",
+                "chunk_count": 0,
+                "ingestion_status": "UNSTART",
+                "create_time": 1728897061948,
                 "update_time": 1728897061948
             }
         ],
-        "total_datasets": 1
+        "total": 1,
+        "has_active_tasks": false
     }
 }
 ```
 
-Failure:
+A caller without read access to the dataset can receive HTTP 200 with a nonzero `code`. Check `code` before reading `data.docs`. A permission error does not indicate an empty dataset.
 
 ```json
 {
-    "code": 102,
-    "message": "You don't own the dataset 7898da028a0511efbf750242ac1220005. "
+    "code": 403,
+    "message": "Permission denied"
 }
 ```
 
