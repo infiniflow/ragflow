@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -244,5 +245,129 @@ func TestMinerULocalOCRFileDelegatesToCheckConnection(t *testing.T) {
 	}
 	if res == nil {
 		t.Fatal("OCRFile returned nil response")
+	}
+}
+
+// TestMinerULocalCheckConnectionCustomPathPrefix covers issue #22327: a
+// proxy-mounted MinerU base URL keeps its prefix on both health probes.
+func TestMinerULocalCheckConnectionCustomPathPrefix(t *testing.T) {
+	var gotPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path == "/model/proxy/55/v1/health" || r.URL.Path == "/model/proxy/55/health" {
+			writeMinerUHealth(w)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	baseURL := server.URL + "/model/proxy/55/"
+	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("CheckConnection with custom path prefix: %v (paths: %v)", err, gotPaths)
+	}
+	if len(gotPaths) == 0 || gotPaths[0] != "/model/proxy/55/v1/health" {
+		t.Fatalf("first probe path = %v, want /model/proxy/55/v1/health", gotPaths)
+	}
+}
+
+// TestMinerULocalCheckConnectionCustomPathPrefixLegacyFallback verifies the
+// fallback /health probe keeps the proxy prefix when /v1/health is absent.
+func TestMinerULocalCheckConnectionCustomPathPrefixLegacyFallback(t *testing.T) {
+	var gotPaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path == "/model/proxy/55/health" {
+			writeMinerUHealth(w)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	baseURL := server.URL + "/model/proxy/55/"
+	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("CheckConnection with custom path prefix fallback: %v (paths: %v)", err, gotPaths)
+	}
+	want := []string{"/model/proxy/55/v1/health", "/model/proxy/55/health"}
+	if len(gotPaths) != len(want) {
+		t.Fatalf("probe paths = %v, want %v", gotPaths, want)
+	}
+	for i := range want {
+		if gotPaths[i] != want[i] {
+			t.Fatalf("probe paths = %v, want %v", gotPaths, want)
+		}
+	}
+}
+
+// TestMinerULocalCheckConnectionPreservesQueryTrailingSlash verifies that a
+// configured query value ending in "/" reaches the probe unchanged.
+func TestMinerULocalCheckConnectionPreservesQueryTrailingSlash(t *testing.T) {
+	var gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/prefix/v1/health" {
+			http.NotFound(w, r)
+			return
+		}
+		gotQuery = r.URL.RawQuery
+		writeMinerUHealth(w)
+	}))
+	defer server.Close()
+
+	baseURL := server.URL + "/prefix?token=a/b/"
+	driver := NewMinerLocalUModel(map[string]string{"default": baseURL}, URLSuffix{DocumentParse: "file_parse", Task: "tasks"})
+	if err := driver.CheckConnection(context.Background(), &APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("CheckConnection with query: %v", err)
+	}
+	if gotQuery != "token=a/b/" {
+		t.Fatalf("probe query = %q, want token=a/b/", gotQuery)
+	}
+}
+
+// TestHealthURLPreservesPrefixAndQuery verifies the helper independently:
+// trailing slashes don't double up and query parameters survive.
+func TestHealthURLPreservesPrefixAndQuery(t *testing.T) {
+	cases := []struct {
+		base, path, want string
+	}{
+		{"http://host:8000/model/proxy/55/", "v1/health", "http://host:8000/model/proxy/55/v1/health"},
+		{"http://host:8000/model/proxy/55", "health", "http://host:8000/model/proxy/55/health"},
+		{"http://host:8000", "v1/health", "http://host:8000/v1/health"},
+		{"http://host:8000/prefix?token=abc", "health", "http://host:8000/prefix/health?token=abc"},
+		// Encoded separators in a proxy prefix must stay encoded on the wire.
+		{"http://host/proxy/a%2Fb/", "v1/health", "http://host/proxy/a%2Fb/v1/health"},
+		{"http://host/proxy/a%2Fb/", "health", "http://host/proxy/a%2Fb/health"},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := healthURL(u, c.path); got != c.want {
+			t.Errorf("healthURL(%q, %q) = %q, want %q", c.base, c.path, got, c.want)
+		}
+	}
+}
+
+// TestMinerUAPIURLPreservesQuery verifies that API paths are appended before
+// the query string, for both the local parse endpoint and the V1 probe URL.
+func TestMinerUAPIURLPreservesQuery(t *testing.T) {
+	cases := []struct {
+		base, path, want string
+	}{
+		{"http://host/model/proxy/55?token=x", "file_parse", "http://host/model/proxy/55/file_parse?token=x"},
+		{"http://host/model/proxy/55/?token=a/b/", "v1/health", "http://host/model/proxy/55/v1/health?token=a/b/"},
+		{"http://host/proxy/a%2Fb/?token=x", "v1/tasks", "http://host/proxy/a%2Fb/v1/tasks?token=x"},
+	}
+	for _, c := range cases {
+		got, err := minerUAPIURL(c.base, c.path)
+		if err != nil {
+			t.Fatalf("minerUAPIURL(%q, %q): %v", c.base, c.path, err)
+		}
+		if got != c.want {
+			t.Errorf("minerUAPIURL(%q, %q) = %q, want %q", c.base, c.path, got, c.want)
+		}
 	}
 }
