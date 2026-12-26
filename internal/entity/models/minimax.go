@@ -206,7 +206,7 @@ func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Me
 			}
 		}
 	}
-	if alwaysThinking || isM3 || model == "deepseek-flash" {
+	if minimaxReplaysReasoning(model) {
 		history := body["messages"].([]map[string]any)
 		for i, message := range messages {
 			if message.Role == "assistant" && message.ReasoningContent != "" {
@@ -215,6 +215,14 @@ func buildMinimaxRequestBody(config *ChatConfig, modelName string, messages []Me
 		}
 	}
 	return body, nil
+}
+
+func minimaxReplaysReasoning(model string) bool {
+	switch model {
+	case "minimax-m4", "minimax-m3.1-flash", "minimax-m3", "deepseek-flash":
+		return true
+	}
+	return false
 }
 
 // ChatWithMessages sends multiple messages with roles and returns response

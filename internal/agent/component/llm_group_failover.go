@@ -182,21 +182,21 @@ type agentModelGroup struct {
 // that feeds a pipe, because the reader outlives the call, and only flips
 // while no delta reached the caller.
 type groupFailoverChatModel struct {
-	inner model.ToolCallingChatModel // current member, tool-bound when tools were applied
+	inner *roundLimitedChatModel // current member, tool-bound when tools were applied
 	// currentID is the tenant-model ID of inner — the gp- member this wrapper
 	// would invoke right now; the failover flip retires exactly it.
 	currentID string
 	group     agentModelGroup
-	build     func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error)
+	build     func(ctx context.Context, driver, modelName, apiKey, baseURL, memberID string) (*roundLimitedChatModel, error)
 	tools     []*schema.ToolInfo
 	mu        sync.Mutex
 }
 
 func newGroupFailoverChatModel(
-	inner model.ToolCallingChatModel,
+	inner *roundLimitedChatModel,
 	currentID string,
 	group agentModelGroup,
-	build func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error),
+	build func(ctx context.Context, driver, modelName, apiKey, baseURL, memberID string) (*roundLimitedChatModel, error),
 ) *groupFailoverChatModel {
 	return &groupFailoverChatModel{inner: inner, currentID: currentID, group: group, build: build}
 }
@@ -209,14 +209,14 @@ func (w *groupFailoverChatModel) memberID() string {
 	return w.currentID
 }
 
-func (w *groupFailoverChatModel) current() model.ToolCallingChatModel {
+func (w *groupFailoverChatModel) current() *roundLimitedChatModel {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.inner
 }
 
 func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
-	bound, err := w.current().WithTools(tools)
+	bound, err := w.current().bindTools(tools)
 	if err != nil {
 		return nil, err
 	}
@@ -230,13 +230,14 @@ func (w *groupFailoverChatModel) WithTools(tools []*schema.ToolInfo) (model.Tool
 }
 
 // failoverCanRetry reports whether a failed member invocation should flip it
-// inactive and replay on the next member. A rejected payload (HTTP 4xx other
+// inactive and replay on the next member. Local context errors never reflect
+// member health. A rejected payload (HTTP 4xx other
 // than the transient 408/429 and the member-health 401/402/403) fails
 // identically on any member, so it must not flip one. It intentionally does
 // not reuse service.AuxChatFailoverCanRetry to avoid importing the service
 // package from the agent component.
 func failoverCanRetry(err error) bool {
-	return err != nil && !modelModule.IsRequestRejected(err)
+	return err != nil && !errors.Is(err, errAgentContextBudgetExceeded) && !modelModule.IsRequestRejected(err)
 }
 
 func (w *groupFailoverChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
@@ -314,28 +315,26 @@ func (w *groupFailoverChatModel) copyModelStream(
 
 // rebuildMember re-resolves the group reference after a flip and builds the
 // next member's chat model, re-binding the tools the ReAct agent applied to
-// the previous member. Round accounting and retry configuration are carried
-// over via withSwappedModel when the current member sits behind the round
-// limiter.
+// the previous member. Preserve spent rounds while using the new member's budget.
 func (w *groupFailoverChatModel) rebuildMember(ctx context.Context) (model.ToolCallingChatModel, error) {
 	modelName, driver, apiKey, baseURL, memberID, err := resolveChatModelRef(ctx, w.group.db, w.group.modelRef, w.group.driver, w.group.apiKey, w.group.baseURL)
 	if err != nil {
 		return nil, err
 	}
-	member, err := w.build(ctx, driver, modelName, apiKey, baseURL)
+	member, err := w.build(ctx, driver, modelName, apiKey, baseURL, memberID)
 	if err != nil {
 		return nil, fmt.Errorf("build failover model: %w", err)
 	}
+	member.remaining = w.current().remaining
+
 	if w.tools != nil {
-		bound, err := member.WithTools(w.tools)
+		bound, err := member.bindTools(w.tools)
 		if err != nil {
 			return nil, fmt.Errorf("bind tools on failover model: %w", err)
 		}
 		member = bound
 	}
-	if limiter, ok := w.current().(*roundLimitedChatModel); ok {
-		member = limiter.withSwappedModel(member, modelName)
-	}
+
 	w.mu.Lock()
 	w.inner = member
 	w.currentID = memberID

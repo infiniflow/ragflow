@@ -205,6 +205,17 @@ func (m *EinoChatModel) name() string {
 	return *m.chain[0].ModelName
 }
 
+// ReplaysAssistantReasoning reports whether the primary driver sends previous
+// assistant reasoning back to the model on follow-up turns.
+func (m *EinoChatModel) ReplaysAssistantReasoning() bool {
+	name := strings.ToLower(strings.TrimSpace(m.name()))
+	if name == "" {
+		return false
+	}
+	_, miniMax := m.chain[0].ModelDriver.(*MinimaxModel)
+	return miniMax && minimaxReplaysReasoning(name)
+}
+
 // toInternalMessages converts eino's []schema.Message into the existing
 // RAGFlow []Message type. System / user / assistant roles are preserved;
 // tool-role messages are mapped to "tool" (the existing model layer already
