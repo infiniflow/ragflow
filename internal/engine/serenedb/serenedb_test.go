@@ -420,6 +420,86 @@ func TestBoundRunSQL(t *testing.T) {
 	if got, err := boundRunSQL("SELECT * FROM t -- trailing comment", 1024); err != nil || got != "SELECT * FROM t -- trailing comment\nLIMIT 1024" {
 		t.Errorf("limit should follow a trailing line comment: %q, error = %v", got, err)
 	}
+	for _, query := range []string{
+		"SELECT * FROM (SELECT * FROM t LIMIT 5) sub",
+		"WITH x AS (SELECT * FROM t LIMIT 5) SELECT * FROM x",
+		"SELECT * FROM t WHERE id IN (SELECT id FROM u LIMIT 5)",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("nested LIMIT must not suppress outer bound: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	if got, err := boundRunSQL("SELECT * FROM t LIMIT ALL", 1024); err != nil || got != "SELECT * FROM t LIMIT 1024" {
+		t.Errorf("LIMIT ALL must be bounded: %q, error = %v", got, err)
+	}
+	if got, err := boundRunSQL("SELECT * FROM t LIMIT NULL OFFSET 5", 1024); err != nil || got != "SELECT * FROM t LIMIT 1024 OFFSET 5" {
+		t.Errorf("LIMIT NULL must be bounded while keeping OFFSET: %q, error = %v", got, err)
+	}
+	if got, err := boundRunSQL("SELECT 'LIMIT 5' FROM t", 1024); err != nil || got != "SELECT 'LIMIT 5' FROM t\nLIMIT 1024" {
+		t.Errorf("quoted LIMIT text must not suppress outer bound: %q, error = %v", got, err)
+	}
+	for _, query := range []string{
+		"SELECT t.limit FROM t",
+		"SELECT id AS limit FROM t",
+		"SELECT * FROM t WHERE t.limit = 1",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("LIMIT identifier/alias must not suppress outer bound: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM (SELECT 1 LIMIT 1) s FETCH FIRST 1 ROW ONLY",
+		"SELECT * FROM t FETCH NEXT 5 ROWS ONLY",
+		"SELECT * FROM t OFFSET 2 ROWS FETCH FIRST 3 ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("FETCH first/next must keep its bound: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM t LIMIT NULL::integer - 2048",
+		"SELECT * FROM t LIMIT ALL + 1",
+		"SELECT * FROM t LIMIT (NULL)",
+		"SELECT * FROM t LIMIT (NULL::integer - 2048)",
+		"SELECT * FROM t LIMIT COALESCE(NULL, NULL)",
+		"SELECT * FROM t LIMIT NULL ORDER BY id",
+	} {
+		if got, err := boundRunSQL(query, 1024); err == nil {
+			t.Errorf("unsupported LIMIT expression must be rejected: %q -> %q", query, got)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM t LIMIT (5)",
+		"SELECT * FROM t LIMIT ABS(5)",
+		"SELECT * FROM t LIMIT COALESCE(5, 10)",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("bounded parenthesized/function LIMIT must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT * FROM t FETCH FIRST NULL ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST (5) ROWS ONLY",
+		"SELECT * FROM t FETCH NEXT COALESCE(5, 10) ROWS ONLY",
+		"SELECT * FROM t FETCH FIRST ALL ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err == nil {
+			t.Errorf("unsupported FETCH count must be rejected: %q -> %q", query, got)
+		}
+	}
+	for _, query := range []string{
+		"SELECT fetch FROM t",
+		"SELECT * FROM t WHERE fetch = 1",
+		"SELECT t.fetch first FROM t",
+		"SELECT id AS fetch next FROM t",
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("FETCH identifier/alias must not suppress outer bound: %q -> %q, error = %v", query, got, err)
+		}
+	}
 }
 
 func TestRunSQLRejectsMutationStatementsBeforeExecution(t *testing.T) {

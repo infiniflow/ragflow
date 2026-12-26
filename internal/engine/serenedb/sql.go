@@ -197,17 +197,109 @@ func boundRunSQL(sqlText string, limit int) (string, error) {
 			}
 		}
 	}
-	if limit > 0 && !runSQLHasLimit(tokens) {
-		txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+	if limit > 0 {
+		if idx := runSQLTopLevelLimitIndex(tokens); idx < 0 {
+			fetchFound, fetchUnsupported := runSQLTopLevelFetchLimit(tokens)
+			if fetchUnsupported {
+				return "", fmt.Errorf("unsupported FETCH expression")
+			}
+			if !fetchFound {
+				txt = fmt.Sprintf("%s\nLIMIT %d", txt, limit)
+			}
+		} else if idx+1 < len(tokens) && tokens[idx+1].word &&
+			(tokens[idx+1].text == "ALL" || tokens[idx+1].text == "NULL") {
+			if after := idx + 2; after < len(tokens) && !runSQLLimitClauseFollower(tokens[after]) {
+				return "", fmt.Errorf("unsupported LIMIT expression")
+			}
+			next := tokens[idx+1]
+			txt = fmt.Sprintf("%sLIMIT %d%s", txt[:tokens[idx].start], limit, txt[next.start+len(next.text):])
+		} else if idx+1 < len(tokens) && (tokens[idx+1].text == "(" ||
+			(tokens[idx+1].word && idx+2 < len(tokens) && tokens[idx+2].text == "(")) {
+			if runSQLLimitExpressionHasUnboundedWord(tokens, idx+1) {
+				return "", fmt.Errorf("unsupported LIMIT expression")
+			}
+		}
 	}
 	return txt, nil
 }
 
-func runSQLHasLimit(tokens []runSQLToken) bool {
-	for _, token := range tokens {
-		if token.word && token.text == "LIMIT" {
-			return true
+func runSQLLimitExpressionHasUnboundedWord(tokens []runSQLToken, start int) bool {
+	depth := 0
+	for i := start; i < len(tokens); i++ {
+		token := tokens[i]
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && i > start && runSQLLimitClauseFollower(token) {
+				return false
+			}
+			if token.word && (token.text == "NULL" || token.text == "ALL") {
+				return true
+			}
 		}
+	}
+	return false
+}
+
+func runSQLTopLevelLimitIndex(tokens []runSQLToken) int {
+	depth := 0
+	for i, token := range tokens {
+		if token.word && token.text == "LIMIT" && depth == 0 {
+			if i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS")) {
+				continue
+			}
+			return i
+		}
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return -1
+}
+
+func runSQLTopLevelFetchLimit(tokens []runSQLToken) (found bool, unsupported bool) {
+	depth := 0
+	for i, token := range tokens {
+		if token.word && token.text == "FETCH" && depth == 0 && i+1 < len(tokens) &&
+			tokens[i+1].word && (tokens[i+1].text == "FIRST" || tokens[i+1].text == "NEXT") &&
+			!(i > 0 && (tokens[i-1].text == "." || (tokens[i-1].word && tokens[i-1].text == "AS"))) {
+			if i+2 >= len(tokens) || tokens[i+2].word || tokens[i+2].text == "(" || tokens[i+2].text == "$" {
+				return false, true
+			}
+			if len(tokens[i+2].text) != 1 || tokens[i+2].text[0] < '0' || tokens[i+2].text[0] > '9' {
+				return false, true
+			}
+			return true, false
+		}
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return false, false
+}
+
+func runSQLLimitClauseFollower(token runSQLToken) bool {
+	if !token.word {
+		return false
+	}
+	switch token.text {
+	case "OFFSET", "FOR":
+		return true
 	}
 	return false
 }
