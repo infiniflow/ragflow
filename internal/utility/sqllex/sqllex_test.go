@@ -16,7 +16,30 @@
 
 package sqllex
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestMaskLiteralsAndCommentsMySQLBacktickBackslash(t *testing.T) {
+	// MySQL ends a backtick identifier at the next backtick; a backslash has no
+	// escape meaning inside one. Treating it as an escape used to mask the rest
+	// of the batch, hiding the statement after the semicolon.
+	sql := "SELECT `a\\` FROM t; DROP TABLE users"
+	masked, executable := MaskLiteralsAndComments(sql, "mysql")
+	if executable {
+		t.Fatal("ordinary SQL was reported as a MySQL executable comment")
+	}
+	if len(masked) != len(sql) {
+		t.Fatalf("masked length = %d, want %d", len(masked), len(sql))
+	}
+	if !strings.Contains(masked, "DROP TABLE users") {
+		t.Fatalf("masked SQL hid a statement after the closing backtick: %q", masked)
+	}
+	if strings.Contains(masked, "a\\") {
+		t.Fatalf("masked SQL retained identifier content: %q", masked)
+	}
+}
 
 func TestTrimTerminator(t *testing.T) {
 	// Each example gives the source SQL and the exact text following it. Only
