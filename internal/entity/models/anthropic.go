@@ -162,12 +162,10 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, parseAnthropicChatResponse)
 }
 
-// anthropicMaxTokens resolves max_tokens: an explicit caller value wins,
-// otherwise the catalog max_output (bounded by derivedCap when positive, 0
-// meaning uncapped for streaming). If an alias resolves to a canonical model
-// in the Anthropic provider catalog, that entry supplies max_output; otherwise
-// the global alias entry is used. Entries repeating context_length as
-// max_output are ignored in favor of anthropicDefaultMaxTokens.
+// anthropicMaxTokens resolves max_tokens from the caller or the Anthropic
+// catalog, including dated entries for undated names and aliases. It falls back
+// to the global alias entry, then the default if its budget is invalid. Derived
+// budgets are bounded by derivedCap when positive; zero leaves them uncapped.
 func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCap int) int {
 	if chatModelConfig != nil && chatModelConfig.MaxTokens != nil {
 		return *chatModelConfig.MaxTokens
@@ -176,17 +174,39 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCa
 		model, err := pm.GetModelByName("Anthropic", modelName)
 		if err != nil || model == nil {
 			aliasModel := pm.GetModelByNameOrAlias(modelName)
+			bases := []string{modelName}
 			if aliasModel != nil {
-				canonicalBase := aliasModel.Name
-				if slash := strings.LastIndex(canonicalBase, "/"); slash >= 0 {
-					canonicalBase = canonicalBase[slash+1:]
+				base := aliasModel.Name
+				if slash := strings.LastIndex(base, "/"); slash >= 0 {
+					base = base[slash+1:]
 				}
-				canonical, canonicalErr := pm.GetModelByName("Anthropic", canonicalBase)
-				if canonicalErr == nil && canonical != nil {
-					model = canonical
-				} else {
-					model = aliasModel
+				if base != "" && !strings.EqualFold(base, modelName) {
+					bases = append(bases, base)
 				}
+			}
+			model = nil
+			if provider := pm.FindProvider("Anthropic"); provider != nil {
+				for _, base := range bases {
+					if base == "" {
+						continue
+					}
+					if canonical := pm.FindModel(provider, base); canonical != nil {
+						model = canonical
+						break
+					}
+					for _, candidate := range provider.Models {
+						if candidate != nil && isAnthropicDatedName(candidate.Name, base) &&
+							(model == nil || candidate.Name[len(candidate.Name)-8:] > model.Name[len(model.Name)-8:]) {
+							model = candidate
+						}
+					}
+					if model != nil {
+						break
+					}
+				}
+			}
+			if model == nil {
+				model = aliasModel
 			}
 		}
 		if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
@@ -198,6 +218,18 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig, derivedCa
 		}
 	}
 	return anthropicDefaultMaxTokens
+}
+
+func isAnthropicDatedName(name, base string) bool {
+	if len(name) != len(base)+9 || !strings.EqualFold(name[:len(base)], base) || name[len(base)] != '-' {
+		return false
+	}
+	for _, digit := range name[len(base)+1:] {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // anthropicSupportsThinking accepts the thinking parameter on Claude 3.7 and
