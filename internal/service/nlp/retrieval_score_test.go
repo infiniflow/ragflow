@@ -260,6 +260,16 @@ func TestPromotedKeywordRetrievalDoesNotRequireVectorScores(t *testing.T) {
 	oldQueryBuilder := globalQueryBuilder
 	globalQueryBuilder = NewQueryBuilder()
 	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	// Score the fixture directly, independently of promotion and pagination.
+	_, keywords := globalQueryBuilder.Question("alpha", "qa", 0.6, "")
+	wantTerm := TokenSimilarity(keywords, [][]string{{"alpha"}}, globalQueryBuilder, "")[0]
+	if !(wantTerm > 1e-6) {
+		t.Fatalf("expected a keyword match above the smoothing floor, got %v", wantTerm)
+	}
+	const vectorWeight = 0.25
+	wantSim := (1 - vectorWeight) * wantTerm
+
 	for _, engineType := range []string{string(engine.EngineElasticsearch), string(engine.EngineOpenSearch)} {
 		t.Run(engineType, func(t *testing.T) {
 			docEngine := &localRerankDocEngine{
@@ -272,7 +282,11 @@ func TestPromotedKeywordRetrievalDoesNotRequireVectorScores(t *testing.T) {
 				completeErr: errors.New("unexpected complete KNN request"),
 			}
 			service := NewRetrievalService(docEngine, &dao.DocumentDAO{})
-			req := &RetrievalRequest{Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"}, Page: 1, PageSize: 1, PromoteParents: true, SimilarityThreshold: new(0.0)}
+			req := &RetrievalRequest{
+				Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"},
+				PageSize: 1, PromoteParents: true, SimilarityThreshold: new(0.0),
+				VectorSimilarityWeight: new(vectorWeight),
+			}
 			for page := 1; page <= 2; page++ {
 				req.Page = page
 				result, err := service.Retrieval(t.Context(), req)
@@ -282,8 +296,13 @@ func TestPromotedKeywordRetrievalDoesNotRequireVectorScores(t *testing.T) {
 				chunk := result.Chunks[0]
 				term, termOK := chunk["term_similarity"].(float64)
 				sim, simOK := chunk["similarity"].(float64)
-				if chunk["chunk_id"] != []string{"a", "b"}[page-1] || !termOK || term <= 0 || !simOK || sim <= 0 {
-					t.Fatalf("keyword page %d wrong chunk or no term score: %v", page, chunk)
+				if wantID := []string{"a", "b"}[page-1]; chunk["chunk_id"] != wantID {
+					t.Fatalf("keyword page %d chunk_id=%v, want %s", page, chunk["chunk_id"], wantID)
+				}
+				termMatches := termOK && math.Abs(term-wantTerm) <= 1e-9
+				simMatches := simOK && math.Abs(sim-wantSim) <= 1e-9
+				if !termMatches || !simMatches {
+					t.Fatalf("keyword page %d term_similarity=%v similarity=%v, want %v and %v", page, chunk["term_similarity"], chunk["similarity"], wantTerm, wantSim)
 				}
 			}
 			if docEngine.knnCalls != 0 || docEngine.scoreCalls != 0 {
