@@ -6,13 +6,13 @@ require (
 	cloud.google.com/go v0.123.0
 	cloud.google.com/go/bigquery v1.82.0
 	cloud.google.com/go/storage v1.63.0
+	connectrpc.com/connect v1.20.0
 	gitcode.com/opengauss/openGauss-connector-go-pq v1.0.9
 	github.com/AkmalOt/gomsg v0.0.0-20260407083308-985c3a1a76b7
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.3
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/JohannesKaufmann/html-to-markdown v1.6.0
-	github.com/LuxorLabs/tenki-sdk-go/sandbox v0.7.0
 	github.com/PuerkitoBio/goquery v1.9.2
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/alibabacloud-go/agentrun-20250910/v5 v5.8.4
@@ -86,6 +86,7 @@ require (
 	github.com/yfedoseev/pdf_oxide/go v0.3.81
 	github.com/yuin/goldmark v1.7.1
 	github.com/zeebo/xxh3 v1.1.0
+	go.luxor.ai/sandbox v1.12.3
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
@@ -118,7 +119,6 @@ require (
 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
 	cloud.google.com/go/iam v1.11.0 // indirect
 	cloud.google.com/go/monitoring v1.29.0 // indirect
-	connectrpc.com/connect v1.20.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/storage/internal v0.1.0 // indirect

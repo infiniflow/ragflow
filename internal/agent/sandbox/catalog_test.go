@@ -182,7 +182,7 @@ func TestValidateConfigTypesRangesAndProviderRules(t *testing.T) {
 		t.Fatal("invalid Aliyun access key accepted")
 	}
 	if err := ValidateConfig("tenki", map[string]any{"api_key": "key", "timeout": 0}); err == nil {
-		t.Fatal("invalid Tenki timeout accepted")
+		t.Fatal("invalid Luxor timeout accepted")
 	}
 	if err := ValidateConfig("ucloud_agent_sandbox", map[string]any{"api_key": "key", "template": ""}); err == nil {
 		t.Fatal("empty UCloud template accepted")
