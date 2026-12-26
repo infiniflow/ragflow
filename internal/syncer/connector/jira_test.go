@@ -636,3 +636,59 @@ func TestJiraSyncHonoursConfiguredTimeBuffer(t *testing.T) {
 		t.Fatalf("documents = %#v, want the issue updated at 09:58:10Z", batch.Documents)
 	}
 }
+
+func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, description, want string }{
+		{"inline marks", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Use "},{"type":"text","text":"node_id","marks":[{"type":"code"}]},{"type":"text","text":" unchanged"}]}]}`, "Use node_id unchanged"},
+		{"hard break", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"line one"},{"type":"hardBreak"},{"type":"hardBreak"},{"type":"text","text":"line two"}]}]}`, "line one\n\nline two"},
+		{"paragraphs", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"first"}]},{"type":"paragraph","content":[{"type":"text","text":"second"}]}]}`, "first\nsecond"},
+		{"code block", `{"type":"doc","version":1,"content":[{"type":"codeBlock","content":[{"type":"text","text":"const x = "},{"type":"text","text":"1;\nuse(x);"}]},{"type":"paragraph","content":[{"type":"text","text":"after"}]}]}`, "const x = 1;\nuse(x);\nafter"},
+		{"nested blocks", `{"type":"doc","version":1,"content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Heading"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"first "},{"type":"text","text":"item"}]}]},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"second item"}]}]}]}]}`, "Heading\nfirst item\nsecond item"},
+		{"unsupported inline atom", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"before"},{"type":"mention","attrs":{"id":"example-id","text":"@Example"}},{"type":"text","text":"after"}]}]}`, "before after"},
+		{"task items", `{"type":"doc","version":1,"content":[{"type":"taskList","attrs":{"localId":"list"},"content":[{"type":"taskItem","attrs":{"localId":"one","state":"TODO"},"content":[{"type":"text","text":"first "},{"type":"text","text":"task"}]},{"type":"taskItem","attrs":{"localId":"two","state":"DONE"},"content":[{"type":"text","text":"second task"}]}]}]}`, "first task\nsecond task"},
+		{"plain string", `"unchanged body"`, "unchanged body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withConnectorLoopbackTestHook(t)
+			var body any
+			if err := json.Unmarshal([]byte(tc.description), &body); err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("/rest/api/3/project/RAG", func(w http.ResponseWriter, r *http.Request) { jiraWriteJSON(t, w, map[string]any{"key": "RAG"}) })
+			mux.HandleFunc("/rest/api/3/search/jql", func(w http.ResponseWriter, r *http.Request) {
+				jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{{"id": "10000"}}})
+			})
+			var server *httptest.Server
+			mux.HandleFunc("/rest/api/3/issue/bulkfetch", func(w http.ResponseWriter, r *http.Request) {
+				issue := jiraFixtureIssue(server.URL, jiraFixtureUpdatedAt)
+				fields := issue["fields"].(map[string]any)
+				fields["description"] = body
+				fields["comment"] = map[string]any{"comments": []map[string]any{{"author": map[string]any{"displayName": "Carol"}, "created": "2026-01-03T11:00:00.000+0000", "body": body}}}
+				jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{issue}})
+			})
+			server = httptest.NewServer(mux)
+			defer server.Close()
+			connector := mustJiraResumeConnector(t, server.URL, map[string]any{"include_comments": true})
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.Documents) != 1 {
+				t.Fatalf("documents=%d", len(batch.Documents))
+			}
+			doc := batch.Documents[0]
+			if !strings.Contains(string(doc.Blob), "## Description\n"+tc.want+"\n\n## Comments") || !strings.Contains(string(doc.Blob), "):\n"+tc.want+"\n") {
+				t.Fatalf("body=%q, expected contiguous text %q", doc.Blob, tc.want)
+			}
+			if doc.SizeBytes != int64(len(doc.Blob)) || doc.SourceID != server.URL+"/browse/RAG-7" {
+				t.Fatalf("document metadata changed: %+v", doc)
+			}
+		})
+	}
+}
