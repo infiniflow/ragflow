@@ -500,6 +500,32 @@ func TestNormalizeMetadataConfigFields_KeyTooLong(t *testing.T) {
 	}
 }
 
+// The limits are in characters: a non-ASCII key or description that fits the
+// character limit must be accepted even though it is longer in bytes.
+func TestNormalizeMetadataConfigFields_LimitsCountCharacters(t *testing.T) {
+	key := strings.Repeat("键", 255)
+	desc := strings.Repeat("述", 65535)
+	fields := []service.MetadataConfigField{
+		{Key: key, Type: "string", Description: &desc},
+	}
+	got, err := normalizeMetadataConfigFields(fields, "metadata")
+	if err != nil {
+		t.Fatalf("a 255-character key and 65535-character description must be accepted: %v", err)
+	}
+	if len(got) != 1 || got[0]["key"] != key {
+		t.Fatalf("normalized fields = %v", got)
+	}
+
+	tooLongKey := strings.Repeat("键", 256)
+	if _, err := normalizeMetadataConfigFields([]service.MetadataConfigField{{Key: tooLongKey, Type: "string"}}, "metadata"); err == nil {
+		t.Fatal("expected error for a 256-character key")
+	}
+	tooLongDesc := strings.Repeat("述", 65536)
+	if _, err := normalizeMetadataConfigFields([]service.MetadataConfigField{{Key: "k", Type: "string", Description: &tooLongDesc}}, "metadata"); err == nil {
+		t.Fatal("expected error for a 65536-character description")
+	}
+}
+
 func TestNormalizeMetadataConfigFields_InvalidType(t *testing.T) {
 	fields := []service.MetadataConfigField{
 		{Key: "my_field", Type: "boolean"},
