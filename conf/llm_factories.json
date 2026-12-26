@@ -3656,6 +3656,14 @@
             "url": "https://atmorouter.dev/v1"
         },
         {
+            "name": "Atlas Cloud",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.atlascloud.ai/v1"
+        },
+        {
             "name": "AMD Token Lab",
             "logo": "",
             "tags": "LLM,IMAGE2TEXT",

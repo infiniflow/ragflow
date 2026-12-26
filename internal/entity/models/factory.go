@@ -269,6 +269,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "atmorouter":
 		return NewAtmoRouterModel(baseURL, urlSuffix), nil
+	case "atlas cloud":
+		return NewAtlasCloudModel(baseURL, urlSuffix), nil
 	case "amd token lab":
 		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
 	case "bf16":
