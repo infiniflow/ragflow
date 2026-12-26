@@ -98,6 +98,36 @@ func TestRunTracker_StateTransitions(t *testing.T) {
 	}
 }
 
+func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
+	tracker, _ := newTestTracker(t, time.Hour)
+	ctx := t.Context()
+	check := func(wantID string, wantWaiting bool) {
+		t.Helper()
+		id, waiting, err := tracker.GetInterruptState(ctx, "run")
+		if err != nil || id != wantID || waiting != wantWaiting {
+			t.Fatalf("interrupt = (%q, %v, %v), want (%q, %v, nil)", id, waiting, err, wantID, wantWaiting)
+		}
+	}
+
+	check("", false)
+	if err := tracker.AttachInterrupt(ctx, "run", "form"); err != nil {
+		t.Fatal(err)
+	}
+	check("form", false)
+	if err := tracker.MarkWaiting(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	check("form", true)
+	if err := tracker.MarkCancelled(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	check("form", false)
+	if err := tracker.MarkSucceeded(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	check("", false) // Completion is visible before the separate ID cleanup.
+}
+
 func TestRunTracker_FailedAndCancelled(t *testing.T) {
 	tracker, _ := newTestTracker(t, time.Hour)
 	ctx := t.Context()

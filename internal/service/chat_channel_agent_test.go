@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -309,7 +310,8 @@ func TestChatChannelAgentDraftEditsPreserveConversation(t *testing.T) {
 		t.Fatalf("new conversation: %q %v", answer, err)
 	}
 	mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
-		if strings.EqualFold(command, "HGET") && len(args) == 2 && args[1] == "interrupt_id" {
+		read := strings.EqualFold(command, "HGET") || strings.EqualFold(command, "HMGET")
+		if read && len(args) > 1 && slices.Contains(args[1:], "interrupt_id") {
 			peer.WriteError("ERR unavailable interrupt state")
 			return true
 		}

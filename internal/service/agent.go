@@ -2104,13 +2104,15 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	paused := s.runner != nil && s.runner.Peek(canvasID, sessionID)
 	var resumeInterruptID string
 	if userInput != nil && s.runTracker != nil {
-		interruptID, ok, err := s.runTracker.GetInterruptID(ctx, runID)
+		interruptID, waiting, err := s.runTracker.GetInterruptState(ctx, runID)
 		if err != nil && !paused {
 			return nil, fmt.Errorf("RunAgent: load pending interrupt: %w: %w", err, ErrAgentStorageError)
 		}
-		if err == nil && ok {
+		if err == nil {
+			// Another runner may have resumed and finished this session.
+			// Only fall back to a local ID while the shared run is still waiting.
 			resumeInterruptID = interruptID
-			paused = true
+			paused = interruptID != "" || (waiting && paused)
 		}
 	}
 

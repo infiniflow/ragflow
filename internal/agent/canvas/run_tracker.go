@@ -150,7 +150,7 @@ func (t *RunTracker) AttachCheckpoint(ctx context.Context, runID, checkpointID s
 // The id is written to the SAME hash key as the other run
 // metadata — no new Redis key — so a process that crashes between "Invoke
 // returned an interrupt" and "the next loop iteration resumes" can recover:
-// the next process reads GetInterruptID at the top of its resume loop and
+// the next process reads GetInterruptState at the top of its resume loop and
 // calls compose.ResumeWithData with it. The ONLY writer of "interrupt_id".
 func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID string) error {
 	if t == nil || t.client == nil {
@@ -159,25 +159,22 @@ func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID str
 	return t.setRunFields(ctx, runID, runFieldInterruptID, interruptID)
 }
 
-// GetInterruptID returns the persisted interrupt id for runID. The bool is
-// false when no interrupt is pending (field absent or empty). A nil error
-// with (id, false) means "no pending interrupt" — callers treat that as
-// "fresh run, do a normal Invoke".
-func (t *RunTracker) GetInterruptID(ctx context.Context, runID string) (string, bool, error) {
+// GetInterruptState reads the interrupt ID and waiting status together.
+// Either write can succeed independently when a workflow pauses.
+func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id string, waiting bool, err error) {
 	if t == nil || t.client == nil {
 		return "", false, errors.New("run tracker: kvrocks client not initialized")
 	}
-	v, err := t.client.HGet(ctx, runKey(runID), runFieldInterruptID).Result()
-	if errors.Is(err, redis.Nil) {
-		return "", false, nil
-	}
+	fields, err := t.client.HMGet(ctx, runKey(runID), runFieldInterruptID, "status").Result()
 	if err != nil {
 		return "", false, err
 	}
-	if v == "" {
+	// Completion consumes the interrupt even if ClearInterruptID failed.
+	if fields[1] == runStatusSucceeded {
 		return "", false, nil
 	}
-	return v, true, nil
+	id, _ = fields[0].(string)
+	return id, fields[1] == runStatusWaiting, nil
 }
 
 // ClearInterruptID removes the persisted interrupt id after a resumed run

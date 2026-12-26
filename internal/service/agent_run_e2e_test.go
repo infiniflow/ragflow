@@ -749,6 +749,12 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 }
 
 func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
+	t.Run("same runner", func(t *testing.T) { testWaitForUserTurns(t, false, false) })
+	t.Run("local ID only", func(t *testing.T) { testWaitForUserTurns(t, false, true) })
+	t.Run("resume on another runner", func(t *testing.T) { testWaitForUserTurns(t, true, false) })
+}
+
+func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 	testDB := setupServiceTestDB(t)
 	if err := testDB.AutoMigrate(
 		&entity.UserCanvas{},
@@ -822,7 +828,18 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 		t.Fatalf("run 1: tail events = %v, want ... waiting_for_user", types1)
 	}
 
-	events2, err := svc.RunAgent(
+	if localIDOnly {
+		// AttachInterrupt and MarkWaiting are separate best-effort writes.
+		runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
+		if err := tracker.ClearInterruptID(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumer := svc
+	if resumeElsewhere {
+		resumer = NewAgentServiceWithOptions(cp, nil, tracker)
+	}
+	events2, err := resumer.RunAgent(
 		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup-events",
 		"session-fillup-events",
@@ -839,6 +856,19 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	}
 	if len(types2) == 0 || types2[len(types2)-1] != "workflow_finished" {
 		t.Fatalf("run 2: tail events = %v, want ... workflow_finished", types2)
+	}
+
+	// The original runner must start a new turn even if a different runner
+	// consumed the checkpoint and finished the workflow.
+	events3, err := svc.RunAgent(
+		serviceTestContext(t, "user-1", "tenant-1"),
+		"canvas-fillup-events", "session-fillup-events", "", "new question", nil)
+	if err != nil {
+		t.Fatalf("RunAgent run 3: %v", err)
+	}
+	types3 := collectEventTypes(t, events3)
+	if len(types3) == 0 || types3[0] != "workflow_started" || types3[len(types3)-1] != "waiting_for_user" {
+		t.Fatalf("run 3: expected a fresh workflow and form, events=%v", types3)
 	}
 }
 
