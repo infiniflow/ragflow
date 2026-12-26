@@ -33,6 +33,10 @@ const getFailureMessage = (event: any) =>
   event?.data?.tips ||
   event?.message;
 
+export const getTestWebhookTrace = (
+  trace?: IWebhookTrace,
+): IWebhookTrace | undefined => (trace?.is_test === true ? trace : undefined);
+
 export const getWebhookTraceStatus = (
   trace?: Pick<IWebhookTrace, 'events' | 'finished'>,
 ): WebhookTraceStatus => {

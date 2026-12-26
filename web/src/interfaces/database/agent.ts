@@ -416,10 +416,11 @@ export interface GlobalVariableType {
 }
 
 export interface IWebhookTrace {
-  webhook_id: null;
+  webhook_id: string | null;
   events: any[];
   next_since_ts: number;
   finished: boolean;
+  is_test: boolean;
 }
 
 export interface IAgentWebhookCredential {

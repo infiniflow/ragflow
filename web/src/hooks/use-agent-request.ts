@@ -1416,6 +1416,31 @@ export const useFetchWebhookTrace = (autoStart: boolean = true) => {
 
       const result = data.data ?? {};
 
+      if (result.is_test !== true) {
+        // A selected test run that has expired returns a terminal empty poll.
+        const selectedRunExpired =
+          !!currentWebhookId &&
+          result.webhook_id === currentWebhookId &&
+          result.finished === true &&
+          (result.events?.length ?? 0) === 0;
+
+        if (selectedRunExpired) {
+          setShouldPoll(false);
+          return { ...result, is_test: true } as IWebhookTrace;
+        }
+
+        // Production Immediately-mode runs share the canvas trace. The Test
+        // sheet only reports /webhook/test runs, so skip them and advance the
+        // discovery cursor past the run that was ignored.
+        if (result.next_since_ts && result.next_since_ts > currentNextSinceTs) {
+          setCurrentNextSinceTs(result.next_since_ts);
+        }
+        if (currentWebhookId) {
+          setCurrentWebhookId('');
+        }
+        return {} as IWebhookTrace;
+      }
+
       if (result.webhook_id && result.webhook_id !== currentWebhookId) {
         setCurrentWebhookId(result.webhook_id);
       }
