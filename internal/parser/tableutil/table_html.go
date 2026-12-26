@@ -22,6 +22,8 @@
 package tableutil
 
 import (
+	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -123,38 +125,103 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	walk(doc)
 	rows = append(rows, footRows...)
 	headerFlags = append(headerFlags, footFlags...)
-	return BuildTableData(rows, headerFlags, caption), nil
+	return buildTableData(rows, headerFlags, caption)
 }
+
+// ErrTableTooLarge is returned when the expanded grid would exceed the
+// maxGridCells memory budget.
+var ErrTableTooLarge = errors.New("table grid exceeds cell budget")
+
+const maxGridCells = 1_000_000
 
 // BuildTableData assembles the canonical TableData from collected cell rows,
 // per-row header flags and a caption. It owns the header-row count (leading
 // consecutive run, defaulting to 1 when the table has any rows) and the shared
-// grid normalization (buildGrid). Both ParseTableHTML and the deepdoc direct
-// converter (ToTableData) route through it, so the two produce identical grids
-// by construction rather than by a runtime comparison.
+// grid normalization (buildGrid). ParseTableHTML and the direct PDF/DOCX/Office
+// converters route through it, so all produce identical grids by construction
+// rather than by a runtime comparison. It returns ErrTableTooLarge when the
+// expanded grid exceeds maxGridCells; callers can use BuildUnexpandedTableData
+// to preserve the source cell text without materializing spans.
 //
 // ColSpan/RowSpan inputs are clamped to [1, max] to match ParseTableHTML's
 // attribute parser and to keep a hostile or malformed span from driving a
 // multi-gigabyte allocation inside buildGrid's width pre-pass.
-func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
+func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
+	return buildTableData(rows, headerFlags, caption)
+}
+
+// BuildUnexpandedTableData returns a fallback TableData that keeps every
+// source cell text in input order without materializing spans. It is bounded
+// by the number of source cells already present and is used when
+// BuildTableData refuses an over-budget grid.
+func BuildUnexpandedTableData(rows [][]CellInput, headerFlags []bool, caption string) *entity.TableData {
+	grid := make([][]entity.TableCell, len(rows))
+	for r, row := range rows {
+		cells := make([]entity.TableCell, 0, len(row))
+		for _, c := range row {
+			cells = append(cells, entity.TableCell{Text: c.Text})
+		}
+		grid[r] = cells
+	}
+	return &entity.TableData{
+		Grid:       grid,
+		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		Caption:    caption,
+	}
+}
+
+// PadTableDataWidth pads short rows to width only when the resulting total
+// cell count stays within maxGridCells; otherwise the grid is left unchanged.
+func PadTableDataWidth(td *entity.TableData, width int) bool {
+	if td == nil {
+		return true
+	}
+	total := 0
+	for _, row := range td.Grid {
+		n := len(row)
+		if width > n {
+			n = width
+		}
+		if n > maxGridCells-total {
+			return false
+		}
+		total += n
+	}
+	for r := range td.Grid {
+		for len(td.Grid[r]) < width {
+			td.Grid[r] = append(td.Grid[r], entity.TableCell{})
+		}
+	}
+	return true
+}
+
+func tableHeaderCount(rowCount int, headerFlags []bool) int {
 	headerCount := 0
 	for headerCount < len(headerFlags) && headerFlags[headerCount] {
 		headerCount++
 	}
-	if len(rows) > 0 && headerCount == 0 {
+	if rowCount > 0 && headerCount == 0 {
 		headerCount = 1
 	}
+	return headerCount
+}
+
+func buildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
 	for r := range rows {
 		for i := range rows[r] {
 			rows[r][i].ColSpan = clampSpan(rows[r][i].ColSpan, maxColSpan)
 			rows[r][i].RowSpan = clampSpan(rows[r][i].RowSpan, maxRowSpan)
 		}
 	}
-	return &entity.TableData{
-		Grid:       buildGrid(rows),
-		HeaderRows: headerCount,
-		Caption:    caption,
+	grid, err := buildGrid(rows)
+	if err != nil {
+		return nil, err
 	}
+	return &entity.TableData{
+		Grid:       grid,
+		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		Caption:    caption,
+	}, nil
 }
 
 // clampSpan bounds a span extent to [1, max].
@@ -184,13 +251,13 @@ type origin struct {
 // position appears exactly once. A merged cell (ColSpan/RowSpan > 1) occupies
 // its origin slot and the engulfed positions become Covered markers pointing
 // back at the origin; overlapping spans clamp rather than double-count. A row
-// that is genuinely shorter than the widest row is NOT padded with empty cells
-// (a real gap stays a shorter row), but a row can be extended by Covered
-// markers produced by an ancestor's rowspan so the grid stays dense. Trailing
-// rows that carry no cell at all (neither a real cell nor a Covered marker)
-// are trimmed. Spans are clamped to the surviving grid so a stored
-// ColSpan/RowSpan never exceeds the positions it actually owns (mirrors
-// AnyDoc's GridBuilder).
+// that is genuinely shorter than the widest row keeps its trailing gap ragged
+// (not padded with empty cells), but interior gaps before an ancestor rowspan
+// continuation are materialized as empty cells so the Covered marker lands at
+// its logical column index. Trailing rows that carry no cell at all (neither a
+// real cell nor a Covered marker) are trimmed. Spans are clamped to the
+// surviving grid so a stored ColSpan/RowSpan never exceeds the positions it
+// actually owns (mirrors AnyDoc's GridBuilder).
 //
 // The grid width is computed by a pre-pass that walks the same placement rules
 // the main grid build uses, so it counts columns an ancestor rowspan still
@@ -198,45 +265,64 @@ type origin struct {
 // (the legacy computation), an ancestor rowspan would push a later row's cells
 // past the width and its trailing real cells would be silently dropped by the
 // column guard — both losing data and regressing the legacy Rows text view.
-func buildGrid(rows [][]CellInput) [][]entity.TableCell {
-	// Pre-pass: discover the columns that ancestor rowspans occupy in each
-	// later row (recorded in `covered`) and the true grid width. The placement
-	// here mirrors the main loop below exactly so the width matches what the
-	// main loop will actually reach.
-	covered := make([]map[int]origin, len(rows))
-	width := 0
+func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
+	covered, coveredKeys, width, err := gridCoveragePass(rows)
+	if err != nil {
+		return nil, err
+	}
+	if width == 0 {
+		return nil, nil
+	}
+	grid := make([][]entity.TableCell, len(rows))
+	remaining := maxGridCells
 	for r, row := range rows {
+		cells, used, ok := buildGridRow(r, row, covered[r], coveredKeys[r], width, remaining)
+		if !ok {
+			return nil, ErrTableTooLarge
+		}
+		grid[r] = cells
+		remaining -= used
+	}
+	clampGridSpans(grid)
+	return trimEmptyGridRows(grid), nil
+}
+
+// gridCoveragePass discovers the columns ancestor rowspans occupy in each
+// later row and the true grid width. Placement mirrors buildGridRow exactly
+// so the width matches what the main pass reaches. Its covered-slot writes are
+// bounded separately so a hostile rowspan cannot exhaust memory before the
+// materialized-cell budget runs.
+func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, [][]int, int, error) {
+	covered := make([]map[int]origin, len(rows))
+	coveredKeys := make([][]int, len(rows))
+	width := 0
+	coverageBudget := maxGridCells
+	for r, row := range rows {
+		keys := sortedCoveredColumns(covered[r])
+		coveredKeys[r] = keys
+		keyCursor := 0
 		col := 0
 		ci := 0
 		for {
 			if _, ok := covered[r][col]; ok {
-				// Ancestor rowspan owns this column here; advance past it.
 				col++
 			} else if ci < len(row) {
 				c := row[ci]
 				ci++
 				cs := spanOf(c.ColSpan)
 				rs := spanOf(c.RowSpan)
+				originCol := col
 				col += cs
-				if rs > 1 {
-					for dr := 1; dr < rs; dr++ {
-						rr := r + dr
-						if rr >= len(covered) {
-							break
-						}
-						if covered[rr] == nil {
-							covered[rr] = map[int]origin{}
-						}
-						for dc := 0; dc < cs; dc++ {
-							covered[rr][col-1-dc] = origin{r, col - cs}
-						}
-					}
+				var ok bool
+				coverageBudget, ok = registerGridRowSpans(covered, r, originCol, cs, rs, coverageBudget)
+				if !ok {
+					return nil, nil, 0, ErrTableTooLarge
 				}
 			} else {
 				// No real cell at this column. An ancestor may still own
 				// columns further right, so jump to the next covered column
 				// instead of stopping; otherwise the row is exhausted.
-				next := nextCoveredCol(covered[r], col)
+				next := nextSortedCoveredColumn(keys, &keyCursor, col)
 				if next < 0 {
 					break
 				}
@@ -247,75 +333,138 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 		}
 	}
-	if width == 0 {
-		return nil
+	return covered, coveredKeys, width, nil
+}
+
+func sortedCoveredColumns(m map[int]origin) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
-	grid := make([][]entity.TableCell, len(rows))
-	for r, row := range rows {
-		// Size this row to its OWN column count, not the whole-table width: a
-		// wide row elsewhere must not make every short row allocate megabytes
-		// of unused backing capacity. The exact cell count for the row is the
-		// sum of each real cell's colspan plus the ancestor rowspan markers
-		// already recorded in covered[r] — distinct positions, so the total is
-		// exact and append never over-grows the slice.
-		realCols := 0
-		for _, c := range row {
-			realCols += spanOf(c.ColSpan)
+	sort.Ints(keys)
+	return keys
+}
+
+func nextSortedCoveredColumn(keys []int, cursor *int, col int) int {
+	for *cursor < len(keys) && keys[*cursor] <= col {
+		*cursor = *cursor + 1
+	}
+	if *cursor >= len(keys) {
+		return -1
+	}
+	return keys[*cursor]
+}
+
+func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, budget int) (int, bool) {
+	if rs <= 1 {
+		return budget, true
+	}
+	for dr := 1; dr < rs; dr++ {
+		rr := r + dr
+		if rr >= len(covered) {
+			return budget, true
 		}
-		grid[r] = make([]entity.TableCell, 0, realCols+len(covered[r]))
-		col := 0
-		ci := 0
-		for col < width {
-			if o, ok := covered[r][col]; ok {
-				grid[r] = append(grid[r], entity.TableCell{
-					Covered:   true,
-					OriginRow: o.row,
-					OriginCol: o.col,
-				})
-				col++
+		for dc := 0; dc < cs; dc++ {
+			key := originCol + cs - 1 - dc
+			if _, exists := covered[rr][key]; exists {
+				covered[rr][key] = origin{r, originCol}
 				continue
 			}
-			if ci >= len(row) {
-				// No more real cells in this source row, but an ancestor's
-				// rowspan may still own columns further right: keep advancing
-				// so those Covered markers are emitted instead of stopping
-				// early (which would drop a rowspan continuation and break the
-				// dense-grid invariant).
-				col++
-				continue
+			if budget == 0 {
+				return 0, false
 			}
-			c := row[ci]
-			ci++
-			cs := spanOf(c.ColSpan)
-			rs := spanOf(c.RowSpan)
-			grid[r] = append(grid[r], entity.TableCell{
-				Text:    c.Text,
-				ColSpan: cs,
-				RowSpan: rs,
+			budget--
+			if covered[rr] == nil {
+				covered[rr] = map[int]origin{}
+			}
+			covered[rr][key] = origin{r, originCol}
+		}
+	}
+	return budget, true
+}
+
+func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, coveredKeys []int, width, budget int) ([]entity.TableCell, int, bool) {
+	// Size this row to its OWN column count, not the whole-table width: a wide
+	// row elsewhere must not make every short row allocate megabytes of unused
+	// backing capacity. The real-colspan sum plus covered markers is a lower
+	// bound once interior gaps before a rowspan continuation are padded; append
+	// grows the slice if needed.
+	realCols := 0
+	for _, c := range row {
+		realCols += spanOf(c.ColSpan)
+	}
+	capacity := realCols + len(coveredKeys)
+	if budget < capacity {
+		capacity = budget
+	}
+	cells := make([]entity.TableCell, 0, capacity)
+	keyCursor := 0
+	col := 0
+	ci := 0
+	for col < width {
+		if o, ok := coveredRow[col]; ok {
+			if len(cells) == budget {
+				return nil, 0, false
+			}
+			cells = append(cells, entity.TableCell{
+				Covered:   true,
+				OriginRow: o.row,
+				OriginCol: o.col,
 			})
-			// Mark the same-row positions this origin engulfs as Covered
-			// markers so the grid stays dense and exactly-once (mirrors
-			// AnyDoc's GridBuilder, which fills every covered slot). The
-			// back-pointer names the origin slot (col), not the engulfed
-			// position (col+dc). Ancestor rowspan continuation markers for
-			// later rows were already registered in the pre-pass above.
-			for dc := 1; dc < cs; dc++ {
-				grid[r] = append(grid[r], entity.TableCell{
-					Covered:   true,
-					OriginRow: r,
-					OriginCol: col,
-				})
-			}
-			col += cs
+			col++
+			continue
 		}
-		// Rows are NOT padded to a uniform width: a row that genuinely has
-		// fewer cells than the widest row keeps its actual (ragged) length so
-		// CellTexts() reproduces the legacy row-major Rows exactly. Only
-		// merged cells (colspan/rowspan) introduce Covered markers; a real
-		// gap is simply a shorter row, which both the consumer text view and
-		// HTML render handle without padding artifacts.
+		if ci >= len(row) {
+			// No more real cells in this source row, but an ancestor's rowspan
+			// may still own columns further right. Advance to the next covered
+			// column, padding skipped gap columns with empty cells so the
+			// Covered marker lands at its logical column index. Trailing gaps
+			// with no later Covered marker stay ragged.
+			next := nextSortedCoveredColumn(coveredKeys, &keyCursor, col)
+			if next < 0 {
+				break
+			}
+			if next-col > budget-len(cells) {
+				return nil, 0, false
+			}
+			for ; col < next; col++ {
+				cells = append(cells, entity.TableCell{})
+			}
+			continue
+		}
+		c := row[ci]
+		ci++
+		cs := spanOf(c.ColSpan)
+		rs := spanOf(c.RowSpan)
+		if cs > budget-len(cells) {
+			return nil, 0, false
+		}
+		cells = append(cells, entity.TableCell{
+			Text:    c.Text,
+			ColSpan: cs,
+			RowSpan: rs,
+		})
+		// Mark the same-row positions this origin engulfs as Covered markers
+		// so the grid stays dense and exactly-once (mirrors AnyDoc's
+		// GridBuilder, which fills every covered slot). The back-pointer names
+		// the origin slot (col), not the engulfed position (col+dc). Ancestor
+		// rowspan continuation markers were registered in the pre-pass.
+		for dc := 1; dc < cs; dc++ {
+			cells = append(cells, entity.TableCell{
+				Covered:   true,
+				OriginRow: r,
+				OriginCol: col,
+			})
+		}
+		col += cs
 	}
-	// Clamp stored spans to the grid so every claimed position is backed.
+	// Rows are NOT padded to a uniform width: trailing gaps stay ragged.
+	return cells, len(cells), true
+}
+
+// clampGridSpans clamps stored spans to the grid so every claimed position is
+// backed.
+func clampGridSpans(grid [][]entity.TableCell) {
 	for r := range grid {
 		w := len(grid[r])
 		for c := range grid[r] {
@@ -331,11 +480,12 @@ func buildGrid(rows [][]CellInput) [][]entity.TableCell {
 			}
 		}
 	}
-	// Trim trailing rows that are completely empty: a row with no real cell
-	// and no Covered marker carries no information. A row that only carries
-	// Covered markers is a genuine rowspan continuation and MUST stay so the
-	// grid stays dense and every origin's RowSpan remains backed by a real
-	// row; dropping it would make the claimed span exceed the available rows.
+}
+
+// trimEmptyGridRows drops trailing rows that carry no real cell and no Covered
+// marker. Rows that only carry Covered markers are genuine rowspan
+// continuations and must stay so origins remain backed by a real row.
+func trimEmptyGridRows(grid [][]entity.TableCell) [][]entity.TableCell {
 	for len(grid) > 0 && len(grid[len(grid)-1]) == 0 {
 		grid = grid[:len(grid)-1]
 	}
@@ -348,19 +498,6 @@ func spanOf(v int) int {
 		return 1
 	}
 	return v
-}
-
-// nextCoveredCol returns the smallest column key in m strictly greater than col,
-// or -1 if no such key exists. It is used by buildGrid's width pre-pass to jump
-// past empty columns to a column still owned by an ancestor rowspan.
-func nextCoveredCol(m map[int]origin, col int) int {
-	next := -1
-	for k := range m {
-		if k > col && (next < 0 || k < next) {
-			next = k
-		}
-	}
-	return next
 }
 
 // maxColSpan and maxRowSpan are the HTML standard's own limits: browsers

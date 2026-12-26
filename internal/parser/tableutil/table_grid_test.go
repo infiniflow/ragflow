@@ -17,6 +17,7 @@
 package tableutil
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -150,6 +151,61 @@ func TestGridRowspanKeepsContinuationRow(t *testing.T) {
 				t.Fatalf("cell (%d,%d) RowSpan=%d exceeds grid rows %d", r, c, cell.RowSpan, len(td.Grid))
 			}
 		}
+	}
+}
+
+const raggedRowspanGapTail = `<td rowspan="2">D</td></tr>
+<tr><td>x</td></tr>
+</table>`
+
+// A ragged row shorter than an ancestor rowspan's column must pad only the
+// gap columns before that continuation, so the Covered marker lands at its
+// logical column index instead of shifting left and losing the rowspan value.
+func TestGridRaggedGapBeforeRowspanContinuation(t *testing.T) {
+	td := mustParse(t, `<table>
+<tr><th>H0</th><th>H1</th><th>H2</th><th>H3</th></tr>
+<tr><td>a</td><td>b</td><td>c</td>`+raggedRowspanGapTail)
+	if len(td.Grid) != 3 {
+		t.Fatalf("grid rows=%d want 3", len(td.Grid))
+	}
+	last := td.Grid[2]
+	if len(last) != 4 {
+		t.Fatalf("row2 width=%d want 4: %+v", len(last), last)
+	}
+	if last[0].Text != "x" || last[1].Text != "" || last[2].Text != "" {
+		t.Fatalf("row2 gap cells wrong: %+v", last)
+	}
+	if !last[3].Covered || last[3].OriginRow != 1 || last[3].OriginCol != 3 {
+		t.Fatalf("row2 continuation must be Covered at c3 origin (1,3): %+v", last[3])
+	}
+	wantRows := [][]string{{"H0", "H1", "H2", "H3"}, {"a", "b", "c", "D"}, {"x", "", "", "D"}}
+	if got := ResolveRows(td, RowsTable); !reflect.DeepEqual(got, wantRows) {
+		t.Fatalf("RowsTable=%v want %v", got, wantRows)
+	}
+	rendered := RenderTableHTML(td)
+	roundTrip := mustParse(t, rendered)
+	if got := ResolveRows(roundTrip, RowsTable); !reflect.DeepEqual(got, wantRows) {
+		t.Fatalf("round-trip RowsTable=%v want %v", got, wantRows)
+	}
+}
+
+// A header-row origin that continues into a ragged data row keeps its
+// continuation at the header column instead of clamping to the row slice.
+func TestGridHeaderRowspanContinuationAfterGap(t *testing.T) {
+	td := mustParse(t, `<table>
+<tr><td>H0</td><td>H1</td><td>H2</td>`+raggedRowspanGapTail)
+	row1 := td.Grid[1]
+	if len(row1) != 4 {
+		t.Fatalf("row1 width=%d want 4: %+v", len(row1), row1)
+	}
+	if !row1[3].Covered || row1[3].OriginRow != 0 || row1[3].OriginCol != 3 {
+		t.Fatalf("row1 continuation must be Covered at c3 origin (0,3): %+v", row1[3])
+	}
+	// Header-origin spans are not stamped into data rows, but the column
+	// count stays aligned and rows remain dense.
+	want := [][]string{{"H0", "H1", "H2", "D"}, {"x", "", "", ""}}
+	if got := ResolveRows(td, RowsTable); !reflect.DeepEqual(got, want) {
+		t.Fatalf("RowsTable=%v want %v", got, want)
 	}
 }
 
@@ -439,5 +495,109 @@ func TestRenderHugeSpanRoundTripBounded(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gridTexts(back), gridTexts(td)) {
 		t.Fatalf("round-trip texts differ: %v vs %v", gridTexts(back), gridTexts(td))
+	}
+}
+
+func TestGridCellBudgetRejected(t *testing.T) {
+	html := "<table><tr>" + strings.Repeat(`<td colspan="1000">x</td>`, 1002) + "</tr></table>"
+	if _, err := ParseTableHTML(html); !errors.Is(err, ErrTableTooLarge) {
+		t.Fatalf("ParseTableHTML() error = %v, want ErrTableTooLarge", err)
+	}
+}
+
+// A sparse table with many short rows must be admitted when its materialized
+// cells fit the budget, even if rows*width would exceed it.
+func TestGridSparseTableWithinMaterializedBudget(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<table><tr><td colspan="1000">wide</td></tr>`)
+	for i := 0; i < 1000; i++ {
+		b.WriteString(`<tr><td>x</td></tr>`)
+	}
+	b.WriteString(`</table>`)
+	td := mustParse(t, b.String())
+	if len(td.Grid) != 1001 || len(td.Grid[0]) != 1000 || len(td.Grid[1]) != 1 {
+		t.Fatalf("sparse grid shape: rows=%d row0=%d row1=%d", len(td.Grid), len(td.Grid[0]), len(td.Grid[1]))
+	}
+	if td.Grid[1][0].Text != "x" {
+		t.Fatalf("short row cell = %+v, want x", td.Grid[1][0])
+	}
+}
+
+func TestBuildTableDataRejectsOversizedGrid(t *testing.T) {
+	row := make([]CellInput, 1002)
+	for i := range row {
+		row[i] = CellInput{Text: "x", ColSpan: 1000}
+	}
+	rows := [][]CellInput{row}
+	td, err := BuildTableData(rows, nil, "cap")
+	if td != nil || !errors.Is(err, ErrTableTooLarge) {
+		t.Fatalf("BuildTableData() = (%v, %v), want (nil, ErrTableTooLarge)", td, err)
+	}
+	fallback := BuildUnexpandedTableData(rows, nil, "cap")
+	if len(fallback.Grid) != 1 || len(fallback.Grid[0]) != 1002 || fallback.Grid[0][0].Text != "x" {
+		t.Fatalf("fallback grid = %+v, want source row with 1002 x cells", fallback)
+	}
+	if fallback.Caption != "cap" || fallback.HeaderRows != 1 {
+		t.Fatalf("fallback metadata = caption %q headerRows %d", fallback.Caption, fallback.HeaderRows)
+	}
+}
+
+func TestGridOverlappingRowspansWithinBudget(t *testing.T) {
+	rows := make([][]CellInput, 200)
+	for a := range rows {
+		for i := 0; i < 199-a; i++ {
+			rows[a] = append(rows[a], CellInput{Text: "x"})
+		}
+		rows[a] = append(rows[a], CellInput{Text: "o", ColSpan: a + 2, RowSpan: 200})
+	}
+	td, err := BuildTableData(rows, nil, "")
+	if err != nil || len(td.Grid) != 200 || len(td.Grid[0]) != 201 {
+		t.Fatalf("overlapping rowspans: rows=%d width=%d err=%v", len(td.Grid), len(td.Grid[0]), err)
+	}
+}
+
+func TestRegisterGridRowSpansChargesOnlyNewSlots(t *testing.T) {
+	covered := []map[int]origin{{}, {0: {9, 9}, 1: {9, 9}}}
+	remaining, ok := registerGridRowSpans(covered, 0, 0, 2, 2, 0)
+	if !ok || remaining != 0 {
+		t.Fatalf("overwriting existing slots: remaining=%d ok=%v", remaining, ok)
+	}
+	if covered[1][0] != (origin{0, 0}) || covered[1][1] != (origin{0, 0}) {
+		t.Fatalf("existing slots not overwritten: %+v", covered[1])
+	}
+	fresh := []map[int]origin{{}, {}}
+	if remaining, ok := registerGridRowSpans(fresh, 0, 0, 2, 2, 2); !ok || remaining != 0 {
+		t.Fatalf("two new slots with budget 2: remaining=%d ok=%v", remaining, ok)
+	}
+	tooSmall := []map[int]origin{{}, {}}
+	if _, ok := registerGridRowSpans(tooSmall, 0, 0, 2, 2, 1); ok {
+		t.Fatal("two new slots must be rejected with budget 1")
+	}
+}
+
+func TestPadTableDataWidthBudget(t *testing.T) {
+	td := &entity.TableData{Grid: [][]entity.TableCell{{{Text: "x"}}}}
+	if PadTableDataWidth(td, maxGridCells+1) || len(td.Grid[0]) != 1 {
+		t.Fatalf("over-budget padding must not mutate grid: %+v", td.Grid)
+	}
+	if !PadTableDataWidth(td, 3) || len(td.Grid[0]) != 3 {
+		t.Fatalf("within-budget padding failed: %+v", td.Grid)
+	}
+}
+
+func TestGridMultipleCoveredGapsWithSortedCursor(t *testing.T) {
+	td := mustParse(t, `<table><tr><td rowspan="2">A</td><td>B</td><td rowspan="2">C</td><td>D</td><td rowspan="2">E</td><td>F</td></tr><tr></tr></table>`)
+	if len(td.Grid) != 2 || len(td.Grid[1]) != 5 {
+		t.Fatalf("grid shape = %d rows, row1 width %d", len(td.Grid), len(td.Grid[1]))
+	}
+	for _, c := range []int{0, 2, 4} {
+		if !td.Grid[1][c].Covered {
+			t.Fatalf("row1 col %d must be Covered: %+v", c, td.Grid[1][c])
+		}
+	}
+	for _, c := range []int{1, 3} {
+		if td.Grid[1][c].Covered || td.Grid[1][c].Text != "" {
+			t.Fatalf("row1 gap col %d must be empty: %+v", c, td.Grid[1][c])
+		}
 	}
 }
