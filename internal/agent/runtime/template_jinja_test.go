@@ -29,6 +29,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -339,5 +340,20 @@ func TestFlattenMap_ShallowNesting(t *testing.T) {
 	// "comparing uncomparable type" panic.
 	if !reflect.DeepEqual(out["f"], []any{1, 2, 3}) {
 		t.Errorf("out[f] = %v, want [1 2 3]", out["f"])
+	}
+}
+
+// TestResolveTemplateJinja_JSONNumber: a number that a tool preserved is rendered
+// digit for digit, also where float64 would round it.
+func TestResolveTemplateJinja_JSONNumber(t *testing.T) {
+	for _, number := range []string{"11099848653006015581", "9007199254740993", "0.000000000001", "1.50"} {
+		state := NewCanvasState("r1", "t1")
+		state.SetVar("search_0", "json", map[string]any{"id": json.Number(number)})
+		got, err := ResolveTemplateJinja("{# id #}{{ search_0.json.id }}", state)
+		if err != nil {
+			t.Errorf("ResolveTemplateJinja(%s): %v", number, err)
+		} else if got != number {
+			t.Errorf("ResolveTemplateJinja(%s) = %q", number, got)
+		}
 	}
 }
