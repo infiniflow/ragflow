@@ -1900,3 +1900,35 @@ func TestEmailParser_HTMLAttachmentTextWithoutMediaCache(t *testing.T) {
 		t.Fatalf("attachment text missing: %q", joined)
 	}
 }
+
+// A forwarded mail may carry no Content-Disposition, no file name, or a name
+// without an email extension.
+func TestEmailParserForwardedMessageWithoutFilename(t *testing.T) {
+	for _, tc := range []struct{ name, headers string }{
+		{"no disposition", "\r\n"},
+		{"inline", "\r\nContent-Disposition: inline\r\n"},
+		{"attachment", "\r\nContent-Disposition: attachment\r\n"},
+		{"empty name", "; name=\"\"\r\n"},
+		{"named .msg", "; name=\"forwarded.msg\"\r\n"},
+		{"named after the subject", "; name=\"Q3 report v1.doc\"\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n" +
+				"--parts\r\nContent-Type: text/plain\r\n\r\nsee below\r\n" +
+				"--parts\r\nContent-Type: message/rfc822" + tc.headers +
+				"\r\nSubject: inner\r\n\r\nforwarded body\r\n--parts--\r\n"
+			result := NewEmailParser().ParseWithResult(t.Context(), "message.eml", []byte(message))
+			if result.Err != nil {
+				t.Fatal(result.Err)
+			}
+			var texts []string
+			for _, item := range ItemsToMaps(result.JSON) {
+				text, _ := item["text"].(string)
+				texts = append(texts, text)
+			}
+			if got := strings.Join(texts, "\n"); !strings.Contains(got, "forwarded body") {
+				t.Errorf("forwarded body is missing from %q", got)
+			}
+		})
+	}
+}
