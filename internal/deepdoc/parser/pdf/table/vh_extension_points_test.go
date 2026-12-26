@@ -31,12 +31,12 @@ import (
 func TestTableItemVHExtensionFieldsExist(t *testing.T) {
 	typ := reflect.TypeOf(pdf.TableItem{})
 
-	f, ok := typ.FieldByName("GridUnified")
+	f, ok := typ.FieldByName("RenderFromGrid")
 	if !ok {
-		t.Fatal("TableItem.GridUnified is missing")
+		t.Fatal("TableItem.RenderFromGrid is missing")
 	}
 	if f.Type.Kind() != reflect.Bool {
-		t.Errorf("TableItem.GridUnified kind = %v, want bool", f.Type.Kind())
+		t.Errorf("TableItem.RenderFromGrid kind = %v, want bool", f.Type.Kind())
 	}
 
 	f, ok = typ.FieldByName("VHPageSpans")
@@ -72,14 +72,14 @@ func TestTableItemVHExtensionFieldsExist(t *testing.T) {
 
 // setVHExtensionFields fills the new fields through reflection so the test
 // source compiles before the fields exist. It reports whether they were set.
-func setVHExtensionFields(item *pdf.TableItem, gridUnified bool, span ...[6]float64) bool {
+func setVHExtensionFields(item *pdf.TableItem, renderFromGrid bool, span ...[6]float64) bool {
 	v := reflect.ValueOf(item).Elem()
-	gf := v.FieldByName("GridUnified")
+	gf := v.FieldByName("RenderFromGrid")
 	sf := v.FieldByName("VHPageSpans")
 	if !gf.IsValid() || !sf.IsValid() || !gf.CanSet() || !sf.CanSet() {
 		return false
 	}
-	gf.SetBool(gridUnified)
+	gf.SetBool(renderFromGrid)
 	if len(span) == 0 {
 		return true
 	}
@@ -110,28 +110,29 @@ func TestConstructTableVHPageSpansRoutesToStub(t *testing.T) {
 	}
 }
 
-// TestConstructTableVHGridUnifiedRoutesToStub checks that a RenderVH table with
-// a unified grid stays on the stub path (empty output).
-func TestConstructTableVHGridUnifiedRoutesToStub(t *testing.T) {
-	item := &pdf.TableItem{Grid: vhDispatchGrid(), RenderVH: true}
+// TestConstructTableVHRenderFromGridRoutesToStub checks that a RenderVH table with
+// RenderFromGrid routes to the OSS stub (empty output).
+func TestConstructTableVHRenderFromGridRoutesToStub(t *testing.T) {
+	item := &pdf.TableItem{Grid: vhDispatchGrid(), Cells: gridToStreamCells(vhDispatchGrid()), RenderVH: true}
 	if !setVHExtensionFields(item, true) {
-		t.Fatal("could not set GridUnified field")
+		t.Fatal("could not set RenderFromGrid field")
 	}
 	if got := ConstructTable(nil, nil, "", item); got != "" {
-		t.Errorf("RenderVH+GridUnified must route to the stub (empty), got %q", got)
+		t.Errorf("RenderVH+RenderFromGrid must route to the stub (empty), got %q", got)
 	}
 }
 
-// TestVHExtensionFieldsZeroByDefault locks that the new fields are inert for
-// the default pipeline: nothing in this tree sets them.
+// TestVHExtensionFieldsZeroByDefault locks that the new fields default to
+// false on a zero-value TableItem. The generation-based table builder sets
+// RenderFromGrid explicitly; the default pipeline leaves it unset.
 func TestVHExtensionFieldsZeroByDefault(t *testing.T) {
 	v := reflect.ValueOf(pdf.TableItem{})
-	gf := v.FieldByName("GridUnified")
+	gf := v.FieldByName("RenderFromGrid")
 	if !gf.IsValid() {
-		t.Fatal("TableItem.GridUnified is missing")
+		t.Fatal("TableItem.RenderFromGrid is missing")
 	}
 	if gf.Bool() {
-		t.Error("GridUnified should default to false")
+		t.Error("RenderFromGrid should default to false")
 	}
 	sf := v.FieldByName("VHPageSpans")
 	if !sf.IsValid() {

@@ -383,7 +383,7 @@ func (p *Parser) ParsePageFromRender(ctx context.Context, pageImg image.Image, c
 		return res
 	}
 	issue := &pageIssue{}
-	ctx = context.WithValue(ctx, issueKey{}, issue)
+	ctx = doctype.WithPageIssue(ctx, issue)
 	if docAnalyzer == nil || !docAnalyzer.Health() {
 		res.Err = "deepdoc: analyzer unavailable"
 		return res
@@ -607,14 +607,15 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 
 	overviewZoom := 4096 / math.Max(w, h)
 	issue := &pageIssue{}
+	ctx = doctype.WithPageIssue(ctx, issue)
 	digital := len(chars) > 0 && !res.IsScanNoise && !util.IsGarbledPage(chars)
 	if digital {
 		res.Boxes = lyt.CharsToBoxes(chars, pg, p.Config.SortByTop)
-	} else if p.parseOversizedTiles(ctx, engine, pg, pageParser, w, h, &res, issue) {
+	} else if p.parseOversizedTiles(ctx, engine, pg, pageParser, w, h, &res) {
 		return res
 	}
 
-	p.applyOversizedOverview(ctx, engine, pg, overviewZoom, pageParser, &res, issue)
+	p.applyOversizedOverview(ctx, engine, pg, overviewZoom, pageParser, &res)
 	if issue.err != nil {
 		res.Warnings = append(res.Warnings, issue.err.Error())
 	}
@@ -623,7 +624,7 @@ func (p *Parser) parseOversizedViaParser(ctx context.Context, engine pdf.PDFEngi
 
 // parseOversizedTiles runs OCR on page windows for a non-digital oversized page.
 // It returns true when the caller must return res immediately (cancellation or tile setup refusal).
-func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, pg int, pageParser PageParser, w, h float64, res *pageResult, issue *pageIssue) bool {
+func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, pg int, pageParser PageParser, w, h float64, res *pageResult) bool {
 	tiles, err := pageWindows(int(math.Round(w*pdf.DlaScale)), int(math.Round(h*pdf.DlaScale)))
 	if err != nil {
 		res.Warnings = append(res.Warnings, err.Error())
@@ -642,7 +643,7 @@ func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, 
 		}
 		im, rerr := renderer.RenderRegion(pg, pdf.DlaDPI, tile.clip)
 		if rerr != nil {
-			issue.record(fmt.Errorf("render %v: %w", tile.clip, rerr))
+			doctype.RecordPageIssue(ctx, fmt.Errorf("render %v: %w", tile.clip, rerr))
 			continue
 		}
 		region := &doctype.Region{
@@ -680,10 +681,10 @@ func (p *Parser) parseOversizedTiles(ctx context.Context, engine pdf.PDFEngine, 
 // applyOversizedOverview runs one low-resolution whole-page layout pass. Only a
 // successful overview owns boxes/tables/dla; an overview failure keeps text
 // already collected from tiles or the embedded text layer and records warnings.
-func (p *Parser) applyOversizedOverview(ctx context.Context, engine pdf.PDFEngine, pg int, overviewZoom float64, pageParser PageParser, res *pageResult, issue *pageIssue) {
+func (p *Parser) applyOversizedOverview(ctx context.Context, engine pdf.PDFEngine, pg int, overviewZoom float64, pageParser PageParser, res *pageResult) {
 	overviewImg, oerr := engine.RenderPageImage(pg, overviewZoom*72)
 	if oerr != nil {
-		issue.record(oerr)
+		doctype.RecordPageIssue(ctx, oerr)
 		return
 	}
 	if overviewImg == nil {
