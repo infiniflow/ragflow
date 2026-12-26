@@ -301,3 +301,12 @@ func UserAgenticMessage(content string) *AgenticMessage {
 		ContentBlocks: []ContentBlock{{Type: "text", Text: content}},
 	}
 }
+
+// SystemAgenticMessage builds a system-role AgenticMessage, mirroring
+// SystemMessage for the *schema.Message variant.
+func SystemAgenticMessage(content string) *AgenticMessage {
+	return &AgenticMessage{
+		Role: AgenticRoleSystem, Content: content,
+		ContentBlocks: []ContentBlock{{Type: "text", Text: content}},
+	}
+}
