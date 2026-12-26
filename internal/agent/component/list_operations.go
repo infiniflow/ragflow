@@ -35,6 +35,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"ragflow/internal/common"
 	"reflect"
@@ -444,13 +445,13 @@ func (l *ListOperationsComponent) opTail(items []any) []any {
 	return append([]any{}, items[len(items)-n:]...)
 }
 
-// opFilter: keep items whose _norm(v) matches the filter rule.
+// opFilter: keep items that match the filter rule.
 func (l *ListOperationsComponent) opFilter(items []any) []any {
 	op, _ := l.param.Filter["operator"].(string)
 	val, _ := l.param.Filter["value"].(string)
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		if evalFilter(normValue(item), op, val) {
+		if matchFilter(op, newOperand(item), newOperand(val)) {
 			out = append(out, item)
 		}
 	}
@@ -554,13 +555,37 @@ func normValue(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
+// operand is one side of a filter rule: its %v text, and the text users see.
+type operand struct{ raw, shown string }
+
+func newOperand(v any) operand {
+	return operand{raw: normValue(v), shown: shownValue(v)}
+}
+
+// shownValue is normValue, except that a number has the digits a template shows
+// for it: %v writes 1234567 as "1.234567e+06". From 2^53 on, different integers
+// decode to the same float64, so the digits could name another ID.
+func shownValue(v any) string {
+	if f, ok := v.(float64); ok && math.Abs(f) < 1<<53 {
+		return runtime.FormatDisplayValue(f)
+	}
+	return normValue(v)
+}
+
+// matchFilter checks a rule on both texts. One match is enough, so rules
+// written for the %v text keep working. "≠" is the opposite of "=".
+func matchFilter(op string, value, target operand) bool {
+	if op == "≠" {
+		return !matchFilter("=", value, target)
+	}
+	return evalFilter(value.raw, op, target.raw) || evalFilter(value.shown, op, target.shown)
+}
+
 // evalFilter evaluates a single filter rule.
 func evalFilter(v, op, target string) bool {
 	switch op {
 	case "=":
 		return v == target
-	case "≠":
-		return v != target
 	case "contains":
 		return strings.Contains(v, target)
 	case "start with":
