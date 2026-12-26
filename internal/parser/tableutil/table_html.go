@@ -44,8 +44,9 @@ import (
 // is identical to the legacy Rows, so CellTexts (the consumer view) is
 // unchanged.
 func ParseTableHTML(s string) (*entity.TableData, error) {
-	lower := strings.ToLower(s)
-	if strings.Contains(lower, "<tr") && !strings.Contains(lower, "<table") {
+	// Give bare rows a table context even if a cell contains a table.
+	// The HTML parser closes this wrapper when it sees a top-level table.
+	if strings.Contains(strings.ToLower(s), "<tr") {
 		s = "<table>" + s + "</table>"
 	}
 	doc, err := html.Parse(strings.NewReader(s))
