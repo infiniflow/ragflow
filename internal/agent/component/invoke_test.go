@@ -1502,12 +1502,18 @@ func TestInvokeResolvesURLReferences(t *testing.T) {
 	state.Env["base_url"] = srv.URL
 	state.SetVar("Code:A", "id", 1234567)
 	state.SetVar("Code:A", "path", "docs/a%20b")
+	state.SetVar("Code:A", "question", "R&D budget #1; 2027?")
+	state.SetVar("Code:A", "params", "a=1&b=2")
+	state.SetVar("Code:A", "nested", "{env.base_url}")
 	ctx := runtime.WithState(context.Background(), state)
 
 	for _, tc := range []struct{ name, url, want string }{
 		{"query value", srv.URL + "/search?q={sys.query}", "/search?q=rain%20in%20%E6%9D%B1%E4%BA%AC%0A100%25%20sure"},
 		{"base URL and number", "{env.base_url}/items/{Code:A@id}", "/items/1234567"},
 		{"path keeps delimiters and escapes", srv.URL + "/{{Code:A@path}}", "/docs/a%20b"},
+		{"query value with delimiters", srv.URL + "/search?lang=en&q=about+{Code:A@question}&n=5", "/search?lang=en&q=about+R%26D%20budget%20%231%3B%202027?&n=5"},
+		{"query string", srv.URL + "/search?{Code:A@params}", "/search?a=1&b=2"},
+		{"value that looks like a reference", srv.URL + "/search?q={Code:A@nested}", "/search?q=%7Benv.base_url%7D"},
 		{"literal URL", srv.URL + "/{plain}?q=%7Bsys.query%7D", "/%7Bplain%7D?q=%7Bsys.query%7D"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1523,6 +1529,30 @@ func TestInvokeResolvesURLReferences(t *testing.T) {
 				t.Errorf("request URI = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestInvokeBlocksPrivateHostFromURLReference keeps the SSRF guard on the URL
+// that is requested, not on the template.
+func TestInvokeBlocksPrivateHostFromURLReference(t *testing.T) {
+	t.Setenv("ALLOW_ANY_HOST", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s", r.URL.RequestURI())
+	}))
+	defer srv.Close()
+
+	state := runtime.NewCanvasState("run", "task")
+	state.Env["base_url"] = srv.URL
+	c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": "{env.base_url}/items"})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	out, err := c.Invoke(runtime.WithState(context.Background(), state), nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if out["_ERROR"] != "URL not valid" {
+		t.Errorf("_ERROR = %v, want the URL to be rejected", out["_ERROR"])
 	}
 }
 

@@ -445,32 +445,47 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 
 // resolveInvokeURL substitutes the variable references in a configured URL.
 func resolveInvokeURL(ctx context.Context, rawURL string) (string, error) {
-	if !runtime.VarRefPattern.MatchString(rawURL) {
+	refs := runtime.VarRefPattern.FindAllStringIndex(rawURL, -1)
+	if len(refs) == 0 {
 		return rawURL, nil
 	}
 	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return "", err
 	}
-	var firstErr error
-	resolved := runtime.VarRefPattern.ReplaceAllStringFunc(rawURL, func(ref string) string {
-		value, err := runtime.ResolveTemplate(ref, state)
-		if err != nil && firstErr == nil {
-			firstErr = err
+	var out strings.Builder
+	end := 0
+	for _, ref := range refs {
+		value, err := runtime.ResolveTemplate(rawURL[ref[0]:ref[1]], state)
+		if err != nil {
+			return "", err
 		}
-		return escapeURLValue(value)
-	})
-	return resolved, firstErr
+		out.WriteString(rawURL[end:ref[0]])
+		out.WriteString(escapeURLValue(value, endsInQueryValue(out.String())))
+		end = ref[1]
+	}
+	out.WriteString(rawURL[end:])
+	return out.String(), nil
+}
+
+// endsInQueryValue reports whether text appended to the URL prefix would belong
+// to the value of a query parameter, as in "/search?q=".
+func endsInQueryValue(prefix string) bool {
+	_, query, found := strings.Cut(prefix, "?")
+	return found && strings.Contains(query[strings.LastIndexByte(query, '&')+1:], "=")
 }
 
 // escapeURLValue percent-encodes the bytes that may not appear in a URL.
-// Delimiters such as "/" and "&" are kept, so a variable can still supply a
-// base URL or a path.
-func escapeURLValue(value string) string {
+// Delimiters are kept, so a variable can supply a base URL or a path, except
+// for "&", "#" and ";" in a query value, which would end it. Existing escapes
+// are kept as well.
+func escapeURLValue(value string, inQueryValue bool) string {
 	var out strings.Builder
 	for i := 0; i < len(value); i++ {
 		c := value[i]
 		switch {
+		case inQueryValue && strings.IndexByte("&#;", c) >= 0:
+			fmt.Fprintf(&out, "%%%02X", c)
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
 			strings.IndexByte("-._~:/?#[]@!$&'()*+,;=", c) >= 0:
 			out.WriteByte(c)
