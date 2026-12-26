@@ -227,8 +227,12 @@ func extractContentAndChoices(result map[string]any) (*string, *string, []map[st
 	// Extract reasoning into ReasonContent and strip it from Answer.
 	if content != nil {
 		if reasoning, answer := extractThinkContent(content); reasoning != nil {
-			rc := *reasoning
-			reasonContent = &rc
+			// A driver-provided reasoning channel wins over inline think text;
+			// fall back to the inline block only when the field is empty.
+			if *reasonContent == "" {
+				rc := *reasoning
+				reasonContent = &rc
+			}
 			a := *answer
 			content = &a
 		}
