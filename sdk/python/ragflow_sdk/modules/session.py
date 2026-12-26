@@ -17,6 +17,8 @@
 import json
 import logging
 
+import requests
+
 from .base import Base
 
 logger = logging.getLogger(__name__)
@@ -104,6 +106,18 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")
 
         if stream:
+            if res.status_code >= 400:
+                with res:
+                    # Keep the API error message when the server returns JSON instead of SSE.
+                    if res.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "application/json":
+                        try:
+                            error = res.json()
+                        except (ValueError, requests.RequestException):
+                            error = None
+                        if isinstance(error, dict) and error.get("code", 0) != 0 and error.get("message"):
+                            raise requests.HTTPError(error["message"], response=res)
+                    res.raise_for_status()
+
             # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
             # response encoding, which falls back to ISO-8859-1 when the
             # Content-Type omits a charset parameter. Decode the raw bytes here

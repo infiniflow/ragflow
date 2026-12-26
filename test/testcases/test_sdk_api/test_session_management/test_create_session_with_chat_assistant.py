@@ -14,13 +14,18 @@
 #  limitations under the License.
 #
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 
 import pytest
+import requests
 from ragflow_sdk import RAGFlow
 from ragflow_sdk.modules.session import Session
+from urllib3.response import HTTPResponse
 
 
 class _DummyStreamResponse:
+    status_code = 200
+
     def __init__(self, lines):
         self._lines = lines
 
@@ -350,3 +355,51 @@ def test_session_stream_eof_returns_received_messages(monkeypatch, session_type)
         frame = 'data:{"event":"message","data":{"content":"answer"}}'
     monkeypatch.setattr(session, "post", lambda *_args, **_kwargs: _DummyStreamResponse([frame]))
     assert [message.content for message in session.ask("question", stream=True)] == ["answer"]
+
+
+@pytest.mark.p2
+@pytest.mark.parametrize("session_type", ["chat", "agent"])
+@pytest.mark.parametrize(
+    "status, content_type, body, message",
+    [
+        (502, "text/html", b"<html>Bad Gateway</html>", "502"),
+        (503, "text/plain", b"", "503"),
+        (500, "application/json", b"{", "500"),
+        (500, "text/event-stream", b'data: {"event":"message","data":{"answer":"ok","content":"ok"}}', "500"),
+        (400, "application/json; charset=utf-8", b'{"code":102,"message":"Invalid session"}', "Invalid session"),
+    ],
+)
+def test_session_ask_stream_rejects_http_errors(monkeypatch, session_type, status, content_type, body, message):
+    session = Session(None, {"id": "session", f"{session_type}_id": "parent"})
+    response = requests.Response()
+    response.status_code = status
+    response.headers["Content-Type"] = content_type
+    response.encoding = "utf-8"
+    response.raw = HTTPResponse(body=BytesIO(body), preload_content=False)
+    monkeypatch.setattr(session, "post", lambda *args, **kwargs: response)
+
+    with pytest.raises(requests.HTTPError, match=message) as exc:
+        next(session.ask("hello", stream=True))
+    assert exc.value.response is response
+    assert response.raw.closed
+
+
+@pytest.mark.p2
+@pytest.mark.parametrize("session_type", ["chat", "agent"])
+def test_session_ask_stream_preserves_status_on_truncated_json(monkeypatch, session_type):
+    session = Session(None, {"id": "session", f"{session_type}_id": "parent"})
+    response = requests.Response()
+    response.status_code = 500
+    response.headers["Content-Type"] = "application/json"
+    response.raw = HTTPResponse(
+        body=BytesIO(b'{"code":'),
+        headers={"Content-Length": "30"},
+        enforce_content_length=True,
+        preload_content=False,
+    )
+    monkeypatch.setattr(session, "post", lambda *args, **kwargs: response)
+
+    with pytest.raises(requests.HTTPError, match="500") as exc:
+        next(session.ask("hello", stream=True))
+    assert exc.value.response is response
+    assert response.raw.closed

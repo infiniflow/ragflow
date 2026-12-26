@@ -132,6 +132,7 @@ def test_ask_agent_non_streaming_end_to_end():
 def test_agent_stream_surfaces_input_request_after_text():
     rag = MockRAG()
     rag.post = MagicMock()
+    rag.post.return_value.status_code = 200
     rag.post.return_value.iter_lines.side_effect = stream_lines(
         [
             'data: {"event":"node_started","data":{}}',
@@ -152,6 +153,7 @@ def test_agent_stream_surfaces_input_request_after_text():
 def test_agent_stream_surfaces_pause_without_tips():
     rag = MockRAG()
     rag.post = MagicMock()
+    rag.post.return_value.status_code = 200
     rag.post.return_value.iter_lines.side_effect = stream_lines(
         [
             'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
@@ -169,6 +171,7 @@ def test_agent_stream_surfaces_pause_without_tips():
 def test_chat_stream_still_filters_agent_input_requests():
     rag = MockRAG()
     rag.post = MagicMock()
+    rag.post.return_value.status_code = 200
     rag.post.return_value.iter_lines.side_effect = stream_lines(
         [
             'data: {"event":"waiting_for_user","data":{"cpn_id":"form"}}',
