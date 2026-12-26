@@ -24,6 +24,6 @@ import (
 	"image"
 )
 
-func pageOCRPDF(_ context.Context, provider string, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
-	return nil, fmt.Errorf("%s PDF rendering requires cgo", provider)
+func (m *pageOCRModel) recognizePDF(_ context.Context, _ []byte, _ *OCRConfig, _ func(image.Image) (string, error)) (*OCRFileResponse, error) {
+	return nil, m.inputError(fmt.Errorf("%s PDF rendering requires cgo", m.provider))
 }

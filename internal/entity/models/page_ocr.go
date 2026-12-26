@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -50,6 +51,15 @@ type pageOCRModel struct {
 }
 
 func (m *pageOCRModel) Name() string { return strings.ToLower(m.provider) }
+
+// Only OvisOCR3 opts into local input rejection. A per-member timeout
+// remains eligible for failover, even if it occurred while opening a PDF.
+func (m *pageOCRModel) inputError(err error) error {
+	if m.provider != "OvisOCR3" || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return &localInputError{err}
+}
 
 func (m *pageOCRModel) NewInstance(urls map[string]string) ModelDriver {
 	instance := *m
@@ -88,29 +98,29 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 	recognize := func(page image.Image) (string, error) {
 		imageURL, err := pageOCRImageURL(page)
 		if err != nil {
-			return "", err
+			return "", m.inputError(err)
 		}
 		return m.recognizePage(ctx, endpoint, *model, imageURL, config, &total)
 	}
 	var result *OCRFileResponse
 	if ocrMIMEType(content) == "application/pdf" {
-		result, err = pageOCRPDF(ctx, m.provider, content, options, recognize)
+		result, err = m.recognizePDF(ctx, content, options, recognize)
 	} else {
 		if len(content) == 0 {
-			return nil, fmt.Errorf("%s requires image or PDF bytes", m.provider)
+			return nil, m.inputError(fmt.Errorf("%s requires image or PDF bytes", m.provider))
 		}
 		size, _, decodeErr := image.DecodeConfig(bytes.NewReader(content))
 		if decodeErr != nil {
-			return nil, fmt.Errorf("%s image: %w", m.provider, decodeErr)
+			return nil, m.inputError(fmt.Errorf("%s image: %w", m.provider, decodeErr))
 		}
 		// Decode only after bounding the source raster, even when the encoded upload is small.
 		const maxSourcePixels = 40_000_000
 		if size.Width <= 0 || size.Height <= 0 || size.Width > maxSourcePixels/size.Height {
-			return nil, fmt.Errorf("%s image dimensions exceed the raster limit: %dx%d", m.provider, size.Width, size.Height)
+			return nil, m.inputError(fmt.Errorf("%s image dimensions exceed the raster limit: %dx%d", m.provider, size.Width, size.Height))
 		}
 		page, _, decodeErr := image.Decode(bytes.NewReader(content))
 		if decodeErr != nil {
-			return nil, fmt.Errorf("%s image: %w", m.provider, decodeErr)
+			return nil, m.inputError(fmt.Errorf("%s image: %w", m.provider, decodeErr))
 		}
 		var text string
 		text, err = recognize(page)

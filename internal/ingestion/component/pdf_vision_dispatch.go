@@ -1861,9 +1861,12 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 	if tenantID == "" {
 		return parser.ParseResult{}, fmt.Errorf("parser: %s requires tenant_id", provider)
 	}
-	// Group failover: resolution runs once per attempt and its errors are
-	// terminal; only the OCRFile invocation failure flips a gp- reference's
-	// current member inactive and replays once.
+	// OvisOCR3 renders pages locally. A bad document or a refused payload
+	// must not retire a healthy member, even after earlier pages succeeded.
+	var canRetry func(error) bool
+	if provider == "OvisOCR3" {
+		canRetry = ocrFailoverCanRetry
+	}
 	type ocrModelTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1891,7 +1894,7 @@ func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, b
 			}
 			result = parser.OCRPDFResult(ctx, provider, filename, binary, resp)
 			return nil
-		}, func(t *ocrModelTarget) string { return t.modelID }, nil)
+		}, func(t *ocrModelTarget) string { return t.modelID }, canRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}

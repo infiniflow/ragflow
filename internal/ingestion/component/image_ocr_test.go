@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -663,6 +664,20 @@ func TestImageOCRUnlimitedWithoutURLFailsEarly(t *testing.T) {
 		if text != "" {
 			t.Fatalf("key-only Unlimited-OCR-2 instance produced OCR text %q", text)
 		}
+	}
+}
+
+func TestOvisOCR3TruncatedImageDoesNotFailOver(t *testing.T) {
+	// Keep the PNG header so image dispatch can validate the dimensions.
+	data := picturePNG(t)
+	data = data[:len(data)/2]
+	if _, err := decodeDispatchImage(data, false); err != nil {
+		t.Fatal(err)
+	}
+	db, requests := imageOCRFixture(t, "OvisOCR3", false)
+	_, err := extractSelectedImageOCR(t.Context(), db, "tenant-1", "model-b", data)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || ocrFailoverCanRetry(err) || len(requests.list()) != 0 {
+		t.Fatalf("truncated image: err=%v requests=%d", err, len(requests.list()))
 	}
 }
 

@@ -50,8 +50,14 @@ func (e *APIStatusError) Error() string {
 	return fmt.Sprintf("API request failed with status %d: %s", e.Status, e.Body)
 }
 
-// IsRequestRejected reports whether the failure is a client request
-// rejection: an HTTP 4xx payload refusal other than the transient 408/429
+// localInputError marks an input that the driver could not process locally.
+// Keep the underlying error available without inventing an HTTP status.
+type localInputError struct{ error }
+
+func (e *localInputError) Unwrap() error { return e.error }
+
+// IsRequestRejected reports whether the driver rejected the input locally
+// or received an HTTP 4xx payload refusal other than the transient 408/429
 // and the member-health 401/402/403. The payload itself was refused — too
 // long, malformed, unsupported parameter — so replaying it on another
 // model-group member would fail identically, and failover must not
@@ -63,7 +69,8 @@ func (e *APIStatusError) Error() string {
 func IsRequestRejected(err error) bool {
 	var statusErr *APIStatusError
 	if !errors.As(err, &statusErr) {
-		return false
+		var inputErr *localInputError
+		return errors.As(err, &inputErr)
 	}
 	s := statusErr.Status
 	switch s {
