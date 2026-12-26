@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="416" viewBox="0 0 320 416" color="#293F54" fill="none" role="img" aria-label="Tokenlane">
+<title>Tokenlane</title>
+<defs>
+  <linearGradient id="tokenlane-bright-upper" gradientUnits="userSpaceOnUse" x1="139" y1="42" x2="143" y2="243">
+    <stop stop-color="#425568"/><stop offset="1" stop-color="#293F54"/>
+  </linearGradient>
+  <linearGradient id="tokenlane-bright-lower" gradientUnits="userSpaceOnUse" x1="167" y1="196" x2="191" y2="383">
+    <stop offset="0" stop-color="#293F54"/>
+    <stop offset=".54" stop-color="#293F54"/>
+    <stop offset="1" stop-color="#34495D"/>
+  </linearGradient>
+  <radialGradient id="tokenlane-bright-turn" gradientUnits="userSpaceOnUse" cx="199" cy="314" r="62" gradientTransform="translate(199 314) rotate(-30) scale(1 .66) translate(-199 -314)">
+    <stop stop-color="#18222F" stop-opacity=".19"/>
+    <stop offset=".43" stop-color="#18222F" stop-opacity=".105"/>
+    <stop offset=".78" stop-color="#18222F" stop-opacity=".025"/>
+    <stop offset="1" stop-color="#18222F" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="tokenlane-bright-light" gradientUnits="userSpaceOnUse" cx="213" cy="354" r="61" gradientTransform="translate(213 354) rotate(-30) scale(1 .47) translate(-213 -354)">
+    <stop stop-color="#6B7B89" stop-opacity=".19"/>
+    <stop offset="1" stop-color="#6B7B89" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="tokenlane-bright-middle" gradientUnits="userSpaceOnUse" cx="151" cy="218" r="42" gradientTransform="translate(151 218) rotate(-18.434949) scale(1 .38) translate(-151 -218)">
+    <stop stop-color="#18222F" stop-opacity=".11"/>
+    <stop offset="1" stop-color="#18222F" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<g id="tokenlane-bright-ribbon">
+  <path d="M112 219.333333 L175 198.333333 C184 195.333333 192 201.1 192 210.5 L192 280 C 192 286.627417 197.372583 291.104225 204 292.333333 L 260 302.666667 C 266.627417 303.889345 272 307.232583 272 313.86 L 272 329 C 272 335.627417 268.627417 339.232583 262.888 342.546 L 200 378.854 C 190.100505 384.569476 181.899495 384.569476 172 378.854 L 126 352.296 C 116.627417 346.884272 112 338.201 112 327.377 L 112 219.333333 Z" fill="url(#tokenlane-bright-lower)"/>
+  <path d="M112 219.333333 L175 198.333333 C184 195.333333 192 201.1 192 210.5 L192 280 C 192 286.627417 197.372583 291.104225 204 292.333333 L 260 302.666667 C 266.627417 303.889345 272 307.232583 272 313.86 L 272 329 C 272 335.627417 268.627417 339.232583 262.888 342.546 L 200 378.854 C 190.100505 384.569476 181.899495 384.569476 172 378.854 L 126 352.296 C 116.627417 346.884272 112 338.201 112 327.377 L 112 219.333333 Z" fill="url(#tokenlane-bright-turn)"/>
+  <path d="M112 219.333333 L175 198.333333 C184 195.333333 192 201.1 192 210.5 L192 280 C 192 286.627417 197.372583 291.104225 204 292.333333 L 260 302.666667 C 266.627417 303.889345 272 307.232583 272 313.86 L 272 329 C 272 335.627417 268.627417 339.232583 262.888 342.546 L 200 378.854 C 190.100505 384.569476 181.899495 384.569476 172 378.854 L 126 352.296 C 116.627417 346.884272 112 338.201 112 327.377 L 112 219.333333 Z" fill="url(#tokenlane-bright-light)"/>
+  <path d="M112 219.333333 L175 198.333333 C184 195.333333 192 201.1 192 210.5 L192 280 C 192 286.627417 197.372583 291.104225 204 292.333333 L 260 302.666667 C 266.627417 303.889345 272 307.232583 272 313.86 L 272 329 C 272 335.627417 268.627417 339.232583 262.888 342.546 L 200 378.854 C 190.100505 384.569476 181.899495 384.569476 172 378.854 L 126 352.296 C 116.627417 346.884272 112 338.201 112 327.377 L 112 219.333333 Z" fill="url(#tokenlane-bright-middle)"/>
+  <path d="M 192 49 L 192 146.666667 C 192.000000 173.176335 170.509668 201.830111 144 210.666667 L 44 244 C 37.372583 246.209139 32 242.627417 32 236 L 32 192 C 32 178.745166 42.745166 164.418278 56 160 L 112 141.333333 L 112 90.574374 C 112 84.858124 115.049583 79.576499 120 76.718 L 180 42.076984 C 185.333333 38.997783 192 42.841597 192 49 Z" fill="url(#tokenlane-bright-upper)"/>
+</g>
+</svg>

@@ -1511,9 +1511,16 @@ func (m *ModelProviderService) updateModelVerifyResults(ctx context.Context, pro
 //
 // When modelInfo is provided (non-empty), it is used directly as the source of
 // models to verify — each entry carries model_name and model_type ([]string).
-// When modelInfo is empty, the function falls back to the provider's static
-// model catalog (providerModels).
+// Without a model selection, prefer a dedicated credential check when the
+// provider has one. A valid key need not have access to the default models.
 func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, providerModels []*modelModule.Model, apiConfig *modelModule.APIConfig, modelInfo []CheckConnectionModelInfo) (map[string]string, error) {
+	if len(modelInfo) == 0 {
+		if verifier, ok := driver.(interface {
+			VerifyCredentials(context.Context, *modelModule.APIConfig) error
+		}); ok {
+			return nil, verifier.VerifyCredentials(ctx, apiConfig)
+		}
+	}
 	modelVerifyResult := make(map[string]string)
 
 	// Determine which models to verify: prefer the caller-supplied modelInfo

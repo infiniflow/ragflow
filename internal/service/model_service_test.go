@@ -251,6 +251,37 @@ func TestVerifyProviderModelValidatesRemoteEmbeddingMetadata(t *testing.T) {
 	}
 }
 
+func TestTokenlaneConnectionWithoutModelsOnlyChecksCredentials(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/v1/key" {
+			if r.Header.Get("Authorization") != "Bearer restricted" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"is_management_key":false}}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	driver := modelModule.NewTokenlaneModel(map[string]string{"default": srv.URL + "/v1"}, modelModule.URLSuffix{Chat: "chat/completions"})
+	config := &modelModule.APIConfig{ApiKey: new("restricted")}
+	catalog := []*modelModule.Model{{Name: "tokenlane/allround", ModelTypes: []string{"chat"}}}
+	result, err := verifyProviderModel(t.Context(), driver, catalog, config, nil)
+	if err != nil || len(result) != 0 {
+		t.Errorf("key check should not probe the starter catalog: %v, %v", result, err)
+	}
+	if _, err := verifyProviderModel(t.Context(), driver, catalog, &modelModule.APIConfig{ApiKey: new("invalid")}, nil); err == nil {
+		t.Error("invalid credentials accepted")
+	}
+	result, err = verifyProviderModel(t.Context(), driver, catalog, config, []CheckConnectionModelInfo{{ModelName: "tokenlane/allround", ModelTypes: []string{"chat"}}})
+	if err == nil || result["tokenlane/allround"] != entity.ModelVerifyFail {
+		t.Fatal("valid credentials must not imply access to a selected model")
+	}
+}
+
 // A decision model has no verification except the decision endpoint, so the
 // type must be dispatched to Decide; falling through the switch leaves nothing
 // passing and the model fails to add even though it works.
