@@ -33,7 +33,9 @@ import (
 )
 
 // JSONParser handles JSON / JSONL / LDJSON files.
-type JSONParser struct{}
+type JSONParser struct {
+	charsetLanguage
+}
 
 func NewJSONParser() *JSONParser {
 	return &JSONParser{}
@@ -46,7 +48,7 @@ func (p *JSONParser) String() string {
 // ParseWithResult reads JSON Lines one value per line, and detects the shape
 // of other JSON input before building text items.
 func (p *JSONParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	decoded, encName := charset.DecodeToUTF8(data, "application/json")
+	decoded, encName := charset.DecodeToUTF8(data, "application/json", p.language)
 	file := map[string]any{
 		"name":     filename,
 		"size":     len(data),

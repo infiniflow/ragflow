@@ -49,7 +49,9 @@ const (
 )
 
 // CSVParser reads RFC-4180 CSV data and emits structured table JSON items.
-type CSVParser struct{}
+type CSVParser struct {
+	charsetLanguage
+}
 
 func NewCSVParser() *CSVParser {
 	return &CSVParser{}
@@ -70,7 +72,7 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 // a header item followed by ordered data-row items.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 
-	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
+	decoded, encName := charset.DecodeToUTF8(data, "text/csv", p.language)
 	text := string(decoded)
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{

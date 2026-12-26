@@ -21,6 +21,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -177,6 +178,57 @@ func TestDecodeToUTF8(t *testing.T) {
 	}
 	if label != "gb2312" && label != "gb18030" && label != "gbk" {
 		t.Errorf("XML declaration label: got %q", label)
+	}
+}
+
+func TestDecodeToUTF8_DatasetLanguage(t *testing.T) {
+	const longChinese = "这份会议记录是中文的，请确认。"
+	tests := []struct {
+		language, text, label string
+		enc                   encoding.Encoding
+	}{
+		{"Korean", "회의록", "euc-kr", korean.EUCKR},
+		{"Korean", "서울", "euc-kr", korean.EUCKR},
+		{"Korean", "가격: 1,000원", "euc-kr", korean.EUCKR},
+		{"Korean", "회의록: 2027 예산안 검토 완료", "euc-kr", korean.EUCKR},
+		{"Korean", "사랑,사랑,사랑,사랑,사랑。\n", "euc-kr", korean.EUCKR},
+		{"ko-KR", "가능", "euc-kr", korean.EUCKR},
+		{"Korean", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Japanese", "テスト", "shift_jis", japanese.ShiftJIS},
+		{"ja", "これは日本語の文書です。文字コードを確認します。", "euc-jp", japanese.EUCJP},
+		{"Japanese", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Traditional Chinese", "會議", "big5", traditionalchinese.Big5},
+		{"zh-TW", longChinese, "gb18030", simplifiedchinese.GBK},
+		{"Chinese", "面积", "gb18030", simplifiedchinese.GBK},
+		{"", "面积", "gb18030", simplifiedchinese.GBK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.language+"/"+tt.text, func(t *testing.T) {
+			raw, err := tt.enc.NewEncoder().Bytes([]byte(tt.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, label := DecodeToUTF8(raw, "text/plain", tt.language)
+			if string(out) != tt.text || label != tt.label {
+				t.Errorf("DecodeToUTF8 = (%q, %q), want (%q, %q)", out, label, tt.text, tt.label)
+			}
+		})
+	}
+}
+
+func TestDecodeToUTF8_DeclaredCharsetBeatsDatasetLanguage(t *testing.T) {
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("面积"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for hint, data := range map[string][]byte{
+		"text/plain; charset=gbk": gbk,
+		"text/html":               append([]byte(`<meta charset="gbk">`), gbk...),
+		"text/plain":              []byte("面积"),
+	} {
+		if out, label := DecodeToUTF8(data, hint, "Korean"); !strings.HasSuffix(string(out), "面积") {
+			t.Errorf("DecodeToUTF8(hint=%q) = (%q, %q), want 面积", hint, out, label)
+		}
 	}
 }
 

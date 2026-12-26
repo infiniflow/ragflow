@@ -53,6 +53,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"golang.org/x/text/encoding/korean"
 	"gorm.io/gorm"
 )
 
@@ -2152,6 +2153,39 @@ func TestConfigureParserFromSetups_Doc(t *testing.T) {
 	}
 	if !docP.RemoveHeaderFooter {
 		t.Errorf("DOCParser.RemoveHeaderFooter = false, want true")
+	}
+}
+
+func TestConfigureParserLanguage_DecodesLegacyText(t *testing.T) {
+	for fileType, source := range map[utility.FileType]string{
+		utility.FileTypeTXT:      "가능",
+		utility.FileTypeCSV:      "가능\n",
+		utility.FileTypeJSON:     `{"status":"가능"}`,
+		utility.FileTypeMarkdown: "가능",
+		utility.FileTypeHTML:     "<p>가능</p>",
+	} {
+		t.Run(string(fileType), func(t *testing.T) {
+			raw, err := korean.EUCKR.NewEncoder().Bytes([]byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _, err := parser.GetParser(fileType, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configureParserLanguage(p, "Korean")
+			res := p.ParseWithResult(t.Context(), "status", raw)
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			content, err := json.Marshal(parser.ItemsToMaps(res.JSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(content, []byte("가능")) {
+				t.Errorf("parsed content = %s, want 가능", content)
+			}
+		})
 	}
 }
 
