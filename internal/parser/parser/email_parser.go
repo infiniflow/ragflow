@@ -495,17 +495,46 @@ func decodeCTE(raw []byte, cte string) []byte {
 }
 
 // isAttachmentPart reports whether a multipart part should be treated as
-// an attachment (Content-Disposition starts with "attachment").
+// an attachment: its Content-Disposition is "attachment", or it is a named
+// file that is not readable as body text. Apple Mail marks an attached PDF or
+// Office file "inline", and some senders write no disposition at all. An
+// inline image, such as a logo in a signature, is not an attachment.
+//
+// The disposition type is read up to the first ";" so that a parameter the
+// mime package rejects, such as an unquoted filename with a space in it, does
+// not hide the attachment.
 func isAttachmentPart(part *multipart.Part) bool {
-	disp := part.Header.Get("Content-Disposition")
-	if disp == "" {
+	dispType, _, _ := strings.Cut(part.Header.Get("Content-Disposition"), ";")
+	if strings.EqualFold(strings.TrimSpace(dispType), "attachment") {
+		return true
+	}
+	partMedia, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+	switch {
+	case partMedia == "", partMedia == "text/plain", partMedia == "text/html",
+		strings.HasPrefix(partMedia, "multipart/"), strings.HasPrefix(partMedia, "image/"):
 		return false
 	}
-	dispType, _, err := mime.ParseMediaType(disp)
-	if err != nil {
-		return false
+	return attachmentFilename(part) != defaultAttachmentName
+}
+
+// defaultAttachmentName names an attachment whose headers give no filename.
+const defaultAttachmentName = "attachment.bin"
+
+// rawFilenameRe and rawNameRe find the filename in a Content-Disposition and a
+// Content-Type that the mime package cannot parse. A value with quotes inside
+// it is read up to the next ";".
+var (
+	rawFilenameRe = regexp.MustCompile(`(?i);\s*filename\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+	rawNameRe     = regexp.MustCompile(`(?i);\s*name\s*=\s*(?:"([^"]*)"\s*(?:;|$)|([^;]+))`)
+)
+
+// rawFilename returns the filename that re finds in header.
+func rawFilename(re *regexp.Regexp, header string) string {
+	m := re.FindStringSubmatch(header)
+	if m == nil {
+		return ""
 	}
-	return strings.EqualFold(dispType, "attachment")
+	return strings.TrimSpace(m[1] + m[2])
 }
 
 // attachmentFilename extracts a filename from the part's
@@ -521,15 +550,22 @@ func attachmentFilename(part *multipart.Part) string {
 		if fn := params["filename"]; fn != "" {
 			return filepath.Base(decodeHeaderWord(fn))
 		}
+	} else if fn := rawFilename(rawFilenameRe, part.Header.Get("Content-Disposition")); fn != "" {
+		return filepath.Base(decodeHeaderWord(fn))
 	}
 	ct := part.Header.Get("Content-Type")
 	if ct != "" {
-		_, params, _ := mime.ParseMediaType(ct)
+		_, params, err := mime.ParseMediaType(ct)
 		if name, ok := params["name"]; ok {
 			return decodeHeaderWord(name)
 		}
+		if err != nil {
+			if name := rawFilename(rawNameRe, ct); name != "" {
+				return filepath.Base(decodeHeaderWord(name))
+			}
+		}
 	}
-	return "attachment.bin"
+	return defaultAttachmentName
 }
 
 // decodeMailPayload attempts charset decoding using the unified DecodeToUTF8 helper.
