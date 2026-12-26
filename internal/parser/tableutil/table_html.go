@@ -39,7 +39,9 @@ import (
 // A <th> without a row/rowgroup scope (or with scope="col") marks a column
 // header row; <th scope="row"> and <th scope="rowgroup"> label data rows and
 // do not. When no column header was found, the first row is used as the header
-// unless that first row itself carries a row-scoped <th>.
+// unless that first row itself carries a row-scoped <th>; in that case
+// TableData.RowScopedFirstRow is set so downstream table stitching cannot
+// mistake the row for a repeated column header.
 //
 // Limitation: a rowgroup label is kept with its own data row, but is not
 // propagated into later parts when a table is split across chunks. Detecting
@@ -65,7 +67,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	var headerFlags []bool
 	// rowScopedFlags[i] reports whether rows[i] contains a row/rowgroup-scoped
 	// <th>. Only the first entry decides the first-row fallback; <tfoot> rows
-	// are appended as false so they cannot affect it.
+	// keep their own scope flags and append after the body.
 	var rowScopedFlags []bool
 	var caption string
 	// A <tfoot> shows below the body wherever the markup puts it, and HTML 4
@@ -73,6 +75,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	// last; read in source order, a "Total" row came before the data it sums.
 	var footRows [][]CellInput
 	var footFlags []bool
+	var footRowScopedFlags []bool
 	inFoot := false
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -91,8 +94,8 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			}
 			rows = append(rows, footRows...)
 			headerFlags = append(headerFlags, footFlags...)
-			rowScopedFlags = append(rowScopedFlags, make([]bool, len(footRows))...)
-			footRows, footFlags = nil, nil
+			rowScopedFlags = append(rowScopedFlags, footRowScopedFlags...)
+			footRows, footFlags, footRowScopedFlags = nil, nil, nil
 			return
 		}
 		if isHTMLElement(n, "tfoot") && !inFoot {
@@ -126,6 +129,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			if inFoot {
 				footRows = append(footRows, cells)
 				footFlags = append(footFlags, hasColumnHeader)
+				footRowScopedFlags = append(footRowScopedFlags, rowHasScopedHeader)
 				return
 			}
 			rows = append(rows, cells)
@@ -143,12 +147,15 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	walk(doc)
 	rows = append(rows, footRows...)
 	headerFlags = append(headerFlags, footFlags...)
-	rowScopedFlags = append(rowScopedFlags, make([]bool, len(footRows))...)
+	rowScopedFlags = append(rowScopedFlags, footRowScopedFlags...)
 	// Scope the fallback suppression to the first row itself: a row-scoped <th>
-	// in a later data row, a <tfoot> row, or another table in the same fragment
-	// must not disable the first-row fallback for a real column header.
-	fallbackToFirstRow := len(rowScopedFlags) == 0 || !rowScopedFlags[0]
-	return buildTableData(rows, headerFlags, caption, fallbackToFirstRow), nil
+	// in a later data row or another table in the same fragment must not disable
+	// the first-row fallback for a real column header. Footer rows affect the
+	// fallback only when they are the table's first row.
+	rowScopedFirstRow := len(rowScopedFlags) > 0 && rowScopedFlags[0]
+	td := buildTableData(rows, headerFlags, caption, !rowScopedFirstRow)
+	td.RowScopedFirstRow = rowScopedFirstRow
+	return td, nil
 }
 
 // BuildTableData assembles the canonical TableData from collected cell rows,

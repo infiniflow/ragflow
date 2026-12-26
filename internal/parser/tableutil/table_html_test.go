@@ -69,6 +69,23 @@ func TestParseTableHTMLFooterRowsComeLast(t *testing.T) {
 	assertRowsEqual(t, td.CellTexts(), want)
 }
 
+// A footer-only table whose rows carry row-scoped <th> must keep HeaderRows == 0
+// so splitting does not repeat its first footer row as a column header.
+func TestParseTableHTMLFooterOnlyRowHeadersAreData(t *testing.T) {
+	html := `<table><tfoot>` +
+		`<tr><th scope="row">Total</th><td>1</td></tr>` +
+		`<tr><th scope="row">Tax</th><td>2</td></tr>` +
+		`<tr><th scope="row">Net</th><td>3</td></tr>` +
+		`</tfoot></table>`
+	td := mustParse(t, html)
+	if td.HeaderRows != 0 || !td.RowScopedFirstRow {
+		t.Fatalf("headerRows=%d rowScopedFirstRow=%v, want 0/true", td.HeaderRows, td.RowScopedFirstRow)
+	}
+	assertRowsEqual(t, td.CellTexts(), [][]string{
+		{"Total", "1"}, {"Tax", "2"}, {"Net", "3"},
+	})
+}
+
 func TestParseTableHTMLFooterRowsStayWithTheirTable(t *testing.T) {
 	html := `<table><tfoot><tr><td>Total</td><td>1</td></tr></tfoot>` +
 		`<tbody><tr><td>A</td><td>1</td></tr></tbody></table>` +

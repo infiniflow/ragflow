@@ -24,6 +24,7 @@ import (
 	doctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/parser/tableutil"
 )
 
 func TestPlanAdaptiveChapters_BelowThreshold(t *testing.T) {
@@ -670,6 +671,96 @@ func TestConcatenateResults_HeaderlessTablePreservesFirstDataRow(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.wantFirstCell) {
 				t.Errorf("first column data = %v, want %v", got, tc.wantFirstCell)
+			}
+		})
+	}
+}
+
+// TestConcatenateResults_MixedHeaderHTMLPreservesRowScopedFirstDataRow covers
+// the mixed-header HTML case: t1 declares a column header A/1, while t2's
+// first row is explicitly row-scoped data whose text also reads A/1. The parser
+// signals this via RowScopedFirstRow so stitchTables must not trim that row as
+// a repeated column header, even when there is continuation evidence.
+func TestConcatenateResults_MixedHeaderHTMLPreservesRowScopedFirstDataRow(t *testing.T) {
+	plans := []ChapterPlan{
+		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
+		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
+	}
+
+	t1Table, err := tableutil.ParseTableHTML(
+		`<table><tr><th>A</th><th>1</th></tr><tr><th scope="row">B</th><td>2</td></tr></table>`)
+	if err != nil {
+		t.Fatalf("ParseTableHTML(t1): %v", err)
+	}
+	t1Table.Caption = "Financial Summary"
+	t1Table.Page = 9
+	if t1Table.HeaderRows != 1 || t1Table.RowScopedFirstRow {
+		t.Fatalf("t1 headerRows=%d rowScopedFirstRow=%v, want 1/false", t1Table.HeaderRows, t1Table.RowScopedFirstRow)
+	}
+
+	t2Table, err := tableutil.ParseTableHTML(
+		`<table><tr><th scope="row">A</th><td>1</td></tr>` +
+			`<tr><th scope="row">C</th><td>3</td></tr>` +
+			`<tr><th scope="row">D</th><td>4</td></tr></table>`)
+	if err != nil {
+		t.Fatalf("ParseTableHTML(t2): %v", err)
+	}
+	t2Table.Page = 0
+	if t2Table.HeaderRows != 0 || !t2Table.RowScopedFirstRow {
+		t.Fatalf("t2 headerRows=%d rowScopedFirstRow=%v, want 0/true", t2Table.HeaderRows, t2Table.RowScopedFirstRow)
+	}
+
+	t1 := parser.TableItem{
+		Table: t1Table,
+		Positions: parser.Positions{
+			parser.AbsoluteBox{PageNumber: 10, Left: 10, Top: 500, Right: 500, Bottom: 700},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		caption2  string
+		wantItems int
+	}{
+		{name: "header text match without caption keeps tables separate", wantItems: 2},
+		{name: "header text match with continuation caption stitches without dropping data", caption2: "Financial Summary (continued)", wantItems: 1},
+	}
+	wantFirstCol := []string{"A", "B", "A", "C", "D"}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tableCopy := *t2Table
+			tableCopy.Caption = tc.caption2
+			t2 := parser.TableItem{
+				Table: &tableCopy,
+				Positions: parser.Positions{
+					parser.AbsoluteBox{PageNumber: 1, Left: 10, Top: 50, Right: 500, Bottom: 200},
+				},
+			}
+
+			res := ConcatenateResults([]parser.ParseResult{{JSON: []parser.DocItem{t1}}, {JSON: []parser.DocItem{t2}}}, plans)
+			if len(res.JSON) != tc.wantItems {
+				t.Fatalf("got %d table items, want %d", len(res.JSON), tc.wantItems)
+			}
+			var got []string
+			for i, item := range res.JSON {
+				tab, ok := item.(parser.TableItem)
+				if !ok {
+					t.Fatalf("expected TableItem, got %T", item)
+				}
+				wantHeaderRows := 1
+				if tc.wantItems == 2 && i == 1 {
+					wantHeaderRows = 0
+				}
+				if tab.Table.HeaderRows != wantHeaderRows {
+					t.Errorf("table %d HeaderRows = %d, want %d", i, tab.Table.HeaderRows, wantHeaderRows)
+				}
+				for _, row := range tab.Table.Grid {
+					got = append(got, row[0].Text)
+				}
+			}
+			if !reflect.DeepEqual(got, wantFirstCol) {
+				t.Errorf("first column data = %v, want %v", got, wantFirstCol)
 			}
 		})
 	}

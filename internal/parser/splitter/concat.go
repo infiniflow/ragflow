@@ -353,9 +353,13 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	startRow := 0
 
 	// Only rows explicitly marked as headers may be trimmed from the continuation.
-	// With HeaderRows == 0 every row is data, so a matching first row must never
-	// be treated as a repeated header and dropped.
-	if t1.Table.HeaderRows > 0 && len(grid1) >= t1.Table.HeaderRows && len(grid2) > t1.Table.HeaderRows {
+	// An HTML continuation whose first row is explicitly row-scoped data carries
+	// RowScopedFirstRow: even when its text repeats t1's column header, that row
+	// must never be treated as a repeated header and dropped. Producers without
+	// row scopes (e.g. PDF) leave RowScopedFirstRow false, so repeated-header
+	// trimming still applies there.
+	if t1.Table.HeaderRows > 0 && !t2.Table.RowScopedFirstRow &&
+		len(grid1) >= t1.Table.HeaderRows && len(grid2) > t1.Table.HeaderRows {
 		repeatsHeader := true
 		for r := 0; r < t1.Table.HeaderRows; r++ {
 			if !cellsEqual(grid1[r], grid2[r]) {

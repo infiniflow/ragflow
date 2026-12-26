@@ -45,6 +45,12 @@ type TableData struct {
 	// unless that row itself carries a row-scoped <th>. HeaderRows == 0 means
 	// every row is data.
 	HeaderRows int `json:"header_rows"`
+	// RowScopedFirstRow reports that Grid[0] carries an explicit row/rowgroup
+	// scoped <th> and is therefore a data row, not a column header. The HTML
+	// parser sets it when the first-row header fallback is suppressed;
+	// producers without row-scope semantics (for example PDF) leave it false,
+	// so HeaderRows == 0 there can still mean an undetected repeated header.
+	RowScopedFirstRow bool `json:"row_scoped_first_row,omitempty"`
 	// Caption is the table caption (pdf emits it; office uses the sheet name).
 	Caption string `json:"caption,omitempty"`
 	// Page is the pdf 0-based page number, used for layout retrieval.
