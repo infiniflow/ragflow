@@ -1504,3 +1504,63 @@ func TestWebhookSavedDSLRepresentations(t *testing.T) {
 		}
 	}
 }
+
+// TestWebhook_UnlabelledPipelineRejected pins the component-set half of the
+// guard: canvas_category is caller supplied, so a pipeline canvas imported
+// without the label must still be refused. Reading only the column let exactly
+// those canvases through and they died later at template time — the same wrong
+// answer the platform side answered until doc/395 switched its guard to the
+// component set. A File node is conclusive on its own: no conversational canvas
+// reads a document as its input.
+func TestWebhook_UnlabelledPipelineRejected(t *testing.T) {
+	// Streaming keeps the run synchronous, so the base's answer is observable in
+	// the response and the run count instead of a detached goroutine.
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{"execution_mode": "Streaming"})
+	cv.CanvasCategory = "agent_canvas" // the label every import path omits
+	components := cv.DSL["components"].(map[string]any)
+	components["file"] = map[string]any{
+		"obj": map[string]any{"component_name": "File"},
+	}
+	loader := &fakeCanvasLoader{canvas: cv}
+	h := newWebhookTestAgentHandler(loader)
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
+
+	h.Webhook(c)
+
+	code, msg := errBody(t, w.Body.Bytes())
+	if code != int(common.CodeDataError) || msg != "Dataflow can not be triggered by webhook." {
+		t.Errorf("unlabelled pipeline answered code=%d message=%q, want the dataflow refusal", code, msg)
+	}
+	if loader.runCalls.Load() != 0 {
+		t.Errorf("a refused dataflow canvas must not start a run, got %d", loader.runCalls.Load())
+	}
+}
+
+// TestWebhook_UnlabelledChatCanvasStillAccepted is the control for the
+// component-set guard: a canvas whose Begin is in Webhook mode with no
+// ingestion component anywhere must still reach the run. Without it a guard
+// that only refuses would also pass — a guard that answers "no" to everything
+// is green in exactly the same way.
+func TestWebhook_UnlabelledChatCanvasStillAccepted(t *testing.T) {
+	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{"execution_mode": "Streaming"})
+	cv.CanvasCategory = "" // no label at all: the decision must come from components
+	components := cv.DSL["components"].(map[string]any)
+	components["begin"].(map[string]any)["downstream"] = []string{"message"}
+	components["message"] = map[string]any{
+		"obj":      map[string]any{"component_name": "Message", "params": map[string]any{"content": "pong"}},
+		"upstream": []string{"begin"},
+	}
+	loader := &fakeCanvasLoader{canvas: cv}
+	h := newWebhookTestAgentHandler(loader)
+	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
+	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
+
+	h.Webhook(c)
+
+	if code, msg := errBody(t, w.Body.Bytes()); code == int(common.CodeDataError) && msg == "Dataflow can not be triggered by webhook." {
+		t.Fatalf("a chat canvas was refused as a dataflow canvas: body=%s", w.Body.String())
+	}
+	if loader.runCalls.Load() != 1 {
+		t.Fatalf("chat canvas must reach the run, got runCalls=%d body=%s", loader.runCalls.Load(), w.Body.String())
+	}
+}
