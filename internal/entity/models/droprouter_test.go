@@ -142,6 +142,7 @@ func TestDropRouterListModelsKeepsChatModels(t *testing.T) {
 }
 
 func TestDropRouterRefusesPrivateHosts(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "")
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	defer srv.Close()
