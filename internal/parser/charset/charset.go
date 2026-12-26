@@ -26,11 +26,13 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
+	"golang.org/x/net/html"
 	htmlcharset "golang.org/x/net/html/charset"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
@@ -191,8 +193,17 @@ var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 	// An XML declaration exists only at the start of a document (XML 1.0
 	// §2.8); one quoted later, e.g. in a code sample, declares nothing.
-	xmlEncodingRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	xmlEncodingRe    = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml[^>]*encoding\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
+	xmlDeclarationRe = regexp.MustCompile(`(?i)\A[ \t\r\n]*<\?xml(?:[ \t\r\n]|\?)`)
 )
+
+func hasXMLDeclaration(data []byte) bool {
+	sample := data
+	if len(sample) > 1024 {
+		sample = sample[:1024]
+	}
+	return xmlDeclarationRe.Match(sample)
+}
 
 func declaresWindows1252(data []byte) bool {
 	if len(data) > 1024 {
@@ -223,6 +234,170 @@ func declaredXMLEncoding(data []byte) string {
 	return ""
 }
 
+func isHTMLContentType(hint string) bool {
+	media := strings.ToLower(strings.TrimSpace(hint))
+	if i := strings.IndexByte(media, ';'); i >= 0 {
+		media = strings.TrimSpace(media[:i])
+	}
+	return media == "text/html"
+}
+
+func sevenBitEscapeLabel(label string) (decodeLabel, resultLabel string, ok bool) {
+	if canonicalCharsetLabel(label) == "hzgb2312" {
+		return label, "hzgb2312", true
+	}
+	if _, name := htmlcharset.Lookup(label); name == "iso-2022-jp" {
+		return label, "iso2022jp", true
+	}
+	return "", "", false
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 0x20
+		}
+	}
+	return string(b)
+}
+
+func charsetFromMetaContent(content string) string {
+	for i := 0; i < len(content); i++ {
+		if c := content[i]; c == '"' || c == '\'' {
+			i = skipQuotedSpan(content, i) - 1
+			continue
+		}
+		if i+len("charset") > len(content) || !strings.EqualFold(content[i:i+len("charset")], "charset") {
+			continue
+		}
+		if i > 0 && !strings.ContainsRune("; \t\n\f\r", rune(content[i-1])) {
+			continue
+		}
+		rest := strings.TrimLeft(content[i+len("charset"):], " \t\n\f\r")
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		rest = strings.TrimLeft(rest[1:], " \t\n\f\r")
+		val, ok, unterminated := parseMetaCharsetValue(rest)
+		if unterminated {
+			return ""
+		}
+		if ok {
+			return val
+		}
+	}
+	return ""
+}
+
+func skipQuotedSpan(s string, i int) int {
+	quote := s[i]
+	for i++; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+func parseMetaCharsetValue(rest string) (value string, ok bool, unterminated bool) {
+	if rest == "" {
+		return "", false, false
+	}
+	if q := rest[0]; q == '"' || q == '\'' {
+		rest = rest[1:]
+		end := -1
+		for j := 0; j < len(rest); j++ {
+			if rest[j] == '\\' && j+1 < len(rest) {
+				j++
+				continue
+			}
+			if rest[j] == q {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			return "", false, true
+		}
+		val := strings.TrimSpace(rest[:end])
+		if val == "" {
+			return "", false, false
+		}
+		return val, true, false
+	}
+	if cut := strings.IndexAny(rest, "; \t\n\f\r"); cut >= 0 {
+		if cut == 0 {
+			return "", false, false
+		}
+		return rest[:cut], true, false
+	}
+	return rest, true, false
+}
+
+// firstHTMLMetaCharset returns the charset declared by the first valid HTML
+// <meta> charset declaration with a recognized label, or "" when none is
+// present. It tokenizes actual markup so comments, scripts, and attributes
+// other than charset/content-type do not count, unknown labels are skipped,
+// and an earlier recognized declaration (including utf-8) wins over later ones.
+func firstHTMLMetaCharset(data []byte) string {
+	sample := data
+	if len(sample) > 1024 {
+		sample = sample[:1024]
+	}
+	z := html.NewTokenizer(bytes.NewReader(sample))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tagName, hasAttr := z.TagName()
+			if !bytes.EqualFold(tagName, []byte("meta")) {
+				continue
+			}
+			charset, content, hasPragma := metaTagCharsetAttrs(z, hasAttr)
+			if charset != "" && isRecognizedCharset(charset) {
+				return charset
+			}
+			if hasPragma {
+				if label := charsetFromMetaContent(content); label != "" && isRecognizedCharset(label) {
+					return label
+				}
+			}
+		}
+	}
+}
+
+func metaTagCharsetAttrs(z *html.Tokenizer, hasAttr bool) (charset, content string, hasPragma bool) {
+	seen := make(map[string]bool)
+	for hasAttr {
+		var key, val []byte
+		key, val, hasAttr = z.TagAttr()
+		ks := asciiLower(string(key))
+		if seen[ks] {
+			continue
+		}
+		seen[ks] = true
+		switch ks {
+		case "charset":
+			if v := strings.TrimSpace(string(val)); v != "" {
+				charset = v
+			}
+		case "http-equiv":
+			if strings.EqualFold(strings.TrimSpace(string(val)), "content-type") {
+				hasPragma = true
+			}
+		case "content":
+			content = string(val)
+		}
+	}
+	return charset, content, hasPragma
+}
+
 // extractCharsetHint extracts any explicit charset label from hint,
 // whether hint is a bare charset ("gb2312") or a media type parameter ("text/plain; charset=gb2312").
 func extractCharsetHint(hint string) string {
@@ -233,22 +408,61 @@ func extractCharsetHint(hint string) string {
 	if !strings.Contains(hint, "/") {
 		return hint
 	}
-	if idx := strings.Index(strings.ToLower(hint), "charset="); idx != -1 {
-		cs := hint[idx+len("charset="):]
-		cs = strings.Trim(cs, `"' `)
-		if end := strings.IndexAny(cs, "; \t\r\n"); end != -1 {
-			cs = cs[:end]
-		}
-		return cs
+	if _, params, err := mime.ParseMediaType(hint); err == nil {
+		return strings.TrimSpace(strings.Trim(strings.TrimSpace(params["charset"]), `"'`))
 	}
-	return ""
+	// Fallback for media types Go's MIME parser rejects (for example a
+	// malformed trailing parameter): scan parameters while skipping quoted spans.
+	return charsetFromMetaContent(hint)
+}
+
+// hasHZShiftedText reports whether data contains an HZ-GB-2312 shifted run
+// with payload bytes beyond HZ controls, either closed by ~} or left open at
+// EOF (the x/text encoder emits the EOF-open form). Escaped tildes (~~), line
+// continuations (~\n), and shift controls alone are not encoded text.
+func hasHZShiftedText(data []byte) bool {
+	inShift := false
+	for i := 0; i < len(data); {
+		if data[i] == '~' {
+			if i+1 >= len(data) {
+				return false
+			}
+			switch data[i+1] {
+			case '~', '\n':
+				i += 2
+				continue
+			case '{':
+				inShift = true
+				i += 2
+				continue
+			case '}':
+				inShift = false
+				i += 2
+				continue
+			default:
+				return false
+			}
+		}
+		if inShift {
+			return true
+		}
+		i++
+	}
+	return false
 }
 
 // utf8BOM is the byte-order mark as it appears once the payload is UTF-8.
 var utf8BOM = []byte("\ufeff")
 
 // DecodeToUTF8 converts arbitrary data bytes into UTF-8.
-// If data is already valid UTF-8, it returns data untouched with encoding "utf-8".
+// If data is already valid UTF-8, it returns data untouched with encoding "utf-8",
+// except text/html documents whose first recognized meta charset declares a
+// 7-bit escape encoding (ISO-2022-JP or HZ-GB-2312): their escape bytes are
+// valid UTF-8 but are decoded to UTF-8 before the fast path. application/xhtml+xml
+// follows XML rules (BOM, XML declaration, UTF-8 default) and never uses the
+// 7-bit HTML meta branch. For invalid UTF-8, a BOM and an explicit charset (hint
+// or charset parameter) take precedence; otherwise the DetermineEncoding fallback
+// can still honor an HTML meta charset, as it did before this change.
 // A leading byte-order mark is dropped on every path so it never leaks into
 // the first heading, CSV header, or JSON token.
 // hint can be:
@@ -262,6 +476,39 @@ func DecodeToUTF8(data []byte, hint string) ([]byte, string) {
 	return bytes.TrimPrefix(decoded, utf8BOM), label
 }
 
+func decodeExplicitHint(data []byte, hintCharset string) ([]byte, string, bool) {
+	if hintCharset == "" || canonicalCharsetLabel(hintCharset) == "utf8" || !isRecognizedCharset(hintCharset) {
+		return nil, "", false
+	}
+	decoded, err := decodeWithCharset(data, hintCharset)
+	if err != nil {
+		return nil, "", false
+	}
+	return []byte(decoded), canonicalCharsetLabel(hintCharset), true
+}
+
+func decodeHTMLSevenBitMeta(data []byte, hint, hintCharset string) ([]byte, string, bool) {
+	if hintCharset != "" || hasXMLDeclaration(data) || !isHTMLContentType(hint) {
+		return nil, "", false
+	}
+	htmlEnc := firstHTMLMetaCharset(data)
+	if htmlEnc == "" {
+		return nil, "", false
+	}
+	decodeLabel, resultLabel, ok := sevenBitEscapeLabel(htmlEnc)
+	if !ok {
+		return nil, "", false
+	}
+	if resultLabel == "hzgb2312" && !hasHZShiftedText(data) {
+		return nil, "", false
+	}
+	decoded, err := decodeWithCharset(data, decodeLabel)
+	if err != nil {
+		return nil, "", false
+	}
+	return []byte(decoded), resultLabel, true
+}
+
 func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	if len(data) == 0 {
 		return data, "utf-8"
@@ -273,10 +520,9 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	// valid ASCII (thus valid UTF-8) but represent encoded Chinese escape sequences.
 	// We verify the charset is recognized so unrecognized labels (e.g. "unknown-8bit")
 	// do not corrupt UTF-8 text or bypass validation.
-	if cs := extractCharsetHint(hint); cs != "" && canonicalCharsetLabel(cs) != "utf8" && isRecognizedCharset(cs) {
-		if decoded, err := decodeWithCharset(data, cs); err == nil {
-			return []byte(decoded), canonicalCharsetLabel(cs)
-		}
+	hintCharset := extractCharsetHint(hint)
+	if decoded, label, ok := decodeExplicitHint(data, hintCharset); ok {
+		return decoded, label
 	}
 
 	// 2. BOM prescan (Byte Order Mark).
@@ -292,10 +538,20 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 	// 3. XML declaration check (e.g. <?xml version="1.0" encoding="GB2312"?> in EPUB XHTML).
 	// Evaluated before the UTF-8 fast-path so that 7-bit ASCII-compatible escape encodings
 	// like HZ-GB-2312 declared in XML are decoded rather than treated as valid ASCII UTF-8.
-	if xmlEnc := declaredXMLEncoding(data); xmlEnc != "" && canonicalCharsetLabel(xmlEnc) != "utf8" && isRecognizedCharset(xmlEnc) {
+	xmlEnc := declaredXMLEncoding(data)
+	if xmlEnc != "" && canonicalCharsetLabel(xmlEnc) != "utf8" && isRecognizedCharset(xmlEnc) {
 		if decoded, err := decodeWithCharset(data, xmlEnc); err == nil {
 			return []byte(decoded), canonicalCharsetLabel(xmlEnc)
 		}
+	}
+
+	// 3b. HTML meta charset for 7-bit escape encodings (ISO-2022-JP, HZ-GB-2312).
+	// Their bytes are valid UTF-8, so honor the first HTML meta declaration before
+	// the fast path, but only for text/html documents with no explicit hint and
+	// no XML declaration at all. XHTML keeps XML's UTF-8 default, so EPUB
+	// chapters are not reinterpreted by an HTML meta tag.
+	if decoded, label, ok := decodeHTMLSevenBitMeta(data, hint, hintCharset); ok {
+		return decoded, label
 	}
 
 	// 4. Fast-path: already valid UTF-8.
