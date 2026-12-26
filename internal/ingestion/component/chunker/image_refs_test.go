@@ -429,7 +429,7 @@ func TestPDFImageChunkerOwnership(t *testing.T) {
 		{"Hierarchy", NewHierarchyTitleChunker, items, []int{2}},
 		{"Manual", NewManualChunker, items, []int{2}},
 		{"QA", NewQAChunker, qa, []int{2, 1}},
-		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{0, 0}},
+		{"QA separate", NewQAChunker, []map[string]any{text("问题：如何配置？", 1), figure("图1", 1), text("回答：打开设置", 2), figure("图2", 2)}, []int{2}},
 		{"QA ambiguous", NewQAChunker, []map[string]any{text("Q1\tA1\nQ2\tA2", 1), figure("图1", 1)}, []int{0, 0, 0}},
 		{"One", NewOneChunker, pages, []int{3}},
 		{"One figures only", NewOneChunker, []map[string]any{figure("图1", 1), figure("图2", 2)}, []int{2}},
@@ -1279,5 +1279,48 @@ func TestMarkdownDelimiterOnlyFigures(t *testing.T) {
 	rows := outputChunks(t, out)
 	if len(rows) != 2 || toString(rows[0]["img_id"]) == "" || toString(rows[1]["img_id"]) == "" || rows[0]["img_id"] == rows[1]["img_id"] {
 		t.Fatalf("lost figures: %v", rows)
+	}
+}
+
+func TestQAChunkerPDFImageStrategies(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	text := func(s string, page int) map[string]any {
+		return map[string]any{"text": s, "doc_type_kwd": "text", "page_number": page}
+	}
+	figure := func(caption string, page int) map[string]any {
+		return map[string]any{"doc_type_kwd": "image", "image": "YWJj", "text": caption, "figure_caption": caption, "page_number": page}
+	}
+	for _, strategy := range []string{schema.ImageStandard, schema.ImageReferences} {
+		t.Run(strategy, func(t *testing.T) {
+			c, err := NewQAChunker(map[string]any{"lang": "english", schema.ImageStrategyKey: strategy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, page := range []int{1, 2} {
+				items := []map[string]any{
+					text("Question: Unanswered?", 1), figure("unclaimed", 1),
+					text("Question: What is shown?", 1), figure("Q: caption", 1), figure("Answer: caption", page),
+					text("Answer: A circuit.", page),
+				}
+				out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{"file_type": "pdf", "name": "manual.pdf", "json": items})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := outputChunks(t, out)
+				if strategy == schema.ImageReferences {
+					if len(rows) != 2 || rows[0]["doc_type_kwd"] != "image" {
+						t.Fatalf("unanswered figure should be standalone: %v", rows)
+					}
+					rows = rows[1:]
+					refs := entity.StoredChunkImageRefs(rows[0])
+					if len(refs) != 2 || refs[0].Caption != "Q: caption" || refs[1].Caption != "Answer: caption" {
+						t.Fatalf("unexpected references: %+v", refs)
+					}
+				}
+				if len(rows) != 1 || rows[0]["text"] != "Question: What is shown?\tAnswer: A circuit." {
+					t.Fatalf("answer on page %d: %v", page, rows)
+				}
+			}
+		})
 	}
 }
