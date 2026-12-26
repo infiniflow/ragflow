@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 class Session(Base):
     def __init__(self, rag, res_dict):
+        self.__session_type = None
         self.id = None
         self.name = "New session"
         self.messages = [{"role": "assistant", "content": "Hi! I am your assistant, can I help you?"}]
@@ -101,7 +102,7 @@ class Session(Base):
         elif self.__session_type == "chat":
             res = self._ask_chat(question, stream, **kwargs)
         else:
-            raise Exception(f"Unknown session type: {self.__session_type}")
+            raise ValueError("Unknown session type: expected chat_id or agent_id")
 
         if stream:
             # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
