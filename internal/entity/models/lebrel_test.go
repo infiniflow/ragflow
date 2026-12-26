@@ -177,7 +177,7 @@ func TestLebrelCheckConnectionUsesAChatCall(t *testing.T) {
 }
 
 func TestLebrelReasoningSwitchPerModelFamily(t *testing.T) {
-	off, on, high := false, true, "high"
+	off, on, high, maxEffort := false, true, "high", "max"
 	cases := []struct {
 		name   string
 		model  string
@@ -191,6 +191,9 @@ func TestLebrelReasoningSwitchPerModelFamily(t *testing.T) {
 		{"qwen on", "qwen/qwen3.8-max", &ChatConfig{Thinking: &on}, map[string]any{"enable_thinking": true}, []string{"chat_template_kwargs", "thinking"}},
 		{"glm off", "z-ai/glm-5.3-flash", &ChatConfig{Thinking: &off}, map[string]any{"reasoning_effort": "low"}, []string{"thinking", "enable_thinking"}},
 		{"glm effort", "z-ai/glm-5.4", &ChatConfig{Thinking: &on, Effort: &high}, map[string]any{"reasoning_effort": "high"}, []string{"thinking"}},
+		{"glm off wins over a stored effort", "z-ai/glm-5.4", &ChatConfig{Thinking: &off, Effort: &high}, map[string]any{"reasoning_effort": "low"}, []string{"thinking"}},
+		{"glm max", "z-ai/glm-5.4", &ChatConfig{Thinking: &on, Effort: &maxEffort}, map[string]any{"reasoning_effort": "max"}, []string{"thinking"}},
+		{"glm effort without a switch", "z-ai/glm-5.4", &ChatConfig{Effort: &high}, map[string]any{"reasoning_effort": "high"}, []string{"thinking"}},
 		{"glm on", "z-ai/glm-5.4", &ChatConfig{Thinking: &on}, nil, []string{"thinking", "reasoning_effort"}},
 		{"deepseek off", "deepseek/deepseek-v4.1-flash", &ChatConfig{Thinking: &off}, map[string]any{"thinking": map[string]any{"type": "disabled"}}, nil},
 		{"kimi on", "moonshotai/kimi-k3", &ChatConfig{Thinking: &on}, map[string]any{"thinking": map[string]any{"type": "enabled"}}, nil},

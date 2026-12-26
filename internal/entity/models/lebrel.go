@@ -73,22 +73,27 @@ func (m *LebrelModel) NewInstance(baseURL map[string]string) ModelDriver {
 }
 
 // applyLebrelReasoning writes the reasoning switch the model's family takes.
-// Nothing is sent when no preference was given.
+// It sends nothing when cfg carries no preference. RAGFlow's chat paths
+// (ChatModel.withDefaults, BuildChatConfig) always set Thinking, false unless
+// enabled, so in the app thinking is off by default for every model; a
+// missing preference only reaches this driver when it is called directly.
 func applyLebrelReasoning(reqBody map[string]any, modelName string, cfg *ChatConfig) {
 	if cfg == nil {
 		return
 	}
 	name := strings.ToLower(modelName)
 	if strings.HasPrefix(name, "z-ai/") {
+		// Thinking off wins over a stored effort: GLM cannot stop reasoning,
+		// so off is the lowest effort.
+		if cfg.Thinking != nil && !*cfg.Thinking {
+			reqBody["reasoning_effort"] = "low"
+			return
+		}
 		if cfg.Effort != nil {
 			switch effort := strings.ToLower(strings.TrimSpace(*cfg.Effort)); effort {
 			case "low", "high", "max":
 				reqBody["reasoning_effort"] = effort
-				return
 			}
-		}
-		if cfg.Thinking != nil && !*cfg.Thinking {
-			reqBody["reasoning_effort"] = "low"
 		}
 		return
 	}
