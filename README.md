@@ -149,7 +149,7 @@ Local deployment supports both Docker deployment and launching from source. Dock
 #### 📝 Docker Deployment Prerequisites
 
 - Recommended starting configuration: 4 CPU cores, 16 GB RAM, and 50 GB of available disk space. Actual requirements depend on the document engine, data volume, parsing tasks, and concurrency. Local models and other optional components may require additional resources.
-- Docker ≥ 24.0.0, Docker Compose ≥ v2.26.1.
+- Docker ≥ 24.0.0, Docker Compose ≥ v2.26.1. On shared LAN deployments, Docker Engine ≥ 28.0.0 (or an equivalent host firewall rule blocking layer-2 neighbor access to loopback-published ports such as unauthenticated NATS `4222`/`8222`) is required so default `127.0.0.1` bindings remain isolated.
 
 > [!TIP]
 > If you have not installed Docker on your local machine (Windows, macOS, or Linux), see [Install Docker Engine](https://docs.docker.com/engine/install/).

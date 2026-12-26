@@ -379,8 +379,12 @@ services:
       - --innodb-io-capacity=2000
       - --innodb-io-capacity-max=4000
       - --innodb-redo-log-capacity=1G
+    # Bind the published port to loopback by default: MySQL ships default
+    # credentials, and RAGFlow reaches it over the shared `ragflow` network.
+    # Remote access is an explicit opt-in through MYSQL_BIND_ADDR
+    # (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
     ports:
-      - ${MYSQL_PORT}:3306
+      - ${MYSQL_BIND_ADDR:-127.0.0.1}:${MYSQL_PORT}:3306
     volumes:
       - mysql_data:/var/lib/mysql
       - ./init.sql:/data/application/init.sql
@@ -402,9 +406,13 @@ services:
         soft: 65536
         hard: 65536
     command: ["server", "--console-address", ":9001", "/data"]
+    # Bind the published ports to loopback by default: MinIO ships default
+    # credentials, and RAGFlow reaches it over the shared `ragflow` network.
+    # Remote access is an explicit opt-in through MINIO_BIND_ADDR
+    # (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
     ports:
-      - ${MINIO_PORT}:9000
-      - ${MINIO_CONSOLE_PORT}:9001
+      - ${MINIO_BIND_ADDR:-127.0.0.1}:${MINIO_PORT}:9000
+      - ${MINIO_BIND_ADDR:-127.0.0.1}:${MINIO_CONSOLE_PORT}:9001
     env_file: .env
     environment:
       - MINIO_ROOT_USER=${MINIO_USER}
@@ -451,8 +459,10 @@ services:
     # deployment still runs next to Kvrocks). The container port (right side) stays
     # 6379, and the Go services reach `kvrocks:6379` inside the docker network
     # regardless of the host mapping (KVROCKS_PORT stays 6379, set by the Go overlay).
+    # Bind to loopback by default; remote access is an explicit opt-in
+    # through KVROCKS_BIND_ADDR (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
     ports:
-      - "${KVROCKS_PORT:-6379}:6379"
+      - "${KVROCKS_BIND_ADDR:-127.0.0.1}:${KVROCKS_PORT:-6379}:6379"
     volumes:
       - kvrocks_data:/var/lib/kvrocks
       - ./kvrocks-entrypoint.sh:/etc/kvrocks/entrypoint.sh:ro
@@ -494,9 +504,13 @@ services:
       nofile:
         soft: 65536
         hard: 65536
+    # Bind to loopback by default: NATS JetStream and its HTTP monitoring
+    # endpoint run without authentication, and RAGFlow reaches `nats:4222`
+    # over the shared `ragflow` network. Remote access is an explicit opt-in
+    # through NATS_BIND_ADDR (e.g. 0.0.0.0 or a specific interface IP) in docker/.env.
     ports:
-      - ${NATS_PORT:-4222}:4222
-      - ${NATS_MONITORING_PORT:-8222}:8222
+      - ${NATS_BIND_ADDR:-127.0.0.1}:${NATS_PORT:-4222}:4222
+      - ${NATS_BIND_ADDR:-127.0.0.1}:${NATS_MONITORING_PORT:-8222}:8222
     volumes:
       - nats_data:/data
     command: -js -sd /data --http_port 8222
