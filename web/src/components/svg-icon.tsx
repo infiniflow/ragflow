@@ -161,6 +161,7 @@ const svgIcons = [
   LLMFactory.Lunomi,
   LLMFactory.RuAPI,
   LLMFactory.Vuto,
+  LLMFactory.Scrokroad,
   LLMFactory.Infer,
   LLMFactory.AtmoRouter,
   LLMFactory.AMDTokenLab,

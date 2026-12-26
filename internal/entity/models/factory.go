@@ -265,6 +265,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewRuAPIModel(baseURL, urlSuffix), nil
 	case "vuto":
 		return NewVutoModel(baseURL, urlSuffix), nil
+	case "scrokroad":
+		return NewScrokroadModel(baseURL, urlSuffix), nil
 	case "infer":
 		return NewInferModel(baseURL, urlSuffix), nil
 	case "atmorouter":
