@@ -19,6 +19,7 @@ package models
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -97,6 +98,42 @@ func TestRerankModelTokenLimitModes(t *testing.T) {
 			t.Fatalf("driver calls = %d, want 0", driver.calls)
 		}
 	})
+}
+
+func TestRerankModelQueryBudget(t *testing.T) {
+	t.Setenv(common.EnvRerankTokenLimitMode, "")
+	for _, tc := range []struct {
+		name      string
+		remaining int
+	}{
+		{"exceeded", -1},
+		{"exhausted", 0},
+		{"one token left", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := &captureRerankDriver{}
+			model := NewRerankModel(driver, nil, nil, 512)
+			limit := model.limiter.Limit(model.MaxTokens)
+			query := strings.Repeat(" cat", limit-tc.remaining)
+			if got := model.limiter.Counter().Count(query); got != limit-tc.remaining {
+				t.Fatalf("query tokens = %d, want %d", got, limit-tc.remaining)
+			}
+			req := RerankRequest{Query: query, Documents: []string{"alpha one", "beta two"}}
+			_, err := model.Rerank(t.Context(), req, nil, nil)
+			if tc.remaining <= 0 {
+				if !errors.Is(err, ErrRerankTokenLimitPolicy) || driver.calls != 0 {
+					t.Fatalf("Rerank() error = %v, calls = %d, want token-limit error before calling driver", err, driver.calls)
+				}
+				return
+			}
+			if err != nil || driver.calls != 1 {
+				t.Fatalf("Rerank() error = %v, calls = %d, want success in one call", err, driver.calls)
+			}
+			if driver.request.Query != query || !slices.Equal(driver.request.Documents, []string{"alpha", "beta"}) {
+				t.Fatalf("want unchanged query and one token per document, got %+v", driver.request)
+			}
+		})
+	}
 }
 
 func TestNewRerankModelDefaultsMaxTokens(t *testing.T) {
