@@ -180,12 +180,7 @@ func IsGarbledByFontEncoding(chars []pdf.TextChar, minChars int) bool {
 		// CJK Unified Ideographs, CJK Compatibility, CJK Extension B
 		// Hangul syllables, Hiragana, Katakana
 		// Fullwidth forms (U+FF00-U+FF5E): legitimate CJK typographic characters
-		if (cp >= 0x2E80 && cp <= 0x9FFF) ||
-			(cp >= 0xF900 && cp <= 0xFAFF) ||
-			(cp >= 0x20000 && cp <= 0x2FA1F) ||
-			(cp >= 0xAC00 && cp <= 0xD7AF) ||
-			(cp >= 0x3040 && cp <= 0x30FF) ||
-			(cp >= 0xFF00 && cp <= 0xFF5E) {
+		if IsCJKLike(rune(cp)) {
 			cjkLike++
 		} else if (cp >= 0x21 && cp <= 0x2F) || // !"#$%&'()*+,-./
 			(cp >= 0x3A && cp <= 0x40) || // :;<=>?@
@@ -296,6 +291,53 @@ func catOf(r rune) string {
 	return ""
 }
 
+// IsCJKLike reports whether a rune belongs to a CJK script block: Han
+// (Unified Ideographs and extensions), CJK compatibility ideographs,
+// Hiragana, Katakana, Hangul syllables, and fullwidth forms. The same
+// range set IsGarbledByFontEncoding uses for its cjkLike ratio.
+func IsCJKLike(r rune) bool {
+	return (r >= 0x2E80 && r <= 0x9FFF) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0x20000 && r <= 0x2FA1F) ||
+		(r >= 0xAC00 && r <= 0xD7AF) ||
+		(r >= 0x3040 && r <= 0x30FF) ||
+		(r >= 0xFF00 && r <= 0xFF5E)
+}
+
+// Latin1InCJKRun reports ActualText-style corruption: a Latin-1 Supplement
+// character (U+00A0-U+00FF) appearing between two CJK characters.
+//
+// pdf_oxide re-encodes /ActualText spans through the current font, so
+// Chromium/Skia-exported PDFs come out with the most common Han characters
+// replaced by accented Latin letters (ç, Ø, ä) — see issue #22469. A
+// legitimate CJK text never places an accented Latin letter inside a Han
+// run: mixed-script content keeps Latin runs intact ("中文 café 学习") and
+// mathematical signs adjacent to CJK are covered by the exclusion set below
+// ("25°C", "3×4", "5÷2", "±1"). The upstream fix (pdf_oxide#1473) has not
+// shipped yet; this detector is the mitigation that routes such pages to
+// OCR instead of indexing corrupted text, and stays afterwards as a
+// sentinel against regressions.
+//
+// One hit is enough: the shape is near-impossible in real text and each
+// occurrence is certain evidence of the corruption.
+func Latin1InCJKRun(text string) bool {
+	runes := []rune(text)
+	for i := 1; i < len(runes)-1; i++ {
+		r := runes[i]
+		if r < 0xA0 || r > 0xFF {
+			continue
+		}
+		switch r {
+		case 0xB0, 0xB1, 0xD7, 0xF7: // ° ± × ÷ — legal in CJK prose next to figures
+			continue
+		}
+		if IsCJKLike(runes[i-1]) && IsCJKLike(runes[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsGarbledPage returns true if a page is garbled by PUA ratio, font encoding,
 // pdf_oxide unmapped glyphs, or scan noise (no real words).
 func IsGarbledPage(chars []pdf.TextChar) bool {
@@ -310,6 +352,12 @@ func IsGarbledPage(chars []pdf.TextChar) bool {
 	text := fullText.String()
 	// PUA / unmapped-glyph garbage: genuine noise, re-OCR regardless of script.
 	if IsGarbledText(text, 0.3) {
+		return true
+	}
+	// ActualText re-encoding corruption: Latin-1 letters inside CJK runs
+	// (#22469). Must be checked before OcrCanRepresent, which covers Latin+CJK
+	// fully and would keep the corrupted text layer.
+	if Latin1InCJKRun(text) {
 		return true
 	}
 	if PdfOxideUnmappedGarbled(text) && IsScanNoise(text) {
