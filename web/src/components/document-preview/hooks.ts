@@ -24,6 +24,7 @@ import axios from 'axios';
 import JSZip from 'jszip';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { getLocalizedDateFormatter } from './excel-dates';
 import { parseXlsDrawingShapes, type XlsDrawingShape } from './xls-shapes';
 import {
   mountXlsShapeOverlay,
@@ -145,15 +146,10 @@ export const useFetchDocument = () => {
   return { fetchDocument };
 };
 
-/**
- * WPS spreadsheets embed images in cells via the proprietary DISPIMG formula
- * (stored in xl/cellimages.xml). @js-preview/excel cannot evaluate this
- * formula and crashes with "Cannot read properties of undefined (reading
- * 'render')". This function strips DISPIMG formulas from worksheet XML,
- * replacing them with a text placeholder so the rest of the sheet renders.
- */
-async function stripWpsDispImg(data: ArrayBuffer): Promise<ArrayBuffer> {
+// Apply regional number formats and WPS image placeholders in one ZIP pass.
+async function preparePreviewSheets(data: ArrayBuffer): Promise<ArrayBuffer> {
   const zip = await JSZip.loadAsync(data);
+  const formatDates = await getLocalizedDateFormatter(zip);
 
   const worksheetPaths = Object.keys(zip.files).filter((path) =>
     /^xl\/worksheets\/sheet\d+\.xml$/.test(path),
@@ -164,14 +160,15 @@ async function stripWpsDispImg(data: ArrayBuffer): Promise<ArrayBuffer> {
     const file = zip.file(path);
     if (!file) continue;
     const xml = await file.async('string');
-    if (!xml.includes('DISPIMG')) continue;
-
-    modified = true;
     let cleaned = xml;
-    // Remove <f> formula tags that reference DISPIMG
-    cleaned = cleaned.replace(/<f\b[^>]*>[\s\S]*?DISPIMG[\s\S]*?<\/f>/g, '');
-    // Replace cached <v> values that reference DISPIMG with a placeholder
-    cleaned = cleaned.replace(/<v>[^<]*DISPIMG[^<]*<\/v>/g, '<v>[图片]</v>');
+    // @js-preview/excel cannot evaluate the WPS in-cell image formula.
+    if (xml.includes('DISPIMG')) {
+      cleaned = cleaned.replace(/<f\b[^>]*>[\s\S]*?DISPIMG[\s\S]*?<\/f>/g, '');
+      cleaned = cleaned.replace(/<v>[^<]*DISPIMG[^<]*<\/v>/g, '<v>[图片]</v>');
+    }
+    if (formatDates) cleaned = formatDates(cleaned);
+    if (cleaned === xml) continue;
+    modified = true;
     zip.file(path, cleaned);
   }
 
@@ -519,7 +516,7 @@ export const useFetchExcel = (filePath: string, positions?: number[][]) => {
           } else {
             data = await normalizeXlsxForExcelJS(data);
           }
-          data = await stripWpsDispImg(data);
+          data = await preparePreviewSheets(data);
           data = await sanitizeSheetNames(data);
           dataRef.current = data;
         } catch {
