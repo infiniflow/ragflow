@@ -307,3 +307,43 @@ func TestEmbedUsesTokenizerPreprocessing(t *testing.T) {
 		t.Fatal("Embed passed the untrimmed text to the driver")
 	}
 }
+
+type indexedEmbedDriver struct {
+	ModelDriver
+	indices []int
+}
+
+func (d *indexedEmbedDriver) Embed(_ context.Context, _ *string, request EmbedRequest, _ *APIConfig, _ *EmbeddingConfig, _ *common.ModelUsage) ([]EmbeddingData, error) {
+	out := make([]EmbeddingData, len(request.Texts))
+	for i := range request.Texts {
+		out[i] = EmbeddingData{
+			Embedding: []float64{float64(i + 1)},
+			Index:     d.indices[i],
+		}
+	}
+	return out, nil
+}
+
+func TestEmbedAttestsAcceptedTextOnlyWhenIndicesAlign(t *testing.T) {
+	t.Run("aligned_indices", func(t *testing.T) {
+		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{0, 1}}, "", 8192)
+		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
+		if err != nil {
+			t.Fatalf("Embed: %v", err)
+		}
+		if embeds[0].AcceptedText != "alpha" || embeds[1].AcceptedText != "beta" {
+			t.Fatalf("AcceptedText = [%q, %q], want [\"alpha\", \"beta\"]", embeds[0].AcceptedText, embeds[1].AcceptedText)
+		}
+	})
+
+	t.Run("out_of_order_indices_withhold_provenance", func(t *testing.T) {
+		model := newEmbedModel(t, &indexedEmbedDriver{indices: []int{1, 0}}, "", 8192)
+		embeds, err := model.Embed(t.Context(), EmbedRequest{Texts: []string{"alpha", "beta"}}, nil, nil)
+		if err != nil {
+			t.Fatalf("Embed: %v", err)
+		}
+		if embeds[0].AcceptedText != "" || embeds[1].AcceptedText != "" {
+			t.Fatalf("AcceptedText = [%q, %q], want empty when driver returns out-of-order indices", embeds[0].AcceptedText, embeds[1].AcceptedText)
+		}
+	})
+}

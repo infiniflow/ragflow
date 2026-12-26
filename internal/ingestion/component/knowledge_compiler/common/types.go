@@ -170,8 +170,13 @@ type Product struct {
 	TemplateID string
 	Content    string
 	Vector     []float32
-	ParentID   string
-	Meta       map[string]any
+	// EmbeddedModel and EmbeddedText record the exact embedding model ID and
+	// input text used to produce Vector so a downstream Tokenizer can safely
+	// reuse the content vector without re-embedding identical text.
+	EmbeddedModel string
+	EmbeddedText  string
+	ParentID      string
+	Meta          map[string]any
 	// Merged marks rows that already went through dataset-level dedup
 	// (available_int=1, doc_id=kb). The consumer distinguishes these from the
 	// per-document compiled rows (doc_id=<source doc>, available_int=0) so it can

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func TestProductsToChunkDocsCanonicalKinds(t *testing.T) {
@@ -60,5 +61,43 @@ func TestProductsToChunkDocsCanonicalKinds(t *testing.T) {
 				t.Fatalf("wiki role/category = %v/%v", row["type_kwd"], row["entity_type_kwd"])
 			}
 		})
+	}
+}
+
+func TestProductsToChunkDocsEmitsPrecomputedVectorProvenanceOnlyWhenComplete(t *testing.T) {
+	complete := common.Product{
+		ID:            "p1",
+		Kind:          "wiki",
+		Variant:       common.VariantWiki,
+		Content:       "compiled wiki page",
+		Vector:        []float32{0.1, 0.2, 0.3},
+		EmbeddedModel: "nomic-embed-text@Ollama",
+		EmbeddedText:  "compiled wiki page",
+	}
+	incomplete := common.Product{
+		ID:      "p2",
+		Kind:    "mind_map",
+		Variant: common.VariantMindmap,
+		Content: "mind map node",
+		Vector:  []float32{0.4, 0.5, 0.6},
+	}
+
+	docs, err := productsToChunkDocs([]common.Product{complete, incomplete}, "English")
+	if err != nil {
+		t.Fatalf("productsToChunkDocs: %v", err)
+	}
+	row0 := docs[0].ToMap()
+	if row0[schema.PrecomputedVectorModelKey] != "nomic-embed-text@Ollama" {
+		t.Fatalf("model provenance = %v, want nomic-embed-text@Ollama", row0[schema.PrecomputedVectorModelKey])
+	}
+	if row0[schema.PrecomputedVectorTextKey] != "compiled wiki page" {
+		t.Fatalf("text provenance = %v, want compiled wiki page", row0[schema.PrecomputedVectorTextKey])
+	}
+	row1 := docs[1].ToMap()
+	if _, exists := row1[schema.PrecomputedVectorModelKey]; exists {
+		t.Fatalf("incomplete provenance should not emit %s", schema.PrecomputedVectorModelKey)
+	}
+	if _, exists := row1[schema.PrecomputedVectorTextKey]; exists {
+		t.Fatalf("incomplete provenance should not emit %s", schema.PrecomputedVectorTextKey)
 	}
 }

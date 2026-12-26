@@ -74,6 +74,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -511,6 +512,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	type resolvedVec struct {
 		content []float64
 		isHit   bool
+		reused  bool
 		trunc   string
 	}
 	resolved := make([]*resolvedVec, len(chunks))
@@ -578,6 +580,11 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 				}
 			}
 		}
+		if vec, ok := precomputedContentVector(ck, embdID, trunc); ok {
+			resolved[i] = &resolvedVec{content: vec, reused: true, trunc: trunc}
+			cacheHits++
+			continue
+		}
 		texts = append(texts, trunc)
 		pairs = append(pairs, i)
 	}
@@ -635,6 +642,17 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		titleVec = titleResults[0].Vector
 		tokenCount = titleResults[0].TokenCount
 		hasTitleVec = true
+		// Defensively verify that any upstream precomputed content vector matches
+		// the active model's vector dimension before title-weight merging; if a
+		// model alias changed dimensions, demote those chunks to fresh encoding.
+		for i, re := range resolved {
+			if re != nil && re.reused && len(re.content) != len(titleVec) {
+				resolved[i] = nil
+				cacheHits--
+				texts = append(texts, re.trunc)
+				pairs = append(pairs, i)
+			}
+		}
 	}
 
 	batchSize := embedder.BatchSize()
@@ -1113,6 +1131,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		if err := exportTerms(ck); err != nil {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
 		}
+		schema.StripChunkDocPrecomputedVectorProvenance(ck)
 		rows[i] = ck.ToMap()
 		if wantVector && !hasEmbeddingVector(rows[i]) {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] missing embedding vector", i)
@@ -1140,6 +1159,50 @@ func hasEmbeddingVector(row map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// precomputedContentVector returns a chunk's pre-computed content vector only
+// when its transient provenance proves the exact same embedding model and exact
+// post-cleaning, post-trimming input text produced it. Any missing provenance,
+// model/text mismatch, non-finite element, or ambiguous vector column fails
+// closed so Tokenizer falls back to encoding normally.
+func precomputedContentVector(ck schema.ChunkDoc, embdID, trunc string) ([]float64, bool) {
+	trimmedEmbdID := strings.TrimSpace(embdID)
+	if trimmedEmbdID == "" || strings.HasPrefix(trimmedEmbdID, common.GroupModelRefPrefix) || trunc == "" || len(ck.Extra) == 0 {
+		return nil, false
+	}
+	provModel, okM := ck.GetExtraString(schema.PrecomputedVectorModelKey)
+	provText, okT := ck.GetExtraString(schema.PrecomputedVectorTextKey)
+	if !okM || !okT || strings.TrimSpace(provModel) != trimmedEmbdID || provText != trunc {
+		return nil, false
+	}
+	var (
+		foundKey string
+		rawVec   json.RawMessage
+	)
+	for key, raw := range ck.Extra {
+		if !common.IsVectorColumn(key) {
+			continue
+		}
+		if foundKey != "" {
+			return nil, false
+		}
+		foundKey = key
+		rawVec = raw
+	}
+	if foundKey == "" {
+		return nil, false
+	}
+	var vec []float64
+	if err := json.Unmarshal(rawVec, &vec); err != nil || len(vec) == 0 {
+		return nil, false
+	}
+	for _, v := range vec {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, false
+		}
+	}
+	return vec, true
 }
 
 func getStringOr(m map[string]any, key, def string) string {

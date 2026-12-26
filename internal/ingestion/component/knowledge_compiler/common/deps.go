@@ -133,6 +133,25 @@ type Embedder interface {
 	Dimensions() int
 }
 
+// ProvenanceEmbedder is an optional extension of Embedder implemented by
+// adapters that can attest both the concrete serving model ID (excluding
+// failover group references) and the exact accepted input text for each
+// returned vector (after any over-limit retry trimming).
+type ProvenanceEmbedder interface {
+	EncodeWithProvenance(ctx context.Context, texts []string) (vectors [][]float32, acceptedTexts []string, modelID string, err error)
+}
+
+// EncodeWithProvenance encodes texts and returns verified provenance only when
+// the embedder explicitly attests it. Embedders that do not implement
+// ProvenanceEmbedder return empty provenance so downstream callers fail closed.
+func EncodeWithProvenance(ctx context.Context, embed Embedder, texts []string) ([][]float32, []string, string, error) {
+	if pe, ok := embed.(ProvenanceEmbedder); ok {
+		return pe.EncodeWithProvenance(ctx, texts)
+	}
+	vecs, err := embed.Encode(ctx, texts)
+	return vecs, nil, "", err
+}
+
 // Tokenizer estimates token counts for budget packing.
 type Tokenizer interface {
 	NumTokens(text string) int

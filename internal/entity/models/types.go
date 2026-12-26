@@ -133,6 +133,9 @@ type EmbeddingData struct {
 	// (internal/ingestion/task/embedder.go). It stays 0 for providers that
 	// report no usage at all — by design, rather than inventing a number.
 	TokenCount int `json:"token_count"`
+	// AcceptedText records the exact input text sent to the provider for this
+	// embedding after any budget trimming or over-limit retry. Not serialized.
+	AcceptedText string `json:"-"`
 }
 
 type RerankResult struct {

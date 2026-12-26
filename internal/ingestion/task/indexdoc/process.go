@@ -179,6 +179,7 @@ var pipelineOnlyFields = []string{
 	"table_id", "sheet", "sheet_index", "headers", "cells",
 	"row_start", "row_end", "col_start", "col_end",
 	"embedding_text", "figure_caption", "vlm_caption", "_managed_metadata_keys",
+	schema.PrecomputedVectorModelKey, schema.PrecomputedVectorTextKey,
 }
 
 func extractChunkPageNumber(ck map[string]any) int {

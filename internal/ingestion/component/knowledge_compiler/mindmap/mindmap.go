@@ -113,13 +113,17 @@ func Run(ctx context.Context, deps common.Deps, param common.Param, inputs commo
 		for i, p := range products {
 			texts[i] = p.Content
 		}
-		vectors, err := deps.Embed.Encode(ctx, texts)
+		vectors, acceptedTexts, modelID, err := common.EncodeWithProvenance(ctx, deps.Embed, texts)
 		if err != nil {
 			return common.Outputs{}, err
 		}
 		for i := range products {
 			if i < len(vectors) {
 				products[i].Vector = vectors[i]
+				if modelID != "" && i < len(acceptedTexts) && acceptedTexts[i] != "" {
+					products[i].EmbeddedModel = modelID
+					products[i].EmbeddedText = acceptedTexts[i]
+				}
 			}
 		}
 	}

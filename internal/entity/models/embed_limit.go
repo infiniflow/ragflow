@@ -143,7 +143,25 @@ func (m *EmbeddingModel) embedCut(ctx context.Context, req EmbedRequest, embeddi
 	for i, text := range req.Texts {
 		attempt.Texts[i] = counter.TrimToLimit(text, budget)
 	}
-	return m.ModelDriver.Embed(ctx, m.ModelName, attempt, m.APIConfig, embeddingConfig, usage)
+	embeds, err := m.ModelDriver.Embed(ctx, m.ModelName, attempt, m.APIConfig, embeddingConfig, usage)
+	if err != nil {
+		return nil, err
+	}
+	if len(embeds) == len(attempt.Texts) {
+		aligned := true
+		for i := range embeds {
+			if embeds[i].Index != i {
+				aligned = false
+				break
+			}
+		}
+		if aligned {
+			for i := range embeds {
+				embeds[i].AcceptedText = attempt.Texts[i]
+			}
+		}
+	}
+	return embeds, nil
 }
 
 // embedIsolating embeds each input of req on its own, walking the ladder to the
