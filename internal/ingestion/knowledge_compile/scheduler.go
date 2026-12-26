@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine"
@@ -510,7 +511,13 @@ func (s *mysqlScheduler) SetError(ctx context.Context, datasetID, token, errMsg 
 	}
 	msg := errMsg
 	if len(msg) > 4000 {
-		msg = msg[:4000]
+		// Back up to a character boundary: a cut inside a multi-byte
+		// character would store invalid UTF-8 in error_msg.
+		end := 4000
+		for end > 0 && !utf8.RuneStart(msg[end]) {
+			end--
+		}
+		msg = msg[:end]
 	}
 	res := s.db.WithContext(ctx).Model(&entity.KnowledgeCompileDataset{}).
 		Where("dataset_id = ? AND claim_token = ?", datasetID, token).
