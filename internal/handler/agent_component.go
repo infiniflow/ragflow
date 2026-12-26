@@ -247,6 +247,8 @@ func (h *AgentHandler) DebugComponent(c *gin.Context) {
 		switch {
 		case strings.HasPrefix(key, "sys.") && key != "sys.tenant_id" && key != "sys.user_id":
 			debugState.SetSys(strings.TrimPrefix(key, "sys."), value)
+		case strings.HasPrefix(key, "env."):
+			debugState.SetEnv(strings.TrimPrefix(key, "env."), value)
 		case strings.Contains(key, "@"):
 			if idx := strings.Index(key, "@"); idx > 0 && idx < len(key)-1 {
 				debugState.SetVar(key[:idx], key[idx+1:], value)

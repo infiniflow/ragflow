@@ -145,7 +145,8 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// the absence of a scheme as a programmer error so a canvas
 	// author must be explicit.
 	if _, err := url.Parse(rawURL); err != nil {
-		return nil, fmt.Errorf("Invoke: parse url: %w", withoutURL(err))
+		// The error quotes parts of the URL, which can hold resolved variables.
+		return nil, errors.New("Invoke: url is not valid")
 	}
 
 	// Step 1: SSRF guard for the target URL. The validated

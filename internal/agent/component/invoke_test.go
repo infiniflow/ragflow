@@ -1567,7 +1567,8 @@ func TestInvokeErrorsOmitURLReferenceValues(t *testing.T) {
 	state.Env["host"] = "s3cret host"
 	for name, rawURL := range map[string]string{
 		"request fails": closed.URL + "/items?key={env.token}",
-		"invalid URL":   "http://{env.host}/items",
+		"invalid host":  "http://{env.host}/items",
+		"invalid port":  "http://example.com:{env.token}/items",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": rawURL})
