@@ -1741,18 +1741,16 @@ while True:
     question = input("\n===== User ====\n> ")
     print("\n==== Miss R ====\n")
 
-    cont = ""
+    # Each agent message contains the next fragment of the answer.
     for ans in session.ask(question, stream=True):
         if ans.waiting_for_user is not None:
-            # A pause prompt is independent of the cumulative answer.
             print()
             if ans.content:
                 print(ans.content)
             if ans.waiting_for_user.get("inputs"):
                 print("Requested inputs:", ans.waiting_for_user["inputs"])
             continue
-        print(ans.content[len(cont):], end='', flush=True)
-        cont = ans.content
+        print(ans.content, end='', flush=True)
 ```
 
 Use Begin inputs and request trace output:
