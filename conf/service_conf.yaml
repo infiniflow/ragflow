@@ -1,5 +1,11 @@
 general:
   heartbeat_interval: 3s
+
+# Optional deployment-time capability toggles. Both default to true.
+# ENABLE_CHAT_CHANNELS and ENABLE_DATA_SOURCE_SYNC override these settings.
+# features:
+#   chat_channels: true
+#   data_source_sync: true
 api:
   host: 0.0.0.0
   http_port: 9380

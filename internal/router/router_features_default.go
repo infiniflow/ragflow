@@ -18,14 +18,21 @@
 
 package router
 
-import "github.com/gin-gonic/gin"
+import (
+	"ragflow/internal/server"
+
+	"github.com/gin-gonic/gin"
+)
 
 func registerUnauthenticatedFeatureRoutes(apiNoAuth *gin.RouterGroup, r *Router) {
 	apiNoAuth.POST("/auth/login", r.userHandler.LoginByEmail)
 	apiNoAuth.POST("/users", r.userHandler.Register)
-	apiNoAuth.GET("/connectors/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
-	apiNoAuth.GET("/connectors/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
-	apiNoAuth.GET("/connectors/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
+	connectorOAuth := apiNoAuth.Group("/connectors", requireFeature(server.EnableDataSourceSync, "Data source sync"))
+	{
+		connectorOAuth.GET("/gmail/oauth/web/callback", r.connectorHandler.GmailWebOAuthCallback)
+		connectorOAuth.GET("/google-drive/oauth/web/callback", r.connectorHandler.GoogleDriveWebOAuthCallback)
+		connectorOAuth.GET("/box/oauth/web/callback", r.connectorHandler.BoxWebOAuthCallback)
+	}
 }
 
 func registerPublicAgentRoutes(group *gin.RouterGroup, r *Router) {
@@ -57,7 +64,7 @@ func registerComponentRoute(v1 *gin.RouterGroup, r *Router) {
 }
 
 func registerConnectorRoutes(v1 *gin.RouterGroup, r *Router) {
-	connectors := v1.Group("/connectors")
+	connectors := v1.Group("/connectors", requireFeature(server.EnableDataSourceSync, "Data source sync"))
 	{
 		connectors.GET("", r.connectorHandler.ListConnectors)
 		connectors.POST("", r.connectorHandler.CreateConnector)
@@ -77,7 +84,7 @@ func registerConnectorRoutes(v1 *gin.RouterGroup, r *Router) {
 }
 
 func registerChatChannelRoutes(v1 *gin.RouterGroup, r *Router) {
-	chatChannel := v1.Group("/chat-channels")
+	chatChannel := v1.Group("/chat-channels", requireFeature(server.EnableChatChannels, "Chat channels"))
 	{
 		chatChannel.POST("", r.chatChannelHandler.CreateChatChannel)
 		chatChannel.GET("", r.chatChannelHandler.ListChatChannel)

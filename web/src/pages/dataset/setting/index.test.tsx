@@ -56,6 +56,13 @@ jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
   useTranslation: () => ({ t: mockTranslate }),
 }));
+jest.mock('@/hooks/use-system-request', () => ({
+  useFeatureFlags: () => ({
+    loading: false,
+    chatChannelsEnabled: true,
+    dataSourceSyncEnabled: true,
+  }),
+}));
 jest.mock('@/services/knowledge-service', () => ({
   applyDatasetParserConfig: jest.fn(),
 }));
