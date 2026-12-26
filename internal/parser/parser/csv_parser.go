@@ -24,7 +24,6 @@
 package parser
 
 import (
-	"bytes"
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -97,27 +96,9 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 // When TCADP parse_method is configured, the file is dispatched to
 // the Tencent Cloud Document Parsing API.
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
-	format := "csv"
-	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
-		format = "tsv"
-	}
 	method := normalizeXLSXParseMethod(p.ParseMethod)
 	switch method {
 	case "tcadp":
-		if format == "tsv" {
-			// TCADP accepts CSV. Quote commas and preserve empty fields
-			// before sending a tab-separated source as that format.
-			decoded, _ := charset.DecodeToUTF8(data, "text/tab-separated-values")
-			records, err := newCSVReader(string(decoded), '\t').ReadAll()
-			if err != nil {
-				return ParseResult{Err: fmt.Errorf("tsv parse: %w", err)}
-			}
-			var buf bytes.Buffer
-			if err := csv.NewWriter(&buf).WriteAll(records); err != nil {
-				return ParseResult{Err: err}
-			}
-			data = buf.Bytes()
-		}
 		return parseWithTCADP(
 			ctx, filename, data, "CSV",
 			p.TCADPAPIServer, p.TCADPAPIKey,
@@ -134,6 +115,10 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
+	format := "csv"
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		format = "tsv"
+	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
