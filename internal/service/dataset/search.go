@@ -295,9 +295,16 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
-	if len(docIDs) == 0 && !includeDatasetProducts {
+	emptyResponse := func() *service.SearchDatasetsResponse {
 		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		resp := &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels}
+		if req.Debug {
+			resp.Debug = nlp.NewRetrievalDebug(similarityThreshold, vectorSimilarityWeight)
+		}
+		return resp
+	}
+	if len(docIDs) == 0 && !includeDatasetProducts {
+		return emptyResponse(), nil
 	}
 	if !metadataApplied && len(docIDs) > 0 && manualCandidates != nil {
 		matching := make(map[string]struct{}, len(manualCandidates))
@@ -332,8 +339,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	if len(docIDs) == 0 && !includeDatasetProducts {
-		emptyLabels := map[string]float64{}
-		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+		return emptyResponse(), nil
 	}
 
 	// A whole-dataset search hands the engine every readable document id as a
@@ -400,7 +406,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			RankFeature:                &labels,
 			EmbeddingModel:             embeddingModel,
 			Highlight:                  req.Highlight,
+			Debug:                      req.Debug,
 			Language:                   entity.KnowledgebasesLanguage(kbRecords),
+		}
+		// Even without explicit filters, the caller may only see some documents.
+		// Use the readable IDs before adding dataset IDs to the engine filter.
+		if req.Debug {
+			retrievalReq.DebugSourceDocIDs = make(map[string]bool, len(docIDs))
+			for _, id := range docIDs {
+				if id != service.NoMatchDocIDSentinel {
+					retrievalReq.DebugSourceDocIDs[id] = true
+				}
+			}
 		}
 		if req.BoostEvidence {
 			retrievalReq.EvidenceQuery = question
@@ -433,6 +450,9 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
 		}
 
+		if retrievalResult.Debug != nil {
+			retrievalResult.Debug.SetReturned(retrievalReq, filteredChunks)
+		}
 		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
 
 		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
@@ -444,6 +464,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			DocAggs: retrievalResult.DocAggs,
 			Labels:  &labels,
 			Total:   retrievalResult.Total,
+			Debug:   retrievalResult.Debug,
 		}, nil
 	}
 

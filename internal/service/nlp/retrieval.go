@@ -87,6 +87,8 @@ type RetrievalRequest struct {
 	EmbeddingModel             *models.EmbeddingModel
 	Aggs                       *bool
 	Highlight                  *bool
+	Debug                      bool
+	DebugSourceDocIDs          map[string]bool // nil for an unrestricted diagnostic window
 	AllowDenseFallback         *bool
 	Filter                     map[string]interface{}
 	// VectorOnly, when true, runs the dense leg alone: no text match expression
@@ -344,10 +346,99 @@ func SplitRetrievalDocIDs(datasetIDs, requestedIDs []string) (documentIDs, datas
 
 // RetrievalResult result from retrieval search
 type RetrievalResult struct {
-	VectorDimension int `json:"-"` // Dimension of the embedding used for this query.
+	VectorDimension int             `json:"-"` // Dimension of the embedding used for this query.
+	Debug           *RetrievalDebug `json:"debug,omitempty"`
 	Chunks          []map[string]interface{}
 	DocAggs         []map[string]interface{} // Aggregated document counts, sorted by count desc
 	Total           int64                    // Threshold-valid matches across the retrieval candidate set
+}
+
+// RetrievalDebug tracks the scored candidate window through the returned page.
+type RetrievalDebug struct {
+	Funnel struct {
+		Candidates     int `json:"candidates"`
+		AfterThreshold int `json:"after_threshold"`
+		Returned       int `json:"returned"`
+	} `json:"funnel"`
+	SimilarityThreshold    float64        `json:"similarity_threshold"`
+	VectorSimilarityWeight float64        `json:"vector_similarity_weight"`
+	DroppedTotal           int            `json:"dropped_total"`
+	Dropped                []DroppedChunk `json:"dropped"`
+}
+
+// DroppedChunk identifies a rejected candidate by dataset and public chunk ID.
+type DroppedChunk struct {
+	DatasetID        string  `json:"dataset_id"`
+	ChunkID          string  `json:"chunk_id"`
+	Similarity       float64 `json:"similarity"`
+	TermSimilarity   float64 `json:"term_similarity"`
+	VectorSimilarity float64 `json:"vector_similarity"`
+	Reason           string  `json:"reason"`
+}
+
+const maxDroppedChunks = 20
+
+// NewRetrievalDebug also covers empty document scopes that skip the search.
+func NewRetrievalDebug(threshold, vectorWeight float64) *RetrievalDebug {
+	return &RetrievalDebug{
+		SimilarityThreshold:    postScoreThreshold(threshold, vectorWeight),
+		VectorSimilarityWeight: vectorWeight,
+		Dropped:                []DroppedChunk{},
+	}
+}
+
+func postScoreThreshold(threshold, vectorWeight float64) float64 {
+	// The similarity threshold does not apply to term-only scores.
+	if vectorWeight <= 0 {
+		return 0
+	}
+	return threshold
+}
+
+func (r *RetrievalRequest) inDebugScope(chunk map[string]any) bool {
+	if r.DebugSourceDocIDs == nil {
+		return true
+	}
+	docID := common.FirstEngineString(chunk["doc_id"])
+	if common.FirstEngineString(chunk["compile_kwd"]) == "" ||
+		docID != common.FirstEngineString(chunk["kb_id"]) {
+		return r.DebugSourceDocIDs[docID]
+	}
+	for _, id := range firstStringSlice(chunk["source_doc_ids"]) {
+		if r.DebugSourceDocIDs[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *RetrievalDebug) recordScores(req *RetrievalRequest, result *RetrievalSearchResult, sim, term, vector []float64) {
+	var rejected []int
+	for i, score := range sim {
+		if !req.inDebugScope(result.Field[result.IDs[i]]) {
+			continue
+		}
+		d.Funnel.Candidates++
+		if score >= d.SimilarityThreshold {
+			d.Funnel.AfterThreshold++
+		} else {
+			rejected = append(rejected, i)
+		}
+	}
+	// Evidence boosts order hits but never change the score used for filtering.
+	d.DroppedTotal = len(rejected)
+	sort.SliceStable(rejected, func(i, j int) bool { return sim[rejected[i]] > sim[rejected[j]] })
+	for _, i := range rejected[:min(len(rejected), maxDroppedChunks)] {
+		key := result.IDs[i]
+		d.Dropped = append(d.Dropped, DroppedChunk{
+			DatasetID:        common.FirstEngineString(result.Field[key]["kb_id"]),
+			ChunkID:          result.publicChunkID(key),
+			Similarity:       sim[i],
+			TermSimilarity:   term[i],
+			VectorSimilarity: vector[i],
+			Reason:           "below_similarity_threshold",
+		})
+	}
 }
 
 // Retrieval window limits. They bound the candidate set one request may ask the
@@ -500,8 +591,17 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	if err != nil {
 		return nil, fmt.Errorf("PruneDeletedChunks failed: %w", err)
 	}
+	result = &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}}
+	// Vector-only search already applies its similarity floor in the engine.
+	threshold := *req.SimilarityThreshold
+	if req.VectorOnly {
+		threshold = 0
+	}
+	if req.Debug {
+		result.Debug = NewRetrievalDebug(threshold, *req.VectorSimilarityWeight)
+	}
 	if searchResult.Total == 0 {
-		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		return result, nil
 	}
 	// Generated image descriptions must pass owner visibility before they are
 	// sent to a remote reranker. The filter also removes descriptions whose
@@ -510,7 +610,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return nil, err
 	}
 	if searchResult.Total == 0 || len(searchResult.IDs) == 0 {
-		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		return result, nil
 	}
 
 	sim, termSimilarity, vectorSimilarity, err := s.scoreSearchResult(ctx, req, searchResult)
@@ -518,7 +618,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return nil, err
 	}
 	if len(sim) == 0 {
-		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		return result, nil
 	}
 
 	// Sort indices (positions into search results) by score descending
@@ -547,31 +647,18 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		return idxScores[i].score > idxScores[j].score
 	})
 
-	// When vector_similarity_weight is 0, similarity_threshold is not meaningful for term-only scores
-	postThreshold := *req.SimilarityThreshold
-	if *req.VectorSimilarityWeight <= 0 {
-		postThreshold = 0.0
-	}
-	// A VECTOR-ONLY search has already been floored by the engine's own kNN
-	// similarity filter, so re-applying a threshold here buys nothing — and
-	// costs everything when the score is the one this pipeline reads back: a
-	// similarity that comes out 0 (absent from the hit's map, say) sends the
-	// whole candidate set through the floor and the tool reports "0 hits" for a
-	// corpus that certainly has neighbours. The engine's ranking is the truth
-	// for this leg; keep it.
-	if req.VectorOnly {
-		postThreshold = 0.0
-	}
-
-	// Get valid indices where score >= postThreshold
+	postThreshold := postScoreThreshold(threshold, *req.VectorSimilarityWeight)
 	validIdx := make([]int, 0)
 	for _, is := range idxScores {
 		if sim[is.idx] >= postThreshold {
 			validIdx = append(validIdx, is.idx)
 		}
 	}
+	if result.Debug != nil {
+		result.Debug.recordScores(req, searchResult, sim, termSimilarity, vectorSimilarity)
+	}
 	if len(validIdx) == 0 {
-		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
+		return result, nil
 	}
 
 	// A multi-dataset question can have disjoint vocabulary in each source.
@@ -619,10 +706,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		}
 
 		resultChunk := make(map[string]interface{})
-		resultChunk["chunk_id"] = chunkID
-		if original, ok := searchResult.originalIDs[chunkID]; ok {
-			resultChunk["chunk_id"] = original
-		}
+		resultChunk["chunk_id"] = searchResult.publicChunkID(chunkID)
 		if v, ok := chunk["content_ltks"]; ok {
 			resultChunk["content_ltks"] = v
 		}
@@ -748,12 +832,24 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 		docAggs = aggregateDocuments(searchResult, validIdx)
 	}
 
-	return &RetrievalResult{
-		VectorDimension: dim,
-		Chunks:          filteredChunks,
-		DocAggs:         docAggs,
-		Total:           total,
-	}, nil
+	result.VectorDimension = dim
+	result.Chunks = filteredChunks
+	result.DocAggs = docAggs
+	result.Total = total
+	if result.Debug != nil {
+		result.Debug.SetReturned(req, filteredChunks)
+	}
+	return result, nil
+}
+
+// SetReturned counts in-scope results after the caller has assembled its final page.
+func (d *RetrievalDebug) SetReturned(req *RetrievalRequest, chunks []map[string]interface{}) {
+	d.Funnel.Returned = 0
+	for _, chunk := range chunks {
+		if req.inDebugScope(chunk) {
+			d.Funnel.Returned++
+		}
+	}
 }
 
 // aggregateDocuments groups all matching chunks independently of pagination.
@@ -1069,6 +1165,13 @@ type RetrievalSearchResult struct {
 	Aggregation []map[string]interface{}          // Doc aggregation by field
 	Options     map[string]interface{}            // Engine-specific options (e.g., total from get_total)
 	IndexNames  []string                          // Index names for second-pass queries (e.g., KNN scores)
+}
+
+func (r *RetrievalSearchResult) publicChunkID(key string) string {
+	if original, ok := r.originalIDs[key]; ok {
+		return original
+	}
+	return key
 }
 
 // scopeDatasetHits gives duplicate chunk IDs distinct keys for ranking, filtering

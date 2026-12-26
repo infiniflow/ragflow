@@ -18,6 +18,7 @@ package nlp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -201,6 +202,185 @@ func chunkIDs(from, to int) []string {
 		ids = append(ids, fmt.Sprintf("chunk-%02d", i))
 	}
 	return ids
+}
+
+func TestRetrievalDebugThresholdAndPagination(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "deleted", "doc_id": "missing", "_score": 0.4},
+		{"id": "low", "doc_id": "doc-1", "_score": 0.1},
+		{"id": "boundary", "doc_id": "doc-1", "_score": 0.5},
+		{"id": "high", "doc_id": "doc-1", "_score": 0.9},
+		{"id": "near", "doc_id": "doc-1", "_score": 0.3},
+	}}
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	threshold, weight := 0.5, 1.0
+	req := RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, Page: 2, PageSize: 1,
+		SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+	}
+	plain, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debug := got.Debug
+	if debug == nil || debug.Funnel.Candidates != 4 || debug.Funnel.AfterThreshold != 2 || debug.Funnel.Returned != 1 ||
+		debug.DroppedTotal != 2 || debug.SimilarityThreshold != threshold || debug.VectorSimilarityWeight != weight {
+		t.Fatalf("unexpected diagnostics %+v", debug)
+	}
+	if len(debug.Dropped) != 2 || debug.Dropped[1].ChunkID != "low" || debug.Dropped[0] != (DroppedChunk{
+		ChunkID: "near", Similarity: 0.3, TermSimilarity: 0, VectorSimilarity: 0.3, Reason: "below_similarity_threshold",
+	}) {
+		t.Fatalf("unexpected drops %+v", debug.Dropped)
+	}
+	got.Debug = nil
+	if !reflect.DeepEqual(got, plain) || got.Total != 2 || len(got.Chunks) != 1 || got.Chunks[0]["chunk_id"] != "boundary" {
+		t.Fatalf("retrieval changed with debug enabled: got %+v, original %+v", got, plain)
+	}
+
+	weight = 0
+	termOnly, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := termOnly.Debug; d.SimilarityThreshold != 0 || d.DroppedTotal != 0 || d.Funnel.AfterThreshold != 4 {
+		t.Fatalf("term-only diagnostics %+v", d)
+	}
+}
+
+type openGaussDebugEngine struct{ retrievalCountEngine }
+
+func (*openGaussDebugEngine) GetType() string { return string(engine.EngineOpenGauss) }
+
+func TestRetrievalDebugDatasetIdentity(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1", "doc-2")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &openGaussDebugEngine{retrievalCountEngine{rows: []map[string]any{
+		{"id": "same", "doc_id": "doc-1", "kb_id": "a", "content_ltks": "unrelated"},
+		{"id": "same", "doc_id": "doc-2", "kb_id": "b", "content_ltks": "unrelated"},
+	}}}
+	got, err := NewRetrievalService(eng, &dao.DocumentDAO{}).Retrieval(t.Context(), &RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"a", "b"}, Debug: true,
+		SimilarityThreshold: new(0.9), VectorSimilarityWeight: new(1.0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(got.Debug.Dropped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dropped []map[string]any
+	if err := json.Unmarshal(data, &dropped); err != nil {
+		t.Fatal(err)
+	}
+	if len(dropped) != 2 || dropped[0]["chunk_id"] != "same" || dropped[1]["chunk_id"] != "same" ||
+		dropped[0]["dataset_id"] != "a" || dropped[1]["dataset_id"] != "b" {
+		t.Fatalf("ambiguous drops: %s", data)
+	}
+}
+
+func TestRetrievalDebugAllDropped(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{}
+	for i := range 25 {
+		eng.rows = append(eng.rows, map[string]interface{}{
+			"id": fmt.Sprintf("chunk-%d", i), "doc_id": "doc-1", "_score": float64(i) / 100,
+		})
+	}
+	// An exact text match must not boost a rejected hit into the top 20.
+	eng.rows[0]["content_with_weight"] = "alpha"
+	threshold, weight := 0.5, 1.0
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	req := RetrievalRequest{
+		Question: "alpha", EvidenceQuery: "alpha", TenantIDs: []string{"tenant-1"},
+		SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+	}
+	plain, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Chunks) != 0 || len(got.Chunks) != 0 || plain.Total != 0 || got.Total != 0 {
+		t.Fatal("evidence ranking bypassed the raw threshold")
+	}
+	d := got.Debug
+	if d == nil || d.Funnel.Candidates != 25 || d.Funnel.AfterThreshold != 0 || d.Funnel.Returned != 0 ||
+		d.DroppedTotal != 25 || len(d.Dropped) != 20 || d.Dropped[0].ChunkID != "chunk-24" || d.Dropped[19].ChunkID != "chunk-5" {
+		t.Fatalf("expected the top 20 of 25 drops, got %+v", d)
+	}
+}
+
+func TestRetrievalDebugReturnedUsesDocumentScope(t *testing.T) {
+	req := &RetrievalRequest{DebugSourceDocIDs: map[string]bool{"selected": true}}
+	chunks := []map[string]interface{}{
+		{"doc_id": "selected", "kb_id": "kb"},
+		{"doc_id": "other", "kb_id": "kb"},
+		{"doc_id": "kb", "kb_id": "kb", "compile_kwd": "graph", "source_doc_ids": []string{"selected"}},
+	}
+	diagnostics := NewRetrievalDebug(0.5, 1)
+	diagnostics.SetReturned(req, chunks)
+	if diagnostics.Funnel.Returned != 2 {
+		t.Fatalf("returned = %d; want 2", diagnostics.Funnel.Returned)
+	}
+	diagnostics.SetReturned(req, chunks[:1])
+	if diagnostics.Funnel.Returned != 1 {
+		t.Fatalf("returned = %d; want 1", diagnostics.Funnel.Returned)
+	}
+}
+
+func TestRetrievalKeepsDebugForEmptyImageResults(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{rows: []map[string]interface{}{
+		{"id": "orphan", "doc_id": "doc-1", "kb_id": "kb-1", "_score": 0.9,
+			"extra": map[string]any{"source_image_id": "image-1"}},
+	}}
+	threshold, weight := 0.5, 1.0
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	for _, debug := range []bool{false, true} {
+		req := RetrievalRequest{
+			Question: "alpha", TenantIDs: []string{"tenant-1"}, Debug: debug,
+			SimilarityThreshold: &threshold, VectorSimilarityWeight: &weight,
+		}
+		got, err := svc.Retrieval(t.Context(), &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Total != 0 || len(got.Chunks) != 0 || len(got.DocAggs) != 0 {
+			t.Fatal("expected empty retrieval")
+		}
+		if debug {
+			if !reflect.DeepEqual(got.Debug, NewRetrievalDebug(threshold, weight)) {
+				t.Fatalf("missing or nonempty diagnostics: %+v", got.Debug)
+			}
+		} else if got.Debug != nil {
+			t.Fatal("diagnostics should remain opt-in")
+		}
+	}
 }
 
 func TestRetrievalRejectsPageBeyondCandidateWindow(t *testing.T) {
