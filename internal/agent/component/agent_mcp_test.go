@@ -271,6 +271,10 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	lookup, pinned := common.LookupHost, utility.PinnedHTTPClient
 	t.Cleanup(func() { common.LookupHost, utility.PinnedHTTPClient = lookup, pinned })
 	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	// The saved-retrieval path reaches a loopback test server, and the SSRF dial
+	// hook refuses non-public addresses unless the deployment opts in. Opt in
+	// here so this test exercises retrieval rather than the address guard.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 
 	calls := make(chan mcp.RetrievalRequest, 3)
 	var deny atomic.Bool
