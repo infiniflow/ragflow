@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -254,7 +255,7 @@ type SourcedChunk struct {
 	ImageID          string // image_id or img_id
 	ImageRefs        []entity.ChunkImageRef
 	ImageEvidence    []string               `json:"-"`
-	Positions        string                 // positions or position_int
+	Positions        any                    // position string or coordinate rows
 	URL              string                 // url
 	Similarity       float64                // similarity score
 	VectorSimilarity float64                // vector_similarity score
@@ -281,7 +282,7 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 			DatasetID:        getStr(ck, "kb_id", "dataset_id"),
 			ImageID:          getStr(ck, "image_id", "img_id"),
 			ImageRefs:        entity.DecodeChunkImageRefs(ck),
-			Positions:        getStr(ck, "positions", "position_int"),
+			Positions:        getChunkPositions(ck),
 			URL:              getStr(ck, "url"),
 			Similarity:       getFloat(ck, "similarity"),
 			VectorSimilarity: getFloat(ck, "vector_similarity"),
@@ -291,6 +292,20 @@ func NewSourcedChunks(raw []map[string]interface{}) []SourcedChunk {
 		})
 	}
 	return out
+}
+
+// Engines return different numeric slice types for the same coordinate rows.
+// Keep the first non-empty value intact for the reference payload.
+func getChunkPositions(ck map[string]any) any {
+	for _, key := range []string{"positions", "position_int"} {
+		switch v := ck[key].(type) {
+		case string, []any, [][]any, [][]int, [][]int64, [][]float64:
+			if reflect.ValueOf(v).Len() > 0 {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // getStr tries each key in order and returns the first non-empty string value.

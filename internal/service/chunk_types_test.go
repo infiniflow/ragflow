@@ -17,6 +17,7 @@
 package service
 
 import (
+	"reflect"
 	"testing"
 
 	"ragflow/internal/common"
@@ -124,6 +125,38 @@ func TestChunksFormat_Empty(t *testing.T) {
 	}
 }
 
+func TestChunksFormat_Positions(t *testing.T) {
+	coords := [][]float64{{2, 0, 0, 0, 0}}
+	pages := [][]int{{1, 10, 20, 30, 40}, {2, 11, 21, 31, 41}}
+	rows := [][]int64{{4, 10, 20, 30, 40}}
+	decoded := []any{[]any{3.0, 1.5, 2.5, 4.0, 5.0}}
+	for _, tt := range []struct {
+		name string
+		raw  map[string]any
+		want any
+	}{
+		{"positions", map[string]any{"positions": coords}, coords},
+		{"position_int", map[string]any{"position_int": coords}, coords},
+		{"primary wins", map[string]any{"positions": decoded, "position_int": "1-10"}, decoded},
+		{"multiple pages", map[string]any{"position_int": pages}, pages},
+		{"string", map[string]any{"positions": "1-10"}, "1-10"},
+		{"empty primary", map[string]any{"positions": "", "position_int": "11-20"}, "11-20"},
+		{"nil primary", map[string]any{"positions": nil, "position_int": coords}, coords},
+		{"nil slice", map[string]any{"positions": [][]int(nil), "position_int": rows}, rows},
+		{"empty coordinates", map[string]any{"positions": []any{}}, ""},
+		{"wrong type", map[string]any{"positions": 2}, ""},
+		{"binary data", map[string]any{"positions": []byte("bad"), "position_int": coords}, coords},
+		{"missing", map[string]any{}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ChunksFormat(NewSourcedChunks([]map[string]any{tt.raw}))[0]["positions"]
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("positions = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestChunksFormat_FieldMapping(t *testing.T) {
 	ck := SourcedChunk{
 		ID:               "abc",
@@ -211,6 +244,9 @@ func TestGetFloat_Types(t *testing.T) {
 
 func TestSourcedChunk_ZeroValue(t *testing.T) {
 	var ck SourcedChunk
+	if got := ChunksFormat([]SourcedChunk{ck})[0]["positions"]; got != "" {
+		t.Errorf("zero SourcedChunk positions = %#v, want empty string", got)
+	}
 	if ck.ID != "" {
 		t.Error("zero SourcedChunk should have empty ID")
 	}
