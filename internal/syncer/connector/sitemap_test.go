@@ -94,6 +94,14 @@ func defaultSitemapFixture() sitemapFixture {
 	}
 }
 
+// completeSitemapFixture is defaultSitemapFixture without the child sitemap
+// that cannot be fetched, so every sitemap the index references is reachable.
+func completeSitemapFixture() sitemapFixture {
+	fixture := defaultSitemapFixture()
+	fixture["https://example.com/sitemap.xml"] = [2]string{"application/xml", strings.Replace(sitemapTestIndex, "  <sitemap><loc>https://example.com/sitemap-missing.xml</loc></sitemap>\n", "", 1)}
+	return fixture
+}
+
 func drainSitemapSession(t *testing.T, session SyncSession) ([]SyncBatch, []SourceDocument) {
 	t.Helper()
 	var (
@@ -264,8 +272,8 @@ func TestSitemapConnectorURLFilter(t *testing.T) {
 	}
 
 	noMatch := newSitemapTestConnector(t, map[string]any{"url_filter": `/nothing-here$`}, defaultSitemapFixture())
-	if err := noMatch.Validate(t.Context()); err == nil || !strings.Contains(err.Error(), "no URLs matching") {
-		t.Fatalf("Validate with non-matching filter = %v", err)
+	if err := noMatch.ValidateConnectorSetting(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "no URLs matching") {
+		t.Fatalf("ValidateConnectorSetting with non-matching filter = %v", err)
 	}
 }
 
@@ -308,7 +316,7 @@ func TestSitemapConnectorFollowPDFLinks(t *testing.T) {
 
 // TestSitemapConnectorOpenPrune verifies the slim snapshot, including discovered PDFs.
 func TestSitemapConnectorOpenPrune(t *testing.T) {
-	connector := newSitemapTestConnector(t, map[string]any{"batch_size": 10}, defaultSitemapFixture())
+	connector := newSitemapTestConnector(t, map[string]any{"batch_size": 10}, completeSitemapFixture())
 	session, err := connector.OpenPrune(t.Context(), PruneRequest{})
 	if err != nil {
 		t.Fatalf("OpenPrune failed: %v", err)
@@ -324,7 +332,7 @@ func TestSitemapConnectorOpenPrune(t *testing.T) {
 		t.Fatalf("prune EOF = %v", err)
 	}
 
-	withPDFs := newSitemapTestConnector(t, map[string]any{"batch_size": 10, "follow_pdf_links": true}, defaultSitemapFixture())
+	withPDFs := newSitemapTestConnector(t, map[string]any{"batch_size": 10, "follow_pdf_links": true}, completeSitemapFixture())
 	session, err = withPDFs.OpenPrune(t.Context(), PruneRequest{})
 	if err != nil {
 		t.Fatalf("OpenPrune failed: %v", err)
@@ -425,8 +433,8 @@ func TestSitemapConnectorValidate(t *testing.T) {
 	for name, config := range cases {
 		t.Run(name, func(t *testing.T) {
 			connector := newSitemapTestConnector(t, config, fixture)
-			if err := connector.Validate(t.Context()); err == nil {
-				t.Fatalf("Validate accepted %v", config)
+			if err := connector.ValidateConnectorSetting(t.Context(), nil); err == nil {
+				t.Fatalf("ValidateConnectorSetting accepted %v", config)
 			}
 		})
 	}
@@ -449,6 +457,305 @@ func TestSitemapConnectorSkipsBrokenPages(t *testing.T) {
 	if got := sitemapDocIDs(documents); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("documents = %v, want %v", got, want)
 	}
+}
+
+// TestSitemapConnectorValidateAcceptsEmptySitemap verifies that task validation
+// lets a valid but empty sitemap through, so a prune task can delete the
+// documents of a site that removed its last page, while saving the settings
+// still requires at least one matching URL.
+func TestSitemapConnectorValidateAcceptsEmptySitemap(t *testing.T) {
+	fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>`}}
+	connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+	if err := connector.Validate(t.Context()); err != nil {
+		t.Fatalf("Validate rejected an empty sitemap: %v", err)
+	}
+	if err := connector.ValidateConnectorSetting(t.Context(), nil); err == nil {
+		t.Fatal("ValidateConnectorSetting accepted an empty sitemap")
+	}
+	if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+		t.Fatalf("prune snapshot of an empty sitemap = %v, want none", got)
+	}
+
+	unreachable := newSitemapTestConnector(t, map[string]any{"sitemap_url": "https://example.com/missing.xml"}, fixture)
+	if err := unreachable.Validate(t.Context()); err == nil {
+		t.Fatal("Validate accepted an unreachable sitemap")
+	}
+}
+
+// TestSitemapConnectorOpenPruneRejectsIncompleteListing verifies that a prune
+// snapshot that may be missing live pages is refused, because the runner
+// deletes every indexed document absent from it, while a sync over the same
+// source still returns the pages it could list.
+func TestSitemapConnectorOpenPruneRejectsIncompleteListing(t *testing.T) {
+	const urlsetOpen = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`
+	const indexOpen = `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`
+	healthy := [2]string{"application/xml", urlsetOpen + `<url><loc>https://example.com/a</loc></url></urlset>`}
+	page := [2]string{"text/html", "<html><body><p>page</p></body></html>"}
+
+	cases := map[string]struct {
+		fixture sitemapFixture
+		config  map[string]any
+		wantErr string
+		wantURL []string // pages a sync still returns
+	}{
+		"child sitemap fetch fails": {
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml", indexOpen + `<sitemap><loc>https://example.com/ok.xml</loc></sitemap><sitemap><loc>https://example.com/down.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml":      healthy,
+				"https://example.com/a":           page,
+			},
+			wantErr: "down.xml",
+			wantURL: []string{"https://example.com/a"},
+		},
+		"child sitemap URL is not allowed": {
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml", indexOpen + `<sitemap><loc>https://example.com/ok.xml</loc></sitemap><sitemap><loc>ftp://example.com/bad.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml":      healthy,
+				"https://example.com/a":           page,
+			},
+			wantErr: "bad.xml",
+			wantURL: []string{"https://example.com/a"},
+		},
+		"child sitemap without a location": {
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml", indexOpen + `<sitemap><loc>https://example.com/ok.xml</loc></sitemap><sitemap><loc>  </loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml":      healthy,
+				"https://example.com/a":           page,
+			},
+			wantErr: "without a <loc>",
+			wantURL: []string{"https://example.com/a"},
+		},
+		"page without a location": {
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml", urlsetOpen + `<url><loc>https://example.com/a</loc></url><url><lastmod>2026-01-01</lastmod></url></urlset>`},
+				"https://example.com/a":           page,
+			},
+			wantErr: "without a <loc>",
+			wantURL: []string{"https://example.com/a"},
+		},
+		"page fetch for PDF discovery fails": {
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml", urlsetOpen + `<url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url></urlset>`},
+				"https://example.com/a":           {"text/html", `<html><body><p>a</p><a href="/a.pdf">pdf</a></body></html>`},
+			},
+			config:  map[string]any{"follow_pdf_links": true},
+			wantErr: "https://example.com/b",
+			wantURL: []string{"https://example.com/a"},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			config := map[string]any{}
+			for key, value := range tc.config {
+				config[key] = value
+			}
+			connector := newSitemapTestConnector(t, config, tc.fixture)
+			if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("OpenPrune error = %v, want one containing %q", err, tc.wantErr)
+			}
+			if tc.config == nil {
+				if got := sitemapSyncURLs(t, connector); !slices.Equal(got, tc.wantURL) {
+					t.Fatalf("sync documents = %v, want %v", got, tc.wantURL)
+				}
+			}
+		})
+	}
+}
+
+// TestSitemapConnectorOpenPruneNestingLimits verifies that a prune snapshot is
+// refused when the depth or fetch limit left a referenced sitemap unfetched,
+// and that the outcome does not depend on the order of the references.
+func TestSitemapConnectorOpenPruneNestingLimits(t *testing.T) {
+	const indexOpen = `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`
+	leaf := [2]string{"application/xml", `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/a</loc></url></urlset>`}
+	chain := func(refs ...string) sitemapFixture {
+		// root -> index-0 -> ... -> index-(maxSitemapDepth-1) -> leaf puts the
+		// leaf one level deeper than the walk follows.
+		fixture := sitemapFixture{"https://example.com/leaf.xml": leaf}
+		for i := 0; i < maxSitemapDepth; i++ {
+			next := fmt.Sprintf("https://example.com/index-%d.xml", i+1)
+			if i == maxSitemapDepth-1 {
+				next = "https://example.com/leaf.xml"
+			}
+			fixture[fmt.Sprintf("https://example.com/index-%d.xml", i)] = [2]string{"application/xml", indexOpen + `<sitemap><loc>` + next + `</loc></sitemap></sitemapindex>`}
+		}
+		var root strings.Builder
+		root.WriteString(indexOpen)
+		for _, ref := range refs {
+			root.WriteString(`<sitemap><loc>` + ref + `</loc></sitemap>`)
+		}
+		root.WriteString(`</sitemapindex>`)
+		fixture["https://example.com/sitemap.xml"] = [2]string{"application/xml", root.String()}
+		return fixture
+	}
+	const (
+		deepChain = "https://example.com/index-0.xml"
+		direct    = "https://example.com/leaf.xml"
+	)
+
+	t.Run("only reachable beyond the depth limit", func(t *testing.T) {
+		connector := newSitemapTestConnector(t, map[string]any{}, chain(deepChain))
+		if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), "leaf.xml") {
+			t.Fatalf("OpenPrune error = %v, want an incomplete listing error naming leaf.xml", err)
+		}
+	})
+	for name, refs := range map[string][]string{
+		"also referenced directly, deep chain first": {deepChain, direct},
+		"also referenced directly, direct first":     {direct, deepChain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, map[string]any{}, chain(refs...))
+			want := expectedSitemapSourceIDs("https://example.com/a")
+			if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, want) {
+				t.Fatalf("prune snapshot = %v, want %v", got, want)
+			}
+		})
+	}
+
+	// A shared intermediate index first reached near the depth limit, and again
+	// by a shorter path later, must be expanded by the shorter path whichever
+	// reference comes first.
+	t.Run("shared index reached by a shorter path later", func(t *testing.T) {
+		const shared = "https://example.com/shared.xml"
+		for name, refs := range map[string][]string{
+			"deep chain first":   {deepChain, shared},
+			"shared index first": {shared, deepChain},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fixture := chain(refs...)
+				// index-(maxSitemapDepth-2) -> shared -> leaf puts leaf past the limit by that path.
+				fixture[fmt.Sprintf("https://example.com/index-%d.xml", maxSitemapDepth-2)] = [2]string{"application/xml", indexOpen + `<sitemap><loc>` + shared + `</loc></sitemap></sitemapindex>`}
+				fixture[shared] = [2]string{"application/xml", indexOpen + `<sitemap><loc>` + direct + `</loc></sitemap></sitemapindex>`}
+				connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+				want := expectedSitemapSourceIDs("https://example.com/a")
+				if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, want) {
+					t.Fatalf("prune snapshot = %v, want %v", got, want)
+				}
+			})
+		}
+	})
+
+	t.Run("fetch limit leaves children unfetched", func(t *testing.T) {
+		var children strings.Builder
+		wide := sitemapFixture{}
+		for i := 0; i < maxSitemapFetches+5; i++ {
+			fmt.Fprintf(&children, "<sitemap><loc>https://example.com/child-%d.xml</loc></sitemap>", i)
+			wide[fmt.Sprintf("https://example.com/child-%d.xml", i)] = [2]string{"application/xml", fmt.Sprintf(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/page-%d</loc></url></urlset>`, i)}
+		}
+		wide["https://example.com/sitemap.xml"] = [2]string{"application/xml", indexOpen + children.String() + `</sitemapindex>`}
+		connector := newSitemapTestConnector(t, map[string]any{}, wide)
+		if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), "incomplete") {
+			t.Fatalf("OpenPrune error = %v, want an incomplete listing error", err)
+		}
+	})
+}
+
+// TestSitemapConnectorOpenPruneRejectsMalformedXML verifies that a response
+// the lenient parser would read as an empty sitemap is refused for prune, since
+// an empty snapshot deletes every indexed document, while a valid empty
+// sitemap is still accepted and a sync keeps reading the leniently parsed one.
+func TestSitemapConnectorOpenPruneRejectsMalformedXML(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	cases := map[string]string{
+		"mismatched end tag":           `<urlset` + ns + `></sitemapindex>`,
+		"url inside a sitemapindex":    `<sitemapindex` + ns + `><url><loc>https://example.com/a</loc></url></sitemapindex>`,
+		"sitemap inside a urlset":      `<urlset` + ns + `><sitemap><loc>https://example.com/child.xml</loc></sitemap></urlset>`,
+		"mismatched child end tag":     `<urlset` + ns + `><url><loc>https://example.com/a</lastmod></url></urlset>`,
+		"truncated document":           `<urlset` + ns + `><url><loc>https://example.com/a</loc></url>`,
+		"unknown entity in a location": `<urlset` + ns + `><url><loc>https://example.com/a&nbsp;b</loc></url></urlset>`,
+		// Decode stops after the first root element, so these were accepted as an
+		// empty snapshot when only the root was checked.
+		"second root after an empty urlset":   `<urlset` + ns + `/><urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`,
+		"stray end tag after an empty urlset": `<urlset` + ns + `/></sitemapindex>`,
+		"text after an empty urlset":          `<urlset` + ns + `/>garbage`,
+		"unknown wrapper around urls":         `<urlset` + ns + `><group><url><loc>https://example.com/a</loc></url></group></urlset>`,
+		"unknown wrapper in a sitemapindex":   `<sitemapindex` + ns + `><group><sitemap><loc>https://example.com/child.xml</loc></sitemap></group></sitemapindex>`,
+		"url nested in a url":                 `<urlset` + ns + `><url><loc>https://example.com/a</loc><url><loc>https://example.com/b</loc></url></url></urlset>`,
+		// Text and wrapped entries that encoding/xml discards without a trace.
+		"text before an empty urlset":         `garbage<urlset` + ns + `/>`,
+		"text inside an empty urlset":         `<urlset` + ns + `>garbage</urlset>`,
+		"wrapped url nested in a url":         `<urlset` + ns + `><url><loc>https://example.com/a</loc><wrap><url><loc>https://example.com/b</loc></url></wrap></url></urlset>`,
+		"wrapped sitemap nested in a sitemap": `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><wrap><sitemap><loc>https://example.com/b.xml</loc></sitemap></wrap></sitemap></sitemapindex>`,
+		"url element that is not lower case":  `<urlset` + ns + `><URL><loc>https://example.com/a</loc></URL></urlset>`,
+		"directive after the root":            `<urlset` + ns + `/><!DOCTYPE urlset>`,
+		"no root element":                     `<!-- empty -->`,
+		"byte order mark after whitespace":    " \xef\xbb\xbf<urlset" + ns + `/>`,
+		"byte order mark inside the urlset":   `<urlset` + ns + `>` + "\xef\xbb\xbf" + `</urlset>`,
+		"second byte order mark at the start": "\xef\xbb\xbf\xef\xbb\xbf<urlset" + ns + `/>`,
+		"sitemap nested in a sitemap":         `<sitemapindex` + ns + `><sitemap><loc>https://example.com/a.xml</loc><sitemap><loc>https://example.com/b.xml</loc></sitemap></sitemap></sitemapindex>`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", body}}
+			connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+			if _, err := connector.OpenPrune(t.Context(), PruneRequest{}); err == nil || !strings.Contains(err.Error(), "failed to parse sitemap XML") {
+				t.Fatalf("OpenPrune error = %v, want a parse error", err)
+			}
+		})
+	}
+
+	t.Run("lenient sync still reads the same body", func(t *testing.T) {
+		fixture := sitemapFixture{
+			"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</lastmod></url></urlset>`},
+		}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		entries, err := connector.listEntries(t.Context(), false)
+		if err != nil || len(entries) == 0 {
+			t.Fatalf("listEntries(complete=false) = %v, %v, want the entries it could read", entries, err)
+		}
+	})
+
+	t.Run("well-formed documents with extension elements and trailing whitespace are accepted", func(t *testing.T) {
+		body := "<?xml version=\"1.0\"?>\n<!-- generated -->\n<urlset" + ns + ` xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">` +
+			`<url><loc>https://example.com/a</loc><image:image><image:loc>https://example.com/a.png</image:loc></image:image></url></urlset>` +
+			"\n<!-- end -->\n"
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", body}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 1 {
+			t.Fatalf("prune snapshot = %v, want the one page", got)
+		}
+	})
+
+	t.Run("a leading byte order mark is accepted", func(t *testing.T) {
+		const bom = "\xef\xbb\xbf"
+		for name, tc := range map[string]struct {
+			body string
+			want int
+		}{
+			"empty urlset":     {bom + `<urlset` + ns + `></urlset>`, 0},
+			"urlset with page": {bom + `<?xml version="1.0"?><urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`, 1},
+		} {
+			fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", tc.body}}
+			connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+			if got := sitemapPruneSourceIDs(t, connector); len(got) != tc.want {
+				t.Fatalf("%s: prune snapshot = %v, want %d pages", name, got, tc.want)
+			}
+			if err := connector.Validate(t.Context()); err != nil {
+				t.Fatalf("%s: Validate = %v, want nil (a BOM is not an unreadable listing)", name, err)
+			}
+		}
+		gz := sitemapFixture{"https://example.com/sitemap.xml.gz": {"application/gzip", string(gzipSitemapBytes(t, bom+`<urlset`+ns+`></urlset>`))}}
+		connector := newSitemapTestConnector(t, map[string]any{"sitemap_url": "https://example.com/sitemap.xml.gz"}, gz)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("gzipped sitemap with a BOM: prune snapshot = %v, want none", got)
+		}
+	})
+
+	t.Run("valid empty urlset is an empty snapshot", func(t *testing.T) {
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("prune snapshot of an empty urlset = %v, want none", got)
+		}
+	})
+
+	t.Run("valid empty sitemapindex is an empty snapshot", func(t *testing.T) {
+		fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<sitemapindex` + ns + `></sitemapindex>`}}
+		connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+		if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+			t.Fatalf("prune snapshot of an empty sitemapindex = %v, want none", got)
+		}
+	})
 }
 
 // TestParseSitemapLastmod verifies the accepted W3C Datetime shapes.
@@ -507,7 +814,7 @@ func TestSitemapConnectorListEntriesBoundsFetches(t *testing.T) {
 		return fixture.fetch(ctx, rawURL)
 	}
 
-	entries, err := connector.listEntries(t.Context())
+	entries, err := connector.listEntries(t.Context(), false)
 	if err != nil {
 		t.Fatalf("listEntries failed: %v", err)
 	}
@@ -535,7 +842,7 @@ func TestSitemapConnectorListEntriesBoundsFetches(t *testing.T) {
 		total++
 		return wide.fetch(ctx, rawURL)
 	}
-	entries, err = capped.listEntries(t.Context())
+	entries, err = capped.listEntries(t.Context(), false)
 	if err != nil {
 		t.Fatalf("listEntries (wide) failed: %v", err)
 	}
@@ -680,18 +987,18 @@ func TestSitemapConnectorGzippedSitemapOverHTTP(t *testing.T) {
 }
 
 func TestSitemapConnectorGzippedSitemapErrors(t *testing.T) {
-	if _, err := parseSitemapXML([]byte{0x1f, 0x8b, 0x00, 0x01, 0x02}); err == nil {
+	if _, err := parseSitemapXML([]byte{0x1f, 0x8b, 0x00, 0x01, 0x02}, false); err == nil {
 		t.Fatal("expected error for corrupt gzip header")
 	}
 
 	valid := gzipSitemapBytes(t, `<urlset><url><loc>https://example.com/a</loc></url></urlset>`+strings.Repeat(" ", 4096))
 	truncated := valid[:len(valid)-12]
-	if _, err := parseSitemapXML(truncated); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+	if _, err := parseSitemapXML(truncated, false); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
 		t.Fatalf("expected decompress error for truncated stream, got %v", err)
 	}
 	badCRC := slices.Clone(valid)
 	badCRC[len(badCRC)-8] ^= 0xff
-	if _, err := parseSitemapXML(badCRC); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
+	if _, err := parseSitemapXML(badCRC, false); err == nil || !strings.Contains(err.Error(), "failed to decompress") {
 		t.Fatalf("expected decompress error for bad CRC, got %v", err)
 	}
 
@@ -699,7 +1006,7 @@ func TestSitemapConnectorGzippedSitemapErrors(t *testing.T) {
 	sitemapMaxDecompressedSize = 1024
 	t.Cleanup(func() { sitemapMaxDecompressedSize = restore })
 	bomb := gzipSitemapBytes(t, `<urlset>`+strings.Repeat(" ", 4096)+`</urlset>`)
-	if _, err := parseSitemapXML(bomb); err == nil || !strings.Contains(err.Error(), "exceeds the maximum") {
+	if _, err := parseSitemapXML(bomb, false); err == nil || !strings.Contains(err.Error(), "exceeds the maximum") {
 		t.Fatalf("expected decompressed size error, got %v", err)
 	}
 }
@@ -709,7 +1016,7 @@ func TestSitemapConnectorURLExcludeFilter(t *testing.T) {
 		t.Fatalf("expected url_exclude_filter regex error, got %v", err)
 	}
 
-	excludeOnly := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "/(old|new|brochure\\.pdf)$"}, defaultSitemapFixture())
+	excludeOnly := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "/(old|new|brochure\\.pdf)$"}, completeSitemapFixture())
 	wantExcludeOnly := []string{"https://example.com/future", "https://example.com/undated"}
 	if got := sitemapSyncURLs(t, excludeOnly); !slices.Equal(got, wantExcludeOnly) {
 		t.Fatalf("exclude-only synced URLs = %v, want %v", got, wantExcludeOnly)
@@ -721,7 +1028,7 @@ func TestSitemapConnectorURLExcludeFilter(t *testing.T) {
 	both := newSitemapTestConnector(t, map[string]any{
 		"url_filter":         "/(old|new)$",
 		"url_exclude_filter": "/old$",
-	}, defaultSitemapFixture())
+	}, completeSitemapFixture())
 	if !both.urlMatches("https://example.com/new") || both.urlMatches("https://example.com/old") || both.urlMatches("https://example.com/undated") {
 		t.Fatal("include and exclude filters must intersect")
 	}
@@ -733,9 +1040,9 @@ func TestSitemapConnectorURLExcludeFilter(t *testing.T) {
 		t.Fatalf("intersection prune IDs = %v", got)
 	}
 
-	none := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "example\\.com"}, defaultSitemapFixture())
-	if err := none.Validate(t.Context()); err == nil {
-		t.Fatal("expected Validate to fail when every URL is excluded")
+	none := newSitemapTestConnector(t, map[string]any{"url_exclude_filter": "example\\.com"}, completeSitemapFixture())
+	if err := none.ValidateConnectorSetting(t.Context(), nil); err == nil {
+		t.Fatal("expected ValidateConnectorSetting to fail when every URL is excluded")
 	}
 }
 
@@ -762,7 +1069,7 @@ func TestSitemapConnectorURLExcludeFilterPDFLinks(t *testing.T) {
 			for key, value := range tc.config {
 				config[key] = value
 			}
-			connector := newSitemapTestConnector(t, config, defaultSitemapFixture())
+			connector := newSitemapTestConnector(t, config, completeSitemapFixture())
 			want := slices.Concat(pages, tc.pdfs)
 			slices.Sort(want)
 			if got := sitemapSyncURLs(t, connector); !slices.Equal(got, want) {
@@ -770,6 +1077,223 @@ func TestSitemapConnectorURLExcludeFilterPDFLinks(t *testing.T) {
 			}
 			if got := sitemapPruneSourceIDs(t, connector); !slices.Equal(got, expectedSitemapSourceIDs(want...)) {
 				t.Fatalf("prune IDs = %v, want IDs of %v", got, want)
+			}
+		})
+	}
+}
+
+// TestSitemapConnectorValidateRejectsUnreadableEmptyListing verifies that
+// Validate accepts a sitemap that really lists no pages (so prune can clear the
+// source) but not one that only looks empty because part of it could not be
+// read. Sync completes an empty listing and advances its window, so pages that
+// did not change while a child sitemap was down would never be indexed after it
+// recovers.
+func TestSitemapConnectorValidateRejectsUnreadableEmptyListing(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	const readable = `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`
+	cases := []struct {
+		name    string
+		fixture sitemapFixture
+		wantErr bool
+	}{
+		{
+			name:    "valid empty urlset",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}},
+		},
+		{
+			name:    "valid empty sitemapindex",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<sitemapindex` + ns + `></sitemapindex>`}},
+		},
+		{
+			name: "index whose only child fails to fetch",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "index whose only child has an invalid URL",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>ftp://example.com/child.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "index whose only entry has no location",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc> </loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "malformed body that the lenient parser reads as empty",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name: "one child fails but another lists pages",
+			fixture: sitemapFixture{
+				"https://example.com/sitemap.xml": {"application/xml",
+					`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap><sitemap><loc>https://example.com/ok.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml": {"application/xml", readable},
+			},
+		},
+		{
+			name:    "text before an empty urlset",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `garbage<urlset` + ns + `/>`}},
+			wantErr: true,
+		},
+		{
+			name:    "chain of empty indexes whose last sitemap is past the depth limit",
+			fixture: emptyIndexChain(ns, maxSitemapDepth+1, ""),
+			wantErr: true,
+		},
+		{
+			name:    "chain of empty indexes that cycles back to the root past the depth limit",
+			fixture: emptyIndexChain(ns, maxSitemapDepth+1, "https://example.com/sitemap.xml"),
+		},
+		{
+			name:    "malformed body that still lists pages",
+			fixture: sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></sitemapindex>`}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, map[string]any{}, tc.fixture)
+			err := connector.Validate(t.Context())
+			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "could not be read")) {
+				t.Fatalf("Validate error = %v, want the unreadable-listing error", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// emptyIndexChain builds sitemap.xml -> i1 -> ... -> i<length-1>, every one an
+// empty-of-pages sitemapindex. The last one references tail, a leaf urlset
+// with no pages when tail is empty, or tail itself (a cycle) otherwise.
+func emptyIndexChain(ns string, length int, tail string) sitemapFixture {
+	fixture := sitemapFixture{}
+	name := func(i int) string {
+		if i == 0 {
+			return "https://example.com/sitemap.xml"
+		}
+		return fmt.Sprintf("https://example.com/i%d.xml", i)
+	}
+	for i := 0; i < length; i++ {
+		next := name(i + 1)
+		if i == length-1 && tail != "" {
+			next = tail
+		}
+		fixture[name(i)] = [2]string{"application/xml", `<sitemapindex` + ns + `><sitemap><loc>` + next + `</loc></sitemap></sitemapindex>`}
+	}
+	if tail == "" {
+		fixture[name(length)] = [2]string{"application/xml", `<urlset` + ns + `></urlset>`}
+	}
+	return fixture
+}
+
+// TestSitemapConnectorValidateDegradationFollowsUnresolvedLimits verifies that
+// hitting the depth limit only degrades the listing when the sitemap it stopped
+// at was never reached another way.
+func TestSitemapConnectorValidateDegradationFollowsUnresolvedLimits(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	// root -> c1 -> ... -> c<depth> -> leaf, with leaf also referenced by the
+	// root directly, so the deep reference stops at the limit but the shallow
+	// one reads the (empty) leaf.
+	fixture := emptyIndexChain(ns, maxSitemapDepth+1, "")
+	leaf := fmt.Sprintf("https://example.com/i%d.xml", maxSitemapDepth+1)
+	fixture["https://example.com/sitemap.xml"] = [2]string{"application/xml",
+		`<sitemapindex` + ns + `><sitemap><loc>https://example.com/i1.xml</loc></sitemap><sitemap><loc>` + leaf + `</loc></sitemap></sitemapindex>`}
+	connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+	if err := connector.Validate(t.Context()); err != nil {
+		t.Fatalf("Validate rejected an empty listing whose limit was resolved by a shorter path: %v", err)
+	}
+	if got := sitemapPruneSourceIDs(t, connector); len(got) != 0 {
+		t.Fatalf("prune snapshot = %v, want none", got)
+	}
+}
+
+// TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs verifies that
+// task validation, which runs before prune, still refuses a sitemap that lists
+// pages when none passes the filter, so a mistyped filter cannot make prune
+// delete every indexed document, while a sitemap that lists nothing passes.
+func TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	pages := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+		`<urlset` + ns + `><url><loc>https://example.com/blog/a</loc></url></urlset>`}}
+	empty := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
+	for name, tc := range map[string]struct {
+		fixture sitemapFixture
+		config  map[string]any
+		wantErr bool
+	}{
+		"pages, none match the filter":      {pages, map[string]any{"url_filter": "/docs/"}, true},
+		"pages, all excluded":               {pages, map[string]any{"url_exclude_filter": "/blog/"}, true},
+		"pages, some match":                 {pages, map[string]any{"url_filter": "/blog/"}, false},
+		"pages, no filter":                  {pages, map[string]any{}, false},
+		"no pages with a filter configured": {empty, map[string]any{"url_filter": "/docs/"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, tc.config, tc.fixture)
+			err := connector.Validate(t.Context())
+			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "no URLs matching the filter")) {
+				t.Fatalf("Validate error = %v, want the no-matching-URL error", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// OpenSync lists the sitemap on its own after Validate, so a child that fails
+// only for that second listing must not complete the sync with nothing: the
+// runner would advance the window and unchanged pages would never be indexed
+// once the child recovers.
+func TestSitemapConnectorOpenSyncRejectsUnreadableEmptyListing(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	root := "https://example.com/sitemap.xml"
+	cases := []struct {
+		name    string
+		fixture sitemapFixture
+		wantErr bool
+	}{
+		{
+			name: "index whose only child fails to fetch",
+			fixture: sitemapFixture{root: {"application/xml",
+				`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "malformed body that the lenient parser reads as empty",
+			fixture: sitemapFixture{root: {"application/xml", `<urlset` + ns + `></sitemapindex>`}},
+			wantErr: true,
+		},
+		{
+			name:    "valid empty urlset completes with nothing to index",
+			fixture: sitemapFixture{root: {"application/xml", `<urlset` + ns + `></urlset>`}},
+		},
+		{
+			name: "one child fails but another lists pages",
+			fixture: sitemapFixture{
+				root: {"application/xml",
+					`<sitemapindex` + ns + `><sitemap><loc>https://example.com/down.xml</loc></sitemap><sitemap><loc>https://example.com/ok.xml</loc></sitemap></sitemapindex>`},
+				"https://example.com/ok.xml": {"application/xml", `<urlset` + ns + `><url><loc>https://example.com/a</loc></url></urlset>`},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, map[string]any{}, tc.fixture)
+			if tc.wantErr {
+				_, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+				if !errors.Is(err, errUnreadableEmptyListing) {
+					t.Fatalf("OpenSync error = %v, want errUnreadableEmptyListing", err)
+				}
+				return
+			}
+			if _, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true}); err != nil {
+				t.Fatalf("OpenSync = %v, want nil", err)
 			}
 		})
 	}
