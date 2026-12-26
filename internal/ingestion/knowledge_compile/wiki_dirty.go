@@ -111,28 +111,36 @@ func markWikiDocumentDirty(ctx context.Context, tenantID, datasetID, documentID 
 	// nobody.
 	actor := permission.UserIDFromContext(ctx)
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row := entity.WikiDocumentDirty{DocumentID: documentID}
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("document_id = ?", documentID).First(&row).Error
-		if err != nil && err != gorm.ErrRecordNotFound {
+		first := entity.WikiDocumentDirty{
+			DocumentID:       documentID,
+			DatasetID:        datasetID,
+			TenantID:         tenantID,
+			Revision:         1,
+			SourceVersion:    sourceVersion,
+			Actor:            actor,
+			AffectedChunkIDs: marshalDirtyChunkIDs(chunkIDs),
+			RunAfter:         runAfter,
+			State:            entity.WikiDirtyStatePending,
+		}
+		// Reserve this revision with the insert. Two locking reads of a missing
+		// row can deadlock on insert in InnoDB. Updating on conflict also keeps
+		// the worker from deleting the previous mark before we merge its chunks.
+		revision := clause.Column{Table: clause.CurrentTable, Name: "revision"}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "document_id"}},
+			DoUpdates: clause.Assignments(map[string]any{"revision": gorm.Expr("? + 1", revision)}),
+		}).Create(&first).Error; err != nil {
 			return err
 		}
-		if err == gorm.ErrRecordNotFound {
-			row = entity.WikiDocumentDirty{
-				DocumentID:       documentID,
-				DatasetID:        datasetID,
-				TenantID:         tenantID,
-				Revision:         1,
-				SourceVersion:    sourceVersion,
-				Actor:            actor,
-				AffectedChunkIDs: marshalDirtyChunkIDs(chunkIDs),
-				RunAfter:         runAfter,
-				State:            entity.WikiDirtyStatePending,
-			}
-			return tx.Create(&row).Error
+		var row entity.WikiDocumentDirty
+		if err := tx.Where("document_id = ?", documentID).First(&row).Error; err != nil {
+			return err
+		}
+		if row.Revision == 1 {
+			return nil
 		}
 		row.TenantID = tenantID
 		row.DatasetID = datasetID
-		row.Revision++
 		// The merge keeps the newest mutation's version: the regenerated rows
 		// describe the content after every edit in the window, so they belong to
 		// the version the last of them produced.
