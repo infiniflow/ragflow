@@ -1121,14 +1121,15 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 		MaxTokens:        req.MaxTokens,
 	}
 	// Reasoning models (MiniMax-M1/M3, kimi, qwen) spend the completion budget
-	// on visible COT before the structured reply; compilation should run with
-	// thinking off. MiniMaxModel maps Thinking=false to
-	// `thinking: {"type": "disabled"}` in the request body.
+	// on visible COT before the structured reply; prefer thinking off for
+	// compilation unless the caller explicitly chooses a thinking mode.
 	if req.Thinking != nil {
 		config.Thinking = req.Thinking
+		config.RequireThinkingOff = !*req.Thinking
 	} else if req.DisableThinking {
 		off := false
 		config.Thinking = &off
+		config.PreferThinkingOff = true
 	}
 	if req.JSONMode {
 		on := true
