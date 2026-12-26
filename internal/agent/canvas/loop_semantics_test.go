@@ -34,6 +34,7 @@ package canvas
 import (
 	"encoding/json"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -519,5 +520,61 @@ func TestLoop_VariableModeInitDereferencesRef(t *testing.T) {
 	// condition fires after the 3rd body run, leaving counter=8.
 	if got != 8 {
 		t.Errorf("counter: got %v, want 8 (input_mode=variable should seed from seed@initial=5, then 3 increments to reach threshold)", got)
+	}
+}
+
+// TestLoop_ConstantArrayAndObjectVariables pins that the JSON text the Loop form
+// saves for constant array and object variables seeds a list or a map.
+func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
+	cases := []struct {
+		name     string
+		typ      string
+		value    string
+		appended any
+		operator string
+		operand  any
+		want     any
+	}{
+		{name: "array appends", typ: "array<string>", value: "[]", appended: "x", want: []any{"x", "x", "x"}},
+		{name: "number array contains", typ: "array<number>", value: "[1, 2]", appended: 3.0, operator: "contains", operand: "3", want: []any{1.0, 2.0, 3.0}},
+		{name: "boolean array is", typ: "array<boolean>", value: "[true]", appended: false, operator: "is", operand: "[true, false]", want: []any{true, false}},
+		{name: "object array is", typ: "array<object>", value: `[{"a": 1}]`, operator: "is", operand: `[{"a": 1}]`, want: []any{map[string]any{"a": 1.0}}},
+		{name: "object", typ: "object", value: `{"a": 1}`, want: map[string]any{"a": 1.0}},
+		{name: "text that is not JSON", typ: "array<string>", value: "a, b", want: "a, b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dsl := counterLoopDSL(1, 1, 3)
+			params := dsl.Components["loop"].Obj.Params
+			params["loop_variables"] = []any{
+				map[string]any{"variable": "v", "input_mode": "constant", "value": tc.value, "type": tc.typ},
+			}
+			conditions := []any{}
+			if tc.operator != "" {
+				conditions = []any{
+					map[string]any{"variable": "v", "operator": tc.operator, "value": tc.operand, "input_mode": "constant"},
+				}
+			}
+			params["loop_termination_condition"] = conditions
+			assignments := []any{}
+			if tc.appended != nil {
+				assignments = []any{
+					map[string]any{"variable": "loop@v", "operator": "append", "parameter": tc.appended},
+				}
+			}
+			dsl.Components["bump"].Obj.Params["variables"] = assignments
+
+			state, err := runLoopCanvas(t, dsl)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			got, err := state.GetVar("loop@v")
+			if err != nil {
+				t.Fatalf("GetVar: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("loop@v = %#v, want %#v", got, tc.want)
+			}
+		})
 	}
 }
