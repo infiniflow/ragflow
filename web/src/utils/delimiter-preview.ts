@@ -58,6 +58,11 @@ function toDisplay(raw: string): string {
   return out;
 }
 
+// Match the Go chunker's stable sort by utf8.RuneCountInString.
+function longestFirst(a: ParsedDelimiter, b: ParsedDelimiter) {
+  return Array.from(b.raw).length - Array.from(a.raw).length;
+}
+
 /**
  * Parse the delimiter field into a deduplicated, longest-first list that
  * matches backend `parse_delimiter_field` semantics. Display glyphs are
@@ -92,8 +97,7 @@ export function parseDelimitersForDisplay(
   }
   for (const ch of normalizedValue.slice(cursor)) push(ch);
 
-  // Stable sort longest-first (matches backend parse_delimiter_field).
-  return result.sort((a, b) => b.raw.length - a.raw.length);
+  return result.sort(longestFirst);
 }
 
 /**
@@ -131,6 +135,5 @@ export function parseDelimiterListForDisplay(
     if (keepBare) push(value);
   }
 
-  // Stable sort longest-first (matches the backend list compiler).
-  return result.sort((a, b) => b.raw.length - a.raw.length);
+  return result.sort(longestFirst);
 }
