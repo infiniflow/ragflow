@@ -429,8 +429,7 @@ func (d *DataOperationsComponent) opFilterValues(state *runtime.CanvasState, ite
 	return out
 }
 
-// matchRule evaluates one filter rule against obj. Mirrors the
-// Python match_rule helper.
+// matchRule evaluates one filter rule against obj.
 func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]any) bool {
 	key, _ := rule["key"].(string)
 	if _, ok := obj[key]; !ok {
@@ -441,10 +440,17 @@ func matchRule(state *runtime.CanvasState, obj map[string]any, rule map[string]a
 		op = "equals"
 	}
 	target := normValue(rule["value"])
-	// Try to resolve {{...}} in target via state.
-	if s, ok := rule["value"].(string); ok && strings.Contains(s, "{{") {
-		if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
-			target = resolved
+	if s, ok := rule["value"].(string); ok {
+		// A standalone reference has a typed value. Normalize it like the
+		// row before rendering could turn a boolean into a lowercase string.
+		if match := runtime.VarRefPattern.FindStringSubmatch(s); match != nil && match[0] == s {
+			if value, err := state.GetVar(match[1]); err == nil && value != nil {
+				target = normValue(value)
+			}
+		} else if match != nil {
+			if resolved, err := runtime.ResolveTemplateOperand(s, state); err == nil {
+				target = resolved
+			}
 		}
 	}
 	v := normValue(obj[key])
@@ -471,8 +477,7 @@ func asString(v any) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// opAppendOrUpdate copies each dict and applies updates. Values that
-// look like {{ref}} are resolved via state; otherwise used as-is.
+// opAppendOrUpdate copies each row and resolves templates and bare references in updates.
 func (d *DataOperationsComponent) opAppendOrUpdate(state *runtime.CanvasState, items []map[string]any) []any {
 	out := make([]any, 0, len(items))
 	for _, obj := range items {
@@ -486,13 +491,10 @@ func (d *DataOperationsComponent) opAppendOrUpdate(state *runtime.CanvasState, i
 				continue
 			}
 			raw := upd["value"]
-			// Resolve {{...}} templates first; fall back to plain
-			// state-ref resolution (matches the Python
-			// get_value_with_variable behavior — strings are looked
-			// up in state when they look like refs).
+			// A template can successfully resolve to an empty string.
 			if s, ok := raw.(string); ok {
-				if strings.Contains(s, "{{") {
-					if resolved, err := runtime.ResolveTemplate(s, state); err == nil && resolved != "" {
+				if runtime.VarRefPattern.MatchString(s) {
+					if resolved, err := runtime.ResolveTemplate(s, state); err == nil {
 						cp[k] = resolved
 						continue
 					}
