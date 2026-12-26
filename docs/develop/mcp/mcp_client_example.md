@@ -85,7 +85,7 @@ curl -sS http://127.0.0.1:9380/api/v1/mcp \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-The response lists `ragflow_retrieval`, `ragflow_list_datasets`, and `ragflow_list_chats`. A normal MCP SDK client performs initialization and sends the initialized notification automatically; raw stateless smoke checks do not need to reuse that state.
+The response lists `ragflow_retrieval`, `ragflow_list_datasets`, `ragflow_list_chats`, `ragflow_list_documents`, and `ragflow_list_document_chunks`. A normal MCP SDK client performs initialization and sends the initialized notification automatically; raw stateless smoke checks do not need to reuse that state.
 
 ### Call a tool
 

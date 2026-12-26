@@ -140,7 +140,7 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 	mcpHandler := handler.NewMCPHandler(mcpService)
 
 	// Expose RAGFlow tools to external MCP clients over HTTP.
-	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService)
+	mcpServerHandler := handler.NewMCPServerHandler(datasetsService, chatService, documentService, chunkService)
 	skillSearchHandler := handler.NewSkillSearchHandler(docEngine, documentService)
 	providerHandler := handler.NewProviderHandler(userService, modelProviderService, modelCallService)
 	agentService := agentServices.AgentService

@@ -410,8 +410,9 @@ func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualifie
 	if opts.AccessScope != nil {
 		query = opts.AccessScope.Apply(query)
 	}
-	if strings.TrimSpace(opts.Keywords) != "" {
-		query = query.Where("LOWER("+column("name")+") LIKE ?", "%"+strings.ToLower(strings.TrimSpace(opts.Keywords))+"%")
+	if keyword := strings.TrimSpace(opts.Keywords); keyword != "" {
+		pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(keyword))
+		query = query.Where("LOWER("+column("name")+") LIKE ? ESCAPE '!'", "%"+pattern+"%")
 	}
 	if len(opts.RunStatuses) > 0 {
 		query = query.Where("("+ingestionStatus+") IN ?", opts.RunStatuses)

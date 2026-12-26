@@ -159,5 +159,99 @@
         }
       }
     }
+  },
+  {
+    "name": "ragflow_list_documents",
+    "description": "List documents in a dataset with IDs, names, status, chunk counts, and metadata. Use this to discover document_id values before calling ragflow_list_document_chunks or filtering ragflow_retrieval by document_ids.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dataset_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Dataset ID from ragflow_list_datasets."
+        },
+        "keywords": {
+          "type": "string",
+          "description": "Literal substring of the document name. % and _ match themselves."
+        },
+        "name": {
+          "type": "string",
+          "description": "Exact document name, including leading and trailing spaces."
+        },
+        "page": {
+          "type": "integer",
+          "description": "Page number for pagination",
+          "default": 1,
+          "minimum": 1
+        },
+        "page_size": {
+          "type": "integer",
+          "description": "Number of documents to return per page (default: 30, max: 100)",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "dataset_id"
+      ]
+    }
+  },
+  {
+    "name": "ragflow_list_document_chunks",
+    "description": "List chunks of a specific document in document order. Use this to read a document sequentially across pages without similarity filtering or rerank limits. Provide dataset_id and document_id from ragflow_list_datasets and ragflow_list_documents. If pagination.truncated is true, retry the same page without max_chars for full chunk text.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dataset_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Dataset ID that owns the document."
+        },
+        "document_id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Document ID from ragflow_list_documents."
+        },
+        "page": {
+          "type": "integer",
+          "description": "Page number for pagination",
+          "default": 1,
+          "minimum": 1
+        },
+        "page_size": {
+          "type": "integer",
+          "description": "Number of chunks to return per page (default: 20, max: 100)",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "keywords": {
+          "type": "string",
+          "description": "Optional keyword filter within the document. Omit to preserve document order."
+        },
+        "include_disabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include chunks marked unavailable. Defaults to false so only enabled chunks are returned."
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 512,
+          "maximum": 100000,
+          "description": "Optional maximum size in Unicode characters for the entire JSON response, including metadata and escaping. Omit for full chunk text."
+        }
+      },
+      "required": [
+        "dataset_id",
+        "document_id"
+      ]
+    }
   }
 ]
