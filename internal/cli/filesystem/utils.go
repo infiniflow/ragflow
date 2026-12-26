@@ -171,7 +171,7 @@ func printTable(nodes []*Node) {
 	// Print rows
 	for _, node := range nodes {
 		fmt.Printf("%-40s %-12s %-12s %-20s %-20s\n",
-			truncateString(node.Name, 40),
+			TruncateString(node.Name, 40),
 			node.Type,
 			formatSize(node.Size),
 			formatTime(node.CreatedAt),
@@ -180,8 +180,8 @@ func printTable(nodes []*Node) {
 	}
 }
 
-// truncateString truncates a string to the specified length
-func truncateString(s string, maxLen int) string {
+// TruncateString truncates a string to the specified length
+func TruncateString(s string, maxLen int) string {
 	if utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
