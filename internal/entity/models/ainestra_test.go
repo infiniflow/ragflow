@@ -146,7 +146,11 @@ func TestAinestraListModelsAndCheckConnection(t *testing.T) {
 				{"id": "claude-opus-5-6"},
 				{"id": "chatgpt-pro/gpt-6.2-sol"},
 				{"id": "deepseek-v4-pro"},
-				{"id": "custom/unknown-chat-model"},
+				{"id": "audio/custom-chat-model"},
+				{"id": "text-embedding-3-large"},
+				{"id": "bge-reranker-v2-m3"},
+				{"id": "whisper-1"},
+				{"id": "tts-1"},
 			},
 		})
 	}))
@@ -157,12 +161,14 @@ func TestAinestraListModelsAndCheckConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "claude-opus-5-6,chatgpt-pro/gpt-6.2-sol,deepseek-v4-pro,custom/unknown-chat-model" {
+	if joinModelNames(list, ",") != "claude-opus-5-6,chatgpt-pro/gpt-6.2-sol,deepseek-v4-pro,audio/custom-chat-model" {
 		t.Fatalf("models=%v", list)
 	}
 
 	// Verify catalog metadata (including route-prefixed multi-group model IDs)
-	// is preserved when the upstream listing only returns model IDs.
+	// is preserved when the upstream listing only returns model IDs, route
+	// slugs are stripped before capability inference, and inferred non-chat
+	// models (embedding, rerank, ASR, TTS) are excluded.
 	wantMeta := []struct {
 		name      string
 		ctxLen    int
@@ -174,7 +180,7 @@ func TestAinestraListModelsAndCheckConnection(t *testing.T) {
 		{"claude-opus-5-6", 1000000, 128000, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}, false},
 		{"chatgpt-pro/gpt-6.2-sol", 1050000, 128000, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}, false},
 		{"deepseek-v4-pro", 1048576, 393216, []string{modelTypeChat}, []string{FeatureTools}, false},
-		{"custom/unknown-chat-model", 0, 0, []string{modelTypeChat}, nil, true},
+		{"audio/custom-chat-model", 0, 0, []string{modelTypeChat}, nil, true},
 	}
 	for i, want := range wantMeta {
 		got := list[i]

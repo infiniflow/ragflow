@@ -152,13 +152,12 @@ func (m *AinestraModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([
 			resp.ModelTypes = append([]string(nil), entry.ModelTypes...)
 			resp.ModelTypesInferred = false
 		} else {
-			inferred := InferModelTypes(name)
-			if len(inferred) == 0 {
-				if baseName, ok := ainestraStripRouteSlug(name); ok {
-					inferred = InferModelTypes(baseName)
-				}
+			inferTarget := name
+			if baseName, ok := ainestraStripRouteSlug(name); ok {
+				inferTarget = baseName
 			}
-			if len(inferred) == 0 {
+			inferred := InferModelTypes(inferTarget)
+			if !ainestraContainsFold(inferred, modelTypeChat) {
 				continue
 			}
 			resp.ModelTypes = inferred
