@@ -964,6 +964,11 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 		{"stream uses full catalog max_output", "claude-haiku-5-5", nil, 0, 128000, false},
 		{"non-stream caps derived catalog budget", "claude-haiku-5-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"caller max_tokens above derived cap kept", "claude-haiku-5-5", &ChatConfig{MaxTokens: &explicitLarge}, anthropicNonStreamingMaxTokens, explicitLarge, false},
+		{"undated sonnet streaming budget", "claude-sonnet-4-5", nil, 0, 64000, false},
+		{"undated sonnet non-stream budget", "claude-sonnet-4-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, 21333, false},
+		{"undated sonnet explicit budget", "claude-sonnet-4-5", &ChatConfig{MaxTokens: &explicitSmall}, 0, explicitSmall, false},
+		{"dated sonnet budget", "claude-sonnet-4-5-20250929", nil, 0, 64000, false},
+		{"dated haiku budget", "claude-haiku-4-5-20251001", nil, 0, 64000, false},
 		{"alias uses canonical Anthropic provider budget", "claude-haiku-4-5", nil, 0, 64000, false},
 		{"non-stream caps alias canonical budget", "claude-haiku-4-5", &ChatConfig{}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"explicit max_tokens wins for alias", "claude-haiku-4-5", &ChatConfig{MaxTokens: &explicitSmall}, anthropicNonStreamingMaxTokens, explicitSmall, false},
@@ -996,6 +1001,35 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 				t.Errorf("thinking present=%v, want %v (body=%v)", present, tc.wantThink, body["thinking"])
 			}
 		})
+	}
+}
+
+func TestAnthropicDatedAliasBoundaries(t *testing.T) {
+	withAnthropicCatalog(t)
+	provider := GetProviderManager().FindProvider("Anthropic")
+	sonnet := GetProviderManager().FindModel(provider, "claude-sonnet-4-20250514")
+	if sonnet == nil || sonnet.MaxOutput == nil || *sonnet.MaxOutput != 64000 {
+		t.Fatal("unexpected claude-sonnet-4 catalog budget")
+	}
+	budget := 16384
+	sonnet.MaxOutput = &budget
+	if got := anthropicMaxTokens("claude-sonnet-4", nil, 0); got != budget {
+		t.Errorf("sonnet 4 budget = %d, want %d", got, budget)
+	}
+}
+
+func TestAnthropicDatedAliasSelectsLatest(t *testing.T) {
+	withAnthropicCatalog(t)
+	provider := GetProviderManager().FindProvider("Anthropic")
+	older, latest, collision := 4000, 8000, 16000
+	provider.Models = append(provider.Models,
+		&Model{Name: "claude-example-20250101", MaxOutput: &older},
+		&Model{Name: "CLAUDE-EXAMPLE-20260101", MaxOutput: &latest},
+		&Model{Name: "claude-example-5-20270101", MaxOutput: &collision},
+		&Model{Name: "claude-example-2027010x", MaxOutput: &collision},
+	)
+	if got := anthropicMaxTokens("claude-example", nil, 0); got != latest {
+		t.Errorf("latest dated budget = %d, want %d", got, latest)
 	}
 }
 
