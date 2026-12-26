@@ -468,16 +468,17 @@ func readMailBody(body io.Reader, contentType, cte string, collectAttachments bo
 	return strings.Join(textParts, "\n"), strings.Join(htmlParts, "\n"), attachments
 }
 
+var nonBase64Re = regexp.MustCompile(`[^A-Za-z0-9+/=]+`)
+
 // decodeCTE decodes Content-Transfer-Encoding (base64, quoted-printable, etc.).
 func decodeCTE(raw []byte, cte string) []byte {
 	switch strings.ToLower(strings.TrimSpace(cte)) {
 	case "base64":
-		// Real-world MIME base64 is often line-wrapped (~76 chars per line).
-		// Remove all whitespace before decoding; base64.StdEncoding.DecodeString
-		// strictly rejects interior whitespace.
-		cleanRaw := bytes.ReplaceAll(raw, []byte("\n"), nil)
-		cleanRaw = bytes.ReplaceAll(cleanRaw, []byte("\r"), nil)
-		d, err := base64.StdEncoding.DecodeString(string(cleanRaw))
+		d, err := base64.StdEncoding.AppendDecode(nil, raw)
+		if err != nil {
+			// RFC 2045 section 6.8 ignores characters outside the base64 alphabet.
+			d, err = base64.StdEncoding.AppendDecode(d[:0], nonBase64Re.ReplaceAll(raw, nil))
+		}
 		if err != nil {
 			return raw
 		}

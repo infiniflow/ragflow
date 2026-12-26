@@ -584,9 +584,9 @@ func TestEmailParser_Base64Attachment(t *testing.T) {
 	ctx := t.Context()
 	attachmentContent := "Hello! This is the decoded content of the attachment."
 	encoded := base64.StdEncoding.EncodeToString([]byte(attachmentContent))
-	// Simulate MIME line-wrapping (typically 76 chars per line).
+	// MIME ignores whitespace and other characters outside the base64 alphabet.
 	if len(encoded) > 20 {
-		encoded = encoded[:20] + "\r\n" + encoded[20:]
+		encoded = encoded[:20] + " \r\n\t!" + encoded[20:]
 	}
 
 	boundary := "attachboundary"
