@@ -84,6 +84,8 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
 		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
+		{name: "SerpWizSearch", wantToolName: "serpwiz_search"},
+		{name: "serpwiz_search", wantToolName: "serpwiz_search"},
 		{name: "SofyaSearch", wantToolName: "sofya_search"},
 		{name: "SpecStreamExtract", wantToolName: "specstream_extract"},
 		{name: "SpecStreamSearch", wantToolName: "specstream_search"},
@@ -476,6 +478,47 @@ func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"SerpWizSearch"}, map[string]map[string]any{
+		"serpwizsearch": {
+			"api_key":     "stored-key",
+			"time_period": " Last_Week ",
+			"country":     " de ",
+			"language":    " de ",
+			"top_n":       float64(8),
+			"query":       "begin@terms",
+			"outputs":     map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	serpWizTool, ok := tools[0].(*SerpWizTool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *SerpWizTool", tools[0])
+	}
+	want := serpWizDefaults{TimePeriod: "last_week", Country: "de", Language: "de", TopN: 8, Query: "begin@terms"}
+	if serpWizTool.apiKey != "stored-key" || serpWizTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", serpWizTool.defaults, serpWizTool.apiKey)
+	}
+
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"query": 5},
+		{"time_period": "last_decade"},
+		{"time_period": 7},
+		{"country": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+		{"top_n": "5"},
+	} {
+		if _, err := BuildByName("serpwiz", params); err == nil {
+			t.Errorf("BuildByName(serpwiz, %v) succeeded, want an error", params)
+		}
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
 	// Every key in registry.
 	names := []string{
@@ -483,7 +526,7 @@ func TestBuildAll_AllRegisteredTools(t *testing.T) {
 		"duckduckgo", "email", "exa", "exesql", "execute_sql", "gainflow", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}
@@ -576,7 +619,7 @@ func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 		"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
 		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
 		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
+		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
 		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
 		"yahoo_finance", "youcom",
 	}

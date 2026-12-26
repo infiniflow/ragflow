@@ -4398,6 +4398,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API Key.',
+      serpWizTimePeriod: 'Time period',
+      serpWizTimePeriodTip: 'Restrict results by publication time.',
+      serpWizTimePeriodAny: 'Any time',
+      serpWizTimePeriodHour: 'Past hour',
+      serpWizTimePeriodDay: 'Past 24 hours',
+      serpWizTimePeriodWeek: 'Past week',
+      serpWizTimePeriodMonth: 'Past month',
+      serpWizTimePeriodYear: 'Past year',
+      serpWizApiKeyTip: 'Required. Create an API Key at serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',

@@ -79,6 +79,7 @@ var registry = map[string]Factory{
 	"search1api_crawl":           buildSearch1APICrawlTool,
 	"searchapi":                  buildSearchAPITool,
 	"searxng":                    buildSearXNGTool,
+	"serpwiz":                    buildSerpWizTool,
 	"sofya":                      buildSofyaTool,
 	"specstream":                 buildSpecStreamTool,
 	"specstream_extract":         buildSpecStreamExtractTool,
@@ -120,6 +121,8 @@ var canvasToolNames = map[string]string{
 	"search1apicrawl":   "search1api_crawl",
 	"search1apisearch":  "search1api",
 	"searchapisearch":   "searchapi",
+	"serpwizsearch":     "serpwiz",
+	"serpwiz_search":    "serpwiz",
 	"sofyasearch":       "sofya",
 	"specstreamextract": "specstream_extract",
 	"specstreamsearch":  "specstream",
@@ -1103,6 +1106,55 @@ func buildSearchAPITool(params map[string]any) (einotool.BaseTool, error) {
 		defaults.TopN = topN
 	}
 	return newSearchAPITool(nil, apiKey, defaults), nil
+}
+
+func buildSerpWizTool(params map[string]any) (einotool.BaseTool, error) {
+	defaults := serpWizDefaults{}
+	apiKey := ""
+	if value, ok := params["api_key"]; ok {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "serpwiz")
+		}
+	}
+	if value, ok := params["query"]; ok && value != nil {
+		query, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param query", "serpwiz")
+		}
+		defaults.Query = query
+	}
+	if value, ok := params["time_period"]; ok {
+		timePeriod, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(timePeriod))
+		if !valid || (normalized != "" && !slices.Contains(serpWizTimePeriodValues, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q requires time_period to be any, last_hour, last_day, last_week, last_month, last_year, or blank for the default", "serpwiz")
+		}
+		defaults.TimePeriod = normalized
+	}
+	if value, ok := params["country"]; ok {
+		country, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param country", "serpwiz")
+		}
+		defaults.Country = strings.TrimSpace(country)
+	}
+	if value, ok := params["language"]; ok {
+		language, valid := value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param language", "serpwiz")
+		}
+		defaults.Language = strings.TrimSpace(language)
+	}
+	if value, ok := params["top_n"]; ok {
+		topN, valid := strictInt(value)
+		if !valid || topN <= 0 || topN > serpWizMaxResults {
+			return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param top_n within [1, %d]", "serpwiz", serpWizMaxResults)
+		}
+		defaults.TopN = topN
+	}
+	return newSerpWizTool(nil, apiKey, defaults), nil
 }
 
 // buildOneCLITool reads the OneCLI node's settings. The session token is

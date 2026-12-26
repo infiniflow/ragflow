@@ -638,6 +638,44 @@ describe('clearSensitiveFields', () => {
     ).toEqual(['', '', 'other']);
   });
 
+  it('clears SerpWiz keys on standalone nodes, embedded tools, and tool_params', () => {
+    const dsl = {
+      graph: {
+        nodes: [
+          {
+            id: 'SerpWizSearch:1',
+            data: {
+              label: 'SerpWizSearch',
+              form: { api_key: 'sw-node-secret', top_n: 10 },
+            },
+          },
+        ],
+      },
+      tools: [
+        'serpwiz',
+        {
+          component_name: 'SerpWizSearch',
+          function_name: 'web_google',
+          params: { api_key: 'sw-tool-secret', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        serpwiz: { api_key: 'sw-param-secret', top_n: 5 },
+        web_google: { api_key: 'sw-alias-secret' },
+      },
+    };
+
+    const sanitized = clearSensitiveFields(dsl);
+    expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
+    expect(sanitized.graph.nodes[0].data.form.top_n).toBe(10);
+    expect((sanitized.tools[1] as any).params.api_key).toBe('');
+    expect(sanitized.tool_params).toEqual({
+      serpwiz: { api_key: '', top_n: 5 },
+      web_google: { api_key: '' },
+    });
+    expect(dsl.graph.nodes[0].data.form.api_key).toBe('sw-node-secret');
+  });
+
   it('keeps the key of a tool that only mentions Exa in its domains', () => {
     const dsl = {
       tools: [

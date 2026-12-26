@@ -44,6 +44,7 @@ import DatacircleForm from '../form/datacircle-form';
 import Search1APICrawlForm from '../form/search1api-crawl-form';
 import Search1APIForm from '../form/search1api-form';
 import SearchApiForm from '../form/searchapi-form';
+import SerpWizForm from '../form/serpwiz-form';
 import OctenForm from '../form/octen-form';
 import ExaForm from '../form/exa-form';
 import GainflowForm from '../form/gainflow-form';
@@ -132,6 +133,9 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.SearchApiSearch]: {
     component: SearchApiForm,
+  },
+  [Operator.SerpWizSearch]: {
+    component: SerpWizForm,
   },
   [Operator.OctenSearch]: {
     component: OctenForm,

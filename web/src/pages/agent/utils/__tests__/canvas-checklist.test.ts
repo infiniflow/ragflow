@@ -952,6 +952,9 @@ describe('collectCanvasIssues: required tool API key', () => {
     [' octen ', 'OctenSearch:s7'],
     ['GainflowSearch', 'GainflowSearch:g1'],
     [' gainflow ', 'GainflowSearch:g2'],
+    ['SerpWizSearch', 'SerpWizSearch:sw1'],
+    [' serpwiz ', 'SerpWizSearch:sw2'],
+    ['serpwiz_search', 'SerpWizSearch:sw3'],
     [' tinyfish ', 'TinyFishSearch:s8'],
     ['SpecStreamSearch', 'SpecStreamSearch:s3'],
     ['SpecStreamExtract', 'SpecStreamExtract:s4'],
@@ -982,6 +985,7 @@ describe('collectCanvasIssues: required tool API key', () => {
     ['SearchApiSearch'],
     ['ExaSearch'],
     ['GainflowSearch'],
+    ['SerpWizSearch'],
     ['OctenSearch'],
     ['SpecStreamSearch'],
     ['SpecStreamExtract'],
@@ -1268,6 +1272,44 @@ describe('collectCanvasIssues: required tool API key', () => {
           nodeId: 'Tool:t1',
           toolId: 'tool-gf',
           nodeName: 'Agent:a1 / Gainflow',
+          operatorLabel: componentName,
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ['SerpWizSearch'],
+    ['serpwiz'],
+    ['serpwizsearch'],
+    [' serpwiz_search '],
+  ])(
+    'flags an agent-embedded %s tool without an API key on the Tool node',
+    (componentName) => {
+      const agent = makeNode('Agent:a1', 'Agent', {
+        llm_id: 'model-1',
+        tools: [
+          {
+            component_name: componentName,
+            id: 'tool-sw',
+            name: 'SerpWiz',
+            params: { api_key: '', top_n: 10 },
+          },
+        ],
+      });
+
+      const issues = collect({
+        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-sw',
+          nodeName: 'Agent:a1 / SerpWiz',
           operatorLabel: componentName,
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',

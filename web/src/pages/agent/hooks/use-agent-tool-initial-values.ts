@@ -118,6 +118,15 @@ export function useAgentToolInitialValues() {
             'language',
             'top_n',
           );
+        case Operator.SerpWizSearch:
+          return pick(
+            initialValues,
+            'api_key',
+            'time_period',
+            'country',
+            'language',
+            'top_n',
+          );
         case Operator.TinyFishSearch:
           return pick(
             initialValues,

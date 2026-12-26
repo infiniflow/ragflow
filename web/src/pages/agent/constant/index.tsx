@@ -107,6 +107,7 @@ export const SearchToolOperators = [
   Operator.Search1APISearch,
   Operator.Search1APICrawl,
   Operator.SearchApiSearch,
+  Operator.SerpWizSearch,
   Operator.TinyFishSearch,
   Operator.OctenSearch,
   Operator.ExaSearch,
@@ -453,6 +454,34 @@ export const initialSearchApiValues = {
   api_key: '',
   query: AgentGlobals.SysQuery,
   time_period: SearchApiTimePeriod.Any,
+  country: 'us',
+  language: 'en',
+  top_n: 10,
+  outputs: {
+    formalized_content: {
+      value: '',
+      type: 'string',
+    },
+    json: {
+      value: [],
+      type: 'Array<Object>',
+    },
+  },
+};
+
+export enum SerpWizTimePeriod {
+  Any = 'any',
+  LastHour = 'last_hour',
+  LastDay = 'last_day',
+  LastWeek = 'last_week',
+  LastMonth = 'last_month',
+  LastYear = 'last_year',
+}
+
+export const initialSerpWizSearchValues = {
+  api_key: '',
+  query: AgentGlobals.SysQuery,
+  time_period: SerpWizTimePeriod.Any,
   country: 'us',
   language: 'en',
   top_n: 10,
