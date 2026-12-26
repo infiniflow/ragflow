@@ -180,11 +180,14 @@ export function replaceThinkToSection(
 
 // Strip <think> reasoning blocks so only the answer text remains.
 // The second replace handles a streaming message whose block is still unclosed.
-export function removeThinkSection(text: string = '') {
+export function stripThinkBlocks(text: string) {
   return text
     .replace(/<think>[\s\S]*?<\/think>/g, '')
-    .replace(/<think>[\s\S]*$/, '')
-    .trim();
+    .replace(/<think>[\s\S]*$/, '');
+}
+
+export function removeThinkSection(text: string = '') {
+  return stripThinkBlocks(text).trim();
 }
 
 export function replaceRetrievingToSection(text: string = '') {

@@ -16,59 +16,53 @@
 
 import { useTranslate } from '@/hooks/common-hooks';
 import { cn } from '@/lib/utils';
+import copy from 'copy-to-clipboard';
 import { LucideCheck, LucideCopy } from 'lucide-react';
 import { useState } from 'react';
-import { CopyToClipboard as Clipboard } from 'react-copy-to-clipboard';
 import { Button, ButtonProps } from './ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 const CopyToClipboard = ({
   text,
   className,
+  onClick,
   avoidButtonWrapper = false,
   ...buttonProps
-}: { text: string; avoidButtonWrapper?: boolean } & ButtonProps) => {
+}: {
+  text: string | (() => string);
+  avoidButtonWrapper?: boolean;
+} & ButtonProps) => {
   const [copied, setCopied] = useState(false);
   const { t } = useTranslate('common');
 
-  const handleCopy = (_text: string, result: boolean) => {
-    if (!result) {
-      setCopied(false);
-      return;
-    }
-
-    setCopied(true);
-    setTimeout(() => {
-      setCopied(false);
-    }, 2000);
+  const handleCopy: ButtonProps['onClick'] = (event) => {
+    onClick?.(event);
+    if (event.defaultPrevented) return;
+    const result = copy(typeof text === 'function' ? text() : text);
+    setCopied(result);
+    if (result) setTimeout(() => setCopied(false), 2000);
   };
 
   const icon = copied ? <LucideCheck /> : <LucideCopy />;
-  const trigger = avoidButtonWrapper ? (
+  const trigger = (
     <Button
       variant="transparent"
       size="icon-sm"
       {...buttonProps}
+      onClick={handleCopy}
       className={cn(className, copied && '!text-state-success')}
     >
-      <span aria-label={copied ? t('copied') : t('copy')}>{icon}</span>
-    </Button>
-  ) : (
-    <Button
-      variant="transparent"
-      size="icon-sm"
-      {...buttonProps}
-      className={cn(className, copied && '!text-state-success')}
-    >
-      {icon}
+      {avoidButtonWrapper ? (
+        <span aria-label={copied ? t('copied') : t('copy')}>{icon}</span>
+      ) : (
+        icon
+      )}
     </Button>
   );
 
   return (
     <Tooltip open={copied ? true : undefined}>
-      <Clipboard text={text} onCopy={handleCopy}>
-        <TooltipTrigger asChild>{trigger}</TooltipTrigger>
-      </Clipboard>
+      <TooltipTrigger asChild>{trigger}</TooltipTrigger>
       <TooltipContent>{copied ? t('copied') : t('copy')}</TooltipContent>
     </Tooltip>
   );

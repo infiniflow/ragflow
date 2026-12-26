@@ -1,7 +1,18 @@
 import type { Config } from 'jest';
 
+// The clipboard tests use the assistant's real Markdown parser. Transform
+// the ESM-only unified packages and their dependencies for Jest's CJS runtime.
+const markdownModules = [
+  'unified|remark|rehype|micromark|mdast|hast|unist|vfile',
+  'bail|devlop|escape-string-regexp|hastscript|is-plain-obj|trough|zwitch',
+  'ccount|character-entities|decode-named-character-reference|longest-streak',
+  'markdown-table|trim-lines|html-void-elements|property-information',
+  'comma-separated-tokens|space-separated-tokens|web-namespaces',
+].join('|');
+
 const config: Config = {
   testEnvironment: 'jsdom',
+  transformIgnorePatterns: [`/node_modules/(?!(?:${markdownModules})(?:-|/))`],
   transform: {
     // Local wrapper around esbuild-jest that also defines import.meta.env;
     // see jest-esbuild-transformer.cjs
