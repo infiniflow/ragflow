@@ -157,6 +157,93 @@ describe('decodeAngleBracketEntities', () => {
   it.each(['', 'no entities here'])('passes through %j unchanged', (input) => {
     expect(decodeAngleBracketEntities(input)).toBe(input);
   });
+
+  it('preserves < followed by a letter inside think blocks and prose', () => {
+    const think =
+      '<think>Check whether U<Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].';
+    const thinkEscaped = unescapeAngleBrackets(
+      escapeUnmatchedAngleBrackets(think),
+    );
+    expect(thinkEscaped).toBe(
+      '<think>Check whether U&lt;Ue holds first.</think>\n\nThe limit is 90 μm [ID:1].',
+    );
+
+    const prose =
+      'When U<Ue and x>3, see <b>note</b> and <img src="a.png" alt="a > b">.';
+    const proseEscaped = unescapeAngleBrackets(
+      escapeUnmatchedAngleBrackets(prose),
+    );
+    expect(proseEscaped).toBe(
+      'When U&lt;Ue and x&gt;3, see <b>note</b> and <img src="a.png" alt="a > b">.',
+    );
+
+    for (const tag of [
+      '<input disabled type="text">',
+      '<a href="/report.csv" download>Download</a>',
+      '<a download>file</a>',
+    ]) {
+      expect(escapeUnmatchedAngleBrackets(tag)).toBe(tag);
+    }
+
+    const link = 'See <a href="/x">link</a> tail.';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(link))).toBe(
+      link,
+    );
+
+    const generics = 'List<Map<String, Object>> list';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(generics))).toBe(
+      'List&lt;Map&lt;String, Object&gt;&gt; list',
+    );
+  });
+});
+
+describe('escapeUnmatchedAngleBrackets', () => {
+  it.each([
+    '<b/>text</b>',
+    '<span />text</span>',
+    '<b><br/>text<img src="/x"/></b>',
+  ])('pairs non-void elements in %s', (html) => {
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
+  it('preserves strike and teletype markup', () => {
+    const html = '<strike>old</strike> <tt>code</tt>';
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
+  it.each(['script', 'style', 'textarea', 'title', 'iframe'])(
+    'ignores apparent inline closers inside %s',
+    (name) => {
+      const html = `<b><${name}>"</b>"</${name.toUpperCase()}>bold</b>`;
+      expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+    },
+  );
+
+  it('keeps a trailing slash in an unquoted attribute value', () => {
+    const link = '<a href=/docs/>Read</a>';
+    expect(escapeUnmatchedAngleBrackets(link)).toBe(link);
+  });
+
+  it('pairs a closer with the nearest matching opener', () => {
+    const text = 'Use <b> as a placeholder. <b class="x">bold</b>';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(text))).toBe(
+      'Use &lt;b&gt; as a placeholder. <b class="x">bold</b>',
+    );
+    const nested = '<b>outer <b>inner</b></b>';
+    expect(escapeUnmatchedAngleBrackets(nested)).toBe(nested);
+  });
+
+  it('preserves Unicode attribute names on known tags', () => {
+    const html = '<b data-测试="值" 标题="a > b">bold</b>';
+    expect(escapeUnmatchedAngleBrackets(html)).toBe(html);
+  });
+
+  it('keeps parsing tags after unterminated comments', () => {
+    const input = '<!--ok-->' + '<!--'.repeat(1000) + '!><b>text</b>';
+    expect(unescapeAngleBrackets(escapeUnmatchedAngleBrackets(input))).toBe(
+      '<!--ok-->' + '&lt;!--'.repeat(1000) + '!&gt;<b>text</b>',
+    );
+  });
 });
 
 describe('replaceThinkToSection', () => {
