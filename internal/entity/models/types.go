@@ -439,7 +439,8 @@ type EmbedRequest struct {
 	// and documents differently:
 	// Cohere/Bedrock-Cohere input_type=search_query, Voyage input_type=query,
 	// Jina task=retrieval.query, NVIDIA input_type=query, DashScope
-	// text_type=query. Providers without an asymmetric mode ignore it.
+	// text_type=query, Gemini task_type=RETRIEVAL_QUERY. Providers without an
+	// asymmetric mode ignore it.
 	Query bool
 }
 
