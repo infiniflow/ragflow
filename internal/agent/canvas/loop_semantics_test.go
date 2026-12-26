@@ -534,13 +534,14 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 		operator string
 		operand  any
 		want     any
+		wantRuns float64
 	}{
-		{name: "array appends", typ: "array<string>", value: "[]", appended: "x", want: []any{"x", "x", "x"}},
-		{name: "number array contains", typ: "array<number>", value: "[1, 2]", appended: 3.0, operator: "contains", operand: "3", want: []any{1.0, 2.0, 3.0}},
-		{name: "boolean array is", typ: "array<boolean>", value: "[true]", appended: false, operator: "is", operand: "[true, false]", want: []any{true, false}},
-		{name: "object array is", typ: "array<object>", value: `[{"a": 1}]`, operator: "is", operand: `[{"a": 1}]`, want: []any{map[string]any{"a": 1.0}}},
-		{name: "object", typ: "object", value: `{"a": 1}`, want: map[string]any{"a": 1.0}},
-		{name: "text that is not JSON", typ: "array<string>", value: "a, b", want: "a, b"},
+		{name: "array appends", typ: "array<string>", value: "[]", appended: "x", want: []any{"x", "x", "x"}, wantRuns: 3},
+		{name: "number array contains", typ: "array<number>", value: "[1, 2]", appended: 3.0, operator: "contains", operand: "3", want: []any{1.0, 2.0, 3.0}, wantRuns: 1},
+		{name: "boolean array is", typ: "array<boolean>", value: "[true]", appended: false, operator: "is", operand: "[true, false]", want: []any{true, false}, wantRuns: 1},
+		{name: "object array is", typ: "array<object>", value: `[{"a": 1}]`, operator: "is", operand: `[{"a": 1}]`, want: []any{map[string]any{"a": 1.0}}, wantRuns: 1},
+		{name: "object", typ: "object", value: `{"a": 1}`, want: map[string]any{"a": 1.0}, wantRuns: 3},
+		{name: "text that is not JSON", typ: "array<string>", value: "a, b", want: "a, b", wantRuns: 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -548,6 +549,7 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 			params := dsl.Components["loop"].Obj.Params
 			params["loop_variables"] = []any{
 				map[string]any{"variable": "v", "input_mode": "constant", "value": tc.value, "type": tc.typ},
+				map[string]any{"variable": "runs", "input_mode": "constant", "value": 0, "type": "number"},
 			}
 			conditions := []any{}
 			if tc.operator != "" {
@@ -556,11 +558,12 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 				}
 			}
 			params["loop_termination_condition"] = conditions
-			assignments := []any{}
+			assignments := []any{
+				map[string]any{"variable": "loop@runs", "operator": "+=", "parameter": 1},
+			}
 			if tc.appended != nil {
-				assignments = []any{
-					map[string]any{"variable": "loop@v", "operator": "append", "parameter": tc.appended},
-				}
+				assignments = append(assignments,
+					map[string]any{"variable": "loop@v", "operator": "append", "parameter": tc.appended})
 			}
 			dsl.Components["bump"].Obj.Params["variables"] = assignments
 
@@ -574,6 +577,13 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("loop@v = %#v, want %#v", got, tc.want)
+			}
+			runs, err := state.GetVar("loop@runs")
+			if err != nil {
+				t.Fatalf("GetVar: %v", err)
+			}
+			if runs != tc.wantRuns {
+				t.Errorf("loop ran %v times, want %v", runs, tc.wantRuns)
 			}
 		})
 	}
