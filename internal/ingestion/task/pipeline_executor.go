@@ -464,6 +464,10 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := s.replayPendingIndexRollback(ctx); err != nil {
+		component.ImageUploadRunFromContext(ctx).DeferSettlement()
+		return nil, err
+	}
 
 	chunks := indexdoc.NormalizeChunks(pipelineOutput)
 	if err := s.prepareRecordChunks(ctx, chunks); err != nil {
@@ -517,12 +521,24 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	applyDocumentAvailability(chunks, docStatus)
 
+	activeStates, err := wikiActiveStates(pipelineOutput)
+	if err != nil {
+		return nil, err
+	}
 	oldCompiledProductIDs, oldCompiledVariants, oldCompiledTaskTypes, err := s.loadDocumentCompiledState(ctx)
 	if err != nil {
 		return nil, err
 	}
 	indexChunks := append(chunks, parentChunks...)
+	priorChunkIDs, err := s.documentChunkIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot existing document chunks: %w", err)
+	}
 	indexdoc.StampDatasetPagerank(indexChunks, s.taskCtx.KB.Pagerank)
+	rollbackIntent, err := s.beginIndexWriteRollback(ctx, indexChunks, priorChunkIDs)
+	if err != nil {
+		return nil, err
+	}
 	indexWriteStart := time.Now()
 	finishIndexWrite := agentruntime.TrackIO(ctx, "Indexer", "Write chunks", fmt.Sprintf("count=%d", len(indexChunks)))
 	indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
@@ -533,15 +549,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	}
 	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
 	if indexWriteErr != nil {
-		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks); cleanupErr != nil {
-			component.ImageUploadRunFromContext(ctx).DeferSettlement()
-			return nil, fmt.Errorf("write chunks: %w; compensate partial index write: %v", indexWriteErr, cleanupErr)
-		}
-		return nil, fmt.Errorf("write chunks: %w", indexWriteErr)
-	}
-	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
-	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
-		return nil, err
+		return nil, s.rollbackIndexWrite(ctx, indexChunks, priorChunkIDs, rollbackIntent, fmt.Errorf("write chunks: %w", indexWriteErr))
 	}
 	// The per-document wiki page rows are the input the dataset-level merge and
 	// the graph projection read, and they ride the document axis (doc_id = the
@@ -552,13 +560,28 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	if err := s.recordDocumentWikiStagingVersions(ctx, chunks); err != nil {
 		common.Warn(fmt.Sprintf("failed to record the document wiki rows of %s: %v", s.taskCtx.Doc.ID, err))
 	}
-	activeStates, err := wikiActiveStates(pipelineOutput)
-	if err != nil {
+	if err := putWikiActiveStates(ctx, s.deps.Engine, activeStates); err != nil {
+		return nil, s.rollbackIndexWrite(ctx, indexChunks, priorChunkIDs, rollbackIntent, fmt.Errorf("persist Wiki active MAP state: %w", err))
+	}
+	// Retire the previous compiled generation only after the active-MAP state
+	// has been written. A failure in putWikiActiveStates then rolls the new
+	// rows back while the previous generation's compiled rows are still there.
+	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
+		return nil, s.rollbackIndexWrite(ctx, indexChunks, priorChunkIDs, rollbackIntent, err)
+	}
+	// Every failure-capable step after the index write has now succeeded. Drop
+	// the durable rollback intent before declaring the rows committed; if that
+	// fails, the next delivery will replay the deletion instead of treating
+	// this attempt as complete.
+	if err := s.finishIndexWriteRollback(ctx, rollbackIntent); err != nil {
+		component.ImageUploadRunFromContext(ctx).DeferSettlement()
 		return nil, err
 	}
-	if err := putWikiActiveStates(ctx, s.deps.Engine, activeStates); err != nil {
-		return nil, fmt.Errorf("persist Wiki active MAP state: %w", err)
-	}
+	// The images in these rows are committed; if a post-write step had failed,
+	// the rollback above removed the rows and the deferred settlement reclaims
+	// the uploads instead of retaining images for chunks that are no longer
+	// indexed.
+	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
 	// The active MAP state is the one compile input neither replay can produce:
 	// its engine row is overwritten in place by the next compile, so the version
 	// keeps its own copy. Best effort like the history writes above - the pages
@@ -637,88 +660,6 @@ func (s *PipelineExecutor) purgeRunState(ctx context.Context) {
 			zap.Error(err),
 		)
 	}
-}
-
-func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any) error {
-	if s.deleteChunksFunc == nil {
-		return nil
-	}
-	ids := make([]string, 0, len(chunks))
-	seen := make(map[string]struct{}, len(chunks))
-	for _, chunk := range chunks {
-		id, _ := chunk["id"].(string)
-		if id == "" {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	started := time.Now()
-	if run := component.ImageUploadRunFromContext(ctx); run != nil && run.Enabled {
-		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
-			return err
-		}
-	}
-	finish := agentruntime.TrackIO(ctx, "Indexer", "Delete partial write", fmt.Sprintf("count=%d", len(ids)))
-	_, err := s.deleteChunksFunc(
-		cleanupCtx,
-		map[string]any{"id": ids, "kb_id": s.taskCtx.Doc.KbID},
-		s.indexWriter.baseName,
-		s.taskCtx.Doc.KbID,
-	)
-	finish()
-	message := fmt.Sprintf("Delete partial write | count=%d elapsed=%s", len(ids), time.Since(started).Round(time.Millisecond))
-	if err != nil {
-		message += " error=" + kccommon.CompactError(err)
-	}
-	agentruntime.ReportIOProgress(ctx, "Indexer", message)
-	if err != nil {
-		return err
-	}
-	// The rows are gone, so the chunk history has to say so. The batches before
-	// the failing one already recorded their parse baseline (recordParseBaseline
-	// runs per batch), and a baseline left "open" makes a content restore bring
-	// those rows back into a document whose parse never completed. Tombstones are
-	// what a re-parse records for the chunks it dropped, and a later successful
-	// parse revives them (AppendParseBaseline writes one past a tombstone).
-	//
-	// The tombstones carry the number the run already reserved for its baselines:
-	// a run that fails must not take a version of its own, and the removal does
-	// not need one — AppendTombstones writes one past the latest row of each
-	// chunk, so the chunk history already orders the removal after the baseline
-	// it cancels, and carving out a fresh dataset number only pushes the
-	// dataset's counter past a version nothing describes.
-	//
-	// A run that failed before its first batch had nothing to anchor and reserved
-	// no number: there is no baseline to cancel, so nothing is written.
-	if s.deps != nil && s.deps.DB != nil {
-		if datasetVersion := s.historyAnchor.Version(); datasetVersion > 0 {
-			// A fresh budget: the delete above may have spent most of cleanupCtx, and
-			// a cancelled write would leave exactly the stale baseline this is meant
-			// to clear.
-			historyCtx, historyCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer historyCancel()
-			// No actor: the chunks are cancelled by a failed index write, not by a
-			// user's removal.
-			if err := chunkversion.AppendTombstones(
-				historyCtx, s.deps.DB, s.taskCtx.Doc.KbID, s.taskCtx.Doc.ID, datasetVersion, ids, ""); err != nil {
-				common.Warn("Ingestion: failed to record the chunks a failed index write cancelled",
-					zap.String("dataset_id", s.taskCtx.Doc.KbID),
-					zap.String("document_id", s.taskCtx.Doc.ID),
-					zap.Int64("dataset_version", datasetVersion),
-					zap.Error(err))
-			}
-		}
-	}
-	return nil
 }
 
 // terminalDuration measures the run from the document's process_begin_at —
