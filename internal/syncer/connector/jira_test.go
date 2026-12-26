@@ -646,6 +646,8 @@ func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
 		{"nested blocks", `{"type":"doc","version":1,"content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Heading"}]},{"type":"bulletList","content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"first "},{"type":"text","text":"item"}]}]},{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"second item"}]}]}]}]}`, "Heading\nfirst item\nsecond item"},
 		{"unsupported inline atom", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"before"},{"type":"mention","attrs":{"id":"example-id","text":"@Example"}},{"type":"text","text":"after"}]}]}`, "before after"},
 		{"task items", `{"type":"doc","version":1,"content":[{"type":"taskList","attrs":{"localId":"list"},"content":[{"type":"taskItem","attrs":{"localId":"one","state":"TODO"},"content":[{"type":"text","text":"first "},{"type":"text","text":"task"}]},{"type":"taskItem","attrs":{"localId":"two","state":"DONE"},"content":[{"type":"text","text":"second task"}]}]}]}`, "first task\nsecond task"},
+		{"trailing hard break", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"last line"},{"type":"hardBreak"}]}]}`, "last line"},
+		{"mention only", `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"mention","attrs":{"id":"example-id","text":"@Example"}}]}]}`, ""},
 		{"plain string", `"unchanged body"`, "unchanged body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -683,7 +685,14 @@ func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
 				t.Fatalf("documents=%d", len(batch.Documents))
 			}
 			doc := batch.Documents[0]
-			if !strings.Contains(string(doc.Blob), "## Description\n"+tc.want+"\n\n## Comments") || !strings.Contains(string(doc.Blob), "):\n"+tc.want+"\n") {
+			if got := jiraBodyText(body); got != tc.want {
+				t.Errorf("jiraBodyText = %q, want %q", got, tc.want)
+			}
+			if tc.want == "" {
+				if !strings.Contains(string(doc.Blob), "## Description\nNo description provided.\n") || strings.Contains(string(doc.Blob), "## Comments") {
+					t.Fatalf("expected a fallback description and no empty comment, got %q", doc.Blob)
+				}
+			} else if !strings.Contains(string(doc.Blob), "## Description\n"+tc.want+"\n\n## Comments") || !strings.Contains(string(doc.Blob), "):\n"+tc.want+"\n") {
 				t.Fatalf("body=%q, expected contiguous text %q", doc.Blob, tc.want)
 			}
 			if doc.SizeBytes != int64(len(doc.Blob)) || doc.SourceID != server.URL+"/browse/RAG-7" {
