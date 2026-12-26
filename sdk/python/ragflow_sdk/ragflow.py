@@ -241,6 +241,8 @@ class RAGFlow:
         keyword: bool = False,
         cross_languages: list[str] | None = None,
         metadata_condition: dict | None = None,
+        *,
+        rerank_candidates_count: int | None = None,
     ):
         if document_ids is None:
             document_ids = []
@@ -258,7 +260,8 @@ class RAGFlow:
             "cross_languages": cross_languages,
             "metadata_condition": metadata_condition,
         }
-        # Send a POST request to the backend service (using requests library as an example, actual implementation may vary)
+        if rerank_candidates_count is not None:
+            data_json["rerank_candidates_count"] = rerank_candidates_count
         res = self.post("/retrieval", json=data_json)
         res = res.json()
         if res.get("code") == 0:

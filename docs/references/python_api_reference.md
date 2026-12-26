@@ -1090,7 +1090,9 @@ RAGFlow.retrieve(
   rerank_id: str | None = None,
   keyword: bool = False,
   cross_languages: list[str] | None = None,
-  metadata_condition: dict | None = None)
+  metadata_condition: dict | None = None,
+  *,
+  rerank_candidates_count: int | None = None)
 ```
 
 Retrieves chunks from specified datasets.
@@ -1147,6 +1149,12 @@ The languages that should be translated into, in order to achieve keywords retri
 ##### metadata_condition: `dict`
 
 filter condition for `meta_fields`.
+
+##### rerank_candidates_count: `int`
+
+The number of candidates to rank before pagination, from `1` to `1024`. Pass this parameter by keyword. By default, the SDK omits it and the server uses `64`. `top_k` controls vector retrieval separately.
+
+Keep the same candidate count across pages. For example, with `page_size=30`, set `rerank_candidates_count=120` from the first request to allow four full pages if enough chunks match. When you specify a rerank model with `rerank_id`, the server supports only `page=1`.
 
 #### Returns
 
