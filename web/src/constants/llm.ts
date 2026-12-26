@@ -60,6 +60,7 @@ export enum LLMFactory {
   FishAudio = 'Fish Audio',
   TencentCloud = 'Tencent Cloud',
   Anthropic = 'Anthropic',
+  DropRouter = 'DropRouter',
   VoyageAI = 'Voyage AI',
   GoogleCloud = 'Google Cloud',
   HuggingFace = 'HuggingFace',
@@ -193,6 +194,7 @@ export const IconMap = {
   [LLMFactory.FishAudio]: 'fish-audio',
   [LLMFactory.TencentCloud]: 'tencent-cloud',
   [LLMFactory.Anthropic]: 'anthropic',
+  [LLMFactory.DropRouter]: 'droprouter',
   [LLMFactory.VoyageAI]: 'voyage',
   [LLMFactory.GoogleCloud]: 'google-cloud',
   [LLMFactory.HuggingFace]: 'huggingface',
@@ -362,6 +364,7 @@ export const APIMapUrl = {
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',
+  [LLMFactory.DropRouter]: 'https://droprouter.com/#api-keys',
   [LLMFactory.Gemini]: 'https://aistudio.google.com/app/apikey',
   [LLMFactory.DeepSeek]: 'https://platform.deepseek.com/api_keys',
   [LLMFactory.Moonshot]: 'https://platform.moonshot.cn/console/api-keys',
