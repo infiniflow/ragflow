@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,37 +37,63 @@ import (
 )
 
 type webdavTestFile struct {
-	content  string
-	size     int64
-	hasSize  bool
-	modified string
-	isDir    bool
+	content     string
+	size        int64
+	hasSize     bool
+	modified    string
+	isDir       bool
+	headerDelay time.Duration
+	bodyDelay   time.Duration
+	// getRecorded receives one value after the handler records a GET for this
+	// file, so a test whose client times out before the headers arrive can wait
+	// for the request to be observed instead of racing the handler goroutine.
+	getRecorded chan<- struct{}
+}
+
+// webdavTestLog records requests made by the fixture handler. A test may read
+// it while a handler goroutine is still running (for example after a
+// client-side header timeout), so every access goes through the mutex.
+type webdavTestLog struct {
+	mu    sync.Mutex
+	items []string
+}
+
+func (l *webdavTestLog) add(value string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.items = append(l.items, value)
+}
+
+func (l *webdavTestLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.items...)
 }
 
 // newWebDAVTestServer serves a small static WebDAV tree.
-func newWebDAVTestServer(t *testing.T, files map[string]webdavTestFile) (*httptest.Server, *[]string, *[]string) {
+func newWebDAVTestServer(t *testing.T, files map[string]webdavTestFile) (*httptest.Server, *webdavTestLog, *webdavTestLog) {
 	t.Helper()
 	return newWebDAVTestServerAtMount(t, "", files)
 }
 
 // newWebDAVMountedTestServer serves a small static WebDAV tree under a non-root endpoint path.
-func newWebDAVMountedTestServer(t *testing.T, mountPath string, files map[string]webdavTestFile) (*httptest.Server, *[]string, *[]string) {
+func newWebDAVMountedTestServer(t *testing.T, mountPath string, files map[string]webdavTestFile) (*httptest.Server, *webdavTestLog, *webdavTestLog) {
 	t.Helper()
 	return newWebDAVTestServerAtMount(t, mountPath, files)
 }
 
-func newWebDAVTestServerAtMount(t *testing.T, mountPath string, files map[string]webdavTestFile) (*httptest.Server, *[]string, *[]string) {
+func newWebDAVTestServerAtMount(t *testing.T, mountPath string, files map[string]webdavTestFile) (*httptest.Server, *webdavTestLog, *webdavTestLog) {
 	t.Helper()
 	withConnectorLoopbackTestHook(t)
-	var authHeaders []string
-	var getRequests []string
+	var authHeaders webdavTestLog
+	var getRequests webdavTestLog
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		username, password, ok := r.BasicAuth()
 		if !ok || username != "user" || password != "pass" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		authHeaders = append(authHeaders, r.Header.Get("Authorization"))
+		authHeaders.add(r.Header.Get("Authorization"))
 		if mountPath != "" && !strings.HasPrefix(r.URL.Path, mountPath) {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -105,7 +132,23 @@ func newWebDAVTestServerAtMount(t *testing.T, mountPath string, files map[string
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			getRequests = append(getRequests, r.URL.Path)
+			getRequests.add(r.URL.Path)
+			if entry.getRecorded != nil {
+				select {
+				case entry.getRecorded <- struct{}{}:
+				default:
+				}
+			}
+			if entry.headerDelay > 0 {
+				time.Sleep(entry.headerDelay)
+			}
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			if entry.bodyDelay > 0 {
+				time.Sleep(entry.bodyDelay)
+			}
 			_, _ = io.WriteString(w, entry.content)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -155,6 +198,201 @@ func webDAVTestTree() map[string]webdavTestFile {
 		"/docs/":            {isDir: true},
 		"/docs/alpha.txt":   {content: "hello alpha docs", size: 15, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
 		"/docs/gamma.pdf":   {content: "hello gamma", size: 11, hasSize: true, modified: "Tue, 06 Jan 2026 00:00:00 GMT"},
+	}
+}
+
+func withWebDAVBodyIdleTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	original := webdavBodyIdleTimeout
+	webdavBodyIdleTimeout = timeout
+	t.Cleanup(func() { webdavBodyIdleTimeout = original })
+}
+
+func TestWebDAVDownloadCutsOffAStalledBody(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	withWebDAVBodyIdleTimeout(t, 100*time.Millisecond)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		time.Sleep(400 * time.Millisecond)
+		_, _ = io.WriteString(w, "late")
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	if _, err := client.download(context.Background(), server.URL+"/file", 1024); err == nil {
+		t.Fatal("download succeeded despite a body that stopped arriving past the idle timeout")
+	}
+}
+
+func TestWebDAVDownloadKeepsAProgressingBodyAlive(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	withWebDAVBodyIdleTimeout(t, 300*time.Millisecond)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 5; i++ {
+			_, _ = io.WriteString(w, "ab")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	blob, err := client.download(context.Background(), server.URL+"/file", 1024)
+	if err != nil {
+		t.Fatalf("download failed on a progressing body: %v", err)
+	}
+	if string(blob) != "ababababab" {
+		t.Fatalf("blob = %q, want %q", string(blob), "ababababab")
+	}
+}
+
+func withWebDAVDownloadBudget(t *testing.T, floor time.Duration, minRate int64) {
+	t.Helper()
+	originalFloor, originalRate := webdavDownloadFloorTimeout, webdavDownloadMinRate
+	webdavDownloadFloorTimeout, webdavDownloadMinRate = floor, minRate
+	t.Cleanup(func() {
+		webdavDownloadFloorTimeout, webdavDownloadMinRate = originalFloor, originalRate
+	})
+}
+
+func TestWebDAVDownloadCutsOffAProgressingBodyPastItsTotalBudget(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	// A tiny body at 1 MiB/s adds about a millisecond to the 80ms floor, so
+	// the trickle below stays well under the idle timeout but outlasts the
+	// total budget.
+	withWebDAVDownloadBudget(t, 80*time.Millisecond, 1<<20)
+	withWebDAVBodyIdleTimeout(t, time.Second)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 60; i++ {
+			_, _ = io.WriteString(w, "ab")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	if _, err := client.download(context.Background(), server.URL+"/file", 1024); err == nil {
+		t.Fatal("download succeeded despite a progressing body that outlasted its total budget")
+	}
+}
+
+func TestWebDAVDownloadBudgetScalesWithAllowedSize(t *testing.T) {
+	if got := webdavDownloadBudget(defaultWebDAVSizeThreshold); got < 5*time.Minute {
+		t.Fatalf("default budget = %s, want at least 5m so a slow allowed file can finish", got)
+	}
+	if small, large := webdavDownloadBudget(defaultWebDAVSizeThreshold), webdavDownloadBudget(2*defaultWebDAVSizeThreshold); large <= small {
+		t.Fatalf("budget did not grow with the allowed size: %s vs %s", small, large)
+	}
+	if got := webdavDownloadBudget(math.MaxInt64); got != webdavMaxDownloadBudget {
+		t.Fatalf("unbounded limit budget = %s, want the %s cap", got, webdavMaxDownloadBudget)
+	}
+}
+
+func TestWebDAVDownloadReadsWhenTheLimitIsMaxInt64(t *testing.T) {
+	withConnectorLoopbackTestHook(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "payload")
+	}))
+	defer server.Close()
+	client := &webdavClient{baseURL: server.URL, httpClient: &http.Client{}}
+
+	blob, err := client.download(context.Background(), server.URL+"/file", math.MaxInt64)
+	if err != nil {
+		t.Fatalf("download failed with an unbounded limit: %v", err)
+	}
+	if string(blob) != "payload" {
+		t.Fatalf("blob = %q, want %q", string(blob), "payload")
+	}
+}
+
+func withWebDAVDownloadHeaderTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	original := webdavDownloadHeaderTimeout
+	webdavDownloadHeaderTimeout = timeout
+	t.Cleanup(func() { webdavDownloadHeaderTimeout = original })
+}
+
+func TestWebDAVConnectorOpenSyncWaitsForSlowDownloadBody(t *testing.T) {
+	withWebDAVDownloadHeaderTimeout(t, 100*time.Millisecond)
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "1024")
+	server, _, _ := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":               {isDir: true},
+		"/notes/":         {isDir: true},
+		"/notes/slow.txt": {content: "slow body", size: 9, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT", bodyDelay: 300 * time.Millisecond},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("batch len = %d, want 1", len(batch.Documents))
+	}
+	blob, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if err != nil {
+		t.Fatalf("Fetch failed on a body that arrives after the header budget: %v", err)
+	}
+	if string(blob) != "slow body" {
+		t.Fatalf("blob = %q, want %q", string(blob), "slow body")
+	}
+}
+
+func TestWebDAVConnectorOpenSyncBoundsDownloadHeaderWait(t *testing.T) {
+	withWebDAVDownloadHeaderTimeout(t, 100*time.Millisecond)
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "1024")
+	getRecorded := make(chan struct{}, 1)
+	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":                {isDir: true},
+		"/notes/":          {isDir: true},
+		"/notes/stuck.txt": {content: "stuck", size: 5, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT", headerDelay: 300 * time.Millisecond, getRecorded: getRecorded},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("batch len = %d, want 1", len(batch.Documents))
+	}
+	if _, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef); err == nil {
+		t.Fatal("Fetch succeeded despite response headers arriving past the header budget")
+	}
+	select {
+	case <-getRecorded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download request never reached the server")
+	}
+	if got := getRequests.snapshot(); len(got) != 1 {
+		t.Fatalf("download requests = %d, want 1", len(got))
 	}
 }
 
@@ -410,8 +648,8 @@ func TestWebDAVConnectorOpenSyncFull(t *testing.T) {
 	}
 
 	expectedAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))
-	if len(*authHeaders) == 0 || (*authHeaders)[0] != expectedAuth {
-		t.Fatalf("auth headers = %v, want %s", *authHeaders, expectedAuth)
+	if got := authHeaders.snapshot(); len(got) == 0 || got[0] != expectedAuth {
+		t.Fatalf("auth headers = %v, want %s", got, expectedAuth)
 	}
 }
 
@@ -587,8 +825,8 @@ func TestWebDAVConnectorOpenSyncFingerprintsWithoutDownloading(t *testing.T) {
 	if len(first) != 2 || first["band.txt"] == "" || first["stable.txt"] == "" {
 		t.Fatalf("fingerprints = %v, want band.txt and stable.txt", first)
 	}
-	if len(*getRequests) != 0 {
-		t.Fatalf("download requests = %v, want none", *getRequests)
+	if got := getRequests.snapshot(); len(got) != 0 {
+		t.Fatalf("download requests = %v, want none", got)
 	}
 	second := collect()
 	for name, fingerprint := range first {
@@ -640,20 +878,21 @@ func TestWebDAVConnectorMountedUnderNonRootPath(t *testing.T) {
 	if !foundMountedSourceID {
 		t.Fatalf("missing mounted source id %q in %+v", mountedSourceID, batch.Documents)
 	}
-	if len(*getRequests) != 0 {
-		t.Fatalf("download requests during OpenSync = %v, want none", *getRequests)
+	if got := getRequests.snapshot(); len(got) != 0 {
+		t.Fatalf("download requests during OpenSync = %v, want none", got)
 	}
 	for _, doc := range batch.Documents {
 		if _, err := session.(Fetcher).Fetch(context.Background(), *doc.FetchRef); err != nil {
 			t.Fatalf("fetch %s failed: %v", doc.SourceID, err)
 		}
 	}
-	if len(*getRequests) != 4 {
-		t.Fatalf("download requests = %d, want 4: %v", len(*getRequests), *getRequests)
-	}
-	for _, requestPath := range *getRequests {
-		if !strings.HasPrefix(requestPath, "/webdav/") {
-			t.Fatalf("download request escaped mount path: %q", requestPath)
+	if got := getRequests.snapshot(); len(got) != 4 {
+		t.Fatalf("download requests = %d, want 4: %v", len(got), got)
+	} else {
+		for _, requestPath := range got {
+			if !strings.HasPrefix(requestPath, "/webdav/") {
+				t.Fatalf("download request escaped mount path: %q", requestPath)
+			}
 		}
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
@@ -717,13 +956,12 @@ func TestWebDAVConnectorOpenSyncIncludesSizedFileWithoutLastModified(t *testing.
 	}
 }
 
-// TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap verifies a size
-// threshold above the hard download cap cannot list a file this connector can
-// never deliver, while the same file stays in the prune retain set. Otherwise
-// every poll transfers the cap plus one byte before rejecting the body, and the
-// rejection pins the watermark; and pruning deletes a document whose source is
-// still listed.
-func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
+// TestWebDAVConnectorOpenSyncDownloadsAboveTheListResponseCap verifies a size
+// threshold above the PROPFIND response bound still lists and fetches a file in
+// between: the listing bound must follow the configured threshold, not the
+// multistatus read cap, or the download bound would never see such a file. The
+// same file stays in the prune retain set.
+func TestWebDAVConnectorOpenSyncDownloadsAboveTheListResponseCap(t *testing.T) {
 	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", fmt.Sprintf("%d", maxWebDAVResponseSize+1))
 	content := strings.Repeat("x", maxWebDAVResponseSize+1)
 	server, _, getRequests := newWebDAVTestServer(t, map[string]webdavTestFile{
@@ -732,11 +970,8 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 		"/notes/large.txt": {content: content, size: int64(len(content)), hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
 	})
 	connector := webDAVTestConnector(t, server.URL, false, 10)
-	if connector.syncSizeLimit != maxWebDAVResponseSize {
-		t.Fatalf("sync size limit = %d, want %d", connector.syncSizeLimit, maxWebDAVResponseSize)
-	}
 	if connector.sizeThreshold != maxWebDAVResponseSize+1 {
-		t.Fatalf("prune threshold = %d, want the configured %d", connector.sizeThreshold, maxWebDAVResponseSize+1)
+		t.Fatalf("threshold = %d, want the configured %d", connector.sizeThreshold, maxWebDAVResponseSize+1)
 	}
 
 	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
@@ -744,11 +979,22 @@ func TestWebDAVConnectorOpenSyncDropsFilesAboveTheDownloadCap(t *testing.T) {
 		t.Fatalf("OpenSync failed: %v", err)
 	}
 	defer session.Close()
-	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
-		t.Fatalf("NextBatch = %v, want io.EOF (the oversized file must not be listed)", err)
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(*getRequests) != 0 {
-		t.Fatalf("download requests = %d, want 0", len(*getRequests))
+	if len(batch.Documents) != 1 {
+		t.Fatalf("batch len = %d, want 1: %+v", len(batch.Documents), batch.Documents)
+	}
+	blob, err := session.(Fetcher).Fetch(context.Background(), *batch.Documents[0].FetchRef)
+	if err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	if len(blob) != len(content) {
+		t.Fatalf("fetched %d bytes, want %d", len(blob), len(content))
+	}
+	if got := getRequests.snapshot(); len(got) != 1 {
+		t.Fatalf("download requests = %d, want 1", len(got))
 	}
 
 	pruneSession, err := connector.OpenPrune(t.Context(), PruneRequest{})
@@ -799,8 +1045,8 @@ func TestWebDAVConnectorFetchReportsAnOversizedBodyAsIneligible(t *testing.T) {
 	if !strings.Contains(err.Error(), "exceeds maximum size") {
 		t.Fatalf("fetch error dropped the size cause: %v", err)
 	}
-	if len(*getRequests) != 1 {
-		t.Fatalf("download requests = %d, want 1", len(*getRequests))
+	if got := getRequests.snapshot(); len(got) != 1 {
+		t.Fatalf("download requests = %d, want 1", len(got))
 	}
 }
 
@@ -913,18 +1159,59 @@ func TestWebDAVConnectorOpenPrune(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NextBatch failed: %v", err)
 	}
-	if len(batch.Documents) != 4 {
-		t.Fatalf("prune batch len = %d, want 4: %+v", len(batch.Documents), batch.Documents)
+	// The retain set answers whether the source still exists, so the oversized
+	// huge.txt and the sizeless nosize.txt stay in it even though sync skips
+	// them under this threshold; only files of unaccepted types are left out.
+	if len(batch.Documents) != 6 {
+		t.Fatalf("prune batch len = %d, want 6: %+v", len(batch.Documents), batch.Documents)
 	}
 	if batch.Documents[0].SourceID != "webdav:"+server.URL+":"+server.URL+"/docs/alpha.txt" ||
-		batch.Documents[3].SourceID != "webdav:"+server.URL+":"+server.URL+"/notes/beta.md" {
+		batch.Documents[3].SourceID != "webdav:"+server.URL+":"+server.URL+"/notes/beta.md" ||
+		batch.Documents[5].SourceID != "webdav:"+server.URL+":"+server.URL+"/notes/nosize.txt" {
 		t.Fatalf("unexpected prune ids: %+v", batch.Documents)
 	}
-	if len(*getRequests) != 0 {
-		t.Fatalf("prune must not download files, got GETs: %v", *getRequests)
+	if got := getRequests.snapshot(); len(got) != 0 {
+		t.Fatalf("prune must not download files, got GETs: %v", got)
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("prune EOF = %v", err)
+	}
+}
+
+// TestWebDAVConnectorOpenPruneRetainsAFileAboveTheDownloadThreshold verifies
+// prune reports a source file even when the current threshold excludes it from
+// sync: a document imported under a higher threshold must not be deleted by
+// DeleteStale after the threshold is lowered while its source is still there.
+func TestWebDAVConnectorOpenPruneRetainsAFileAboveTheDownloadThreshold(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "10")
+	server, _, _ := newWebDAVTestServer(t, map[string]webdavTestFile{
+		"/":                {isDir: true},
+		"/notes/":          {isDir: true},
+		"/notes/large.txt": {content: "0123456789abcdefghij", size: 20, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"},
+	})
+	connector := webDAVTestConnector(t, server.URL, false, 10)
+	want := connector.sourceID(server.URL + "/notes/large.txt")
+
+	syncSession, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer syncSession.Close()
+	if _, err := syncSession.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("OpenSync listed a file above the threshold: %v", err)
+	}
+
+	pruneSession, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatalf("OpenPrune failed: %v", err)
+	}
+	defer pruneSession.Close()
+	pruneBatch, err := pruneSession.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("OpenPrune NextBatch failed: %v", err)
+	}
+	if len(pruneBatch.Documents) != 1 || pruneBatch.Documents[0].SourceID != want {
+		t.Fatalf("prune documents = %+v, want [%s]", pruneBatch.Documents, want)
 	}
 }
 
