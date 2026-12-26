@@ -63,6 +63,11 @@ func ResolveRows(td *entity.TableData, mode RowMode) [][]string {
 	active := map[int]*activeSpan{}
 
 	for r, row := range td.Grid {
+		if mode == RowsQA {
+			for len(row) > 0 && row[len(row)-1].Padding {
+				row = row[:len(row)-1]
+			}
+		}
 		cells := make([]string, len(row))
 		colspanText := ""
 		colspanLeft := 0

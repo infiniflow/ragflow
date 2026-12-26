@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -72,21 +73,29 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
 	text := string(decoded)
+	format := "csv"
+	if strings.EqualFold(filepath.Ext(filename), ".tsv") {
+		format = "tsv"
+	}
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
 				"name":     filename,
 				"size":     len(data),
 				"encoding": encName,
-				"format":   "csv",
+				"format":   format,
 				"sheets":   1,
 			},
 		}
 	}
 
-	records, err := newCSVReader(text, detectCSVDelimiter(text)).ReadAll()
+	delimiter := '\t'
+	if format == "csv" {
+		delimiter = detectCSVDelimiter(text)
+	}
+	records, err := newCSVReader(text, delimiter).ReadAll()
 	if err != nil {
-		return ParseResult{Err: fmt.Errorf("csv parse: %w", err)}
+		return ParseResult{Err: fmt.Errorf("%s parse: %w", format, err)}
 	}
 
 	// Clean illegal control characters from all cells.
@@ -104,7 +113,7 @@ func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data [
 			"name":     filename,
 			"size":     len(data),
 			"encoding": encName,
-			"format":   "csv",
+			"format":   format,
 			"sheets":   1,
 		},
 		JSON: MapsToItems(items),
