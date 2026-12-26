@@ -1741,6 +1741,87 @@ func TestBuildLLMModelConfigCarriesMaxOutput(t *testing.T) {
 	}
 }
 
+func TestFormatPromptKeepsRetrievedTextLiteral(t *testing.T) {
+	s := &ChatPipelineService{}
+	const content = "保留 `{knowledge}` 占位符。Use `{date}` for the date and `{quote}` for citations."
+	const template = "Answer from the dataset on {date}.\n{knowledge}"
+	const date = "2026-12-10"
+	for _, field := range []string{"content_with_weight", "content"} {
+		t.Run(field, func(t *testing.T) {
+			chunks := map[string]interface{}{"chunks": []map[string]interface{}{
+				{field: content, "docnm_kwd": "Chat configuration.md"},
+			}}
+			blocks := s.kbPrompt(chunks, 2048)
+			if len(blocks) != 1 {
+				t.Fatalf("kbPrompt returned %d blocks, want 1", len(blocks))
+			}
+			knowledge := "\n------\n" + blocks[0]
+			got := s.formatPrompt(template, map[string]interface{}{"knowledge": knowledge, "date": date})
+			want := "Answer from the dataset on " + date + ".\n" + knowledge
+			if got != want {
+				t.Errorf("system prompt = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestFormatPromptSubstitutesTemplateFields(t *testing.T) {
+	s := &ChatPipelineService{}
+	for _, tc := range []struct {
+		name     string
+		template string
+		values   map[string]interface{}
+		want     string
+	}{
+		{"normal passage", "Use {knowledge}. Cite: {quote}. Again: {knowledge}. Limit: {limit}. Code: {code}.", map[string]interface{}{
+			"knowledge": "设备保修两年", "quote": false, "limit": float64(0), "code": "001",
+		}, "Use 设备保修两年. Cite: false. Again: 设备保修两年. Limit: 0. Code: 001."},
+		{"absent values", "{knowledge}|{quote}|{other}", nil, " | |{other}"},
+		{"explicit empty and null", "{knowledge}|{quote}", map[string]interface{}{
+			"knowledge": "", "quote": nil,
+		}, "|<nil>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.formatPrompt(tc.template, tc.values); got != tc.want {
+				t.Errorf("system prompt = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+type promptTestStringer func() string
+
+func (f promptTestStringer) String() string { return f() }
+
+func TestFormatPromptOnlyReadsValuesUsedByTemplate(t *testing.T) {
+	s := &ChatPipelineService{}
+	values := map[string]interface{}{
+		"examples": "Use {date} in the example.",
+		"date": promptTestStringer(func() string {
+			t.Error("date referenced only by an inserted value was formatted")
+			return "2026-12-10"
+		}),
+	}
+	if got := s.formatPrompt("{examples}", values); got != "Use {date} in the example." {
+		t.Errorf("system prompt = %q", got)
+	}
+}
+
+func TestKnowledgeTokenBudgetCountsLiteralPromptParameter(t *testing.T) {
+	s := &ChatPipelineService{}
+	const (
+		window   = 2048
+		reserve  = 128
+		template = "{example}\n{knowledge}"
+		example  = "Retain the {knowledge} placeholder."
+	)
+	want := window - reserve - graph.NumTokensFromString(example+"\n ")
+	got := s.knowledgeTokenBudget(window, template, map[string]interface{}{"example": example}, false, reserve)
+	if got != want {
+		t.Errorf("knowledge budget = %d, want %d", got, want)
+	}
+}
+
 func TestKnowledgeTokenBudgetSubtractsTemplateCitationAndReserve(t *testing.T) {
 	s := NewChatPipelineService()
 	template := "You are a helpful assistant. Answer from the knowledge base.\n{knowledge}"
