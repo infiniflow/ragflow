@@ -38,7 +38,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"ragflow/internal/common"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -229,6 +231,9 @@ func buildSubWorkflow(
 						return nil, fmt.Errorf("agent: loop %q init: variable %q ref %q: %w", loopID, k, ref, err)
 					}
 					v = resolved
+				} else if spec.InputMode == "constant" {
+					// Decoded per run so that runs never share a list or map.
+					v = decodeConstantCollection(v, spec.Type)
 				}
 				state.SetVar(loopID, k, v)
 			}
@@ -413,6 +418,7 @@ const loopInitKey = "__loop_init__"
 type initVarSpec struct {
 	Value     any
 	InputMode string
+	Type      string
 }
 
 // resolveInitialVariables applies input_mode dispatch to a list of
@@ -446,7 +452,8 @@ func resolveInitialVariables(params map[string]any) (map[string]initVarSpec, err
 		if err != nil {
 			return nil, fmt.Errorf("loop_variable[%d] %q: %w", i, name, err)
 		}
-		out[name] = initVarSpec{Value: v, InputMode: inputMode}
+		typeName, _ := typ.(string)
+		out[name] = initVarSpec{Value: v, InputMode: inputMode, Type: typeName}
 	}
 	return out, nil
 }
@@ -517,6 +524,55 @@ func zeroValueForType(typ any) any {
 		return []any{}
 	}
 	return ""
+}
+
+// decodeFormJSON decodes the JSON text the Loop form saves for lists, maps and
+// their comparison values. Anything else is returned unchanged.
+func decodeFormJSON(value any) any {
+	text, ok := value.(string)
+	if !ok {
+		return value
+	}
+	var decoded any
+	if err := runtime.UnmarshalCheckpointJSON([]byte(text), &decoded); err != nil {
+		return value
+	}
+	return decoded
+}
+
+// decodeConstantCollection turns a constant array or object loop variable into
+// the list or map its declared type names.
+func decodeConstantCollection(value any, typ string) any {
+	switch decoded := decodeFormJSON(value).(type) {
+	case []any:
+		if strings.HasPrefix(typ, "array") {
+			return decoded
+		}
+	case map[string]any:
+		if strings.HasPrefix(typ, "object") {
+			return decoded
+		}
+	}
+	return value
+}
+
+// decodeListOperand converts the text the Loop form saves as the comparison
+// value of a list into the type of what it is compared with.
+func decodeListOperand(list []any, op string, value any) any {
+	switch op {
+	case "is", "is not":
+		return decodeConstantCollection(value, "array")
+	case "contains", "not contains":
+		// The text itself can be an element: "3" in ["3", "x"].
+		if text, ok := value.(string); ok && slices.Contains(list, any(text)) {
+			return value
+		}
+		decoded := decodeFormJSON(value)
+		if _, isText := decoded.(string); !isText {
+			return decoded
+		}
+	}
+	return value
 }
 
 // translateLoopCondition converts the DSL's loop_termination_condition
@@ -634,6 +690,9 @@ func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionS
 	got, err := state.GetVar(ref)
 	if err != nil {
 		return false, fmt.Errorf("loop %q: condition lhs ref %q: %w", loopID, ref, err)
+	}
+	if list, ok := got.([]any); ok && spec.InputMode == "constant" {
+		rhs = decodeListOperand(list, spec.Operator, rhs)
 	}
 	return evaluateCondition(got, spec.Operator, rhs)
 }
@@ -800,7 +859,14 @@ func loopElementEqual(a, b any) bool {
 		ar, br := runtime.ExactNumberRatio(a), runtime.ExactNumberRatio(b)
 		return ar != nil && br != nil && ar.Cmp(br) == 0
 	}
-	return a == b
+	switch av := a.(type) {
+	case []any:
+		return listEqual(av, b)
+	case map[string]any:
+		bv, ok := b.(map[string]any)
+		return ok && maps.EqualFunc(av, bv, loopElementEqual)
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func isNilOp(op string) bool {
