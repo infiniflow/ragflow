@@ -56,6 +56,25 @@ func TestLoginByEmailInvalidCredentials(t *testing.T) {
 	}
 }
 
+func TestLoginAcceptsWerkzeugPBKDF2Hash(t *testing.T) {
+	db := testutil.SetupTestDB(t, &entity.User{})
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+	// Written by werkzeug: generate_password_hash("correct horse", "pbkdf2:sha256:1000").
+	hash := "pbkdf2:sha256:1000$DEIhQB9zVHUV9QW3$1d310a233d5a002d1c2055dfede00480a1817b058acdfa9b5c41cafc823a282e"
+	registered := &entity.User{ID: "user-id", Email: "registered@example.com", Password: &hash, Status: new("1")}
+	if err := db.Create(registered).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	users := NewUserService()
+	if _, code, err := users.LoginByEmail(t.Context(), &EmailLoginRequest{Email: registered.Email, Password: "correct horse"}); err != nil {
+		t.Errorf("LoginByEmail: code=%v, error=%v", code, err)
+	}
+	if _, code, err := users.Login(t.Context(), &LoginRequest{Username: registered.Email, Password: "correct horse"}); err != nil {
+		t.Errorf("Login: code=%v, error=%v", code, err)
+	}
+}
+
 func TestCompletePasswordLoginRequiresUnchangedPassword(t *testing.T) {
 	db := testutil.SetupTestDB(t, &entity.User{})
 	t.Cleanup(testutil.ReplaceDBForTest(t, db))

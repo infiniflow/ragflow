@@ -395,7 +395,8 @@ func (s *Service) ChangePassword(ctx context.Context, actorID, identifier, newPa
 		return fmt.Errorf("failed to decrypt password: %w", err)
 	}
 
-	if user.Password != nil && common.CheckWerkzeugPassword(decryptedPassword, *user.Password) {
+	// A pbkdf2 hash is replaced even if the password stays the same.
+	if user.Password != nil && strings.HasPrefix(*user.Password, "scrypt:") && common.CheckWerkzeugPassword(decryptedPassword, *user.Password) {
 		return nil
 	}
 
