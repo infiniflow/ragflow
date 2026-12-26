@@ -660,6 +660,10 @@ func (h *DocumentHandler) ListDatasetDirectories(c *gin.Context) {
 func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 
 	datasetID := c.Param("dataset_id")
+	if strings.TrimSpace(datasetID) == "" {
+		common.RespondError(c, common.CodeArgumentError, "dataset_id is required")
+		return
+	}
 	page, pageSize, err := common.ParsePagination(c.Request.URL.Query())
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
