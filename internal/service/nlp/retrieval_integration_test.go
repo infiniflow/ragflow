@@ -48,11 +48,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// Requires ES_HOST (and optional ES_USERNAME/ES_PASSWORD), RAGFLOW_INFINITY_URI,
-// TEI_BASE_URL serving BAAI/bge-small-en-v1.5, and the usual tokenizer resources.
+// The embedding tests use TEI_BASE_URL serving BAAI/bge-small-en-v1.5 and
+// run against each configured backend (ES_HOST or RAGFLOW_INFINITY_URI).
+// The keyword-only image visibility test requires ES_HOST and tokenizer resources.
+// Set ES_USERNAME and ES_PASSWORD if Elasticsearch requires authentication.
 // Missing service configuration skips the affected backend; configured service
 // failures and retrieval assertion failures remain fatal.
-// All three tests cover both backends when their configuration is supplied.
 const retrievalIntegrationQuestion = "rocket propulsion engines exhaust thrust"
 
 type retrievalIntegrationFixture struct {
@@ -171,6 +172,105 @@ func TestRetrievalPaginationAndAggregationsIntegration(t *testing.T) {
 	}
 }
 
+func initRetrievalQueryBuilder(t *testing.T) {
+	t.Helper()
+	common.InitLogger("error", common.FileOutput{}, "")
+	if !tokenizer.IsInitialized() {
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+			t.Fatalf("initialize production tokenizer: %v", err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
+	if err := tokenizer.InitCL100KEncoder(); err != nil {
+		t.Fatal(err)
+	}
+	previousQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	t.Cleanup(func() { globalQueryBuilder = previousQueryBuilder })
+}
+
+type countingImageEngine struct {
+	*elasticsearch.Engine
+	childWalks int
+}
+
+func (e *countingImageEngine) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	if req.Filter["mom_id"] != nil {
+		e.childWalks++
+	}
+	return e.Engine.Walk(ctx, req, visit)
+}
+
+// Exercise the keyword path with real indexed image references and description children.
+func TestRetrievalImageVisibilityIntegration(t *testing.T) {
+	host := os.Getenv("ES_HOST")
+	if host == "" {
+		t.Skip("set ES_HOST to run the Elasticsearch image visibility test")
+	}
+	initRetrievalQueryBuilder(t)
+	newRetrievalTestDB(t, "doc-a", "doc-b")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	de, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		Hosts: host, Username: os.Getenv("ES_USERNAME"), Password: os.Getenv("ES_PASSWORD"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := de.Close(); err != nil {
+			t.Errorf("close Elasticsearch: %v", err)
+		}
+	})
+	eng := &countingImageEngine{Engine: de}
+	f := retrievalIntegrationFixture{
+		service: NewRetrievalService(eng, dao.NewDocumentDAO()),
+		tenant:  fmt.Sprintf("visibility_%d", time.Now().UnixNano()),
+		kb:      "kb-1",
+	}
+	index := f.createChunkStore(t, ctx)
+
+	var rows []map[string]any
+	var want []string
+	for i := range 64 {
+		doc := []string{"doc-a", "doc-b"}[i%2]
+		id := fmt.Sprintf("owner%02d", i)
+		image := f.kb + "-" + id
+		owner := map[string]any{
+			"id": id, "doc_id": doc, "chunk_order_int": common.ParentChunkOrderBase + i,
+			"available_int": 0, "content_with_weight": "source passage",
+		}
+		entity.SetChunkImageRefs(owner, []entity.ChunkImageRef{{ImageID: image}})
+		available := 0
+		if i%4 != 0 {
+			available = 1
+			want = append(want, "chart-"+id)
+		}
+		text := map[string]any{
+			"id": "text-" + id, "doc_id": doc, "mom_id": id, "available_int": available,
+			"content_ltks": "source", "content_with_weight": "source",
+		}
+		description := map[string]any{
+			"id": "chart-" + id, "doc_id": doc, "mom_id": id, "available_int": 1,
+			"content_ltks": "rocket", "content_with_weight": "rocket",
+			"extra": map[string]any{"source_image_id": image},
+		}
+		rows = append(rows, owner, text, description)
+	}
+	if _, err := eng.InsertChunks(ctx, rows, index, f.kb, "English"); err != nil {
+		t.Fatal(err)
+	}
+	result := f.retrieve(t, &RetrievalRequest{
+		Question: "rocket", Language: "English", TenantIDs: []string{f.tenant}, KbIDs: []string{f.kb},
+		PageSize: 64, RerankCandidatesCount: new(64), VectorSimilarityWeight: new(0.0),
+	})
+	mustHaveRetrievalChunks(t, result, want)
+	t.Logf("eligible descriptions=%d, child walks=%d", result.Total, eng.childWalks)
+	if eng.childWalks != 1 {
+		t.Fatalf("got %d child walks, want one", eng.childWalks)
+	}
+}
+
 func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost ...bool) *retrievalIntegrationFixture {
 	t.Helper()
 	if os.Getenv("TEI_BASE_URL") == "" {
@@ -192,19 +292,7 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 	// and pagination fixtures opt out so unrelated content is not boosted by
 	// important_kwd^30/important_tks^20. Existing ES and reranker fixtures retain it.
 	boostLexical := len(lexicalBoost) == 0 || lexicalBoost[0]
-	common.InitLogger("error", common.FileOutput{}, "")
-	if !tokenizer.IsInitialized() {
-		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
-			t.Fatalf("initialize production tokenizer: %v", err)
-		}
-		t.Cleanup(tokenizer.Close)
-	}
-	if err := tokenizer.InitCL100KEncoder(); err != nil {
-		t.Fatal(err)
-	}
-	previousQueryBuilder := globalQueryBuilder
-	globalQueryBuilder = NewQueryBuilder()
-	t.Cleanup(func() { globalQueryBuilder = previousQueryBuilder })
+	initRetrievalQueryBuilder(t)
 
 	baseURL := strings.TrimRight(os.Getenv("TEI_BASE_URL"), "/")
 	if baseURL == "" {
@@ -263,7 +351,6 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 		}
 	})
 	f := &retrievalIntegrationFixture{service: NewRetrievalService(de, dao.NewDocumentDAO()), model: model, tenant: fmt.Sprintf("retrieval_%d", time.Now().UnixNano()), kb: "retrieval", engine: backend}
-	index := "ragflow_" + f.tenant
 	rows := []struct{ id, doc, name, content string }{
 		{"a1", "doc-a", "alpha.txt", retrievalIntegrationQuestion},
 		{"a2", "doc-a", "alpha.txt", retrievalIntegrationQuestion + " vacuum"},
@@ -283,16 +370,7 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 	if len(embeddings) != len(rows) || len(embeddings[0].Embedding) != 384 {
 		t.Fatal("fixture requires all six 384-dimensional bge-small-en-v1.5 embeddings")
 	}
-	if err := de.CreateChunkStore(ctx, index, f.kb, 384, "naive", "English"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cleanupCancel()
-		if err := de.DropChunkStore(cleanupCtx, index, f.kb); err != nil {
-			t.Errorf("drop fixture store: %v", err)
-		}
-	})
+	index := f.createChunkStore(t, ctx)
 	chunks := make([]map[string]interface{}, 0, len(rows))
 	documents := map[string]bool{}
 	for i, row := range rows {
@@ -343,6 +421,23 @@ func newRetrievalIntegrationFixture(t *testing.T, backend string, lexicalBoost .
 		}
 	}
 	return f
+}
+
+func (f *retrievalIntegrationFixture) createChunkStore(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	de := f.service.docEngine
+	index := "ragflow_" + f.tenant
+	if err := de.CreateChunkStore(ctx, index, f.kb, 384, "naive", "English"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		if err := de.DropChunkStore(cleanupCtx, index, f.kb); err != nil {
+			t.Errorf("drop fixture store: %v", err)
+		}
+	})
+	return index
 }
 
 func (f *retrievalIntegrationFixture) request(weight, threshold float64) *RetrievalRequest {

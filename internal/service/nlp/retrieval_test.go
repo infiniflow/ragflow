@@ -2329,6 +2329,48 @@ func TestImageDescriptionPagination(t *testing.T) {
 	}
 }
 
+type pagedImageChildren struct {
+	retrievalCountEngine
+	failAt int
+}
+
+func (e *pagedImageChildren) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	if req.Offset == e.failAt {
+		return nil, errors.New("child page unavailable")
+	}
+	page := *req
+	page.Limit = 1
+	return e.retrievalCountEngine.Search(ctx, &page)
+}
+
+func TestImageDescriptionVisibilityAcrossChildPages(t *testing.T) {
+	eng := &pagedImageChildren{failAt: -1}
+	eng.rows = []map[string]any{
+		{"doc_id": "b", "kb_id": "kb", "mom_id": "q", "extra": map[string]any{"source_image_id": "kb-image"}},
+		{"doc_id": "b", "kb_id": "kb", "mom_id": "q", "available_int": 0},
+		{"doc_id": "a", "kb_id": "kb", "mom_id": "q", "available_int": 1},
+		{"doc_id": "b", "kb_id": "other", "mom_id": "q", "available_int": 1},
+		{"doc_id": "a", "kb_id": "kb", "mom_id": "p", "available_int": 1},
+	}
+	svc := &RetrievalService{docEngine: eng}
+	check := func(want ...int) {
+		t.Helper()
+		hidden := map[imageOwnerKey][]int{{"a", "p"}: {0, 2}, {"b", "q"}: {1}}
+		got := svc.enabledImageDescriptions(t.Context(), []string{"idx"}, "kb", hidden)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("eligible description positions = %v, want %v", got, want)
+		}
+	}
+	check(0, 2)
+	enabledQ := map[string]any{"doc_id": "b", "kb_id": "kb", "mom_id": "q"}
+	eng.failAt = len(eng.rows)
+	eng.rows = append(eng.rows, enabledQ)
+	check() // Discard partial results when a page fails.
+	eng.rows[0] = enabledQ
+	check(0, 1, 2) // Both parents qualify before the failing page.
+}
+
 func TestImageDescriptionVisibleOwner(t *testing.T) {
 	parent := map[string]any{"id": "p", "doc_id": "d", "kb_id": "kb", "content_with_weight": "original", "available_int": 1, "doc_type_kwd": "table", "img_id": "kb-preview"}
 	refs := []entity.ChunkImageRef{{ImageID: "kb-A"}}

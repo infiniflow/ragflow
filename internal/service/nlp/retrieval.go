@@ -1528,6 +1528,8 @@ func (s *RetrievalService) filterImageDescriptionsBeforeScoring(ctx context.Cont
 	return nil
 }
 
+type imageOwnerKey struct{ doc, parent string }
+
 func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *RetrievalSearchResult, ranked []int) ([]int, error) {
 	type match struct{ doc, owner, image string }
 	pending := make(map[string]map[match]int)
@@ -1566,6 +1568,7 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 			for _, id := range ids {
 				ownerIDs[id] = struct{}{}
 			}
+			hidden := make(map[imageOwnerKey][]int)
 			err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 				IndexNames: result.IndexNames, KbIDs: []string{kb}, IncludeUnavailable: true,
 				SelectFields: []string{"id", "doc_id", "kb_id", "extra", "available_int", "chunk_order_int"},
@@ -1575,27 +1578,29 @@ func (s *RetrievalService) filterImageDescriptions(ctx context.Context, result *
 					if _, ok := ownerIDs[common.FirstEngineString(row["id"])]; !ok || common.FirstEngineString(row["kb_id"]) != kb || disabledImageOwner(row) {
 						continue
 					}
-					if isHiddenParent(row) {
-						enabled, childErr := s.hasEnabledTextChild(ctx, result.IndexNames, kb, row)
-						if childErr != nil || !enabled {
-							continue
-						}
-					}
 					key := match{doc: common.FirstEngineString(row["doc_id"]), owner: common.FirstEngineString(row["id"])}
+					isHidden := isHiddenParent(row)
 					for _, ref := range entity.StoredChunkImageRefs(row) {
 						key.image = ref.ImageID
-						if i, ok := candidates[key]; ok {
+						i, ok := candidates[key]
+						if !ok {
+							continue
+						}
+						if isHidden {
+							owner := imageOwnerKey{key.doc, key.owner}
+							hidden[owner] = append(hidden[owner], i)
+						} else {
 							delete(rejected, i)
 						}
 					}
 				}
 				return nil
 			})
-			if err != nil {
-				// Fail closed only for descriptions in this owner batch. Continue
-				// with other KBs so one unavailable index does not hide healthy
-				// description matches from the same request.
+			if err != nil || len(hidden) == 0 {
 				continue
+			}
+			for _, i := range s.enabledImageDescriptions(ctx, result.IndexNames, kb, hidden) {
+				delete(rejected, i)
 			}
 		}
 	}
@@ -1610,34 +1615,45 @@ func isHiddenParent(row map[string]any) bool {
 	return order >= common.ParentChunkOrderBase
 }
 
-func (s *RetrievalService) hasEnabledTextChild(ctx context.Context, indexes []string, kb string, parent map[string]any) (bool, error) {
-	parentID := common.FirstEngineString(parent["id"])
-	docID := common.FirstEngineString(parent["doc_id"])
-	if parentID == "" || docID == "" {
-		return false, nil
+// A hidden parent needs an enabled text child. Read the whole owner batch
+// together and only release its matches once the child walk succeeds.
+func (s *RetrievalService) enabledImageDescriptions(ctx context.Context, indexes []string, kb string, hidden map[imageOwnerKey][]int) []int {
+	docs := make(map[string]bool)
+	parents := make([]string, 0, len(hidden))
+	for key := range hidden {
+		docs[key.doc] = true
+		parents = append(parents, key.parent)
 	}
-	enabled := false
+	var enabled []int
 	err := engine.WalkRows(ctx, s.docEngine, &types.SearchRequest{
 		IndexNames: indexes, KbIDs: []string{kb}, IncludeUnavailable: true,
-		SelectFields: []string{"id", "extra", "available_int"},
-		Filter:       map[string]any{"doc_id": docID, "mom_id": parentID}, Limit: 256,
+		SelectFields: []string{"id", "kb_id", "doc_id", "mom_id", "extra", "available_int"},
+		Filter:       map[string]any{"doc_id": slices.Collect(maps.Keys(docs)), "mom_id": parents},
+		// Engines that page by offset need a stable order across sibling groups.
+		OrderBy: (&types.OrderByExpr{}).Asc("id"),
 	}, func(children []map[string]any) error {
 		for _, child := range children {
-			if entity.SourceImageID(child) != "" {
+			// The two list filters can also match pairs from different documents.
+			key := imageOwnerKey{common.FirstEngineString(child["doc_id"]), common.FirstEngineString(child["mom_id"])}
+			matches, ok := hidden[key]
+			if !ok || common.FirstEngineString(child["kb_id"]) != kb || entity.SourceImageID(child) != "" {
 				continue
 			}
-			available, ok := common.GetInt(child["available_int"])
-			if !ok || available != 0 {
-				enabled = true
-				return nil
+			if available, ok := common.GetInt(child["available_int"]); ok && available == 0 {
+				continue
+			}
+			enabled = append(enabled, matches...)
+			delete(hidden, key)
+			if len(hidden) == 0 {
+				return types.ErrStopWalk
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		return false, err
+	if err != nil && !errors.Is(err, types.ErrStopWalk) {
+		return nil
 	}
-	return enabled, nil
+	return enabled
 }
 
 func disabledImageOwner(row map[string]any) bool {
