@@ -56,9 +56,13 @@ type LebrelModel struct {
 
 // NewLebrelModel creates a Lebrel driver. Every chat call needs an API key, so
 // the driver does not keep the embedded driver's allowance for an empty one.
+// Lebrel is a public cloud endpoint, so the driver uses the SSRF-guarded
+// client of the other cloud drivers instead of the embedded driver's client,
+// which allows private and loopback hosts for local inference servers.
 func NewLebrelModel(baseURL map[string]string, urlSuffix URLSuffix) *LebrelModel {
 	model := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
 	model.baseModel.AllowEmptyAPIKey = false
+	model.baseModel.httpClient = common.GetSSRFHTTPClient()
 	return &LebrelModel{OpenAIAPICompatibleModel: model}
 }
 

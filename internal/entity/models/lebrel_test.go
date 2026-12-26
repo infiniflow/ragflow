@@ -256,3 +256,22 @@ func TestLebrelReasoningSwitchPerModelFamily(t *testing.T) {
 		}
 	}
 }
+
+// The driver is for a public cloud endpoint: a base URL on a loopback or
+// private address is refused unless the deployment allows any host.
+func TestLebrelRefusesPrivateHosts(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"content": "OK"}}},
+		})
+	}))
+	defer srv.Close()
+
+	_, err := newLebrelForTest(srv.URL).ChatWithMessages(t.Context(), "qwen/qwen3.8-flash",
+		[]Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, &common.ModelUsage{})
+	if err == nil || called {
+		t.Fatalf("a loopback base URL was reached: err=%v called=%v", err, called)
+	}
+}
