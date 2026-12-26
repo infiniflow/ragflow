@@ -699,6 +699,47 @@ func TestDatasetServiceUpdateDatasetValidatesName(t *testing.T) {
 	}
 }
 
+// The description limit is stated in characters, and the column is longtext, so
+// a description under 65535 characters must be accepted even when its UTF-8
+// encoding is longer than 65535 bytes.
+func TestDatasetServiceUpdateDatasetCountsDescriptionLimitInCharacters(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+
+	// 30000 CJK characters are 90000 bytes.
+	description := strings.Repeat("数", 30000)
+	_, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &description})
+	if err != nil {
+		t.Fatalf("a 30000-character description was rejected: %v", err)
+	}
+	persisted, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
+	if err != nil {
+		t.Fatalf("get updated kb: %v", err)
+	}
+	if persisted.Description == nil || *persisted.Description != description {
+		t.Fatal("the 30000-character description was not persisted")
+	}
+
+	tooLong := strings.Repeat("数", 65536)
+	_, code, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &tooLong})
+	if err == nil {
+		t.Fatal("a 65536-character description was accepted")
+	}
+	if code != common.CodeDataError {
+		t.Fatalf("expected data error code, got %d", code)
+	}
+	if err.Error() != "String should have at most 65535 characters" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	atLimit := strings.Repeat("a", 65535)
+	if _, _, err := testDatasetUpdateService(t).UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{Description: &atLimit}); err != nil {
+		t.Fatalf("a 65535-character description was rejected: %v", err)
+	}
+}
+
 func TestDatasetServiceUpdateDatasetRejectsDuplicateName(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
