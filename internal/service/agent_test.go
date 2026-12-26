@@ -3100,6 +3100,126 @@ func TestOpenAICompatPriorHistoryPreservesConversation(t *testing.T) {
 	}
 }
 
+func TestOpenAICompatPriorHistoryPreservesToolCallsAndToolResults(t *testing.T) {
+	toolCall := map[string]interface{}{
+		"id":   "call_1",
+		"type": "function",
+		"function": map[string]interface{}{
+			"name":      "get_weather",
+			"arguments": `{"city":"Tokyo"}`,
+		},
+	}
+	messages := []map[string]interface{}{
+		{"role": "user", "content": "Weather in Tokyo?"},
+		{"role": "assistant", "content": nil, "tool_calls": []interface{}{toolCall}},
+		{"role": "tool", "tool_call_id": "call_1", "name": "get_weather", "content": "22C sunny"},
+		{"role": "assistant", "content": "It is 22C and sunny in Tokyo."},
+		{"role": "user", "content": "Should I bring a coat?"},
+	}
+
+	history := openAICompatPriorHistory(messages)
+	want := []map[string]any{
+		{"role": "user", "content": "Weather in Tokyo?"},
+		{"role": "assistant", "content": "", "tool_calls": []map[string]any{toolCall}},
+		{"role": "tool", "content": "22C sunny", "tool_call_id": "call_1", "name": "get_weather"},
+		{"role": "assistant", "content": "It is 22C and sunny in Tokyo."},
+	}
+	if !reflect.DeepEqual(history, want) {
+		t.Fatalf("prior history = %#v, want %#v", history, want)
+	}
+}
+
+func TestOpenAICompatSeedHistory(t *testing.T) {
+	storedTurns := func() []map[string]any {
+		return []map[string]any{
+			{"role": "user", "content": "earlier question"},
+			{"role": "assistant", "content": "earlier answer"},
+		}
+	}
+	systemOnly := []map[string]interface{}{
+		{"role": "system", "content": "Be concise."},
+		{"role": "user", "content": "next question"},
+	}
+	greetingFirst := []map[string]interface{}{
+		{"role": "assistant", "content": "Hi, how can I help?"},
+		{"role": "user", "content": "next question"},
+	}
+	conversation := []map[string]interface{}{
+		{"role": "user", "content": "q1"},
+		{"role": "assistant", "content": "a1"},
+		{"role": "user", "content": "q2"},
+	}
+	singleUser := []map[string]interface{}{{"role": "user", "content": "next question"}}
+
+	cases := []struct {
+		name     string
+		stored   []map[string]any
+		messages []map[string]interface{}
+		want     []map[string]any
+	}{
+		{
+			name:     "fresh session takes the system instructions",
+			messages: systemOnly,
+			want:     []map[string]any{{"role": "system", "content": "Be concise."}},
+		},
+		{
+			name:     "fresh session takes a leading assistant greeting",
+			messages: greetingFirst,
+			want:     []map[string]any{{"role": "assistant", "content": "Hi, how can I help?"}},
+		},
+		{
+			name:     "stored turns survive a system-only client context",
+			stored:   storedTurns(),
+			messages: systemOnly,
+			want: []map[string]any{
+				{"role": "user", "content": "earlier question"},
+				{"role": "assistant", "content": "earlier answer"},
+			},
+		},
+		{
+			name:     "stored turns survive a client context without a user turn",
+			stored:   storedTurns(),
+			messages: greetingFirst,
+			want: []map[string]any{
+				{"role": "user", "content": "earlier question"},
+				{"role": "assistant", "content": "earlier answer"},
+			},
+		},
+		{
+			name:     "client conversation replaces stored turns",
+			stored:   storedTurns(),
+			messages: conversation,
+			want: []map[string]any{
+				{"role": "user", "content": "q1"},
+				{"role": "assistant", "content": "a1"},
+			},
+		},
+		{
+			name:     "single user message keeps stored turns",
+			stored:   storedTurns(),
+			messages: singleUser,
+			want: []map[string]any{
+				{"role": "user", "content": "earlier question"},
+				{"role": "assistant", "content": "earlier answer"},
+			},
+		},
+		{
+			name:     "single user message on a fresh session seeds nothing",
+			messages: singleUser,
+			want:     nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := openAICompatSeedHistory(tc.stored, tc.messages)
+
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("seed history = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
 func createTeamSharedAgentTestFixtures(t *testing.T, canvasOwner, teammate, sessionID, sessionOwner string) {
 	t.Helper()
 	if err := dao.DB.Create(&entity.UserCanvas{

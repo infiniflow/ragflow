@@ -315,7 +315,8 @@ type TurnUsage struct {
 //
 // Parameters:
 //   - chat: the chat/chat entity with KBs, prompt_config, etc.
-//   - messages: saved user/assistant history, or the full payload for non-storing model tests.
+//   - messages: saved user/assistant history, or the caller's full payload when
+//     there is no stored history (non-storing model tests, OpenAI-compatible calls).
 //   - stream: if true, yields content deltas as they arrive.
 //   - kwargs: extra parameters (doc_ids, knowledge, quote, etc.).
 func (s *ChatPipelineService) AsyncChat(
@@ -1784,11 +1785,15 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			systemPrompt = strings.ReplaceAll(sp, "{date}", time.Now().UTC().Format(time.RFC3339))
 		}
 
-		// 1b. Resolve LLM model config (needed early for model_type dispatch).
+		// 1b. Resolve LLM model config (needed early for model_type dispatch and context fitting).
 		llmModelConfig, _, _, _, err := s.getLLMModelConfig(ctx, chat)
 		factoryName := ""
+		modelMaxTokens := 8192
 		if err == nil && llmModelConfig != nil {
 			factoryName, _ = llmModelConfig["llm_factory"].(string)
+			if mt, ok := llmModelConfig["max_tokens"].(int); ok && mt > 0 {
+				modelMaxTokens = mt
+			}
 		}
 		if factoryName == "" {
 			factoryName = factoryFromLLMID(chat.LLMID)
@@ -1880,19 +1885,15 @@ func (s *ChatPipelineService) AsyncChatSolo(
 			}
 		}
 
-		// 6. Build messages for driver. Convert last user msg to multimodal if images present.
-		var chatMessages []modelModule.Message
-		if systemPrompt != "" {
-			chatMessages = append(chatMessages, modelModule.Message{
-				Role:    "system",
-				Content: systemPrompt,
-			})
-		}
-		for i, m := range msg {
+		// 6. Fit messages within the model context budget, then convert to
+		// driver messages (including multimodal conversion on the last user turn).
+		fittedMessages := s.fitSoloMessages(systemPrompt, msg, modelMaxTokens)
+		chatMessages := make([]modelModule.Message, 0, len(fittedMessages))
+		for i, m := range fittedMessages {
 			role, _ := m["role"].(string)
 			content := m["content"]
 			// Multimodal conversion for the last user message.
-			if i == len(msg)-1 && role == "user" && len(imageFiles) > 0 {
+			if i == len(fittedMessages)-1 && role == "user" && len(imageFiles) > 0 {
 				if converted, err := common.ConvertLastUserMsgToMultimodal(
 					map[string]interface{}{"role": role, "content": content},
 					imageFiles,
@@ -1902,7 +1903,7 @@ func (s *ChatPipelineService) AsyncChatSolo(
 				}
 			}
 			m["content"] = content
-			chatMessages = append(chatMessages, modelMessageFromMap(m))
+			chatMessages = append(chatMessages, ModelMessageFromMap(m))
 		}
 
 		// 7. Drive the LLM: stream (per-delta with think markers) or non-stream (one-shot).
@@ -3173,7 +3174,7 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 			result = append(result, m)
 		}
 	}
-	if len(messages) > 1 {
+	if len(messages) > 1 || (len(result) == 0 && len(messages) > 0) {
 		result = append(result, messages[len(messages)-1])
 	}
 
@@ -3183,31 +3184,99 @@ func (s *ChatPipelineService) messageFitIn(messages []map[string]interface{}, ma
 	}
 
 	// Step 3: trim content to fit.
-	ll := tokenizer.NumTokensFromString(s.stringContent(result[0]))
-	ll2 := tokenizer.NumTokensFromString(s.stringContent(result[len(result)-1]))
-	total := ll + ll2
+	if len(result) == 0 {
+		return 0, result
+	}
+	if len(result) == 1 {
+		result[0] = trimMessageStringContent(result[0], maxTokens)
+		return s.countAllTokens(result), result
+	}
+
+	systemMsgs := result[:len(result)-1]
+	lastIdx := len(result) - 1
+	systemTokens := s.countAllTokens(systemMsgs)
+	lastTokens := tokenizer.NumTokensFromString(s.stringContent(result[lastIdx]))
+	total := systemTokens + lastTokens
 	if total <= 0 {
 		return 0, result
 	}
 
-	if len(result) == 1 {
-		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), maxTokens)
-		return s.countAllTokens(result), result
-	}
-
-	if float64(ll)/float64(total) > 0.8 {
-		preservedLast := min(ll2, maxTokens)
-		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), preservedLast)
-		remaining := max(0, maxTokens-preservedLast)
-		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), remaining)
+	if float64(systemTokens)/float64(total) > 0.8 {
+		preservedLast := min(lastTokens, maxTokens)
+		result[lastIdx] = trimMessageStringContent(result[lastIdx], preservedLast)
+		usedLast := tokenizer.NumTokensFromString(s.stringContent(result[lastIdx]))
+		remaining := max(0, maxTokens-usedLast)
+		trimMessagesToBudget(systemMsgs, remaining)
 	} else {
-		preservedSystem := min(ll, maxTokens)
-		result[0]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[0]), preservedSystem)
-		remaining := max(0, maxTokens-preservedSystem)
-		result[len(result)-1]["content"] = tokenizer.TrimContentToTokenLimit(s.stringContent(result[len(result)-1]), remaining)
+		preservedSystem := min(systemTokens, maxTokens)
+		trimMessagesToBudget(systemMsgs, preservedSystem)
+		usedSystem := s.countAllTokens(systemMsgs)
+		remaining := max(0, maxTokens-usedSystem)
+		result[lastIdx] = trimMessageStringContent(result[lastIdx], remaining)
 	}
 
 	return s.countAllTokens(result), result
+}
+
+// trimMessagesToBudget trims string content across msgs sequentially so their
+// combined token count stays within budget, leaving non-string content untouched
+// and avoiding in-place mutation of caller message maps.
+func trimMessagesToBudget(msgs []map[string]interface{}, budget int) {
+	remaining := max(0, budget)
+	for i, msg := range msgs {
+		content, ok := msg["content"].(string)
+		if !ok {
+			continue
+		}
+		tokens := tokenizer.NumTokensFromString(content)
+		if tokens <= remaining {
+			remaining -= tokens
+			continue
+		}
+		msgs[i] = trimMessageStringContent(msg, remaining)
+		trimmed, _ := msgs[i]["content"].(string)
+		remaining = max(0, remaining-tokenizer.NumTokensFromString(trimmed))
+	}
+}
+
+// trimMessageStringContent trims string content to limit on a cloned map and
+// leaves non-string structured/multimodal content untouched.
+func trimMessageStringContent(msg map[string]interface{}, limit int) map[string]interface{} {
+	content, ok := msg["content"].(string)
+	if !ok {
+		return msg
+	}
+	cloned := make(map[string]interface{}, len(msg))
+	for k, v := range msg {
+		cloned[k] = v
+	}
+	cloned["content"] = tokenizer.TrimContentToTokenLimit(content, limit)
+	return cloned
+}
+
+// fitSoloMessages prepends systemPrompt (when non-empty) and fits the
+// conversation history to 95% of modelMaxTokens using messageFitIn.
+func (s *ChatPipelineService) fitSoloMessages(
+	systemPrompt string,
+	messages []map[string]interface{},
+	modelMaxTokens int,
+) []map[string]interface{} {
+	llmMessages := make([]map[string]interface{}, 0, len(messages)+1)
+	if systemPrompt != "" {
+		llmMessages = append(llmMessages, map[string]interface{}{
+			"role":    "system",
+			"content": systemPrompt,
+		})
+	}
+	llmMessages = append(llmMessages, messages...)
+	if len(llmMessages) == 0 {
+		return llmMessages
+	}
+	if modelMaxTokens <= 0 {
+		modelMaxTokens = 8192
+	}
+	_, fitted := s.messageFitIn(llmMessages, int(float64(modelMaxTokens)*0.95))
+	return fitted
 }
 
 // countAllTokens returns the total token count across all messages.
@@ -3237,7 +3306,7 @@ func (s *ChatPipelineService) buildChatMessages(systemContent string, messages [
 		if role == "" {
 			continue
 		}
-		result = append(result, modelMessageFromMap(m))
+		result = append(result, ModelMessageFromMap(m))
 	}
 	return result
 }
@@ -3270,7 +3339,9 @@ func normalizeLLMMessage(message map[string]interface{}) map[string]interface{} 
 	return normalized
 }
 
-func modelMessageFromMap(message map[string]interface{}) modelModule.Message {
+// ModelMessageFromMap converts a raw OpenAI-style message map into a typed model message,
+// preserving tool-call and auxiliary fields alongside role and content.
+func ModelMessageFromMap(message map[string]interface{}) modelModule.Message {
 	msg := modelModule.Message{Role: stringFromMap(message, "role"), Content: message["content"], Name: message["name"], FunctionCall: message["function_call"], Refusal: message["refusal"], Audio: message["audio"]}
 	msg.ToolCallID, _ = message["tool_call_id"].(string)
 	switch toolCalls := message["tool_calls"].(type) {

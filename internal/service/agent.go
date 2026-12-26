@@ -2588,10 +2588,11 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				}
 			}
 		}
-		state.SetHistory(c.History)
-		if messages, ok := root["openai_messages"].([]map[string]interface{}); ok && len(messages) > 1 {
-			state.SetHistory(openAICompatPriorHistory(messages))
+		history := c.History
+		if messages, ok := root["openai_messages"].([]map[string]interface{}); ok {
+			history = openAICompatSeedHistory(history, messages)
 		}
+		state.SetHistory(history)
 		state.SetMemory(c.Memory)
 		state.EnsureSysDate()
 		query := agentRunQuery(userInput)
@@ -3308,16 +3309,83 @@ func openAICompatPriorHistory(messages []map[string]interface{}) []map[string]an
 	for _, message := range messages[:lastUser] {
 		role, _ := message["role"].(string)
 		content, err := NormalizeOpenAIMessageContent(message["content"])
-		if err != nil || role == "" || content == "" {
+		if err != nil || role == "" {
 			continue
 		}
-		history = append(history, map[string]any{
+		toolCalls := extractOpenAIToolCalls(message["tool_calls"])
+		toolCallID, _ := message["tool_call_id"].(string)
+		name, _ := message["name"].(string)
+		if content == "" && len(toolCalls) == 0 && (role != "tool" || toolCallID == "") {
+			continue
+		}
+		entry := map[string]any{
 			"role":    role,
 			"content": content,
-		})
+		}
+		if len(toolCalls) > 0 {
+			entry["tool_calls"] = toolCalls
+		}
+		if toolCallID != "" {
+			entry["tool_call_id"] = toolCallID
+		}
+		if name != "" {
+			entry["name"] = name
+		}
+		history = append(history, entry)
 	}
 	return history
 }
+
+func extractOpenAIToolCalls(raw any) []map[string]any {
+	switch calls := raw.(type) {
+	case []map[string]any:
+		if len(calls) == 0 {
+			return nil
+		}
+		return calls
+	case []any:
+		out := make([]map[string]any, 0, len(calls))
+		for _, item := range calls {
+			if m, ok := item.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// openAICompatSeedHistory picks the history a run starts from. The client's
+// earlier messages replace what the session stored, except when they hold no
+// user turn (system or developer instructions, an assistant greeting) while
+// the session already has turns: SetHistory replaces rather than merges, so
+// seeding from them would erase the conversation of a caller that resumes by
+// session_id.
+func openAICompatSeedHistory(stored []map[string]any, messages []map[string]interface{}) []map[string]any {
+	prior := openAICompatPriorHistory(messages)
+	if len(prior) == 0 {
+		return stored
+	}
+	if len(stored) > 0 && !hasUserTurn(prior) {
+		return stored
+	}
+	return prior
+}
+
+// hasUserTurn reports whether the history contains something the user said.
+func hasUserTurn(history []map[string]any) bool {
+	for _, entry := range history {
+		if role, _ := entry["role"].(string); role == "user" {
+			return true
+		}
+	}
+	return false
+}
+
 func pythonHistoryRepr(value any) string {
 	switch item := value.(type) {
 	case nil:

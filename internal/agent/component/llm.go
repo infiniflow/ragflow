@@ -645,10 +645,12 @@ func toEinoMessages(msgs []schema.Message) []*schema.Message {
 		out = append(out, &schema.Message{
 			Role:                  role,
 			Content:               m.Content,
+			Name:                  m.Name,
 			UserInputMultiContent: cloned,
 			ReasoningContent:      m.ReasoningContent,
 			ToolCalls:             m.ToolCalls,
 			ToolCallID:            m.ToolCallID,
+			ToolName:              m.ToolName,
 		})
 	}
 	return out
@@ -1316,10 +1318,12 @@ func dedupStrings(vals []string) []string {
 }
 
 // prependHistory inserts up to `window` prior turns from the canvas
-// history before the current system+user messages. Each history entry
-// is a {role, content} map; only the last `window` are kept, with
-// assistant/user roles preserved. Invalid entries (missing role or
-// content) are skipped silently.
+// history before the current system+user messages. Assistant tool_calls and
+// tool-result tool_call_id/name fields are preserved so multi-step tool turns
+// stay linked; leading orphaned tool results at the window boundary are
+// skipped so the LLM never sees a tool result without its assistant call.
+// Invalid entries (missing role, or missing content without tool metadata)
+// are skipped silently.
 func prependHistory(current []schema.Message, history []map[string]any, window int) []schema.Message {
 	if window <= 0 || len(history) == 0 {
 		return current
@@ -1332,13 +1336,117 @@ func prependHistory(current []schema.Message, history []map[string]any, window i
 	for i := start; i < len(history); i++ {
 		entry := history[i]
 		role, _ := entry["role"].(string)
-		content, _ := entry["content"].(string)
-		if role == "" || content == "" {
+		if role == "" {
 			continue
 		}
-		out = append(out, schema.Message{Role: schema.RoleType(role), Content: content})
+		// Never start the prepended slice with orphaned tool results whose
+		// originating assistant tool_calls entry fell before `start`.
+		if len(out) == 0 && role == string(schema.Tool) {
+			continue
+		}
+		content, _ := entry["content"].(string)
+		toolCalls := historyToolCalls(entry["tool_calls"])
+		toolCallID, _ := entry["tool_call_id"].(string)
+		name, _ := entry["name"].(string)
+		if content == "" && len(toolCalls) == 0 && (role != string(schema.Tool) || toolCallID == "") {
+			continue
+		}
+		msg := schema.Message{
+			Role:       schema.RoleType(role),
+			Content:    content,
+			Name:       name,
+			ToolCalls:  toolCalls,
+			ToolCallID: toolCallID,
+		}
+		if role == string(schema.Tool) {
+			if toolName, _ := entry["tool_name"].(string); toolName != "" {
+				msg.ToolName = toolName
+			} else if name != "" {
+				msg.ToolName = name
+			}
+		}
+		out = append(out, msg)
 	}
 	return append(out, current...)
+}
+
+func historyToolCalls(raw any) []schema.ToolCall {
+	switch calls := raw.(type) {
+	case []schema.ToolCall:
+		if len(calls) == 0 {
+			return nil
+		}
+		out := make([]schema.ToolCall, len(calls))
+		copy(out, calls)
+		return out
+	case []map[string]any:
+		out := make([]schema.ToolCall, 0, len(calls))
+		for _, m := range calls {
+			if tc, ok := toolCallFromMap(m); ok {
+				out = append(out, tc)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		out := make([]schema.ToolCall, 0, len(calls))
+		for _, item := range calls {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if tc, ok := toolCallFromMap(m); ok {
+				out = append(out, tc)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func toolCallFromMap(m map[string]any) (schema.ToolCall, bool) {
+	if len(m) == 0 {
+		return schema.ToolCall{}, false
+	}
+	id, _ := m["id"].(string)
+	typ, _ := m["type"].(string)
+	var fn schema.FunctionCall
+	if fnMap, ok := m["function"].(map[string]any); ok {
+		fn.Name, _ = fnMap["name"].(string)
+		fn.Arguments = toolCallArgsString(fnMap["arguments"])
+	} else {
+		fn.Name, _ = m["name"].(string)
+		fn.Arguments = toolCallArgsString(m["arguments"])
+	}
+	if id == "" && fn.Name == "" {
+		return schema.ToolCall{}, false
+	}
+	return schema.ToolCall{
+		ID:       id,
+		Type:     typ,
+		Function: fn,
+	}, true
+}
+
+func toolCallArgsString(raw any) string {
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return ""
+		}
+		return string(b)
+	}
 }
 
 // buildMessagesWithImages assembles a system + user message sequence,

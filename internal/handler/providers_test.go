@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -523,5 +524,83 @@ func TestProviderHandlerAlterModelUpdatesStatus(t *testing.T) {
 	}
 	if got.Status != "inactive" {
 		t.Fatalf("status = %q, want inactive", got.Status)
+	}
+}
+
+func TestPrepareChatToModelMessages_KeepsHistoryAndToolFields(t *testing.T) {
+	req := &ChatToModelRequest{
+		Messages: []map[string]interface{}{
+			{"role": "system", "content": "Be concise."},
+			{"role": "user", "content": "What is the weather in Tokyo?"},
+			{
+				"role":    "assistant",
+				"content": "",
+				"tool_calls": []interface{}{
+					map[string]interface{}{
+						"id":   "call_1",
+						"type": "function",
+						"function": map[string]interface{}{
+							"name":      "get_weather",
+							"arguments": `{"city":"Tokyo"}`,
+						},
+					},
+				},
+			},
+			{"role": "tool", "tool_call_id": "call_1", "content": "22C sunny"},
+			{"role": "user", "content": "Should I bring a coat?"},
+		},
+	}
+
+	got, err := prepareChatToModelMessages(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("len(messages) = %d, want 5", len(got))
+	}
+	if got[0].Role != "system" || got[0].Content != "Be concise." {
+		t.Fatalf("msg[0] = %#v, want system prompt", got[0])
+	}
+	if len(got[2].ToolCalls) != 1 || got[2].ToolCalls[0]["id"] != "call_1" {
+		t.Fatalf("msg[2].ToolCalls = %#v, want call_1 preserved", got[2].ToolCalls)
+	}
+	if got[3].Role != "tool" || got[3].ToolCallID != "call_1" || got[3].Content != "22C sunny" {
+		t.Fatalf("msg[3] = %#v, want tool response with tool_call_id preserved", got[3])
+	}
+	if got[4].Role != "user" || got[4].Content != "Should I bring a coat?" {
+		t.Fatalf("msg[4] = %#v, want latest user turn", got[4])
+	}
+}
+
+func TestPrepareChatToModelMessages_ExplicitTextCollapsesHistory(t *testing.T) {
+	req := &ChatToModelRequest{
+		Question: "standalone",
+		Messages: []map[string]interface{}{
+			{"role": "user", "content": "old"},
+			{"role": "assistant", "content": "reply"},
+		},
+	}
+
+	got, err := prepareChatToModelMessages(req)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []modelModule.Message{{Role: "user", Content: "standalone"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
+
+func TestPrepareChatToModelMessages_RejectsLastMessageNotFromUser(t *testing.T) {
+	req := &ChatToModelRequest{
+		Messages: []map[string]interface{}{
+			{"role": "user", "content": "hi"},
+			{"role": "assistant", "content": "hello"},
+		},
+	}
+
+	_, err := prepareChatToModelMessages(req)
+	if err == nil || !strings.Contains(err.Error(), "not from user") {
+		t.Fatalf("error = %v, want last-message validation error", err)
 	}
 }
