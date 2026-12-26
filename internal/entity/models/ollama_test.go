@@ -463,6 +463,97 @@ func TestOllamaListModels(t *testing.T) {
 	}
 }
 
+func TestOllamaDiscoveryProtectsAPIKey(t *testing.T) {
+	key := "test-key"
+	for _, tc := range []struct {
+		name, endpoint, wantError string
+		wantCalls                 int
+	}{
+		{"remote HTTP", "http://models.example", "HTTPS", 0},
+		{"HTTPS", "https://models.example", "", 1},
+		{"downgrade", "https://models.example", "refusing redirect", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := newOllamaForListModelsTest(tc.endpoint)
+			calls := 0
+			driver.baseModel.httpClient = &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Scheme != "https" || req.Header.Get("Authorization") != "Bearer test-key" {
+					t.Error("expected authenticated HTTPS discovery")
+				}
+				if tc.name == "downgrade" && calls == 1 {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://models.example/api/tags"}}, Body: http.NoBody}, nil
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"name":"llama3"}]}`))}, nil
+			})}
+			err := driver.CheckConnection(t.Context(), &APIConfig{ApiKey: &key})
+			if calls != tc.wantCalls || (tc.wantError == "" && err != nil) || (tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError))) {
+				t.Fatalf("calls=%d, err=%v; want %d calls and error substring %q", calls, err, tc.wantCalls, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestOllamaListModelsSendsAuthorizationWithAPIKey(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("Authorization=%q, want %q", got, "Bearer test-key")
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3:latest"}]}`)
+	}))
+	defer srv.Close()
+
+	apiKey := "test-key"
+	models, err := newOllamaForListModelsTest(srv.URL).ListModels(ctx, &APIConfig{ApiKey: &apiKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(models) != 1 {
+		t.Fatalf("len(models)=%d, want 1", len(models))
+	}
+}
+
+func TestOllamaListModelsOmitsAuthorizationWithoutAPIKey(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization=%q, want empty", got)
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3:latest"}]}`)
+	}))
+	defer srv.Close()
+
+	// A key of only whitespace must behave like an empty key.
+	apiKey := "   "
+	models, err := newOllamaForListModelsTest(srv.URL).ListModels(ctx, &APIConfig{ApiKey: &apiKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(models) != 1 {
+		t.Fatalf("len(models)=%d, want 1", len(models))
+	}
+}
+
+func TestOllamaCheckConnectionSendsAuthorizationWithAPIKey(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer test-key" {
+			t.Errorf("Authorization=%q, want %q", got, "Bearer test-key")
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"llama3:latest"}]}`)
+	}))
+	defer srv.Close()
+
+	apiKey := "test-key"
+	if err := newOllamaForListModelsTest(srv.URL).CheckConnection(ctx, &APIConfig{ApiKey: &apiKey}); err != nil {
+		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
 func TestOllamaListModelsFallsBackToModelField(t *testing.T) {
 	withSSRFBypass(t)
 	ctx := t.Context()
