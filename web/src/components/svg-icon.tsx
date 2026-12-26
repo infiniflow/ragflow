@@ -154,6 +154,7 @@ const svgIcons = [
   LLMFactory.GreenNode,
   LLMFactory.Morse,
   LLMFactory.Scaleway,
+  LLMFactory.Atlara,
   LLMFactory.TeamoRouter,
   LLMFactory.Straitly,
   LLMFactory.Sarvam,
