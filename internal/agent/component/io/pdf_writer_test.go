@@ -19,11 +19,13 @@ package io
 import (
 	"bytes"
 	"encoding/xml"
+	"fmt"
 	"image"
 	_ "image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -329,6 +331,177 @@ func TestWritePDF_RendersMarkdownHeadings(t *testing.T) {
 	}
 	if heights["TitleMarker"] <= heights["BodyMarker"] || heights["SectionMarker"] <= heights["BodyMarker"] {
 		t.Fatalf("heading heights = title %.2f section %.2f body %.2f", heights["TitleMarker"], heights["SectionMarker"], heights["BodyMarker"])
+	}
+}
+
+func TestInlinePDFText_LineBreakTags(t *testing.T) {
+	cases := []struct {
+		name, markdown, want string
+	}{
+		{"br", "one<br>two", "one\ntwo"},
+		{"self-closing", "one<br/>two<br />three", "one\ntwo\nthree"},
+		{"upper case", "one<BR>two", "one\ntwo"},
+		{"two in a row", "one<br><br>two", "one\n\ntwo"},
+		{"at the end of a source line", "one<br>\ntwo", "one\ntwo"},
+		{"inside emphasis", "**one<br>two**", "one\ntwo"},
+		{"heading", "# one<br>two", "one\ntwo"},
+		{"other tags", "H<sub>2</sub>O", "H2O"},
+		{"code span", "use `<br>` here", "use <br> here"},
+		{"at the start of a source line", "one\n<br>two", "one\ntwo"},
+		{"spaces around the tag", "one <br> two", "one\ntwo"},
+		{"tag over two source lines", "one<br\n/>two", "one\ntwo"},
+		{"tag over two quoted lines", "> one<br\n> />two", "one\ntwo"},
+		{"hard break", "one  \ntwo", "one\ntwo"},
+		{"followed by a hard break", "one<br>  \ntwo", "one\n\ntwo"},
+		{"leading", "<br> one", "\none"},
+		{"trailing", "one <br>\n", "one\n"},
+		{"leading in a heading", "# <br>one", "\none"},
+		{"leading in a list item", "- <br>one", "• \none"},
+		{"trailing in a list item", "- one<br>", "• one\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := markdownPDFBlocks(tc.markdown, 12)
+			if len(blocks) != 1 || blocks[0].text != tc.want {
+				t.Fatalf("blocks = %+v, want one block with text %q", blocks, tc.want)
+			}
+		})
+	}
+}
+
+func TestWritePDF_TableCellLineBreaks(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	content := "| Task | Steps |\n|---|---|\n| Setup | 1. Install<br>2. Configure<br>3. Run |\n| Next | done |\n"
+	out, err := WritePDF(content, PDFOptions{})
+	if err != nil {
+		t.Fatalf("WritePDF: %v", err)
+	}
+	pdfPath := filepath.Join(t.TempDir(), "breaks.pdf")
+	if err := os.WriteFile(pdfPath, out, 0o600); err != nil {
+		t.Fatalf("WriteFile pdf: %v", err)
+	}
+	extracted, err := exec.Command("pdftotext", "-layout", pdfPath, "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("pdftotext: %v: %s", err, extracted)
+	}
+	var got []string
+	for _, line := range strings.Split(string(extracted), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			got = append(got, strings.Join(fields, " "))
+		}
+	}
+	want := []string{"Task Steps", "Setup 1. Install", "2. Configure", "3. Run", "Next done"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PDF lines = %q, want %q", got, want)
+	}
+}
+
+// TestTableCells_EdgeLineBreaks: PDF and Word get the same cell text, with the
+// breaks at both ends and without the source whitespace.
+func TestTableCells_EdgeLineBreaks(t *testing.T) {
+	content := "| A | B | C |\n|---|---|---|\n| <br>one | two <br> | <br><br> three |\n"
+	want := []string{"\none", "two\n", "\n\nthree"}
+	if got := markdownPDFBlocks(content, 12)[0].table[1]; !slices.Equal(got, want) {
+		t.Errorf("PDF cells = %q, want %q", got, want)
+	}
+	if got := markdownDOCXBlocks(content)[0].Rows[1]; !slices.Equal(got, want) {
+		t.Errorf("Word cells = %q, want %q", got, want)
+	}
+}
+
+// TestWritePDF_RowTallerThanPage: every line of a row that does not fit on one
+// page is drawn once, in order, inside the body area.
+func TestWritePDF_RowTallerThanPage(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	for _, tc := range []struct {
+		name                   string
+		fontSize, lines, pages int
+	}{
+		{"default font", 12, 100, 4},
+		{"large font", 40, 25, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := make([]string, tc.lines)
+			for i := range steps {
+				steps[i] = fmt.Sprintf("s%d", i+1)
+			}
+			content := "| Task | Steps |\n|---|---|\n| Setup | " + strings.Join(steps, "<br>") + " |\n| Next | done |\n"
+			out, err := WritePDF(content, PDFOptions{FontSize: tc.fontSize})
+			if err != nil {
+				t.Fatalf("WritePDF: %v", err)
+			}
+			pdfPath := filepath.Join(t.TempDir(), "tall-row.pdf")
+			if err := os.WriteFile(pdfPath, out, 0o600); err != nil {
+				t.Fatalf("WriteFile pdf: %v", err)
+			}
+			bbox, err := exec.Command("pdftotext", "-bbox", pdfPath, "-").CombinedOutput()
+			if err != nil {
+				t.Fatalf("pdftotext: %v: %s", err, bbox)
+			}
+			var document struct {
+				Pages []struct {
+					Words []struct {
+						Text string  `xml:",chardata"`
+						YMax float64 `xml:"yMax,attr"`
+					} `xml:"word"`
+				} `xml:"body>doc>page"`
+			}
+			if err := xml.Unmarshal(bbox, &document); err != nil {
+				t.Fatalf("parse bbox output: %v", err)
+			}
+			if len(document.Pages) != tc.pages {
+				t.Errorf("pages = %d, want %d", len(document.Pages), tc.pages)
+			}
+			var got []string
+			for page, content := range document.Pages {
+				for _, word := range content.Words {
+					if word.YMax > 760 {
+						t.Errorf("page %d: %q ends at %.1f, below the body area", page+1, word.Text, word.YMax)
+					}
+					if strings.HasPrefix(word.Text, "s") {
+						got = append(got, word.Text)
+					}
+				}
+			}
+			if !slices.Equal(got, steps) {
+				t.Errorf("lines = %q, want %q", got, steps)
+			}
+		})
+	}
+}
+
+// TestWritePDF_BlankLinesPaginate: blank lines from breaks go on to the next
+// page like lines with text, so none of them is lost.
+func TestWritePDF_BlankLinesPaginate(t *testing.T) {
+	requirePDFLatinFont(t)
+	if _, err := exec.LookPath("pdftotext"); err != nil {
+		t.Skip("pdftotext not available")
+	}
+
+	out, err := WritePDF("one"+strings.Repeat("<br>", 100)+"two", PDFOptions{})
+	if err != nil {
+		t.Fatalf("WritePDF: %v", err)
+	}
+	pdfPath := filepath.Join(t.TempDir(), "blank-lines.pdf")
+	if err := os.WriteFile(pdfPath, out, 0o600); err != nil {
+		t.Fatalf("WriteFile pdf: %v", err)
+	}
+	extracted, err := exec.Command("pdftotext", pdfPath, "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("pdftotext: %v: %s", err, extracted)
+	}
+	// 38 lines fit on a page, so line 101 is on the third.
+	pages := strings.Split(strings.TrimSuffix(string(extracted), "\f"), "\f")
+	if len(pages) != 3 || !strings.Contains(pages[0], "one") || !strings.Contains(pages[2], "two") {
+		t.Fatalf("pages = %q, want one on page 1 and two on page 3", pages)
 	}
 }
 

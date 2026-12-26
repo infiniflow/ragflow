@@ -114,6 +114,8 @@ type docxList struct {
 var tmplFuncs = template.FuncMap{
 	"xml": func(s string) string { return html.EscapeString(s) },
 	"pt":  func(i int) string { return fmt.Sprintf("%d", i*2) }, // OOXML uses half-points for w:sz
+	// Word shows a newline inside w:t as a space, so cell lines are joined with w:br.
+	"lines": splitLines,
 }
 
 // WriteDOCX renders the supplied content to a DOCX byte stream.
@@ -246,7 +248,8 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 	for node := parent.FirstChild(); node != nil; node = node.NextSibling() {
 		switch n := node.(type) {
 		case *ast.Heading:
-			blocks = append(blocks, docxBlock{Text: inlinePDFText(n, source), HeadingLevel: n.Level})
+			// A break in a heading shows as a space, so drop it at the ends.
+			blocks = append(blocks, docxBlock{Text: strings.TrimSpace(inlinePDFText(n, source)), HeadingLevel: n.Level})
 		case *ast.List:
 			depth := 1
 			for ancestor := n.Parent(); ancestor != nil; ancestor = ancestor.Parent() {
