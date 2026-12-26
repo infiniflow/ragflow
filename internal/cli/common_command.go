@@ -39,26 +39,8 @@ func (c *CLI) LoginUserByCommand(commandCount int, cmd *Command) (ResponseIf, er
 		return nil, fmt.Errorf("email not provided")
 	}
 
-	maxAttempts := 3
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		password, err := ReadPassword()
-
-		if password == "" {
-			if attempt < maxAttempts {
-				fmt.Println("Password cannot be empty, please try again")
-				continue
-			}
-			return nil, fmt.Errorf("no password provided after 3 attempts")
-		}
-
-		if err = c.VerifyAuth(email, password); err != nil {
-			if attempt < maxAttempts {
-				fmt.Printf("Authentication failed (%d/%d attempts)\n", attempt, maxAttempts)
-				continue
-			}
-			return nil, fmt.Errorf("authentication failed after %d attempts", maxAttempts)
-		}
-		break
+	if err := c.promptAndVerifyPassword(email); err != nil {
+		return nil, err
 	}
 
 	var result SimpleResponse
@@ -93,7 +75,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case AdminMode:
 		baseURL = "/admin/login"
 		httpClient = c.AdminServerClient
-	case APIMode:
+	case APIMode, CommandMode:
 		baseURL = "/auth/login"
 		httpClient = c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 	case IngestorMode:
@@ -102,8 +84,6 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	case SyncerMode:
 		baseURL = "/syncer/login"
 		httpClient = c.FileSyncerServerClientMap[c.Config.FileSyncerClientConfig.CurrentFileSyncerServer]
-	case CommandMode:
-		return fmt.Errorf("invalid server type")
 	default:
 		return fmt.Errorf("invalid server type")
 	}
@@ -121,8 +101,14 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 		c.AdminServerClient.LoginToken = &token
 		c.Config.AdminClientConfig.AdminName = &email
 		c.Config.AdminClientConfig.AdminPassword = &password
-	case APIMode:
-		c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].LoginToken = &token
+	case APIMode, CommandMode:
+		// A successful login switches the active identity. The configured API
+		// key would otherwise keep taking precedence over the new session
+		// token, so clear it from the client and the server entry.
+		httpClient.LoginToken = &token
+		httpClient.APIKey = nil
+		httpClient.useAPIKey = false
+		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserName = &email
 		c.Config.APIClientConfig.APIServerMap[c.Config.APIClientConfig.CurrentAPIServer].UserPassword = &password
 	case IngestorMode:
@@ -139,7 +125,7 @@ func (c *CLI) LoginUserInteractive(email, password string) error {
 	// The filesystem engine caches the account's root folder. A new login can be
 	// a different tenant on the same server, so start from a fresh engine instead
 	// of reusing the previous account's root.
-	if c.Config.CLIMode == APIMode {
+	if c.Config.CLIMode == APIMode || c.Config.CLIMode == CommandMode {
 		c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 	}
 	return nil
@@ -158,7 +144,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		pingPath = "/admin/ping"
 		httpClient := c.AdminServerClient
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
-	case APIMode:
+	case APIMode, CommandMode:
 		pingPath = "/system/ping"
 		httpClient := c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer]
 		resp, err = httpClient.Request(commandCount, "GET", pingPath, httpClient.AuthKind(), nil, nil)
@@ -195,7 +181,7 @@ func (c *CLI) PingServer(commandCount int) (ResponseIf, error) {
 		if err = json.Unmarshal(resp.Body, &result); err != nil {
 			return nil, fmt.Errorf("ping admin failed: invalid JSON (%w)", err)
 		}
-	case APIMode:
+	case APIMode, CommandMode:
 		if string(resp.Body) == "pong" {
 			result.Code = 0
 			result.Message = "Pong"
