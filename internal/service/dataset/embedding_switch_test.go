@@ -863,6 +863,63 @@ func TestValidateEmbeddingSwitchSkipsDatasetWithoutABoundModel(t *testing.T) {
 
 // The vector may sit beyond the first page: the scan must keep reading instead
 // of reporting the dataset as vectorless after one bounded sample.
+// stalledPageEngine reports the same total on every page but returns no row
+// after the first one, modelling a deletion that lands between the count and
+// the page query: the total does not move, the page comes back empty.
+type stalledPageEngine struct {
+	fakeChatDocEngine
+	rows  []map[string]interface{}
+	total int64
+	calls int
+}
+
+func (e *stalledPageEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.calls++
+	if e.calls > 1 {
+		return &types.SearchResult{Total: e.total}, nil
+	}
+	end := len(e.rows)
+	if req.Limit > 0 && req.Limit < end {
+		end = req.Limit
+	}
+	hits := make([]map[string]interface{}, 0, end)
+	for _, row := range e.rows[:end] {
+		id, _ := row["id"].(string)
+		hits = append(hits, map[string]interface{}{"id": id, "chunk_id": id})
+	}
+	return &types.SearchResult{Chunks: hits, Total: e.total}, nil
+}
+
+// A deletion between the count and the page query leaves the reported total
+// unchanged while the page returns no row. An empty page before the reported
+// total was reached is not the end of the walk: the absence is unproven.
+func TestWalkVectorScanPagesRejectsEmptyPageBeforeReportedTotal(t *testing.T) {
+	rows := vectorlessChunks(vectorScanPageSize)
+	engine := &stalledPageEngine{rows: rows, total: int64(len(rows) + 1)}
+	svc := &DatasetService{docEngine: engine}
+
+	err := svc.walkVectorScanPages(context.Background(),
+		&types.SearchRequest{IndexNames: []string{"ragflow_t1"}, Limit: vectorScanPageSize},
+		func([]map[string]interface{}) error { return nil })
+	if !errors.Is(err, errVectorsNotProven) {
+		t.Fatalf("walkVectorScanPages() error = %v, want errVectorsNotProven", err)
+	}
+}
+
+// Without a reported total an empty first page is the only end-of-result
+// signal the engine gives, so the walk ends normally.
+func TestWalkVectorScanPagesEndsOnEmptyPageWithoutReportedTotal(t *testing.T) {
+	engine := &stalledPageEngine{}
+	svc := &DatasetService{docEngine: engine}
+
+	err := svc.walkVectorScanPages(context.Background(),
+		&types.SearchRequest{IndexNames: []string{"ragflow_t1"}, Limit: vectorScanPageSize},
+		func([]map[string]interface{}) error { return nil })
+	if err != nil {
+		t.Fatalf("walkVectorScanPages() error = %v, want nil", err)
+	}
+}
+
 func TestValidateEmbeddingSwitchFindsVectorOnALaterPage(t *testing.T) {
 	rows := vectorlessChunks(vectorScanPageSize + 5)
 	rows = append(rows, map[string]interface{}{

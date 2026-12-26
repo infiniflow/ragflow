@@ -517,6 +517,13 @@ func (d *DatasetService) walkVectorScanPages(ctx context.Context, req *enginetyp
 			return errVectorsNotProven
 		}
 		if len(res.Chunks) == 0 {
+			if total >= 0 {
+				// A page reported a total and this page is empty before that
+				// total was reached: a deletion between the count and the page
+				// query keeps the total unchanged while the page comes back
+				// empty. The absence is unproven, not the end of the walk.
+				return errVectorsNotProven
+			}
 			return nil
 		}
 		if err := visit(res.Chunks); err != nil {

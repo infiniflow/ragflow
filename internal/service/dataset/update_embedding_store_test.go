@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gorm.io/gorm"
@@ -1512,11 +1513,11 @@ func TestUpdateDatasetCreatesSingleDimensionStoreForRequestedModel(t *testing.T)
 	}
 }
 
-// A single-dimension store created for the requested model leaves the
-// still-bound model without a vector column when creation fails after the
-// table was written. The error must name that state instead of presenting the
-// failure as a plain retry.
-func TestUpdateDatasetReportsBoundModelColumnMissingWhenSingleDimensionStoreFails(t *testing.T) {
+// A failed creation request does not prove the still-bound model lost its
+// vector column: the engine can fail before the DDL (a catalog check) as well
+// as after it. The error must report the column state as unknown instead of
+// asserting that the bound model has no column.
+func TestUpdateDatasetSingleDimensionCreationFailureReportsUnknownColumnState(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
 	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
@@ -1537,8 +1538,11 @@ func TestUpdateDatasetReportsBoundModelColumnMissingWhenSingleDimensionStoreFail
 	if err == nil || code != common.CodeServerError {
 		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
 	}
-	if !strings.Contains(err.Error(), "the still-bound model BAAI/bge-large-zh-v1.5@Builtin has no vector column in it until a retry completes the switch") {
-		t.Fatalf("error %q does not report the bound model's missing vector column", err)
+	if !strings.Contains(err.Error(), "whether the still-bound model BAAI/bge-large-zh-v1.5@Builtin still has a vector column in it is unknown") {
+		t.Fatalf("error %q does not report the bound model's column state as unknown", err)
+	}
+	if strings.Contains(err.Error(), "has no vector column in it until a retry") {
+		t.Fatalf("error %q asserts the bound model lost its vector column without verifying it", err)
 	}
 	var kb entity.Knowledgebase
 	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
@@ -1546,6 +1550,47 @@ func TestUpdateDatasetReportsBoundModelColumnMissingWhenSingleDimensionStoreFail
 	}
 	if kb.EmbdID != "BAAI/bge-large-zh-v1.5@Builtin" {
 		t.Fatalf("embd_id = %q, want the previous model kept", kb.EmbdID)
+	}
+}
+
+// Creation succeeded but the dataset row check after it failed: the store was
+// already written, so the error must not claim it was left untouched and must
+// report the vector column state as unknown.
+func TestUpdateDatasetSingleDimensionPostCreationReadFailureReportsUnknownColumnState(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Original")
+
+	var failReads atomic.Bool
+	rec := &recordingChunkStoreEngine{storeMissing: true}
+	rec.onCreate = func() { failReads.Store(true) }
+	db.Callback().Query().Before("gorm:query").Register("dataset:fail_kb_read_after_create", func(tx *gorm.DB) {
+		if failReads.Load() && tx.Statement != nil && tx.Statement.Table == "knowledgebase" {
+			tx.AddError(errors.New("injected read failure"))
+		}
+	})
+
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = &singleDimensionChunkStoreEngine{recordingChunkStoreEngine: rec}
+	svc.embeddingDimension = func(_ context.Context, _, embdID string) (int, error) {
+		if embdID == "BAAI/bge-large-zh-v1.5@Builtin" {
+			return 384, nil
+		}
+		return 1024, nil
+	}
+
+	model := "BAAI/bge-m3@Builtin"
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	_, code, err := svc.UpdateDataset(ctx, "kb-1", service.UpdateDatasetRequest{EmbeddingModel: &model})
+	if err == nil || code != common.CodeServerError {
+		t.Fatalf("UpdateDataset = (%d, %v), want a server error", code, err)
+	}
+	if !strings.Contains(err.Error(), "could not be created or verified") ||
+		!strings.Contains(err.Error(), "whether the still-bound model BAAI/bge-large-zh-v1.5@Builtin still has a vector column in it is unknown") {
+		t.Fatalf("error %q does not report the unverified store state", err)
+	}
+	if strings.Contains(err.Error(), "left untouched") {
+		t.Fatalf("error %q claims the store was untouched after creation succeeded", err)
 	}
 }
 

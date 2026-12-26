@@ -836,8 +836,13 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 						bound = fmt.Sprintf("the still-bound model %s", previousKB.EmbdID)
 					}
 					if errors.Is(createErr, errChunkStoreCreateAttempted) {
+						// A creation request reached the engine, so the store may
+						// hold the requested dimension only or may be unchanged
+						// (a failure before the DDL, or after it). Neither the
+						// bound model's column nor the store's state is verified
+						// here, so report both as unknown.
 						return nil, common.CodeServerError, fmt.Errorf(
-							"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; the shared store keeps one vector dimension, so %s has no vector column in it until a retry completes the switch: %w",
+							"dataset settings were saved, but the chunk store for embedding model %s could not be created or verified and the embedding model was not switched; the shared store keeps one vector dimension, so whether %s still has a vector column in it is unknown until a retry verifies the store: %w",
 							storePlan.createEmbdID, bound, createErr)
 					}
 					return nil, common.CodeServerError, fmt.Errorf(
@@ -1289,9 +1294,11 @@ func chunkStoreHoldsOneDimension(eng interface{}) bool {
 }
 
 // errChunkStoreCreateAttempted marks a chunk store failure that happened after
-// a creation request reached the engine, so callers can tell it apart from a
-// failure before any DDL ran (a probe or a read): only the former can have left
-// a single-dimension store without the still-bound model's vector column.
+// a creation request reached the engine, or after creation succeeded (the row
+// check that follows it), so callers can tell it apart from a failure before
+// any DDL ran (a probe or a read). The former leaves the store's vector columns
+// unverified: creation may have completed for the requested dimension only or
+// may have failed before the DDL.
 var errChunkStoreCreateAttempted = errors.New("chunk store creation attempted")
 
 func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate, tolerateUnprobeable bool) error {
@@ -1352,7 +1359,9 @@ func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowle
 				d.deleteDatasetEngineData(ctx, kb)
 				return fmt.Errorf("dataset %s was deleted while its chunk store for embedding model %s was being prepared", kb.ID, embdID)
 			}
-			return fmt.Errorf("verify dataset %s after preparing its chunk store: %w", kb.ID, err)
+			// Creation already ran, so a failed verification read leaves the
+			// store's state unverified rather than untouched.
+			return fmt.Errorf("%w: verify dataset %s after preparing its chunk store for embedding model %s: %w", errChunkStoreCreateAttempted, kb.ID, embdID, err)
 		}
 	}
 	return nil

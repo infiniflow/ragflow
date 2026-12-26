@@ -620,7 +620,10 @@ func TestCreateChunkStoreAcceptsExistingVectorDimension(t *testing.T) {
 // dimension only. If the post-DDL check then fails, the still-bound model has
 // no vector column in the created table; the error must name that state so the
 // caller does not present the failed switch as a harmless retry.
-func TestCreateChunkStoreReportsBoundModelColumnMissingAfterFailedPostDDLCheck(t *testing.T) {
+// A catalog query failure after the DDL does not prove the vector column is
+// absent: the error must stay the query error instead of reporting a missing
+// column or the previously bound model's state.
+func TestCreateChunkStoreReportsCatalogErrorAfterDDLAsQueryFailure(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New: %v", err)
@@ -641,9 +644,11 @@ func TestCreateChunkStoreReportsBoundModelColumnMissingAfterFailedPostDDLCheck(t
 
 	engine := &serenedbEngine{db: db}
 	err = engine.CreateChunkStore(context.Background(), "ragflow_t1", "kb-1", 768, "naive", "")
-	if err == nil || !strings.Contains(err.Error(), "previously bound model has no vector column") ||
-		!strings.Contains(err.Error(), "q_768_vec") {
-		t.Fatalf("CreateChunkStore = %v, want an error naming the bound model's missing vector column", err)
+	if err == nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("CreateChunkStore = %v, want the catalog query error", err)
+	}
+	if strings.Contains(err.Error(), "has no q_768_vec column") || strings.Contains(err.Error(), "previously bound model") {
+		t.Fatalf("CreateChunkStore = %v, a failed catalog query must not report the column as missing", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("SQL expectations: %v", err)

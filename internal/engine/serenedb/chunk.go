@@ -71,6 +71,11 @@ func chunkTableDDL(tableName string, vectorSize int) []string {
 	}
 }
 
+// errChunkStoreColumnMissing marks a chunk store that exists but has no
+// vector column for the requested dimension. A failed catalog query is a
+// different error: it does not prove the column is absent.
+var errChunkStoreColumnMissing = errors.New("chunk store vector column missing")
+
 // CreateChunkStore ensures the tenant chunk table and its indexes exist. All
 // datasets in the tenant share this table, so it is created once and is a
 // no-op for later datasets.
@@ -91,7 +96,7 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 			return fmt.Errorf("serenedb: check vector column %s: %w", column, err)
 		}
 		if !present {
-			return fmt.Errorf("serenedb: chunk store %s has no %s column for %d-dimension vectors", tableName, column, size)
+			return fmt.Errorf("%w: chunk store %s has no %s column for %d-dimension vectors", errChunkStoreColumnMissing, tableName, column, size)
 		}
 		return nil
 	}
@@ -121,7 +126,10 @@ func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, dataset
 	// are therefore reported as unknown rather than asserted, and the error does
 	// not promise that a retry completes the switch.
 	if err := requireColumn(); err != nil {
-		if !exists {
+		// Only a verified absence of the column says anything about the store's
+		// vector columns; a catalog query failure leaves their state unknown and
+		// is reported as the query error it is.
+		if !exists && errors.Is(err, errChunkStoreColumnMissing) {
 			return fmt.Errorf("%w: chunk store %s did not exist before this call, so the requested %d-dimension column is missing now either because this call created the table with that dimension only, so the previously bound model has no vector column, or because another dataset created the shared table concurrently with unknown vector columns; retry the request to re-check the store",
 				err, tableName, size)
 		}
