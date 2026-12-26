@@ -676,11 +676,20 @@ func TestGoogleSystemInstructionRejectsImageContent(t *testing.T) {
 }
 
 func TestGoogleToolCallsConvertsFunctionCalls(t *testing.T) {
-	toolCalls := googleToolCalls([]*genai.FunctionCall{{
-		ID:   "call-1",
-		Name: "search_my_dataset",
-		Args: map[string]any{"query": "marigold"},
-	}})
+	toolCalls := googleToolCalls(&genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{{
+			Content: &genai.Content{
+				Role: genai.RoleModel,
+				Parts: []*genai.Part{{
+					FunctionCall: &genai.FunctionCall{
+						ID:   "call-1",
+						Name: "search_my_dataset",
+						Args: map[string]any{"query": "marigold"},
+					},
+				}},
+			},
+		}},
+	})
 	if len(toolCalls) != 1 {
 		t.Fatalf("tool calls len = %d, want 1", len(toolCalls))
 	}
@@ -705,6 +714,127 @@ func TestGoogleToolCallsConvertsFunctionCalls(t *testing.T) {
 // PromptTokens, that it is treated as non-zero by the presence check
 // (so the helper does not return nil), and that TotalTokenCount is
 // used as the authoritative total when it is present.
+func TestGoogleChatContentsRestoresThoughtSignature(t *testing.T) {
+	contents := googleChatContents([]Message{{
+		Role: "assistant",
+		ToolCalls: []map[string]interface{}{
+			{
+				"id":                "call-1",
+				"type":              "function",
+				"thought_signature": "c2lnLWE=",
+				"function":          map[string]interface{}{"name": "search", "arguments": `{"q":"a"}`},
+			},
+			{
+				"id":                "call-2",
+				"type":              "function",
+				"thought_signature": "!!!not-base64!!!",
+				"function":          map[string]interface{}{"name": "search", "arguments": `{"q":"b"}`},
+			},
+		},
+	}})
+	if len(contents) != 1 || len(contents[0].Parts) != 2 {
+		t.Fatalf("contents = %#v, want one content with two parts", contents)
+	}
+	if got := string(contents[0].Parts[0].ThoughtSignature); got != "sig-a" {
+		t.Fatalf("ThoughtSignature = %q, want %q", got, "sig-a")
+	}
+	if contents[0].Parts[1].ThoughtSignature != nil {
+		t.Fatalf("invalid base64 ThoughtSignature = %q, want nil", contents[0].Parts[1].ThoughtSignature)
+	}
+}
+
+func TestGoogleModelToolCallsRoundTripThoughtSignature(t *testing.T) {
+	withSSRFBypass(t)
+	const nonStreamBody = `{"candidates":[{"content":{"role":"model","parts":[{"text":"let me look"},{"functionCall":{"id":"call-a","name":"search","args":{"q":"a"}},"thoughtSignature":"c2lnLWE="},{"functionCall":{"id":"call-b","name":"search","args":{"q":"b"}},"thoughtSignature":"c2lnLWI="},{"functionCall":{"id":"call-c","name":"search","args":{"q":"c"}}}]}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, ":streamGenerateContent") || r.URL.Query().Get("alt") == "sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: " + nonStreamBody + "\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(nonStreamBody))
+	}))
+	defer srv.Close()
+
+	model := NewGoogleModel(map[string]string{"default": srv.URL}, URLSuffix{})
+	apiKey := "test-api-key"
+	cfg := &APIConfig{ApiKey: &apiKey}
+	messages := []Message{{Role: "user", Content: "hi"}}
+	wantSigs := map[string]string{"call-a": "sig-a", "call-b": "sig-b", "call-c": ""}
+
+	check := func(t *testing.T, calls []map[string]interface{}) {
+		t.Helper()
+		if len(calls) != 3 {
+			t.Fatalf("tool calls len = %d, want 3 (%#v)", len(calls), calls)
+		}
+		replay := googleChatContents([]Message{{Role: "assistant", ToolCalls: calls}})
+		if len(replay) != 1 || len(replay[0].Parts) != 3 {
+			t.Fatalf("replay contents = %#v, want one content with three parts", replay)
+		}
+		for i, part := range replay[0].Parts {
+			fc := part.FunctionCall
+			if fc == nil {
+				t.Fatalf("part %d missing FunctionCall", i)
+			}
+			if got := string(part.ThoughtSignature); got != wantSigs[fc.ID] {
+				t.Fatalf("call %s ThoughtSignature = %q, want %q", fc.ID, got, wantSigs[fc.ID])
+			}
+		}
+	}
+
+	t.Run("non-stream", func(t *testing.T) {
+		resp, err := model.ChatWithMessages(t.Context(), "gemini-2.5-flash", messages, cfg, nil, nil)
+		if err != nil {
+			t.Fatalf("ChatWithMessages error = %v", err)
+		}
+		check(t, resp.ToolCalls)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		chatCfg := &ChatConfig{}
+		err := model.ChatStreamlyWithSender(t.Context(), "gemini-2.5-flash", messages, cfg, chatCfg, nil, func(*string, *string) error { return nil })
+		if err != nil {
+			t.Fatalf("ChatStreamlyWithSender error = %v", err)
+		}
+		if chatCfg.ToolCallsResult == nil {
+			t.Fatal("ToolCallsResult is nil")
+		}
+		check(t, *chatCfg.ToolCallsResult)
+	})
+}
+
+func TestGoogleToolCallsPreservesPerPartSignatures(t *testing.T) {
+	if got := googleToolCalls(nil); got != nil {
+		t.Fatalf("googleToolCalls(nil) = %#v, want nil", got)
+	}
+	response := &genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{{
+			Content: &genai.Content{
+				Role: genai.RoleModel,
+				Parts: []*genai.Part{
+					{Text: "checking"},
+					{ThoughtSignature: []byte("sig-a"), FunctionCall: &genai.FunctionCall{Name: "search", Args: map[string]any{"q": "a"}}},
+					{FunctionCall: &genai.FunctionCall{Name: "search", Args: map[string]any{"q": "b"}}},
+				},
+			},
+		}},
+	}
+	toolCalls := googleToolCalls(response)
+	if len(toolCalls) != 2 {
+		t.Fatalf("toolCalls len = %d, want 2", len(toolCalls))
+	}
+	if toolCalls[0]["id"] != "gemini-call-0" || toolCalls[0]["thought_signature"] != "c2lnLWE=" {
+		t.Fatalf("first toolCall = %#v", toolCalls[0])
+	}
+	if toolCalls[1]["id"] != "gemini-call-1" {
+		t.Fatalf("second toolCall id = %v, want gemini-call-1", toolCalls[1]["id"])
+	}
+	if _, ok := toolCalls[1]["thought_signature"]; ok {
+		t.Fatalf("second toolCall unexpectedly has thought_signature: %#v", toolCalls[1])
+	}
+}
+
 func TestGoogleUsageFromMetadataIncludesToolUsePromptTokens(t *testing.T) {
 	m := &genai.GenerateContentResponseUsageMetadata{
 		PromptTokenCount:        10,
