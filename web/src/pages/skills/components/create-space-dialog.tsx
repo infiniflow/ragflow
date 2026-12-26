@@ -65,7 +65,12 @@ export const CreateSpaceDialog: React.FC<CreateSpaceDialogProps> = ({
             value={spaceInput}
             onChange={(e) => onSpaceInputChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && spaceInput.trim()) {
+              if (
+                e.key === 'Enter' &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229 &&
+                spaceInput.trim()
+              ) {
                 onCreate();
               }
             }}
