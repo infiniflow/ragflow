@@ -193,6 +193,28 @@ func anthropicSupportsThinking(modelName string) bool {
 	return ok && (major > 3 || (major == 3 && minor >= 7))
 }
 
+// anthropicSupportsThinkingDisabled excludes model generations that reject
+// the disabled thinking configuration despite supporting thinking controls.
+func anthropicSupportsThinkingDisabled(modelName string) bool {
+	name := strings.ToLower(modelName)
+	if !anthropicSupportsThinking(name) {
+		return false
+	}
+	for _, unsupported := range []string{
+		"claude-fable-5",
+		"claude-mythos-5",
+		"claude-opus-5-5",
+		"claude-opus-5-6",
+		"claude-sonnet-5-5",
+		"claude-sonnet-5-6",
+	} {
+		if strings.HasPrefix(name, unsupported) {
+			return false
+		}
+	}
+	return true
+}
+
 // anthropicStreamTimeout sizes a streaming deadline from its max_tokens budget
 // at 128k tokens per hour, keeping streamCallTimeout as the minimum.
 func anthropicStreamTimeout(maxTokens int) time.Duration {
@@ -210,7 +232,7 @@ func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, 
 	}
 	// Unset or enabled thinking keeps the server-side default, since manual
 	// extended thinking needs a budget_tokens the caller did not supply.
-	if (chatModelConfig.RequireThinkingOff || (chatModelConfig.Thinking != nil && !*chatModelConfig.Thinking)) && anthropicSupportsThinking(modelName) {
+	if chatModelConfig.RequireThinkingOff && anthropicSupportsThinkingDisabled(modelName) {
 		reqBody["thinking"] = map[string]any{"type": "disabled"}
 	}
 	if chatModelConfig.Temperature != nil {
