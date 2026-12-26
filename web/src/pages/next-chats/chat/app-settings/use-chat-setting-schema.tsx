@@ -67,6 +67,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
     searchapi_api_key: z.string().optional(),
     serply_api_key: z.string().optional(),
     specstream_api_key: z.string().optional(),
+    tapline_api_key: z.string().optional(),
     tavily_api_key: z.string().optional(),
     youcom_api_key: z.string().optional(),
     web_search_provider: z
@@ -84,6 +85,7 @@ export function buildChatSettingFormSchema(t: (key: string) => string) {
         WebSearchProvider.SearchApi,
         WebSearchProvider.Serply,
         WebSearchProvider.SpecStream,
+        WebSearchProvider.Tapline,
         WebSearchProvider.Tavily,
         WebSearchProvider.YouCom,
       ])

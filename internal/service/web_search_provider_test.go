@@ -634,6 +634,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		{provider: "search1api", apiKeyName: "search1api_api_key", apiKey: "search1api-test"},
 		{provider: "searchapi", apiKeyName: "searchapi_api_key", apiKey: "searchapi-test"},
 		{provider: "specstream", apiKeyName: "specstream_api_key", apiKey: "specstream-test"},
+		{provider: "tapline", apiKeyName: "tapline_api_key", apiKey: "tapline-test"},
 		{provider: "keirolabs", apiKeyName: "keirolabs_api_key", apiKey: "keirolabs-test"},
 	}
 
@@ -1414,6 +1415,87 @@ func TestDecodeSpecStreamWebSearchResultsRejectsMalformedContainers(t *testing.T
 
 func TestDecodeSpecStreamWebSearchResultsAcceptsMissingSources(t *testing.T) {
 	results, err := decodeSpecStreamWebSearchResults([]byte(`{"data": {"id": "req_empty", "kind": "fact"}}`))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("results = %#v, want empty", results)
+	}
+}
+
+func TestRetrieveTaplineWebSearchSendsAPIKeyHeaderAndUsesDescriptions(t *testing.T) {
+	var requestQuery url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %q, want GET", r.Method)
+		}
+		if got := r.Header.Get("X-API-Key"); got != "tapline-test" {
+			t.Errorf("X-API-Key = %q, want %q", got, "tapline-test")
+		}
+		if got := r.Header.Get("User-Agent"); got == "" {
+			t.Error("User-Agent is empty")
+		}
+		requestQuery = r.URL.Query()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"results": [
+				{"title": "Empty description", "url": "https://example.com/empty", "description": " \t\n", "type": "search_result"},
+				{"title": "RAGFlow", "url": "https://example.com/ragflow", "description": "An open-source RAG engine.", "type": "search_result", "source": {"name": "RAGFlow"}}
+			],
+			"news": [],
+			"pagination": {"next_cursor": "cursor-2"}
+		}`))
+	}))
+	defer server.Close()
+
+	result, err := retrieveTaplineWebSearch(t.Context(), server.Client(), server.URL, "tapline-test", "What is RAGFlow?")
+	if err != nil {
+		t.Fatalf("retrieve Tapline web search: %v", err)
+	}
+	if got := requestQuery.Get("query"); got != "What is RAGFlow?" {
+		t.Fatalf("query = %q, want %q", got, "What is RAGFlow?")
+	}
+	if requestQuery.Has("api_key") {
+		t.Fatal("api_key must not be sent as a query parameter")
+	}
+	assertWebSearchChunk(t, result, "tapline-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+}
+
+func TestRetrieveTaplineWebSearchRejectsErrorStatuses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"detail": "Invalid API key."}`))
+	}))
+	defer server.Close()
+
+	if _, err := retrieveTaplineWebSearch(t.Context(), server.Client(), server.URL, "bad-key", "ragflow"); err == nil {
+		t.Fatal("error is nil")
+	}
+}
+
+func TestDecodeTaplineWebSearchResultsRejectsMalformedContainers(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "null response", body: `null`},
+		{name: "null results", body: `{"results":null}`},
+		{name: "object results", body: `{"results":{}}`},
+		{name: "string results", body: `{"results":"nope"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := decodeTaplineWebSearchResults([]byte(tc.body)); err == nil {
+				t.Fatal("error is nil")
+			}
+		})
+	}
+}
+
+func TestDecodeTaplineWebSearchResultsAcceptsMissingResults(t *testing.T) {
+	results, err := decodeTaplineWebSearchResults([]byte(`{"news": [], "pagination": {"next_cursor": null}}`))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
