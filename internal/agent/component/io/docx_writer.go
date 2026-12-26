@@ -91,7 +91,7 @@ type docModel struct {
 }
 
 type docxBlock struct {
-	Text         string
+	Lines        []string // Lines in this paragraph, separated by Word line breaks.
 	Rows         [][]string
 	HeadingLevel int
 	List         *docxList
@@ -236,7 +236,7 @@ func markdownDOCXBlocks(content string) []docxBlock {
 	document := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser().Parse(gmtext.NewReader(source))
 	blocks := docxChildBlocks(document, source)
 	if len(blocks) == 0 {
-		return []docxBlock{{}}
+		return []docxBlock{{Lines: []string{""}}}
 	}
 	return blocks
 }
@@ -246,7 +246,7 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 	for node := parent.FirstChild(); node != nil; node = node.NextSibling() {
 		switch n := node.(type) {
 		case *ast.Heading:
-			blocks = append(blocks, docxBlock{Text: inlinePDFText(n, source), HeadingLevel: n.Level})
+			blocks = append(blocks, docxBlock{Lines: []string{inlinePDFText(n, source)}, HeadingLevel: n.Level})
 		case *ast.List:
 			depth := 1
 			for ancestor := n.Parent(); ancestor != nil; ancestor = ancestor.Parent() {
@@ -269,16 +269,18 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 			}
 		case *ast.ListItem, *ast.Blockquote:
 			blocks = append(blocks, docxChildBlocks(n, source)...)
+		case *ast.CodeBlock:
+			blocks = append(blocks, docxBlock{Lines: docxCodeLines(n, source)})
 		case *ast.FencedCodeBlock:
-			text := rawPDFBlockText(n, source)
 			if strings.EqualFold(string(n.Language(source)), "markdown") || strings.EqualFold(string(n.Language(source)), "md") {
-				blocks = append(blocks, markdownDOCXBlocks(text)...)
+				blocks = append(blocks, markdownDOCXBlocks(rawPDFBlockText(n, source))...)
 			} else {
 				info := ""
 				if n.Info != nil {
 					info = string(n.Info.Text(source))
 				}
-				blocks = append(blocks, docxBlock{Text: "```" + info + "\n" + text + "\n```"})
+				lines := append([]string{"```" + info}, docxCodeLines(n, source)...)
+				blocks = append(blocks, docxBlock{Lines: append(lines, "```")})
 			}
 		case *tableast.Table:
 			rows := make([][]string, 0, n.ChildCount())
@@ -292,11 +294,21 @@ func docxChildBlocks(parent ast.Node, source []byte) []docxBlock {
 			blocks = append(blocks, docxBlock{Rows: rows})
 		default:
 			if text := rawPDFBlockText(n, source); text != "" || node == parent.FirstChild() {
-				blocks = append(blocks, docxBlock{Text: text})
+				blocks = append(blocks, docxBlock{Lines: []string{text}})
 			}
 		}
 	}
 	return blocks
+}
+
+func docxCodeLines(node ast.Node, source []byte) []string {
+	segments := node.Lines()
+	lines := make([]string, 0, segments.Len())
+	for i := 0; i < segments.Len(); i++ {
+		segment := segments.At(i)
+		lines = append(lines, strings.TrimRight(string(segment.Value(source)), "\r\n"))
+	}
+	return lines
 }
 
 // writeZipFile writes a static []byte payload as a file inside the zip.

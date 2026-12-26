@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -158,7 +159,8 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	content := "Before table\n\n| A | B | C |\n| --- | --- | --- |\n| one | two | three |\n| 1 | 2 | 3 |\n\n" +
 		"```markdown\n| X | Y | Z |\n| --- | --- | --- |\n| α & < | 二 | 3 |\n| x | y | z |\n```\n\n" +
 		"| L | M | N |\n| --- | --- |\n| four | five | six |\n| 4 | 5 | 6 |\n\n" +
-		"```text\n| not | a | table |\n| --- | --- | --- |\n```\nAfter table"
+		"```text\r\n| not | a | table |\r\n| --- | --- | --- |\r\n\r\n  A & B\r\n\r\n```\nAfter table\n\n" +
+		"    north-route\n    south-route\n\nOrdinary prose\ncontinues here."
 	doc, err := WriteDOCX(content, DOCXOptions{})
 	if err != nil {
 		t.Fatalf("WriteDOCX: %v", err)
@@ -173,8 +175,10 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	}
 	decoder := xml.NewDecoder(strings.NewReader(body))
 	var tables, rows, cells int
-	var inCell bool
+	var inCell, inText bool
 	var values []string
+	var paragraphs [][]string
+	var lines []string
 	for {
 		tok, err := decoder.Token()
 		if err != nil {
@@ -186,6 +190,12 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 		switch token := tok.(type) {
 		case xml.StartElement:
 			switch token.Name.Local {
+			case "p":
+				lines = []string{""}
+			case "t":
+				inText = true
+			case "br":
+				lines = append(lines, "")
 			case "tbl":
 				tables++
 			case "tr":
@@ -195,10 +205,18 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 				inCell = true
 			}
 		case xml.EndElement:
-			if token.Name.Local == "tc" {
+			switch token.Name.Local {
+			case "p":
+				paragraphs = append(paragraphs, lines)
+			case "t":
+				inText = false
+			case "tc":
 				inCell = false
 			}
 		case xml.CharData:
+			if inText {
+				lines[len(lines)-1] += string(token)
+			}
 			if inCell && strings.TrimSpace(string(token)) != "" {
 				values = append(values, strings.TrimSpace(string(token)))
 			}
@@ -214,8 +232,15 @@ func TestDOCXWriter_MarkdownTables(t *testing.T) {
 	if strings.Index(body, "Before table") > strings.Index(body, "<w:tbl>") || strings.Index(body, "<w:tbl>") > strings.Index(body, "After table") {
 		t.Error("table changed its order relative to surrounding paragraphs")
 	}
-	if !strings.Contains(body, "Before table") || !strings.Contains(body, "After table") || !strings.Contains(body, "```text\n| not | a | table |\n| --- | --- | --- |\n```") {
-		t.Errorf("paragraph or non-Markdown code content changed: %s", truncate(body, 1200))
+	for _, want := range [][]string{
+		{"Before table"}, {"After table"},
+		{"```text", "| not | a | table |", "| --- | --- | --- |", "", "  A & B", "", "```"},
+		{"north-route", "south-route"},
+		{"Ordinary prose\ncontinues here."},
+	} {
+		if !slices.ContainsFunc(paragraphs, func(got []string) bool { return slices.Equal(got, want) }) {
+			t.Errorf("missing paragraph with lines %q in %q", want, paragraphs)
+		}
 	}
 }
 
