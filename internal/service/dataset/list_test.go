@@ -137,6 +137,71 @@ func TestDatasetServiceListDatasetsAndFiltersUseAuthorizedScope(t *testing.T) {
 	}
 }
 
+// The owner filter is keyed by user_id. One user can own datasets across
+// workspaces, and a workspace can have several different resource owners.
+func TestDatasetOwnerLabelsMatchListAndFilter(t *testing.T) {
+	db := setupDatasetUpdateTestDB(t)
+	pushServiceDB(t, db)
+	for _, team := range []entity.Tenant{
+		{ID: "ops", Name: sptr("\u3000Operations\t")},
+		{ID: "eng", Name: sptr("Engineering")},
+		{ID: "legacy", Name: sptr("Unjoined workspace")},
+	} {
+		if err := db.Create(&team).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct{ id, team, owner string }{
+		{"kb-1", "ops", "ops"},
+		{"kb-2", "ops", "bob"},
+		{"kb-3", "eng", "bob"},
+		{"kb-4", "eng", "legacy"},
+	} {
+		insertDatasetUpdateKB(t, row.id, row.team, row.id)
+		insertDatasetUpdateTeamMember(t, "viewer", row.team)
+		if err := db.Model(&entity.Knowledgebase{}).Where("id = ?", row.id).Updates(map[string]any{
+			"user_id": row.owner, "created_by": row.owner, "permission": string(entity.TenantPermissionTeam),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		grantDatasetTestResource(t, row.team, "kb", row.id, "viewer", "read")
+	}
+	if err := db.Model(&entity.User{}).Where("id = ?", "ops").Update("nickname", " \t\u3000\n").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.User{ID: "bob", Nickname: "\u00a0Bob\t", Email: "bob@example.test"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := withDatasetTestContext(t.Context(), "viewer", "ops")
+	svc := testDatasetListService(t)
+	filters, code, err := svc.ListDatasetFilters(ctx)
+	if err != nil || code != common.CodeSuccess {
+		t.Fatalf("ListDatasetFilters: code=%v err=%v", code, err)
+	}
+	want := map[string]string{"ops": "Operations", "bob": "Bob", "legacy": "legacy"}
+	owners := filters["filter"].(map[string]any)["owner"].([]*entity.DatasetOwnerFilter)
+	if filters["total"] != int64(4) || len(owners) != len(want) {
+		t.Fatalf("got %v datasets in %d owner groups, want 4 in %d groups", filters["total"], len(owners), len(want))
+	}
+	for _, owner := range owners {
+		label, ok := want[owner.ID]
+		if !ok || owner.Label != label {
+			t.Errorf("filter owner %q: got %q, want %q", owner.ID, owner.Label, label)
+		}
+		delete(want, owner.ID)
+		items, total, code, err := svc.ListDatasets(ctx, "", "", 1, 10, nil, "", []string{owner.ID}, "", "", nil, 0)
+		if err != nil || code != common.CodeSuccess || total != owner.Count || int64(len(items)) != total {
+			t.Fatalf("owner %q: got %d items, total=%d count=%d code=%v err=%v", owner.ID, len(items), total, owner.Count, code, err)
+		}
+		for _, item := range items {
+			if item["user_id"] != owner.ID || item["nickname"] != label {
+				t.Errorf("dataset %s: got owner %q / %q, want %q / %q", item["id"], item["user_id"], item["nickname"], owner.ID, label)
+			}
+		}
+	}
+}
+
 func TestDatasetServiceListDatasetsForAccessUserUsesCallerOwnerIntersection(t *testing.T) {
 	db := setupDatasetUpdateTestDB(t)
 	pushServiceDB(t, db)
