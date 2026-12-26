@@ -1502,7 +1502,7 @@ func TestInvokeResolvesURLReferences(t *testing.T) {
 	state.Env["base_url"] = srv.URL
 	state.SetVar("Code:A", "id", 1234567)
 	state.SetVar("Code:A", "path", "docs/a%20b")
-	state.SetVar("Code:A", "question", "R&D budget #1; 2027?")
+	state.SetVar("Code:A", "question", "C++ & R&D #1; 2027?")
 	state.SetVar("Code:A", "params", "a=1&b=2")
 	state.SetVar("Code:A", "nested", "{env.base_url}")
 	ctx := runtime.WithState(context.Background(), state)
@@ -1511,7 +1511,7 @@ func TestInvokeResolvesURLReferences(t *testing.T) {
 		{"query value", srv.URL + "/search?q={sys.query}", "/search?q=rain%20in%20%E6%9D%B1%E4%BA%AC%0A100%25%20sure"},
 		{"base URL and number", "{env.base_url}/items/{Code:A@id}", "/items/1234567"},
 		{"path keeps delimiters and escapes", srv.URL + "/{{Code:A@path}}", "/docs/a%20b"},
-		{"query value with delimiters", srv.URL + "/search?lang=en&q=about+{Code:A@question}&n=5", "/search?lang=en&q=about+R%26D%20budget%20%231%3B%202027?&n=5"},
+		{"query value with delimiters", srv.URL + "/search?lang=en&q=about+{Code:A@question}&n=5", "/search?lang=en&q=about+C%2B%2B%20%26%20R%26D%20%231%3B%202027?&n=5"},
 		{"query string", srv.URL + "/search?{Code:A@params}", "/search?a=1&b=2"},
 		{"value that looks like a reference", srv.URL + "/search?q={Code:A@nested}", "/search?q=%7Benv.base_url%7D"},
 		{"literal URL", srv.URL + "/{plain}?q=%7Bsys.query%7D", "/%7Bplain%7D?q=%7Bsys.query%7D"},
@@ -1553,6 +1553,52 @@ func TestInvokeBlocksPrivateHostFromURLReference(t *testing.T) {
 	}
 	if out["_ERROR"] != "URL not valid" {
 		t.Errorf("_ERROR = %v, want the URL to be rejected", out["_ERROR"])
+	}
+}
+
+// TestInvokeErrorsOmitURLReferenceValues: a resolved URL can hold a secret, and
+// errors end up in logs and run results.
+func TestInvokeErrorsOmitURLReferenceValues(t *testing.T) {
+	t.Setenv("ALLOW_ANY_HOST", "true")
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	state := runtime.NewCanvasState("run", "task")
+	state.Env["token"] = "s3cret"
+	state.Env["host"] = "s3cret host"
+	for name, rawURL := range map[string]string{
+		"request fails": closed.URL + "/items?key={env.token}",
+		"invalid URL":   "http://{env.host}/items",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := NewInvokeComponent(map[string]any{"method": "GET", "url": rawURL})
+			if err != nil {
+				t.Fatalf("NewInvokeComponent: %v", err)
+			}
+			_, err = c.Invoke(runtime.WithState(context.Background(), state), nil, nil)
+			if err == nil || strings.Contains(err.Error(), "s3cret") {
+				t.Errorf("error = %v, want one without the value", err)
+			}
+		})
+	}
+}
+
+// TestInvokeInputFormListsURLReferences: single-component debug asks for the
+// references in this form, so one that is only in the URL must be listed.
+func TestInvokeInputFormListsURLReferences(t *testing.T) {
+	c, err := NewInvokeComponent(map[string]any{
+		"method":    "GET",
+		"url":       "https://example.com/{Code:A@id}?q={sys.query}",
+		"variables": []any{map[string]any{"key": "Question", "ref": "sys.query"}},
+	})
+	if err != nil {
+		t.Fatalf("NewInvokeComponent: %v", err)
+	}
+	want := map[string]any{
+		"Code:A@id": map[string]any{"type": "line", "name": "Code:A@id"},
+		"sys.query": map[string]any{"type": "line", "name": "Question"},
+	}
+	if got := c.(*InvokeComponent).GetInputForm(); !reflect.DeepEqual(got, want) {
+		t.Errorf("input form = %v, want %v", got, want)
 	}
 }
 

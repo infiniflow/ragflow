@@ -145,7 +145,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// the absence of a scheme as a programmer error so a canvas
 	// author must be explicit.
 	if _, err := url.Parse(rawURL); err != nil {
-		return nil, fmt.Errorf("Invoke: parse url: %w", err)
+		return nil, fmt.Errorf("Invoke: parse url: %w", withoutURL(err))
 	}
 
 	// Step 1: SSRF guard for the target URL. The validated
@@ -334,7 +334,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
 	if err != nil {
-		return nil, fmt.Errorf("Invoke: build request: %w", err)
+		return nil, fmt.Errorf("Invoke: build request: %w", withoutURL(err))
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -409,7 +409,7 @@ func (i *InvokeComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 	// codeql[go/request-forgery] Intentional: the Invoke component is
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Invoke: do: %w", err)
+		return nil, fmt.Errorf("Invoke: request to %s: %w", sanitizeLogURL(rawURL), withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -477,14 +477,14 @@ func endsInQueryValue(prefix string) bool {
 
 // escapeURLValue percent-encodes the bytes that may not appear in a URL.
 // Delimiters are kept, so a variable can supply a base URL or a path, except
-// for "&", "#" and ";" in a query value, which would end it. Existing escapes
-// are kept as well.
+// for "&", "#" and ";" in a query value, which would end it, and "+", which
+// servers read as a space there. Existing %XX escapes are kept as well.
 func escapeURLValue(value string, inQueryValue bool) string {
 	var out strings.Builder
 	for i := 0; i < len(value); i++ {
 		c := value[i]
 		switch {
-		case inQueryValue && strings.IndexByte("&#;", c) >= 0:
+		case inQueryValue && strings.IndexByte("&#;+", c) >= 0:
 			fmt.Fprintf(&out, "%%%02X", c)
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
 			strings.IndexByte("-._~:/?#[]@!$&'()*+,;=", c) >= 0:
@@ -503,10 +503,13 @@ func isHexDigit(c byte) bool {
 }
 
 // GetInputForm returns the variables an Invoke node accepts from the
-// surrounding canvas. The HTTP method, URL, headers, and timeout are node
-// configuration, while variables are supplied at run time.
+// surrounding canvas: the references in its URL and its variables. The HTTP
+// method, headers, and timeout are node configuration.
 func (i *InvokeComponent) GetInputForm() map[string]any {
 	form := make(map[string]any)
+	for ref, element := range getInputElementsFromText(stringParam(i.params["url"])) {
+		form[ref] = map[string]any{"type": "line", "name": element["name"]}
+	}
 	variables, _ := i.params["variables"].([]any)
 	for _, raw := range variables {
 		variable, ok := raw.(map[string]any)
@@ -610,6 +613,16 @@ func invokeSSRFError(kind, raw string, err error) map[string]any {
 // private host would silently bypass the SSRF guard above.
 func noRedirects(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
+}
+
+// withoutURL removes the URL that net/url and net/http add to their errors,
+// because it can hold resolved variables such as an API key.
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // sanitizeLogURL redacts the path / query from a URL so error logs
