@@ -18,11 +18,10 @@ package dao
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"ragflow/internal/entity"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
 )
 
 // TenantModelInstanceDAO tenant model instance data access object
@@ -42,25 +41,7 @@ func NewTenantModelInstanceDAO() *TenantModelInstanceDAO {
 }
 
 func (dao *TenantModelInstanceDAO) Create(ctx context.Context, db *gorm.DB, instance *entity.TenantModelInstance) error {
-	db = db.WithContext(ctx)
-	create := func(tx *gorm.DB) error {
-		var existingInstance entity.TenantModelInstance
-		err := tx.Where("provider_id = ? AND instance_name = ?", instance.ProviderID, instance.InstanceName).First(&existingInstance).Error
-		if err == nil {
-			return fmt.Errorf("instance %s already exists", instance.InstanceName)
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		return tx.Create(instance).Error
-	}
-	if _, inTransaction := db.Statement.ConnPool.(interface {
-		Commit() error
-		Rollback() error
-	}); inTransaction {
-		return create(db)
-	}
-	return db.Transaction(create)
+	return db.WithContext(ctx).Create(instance).Error
 }
 
 func (dao *TenantModelInstanceDAO) GetAllInstancesByProviderID(ctx context.Context, db *gorm.DB, providerID string) ([]*entity.TenantModelInstance, error) {
