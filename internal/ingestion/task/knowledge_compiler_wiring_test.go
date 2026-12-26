@@ -18,12 +18,17 @@ package task
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/entity/models"
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -161,5 +166,88 @@ func TestChatConfigForRequestCarriesJSONMode(t *testing.T) {
 
 	if cfg := chatConfigForRequest(kc.ChatRequest{}); cfg != nil {
 		t.Fatalf("config = %+v, want nil so the driver defaults apply", cfg)
+	}
+}
+
+func TestChatConfigForRequestThinking(t *testing.T) {
+	off := false
+	on := true
+	for _, tc := range []struct {
+		name       string
+		request    kc.ChatRequest
+		wantNil    bool
+		wantOffReq bool
+		wantThink  *bool
+	}{
+		{name: "disable thinking", request: kc.ChatRequest{DisableThinking: true}, wantOffReq: true, wantThink: &off},
+		{name: "explicit thinking off", request: kc.ChatRequest{Thinking: &off}, wantOffReq: true, wantThink: &off},
+		{name: "explicit thinking on", request: kc.ChatRequest{Thinking: &on}, wantThink: &on},
+		{name: "plain default", request: kc.ChatRequest{}, wantNil: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := chatConfigForRequest(tc.request)
+			if tc.wantNil {
+				if cfg != nil {
+					t.Fatalf("config = %+v, want nil", cfg)
+				}
+				return
+			}
+			if cfg == nil {
+				t.Fatal("config is nil")
+			}
+			if cfg.RequireThinkingOff != tc.wantOffReq {
+				t.Errorf("RequireThinkingOff = %v, want %v", cfg.RequireThinkingOff, tc.wantOffReq)
+			}
+			if cfg.Thinking == nil || *cfg.Thinking != *tc.wantThink {
+				t.Errorf("Thinking = %v, want %v", cfg.Thinking, *tc.wantThink)
+			}
+		})
+	}
+}
+
+func TestChatConfigForRequestAnthropicThinkingPayload(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+
+	for _, tc := range []struct {
+		name        string
+		request     kc.ChatRequest
+		wantDisable bool
+	}{
+		{name: "compiler disables thinking", request: kc.ChatRequest{DisableThinking: true}, wantDisable: true},
+		{name: "default chat preserves server default", request: kc.ChatRequest{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				thinking, present := body["thinking"]
+				if !tc.wantDisable {
+					if present {
+						t.Errorf("thinking = %v, want omitted", thinking)
+					}
+				} else {
+					thinkingMap, ok := thinking.(map[string]any)
+					if !ok || thinkingMap["type"] != "disabled" {
+						t.Errorf("thinking = %v, want disabled", thinking)
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "compiled"}},
+				})
+			}))
+			defer srv.Close()
+
+			modelName := "claude-sonnet-4-5-20250929"
+			apiKey := "test-key"
+			driver := models.NewAnthropicModel(map[string]string{"default": srv.URL}, models.URLSuffix{Chat: "v1/messages"})
+			model := models.NewChatModel(driver, &modelName, &models.APIConfig{ApiKey: &apiKey})
+			if _, err := model.ChatWithMessages(t.Context(), []models.Message{{Role: "user", Content: "ping"}}, chatConfigForRequest(tc.request), nil); err != nil {
+				t.Fatalf("ChatWithMessages: %v", err)
+			}
+		})
 	}
 }

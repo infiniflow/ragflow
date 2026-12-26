@@ -1126,9 +1126,11 @@ func chatConfigForRequest(req kc.ChatRequest) *models.ChatConfig {
 	// `thinking: {"type": "disabled"}` in the request body.
 	if req.Thinking != nil {
 		config.Thinking = req.Thinking
+		config.RequireThinkingOff = !*req.Thinking
 	} else if req.DisableThinking {
 		off := false
 		config.Thinking = &off
+		config.RequireThinkingOff = true
 	}
 	if req.JSONMode {
 		on := true
