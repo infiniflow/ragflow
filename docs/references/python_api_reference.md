@@ -2601,7 +2601,8 @@ RAGFlow.search_message(
     user_id: str=None,
     similarity_threshold: float=0.2,
     keywords_similarity_weight: float=0.7,
-    top_n: int=10
+    top_n: int=10,
+    message_type: str | list[str] | None=None
 ) -> list[dict]
 ```
 
@@ -2644,6 +2645,10 @@ Controls the influence of keyword matching versus semantic (embedding-based) mat
 ##### top_n: `int`, *Optional*
 
 The maximum number of most relevant messages to return. This limits the result set size for efficiency. Defaults to `10`.
+
+##### message_type: `str` or `list[str]`, *Optional*
+
+Restrict the search by message type before selecting the top results. Pass `"raw"` for conversations or a list such as `["raw", "memory_facts"]`. Omit this parameter to leave the type unrestricted.
 
 #### Returns
 
