@@ -148,6 +148,13 @@ func decodeColumnValue(kind, column string, value interface{}) interface{} {
 	}
 	text, isText := value.(string)
 	switch {
+	case kind == "chunk" && column == "__outline__":
+		if isText && strings.HasPrefix(strings.TrimSpace(text), "[") {
+			var outline []any
+			if err := json.Unmarshal([]byte(text), &outline); err == nil {
+				return outline
+			}
+		}
 	case vectorColumnPattern.MatchString(column):
 		if isText {
 			return parseFloatVectorText(text)
