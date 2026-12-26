@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
@@ -162,4 +163,35 @@ func rowIDs(rows []common.Product) []string {
 		out = append(out, r.ID)
 	}
 	return out
+}
+
+// The correction prompt carries each source chunk capped at
+// chainCorrectionMaxChunkChars. The cap counts characters and must fall on a
+// character boundary: a byte cut through a multi-byte character puts invalid
+// UTF-8 into the prompt.
+func TestChainGatherChunkTextCapsOnCharacterBoundary(t *testing.T) {
+	rows := []common.Product{{Meta: map[string]any{"source_chunk_ids": []string{"cjk", "ascii", "short"}}}}
+	// "x" plus 3-byte characters puts byte 8196 inside a character.
+	long := "x" + strings.Repeat("数", chainCorrectionMaxChunkChars+100)
+	short := strings.Repeat("数", 3000) // 9000 bytes, under the character cap
+	got := chainGatherChunkText(rows, map[string]string{
+		"cjk":   long,
+		"ascii": strings.Repeat("a", chainCorrectionMaxChunkChars+100),
+		"short": short,
+	})
+	if len(got) != 3 {
+		t.Fatalf("gathered %d chunks, want 3", len(got))
+	}
+	if !utf8.ValidString(got[0][1]) {
+		t.Fatalf("capped chunk is not valid UTF-8: ends in %q", got[0][1][len(got[0][1])-4:])
+	}
+	if n := utf8.RuneCountInString(got[0][1]); n != chainCorrectionMaxChunkChars {
+		t.Fatalf("capped chunk has %d characters, want %d", n, chainCorrectionMaxChunkChars)
+	}
+	if n := len(got[1][1]); n != chainCorrectionMaxChunkChars {
+		t.Fatalf("capped ASCII chunk has %d characters, want %d", n, chainCorrectionMaxChunkChars)
+	}
+	if got[2][1] != short {
+		t.Fatalf("a %d-character chunk was shortened to %d characters", utf8.RuneCountInString(short), utf8.RuneCountInString(got[2][1]))
+	}
 }

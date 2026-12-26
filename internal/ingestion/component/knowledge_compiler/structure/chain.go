@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/utility"
 )
 
 // Chain validation keeps at most one predecessor and successor per entity,
@@ -244,9 +245,7 @@ func chainGatherChunkText(badRows []common.Product, chunksByID map[string]string
 			if text == "" {
 				continue
 			}
-			if len(text) > chainCorrectionMaxChunkChars {
-				text = text[:chainCorrectionMaxChunkChars]
-			}
+			text = utility.TruncateRunes(text, chainCorrectionMaxChunkChars)
 			out = append(out, [2]string{cid, text})
 			if len(out) >= chainCorrectionMaxChunks {
 				return out
