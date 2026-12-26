@@ -133,6 +133,10 @@ func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("", true)
+		if err := tracker.AttachInterrupt(ctx, "run", "saved"); err != nil {
+			t.Fatal(err)
+		}
+		check("saved", true)
 		if err := tracker.MarkSucceeded(ctx, "run"); err != nil {
 			t.Fatal(err)
 		}

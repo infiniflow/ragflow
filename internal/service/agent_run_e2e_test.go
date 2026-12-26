@@ -48,6 +48,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -755,6 +756,7 @@ type waitForUserCase struct {
 	resumeElsewhere bool
 	localIDOnly     bool
 	failExpiry      bool
+	failReadback    bool
 	cancelAfter     int
 }
 
@@ -762,10 +764,12 @@ func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
 	for _, tc := range []waitForUserCase{
 		{name: "same runner"},
 		{name: "local ID only", localIDOnly: true},
+		{name: "local pause without readback", localIDOnly: true, failReadback: true},
 		{name: "cancelled after local pause", localIDOnly: true, cancelAfter: 1},
 		{name: "resume on another runner", resumeElsewhere: true},
 		{name: "resume remotely after expiry failure", resumeElsewhere: true, failExpiry: true},
 		{name: "cancelled after remote completion", resumeElsewhere: true, cancelAfter: 2},
+		{name: "cancelled after remote completion and expiry failure", resumeElsewhere: true, failExpiry: true, cancelAfter: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testWaitForUserTurns(t, tc)
@@ -826,14 +830,33 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
 	runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
+	if tc.cancelAfter == 1 {
+		// A previous turn left a completion marker.
+		if err := tracker.MarkSucceeded(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if tc.localIDOnly || tc.failExpiry {
+		var failedWrite atomic.Bool
 		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
-			if tc.failExpiry && strings.EqualFold(command, "EXPIRE") && len(args) > 0 && args[0] == "agent:run:"+runID {
+			if len(args) == 0 || args[0] != "agent:run:"+runID {
+				return false
+			}
+			if tc.failExpiry && strings.EqualFold(command, "EXPIRE") {
 				peer.WriteError("ERR cannot refresh expiry")
 				return true
 			}
-			if tc.localIDOnly && strings.EqualFold(command, "HSET") && len(args) > 1 && slices.Contains(args[1:], "interrupt_id") {
+			if tc.localIDOnly && strings.EqualFold(command, "HSET") && slices.Contains(args[1:], "interrupt_id") {
+				failedWrite.Store(true)
 				peer.WriteError("ERR cannot store interrupt ID")
+				return true
+			}
+			if tc.failReadback && failedWrite.Load() && strings.EqualFold(command, "HMGET") {
+				peer.WriteError("ERR cannot read back interrupt ID")
+				return true
+			}
+			if tc.cancelAfter == 1 && strings.EqualFold(command, "HDEL") {
+				peer.WriteError("ERR cannot remove earlier marker")
 				return true
 			}
 			return false
@@ -861,8 +884,8 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 		t.Fatalf("run 1: tail events = %v, want ... waiting_for_user", types1)
 	}
 
-	mr.Server().SetPreHook(nil)
 	if tc.localIDOnly {
+		mr.Server().SetPreHook(nil)
 		if id, allowLocal, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !allowLocal {
 			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, allowLocal, err)
 		}
@@ -887,6 +910,7 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 		t.Fatalf("RunAgent run 2: %v", err)
 	}
 	types2 := collectEventTypes(t, events2)
+	mr.Server().SetPreHook(nil)
 	for _, typ := range types2 {
 		if typ == "workflow_started" {
 			t.Fatalf("run 2: unexpected workflow_started on resume, events=%v", types2)

@@ -2787,10 +2787,8 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				}
 				if resumeID != "" && s.runTracker != nil {
 					if err := s.runTracker.AttachInterrupt(ctx2, runID, resumeID); err != nil {
-						// The ID may have been saved even if the pipelined EXPIRE failed.
-						if id, _, readErr := s.runTracker.GetInterruptState(ctx2, runID); readErr == nil && id != resumeID {
-							_ = s.runTracker.MarkWaiting(ctx2, runID)
-						}
+						common.Warn("service: RunAgent failed to persist interrupt or refresh expiry",
+							zap.String("run_id", runID), zap.Error(err))
 					}
 				}
 				if answer != "" && shouldEmitMessage {

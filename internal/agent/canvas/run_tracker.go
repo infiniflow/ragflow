@@ -51,6 +51,10 @@ const (
 // run is paused on. Reuses the run hash — no dedicated key.
 const runFieldInterruptID = "interrupt_id"
 
+// Only a failed ID write needs a local fallback. Cancellation can overwrite
+// the status of both a pending form and a completed one.
+const runFieldLocalPause = "local_pause"
+
 func runKey(runID string) string { return runKeyPrefix + runID }
 
 const activeSessionKeyPrefix = "agent:active-session:"
@@ -157,7 +161,16 @@ func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID str
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
 	}
-	return t.setRunFields(ctx, runID, runFieldInterruptID, interruptID, "status", runStatusWaiting)
+	key := runKey(runID)
+	pipe := t.client.Pipeline()
+	saved := pipe.HSet(ctx, key, runFieldInterruptID, interruptID, runFieldLocalPause, 0, "status", runStatusWaiting)
+	pipe.Expire(ctx, key, t.ttl)
+	_, err := pipe.Exec(ctx)
+	// EXPIRE can fail after HSET succeeds. Keep that ID available to other runners.
+	if saved.Err() != nil {
+		return errors.Join(saved.Err(), t.MarkWaiting(ctx, runID))
+	}
+	return err
 }
 
 // GetInterruptState reads the interrupt ID and whether a local pause can be used.
@@ -165,7 +178,7 @@ func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id st
 	if t == nil || t.client == nil {
 		return "", false, errors.New("run tracker: kvrocks client not initialized")
 	}
-	fields, err := t.client.HMGet(ctx, runKey(runID), runFieldInterruptID, "status").Result()
+	fields, err := t.client.HMGet(ctx, runKey(runID), runFieldInterruptID, "status", runFieldLocalPause).Result()
 	if err != nil {
 		return "", false, err
 	}
@@ -173,11 +186,12 @@ func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id st
 	if fields[1] == runStatusSucceeded {
 		return "", false, nil
 	}
+	if fields[2] == "1" {
+		// Any ID still present belongs to an earlier pause.
+		return "", true, nil
+	}
 	id, _ = fields[0].(string)
-	// A disconnect can overwrite either waiting or succeeded with cancelled.
-	// MarkWaiting leaves the field absent, while MarkSucceeded writes an empty ID.
-	allowLocal = fields[1] == runStatusWaiting || (fields[1] == runStatusCancelled && fields[0] == nil)
-	return id, allowLocal, nil
+	return id, fields[1] == runStatusWaiting, nil
 }
 
 // ClearInterruptID is a fallback when recording completion fails.
@@ -185,7 +199,7 @@ func (t *RunTracker) ClearInterruptID(ctx context.Context, runID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
 	}
-	return t.client.HDel(ctx, runKey(runID), runFieldInterruptID).Err()
+	return t.client.HDel(ctx, runKey(runID), runFieldInterruptID, runFieldLocalPause).Err()
 }
 
 // MarkSucceeded consumes the interrupt in the same HSET as completion.
@@ -197,6 +211,7 @@ func (t *RunTracker) MarkSucceeded(ctx context.Context, runID string) error {
 	return t.setRunFields(ctx, runID,
 		"status", runStatusSucceeded,
 		runFieldInterruptID, "",
+		runFieldLocalPause, 0,
 		"finished_at", time.Now().UnixMilli(),
 	)
 }
@@ -363,18 +378,12 @@ func (t *RunTracker) leaseTTL() time.Duration {
 }
 
 // MarkWaiting records a local-only pause after the interrupt ID write failed.
-// Discard the previous turn's ID or completion marker.
+// Mark it independently of any ID left by an earlier turn.
 func (t *RunTracker) MarkWaiting(ctx context.Context, runID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
 	}
-	key := runKey(runID)
-	pipe := t.client.Pipeline()
-	pipe.HSet(ctx, key, "status", runStatusWaiting)
-	pipe.HDel(ctx, key, runFieldInterruptID)
-	pipe.Expire(ctx, key, t.ttl)
-	_, err := pipe.Exec(ctx)
-	return err
+	return t.setRunFields(ctx, runID, "status", runStatusWaiting, runFieldLocalPause, 1)
 }
 
 // Get returns all hash fields for a run. The empty map (not nil) plus a
