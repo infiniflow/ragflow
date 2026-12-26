@@ -84,3 +84,58 @@ func TestUnsupportedSourceFileIsSkippedAndSyncCompletes(t *testing.T) {
 		}
 	}
 }
+
+// A document whose stored built-in parser_id is invalid is a document-local
+// configuration problem. Skipping it keeps checkpoint progress moving and lets
+// the rest of the sync complete, while the document itself stays unacknowledged
+// by the sink until its parser selection is fixed.
+func TestInvalidDocumentParserIsSkippedAndSyncCompletes(t *testing.T) {
+	db := setupSyncerDB(t)
+	insertTaskContext(t, db, "conn-1", "kb-1", "task-1", dao.TaskTypeSync)
+	_ = db.Model(&entity.SyncLogs{}).Where("id = ?", "task-1").Update("status", dao.SyncStatusRunning).Error
+	taskDAO := dao.NewSyncTaskDAO(db)
+	taskService := service.NewSyncTaskService(taskDAO)
+
+	now := time.Now()
+	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{
+		Documents: []syncerconnector.SourceDocument{
+			{SourceID: "md-1", Locator: "a.md", Blob: []byte("one"), UpdatedAt: now},
+			{SourceID: "bad-parser", Locator: "b.md", Blob: []byte("two"), UpdatedAt: now},
+			{SourceID: "md-2", Locator: "c.md", Blob: []byte("three"), UpdatedAt: now},
+		},
+	}}}
+	sink := &fakeSink{errBySourceID: map[string]error{
+		"bad-parser": fmt.Errorf("%w: document bad-parser: unknown builtin parser_id %q", service.ErrInvalidDocumentParser, "knowledge_graph"),
+	}}
+
+	worker := NewTaskWorker(make(chan TaskEnvelope, 1), taskDAO, taskService,
+		newCoordinator(taskDAO, taskService,
+			newTestRegistry(map[string]*connectormock.Connector{"conn-1": connector}), sink, nil, fakeStore{}),
+		NewConnectorLock())
+	worker.handle(t.Context(), TaskEnvelope{TaskID: "task-1"})
+
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "task-1").Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != dao.SyncStatusDone {
+		t.Fatalf("status = %s (%s), want done: an invalid document parser must not fail the sync", task.Status, task.ErrorMsg)
+	}
+	if task.ErrorCount != 0 {
+		t.Fatalf("error_count = %d, want 0", task.ErrorCount)
+	}
+	if task.NewDocsIndexed != 2 {
+		t.Fatalf("new_docs_indexed = %d, want the two valid documents", task.NewDocsIndexed)
+	}
+	sink.mu.Lock()
+	written := make(map[string]bool, len(sink.calls))
+	for _, call := range sink.calls {
+		written[call.SourceDocument.SourceID] = true
+	}
+	sink.mu.Unlock()
+	for _, sourceID := range []string{"md-1", "bad-parser", "md-2"} {
+		if !written[sourceID] {
+			t.Fatalf("%s was never attempted; written = %v", sourceID, written)
+		}
+	}
+}
