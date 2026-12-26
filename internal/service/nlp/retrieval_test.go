@@ -1366,6 +1366,7 @@ type captureSearchDocEngine struct {
 	engineType    string
 	searchRequest *types.SearchRequest
 	result        *types.SearchResult
+	searchErr     error
 }
 
 func (e *captureSearchDocEngine) GetType() string {
@@ -1374,6 +1375,9 @@ func (e *captureSearchDocEngine) GetType() string {
 
 func (e *captureSearchDocEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
 	e.searchRequest = req
+	if e.searchErr != nil {
+		return nil, e.searchErr
+	}
 	if e.result != nil {
 		return e.result, nil
 	}
@@ -1398,9 +1402,15 @@ func (e *captureSearchDocEngine) GetScores(map[string]interface{}) map[string]fl
 	return map[string]float64{}
 }
 
-type captureEmbeddingDriver struct{ modelModule.ModelDriver }
+type captureEmbeddingDriver struct {
+	modelModule.ModelDriver
+	err error
+}
 
 func (d *captureEmbeddingDriver) Embed(_ context.Context, _ *string, _ modelModule.EmbedRequest, _ *modelModule.APIConfig, _ *modelModule.EmbeddingConfig, _ *common.ModelUsage) ([]modelModule.EmbeddingData, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
 	return []modelModule.EmbeddingData{{Embedding: []float64{0.1, 0.2}}}, nil
 }
 
@@ -1494,6 +1504,69 @@ func TestSearchDenseFallbackContract(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestPromotedRetrievalDistinguishesEmbeddingAndCandidateFailures(t *testing.T) {
+	if GetQueryBuilder() == nil {
+		globalQueryBuilder = NewQueryBuilder()
+	}
+
+	for _, tc := range []struct {
+		name    string
+		embed   bool
+		message string
+	}{
+		{"embedding provider", true, "query embedding failed"},
+		{"candidate engine", false, "candidate search failed, restart the search from page one"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := errors.New("internal upstream diagnostic")
+			driver := &captureEmbeddingDriver{}
+			docEngine := &captureSearchDocEngine{engineType: string(engine.EngineElasticsearch)}
+			if tc.embed {
+				driver.err = cause
+			} else {
+				docEngine.searchErr = cause
+			}
+			svc := NewRetrievalService(docEngine, nil)
+			result, err := svc.Retrieval(t.Context(), &RetrievalRequest{
+				Question: "alpha", TenantIDs: []string{"tenant-1"}, KbIDs: []string{"kb-1"},
+				Page: 2, PageSize: 1, PromoteParents: true,
+				EmbeddingModel: &modelModule.EmbeddingModel{ModelDriver: driver},
+			})
+			if result != nil || err == nil || err.Error() != tc.message || !errors.Is(err, cause) {
+				t.Fatalf("result=%v err=%v; want %q with original cause", result, err, tc.message)
+			}
+			if errors.Is(err, ErrEmbeddingModelSide) != tc.embed {
+				t.Fatalf("embedding error identity lost or misclassified: %v", err)
+			}
+			if (docEngine.searchRequest != nil) == tc.embed {
+				t.Fatalf("candidate search should run only after query embedding succeeds")
+			}
+		})
+	}
+}
+
+func TestSearchKeepsCompletenessPolicyAcrossFallbacks(t *testing.T) {
+	if GetQueryBuilder() == nil {
+		globalQueryBuilder = NewQueryBuilder()
+	}
+	for _, strict := range []bool{false, true} {
+		docEngine := &retryCaptureEngine{engineType: string(engine.EngineInfinity), totals: []int64{0, 0, 1}}
+		_, err := NewRetrievalService(docEngine, nil).Search(t.Context(), &RetrievalSearchRequest{
+			Question: "employee policy", TenantIDs: []string{"tenant"}, KbIDs: []string{"kb"},
+			EmbeddingModel: &modelModule.EmbeddingModel{ModelDriver: &captureEmbeddingDriver{}},
+			promoteParents: strict,
+		})
+		if err != nil || len(docEngine.requests) != 3 {
+			t.Fatalf("strict=%v: search calls=%d err=%v; want initial, relaxed and dense-only", strict, len(docEngine.requests), err)
+		}
+		for i, req := range docEngine.requests {
+			if req.RejectPartialResults != strict {
+				t.Errorf("strict=%v: search call %d set RejectPartialResults=%v", strict, i+1, req.RejectPartialResults)
+			}
 		}
 	}
 }
@@ -2318,7 +2391,7 @@ func TestImageDescriptionPagination(t *testing.T) {
 		IndexNames: []string{"idx"},
 	}
 	service := &RetrievalService{docEngine: &parentChunkScopeEngine{parentChunk: owner}}
-	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result); err != nil {
+	if err := service.filterImageDescriptionsBeforeScoring(t.Context(), result, false); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(result.IDs, []string{"text"}) {
@@ -2387,5 +2460,37 @@ func TestImageDescriptionVisibleOwner(t *testing.T) {
 	parent["available_int"] = 0
 	if len(RetrievalByChildren([]map[string]any{hit}, []string{"tenant"}, eng, t.Context())) != 0 {
 		t.Error("description exposed disabled passage")
+	}
+}
+
+type flatParentEngine struct {
+	engine.DocEngine
+	requests []*types.SearchRequest
+}
+
+func (*flatParentEngine) GetType() string { return string(engine.EngineOceanBase) }
+
+func (e *flatParentEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.requests = append(e.requests, req)
+	return &types.SearchResult{}, nil
+}
+
+func TestDatasetParentLookupLimitsFlatFiltersPerTenant(t *testing.T) {
+	eng := &flatParentEngine{}
+	keys := []parentKey{{"p", "doc-a", "kb-a"}, {"q", "doc-b", "kb-b"}}
+	indices := []string{"ragflow_a", "ragflow_b"}
+	if err := NewRetrievalService(eng, nil).loadDatasetParents(t.Context(), indices, keys, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng.requests) != len(indices) {
+		t.Fatalf("got %d requests, want one per tenant", len(eng.requests))
+	}
+	for i, req := range eng.requests {
+		if !slices.Equal(req.IndexNames, indices[i:i+1]) || !slices.Equal(req.KbIDs, []string{"kb-a", "kb-b"}) || req.Limit != 2 || !req.IncludeUnavailable {
+			t.Fatalf("wrong tenant scope or parent limit: %+v", req)
+		}
+		if !reflect.DeepEqual(req.Filter, map[string]any{"id": []string{"p", "q"}, "doc_id": []string{"doc-a", "doc-b"}}) {
+			t.Fatalf("expected flat ID filters, got %v", req.Filter)
+		}
 	}
 }

@@ -2618,7 +2618,9 @@ curl --request POST \
 - `"page"`: `integer`
   Specifies the page on which the chunks will be displayed. Defaults to `1`.
 - `"page_size"`
-  The maximum number of chunks on each page. Defaults to `30`.
+  The maximum number of chunks on each page. Defaults to `30`. For parent-child datasets, matching children within the retrieval window are grouped by parent before pagination. Each parent ranks by the average similarity of its matching children. When the parent also matches directly, it appears once and its own score is excluded from that average. A visible passage matched through image descriptions uses the highest score among the passage and its matching descriptions. If the parent is missing, text children remain separate results and image descriptions are omitted. On Infinity, repeated hits for the same chunk ID within a dataset count once, using the first ranked hit.
+
+  `total` counts the results before pagination, and `doc_aggs` counts those results per source document, excluding dataset-level artifacts. If candidate search, second-pass KNN scoring (when a query vector is available), parent lookup, or image visibility checks cannot complete, the request returns an error. A lexical candidate confirmed to have no vector for the current model retains its term score with zero vector contribution; an unverified missing score is an error. This also applies when a directly matched passage changes before its image offsets are read again. Pages are computed from the current dataset, not from a snapshot shared by separate requests; intervening edits may change the order and counts. Restart from page one after recovery or dataset changes to avoid skipping results.
 - `"similarity_threshold"`
   The minimum similarity score. Defaults to `0.2`.
 - `"keywords_similarity_weight"`: `float`

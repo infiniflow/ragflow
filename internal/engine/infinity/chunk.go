@@ -1291,14 +1291,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 		for _, tableName := range tableNames {
 			tbl, err := db.GetTable(tableName)
 			if err != nil {
-				// A dataset whose table does not exist yet is normal (tables are
-				// created on first write): skip it. A transport failure leaves the
-				// socket unusable, so it is recorded like the failures below.
 				if isConnectionLevelError(err) {
 					e.client.dropConnectionFor(db, "Search")
-					if queryErr == nil {
-						queryErr = fmt.Errorf("open table %s: %w", tableName, err)
-					}
+				}
+				if queryErr == nil && recordSearchTableOpenError(err, req.RejectPartialResults) {
+					queryErr = fmt.Errorf("open table %s: %w", tableName, err)
 				}
 				continue
 			}
@@ -1629,6 +1626,10 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	}
 	if len(allResults) > pageSize {
 		allResults = allResults[:pageSize]
+	}
+
+	if req.RejectPartialResults && queryErr != nil {
+		return nil, fmt.Errorf("infinity search returned incomplete results: %w", queryErr)
 	}
 
 	// Every table failed: return the error instead of an empty result set, so a
@@ -4342,4 +4343,14 @@ func (e *Engine) DropChunkStore(ctx context.Context, baseName, datasetID string)
 // ChunkStoreExists checks if a chunk table exists in Infinity
 func (e *Engine) ChunkStoreExists(ctx context.Context, baseName, datasetID string) (bool, error) {
 	return e.tableExists(ctx, buildChunkTableName(baseName, datasetID))
+}
+
+func recordSearchTableOpenError(err error, rejectPartial bool) bool {
+	if !rejectPartial {
+		return isConnectionLevelError(err)
+	}
+	// Dataset tables are created on first write. Only the SDK's explicit
+	// table-not-found code is safe to treat as an absent parent.
+	var infinityErr *infinity.InfinityException
+	return !errors.As(err, &infinityErr) || infinity.ErrorCode(infinityErr.ErrorCode) != infinity.ErrorCodeTableNotExist
 }
