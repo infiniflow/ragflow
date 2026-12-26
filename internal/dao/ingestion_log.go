@@ -67,28 +67,26 @@ func (dao *IngestionTaskLogDAO) ListLogsByPipelineLogID(ctx context.Context, db 
 }
 
 // LatestEventsByPipelineLogIDs returns each requested run's latest persisted
-// event. It resolves the max id per run first so MySQL can satisfy the
-// aggregation from the (pipeline_log_id, id) index instead of evaluating a
-// GROUP BY subquery against every row in ingestion_task_log, then loads the
-// winning rows by primary key. It never falls back to task_id because a task
-// can be reused by a later run.
+// event in a single statement. Joining against a derived table that computes
+// MAX(id) per pipeline_log_id lets MySQL satisfy the aggregation from the
+// (pipeline_log_id, id) index and join back by primary key while reading the
+// winning rows from one consistent snapshot (avoiding drops if retention
+// cleanup deletes a row between two separate queries). It never falls back to
+// task_id because a task can be reused by a later run.
 func (dao *IngestionTaskLogDAO) LatestEventsByPipelineLogIDs(ctx context.Context, db *gorm.DB, pipelineLogIDs []string) (map[string]*entity.IngestionTaskLog, error) {
 	if len(pipelineLogIDs) == 0 {
 		return map[string]*entity.IngestionTaskLog{}, nil
 	}
-	var latestIDs []int
-	if err := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
-		Select("MAX(id)").
+	latestIDs := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
+		Select("MAX(id) AS id").
 		Where("pipeline_log_id IN ?", pipelineLogIDs).
-		Group("pipeline_log_id").
-		Scan(&latestIDs).Error; err != nil {
-		return nil, err
-	}
-	if len(latestIDs) == 0 {
-		return map[string]*entity.IngestionTaskLog{}, nil
-	}
+		Group("pipeline_log_id")
+
 	var events []*entity.IngestionTaskLog
-	if err := db.WithContext(ctx).Where("id IN ?", latestIDs).Find(&events).Error; err != nil {
+	if err := db.WithContext(ctx).Model(&entity.IngestionTaskLog{}).
+		Select("ingestion_task_log.*").
+		Joins("INNER JOIN (?) AS latest ON ingestion_task_log.id = latest.id", latestIDs).
+		Find(&events).Error; err != nil {
 		return nil, err
 	}
 	result := make(map[string]*entity.IngestionTaskLog, len(events))

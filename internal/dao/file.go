@@ -224,25 +224,45 @@ func (dao *FileDAO) GetSubtreeIDs(ctx context.Context, db *gorm.DB, tenantID, pf
 // It queries the indexed (tenant_id, name) pair with name = '/' first so
 // callers holding row locks avoid scanning every file in the tenant, and falls
 // back to the legacy parent_id = id scan only when no '/' root exists (for
-// example, a root renamed before rename guards were introduced).
+// example, a root renamed before rename guards were introduced). Both paths
+// order by id ASC and fetch at most two rows so selection is deterministic
+// (matching primary-key order) and duplicate roots are surfaced in logs.
 func (dao *FileDAO) FindRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
-	var file entity.File
-	err := db.WithContext(ctx).
+	var slashRoots []entity.File
+	if err := db.WithContext(ctx).
 		Where("tenant_id = ? AND name = ? AND parent_id = id", tenantID, "/").
-		Take(&file).Error
-	if err == nil {
-		return &file, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		Order("id ASC").
+		Limit(2).
+		Find(&slashRoots).Error; err != nil {
 		return nil, err
 	}
-	err = db.WithContext(ctx).
+	if len(slashRoots) > 0 {
+		return selectRootFolder(tenantID, slashRoots, false)
+	}
+
+	var fallbackRoots []entity.File
+	if err := db.WithContext(ctx).
 		Where("tenant_id = ? AND parent_id = id", tenantID).
-		Take(&file).Error
-	if err != nil {
+		Order("id ASC").
+		Limit(2).
+		Find(&fallbackRoots).Error; err != nil {
 		return nil, err
 	}
-	return &file, nil
+	return selectRootFolder(tenantID, fallbackRoots, true)
+}
+
+func selectRootFolder(tenantID string, roots []entity.File, legacyFallback bool) (*entity.File, error) {
+	if len(roots) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if len(roots) > 1 {
+		common.Warn("Found multiple root folders for tenant, using lowest id",
+			zap.String("tenant_id", tenantID),
+			zap.String("selected_root_id", roots[0].ID),
+			zap.Bool("legacy_fallback", legacyFallback))
+	}
+	root := roots[0]
+	return &root, nil
 }
 
 // GetRootFolder gets or creates root folder for tenant

@@ -30,6 +30,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"ragflow/internal/server"
@@ -1146,21 +1147,54 @@ func EnsureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
 	return nil
 }
 
+var documentLowerNameIndexDegraded sync.Map
+
+func documentLowerNameIndexDegradedKey(db *gorm.DB) (any, bool) {
+	if db == nil {
+		return nil, false
+	}
+	if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+		return sqlDB, true
+	}
+	if db.Config != nil && db.Config.ConnPool != nil {
+		return db.Config.ConnPool, true
+	}
+	return nil, false
+}
+
 // EnsureDocumentLowerNameIndex creates a functional index on
 // (kb_id, LOWER(name)) so NameExistsInKB stays on an index instead of scanning
-// every document in a dataset. Older database servers that do not support
-// functional key parts degrade with a warning rather than failing startup.
+// every document in a dataset. Functional key parts require MySQL >= 8.0.13
+// (or expression-index support on PostgreSQL/SQLite); older servers degrade
+// once per database handle with a warning rather than failing startup or
+// repeating the failed DDL on every call.
 func EnsureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
 	migrator := db.WithContext(ctx).Migrator()
 	if !migrator.HasTable(&entity.Document{}) ||
 		!migrator.HasColumn(&entity.Document{}, "kb_id") ||
-		!migrator.HasColumn(&entity.Document{}, "name") ||
-		migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		!migrator.HasColumn(&entity.Document{}, "name") {
 		return
+	}
+	key, hasKey := documentLowerNameIndexDegradedKey(db)
+	if migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		if hasKey {
+			documentLowerNameIndexDegraded.Delete(key)
+		}
+		return
+	}
+	if hasKey {
+		if _, degraded := documentLowerNameIndexDegraded.Load(key); degraded {
+			return
+		}
 	}
 	ddl := documentLowerNameIndexDDL(db.Dialector.Name())
 	if err := db.WithContext(ctx).Exec(ddl).Error; err != nil && !migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
-		common.Warn("Failed to create functional document name index; NameExistsInKB will fall back to kb_id index",
+		if hasKey {
+			if _, alreadyDegraded := documentLowerNameIndexDegraded.LoadOrStore(key, struct{}{}); alreadyDegraded {
+				return
+			}
+		}
+		common.Warn("Failed to create functional document name index (requires MySQL >= 8.0.13 or expression-index support); NameExistsInKB will fall back to kb_id index",
 			zap.String("index", documentLowerNameIndexName),
 			zap.String("dialect", db.Dialector.Name()),
 			zap.Error(err))

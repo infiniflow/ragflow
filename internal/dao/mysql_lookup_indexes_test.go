@@ -23,10 +23,13 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -142,17 +145,27 @@ func TestLatestEventsByPipelineLogIDsAvoidsGroupedSubquery(t *testing.T) {
 	if len(latest) != 2 || latest["run-1"].ID != 2 || latest["run-2"].ID != 3 {
 		t.Fatalf("latest = %+v, want run-1=2 and run-2=3", latest)
 	}
-	if len(rec.queries) != 2 {
-		t.Fatalf("expected 2 indexed queries (max-id lookup + PK fetch), got %d: %v", len(rec.queries), rec.queries)
+	if len(rec.queries) != 1 {
+		t.Fatalf("expected 1 single-snapshot query (derived-table INNER JOIN), got %d: %v", len(rec.queries), rec.queries)
 	}
-	for _, q := range rec.queries {
-		upper := strings.ToUpper(q)
-		if strings.Contains(upper, "IN (SELECT") {
-			t.Fatalf("query still uses IN (SELECT ...) subquery: %s", q)
-		}
+	upper := strings.ToUpper(rec.queries[0])
+	if strings.Contains(upper, " IN (SELECT") {
+		t.Fatalf("query still uses IN (SELECT ...) subquery: %s", rec.queries[0])
+	}
+	if !strings.Contains(upper, "INNER JOIN (") || !strings.Contains(upper, "MAX(ID)") {
+		t.Fatalf("expected derived-table INNER JOIN with MAX(id), got: %s", rec.queries[0])
 	}
 
-	// When no runs match, the second primary-key query must be skipped.
+	plan := explainQueryPlan(t, db, `SELECT ingestion_task_log.*
+		FROM ingestion_task_log
+		INNER JOIN (
+			SELECT MAX(id) AS id FROM ingestion_task_log WHERE pipeline_log_id IN (?, ?) GROUP BY pipeline_log_id
+		) AS latest ON ingestion_task_log.id = latest.id`, "run-1", "run-2")
+	if !strings.Contains(plan, "idx_ingestion_task_log_pipeline_id") {
+		t.Fatalf("expected query plan to use idx_ingestion_task_log_pipeline_id, got: %s", plan)
+	}
+
+	// Empty-match calls also execute in a single query.
 	rec.queries = nil
 	empty, err := NewIngestionTaskLogDAO().LatestEventsByPipelineLogIDs(t.Context(), db, []string{"does-not-exist"})
 	if err != nil {
@@ -218,8 +231,150 @@ func TestFindAndGetRootFolderUsesIndexedLookupAndLegacyFallback(t *testing.T) {
 		t.Fatalf("tenant-b root count = %d, want 1 (no duplicate created)", count)
 	}
 
-	plan := explainQueryPlan(t, db, "SELECT * FROM file WHERE tenant_id = ? AND name = ? AND parent_id = id LIMIT 1", "tenant-a", "/")
+	plan := explainQueryPlan(t, db, "SELECT * FROM file WHERE tenant_id = ? AND name = ? AND parent_id = id ORDER BY id ASC LIMIT 2", "tenant-a", "/")
 	if !strings.Contains(plan, fileTenantNameIndexName) {
 		t.Fatalf("expected query plan to use %s, got: %s", fileTenantNameIndexName, plan)
+	}
+}
+
+func TestFindRootFolderSelectsLowestIDAndWarnsOnDuplicates(t *testing.T) {
+	db, _ := openLookupIndexTestDB(t, &entity.File{})
+	if err := EnsureFileTenantNameIndex(t.Context(), db); err != nil {
+		t.Fatalf("EnsureFileTenantNameIndex: %v", err)
+	}
+
+	core, logs := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	fileDAO := NewFileDAO()
+
+	// Insert higher-ID '/' root before lower-ID '/' root so unordered Take
+	// would return the higher ID first.
+	for _, id := range []string{"root-z", "root-a"} {
+		if err := db.Create(&entity.File{
+			ID:        id,
+			ParentID:  id,
+			UserID:    "tenant-dup-slash",
+			TenantID:  "tenant-dup-slash",
+			CreatedBy: "tenant-dup-slash",
+			Name:      "/",
+			Type:      "folder",
+		}).Error; err != nil {
+			t.Fatalf("seed slash root %s: %v", id, err)
+		}
+	}
+
+	got, err := fileDAO.FindRootFolder(t.Context(), db, "tenant-dup-slash")
+	if err != nil {
+		t.Fatalf("FindRootFolder(tenant-dup-slash): %v", err)
+	}
+	if got.ID != "root-a" {
+		t.Fatalf("FindRootFolder(tenant-dup-slash).ID = %q, want %q (lowest id)", got.ID, "root-a")
+	}
+	entries := logs.TakeAll()
+	if len(entries) != 1 {
+		t.Fatalf("duplicate slash root warnings = %d, want 1 (%v)", len(entries), entries)
+	}
+	if entries[0].ContextMap()["tenant_id"] != "tenant-dup-slash" ||
+		entries[0].ContextMap()["selected_root_id"] != "root-a" ||
+		entries[0].ContextMap()["legacy_fallback"] != false {
+		t.Fatalf("unexpected duplicate slash root warning fields: %v", entries[0].ContextMap())
+	}
+
+	// Same deterministic ordering + warning for duplicate renamed legacy roots.
+	for _, id := range []string{"legacy-z", "legacy-a"} {
+		if err := db.Create(&entity.File{
+			ID:        id,
+			ParentID:  id,
+			UserID:    "tenant-dup-legacy",
+			TenantID:  "tenant-dup-legacy",
+			CreatedBy: "tenant-dup-legacy",
+			Name:      "renamed-root-" + id,
+			Type:      "folder",
+		}).Error; err != nil {
+			t.Fatalf("seed legacy root %s: %v", id, err)
+		}
+	}
+
+	gotLegacy, err := fileDAO.FindRootFolder(t.Context(), db, "tenant-dup-legacy")
+	if err != nil {
+		t.Fatalf("FindRootFolder(tenant-dup-legacy): %v", err)
+	}
+	if gotLegacy.ID != "legacy-a" {
+		t.Fatalf("FindRootFolder(tenant-dup-legacy).ID = %q, want %q (lowest id)", gotLegacy.ID, "legacy-a")
+	}
+	entries = logs.TakeAll()
+	if len(entries) != 1 {
+		t.Fatalf("duplicate legacy root warnings = %d, want 1 (%v)", len(entries), entries)
+	}
+	if entries[0].ContextMap()["tenant_id"] != "tenant-dup-legacy" ||
+		entries[0].ContextMap()["selected_root_id"] != "legacy-a" ||
+		entries[0].ContextMap()["legacy_fallback"] != true {
+		t.Fatalf("unexpected duplicate legacy root warning fields: %v", entries[0].ContextMap())
+	}
+
+	// A single root must not emit any warning.
+	if err := db.Create(&entity.File{
+		ID:        "single-root",
+		ParentID:  "single-root",
+		UserID:    "tenant-single",
+		TenantID:  "tenant-single",
+		CreatedBy: "tenant-single",
+		Name:      "/",
+		Type:      "folder",
+	}).Error; err != nil {
+		t.Fatalf("seed single root: %v", err)
+	}
+	gotSingle, err := fileDAO.FindRootFolder(t.Context(), db, "tenant-single")
+	if err != nil || gotSingle.ID != "single-root" {
+		t.Fatalf("FindRootFolder(tenant-single) = (%+v, %v), want single-root", gotSingle, err)
+	}
+	if entries := logs.TakeAll(); len(entries) != 0 {
+		t.Fatalf("single root emitted unexpected warnings: %v", entries)
+	}
+}
+
+func TestEnsureDocumentLowerNameIndexWarnsOnceWhenUnsupported(t *testing.T) {
+	db, _ := openLookupIndexTestDB(t, &entity.Document{})
+
+	ddlAttempts := 0
+	if err := db.Callback().Raw().Before("gorm:raw").Register("test:reject_functional_index", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), documentLowerNameIndexName) {
+			ddlAttempts++
+			tx.AddError(errors.New("Error 1064 (42000): You have an error in your SQL syntax near '(LOWER(name)))'"))
+		}
+	}); err != nil {
+		t.Fatalf("register raw callback: %v", err)
+	}
+
+	core, logs := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	EnsureDocumentLowerNameIndex(t.Context(), db)
+	// Repeated calls on the same database handle (including derived sessions,
+	// e.g. MigrateLegacy followed by v000021) must skip retrying and warning.
+	EnsureDocumentLowerNameIndex(t.Context(), db)
+	EnsureDocumentLowerNameIndex(t.Context(), db.WithContext(t.Context()))
+
+	if ddlAttempts != 1 {
+		t.Fatalf("functional index DDL attempts = %d, want 1", ddlAttempts)
+	}
+	entries := logs.TakeAll()
+	if len(entries) != 1 {
+		t.Fatalf("functional index warnings = %d, want 1 (%v)", len(entries), entries)
+	}
+	if !strings.Contains(entries[0].Message, "MySQL >= 8.0.13") {
+		t.Fatalf("warning message = %q, want mention of MySQL >= 8.0.13", entries[0].Message)
+	}
+
+	// Tracking is scoped per database handle: a separate DB still creates the index.
+	otherDB, _ := openLookupIndexTestDB(t, &entity.Document{})
+	EnsureDocumentLowerNameIndex(t.Context(), otherDB)
+	if !otherDB.Migrator().HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		t.Fatalf("expected index %s to be created on separate database handle", documentLowerNameIndexName)
 	}
 }
