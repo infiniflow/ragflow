@@ -76,7 +76,7 @@ func TestParseCallResult_IsErrorFlag(t *testing.T) {
 }
 
 // TestParseCallResult_NonTextSkipped: non-text content blocks
-// (image / audio / resource) are kept in Content but not
+// (image / audio / blob resource) are kept in Content but not
 // concatenated into Text. This keeps the contract narrow
 // while preserving the full envelope.
 func TestParseCallResult_NonTextSkipped(t *testing.T) {
@@ -95,6 +95,31 @@ func TestParseCallResult_NonTextSkipped(t *testing.T) {
 	}
 	if len(res.Content) != 2 {
 		t.Errorf("Content len=%d, want 2", len(res.Content))
+	}
+}
+
+// TestParseCallResult_EmbeddedTextResource: the text of an embedded
+// text resource reaches Result.Text. github-mcp-server's get_file_contents
+// returns a status line plus the file as an embedded resource; without
+// this the agent only sees the status line. Blob resources stay out.
+func TestParseCallResult_EmbeddedTextResource(t *testing.T) {
+	raw := json.RawMessage(`{
+		"content": [
+			{"type": "text", "text": "successfully downloaded text file (SHA: abc)"},
+			{"type": "resource", "resource": {"uri": "repo://o/r/contents/README.md", "mimeType": "text/markdown", "text": "# Title\nbody"}},
+			{"type": "resource", "resource": {"uri": "repo://o/r/contents/logo.png", "mimeType": "image/png", "blob": "iVBORw0KGgo="}}
+		]
+	}`)
+	res, err := parseCallResult(raw)
+	if err != nil {
+		t.Fatalf("parseCallResult: %v", err)
+	}
+	want := "successfully downloaded text file (SHA: abc)\n# Title\nbody"
+	if res.Text != want {
+		t.Errorf("Text=%q, want %q", res.Text, want)
+	}
+	if len(res.Content) != 3 {
+		t.Errorf("Content len=%d, want 3", len(res.Content))
 	}
 }
 
