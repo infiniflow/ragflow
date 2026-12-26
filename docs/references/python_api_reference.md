@@ -1891,11 +1891,17 @@ RAGFlow.list_agents(
     page: int = 1,
     page_size: int = 30,
     orderby: str = "update_time",
-    desc: bool = True
+    desc: bool = True,
+    *,
+    keywords: str | None = None,
+    owner_ids: str | list[str] | None = None,
+    tags: str | list[str] | None = None
 ) -> List[Agent]
 ```
 
 Lists agents. This is a collection API and always returns a list.
+Use `keywords` for text search and `owner_ids` or `tags` for server-side filtering before pagination.
+Each multi-value filter accepts a comma-separated string or a list of strings, for example `rag_object.list_agents(keywords="travel", tags=["city", "rail"])`.
 
 #### Parameters
 

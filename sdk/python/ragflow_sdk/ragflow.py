@@ -269,16 +269,24 @@ class RAGFlow:
             return chunks
         raise RAGFlowError(res.get("message"))
 
-    def list_agents(self, page: int = 1, page_size: int = 30, orderby: str = "update_time", desc: bool = True) -> list[Agent]:
-        res = self.get(
-            "/agents",
-            {
-                "page": page,
-                "page_size": page_size,
-                "orderby": orderby,
-                "desc": desc,
-            },
-        )
+    def list_agents(
+        self,
+        page: int = 1,
+        page_size: int = 30,
+        orderby: str = "update_time",
+        desc: bool = True,
+        *,
+        keywords: str | None = None,
+        owner_ids: str | list[str] | None = None,
+        tags: str | list[str] | None = None,
+    ) -> list[Agent]:
+        params = {"page": page, "page_size": page_size, "orderby": orderby, "desc": desc}
+        if keywords:
+            params["keywords"] = keywords
+        for key, values in (("owner_ids", owner_ids), ("tags", tags)):
+            if values:
+                params[key] = values if isinstance(values, str) else ",".join(values)
+        res = self.get("/agents", params)
         res = res.json()
         result_list = []
         if res.get("code") == 0:

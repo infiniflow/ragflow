@@ -2492,6 +2492,35 @@ func TestUpdateAgentWithoutReleaseKeepsCanvasUnreleased(t *testing.T) {
 	}
 }
 
+func TestListAgentsPaginatesWhenOwnerFilterExcludesCaller(t *testing.T) {
+	setupAgentSessionServiceTest(t)
+	valid := string(entity.StatusValid)
+	for _, row := range []any{
+		&entity.User{ID: "caller", Nickname: "caller", Email: "caller@test.com"},
+		&entity.User{ID: "creator", Nickname: "creator", Email: "creator@test.com"},
+		&entity.Tenant{ID: "tenant-1", Status: &valid},
+		&entity.UserTenant{ID: "membership", UserID: "caller", TenantID: "tenant-1", Role: string(permission.RoleOwner), Status: &valid},
+		&entity.UserCanvas{ID: "shared", UserID: "creator", TenantID: sptr("tenant-1"), Title: sptr("Shared"), CanvasCategory: "agent_canvas", Permission: string(entity.TenantPermissionTeam)},
+	} {
+		if err := dao.DB.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	ctx := serviceTestContext(t, "caller", "tenant-1")
+	// The caller's template groups are excluded. The only matching canvas
+	// belongs on page one, even when groups are explicitly requested.
+	for _, category := range []string{"", "agent_canvas,compilation_template_group"} {
+		resp, code, err := NewAgentService().ListAgents(ctx, "", 2, 1, nil, []string{"creator"}, category, "", nil, 0)
+		if err != nil || code != common.CodeSuccess {
+			t.Fatalf("category %q: code=%v err=%v", category, code, err)
+		}
+		if resp.Total != 1 || len(resp.Canvas) != 0 {
+			t.Errorf("category %q: total=%d page size=%d, want 1 and 0", category, resp.Total, len(resp.Canvas))
+		}
+	}
+}
+
 func TestListAgentsIncludesReleaseTime(t *testing.T) {
 	setupAgentSessionServiceTest(t)
 

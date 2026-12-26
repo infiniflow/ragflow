@@ -832,15 +832,11 @@ func (s *AgentService) ListAgents(ctx context.Context, keywords string, page, pa
 
 	includeGroups := len(ownerIDs) == 0 || sliceContains(effectiveOwnerIDs, userID)
 	mergeGroups := includeGroups && (mergeMode || wantsGroups)
-	listPage, listSize := page, pageSize
-	if mergeMode || (wantsGroups && len(agentCategories) > 0) {
-		listPage, listSize = 0, 0
-	}
 	if mergeGroups {
 		return s.listMergedAgents(ctx, checker, canvasScope, effectiveOwnerIDs, terms, keywords, agentCategories, canvasType, tags, page, pageSize)
 	}
 	canvases, total, err := s.canvasDAO.ListByQueryScope(ctx, dao.DB, canvasScope,
-		effectiveOwnerIDs, listPage, listSize, terms, keywords, agentCategories, canvasType, tags)
+		effectiveOwnerIDs, page, pageSize, terms, keywords, agentCategories, canvasType, tags)
 	if err != nil {
 		return nil, common.CodeServerError, fmt.Errorf("failed to list agents: %w", err)
 	}
