@@ -604,6 +604,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	}
 
 	trimmedName := strings.TrimSpace(name)
+	titleWeight := c.param.FilenameEmbdWeight
 	var (
 		titleVec    []float64
 		tokenCount  int
@@ -618,7 +619,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	// the DSL.
 	if trimmedName == "" {
 		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
-	} else {
+	} else if titleWeight != 0 {
 		// Encode the raw name verbatim (no TrimSpace) so the embedding matches
 		// the upstream tokenizer contract, which passes the name through without
 		// trimming. The empty-name guard above still uses TrimSpace to match the
@@ -671,7 +672,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	}
 	embedCounter.Finish()
 
-	titleWeight := c.param.FilenameEmbdWeight
 	input, err := json.Marshal(enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight})
 	if err != nil {
 		return nil, 0, fmt.Errorf("tokenizer: encode chunk embedding input: %w", err)
@@ -689,6 +689,8 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			}
 		} else if len(re.content) > 0 {
 			merged = re.content
+		} else {
+			return nil, 0, fmt.Errorf("tokenizer: empty embedding vector")
 		}
 		if err := chunks[i].SetExtraValue(common.VectorColumnName(len(merged)), merged); err != nil {
 			return nil, 0, fmt.Errorf("tokenizer: vector marshal: %w", err)
