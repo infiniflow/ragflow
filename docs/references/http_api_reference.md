@@ -1489,7 +1489,7 @@ curl -G \
 
 #### Response
 
-On success, `data.docs` contains the current page and `data.total` counts documents across pages. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
+On success, `data.docs` contains the current page and `data.total` counts list rows across pages. A document linked to multiple files can appear more than once, with each row contributing to `data.total`. Use the document ID to identify distinct documents. `data.has_active_tasks` indicates whether to keep polling for ingestion activity in the dataset.
 
 The server applies `create_time_from` and `create_time_to` after counting and paging. With either filter, `data.total` includes documents outside the time range. A later page can still contain matches even when `data.docs` is empty. Use `page`, `page_size`, and `data.total` to decide when to stop.
 
