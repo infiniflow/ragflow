@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -89,6 +90,52 @@ func TestChatSessionHandlerUpdateMessageFeedback_RejectsEmptyJSONObject(t *testi
 	}
 	if got := body["message"]; got != "Request body cannot be empty" {
 		t.Fatalf("message=%v", got)
+	}
+}
+
+func TestChatSessionHandlerChatCompletionsPromptQueryAndTemplate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		query, body string
+		wantPrompt  *bool
+		template    any
+	}{
+		{"", `{"include_prompt":"custom"}`, nil, "custom"},
+		{"", `{"include_prompt":false}`, nil, false},
+		{"?include_prompt=false", `{"include_prompt":"custom"}`, new(false), "custom"},
+		{"?include_prompt=true", `{"include_prompt":false}`, new(true), false},
+		{"?include_prompt=false", `{"question":"hi"}`, new(false), nil},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions"+tc.query, strings.NewReader(tc.body))
+		var req ChatCompletionsRequest
+		kwargs, err := req.bind(ctx)
+		if err != nil {
+			t.Errorf("%s %s: %v", tc.query, tc.body, err)
+			continue
+		}
+		if !reflect.DeepEqual(req.IncludePrompt, tc.wantPrompt) {
+			t.Errorf("%s %s: incorrect response option", tc.query, tc.body)
+		}
+		if value, ok := kwargs["include_prompt"]; ok != (tc.template != nil) || value != tc.template {
+			t.Errorf("%s %s: unexpected template arguments %v", tc.query, tc.body, kwargs)
+		}
+	}
+}
+
+func TestChatSessionHandlerChatCompletionsRejectsInvalidIncludePrompt(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []string{"", "invalid", "null"} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/chat/completions?include_prompt="+value, strings.NewReader(`{"question":"hi"}`))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		handler := NewChatSessionHandler(service.NewChatSessionService(), nil)
+		handler.ChatCompletions(ctx)
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body["code"] != float64(common.CodeBadRequest) || body["message"] != "include_prompt must be a boolean" {
+			t.Fatalf("include_prompt=%s: expected a JSON bad request before streaming, got %s", value, recorder.Body)
+		}
 	}
 }
 

@@ -123,6 +123,7 @@ type completionWriter struct {
 	execution                    *turnExecution
 	closedAttempts               map[string]bool
 	native, legacy               bool
+	omitPrompt                   bool
 	transcript                   turnTranscript
 	blocks                       turnBlocks
 	raw                          strings.Builder
@@ -205,6 +206,10 @@ func (w *completionWriter) receipt(turn *entity.ChatTurn) (map[string]any, error
 func (w *completionWriter) emit(data map[string]any, frame turnFrame) {
 	if w.stream == nil {
 		return
+	}
+	// Deltas and status events have always carried an empty prompt by default.
+	if !w.omitPrompt && data["prompt"] == nil {
+		data["prompt"] = ""
 	}
 	data["id"], data["session_id"] = w.messageID, w.sessionID
 	if w.native {
@@ -567,6 +572,9 @@ func (s *ChatSessionService) saveTurn(ctx context.Context, turn *entity.ChatTurn
 
 func (w *completionWriter) complete(final AsyncChatResult, frame turnFrame, s *ChatSessionService) (map[string]any, error) {
 	data := completionPayload(final)
+	if !w.omitPrompt {
+		data["prompt"] = final.Prompt
+	}
 	if w.modeFallback != nil {
 		data["mode_fallback"] = w.modeFallback
 	}
@@ -602,7 +610,7 @@ func (w *completionWriter) complete(final AsyncChatResult, frame turnFrame, s *C
 }
 
 func completionPayload(r AsyncChatResult) map[string]any {
-	data := map[string]any{"answer": r.Answer, "reference": r.Reference, "audio_binary": r.AudioBinary, "prompt": r.Prompt, "final": true}
+	data := map[string]any{"answer": r.Answer, "reference": r.Reference, "audio_binary": r.AudioBinary, "final": true}
 	attachTurnCost(data, r)
 	if r.CreatedAt != 0 {
 		data["created_at"] = r.CreatedAt

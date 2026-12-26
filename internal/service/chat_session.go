@@ -1156,6 +1156,7 @@ func (s *ChatSessionService) ChatCompletions(
 
 	options, _ := ctx.Value(turnOptionsKey{}).(TurnOptions)
 	writer := completionWriter{ctx: ctx, chatID: chatID, stream: streamChan, native: options.Version == 1, legacy: legacy}
+	writer.omitPrompt = options.IncludePrompt != nil && !*options.IncludePrompt
 	if !stream {
 		writer.stream = nil
 	}
@@ -1688,7 +1689,7 @@ type sseAnswerChunk struct {
 	// pipeline's Final branch). sseMarshalChunk leaves it nil in that case.
 	Reference    map[string]interface{} `json:"reference,omitempty"`
 	AudioBinary  interface{}            `json:"audio_binary"`
-	Prompt       string                 `json:"prompt"`
+	Prompt       *string                `json:"prompt,omitempty"`
 	CreatedAt    float64                `json:"created_at"`
 	Final        bool                   `json:"final"`
 	ID           string                 `json:"id"`
@@ -1825,7 +1826,6 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		ref = nil // key absent → omit from the JSON entirely (omitempty)
 	}
 	answer, _ := ans["answer"].(string)
-	prompt, _ := ans["prompt"].(string)
 	id, _ := ans["id"].(string)
 	sessionID, _ := ans["session_id"].(string)
 	createdAt, _ := ans["created_at"].(float64)
@@ -1850,7 +1850,6 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		ElapsedMs:    elapsedMs,
 		Reference:    ref,
 		AudioBinary:  ans["audio_binary"],
-		Prompt:       prompt,
 		CreatedAt:    createdAt,
 		Final:        final,
 		ID:           id,
@@ -1859,6 +1858,9 @@ func sseMarshalChunk(ans map[string]interface{}, chatID string) string {
 		StartToThink: startToThink,
 		EndToThink:   endToThink,
 		ThinkEvent:   ans["think_event"],
+	}
+	if prompt, ok := ans["prompt"].(string); ok {
+		chunk.Prompt = &prompt
 	}
 	chunk.ModeFallback, _ = ans["mode_fallback"].(*chatModeFallback)
 	if v, ok := ans["elapsed_seconds"].(float64); ok {

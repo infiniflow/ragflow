@@ -3975,6 +3975,7 @@ Starts a chat completion request. The same endpoint supports three modes:
 
 - Method: POST
 - URL: `/api/v1/chat/completions`
+- Optional query parameter `include_prompt` defaults to `true`. Use `?include_prompt=false` to omit `data.prompt` from the JSON response and every streamed event. The query parameter does not affect prompt generation or session history. A field named `include_prompt` in the JSON body remains available to the prompt template.
 - Headers:
   - `'Content-Type: application/json'`
   - `'Authorization: Bearer <YOUR_API_KEY>'`

@@ -205,6 +205,29 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 	}
 }
 
+func TestNativeChatPromptPreferenceDoesNotChangeTurnIdentity(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Answer: "hello", Prompt: "system", Final: true})
+	send := func(ctx context.Context, templateValue bool) (map[string]any, error) {
+		return s.ChatCompletions(ctx, "chat", "session", nil, "question", nil, "", nil,
+			map[string]any{"include_prompt": templateValue}, false, false, nil)
+	}
+	first, err := send(ctx, true)
+	if err != nil || first["prompt"] != "system" {
+		t.Fatalf("first response: %v, %v", first, err)
+	}
+
+	options := ctx.Value(turnOptionsKey{}).(TurnOptions)
+	options.IncludePrompt = new(false)
+	retry := WithTurnOptions(ctx, options)
+	receipt, err := send(retry, true)
+	if err != nil || receipt["duplicate"] != true || receipt["turn_id"] != first["turn_id"] {
+		t.Fatalf("retry changed the turn: %v, %v", receipt, err)
+	}
+	if _, err := send(retry, false); !errors.Is(err, dao.ErrTurnConflict) {
+		t.Fatalf("changed template value should conflict, got %v", err)
+	}
+}
+
 func TestNativeChatCanceledAfterClaim(t *testing.T) {
 	s, ctx := turnTestSession(t)
 	request, cancel := context.WithCancel(ctx)

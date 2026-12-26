@@ -397,14 +397,20 @@ func makeResultChan(results ...AsyncChatResult) <-chan AsyncChatResult {
 
 func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 	for _, mode := range []struct {
-		name    string
-		stream  bool
-		legacy  bool
-		agentic bool
+		name          string
+		stream        bool
+		legacy        bool
+		agentic       bool
+		includePrompt *bool
 	}{
 		{name: "non-stream"},
 		{name: "stream", stream: true},
 		{name: "legacy stream", stream: true, legacy: true},
+		{name: "non-stream without prompt", includePrompt: new(false)},
+		{name: "stream without prompt", stream: true, includePrompt: new(false)},
+		{name: "legacy stream without prompt", stream: true, legacy: true, includePrompt: new(false)},
+		{name: "explicit prompt", includePrompt: new(true)},
+		{name: "explicit stream prompt", stream: true, includePrompt: new(true)},
 		{name: "agentic non-stream", agentic: true},
 		{name: "agentic stream", stream: true, agentic: true},
 		{name: "agentic legacy stream", stream: true, legacy: true, agentic: true},
@@ -454,8 +460,31 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 				}
 				svc := &ChatSessionService{chatSessionDAO: store, permissionChecker: store, pipeline: pipeline}
 				streamChan := make(chan string, 8)
-				if _, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan); err != nil {
+				ctx := permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context()))
+				if mode.includePrompt != nil {
+					ctx = WithTurnOptions(ctx, TurnOptions{IncludePrompt: mode.includePrompt})
+				}
+				result, err := svc.ChatCompletions(ctx, "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan)
+				if err != nil {
 					t.Fatal(err)
+				}
+				if mode.stream {
+					if len(streamChan) != 3 {
+						t.Fatalf("expected a delta, final answer and terminator, got %d events", len(streamChan))
+					}
+					for _, prompt := range []string{"", final.Prompt} {
+						var event struct{ Data map[string]any }
+						if err := json.Unmarshal([]byte(strings.TrimPrefix(<-streamChan, "data:")), &event); err != nil {
+							t.Fatal(err)
+						}
+						assertCompletionPrompt(t, event.Data, mode.includePrompt, prompt)
+					}
+					var end struct{ Data bool }
+					if err := json.Unmarshal([]byte(strings.TrimPrefix(<-streamChan, "data:")), &end); err != nil || !end.Data {
+						t.Fatalf("invalid stream terminator: %v, %v", end, err)
+					}
+				} else {
+					assertCompletionPrompt(t, result, mode.includePrompt, final.Prompt)
 				}
 				if len(pipeline.messages) != 3 || pipeline.messages[1]["content"] != "old answer" {
 					t.Fatalf("unexpected LLM history: %v", pipeline.messages)
@@ -514,6 +543,15 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func assertCompletionPrompt(t *testing.T, data map[string]any, include *bool, want string) {
+	t.Helper()
+	got, present := data["prompt"]
+	wantPrompt := include == nil || *include
+	if data == nil || present != wantPrompt || (present && got != want) {
+		t.Fatalf("prompt present=%t, value=%v, want present=%t, value=%q when present", present, got, wantPrompt, want)
 	}
 }
 

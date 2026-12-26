@@ -152,6 +152,46 @@ type ChatCompletionsRequest struct {
 	StoreHistoryMessages *bool `json:"store_history_messages,omitempty"`
 }
 
+// bind returns the caller-supplied template arguments alongside the typed request.
+func (req *ChatCompletionsRequest) bind(c *gin.Context) (map[string]any, error) {
+	var rawBody map[string]any
+	if err := c.ShouldBindJSON(&rawBody); err != nil {
+		return nil, err
+	}
+	if _, err := service.ResolveStoreHistoryMessages(rawBody); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(rawBody)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, req); err != nil {
+		return nil, err
+	}
+	// The body can contain a template variable with the same name.
+	if value, ok := c.GetQuery("include_prompt"); ok {
+		includePrompt, err := strconv.ParseBool(value)
+		if err != nil {
+			return nil, errors.New("include_prompt must be a boolean")
+		}
+		req.IncludePrompt = &includePrompt
+	}
+
+	// Remove known keys from rawBody; what remains is passthrough kwargs
+	knownKeys := []string{
+		"turn_view_version", "client_message_id", "config_version",
+		"chat_id", "session_id", "conversation_id", "channel_context",
+		"messages", "question", "query", "files",
+		"llm_id",
+		"legacy", "stream", "thinking",
+		"temperature", "top_p", "frequency_penalty", "presence_penalty", "max_tokens",
+	}
+	for _, key := range knownKeys {
+		delete(rawBody, key)
+	}
+	return rawBody, nil
+}
+
 // ChatCompletions chat completion
 // @Summary Chat Completion
 // @Description Send messages to the chat model and get a response.
@@ -160,6 +200,7 @@ type ChatCompletionsRequest struct {
 // @Tags chat_session
 // @Accept json
 // @Produce json, text/event-stream
+// @Param include_prompt query bool false "Include the prompt in JSON and SSE responses" default(true)
 // @Param request body ChatCompletionsRequest true "chat completion request"
 // @Success 200 {object} map[string]interface{} "Non-streaming JSON response"
 // @Success 200 {string} text/event-stream "Streaming SSE response"
@@ -169,23 +210,9 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 	common.StartOperationLog(c, "request_chat_completion")
 	defer common.FinishOperationLog(c)
 
-	var rawBody map[string]interface{}
-	if err := c.ShouldBindJSON(&rawBody); err != nil {
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
-	}
-	if _, err := service.ResolveStoreHistoryMessages(rawBody); err != nil {
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
-	}
-
 	var req ChatCompletionsRequest
-	b, err := json.Marshal(rawBody)
+	kwargs, err := req.bind(c)
 	if err != nil {
-		common.RespondError(c, common.CodeBadRequest, err.Error())
-		return
-	}
-	if err = json.Unmarshal(b, &req); err != nil {
 		common.RespondError(c, common.CodeBadRequest, err.Error())
 		return
 	}
@@ -198,6 +225,8 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 			common.Respond(c, http.StatusBadRequest, common.CodeBadRequest, gin.H{"creation": "rejected", "error_code": "invalid_turn"}, "Invalid chat turn request")
 			return
 		}
+	}
+	if req.Version == 1 || req.IncludePrompt != nil {
 		c.Request = c.Request.WithContext(service.WithTurnOptions(c.Request.Context(), req.TurnOptions))
 	}
 
@@ -261,20 +290,6 @@ func (h *ChatSessionHandler) ChatCompletions(c *gin.Context) {
 		sessionID = channelSessionID
 		common.SetOperationResource(c, "session_id", sessionID)
 	}
-
-	// Remove known keys from rawBody; what remains is passthrough kwargs
-	knownKeys := []string{
-		"turn_view_version", "client_message_id", "config_version",
-		"chat_id", "session_id", "conversation_id", "channel_context",
-		"messages", "question", "query", "files",
-		"llm_id",
-		"legacy", "stream", "thinking",
-		"temperature", "top_p", "frequency_penalty", "presence_penalty", "max_tokens",
-	}
-	for _, key := range knownKeys {
-		delete(rawBody, key)
-	}
-	kwargs := rawBody
 
 	// Determine stream mode
 	streamMode := true
