@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	doctype "ragflow/internal/deepdoc/parser/type"
@@ -59,7 +60,13 @@ func sanitizeTitle(title string) string {
 	cleaned := sanitizeTitleRe.ReplaceAllString(title, " ")
 	cleaned = strings.TrimSpace(cleaned)
 	if len(cleaned) > 40 {
-		cleaned = strings.TrimSpace(cleaned[:40])
+		// Cut on a rune boundary so a multibyte title (e.g. CJK) never
+		// ends with a partial UTF-8 sequence.
+		cut := 40
+		for cut > 0 && !utf8.RuneStart(cleaned[cut]) {
+			cut--
+		}
+		cleaned = strings.TrimSpace(cleaned[:cut])
 	}
 	return cleaned
 }
