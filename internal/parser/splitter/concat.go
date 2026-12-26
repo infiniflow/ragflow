@@ -350,7 +350,10 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	hasContinuationEvidence := false
 	startRow := 0
 
-	if t1.Table.HeaderRows > 0 && len(grid2) > t1.Table.HeaderRows {
+	// Only rows explicitly marked as headers may be trimmed from the continuation.
+	// With HeaderRows == 0 every row is data, so a matching first row must never
+	// be treated as a repeated header and dropped.
+	if t1.Table.HeaderRows > 0 && len(grid1) >= t1.Table.HeaderRows && len(grid2) > t1.Table.HeaderRows {
 		repeatsHeader := true
 		for r := 0; r < t1.Table.HeaderRows; r++ {
 			if !cellsEqual(grid1[r], grid2[r]) {
@@ -362,9 +365,6 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 			hasContinuationEvidence = true
 			startRow = t1.Table.HeaderRows
 		}
-	} else if len(grid2) > 1 && cellsEqual(grid1[0], grid2[0]) {
-		hasContinuationEvidence = true
-		startRow = 1
 	}
 
 	if !hasContinuationEvidence && isContinuationCaption(t1.Table.Caption, t2.Table.Caption) {

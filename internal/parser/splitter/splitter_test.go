@@ -590,3 +590,85 @@ func TestConcatenateResults_DiscreteImagesPreserved(t *testing.T) {
 		t.Fatalf("image payloads were corrupted or dropped: %+v, %+v", outImg1.Extra, outImg2.Extra)
 	}
 }
+
+func TestConcatenateResults_HeaderlessTablePreservesFirstDataRow(t *testing.T) {
+	plans := []ChapterPlan{
+		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
+		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
+	}
+
+	rowA := []entity.TableCell{{Text: "A"}, {Text: "1"}}
+	rowB := []entity.TableCell{{Text: "B"}, {Text: "2"}}
+	rowC := []entity.TableCell{{Text: "C"}, {Text: "3"}}
+	rowD := []entity.TableCell{{Text: "D"}, {Text: "4"}}
+
+	tests := []struct {
+		name          string
+		caption1      string
+		caption2      string
+		wantItems     int
+		wantFirstCell []string
+	}{
+		{
+			name:          "no continuation evidence keeps tables separate",
+			wantItems:     2,
+			wantFirstCell: []string{"A", "B", "A", "C", "D"},
+		},
+		{
+			name:          "continuation caption stitches without dropping data rows",
+			caption1:      "Financial Summary",
+			caption2:      "Financial Summary (continued)",
+			wantItems:     1,
+			wantFirstCell: []string{"A", "B", "A", "C", "D"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t1 := parser.TableItem{
+				Table: &entity.TableData{
+					Grid:       [][]entity.TableCell{rowA, rowB},
+					HeaderRows: 0,
+					Caption:    tc.caption1,
+					Page:       9,
+				},
+				Positions: parser.Positions{
+					parser.AbsoluteBox{PageNumber: 10, Left: 10, Top: 500, Right: 500, Bottom: 700},
+				},
+			}
+			t2 := parser.TableItem{
+				Table: &entity.TableData{
+					Grid:       [][]entity.TableCell{rowA, rowC, rowD},
+					HeaderRows: 0,
+					Caption:    tc.caption2,
+					Page:       0,
+				},
+				Positions: parser.Positions{
+					parser.AbsoluteBox{PageNumber: 1, Left: 10, Top: 50, Right: 500, Bottom: 200},
+				},
+			}
+
+			res := ConcatenateResults([]parser.ParseResult{{JSON: []parser.DocItem{t1}}, {JSON: []parser.DocItem{t2}}}, plans)
+			if len(res.JSON) != tc.wantItems {
+				t.Fatalf("got %d table items, want %d", len(res.JSON), tc.wantItems)
+			}
+
+			var got []string
+			for _, item := range res.JSON {
+				tab, ok := item.(parser.TableItem)
+				if !ok {
+					t.Fatalf("expected TableItem, got %T", item)
+				}
+				if tab.Table.HeaderRows != 0 {
+					t.Errorf("HeaderRows = %d, want 0", tab.Table.HeaderRows)
+				}
+				for _, row := range tab.Table.Grid {
+					got = append(got, row[0].Text)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.wantFirstCell) {
+				t.Errorf("first column data = %v, want %v", got, tc.wantFirstCell)
+			}
+		})
+	}
+}
