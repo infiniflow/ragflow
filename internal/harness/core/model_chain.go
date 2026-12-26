@@ -234,7 +234,11 @@ func BuildModelWrapperChain[M MessageType](ctx context.Context, base Model[M], e
 		}
 		// 2. Retry (wraps event sender so retries replay the entire inner chain)
 		if cfg.RetryConfig != nil {
-			m = newTypedRetryModelWrapper(m, cfg.RetryConfig)
+			rw := newTypedRetryModelWrapper(m, cfg.RetryConfig)
+			// When a user event-sender middleware sits outside retry/failover,
+			// let that outer wrapper be the sole response-event emitter.
+			rw.suppressOutputEvent = !useEventSender
+			m = rw
 		}
 		return m
 	}

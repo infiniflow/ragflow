@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/harness/core/schema"
 )
@@ -677,4 +678,146 @@ func TestFailover_BuildModelWrapperChain_CallbackOnlyPreservesEventsAndRetries(t
 			t.Fatalf("outputEvents = %d, want 1 (user event sender only)", outputEvents)
 		}
 	})
+}
+
+func TestFailover_BuildModelWrapperChain_RetryEventOwnership(t *testing.T) {
+	newCountExecCtx := func(events *int32) *reActExecCtx {
+		return &reActExecCtx{
+			sendTypedEvent: func(ev any) bool {
+				if e, ok := ev.(*TypedAgentEvent[*schema.Message]); ok && e.Output != nil && e.Output.MessageOutput != nil {
+					atomic.AddInt32(events, 1)
+				}
+				return true
+			},
+		}
+	}
+
+	t.Run("Generate with ShouldRetry and user event sender emits once", func(t *testing.T) {
+		primary := &mockModel{}
+		primary.addResp("ok")
+		backup := &mockModel{}
+		backup.addResp("backup")
+		var outputEvents int32
+		ec := newCountExecCtx(&outputEvents)
+		callCtx := withReActExecCtx(t.Context(), ec)
+		cfg := &ReActConfig[*schema.Message]{
+			Middlewares: []TypedReActMiddleware[*schema.Message]{NewEventSenderModelWrapper[*schema.Message]()},
+			RetryConfig: &ModelRetryConfig{
+				MaxRetries: 1,
+				ShouldRetry: func(_ context.Context, _ *RetryContext) *RetryDecision {
+					return &RetryDecision{Retry: false}
+				},
+			},
+			FailoverConfig: &FailoverConfig[*schema.Message]{
+				Models: []Model[*schema.Message]{backup},
+			},
+		}
+		wrapped := BuildModelWrapperChain(callCtx, primary, ec, cfg, nil)
+
+		if _, err := wrapped.Generate(callCtx, []*schema.Message{{Content: "hi"}}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if got := atomic.LoadInt32(&outputEvents); got != 1 {
+			t.Fatalf("outputEvents = %d, want 1", got)
+		}
+	})
+
+	t.Run("Stream with ShouldRetry emits once without user middleware", func(t *testing.T) {
+		primary := &mockModel{}
+		primary.addResp("stream ok")
+		var outputEvents int32
+		ec := newCountExecCtx(&outputEvents)
+		callCtx := withReActExecCtx(t.Context(), ec)
+		cfg := &ReActConfig[*schema.Message]{
+			RetryConfig: &ModelRetryConfig{
+				MaxRetries: 1,
+				ShouldRetry: func(_ context.Context, _ *RetryContext) *RetryDecision {
+					return &RetryDecision{Retry: false}
+				},
+			},
+			FailoverConfig: &FailoverConfig[*schema.Message]{
+				GetFailoverModel: func(_ context.Context, _ error) Model[*schema.Message] { return nil },
+			},
+		}
+		wrapped := BuildModelWrapperChain(callCtx, primary, ec, cfg, nil)
+
+		sr, err := wrapped.Stream(callCtx, []*schema.Message{{Content: "hi"}})
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		drainStream(t, sr)
+		// Allow inner stream forwarding goroutines to flush before asserting count.
+		time.Sleep(25 * time.Millisecond)
+		if got := atomic.LoadInt32(&outputEvents); got != 1 {
+			t.Fatalf("outputEvents = %d, want 1", got)
+		}
+	})
+
+	t.Run("Stream with ShouldRetry and user event sender emits once", func(t *testing.T) {
+		primary := &mockModel{}
+		primary.addResp("stream ok")
+		var outputEvents int32
+		ec := newCountExecCtx(&outputEvents)
+		callCtx := withReActExecCtx(t.Context(), ec)
+		cfg := &ReActConfig[*schema.Message]{
+			Middlewares: []TypedReActMiddleware[*schema.Message]{NewEventSenderModelWrapper[*schema.Message]()},
+			RetryConfig: &ModelRetryConfig{
+				MaxRetries: 1,
+				ShouldRetry: func(_ context.Context, _ *RetryContext) *RetryDecision {
+					return &RetryDecision{Retry: false}
+				},
+			},
+			FailoverConfig: &FailoverConfig[*schema.Message]{
+				GetFailoverModel: func(_ context.Context, _ error) Model[*schema.Message] { return nil },
+			},
+		}
+		wrapped := BuildModelWrapperChain(callCtx, primary, ec, cfg, nil)
+
+		sr, err := wrapped.Stream(callCtx, []*schema.Message{{Content: "hi"}})
+		if err != nil {
+			t.Fatalf("Stream: %v", err)
+		}
+		drainStream(t, sr)
+		// Allow inner stream forwarding goroutines to flush before asserting count.
+		time.Sleep(25 * time.Millisecond)
+		if got := atomic.LoadInt32(&outputEvents); got != 1 {
+			t.Fatalf("outputEvents = %d, want 1", got)
+		}
+	})
+}
+
+func TestFailover_BuildModelWrapperChain_ShouldFailoverMatchesProviderErrorAfterRetryExhaustion(t *testing.T) {
+	providerErr := errors.New("provider rate limit")
+	primary := &errPrimaryModel{err: providerErr}
+	backup := &mockModel{}
+	backup.addResp("backup ok")
+
+	var matchedProvider, matchedExhausted bool
+	cfg := &ReActConfig[*schema.Message]{
+		RetryConfig: &ModelRetryConfig{
+			MaxRetries:  1,
+			IsRetryAble: func(_ context.Context, _ error) bool { return true },
+			BackoffFunc: func(_ context.Context, _ int) time.Duration { return 0 },
+		},
+		FailoverConfig: &FailoverConfig[*schema.Message]{
+			Models: []Model[*schema.Message]{backup},
+			ShouldFailover: func(_ context.Context, err error) bool {
+				matchedProvider = errors.Is(err, providerErr)
+				matchedExhausted = errors.Is(err, ErrExceedMaxRetries)
+				return matchedProvider
+			},
+		},
+	}
+	wrapped := BuildModelWrapperChain(t.Context(), primary, nil, cfg, nil)
+
+	resp, err := wrapped.Generate(t.Context(), []*schema.Message{{Content: "hi"}})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if resp.Content != "backup ok" {
+		t.Fatalf("content = %q, want %q", resp.Content, "backup ok")
+	}
+	if !matchedProvider || !matchedExhausted {
+		t.Fatalf("matchedProvider=%v matchedExhausted=%v, want both true", matchedProvider, matchedExhausted)
+	}
 }

@@ -44,7 +44,12 @@ func (e *RetryExhaustedError) Error() string {
 	return "exceeds max retries"
 }
 
-func (e *RetryExhaustedError) Unwrap() error { return ErrExceedMaxRetries }
+func (e *RetryExhaustedError) Unwrap() []error {
+	if e.LastErr != nil {
+		return []error{ErrExceedMaxRetries, e.LastErr}
+	}
+	return []error{ErrExceedMaxRetries}
+}
 
 // WillRetryError is emitted when a retryable error occurs and a retry will be attempted.
 type WillRetryError struct {
@@ -109,8 +114,9 @@ func defaultBackoff(_ context.Context, attempt int) time.Duration {
 
 // typedRetryModelWrapper wraps a Model with retry logic.
 type typedRetryModelWrapper[M MessageType] struct {
-	inner  Model[M]
-	config *TypedModelRetryConfig[M]
+	inner               Model[M]
+	config              *TypedModelRetryConfig[M]
+	suppressOutputEvent bool
 }
 
 func newTypedRetryModelWrapper[M MessageType](inner Model[M], config *TypedModelRetryConfig[M]) *typedRetryModelWrapper[M] {
@@ -168,13 +174,14 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 	var zero M
 
 	for attempt := 0; attempt <= r.config.MaxRetries; attempt++ {
-		if execCtx != nil {
-			execCtx.suppressEventSend = true
-		}
-		out, err := r.inner.Generate(ctx, currentInput, currentOpts...)
-		if execCtx != nil {
-			execCtx.suppressEventSend = false
-		}
+		out, err := func() (M, error) {
+			if execCtx != nil {
+				prev := execCtx.suppressEventSend
+				execCtx.suppressEventSend = true
+				defer func() { execCtx.suppressEventSend = prev }()
+			}
+			return r.inner.Generate(ctx, currentInput, currentOpts...)
+		}()
 
 		if errors.Is(err, ErrStreamCanceled) {
 			return zero, err
@@ -196,7 +203,7 @@ func (r *typedRetryModelWrapper[M]) generateWithShouldRetry(ctx context.Context,
 			if err != nil {
 				return zero, err
 			}
-			if execCtx != nil && execCtx.canSend() && !isNilMessage(out) {
+			if !r.suppressOutputEvent && execCtx != nil && execCtx.canSend() && !isNilMessage(out) {
 				execCtx.send(typedModelOutputEvent(out, nil))
 			}
 			return out, nil
@@ -322,7 +329,14 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 	}
 
 	for attempt := 0; attempt <= r.config.MaxRetries; attempt++ {
-		stream, err := r.inner.Stream(ctx, currentInput, currentOpts...)
+		stream, err := func() (*schema.StreamReader[M], error) {
+			if execCtx != nil {
+				prev := execCtx.suppressEventSend
+				execCtx.suppressEventSend = true
+				defer func() { execCtx.suppressEventSend = prev }()
+			}
+			return r.inner.Stream(ctx, currentInput, currentOpts...)
+		}()
 		if err != nil {
 			if errors.Is(err, ErrStreamCanceled) {
 				return nil, err
@@ -418,7 +432,7 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 				callerCh.Send(c, nil)
 			}
 			// Send output event with merged message
-			if execCtx != nil && execCtx.canSend() && len(allChunks) > 0 {
+			if !r.suppressOutputEvent && execCtx != nil && execCtx.canSend() && len(allChunks) > 0 {
 				if merged, err := mergeChunks(allChunks); err == nil {
 					execCtx.send(typedModelOutputEvent(merged, nil))
 				}
