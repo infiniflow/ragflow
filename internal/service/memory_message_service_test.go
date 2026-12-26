@@ -25,6 +25,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -318,24 +319,15 @@ func TestMemoryTaskKeepsLiveClockDuringRollback(t *testing.T) {
 	}
 }
 
-// TestGenerateRawMessageID_Unique: two calls produce different
-// values. (Wall-clock based today; the Kvrocks-backed counter will
-// be added when the project's Redis client lands.)
 func TestGenerateRawMessageID_Unique(t *testing.T) {
-	ctx := t.Context()
-	a := generateRawMessageID(ctx, nil)
-	b := generateRawMessageID(ctx, nil)
-	if a == b {
-		// Allow a 1-second tie when the clock hasn't ticked.
-		// GenerateRawMessageID uses Unix seconds; two calls
-		// within the same second will collide. The Redis
-		// counter is the eventual fix; this test only
-		// verifies monotonic-ish behaviour.
-		t.Logf("note: raw_message_ids collided (%d) — within the same second; the Redis counter will fix this", a)
-	}
-	if a <= 0 || b <= 0 {
-		t.Errorf("expected positive ids, got a=%d b=%d", a, b)
-	}
+	// With no blocking calls the clock stays on the same tick.
+	synctest.Test(t, func(t *testing.T) {
+		first := generateRawMessageID(t.Context(), nil)
+		second := generateRawMessageID(t.Context(), nil)
+		if first <= 0 || second <= first {
+			t.Fatalf("expected increasing positive message IDs, got %d then %d", first, second)
+		}
+	})
 }
 
 // TestSplitTranscriptChunksCutsAtLineBoundaries pins the chunker the transcript

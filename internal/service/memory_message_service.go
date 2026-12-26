@@ -55,6 +55,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -589,19 +590,25 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 	return reconcileErr
 }
 
-// generateRawMessageID returns the Redis auto-increment id used by the Python
-// side (`REDIS_CONN.generate_auto_increment_id(namespace="memory")`). When kv
-// is nil it falls back to a wall-clock id, so callers that do not configure a
-// kvrocks client (local/test paths) still produce a unique-enough id. The
-// client is passed in explicitly rather than read from a package global, which
-// keeps the memory module free of mutable package-level state and its init race.
+var lastLocalMessageID atomic.Int64
+
+// generateRawMessageID uses the shared memory counter when available.
+// The fallback orders IDs only within this process.
 func generateRawMessageID(ctx context.Context, kv *kvrocks.Client) int64 {
 	if kv != nil {
 		if id := kv.GenerateAutoIncrementID(ctx, "id_generator", "memory", 1, nil); id > 0 {
 			return id
 		}
 	}
-	return time.Now().UnixNano()
+	// Rows in the same memory share a document key if their IDs collide.
+	// Advance by at least one even when the clock repeats or moves back.
+	for {
+		last := lastLocalMessageID.Load()
+		next := max(time.Now().UnixNano(), last+1)
+		if lastLocalMessageID.CompareAndSwap(last, next) {
+			return next
+		}
+	}
 }
 
 // buildRawMessage constructs the raw_message envelope that gets
