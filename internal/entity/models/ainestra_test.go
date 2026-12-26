@@ -70,6 +70,13 @@ func TestAinestraProviderConfig(t *testing.T) {
 	if _, ok := provider.ModelDriver.(*AinestraModel); !ok {
 		t.Fatalf("ModelDriver=%T, want *models.AinestraModel", provider.ModelDriver)
 	}
+	routePrefixed := GetProviderManager().FindModel(provider, "chatgpt-pro/gpt-6.2-sol")
+	if routePrefixed == nil || routePrefixed.Name != "gpt-6.2-sol" {
+		t.Fatalf("FindModel(route-prefixed)=%v, want gpt-6.2-sol", routePrefixed)
+	}
+	if routePrefixed.Tools == nil || !routePrefixed.Tools.Support {
+		t.Fatalf("FindModel(route-prefixed) Tools=%+v, want support=true", routePrefixed.Tools)
+	}
 }
 
 func TestAinestraChatSendsAPIKey(t *testing.T) {
@@ -161,12 +168,13 @@ func TestAinestraListModelsAndCheckConnection(t *testing.T) {
 		ctxLen    int
 		maxOutput int
 		types     []string
+		features  []string
 		inferred  bool
 	}{
-		{"claude-opus-5-6", 1000000, 128000, []string{modelTypeChat, modelTypeVision}, false},
-		{"chatgpt-pro/gpt-6.2-sol", 1050000, 128000, []string{modelTypeChat, modelTypeVision}, false},
-		{"deepseek-v4-pro", 1048576, 393216, []string{modelTypeChat}, false},
-		{"custom/unknown-chat-model", 0, 0, []string{modelTypeChat}, true},
+		{"claude-opus-5-6", 1000000, 128000, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}, false},
+		{"chatgpt-pro/gpt-6.2-sol", 1050000, 128000, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}, false},
+		{"deepseek-v4-pro", 1048576, 393216, []string{modelTypeChat}, []string{FeatureTools}, false},
+		{"custom/unknown-chat-model", 0, 0, []string{modelTypeChat}, nil, true},
 	}
 	for i, want := range wantMeta {
 		got := list[i]
@@ -189,6 +197,9 @@ func TestAinestraListModelsAndCheckConnection(t *testing.T) {
 		}
 		if !slices.Equal(got.ModelTypes, want.types) {
 			t.Errorf("%s ModelTypes=%v, want %v", want.name, got.ModelTypes, want.types)
+		}
+		if !slices.Equal(got.Features, want.features) {
+			t.Errorf("%s Features=%v, want %v", want.name, got.Features, want.features)
 		}
 	}
 
@@ -217,6 +228,7 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 					"context_length":    1048576,
 					"max_output_tokens": 65536,
 					"supports_vision":   true,
+					"supports_tools":    true,
 					"input_modalities":  []string{"text", "image"},
 					"output_modalities": []string{"text"},
 				},
@@ -224,6 +236,7 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 					"id":             "kimi-k3",
 					"context_window": 1000000,
 					"max_tokens":     131072,
+					"supports_tools": false,
 					"architecture": map[string]any{
 						"input_modalities":  []string{"text", "image"},
 						"output_modalities": []string{"text"},
@@ -267,9 +280,10 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 		ctxLen    int
 		maxOutput int
 		types     []string
+		features  []string
 	}{
-		{"gemini/gemini-4-carbon", 1048576, 65536, []string{modelTypeChat, modelTypeVision}},
-		{"kimi-k3", 1000000, 131072, []string{modelTypeChat, modelTypeVision}},
+		{"gemini/gemini-4-carbon", 1048576, 65536, []string{modelTypeChat, modelTypeVision}, []string{FeatureTools}},
+		{"kimi-k3", 1000000, 131072, []string{modelTypeChat, modelTypeVision}, nil},
 	}
 	if len(list) != len(wantMeta) {
 		t.Fatalf("len(list)=%d, want %d (%v)", len(list), len(wantMeta), list)
@@ -290,6 +304,9 @@ func TestAinestraListModelsReadsLiveMetadataAndFiltersNonChat(t *testing.T) {
 		}
 		if !slices.Equal(got.ModelTypes, want.types) {
 			t.Errorf("%s ModelTypes=%v, want %v", want.name, got.ModelTypes, want.types)
+		}
+		if !slices.Equal(got.Features, want.features) {
+			t.Errorf("%s Features=%v, want %v", want.name, got.Features, want.features)
 		}
 	}
 }

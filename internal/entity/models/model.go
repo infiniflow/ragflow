@@ -894,9 +894,21 @@ func (pm *ProviderManager) FindProvider(name string) *Provider {
 }
 
 func (pm *ProviderManager) FindModel(provider *Provider, modelName string) *Model {
+	if provider == nil {
+		return nil
+	}
 	for i := range provider.Models {
 		if strings.EqualFold(provider.Models[i].Name, modelName) {
 			return provider.Models[i]
+		}
+	}
+	if strings.EqualFold(provider.Name, ainestraProviderName) {
+		if baseName, ok := ainestraStripRouteSlug(modelName); ok {
+			for i := range provider.Models {
+				if strings.EqualFold(provider.Models[i].Name, baseName) {
+					return provider.Models[i]
+				}
+			}
 		}
 	}
 	return nil

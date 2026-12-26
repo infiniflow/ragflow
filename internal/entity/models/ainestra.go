@@ -59,6 +59,7 @@ type ainestraModelListItem struct {
 	MaxOutputTokens  *int     `json:"max_output_tokens"`
 	MaxTokens        *int     `json:"max_tokens"`
 	SupportsVision   *bool    `json:"supports_vision"`
+	SupportsTools    *bool    `json:"supports_tools"`
 	InputModalities  []string `json:"input_modalities"`
 	OutputModalities []string `json:"output_modalities"`
 	Modalities       struct {
@@ -159,6 +160,10 @@ func (m *AinestraModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([
 			}
 			resp.ModelTypes = inferred
 			resp.ModelTypesInferred = true
+		}
+
+		if ainestraSupportsTools(item, entry) {
+			resp.Features = []string{FeatureTools}
 		}
 
 		models = append(models, resp)
@@ -280,6 +285,13 @@ func ainestraDeclaredVision(item ainestraModelListItem) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+func ainestraSupportsTools(item ainestraModelListItem, entry *Model) bool {
+	if item.SupportsTools != nil {
+		return *item.SupportsTools
+	}
+	return entry != nil && entry.Tools != nil && entry.Tools.Support
 }
 
 func ainestraContainsFold(values []string, target string) bool {
