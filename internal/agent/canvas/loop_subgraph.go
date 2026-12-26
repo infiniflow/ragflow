@@ -562,10 +562,14 @@ func decodeListOperand(list []any, op string, value any) any {
 	case "is", "is not":
 		return decodeConstantCollection(value, "array")
 	case "contains", "not contains":
-		if slices.ContainsFunc(list, func(item any) bool { _, ok := item.(string); return ok }) {
+		// The text itself can be an element: "3" in ["3", "x"].
+		if text, ok := value.(string); ok && slices.Contains(list, any(text)) {
 			return value
 		}
-		return decodeFormJSON(value)
+		decoded := decodeFormJSON(value)
+		if _, isText := decoded.(string); !isText {
+			return decoded
+		}
 	}
 	return value
 }

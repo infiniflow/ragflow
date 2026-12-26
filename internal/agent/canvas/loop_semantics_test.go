@@ -538,6 +538,8 @@ func TestLoop_ConstantArrayAndObjectVariables(t *testing.T) {
 	}{
 		{name: "array appends", typ: "array<string>", value: "[]", appended: "x", want: []any{"x", "x", "x"}, wantRuns: 3},
 		{name: "number array contains", typ: "array<number>", value: "[1, 2]", appended: 3.0, operator: "contains", operand: "3", want: []any{1.0, 2.0, 3.0}, wantRuns: 1},
+		{name: "mixed array contains number", typ: "array<string>", value: `["x", 1]`, operator: "contains", operand: "1", want: []any{"x", 1.0}, wantRuns: 1},
+		{name: "string array contains digits", typ: "array<string>", value: `["x", "1"]`, operator: "contains", operand: "1", want: []any{"x", "1"}, wantRuns: 1},
 		{name: "boolean array is", typ: "array<boolean>", value: "[true]", appended: false, operator: "is", operand: "[true, false]", want: []any{true, false}, wantRuns: 1},
 		{name: "object array is", typ: "array<object>", value: `[{"a": 1}]`, operator: "is", operand: `[{"a": 1}]`, want: []any{map[string]any{"a": 1.0}}, wantRuns: 1},
 		{name: "object", typ: "object", value: `{"a": 1}`, want: map[string]any{"a": 1.0}, wantRuns: 3},
