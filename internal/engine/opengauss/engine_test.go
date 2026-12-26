@@ -21,11 +21,17 @@ import (
 	"errors"
 	"net"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 func TestScopedReportShapes(t *testing.T) {
@@ -125,5 +131,53 @@ func TestMemoryEmbeddingsAndTokenOffsets(t *testing.T) {
 		if _, err := encodeIntegerArray("position_int", bad); err == nil {
 			t.Errorf("accepted invalid position %v", bad)
 		}
+	}
+}
+
+func TestSearchParentChunkProjection(t *testing.T) {
+	common.InitLogger("info", common.FileOutput{}, "opengauss_test")
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	engine := &Engine{db: db}
+	fields := []string{"doc_id", "docnm_kwd", "kb_id", "content_with_weight", "doc_type_kwd", "img_id", "position_int", "extra", "available_int", "chunk_order_int", "q_3_vec", "id"}
+	mock.ExpectQuery(`SELECT COUNT.*FROM information_schema.tables`).WithArgs("t1").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	columns := sqlmock.NewRows([]string{"column_name", "data_type", "column_default", "is_nullable"})
+	for _, field := range fields {
+		columns.AddRow(field, "text", nil, "YES")
+	}
+	mock.ExpectQuery(`SELECT column_name.*FROM information_schema.columns`).WithArgs("t1").WillReturnRows(columns)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT COUNT.*FROM "t1"`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+
+	projection := `SELECT "` + strings.Join(fields, `", "`) + `" FROM "t1"`
+	mock.ExpectQuery(regexp.QuoteMeta(projection)).WillReturnRows(sqlmock.NewRows(fields).
+		AddRow("doc", "title", "kb", "parent text", "text", "", "{}", `{"image_refs":[{"image_id":"kb-fig"}]}`, 0, 7, "[1,0,0]", "parent"))
+	mock.ExpectRollback()
+	res, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"t1"}, KbIDs: []string{"kb"}, IncludeUnavailable: true, Limit: 1,
+		Filter: map[string]any{"id": "parent", "doc_id": "doc"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Chunks) != 1 {
+		t.Fatalf("chunks = %v", res.Chunks)
+	}
+	row := res.Chunks[0]
+	refs := entity.StoredChunkImageRefs(row)
+	available, hasAvailable := common.GetInt(row["available_int"])
+	order, hasOrder := common.GetInt(row["chunk_order_int"])
+	if row["content_with_weight"] != "parent text" || len(refs) != 1 || refs[0].ImageID != "kb-fig" ||
+		!hasAvailable || available != 0 || !hasOrder || order != 7 {
+		t.Fatalf("parent = %v", row)
+	}
+	if !reflect.DeepEqual(row["q_3_vec"], []float64{1, 0, 0}) {
+		t.Fatalf("stored vector = %v", row["q_3_vec"])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }
