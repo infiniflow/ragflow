@@ -526,15 +526,23 @@ func instanceBaseURL(instance *entity.TenantModelInstance) string {
 }
 
 // savedKeyMayGoTo reports whether the instance's saved key may be sent to the
-// override base URL. A workflow can supply base_url without an api_key; for
-// Nace the saved key is then only combined with an override that has the same
-// origin as the saved instance, so a workflow cannot send it elsewhere.
+// override base URL. A workflow can supply base_url without an api_key; the
+// saved key is then only combined with an override that has the same origin
+// as the saved instance, so a workflow cannot send it elsewhere. This binds
+// every provider, not only Nace: a team member who can edit a shared canvas
+// must not be able to point another member's saved key at an endpoint they
+// control. When the instance stores no base_url there is no saved origin to
+// bind to (Nace's default origin aside), so fail closed and let the workflow
+// supply its own api_key for a custom base_url.
 func savedKeyMayGoTo(providerName string, instance *entity.TenantModelInstance, override string) bool {
-	if !strings.EqualFold(providerName, "Nace") || strings.TrimSpace(override) == "" {
+	if strings.TrimSpace(override) == "" {
 		return true
 	}
 	saved := instanceBaseURL(instance)
 	if saved == "" {
+		if !strings.EqualFold(providerName, "Nace") {
+			return false
+		}
 		saved = naceDefaultOrigin
 	}
 	return models.SameOrigin(saved, override)
