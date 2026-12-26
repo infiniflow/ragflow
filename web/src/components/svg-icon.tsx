@@ -111,6 +111,7 @@ const svgIcons = [
   LLMFactory.SoMark,
   LLMFactory.NewAPI,
   LLMFactory.DaoXE,
+  LLMFactory.DropRouter,
   LLMFactory.Astraflow,
   LLMFactory.AstraflowCN,
   LLMFactory.FuturMix,
