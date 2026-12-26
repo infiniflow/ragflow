@@ -67,7 +67,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	var hasASR, hasTTS bool
 	for _, model := range cfg.Models {
 		for _, modelType := range model.ModelTypes {
-			if model.Name == "whisper-1" && modelType == "asr" {
+			if model.Name == "gpt-transcribe" && modelType == "asr" {
 				hasASR = true
 			}
 			if model.Name == "tts-1" && modelType == "tts" {
@@ -76,12 +76,13 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 		}
 	}
 	if !hasASR {
-		t.Fatal("openai config should advertise whisper-1 as ASR")
+		t.Fatal("openai config should advertise gpt-transcribe as ASR")
 	}
 	if !hasTTS {
 		t.Fatal("openai config should advertise tts-1 as TTS")
 	}
 }
+
 
 func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	withSSRFBypass(t)
@@ -105,14 +106,32 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 			http.Error(w, "bad multipart", http.StatusBadRequest)
 			return
 		}
-		if got := r.FormValue("model"); got != "whisper-1" {
-			t.Errorf("model=%q, want whisper-1", got)
-		}
-		if got := r.FormValue("language"); got != "en" {
-			t.Errorf("language=%q, want en", got)
+
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 		if got := r.FormValue("temperature"); got != "0.2" {
 			t.Errorf("temperature=%q, want 0.2", got)
+		}
+
+		languages := r.MultipartForm.Value["languages[]"]
+		if len(languages) != 3 {
+			t.Errorf("languages[]=%v, want 3 values", languages)
+		}
+
+		gotLanguages := map[string]bool{}
+		for _, language := range languages {
+			gotLanguages[language] = true
+		}
+		for _, want := range []string{"de", "en", "fr"} {
+			if !gotLanguages[want] {
+				t.Errorf("languages[]=%v, missing %q", languages, want)
+			}
+		}
+
+		keywords := r.MultipartForm.Value["keywords[]"]
+		if len(keywords) != 2 || keywords[0] != "RAGFlow" || keywords[1] != "OpenAI" {
+			t.Errorf("keywords[]=%v, want [RAGFlow OpenAI]", keywords)
 		}
 
 		file, _, err := r.FormFile("file")
@@ -122,6 +141,7 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 			return
 		}
 		defer file.Close()
+
 		content, err := io.ReadAll(file)
 		if err != nil {
 			t.Errorf("read upload: %v", err)
@@ -142,15 +162,18 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "whisper-1"
+	model := "gpt-transcribe"
+
 	resp, err := newOpenAIForTest(srv.URL).TranscribeAudio(
 		ctx,
 		&model,
 		&audioPath,
 		&APIConfig{ApiKey: &apiKey},
 		&ASRConfig{Params: map[string]interface{}{
-			"language":    "en",
 			"temperature": 0.2,
+			"language":    "de",
+			"languages":   []interface{}{"en", "fr"},
+			"keywords":    []interface{}{"RAGFlow", "OpenAI"},
 		}},
 		nil,
 	)
@@ -159,6 +182,53 @@ func TestOpenAITranscribeAudioPostsMultipartToAudioEndpoint(t *testing.T) {
 	}
 	if resp.Text != "hello world" {
 		t.Fatalf("Text=%q, want hello world", resp.Text)
+	}
+}
+
+
+func TestOpenAITranscribeAudioRejectsUnsupportedSubtitleFormats(t *testing.T) {
+	withSSRFBypass(t)
+
+	requestReceived := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestReceived = true
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	audioPath := t.TempDir() + "/sample.wav"
+	if err := os.WriteFile(audioPath, []byte("audio-bytes"), 0600); err != nil {
+		t.Fatalf("write audio fixture: %v", err)
+	}
+
+	apiKey := "test-key"
+	model := "gpt-transcribe"
+
+	for _, format := range []string{"srt", "vtt"} {
+		t.Run(format, func(t *testing.T) {
+			requestReceived = false
+
+			_, err := newOpenAIForTest(srv.URL).TranscribeAudio(
+				t.Context(),
+				&model,
+				&audioPath,
+				&APIConfig{ApiKey: &apiKey},
+				&ASRConfig{Params: map[string]interface{}{
+					"response_format": format,
+				}},
+				nil,
+			)
+
+			if err == nil {
+				t.Fatalf("expected %q response format to be rejected", format)
+			}
+			if !strings.Contains(err.Error(), "not supported") {
+				t.Errorf("error=%q, want unsupported format error", err)
+			}
+			if requestReceived {
+				t.Errorf("HTTP request was sent for unsupported format %q", format)
+			}
+		})
 	}
 }
 
@@ -183,8 +253,8 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 		if got := r.FormValue("stream"); got != "true" {
 			t.Errorf("stream=%q, want true", got)
 		}
-		if got := r.FormValue("model"); got != "gpt-4o-mini-transcribe" {
-			t.Errorf("model=%q, want gpt-4o-mini-transcribe", got)
+		if got := r.FormValue("model"); got != "gpt-transcribe" {
+			t.Errorf("model=%q, want gpt-transcribe", got)
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -207,7 +277,7 @@ func TestOpenAITranscribeAudioWithSenderStreamsDeltas(t *testing.T) {
 	}
 
 	apiKey := "test-key"
-	model := "gpt-4o-mini-transcribe"
+	model := "gpt-transcribe"
 	var chunks []string
 	err := newOpenAIForTest(srv.URL).TranscribeAudioWithSender(
 		ctx,
