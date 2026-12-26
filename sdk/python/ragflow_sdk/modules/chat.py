@@ -57,7 +57,7 @@ class Chat(Base):
         res = res.json()
         if res.get("code") == 0:
             result_list = []
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(Session(self.rag, data))
             return result_list
         raise Exception(res["message"])

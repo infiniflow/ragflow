@@ -153,7 +153,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]:
+            for data in res.get("data") or []:
                 result_list.append(DataSet(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -222,7 +222,7 @@ class RAGFlow:
         res = res.json()
         result_list = []
         if res.get("code") == 0:
-            for data in res["data"]["chats"]:
+            for data in (res.get("data") or {}).get("chats") or []:
                 result_list.append(Chat(self, data))
             return result_list
         raise RAGFlowError(res["message"])
@@ -263,7 +263,7 @@ class RAGFlow:
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for chunk_data in res["data"].get("chunks"):
+            for chunk_data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self, chunk_data)
                 chunks.append(chunk)
             return chunks
@@ -283,7 +283,7 @@ class RAGFlow:
         result_list = []
         if res.get("code") == 0:
             data = res.get("data") or {}
-            data_list = data.get("canvas", [])
+            data_list = data.get("canvas") or []
             for data in data_list:
                 result_list.append(Agent(self, data))
             return result_list
@@ -383,10 +383,11 @@ class RAGFlow:
         res = res.json()
         if res.get("code") != 0:
             raise RAGFlowError(res["message"])
+        data = res.get("data") or {}
         result_list = []
-        for data in res["data"]["memory_list"]:
-            result_list.append(Memory(self, data))
-        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": res["data"]["total_count"]}
+        for item in data.get("memory_list") or []:
+            result_list.append(Memory(self, item))
+        return {"code": res.get("code", 0), "message": res.get("message"), "memory_list": result_list, "total_count": data.get("total_count", 0)}
 
     def delete_memory(self, memory_id: str):
         res = self.delete(f"/memories/{memory_id}", {})

@@ -91,7 +91,7 @@ class Document(Base):
         res = res.json()
         if res.get("code") == 0:
             chunks = []
-            for data in res["data"].get("chunks"):
+            for data in (res.get("data") or {}).get("chunks") or []:
                 chunk = Chunk(self.rag, data)
                 chunks.append(chunk)
             return chunks

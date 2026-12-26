@@ -63,7 +63,7 @@ class DataSet(Base):
         if res.get("code") != 0:
             raise Exception(res["message"])
 
-        data = res.get("data", {})
+        data = res.get("data") or {}
         # BuiltIn datasets omit pipeline_id from the response; clear the previous
         # mode before merging so a Pipeline -> BuiltIn update cannot leave stale state.
         self.pipeline_id = data.get("pipeline_id") or None
@@ -77,7 +77,7 @@ class DataSet(Base):
         res = res.json()
         if res.get("code") == 0:
             doc_list = []
-            for doc in res["data"]:
+            for doc in res.get("data") or []:
                 document = Document(self.rag, doc)
                 doc_list.append(document)
             return doc_list
@@ -118,7 +118,7 @@ class DataSet(Base):
         res = res.json()
         documents = []
         if res.get("code") == 0:
-            for document in res["data"].get("docs"):
+            for document in (res.get("data") or {}).get("docs") or []:
                 documents.append(Document(self.rag, document))
             return documents
         raise Exception(res["message"])

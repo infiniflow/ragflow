@@ -53,7 +53,7 @@ class Agent(Base):
         res = res.json()
         if res.get("code") == 0:
             result_list = []
-            for data in res.get("data"):
+            for data in res.get("data") or []:
                 temp_agent = Session(self.rag, data)
                 result_list.append(temp_agent)
             return result_list
