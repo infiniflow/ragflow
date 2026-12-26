@@ -17,6 +17,8 @@
 package io
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -120,6 +122,60 @@ func TestWriteXLSX_SheetNameTruncatesByCharacters(t *testing.T) {
 	}
 	if v, err := f.GetCellValue(name, "A2"); err != nil || v != "值" {
 		t.Errorf("A2 = %q (%v), want 值", v, err)
+	}
+}
+
+func TestWriteXLSX_SheetNameFollowsExcelRules(t *testing.T) {
+	// Excelize refuses a sheet name longer than 31 UTF-16 units or with a
+	// single quote at either end, which fails the whole export.
+	longEmoji := "## " + strings.Repeat("😀", 20)
+	cases := []struct {
+		name   string
+		titles []string
+		want   []string
+	}{
+		{"emoji within the limit", []string{"## 📊 Revenue"}, []string{"📊 Revenue"}},
+		{"emoji in a long heading", []string{"## 📊 Quarterly revenue by region 2026"}, []string{"📊 Quarterly revenue by region "}},
+		{"only emoji", []string{longEmoji}, []string{strings.Repeat("😀", 15)}},
+		{"duplicate emoji headings", []string{longEmoji, longEmoji}, []string{strings.Repeat("😀", 15), strings.Repeat("😀", 14) + "_1"}},
+		{"quoted word first", []string{"### 'Active' customers"}, []string{"Active' customers"}},
+		{"quoted word last", []string{"Table 1: revenue of 'North'"}, []string{"Table 1 revenue of 'North"}},
+		{"quote exposed by a removed character", []string{"## *'Active'*"}, []string{"Active"}},
+		{"quote at the cut", []string{"## 123456789012345678901234567890's shops"}, []string{"123456789012345678901234567890"}},
+		{"only quotes", []string{"## ''"}, []string{"Table_1"}},
+		{"quote inside", []string{"## O'Brien"}, []string{"O'Brien"}},
+		{"removed characters don't count", []string{"## " + strings.Repeat("😀", 10) + strings.Repeat("*", 12) + "ABCDEFGHI"}, []string{strings.Repeat("😀", 10) + "ABCDEFGHI"}},
+		{"names equal under case folding", []string{"## 'Σ'", "## ς"}, []string{"Σ", "ς_1"}},
+		{"default sheet name first", []string{"## 'Sheet1'", "## Report"}, []string{"Sheet1", "Report"}},
+		{"default sheet name last", []string{"## Report", "## sheet1"}, []string{"Report", "sheet1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var content strings.Builder
+			for i, title := range tc.titles {
+				fmt.Fprintf(&content, "%s\n\n| A | B |\n|---|---|\n| 1 | table %d |\n\n", title, i)
+			}
+			payload, err := WriteXLSX(content.String(), XLSXOptions{})
+			if err != nil {
+				t.Fatalf("WriteXLSX: %v", err)
+			}
+			f, err := excelize.OpenReader(strings.NewReader(string(payload)))
+			if err != nil {
+				t.Fatalf("open workbook: %v", err)
+			}
+			defer f.Close()
+
+			sheets := f.GetSheetList()
+			if !slices.Equal(sheets, tc.want) {
+				t.Fatalf("sheets = %q, want %q", sheets, tc.want)
+			}
+			for i, sheet := range sheets {
+				want := fmt.Sprintf("table %d", i)
+				if v, err := f.GetCellValue(sheet, "B2"); err != nil || v != want {
+					t.Errorf("%s!B2 = %q (%v), want %q", sheet, v, err, want)
+				}
+			}
+		})
 	}
 }
 
