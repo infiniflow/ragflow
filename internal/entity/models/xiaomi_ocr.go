@@ -34,7 +34,8 @@ func newXiaomiOCRModel(urls map[string]string, suffix URLSuffix) *xiaomiOCRModel
 			"temperature": 0, "top_p": 0.8, "max_tokens": 4096,
 			"repetition_penalty": 1.0, "presence_penalty": 0.0,
 		},
-		markdown: xiaomiOCRMarkdown,
+		markdown:     xiaomiOCRMarkdown,
+		collectUsage: collectModelUsage,
 	}}
 }
 

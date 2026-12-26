@@ -38,6 +38,7 @@ func newOvisOCR3Model(urls map[string]string, suffix URLSuffix) *pageOCRModel {
 		prompt:         ovisOCR3Prompt,
 		settings:       map[string]any{"temperature": 0, "max_tokens": 16384},
 		markdown:       ovisOCR3Markdown,
+		collectUsage:   collectModelUsage,
 		sameOriginOnly: true,
 	}
 }

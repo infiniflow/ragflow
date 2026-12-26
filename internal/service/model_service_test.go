@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -371,6 +372,63 @@ func TestVerifyProviderModelWithOvisOCR3(t *testing.T) {
 	if result, err := verifyProviderModel(t.Context(), driver, nil, cfg, info); err != nil || result[alias] != entity.ModelVerifySuccess {
 		t.Fatalf("authorized model: result=%v, err=%v", result, err)
 	}
+}
+
+func TestOvisOCR3RequiresEnrolledModel(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer server.Close()
+
+	db := setupModelProviderServiceTestDB(t)
+	useModelProviderServiceTestDB(t, db)
+	ctx := serviceTestContext(t, "owner", "owner")
+	provider := &entity.TenantModelProvider{ID: "p", TenantID: "owner", UserID: "owner", ProviderName: "OvisOCR3"}
+	instance := &entity.TenantModelInstance{ID: "i", ProviderID: provider.ID, InstanceName: "default", Status: "active", Extra: fmt.Sprintf(`{"base_url":%q}`, server.URL)}
+	for _, row := range []any{provider, instance} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	const name = "ATH-MaaS/OvisOCR3"
+	const ref = name + "@default@OvisOCR3"
+	service := NewModelCallService()
+	check := func(ctx context.Context, ref string, allowed bool) {
+		t.Helper()
+		before := calls.Load()
+		result, code, err := service.OCRFile(ctx, ref, minimalPNG(), nil, nil)
+		sent := calls.Load() - before
+		if allowed {
+			if err != nil || code != common.CodeSuccess || result == nil || sent != 1 {
+				t.Errorf("enrolled %q: code=%v err=%v requests=%d", ref, code, err, sent)
+			}
+		} else if !errors.Is(err, errModelConfigUnavailable) || code != common.CodeNotFound || result != nil || sent != 0 {
+			t.Errorf("unauthorized %q: code=%v err=%v requests=%d", ref, code, err, sent)
+		}
+	}
+	check(ctx, ref, false)
+	check(ctx, name+"@OvisOCR3", false)
+	model := &entity.TenantModel{ID: "m", ProviderID: provider.ID, InstanceID: instance.ID, ModelName: name, ModelType: int(entity.ModelTypeOCR), Status: "active"}
+	if err := db.Create(model).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, true)
+	check(ctx, name+"@OvisOCR3", true)
+	check(ctx, model.ID, true)
+	check(serviceTestContext(t, "other", "other"), model.ID, false)
+	if err := db.Model(model).Update("status", "inactive").Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, false)
+	check(ctx, model.ID, false)
+	if err := db.Model(model).Updates(map[string]any{"status": "active", "model_type": int(entity.ModelTypeChat)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(ctx, ref, false)
+	check(ctx, model.ID, false)
 }
 
 func TestVerifyProviderModelWithPaddleOCR(t *testing.T) {

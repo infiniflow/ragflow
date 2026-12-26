@@ -45,6 +45,7 @@ type pageOCRModel struct {
 	prompt         string
 	settings       map[string]any
 	markdown       func(string) string
+	collectUsage   func(*common.ModelUsage, *TokenUsage) error
 	sameOriginOnly bool
 }
 
@@ -115,9 +116,9 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 		text, err = recognize(page)
 		result = &OCRFileResponse{Text: &text}
 	}
-	// A later page can fail after earlier pages have consumed tokens.
-	if err == nil || total != (TokenUsage{}) {
-		if usageErr := collectModelUsage(usage, &total); usageErr != nil {
+	// Report once per document, even if a later page failed.
+	if usage != nil && total != (TokenUsage{}) {
+		if usageErr := m.collectUsage(usage, &total); usageErr != nil {
 			common.Error("Failed to collect "+m.provider+" usage", usageErr)
 		}
 	}
@@ -180,6 +181,10 @@ func (m *pageOCRModel) recognizePage(ctx context.Context, endpoint, model, image
 	if err := json.Unmarshal(body, &response); err != nil {
 		return "", fmt.Errorf("%s response: %w", m.provider, err)
 	}
+	// A provider can charge for a response even if the page is unusable.
+	total.PromptTokens += response.Usage.PromptTokens
+	total.CompletionTokens += response.Usage.CompletionTokens
+	total.TotalTokens += response.Usage.TotalTokens
 	if len(response.Choices) == 0 {
 		return "", fmt.Errorf("%s returned no choices", m.provider)
 	}
@@ -190,9 +195,6 @@ func (m *pageOCRModel) recognizePage(ctx context.Context, endpoint, model, image
 	if choice.Message.Content == nil {
 		return "", fmt.Errorf("%s returned no page content", m.provider)
 	}
-	total.PromptTokens += response.Usage.PromptTokens
-	total.CompletionTokens += response.Usage.CompletionTokens
-	total.TotalTokens += response.Usage.TotalTokens
 	return m.markdown(*choice.Message.Content), nil
 }
 
