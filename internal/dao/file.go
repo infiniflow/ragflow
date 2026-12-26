@@ -125,11 +125,11 @@ func (dao *FileDAO) fileListQuery(ctx context.Context, db *gorm.DB, tenantID, pf
 	query := db.WithContext(ctx).Model(&entity.File{}).
 		Where("tenant_id = ? AND id != ?", tenantID, pfID)
 	if keywords != "" {
-		descendantIDs, err := dao.GetSubtreeIDs(ctx, db, tenantID, pfID)
+		folderIDs, err := dao.getSubtreeFolderIDs(ctx, db, tenantID, pfID)
 		if err != nil {
 			return nil, err
 		}
-		query = query.Where("parent_id IN ?", descendantIDs).
+		query = query.Where("parent_id IN ?", folderIDs).
 			Where("LOWER(name) LIKE ?", "%"+strings.ToLower(keywords)+"%")
 	} else {
 		query = query.Where("parent_id = ?", pfID)
@@ -184,38 +184,55 @@ func (dao *FileDAO) ListDescendants(ctx context.Context, db *gorm.DB, folderID s
 }
 
 // GetSubtreeIDs returns pfID itself plus the IDs of all entries nested under
-// it (folders and files), used to scope recursive keyword searches.
+// it (folders and files). It traverses folder levels in bounded parent_id
+// batches instead of loading every file row in the tenant into memory.
 func (dao *FileDAO) GetSubtreeIDs(ctx context.Context, db *gorm.DB, tenantID, pfID string) ([]string, error) {
-	var rows []struct {
-		ID       string
-		ParentID string
-	}
-	if err := db.WithContext(ctx).Model(&entity.File{}).
-		Select("id", "parent_id").
-		Where("tenant_id = ?", tenantID).
-		Find(&rows).Error; err != nil {
-		return nil, err
-	}
+	return dao.walkSubtreeIDs(ctx, db, tenantID, pfID, false)
+}
 
-	children := make(map[string][]string, len(rows))
-	for _, row := range rows {
-		children[row.ParentID] = append(children[row.ParentID], row.ID)
-	}
+// getSubtreeFolderIDs returns pfID itself plus all nested folder IDs under it.
+// Recursive keyword searches filter by parent_id IN ?, which can only match
+// folders; excluding leaf files avoids scanning leaf rows during traversal and
+// keeps the IN list bounded by folder count rather than total file count.
+func (dao *FileDAO) getSubtreeFolderIDs(ctx context.Context, db *gorm.DB, tenantID, pfID string) ([]string, error) {
+	return dao.walkSubtreeIDs(ctx, db, tenantID, pfID, true)
+}
 
+func (dao *FileDAO) walkSubtreeIDs(ctx context.Context, db *gorm.DB, tenantID, pfID string, foldersOnly bool) ([]string, error) {
+	const parentBatchSize = 500
 	ids := []string{pfID}
 	inTree := map[string]struct{}{pfID: {}}
-	queue := []string{pfID}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, child := range children[cur] {
-			if _, ok := inTree[child]; ok {
-				continue
+	frontier := []string{pfID}
+
+	for len(frontier) > 0 {
+		next := make([]string, 0)
+		for start := 0; start < len(frontier); start += parentBatchSize {
+			end := min(start+parentBatchSize, len(frontier))
+			query := db.WithContext(ctx).Model(&entity.File{}).
+				Select("id", "type").
+				Where("tenant_id = ? AND parent_id IN ?", tenantID, frontier[start:end])
+			if foldersOnly {
+				query = query.Where("type = ?", "folder")
 			}
-			inTree[child] = struct{}{}
-			ids = append(ids, child)
-			queue = append(queue, child)
+			var children []struct {
+				ID   string
+				Type string
+			}
+			if err := query.Find(&children).Error; err != nil {
+				return nil, err
+			}
+			for _, child := range children {
+				if _, ok := inTree[child.ID]; ok {
+					continue
+				}
+				inTree[child.ID] = struct{}{}
+				ids = append(ids, child.ID)
+				if child.Type == "folder" {
+					next = append(next, child.ID)
+				}
+			}
 		}
+		frontier = next
 	}
 	return ids, nil
 }
