@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -242,5 +243,91 @@ func TestWrapReferenceRecordingTools_WrapsReferenceBuilders(t *testing.T) {
 	}
 	if _, ok := wrapped[0].(*referenceRecordingTool); !ok {
 		t.Fatalf("tool type = %T, want *referenceRecordingTool", wrapped[0])
+	}
+}
+
+type gatedInvocationTool struct {
+	referenceRecordingFakeTool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (f *gatedInvocationTool) InvokableRun(ctx context.Context, args string, opts ...einotool.Option) (string, error) {
+	close(f.started)
+	<-f.release
+	return f.referenceRecordingFakeTool.InvokableRun(ctx, args, opts...)
+}
+
+// startGatedInvocation returns only after the inner tool has started.
+func startGatedInvocation(ctx context.Context, recorder *toolInvocationRecorder, name string) func() error {
+	inner := &gatedInvocationTool{started: make(chan struct{}), release: make(chan struct{})}
+	tool := &toolInvocationRecordingTool{InvokableTool: inner, name: name, recorder: recorder}
+	done := make(chan error, 1)
+	go func() {
+		_, err := tool.InvokableRun(ctx, "{}")
+		done <- err
+	}()
+	<-inner.started
+	return func() error {
+		close(inner.release)
+		return <-done
+	}
+}
+
+func TestAgentParallelToolTraceKeepsStartOrder(t *testing.T) {
+	withAgentRunner(t, func(_ context.Context, p AgentParam) (*schema.Message, error) {
+		// Freeze the clock so both legitimate calls have the same public
+		// millisecond timestamp and arrange for the second to finish first.
+		synctest.Test(t, func(t *testing.T) {
+			finishFirst := startGatedInvocation(t.Context(), p.toolInvocations, "first")
+			fast := &toolInvocationRecordingTool{InvokableTool: &referenceRecordingFakeTool{out: "south"}, name: "second", recorder: p.toolInvocations}
+			_, fastErr := fast.InvokableRun(t.Context(), "{}")
+			partial := p.toolInvocations.snapshot()
+			if slowErr := finishFirst(); slowErr != nil || fastErr != nil {
+				t.Fatalf("tool errors: first=%v second=%v", slowErr, fastErr)
+			}
+			if len(partial) != 1 || partial[0]["tool_name"] != "second" {
+				t.Fatalf("expected only the completed call, got %#v", partial)
+			}
+		})
+		return &schema.Message{Role: schema.Assistant, Content: "done"}, nil
+	})
+	out, err := NewAgentComponent(AgentParam{ModelID: "stub", MaxRounds: 1}).Invoke(t.Context(), nil, map[string]any{"user_prompt": "compare north and south"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := out["tool_invocations"].([]map[string]any)
+	if len(rows) != 2 || rows[0]["started_at"] != rows[1]["started_at"] {
+		t.Fatalf("expected two completed calls starting in one millisecond: %#v", rows)
+	}
+	if rows[0]["tool_name"] != "first" || rows[1]["tool_name"] != "second" {
+		t.Fatalf("same-millisecond tool order = [%v, %v], want [first, second]", rows[0]["tool_name"], rows[1]["tool_name"])
+	}
+}
+
+func TestParallelTraceStillRetainsOnlyCompletedCallsUpToLimit(t *testing.T) {
+	r := &toolInvocationRecorder{}
+	finishSlow := startGatedInvocation(t.Context(), r, "slow")
+	fast := &toolInvocationRecordingTool{InvokableTool: &referenceRecordingFakeTool{out: "fast result"}, name: "fast", recorder: r}
+	var fastErr error
+	for range maxToolLogInvocations {
+		if _, fastErr = fast.InvokableRun(t.Context(), "{}"); fastErr != nil {
+			break
+		}
+	}
+	if slowErr := finishSlow(); slowErr != nil || fastErr != nil {
+		t.Fatalf("tool errors: slow=%v fast=%v", slowErr, fastErr)
+	}
+	rows := r.snapshot()
+	if len(rows) != maxToolLogInvocations {
+		t.Fatalf("logged %d calls, want %d", len(rows), maxToolLogInvocations)
+	}
+	for _, row := range rows {
+		if row["tool_name"] != "fast" {
+			t.Fatalf("late completion replaced a previously recorded call: %#v", row)
+		}
+		if _, exposed := row["sequence"]; exposed {
+			t.Fatal("internal sequence became a public trace field")
+		}
 	}
 }
