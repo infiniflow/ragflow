@@ -119,7 +119,7 @@ func TestDropRouterListModelsKeepsChatModels(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]any{
-				{"id": "glm-5.4", "type": "chat"},
+				{"id": "glm-5.4", "type": "chat", "context_length": 128000, "capabilities": map[string]any{"max_output_tokens": 64000}},
 				{"id": "an-image-model", "type": "image"},
 				{"id": "a-video-model", "type": "video"},
 				{"id": "an-embedding-model"},
@@ -135,6 +135,19 @@ func TestDropRouterListModelsKeepsChatModels(t *testing.T) {
 	}
 	if got := joinModelNames(list, ","); got != "glm-5.4,deepseek-v4.1-flash" {
 		t.Errorf("models=%s", got)
+	}
+	if first := list[0]; first.ContextLength == nil || *first.ContextLength != 128000 || first.MaxOutput == nil || *first.MaxOutput != 64000 {
+		t.Errorf("limits=%v %v", first.ContextLength, first.MaxOutput)
+	}
+}
+
+func TestDropRouterRefusesPrivateHosts(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer srv.Close()
+
+	if _, err := newDropRouterForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil || called {
+		t.Fatalf("private host was reached: called=%v err=%v", called, err)
 	}
 }
 
