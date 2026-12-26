@@ -34,8 +34,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// TestSplitKeywords_BigramFallback asserts comma terms are used when >=3, and
-// space-split bigrams otherwise.
 func TestSplitKeywords_BigramFallback(t *testing.T) {
 	got := splitKeywords("alpha, beta, gamma")
 	if len(got) != 3 {
@@ -376,6 +374,20 @@ func TestAgenticSearchTenantContext(t *testing.T) {
 				t.Errorf("retrieval tenant = %q, want %q", service.req.TenantID, tc.wantTenant)
 			}
 		})
+	}
+}
+
+func TestNarrowByKeywords_CommaSeparatedTerms(t *testing.T) {
+	chunks := []RetrievalChunk{
+		{ID: "ride", Content: "The airport shuttle departs every hour."},
+		{ID: "stay", Content: "A hotel is open downtown."},
+		{ID: "other", Content: "The airport is busy."},
+	}
+	for _, keywords := range []string{"shuttle,hotel", "shuttle, hotel", "airport shuttle, hotel"} {
+		got, _ := narrowByKeywords(chunks, keywords)
+		if len(got) != 2 || got[0].ID != "ride" || got[1].ID != "stay" {
+			t.Errorf("keywords %q: got %v, want ride and stay", keywords, got)
+		}
 	}
 }
 
