@@ -966,6 +966,8 @@ func TestAnthropicMaxTokensGuardsCatalogBudget(t *testing.T) {
 		{"context_length in max_output ignored", "claude-haiku-4-5", nil, 0, anthropicDefaultMaxTokens, false},
 		{"all_models alias max_output equal to context ignored", "claude-fable-latest", nil, 0, anthropicDefaultMaxTokens, false},
 		{"thinking enabled stays server default", "claude-haiku-5-5", &ChatConfig{Thinking: &thinkingOn}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
+		{"PreferThinkingOff disables thinking", "claude-haiku-5-5", &ChatConfig{PreferThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
+		{"fable ignores PreferThinkingOff", "claude-fable-5", &ChatConfig{PreferThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"RequireThinkingOff disables thinking", "claude-haiku-5-5", &ChatConfig{RequireThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
 		{"unset thinking preserves server default", "claude-3-7-sonnet-20250219", &ChatConfig{Thinking: &thinkingOff}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, false},
 		{"claude 3.7 supports explicit thinking off", "claude-3-7-sonnet-20250219", &ChatConfig{Thinking: &thinkingOff, RequireThinkingOff: true}, anthropicNonStreamingMaxTokens, anthropicNonStreamingMaxTokens, true},
