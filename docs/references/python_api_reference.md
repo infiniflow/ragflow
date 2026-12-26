@@ -1697,6 +1697,10 @@ The auto-generated message ID.
 
 The content of the message. Defaults to `"Hi! I am your assistant, can I help you?"`.
 
+##### attachment: `dict | None`
+
+When an agent exports a file, `message.attachment` contains the file descriptor returned by the server, including `doc_id`, `format`, and `file_name`. Otherwise it is `None`. With `stream=True`, check this field even when `message.content` is empty: a `message_end` event can carry an attachment without any references. With `stream=False`, the descriptor is on the single returned message.
+
 ##### reference: `list[Chunk]`
 
 A list of `Chunk` objects representing references to the message, each containing the following attributes:
