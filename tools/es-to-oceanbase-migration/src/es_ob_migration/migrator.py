@@ -84,6 +84,8 @@ class ESToOceanBaseMigrator:
             "total_documents": 0,
             "migrated_documents": 0,
             "failed_documents": 0,
+            "failed_batch_ids": [],
+            "status": "pending",
             "duration_seconds": 0,
             "verification": None,
             "error": None,
@@ -120,6 +122,7 @@ class ESToOceanBaseMigrator:
             if total_docs == 0:
                 console.print("[yellow]No documents to migrate[/]")
                 result["success"] = True
+                result["status"] = "completed"
                 return result
 
             # Step 4: Handle resume or fresh start
@@ -170,6 +173,26 @@ class ESToOceanBaseMigrator:
 
             result["migrated_documents"] = migrated
             result["failed_documents"] = progress.failed_documents
+            result["failed_batch_ids"] = list(progress.failed_batch_ids)
+
+            if progress.failed_documents:
+                result["success"] = False
+                result["status"] = "partial" if migrated else "failed"
+                result["error"] = (
+                    f"{progress.failed_documents} document(s) failed to migrate; "
+                    f"failed batch document IDs are recorded in the progress file"
+                )
+                result["duration_seconds"] = time.time() - start_time
+                if result["status"] == "partial":
+                    self.progress_manager.mark_partial(progress, result["error"])
+                else:
+                    self.progress_manager.mark_failed(progress, result["error"])
+                console.print(
+                    f"\n[bold red]Migration {result['status']}:[/] "
+                    f"{result['failed_documents']:,} document(s) failed, "
+                    f"{migrated:,} migrated"
+                )
+                return result
 
             # Step 7: Mark completed
             self.progress_manager.mark_completed(progress)
@@ -189,6 +212,7 @@ class ESToOceanBaseMigrator:
                 console.print(verifier.generate_report(verification))
 
             result["success"] = True
+            result["status"] = "completed"
             result["duration_seconds"] = time.time() - start_time
 
             console.print(
@@ -204,12 +228,17 @@ class ESToOceanBaseMigrator:
             if progress:
                 self.progress_manager.mark_paused(progress)
             result["error"] = "Interrupted by user"
+            result["status"] = "paused"
 
         except Exception as e:
             logger.exception("Migration failed")
             if progress:
                 self.progress_manager.mark_failed(progress, str(e))
             result["error"] = str(e)
+            result["status"] = "failed"
+            if progress:
+                result["failed_documents"] = progress.failed_documents
+                result["failed_batch_ids"] = list(progress.failed_batch_ids)
             console.print(f"\n[bold red]Migration failed: {e}[/]")
 
         return result
@@ -268,17 +297,37 @@ class ESToOceanBaseMigrator:
                 # Convert batch to OceanBase format
                 ob_rows = data_converter.convert_batch(batch)
 
+                batch_ids = [str(doc.get("_id", doc.get("id", ""))) for doc in batch]
+
                 # Insert batch
                 try:
                     inserted = self.ob_client.insert_batch(ob_table, ob_rows)
                     migrated += inserted
 
+                    # Reconcile failures recorded by an earlier run: on
+                    # --resume this batch is retried, and documents that
+                    # now succeed must no longer count as failed, or the
+                    # migration could never reach "completed". Persisted
+                    # by update_progress below.
+                    if progress.failed_batch_ids:
+                        succeeded_ids = {doc_id for doc_id in batch_ids if doc_id}
+                        remaining_ids = [
+                            doc_id
+                            for doc_id in progress.failed_batch_ids
+                            if doc_id not in succeeded_ids
+                        ]
+                        reconciled = len(progress.failed_batch_ids) - len(remaining_ids)
+                        if reconciled:
+                            progress.failed_batch_ids = remaining_ids
+                            progress.failed_documents = max(
+                                0, progress.failed_documents - reconciled
+                            )
+
                     # Update progress
-                    last_ids = [doc.get("_id", doc.get("id", "")) for doc in batch]
                     self.progress_manager.update_progress(
                         progress,
                         migrated_count=inserted,
-                        last_batch_ids=last_ids,
+                        last_batch_ids=batch_ids,
                     )
 
                     # Update progress bar
@@ -294,7 +343,21 @@ class ESToOceanBaseMigrator:
 
                 except Exception as e:
                     logger.error(f"Batch insert failed: {e}")
-                    progress.failed_documents += len(batch)
+                    # Don't double-count documents already recorded as
+                    # failed by an earlier run that fail again on resume.
+                    known_failed_ids = set(progress.failed_batch_ids)
+                    new_failed_ids = []
+                    for doc_id in batch_ids:
+                        if doc_id:
+                            if doc_id in known_failed_ids:
+                                continue
+                            known_failed_ids.add(doc_id)
+                        new_failed_ids.append(doc_id)
+                    progress.failed_documents += len(new_failed_ids)
+                    progress.failed_batch_ids.extend(new_failed_ids)
+                    # Persist immediately so failed batches survive a crash
+                    # and can be retried on resume.
+                    self.progress_manager.save_progress(progress)
                     # Continue with next batch
 
         return migrated
