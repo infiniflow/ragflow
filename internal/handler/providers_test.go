@@ -332,6 +332,73 @@ func TestMergeProviderModelsKeepsExplicitRemoteTypes(t *testing.T) {
 	}
 }
 
+func TestMergeProviderModelsPreservesCatalogTools(t *testing.T) {
+	static := []map[string]interface{}{
+		{
+			"name":           "claude-sonnet-5-5",
+			"model_types":    []string{"chat", "vision"},
+			"context_length": 1000000,
+			"max_output":     128000,
+			"tools":          "supported",
+			"thinking":       "supported",
+		},
+	}
+	remote := []map[string]interface{}{
+		{
+			"name":           "claude-sonnet-5-5",
+			"model_types":    []string{"chat", "vision"},
+			"context_length": 1000000,
+			"max_output":     128000,
+			"max_tokens":     1000000,
+		},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	merged, ok := got["claude-sonnet-5-5"]
+	if !ok {
+		t.Fatalf("merged = %v, want claude-sonnet-5-5 entry", got)
+	}
+	if merged["tools"] != "supported" {
+		t.Errorf("tools = %v, want supported", merged["tools"])
+	}
+	if merged["thinking"] != "supported" {
+		t.Errorf("thinking = %v, want supported", merged["thinking"])
+	}
+}
+
+func TestMergeProviderModelsRespectsExplicitRemoteNoTools(t *testing.T) {
+	static := []map[string]interface{}{
+		{
+			"name":        "deepseek-v4-pro-0813",
+			"model_types": []string{"chat"},
+			"tools":       "supported",
+			"features":    []string{modelModule.FeatureTools},
+		},
+	}
+	remote := []map[string]interface{}{
+		{
+			"name":              "deepseek-v4-pro-0813",
+			"model_types":       []string{"chat"},
+			"features_declared": true,
+		},
+	}
+
+	got := indexProviderModels(t, mergeProviderModels(static, remote))
+	merged, ok := got["deepseek-v4-pro-0813"]
+	if !ok {
+		t.Fatalf("merged = %v, want deepseek-v4-pro-0813 entry", got)
+	}
+	if _, hasTools := merged["tools"]; hasTools {
+		t.Errorf("tools = %v, want none when remote explicitly declared no tools", merged["tools"])
+	}
+	if features, err := json.Marshal(merged["features"]); err != nil || string(features) != "[]" {
+		t.Errorf("features = %s, err = %v, want an explicit empty array", features, err)
+	}
+	if _, hasHint := merged["features_declared"]; hasHint {
+		t.Errorf("internal features_declared hint should be stripped from merged output")
+	}
+}
+
 func TestValidateInstanceName(t *testing.T) {
 	tests := []struct {
 		name  string

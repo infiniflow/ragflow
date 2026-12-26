@@ -214,8 +214,12 @@ type ListModelResponse struct {
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
 	// Features names the capabilities the provider's listing declares, such as
-	// FeatureTools. Empty means the listing does not say.
+	// FeatureTools. Empty means the listing does not say unless FeaturesDeclared is true.
 	Features []string `json:"features,omitempty"`
+	// FeaturesDeclared reports that the provider explicitly declared its feature
+	// support (for example supports_tools: false), so an empty Features slice
+	// overrides rather than inherits catalog tool/feature metadata during merge.
+	FeaturesDeclared bool `json:"-"`
 }
 
 type ParseFileResponse struct {

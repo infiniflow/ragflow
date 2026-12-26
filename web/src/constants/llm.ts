@@ -150,6 +150,7 @@ export enum LLMFactory {
   Infer = 'Infer',
   AMDTokenLab = 'AMD Token Lab',
   BF16 = 'BF16',
+  BeatAPI = 'BeatAPI',
 }
 
 // Please lowercase the file name
@@ -280,6 +281,7 @@ export const IconMap = {
   [LLMFactory.Infer]: 'infer',
   [LLMFactory.AMDTokenLab]: 'amd-tokenlab',
   [LLMFactory.BF16]: 'bf16',
+  [LLMFactory.BeatAPI]: 'beatapi',
 };
 
 /**
@@ -359,6 +361,7 @@ export const APIMapUrl = {
   [LLMFactory.Infer]: 'https://infer.flow7.org/app#/keys',
   [LLMFactory.AMDTokenLab]: 'https://notebooks.amd.com/tokenlab',
   [LLMFactory.BF16]: 'https://bf16.ai/dashboard/keys',
+  [LLMFactory.BeatAPI]: 'https://beatapi.io/dashboard/apikeys',
   [LLMFactory.MWS]:
     'https://mws.ru/docs/cloud-platform/gpt/general/inference-text.html',
   [LLMFactory.Anthropic]: 'https://console.anthropic.com/settings/keys',

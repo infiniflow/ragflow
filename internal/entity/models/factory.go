@@ -273,6 +273,8 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAMDTokenLabModel(baseURL, urlSuffix), nil
 	case "bf16":
 		return NewBF16Model(baseURL, urlSuffix), nil
+	case "beatapi":
+		return NewBeatAPIModel(baseURL, urlSuffix), nil
 	default:
 		return NewDummyModel(baseURL, urlSuffix), nil
 	}
