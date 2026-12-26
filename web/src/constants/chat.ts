@@ -69,6 +69,7 @@ export enum WebSearchProvider {
   Firecrawl = 'firecrawl',
   Keirolabs = 'keirolabs',
   Linkup = 'linkup',
+  Octen = 'octen',
   Parallel = 'parallel',
   Perplexity = 'perplexity',
   Querit = 'querit',
