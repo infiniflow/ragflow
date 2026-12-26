@@ -750,13 +750,30 @@ func TestRunAgent_InterruptPersistsPartialAssistantHistory(t *testing.T) {
 	}
 }
 
-func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
-	t.Run("same runner", func(t *testing.T) { testWaitForUserTurns(t, false, false) })
-	t.Run("local ID only", func(t *testing.T) { testWaitForUserTurns(t, false, true) })
-	t.Run("resume on another runner", func(t *testing.T) { testWaitForUserTurns(t, true, false) })
+type waitForUserCase struct {
+	name            string
+	resumeElsewhere bool
+	localIDOnly     bool
+	failExpiry      bool
+	cancelAfter     int
 }
 
-func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
+func TestRunAgent_RealCanvas_WaitForUserResume_EventSemantics(t *testing.T) {
+	for _, tc := range []waitForUserCase{
+		{name: "same runner"},
+		{name: "local ID only", localIDOnly: true},
+		{name: "cancelled after local pause", localIDOnly: true, cancelAfter: 1},
+		{name: "resume on another runner", resumeElsewhere: true},
+		{name: "resume remotely after expiry failure", resumeElsewhere: true, failExpiry: true},
+		{name: "cancelled after remote completion", resumeElsewhere: true, cancelAfter: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWaitForUserTurns(t, tc)
+		})
+	}
+}
+
+func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	testDB := setupServiceTestDB(t)
 	if err := testDB.AutoMigrate(
 		&entity.UserCanvas{},
@@ -808,9 +825,14 @@ func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 	cp := canvas.NewKvrocksCheckPointStoreWithClient(cpClient, 30*24*time.Hour)
 	svc := NewAgentServiceWithOptions(cp, nil, tracker)
 
-	if localIDOnly {
+	runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
+	if tc.localIDOnly || tc.failExpiry {
 		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
-			if strings.EqualFold(command, "HSET") && len(args) > 1 && slices.Contains(args[1:], "interrupt_id") {
+			if tc.failExpiry && strings.EqualFold(command, "EXPIRE") && len(args) > 0 && args[0] == "agent:run:"+runID {
+				peer.WriteError("ERR cannot refresh expiry")
+				return true
+			}
+			if tc.localIDOnly && strings.EqualFold(command, "HSET") && len(args) > 1 && slices.Contains(args[1:], "interrupt_id") {
 				peer.WriteError("ERR cannot store interrupt ID")
 				return true
 			}
@@ -839,15 +861,20 @@ func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 		t.Fatalf("run 1: tail events = %v, want ... waiting_for_user", types1)
 	}
 
-	if localIDOnly {
-		mr.Server().SetPreHook(nil)
-		runID := runIDFor("canvas-fillup-events", map[string]any{"session_id": "session-fillup-events"})
-		if id, waiting, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !waiting {
-			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, waiting, err)
+	mr.Server().SetPreHook(nil)
+	if tc.localIDOnly {
+		if id, allowLocal, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !allowLocal {
+			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, allowLocal, err)
+		}
+	}
+	// The wrapper records a disconnect after draining the runner's events.
+	if tc.cancelAfter == 1 {
+		if err := tracker.MarkCancelled(t.Context(), runID); err != nil {
+			t.Fatal(err)
 		}
 	}
 	resumer := svc
-	if resumeElsewhere {
+	if tc.resumeElsewhere {
 		resumer = NewAgentServiceWithOptions(cp, nil, tracker)
 	}
 	events2, err := resumer.RunAgent(
@@ -867,6 +894,11 @@ func testWaitForUserTurns(t *testing.T, resumeElsewhere, localIDOnly bool) {
 	}
 	if len(types2) == 0 || types2[len(types2)-1] != "workflow_finished" {
 		t.Fatalf("run 2: tail events = %v, want ... workflow_finished", types2)
+	}
+	if tc.cancelAfter == 2 {
+		if err := tracker.MarkCancelled(t.Context(), runID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// The original runner must start a new turn even if a different runner

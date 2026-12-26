@@ -101,11 +101,11 @@ func TestRunTracker_StateTransitions(t *testing.T) {
 func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
 	tracker, mr := newTestTracker(t, time.Hour)
 	ctx := t.Context()
-	check := func(wantID string, wantWaiting bool) {
+	check := func(wantID string, wantLocal bool) {
 		t.Helper()
-		id, waiting, err := tracker.GetInterruptState(ctx, "run")
-		if err != nil || id != wantID || waiting != wantWaiting {
-			t.Fatalf("interrupt = (%q, %v, %v), want (%q, %v, nil)", id, waiting, err, wantID, wantWaiting)
+		id, allowLocal, err := tracker.GetInterruptState(ctx, "run")
+		if err != nil || id != wantID || allowLocal != wantLocal {
+			t.Fatalf("interrupt = (%q, %v, %v), want (%q, %v, nil)", id, allowLocal, err, wantID, wantLocal)
 		}
 	}
 
@@ -124,6 +124,19 @@ func TestRunTrackerInterruptStateAcrossTurns(t *testing.T) {
 	check("", false)
 	mr.HSet(runKey("run"), runFieldInterruptID, "stale-form")
 	check("", false)
+
+	t.Run("cancelled local pause after a previous completion", func(t *testing.T) {
+		if err := tracker.MarkWaiting(ctx, "run"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tracker.MarkCancelled(ctx, "run"); err != nil {
+			t.Fatal(err)
+		}
+		check("", true)
+		if err := tracker.MarkSucceeded(ctx, "run"); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("new pause without a successful Start or MarkWaiting", func(t *testing.T) {
 		if err := tracker.AttachInterrupt(ctx, "run", "next-form"); err != nil {

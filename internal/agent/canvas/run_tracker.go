@@ -160,9 +160,8 @@ func (t *RunTracker) AttachInterrupt(ctx context.Context, runID, interruptID str
 	return t.setRunFields(ctx, runID, runFieldInterruptID, interruptID, "status", runStatusWaiting)
 }
 
-// GetInterruptState reads the interrupt ID and waiting status together.
-// A failed ID write can leave only the waiting status.
-func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id string, waiting bool, err error) {
+// GetInterruptState reads the interrupt ID and whether a local pause can be used.
+func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id string, allowLocal bool, err error) {
 	if t == nil || t.client == nil {
 		return "", false, errors.New("run tracker: kvrocks client not initialized")
 	}
@@ -175,7 +174,10 @@ func (t *RunTracker) GetInterruptState(ctx context.Context, runID string) (id st
 		return "", false, nil
 	}
 	id, _ = fields[0].(string)
-	return id, fields[1] == runStatusWaiting, nil
+	// A disconnect can overwrite either waiting or succeeded with cancelled.
+	// MarkWaiting leaves the field absent, while MarkSucceeded writes an empty ID.
+	allowLocal = fields[1] == runStatusWaiting || (fields[1] == runStatusCancelled && fields[0] == nil)
+	return id, allowLocal, nil
 }
 
 // ClearInterruptID is a fallback when recording completion fails.
@@ -360,7 +362,8 @@ func (t *RunTracker) leaseTTL() time.Duration {
 	return activeSessionLeaseTTL
 }
 
-// MarkWaiting records a normal UserFillUp pause. It is not a failure.
+// MarkWaiting records a local-only pause after the interrupt ID write failed.
+// Discard the previous turn's ID or completion marker.
 func (t *RunTracker) MarkWaiting(ctx context.Context, runID string) error {
 	if t == nil || t.client == nil {
 		return errors.New("run tracker: kvrocks client not initialized")
@@ -368,6 +371,7 @@ func (t *RunTracker) MarkWaiting(ctx context.Context, runID string) error {
 	key := runKey(runID)
 	pipe := t.client.Pipeline()
 	pipe.HSet(ctx, key, "status", runStatusWaiting)
+	pipe.HDel(ctx, key, runFieldInterruptID)
 	pipe.Expire(ctx, key, t.ttl)
 	_, err := pipe.Exec(ctx)
 	return err

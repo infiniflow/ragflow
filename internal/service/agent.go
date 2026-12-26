@@ -2104,15 +2104,14 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 	paused := s.runner != nil && s.runner.Peek(canvasID, sessionID)
 	var resumeInterruptID string
 	if userInput != nil && s.runTracker != nil {
-		interruptID, waiting, err := s.runTracker.GetInterruptState(ctx, runID)
+		interruptID, allowLocal, err := s.runTracker.GetInterruptState(ctx, runID)
 		if err != nil && !paused {
 			return nil, fmt.Errorf("RunAgent: load pending interrupt: %w: %w", err, ErrAgentStorageError)
 		}
 		if err == nil {
 			// Another runner may have resumed and finished this session.
-			// Only fall back to a local ID while the shared run is still waiting.
 			resumeInterruptID = interruptID
-			paused = interruptID != "" || (waiting && paused)
+			paused = interruptID != "" || (allowLocal && paused)
 		}
 	}
 
@@ -2788,8 +2787,10 @@ func (s *AgentService) buildRunFunc(canvasID string, versionRow *entity.UserCanv
 				}
 				if resumeID != "" && s.runTracker != nil {
 					if err := s.runTracker.AttachInterrupt(ctx2, runID, resumeID); err != nil {
-						// Keep the local resume path available if the ID write failed.
-						_ = s.runTracker.MarkWaiting(ctx2, runID)
+						// The ID may have been saved even if the pipelined EXPIRE failed.
+						if id, _, readErr := s.runTracker.GetInterruptState(ctx2, runID); readErr == nil && id != resumeID {
+							_ = s.runTracker.MarkWaiting(ctx2, runID)
+						}
 					}
 				}
 				if answer != "" && shouldEmitMessage {
@@ -3450,7 +3451,10 @@ func (s *AgentService) markRunSucceeded(ctx context.Context, runID string) {
 		common.Warn("service: RunAgent runTracker.MarkSucceeded (best-effort, run not blocked)",
 			zap.String("run_id", runID),
 			zap.Error(err))
-		_ = s.runTracker.ClearInterruptID(ctx, runID)
+		if clearErr := s.runTracker.ClearInterruptID(ctx, runID); clearErr != nil {
+			common.Warn("service: RunAgent failed to clear completed interrupt",
+				zap.String("run_id", runID), zap.Error(clearErr))
+		}
 	}
 }
 
