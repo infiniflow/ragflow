@@ -999,6 +999,7 @@ func TestAnthropicStreamTimeoutFollowsBudget(t *testing.T) {
 		{1024, streamCallTimeout},
 		{64000, 30 * time.Minute},
 		{128000, time.Hour},
+		{10_000_000, time.Duration(10_000_000) * 28_125_000},
 	} {
 		if got := anthropicStreamTimeout(tc.maxTokens); got != tc.want {
 			t.Errorf("anthropicStreamTimeout(%d) = %v, want %v", tc.maxTokens, got, tc.want)

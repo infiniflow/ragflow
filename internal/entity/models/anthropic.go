@@ -218,7 +218,7 @@ func anthropicSupportsThinkingDisabled(modelName string) bool {
 // anthropicStreamTimeout sizes a streaming deadline from its max_tokens budget
 // at 128k tokens per hour, keeping streamCallTimeout as the minimum.
 func anthropicStreamTimeout(maxTokens int) time.Duration {
-	budget := time.Duration(maxTokens) * time.Hour / 128000
+	budget := time.Duration(maxTokens) * (time.Hour / 128000)
 	if budget < streamCallTimeout {
 		return streamCallTimeout
 	}
