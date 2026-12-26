@@ -74,6 +74,65 @@ func TestRemoveContentsTable(t *testing.T) {
 			},
 		},
 		{
+			name: "Chapter 10A is not the start of Chapter 1",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1 Counting 1 ... 10 ..... 1"},
+				{"text": "Chapter 2 Method ..... 5"},
+				{"text": "Chapter 10A Results ..... 80"},
+				{"text": "Chapter 1: Counting 1 ... 10"},
+				{"text": "Body starts"},
+			},
+			eng: true,
+			want: []map[string]any{
+				{"text": "Chapter 1: Counting 1 ... 10"},
+				{"text": "Body starts"},
+			},
+		},
+		{
+			name: "numeric prefix collision must not consume body text",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1 Overview ..... 1"},
+				{"text": "Chapter 10 Results ..... 80"},
+				{"text": "Chapter 10.1 Details ..... 81"},
+				{"text": ""},
+				{"text": "Chapter 11 Index ..... 90"},
+				{"text": "Chapter 10 describes values 1 ... 100"},
+				{"text": "1 Overview"},
+				{"text": "Important body"},
+				{"text": "Chapter 1 describes the introduction"},
+			},
+			eng: true,
+			want: []map[string]any{
+				{"text": "Chapter 10 describes values 1 ... 100"},
+				{"text": "1 Overview"},
+				{"text": "Important body"},
+				{"text": "Chapter 1 describes the introduction"},
+			},
+		},
+		{
+			name: "suffixed labels followed by a nested body heading",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1A Intro ..... 1"},
+				{"text": "Chapter 10A Results ..... 5"},
+				{"text": "Chapter 1.1 Counting 1 ... 10"},
+			},
+			eng:  true,
+			want: []map[string]any{{"text": "Chapter 1.1 Counting 1 ... 10"}},
+		},
+		{
+			name: "page number goes backwards after the first entry",
+			items: []map[string]any{
+				{"text": "Contents"},
+				{"text": "Chapter 1 Overview ..... 20"},
+				{"text": "Chapter 10 describes values 1 ... 10"},
+			},
+			eng:  true,
+			want: []map[string]any{{"text": "Chapter 10 describes values 1 ... 10"}},
+		},
+		{
 			name: "English Contents heading + first TOC entry removed",
 			items: []map[string]any{
 				{"text": "Intro"},

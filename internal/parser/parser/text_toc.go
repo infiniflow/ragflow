@@ -18,6 +18,7 @@ package parser
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -27,6 +28,8 @@ import (
 // The heading is matched after whitespacePattern has removed its spaces, so a
 // multi-word heading is listed without them: "Table of Contents" reads "tableofcontents".
 var tocHeadingPattern = regexp.MustCompile(`(?i)^(contents|目录|目次|tableofcontents|致谢|acknowledge)$`)
+
+var numberedTOCEntry = regexp.MustCompile(`^(\S+)\s+(([0-9]+)[0-9A-Za-z.-]*)\b.*\.{3,}\s*([0-9]+)$`)
 
 var asciiTextRe = regexp.MustCompile("^[" + "`" + "a-zA-Z0-9\\s.,':;/\"?<>!()\\-]+$")
 
@@ -114,13 +117,24 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 		if i >= len(items) || prefix == "" {
 			break
 		}
+		// A dotted contents list gives us the labels and page numbers.
+		// Match it from the first entry, before "Chapter 10" can be
+		// mistaken for a second occurrence of "Chapter 1".
+		const lookAhead = 128
+		if eng {
+			if n := numberedTOCLength(items[i:min(i+1+lookAhead, len(items))]); n > 0 {
+				clear(alive[i : i+n])
+				i += n
+				continue
+			}
+		}
 		// Drop the first TOC entry (the one that supplied the prefix).
 		alive[i] = false
 		if i = next(i); i >= len(items) {
 			break
 		}
 		// Drop up to 128 following entries that start with prefix.
-		limit := i + 128
+		limit := i + lookAhead
 		if limit > len(items) {
 			limit = len(items)
 		}
@@ -150,6 +164,40 @@ func removeContentsTable(items []map[string]any, eng bool) []map[string]any {
 	// backing array beyond the returned slice length.
 	clear(items[w:])
 	return items[:w]
+}
+
+// A repeated label or a jump backwards can mark the start of the body.
+func numberedTOCLength(items []map[string]any) int {
+	var label string
+	var chapter, page, end int
+	seen := make(map[string]bool)
+	for i, item := range items {
+		text, ok := item["text"].(string)
+		if !ok {
+			break
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			continue
+		}
+		match := numberedTOCEntry.FindStringSubmatch(text)
+		if match == nil || (label != "" && match[1] != label) || seen[match[2]] {
+			break
+		}
+		// Compare whole labels (10, 10.1, 10A), but order by chapter number.
+		nextChapter, err := strconv.Atoi(match[3])
+		if err != nil || nextChapter < chapter {
+			break
+		}
+		nextPage, err := strconv.Atoi(match[4])
+		if err != nil || nextPage < page {
+			break
+		}
+		label, chapter, page = match[1], nextChapter, nextPage
+		seen[match[2]] = true
+		end = i + 1
+	}
+	return end
 }
 
 // tocPrefix returns the TOC-entry prefix: first 3 chars for CJK,
