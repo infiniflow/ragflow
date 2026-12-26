@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"sort"
@@ -440,10 +442,17 @@ func settleConnectorStatus(ctx context.Context, tx *gorm.DB, connectorID, termin
 // class-scoped retry counter resets whenever the class changes, so failures of
 // one class never consume another class's retry budget. ErrorCount is kept as
 // the total failure count for diagnostics.
-func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, message, errorClass string, maxRetries int64) (int64, bool, error) {
+//
+// When the budget is exhausted the failed round stays FAIL in the sync history.
+// For a periodic binding that is still enabled, the next round is created in
+// the same transaction from the failed round's own window, and its ID is
+// returned so the worker can hand it to the scheduler.
+func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connectorID, message, errorClass string, maxRetries int64) (int64, bool, string, error) {
 	var attempts int64
 	var failed bool
+	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		nextTaskID = ""
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -483,9 +492,102 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 			return err
 		}
 
-		return settleConnectorStatus(ctx, tx, connectorID, connectorStatus)
+		// A paused connector is latched CANCEL; settling or chaining a round
+		// must not lift that latch, so read it before settlement.
+		paused := false
+		if failed {
+			lock := tx.WithContext(ctx)
+			if tx.Dialector.Name() != "sqlite" {
+				lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			var connector entity.Connector
+			if err := lock.Select("status").Where("id = ?", task.ConnectorID).
+				Take(&connector).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			paused = connector.Status == SyncStatusCancel
+		}
+		if !paused {
+			if err := settleConnectorStatus(ctx, tx, connectorID, connectorStatus); err != nil {
+				return err
+			}
+		}
+		if !failed || paused {
+			return nil
+		}
+		var err error
+		nextTaskID, err = scheduleNextPeriodicRoundAfterFailure(ctx, tx, task)
+		return err
 	})
-	return attempts, failed, err
+	return attempts, failed, nextTaskID, err
+}
+
+// scheduleNextPeriodicRoundAfterFailure creates the next scheduled round for a
+// periodic sync/prune binding whose round just exhausted its retries, so a
+// temporary source outage does not stop periodic sync for good (#22675).
+//
+// The next round reuses the failed round's window (from_beginning and
+// poll_range_start): partial ingestion in the failed round must not skip
+// source records that were never committed. It returns "" when the binding is
+// not periodic, is paused (connector CANCEL), or was removed.
+func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, task entity.SyncLogs) (string, error) {
+	var connector entity.Connector
+	lock := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := lock.Select("id", "status", "config", "refresh_freq", "prune_freq").
+		Where("id = ?", task.ConnectorID).Take(&connector).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	if connector.Status == SyncStatusCancel {
+		return "", nil
+	}
+	switch task.TaskType {
+	case TaskTypeSync:
+		if connector.RefreshFreq <= 0 {
+			return "", nil
+		}
+	case TaskTypePrune:
+		if connector.PruneFreq <= 0 || !utility.ConfigBool(connector.Config, "sync_deleted_files") {
+			return "", nil
+		}
+	default:
+		return "", nil
+	}
+
+	var binding entity.Connector2Kb
+	if err := tx.WithContext(ctx).Select("id").
+		Where("connector_id = ? AND kb_id = ?", task.ConnectorID, task.KbID).
+		Take(&binding).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	var knowledgebase entity.Knowledgebase
+	if err := tx.WithContext(ctx).Select("id").Where("id = ?", task.KbID).
+		Take(&knowledgebase).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+
+	var pollRangeStart *time.Time
+	if task.PollRangeStart != nil {
+		start := task.PollRangeStart.Time()
+		pollRangeStart = &start
+	}
+	fromBeginning := task.FromBeginning != nil && strings.TrimSpace(*task.FromBeginning) == "1"
+	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.TotalDocsIndexed)
+	if err != nil {
+		return "", err
+	}
+	return nextTaskID, nil
 }
 
 // CompleteSyncTask marks SYNC done and creates the next schedule task. The

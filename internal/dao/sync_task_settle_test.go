@@ -192,7 +192,7 @@ func TestHandleTransientFailureExhaustionKeepsPendingDiscoverable(t *testing.T) 
 	db := setupSyncSettleTestDB(t)
 	seedSyncSettleFixture(t, db, "task-1", TaskTypeSync, SyncStatusRunning, true)
 	dao := NewSyncTaskDAO(db)
-	_, failed, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "boom", "transient", 1)
+	_, failed, _, err := dao.HandleTransientFailure(context.Background(), "task-1", "conn-1", "boom", "transient", 1)
 	if err != nil {
 		t.Fatalf("HandleTransientFailure: %v", err)
 	}
