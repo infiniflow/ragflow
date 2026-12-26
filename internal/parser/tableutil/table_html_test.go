@@ -126,6 +126,32 @@ func TestParseTableHTMLBrBecomesNewline(t *testing.T) {
 	}
 }
 
+func TestParseTableHTMLBlockElementsStartNewLines(t *testing.T) {
+	// Block elements in a cell used to be concatenated with nothing between
+	// them, so "Red" and "Blue" were indexed as the one word "RedBlue".
+	cases := map[string]string{
+		"list items":      `<ul><li>Red</li><li>Blue</li></ul>`,
+		"paragraphs":      `<p>Red</p><p>Blue</p>`,
+		"divs":            `<div>Red</div><div>Blue</div>`,
+		"text then block": `Red<div>Blue</div>`,
+		"pretty printed":  "\n  <p>Red</p>\n  <p>\n    Blue\n  </p>\n",
+		"nested table":    `<table><tr><td>Red</td><td>Blue</td></tr></table>`,
+	}
+	for name, cell := range cases {
+		td := mustParse(t, `<table><tr><td>`+cell+`</td></tr></table>`)
+		if got := td.CellTexts()[0][0]; got != "Red\nBlue" {
+			t.Errorf("%s: cell = %q, want %q", name, got, "Red\nBlue")
+		}
+	}
+}
+
+func TestParseTableHTMLInlineElementsStayOnTheirLine(t *testing.T) {
+	td := mustParse(t, `<table><tr><td>Ships <b>in</b> <a href="#">May</a></td></tr></table>`)
+	if got := td.CellTexts()[0][0]; got != "Ships in May" {
+		t.Fatalf("cell = %q, want %q", got, "Ships in May")
+	}
+}
+
 func TestParseTableHTMLInertElementsIgnored(t *testing.T) {
 	// script/style/template content must not appear in any cell.
 	html := `<table><tr><td>keep<script>alert(1)</script>middle` +

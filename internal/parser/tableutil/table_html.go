@@ -449,9 +449,14 @@ func RenderTableHTML(td *entity.TableData) string {
 
 // cellText returns the visible text of a table cell: text nodes contribute
 // verbatim, <br> becomes a newline, inert elements are skipped, and other
-// elements are descended. The result is TrimSpace'd.
+// elements are descended. Block elements inside the cell (paragraphs, list
+// items, divs, a nested table's rows and cells) each start a new line, so
+// "<li>Red</li><li>Blue</li>" reads "Red\nBlue" instead of "RedBlue"; the
+// lines of such a cell are then trimmed and blank ones dropped. A cell
+// without block elements is only TrimSpace'd.
 func cellText(cell *html.Node) string {
 	var sb strings.Builder
+	hasBlock := false
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		switch {
@@ -462,12 +467,45 @@ func cellText(cell *html.Node) string {
 		case n.Type == html.ElementNode && isInertElement(n.Data):
 			return
 		}
+		block := n.Type == html.ElementNode && isBlockElement(n.Data)
+		if block {
+			hasBlock = true
+			sb.WriteByte('\n')
+		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			walk(c)
 		}
+		if block {
+			sb.WriteByte('\n')
+		}
 	}
-	walk(cell)
-	return strings.TrimSpace(sb.String())
+	for c := cell.FirstChild; c != nil; c = c.NextSibling {
+		walk(c)
+	}
+	if !hasBlock {
+		return strings.TrimSpace(sb.String())
+	}
+	var lines []string
+	for _, line := range strings.Split(sb.String(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// isBlockElement reports whether tag starts a new line of text when it
+// appears inside a table cell.
+func isBlockElement(tag string) bool {
+	switch tag {
+	case "address", "article", "aside", "blockquote", "caption", "dd", "details",
+		"div", "dl", "dt", "figcaption", "figure", "footer", "h1", "h2", "h3",
+		"h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre",
+		"section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
+		"tr", "ul":
+		return true
+	}
+	return false
 }
 
 func isHTMLElement(n *html.Node, tag string) bool {
