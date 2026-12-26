@@ -121,7 +121,7 @@ func TestSettleMessage_LeaseAbandonedNacks(t *testing.T) {
 	ingestor.registerLease(hb)
 	ingestor.activeLeases[hb].abandoned.Store(true)
 
-	ingestor.settleMessage(t.Context(), taskCtx, hb, func(context.Context) bool { return true })
+	ingestor.settleMessage(t.Context(), taskCtx, hb, func(context.Context) taskOutcome { return taskOutcome{terminal: true} })
 
 	if handle.acks.Load() != 0 || handle.nacks.Load() != 1 {
 		t.Fatalf("abandoned lease: expected 0 Ack / 1 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())

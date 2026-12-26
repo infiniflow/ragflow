@@ -100,6 +100,10 @@ type NatsEngine struct {
 	consumerMu sync.Mutex
 	consumers  map[common.Tier]jetstream.Consumer
 	consumer   jetstream.Consumer
+	// consumerMaxDeliver holds the delivery limit each lane's consumer runs
+	// with. A lane whose limit could not be confirmed has no entry, and its
+	// handles report no budget rather than a guessed one.
+	consumerMaxDeliver map[common.Tier]uint64
 
 	// dataset-level compile consumer state.
 	knowledgeCompileStream   jetstream.Stream
@@ -389,32 +393,37 @@ func (n *NatsEngine) InitConsumer(subject string) error {
 // poison message up to MaxDeliver again.
 func (n *NatsEngine) ensureConsumers(ctx context.Context) error {
 	consumers := make(map[common.Tier]jetstream.Consumer, len(tierOrder))
+	maxDelivers := make(map[common.Tier]uint64, len(tierOrder))
 	for _, tier := range tierOrder {
-		consumer, err := n.ensureConsumer(ctx, tier)
+		consumer, limit, err := n.ensureConsumer(ctx, tier)
 		if err != nil {
 			return err
 		}
 		consumers[tier] = consumer
+		maxDelivers[tier] = limit
 	}
 	n.consumerMu.Lock()
 	n.consumers = consumers
 	n.consumer = consumers[defaultTier()]
+	n.consumerMaxDeliver = maxDelivers
 	n.consumerMu.Unlock()
 	return nil
 }
 
-// ensureConsumer creates or updates a single lane's durable consumer.
-func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jetstream.Consumer, error) {
+// ensureConsumer creates or updates a single lane's durable consumer and
+// reports the delivery limit the broker enforces on it. A zero limit means
+// unknown: the caller then never settles a task on a guessed budget.
+func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jetstream.Consumer, uint64, error) {
 	n.streamMu.Lock()
 	stream := n.streams[tier]
 	n.streamMu.Unlock()
 	if stream == nil {
-		return nil, fmt.Errorf("NATS stream for tier %s is nil, engine not properly initialized", tier)
+		return nil, 0, fmt.Errorf("NATS stream for tier %s is nil, engine not properly initialized", tier)
 	}
 	spec := tierStreams[tier]
 	existing, err := existingConsumerConfig(ctx, stream, spec.consumerName)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	// Explicit redelivery schedule: BackOff paces successive redeliveries
@@ -456,9 +465,10 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		consumerCfg.FilterSubjects = spec.subjects
 	}
 	consumer, err := stream.CreateOrUpdateConsumer(ctx, consumerCfg)
+	limit := uint64(common.TaskMaxDeliver)
 	if err != nil {
 		if !strings.Contains(err.Error(), "max waiting can not be updated") {
-			return nil, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
+			return nil, 0, fmt.Errorf("failed to create consumer %s: %w", spec.consumerName, err)
 		}
 		// The consumer stands as it is, with whatever MaxDeliver it was
 		// created with. This warning is the only record that the lane is not
@@ -466,10 +476,17 @@ func (n *NatsEngine) ensureConsumer(ctx context.Context, tier common.Tier) (jets
 		common.Warn(fmt.Sprintf("NATS consumer %s kept as it is: %v", spec.consumerName, err))
 		consumer, err = stream.Consumer(ctx, spec.consumerName)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
+			return nil, 0, fmt.Errorf("failed to get existing consumer %s: %w", spec.consumerName, err)
+		}
+		// The reattached consumer keeps its own limit, which the config read
+		// above already carries. A limit of zero or below means the broker
+		// never had one, so the caller must not settle on a budget.
+		limit = 0
+		if existing != nil && existing.MaxDeliver > 0 {
+			limit = uint64(existing.MaxDeliver)
 		}
 	}
-	return consumer, nil
+	return consumer, limit, nil
 }
 
 // retainedConsumerInactivity is the inactivity threshold given to a consumer
@@ -503,6 +520,14 @@ func (n *NatsEngine) consumerHandle(tier common.Tier) (jetstream.Consumer, error
 	return consumer, nil
 }
 
+// deliveryLimit reports one lane's consumer delivery limit for message handles
+// to carry into their redelivery budget. Zero means unknown.
+func (n *NatsEngine) deliveryLimit(tier common.Tier) uint64 {
+	n.consumerMu.Lock()
+	defer n.consumerMu.Unlock()
+	return n.consumerMaxDeliver[tier]
+}
+
 // recreateConsumer rebuilds one lane's consumer and returns the fresh handle.
 // Consumer creation is a JetStream API round trip, so it gets its own timeout
 // rather than borrowing the (deliberately short) pull deadline. Only the lane
@@ -510,7 +535,7 @@ func (n *NatsEngine) consumerHandle(tier common.Tier) (jetstream.Consumer, error
 func (n *NatsEngine) recreateConsumer(ctx context.Context, tier common.Tier) (jetstream.Consumer, error) {
 	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	consumer, err := n.ensureConsumer(createCtx, tier)
+	consumer, limit, err := n.ensureConsumer(createCtx, tier)
 	if err != nil {
 		return nil, err
 	}
@@ -519,6 +544,10 @@ func (n *NatsEngine) recreateConsumer(ctx context.Context, tier common.Tier) (je
 		n.consumers = make(map[common.Tier]jetstream.Consumer)
 	}
 	n.consumers[tier] = consumer
+	if n.consumerMaxDeliver == nil {
+		n.consumerMaxDeliver = make(map[common.Tier]uint64)
+	}
+	n.consumerMaxDeliver[tier] = limit
 	if tier == defaultTier() {
 		n.consumer = consumer
 	}
@@ -579,7 +608,7 @@ func (n *NatsEngine) pullLane(ctx context.Context, tier common.Tier, messageCoun
 	laneCtx, cancel := context.WithTimeout(ctx, laneFetchWindow(ctx, lanesLeft))
 	defer cancel()
 
-	resultMessages, pullErr := n.fetchOnce(laneCtx, consumer, messageCount)
+	resultMessages, pullErr := n.fetchOnce(laneCtx, tier, consumer, messageCount)
 	if !isConsumerGoneErr(pullErr) {
 		if pullErr != nil {
 			return nil, fmt.Errorf("failed to fetch messages from tier %s: %w", tier, pullErr)
@@ -597,7 +626,7 @@ func (n *NatsEngine) pullLane(ctx context.Context, tier common.Tier, messageCoun
 	}
 	for attempt := 1; attempt <= consumerRepairPullAttempts; attempt++ {
 		retryCtx, retryCancel := context.WithTimeout(ctx, laneFetchWindow(ctx, lanesLeft))
-		resultMessages, pullErr = n.fetchOnce(retryCtx, consumer, messageCount)
+		resultMessages, pullErr = n.fetchOnce(retryCtx, tier, consumer, messageCount)
 		retryCancel()
 		if !isConsumerGoneErr(pullErr) || attempt == consumerRepairPullAttempts {
 			break
@@ -699,7 +728,7 @@ func isExpiredFetchErr(err error, ctx context.Context) bool {
 // while any other batch failure nacks whatever did arrive so the messages stay
 // available. Cancellation is propagated. Errors can surface either from Fetch
 // itself or from the returned batch, so both paths are handled.
-func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer, messageCount int) ([]common.TaskHandle, error) {
+func (n *NatsEngine) fetchOnce(ctx context.Context, tier common.Tier, consumer jetstream.Consumer, messageCount int) ([]common.TaskHandle, error) {
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, err
@@ -717,8 +746,12 @@ func (n *NatsEngine) fetchOnce(ctx context.Context, consumer jetstream.Consumer,
 		return nil, err
 	}
 	resultMessages := make([]common.TaskHandle, 0, messageCount)
+	limit := n.deliveryLimit(tier)
 	for message := range messages.Messages() {
-		resultMessages = append(resultMessages, NewNatsMessageHandle(message))
+		handle := NewNatsMessageHandle(message, limit)
+		handle.engine = n
+		handle.tier = tier
+		resultMessages = append(resultMessages, handle)
 	}
 	if batchErr := messages.Error(); batchErr != nil {
 		if errors.Is(batchErr, context.Canceled) {
@@ -790,11 +823,24 @@ func (n *NatsEngine) CheckStatus() string {
 }
 
 type NatsMessageHandle struct {
-	message jetstream.Msg
+	message    jetstream.Msg
+	maxDeliver uint64
+	// engine and tier address the lane this message came from, so the caller
+	// can confirm the delivery limit against the broker before settling a task
+	// on it. Handles built outside a lane (the syncer) carry neither.
+	engine *NatsEngine
+	tier   common.Tier
 }
 
-func NewNatsMessageHandle(message jetstream.Msg) *NatsMessageHandle {
-	return &NatsMessageHandle{message: message}
+// NewNatsMessageHandle wraps a delivered message. maxDeliver is the delivery
+// limit of the consumer that delivered it, or zero when that limit is unknown:
+// the handle then reports no redelivery budget, so a caller leaves the task for
+// redelivery instead of settling it on a guessed limit.
+func NewNatsMessageHandle(message jetstream.Msg, maxDeliver uint64) *NatsMessageHandle {
+	return &NatsMessageHandle{
+		message:    message,
+		maxDeliver: maxDeliver,
+	}
 }
 
 func (m *NatsMessageHandle) Subject() string { return m.message.Subject() }
@@ -814,6 +860,47 @@ func (m *NatsMessageHandle) Ack() error {
 
 func (m *NatsMessageHandle) Nack() error {
 	return m.message.Nak()
+}
+
+// NackWithDelay asks the broker to redeliver after delay. A bare Nak is
+// redelivered immediately, so a retry that needs breathing room must use this.
+func (m *NatsMessageHandle) NackWithDelay(delay time.Duration) error {
+	return m.message.NakWithDelay(delay)
+}
+
+// RedeliveryBudget reports how many times this message was delivered and the
+// consumer's delivery limit. ok is false when the broker metadata is
+// unavailable or the limit is unknown, in which case the caller cannot reason
+// about the budget.
+func (m *NatsMessageHandle) RedeliveryBudget() (delivered uint64, limit uint64, ok bool) {
+	meta, err := m.message.Metadata()
+	if err != nil || m.maxDeliver == 0 {
+		return 0, 0, false
+	}
+	return meta.NumDelivered, m.maxDeliver, true
+}
+
+// LiveDeliveryLimit re-reads the delivery limit the broker enforces on this
+// message's lane. maxDeliver is only what the consumer was created with, and an
+// operator edit or a rolling upgrade can change it while the process runs;
+// settling a task on the stale value would fail it while the broker would still
+// redeliver. ok is false when the limit cannot be confirmed, in which case the
+// caller treats the limit as unknown and leaves the message for redelivery.
+func (m *NatsMessageHandle) LiveDeliveryLimit(ctx context.Context) (uint64, bool) {
+	if m.engine == nil {
+		return 0, false
+	}
+	consumer, err := m.engine.consumerHandle(m.tier)
+	if err != nil {
+		return 0, false
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	info, err := consumer.Info(readCtx)
+	if err != nil || info == nil || info.Config.MaxDeliver <= 0 {
+		return 0, false
+	}
+	return uint64(info.Config.MaxDeliver), true
 }
 
 func (m *NatsMessageHandle) InProgress() error {
