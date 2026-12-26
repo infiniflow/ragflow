@@ -32,6 +32,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -380,6 +381,116 @@ func TestPaddleOCRRequestTimeout(t *testing.T) {
 	t.Setenv(common.EnvPaddleOCRTimeout, "10000000000")
 	if got := paddleOCRRequestTimeout(nil, nil); got != 24*time.Hour {
 		t.Fatalf("huge env seconds clamped=%v, want 24h", got)
+	}
+}
+
+type paddleOCRGroupCase struct {
+	name, provider string
+	accepted       bool
+	status         int
+	body, wantErr  string
+}
+
+type paddleOCRGroupCalls struct {
+	resolutions int
+	uploads     atomic.Int32
+}
+
+func (tc paddleOCRGroupCase) setupGroup(t *testing.T, group string) (*gorm.DB, *paddleOCRGroupCalls) {
+	t.Helper()
+	withSSRFBypass(t)
+	calls := &paddleOCRGroupCalls{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Errorf("reading upload: %v", err)
+			}
+			calls.uploads.Add(1)
+			if tc.accepted {
+				_, _ = io.WriteString(w, `{"data":{"jobId":"accepted"}}`)
+				return
+			}
+		}
+		if tc.status == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(tc.status)
+		_, _ = io.WriteString(w, tc.body)
+	}))
+	t.Cleanup(server.Close)
+	db := seedImageOCRDB(t, tc.provider, server.URL, server.URL)
+
+	// A second resolution must be able to select a different member.
+	original := resolvePaddleOCRModelForDispatch
+	t.Cleanup(func() { resolvePaddleOCRModelForDispatch = original })
+	resolvePaddleOCRModelForDispatch = func(ctx context.Context, db *gorm.DB, tenantID, ref string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
+		if ref != group {
+			t.Fatalf("model reference = %q, want %q", ref, group)
+		}
+		calls.resolutions++
+		if calls.resolutions == 1 {
+			return original(ctx, db, tenantID, "model-a")
+		}
+		return original(ctx, db, tenantID, "model-b")
+	}
+	return db, calls
+}
+
+func (tc paddleOCRGroupCase) checkError(t *testing.T, handled bool, err error) {
+	t.Helper()
+	if !handled || err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+		t.Errorf("expected %q from PaddleOCR, handled=%v err=%v", tc.wantErr, handled, err)
+	}
+	var status *modelModule.APIStatusError
+	if !tc.accepted && tc.status != 0 && tc.status != http.StatusOK && (!errors.As(err, &status) || status.Status != tc.status) {
+		t.Errorf("expected submission HTTP %d from PaddleOCR, got %v", tc.status, err)
+	}
+	if tc.name == "poll timeout" && !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("lost polling deadline error: %v", err)
+	}
+}
+
+func TestPaddleOCRGroupDoesNotReplayPDF(t *testing.T) {
+	const group = "gp-0123456789abcdef0123456789abcdef"
+	for _, tc := range []paddleOCRGroupCase{
+		{"cloud oversized", "PaddleOCR", false, 413, "file too large", "file too large"},
+		{"local oversized", "PaddleOCR.local", false, 413, "file too large", "file too large"},
+		{"cloud unavailable after upload", "PaddleOCR", false, 503, "unavailable", "status 503"},
+		{"local unavailable after upload", "PaddleOCR.local", false, 503, "unavailable", "status 503"},
+		{"cloud rate limit after upload", "PaddleOCR", false, 429, "rate limited", "status 429"},
+		{"local rate limit after upload", "PaddleOCR.local", false, 429, "rate limited", "status 429"},
+		{"cloud gateway timeout", "PaddleOCR", false, 504, "gateway timeout", "status 504"},
+		{"local gateway timeout", "PaddleOCR.local", false, 504, "gateway timeout", "status 504"},
+		{"cloud lost response", "PaddleOCR", false, 0, "", "failed to submit job"},
+		{"local lost response", "PaddleOCR.local", false, 0, "", "failed to send request"},
+		{"cloud invalid response", "PaddleOCR", false, 200, "{", "failed to parse submit response"},
+		{"cloud missing job ID", "PaddleOCR", false, 200, `{"data":{}}`, "failed to get jobId"},
+		{"cloud accepted without job ID", "PaddleOCR", false, 202, "", "status 202"},
+		{"local invalid response", "PaddleOCR.local", false, 200, "{", "invalid JSON"},
+		{"local failed entry", "PaddleOCR.local", false, 200, `[{},{"errorCode":1001,"errorMsg":"page failed"}]`, "page failed"},
+		{"local repeated page within failure", "PaddleOCR.local", false, 200, `{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}},{"prunedResult":{"page_index":0}}]}}`, "source page index 0"},
+		{"local no pages", "PaddleOCR.local", false, 200, `{"result":{}}`, "contains no pages"},
+		{"local blank page", "PaddleOCR.local", false, 200, `{"errorCode":0,"result":{"layoutParsingResults":[{"markdown":{"text":"  "}}]}}`, "parsed empty text"},
+		{"local repeated page", "PaddleOCR.local", false, 200, `{"errorCode":0,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}},{"prunedResult":{"page_index":0}}]}}`, "source page index 0"},
+		{"local decreasing pages", "PaddleOCR.local", false, 200, `[{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":2}}]}},{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":1}}]}}]`, "source page index 1"},
+		{"local unknown page after empty entry", "PaddleOCR.local", false, 200, `[{},{"result":{"layoutParsingResults":[{"markdown":{"text":"next"}}]}}]`, "source page identity unknown"},
+		{"local unknown page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001},{"result":{"layoutParsingResults":[{"markdown":{"text":"next"}}]}}]`, "source page identity unknown"},
+		{"local repeated page after failure", "PaddleOCR.local", false, 200, `[{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}},{"result":{"layoutParsingResults":[{"prunedResult":{"page_index":0}}]}}]`, "source page index 0"},
+		{"poll unavailable", "PaddleOCR", true, 503, "unavailable", "unavailable"},
+		{"poll interrupted", "PaddleOCR", true, 0, "", "failed to poll job status"},
+		{"poll timeout", "PaddleOCR", true, 200, `{"data":{"state":"running"}}`, "deadline exceeded"},
+		{"job failed", "PaddleOCR", true, 200, `{"data":{"state":"failed","errorMsg":"bad document"}}`, "bad document"},
+		{"missing result", "PaddleOCR", true, 200, `{"data":{"state":"done"}}`, "jsonl url is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, calls := tc.setupGroup(t, group)
+			setup := schema.ParserSetup{keyParseMethod: "paddleocr", keyLayoutRecognizer: group, "paddleocr_timeout": "1s"}
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "doc.pdf", makeTestPDF(1), "tenant-1", setup)
+			tc.checkError(t, handled, err)
+			if uploads := calls.uploads.Load(); calls.resolutions != 1 || uploads != 1 {
+				t.Errorf("group resolutions = %d, uploads = %d, want one of each", calls.resolutions, uploads)
+			}
+		})
 	}
 }
 

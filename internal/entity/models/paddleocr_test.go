@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -318,6 +319,68 @@ func TestPaddleOCRResolvedAPIConfig(t *testing.T) {
 	})
 }
 
+func TestPaddleOCRSubmissionTransportErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"data":`)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialErr := errors.New("dial failed")
+	client := &http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, dialErr
+	})}
+	if _, err := submitPaddleOCR(client, req); !errors.Is(err, dialErr) || errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected retryable connection failure, got %v", err)
+	}
+	if _, err := submitPaddleOCR(server.Client(), req); !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("expected a truncated response to stop replay, got %v", err)
+	}
+}
+
+func TestPaddleOCRSubmissionHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status   int
+		redirect bool
+	}{
+		{401, false},
+		{402, false},
+		{403, false},
+		{408, false},
+		{429, false},
+		{500, false},
+		{502, false},
+		{503, false},
+		{503, true},
+	} {
+		t.Run(fmt.Sprintf("%d/redirect=%t", tc.status, tc.redirect), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.redirect && r.Method == http.MethodPost {
+					http.Redirect(w, r, "/result", http.StatusSeeOther)
+					return
+				}
+				http.Error(w, "provider error", tc.status)
+			}))
+			defer server.Close()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("document"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = submitPaddleOCR(server.Client(), req)
+			var status *APIStatusError
+			if !errors.As(err, &status) || status.Status != tc.status || status.Body != "provider error\n" {
+				t.Fatalf("lost provider status or body: %v", err)
+			}
+			if !errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("submission status must prevent replay: %v", err)
+			}
+		})
+	}
+}
+
 func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -346,6 +409,26 @@ func TestPaddleOCRModelOCRFileRejectsInvalidEndpoint(t *testing.T) {
 			var escapeErr url.EscapeError
 			if !errors.As(err, &escapeErr) {
 				t.Fatalf("OCRFile error = %v, want wrapped URL escape error", err)
+			}
+		})
+	}
+}
+
+func TestPaddleOCRPollResultURL(t *testing.T) {
+	withSSRFBypass(t)
+	driver := NewPaddleOCRModel(nil, URLSuffix{})
+	for _, tc := range []struct{ name, body, want string }{
+		{"nested URL takes precedence", `{"data":{"state":"done","resultUrl":{"jsonUrl":"nested"},"resultJsonUrl":"flat"}}`, "nested"},
+		{"flat URL fallback", `{"data":{"state":"done","resultJsonUrl":"flat"}}`, "flat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			got, err := driver.pollPaddleOCRJob(t.Context(), nil, server.URL, "job-1")
+			if err != nil || got != tc.want {
+				t.Fatalf("pollPaddleOCRJob = %q, %v, want %q", got, err, tc.want)
 			}
 		})
 	}
@@ -841,6 +924,25 @@ func TestPaddleOCRResultErrorIdentifiesEntry(t *testing.T) {
 	}
 }
 
+func TestPaddleOCRResultReportsFirstProviderFailure(t *testing.T) {
+	body := `[
+		{},
+		{"logId":"bad-range","errorCode":1001,"errorMsg":"unreadable","result":{"ocrResults":[
+			{"prunedResult":{"page_index":3}},{"prunedResult":{}}
+		]}},
+		{"errorCode":1002,"errorMsg":"later failure"}
+	]`
+	_, err := parsePaddleOCRResultBody([]byte(body))
+	if !errors.Is(err, ErrPaddleOCRNoReplay) {
+		t.Fatalf("failed entries must prevent replay, got %v", err)
+	}
+	for _, detail := range []string{"entry 2", "bad-range", "source pages 4..5", "errorCode 1001", "unreadable"} {
+		if !strings.Contains(err.Error(), detail) {
+			t.Fatalf("missing first provider failure detail %q in %v", detail, err)
+		}
+	}
+}
+
 func TestOCRFileResponseDoesNotExposePageBlocks(t *testing.T) {
 	text := "recognized text"
 	response := OCRFileResponse{Text: &text, Warnings: []string{"internal warning"}, Pages: []OCRPage{{Index: 0, Blocks: []OCRBlock{{Text: text, BBox: []float64{1, 2, 3, 4}}}}}}
@@ -866,14 +968,15 @@ func TestPaddleOCRPartialFailuresPreservePageIdentity(t *testing.T) {
 		{"missing result recovery", first + "\n" + `{"result":{}}` + "\n" + third, []int{0, 2}, false},
 		{"trailing failure", first + "\n" + failed, []int{0}, false},
 		{"unknown page identity", first + "\n" + failed + "\n" + first, nil, true},
+		{"unknown page after empty entry", "{}\n" + first, nil, true},
 		{"known failed range", first + "\n" + `{"errorCode":1001,"result":{"layoutParsingResults":[{"prunedResult":{"page_index":1}},{"prunedResult":{"page_index":2}}]}}` + "\n" + first, []int{0, 3}, false},
 		{"all failed", failed, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := parsePaddleOCRResultBody([]byte(tc.body))
 			if tc.wantErr {
-				if err == nil {
-					t.Fatal("accepted result without trustworthy page identity or content")
+				if !errors.Is(err, ErrPaddleOCRNoReplay) {
+					t.Fatalf("expected unusable result to prevent replay, got %v", err)
 				}
 				return
 			}
@@ -935,6 +1038,9 @@ func TestPaddleOCRRejectsRepeatedOrDecreasingSourcePages(t *testing.T) {
 			_, err := parsePaddleOCRResultBody([]byte(tc.body))
 			if err == nil || !strings.Contains(err.Error(), "source page index") || !strings.Contains(err.Error(), "entry") {
 				t.Fatalf("expected identifiable source-page error, got %v", err)
+			}
+			if !errors.Is(err, ErrPaddleOCRNoReplay) {
+				t.Fatalf("page ordering errors must prevent replay: %v", err)
 			}
 		})
 	}
