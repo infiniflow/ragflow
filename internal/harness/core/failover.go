@@ -31,6 +31,10 @@ type FailoverConfig[M MessageType] struct {
 	// ShouldFailover is called to decide whether to try the next model.
 	ShouldFailover func(ctx context.Context, err error) bool
 	// GetFailoverModel is called to dynamically select a failover model.
+	// If BindTools was called on the failover wrapper, it is also applied to the
+	// returned model before Generate or Stream. Implementations that reuse a
+	// model instance across concurrent calls must synchronize BindTools with
+	// Generate and Stream, or return a fresh model per call.
 	GetFailoverModel func(ctx context.Context, err error) Model[M]
 }
 
@@ -61,9 +65,9 @@ func newFailoverModel[M MessageType](models []Model[M], cfg *FailoverConfig[M]) 
 	}
 }
 
-func (m *failoverModel[M]) selectFailoverModel(ctx context.Context, lastErr error, static Model[M]) (Model[M], error) {
+func (m *failoverModel[M]) selectFailoverModel(ctx context.Context, lastErr error, static Model[M]) (Model[M], bool, error) {
 	if m.shouldFailover != nil && !m.shouldFailover(ctx, lastErr) {
-		return nil, fmt.Errorf("failover skipped: %w", lastErr)
+		return nil, true, fmt.Errorf("failover skipped: %w", lastErr)
 	}
 	if m.getFailoverModel != nil {
 		if dynamic := m.getFailoverModel(ctx, lastErr); dynamic != nil {
@@ -76,13 +80,13 @@ func (m *failoverModel[M]) selectFailoverModel(ctx context.Context, lastErr erro
 			m.mu.RUnlock()
 			if hasBoundTools {
 				if err := dynamic.BindTools(tools); err != nil {
-					return nil, fmt.Errorf("bind tools on failover model: %w", err)
+					return nil, false, fmt.Errorf("bind tools on failover model: %w", err)
 				}
 			}
-			return dynamic, nil
+			return dynamic, false, nil
 		}
 	}
-	return static, nil
+	return static, false, nil
 }
 
 func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...ModelOption) (M, error) {
@@ -93,9 +97,13 @@ func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...Mode
 	var lastErr error
 	for i, model := range m.models {
 		if i > 0 {
-			selected, err := m.selectFailoverModel(ctx, lastErr, model)
-			if err != nil {
+			selected, stop, err := m.selectFailoverModel(ctx, lastErr, model)
+			if stop {
 				return zero, err
+			}
+			if err != nil {
+				lastErr = fmt.Errorf("model[%d]: %w (previous: %w)", i, err, lastErr)
+				continue
 			}
 			model = selected
 		}
@@ -106,9 +114,13 @@ func (m *failoverModel[M]) Generate(ctx context.Context, input []M, opts ...Mode
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
 	}
 	if len(m.models) == 1 && m.getFailoverModel != nil {
-		selected, err := m.selectFailoverModel(ctx, lastErr, nil)
-		if err != nil {
+		selected, stop, err := m.selectFailoverModel(ctx, lastErr, nil)
+		if stop {
 			return zero, err
+		}
+		if err != nil {
+			lastErr = fmt.Errorf("failover model: %w (previous: %w)", err, lastErr)
+			return zero, fmt.Errorf("all %d models failed: %w", len(m.models)+1, lastErr)
 		}
 		if selected != nil {
 			r, err := selected.Generate(ctx, input, opts...)
@@ -129,9 +141,13 @@ func (m *failoverModel[M]) Stream(ctx context.Context, input []M, opts ...ModelO
 	var lastErr error
 	for i, model := range m.models {
 		if i > 0 {
-			selected, err := m.selectFailoverModel(ctx, lastErr, model)
-			if err != nil {
+			selected, stop, err := m.selectFailoverModel(ctx, lastErr, model)
+			if stop {
 				return nil, err
+			}
+			if err != nil {
+				lastErr = fmt.Errorf("model[%d]: %w (previous: %w)", i, err, lastErr)
+				continue
 			}
 			model = selected
 		}
@@ -142,9 +158,13 @@ func (m *failoverModel[M]) Stream(ctx context.Context, input []M, opts ...ModelO
 		lastErr = fmt.Errorf("model[%d]: %w", i, err)
 	}
 	if len(m.models) == 1 && m.getFailoverModel != nil {
-		selected, err := m.selectFailoverModel(ctx, lastErr, nil)
-		if err != nil {
+		selected, stop, err := m.selectFailoverModel(ctx, lastErr, nil)
+		if stop {
 			return nil, err
+		}
+		if err != nil {
+			lastErr = fmt.Errorf("failover model: %w (previous: %w)", err, lastErr)
+			return nil, fmt.Errorf("all %d models failed to stream: %w", len(m.models)+1, lastErr)
 		}
 		if selected != nil {
 			s, err := selected.Stream(ctx, input, opts...)
