@@ -19,8 +19,98 @@ package storage
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 )
+
+const removeManyConcurrency = 16
+
+type batchRemover interface {
+	removeMany(ctx context.Context, bucket string, keys []string) error
+}
+
+// RemoveMany deletes all non-empty keys in bucket, deduplicating inputs first.
+// Backends that offer native multi-object deletion (such as S3 and MinIO)
+// delete in batches; all other backends fall back to bounded concurrent Remove
+// calls. Missing objects are treated as already deleted by Storage.Remove.
+func RemoveMany(ctx context.Context, impl Storage, bucket string, keys []string) error {
+	if impl == nil || len(keys) == 0 {
+		return nil
+	}
+	unique := make([]string, 0, len(keys))
+	seen := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, key)
+	}
+	if len(unique) == 0 {
+		return nil
+	}
+	if len(unique) == 1 {
+		return impl.Remove(ctx, bucket, unique[0])
+	}
+	if remover, ok := impl.(batchRemover); ok {
+		return remover.removeMany(ctx, bucket, unique)
+	}
+	return removeManyConcurrent(ctx, impl, bucket, unique)
+}
+
+func removeManyConcurrent(ctx context.Context, impl Storage, bucket string, keys []string) error {
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	workers := min(removeManyConcurrency, len(keys))
+	ch := make(chan string, workers)
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	recordErr := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for key := range ch {
+				if workCtx.Err() != nil {
+					return
+				}
+				if err := impl.Remove(workCtx, bucket, key); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+
+enqueue:
+	for _, key := range keys {
+		select {
+		case <-workCtx.Done():
+			break enqueue
+		case ch <- key:
+		}
+	}
+	close(ch)
+	wg.Wait()
+
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
 
 // RemoveBlob deletes the object a write already detached from its row, retrying
 // on a context that survives the originating request.

@@ -131,6 +131,28 @@ func (s *S3Storage) resolveBucketAndPath(bucket, fnm string) (string, string) {
 	return actualBucket, actualPath
 }
 
+const s3MaxDeleteBatch = 1000
+
+// removeMany deletes keys from bucket using S3's DeleteObjects API (up to 1000
+// keys per request). Missing objects and buckets are ignored.
+// Defined on S3Storage rather than s3Base so OSSStorage falls back to bounded
+// concurrent DeleteObject calls and avoids OSS Content-MD5 checksum quirks.
+func (s *S3Storage) removeMany(ctx context.Context, bucket string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	resolvedBucket, _ := s.resolveBucketAndPath(bucket, keys[0])
+	objs := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		_, resolvedKey := s.resolveBucketAndPath(bucket, key)
+		objs = append(objs, types.ObjectIdentifier{Key: aws.String(resolvedKey)})
+	}
+	return s.deleteObjectBatches(ctx, resolvedBucket, objs, true)
+}
+
 func (s *S3Storage) createBucket(ctx context.Context, bucket string) error {
 	input := &s3.CreateBucketInput{Bucket: aws.String(bucket)}
 	region := s.client.Options().Region
@@ -245,8 +267,12 @@ func (s *S3Storage) removeObjects(ctx context.Context, bucket, prefix string) er
 // It includes Content-MD5 alongside the SDK checksum and returns on the first
 // request-level or per-object error.
 func (s *S3Storage) deleteObjects(ctx context.Context, bucket string, objects []types.ObjectIdentifier) error {
+	return s.deleteObjectBatches(ctx, bucket, objects, false)
+}
+
+func (s *S3Storage) deleteObjectBatches(ctx context.Context, bucket string, objects []types.ObjectIdentifier, ignoreNotFound bool) error {
 	for len(objects) > 0 {
-		count := min(len(objects), 1000)
+		count := min(len(objects), s3MaxDeleteBatch)
 		output, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(bucket),
 			Delete: &types.Delete{Objects: objects[:count], Quiet: aws.Bool(true)},
@@ -256,11 +282,17 @@ func (s *S3Storage) deleteObjects(ctx context.Context, bucket string, objects []
 			options.APIOptions = append(options.APIOptions, smithyhttp.AddContentChecksumMiddleware)
 		})
 		if err != nil {
+			if ignoreNotFound && isS3NotFound(err) {
+				return nil
+			}
 			return fmt.Errorf("delete S3 objects in %q: %w", bucket, err)
 		}
-		if len(output.Errors) > 0 {
-			failed := output.Errors[0]
-			return fmt.Errorf("delete S3 object %q (version %q): %s: %s", aws.ToString(failed.Key), aws.ToString(failed.VersionId), aws.ToString(failed.Code), aws.ToString(failed.Message))
+		for _, failed := range output.Errors {
+			code := aws.ToString(failed.Code)
+			if ignoreNotFound && (code == "NoSuchKey" || code == "NoSuchBucket") {
+				continue
+			}
+			return fmt.Errorf("delete S3 object %q (version %q): %s: %s", aws.ToString(failed.Key), aws.ToString(failed.VersionId), code, aws.ToString(failed.Message))
 		}
 		objects = objects[count:]
 	}

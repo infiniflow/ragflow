@@ -240,6 +240,7 @@ export function ParseCell({
           handleOperationIconClick={handleOperationIconClick}
           visible={reparseDialogVisible}
           hideModal={hideReparseDialogModal}
+          loading={isRunLoading}
         />
       )}
     </section>

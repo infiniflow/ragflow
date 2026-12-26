@@ -30,6 +30,7 @@ import {
 import { IDocumentInfo } from '@/interfaces/database/document';
 import { omit } from 'lodash';
 import {
+  Loader2,
   LucideCircleX,
   LucideCylinder,
   LucidePlayCircle,
@@ -37,7 +38,7 @@ import {
   LucideToggleRight,
   LucideTrash2,
 } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 import { toast } from 'sonner';
@@ -46,6 +47,54 @@ import { DocumentType, ParserGapReason } from './constant';
 import { buildParserGapModalContent } from './parser-gap-content';
 import { useParserGapValidation } from './use-parser-gap-validation';
 import { isDocumentProcessing } from './utils';
+
+function buildBulkRunActionItems({
+  runLabel,
+  cancelLabel,
+  runLoading,
+  pendingRunAction,
+  onRun,
+  onCancel,
+}: {
+  runLabel: string;
+  cancelLabel: string;
+  runLoading: boolean;
+  pendingRunAction: number | null;
+  onRun: () => void;
+  onCancel: () => void;
+}) {
+  const guardClick = (handler: () => void) => () => {
+    if (!runLoading) {
+      handler();
+    }
+  };
+  return [
+    {
+      id: 'run',
+      label: runLabel,
+      icon:
+        runLoading && pendingRunAction === 1 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucidePlayCircle />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onRun),
+    },
+    {
+      id: 'cancel',
+      label: cancelLabel,
+      icon:
+        runLoading && pendingRunAction === 2 ? (
+          <Loader2 className="animate-spin" />
+        ) : (
+          <LucideCircleX />
+        ),
+      disabled: runLoading,
+      onClick: guardClick(onCancel),
+    },
+  ];
+}
 
 export function useBulkOperateDataset({
   rowSelection,
@@ -63,13 +112,26 @@ export function useBulkOperateDataset({
   const { id } = useParams();
   const datasetEditButtonDisabled = useDatasetEditButtonDisabled();
 
-  const { runDocumentByIds } = useRunDocument();
+  const { runDocumentByIds, loading: runLoading } = useRunDocument();
+  const [pendingRunAction, setPendingRunAction] = useState<number | null>(null);
   const { setDocumentStatus } = useSetDocumentStatus();
   const { removeDocument } = useRemoveDocument();
   const { findDocumentParseGaps } = useParserGapValidation();
   const extraBulkActions = useExtraBulkActions(
     handShowPrivilegeModal,
     selectedRowKeys,
+  );
+
+  const executeRun = useCallback(
+    async (documentIds: string[], run: number) => {
+      setPendingRunAction(run);
+      try {
+        await runDocumentByIds({ documentIds, run });
+      } finally {
+        setPendingRunAction(null);
+      }
+    },
+    [runDocumentByIds],
   );
 
   const runDocument = useCallback(
@@ -143,19 +205,16 @@ export function useBulkOperateDataset({
             cancelText: t('common.cancel'),
             closable: false,
             onOk: async () => {
-              await runDocumentByIds({ documentIds: validIds, run });
+              await executeRun(validIds, run);
             },
           });
           return;
         }
       }
 
-      await runDocumentByIds({
-        documentIds: nonVirtualKeys,
-        run,
-      });
+      await executeRun(nonVirtualKeys, run);
     },
-    [documents, runDocumentByIds, selectedRowKeys, t, findDocumentParseGaps],
+    [documents, executeRun, findDocumentParseGaps, selectedRowKeys, t],
   );
 
   // Wired straight to the run button's onClick: keep it parameterless so the
@@ -222,18 +281,14 @@ export function useBulkOperateDataset({
   }, [selectedRowKeys, removeDocument, documents, t, setRowSelection]);
 
   const list = [
-    {
-      id: 'run',
-      label: t('knowledgeDetails.run'),
-      icon: <LucidePlayCircle />,
-      onClick: handleRunClick,
-    },
-    {
-      id: 'cancel',
-      label: t('knowledgeDetails.cancel'),
-      icon: <LucideCircleX />,
-      onClick: handleCancelClick,
-    },
+    ...buildBulkRunActionItems({
+      runLabel: t('knowledgeDetails.run'),
+      cancelLabel: t('knowledgeDetails.cancel'),
+      runLoading,
+      pendingRunAction,
+      onRun: handleRunClick,
+      onCancel: handleCancelClick,
+    }),
     ...extraBulkActions,
     {
       id: 'enabled',
