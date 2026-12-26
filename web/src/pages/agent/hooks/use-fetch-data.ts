@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { useFetchAgent } from '@/hooks/use-agent-request';
 import { useEffect, useLayoutEffect } from 'react';
 import { useParams } from 'react-router';
@@ -30,7 +31,7 @@ export const useFetchDataOnMount = () => {
   // dataset ids while the new detail request is pending.
   useLayoutEffect(() => {
     if (id) {
-      setGraphInfo({ nodes: [], edges: [] });
+      setGraphInfo({ nodes: [], edges: [], replaceCanvasBackground: true });
     }
   }, [id, setGraphInfo]);
 
@@ -38,7 +39,10 @@ export const useFetchDataOnMount = () => {
     if (!data?.dsl) {
       return;
     }
-    setGraphInfo(dslToGraph(data.dsl));
+    setGraphInfo({
+      ...dslToGraph(data.dsl),
+      canvasBackground: parseCanvasBackground(data.dsl.canvasBackground),
+    });
   }, [setGraphInfo, data]);
 
   useEffect(() => {

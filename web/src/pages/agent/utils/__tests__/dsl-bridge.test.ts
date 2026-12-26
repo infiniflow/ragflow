@@ -47,6 +47,9 @@ jest.mock('../../utils', () => ({
   })),
 }));
 
+import { CanvasBackgroundMode } from '@/interfaces/database/agent';
+import * as agentUtils from '../../utils';
+import { buildDslGlobalVariables as realBuildDslGlobalVariables } from '../../utils/build-dsl-components';
 import * as bridge from '../dsl-bridge';
 const REACT_FLOW_NODE_INTERNALS = new Set(['dragging', 'selected', 'measured']);
 const REACT_FLOW_EDGE_INTERNALS = new Set(['isHovered']);
@@ -466,5 +469,57 @@ describe('dsl-bridge round-trip stability', () => {
     expect(
       nodes.find((node: any) => node.id === 'Iteration:IterateList')?.type,
     ).toBe('iterationNode');
+  });
+});
+
+describe('graphToDsl canvasBackground', () => {
+  const globals = {
+    'sys.query': 'keep',
+    'sys.widget_settings': { theme: 'dark' },
+  };
+  const variables = { city: { type: 'line', value: 'Ankara' } };
+  const oldDsl = {
+    globals,
+    variables,
+    canvasBackground: { mode: 'color', color: '#111111' },
+    components: {},
+    history: [],
+    retrieval: [],
+  };
+
+  it('lets the live background replace a stale dsl value without touching globals or variables', () => {
+    const live = { mode: CanvasBackgroundMode.Color, color: '#f4f4f5' };
+    const saved = bridge.graphToDsl([], [], oldDsl as any, undefined, live);
+
+    expect(saved.canvasBackground).toEqual(live);
+    expect(saved.globals).toBe(globals);
+    expect(saved.variables).toEqual(variables);
+    expect(saved.globals).not.toHaveProperty('canvasBackground');
+  });
+
+  it('keeps the live background on a variable-save build', () => {
+    jest
+      .mocked(agentUtils.buildDslGlobalVariables)
+      .mockImplementationOnce(realBuildDslGlobalVariables);
+    const live = {
+      mode: CanvasBackgroundMode.Image,
+      image: 'data:image/jpeg;base64,aaaa',
+    };
+    const nextVariables = { topic: { type: 'line', value: 'tax' } };
+    const saved = bridge.graphToDsl(
+      [],
+      [],
+      oldDsl as any,
+      nextVariables as any,
+      live,
+    );
+
+    expect(saved.canvasBackground).toEqual(live);
+    expect(saved.variables).toEqual(nextVariables);
+    expect(saved.globals).toEqual({
+      ...globals,
+      'env.topic': 'tax',
+    });
+    expect(saved.globals).not.toHaveProperty('canvasBackground');
   });
 });

@@ -15,6 +15,10 @@
  */
 
 import { FileUploadProps } from '@/components/file-upload';
+import {
+  bumpCanvasDraftEpoch,
+  enqueueCanvasDraft,
+} from '@/hooks/canvas-draft-queue';
 import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
 import message from '@/components/ui/message';
 import { AgentCategory, AgentGlobals } from '@/constants/agent';
@@ -977,11 +981,15 @@ export const useApplyVersion = () => {
       canvasId: string;
       versionId: string;
     }) => {
-      const { data } = await agentService.applyVersion({
-        agentId: canvasId,
-        versionId,
+      return enqueueCanvasDraft(canvasId, async () => {
+        const { data } = await agentService.applyVersion({
+          agentId: canvasId,
+          versionId,
+        });
+        const ok = data?.code === 0;
+        if (ok) bumpCanvasDraftEpoch(canvasId);
+        return ok;
       });
-      return data?.code === 0;
     },
     onSuccess: (ok, { canvasId }) => {
       if (!ok) return;
