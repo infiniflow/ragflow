@@ -70,6 +70,9 @@ func TestDingTalkExtractText(t *testing.T) {
 		{name: "content object text", data: map[string]any{"content": map[string]any{"text": "hello"}}, want: "hello"},
 		{name: "content object recognition", data: map[string]any{"content": map[string]any{"recognition": "hello"}}, want: "hello"},
 		{name: "content string", data: map[string]any{"content": "hello"}, want: "hello"},
+		{name: "richText segments", data: map[string]any{"richText": []any{map[string]any{"text": "hello "}, map[string]any{"text": "world"}}}, want: "hello world"},
+		{name: "content richText segments", data: map[string]any{"content": map[string]any{"richText": []any{map[string]any{"text": "hello "}, map[string]any{"pictureDownloadCode": "x"}, map[string]any{"text": "world"}}}}, want: "hello world"},
+		{name: "recognition", data: map[string]any{"recognition": "hello"}, want: "hello"},
 	}
 
 	for _, tt := range tests {
