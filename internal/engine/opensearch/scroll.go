@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -74,30 +75,52 @@ func (e *Engine) Walk(ctx context.Context, req *types.SearchRequest, visit func(
 		return fmt.Errorf("opensearch Walk: no index names")
 	}
 
-	isSkillIndex, isMemoryIndex := classifyIndexRoles(req.IndexNames)
-	body := map[string]interface{}{
-		"size":  allRowsBatch,
-		"query": buildBoolQueryFromCondition(req.Filter, req.KbIDs, isSkillIndex, isMemoryIndex),
-	}
-	if len(req.SelectFields) > 0 {
-		body["_source"] = req.SelectFields
-	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("opensearch Walk: encode request: %w", err)
+	stopped := false
+	wrappedVisit := func(page []map[string]interface{}) error {
+		err := visit(page)
+		if errors.Is(err, types.ErrStopWalk) {
+			stopped = true
+		}
+		return err
 	}
 
-	return esoscommon.ScrollPaginate(
-		ctx,
-		func(ctx context.Context, scrollID string) (esoscommon.ScrollPage, error) {
-			if scrollID == "" {
-				return e.scrollOpen(ctx, req.IndexNames, encoded)
-			}
-			return e.scrollNext(ctx, scrollID)
-		},
-		e.scrollClose,
-		visit,
-	)
+	// Walk each target index independently without ignore_unavailable=true:
+	// a missing sibling (404 index_not_found_exception) yields an empty walk
+	// without suppressing healthy siblings, while a closed index still surfaces
+	// an error instead of looking empty.
+	for _, indexName := range req.IndexNames {
+		if stopped {
+			break
+		}
+		isSkillIndex, isMemoryIndex := classifyIndexRoles([]string{indexName})
+		body := map[string]interface{}{
+			"size":  allRowsBatch,
+			"query": buildBoolQueryFromCondition(req.Filter, req.KbIDs, isSkillIndex, isMemoryIndex),
+		}
+		if len(req.SelectFields) > 0 {
+			body["_source"] = req.SelectFields
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("opensearch Walk: encode request: %w", err)
+		}
+
+		err = esoscommon.ScrollPaginate(
+			ctx,
+			func(ctx context.Context, scrollID string) (esoscommon.ScrollPage, error) {
+				if scrollID == "" {
+					return e.scrollOpen(ctx, []string{indexName}, encoded)
+				}
+				return e.scrollNext(ctx, scrollID)
+			},
+			e.scrollClose,
+			wrappedVisit,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // WalkMetadata scrolls through every row of one tenant's document-metadata
@@ -145,9 +168,6 @@ func (e *Engine) scrollOpen(ctx context.Context, indices []string, body []byte) 
 	q := req.URL.Query()
 	q.Set("scroll", allRowsScrollKeepAlive)
 	q.Set("allow_partial_search_results", "false")
-	// Skip missing indices in multi-index walks so one uncreated tenant index
-	// does not turn a 404 into an empty walk for healthy siblings.
-	q.Set("ignore_unavailable", "true")
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)

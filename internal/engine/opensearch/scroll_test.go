@@ -41,8 +41,8 @@ func TestWalkScrollsMultiplePagesAndClearsCursor(t *testing.T) {
 			if got := r.URL.Query().Get("allow_partial_search_results"); got != "false" {
 				t.Errorf("allow_partial_search_results = %q, want false", got)
 			}
-			if got := r.URL.Query().Get("ignore_unavailable"); got != "true" {
-				t.Errorf("ignore_unavailable = %q, want true", got)
+			if got := r.URL.Query().Get("ignore_unavailable"); got != "" {
+				t.Errorf("ignore_unavailable = %q, want empty (closed indices must error)", got)
 			}
 			raw, _ := io.ReadAll(r.Body)
 			if err := json.Unmarshal(raw, &openBody); err != nil {
@@ -160,6 +160,92 @@ func TestWalkRejectsNonIndexNotFound404(t *testing.T) {
 	if err == nil {
 		t.Fatal("Walk returned nil for non-index 404 response")
 	}
+}
+
+func TestWalkMultiIndexSkipsMissingSiblingAndRejectsClosedIndex(t *testing.T) {
+	t.Run("missing sibling does not suppress healthy index", func(t *testing.T) {
+		var closedIDs []string
+		eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/ragflow_missing/_search":
+				return searchErrorResponse(404, `{"error":{"type":"index_not_found_exception"},"status":404}`), nil
+			case r.Method == http.MethodPost && r.URL.Path == "/ragflow_healthy/_search":
+				return searchErrorResponse(200, `{"_scroll_id":"s1","hits":{"total":{"value":1},"hits":[{"_id":"c1","_index":"ragflow_healthy","_source":{"doc_id":"d1"}}]}}`), nil
+			case r.Method == http.MethodPost && r.URL.Path == "/_search/scroll":
+				return searchErrorResponse(200, `{"_scroll_id":"s1","hits":{"total":{"value":1},"hits":[]}}`), nil
+			case r.Method == http.MethodDelete && r.URL.Path == "/_search/scroll":
+				var body struct {
+					ScrollID []string `json:"scroll_id"`
+				}
+				raw, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(raw, &body)
+				closedIDs = append(closedIDs, body.ScrollID...)
+				return searchErrorResponse(200, `{"succeeded":true}`), nil
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				return searchErrorResponse(500, `{}`), nil
+			}
+		})
+
+		var rows []map[string]any
+		err := eng.Walk(t.Context(), &types.SearchRequest{
+			IndexNames: []string{"ragflow_missing", "ragflow_healthy"},
+		}, func(page []map[string]any) error {
+			rows = append(rows, page...)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Walk(missing, healthy) = %v, want nil", err)
+		}
+		if len(rows) != 1 || rows[0]["id"] != "c1" {
+			t.Fatalf("rows = %+v, want [c1]", rows)
+		}
+		if !reflect.DeepEqual(closedIDs, []string{"s1"}) {
+			t.Fatalf("closed scroll IDs = %v, want [s1]", closedIDs)
+		}
+	})
+
+	t.Run("closed index surfaces error", func(t *testing.T) {
+		eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+			return searchErrorResponse(400, `{"error":{"type":"index_closed_exception","reason":"closed"},"status":400}`), nil
+		})
+		err := eng.Walk(t.Context(), &types.SearchRequest{
+			IndexNames: []string{"ragflow_closed"},
+		}, func([]map[string]any) error {
+			t.Fatal("visitor must not be called on closed index")
+			return nil
+		})
+		if err == nil {
+			t.Fatal("Walk returned nil for closed index")
+		}
+	})
+
+	t.Run("ErrStopWalk stops before opening subsequent indices", func(t *testing.T) {
+		opened := []string{}
+		eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/ragflow_first/_search":
+				opened = append(opened, r.URL.Path)
+				return searchErrorResponse(200, `{"_scroll_id":"s1","hits":{"total":{"value":1},"hits":[{"_id":"c1","_index":"ragflow_first","_source":{}}]}}`), nil
+			case r.Method == http.MethodDelete && r.URL.Path == "/_search/scroll":
+				return searchErrorResponse(200, `{"succeeded":true}`), nil
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				return searchErrorResponse(500, `{}`), nil
+			}
+		})
+		err := eng.Walk(t.Context(), &types.SearchRequest{
+			IndexNames: []string{"ragflow_first", "ragflow_second"},
+		}, func([]map[string]any) error {
+			return types.ErrStopWalk
+		})
+		if err != nil {
+			t.Fatalf("Walk(ErrStopWalk) = %v, want nil", err)
+		}
+		if !reflect.DeepEqual(opened, []string{"/ragflow_first/_search"}) {
+			t.Fatalf("opened = %v, want only /ragflow_first/_search", opened)
+		}
+	})
 }
 
 func TestWalkRejectsPartialAndTimedOutPagesAndClearsLatestCursor(t *testing.T) {
