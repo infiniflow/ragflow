@@ -187,14 +187,9 @@ func (m *GreenNodeModel) Embed(ctx context.Context, modelName *string, request E
 		return nil, err
 	}
 
-	var parsed vllmEmbeddingResponse
+	var parsed openaiEmbeddingResponse
 	if err = json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	embeddings := make([]EmbeddingData, 0, len(parsed.Data))
-	for _, item := range parsed.Data {
-		embeddings = append(embeddings, EmbeddingData{Embedding: item.Embedding, Index: item.Index})
 	}
 
 	recordResponseUsage(modelUsage, parsed.ID, &TokenUsage{
@@ -202,7 +197,7 @@ func (m *GreenNodeModel) Embed(ctx context.Context, modelName *string, request E
 		TotalTokens:  parsed.Usage.TotalTokens,
 	}, "embedding")
 
-	return embeddings, nil
+	return parsed.orderedEmbeddings(len(request.Texts))
 }
 
 // Rerank sends a Cohere/Jina-style /rerank request. top_n defaults to the

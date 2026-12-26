@@ -139,17 +139,44 @@ func (o *OpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 }
 
 type openaiEmbeddingResponse struct {
-	Data   []openaiEmbeddingData `json:"data"`
-	ID     string                `json:"id"`
-	Model  string                `json:"model"`
-	Object string                `json:"object"`
-	Usage  openaiUsage           `json:"usage"`
+	Data  []openaiEmbeddingData `json:"data"`
+	ID    string                `json:"id"`
+	Usage openaiUsage           `json:"usage"`
 }
 
 type openaiEmbeddingData struct {
 	Embedding []float64 `json:"embedding"`
-	Object    string    `json:"object"`
-	Index     int       `json:"index"`
+	Index     *int      `json:"index"`
+}
+
+// orderedEmbeddings maps batch-local indexes back to the inputs before the
+// caller joins batches. Some compatible servers omit indexes altogether. Only
+// in that case is response order the sole mapping available.
+func (r openaiEmbeddingResponse) orderedEmbeddings(inputCount int) ([]EmbeddingData, error) {
+	if len(r.Data) != inputCount {
+		return nil, fmt.Errorf("unexpected embedding count: got %d, want %d", len(r.Data), inputCount)
+	}
+	out := make([]EmbeddingData, inputCount)
+	indexed := inputCount > 0 && r.Data[0].Index != nil
+	seen := make([]bool, inputCount)
+	for i, item := range r.Data {
+		if indexed != (item.Index != nil) {
+			return nil, fmt.Errorf("missing embedding index in partially indexed response")
+		}
+		index := i
+		if indexed {
+			index = *item.Index
+			if index < 0 || index >= inputCount {
+				return nil, fmt.Errorf("embedding index %d out of range for %d inputs", index, inputCount)
+			}
+			if seen[index] {
+				return nil, fmt.Errorf("duplicate embedding index %d", index)
+			}
+			seen[index] = true
+		}
+		out[index] = EmbeddingData{Index: index, Embedding: item.Embedding}
+	}
+	return out, nil
 }
 
 type openaiUsage struct {
@@ -223,14 +250,6 @@ func (o *OpenAIModel) Embed(ctx context.Context, modelName *string, request Embe
 		return nil, fmt.Errorf("failed to parse response: %w", err)
 	}
 
-	var embeddings []EmbeddingData
-	for _, dataElem := range parsed.Data {
-		var embeddingData EmbeddingData
-		embeddingData.Embedding = dataElem.Embedding
-		embeddingData.Index = dataElem.Index
-		embeddings = append(embeddings, embeddingData)
-	}
-
 	// The provider's own token count is the oracle the ingest path calibrates
 	// its tokenizer against (see internal/tokenizer: ObserveUsage). Reporting it
 	// also fixes token accounting, which previously saw 0 tokens for every
@@ -240,7 +259,7 @@ func (o *OpenAIModel) Embed(ctx context.Context, modelName *string, request Embe
 		TotalTokens:  parsed.Usage.TotalTokens,
 	}, "embedding")
 
-	return embeddings, nil
+	return parsed.orderedEmbeddings(len(request.Texts))
 }
 
 // ListModels returns the list of model ids visible to the API key.
