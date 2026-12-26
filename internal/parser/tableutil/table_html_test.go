@@ -69,6 +69,36 @@ func TestParseTableHTMLFooterRowsComeLast(t *testing.T) {
 	assertRowsEqual(t, td.CellTexts(), want)
 }
 
+// A mixed first row (a row-scoped <th> beside a column-header <th>) is still a
+// column header, so RowScopedFirstRow must stay false and stitching can trim it
+// when it repeats.
+func TestParseTableHTMLMixedScopeFirstRowIsColumnHeader(t *testing.T) {
+	html := `<table><tr><th scope="row">Metric</th><th scope="col">Value</th></tr>` +
+		`<tr><td>Rows</td><td>42</td></tr></table>`
+	td := mustParse(t, html)
+	if td.HeaderRows != 1 || td.RowScopedFirstRow {
+		t.Fatalf("headerRows=%d rowScopedFirstRow=%v, want 1/false", td.HeaderRows, td.RowScopedFirstRow)
+	}
+	assertRowsEqual(t, td.CellTexts(), [][]string{{"Metric", "Value"}, {"Rows", "42"}})
+}
+
+// A footer-only table whose rows carry row-scoped <th> must keep HeaderRows == 0
+// so splitting does not repeat its first footer row as a column header.
+func TestParseTableHTMLFooterOnlyRowHeadersAreData(t *testing.T) {
+	html := `<table><tfoot>` +
+		`<tr><th scope="row">Total</th><td>1</td></tr>` +
+		`<tr><th scope="row">Tax</th><td>2</td></tr>` +
+		`<tr><th scope="row">Net</th><td>3</td></tr>` +
+		`</tfoot></table>`
+	td := mustParse(t, html)
+	if td.HeaderRows != 0 || !td.RowScopedFirstRow {
+		t.Fatalf("headerRows=%d rowScopedFirstRow=%v, want 0/true", td.HeaderRows, td.RowScopedFirstRow)
+	}
+	assertRowsEqual(t, td.CellTexts(), [][]string{
+		{"Total", "1"}, {"Tax", "2"}, {"Net", "3"},
+	})
+}
+
 func TestParseTableHTMLFooterRowsStayWithTheirTable(t *testing.T) {
 	html := `<table><tfoot><tr><td>Total</td><td>1</td></tr></tfoot>` +
 		`<tbody><tr><td>A</td><td>1</td></tr></tbody></table>` +
@@ -97,6 +127,71 @@ func TestParseTableHTMLNoThTreatsFirstRowAsHeader(t *testing.T) {
 	td := mustParse(t, html)
 	if td.HeaderRows != 1 {
 		t.Fatalf("HeaderRows = %d, want 1 (no <th> => first row is header)", td.HeaderRows)
+	}
+}
+
+// TestParseTableHTMLFirstRowFallbackIsScopedToFirstRow pins the fallback
+// decision to the first row's own cells: a row-scoped <th> in a later data
+// row, a <tfoot> row, or another table in the same fragment must not suppress
+// the first-row column header.
+func TestParseTableHTMLFirstRowFallbackIsScopedToFirstRow(t *testing.T) {
+	cases := []struct {
+		name string
+		html string
+		want int
+	}{
+		{
+			name: "row header in a later data row",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "row header in tfoot",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><td>A</td><td>1</td></tr>` +
+				`<tfoot><tr><th scope="row">Total</th><td>1</td></tr></tfoot></table>`,
+			want: 1,
+		},
+		{
+			name: "two tables, second has a row header",
+			html: `<table><tr><td>Name</td><td>Value</td></tr>` +
+				`<tr><td>A</td><td>1</td></tr></table>` +
+				`<table><tr><th scope="row">B</th><td>2</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "first row itself is row-scoped",
+			html: `<table><tr><th scope="row">A</th><td>1</td></tr>` +
+				`<tr><th scope="row">B</th><td>2</td></tr></table>`,
+			want: 0,
+		},
+		{
+			name: "row scope with mixed case and whitespace",
+			html: `<table><tr><th scope="  RoW ">A</th><td>1</td></tr>` +
+				`<tr><td>B</td><td>2</td></tr></table>`,
+			want: 0,
+		},
+		{
+			name: "scope=col marks a column header",
+			html: `<table><tr><th scope="col">Name</th><th scope="col">Value</th></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+		{
+			name: "unscoped th marks a column header",
+			html: `<table><tr><th>Name</th><th>Value</th></tr>` +
+				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			want: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			td := mustParse(t, tc.html)
+			if td.HeaderRows != tc.want {
+				t.Fatalf("HeaderRows = %d, want %d", td.HeaderRows, tc.want)
+			}
+		})
 	}
 }
 
