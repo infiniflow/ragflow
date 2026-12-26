@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/server"
 
 	"gorm.io/gorm"
@@ -156,7 +157,9 @@ func (s *ActionBindingService) ModelMCPTools(ctx context.Context, db *gorm.DB, t
 	if err != nil {
 		return nil, err
 	}
-	return mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	// The endpoint may be a raw address chosen by the caller, so the preview
+	// keeps the configured headers only.
+	return mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,
@@ -268,7 +271,12 @@ func (s *ActionBindingService) serverTools(ctx context.Context, db *gorm.DB, ten
 		}
 	}
 	tools, err := s.fetchServerTools(ctx, db, tenantID, serverName)
-	actionToolCache.Store(key, toolCacheEntry{tools: tools, err: err, fetched: time.Now()})
+	// A discovery that the caller's own cancellation interrupted says nothing
+	// about the server, so it must not become a cached "unavailable" for the
+	// next caller.
+	if ctx.Err() == nil {
+		actionToolCache.Store(key, toolCacheEntry{tools: tools, err: err, fetched: time.Now()})
+	}
 	return tools, err
 }
 
@@ -277,7 +285,10 @@ func (s *ActionBindingService) fetchServerTools(ctx context.Context, db *gorm.DB
 	if err != nil {
 		return nil, err
 	}
-	tools, err := mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	// Ontology reads run with the binding's own configuration, never with the
+	// reader's ambient identity: a binding can name any address, and this result
+	// is cached and shared. Only an agent run forwards request-scoped headers.
+	tools, err := mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,

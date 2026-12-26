@@ -210,6 +210,16 @@ func MCPAllowPrivateHosts() bool {
 	return globalConfig.GetMCPAllowPrivateHosts()
 }
 
+// MCPForwardHeaders lists the inbound header names agent runs forward to their
+// outbound MCP requests (MCP_FORWARD_HEADERS). It is nil-safe: an uninitialized
+// global config yields nil so nothing is forwarded.
+func MCPForwardHeaders() []string {
+	if globalConfig == nil {
+		return nil
+	}
+	return globalConfig.GetMCPForwardHeaders()
+}
+
 // GetAllConfigs collects backend connection settings for administrator inspection.
 // ExportConfigs intentionally retains plaintext credentials; the admin configuration
 // endpoint restricts access to superusers, while PrintAll masks credentials in logs.

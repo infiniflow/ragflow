@@ -423,15 +423,16 @@ func checkRetrievalModelRequest(t *testing.T, info *schema.ToolInfo) {
 }
 
 func TestAgentMCPRetrievalDiscovery(t *testing.T) {
+	lookup := common.LookupHost
+	t.Cleanup(func() { common.LookupHost = lookup })
+	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+
 	// A configured header must not leave the process over plain HTTP.
-	_, err := fetchRetrievalTool(t.Context(), mcpclient.FetchOptions{URL: "http://127.0.0.1/mcp", Headers: map[string]string{"Authorization": "Bearer local-test"}})
+	_, err := fetchRetrievalTool(t.Context(), mcpclient.FetchOptions{URL: "http://mcp.example.com/mcp", Headers: map[string]string{"Authorization": "Bearer local-test"}})
 	if err == nil || !strings.Contains(err.Error(), "cleartext") {
 		t.Fatalf("unexpected header protection: %v", err)
 	}
 
-	lookup := common.LookupHost
-	t.Cleanup(func() { common.LookupHost = lookup })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string

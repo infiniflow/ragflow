@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/server"
 
 	"gorm.io/gorm"
@@ -432,7 +433,9 @@ func (s *ActionBindingService) RunAction(ctx context.Context, db *gorm.DB, in Ac
 		finish(entity.ActionExecutionStatusFailed, err.Error())
 		return result, err
 	}
-	callResult, err := mcpclient.CallTool(ctx, mcpclient.CallOptions{
+	// A binding can name any address, so the run keeps the binding's configured
+	// identity and drops the caller's ambient headers; only an agent run forwards.
+	callResult, err := mcpclient.CallTool(forwardheaders.Detach(ctx), mcpclient.CallOptions{
 		URL:               target.URL,
 		ServerType:        target.ServerType,
 		Headers:           target.Headers,

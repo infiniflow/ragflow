@@ -33,6 +33,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	mcpclient "ragflow/internal/mcp/client"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/server"
@@ -153,6 +154,8 @@ func (s *MCPService) CreateMCPServer(ctx context.Context, req CreateMCPServerReq
 	variables := safeJSONMap(req.Variables)
 	delete(variables, "tools")
 
+	// The address comes from the request, not from a stored server, so ambient
+	// request-scoped headers must not follow it.
 	tools, err := fetchMCPTools(ctx, req.URL, req.ServerType, headers, variables, req.Timeout)
 	if err != nil {
 		return nil, common.CodeDataError, err
@@ -214,13 +217,17 @@ func optionalFloat64(req UpdateMCPServerRequest, key string, defaultValue float6
 	return value, nil
 }
 
+// fetchMCPTools lists tools for server management: create, update, refresh and
+// preview. The result is stored as the shared catalogue and returned to every
+// permitted reader, so it must stay independent of who asked. Only an agent run
+// forwards request-scoped headers; this path never does.
 func fetchMCPTools(ctx context.Context, url, serverType string, headers, variables entity.JSONMap, timeoutSeconds float64) (map[string]interface{}, error) {
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = defaultMCPFetchTimeoutSec
 	}
 	timeout := time.Duration(timeoutSeconds * float64(time.Second))
 
-	tools, err := mcpclient.FetchTools(ctx, mcpclient.FetchOptions{
+	tools, err := mcpclient.FetchTools(forwardheaders.Detach(ctx), mcpclient.FetchOptions{
 		URL:               url,
 		ServerType:        serverType,
 		Headers:           jsonMapHeaderValues(headers),
@@ -458,8 +465,18 @@ func (s *MCPService) UpdateMCPServer(ctx context.Context, mcpID string, req Upda
 	updates := map[string]interface{}{
 		"id":        mcpID,
 		"tenant_id": server.TenantID,
-		"headers":   headers,
-		"variables": variables,
+	}
+	// Write only what the request supplied, plus the configuration a refresh
+	// actually validated. Writing a field the caller omitted would overwrite a
+	// concurrent update to it with the value read before that update committed.
+	// A refresh writes headers too: the record must end up describing exactly
+	// the configuration that discovery validated, never a stored credential that
+	// was never tried against the new endpoint.
+	if _, ok := req["headers"]; ok || needsRefresh {
+		updates["headers"] = headers
+	}
+	if _, ok := req["variables"]; ok || needsRefresh {
+		updates["variables"] = variables
 	}
 	if serverNameProvided {
 		updates["name"] = serverName
@@ -786,7 +803,7 @@ func (s *MCPService) ImportServers(ctx context.Context, servers map[string]map[s
 		}
 		stringVars := common.JSONMapStringValues(entity.JSONMap(variables))
 
-		mcpCtx, cancel := context.WithTimeout(ctx, timeout)
+		mcpCtx, cancel := context.WithTimeout(forwardheaders.Detach(ctx), timeout)
 		tools, fetchErr := mcpclient.FetchTools(mcpCtx, mcpclient.FetchOptions{
 			URL:               url,
 			ServerType:        stype,
@@ -905,7 +922,9 @@ func (s *MCPService) TestServer(ctx context.Context, mcpID string, req *TestServ
 	}
 	vars := common.JSONMapStringValues(entity.JSONMap(req.Variables))
 
-	mcpCtx, cancel := context.WithTimeout(ctx, timeout)
+	// The preview address comes from the request, so it must not receive the
+	// request-scoped headers either.
+	mcpCtx, cancel := context.WithTimeout(forwardheaders.Detach(ctx), timeout)
 	defer cancel()
 	tools, err := mcpclient.FetchTools(mcpCtx, mcpclient.FetchOptions{
 		URL:               req.URL,

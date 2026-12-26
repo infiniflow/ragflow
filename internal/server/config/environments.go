@@ -108,6 +108,10 @@ type Environments struct {
 	QueritAPIKey                      string `mapstructure:"querit_api_key"`
 	KeenableAPIURL                    string `mapstructure:"keenable_api_url"`        // KEENABLE_API_URL
 	MCPAllowPrivateHosts              bool   `mapstructure:"mcp_allow_private_hosts"` // ALLOW_ANY_HOST
+
+	// MCPForwardHeaders names the inbound HTTP headers an agent run forwards to
+	// the MCP servers it calls.
+	MCPForwardHeaders []string `mapstructure:"mcp_forward_headers"` // MCP_FORWARD_HEADERS
 }
 
 type DefaultSuperUser struct {
@@ -295,6 +299,16 @@ func (c *Config) GetEnvironments() error {
 	}
 
 	c.environments.MCPAllowPrivateHosts = common.AllowConfiguredPrivateHost()
+
+	// MCP_FORWARD_HEADERS is a comma separated list; blank entries are dropped
+	// so a trailing comma cannot configure an empty header name.
+	if forwardHeaders := common.GetEnv(common.EnvMCPForwardHeaders); forwardHeaders != "" {
+		for _, name := range strings.Split(forwardHeaders, ",") {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				c.environments.MCPForwardHeaders = append(c.environments.MCPForwardHeaders, trimmed)
+			}
+		}
+	}
 
 	userProfile := common.GetEnv(common.EnvUserProfile)
 	if userProfile != "" {
@@ -646,6 +660,10 @@ func (c *Config) GetMaxContentLength() int { return c.environments.MAXContentLen
 func (c *Config) GetHomePath() string { return c.environments.HomePath }
 
 func (c *Config) GetMCPAllowPrivateHosts() bool { return c.environments.MCPAllowPrivateHosts }
+
+// GetMCPForwardHeaders lists the inbound header names agent runs forward to
+// their outbound MCP requests (MCP_FORWARD_HEADERS).
+func (c *Config) GetMCPForwardHeaders() []string { return c.environments.MCPForwardHeaders }
 
 func (c *Config) GetUserProfile() string { return c.environments.UserProfile }
 

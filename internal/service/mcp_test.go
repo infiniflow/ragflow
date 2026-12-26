@@ -32,6 +32,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/mcp/forwardheaders"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/utility"
@@ -449,7 +450,8 @@ func newMCPDiscoveryTestServer(t *testing.T) (*httptest.Server, func() []http.He
 	t.Helper()
 	var mu sync.Mutex
 	var captured []http.Header
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// TLS server: discovery refuses to send header-bearing requests over cleartext http.
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		captured = append(captured, r.Header.Clone())
 		mu.Unlock()
@@ -592,4 +594,45 @@ func makeMCPServers(count int) []*entity.MCPServer {
 		servers = append(servers, &entity.MCPServer{ID: fmt.Sprintf("server-%d", i)})
 	}
 	return servers
+}
+
+// TestCreateMCPServerDoesNotForwardRequestHeaders checks that the discovery run
+// for a caller-supplied address carries none of the request-scoped headers.
+func TestCreateMCPServerDoesNotForwardRequestHeaders(t *testing.T) {
+	db := setupServiceTestDB(t)
+	if err := db.AutoMigrate(&entity.MCPServer{}); err != nil {
+		t.Fatal(err)
+	}
+	pushServiceDB(t, db)
+	if err := db.Create(&entity.Tenant{ID: "tenant-1"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	addMCPOwnerMembership(t, db, "tenant-1", "tenant-1")
+	server, captured := newMCPDiscoveryTestServer(t)
+	defer server.Close()
+	withMCPDiscoveryOverrides(t, server)
+
+	ctx := forwardheaders.With(serviceTestContext(t, "tenant-1", "tenant-1"), map[string]string{
+		"X-Request-Id": "req-42",
+	})
+	if _, code, err := NewMCPService().CreateMCPServer(ctx, CreateMCPServerRequest{
+		Name: "caller-address", URL: server.URL, ServerType: mcpServerTypeStreamableHTTP,
+	}); err != nil || code != common.CodeSuccess {
+		t.Fatalf("create: code=%d err=%v", code, err)
+	}
+	if _, err := NewMCPService().TestServer(ctx, mcpServerPreviewID, &TestServerRequest{
+		URL: server.URL, ServerType: mcpServerTypeStreamableHTTP,
+	}); err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+
+	requests := captured()
+	if len(requests) == 0 {
+		t.Fatal("discovery never reached the test server")
+	}
+	for _, headers := range requests {
+		if got := headers.Get("X-Request-Id"); got != "" {
+			t.Fatalf("request-scoped header reached a caller-supplied address: %q", got)
+		}
+	}
 }

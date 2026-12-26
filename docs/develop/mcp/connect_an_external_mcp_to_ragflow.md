@@ -80,6 +80,27 @@ RAGFlow validates the endpoint before connecting:
 
 To connect to self-hosted MCP endpoints on private or Docker networks, set `ALLOW_ANY_HOST=true` in the RAGFlow backend environment and restart the backend. This shared setting also permits private database and connector hosts. Accepted true values are `1`, `true`, `yes`, and `on` (case-insensitive, with surrounding whitespace ignored). HTTP/HTTPS scheme validation, DNS resolution, and connection pinning remain enabled.
 
+## Forward request headers to MCP servers
+
+An Agent run can forward selected headers of the RAGFlow API request that started it to every MCP server the run calls, so a self-hosted MCP server receives request-scoped context without hard-coding it in the server configuration.
+
+Set `MCP_FORWARD_HEADERS` in the RAGFlow backend environment to a comma separated list of header names and restart the backend:
+
+```text
+MCP_FORWARD_HEADERS=X-Request-UserData, X-Request-Id
+```
+
+* Forwarding is off when the variable is unset. Header names are matched case-insensitively.
+* `Authorization`, `Cookie`, `Host`, `Content-Type`, and other connection or credential headers are always dropped, even when listed.
+* The headers are sent on tool discovery and on every tool call of that run, including the tools a sub-agent calls.
+* Forwarding applies to agent runs only. Server management, connection previews, imports, ontology actions and the public agent webhook keep their configured headers, so an address chosen by the caller never receives these values and the stored tool catalogue stays the same for every reader.
+* Whoever can edit an MCP server record decides where a run's forwarded headers go. Grant that permission only to operators you trust with the header's value; a run cannot tell that the endpoint behind a record changed.
+* A successful connection preview does not prove that a forwarding-enabled run will connect. The preview carries configured headers only, so a plain-`http://` server can pass preview and still be refused when a run forwards a value to it. Verify such an integration with representative run traffic, or serve it over `https://`.
+* A bulk import reports each entry on its own. An entry refused by these rules is listed as failed while the remaining entries are still created, so fix the rejected entry and re-import it rather than the whole file.
+* A header configured on the MCP server itself takes priority: a forwarded value never overwrites it.
+* An MCP endpoint must use `https://`; header-bearing requests to `http://` are refused during tool discovery and during tool calls, so put a TLS-terminating proxy in front of a private MCP server that only listens on plain HTTP.
+* Values are copied verbatim and are not verified against the authenticated caller. Enable this only when a trusted gateway sets the header, and have the MCP server treat it as caller-supplied context rather than as proof of identity.
+
 ## Troubleshoot a failed connection
 
 | Symptom                                        | What to check                                                                                                                                                                |
@@ -89,6 +110,7 @@ To connect to self-hosted MCP endpoints on private or Docker networks, set `ALLO
 | Connection or discovery timeout                | Check outbound network access, the selected transport, endpoint path, and server availability. The default discovery timeout is 10 seconds.                                  |
 | Authentication failure                         | Verify the token, or import string-valued custom headers when the server does not use a Bearer token.                                                                        |
 | Save remains disabled                          | Test the current settings again and confirm that the server advertises at least one tool.                                                                                    |
+| Headers refused over cleartext `http`          | The endpoint is `http://` while the server has configured headers or the run forwards headers. Use `https://`, or a TLS-terminating proxy in front of the MCP server.        |
 
 ## Example: add Parallel Search MCP tools
 

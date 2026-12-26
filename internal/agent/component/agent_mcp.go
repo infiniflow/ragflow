@@ -147,12 +147,10 @@ func buildAgentMCPTools(ctx context.Context, db *gorm.DB, raw any, timeout time.
 const retrievalToolName = "ragflow_retrieval"
 
 func fetchRetrievalTool(ctx context.Context, opts mcpclient.FetchOptions) (mcpclient.Tool, error) {
-	// Match CallTool's transport default and protection for configured headers.
+	// Match CallTool's transport default; FetchTools owns the cleartext refusal
+	// for configured and forwarded headers alike.
 	if opts.ServerType == "" {
 		opts.ServerType = mcpclient.TransportStreamableHTTP
-	}
-	if len(opts.Headers) > 0 && !strings.HasPrefix(strings.ToLower(opts.URL), "https://") {
-		return mcpclient.Tool{}, fmt.Errorf("MCP refuses to send credential headers over cleartext http")
 	}
 	tools, err := mcpclient.FetchTools(ctx, opts)
 	if err != nil {

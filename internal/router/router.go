@@ -20,6 +20,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/handler"
 	"ragflow/internal/mcp"
+	servercfg "ragflow/internal/server"
 
 	"github.com/gin-gonic/gin"
 )
@@ -141,6 +142,12 @@ func NewRouter(
 // Setup setup routes
 func (r *Router) Setup(engine *gin.Engine) {
 	engine.Use(requestBodyLimitMiddleware())
+
+	// Carry the headers named in MCP_FORWARD_HEADERS on the request context so
+	// agent runs can forward them to the MCP servers they call. Registered
+	// before any route, including the enterprise ones, so every handler sees it.
+	engine.Use(forwardHeadersMiddleware(servercfg.MCPForwardHeaders()))
+
 	SetupEERouter(engine)
 
 	// Mark all responses from Go with a header for debugging.
