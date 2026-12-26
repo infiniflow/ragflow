@@ -22,7 +22,10 @@ import (
 	"context"
 	"fmt"
 
+	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+
+	"gorm.io/gorm"
 )
 
 // Service is the billing facade. The OSS build never enables it, so every
@@ -82,19 +85,22 @@ func (s *Service) APIAuthAllowed(ctx context.Context, tenantID string) (bool, er
 
 // BeginParseHold reserves parse points before parsing. The community build
 // never enables billing, so it does not create a hold.
-func (s *Service) BeginParseHold(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool) (string, error) {
+func (s *Service) BeginParseHold(ctx context.Context, tenantID, docID, runKey string, pageCount int64, deepdoc bool, indexes ...int) (string, error) {
 	return "", nil
 }
 
-// FinalizeParseHold commits or releases a parse hold.
-func (s *Service) FinalizeParseHold(ctx context.Context, holdID string, success bool) (bool, error) {
-	return false, nil
-}
-
 // FinalizeParseHoldPages settles a parse hold for the parsed pages.
-func (s *Service) FinalizeParseHoldPages(ctx context.Context, holdID string, parsedPages int64) (bool, error) {
+func (s *Service) FinalizeParseHoldPages(ctx context.Context, holdID string, parsedPages int64, indexes ...int) (bool, error) {
 	return false, nil
 }
 
 // ReleaseDocumentHold releases a document's uncommitted parse hold.
 func (s *Service) ReleaseDocumentHold(ctx context.Context, docID string) error { return nil }
+
+func WithParseRun(ctx context.Context, runID string) context.Context { return ctx }
+
+func (s *Service) FinishParseRun(ctx context.Context, tx *gorm.DB, task *entity.IngestionTask) ([]string, error) {
+	return nil, nil
+}
+
+func (s *Service) SettleParseHolds(ctx context.Context, ids []string) {}

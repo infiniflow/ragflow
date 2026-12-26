@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/billing"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
@@ -1520,6 +1521,9 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 		pipelineID = parserID // builtin: parser_id acts as the logical pipeline identifier
 	}
 
+	if ingestionTask.PipelineLogID != nil {
+		ctx = billing.WithParseRun(ctx, *ingestionTask.PipelineLogID)
+	}
 	docTaskCtx.Ctx = ctx
 	// The sink owns all document/ingestion_task_log/ingestion_task.component_total
 	// writes for this run; inject it into the executor so the pipeline reports

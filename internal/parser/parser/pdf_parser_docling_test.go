@@ -18,6 +18,7 @@ package parser
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -378,14 +379,19 @@ func TestDoclingPageCountMaxAcrossDuplicateDocuments(t *testing.T) {
 	}
 }
 
-func TestDoclingSourcePageCount(t *testing.T) {
-	if got := doclingSourcePageCount(t.Context(), buildDoclingPDFWithCount(t, 50)); got != 50 {
+func TestPDFPageCount(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := PDFPageCount(ctx, buildDoclingPDFWithCount(t, 3)); got != 0 {
+		t.Fatalf("canceled count = %d", got)
+	}
+	if got := PDFPageCount(t.Context(), buildDoclingPDFWithCount(t, 50)); got != 50 {
 		t.Fatalf("source page count = %d, want 50", got)
 	}
-	if got := doclingSourcePageCount(t.Context(), []byte("%PDF-1.4\nmock")); got != 0 {
+	if got := PDFPageCount(t.Context(), []byte("%PDF-1.4\nmock")); got != 0 {
 		t.Fatalf("unopenable PDF must yield 0, got %d", got)
 	}
-	if got := doclingSourcePageCount(t.Context(), nil); got != 0 {
+	if got := PDFPageCount(t.Context(), nil); got != 0 {
 		t.Fatalf("empty input must yield 0, got %d", got)
 	}
 }

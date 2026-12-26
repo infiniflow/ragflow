@@ -23,6 +23,12 @@ reserves the same ID without applying the schema change. Each build registers
 that ID once. Reserve IDs in OSS before allocating subsequent migrations so
 synchronization cannot reuse a number for a different operation.
 
+Even a no-op records its ID in `database_version`. After a version 31 upgrade,
+a version 30 binary rejects that database on normal startup. Back up the
+metadata database before upgrading and stop all writers. To roll back, restore
+the matching backup before restarting the older binaries. The serving flag
+`--not-check-database` does not downgrade metadata or affect `--migrate`.
+
 Keep the schema definitions used by each step local to the migration. Treat
 shipped versions as immutable. Make each step safe to retry because a
 database can commit a schema change before the runner records the version.

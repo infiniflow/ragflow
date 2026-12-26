@@ -26,6 +26,7 @@ import (
 	"time"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	doctype "ragflow/internal/deepdoc/parser/type"
 )
 
 // TestParseRaw_OnPageDone_ReportsEveryPage verifies the page callback fires
@@ -167,5 +168,45 @@ func TestParseRaw_OnPageDone_FiresBeforeSubmissionDrains(t *testing.T) {
 	}
 	if late.Load() {
 		t.Error("first page completion was reported only after other pages gave up waiting: OnPageDone is not firing when the page finishes")
+	}
+}
+
+func TestDegradedPageReportsProgressWithoutParsedIndex(t *testing.T) {
+	var done int
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(n, _ int) { done = n }
+	cfg.OnPageParsed = func(int) { t.Error("reported a degraded source page as parsed") }
+	eng, pp := oversizedRegressionSetup(
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{}, errors.New("tile unavailable")
+		},
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{Boxes: []doctype.TextBox{{Text: "fallback", X0: 1, X1: 44, Top: 1, Bottom: 12}}}, nil
+		},
+	)
+	result, err := NewParser(cfg).ParseWithPageClient(t.Context(), eng, pp)
+	if err != nil || done != 1 || len(result.Warnings) == 0 || len(result.Sections) == 0 {
+		t.Fatalf("progress=%d result=%+v err=%v", done, result, err)
+	}
+}
+
+func TestCanceledOversizedOverviewSkipsPageCallbacks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	eng, pp := oversizedRegressionSetup(
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			return doctype.PageParseResult{}, nil
+		},
+		func(context.Context, doctype.PageInput) (doctype.PageParseResult, error) {
+			cancel()
+			return doctype.PageParseResult{}, nil
+		},
+	)
+	cfg := pdf.DefaultParserConfig()
+	cfg.OnPageDone = func(_, _ int) { t.Error("reported progress for canceled page") }
+	cfg.OnPageParsed = func(int) { t.Error("reported source index for canceled page") }
+	_, err := NewParser(cfg).ParseWithPageClient(ctx, eng, pp)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }

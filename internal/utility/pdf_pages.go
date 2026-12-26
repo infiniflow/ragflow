@@ -23,6 +23,9 @@ import (
 	"sort"
 )
 
+// MaxPDFPages bounds allocations from untrusted PDF catalog counts.
+const MaxPDFPages = 1_000_000
+
 // NormalizePDFPages normalizes a raw "pages" value (list[list[int]], 1-indexed
 // inclusive ranges, JSON-decoded as nested []any) into a sorted,
 // merged, de-duplicated [][]int.
@@ -42,6 +45,18 @@ import (
 // Surviving ranges are sorted by `from` then merged when overlapping or
 // adjacent (next.from <= cur.to + 1).
 func NormalizePDFPages(raw any) ([][]int, error) {
+	// A request normalized by the pipeline can reach the component before a
+	// JSON round trip. Validate that representation by the same rules.
+	if normalized, ok := raw.([][]int); ok {
+		values := make([]any, len(normalized))
+		for i, pair := range normalized {
+			if len(pair) != 2 {
+				return nil, fmt.Errorf("invalid page range %v: must be a [from,to] pair", pair)
+			}
+			values[i] = []any{pair[0], pair[1]}
+		}
+		raw = values
+	}
 	list, ok := raw.([]any)
 	if !ok {
 		// nil raw (no key / JSON null) is "no value"; a non-list raw is a type
@@ -143,4 +158,54 @@ func PDFPageInRanges(ranges [][]int, page int) bool {
 		}
 	}
 	return false
+}
+
+func documentPages(pageCount int) []int {
+	pages := make([]int, pageCount)
+	for pg := range pages {
+		pages[pg] = pg
+	}
+	return pages
+}
+
+// PDFPageIndexes converts the 1-indexed inclusive Config.Pages ranges
+// into a sorted, de-duplicated slice of 0-indexed page numbers clamped to
+// [0, pageCount-1]. Empty/nil ranges fall back to all pages.
+func PDFPageIndexes(ranges [][]int, pageCount int) []int {
+	if pageCount <= 0 || pageCount > MaxPDFPages {
+		return nil
+	}
+	if len(ranges) == 0 {
+		return documentPages(pageCount)
+	}
+	seen := make(map[int]struct{})
+	out := make([]int, 0)
+	for _, r := range ranges {
+		if len(r) != 2 {
+			continue
+		}
+		from0 := r[0] - 1
+		to0 := r[1] - 1
+		if from0 < 0 {
+			from0 = 0
+		}
+		if from0 > pageCount-1 {
+			continue
+		}
+		if to0 > pageCount-1 {
+			to0 = pageCount - 1
+		}
+		if to0 < from0 {
+			continue
+		}
+		for pg := from0; pg <= to0; pg++ {
+			if _, dup := seen[pg]; dup {
+				continue
+			}
+			seen[pg] = struct{}{}
+			out = append(out, pg)
+		}
+	}
+	sort.Ints(out)
+	return out
 }

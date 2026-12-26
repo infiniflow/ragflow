@@ -143,23 +143,34 @@ type pageTask struct {
 // callback stays silent while the pool drains the overflow and then reports
 // every completion behind it in one burst.
 type pageProgress struct {
-	mu     sync.Mutex
-	done   int
-	total  int
-	onDone func(done, total int)
+	mu       sync.Mutex
+	done     int
+	total    int
+	onDone   func(done, total int)
+	onParsed func(index int)
 }
 
-// finish records one completed page and reports it. It is a no-op when no
-// callback is configured (the default), so an unwatched parse pays nothing.
-// Pages aborted by cancellation before parsing never count as completed.
-func (p *pageProgress) finish(parsed bool) {
-	if p.onDone == nil || !parsed {
-		return
+// finish checks cancellation at the common worker exit, before either callback.
+func (p *pageProgress) finish(ctx context.Context, result pageResult) pageResult {
+	if err := ctx.Err(); err != nil && result.Err == "" {
+		result.Err = err.Error()
+		result.Cancelled = err == context.Canceled
+	}
+	if result.Err != "" || result.Cancelled || (p.onDone == nil && p.onParsed == nil) {
+		return result
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.done++
-	p.onDone(p.done, p.total)
+	// Render and service fallbacks advance progress, but a degraded page
+	// cannot establish completion for a source index.
+	if p.onParsed != nil && len(result.Warnings) == 0 {
+		p.onParsed(result.PageNumber)
+	}
+	if p.onDone != nil {
+		p.done++
+		p.onDone(p.done, p.total)
+	}
+	return result
 }
 
 const pageWorkerQueueFactor = 4
@@ -189,8 +200,7 @@ func parserPageWorkerPool() *utility.WorkerPool[pageTask, pageResult] {
 			func(ctx context.Context, task pageTask) (pageResult, error) {
 				result := task.parser.parsePageViaParser(ctx, task.engine, task.pageNumber,
 					task.zoom, task.pageParser)
-				task.progress.finish(result.Err == "")
-				return result, nil
+				return task.progress.finish(ctx, result), nil
 			})
 	})
 	return pagePool

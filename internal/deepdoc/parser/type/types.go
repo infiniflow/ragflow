@@ -346,6 +346,9 @@ type ParserConfig struct {
 	// surface parse progress without the parser knowing about any progress
 	// sink; nil disables the callback at zero cost.
 	OnPageDone func(done, total int)
+	// OnPageParsed reports zero-based source indexes for pages completed
+	// without degradation warnings. Calls are serialized with OnPageDone.
+	OnPageParsed func(index int)
 	// OnModelCall wraps one DeepDOC model operation. It lets the caller report
 	// long-running inference without coupling the parser to a progress sink.
 	OnModelCall func(ctx context.Context, operation string) func()
