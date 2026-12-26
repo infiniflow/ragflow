@@ -48,6 +48,9 @@ type OpenSearchConfig struct {
 	ClientCertPath string `mapstructure:"client_cert_path"`
 	// ClientKeyPath is the optional path to a PEM client private key for mTLS.
 	ClientKeyPath string `mapstructure:"client_key_path"`
+	// IndexSettings overrides shard and replica counts for newly created
+	// indices, per index type.
+	IndexSettings OpenSearchIndexSettingsByType `mapstructure:"index_settings"`
 }
 
 // OceanBaseConfig mirrors the existing oceanbase/seekdb service_conf.yaml
@@ -121,7 +124,9 @@ type VastbaseConfig struct {
 func (c *Config) ParseDocEngineConfig(v *viper.Viper) error {
 	c.parseInfinityConfig(v)
 	c.parseElasticsearchConfig(v)
-	c.parseOpenSearchConfig(v)
+	if err := c.parseOpenSearchConfig(v); err != nil {
+		return err
+	}
 	c.parseOceanBaseConfig(v, "oceanbase", &c.docEngine.OceanBase)
 	c.parseOceanBaseConfig(v, "seekdb", &c.docEngine.SeekDB)
 	c.parseSereneDBConfig(v)
@@ -390,7 +395,7 @@ func (e ElasticsearchConfig) ExportConfigs() map[string]interface{} {
 	return esConfigs
 }
 
-func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
+func (c *Config) parseOpenSearchConfig(v *viper.Viper) error {
 	c.docEngine.OpenSearch.Hosts = "http://localhost:1201"
 	c.docEngine.OpenSearch.Username = "admin"
 	c.docEngine.OpenSearch.Password = "infini_rag_flow_OS_01"
@@ -421,6 +426,13 @@ func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
 	if v.IsSet("os.client_key_path") {
 		c.docEngine.OpenSearch.ClientKeyPath = v.GetString("os.client_key_path")
 	}
+
+	indexSettings, err := parseOpenSearchIndexSettings(v)
+	if err != nil {
+		return err
+	}
+	c.docEngine.OpenSearch.IndexSettings = indexSettings
+	return nil
 }
 
 func (c *Config) GetOpenSearchConfig() OpenSearchConfig {
@@ -441,6 +453,9 @@ func (o OpenSearchConfig) ExportConfigs() map[string]interface{} {
 	}
 	if o.ClientKeyPath != "" {
 		osConfigs["client_key_path"] = o.ClientKeyPath
+	}
+	if indexSettings := o.IndexSettings.exportConfigs(); len(indexSettings) > 0 {
+		osConfigs["index_settings"] = indexSettings
 	}
 	return osConfigs
 }

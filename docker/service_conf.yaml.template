@@ -61,6 +61,12 @@ os:
   # Optional: skip TLS certificate verification for a self-signed development
   # cluster. Leave it off (the default) for any HTTPS deployment.
   # insecure_skip_verify: false
+  # Optional: shard and replica counts for newly created indices, per index type
+  # (chunk, doc_meta, skill, memory). Omitted values keep the bundled defaults.
+  # index_settings:
+  #   chunk:
+  #     number_of_shards: 2
+  #     number_of_replicas: 1
 infinity:
   uri: '${INFINITY_HOST:-infinity}:23817'
   postgres_port: 5432

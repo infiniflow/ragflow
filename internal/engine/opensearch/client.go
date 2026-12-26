@@ -129,11 +129,11 @@ func NewEngine(ctx context.Context, osConfig config.OpenSearchConfig) (*Engine, 
 
 	// Create two index templates for different index types
 	// Template for chunk indices (ragflow_*) - priority 1
-	if err = engine.CreateIndexTemplate(newCtx, "ragflow_mapping", "ragflow_*", "os_mapping.json", 1); err != nil {
+	if err = engine.CreateIndexTemplate(newCtx, "ragflow_mapping", "ragflow_*", "os_mapping.json", engine.indexSettings().Chunk, 1); err != nil {
 		return nil, fmt.Errorf("failed to create chunk index template: %w", err)
 	}
 	// Template for doc_meta indices (ragflow_doc_meta_*) - priority 2 (higher than ragflow_*)
-	if err = engine.CreateIndexTemplate(newCtx, "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", 2); err != nil {
+	if err = engine.CreateIndexTemplate(newCtx, "ragflow_doc_meta_mapping", "ragflow_doc_meta_*", "doc_meta_es_mapping.json", engine.indexSettings().DocMeta, 2); err != nil {
 		return nil, fmt.Errorf("failed to create doc_meta index template: %w", err)
 	}
 	engine.EnsureMetadataFieldMappings(newCtx)
@@ -251,7 +251,9 @@ func normalizeDynamicMapping(mapping map[string]interface{}) {
 	}
 }
 
-func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, priority ...int) error {
+// CreateIndexTemplate registers an index template built from a mapping file with
+// the shard and replica overrides of the index type it covers.
+func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPattern, mappingFileName string, overrides config.OpenSearchIndexSettings, priority ...int) error {
 	if templateName == "" || indexPattern == "" {
 		return fmt.Errorf("template name and index pattern cannot be empty")
 	}
@@ -281,6 +283,9 @@ func (e *Engine) CreateIndexTemplate(ctx context.Context, templateName, indexPat
 	}
 
 	normalizeDynamicMapping(mapping)
+	if err := applyIndexSettings(mapping, overrides); err != nil {
+		return fmt.Errorf("failed to apply index settings to template %q: %w", templateName, err)
+	}
 
 	templateBody := map[string]interface{}{
 		"index_patterns": []string{indexPattern},
