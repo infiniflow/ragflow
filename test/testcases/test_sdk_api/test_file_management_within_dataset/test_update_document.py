@@ -151,6 +151,7 @@ class TestDocumentParserSelection:
         docs = dataset.list_documents(id=document.id)
         updated_doc = next(doc for doc in docs if doc.id == document.id)
         assert updated_doc.chunk_method == chunk_method, str(updated_doc)
+        assert document.chunk_method == updated_doc.chunk_method, str(document)
 
 
 @pytest.mark.integration

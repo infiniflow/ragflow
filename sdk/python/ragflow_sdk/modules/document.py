@@ -32,7 +32,7 @@ class Document(Base):
         self.name = ""
         self.thumbnail = None
         self.dataset_id = None
-        self.chunk_method = "naive"
+        self.chunk_method = res_dict.get("parser_id", "naive")
         self.parser_config = {"pages": [[1, 1000000]]}
         self.source_type = "local"
         self.type = ""
@@ -66,7 +66,9 @@ class Document(Base):
         # The server omits missing or unavailable events. A cached event may
         # belong to a previous run even when ingestion_status is unchanged.
         self.latest_ingestion_event = None
-        self._update_from_dict(self.rag, res.get("data", {}))
+        data = res.get("data", {})
+        self.chunk_method = data.get("parser_id", self.chunk_method)
+        self._update_from_dict(self.rag, data)
         return self
 
     def download(self):
