@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaptinlin/jsonrepair"
 	"ragflow/internal/agent/runtime"
@@ -326,7 +327,13 @@ func CompactError(err error) string {
 	message = errorCredentialRE.ReplaceAllString(message, "$1=[REDACTED]")
 	message = errorAPIKeyRE.ReplaceAllString(message, "[REDACTED]")
 	if len(message) > maxLength {
-		return message[:maxLength] + "..."
+		// Back up to a character boundary so the cut never splits a
+		// multi-byte character and leaves invalid UTF-8 in the message.
+		end := maxLength
+		for end > 0 && !utf8.RuneStart(message[end]) {
+			end--
+		}
+		return message[:end] + "..."
 	}
 	return message
 }

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
 )
@@ -173,6 +174,27 @@ func TestCompactErrorRedactsCredentials(t *testing.T) {
 	}
 	if !strings.Contains(got, "api_key=[REDACTED]") || !strings.Contains(got, "password=[REDACTED]") {
 		t.Fatalf("CompactError did not redact credential fields: %q", got)
+	}
+}
+
+// A long provider error in a multi-byte script must be cut between characters:
+// the result is shown in progress messages and has to stay valid UTF-8.
+func TestCompactErrorCutsOnCharacterBoundary(t *testing.T) {
+	// "xx" shifts the 3-byte characters so byte 1000 lands inside one.
+	got := CompactError(errors.New("xx" + strings.Repeat("错", 400)))
+	if !utf8.ValidString(got) {
+		t.Fatalf("CompactError returned invalid UTF-8: %q", got[len(got)-12:])
+	}
+	if !strings.HasSuffix(got, "...") {
+		t.Fatalf("CompactError did not mark the truncation: %q", got[len(got)-12:])
+	}
+	if len(got) > 1000+len("...") {
+		t.Fatalf("CompactError returned %d bytes, want at most %d", len(got), 1000+len("..."))
+	}
+
+	ascii := CompactError(errors.New(strings.Repeat("a", 1200)))
+	if ascii != strings.Repeat("a", 1000)+"..." {
+		t.Fatalf("ASCII truncation changed: %d bytes", len(ascii))
 	}
 }
 
