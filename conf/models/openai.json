@@ -280,7 +280,7 @@
       "max_batch_size": 2048
     },
     {
-      "name": "whisper-1",
+      "name": "gpt-transcribe",
       "max_tokens": 26214400,
       "model_types": [
         "asr"

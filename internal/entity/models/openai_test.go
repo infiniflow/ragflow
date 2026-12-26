@@ -67,7 +67,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 	var hasASR, hasTTS bool
 	for _, model := range cfg.Models {
 		for _, modelType := range model.ModelTypes {
-			if model.Name == "whisper-1" && modelType == "asr" {
+			if model.Name == "gpt-transcribe" && modelType == "asr" {
 				hasASR = true
 			}
 			if model.Name == "tts-1" && modelType == "tts" {
@@ -76,7 +76,7 @@ func TestOpenAIConfigAdvertisedAudioModelsHaveSuffixes(t *testing.T) {
 		}
 	}
 	if !hasASR {
-		t.Fatal("openai config should advertise whisper-1 as ASR")
+		t.Fatal("openai config should advertise gpt-transcribe as ASR")
 	}
 	if !hasTTS {
 		t.Fatal("openai config should advertise tts-1 as TTS")
