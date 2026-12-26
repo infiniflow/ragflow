@@ -78,6 +78,12 @@ func newWebDAVTestServerAtMount(t *testing.T, mountPath string, files map[string
 
 		switch r.Method {
 		case "PROPFIND":
+			if _, ok := files[apiPath]; !ok && !strings.HasSuffix(apiPath, "/") {
+				// Collections are addressable with or without the trailing slash.
+				if entry, ok := files[apiPath+"/"]; ok && entry.isDir {
+					apiPath += "/"
+				}
+			}
 			if _, ok := files[apiPath]; !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -658,6 +664,89 @@ func TestWebDAVConnectorMountedUnderNonRootPath(t *testing.T) {
 	}
 	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("NextBatch EOF = %v", err)
+	}
+}
+
+func TestWebDAVConnectorMountedRemotePathListsEachFileOnce(t *testing.T) {
+	t.Setenv("BLOB_STORAGE_SIZE_THRESHOLD", "20")
+	tree := webDAVTestTree()
+	tree["/notes/sub/"] = webdavTestFile{isDir: true}
+	tree["/notes/sub/alpha.txt"] = webdavTestFile{content: "sub alpha", size: 9, hasSize: true, modified: "Fri, 02 Jan 2026 00:00:00 GMT"}
+	server, _, getRequests := newWebDAVMountedTestServer(t, "/remote.php/dav/files/user", tree)
+	connector, err := NewWebDAVConnector(map[string]any{
+		"base_url":    server.URL + "/remote.php/dav/files/user",
+		"remote_path": "/notes",
+		"batch_size":  10,
+		"credentials": map[string]any{"username": "user", "password": "pass"},
+	})
+	if err != nil {
+		t.Fatalf("NewWebDAVConnector failed: %v", err)
+	}
+
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-07T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	got := map[string]string{}
+	for _, doc := range batch.Documents {
+		if previous, ok := got[doc.SourceID]; ok {
+			t.Fatalf("source id %q listed twice (%q and %q)", doc.SourceID, previous, doc.SemanticIdentifier)
+		}
+		got[doc.SourceID] = doc.SemanticIdentifier
+	}
+	prefix := "webdav:" + server.URL + "/remote.php/dav/files/user:" + server.URL + "/remote.php/dav/files/user/notes/"
+	want := map[string]string{
+		prefix + "alpha.txt":     "alpha.txt",
+		prefix + "beta.md":       "beta.md",
+		prefix + "sub/alpha.txt": "sub / alpha.txt",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("documents = %v, want %v", got, want)
+	}
+	for sourceID, identifier := range want {
+		if got[sourceID] != identifier {
+			t.Fatalf("semantic identifier for %q = %q, want %q (all: %v)", sourceID, got[sourceID], identifier, got)
+		}
+	}
+	if len(*getRequests) != 0 {
+		t.Fatalf("listing must not download files, got GETs: %v", *getRequests)
+	}
+	for _, doc := range batch.Documents {
+		if doc.FetchRef == nil {
+			t.Fatalf("missing fetch reference for %s", doc.SourceID)
+		}
+		if _, err := session.(Fetcher).Fetch(t.Context(), *doc.FetchRef); err != nil {
+			t.Fatalf("fetch %s failed: %v", doc.SourceID, err)
+		}
+	}
+	if len(*getRequests) != len(want) {
+		t.Fatalf("download requests = %d, want %d: %v", len(*getRequests), len(want), *getRequests)
+	}
+
+	prune, err := connector.OpenPrune(t.Context(), PruneRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prune.Close()
+	snapshot, err := prune.NextBatch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Documents) != len(batch.Documents) {
+		t.Fatalf("prune returned %d documents, want %d", len(snapshot.Documents), len(batch.Documents))
+	}
+	for i, doc := range snapshot.Documents {
+		if doc.SourceID != batch.Documents[i].SourceID {
+			t.Fatalf("prune source ID = %q, want %q", doc.SourceID, batch.Documents[i].SourceID)
+		}
+	}
+	if len(*getRequests) != len(want) {
+		t.Fatalf("prune issued additional downloads: %v", *getRequests)
 	}
 }
 
