@@ -52,6 +52,7 @@ module.exports = {
         'bg-title': 'var(--bg-title)',
         'bg-base': 'var(--bg-base)',
         'bg-card': 'var(--bg-card)',
+        'bg-chat-user': 'var(--bg-chat-user)',
         'bg-component': 'var(--bg-component)',
         'bg-input': 'var(--bg-input)',
         'bg-canvas': {

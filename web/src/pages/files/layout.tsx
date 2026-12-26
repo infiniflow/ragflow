@@ -54,7 +54,7 @@ export default function FilesLayout() {
           onMenuSelect={collapsePrimarySidebar}
         />
       )}
-      <div className="min-h-0 min-w-0 pt-2.5">
+      <div className="min-h-0 min-w-0">
         <PageFrame>
           <Outlet />
         </PageFrame>

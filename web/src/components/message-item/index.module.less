@@ -15,7 +15,7 @@
  */
 
 .messageItem {
-  padding: 14px 0;
+  padding: 8px 0;
 
   .messageItemSection {
     display: flex;
@@ -34,7 +34,7 @@
   .messageItemContent {
     display: flex;
     align-items: flex-start;
-    gap: 14px;
+    gap: 9px;
     width: 100%;
     min-width: 0;
   }
@@ -42,7 +42,7 @@
   .messageItemContentReverse {
     flex-direction: row-reverse;
     width: auto;
-    max-width: min(82%, 680px);
+    max-width: min(78%, 660px);
   }
 
   .messageTextBase() {
@@ -55,13 +55,17 @@
   .messageText {
     .chunkText();
     .messageTextBase();
-    padding: 2px 0;
+    padding: 1px 0 0;
+    font-size: 13px;
+    line-height: 1.68;
     word-break: break-word;
   }
 
   .messageUserText {
     .chunkText();
     .messageTextBase();
+    font-size: 13px;
+    line-height: 1.6;
     word-break: break-word;
   }
 

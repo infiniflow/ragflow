@@ -122,9 +122,8 @@ function AppSidebarContent() {
   return (
     <aside
       className={cn(
-        'flex h-full w-16 shrink-0 flex-col overflow-hidden bg-bg-base transition-[width] duration-300 ease-in-out',
+        'flex h-full w-16 shrink-0 flex-col overflow-hidden border-r border-border-button bg-bg-list transition-[width] duration-300 ease-in-out',
         !collapsed && 'md:w-60',
-        collapsed && activeSecondarySidebar && 'border-r border-border-button',
       )}
     >
       <SidebarHeader className="justify-start px-2 md:px-3">
