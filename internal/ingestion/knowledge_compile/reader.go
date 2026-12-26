@@ -171,34 +171,25 @@ var wikiSelectFields = []string{
 // LoadDocProducts pages until the engine returns fewer than a full page.
 const loadDocProductsLimit = 5000
 
-// pageThrough issues req against eng, paging with plain from/size, and invokes
-// visit for every page's chunks. It stops after the final (short) page so a
-// result set larger than one page is read completely without silent
-// truncation or looping. req.Offset is advanced on each iteration; callers must
-// not set it beforehand. req.Limit is left to the caller (typically
-// loadDocProductsLimit).
+// pageThrough streams every row matching req from eng into visit.
+//
+// It delegates to engine.WalkRows so backends implementing types.RowWalker
+// (Elasticsearch scroll / Infinity walk) scan past index.max_result_window
+// without offset paging, while engines without RowWalker fall back to offset
+// paging bounded by req.Limit (or limit when req.Limit is unset).
 func pageThrough(ctx context.Context, eng engine.DocEngine, req *types.SearchRequest, limit int, visit func(chunks []map[string]interface{}) error) error {
-	for offset := 0; ; offset += limit {
-		req.Offset = offset
-		res, err := eng.Search(ctx, req)
-		if err != nil {
-			return err
-		}
-		if res != nil {
-			if err := visit(res.Chunks); err != nil {
-				return err
-			}
-		}
-		if len(res.Chunks) < limit {
-			return nil
-		}
+	if req != nil && req.Limit <= 0 && limit > 0 {
+		copied := *req
+		copied.Limit = limit
+		req = &copied
 	}
+	return engine.WalkRows(ctx, eng, req, visit)
 }
 
 // LoadDocProducts returns the per-document compiled rows for a single document.
 // It is bounded to one document, so the consumer never loads the whole KB. The
-// results are paged so a document with more than loadDocProductsLimit rows is
-// not silently truncated.
+// results are streamed through pageThrough (cursor/scroll when supported) so a
+// large document with more than MAX_RESULT_WINDOW rows is read completely.
 func (r engineReader) LoadDocProducts(ctx context.Context, tenant, kb, docID string) ([]kccommon.Product, error) {
 	if r.eng == nil {
 		return nil, errEngineNotConfigured
@@ -208,7 +199,7 @@ func (r engineReader) LoadDocProducts(ctx context.Context, tenant, kb, docID str
 	req := &types.SearchRequest{
 		IndexNames:   []string{fmt.Sprintf("ragflow_%s", tenant)},
 		KbIDs:        []string{kb},
-		Filter:       map[string]interface{}{"doc_id": docID},
+		Filter:       map[string]interface{}{"doc_id": docID, "exists": "compile_kwd"},
 		SelectFields: append(append([]string(nil), compiledSelectFields...), wikiSelectFields...),
 		Limit:        loadDocProductsLimit,
 	}
@@ -357,19 +348,19 @@ func (r engineReader) loadDocProductsBatch(ctx context.Context, tenant, kb strin
 		SelectFields: fields,
 		Limit:        loadDocProductsLimit,
 	}
+	_, usesRowWalker := r.eng.(types.RowWalker)
 	overflow := false
+	seenRows := 0
 	err := pageThrough(ctx, r.eng, req, loadDocProductsLimit, func(chunks []map[string]interface{}) error {
-		// The next page would land at offset+limit, and that fetch needs
-		// (offset+limit)+limit <= MAX_RESULT_WINDOW. If it would not, stop now
-		// and let the caller fall back to per-document reads for this batch.
-		// A next page (offset+limit) is only fetched when this page is full, and
-		// only then could a deep page exceed the engine result window. Signal
-		// overflow only in that case, so a short final page never triggers the
-		// per-document fallback.
-		if len(chunks) == loadDocProductsLimit && req.Offset+2*loadDocProductsLimit > common.MAX_RESULT_WINDOW {
+		// Non-RowWalker backends page with plain from/size and reject queries
+		// once offset+limit exceeds MAX_RESULT_WINDOW. RowWalker backends
+		// (Elasticsearch scroll / Infinity walk) stream past the window without
+		// offset paging, so they do not need the per-document fallback.
+		if !usesRowWalker && len(chunks) == loadDocProductsLimit && seenRows+2*loadDocProductsLimit > common.MAX_RESULT_WINDOW {
 			overflow = true
 			return errBatchOverflow
 		}
+		seenRows += len(chunks)
 		for _, c := range chunks {
 			// Only compiled products carry compile_kwd; skip ordinary source chunks.
 			if _, ok := c["compile_kwd"]; !ok || types.IsNavigationRow(c) {

@@ -1352,13 +1352,7 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 				}
 			}
 		}
-		var vectorFields []string
-		for _, f := range selectFields {
-			if strings.HasSuffix(f, "_vec") {
-				vectorFields = append(vectorFields, f)
-			}
-		}
-		if len(vectorFields) > 0 {
+		if vectorFields := vectorSelectFields(selectFields); len(vectorFields) > 0 {
 			queryBody["fields"] = vectorFields
 		}
 	} else {
@@ -2884,6 +2878,20 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		}
 	}
 	return chunks
+}
+
+// vectorSelectFields extracts *_vec projections from selectFields so requests
+// also ask for them via the top-level "fields" parameter. Elasticsearch 9.x
+// omits dense_vector values from _source by default and returns them in
+// hit.fields instead.
+func vectorSelectFields(selectFields []string) []string {
+	var vectorFields []string
+	for _, f := range selectFields {
+		if strings.HasSuffix(f, "_vec") {
+			vectorFields = append(vectorFields, f)
+		}
+	}
+	return vectorFields
 }
 
 // mergeHitFields copies values Elasticsearch returns only under the hit's
