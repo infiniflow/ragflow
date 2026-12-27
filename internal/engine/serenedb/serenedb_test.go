@@ -904,6 +904,10 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT 1 qualify LIMIT(5) FOR SHARE",
 		"SELECT 1e5 qualify LIMIT(5)",
 		"SELECT 1. qualify LIMIT(5)",
+		`SELECT * FROM "t" QUALIFY limit + 1 LIMIT 5`,
+		`SELECT * FROM "t" QUALIFY limit(1) LIMIT 5`,
+		`SELECT * FROM "t" QUALIFY limit(1) FETCH FIRST 5 ROWS ONLY`,
+		`SELECT * FROM "t" QUALIFY limit + 1 FETCH FIRST 5 ROWS ONLY`,
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT/FETCH must be kept: %q -> %q, error = %v", query, got, err)
@@ -945,6 +949,18 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT CASE WHEN 'a' SIMILAR TO 'a' THEN 1 END escape QUALIFY limit(1)",
 		"SELECT CASE WHEN 'a' LIKE 'a' ESCAPE '!' THEN 1 END escape QUALIFY limit + 1",
 		"SELECT * FROM t WHERE x = 1 QUALIFY limit + 1",
+		`SELECT * FROM "t" QUALIFY limit + 1`,
+		`SELECT * FROM "t" QUALIFY limit(1)`,
+		`SELECT * FROM "t" QUALIFY limit + 1 OFFSET 2`,
+		`SELECT * FROM public."t" QUALIFY limit + 1`,
+		`SELECT * FROM t, "u" QUALIFY limit + 1`,
+		`SELECT * FROM (SELECT 1) "t" QUALIFY limit + 1`,
+		`SELECT * FROM t AS "x" QUALIFY limit + 1`,
+		`SELECT * FROM ONLY "t" QUALIFY limit + 1`,
+		"SELECT * FROM t GROUP BY x, 1 QUALIFY limit + 1",
+		"SELECT * FROM t ORDER BY x, 1 QUALIFY limit + 1",
+		"SELECT * FROM t GROUP BY x, 1 QUALIFY limit(1)",
+		"SELECT * FROM t ORDER BY x, 'a' QUALIFY limit + 1",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {

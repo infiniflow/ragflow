@@ -407,7 +407,7 @@ func runSQLQualifyAliasFallback(tokens []runSQLToken, idx int) bool {
 	if !literal {
 		return false
 	}
-	return runSQLAliasFollowsExpr(tokens, idx-1)
+	return runSQLSelectListAliasExpr(tokens, idx-1)
 }
 
 func runSQLSimpleBoundAfter(tokens []runSQLToken, idx int) bool {
@@ -545,6 +545,14 @@ func runSQLStopWordIsIdentifier(tokens []runSQLToken, idx int) bool {
 }
 
 func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
+	return runSQLBackwardExprContext(tokens, endIdx, true)
+}
+
+func runSQLSelectListAliasExpr(tokens []runSQLToken, endIdx int) bool {
+	return runSQLBackwardExprContext(tokens, endIdx, false)
+}
+
+func runSQLBackwardExprContext(tokens []runSQLToken, endIdx int, allowFrom bool) bool {
 	depth, caseDepth := 0, 0
 	for j := endIdx; j >= 0; j-- {
 		tk := tokens[j]
@@ -567,13 +575,22 @@ func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
 			continue
 		}
 		if tk.text == "," {
-			return true
+			if allowFrom {
+				return true
+			}
+			continue
 		}
 		if !tk.word {
 			continue
 		}
 		if stop, allowed := runSQLAliasWordBoundary(tokens, j); stop {
-			return allowed
+			if !allowed {
+				return false
+			}
+			if allowFrom {
+				return true
+			}
+			return tk.text == "SELECT"
 		}
 	}
 	return false
