@@ -20,15 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"strconv"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 
 	"go.uber.org/zap"
 )
@@ -788,30 +787,30 @@ func (s *MetadataService) EnrichChunksWithDocMetadata(ctx context.Context, chunk
 	AttachDocMetaToChunks(chunks, metaByDoc, metadataFields)
 }
 
-// EnrichChunksWithOwnerDocMetadata attaches document metadata to each chunk
-// in-place, reading every dataset from its owner's metadata index. A chat can
-// use datasets shared by other tenants, so its own tenant is not the right key.
-func (s *MetadataService) EnrichChunksWithOwnerDocMetadata(ctx context.Context, chunks []map[string]interface{}, metadataFields []string) {
-	if s.docEngine == nil {
+// DocMetadataEnricher attaches the document metadata of one tenant to chunks.
+type DocMetadataEnricher interface {
+	EnrichChunksWithDocMetadata(ctx context.Context, chunks []map[string]interface{}, tenantID string, metadataFields []string)
+}
+
+// AttachDocumentMetadata sets document_metadata on retrieved chunks. Chunks are
+// enriched per owning tenant because each tenant has its own metadata index.
+// Only kbs are read: a chunk naming any other dataset gets no metadata.
+func AttachDocumentMetadata(ctx context.Context, enricher DocMetadataEnricher, chunks []map[string]interface{}, kbs []*entity.Knowledgebase, metadataFields []string) {
+	if enricher == nil {
 		return
 	}
-	chunksByKB := make(map[string][]map[string]interface{})
+	tenantByKB := make(map[string]string, len(kbs))
+	for _, kb := range kbs {
+		tenantByKB[kb.ID] = kb.TenantID
+	}
+	chunksByTenant := make(map[string][]map[string]interface{})
 	for _, chunk := range chunks {
-		if kbID := extractKBID(chunk); kbID != "" {
-			chunksByKB[kbID] = append(chunksByKB[kbID], chunk)
+		if tenantID, ok := tenantByKB[extractKBID(chunk)]; ok {
+			chunksByTenant[tenantID] = append(chunksByTenant[tenantID], chunk)
 		}
 	}
-	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, slices.Collect(maps.Keys(chunksByKB)))
-	if err != nil {
-		common.WarnCtx(ctx, "document metadata skipped: dataset owner lookup failed", zap.Error(err))
-		return
-	}
-	for _, group := range groups {
-		var tenantChunks []map[string]interface{}
-		for _, kbID := range group.KBIDs {
-			tenantChunks = append(tenantChunks, chunksByKB[kbID]...)
-		}
-		s.EnrichChunksWithDocMetadata(ctx, tenantChunks, group.TenantID, metadataFields)
+	for tenantID, tenantChunks := range chunksByTenant {
+		enricher.EnrichChunksWithDocMetadata(ctx, tenantChunks, tenantID, metadataFields)
 	}
 }
 

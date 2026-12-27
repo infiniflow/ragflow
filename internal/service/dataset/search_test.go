@@ -386,7 +386,7 @@ func TestAttachDocumentMetadataGroupsChunksByTenant(t *testing.T) {
 		{"chunk_id": "c4", "doc_id": "d4", "kb_id": "kb-unknown"},
 	}
 	enricher := &fakeDocMetadataEnricher{}
-	attachDocumentMetadata(context.Background(), enricher, chunks, kbs, []string{"author"})
+	service.AttachDocumentMetadata(context.Background(), enricher, chunks, kbs, []string{"author"})
 
 	sort.Slice(enricher.calls, func(i, j int) bool { return enricher.calls[i].tenantID < enricher.calls[j].tenantID })
 	want := []enrichCall{
@@ -438,7 +438,7 @@ func TestAttachDocumentMetadataFieldSelection(t *testing.T) {
 				{"chunk_id": "chunk-1", "doc_id": "doc-1", "kb_id": "kb-1"},
 				{"chunk_id": "chunk-2", "doc_id": "doc-2", "kb_id": "kb-1"},
 			}
-			attachDocumentMetadata(context.Background(), service.NewMetadataServiceForTest(nil, eng), chunks, kbs, fields)
+			service.AttachDocumentMetadata(context.Background(), service.NewMetadataServiceForTest(nil, eng), chunks, kbs, fields)
 
 			got, ok := chunks[0]["document_metadata"]
 			if ok != tt.wantOK {

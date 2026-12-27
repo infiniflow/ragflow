@@ -728,7 +728,7 @@ func (s *ChatPipelineService) AsyncChat(
 						}
 					}
 					kbinfos := map[string]interface{}{"chunks": chunks}
-					s.enrichChunksWithMetadata(ctx, kbinfos, metadataFields)
+					s.enrichChunksWithMetadata(ctx, kbinfos, kbs, metadataFields)
 				}
 
 				sendResult(AsyncChatResult{
@@ -1103,7 +1103,7 @@ func (s *ChatPipelineService) AsyncChat(
 		// Enrich chunks with document metadata AFTER all retrieval adds.
 		// Request values (kwargs) take precedence over config values.
 		if includeRefMeta, metadataFields := s.resolveReferenceMetadata(promptConfig, kwargs); includeRefMeta {
-			s.enrichChunksWithMetadata(ctx, kbinfos, metadataFields)
+			s.enrichChunksWithMetadata(ctx, kbinfos, kbs, metadataFields)
 		}
 		timer.Exit(common.PhaseRetrieval)
 
@@ -3059,7 +3059,7 @@ func (s *ChatPipelineService) resolveReferenceMetadata(promptConfig map[string]i
 
 // enrichChunksWithMetadata enriches chunk records in kbinfos with document-level
 // metadata.
-func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbinfos map[string]interface{}, fields []string) {
+func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbinfos map[string]interface{}, kbs []*entity.Knowledgebase, fields []string) {
 	chunksRaw, ok := kbinfos["chunks"].([]map[string]interface{})
 	if !ok || len(chunksRaw) == 0 {
 		return
@@ -3071,7 +3071,7 @@ func (s *ChatPipelineService) enrichChunksWithMetadata(ctx context.Context, kbin
 		return
 	}
 
-	s.MetadataSvc.EnrichChunksWithOwnerDocMetadata(ctx, chunks, fields)
+	AttachDocumentMetadata(ctx, s.MetadataSvc, chunks, kbs, fields)
 }
 
 // kbPrompt builds knowledge prompt blocks from retrieved chunks, keeping
