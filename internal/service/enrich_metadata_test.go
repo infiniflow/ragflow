@@ -17,7 +17,10 @@
 package service
 
 import (
+	"reflect"
 	"testing"
+
+	"ragflow/internal/dao"
 )
 
 // --- extractDocID ---
@@ -265,4 +268,63 @@ func TestEnrichChunksWithDocMetadata_EmptyChunks(t *testing.T) {
 	svc := NewMetadataService()
 	svc.EnrichChunksWithDocMetadata(ctx, []map[string]interface{}{}, "tenant-1", nil)
 	// Should not panic
+}
+
+// A chat can use its own datasets next to datasets shared by another tenant.
+// Each tenant has its own metadata index, so both must be read.
+func TestChatMetadataReadsEachDatasetFromItsOwner(t *testing.T) {
+	pushServiceDB(t, setupServiceTestDB(t))
+	insertTestKB(t, "kb-own", "tenant-a", 0, 0, 0)
+	insertTestKB(t, "kb-shared", "tenant-b", 0, 0, 0)
+	want := map[string]interface{}{"author": "Alice"}
+
+	newPipeline := func() (*ChatPipelineService, *tenantMetadataEngine) {
+		eng := &tenantMetadataEngine{}
+		return &ChatPipelineService{MetadataSvc: NewMetadataServiceForTest(dao.NewKnowledgebaseDAO(), eng)}, eng
+	}
+	checkRequests := func(t *testing.T, eng *tenantMetadataEngine) {
+		t.Helper()
+		got := map[string]interface{}{}
+		for _, req := range eng.requests {
+			got[req.TenantID] = req.Filter["kb_id"]
+		}
+		wantRequests := map[string]interface{}{"tenant-a": []string{"kb-own"}, "tenant-b": []string{"kb-shared"}}
+		if len(eng.requests) != 2 || !reflect.DeepEqual(got, wantRequests) {
+			t.Errorf("metadata requests = %v, want one per owner: %v", got, wantRequests)
+		}
+	}
+
+	t.Run("chat", func(t *testing.T) {
+		pipeline, eng := newPipeline()
+		chunks := []map[string]interface{}{
+			{"chunk_id": "c1", "doc_id": "doc-tenant-a", "kb_id": "kb-own"},
+			{"chunk_id": "c2", "doc_id": "doc-tenant-b", "kb_id": "kb-shared"},
+			{"chunk_id": "web", "doc_id": "web"},
+		}
+		pipeline.enrichChunksWithMetadata(t.Context(), map[string]interface{}{"chunks": chunks}, nil)
+		for _, chunk := range chunks[:2] {
+			if !reflect.DeepEqual(chunk["document_metadata"], want) {
+				t.Errorf("%v document_metadata = %v, want %v", chunk["kb_id"], chunk["document_metadata"], want)
+			}
+		}
+		if got, ok := chunks[2]["document_metadata"]; ok {
+			t.Errorf("web result got document_metadata %v", got)
+		}
+		checkRequests(t, eng)
+	})
+
+	t.Run("OpenAI-compatible chat", func(t *testing.T) {
+		pipeline, eng := newPipeline()
+		chunks := []FormattedChunk{
+			{DocumentID: "doc-tenant-a", DatasetID: "kb-own"},
+			{DocumentID: "doc-tenant-b", DatasetID: "kb-shared"},
+		}
+		(&OpenAIChatService{pipeline: pipeline}).enrichChunksWithDocumentMetadata(t.Context(), chunks, true, nil)
+		for _, chunk := range chunks {
+			if !reflect.DeepEqual(chunk.DocumentMetadata, want) {
+				t.Errorf("%s document_metadata = %v, want %v", chunk.DatasetID, chunk.DocumentMetadata, want)
+			}
+		}
+		checkRequests(t, eng)
+	})
 }

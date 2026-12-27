@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 
 	"ragflow/internal/common"
@@ -784,6 +786,33 @@ func (s *MetadataService) EnrichChunksWithDocMetadata(ctx context.Context, chunk
 		return
 	}
 	AttachDocMetaToChunks(chunks, metaByDoc, metadataFields)
+}
+
+// EnrichChunksWithOwnerDocMetadata attaches document metadata to each chunk
+// in-place, reading every dataset from its owner's metadata index. A chat can
+// use datasets shared by other tenants, so its own tenant is not the right key.
+func (s *MetadataService) EnrichChunksWithOwnerDocMetadata(ctx context.Context, chunks []map[string]interface{}, metadataFields []string) {
+	if s.docEngine == nil {
+		return
+	}
+	chunksByKB := make(map[string][]map[string]interface{})
+	for _, chunk := range chunks {
+		if kbID := extractKBID(chunk); kbID != "" {
+			chunksByKB[kbID] = append(chunksByKB[kbID], chunk)
+		}
+	}
+	groups, err := dao.GroupKBIDsByTenant(ctx, dao.DB, slices.Collect(maps.Keys(chunksByKB)))
+	if err != nil {
+		common.WarnCtx(ctx, "document metadata skipped: dataset owner lookup failed", zap.Error(err))
+		return
+	}
+	for _, group := range groups {
+		var tenantChunks []map[string]interface{}
+		for _, kbID := range group.KBIDs {
+			tenantChunks = append(tenantChunks, chunksByKB[kbID]...)
+		}
+		s.EnrichChunksWithDocMetadata(ctx, tenantChunks, group.TenantID, metadataFields)
+	}
 }
 
 // extractKBID extracts the KB ID from a chunk, checking common field names.
