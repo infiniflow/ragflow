@@ -140,6 +140,7 @@ describe('preprocessLaTeX', () => {
     ['escaped brackets in code', '```js\nnew RegExp("\\\\[a\\\\]")\n```'],
     ['a fence containing an opening fence', '```\n```js\n\\(1\\)\n```'],
     ['a fence that opens on a list item', '- ```sh\n  # \\(1\\)\n  ```'],
+    ['text that looks like a code marker', '\u27E8CODE0\u27E9 `x`'],
     ['a fence in a quote', '> ```sh\n> # \\(1\\)\n> ```'],
   ])('leaves %s unchanged', (_, content) => {
     expect(preprocessLaTeX(content)).toBe(content);

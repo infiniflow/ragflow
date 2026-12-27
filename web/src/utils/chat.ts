@@ -140,14 +140,17 @@ const INLINE_MATH_RE = /\\\(([\s\S]*?)(?<![a-zA-Z])\\\)/g;
 
 // A fenced code block, closed or still streaming, optionally in a list or quote.
 const FENCED_CODE_RE =
-  /^[ \t]*(?:(?:>|[-*+][ \t]|\d+[.)][ \t])[ \t]*)*(?<fence>`{3,}(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|$(?![\s\S]))/;
+  /^[ \t]*(?:(?:>|[-*+][ \t]|\d+[.)][ \t])[ \t]*)*(?<fence>`{3,}(?!`)(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|$(?![\s\S]))/;
 
 // An inline code span. It ends at a blank line or where a new block starts.
 const INLINE_CODE_RE =
   /(?<!`)(?<!(?<!\\)(?:\\\\)*\\)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|[>|]|`{3}|~{3}))[\s\S])+?(?<!`)\k<ticks>(?!`)/;
 
+const CODE_MARKER_RE = /\u27E8CODE(\d+)\u27E9/g;
+
+// Markers that are already in the text are masked too, so they come back as is.
 const CODE_RE = new RegExp(
-  `${FENCED_CODE_RE.source}|${INLINE_CODE_RE.source}`,
+  `${FENCED_CODE_RE.source}|${INLINE_CODE_RE.source}|${CODE_MARKER_RE.source}`,
   'gm',
 );
 
@@ -185,8 +188,8 @@ export const preprocessLaTeX = (content: string) => {
   );
 
   return convertMathDelimiters(maskedContent).replace(
-    /\u27E8CODE(\d+)\u27E9/g,
-    (marker, index) => codes[index] ?? marker,
+    CODE_MARKER_RE,
+    (_, index) => codes[index],
   );
 };
 
