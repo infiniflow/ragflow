@@ -393,16 +393,17 @@ func TestDecodeToUTF8_UndeclaredNonLatinText(t *testing.T) {
 // the guess, and Latin text has to keep its accents.
 func TestDecodeToUTF8_UndeclaredCJKAndLatinTextUnchanged(t *testing.T) {
 	cases := []struct {
-		name string
-		enc  encoding.Encoding
-		text string
+		name  string
+		enc   encoding.Encoding
+		label string
+		text  string
 	}{
-		{"gbk weekday column", simplifiedchinese.GBK, "id,day\r\n1,周三\r\n2,周四\r\n3,周五\r\n"},
-		{"half-width katakana bank rows", japanese.ShiftJIS, "2,0001,001,1,1234567,ﾔﾏﾀﾞ ﾀﾛｳ,10000\r\n2,0001,001,1,1234568,ﾏﾂﾓﾄ ﾊﾅｺ,10001\r\n2,0001,001,1,1234569,ﾐﾔﾓﾄ ﾌﾐｺ,10002\r\n"},
-		{"french status column", charmap.ISO8859_1, "id;état\r\n1;créé\r\n2;modifié\r\n3;créé\r\n"},
-		{"icelandic message", charmap.ISO8859_1, "Ert þú þá á leiðinni?"},
-		{"spanish accents", charmap.ISO8859_1, "id;texto\r\n1;áéíóú\r\n2;áéíóú\r\n"},
-		{"spanish text", charmap.ISO8859_1, "También se permiten vocales con acento (áéíóú y àèìòù) según el país."},
+		{"gbk weekday column", simplifiedchinese.GBK, "gb18030", "id,day\r\n1,周三\r\n2,周四\r\n3,周五\r\n"},
+		{"half-width katakana bank rows", japanese.ShiftJIS, "shift_jis", "2,0001,001,1,1234567,ﾔﾏﾀﾞ ﾀﾛｳ,10000\r\n2,0001,001,1,1234568,ﾏﾂﾓﾄ ﾊﾅｺ,10001\r\n2,0001,001,1,1234569,ﾐﾔﾓﾄ ﾌﾐｺ,10002\r\n"},
+		{"french status column", charmap.ISO8859_1, "iso-8859-1", "id;état\r\n1;créé\r\n2;modifié\r\n3;créé\r\n"},
+		{"icelandic message", charmap.ISO8859_1, "iso-8859-1", "Ert þú þá á leiðinni?"},
+		{"spanish accents", charmap.ISO8859_1, "iso-8859-1", "id;texto\r\n1;áéíóú\r\n2;áéíóú\r\n"},
+		{"spanish text", charmap.ISO8859_1, "iso-8859-1", "También se permiten vocales con acento (áéíóú y àèìòù) según el país."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,8 +411,12 @@ func TestDecodeToUTF8_UndeclaredCJKAndLatinTextUnchanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}
-			if got, label := DecodeToUTF8(data, "text/csv"); string(got) != tc.text {
+			got, label := DecodeToUTF8(data, "text/csv")
+			if string(got) != tc.text {
 				t.Errorf("got %q (%s), want %q", got, label, tc.text)
+			}
+			if label != tc.label {
+				t.Errorf("got label %q, want %q", label, tc.label)
 			}
 		})
 	}
