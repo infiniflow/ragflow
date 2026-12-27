@@ -39,6 +39,7 @@ const ChatContainer = () => {
     locale,
     theme,
     visibleAvatar,
+    thinkingLevel,
   } = useGetSharedChatSearchParams();
   useSyncThemeFromParams(theme);
   const { visible, hideModal, documentId, selectedChunk, clickDocumentButton } =
@@ -117,7 +118,9 @@ const ChatContainer = () => {
           <div className="flex w-full justify-center md:mb-8">
             <div className="w-full md:w-5/6">
               <NextMessageInput
+                key={JSON.stringify([conversationId, thinkingLevel])}
                 isShared
+                initialThinkingLevel={thinkingLevel}
                 value={value}
                 disabled={hasError}
                 sendDisabled={sendDisabled}

@@ -35,6 +35,7 @@ import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { SharedFrom } from '@/constants/chat';
+import { useThinkingLevel } from '@/hooks/use-thinking-level';
 import {
   LanguageAbbreviation,
   LanguageAbbreviationMap,
@@ -136,6 +137,7 @@ function EmbedDialog({
 }: IProps) {
   const { t } = useTranslation();
   const isDarkTheme = useIsDarkTheme();
+  const thinkingLevel = useThinkingLevel();
 
   const form = useForm<z.infer<typeof FormSchema>>({
     resolver: zodResolver(FormSchema),
@@ -184,6 +186,9 @@ function EmbedDialog({
     const src = new URL(`${location.origin}${baseRoute}`);
     src.searchParams.append('shared_id', token);
     src.searchParams.append('from', from);
+    if (from === SharedFrom.Chat) {
+      src.searchParams.set('reasoning', thinkingLevel);
+    }
     src.searchParams.append('auth', beta);
 
     if (published) {
@@ -240,7 +245,7 @@ function EmbedDialog({
     }
 
     return src.toString();
-  }, [beta, from, token, values]);
+  }, [beta, from, thinkingLevel, token, values]);
 
   const text = useMemo(() => {
     const iframeSrc = generateIframeSrc();
