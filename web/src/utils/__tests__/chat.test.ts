@@ -138,6 +138,9 @@ describe('preprocessLaTeX', () => {
     ['an indented fence', '1. Step\n\n   ```\n   \\(1\\)\n   ```'],
     ['a fence that is still streaming', '```bash\ngrep \\(1\\)\n'],
     ['escaped brackets in code', '```js\nnew RegExp("\\\\[a\\\\]")\n```'],
+    ['a fence containing an opening fence', '```\n```js\n\\(1\\)\n```'],
+    ['a fence that opens on a list item', '- ```sh\n  # \\(1\\)\n  ```'],
+    ['a fence in a quote', '> ```sh\n> # \\(1\\)\n> ```'],
   ])('leaves %s unchanged', (_, content) => {
     expect(preprocessLaTeX(content)).toBe(content);
   });
@@ -152,6 +155,24 @@ describe('preprocessLaTeX', () => {
     expect(preprocessLaTeX('a ` b \\(1\\)\n\nc ` d \\(2\\)')).toBe(
       'a ` b $1$\n\nc ` d $2$',
     );
+  });
+
+  it.each([
+    ['escaped backticks', 'a \\` \\(1\\) \\`', 'a \\` $1$ \\`'],
+    ['a longer closing fence', '~~~\na\n~~~~\n\\(1\\)', '~~~\na\n~~~~\n$1$'],
+    [
+      'a fence closed after a similar line',
+      '~~~\n~~~text\n~~~\n\\(1\\)',
+      '~~~\n~~~text\n~~~\n$1$',
+    ],
+    ['inline code with three backticks', '```x``` \\(1\\)', '```x``` $1$'],
+    ['backticks in separate blocks', 'a `\n# \\(1\\)\nb `', 'a `\n# $1$\nb `'],
+  ])('converts math next to %s', (_, content, expected) => {
+    expect(preprocessLaTeX(content)).toBe(expected);
+  });
+
+  it('converts an equation that contains backticks', () => {
+    expect(preprocessLaTeX('\\(1 + \\text{`x`}\\)')).toBe('$1 + \\text{`x`}$');
   });
 
   it('still decodes HTML entities in code', () => {

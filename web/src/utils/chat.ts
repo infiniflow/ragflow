@@ -138,10 +138,18 @@ export function mergeAnswerChunk(
 const BLOCK_MATH_RE = /\\\[([\s\S]*?)(?<![a-zA-Z])\\\]/g;
 const INLINE_MATH_RE = /\\\(([\s\S]*?)(?<![a-zA-Z])\\\)/g;
 
-// Fenced code blocks, closed or still streaming, and inline code spans, which
-// cannot contain a blank line.
-const CODE_RE =
-  /^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)\2(?!`)/gm;
+// A fenced code block, closed or still streaming, optionally in a list or quote.
+const FENCED_CODE_RE =
+  /^[ \t]*(?:(?:>|[-*+][ \t]|\d+[.)][ \t])[ \t]*)*(?<fence>`{3,}(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|$(?![\s\S]))/;
+
+// An inline code span. It ends at a blank line or where a new block starts.
+const INLINE_CODE_RE =
+  /(?<!`)(?<!(?<!\\)(?:\\\\)*\\)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*(?:\n|#{1,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|[>|]|`{3}|~{3}))[\s\S])+?(?<!`)\k<ticks>(?!`)/;
+
+const CODE_RE = new RegExp(
+  `${FENCED_CODE_RE.source}|${INLINE_CODE_RE.source}`,
+  'gm',
+);
 
 const convertMathDelimiters = (content: string) => {
   const normalizedContent = content
@@ -169,16 +177,17 @@ export const preprocessLaTeX = (content: string) => {
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&');
 
-  let result = '';
-  let lastIndex = 0;
-  for (const match of decodedContent.matchAll(CODE_RE)) {
-    result +=
-      convertMathDelimiters(decodedContent.slice(lastIndex, match.index)) +
-      match[0];
-    lastIndex = match.index + match[0].length;
-  }
+  // Convert around the code, so that an equation can still contain backticks.
+  const codes: string[] = [];
+  const maskedContent = decodedContent.replace(
+    CODE_RE,
+    (code) => `\u27E8CODE${codes.push(code) - 1}\u27E9`,
+  );
 
-  return result + convertMathDelimiters(decodedContent.slice(lastIndex));
+  return convertMathDelimiters(maskedContent).replace(
+    /\u27E8CODE(\d+)\u27E9/g,
+    (marker, index) => codes[index] ?? marker,
+  );
 };
 
 export function replaceThinkToSection(
