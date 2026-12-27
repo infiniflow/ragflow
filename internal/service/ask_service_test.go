@@ -177,25 +177,38 @@ func TestAskService_ThinkTags(t *testing.T) {
 	if !hasMarker {
 		t.Error("expected think markers")
 	}
-	final := deltas[len(deltas)-1]
-	if final.Kind != AskDeltaFinal || final.Value != "visible answer" {
-		t.Errorf("final delta = %+v, want the answer without its reasoning", final)
-	}
 }
 
-func TestAskService_ReasoningOnlyIsAnError(t *testing.T) {
-	ret := &fakeRetriever{result: &RetrievalTestResponse{
-		Chunks: []map[string]interface{}{
-			{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
-		},
-	}}
-	llm := &fakeStreamLLM{chunks: []string{"<think>", "reasoning...", "</think>"}}
-	svc := NewAskService(ret, nil, 0, 0)
-	deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
-
-	last := deltas[len(deltas)-1]
-	if last.Kind != AskDeltaError || last.Value != "LLM call failed" {
-		t.Errorf("last delta = %+v, want an error because the model gave no visible answer", last)
+func TestAskService_FinalAnswerExcludesReasoning(t *testing.T) {
+	const failed = "LLM call failed"
+	tests := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"reasoning first", []string{"<think>", "reasoning", "</think>", "answer"}, "answer"},
+		{"text before reasoning", []string{"answer", "<think>", "reasoning", "</think>"}, "answer"},
+		{"text around reasoning", []string{"one ", "<think>", "reasoning", "</think>", "two"}, "one two"},
+		{"several blocks", []string{"<think>", "r1", "</think>", "one ", "<think>", "r2", "</think>", "two"}, "one two"},
+		{"no reasoning", []string{"answer"}, "answer"},
+		{"reasoning only", []string{"<think>", "reasoning", "</think>"}, failed},
+		{"reasoning cut off", []string{"<think>", "reasoning"}, failed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ret := &fakeRetriever{result: &RetrievalTestResponse{Chunks: []map[string]interface{}{
+				{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
+			}}}
+			svc := NewAskService(ret, nil, 0, 0)
+			deltas := collect(svc.Stream(t.Context(), &fakeStreamLLM{chunks: tt.chunks}, "test", []string{"kb1"}))
+			wantKind := AskDeltaFinal
+			if tt.want == failed {
+				wantKind = AskDeltaError
+			}
+			if last := deltas[len(deltas)-1]; last.Kind != wantKind || last.Value != tt.want {
+				t.Errorf("last delta = kind %v %q, want kind %v %q", last.Kind, last.Value, wantKind, tt.want)
+			}
+		})
 	}
 }
 
