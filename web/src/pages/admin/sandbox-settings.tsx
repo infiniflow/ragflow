@@ -1020,7 +1020,7 @@ function AdminSandboxSettings() {
                 <div className="space-y-3">
                   {/* Exit code and execution time */}
                   <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div className="p-2 bg-muted rounded">
+                    <div className="p-2 bg-bg-card rounded">
                       <span className="font-medium">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.exitCode',
@@ -1029,7 +1029,7 @@ function AdminSandboxSettings() {
                       </span>{' '}
                       {testResult.details.exit_code}
                     </div>
-                    <div className="p-2 bg-muted rounded">
+                    <div className="p-2 bg-bg-card rounded">
                       <span className="font-medium">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.executionTime',
@@ -1042,7 +1042,7 @@ function AdminSandboxSettings() {
 
                   {/* Standard output */}
                   {testResult.details.stdout && (
-                    <div className="p-3 bg-muted rounded">
+                    <div className="p-3 bg-bg-card rounded">
                       <p className="text-xs font-medium mb-2 text-text-secondary">
                         {t(
                           'admin.sandboxSettingsPage.testConnectionResultModal.stdout',

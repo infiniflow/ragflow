@@ -29,8 +29,6 @@ import (
 )
 
 // @@ page position tag regex patterns.
-//
-// Python: pdf_parser.py:1868 remove_tag, 1872 extract_positions
 
 // posTagPattern matches the full @@...## tag including coordinates.
 // Format: @@{page_range}\t{left}\t{right}\t{top}\t{bottom}##
@@ -50,8 +48,6 @@ var posTagPattern = regexp.MustCompile(`@@[0-9-]+\t[-0-9.\t]+##`)
 //
 // page_range can be a single page ("3") or a range ("0-2").
 // Pages are zero-indexed in the returned values (subtracting 1 from PDF page numbers).
-//
-// Python: pdf_parser.py:1872 extract_positions()
 //
 // Example:
 //

@@ -43,8 +43,7 @@ var ErrMemoryServiceMissing = errors.New(
 		"defer to Python Canvas or implement MemorySaver",
 )
 
-// MemorySaveRequest is the wire shape. It mirrors the Python
-// `message_dict` built in message.py:_save_to_memory:
+// MemorySaveRequest is the persistence request payload:
 //
 //	{
 //	  "user_id":     ...,

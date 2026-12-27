@@ -38,8 +38,10 @@ func modelRefDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := openMigrationTestDB(t)
 	createModelRefTables(t, db)
-	if err := recordVersion(db, 14, steps[14].summary); err != nil {
-		t.Fatal(err)
+	for id := 0; id <= 14; id++ {
+		if err := recordVersion(db, id, "Prior database version"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return db
 }

@@ -340,7 +340,7 @@ const BoxTokenField = ({ value, onChange }: BoxTokenFieldProps) => {
   return (
     <div className="flex w-full flex-col gap-3">
       {(hasConfigured || hasAuthorized) && (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-dashed border-text-secondary/40 bg-muted/20 px-3 py-2 text-xs text-text-secondary">
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-dashed border-text-secondary/40 bg-bg-canvas/20 px-3 py-2 text-xs text-text-secondary">
           <div className="flex flex-wrap items-center gap-2">
             {hasAuthorized ? (
               <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
@@ -416,7 +416,7 @@ const BoxTokenField = ({ value, onChange }: BoxTokenFieldProps) => {
               />
             </div>
             {webStatus !== 'idle' && (
-              <div className="rounded-md border border-dashed border-text-secondary/40 bg-muted/10 px-4 py-4 text-sm text-text-secondary">
+              <div className="rounded-md border border-dashed border-text-secondary/40 bg-bg-canvas/10 px-4 py-4 text-sm text-text-secondary">
                 <div className="text-sm font-semibold text-foreground">
                   Browser authorization
                 </div>

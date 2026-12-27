@@ -116,9 +116,8 @@ type memoryFactTraceRow struct {
 	SourceMessageIDs []int64            `json:"source_message_ids,omitempty"`
 }
 
-func startMemoryFactTrace(params map[string]interface{}, limit, offset int) *memoryFactTrace {
+func startMemoryFactTrace(directory string, params map[string]interface{}, limit, offset int) *memoryFactTrace {
 	id := memoryStringParam(params["fact_trace_id"])
-	directory := os.Getenv("RAGFLOW_MEMORY_TRACE_DIR")
 	if directory == "" || !memoryFactTraceID.MatchString(id) {
 		return nil
 	}
@@ -269,8 +268,7 @@ func (t *memoryFactTrace) write() {
 
 // writeMemoryAnswerTrace records the actual context selection separately from
 // the retrieval trace, which is written before AnswerMemory assembles rows.
-func writeMemoryAnswerTrace(id string, rows []map[string]interface{}, refs []MemoryAnswerReference, maxTokens int, truncated bool) {
-	directory := os.Getenv("RAGFLOW_MEMORY_TRACE_DIR")
+func writeMemoryAnswerTrace(directory, id string, rows []map[string]interface{}, refs []MemoryAnswerReference, maxTokens int, truncated bool) {
 	if directory == "" || !memoryFactTraceID.MatchString(id) {
 		return
 	}

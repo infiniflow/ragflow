@@ -37,9 +37,8 @@ import (
 // flattenDocIR converts an office_oxide IR JSON string (from Document.ToIRJSON)
 // into plain text that preserves paragraph, heading, list and table content.
 // Tables are flattened with cells separated by " | " and rows by newlines, so
-// their text is not silently dropped — this is the text-fidelity gain over the
-// previous PlainText-only path and mirrors what Python's Tika text extraction
-// recovers for legacy .doc files.
+// their text is not silently dropped — this recovers paragraph, heading, list,
+// and table text for legacy .doc files that PlainText alone omits.
 //
 // Returns "" if irJSON cannot be parsed or yields no text; the caller then
 // falls back to ToMarkdown / PlainText.

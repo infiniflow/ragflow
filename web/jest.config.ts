@@ -9,10 +9,12 @@ const markdownModules = [
   'markdown-table|trim-lines|html-void-elements|property-information',
   'comma-separated-tokens|space-separated-tokens|web-namespaces',
 ].join('|');
+// The ontology layout and canvas editor also import ESM-only packages.
+const uiModules =
+  'd3-force|d3-dispatch|d3-quadtree|d3-timer|react-resizable-panels';
 
 const config: Config = {
   testEnvironment: 'jsdom',
-  transformIgnorePatterns: [`/node_modules/(?!(?:${markdownModules})(?:-|/))`],
   transform: {
     // Local wrapper around esbuild-jest that also defines import.meta.env;
     // see jest-esbuild-transformer.cjs
@@ -35,6 +37,9 @@ const config: Config = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^human-id$': '<rootDir>/__mocks__/human-id.js',
   },
+  transformIgnorePatterns: [
+    `/node_modules/(?!(?:${markdownModules})(?:-|/)|(?:${uiModules})/)`,
+  ],
   setupFilesAfterEnv: ['<rootDir>/jest-setup.ts'],
   collectCoverageFrom: [
     'src/**/*.{ts,tsx,js,jsx}',

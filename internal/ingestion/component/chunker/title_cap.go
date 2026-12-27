@@ -16,8 +16,8 @@
 
 package chunker
 
-// Token-count cap for the title-chunker family (GroupTitle / HierarchyTitle),
-// mirroring :_enforce_token_cap (#18455)
+// Token-count cap enforcement for the title-chunker family
+// (GroupTitle / HierarchyTitle).
 //
 // A built chunk that exceeds `chunk_token_cap` tokens is re-split on sentence
 // boundaries into <= cap sub-chunks; a single boundary-less run that still
@@ -54,11 +54,10 @@ var (
 	decodeTokens = tokenizer.DecodeCL100KTokens
 )
 
-// titleTokenCount counts tokens for text. tokenizer.NumTokensFromString now
-// PANICS when the encoder is unavailable (mirroring raise), so a 0 here
-// can only come from the counter itself (empty input, or the stubbed counter the
-// tests install); fall back to the rune count so the cap is still enforced
-// (mirrors #18455's character-count fallback)
+// titleTokenCount counts tokens for text. tokenizer.NumTokensFromString
+// panics when the encoder is unavailable, so a 0 here can only come from the
+// counter itself (empty input, or the stubbed counter installed by tests);
+// fall back to the rune count so the cap is still enforced.
 func titleTokenCount(text string) int {
 	if text == "" {
 		return 0
@@ -114,10 +113,8 @@ func runePrefix(s string, n int) string {
 }
 
 // hardSplitByTokens hard-splits text into pieces whose token count is <= cap.
-// It mirrors _hard_split_by_tokens (token_utils.truncate prefix)
 // When the tokenizer is unavailable (numTokens returns 0) it degrades to a
-// rune-prefix of length cap, keeping the ceiling intact ( #18455
-// character-count fallback).
+// rune-prefix of length cap, keeping the ceiling intact.
 func hardSplitByTokens(text string, cap int) []string {
 	if cap <= 0 {
 		if text == "" {

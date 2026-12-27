@@ -158,3 +158,7 @@ func TestEvaluateTableOrientationCancelledContextSkipsOCR(t *testing.T) {
 		}
 	}
 }
+
+func (*gatedRotationDoc) Table() doctype.TableBuilder { return doctype.NoopTableBuilder{} }
+
+func (*recognizeGateProbeDoc) Table() doctype.TableBuilder { return doctype.NoopTableBuilder{} }

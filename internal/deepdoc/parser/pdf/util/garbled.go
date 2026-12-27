@@ -43,8 +43,6 @@ var subsetFontPattern = regexp.MustCompile(`^[A-Z0-9]{2,6}\+`)
 //	HasSubsetFontPrefix("DY1+ZLQDm1-1") → true
 //	HasSubsetFontPrefix("SimSun")        → false
 //	HasSubsetFontPrefix("")              → false
-//
-// Python: pdf_parser.py:253 _has_subset_font_prefix()
 func HasSubsetFontPrefix(fontname string) bool {
 	if fontname == "" {
 		return false
@@ -60,8 +58,6 @@ func HasSubsetFontPrefix(fontname string) bool {
 //   - Control characters (except tab, newline, carriage return)
 //   - C1 control range U+0080-U+009F
 //   - Unicode categories "Cn" (unassigned) or "Cs" (surrogate)
-//
-// Python: pdf_parser.py:201 _is_garbled_char()
 //
 // Example:
 //
@@ -109,8 +105,6 @@ func IsGarbledChar(ch string) bool {
 // IsGarbledText checks if a text string contains too many garbled characters.
 // Also detects CID placeholder patterns like "(cid:123)".
 //
-// Python: pdf_parser.py:229 _is_garbled_text()
-//
 // Example:
 //
 //	IsGarbledText("正常文本", 0.5)     → false
@@ -149,8 +143,6 @@ func IsGarbledText(text string, threshold float64) bool {
 // Detection: if ≥30% of characters come from subset fonts AND
 // <5% are CJK/Hangul/Kana AND >40% are ASCII punctuation/symbols,
 // the page is likely garbled.
-//
-// Python: pdf_parser.py:264 _is_garbled_by_font_encoding()
 //
 // Example:
 //
