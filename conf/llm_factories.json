@@ -3640,6 +3640,14 @@
             "url": "https://vuto.ai/v2"
         },
         {
+            "name": "Voight",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://gateway.voight.xyz/v1"
+        },
+        {
             "name": "Infer",
             "logo": "",
             "tags": "LLM",
