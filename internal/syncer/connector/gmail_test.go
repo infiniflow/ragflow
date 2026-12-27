@@ -456,3 +456,61 @@ func TestGmailThreadHTMLFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestGmailSyncMixedBodyParts(t *testing.T) {
+	text := func(kind, value string) gmailPart {
+		return gmailPart{MimeType: kind, Body: gmailBody{Data: base64.RawURLEncoding.EncodeToString([]byte(value))}}
+	}
+	group := func(kind string, parts ...gmailPart) gmailPart {
+		return gmailPart{MimeType: kind, Parts: parts}
+	}
+	first := text("text/plain", "Order 42")
+	detail := text("text/html", "<p>Gate A &amp; B</p>")
+	alternative := group("multipart/alternative", first, text("text/html", "<b>Duplicate</b>"))
+	related := group("multipart/related", detail, gmailPart{MimeType: "image/png"})
+	fallback := group("multipart/alternative", text("text/plain", " \r\n"), detail)
+	attachment := group("multipart/mixed", text("text/plain", "Attachment contents"))
+	attachment.Headers = []gmailHeader{{Name: "Content-Disposition", Value: "attachment"}}
+
+	for _, tc := range []struct {
+		name    string
+		payload gmailPart
+		want    string
+	}{
+		{"plain then HTML", group("multipart/mixed", first, detail), "Order 42\nGate A & B\n"},
+		{"HTML then plain", group("multipart/mixed", related, text("text/plain", "Footer")), "Gate A & B\nFooter\n"},
+		{"separate alternatives", group("multipart/mixed", alternative, fallback), "Order 42\nGate A & B\n"},
+		{"nested mixed", group("Multipart/Mixed", first, group("multipart/mixed", attachment, related)), "Order 42\nGate A & B\n"},
+		{"plain siblings", group("multipart/mixed", first, text("text/plain", "Footer\n")), "Order 42\nFooter\n"},
+		{"existing line boundary", group("multipart/mixed", text("text/plain", "Order 42\r\n"), detail), "Order 42\r\nGate A & B\n"},
+		{"independent HTML parts", group("multipart/mixed", detail, text("text/html", "<p>Footer</p>")), "Gate A & B\nFooter\n"},
+		{"plain alternative", group("multipart/alternative", related, text("text/plain", "Preferred\n")), "Preferred\n"},
+		{"plain with attachment", group("multipart/mixed", first, attachment), "Order 42"},
+		{"attachment subtree", group("multipart/mixed", attachment, detail), "Gate A & B\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newFixtureGmailConnector()
+			connector.getThread = func(ctx context.Context, userEmail, threadID string) (gmailThread, error) {
+				payload := tc.payload
+				payload.Headers = []gmailHeader{{Name: "Subject", Value: "Dispatch"}}
+				return gmailThread{ID: threadID, Messages: []gmailMessage{{Payload: payload}}}, nil
+			}
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if err != nil || len(batch.Documents) != 1 {
+				t.Fatalf("NextBatch returned %d documents, err = %v", len(batch.Documents), err)
+			}
+			doc := batch.Documents[0]
+			if got, want := string(doc.Blob), tc.want+"subject: Dispatch\n"; got != want {
+				t.Fatalf("synced text = %q, want %q", got, want)
+			}
+			if doc.SourceID != "thread-1" || doc.SizeBytes != int64(len(doc.Blob)) || doc.Fingerprint != contentFingerprint(doc.Blob) {
+				t.Fatalf("unexpected thread metadata: %+v", doc)
+			}
+		})
+	}
+}

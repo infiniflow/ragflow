@@ -707,9 +707,47 @@ type gmailHeader struct {
 	Value string `json:"value"`
 }
 
-// gmailPayloadText prefers plain text across the entire message. Defer
-// converting HTML until we know there is no usable plain-text alternative.
+// Mixed parts are independent, ordered bodies (RFC 2046 §5.1.3). Choose
+// plain text or the HTML fallback separately for each inline child.
 func gmailPayloadText(payload gmailPart) string {
+	if !strings.EqualFold(payload.MimeType, "multipart/mixed") {
+		return gmailPreferredText(payload)
+	}
+
+	var body strings.Builder
+	count := 0
+	var collect func(gmailPart)
+	collect = func(part gmailPart) {
+		if part.isAttachment() {
+			return
+		}
+		if strings.EqualFold(part.MimeType, "multipart/mixed") {
+			for _, child := range part.Parts {
+				collect(child)
+			}
+			return
+		}
+		text := gmailPreferredText(part)
+		if text == "" {
+			return
+		}
+		if count > 0 && !strings.HasSuffix(body.String(), "\n") {
+			body.WriteByte('\n')
+		}
+		body.WriteString(text)
+		count++
+	}
+	collect(payload)
+	// Separate the combined body from the headers without changing the
+	// fingerprint of a single body accompanied by attachments.
+	if count > 1 && !strings.HasSuffix(body.String(), "\n") {
+		body.WriteByte('\n')
+	}
+	return body.String()
+}
+
+// Defer HTML conversion until no usable plain-text alternative remains.
+func gmailPreferredText(payload gmailPart) string {
 	var plain strings.Builder
 	var htmlBodies []string
 	var visit func(gmailPart)
