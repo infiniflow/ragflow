@@ -859,10 +859,6 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 				peer.WriteError("ERR cannot store interrupt ID")
 				return true
 			}
-			if tc.failReadback && failedWrite.Load() && strings.EqualFold(command, "HMGET") {
-				peer.WriteError("ERR cannot read back interrupt ID")
-				return true
-			}
 			if tc.cancelAfter == 1 && strings.EqualFold(command, "HDEL") {
 				peer.WriteError("ERR cannot remove earlier marker")
 				return true
@@ -900,6 +896,9 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	}
 	if tc.localIDOnly {
 		mr.Server().SetPreHook(nil)
+		if !failedWrite.Load() {
+			t.Fatal("expected the interrupt ID write to fail")
+		}
 		if id, allowLocal, err := tracker.GetInterruptState(t.Context(), runID); err != nil || id != "" || !allowLocal {
 			t.Fatalf("expected waiting with only a local ID, got (%q, %v, %v)", id, allowLocal, err)
 		}
@@ -914,6 +913,18 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	if tc.resumeElsewhere {
 		resumer = NewAgentServiceWithOptions(cp, nil, tracker)
 	}
+	var failedReadback atomic.Bool
+	if tc.failReadback {
+		// Fail the resume lookup, not the test's check of the stored marker.
+		mr.Server().SetPreHook(func(peer *server.Peer, command string, args ...string) bool {
+			if len(args) == 0 || args[0] != "agent:run:"+runID || !strings.EqualFold(command, "HMGET") {
+				return false
+			}
+			failedReadback.Store(true)
+			peer.WriteError("ERR cannot read back interrupt ID")
+			return true
+		})
+	}
 	events2, err := resumer.RunAgent(
 		serviceTestContext(t, "user-1", "tenant-1"),
 		"canvas-fillup-events",
@@ -925,6 +936,9 @@ func testWaitForUserTurns(t *testing.T, tc waitForUserCase) {
 	}
 	types2 := collectEventTypes(t, events2)
 	mr.Server().SetPreHook(nil)
+	if tc.failReadback && !failedReadback.Load() {
+		t.Fatal("resume never attempted to read the unavailable interrupt state")
+	}
 	for _, typ := range types2 {
 		if typ == "workflow_started" {
 			t.Fatalf("run 2: unexpected workflow_started on resume, events=%v", types2)
