@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -735,5 +736,81 @@ func TestMoodleConnectorDownloadSizeCap(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "exceeds maximum size") {
 		t.Fatalf("expected oversize error, got: %v", err)
+	}
+}
+
+func TestMoodleConnectorForumWindowUsesDiscussionTime(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		moduleTime     int64
+		contentTime    int64
+		discussionTime int64
+		fromBeginning  bool
+		want           bool
+		wantUpdatedAt  int64
+	}{
+		{"new discussion in unchanged forum", 1704067200, 0, 1704240000, false, true, 1704240000},
+		{"course API omits module timestamps", 0, 0, 1704240000, false, true, 1704240000},
+		{"lower bound is excluded", 1704067200, 0, 1704153600, false, false, 0},
+		{"upper bound is included", 1704067200, 0, 1704326400, false, true, 1704326400},
+		{"new discussion exceeds window", 1704240000, 0, 1704412800, false, false, 0},
+		{"all discussions precede window", 1704067200, 0, 1704067200, false, false, 0},
+		{"forum settings updated in window", 1704240000, 0, 1704067200, false, true, 1704240000},
+		{"module content updated in window", 1704067200, 1704240000, 1704067200, false, true, 1704240000},
+		{"full sync retains old forum", 1704067200, 0, 1704067200, true, true, 1704067200},
+		{"full sync retains module timestamp", 1704240000, 1704412800, 1704067200, true, true, 1704240000},
+		{"full sync retains discussion timestamp", 1704067200, 1704412800, 1704240000, true, true, 1704240000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMoodleTestHooks(t)
+			server := newTestMoodleServer(t, func(string) moodleTestFixtures {
+				moduleTime := ""
+				if tc.moduleTime > 0 {
+					moduleTime = fmt.Sprintf(",\"timemodified\":%d", tc.moduleTime)
+				}
+				if tc.contentTime > 0 {
+					moduleTime += fmt.Sprintf(",\"contents\":[{\"timemodified\":%d}]", tc.contentTime)
+				}
+				return moodleTestFixtures{
+					courses:          `[{"id":1,"fullname":"Course","shortname":"c1"}]`,
+					contents:         map[string]string{"1": `[{"id":11,"name":"Forum section","modules":[{"id":200,"name":"Announcements","modname":"forum","instance":50` + moduleTime + `}]}]`},
+					forumDiscussions: map[string]string{"50": fmt.Sprintf(`{"discussions":[{"id":9,"name":"Old discussion","message":"<p>Old introduction</p>","timemodified":1703980800},{"id":10,"name":"New discussion","message":"<p>Updated assignment</p>","timemodified":%d}]}`, tc.discussionTime)},
+				}
+			})
+			connector := mustMoodleConnector(t, server.URL)
+			start := mustTime(t, "2024-01-02T00:00:00Z")
+			request := SyncRequest{
+				WindowStart:   &start,
+				WindowEnd:     mustTime(t, "2024-01-04T00:00:00Z"),
+				FromBeginning: tc.fromBeginning,
+			}
+			if tc.fromBeginning {
+				request.WindowStart = nil
+			}
+			session, err := connector.OpenSync(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+			batch, err := session.NextBatch(context.Background())
+			if tc.want {
+				if err != nil || len(batch.Documents) != 1 {
+					t.Fatalf("NextBatch = %d documents, %v, want one forum", len(batch.Documents), err)
+				}
+				doc := batch.Documents[0]
+				if doc.SourceID != "moodle_forum_200" || (!strings.Contains(string(doc.Blob), "Updated assignment") || !strings.Contains(string(doc.Blob), "Old introduction")) {
+					t.Fatalf("forum document = %+v", doc)
+				}
+				wantTime := time.Unix(tc.wantUpdatedAt, 0).UTC()
+				if !doc.UpdatedAt.Equal(wantTime) || batch.Checkpoint == nil || batch.Checkpoint.UpdatedAt == nil || !batch.Checkpoint.UpdatedAt.Equal(wantTime) {
+					t.Fatalf("document/checkpoint time = %v/%+v, want %v", doc.UpdatedAt, batch.Checkpoint, wantTime)
+				}
+				if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
+					t.Fatalf("after forum = %v, want EOF", err)
+				}
+			} else if !errors.Is(err, io.EOF) || len(batch.Documents) != 0 {
+				t.Fatalf("NextBatch = %d documents, %v, want EOF", len(batch.Documents), err)
+			}
+		})
 	}
 }

@@ -509,9 +509,6 @@ func (c *CLI) SearchOnDatasets(commandCount int, cmd *Command) (ResponseIf, erro
 	if val, ok := cmd.Params["keyword"]; ok {
 		payload["keyword"] = val
 	}
-	if val, ok := cmd.Params["use_kg"]; ok {
-		payload["use_kg"] = val
-	}
 	if val, ok := cmd.Params["rerank_id"]; ok {
 		payload["rerank_id"] = val
 	}
@@ -635,24 +632,9 @@ func (c *CLI) APICreateAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, fmt.Errorf("failed to create key: %w", err)
 	}
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("failed to create key: HTTP %d, body: %s", resp.StatusCode, string(resp.Body))
-	}
-
-	var createResult CommonDataResponse
-	if err = json.Unmarshal(resp.Body, &createResult); err != nil {
-		return nil, fmt.Errorf("create key failed: invalid JSON (%w)", err)
-	}
-
-	if createResult.Code != 0 {
-		return nil, fmt.Errorf("%s", createResult.Message)
-	}
-
-	var result SimpleResponse
-	result.Code = 0
-	result.Message = "API Key created successfully"
-	result.Duration = resp.Duration
-	return &result, nil
+	// The created key is the only response carrying the full token; print the
+	// response fields so the operator can copy it (list responses are masked).
+	return HandleCommonDataResponse(resp, "create key")
 }
 
 func (c *CLI) APICreateDatasetCommand(commandCount int, cmd *Command) (ResponseIf, error) {
@@ -844,12 +826,12 @@ func (c *CLI) APIDeleteAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf
 		return nil, err
 	}
 
-	apiKey, ok := cmd.Params["api_key"].(string)
-	if !ok {
-		return nil, fmt.Errorf("key not provided")
+	keyID, ok := cmd.Params["key_id"].(string)
+	if !ok || keyID == "" {
+		return nil, fmt.Errorf("key_id not provided")
 	}
 
-	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", apiKey), httpClient.AuthKind(), nil, nil)
+	resp, err := httpClient.Request(commandCount, "DELETE", utils.APIPath("/system/keys", keyID), httpClient.AuthKind(), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to delete key: %w", err)
 	}
@@ -908,7 +890,12 @@ func (c *CLI) APISetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf, e
 		return nil, fmt.Errorf("token validation failed: %s", result.Message)
 	}
 
-	// Token is valid, keep it set
+	// Token is valid, keep it set. The filesystem engine caches the root folder
+	// of the account the key belongs to, and the new key can belong to a
+	// different tenant on the same server, so start from a fresh engine the same
+	// way a login does.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
+
 	var successResult SimpleResponse
 	successResult.Code = 0
 	successResult.Message = "API key set successfully"
@@ -948,6 +935,9 @@ func (c *CLI) APIUnsetAPIKeyCommand(commandCount int, cmd *Command) (ResponseIf,
 
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].APIKey = nil
 	c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer].useAPIKey = false
+	// Without the key the client falls back to the login token, which can be a
+	// different account, so the cached root folder has to go with it.
+	c.setFilesystemClient(c.APIServerClientMap[c.Config.APIClientConfig.CurrentAPIServer])
 
 	var result SimpleResponse
 	result.Code = 0
@@ -3461,10 +3451,9 @@ func validateExtraBody(eb map[string]interface{}) error {
 // `metadata_condition`) flow in via the user-supplied `extra_body`
 // JSON literal, which is validated against the `allowedExtraBodyKeys`
 // allowlist above before the request goes out. `stop` and `user` are
-// not first-class CLI options — the Python server does not inspect
-// them, and the Go server has dropped them from its request struct;
-// the parser rejects them as "unknown option" so there is exactly
-// one place to set them.
+// not first-class CLI options — the server has dropped them from its
+// request struct, and the parser rejects them as "unknown option" so
+// there is exactly one place to set request fields.
 //
 // The `messages` array is built from three optional sources, in
 // this order:
@@ -3504,8 +3493,7 @@ func buildOpenaiChatRequestBody(cmd *Command) (map[string]interface{}, error) {
 		"stream":   stream,
 	}
 	// Only emit generation params when the user actually set them
-	// (zero is the parser-default for "unset" and matches Python's
-	// behavior of dropping the field).
+	// (zero is the parser-default for "unset" and omits the field).
 	if temp != 0.0 {
 		body["temperature"] = temp
 	}
@@ -3550,8 +3538,8 @@ func (c *CLI) oneshotOpenaiChat(url string, body map[string]interface{}) (Respon
 		return nil, fmt.Errorf("openai_chat request: %w", err)
 	}
 	if resp.StatusCode != 200 {
-		// Python wraps errors as `{"code":..., "message":...}`. Surface
-		// the body verbatim so the user can read the upstream error.
+		// Surface non-200 response bodies verbatim (such as `{"code":...,
+		// "message":...}` envelopes) so the user can read the upstream error.
 		return &OpenAIChatResponse{
 			Code:    resp.StatusCode,
 			Message: string(resp.Body),

@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"ragflow/internal/common"
+	"slices"
 	"testing"
 )
 
@@ -138,5 +139,29 @@ func TestScrokroadListModelsAndCheckConnection(t *testing.T) {
 	}
 	if err := model.CheckConnection(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err != nil {
 		t.Fatalf("CheckConnection: %v", err)
+	}
+}
+
+// TestScrokroadCatalogueListsToolFeature tests that every shipped model is
+// serialized with the tool feature the model settings page reads.
+func TestScrokroadCatalogueListsToolFeature(t *testing.T) {
+	saved := GetProviderManager()
+	defer setProviderManager(saved)
+	dir, restore := setupProviderTestDir(t, "scrokroad.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+	list, err := GetProviderManager().ListModels("Scrokroad")
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if len(list) == 0 {
+		t.Fatal("the catalogue is empty")
+	}
+	for _, m := range list {
+		if features, _ := m["features"].([]string); !slices.Contains(features, FeatureTools) {
+			t.Errorf("%v features=%v, want %s", m["name"], m["features"], FeatureTools)
+		}
 	}
 }

@@ -203,7 +203,18 @@ func PageSizes(ctx context.Context, pdfData []byte, pageIndexes []int) (sizes ma
 
 // RenderPage renders a single page of a PDF to an *image.RGBA at the given DPI.
 // pdfData is the raw PDF bytes, pageIdx is 0-based.
-func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err error) {
+func RenderPage(pdfData []byte, pageIdx int, dpi float64) (*image.RGBA, error) {
+	return renderBitmap(pdfData, pageIdx, dpi, nil)
+}
+
+// RenderRegion renders only the intersection of r and the rotated page.
+// r uses pixels at the requested DPI, with its origin at the displayed top left.
+// The returned bitmap starts at (0,0).
+func RenderRegion(pdfData []byte, pageIdx int, dpi float64, r image.Rectangle) (*image.RGBA, error) {
+	return renderBitmap(pdfData, pageIdx, dpi, &r)
+}
+
+func renderBitmap(pdfData []byte, pageIdx int, dpi float64, region *image.Rectangle) (out *image.RGBA, err error) {
 	pdfsync.With(func() {
 		Init()
 		_, page, pw, ph, closeAll, e := openPage(pdfData, pageIdx)
@@ -214,14 +225,27 @@ func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err 
 		defer closeAll()
 
 		scale := dpi / 72.0
-		pxW := int(math.Round(pw * scale))
-		pxH := int(math.Round(ph * scale))
+		w, h := math.Round(pw*scale), math.Round(ph*scale)
+		if !(w >= 1 && h >= 1 && w <= math.MaxInt32 && h <= math.MaxInt32) {
+			err = fmt.Errorf("pdfium: invalid page %d dimensions at %g DPI", pageIdx, dpi)
+			return
+		}
+		full := image.Rect(0, 0, int(w), int(h))
+		clip := full
+		if region != nil {
+			clip = full.Intersect(*region)
+			if clip.Empty() {
+				err = fmt.Errorf("pdfium: region outside page %d", pageIdx)
+				return
+			}
+		}
+		pxW, pxH := clip.Dx(), clip.Dy()
 
 		// Reject absurd pages before pdfium allocates the bitmap. RenderPage
 		// holds two buffers at peak: pdfium's pxH*stride bitmap and the
 		// image.NewRGBA copy (4 bytes/pixel each), so budget 8 bytes/pixel.
 		const maxRenderBytes = 1 << 30
-		if int64(pxW)*int64(pxH)*8 > maxRenderBytes {
+		if pxW > maxRenderBytes/8/pxH {
 			err = fmt.Errorf("pdfium: page %d render buffers %dx%d exceed %d bytes", pageIdx, pxW, pxH, maxRenderBytes)
 			return
 		}
@@ -254,7 +278,7 @@ func RenderPage(pdfData []byte, pageIdx int, dpi float64) (out *image.RGBA, err 
 		// antialiased text more closely. (pdfium anti-aliases by default; 0x02
 		// only refines text AA. It does NOT affect vector/figure rendering, which
 		// is why dense figure pages keep their ~0.7px raster residual.)
-		C.FPDF_RenderPageBitmap(bitmap, page, 0, 0, C.int(pxW), C.int(pxH), 0, 0x01|0x02)
+		C.FPDF_RenderPageBitmap(bitmap, page, C.int(-clip.Min.X), C.int(-clip.Min.Y), C.int(full.Dx()), C.int(full.Dy()), 0, 0x01|0x02)
 
 		// pdfium outputs BGRA; convert to RGBA.
 		img := image.NewRGBA(image.Rect(0, 0, pxW, pxH))

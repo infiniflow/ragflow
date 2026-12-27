@@ -21,8 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"ragflow/internal/utility"
 )
 
 // ErrSyncResumeInvalid reports that a saved sync resume anchor no longer exists
@@ -136,6 +134,7 @@ type SyncRequest struct {
 	KBID         string
 	SourceType   string
 	Fingerprints map[string]string
+	PollScope    string
 
 	FromBeginning bool
 	WindowStart   *time.Time
@@ -221,9 +220,4 @@ func parseRDBMSCursor(cursor string) (rdbmsResumeCursor, error) {
 		return c, fmt.Errorf("rdbms sync checkpoint has no source anchor: %w", ErrSyncResumeInvalid)
 	}
 	return c, nil
-}
-
-// truncateRunes shortens a value to at most max runes.
-func truncateRunes(value string, max int) string {
-	return utility.TruncateRunes(value, max)
 }

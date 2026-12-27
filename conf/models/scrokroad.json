@@ -81,6 +81,18 @@
       }
     },
     {
+      "name": "glm-5.4-uncensored",
+      "context_length": 1048576,
+      "max_output": 131072,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "kimi-k3.1-pro",
       "context_length": 1048576,
       "max_output": 131072,

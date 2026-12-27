@@ -44,6 +44,7 @@ var _ mediacache.Backend = (*kvrocks.Client)(nil)
 // Pipeline is a compiled ingestion canvas plus task-scoped metadata.
 type Pipeline struct {
 	taskID     string
+	runID      string // ingestion run identity (pipeline operation log id)
 	documentID string // owning document; numeric progress is mirrored back to
 	// the document table for existing status projections.
 	canvas  *canvas.Canvas
@@ -71,6 +72,12 @@ func WithRunTracker(t *canvas.RunTracker) PipelineOption {
 // rule). A nil client disables the RunTracker fallback.
 func WithKV(kv *kvrocks.Client) PipelineOption {
 	return func(p *Pipeline) { p.kv = kv }
+}
+
+// WithRunID binds the ingestion run identity (the pipeline operation log id)
+// so components can scope per-run work; a retried task gets a fresh run id.
+func WithRunID(runID string) PipelineOption {
+	return func(p *Pipeline) { p.runID = runID }
 }
 
 // WithDocumentID binds the pipeline's owning document so numeric progress can
@@ -177,7 +184,7 @@ func (p *Pipeline) componentOverrides(overrides map[string]any) map[string]any {
 	result := cloneMapOrEmpty(overrides)
 	for id, node := range p.canvas.Components {
 		if params, ok := overrides[id].(map[string]any); ok && common.IsExtractorComponent(id, node.Obj.ComponentName) {
-			result[id] = normalizeExtractorOverrides(params)
+			result[id] = normalizeExtractorOverrides(params, node.Obj.Params)
 		}
 
 		// Give a shared parser the smallest image window its consumers request.
@@ -329,6 +336,7 @@ func (p *Pipeline) Run(ctx context.Context, inputs map[string]any, overrideParam
 	// this the manifest is never populated and PurgeTask on success becomes a
 	// no-op, leaving orphaned cache entries until TTL expiry.
 	globals.SetTaskID(runCtx, p.taskID)
+	globals.SetRunID(runCtx, p.runID)
 	mediaCache := p.media
 	if mediaCache == nil && p.kv != nil {
 		mediaCache = mediacache.New(p.kv, p.taskID)

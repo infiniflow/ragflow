@@ -64,7 +64,7 @@ func (c *ChatChannelRESTClient) HandleIncomingMessage(ctx context.Context, msg C
 	if strings.TrimSpace(msg.Text) == "" {
 		return "", nil
 	}
-	channel, err := dao.NewChatChannel().GetByID(ctx, dao.DB, msg.AccountID)
+	channel, err := dao.NewChatChannelDAO().GetByID(ctx, dao.DB, msg.AccountID)
 	if dao.IsNotFoundErr(err) {
 		return "", nil
 	}

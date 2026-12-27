@@ -61,7 +61,7 @@ type GmailConnector struct {
 	getThread         func(ctx context.Context, userEmail, threadID string) (gmailThread, error)
 }
 
-// NewGmailConnector creates a Gmail connector from Python-compatible config.
+// NewGmailConnector creates a Gmail connector from connector config.
 func NewGmailConnector(config map[string]any) (*GmailConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	return &GmailConnector{
@@ -656,9 +656,9 @@ func (t gmailThread) toSourceDocument(userEmail string) (SourceDocument, bool) {
 }
 
 type gmailMessage struct {
-	ID       string       `json:"id"`
-	LabelIDs []string     `json:"labelIds"`
-	Payload  gmailPayload `json:"payload"`
+	ID       string    `json:"id"`
+	LabelIDs []string  `json:"labelIds"`
+	Payload  gmailPart `json:"payload"`
 }
 
 // toTextSection converts a Gmail message to text and metadata.
@@ -690,17 +690,12 @@ func (m gmailMessage) toTextSection() (string, map[string]any) {
 	return builder.String(), metadata
 }
 
-type gmailPayload struct {
-	Headers  []gmailHeader `json:"headers"`
-	Parts    []gmailPart   `json:"parts"`
-	Body     gmailBody     `json:"body"`
-	MimeType string        `json:"mimeType"`
-}
-
 type gmailPart struct {
-	MimeType string      `json:"mimeType"`
-	Body     gmailBody   `json:"body"`
-	Parts    []gmailPart `json:"parts"`
+	MimeType string        `json:"mimeType"`
+	Filename string        `json:"filename"`
+	Headers  []gmailHeader `json:"headers"`
+	Body     gmailBody     `json:"body"`
+	Parts    []gmailPart   `json:"parts"`
 }
 
 type gmailBody struct {
@@ -712,28 +707,51 @@ type gmailHeader struct {
 	Value string `json:"value"`
 }
 
-// gmailPayloadText extracts text/plain body content from a Gmail payload.
-func gmailPayloadText(payload gmailPayload) string {
-	var builder strings.Builder
-	if payload.MimeType == "text/plain" && payload.Body.Data != "" {
-		builder.WriteString(decodeGmailBody(payload.Body.Data))
+// gmailPayloadText prefers plain text across the entire message. Defer
+// converting HTML until we know there is no usable plain-text alternative.
+func gmailPayloadText(payload gmailPart) string {
+	var plain strings.Builder
+	var htmlBodies []string
+	var visit func(gmailPart)
+	visit = func(part gmailPart) {
+		if part.isAttachment() {
+			return
+		}
+		switch strings.ToLower(part.MimeType) {
+		case "text/plain":
+			plain.WriteString(decodeGmailBody(part.Body.Data))
+		case "text/html":
+			htmlBodies = append(htmlBodies, part.Body.Data)
+		}
+		for _, child := range part.Parts {
+			visit(child)
+		}
 	}
-	for _, part := range payload.Parts {
-		builder.WriteString(gmailPartText(part))
+	visit(payload)
+	if text := plain.String(); strings.TrimSpace(text) != "" {
+		return text
 	}
-	return builder.String()
+	var body strings.Builder
+	for _, data := range htmlBodies {
+		if text := mailHTMLToText(decodeGmailBody(data)); text != "" {
+			body.WriteString(text)
+			body.WriteByte('\n')
+		}
+	}
+	return body.String()
 }
 
-// gmailPartText extracts text/plain content recursively.
-func gmailPartText(part gmailPart) string {
-	var builder strings.Builder
-	if part.MimeType == "text/plain" && part.Body.Data != "" {
-		builder.WriteString(decodeGmailBody(part.Body.Data))
+func (part gmailPart) isAttachment() bool {
+	if part.Filename != "" {
+		return true
 	}
-	for _, child := range part.Parts {
-		builder.WriteString(gmailPartText(child))
+	for _, header := range part.Headers {
+		if strings.EqualFold(header.Name, "Content-Disposition") {
+			disposition, _, _ := strings.Cut(header.Value, ";")
+			return strings.EqualFold(strings.TrimSpace(disposition), "attachment")
+		}
 	}
-	return builder.String()
+	return false
 }
 
 // decodeGmailBody decodes Gmail's URL-safe base64 body format.
@@ -751,7 +769,7 @@ func decodeGmailBody(value string) string {
 	return ""
 }
 
-// gmailTimeRangeQuery builds Python-compatible Gmail time range query text.
+// gmailTimeRangeQuery builds Gmail search query clauses (after:/before: epoch seconds) for the sync window.
 func gmailTimeRangeQuery(windowStart *time.Time, windowEnd time.Time) string {
 	parts := []string{}
 	if windowStart != nil && !windowStart.IsZero() {
@@ -807,7 +825,7 @@ func gmailOwnersMetadata(owners map[string]string) []map[string]string {
 	return out
 }
 
-// sanitizeGmailName mirrors Python's sanitized filename intent.
+// sanitizeGmailName replaces path and filename-unsafe characters with underscores.
 func sanitizeGmailName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {

@@ -199,6 +199,9 @@ func TestValidateClaimsRecordsOffsets(t *testing.T) {
 	if want := "The   capital   is   Paris."; src[got[0].Start:got[0].End] != want {
 		t.Fatalf("span sliced %q, want %q", src[got[0].Start:got[0].End], want)
 	}
+	if got[0].Quote != src[got[0].Start:got[0].End] {
+		t.Fatalf("stored quote %q differs from the original span", got[0].Quote)
+	}
 }
 
 func TestParseClaimItemsToleratesProseAndFences(t *testing.T) {
@@ -293,10 +296,8 @@ func TestExtractClaimsForChunksValidatesAndKeysByChunk(t *testing.T) {
 }
 
 func TestExtractClaimsForChunksAttribution(t *testing.T) {
-	// Attribution mirrors Python raptor._extract_claim_for_chunk: trust the
-	// model when it names a chunk in the batch, fall back to the chunk the
-	// verified quote was located in, and drop the claim when neither can place
-	// it (rather than filing it under text it never came from).
+	// A verified quote establishes attribution. A soft claim without evidence
+	// can still use the model's batch-local source, but must have a source.
 	src := "The capital of France is Paris."
 	marshal := func(items ...any) string {
 		reply, err := json.Marshal(map[string]any{"items": items})
@@ -331,6 +332,14 @@ func TestExtractClaimsForChunksAttribution(t *testing.T) {
 	}
 
 	got = run(marshal(map[string]any{
+		"name":             "a soft claim",
+		"source_chunk_ids": []any{"c1"},
+	}))
+	if len(got["c1"]) != 1 || got["c1"][0].SourceChunkIDs[0] != "c1" || len(got["c1"][0].Evidence) != 0 {
+		t.Fatalf("soft claim should retain the batch-local attribution: %+v", got)
+	}
+
+	got = run(marshal(map[string]any{
 		"name":             "a claim",
 		"source_chunk_ids": []any{"does-not-exist"},
 	}))
@@ -342,10 +351,8 @@ func TestExtractClaimsForChunksAttribution(t *testing.T) {
 func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 	// Mirrors Python _CLAIM_BATCH_SIZE: one call harvests a whole batch, so the
 	// call count stays flat instead of growing one-per-chunk.
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
 	submitted := 0
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		submitted = len(jobs)
 		for _, job := range jobs {
 			if err := job(); err != nil {
@@ -353,7 +360,7 @@ func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}
 
 	reply, _ := json.Marshal(map[string]any{"items": []any{
 		map[string]any{
@@ -363,7 +370,7 @@ func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 		},
 	}})
 	chat := &fakeChatForClaims{reply: string(reply)}
-	deps := common.Deps{Chat: chat, TenantID: "t"}
+	deps := common.Deps{Chat: chat, TenantID: "t", BatchSubmitter: submitter}
 	chunks := []common.Chunk{
 		{ID: "c1", Text: "alpha text"},
 		{ID: "c2", Text: "beta text"},
@@ -416,17 +423,94 @@ func TestExtractClaimsForChunksRetriesMalformedJSON(t *testing.T) {
 }
 
 func TestValidateClaimsHardModeDropsTheClaim(t *testing.T) {
-	claims := []Claim{{
-		Name:           "invented",
-		SourceChunkIDs: []string{"c1"},
-		Evidence:       []EvidenceRef{{Quote: "not in source", ChunkID: "c1"}},
-	}}
-	kept, verified, rejected := ValidateClaims(claims, map[string]string{"c1": "real text"}, EvidenceGateHard)
-	if verified != 0 || rejected != 1 {
-		t.Fatalf("got verified=%d rejected=%d, want 0/1", verified, rejected)
+	for _, tc := range []struct {
+		name     string
+		evidence []EvidenceRef
+		texts    map[string]string
+	}{
+		{"missing evidence", nil, map[string]string{"c1": "real text"}},
+		{"empty source map", []EvidenceRef{{Quote: "real text", ChunkID: "c1"}}, nil},
+		{"empty quote", []EvidenceRef{{Quote: " \n", ChunkID: "c1"}}, map[string]string{"c1": "real text"}},
+		{"unknown quote", []EvidenceRef{{Quote: "not in source", ChunkID: "c1"}}, map[string]string{"c1": "real text"}},
+		{"wrong source", []EvidenceRef{{Quote: "real text", ChunkID: "c2"}}, map[string]string{"c1": "real text", "c2": "other text"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := []Claim{{Name: "claim", SourceChunkIDs: []string{"c1"}, Evidence: tc.evidence}}
+			kept, verified, rejected := ValidateClaims(claims, tc.texts, EvidenceGateHard)
+			if len(kept) != 0 || verified != 0 || rejected != 1 {
+				t.Fatalf("survivors=%d verified=%d rejected=%d, want 0/0/1", len(kept), verified, rejected)
+			}
+		})
 	}
-	if len(kept) != 0 {
-		t.Fatalf("hard mode should drop the claim, got %d survivor(s)", len(kept))
+}
+
+func TestValidateClaimsSoftModeMissingEvidence(t *testing.T) {
+	claims := []Claim{
+		{Name: "no evidence", SourceChunkIDs: []string{"c1"}},
+		{Name: "unverified", SourceChunkIDs: []string{"c1"}, Evidence: []EvidenceRef{{Quote: "not available", ChunkID: "c1"}}},
+	}
+	kept, verified, rejected := ValidateClaims(claims, nil, EvidenceGateSoft)
+	if len(kept) != 2 || verified != 0 || rejected != 1 || len(kept[1].Evidence) != 0 {
+		t.Fatalf("soft mode must keep both claims and remove unverified evidence: %+v, verified=%d rejected=%d", kept, verified, rejected)
+	}
+}
+
+func TestValidateClaimsHardModeKeepsVerifiedEvidence(t *testing.T) {
+	src := "前言。设备\n 维护周期为30天。尾注。"
+	claims := []Claim{{Name: "maintenance", Evidence: []EvidenceRef{
+		{Quote: "设备 维护周期为30天。", ChunkID: "c1"},
+		{Quote: "invented", ChunkID: "c1"},
+	}}}
+	kept, verified, rejected := ValidateClaims(claims, map[string]string{"c1": src}, EvidenceGateHard)
+	if len(kept) != 1 || verified != 1 || rejected != 0 || len(kept[0].Evidence) != 1 {
+		t.Fatalf("expected one verified evidence: %+v, verified=%d rejected=%d", kept, verified, rejected)
+	}
+	e := kept[0].Evidence[0]
+	if want := "设备\n 维护周期为30天。"; e.Start != len("前言。") || src[e.Start:e.End] != want || e.Quote != want {
+		t.Fatalf("evidence=%+v, original span=%q, want %q", e, src[e.Start:e.End], want)
+	}
+}
+
+func TestValidateClaimsOverlappingSources(t *testing.T) {
+	texts := map[string]string{"A": "Repeated statement.", "B": "Repeated statement."}
+	for _, tc := range []struct{ hint, want string }{{"B", "B"}, {"unknown", "A"}, {"", "A"}} {
+		claims := []Claim{{Name: "repeated", Evidence: []EvidenceRef{{Quote: "Repeated statement.", ChunkID: tc.hint}}}}
+		kept, verified, rejected := ValidateClaims(claims, texts, EvidenceGateHard)
+		if len(kept) != 1 || verified != 1 || rejected != 0 || kept[0].Evidence[0].ChunkID != tc.want {
+			t.Fatalf("hint %q: expected evidence in %q, got %+v", tc.hint, tc.want, kept)
+		}
+	}
+}
+
+func TestExtractClaimsForChunksUsesVerifiedSource(t *testing.T) {
+	texts := map[string]string{"A": "The website was launched.", "B": "Total website views increased by 58%.", "C": "The annual report confirms the increase."}
+	reply := `{"items":[{"name":"Website views increased by 58%","source_chunk_ids":["A"],"evidence":[{"chunk_id":"B","quote":"Total website views increased by 58%."},{"chunk_id":"C","quote":"The annual report confirms the increase."}]}]}`
+	deps := common.Deps{Chat: &fakeChatForClaims{reply: reply}, Embed: &recordingEmbedder{}, TenantID: "t"}
+	chunks := []common.Chunk{{ID: "A", Text: texts["A"]}, {ID: "B", Text: texts["B"]}, {ID: "C", Text: texts["C"]}}
+	got := ExtractClaimsForChunks(context.Background(), deps, "llm", chunks, EvidenceGateHard, "")
+	if len(got) != 1 || len(got["B"]) != 1 {
+		t.Fatalf("claim must be filed under B, got %+v", got)
+	}
+	c := got["B"][0]
+	if len(c.SourceChunkIDs) != 1 || c.SourceChunkIDs[0] != "B" || len(c.Evidence) != 2 {
+		t.Fatalf("unexpected provenance: %+v", c)
+	}
+	for i, id := range []string{"B", "C"} {
+		e := c.Evidence[i]
+		if e.ChunkID != id || texts[id][e.Start:e.End] != e.Quote {
+			t.Fatalf("evidence does not resolve to its original chunk: %+v", e)
+		}
+	}
+	products, err := buildTreeClaimProducts(context.Background(), deps, "d1", got, "")
+	if err != nil || len(products) != 1 {
+		t.Fatalf("expected one claim row, got %+v, err=%v", products, err)
+	}
+	var stored Claim
+	if err := json.Unmarshal([]byte(products[0].Content), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := products[0].Meta["source_chunk_ids"].([]string); len(ids) != 1 || ids[0] != "B" || len(stored.SourceChunkIDs) != 1 || stored.SourceChunkIDs[0] != "B" || len(stored.Evidence) != 2 || stored.Evidence[1].ChunkID != "C" {
+		t.Fatalf("stored provenance differs from the verified claim: %+v, %+v", products[0].Meta, stored)
 	}
 }
 

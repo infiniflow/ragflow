@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   buildDocumentImageUrl,
   useAuthenticatedImageUrl,
@@ -276,7 +292,11 @@ export function ChunkReferenceImages({
       refs: new Map<string, IChunkImageRef>(),
     };
     for (const ref of chunk.image_refs) {
-      if (!source.refs.has(ref.image_id)) {
+      const previous = source.refs.get(ref.image_id);
+      if (
+        !previous ||
+        (ref.match_rank ?? Infinity) < (previous.match_rank ?? Infinity)
+      ) {
         source.refs.set(ref.image_id, ref);
       }
     }
@@ -294,7 +314,10 @@ export function ChunkReferenceImages({
               {source.name}
             </p>
             <Thumbnails
-              refs={Array.from(source.refs.values())}
+              refs={Array.from(source.refs.values()).sort(
+                (a, b) =>
+                  (a.match_rank || Infinity) - (b.match_rank || Infinity),
+              )}
               imageUrl={(ref) =>
                 buildDocumentImageUrl(ref.image_id, source.documentId, {
                   chunkId: source.id,

@@ -48,9 +48,7 @@
                                 ]
                             ]
                         },
-                        "spreadsheet": {
-                            "parse_method": "DeepDOC"
-                        },
+                        "spreadsheet": {},
                         "text&code": {},
                         "image": {
                             "ocr_enabled": true
@@ -224,8 +222,7 @@
                                     "parse_method": "DeepDOC"
                                 },
                                 {
-                                    "fileFormat": "spreadsheet",
-                                    "parse_method": "DeepDOC"
+                                    "fileFormat": "spreadsheet"
                                 },
                                 {
                                     "fileFormat": "markdown"

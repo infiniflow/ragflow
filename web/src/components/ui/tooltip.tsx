@@ -149,7 +149,7 @@ export const AntToolTip: React.FC<AntToolTipProps> = ({
       {visible && title && (
         <div
           className={cn(
-            'absolute z-50 px-2.5 py-2 text-xs text-text-primary bg-muted rounded-sm shadow-sm whitespace-wrap w-max',
+            'absolute z-50 px-2.5 py-2 text-xs text-text-primary bg-bg-component rounded-sm shadow-sm whitespace-wrap w-max',
             getPlacementClasses(),
             className,
           )}
@@ -157,7 +157,7 @@ export const AntToolTip: React.FC<AntToolTipProps> = ({
           <LinkifyText>{title}</LinkifyText>
           <div
             className={cn(
-              'absolute w-2 h-2  bg-muted ',
+              'absolute w-2 h-2  bg-bg-component ',
               placement === 'top' &&
                 'bottom-[-4px] left-1/2 transform -translate-x-1/2 rotate-45',
               placement === 'bottom' &&

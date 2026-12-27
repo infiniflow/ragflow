@@ -189,7 +189,7 @@ func createDesktopLocalWorkspace(ctx context.Context) error {
 		if err := tx.Create(user).Error; err != nil {
 			return fmt.Errorf("create local desktop user: %w", err)
 		}
-		if err := dao.NewTenantDAO().Create(ctx, tx, tenant); err != nil {
+		if err := dao.NewTenantDAO().CreateInTx(ctx, tx, tenant); err != nil {
 			return fmt.Errorf("create local desktop tenant: %w", err)
 		}
 		if err := tx.Create(membership).Error; err != nil {

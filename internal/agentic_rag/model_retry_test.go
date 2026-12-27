@@ -19,6 +19,7 @@ package agentic_rag
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -48,11 +49,16 @@ func TestTransientLLMError(t *testing.T) {
 		{"minimax API error: 已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。", true},
 		{"API request failed with status 400: invalid request body", false},
 		{"API request failed with status 401: bad api key", false},
+		{`failed to send request: Post "https://api.minimaxi.com/v1/text/chatcompletion_v2": context canceled`, false},
 	}
 	for _, tc := range cases {
 		if got := transientLLMError(errors.New(tc.msg)); got != tc.want {
 			t.Errorf("transientLLMError(%q) = %v, want %v", tc.msg, got, tc.want)
 		}
+	}
+	wrappedCancel := fmt.Errorf(`failed to send request: Post "https://api.minimaxi.com/v1/text/chatcompletion_v2": %w`, context.Canceled)
+	if got := transientLLMError(wrappedCancel); got {
+		t.Errorf("transientLLMError(wrapped context.Canceled) = true, want false")
 	}
 }
 
@@ -82,12 +88,43 @@ func TestAgentModelRetryShouldRetry(t *testing.T) {
 		{name: "spent Generate budget fails fast", err: errors.New("EinoChatModel.Generate(MiniMax-M3): context deadline exceeded (300s)"), wantRun: false},
 		{name: "send-phase deadline retries", err: errors.New(`EinoChatModel.Generate(MiniMax-M3): failed to send request: Post "https://api.minimaxi.com/v1/text/chatcompletion_v2": context deadline exceeded`), wantRun: true},
 		{name: "canceled context fails fast", err: context.Canceled, wantRun: false},
+		{name: "send-phase wrapped context.Canceled fails fast", err: fmt.Errorf(`EinoChatModel.Generate(MiniMax-M3): failed to send request: Post "https://api.minimaxi.com/v1/text/chatcompletion_v2": %w`, context.Canceled), wantRun: false},
+		{name: "send-phase stringified context canceled fails fast", err: errors.New(`EinoChatModel.Generate(MiniMax-M3): failed to send request: Post "https://api.minimaxi.com/v1/text/chatcompletion_v2": context canceled`), wantRun: false},
 		{name: "mid-stream failure after partial output fails", err: errors.New(overloadErrStr), output: schema.AssistantMessage("partial", nil), wantRun: false},
 		{name: "clean success is never retried", err: nil, wantRun: false},
 	}
 	for _, tc := range cases {
 		if got := decision(tc.err, tc.output); got != tc.wantRun {
 			t.Errorf("%s: retry = %v, want %v", tc.name, got, tc.wantRun)
+		}
+	}
+}
+
+// Once the caller's own context is canceled or expired, transient provider or
+// transport errors must not schedule another retry.
+func TestAgentModelRetryShouldRetryStopsOnDoneContext(t *testing.T) {
+	rc := agentModelRetryConfig()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	expiredCtx, expireCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expireCancel()
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		err  error
+	}{
+		{name: "canceled ctx with 529 overload", ctx: canceledCtx, err: errors.New(overloadErrStr)},
+		{name: "canceled ctx with send-phase error", ctx: canceledCtx, err: fmt.Errorf("failed to send request: %w", context.Canceled)},
+		{name: "expired ctx with 529 overload", ctx: expiredCtx, err: errors.New(overloadErrStr)},
+		{name: "expired ctx with send-phase deadline", ctx: expiredCtx, err: fmt.Errorf("failed to send request: %w", context.DeadlineExceeded)},
+	}
+	for _, tc := range cases {
+		d := rc.ShouldRetry(tc.ctx, &adk.RetryContext{Err: tc.err})
+		if d != nil && d.Retry {
+			t.Errorf("%s: retry = true, want false", tc.name)
 		}
 	}
 }

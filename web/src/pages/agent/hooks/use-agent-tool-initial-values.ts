@@ -129,6 +129,19 @@ export function useAgentToolInitialValues() {
           );
         case Operator.OctenSearch:
           return pick(initialValues, 'api_key', 'time_range', 'top_n');
+        case Operator.ExaSearch:
+          return pick(
+            initialValues,
+            'api_key',
+            'search_type',
+            'include_domains',
+            'exclude_domains',
+            'top_n',
+          );
+        case Operator.GainflowSearch:
+          return pick(initialValues, 'api_key', 'freshness', 'top_n');
+        case Operator.BattleTraining:
+          return pick(initialValues, 'operation', 'bot_name', 'top_n');
         case Operator.SpecStreamSearch:
           return pick(initialValues, 'api_key', 'passages', 'top_n');
         case Operator.SpecStreamExtract:

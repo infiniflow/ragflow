@@ -22,13 +22,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/zap/zapcore"
 )
 
 // This checks the live provider contract, not the full ordinary Chat pipeline.
@@ -42,6 +44,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
 			const query = "What is the capital of France?"
 			var response struct {
 				Code      *int   `json:"code"`
@@ -51,6 +54,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 				} `json:"data"`
 			}
 			requests, status := 0, 0
+			var headerID string
 			client := *anySearchWebSearchHTTPClient
 			client.Transport = anySearchTestTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
@@ -79,6 +83,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					return nil, err
 				}
 				status = res.StatusCode
+				headerID = res.Header.Get("X-Request-ID")
 				if status < 200 || status >= 300 {
 					return res, nil
 				}
@@ -129,10 +134,9 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					t.Error("live citation is not scoped to AnySearch")
 				}
 			}
-			requestID := "redacted"
-			validID, _ := regexp.MatchString(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`, response.RequestID)
-			if validID && (tc.key == "" || !strings.Contains(strings.ToLower(response.RequestID), strings.ToLower(tc.key))) {
-				requestID = response.RequestID
+			requestID := assertAnySearchLiveDiagnostics(t, logs, status, response.RequestID, headerID)
+			if tc.key != "" && strings.Contains(fmt.Sprint(logs.All()), tc.key) {
+				t.Fatal("ordinary diagnostics exposed the configured key")
 			}
 			t.Logf("requests=%d HTTP=%d code=0 request_id=%s upstream_hits=%d delivered_chunks=%d mode=%s", requests, status, requestID, len(response.Data.Results), len(chunks), tc.name)
 		})
