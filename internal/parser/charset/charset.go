@@ -24,10 +24,13 @@ package charset
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
@@ -187,6 +190,67 @@ func detectedCharset(data []byte) string {
 	return ""
 }
 
+// nonLatinCharsets maps chardet's names for the Cyrillic, Greek, Arabic and
+// Hebrew charsets to decoder labels. Greek and Hebrew always use the Windows
+// code page: the ISO charset has the same letters, except for the Greek "Ά".
+var nonLatinCharsets = map[string]string{
+	"windows-1251": "windows-1251",
+	"KOI8-R":       "koi8-r",
+	"ISO-8859-5":   "iso-8859-5",
+	"ISO-8859-6":   "iso-8859-6",
+	"windows-1256": "windows-1256",
+	"ISO-8859-7":   "windows-1253",
+	"windows-1253": "windows-1253",
+	"ISO-8859-8":   "windows-1255",
+	"ISO-8859-8-I": "windows-1255",
+	"windows-1255": "windows-1255",
+}
+
+// looksLatin reports whether text, decoded as ISO-8859-1, is spelled like a
+// Latin language: accented letters share words with ASCII ones, as in "créé".
+// Cyrillic, Greek, Arabic and Hebrew words have no ASCII letters and come out
+// like "Ïðèâåò". Latin languages have such words too, but hardly any longer
+// than two letters ("þá"), so only longer words count. A single one is not
+// enough: it can be "áéíóú".
+func looksLatin(text string) bool {
+	mixed, accented, last := 0, 0, ""
+	for word := range strings.FieldsFuncSeq(text, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		hasASCII := strings.ContainsFunc(word, func(r rune) bool { return r < utf8.RuneSelf })
+		hasAccented := strings.ContainsFunc(word, func(r rune) bool { return r >= utf8.RuneSelf })
+		switch {
+		case hasASCII && hasAccented:
+			mixed++
+		case hasAccented && utf8.RuneCountInString(word) > 2 && word != last:
+			accented++
+			last = word
+		}
+	}
+	return accented <= max(mixed, 1)
+}
+
+// detectNonLatinCharsets lists the nonLatinCharsets chardet finds in data, best
+// first. Their confidence is not compared with charsetDetectConfidence: most
+// Cyrillic and Greek files score far below it.
+func detectNonLatinCharsets(data []byte) []string {
+	// Skip leading ASCII: it could fill the sample and tells nothing.
+	sample := bytes.TrimLeftFunc(data, func(r rune) bool { return r < utf8.RuneSelf })
+	results, err := chardet.NewTextDetector().DetectAll(sample[:min(len(sample), 1024)])
+	if err != nil {
+		return nil
+	}
+	// chardet returns equal scores in random order, so put windows-125x first.
+	slices.SortFunc(results, func(a, b chardet.Result) int {
+		return cmp.Or(cmp.Compare(b.Confidence, a.Confidence), strings.Compare(b.Charset, a.Charset))
+	})
+	var labels []string
+	for _, res := range results {
+		if label, ok := nonLatinCharsets[res.Charset]; ok {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
 var (
 	htmlMetaCharsetRe = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([a-z0-9._+\-]+)`)
 	// An XML declaration exists only at the start of a document (XML 1.0
@@ -324,6 +388,12 @@ func decodeToUTF8(data []byte, hint string) ([]byte, string) {
 
 	// 7. Fallback chain: gb18030 -> big5 -> shift_jis -> euc-kr -> iso-8859-1
 	if decoded, label, ok := decodeFirstCharsetMatch(data, fallbackCharsetLabels); ok {
+		// iso-8859-1 accepts any bytes, so another alphabet ends up there too.
+		if label == "iso-8859-1" && !looksLatin(decoded) {
+			if text, detected, ok := decodeFirstCharsetMatch(data, detectNonLatinCharsets(data)); ok {
+				return []byte(text), detected
+			}
+		}
 		return []byte(decoded), label
 	}
 
