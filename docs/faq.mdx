@@ -571,7 +571,7 @@ For these remote backends, the RAGFlow ingestor needs network access to MinerU. 
 The Go parser uses a remote Docling Serve endpoint. Set the endpoint in the parser configuration (`docling_server_url`) or provide it through `DOCLING_SERVER_URL` in **docker/.env**. If the service requires bearer authentication, also set `docling_api_key` in the parser configuration or provide `DOCLING_API_KEY`:
 
 ```bash
-DOCLING_SERVER_URL=http://your-docling-serve-host:5001
+DOCLING_SERVER_URL=https://your-docling-serve-host
 DOCLING_API_KEY=your-api-key
 ```
 
