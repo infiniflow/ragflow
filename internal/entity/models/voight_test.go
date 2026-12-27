@@ -141,3 +141,33 @@ func TestVoightListModelsAndCheckConnection(t *testing.T) {
 		t.Fatalf("CheckConnection: %v", err)
 	}
 }
+
+func TestVoightRejectsPrivateHosts(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "false")
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{}})
+	}))
+	defer srv.Close()
+
+	private := map[string]string{"default": srv.URL}
+	drivers := map[string]ModelDriver{
+		"default":     newVoightForTest(srv.URL),
+		"replacement": newVoightForTest("https://gateway.voight.xyz/v1").NewInstance(private),
+	}
+	for name, driver := range drivers {
+		t.Run(name, func(t *testing.T) {
+			if _, err := driver.ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey}); err == nil {
+				t.Error("ListModels accepted a loopback base URL")
+			}
+			_, err := driver.ChatWithMessages(t.Context(), "z-ai/glm-5.3-flash", []Message{{Role: "user", Content: "ping"}}, &APIConfig{ApiKey: &testAPIKey}, nil, &common.ModelUsage{})
+			if err == nil {
+				t.Error("ChatWithMessages accepted a loopback base URL")
+			}
+		})
+	}
+	if requests != 0 {
+		t.Errorf("requests=%d, want 0", requests)
+	}
+}

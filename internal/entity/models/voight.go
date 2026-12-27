@@ -16,14 +16,19 @@
 
 package models
 
+import "ragflow/internal/common"
+
 type VoightModel struct {
 	*OpenAIAPICompatibleModel
 }
 
+// NewVoightModel creates a Voight model driver. Voight is cloud-hosted, so it
+// uses the SSRF-guarded client instead of the lenient one that the compatible
+// driver keeps for self-hosted servers.
 func NewVoightModel(baseURL map[string]string, urlSuffix URLSuffix) *VoightModel {
-	return &VoightModel{
-		OpenAIAPICompatibleModel: NewOpenAIAPICompatibleModel(baseURL, urlSuffix),
-	}
+	compatible := NewOpenAIAPICompatibleModel(baseURL, urlSuffix)
+	compatible.VllmModel.baseModel.httpClient = common.GetSSRFHTTPClient()
+	return &VoightModel{OpenAIAPICompatibleModel: compatible}
 }
 
 func (m *VoightModel) Name() string {
