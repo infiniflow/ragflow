@@ -130,6 +130,16 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 	}
 	terms := orderTerms(sortTerms, orderby, desc)
 
+	includeParsingStatus := false
+	if raw := c.Query("include_parsing_status"); raw != "" {
+		parsed, ok := parsePythonBool(raw)
+		if !ok {
+			common.RespondError(c, common.CodeArgumentError, "Input should be a valid boolean, unable to interpret input")
+			return
+		}
+		includeParsingStatus = parsed
+	}
+
 	keywords := c.Query("keywords")
 	parserID := c.Query("parser_id")
 	accessUserID := strings.TrimSpace(c.Query("access_user_id"))
@@ -203,6 +213,7 @@ func (h *DatasetsHandler) ListDatasets(c *gin.Context) {
 		parserID,
 		ids,
 		permissionFilter,
+		includeParsingStatus,
 	)
 	if err != nil {
 		common.RespondError(c, code, err.Error())

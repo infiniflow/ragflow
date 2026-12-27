@@ -121,8 +121,8 @@ func mcpListDatasets(ctx context.Context, ds *dataset.DatasetService, page, page
 		return nil, 0, permission.ErrUnauthenticated
 	}
 	data, total, _, err := ds.ListDatasets(ctx,
-		"", "", page, pageSize, []dao.OrderTerm{{Column: "create_time", Desc: true}},
-		"", nil, "", "", nil, 0,
+		"", "", page, pageSize, []dao.OrderTerm{{Column: orderby, Desc: desc}},
+		"", nil, "", "", nil, 0, false,
 	)
 	return data, total, err
 }
