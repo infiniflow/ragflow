@@ -763,10 +763,16 @@ func (s *OpenAIChatService) enrichChunksWithDocumentMetadata(ctx context.Context
 	if fields != nil && len(fields) == 0 {
 		return
 	}
-	kbs, err := s.pipeline.kbDAO.GetByIDs(ctx, dao.DB, chatDatasetIDs(dialog))
+	kbIDs := chatDatasetIDs(dialog)
+	kbs, err := s.pipeline.kbDAO.GetByIDs(ctx, dao.DB, kbIDs)
 	if err != nil {
-		common.WarnCtx(ctx, "document metadata skipped: dataset lookup failed", zap.Error(err))
-		return
+		// Without owners, read only the chat tenant's index: its own datasets
+		// keep their metadata and shared ones find nothing there.
+		common.WarnCtx(ctx, "dataset owner lookup failed; shared datasets get no document metadata", zap.Error(err))
+		kbs = nil
+		for _, id := range kbIDs {
+			kbs = append(kbs, &entity.Knowledgebase{ID: id, TenantID: dialog.TenantID})
+		}
 	}
 	maps := make([]map[string]interface{}, len(chunks))
 	for i, ch := range chunks {

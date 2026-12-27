@@ -339,4 +339,27 @@ func TestChatMetadataReadsEachDatasetFromItsOwner(t *testing.T) {
 		}
 		checkRequests(t, eng)
 	})
+
+	t.Run("OpenAI-compatible chat, owner lookup fails", func(t *testing.T) {
+		if err := dao.DB.Migrator().DropTable(&entity.Knowledgebase{}); err != nil {
+			t.Fatal(err)
+		}
+		pipeline, eng := newPipeline()
+		chunks := []FormattedChunk{
+			{DocumentID: "doc-tenant-a", DatasetID: "kb-own"},
+			{DocumentID: "doc-tenant-b", DatasetID: "kb-shared"},
+		}
+		(&OpenAIChatService{pipeline: pipeline}).enrichChunksWithDocumentMetadata(t.Context(), chunks, chat, true, nil)
+		if !reflect.DeepEqual(chunks[0].DocumentMetadata, want) {
+			t.Errorf("kb-own document_metadata = %v, want %v", chunks[0].DocumentMetadata, want)
+		}
+		if got := chunks[1].DocumentMetadata; got != nil {
+			t.Errorf("kb-shared document_metadata = %v, want none", got)
+		}
+		for _, req := range eng.requests {
+			if req.TenantID != "tenant-a" {
+				t.Errorf("read the metadata index of %s without knowing the owner", req.TenantID)
+			}
+		}
+	})
 }
