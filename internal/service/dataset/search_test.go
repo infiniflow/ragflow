@@ -33,7 +33,106 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
+	"ragflow/internal/tokenizer"
 )
+
+func TestResolveSearchScope(t *testing.T) {
+	config := map[string]any{"kb_ids": []any{" kb ", "kb2"}, "doc_ids": "saved"}
+	for _, tc := range []struct {
+		req       service.SearchDatasetsRequest
+		kbs, docs []string
+	}{
+		{service.SearchDatasetsRequest{}, []string{"kb", "kb2"}, []string{"saved"}},
+		{service.SearchDatasetsRequest{DatasetIDs: []string{"other"}}, []string{"other"}, []string{"saved"}},
+		{service.SearchDatasetsRequest{DocumentIDs: []string{"explicit"}}, []string{"kb", "kb2"}, []string{"explicit"}},
+		{service.SearchDatasetsRequest{DocIDs: []string{"alias"}}, []string{"kb", "kb2"}, []string{"alias"}},
+		{service.SearchDatasetsRequest{DatasetIDs: []string{"other"}, DocumentIDs: []string{"first"}, DocIDs: []string{"second"}}, []string{"other"}, []string{"first"}},
+	} {
+		kbs, docs := tc.req.ResolveSearchScope(config)
+		if !slices.Equal(kbs, tc.kbs) || !slices.Equal(docs, tc.docs) {
+			t.Errorf("scope = %v %v, want %v %v", kbs, docs, tc.kbs, tc.docs)
+		}
+	}
+	req := service.SearchDatasetsRequest{}
+	kbs, docs := req.ResolveSearchScope(map[string]any{"kb_ids": "kb", "document_ids": []any{"doc"}})
+	if !slices.Equal(kbs, []string{"kb"}) || !slices.Equal(docs, []string{"doc"}) {
+		t.Fatalf("scope = %v %v", kbs, docs)
+	}
+}
+
+type savedSearchEngine struct {
+	fakeChatDocEngine
+	kbs []string
+}
+
+func (e *savedSearchEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.kbs = slices.Clone(req.KbIDs)
+	return &types.SearchResult{Chunks: []map[string]any{}}, nil
+}
+
+func TestSavedSearchDatasetAccess(t *testing.T) {
+	if !tokenizer.IsInitialized() {
+		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(tokenizer.Close)
+	}
+	if err := tokenizer.InitCL100KEncoder(); err != nil {
+		t.Fatal(err)
+	}
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Search{}); err != nil {
+		t.Fatal(err)
+	}
+	insertCreateDatasetTenant(t, "owner")
+	ids := seedSearchBatchKBs(t, db, "owner", 2)
+	valid := string(entity.StatusValid)
+	for _, row := range []any{
+		&entity.Knowledgebase{ID: "keyword", TenantID: "owner", CreatedBy: "owner", UserID: "owner", Name: "keyword", Permission: string(entity.TenantPermissionMe), Status: &valid},
+		&entity.Search{ID: "saved", Name: "saved", TenantID: "owner", CreatedBy: "owner", Status: &valid, SearchConfig: entity.JSONMap{"kb_ids": []string{"keyword"}}},
+		&entity.Search{ID: "app", TenantID: "owner", CreatedBy: "owner", Status: &valid, SearchConfig: entity.JSONMap{"kb_ids": ids}},
+		&entity.Search{ID: "empty", Name: "empty", TenantID: "owner", CreatedBy: "owner", Status: &valid, SearchConfig: entity.JSONMap{}},
+		&entity.Search{ID: "denied", Name: "denied", TenantID: "owner", CreatedBy: "owner", Status: &valid, SearchConfig: entity.JSONMap{"kb_ids": []string{ids[0], "foreign"}}},
+		&entity.Knowledgebase{ID: "foreign", TenantID: "other", CreatedBy: "other", Name: "foreign", Permission: string(entity.TenantPermissionMe), Status: &valid},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := withDatasetTestContext(t.Context(), "owner", "owner")
+	engine := &savedSearchEngine{}
+	svc := NewDatasetService()
+	svc.docEngine = engine
+	search := func(id string, datasets []string) error {
+		_, err := svc.SearchDatasets(ctx, &service.SearchDatasetsRequest{Question: "hello", SearchID: &id, DatasetIDs: datasets})
+		return err
+	}
+	if err := search("saved", nil); err != nil || !slices.Equal(engine.kbs, []string{"keyword"}) {
+		t.Fatalf("saved search reached engine with %v, err = %v", engine.kbs, err)
+	}
+	if err := search("app", nil); err == nil || !strings.Contains(err.Error(), "different embedding models") {
+		t.Fatalf("expected both saved datasets to reach embedding validation, got %v", err)
+	}
+	if err := search("empty", nil); err == nil || err.Error() != "dataset_ids is required" {
+		t.Fatalf("missing saved datasets: %v", err)
+	}
+	if err := search("app", []string{}); err == nil || err.Error() != "dataset_ids array cannot be empty" {
+		t.Fatalf("explicit empty datasets: %v", err)
+	}
+	if err := search("missing", nil); !errors.Is(err, permission.ErrResourceNotFound) {
+		t.Fatalf("missing search: %v", err)
+	}
+	if err := search("denied", nil); err == nil || (!strings.Contains(err.Error(), "Permission") && !strings.Contains(err.Error(), "denied")) {
+		t.Fatalf("expected denied dataset, got %v", err)
+	}
+	if err := search("denied", ids); err == nil || !strings.Contains(err.Error(), "different embedding models") {
+		t.Fatalf("explicit datasets did not override saved scope: %v", err)
+	}
+}
 
 func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	db := setupServiceTestDB(t)

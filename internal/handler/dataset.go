@@ -1208,12 +1208,12 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "question is required")
 		return
 	}
-	if req.DatasetIDs == nil {
+	if req.DatasetIDs == nil && (req.SearchID == nil || strings.TrimSpace(*req.SearchID) == "") {
 		common.RespondError(c, common.CodeArgumentError, "dataset_ids is required")
 		return
 	}
 
-	if len(req.DatasetIDs) == 0 {
+	if req.DatasetIDs != nil && len(req.DatasetIDs) == 0 {
 		common.RespondError(c, common.CodeArgumentError, "dataset_ids array cannot be empty")
 		return
 	}
@@ -1240,6 +1240,11 @@ func (h *DatasetsHandler) SearchDatasets(c *gin.Context) {
 	resp, err := searchService.SearchDatasets(ctx, &req)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, false) {
+			return
+		}
+		var coded *common.CodedError
+		if errors.As(err, &coded) && coded.Code == common.CodeArgumentError {
+			common.RespondError(c, coded.Code, coded.Message)
 			return
 		}
 		common.RespondError(c, common.CodeDataError, err.Error())
