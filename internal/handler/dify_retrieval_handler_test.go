@@ -635,6 +635,72 @@ func TestDifyRetrieval_RetrievalNotFound(t *testing.T) {
 	}
 }
 
+func TestDifyRetrieval_DatasetDefaultsAndOverrides(t *testing.T) {
+	const endpoint = "/api/v1/dify/retrieval"
+	const query = endpoint + "?knowledge_id=kb1&query=test"
+	for _, tc := range []struct {
+		name, method, url, body   string
+		wantThreshold, wantWeight float64
+	}{
+		{"POST defaults", "POST", endpoint, `{"knowledge_id":"kb1","query":"test"}`, 0.42, 0.75},
+		{"GET defaults", "GET", query, "", 0.42, 0.75},
+		{"POST zero threshold", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0}}`, 0, 0.75},
+		{"GET zero weight", "GET", query + "&vector_similarity_weight=0", "", 0.42, 0},
+		{"POST both", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0.1,"vector_similarity_weight":1}}`, 0.1, 1},
+		{"GET both", "GET", query + "&score_threshold=0&vector_similarity_weight=0.25", "", 0, 0.25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, r := setupDifyTest(t, "user1")
+			h.kbSvc = &mockKBService{
+				getKnowledgebaseByIDFn: func(_ context.Context, id string) (*entity.Knowledgebase, error) {
+					return &entity.Knowledgebase{
+						ID: id, TenantID: "tenant1", EmbdID: "text-embedding",
+						SimilarityThreshold: 0.42, VectorSimilarityWeight: 0.75,
+					}, nil
+				},
+			}
+			captured := captureRetrievalRequest(h)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			got := *captured
+			if w.Code != http.StatusOK || got == nil {
+				t.Fatalf("expected retrieval, got %d: %s", w.Code, w.Body.String())
+			}
+			if got.SimilarityThreshold == nil || got.VectorSimilarityWeight == nil {
+				t.Fatal("expected both retrieval settings to be passed to the service")
+			}
+			if actual := *got.SimilarityThreshold; actual != tc.wantThreshold {
+				t.Errorf("similarity threshold = %v, want %v", actual, tc.wantThreshold)
+			}
+			if actual := *got.VectorSimilarityWeight; actual != tc.wantWeight {
+				t.Errorf("vector similarity weight = %v, want %v", actual, tc.wantWeight)
+			}
+		})
+	}
+}
+
+func TestDifyRetrieval_InvalidVectorWeight(t *testing.T) {
+	for _, tc := range []struct{ method, url, body string }{
+		{"GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&vector_similarity_weight=NaN", ""},
+		{"GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&vector_similarity_weight=-0.1", ""},
+		{"POST", "/api/v1/dify/retrieval", `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"vector_similarity_weight":1.1}}`},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			h, r := setupDifyTest(t, "user1")
+			got := captureRetrievalRequest(h)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.url, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest || *got != nil {
+				t.Errorf("%s %s: expected 400 before retrieval, got %d: %s", tc.method, tc.url, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 	cases := []struct {
 		name, method, url, body  string

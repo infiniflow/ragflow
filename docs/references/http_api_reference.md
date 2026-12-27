@@ -2721,6 +2721,37 @@ Failure:
 
 ---
 
+### Retrieve records for Dify
+
+**POST** or **GET** `/api/v1/dify/retrieval`
+
+Use a RAGFlow dataset as an external knowledge base in Dify. Send the dataset ID as `knowledge_id` and the search text as `query`. Authenticate with `Authorization: Bearer <YOUR_API_KEY>`.
+
+For POST, put optional retrieval settings in `retrieval_setting`. For example, this request returns up to five records and keeps the dataset's vector weight.
+
+```json
+{
+  "knowledge_id": "<DATASET_ID>",
+  "query": "How do I change my delivery address?",
+  "retrieval_setting": {
+    "top_k": 5,
+    "score_threshold": 0
+  }
+}
+```
+
+For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters.
+
+| Setting | When omitted | When supplied |
+| --- | --- | --- |
+| `top_k` | 1024 | An integer from 1 to 1024 |
+| `score_threshold` | The dataset's `similarity_threshold` | A score threshold for this request, including `0` |
+| `vector_similarity_weight` | The dataset's `vector_similarity_weight` | A number from `0` to `1`. Use `0` for keyword-only scoring. |
+
+Each override applies independently. The response contains a `records` array with `content`, `score`, `title` and `metadata` for each match.
+
+---
+
 ## CHAT ASSISTANT MANAGEMENT
 
 ---
