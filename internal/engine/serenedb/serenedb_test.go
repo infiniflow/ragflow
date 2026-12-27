@@ -776,6 +776,103 @@ func TestBoundRunSQLAliasAndQualifyEdgeCases(t *testing.T) {
 	}
 }
 
+func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
+	for _, query := range []string{
+		"SELECT 10 escape LIMIT 5",
+		"SELECT 10 escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT 10 qualify LIMIT 5",
+		"SELECT 10 zone LIMIT 5",
+		"SELECT 10. escape LIMIT 5",
+		"SELECT 10. escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT 10. qualify LIMIT 5",
+		"SELECT 10. zone LIMIT 5",
+		"SELECT 1.25 escape LIMIT 5",
+		"SELECT 12.34 escape LIMIT 5",
+		"SELECT 10.0 escape LIMIT 5",
+		"SELECT 123 escape LIMIT 5",
+		"SELECT 1.25 qualify LIMIT 5",
+		"SELECT 12.34 qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT abs(1) qualify LIMIT (5)",
+		"SELECT * FROM (SELECT 1) qualify LIMIT (5)",
+		"SELECT * FROM (SELECT 1) qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (SELECT 1) qualify LIMIT 5",
+		"SELECT abs(1) qualify LIMIT +5",
+		"SELECT abs(1) qualify LIMIT abs(5)",
+		"SELECT abs(1) qualify LIMIT COALESCE(1,2)",
+		"SELECT * FROM (SELECT 1) qualify LIMIT 5 OFFSET 2",
+		"SELECT abs(1) qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM (VALUES (1)) qualify LIMIT 5",
+		`SELECT * FROM t WHERE x LIKE '%' || ? ESCAPE escape LIMIT 5`,
+		`SELECT * FROM t WHERE x LIKE '%' || ? ESCAPE escape QUALIFY limit + 1 LIMIT 5`,
+		`SELECT * FROM t WHERE 'a' SIMILAR TO '%' || ? ESCAPE escape LIMIT 5`,
+		`SELECT * FROM t WHERE 'a' SIMILAR TO ? ESCAPE escape LIMIT 5`,
+		"SELECT ARRAY[1,2] escape LIMIT 5",
+		"SELECT ARRAY[ARRAY[1]] escape LIMIT 5",
+		"SELECT ARRAY(SELECT 1) escape LIMIT 5",
+		`SELECT * FROM ONLY "t" escape LIMIT 5`,
+		`SELECT * FROM public."t" qualify LIMIT 5`,
+		`SELECT * FROM "public"."t" escape LIMIT 5`,
+		`SELECT "a" escape LIMIT 5`,
+		`SELECT "a" qualify LIMIT 5`,
+		`SELECT "a" qualify FETCH FIRST 5 ROWS ONLY`,
+		"SELECT 'a' qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT ARRAY[1] qualify FETCH FIRST 5 ROWS ONLY",
+		"SELECT 'a' qualify LIMIT (5)",
+		"SELECT 1 qualify LIMIT (5)",
+		"SELECT ARRAY[1] qualify LIMIT (5)",
+		"SELECT * FROM t WHERE x = 12. OPERATOR(pg_catalog.=) escape LIMIT 5",
+		"SELECT * FROM t WHERE x = 12.34 OPERATOR(pg_catalog.=) escape LIMIT 5",
+		"SELECT * FROM t WHERE 10. OPERATOR(pg_catalog.=) limit + 1 LIMIT 5",
+		"SELECT * FROM t WHERE data ? escape LIMIT 5",
+		"SELECT * FROM t WHERE data ? escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t WHERE data ? escape QUALIFY limit + 1 LIMIT 5",
+		`SELECT * FROM "t" /* c */ escape LIMIT 5`,
+		"SELECT 'a''b' escape LIMIT 5",
+		`SELECT E'a\'b' escape LIMIT 5`,
+		"SELECT $$a$$ escape LIMIT 5",
+		"SELECT * FROM (SELECT 1) QUALIFY limit(1) FETCH FIRST 5 ROWS ONLY",
+	} {
+		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
+			t.Errorf("real LIMIT/FETCH must be kept: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT 10. escape QUALIFY limit + 1",
+		`SELECT * FROM t WHERE x LIKE '%' || ? ESCAPE limit(1)`,
+		`SELECT * FROM t WHERE x LIKE '%' || ? ESCAPE escape QUALIFY limit + 1`,
+		`SELECT * FROM t WHERE 'a' SIMILAR TO '%' || ? ESCAPE escape QUALIFY limit + 1`,
+		"SELECT * FROM t WHERE x = 12. OPERATOR(pg_catalog.=) escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = 12.34 OPERATOR(pg_catalog.=) escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE 10. OPERATOR(pg_catalog.=) limit + 1",
+		"SELECT * FROM t WHERE data ? escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE data ? escape QUALIFY limit(1)",
+		"SELECT * FROM (SELECT 1) QUALIFY limit(1) FOR SHARE",
+		`SELECT * FROM "t" escape QUALIFY limit + 1 -- tail`,
+	} {
+		want := query + "\nLIMIT 1024"
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("unbounded QUALIFY/pattern form must be bounded: %q -> %q, error = %v", query, got, err)
+		}
+	}
+	for _, query := range []string{
+		"SELECT abs(1) qualify LIMIT ALL",
+		"SELECT abs(1) qualify LIMIT NULL",
+		"SELECT * FROM (SELECT 1) qualify LIMIT ALL",
+		"SELECT * FROM (SELECT 1) qualify LIMIT NULL",
+		"SELECT (1) qualify LIMIT ALL",
+		"SELECT count(*) qualify LIMIT ALL",
+		"SELECT * FROM (VALUES (1)) qualify LIMIT ALL",
+		"SELECT 'a' qualify LIMIT ALL",
+		"SELECT ARRAY[1] qualify LIMIT ALL",
+		"SELECT 1 qualify LIMIT ALL",
+	} {
+		want := strings.Replace(strings.Replace(query, "LIMIT ALL", "LIMIT 1024", 1), "LIMIT NULL", "LIMIT 1024", 1)
+		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
+			t.Errorf("QUALIFY alias LIMIT ALL/NULL must be bounded once: %q -> %q, error = %v", query, got, err)
+		}
+	}
+}
+
 func TestRunSQLRejectsMutationStatementsBeforeExecution(t *testing.T) {
 	for _, query := range []string{
 		"DROP TABLE chunks",

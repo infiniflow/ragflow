@@ -404,11 +404,7 @@ func runSQLSimpleBoundAfter(tokens []runSQLToken, idx int) bool {
 	}
 	switch tokens[idx+1].text {
 	case "LIMIT":
-		if idx+2 >= len(tokens) || !isRunSQLDigitToken(tokens[idx+2]) {
-			return false
-		}
-		end, ok := parseRunSQLLimitExpr(tokens, idx+2)
-		return ok && (end == len(tokens) || runSQLLimitClauseFollower(tokens[end]))
+		return runSQLLimitBoundAfter(tokens, idx+1)
 	case "FETCH":
 		if idx+3 >= len(tokens) || !tokens[idx+2].word {
 			return false
@@ -419,6 +415,39 @@ func runSQLSimpleBoundAfter(tokens []runSQLToken, idx int) bool {
 		return runSQLFetchLimitHasBound(tokens, idx+3)
 	}
 	return false
+}
+
+func runSQLLimitBoundAfter(tokens []runSQLToken, limitIdx int) bool {
+	if limitIdx+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[limitIdx+1]
+	if next.word && (next.text == "ALL" || next.text == "NULL") {
+		return runSQLLimitClauseEnd(tokens, limitIdx+2)
+	}
+	if !runSQLBoundStartAllowed(tokens, limitIdx) {
+		return false
+	}
+	end, ok := parseRunSQLLimitExpr(tokens, limitIdx+1)
+	return ok && runSQLLimitClauseEnd(tokens, end)
+}
+
+func runSQLBoundStartAllowed(tokens []runSQLToken, limitIdx int) bool {
+	next := tokens[limitIdx+1]
+	if next.word {
+		return next.text == "ABS" || next.text == "COALESCE"
+	}
+	switch next.text {
+	case "(":
+		return next.start != tokens[limitIdx].start+len(tokens[limitIdx].text)
+	case "+", "-":
+		return limitIdx+2 < len(tokens) && next.start+len(next.text) == tokens[limitIdx+2].start
+	}
+	return isRunSQLDigitToken(next)
+}
+
+func runSQLLimitClauseEnd(tokens []runSQLToken, idx int) bool {
+	return idx == len(tokens) || runSQLLimitClauseFollower(tokens[idx])
 }
 
 func runSQLMatchingOpenParen(tokens []runSQLToken, closeIdx int) int {
@@ -464,12 +493,40 @@ func runSQLParenExprStart(tokens []runSQLToken, closeIdx int) int {
 	return open
 }
 
+func runSQLDigitRunStart(tokens []runSQLToken, endIdx int) int {
+	j := endIdx
+	for j > 0 && tokens[j-1].start+1 == tokens[j].start && isRunSQLDigitToken(tokens[j-1]) {
+		j--
+	}
+	return j
+}
+
 func runSQLNumberStart(tokens []runSQLToken, endIdx int) int {
 	j := endIdx
-	for j >= 2 && tokens[j-1].text == "." && isRunSQLDigitToken(tokens[j-2]) {
+	if tokens[j].text == "." {
+		if j == 0 || tokens[j-1].start+1 != tokens[j].start || !isRunSQLDigitToken(tokens[j-1]) {
+			return endIdx
+		}
+		j--
+	}
+	for {
+		j = runSQLDigitRunStart(tokens, j)
+		if j < 2 || tokens[j-1].text != "." || tokens[j-2].start+1 != tokens[j-1].start ||
+			tokens[j-1].start+1 != tokens[j].start || !isRunSQLDigitToken(tokens[j-2]) {
+			break
+		}
 		j -= 2
 	}
 	return j
+}
+
+func runSQLQuotedExprStart(tokens []runSQLToken, endIdx int) int {
+	start := runSQLDottedNameStart(tokens, endIdx)
+	if start > 0 && tokens[start-1].word &&
+		(tokens[start-1].text == "E" || tokens[start-1].text == "B" || tokens[start-1].text == "X") {
+		return start - 1
+	}
+	return start
 }
 
 func runSQLArrayStart(tokens []runSQLToken, closeIdx int) int {
@@ -491,8 +548,11 @@ func runSQLAliasExprStart(tokens []runSQLToken, endIdx int) int {
 	if tk.text == "]" {
 		return runSQLArrayStart(tokens, endIdx)
 	}
-	if tk.word || tk.text == "" {
+	if tk.word {
 		return runSQLDottedNameStart(tokens, endIdx)
+	}
+	if tk.text == "" {
+		return runSQLQuotedExprStart(tokens, endIdx)
 	}
 	if tk.text == "." {
 		if endIdx == 0 || !isRunSQLDigitToken(tokens[endIdx-1]) {
@@ -525,55 +585,58 @@ func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
 	return tk.text == ","
 }
 
-func runSQLCloseParenIsLikePattern(tokens []runSQLToken, closeIdx int) bool {
-	open := runSQLMatchingOpenParen(tokens, closeIdx)
-	if open < 0 {
-		return false
-	}
+const (
+	runSQLPatternNone = iota
+	runSQLPatternLike
+	runSQLPatternBoundary
+)
+
+func runSQLBackwardPatternContext(tokens []runSQLToken, start int) int {
 	depth := 0
-	for j := open - 1; j >= 0; j-- {
+	for j := start; j >= 0; j-- {
 		tk := tokens[j]
 		if tk.text == ")" {
 			depth++
 			continue
 		}
 		if tk.text == "(" {
-			if depth == 0 {
-				return false
+			if depth > 0 {
+				depth--
 			}
-			depth--
 			continue
 		}
 		if depth > 0 {
 			continue
 		}
 		if tk.text == "," {
-			return false
+			return runSQLPatternBoundary
 		}
 		if !tk.word {
 			continue
 		}
 		switch tk.text {
 		case "LIKE", "ILIKE", "SIMILAR":
-			return true
+			return runSQLPatternLike
 		case "WHERE", "AND", "OR", "ON", "HAVING", "WHEN", "THEN", "ELSE", "SELECT", "FROM", "JOIN", "QUALIFY", "BY", "CASE", "UNION", "INTERSECT", "EXCEPT", "LIMIT", "OFFSET", "FETCH", "WINDOW", "OVER", "FILTER":
-			return false
+			return runSQLPatternBoundary
 		}
 	}
-	return false
+	return runSQLPatternNone
+}
+
+func runSQLCloseParenIsLikePattern(tokens []runSQLToken, closeIdx int) bool {
+	open := runSQLMatchingOpenParen(tokens, closeIdx)
+	if open < 0 {
+		return false
+	}
+	return runSQLBackwardPatternContext(tokens, open-1) == runSQLPatternLike
 }
 
 func runSQLQuestionMarkIsPlaceholder(tokens []runSQLToken, qIdx int) bool {
-	if qIdx <= 0 || !tokens[qIdx-1].word {
+	if qIdx <= 0 {
 		return false
 	}
-	switch tokens[qIdx-1].text {
-	case "LIKE", "ILIKE":
-		return true
-	case "TO":
-		return qIdx >= 2 && tokens[qIdx-2].word && tokens[qIdx-2].text == "SIMILAR"
-	}
-	return false
+	return runSQLBackwardPatternContext(tokens, qIdx-1) == runSQLPatternLike
 }
 
 func runSQLPredecessorIsClauseBy(tokens []runSQLToken, idx int) bool {
