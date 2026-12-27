@@ -356,19 +356,20 @@ func TestDecodeToUTF8_CP949Hint(t *testing.T) {
 // scores it below charsetDetectConfidence.
 func TestDecodeToUTF8_UndeclaredNonLatinText(t *testing.T) {
 	cases := []struct {
-		name string
-		enc  encoding.Encoding
-		text string
+		name  string
+		enc   encoding.Encoding
+		label string
+		text  string
 	}{
-		{"russian csv", charmap.Windows1251, "Наименование;Количество;Цена\r\nБолт М8;100;12,50\r\nГайка М8;250;4,20\r\nСаморез;1000;0,95\r\n"},
-		{"russian short values", charmap.Windows1251, "id;Оплачено\r\n1;Да\r\n2;Нет\r\n3;Да\r\n"},
-		{"russian text", charmap.Windows1251, "Гарантийный срок на оборудование составляет двенадцать месяцев со дня передачи товара покупателю."},
-		{"russian koi8-r", charmap.KOI8R, "Поставщик обязан устранить недостатки в течение десяти рабочих дней."},
-		{"ukrainian text", charmap.Windows1251, "Гарантійний строк на обладнання становить дванадцять місяців з дня передачі товару покупцеві."},
-		{"greek text", charmap.Windows1253, "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
-		{"arabic text", charmap.Windows1256, "مدة الضمان على المعدات اثنا عشر شهرا من تاريخ تسليم البضاعة إلى المشتري."},
-		{"hebrew text", charmap.Windows1255, "תקופת האחריות על הציוד היא שנים עשר חודשים מיום מסירת הטובין לקונה."},
-		{"long ASCII table before the text", charmap.Windows1251, strings.Repeat("1001;22;17;4;9\r\n", 100) + "Итого по складу;Количество принятых и отгруженных товаров\r\n"},
+		{"russian csv", charmap.Windows1251, "windows-1251", "Наименование;Количество;Цена\r\nБолт М8;100;12,50\r\nГайка М8;250;4,20\r\nСаморез;1000;0,95\r\n"},
+		{"russian short values", charmap.Windows1251, "windows-1251", "id;Оплачено\r\n1;Да\r\n2;Нет\r\n3;Да\r\n"},
+		{"russian text", charmap.Windows1251, "windows-1251", "Гарантийный срок на оборудование составляет двенадцать месяцев со дня передачи товара покупателю."},
+		{"russian koi8-r", charmap.KOI8R, "koi8-r", "Поставщик обязан устранить недостатки в течение десяти рабочих дней."},
+		{"ukrainian text", charmap.Windows1251, "windows-1251", "Гарантійний строк на обладнання становить дванадцять місяців з дня передачі товару покупцеві."},
+		{"greek text", charmap.Windows1253, "windows-1253", "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
+		{"arabic text", charmap.Windows1256, "windows-1256", "مدة الضمان على المعدات اثنا عشر شهرا من تاريخ تسليم البضاعة إلى المشتري."},
+		{"hebrew text", charmap.Windows1255, "windows-1255", "תקופת האחריות על הציוד היא שנים עשר חודשים מיום מסירת הטובין לקונה."},
+		{"long ASCII table before the text", charmap.Windows1251, "windows-1251", strings.Repeat("1001;22;17;4;9\r\n", 100) + "Итого по складу;Количество принятых и отгруженных товаров\r\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -376,8 +377,12 @@ func TestDecodeToUTF8_UndeclaredNonLatinText(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}
-			if got, label := DecodeToUTF8(data, "text/plain"); string(got) != tc.text {
+			got, label := DecodeToUTF8(data, "text/plain")
+			if string(got) != tc.text {
 				t.Errorf("got %q (%s), want %q", got, label, tc.text)
+			}
+			if label != tc.label {
+				t.Errorf("got label %q, want %q", label, tc.label)
 			}
 		})
 	}
