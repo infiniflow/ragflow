@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ragflow/internal/common"
@@ -249,58 +250,59 @@ func (c *Consumer) processClaim(ctx context.Context, cr ClaimResult) {
 			zap.String("dataset_id", datasetID), zap.Error(err))
 	}
 
+	// Derive a per-claim context so a lost lease immediately cancels in-flight
+	// reads, LLM calls, and writes instead of leaving a zombie batch running
+	// after another owner has taken over the dataset.
+	batchCtx, cancelBatch := context.WithCancel(ctx)
+	defer cancelBatch()
+
 	// Heartbeat refreshes the claim TTL while we process; a failed touch means
 	// the lease was taken over (or reclaimed) and we must abort without acking.
-	stopHb := make(chan struct{})
-	hbFailed := make(chan struct{}, 1)
+	var batchDone atomic.Bool
+	var leaseLost atomic.Bool
+	hbDone := make(chan struct{})
 	go func() {
+		defer close(hbDone)
 		t := time.NewTicker(c.heartbeat)
 		defer t.Stop()
 		for {
 			select {
-			case <-stopHb:
-				return
-			case <-ctx.Done():
+			case <-batchCtx.Done():
 				return
 			case <-t.C:
-				alive, e := c.scheduler.TouchClaim(ctx, datasetID, cr.Token, c.ttl)
+				alive, e := c.scheduler.TouchClaim(batchCtx, datasetID, cr.Token, c.ttl)
 				if e != nil || !alive {
-					select {
-					case hbFailed <- struct{}{}:
-					default:
+					if batchDone.Load() || ctx.Err() != nil {
+						return
 					}
+					leaseLost.Store(true)
+					cancelBatch()
 					return
 				}
 			}
 		}
 	}()
 
-	done := make(chan struct{})
-	var batchErr error
-	go func() {
-		defer close(done)
-		batchErr = c.processBatch(ctx, cr.TenantID, datasetID, cr.Token, cr.Entries, logTaskTypes)
-	}()
+	batchErr := c.processBatch(batchCtx, cr.TenantID, datasetID, cr.Token, cr.Entries, logTaskTypes)
+	// Mark batchDone before cancelBatch so an in-flight TouchClaim woken by
+	// post-completion cancellation never sets leaseLost.
+	batchDone.Store(true)
+	cancelBatch()
+	<-hbDone
 
-	select {
-	case <-ctx.Done():
-		close(stopHb)
-		<-done
+	if ctx.Err() != nil {
 		if err := c.finishDatasetCompileLog(context.WithoutCancel(ctx), cr.Token, logTaskTypes, common.STOPPED, "Knowledge compilation stopped during shutdown", -1); err != nil {
 			common.Warn("knowledge_compile: failed to finalize stopped dataset ingestion log",
 				zap.String("dataset_id", datasetID), zap.Error(err))
 		}
 		return // graceful shutdown: leave inflight for reclamation, do not ack
-	case <-hbFailed:
-		close(stopHb)
-		<-done
+	}
+	if leaseLost.Load() {
 		if err := c.finishDatasetCompileLog(context.WithoutCancel(ctx), cr.Token, logTaskTypes, common.STOPPED, "Knowledge compilation lease was lost and will be retried", -1); err != nil {
 			common.Warn("knowledge_compile: failed to finalize stopped dataset ingestion log",
 				zap.String("dataset_id", datasetID), zap.Error(err))
 		}
 		return // lease lost: do not ack; sweeper/redelivery reprocesses (idempotent)
-	case <-done:
-		close(stopHb)
 	}
 
 	// Ack only on success. A batch error (reader/dedup/writer failure) means we
@@ -391,6 +393,25 @@ func (c *Consumer) withWriteLock(ctx context.Context, kb, token string, fn func(
 		}
 		return fn()
 	})
+}
+
+// commitWikiContributionsLocked persists document-level Wiki contribution state
+// under the claim's write lock so a superseded worker cannot repopulate or
+// delete contribution rows after a concurrent rebuild clears the dataset.
+func (c *Consumer) commitWikiContributionsLocked(ctx context.Context, tenant, kb, token string, current map[string]wikiDocumentContribution, deleted []string) error {
+	if len(current) == 0 && len(deleted) == 0 {
+		return nil
+	}
+	if err := c.withWriteLock(ctx, kb, token, func() error {
+		return c.commitWikiContributions(ctx, tenant, kb, current, deleted)
+	}); err != nil {
+		if errors.Is(err, errClaimSuperseded) {
+			common.Info("knowledge_compile: batch stale before wiki contribution commit, aborting (rewrite barrier)",
+				zap.String("dataset_id", kb))
+		}
+		return err
+	}
+	return nil
 }
 
 // RebuildDataset performs a full incremental rewrite of a KB's dataset-level
@@ -857,7 +878,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 	}
 	if len(completed) == 0 && len(wikiDiff.affectedKeys) == 0 {
-		if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
+		if err := c.commitWikiContributionsLocked(ctx, tenant, kb, token, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
 			return err
 		}
 		c.mu.Lock()
@@ -1273,7 +1294,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 		return err
 	}
-	if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
+	if err := c.commitWikiContributionsLocked(ctx, tenant, kb, token, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
 		return err
 	}
 

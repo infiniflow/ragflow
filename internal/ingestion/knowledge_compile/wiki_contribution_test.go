@@ -18,6 +18,7 @@ package knowledge_compile
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
@@ -138,4 +139,93 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 	if factoryCalled {
 		t.Fatal("unchanged Wiki-only event initialized the dataset merge path")
 	}
+}
+
+type hookNavService struct {
+	recordingNavService
+	onRemoveDoc func(ctx context.Context, tenantID, kbID, docID string) error
+}
+
+func (h *hookNavService) RemoveDoc(ctx context.Context, tenantID, kbID, docID string) error {
+	if err := h.recordingNavService.RemoveDoc(ctx, tenantID, kbID, docID); err != nil {
+		return err
+	}
+	if h.onRemoveDoc != nil {
+		return h.onRemoveDoc(ctx, tenantID, kbID, docID)
+	}
+	return nil
+}
+
+type hookWriter struct {
+	fakeWriter
+	onProjectWikiGraph func(ctx context.Context, tenant, kb string) error
+}
+
+func (w *hookWriter) DeleteMergedWikiPages(context.Context, string, string, []string) error {
+	return nil
+}
+
+func (w *hookWriter) ProjectWikiGraph(ctx context.Context, tenant, kb string) error {
+	if err := w.fakeWriter.ProjectWikiGraph(ctx, tenant, kb); err != nil {
+		return err
+	}
+	if w.onProjectWikiGraph != nil {
+		return w.onProjectWikiGraph(ctx, tenant, kb)
+	}
+	return nil
+}
+
+func TestProcessBatchFencesWikiContributionCommit(t *testing.T) {
+	t.Run("full_merge", func(t *testing.T) {
+		prevNav := nav.GetNavService()
+		nav.SetNavService(&recordingNavService{})
+		t.Cleanup(func() { nav.SetNavService(prevNav) })
+
+		sched := NewFakeScheduler()
+		cr := mustClaimWikiDoc(t, sched, EventTypeCompleted)
+		store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
+		product := wikiContributionTestProduct("cao-cao", "fresh content", "chunk-1")
+		writer := &hookWriter{
+			onProjectWikiGraph: func(ctx context.Context, tenant, kb string) error {
+				if err := sched.CancelInflight(ctx, kb, ""); err != nil {
+					return err
+				}
+				return store.ClearDataset(ctx, tenant, kb)
+			},
+		}
+		consumer := newLeaseTestConsumer(sched, nil, &blockingReader{fakeReader: fakeReader{products: []kccommon.Product{product}}}, writer, store)
+		if err := consumer.processBatch(t.Context(), "tenant-1", "kb-1", cr.Token, cr.Entries, []string{kccommon.TaskTypeWiki}); !errors.Is(err, errClaimSuperseded) {
+			t.Fatalf("processBatch err = %v, want errClaimSuperseded", err)
+		}
+		if got, exists, err := store.Get(t.Context(), "tenant-1", "kb-1", "doc-1"); err != nil || exists {
+			t.Fatalf("superseded batch repopulated wiki contributions: exists=%v err=%v got=%+v", exists, err, got)
+		}
+	})
+
+	t.Run("retraction_only", func(t *testing.T) {
+		sched := NewFakeScheduler()
+		cr := mustClaimWikiDoc(t, sched, EventTypeDeleted)
+		store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
+		fresh := buildWikiDocumentContribution("doc-1", []kccommon.Product{
+			wikiContributionTestProduct("liu-bei", "new owner content", "chunk-new"),
+		})
+		prevNav := nav.GetNavService()
+		nav.SetNavService(&hookNavService{
+			onRemoveDoc: func(ctx context.Context, tenant, kb, _ string) error {
+				if err := sched.CancelInflight(ctx, kb, ""); err != nil {
+					return err
+				}
+				return store.Put(ctx, tenant, kb, fresh)
+			},
+		})
+		t.Cleanup(func() { nav.SetNavService(prevNav) })
+
+		consumer := newLeaseTestConsumer(sched, nil, &fakeReader{}, nil, store)
+		if err := consumer.processBatch(t.Context(), "tenant-1", "kb-1", cr.Token, cr.Entries, []string{kccommon.TaskTypeWiki}); !errors.Is(err, errClaimSuperseded) {
+			t.Fatalf("processBatch err = %v, want errClaimSuperseded", err)
+		}
+		if _, exists, err := store.Get(t.Context(), "tenant-1", "kb-1", "doc-1"); err != nil || !exists {
+			t.Fatalf("superseded retraction batch deleted fresh wiki contributions: exists=%v err=%v", exists, err)
+		}
+	})
 }
