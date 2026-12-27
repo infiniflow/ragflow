@@ -21,19 +21,27 @@ import (
 	"testing"
 )
 
-// TestNormalizeRerankScores_OutOfRange_Rescaled covers the central bug fix:
-// uncalibrated reranker output (e.g. NVIDIA logits) is min-max rescaled
-// onto [0, 1] so a negative logit weighted by vtWeight=0.7 cannot sink a
-// relevant chunk below pure keyword matches.
 func TestNormalizeRerankScores_OutOfRange_Rescaled(t *testing.T) {
 	cases := []struct {
 		name string
 		in   []float64
 		want []float64
 	}{
-		{"unbounded mixed-sign logits", []float64{10.0, -3.0, 0.0}, []float64{1.0, 0.0, 3.0 / 13.0}},
-		{"large positive logits", []float64{100.0, 50.0, 75.0}, []float64{1.0, 0.0, 0.5}},
-		{"negative-only logits", []float64{-1.0, -5.0, -3.0}, []float64{1.0, 0.0, 0.5}},
+		{"mixed signs", []float64{10, -3, 0}, []float64{0.999954602131, 0.047425873178, 0.5}},
+		{"saturated", []float64{100, 50, 75}, []float64{1.0, 1.0, 1.0}},
+		{"negative only", []float64{-1, -5, -3}, []float64{0.26894142137, 0.006692850924, 0.047425873178}},
+		{"weak", []float64{-9, -8.5, -8}, []float64{0.000123394576, 0.000203426978, 0.00033535013}},
+		{"negative pair", []float64{-2, -1}, []float64{0.119202922022, 0.26894142137}},
+		{"strong", []float64{3, 4, 5}, []float64{0.952574126822, 0.982013790038, 0.993307149076}},
+		{"high", []float64{4, 4.5, 5}, []float64{0.982013790038, 0.989013057369, 0.993307149076}},
+		{"symmetric", []float64{-5, 0, 5}, []float64{0.006692850924, 0.5, 0.993307149076}},
+		{"crossing endpoints", []float64{-0.1, 0, 0.5, 1, 2}, []float64{0.475020812521, 0.5, 0.622459331202, 0.73105857863, 0.880797077978}},
+		{"single high", []float64{5}, []float64{0.993307149076}},
+		{"single low", []float64{-3}, []float64{0.047425873178}},
+		{"flat high", []float64{5, 5, 5}, []float64{0.993307149076, 0.993307149076, 0.993307149076}},
+		{"flat low", []float64{-2, -2, -2}, []float64{0.119202922022, 0.119202922022, 0.119202922022}},
+		{"narrow", []float64{-8, -7.9999}, []float64{0.00033535013, 0.000335383656}},
+		{"extreme", []float64{-1000, 1000}, []float64{0, 1.0}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +65,7 @@ func TestNormalizeRerankScores_InRange_Preserved(t *testing.T) {
 		name string
 		in   []float64
 	}{
+		{"low relevance", []float64{0.3, 0.2, 0.1}},
 		{"spread relevance", []float64{0.9, 0.1, 0.5}},
 		{"all-equal but valid", []float64{0.8, 0.8, 0.8}},
 		{"single candidate", []float64{1.0}},
@@ -66,7 +75,7 @@ func TestNormalizeRerankScores_InRange_Preserved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want := append([]float64(nil), tc.in...)
 			got := NormalizeRerankScores(tc.in)
-			if !floatsClose(got, want, 1e-9) {
+			if !floatsClose(got, want, 0) || &got[0] != &tc.in[0] {
 				t.Errorf("got %v, want %v (must be preserved)", got, want)
 			}
 		})
@@ -86,46 +95,15 @@ func TestNormalizeRerankScores_PreservesOrdering(t *testing.T) {
 	}
 }
 
-// TestNormalizeRerankScores_SpreadlessOutOfRange_Clamped covers the
-// degenerate but realistic case of a single rerank candidate or a flat
-// batch of out-of-range values: clamped per element, never zeroed, never
-// NaN. A lone high logit would otherwise be silently dropped and
-// contaminate the blend with NaN if divided by ~0.
-func TestNormalizeRerankScores_SpreadlessOutOfRange_Clamped(t *testing.T) {
-	cases := []struct {
-		name string
-		in   []float64
-		want []float64
-	}{
-		{"single out-of-range high", []float64{5.0}, []float64{1.0}},
-		{"single out-of-range negative", []float64{-3.0}, []float64{0.0}},
-		{"flat out-of-range high batch", []float64{5.0, 5.0, 5.0}, []float64{1.0, 1.0, 1.0}},
-		{"flat out-of-range low batch", []float64{-2.0, -2.0, -2.0}, []float64{0.0, 0.0, 0.0}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := NormalizeRerankScores(tc.in)
-			if !floatsClose(got, tc.want, 1e-9) {
-				t.Errorf("got %v, want %v", got, tc.want)
-			}
-			for _, s := range got {
-				if math.IsNaN(s) {
-					t.Fatalf("NaN leaked into normalized scores: %v", got)
-				}
-			}
-		})
-	}
-}
-
 // TestNormalizeRerankScores_Empty covers the empty-input contract: returned
 // verbatim, no allocation, no panic.
 func TestNormalizeRerankScores_Empty(t *testing.T) {
 	got := NormalizeRerankScores(nil)
-	if len(got) != 0 {
+	if got != nil {
 		t.Errorf("nil in -> expected empty out, got %v", got)
 	}
 	got = NormalizeRerankScores([]float64{})
-	if len(got) != 0 {
+	if got == nil || len(got) != 0 {
 		t.Errorf("[] in -> expected empty out, got %v", got)
 	}
 }
@@ -146,7 +124,7 @@ func floatsClose(a, b []float64, tol float64) bool {
 		return false
 	}
 	for i := range a {
-		if math.Abs(a[i]-b[i]) > tol {
+		if math.IsNaN(a[i]) || math.IsInf(a[i], 0) || math.Abs(a[i]-b[i]) > tol {
 			return false
 		}
 	}

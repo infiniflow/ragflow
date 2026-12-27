@@ -81,28 +81,32 @@ func TestRerankByModel_Blend(t *testing.T) {
 }
 
 func TestRerankByModel_NormalizationApplied(t *testing.T) {
+	const query = "red blue green gold"
 	qb := NewQueryBuilder()
-	// NVIDIA-style logits: out of range and mixed sign.
-	driver := &scoringDriver{results: []models.RerankResult{
-		{Index: 0, RelevanceScore: 10},
-		{Index: 1, RelevanceScore: -3},
-	}}
 	ids := []string{"a", "b"}
 	field := map[string]map[string]interface{}{
-		"a": {"content_ltks": "alpha"},
-		"b": {"content_ltks": "beta"},
+		"a": {"content_ltks": "beta"},
+		"b": {"content_ltks": query},
 	}
-	model := models.NewRerankModel(driver, nil, nil, 0)
-
-	_, _, vsim := mustRerankByModel(t, model, chunksFor(ids), ids, field, "alpha", 0.3, 0.7, qb, nil)
-
-	want := NormalizeRerankScores([]float64{10, -3})
-	if !floatsClose(vsim, want, 1e-9) {
-		t.Fatalf("vsim = %v, want normalized %v", vsim, want)
-	}
-	for _, v := range vsim {
-		if v < 0 || v > 1 {
-			t.Fatalf("normalized score escaped [0,1]: %v", vsim)
+	for _, tc := range []struct {
+		high, low float64
+		want      []float64
+	}{
+		{10, -3, []float64{0.999954602, 0.047425873}},
+		{5, -5, []float64{0.993307149, 0.006692851}},
+	} {
+		driver := &scoringDriver{results: []models.RerankResult{
+			{Index: 1, RelevanceScore: tc.low},
+			{Index: 0, RelevanceScore: tc.high},
+		}}
+		model := models.NewRerankModel(driver, nil, nil, 0)
+		sim, tsim, vsim := mustRerankByModel(t, model, chunksFor(ids), ids, field, query, 0.3, 0.7, qb, nil)
+		if !floatsClose(vsim, tc.want, 1e-9) || !floatsClose(tsim, []float64{0, 1}, 1e-5) {
+			t.Fatalf("logits %v/%v: model %v, term %v", tc.high, tc.low, vsim, tsim)
+		}
+		want := []float64{0.3*tsim[0] + 0.7*tc.want[0], 0.3*tsim[1] + 0.7*tc.want[1]}
+		if !floatsClose(sim, want, 1e-9) || sim[0] <= sim[1] {
+			t.Fatalf("blend %v, want %v with model match first", sim, want)
 		}
 	}
 }

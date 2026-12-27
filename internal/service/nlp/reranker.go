@@ -149,63 +149,23 @@ func RerankByModel(
 	return sim, tsim, modelSim, nil
 }
 
-// NormalizeRerankScores rescales reranker scores into [0, 1] for the
-// hybrid blend in RerankByModel.
-//
-// Providers that already return calibrated [0, 1] relevance scores
-// (Cohere, Jina, Voyage, ...) are returned unchanged, so
-// similarity_threshold filtering and reported vector_similarity keep
-// their absolute magnitudes. Only out-of-range output (e.g. NVIDIA's
-// unbounded, often negative logits) is rescaled: a batch with usable
-// spread is min-max mapped onto [0, 1] (which stops a negative logit
-// from dragging a relevant chunk below pure keyword matches once
-// weighted by vtweight), while a spreadless batch (including a single
-// candidate) is clamped per element so a lone high score is not silently
-// zeroed and no NaN leaks into the blend.
-//
-// An empty input is returned verbatim. Mutates the input slice in place
-// to keep the RerankByModel call site allocation-free; the returned
-// slice is the same backing array.
+// NormalizeRerankScores preserves batches already in [0, 1]. If any score
+// falls outside that range, treat the entire batch as logits so scores on
+// either side of the boundary remain comparable. Applying sigmoid in place
+// keeps a weak batch from acquiring a perfect score just for ranking first.
 func NormalizeRerankScores(scores []float64) []float64 {
-	n := len(scores)
-	if n == 0 {
-		return scores
-	}
-	minScore := scores[0]
-	maxScore := scores[0]
-	for _, s := range scores[1:] {
-		if s < minScore {
-			minScore = s
-		}
-		if s > maxScore {
-			maxScore = s
-		}
-	}
-
-	// Already in [0, 1]? Keep absolute magnitudes so calibrated providers
-	// and degenerate (but valid) batches are NOT collapsed to zero.
-	if minScore >= 0.0 && maxScore <= 1.0 {
+	if !slices.ContainsFunc(scores, func(s float64) bool { return s < 0 || s > 1 }) {
 		return scores
 	}
 
-	// Spreadless out-of-range batch: clamp per element instead of
-	// collapsing to zero or dividing by ~0.
-	span := maxScore - minScore
-	if span < 1e-3 {
-		for i, s := range scores {
-			if s < 0.0 {
-				scores[i] = 0.0
-			} else if s > 1.0 {
-				scores[i] = 1.0
-			}
-		}
-		return scores
-	}
-
-	// Min-max rescale onto [0, 1].
-	invSpan := 1.0 / span
 	for i, s := range scores {
-		scores[i] = (s - minScore) * invSpan
+		// Keep the exponent non-positive to avoid overflow for large logits.
+		if s < 0 {
+			z := math.Exp(s)
+			scores[i] = z / (1 + z)
+		} else {
+			scores[i] = 1 / (1 + math.Exp(-s))
+		}
 	}
 	return scores
 }
