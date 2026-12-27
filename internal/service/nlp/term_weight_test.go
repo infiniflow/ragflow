@@ -993,3 +993,64 @@ func TestPretokenPunctPattern(t *testing.T) {
 		}
 	}
 }
+
+func TestWeightsDoesNotMergeAcrossStopWords(t *testing.T) {
+	dealer := NewTermWeightDealer(t.TempDir())
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  []string
+	}{
+		{
+			name:  "interior stop words preserve name phrase",
+			input: "给 我 张 伟 的 基础 信息",
+			want:  []string{"给", "张 伟", "基础", "信息"},
+		},
+		{
+			name:  "leading stop word keeps first-token merge rule",
+			input: "我 多 工位",
+			want:  []string{"多 工位"},
+		},
+		{
+			name:  "multiple leading stop words keep first-token merge rule",
+			input: "请问 我 多 工位",
+			want:  []string{"多 工位"},
+		},
+		{
+			name:  "consecutive interior stop words preserve boundary",
+			input: "给 我 的 李 伟 的 基础 信息",
+			want:  []string{"给", "李 伟", "基础", "信息"},
+		},
+		{
+			name:  "stop word separates two short runs",
+			input: "李 伟 的 邮 箱",
+			want:  []string{"李 伟", "邮 箱"},
+		},
+		{
+			name:  "trailing stop word is dropped",
+			input: "李 伟 的",
+			want:  []string{"李 伟"},
+		},
+		{
+			name:  "only stop words yields empty weights",
+			input: "我 的",
+			want:  nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			weights := dealer.Weights([]string{tc.input}, true, "Chinese")
+			var terms []string
+			sum := 0.0
+			for _, weight := range weights {
+				terms = append(terms, weight.Term)
+				sum += weight.Weight
+			}
+			if !slices.Equal(terms, tc.want) {
+				t.Errorf("Weights(%q) terms = %q, want %q", tc.input, terms, tc.want)
+			}
+			if len(weights) > 0 && (sum < 0.99 || sum > 1.01) {
+				t.Errorf("Weights(%q) sum = %v, want ~1.0", tc.input, sum)
+			}
+		})
+	}
+}
