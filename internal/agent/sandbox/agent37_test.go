@@ -598,6 +598,9 @@ func TestAgent37Provider_FailedCleanupIsLogged(t *testing.T) {
 		if strings.Contains(got, agent37TestKey) || strings.Contains(got, "agent37-base") {
 			t.Errorf("warning shows the configuration: %q", got)
 		}
+		if strings.Contains(got, "message for") {
+			t.Errorf("warning shows the message of the API: %q", got)
+		}
 	}
 	refused := []agent37Fault{agent37Fail(403, agent37Code("ip_not_allowed"))}
 
@@ -899,6 +902,24 @@ func TestAgent37Provider_FailedReadStopsTheOthers(t *testing.T) {
 	}
 }
 
+func TestAgent37Provider_StoppedReadsAllocateNothingMore(t *testing.T) {
+	t.Parallel()
+	f := newFakeAgent37(t)
+	p := f.provider(nil)
+	inst := agent37Create(t, p, "python")
+	f.faults["read"] = slices.Repeat([]agent37Fault{agent37Fail(404, map[string]any{"error": "not_found"})}, 100)
+	// A buffer for the second file would panic.
+	files := []agent37File{{"a.csv", 2 * agent37ParallelReads * agent37ReadChunk}, {"b.csv", 1 << 60}}
+	_, err := p.readFiles(t.Context(), inst.InstanceID, files)
+	wantErrorContaining(t, err, "read a.csv: HTTP 404 not_found")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if contents, err := p.readFiles(ctx, inst.InstanceID, files); !errors.Is(err, context.Canceled) || contents != nil {
+		t.Errorf("reads with a cancelled context: %d files, %v", len(contents), err)
+	}
+}
+
 func TestAgent37Provider_ArtifactsAtTheLimits(t *testing.T) {
 	t.Parallel()
 	f := newFakeAgent37(t)
@@ -1050,6 +1071,7 @@ func TestAgent37Provider_RejectsBadUse(t *testing.T) {
 		"no key":        {"api_key": " "},
 		"instance type": {"instance_type": "large"},
 		"timeout":       {"timeout": -1},
+		"long timeout":  {"timeout": 601},
 		"output":        {"max_output_bytes": -1},
 		"artifact size": {"max_artifact_bytes": -1},
 		"artifacts":     {"max_artifacts": -1},

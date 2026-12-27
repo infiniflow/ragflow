@@ -229,8 +229,11 @@ func (p *Agent37Provider) validate() error {
 	if p.instanceType != "default" && p.instanceType != "vm" {
 		return fmt.Errorf("instance type must be default or vm, not %q", p.instanceType)
 	}
-	if p.timeoutSec <= 0 || p.maxOutputBytes <= 0 || p.maxArtifactBytes <= 0 || p.maxArtifacts < 0 {
-		return errors.New("timeout and size limits must be positive, and max_artifacts non-negative")
+	if _, err := validateTimeout(p.timeoutSec); err != nil {
+		return err
+	}
+	if p.maxOutputBytes <= 0 || p.maxArtifactBytes <= 0 || p.maxArtifacts < 0 {
+		return errors.New("size limits must be positive, and max_artifacts non-negative")
 	}
 	return nil
 }
@@ -319,7 +322,7 @@ func (p *Agent37Provider) CreateInstance(ctx context.Context, template string) (
 			if lost, replayErr := create(replayCtx, agent37CleanupTimeout); replayErr == nil {
 				p.discard(ctx, lost.ID)
 			} else {
-				common.Warn("agent37: a sandbox may be left after a failed create, and is then deleted automatically", zap.Error(replayErr))
+				common.Warn("agent37: a sandbox may be left after a failed create, and is then deleted automatically", agent37LogError(replayErr))
 			}
 		}
 		return nil, fmt.Errorf("agent37: create instance: %w", err)
@@ -477,8 +480,18 @@ func (p *Agent37Provider) deleteInstance(ctx context.Context, id string) error {
 	if err == nil || errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
 		return nil
 	}
-	common.Warn("agent37: could not delete an instance", zap.String("instance_id", id), zap.Error(err))
+	common.Warn("agent37: could not delete an instance", zap.String("instance_id", id), agent37LogError(err))
 	return err
+}
+
+// agent37LogError leaves the API's message text out of the log, as the
+// connection probe does. The status and the code name the cause.
+func agent37LogError(err error) zap.Field {
+	var apiErr *agent37APIError
+	if errors.As(err, &apiErr) {
+		return zap.String("error", fmt.Sprintf("HTTP %d %s", apiErr.Status, common.TruncateRunes(apiErr.Code, 100)))
+	}
+	return zap.Error(err)
 }
 
 // discard deletes an instance the caller never gets, also after ctx ended.
@@ -534,14 +547,17 @@ func (p *Agent37Provider) listArtifacts(dir, listing string) ([]agent37File, err
 }
 
 // readFiles returns the content of each file. It reads several chunks at a
-// time, and the first error stops the rest.
+// time. After the first error it allocates and reads nothing more.
 func (p *Agent37Provider) readFiles(ctx context.Context, id string, files []agent37File) ([][]byte, error) {
 	group, ctx := errgroup.WithContext(ctx)
 	group.SetLimit(agent37ParallelReads)
 	contents := make([][]byte, len(files))
 	for i, f := range files {
+		if ctx.Err() != nil {
+			break
+		}
 		contents[i] = make([]byte, f.size)
-		for offset := int64(0); offset < f.size; offset += agent37ReadChunk {
+		for offset := int64(0); offset < f.size && ctx.Err() == nil; offset += agent37ReadChunk {
 			target := contents[i][offset:min(offset+agent37ReadChunk, f.size)]
 			group.Go(func() error {
 				if err := p.readChunk(ctx, id, f.path, offset, target); err != nil {
@@ -551,8 +567,13 @@ func (p *Agent37Provider) readFiles(ctx context.Context, id string, files []agen
 			})
 		}
 	}
+	// Wait cancels ctx, so this is read before it.
+	stopped := ctx.Err()
 	if err := group.Wait(); err != nil {
 		return nil, err
+	}
+	if stopped != nil {
+		return nil, stopped
 	}
 	return contents, nil
 }

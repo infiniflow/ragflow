@@ -285,7 +285,7 @@ Create an API key in the [Agent37 dashboard](https://www.agent37.com/dashboard/c
 
 RAGFlow creates one sandbox for each execution and deletes it when the run ends. Simultaneous executions use one sandbox each and count toward your workspace's [memory limit](https://www.agent37.com/docs/agents-api/billing#memory-limit).
 
-If RAGFlow stops before it deletes a sandbox, that sandbox goes to sleep after 15 idle minutes. Agent37 deletes it when it has slept for one hour. The deletion can take up to one more hour.
+If RAGFlow stops before it deletes a sandbox, or the deletion fails, that sandbox goes to sleep after 15 idle minutes. Agent37 deletes it when it has slept for one hour. The deletion can take up to one more hour. When a deletion fails, RAGFlow logs a warning with the sandbox ID.
 
 To add Python packages, use a [custom template](https://www.agent37.com/docs/agents-api/custom-image). The template must provide `python3` for Python code, `node` for JavaScript code, `sh`, GNU coreutils, and GNU findutils.
 
