@@ -243,7 +243,7 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 	return HandleSimpleResponse(resp, fmt.Sprintf("add worker"))
 }
 
-func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, error) {
+func (c *CLI) DeepDocRemoveWorker(commandCount int, cmd *Command) (ResponseIf, error) {
 	if c.Config.CLIMode != DeepDocMode {
 		return nil, fmt.Errorf("this command is only allowed in DEDOC mode")
 	}

@@ -793,8 +793,6 @@ func (p *Parser) parseDeepDocDeleteCommands() (*Command, error) {
 		return p.parseDeepDocDeleteSyncer()
 	case TokenDeepDoc:
 		return p.parseDeepDocDeleteDeepDoc()
-	case TokenWorker:
-		return p.parseDeepDocDeleteWorker()
 	default:
 		return nil, fmt.Errorf("unknown ADD target: %s", p.curToken.Value)
 	}
@@ -898,11 +896,11 @@ func (p *Parser) parseDeepDocDeleteDeepDoc() (*Command, error) {
 	return cmd, nil
 }
 
-// syntax: delete worker dla;
-func (p *Parser) parseDeepDocDeleteWorker() (*Command, error) {
+// syntax: remove worker dla;
+func (p *Parser) parseDeepDocRemoveWorker() (*Command, error) {
 	p.nextToken() // consume WORKER
 
-	cmd := NewCommand("deepdoc_delete_worker")
+	cmd := NewCommand("deepdoc_remove_worker")
 
 	switch p.curToken.Type {
 	case TokenOCRDetect:
