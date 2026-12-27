@@ -646,6 +646,8 @@ func TestDifyRetrieval_DatasetDefaultsAndOverrides(t *testing.T) {
 		{"GET defaults", "GET", query, "", 0.42, 0.75},
 		{"POST zero threshold", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0}}`, 0, 0.75},
 		{"GET zero weight", "GET", query + "&vector_similarity_weight=0", "", 0.42, 0},
+		{"GET empty weight", "GET", query + "&vector_similarity_weight=&score_threshold=0", "", 0, 0.75},
+		{"GET empty threshold", "GET", query + "&score_threshold=&vector_similarity_weight=0", "", 0.42, 0},
 		{"POST both", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0.1,"vector_similarity_weight":1}}`, 0.1, 1},
 		{"GET both", "GET", query + "&score_threshold=0&vector_similarity_weight=0.25", "", 0, 0.25},
 	} {

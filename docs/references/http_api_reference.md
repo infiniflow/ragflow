@@ -2740,15 +2740,20 @@ For POST, put optional retrieval settings in `retrieval_setting`. For example, t
 }
 ```
 
-For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters.
+For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters. An empty `score_threshold` or `vector_similarity_weight` uses the dataset default. Send `0` to override it with zero.
 
 | Setting | When omitted | When supplied |
 | --- | --- | --- |
 | `top_k` | 1024 | An integer from 1 to 1024 |
 | `score_threshold` | The dataset's `similarity_threshold` | A score threshold for this request, including `0` |
-| `vector_similarity_weight` | The dataset's `vector_similarity_weight` | A number from `0` to `1`. Use `0` for keyword-only scoring. |
+| `vector_similarity_weight` | The dataset's `vector_similarity_weight` | A number from `0` to `1` that sets the vector share of hybrid scoring |
 
-Each override applies independently. The response contains a `records` array with `content`, `score`, `title` and `metadata` for each match.
+The handler fills each missing setting independently. The retrieval service still applies its usual search rules.
+
+- With `score_threshold=0`, dense candidate selection can still use a minimum similarity of `0.1`.
+- With `vector_similarity_weight=0`, the service skips the final score threshold. If hybrid search returns no matches, a dense-only retry can still return vector scores on Infinity.
+
+The response contains a `records` array with `content`, `score`, `title` and `metadata` for each match.
 
 ---
 

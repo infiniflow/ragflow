@@ -184,6 +184,14 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid query parameters: "+err.Error())
 			return
 		}
+		// Gin binds empty numeric query values as zero. Keep an empty field
+		// eligible for the dataset default, while preserving an explicit "0".
+		if v, ok := c.GetQuery("score_threshold"); ok && v == "" {
+			req.RetrievalSetting.ScoreThreshold = nil
+		}
+		if v, ok := c.GetQuery("vector_similarity_weight"); ok && v == "" {
+			req.RetrievalSetting.VectorSimilarityWeight = nil
+		}
 	} else {
 		if err := c.ShouldBindJSON(&req); err != nil {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid request body: "+err.Error())
@@ -216,8 +224,8 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 		return
 	}
 
-	// An explicit zero disables the score floor or selects keyword-only scoring.
-	// Fall back to the dataset independently for each omitted option.
+	// Default each omitted option independently. The retrieval service applies
+	// its own candidate and final score thresholds, including for zero values.
 	settings := req.RetrievalSetting
 	if settings.ScoreThreshold == nil {
 		settings.ScoreThreshold = &kb.SimilarityThreshold
