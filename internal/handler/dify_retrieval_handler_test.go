@@ -638,12 +638,16 @@ func TestDifyRetrieval_RetrievalNotFound(t *testing.T) {
 func TestDifyRetrieval_DatasetDefaultsAndOverrides(t *testing.T) {
 	const endpoint = "/api/v1/dify/retrieval"
 	const query = endpoint + "?knowledge_id=kb1&query=test"
+	serialized := query + "&RetrievalSetting=" + url.QueryEscape(`{"score_threshold":0.2,"vector_similarity_weight":0.4}`)
 	for _, tc := range []struct {
 		name, method, url, body   string
 		wantThreshold, wantWeight float64
 	}{
 		{"POST defaults", "POST", endpoint, `{"knowledge_id":"kb1","query":"test"}`, 0.42, 0.75},
 		{"GET defaults", "GET", query, "", 0.42, 0.75},
+		{"GET serialized only", "GET", serialized, "", 0.2, 0.4},
+		{"GET flat threshold wins", "GET", serialized + "&score_threshold=0", "", 0, 0.4},
+		{"GET flat weight wins", "GET", serialized + "&vector_similarity_weight=0.6", "", 0.2, 0.6},
 		{"POST zero threshold", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0}}`, 0, 0.75},
 		{"GET zero weight", "GET", query + "&vector_similarity_weight=0", "", 0.42, 0},
 		{"GET empty weight", "GET", query + "&vector_similarity_weight=&score_threshold=0", "", 0, 0.75},
@@ -687,6 +691,7 @@ func TestDifyRetrieval_InvalidVectorWeight(t *testing.T) {
 	for _, tc := range []struct{ method, url, body string }{
 		{"GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&vector_similarity_weight=NaN", ""},
 		{"GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&vector_similarity_weight=-0.1", ""},
+		{"GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&RetrievalSetting=%7B%7D&vector_similarity_weight=2", ""},
 		{"POST", "/api/v1/dify/retrieval", `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"vector_similarity_weight":1.1}}`},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -711,6 +716,7 @@ func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 		{"default top_k", "POST", "/api/v1/dify/retrieval", `{"knowledge_id": "kb1", "query": "test"}`, 1024, 1024},
 		{"top_k above 64", "POST", "/api/v1/dify/retrieval", `{"knowledge_id": "kb1", "query": "test", "retrieval_setting": {"top_k": 100}}`, 100, 100},
 		{"GET top_k", "GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k=200", "", 200, 200},
+		{"GET flat top_k wins", "GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k=5&RetrievalSetting=" + url.QueryEscape(`{"top_k":0}`), "", 5, 64},
 		{"top_k below 64 keeps the default window", "POST", "/api/v1/dify/retrieval", `{"knowledge_id": "kb1", "query": "test", "retrieval_setting": {"top_k": 10}}`, 10, 64},
 	}
 	for _, tc := range cases {

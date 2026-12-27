@@ -180,7 +180,13 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 
 	var req difyRetrievalRequest
 	if c.Request.Method == http.MethodGet {
-		if err := c.ShouldBindQuery(&req); err != nil {
+		err := c.ShouldBindQuery(&req)
+		// A serialized RetrievalSetting makes Gin skip its nested form tags.
+		// Reapply the flat parameters in that case so they still take precedence.
+		if err == nil && c.Query("RetrievalSetting") != "" {
+			err = c.ShouldBindQuery(&req.RetrievalSetting)
+		}
+		if err != nil {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid query parameters: "+err.Error())
 			return
 		}
