@@ -18,6 +18,7 @@ package cli
 
 import (
 	"fmt"
+	"strconv"
 )
 
 // DeepDocShowVersionCommand show RAGFlow deepdoc version
@@ -225,7 +226,7 @@ func (c *CLI) DeepDocAddWorker(commandCount int, cmd *Command) (ResponseIf, erro
 		"model_type": modelType,
 	}
 
-	gpuNumber, ok := cmd.Params["gpu"].(int)
+	gpuNumber, ok := cmd.Params["gpu_number"].(int)
 	if ok {
 		payload["device_type"] = "gpu"
 		payload["device_id"] = gpuNumber
@@ -249,13 +250,13 @@ func (c *CLI) DeepDocDeleteWorker(commandCount int, cmd *Command) (ResponseIf, e
 
 	deepDocServerClient := c.DeepDocServerClientMap[c.Config.DeepDocClientConfig.CurrentDeepDocServer]
 
-	workerId, ok := cmd.Params["worker_id"].(string)
+	workerId, ok := cmd.Params["worker_id"].(int)
 	if ok {
-		resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers/"+workerId, "web", nil, nil)
+		resp, err := deepDocServerClient.Request(commandCount, "DELETE", "/deepdoc/workers/"+strconv.Itoa(workerId), "web", nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to delete worker: %w", err)
 		}
-		return HandleCommonDataResponse(resp, fmt.Sprintf("delete worker"))
+		return HandleSimpleResponse(resp, fmt.Sprintf("delete worker"))
 	}
 	modelType, ok := cmd.Params["model_type"].(string)
 	if !ok {
