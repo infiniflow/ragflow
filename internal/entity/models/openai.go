@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -63,6 +64,46 @@ func (o *OpenAIModel) Name() string {
 	return "openai"
 }
 
+// ErrLunaToolReasoning identifies a local request error that retrying another member cannot fix.
+var ErrLunaToolReasoning = errors.New("gpt-6-luna function tools require reasoning_effort='none' on /v1/chat/completions. Set Thinking to Disabled and save, or remove tools or switch models to keep reasoning")
+
+func hasFunctionTool(tools any) bool {
+	for _, item := range normalizeToolList(tools) {
+		if tool, ok := item.(map[string]any); ok && tool["type"] == "function" {
+			return true
+		}
+	}
+	return false
+}
+
+func applyLunaToolReasoning(body map[string]any, cfg *ChatConfig) error {
+	if body["model"] != "gpt-6-luna" || cfg == nil || (!cfg.functionToolSummary && !hasFunctionTool(body["tools"])) {
+		return nil
+	}
+	var effort string
+	if cfg.Effort != nil {
+		effort = strings.ToLower(strings.TrimSpace(*cfg.Effort))
+	}
+	off := cfg.RequireThinkingOff || effort == "none" || (cfg.Thinking != nil && !*cfg.Thinking && !cfg.ThinkingDefaulted)
+	on := (cfg.Thinking != nil && *cfg.Thinking) || (effort != "" && effort != "default" && effort != "none")
+	// A forbidden tool choice may remove all tools before the first request.
+	if cfg.functionToolSummary && (on || !off) {
+		return nil
+	}
+	if on && off {
+		return fmt.Errorf("conflicting Thinking and reasoning_effort settings: %w", ErrLunaToolReasoning)
+	}
+	if !off {
+		return ErrLunaToolReasoning
+	}
+	body["reasoning_effort"] = "none"
+	if limit, ok := body["max_tokens"]; ok {
+		body["max_completion_tokens"] = limit
+		delete(body, "max_tokens")
+	}
+	return nil
+}
+
 // ChatWithMessages sends multiple messages with roles and returns the response
 func (o *OpenAIModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := o.baseModel.APIConfigCheck(apiConfig); err != nil {
@@ -80,6 +121,9 @@ func (o *OpenAIModel) ChatWithMessages(ctx context.Context, modelName string, me
 
 	// Build request body
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
+	if err := applyLunaToolReasoning(reqBody, chatModelConfig); err != nil {
+		return nil, err
+	}
 
 	if strings.Contains(strings.ToLower(modelName), "qwen3") {
 		if chatModelConfig != nil && chatModelConfig.Thinking != nil {
@@ -113,6 +157,9 @@ func (o *OpenAIModel) ChatStreamlyWithSender(ctx context.Context, modelName stri
 	}
 
 	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
+	if err := applyLunaToolReasoning(reqBody, chatModelConfig); err != nil {
+		return err
+	}
 	reqBody["stream_options"] = map[string]interface{}{
 		"include_usage": true,
 	}

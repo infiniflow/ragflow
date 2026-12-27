@@ -93,6 +93,9 @@ func retryAfterHeader(value string, now time.Time) time.Duration {
 // Unclassified errors (drivers with bespoke HTTP handling) report false,
 // keeping the conservative flip behavior.
 func IsRequestRejected(err error) bool {
+	if errors.Is(err, ErrLunaToolReasoning) {
+		return true
+	}
 	var statusErr *APIStatusError
 	if !errors.As(err, &statusErr) {
 		return false

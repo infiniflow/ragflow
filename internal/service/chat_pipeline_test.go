@@ -1647,6 +1647,25 @@ func TestBuildChatConfig_RequestOverrides(t *testing.T) {
 	}
 }
 
+func TestBuildChatConfigThinkingOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		saved     any
+		request   map[string]any
+		defaulted bool
+	}{
+		{nil, nil, true},
+		{"disabled", nil, false},
+		{false, map[string]any{"thinking": "default"}, true},
+		{"enabled", map[string]any{"thinking": false}, false},
+		{"default", map[string]any{"thinking": "disabled"}, false},
+	} {
+		cfg := BuildChatConfig(&entity.Chat{LLMSetting: entity.JSONMap{"thinking": tc.saved, "effort": "high"}}, tc.request)
+		if cfg.ThinkingDefaulted != tc.defaulted || cfg.Effort == nil || *cfg.Effort != "high" {
+			t.Errorf("unexpected thinking origin or lost effort for %+v", tc)
+		}
+	}
+}
+
 func TestBuildChatConfigThinkingDefaults(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
