@@ -205,6 +205,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **onomeo** | OpenAI-compatible gateway for Claude, GPT, DeepSeek and other models |
 | **OpenRouter** | Multi-provider router |
 | **OrcaRouter** | Auto-routing layer |
+| **PopNow** | Multi-provider OpenAI-compatible AI API gateway for frontier chat and vision models (`https://api.popnow.ai/v1`) |
 | **PPIO** | Edge AI platform |
 | **Qiniu** | Chinese cloud platform |
 | **Replicate** | Open-source model hosting |
