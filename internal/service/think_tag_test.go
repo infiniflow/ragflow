@@ -17,6 +17,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -338,5 +339,33 @@ func TestReasoningChannelWrapsThinkTags(t *testing.T) {
 	wantVisible := "visible answer"
 	if got := ExtractVisibleAnswer(state.fullText); got != wantVisible {
 		t.Errorf("ExtractVisibleAnswer(%q) = %q, want %q", state.fullText, got, wantVisible)
+	}
+}
+
+// Text buffered before a </think> that has no opening tag must be emitted
+// before that marker, not after it.
+func TestStreamThinkTagDelta_OrphanCloseKeepsOrder(t *testing.T) {
+	want := []ThinkDelta{
+		{Kind: ThinkDeltaText, Value: "reasoning"},
+		{Kind: ThinkDeltaMarker, Value: thinkClose},
+		{Kind: ThinkDeltaText, Value: "answer"},
+	}
+	for _, chunks := range [][]string{
+		{"reasoning</think>answer"},
+		{"reasoning", "</think>", "answer"},
+		{"reasoning", "</thi", "nk>", "answer"},
+	} {
+		in := make(chan string, len(chunks))
+		for _, chunk := range chunks {
+			in <- chunk
+		}
+		close(in)
+		var got []ThinkDelta
+		for d := range StreamThinkTagDelta(t.Context(), in, 1000) {
+			got = append(got, d)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: deltas = %+v, want %+v", chunks, got, want)
+		}
 	}
 }

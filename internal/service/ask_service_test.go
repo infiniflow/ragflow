@@ -190,25 +190,32 @@ func TestAskService_FinalAnswerExcludesReasoning(t *testing.T) {
 		{"text before reasoning", []string{"answer", "<think>", "reasoning", "</think>"}, "answer"},
 		{"text around reasoning", []string{"one ", "<think>", "reasoning", "</think>", "two"}, "one two"},
 		{"several blocks", []string{"<think>", "r1", "</think>", "one ", "<think>", "r2", "</think>", "two"}, "one two"},
+		{"no opening tag", []string{"reasoning", "</think>", "answer"}, "answer"},
+		{"no opening tag, one chunk", []string{"reasoning</think>answer"}, "answer"},
+		{"stray closing tag after a block", []string{"<think>", "reasoning", "</think>", "one ", "</think>", "two"}, "one two"},
 		{"no reasoning", []string{"answer"}, "answer"},
 		{"reasoning only", []string{"<think>", "reasoning", "</think>"}, failed},
+		{"reasoning only, no opening tag", []string{"reasoning", "</think>"}, failed},
 		{"reasoning cut off", []string{"<think>", "reasoning"}, failed},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ret := &fakeRetriever{result: &RetrievalTestResponse{Chunks: []map[string]interface{}{
-				{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
-			}}}
-			svc := NewAskService(ret, nil, 0, 0)
-			deltas := collect(svc.Stream(t.Context(), &fakeStreamLLM{chunks: tt.chunks}, "test", []string{"kb1"}))
-			wantKind := AskDeltaFinal
-			if tt.want == failed {
-				wantKind = AskDeltaError
-			}
-			if last := deltas[len(deltas)-1]; last.Kind != wantKind || last.Value != tt.want {
-				t.Errorf("last delta = kind %v %q, want kind %v %q", last.Kind, last.Value, wantKind, tt.want)
-			}
-		})
+		// Emit every token at once, or buffer everything until a marker.
+		for _, minTokens := range []int{1, 1000} {
+			t.Run(fmt.Sprintf("%s/min tokens %d", tt.name, minTokens), func(t *testing.T) {
+				ret := &fakeRetriever{result: &RetrievalTestResponse{Chunks: []map[string]interface{}{
+					{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
+				}}}
+				svc := NewAskService(ret, nil, 0, minTokens)
+				deltas := collect(svc.Stream(t.Context(), &fakeStreamLLM{chunks: tt.chunks}, "test", []string{"kb1"}))
+				wantKind := AskDeltaFinal
+				if tt.want == failed {
+					wantKind = AskDeltaError
+				}
+				if last := deltas[len(deltas)-1]; last.Kind != wantKind || last.Value != tt.want {
+					t.Errorf("last delta = kind %v %q, want kind %v %q", last.Kind, last.Value, wantKind, tt.want)
+				}
+			})
+		}
 	}
 }
 

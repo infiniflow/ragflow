@@ -247,10 +247,15 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 
 	// Phase 3: Stream LLM output with think-tag processing.
 	var visible string
-	inThink := false
+	inThink, sawMarker := false, false
 	for delta := range StreamThinkTagDelta(ctx, ch, s.minStreamTokens) {
 		switch delta.Kind {
 		case ThinkDeltaMarker:
+			if delta.Value == thinkClose && !sawMarker {
+				// The model omitted <think>, so the text so far was reasoning.
+				visible = ""
+			}
+			sawMarker = true
 			inThink = delta.Value == thinkOpen
 			s.sendOrCancel(out, AskDelta{Kind: AskDeltaMarker, Value: delta.Value}, ctx)
 		case ThinkDeltaText:

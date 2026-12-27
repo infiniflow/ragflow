@@ -269,6 +269,11 @@ func processThinkDelta(state *ThinkStreamState, newPart string, minTokens int) [
 				deltas = append(deltas, ThinkDelta{Kind: kind, Value: out})
 			}
 		}
+		// Without an opening <think>, the text before this marker is still in the
+		// answer buffer. Emit it now so that it does not end up after the marker.
+		if answerPiece := flushAnswerBufferInternal(state); answerPiece.Value != "" {
+			deltas = append(deltas, answerPiece)
+		}
 		if strings.TrimSpace(after) != "" {
 			if thinkPiece := flushThinkBufferInternal(state); thinkPiece.Value != "" {
 				deltas = append(deltas, thinkPiece)
