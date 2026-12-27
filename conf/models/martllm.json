@@ -103,30 +103,6 @@
       }
     },
     {
-      "name": "anthropic/claude-sonnet-5.5",
-      "context_length": 1000000,
-      "max_output": 128000,
-      "model_types": [
-        "chat",
-        "vision"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
-      "name": "anthropic/claude-haiku-5.5",
-      "context_length": 1000000,
-      "max_output": 128000,
-      "model_types": [
-        "chat",
-        "vision"
-      ],
-      "tools": {
-        "support": true
-      }
-    },
-    {
       "name": "openai/gpt-5.4",
       "context_length": 1000000,
       "max_output": 131072,
