@@ -42,6 +42,10 @@ const (
 	confluenceRequestTimeout             = 60 * time.Second
 	maxConfluenceResponseSize            = 32 * 1024 * 1024
 	maxConfluenceSearchPages             = 1000
+	// confluenceCQLZonePadding widens the CQL lastmodified bounds by more than
+	// any UTC offset, so the query still covers the intended absolute window
+	// when Confluence reads the offset-less literals in its own time zone.
+	confluenceCQLZonePadding = 24 * time.Hour
 )
 
 var (
@@ -230,7 +234,7 @@ func (c *ConfluenceConnector) loadSlimDocuments(ctx context.Context) ([]SlimDocu
 	return documents, nil
 }
 
-func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceContent) (SourceDocument, error) {
+func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceContent, updatedAt time.Time) (SourceDocument, error) {
 	pageURL := c.documentURL(page.Links.WebUI)
 	content := confluenceHTMLText(page.bodyHTML())
 	comments, err := c.pageComments(ctx, page.ID.String())
@@ -241,10 +245,6 @@ func (c *ConfluenceConnector) pageDocument(ctx context.Context, page confluenceC
 		content = strings.TrimSpace(content + "\n\nComments:\n" + comments)
 	}
 	blob := []byte(content)
-	updatedAt := parseConfluenceTime(page.Version.When)
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
 	metadata := map[string]any{}
 	if page.Space.Name != "" {
 		metadata["space"] = page.Space.Name
@@ -286,7 +286,7 @@ func (c *ConfluenceConnector) pageComments(ctx context.Context, pageID string) (
 	return strings.Join(parts, "\n"), nil
 }
 
-func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page confluenceContent, attachment confluenceContent) (SourceDocument, bool, error) {
+func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page, attachment confluenceContent, updatedAt time.Time) (SourceDocument, bool, error) {
 	if !isConfluenceAttachmentAccepted(attachment) {
 		return SourceDocument{}, false, nil
 	}
@@ -303,13 +303,6 @@ func (c *ConfluenceConnector) attachmentDocument(ctx context.Context, page confl
 	}
 	if len(blob) == 0 {
 		return SourceDocument{}, false, nil
-	}
-	updatedAt := parseConfluenceTime(attachment.Version.When)
-	if updatedAt.IsZero() {
-		updatedAt = parseConfluenceTime(page.Version.When)
-	}
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
 	}
 	metadata := map[string]any{"parent_page_id": c.documentURL(page.Links.WebUI)}
 	if firstNonEmpty(attachment.Space.Name, page.Space.Name) != "" {
@@ -522,32 +515,32 @@ func (c *ConfluenceConnector) basePageCQL() string {
 }
 
 func (c *ConfluenceConnector) pageCQL(start *time.Time, end time.Time, fromBeginning bool) string {
-	query := c.basePageCQL()
-	if !fromBeginning {
-		if lower := confluenceQueryLowerBound(start); lower != nil {
-			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
-		}
-	}
-	if !end.IsZero() {
-		// CQL timestamps carry minute granularity, so an inclusive `<=` on the
-		// truncated end drops everything updated in the rest of that minute and
-		// the next window's lower bound skips it for good. Bound with an
-		// exclusive comparison against the next minute tick; inConfluenceWindow
-		// drops the rows that lie past the window end.
-		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
-	}
-	return query + " order by lastmodified asc"
+	return confluenceSyncCQL(c.basePageCQL(), start, end, fromBeginning)
 }
 
 func (c *ConfluenceConnector) attachmentCQL(pageID string, start *time.Time, end time.Time, fromBeginning bool) string {
 	query := fmt.Sprintf("type=attachment and container='%s'", confluenceCQLQuote(pageID))
+	return confluenceSyncCQL(query, start, end, fromBeginning)
+}
+
+// confluenceSyncCQL adds the `lastmodified` bounds both Confluence searches use.
+//
+// CQL date literals carry no offset and Confluence reads them in its own
+// configured time zone, so a literal formatted from the UTC clock moves the
+// window by that server's offset. Instead of guessing the offset, both bounds
+// are widened by confluenceCQLZonePadding, which covers every possible offset,
+// and inConfluenceWindow keeps only the rows inside the intended absolute
+// window. CQL carries minute precision, so the upper bound is exclusive at the
+// next minute tick: an inclusive bound would drop the rest of that minute and
+// the next window's lower bound skips it for good.
+func confluenceSyncCQL(query string, start *time.Time, end time.Time, fromBeginning bool) string {
 	if !fromBeginning {
 		if lower := confluenceQueryLowerBound(start); lower != nil {
-			query += " and lastmodified >= '" + confluenceCQLTime(*lower) + "'"
+			query += " and lastmodified >= '" + confluenceCQLTime(lower.Add(-confluenceCQLZonePadding)) + "'"
 		}
 	}
 	if !end.IsZero() {
-		query += " and lastmodified < '" + confluenceCQLTime(end.Add(time.Minute)) + "'"
+		query += " and lastmodified < '" + confluenceCQLTime(end.Add(confluenceCQLZonePadding+time.Minute)) + "'"
 	}
 	return query + " order by lastmodified asc"
 }
@@ -624,15 +617,16 @@ func (s *confluenceSyncSession) nextDocument(ctx context.Context) (*SourceDocume
 
 		if s.pageDocPending {
 			s.pageDocPending = false
-			doc, err := s.connector.pageDocument(ctx, s.currentPage)
+			updatedAt := confluenceUpdatedAt(s.currentPage.Version.When)
+			if !s.fromBeginning && !inConfluenceWindow(updatedAt, s.windowStart, s.windowEnd) {
+				continue
+			}
+			doc, err := s.connector.pageDocument(ctx, s.currentPage, updatedAt)
 			if err != nil {
 				return nil, err
 			}
-			if s.fromBeginning || inConfluenceWindow(doc.UpdatedAt, s.windowStart, s.windowEnd) {
-				doc.SemanticIdentifier = confluenceSemanticIdentifier(s.currentPage.Space.Name, s.currentPage.ancestorTitles(), s.currentPage.Title)
-				return &doc, nil
-			}
-			continue
+			doc.SemanticIdentifier = confluenceSemanticIdentifier(s.currentPage.Space.Name, s.currentPage.ancestorTitles(), s.currentPage.Title)
+			return &doc, nil
 		}
 
 		attachment, ok, err := s.attachCursor.next(ctx)
@@ -643,18 +637,31 @@ func (s *confluenceSyncSession) nextDocument(ctx context.Context) (*SourceDocume
 			s.hasCurrentPage = false
 			continue
 		}
-		doc, accepted, err := s.connector.attachmentDocument(ctx, s.currentPage, attachment)
+		updatedAt := confluenceUpdatedAt(attachment.Version.When, s.currentPage.Version.When)
+		if !s.fromBeginning && !inConfluenceWindow(updatedAt, s.windowStart, s.windowEnd) {
+			continue
+		}
+		doc, accepted, err := s.connector.attachmentDocument(ctx, s.currentPage, attachment, updatedAt)
 		if err != nil {
 			return nil, err
 		}
 		if !accepted {
 			continue
 		}
-		if s.fromBeginning || inConfluenceWindow(doc.UpdatedAt, s.windowStart, s.windowEnd) {
-			doc.SemanticIdentifier = confluenceSemanticIdentifier(firstNonEmpty(s.currentPage.Space.Name, attachment.Space.Name), s.currentPage.ancestorTitles(), s.currentPage.Title+" / "+confluenceAttachmentTitle(attachment))
-			return &doc, nil
+		doc.SemanticIdentifier = confluenceSemanticIdentifier(firstNonEmpty(s.currentPage.Space.Name, attachment.Space.Name), s.currentPage.ancestorTitles(), s.currentPage.Title+" / "+confluenceAttachmentTitle(attachment))
+		return &doc, nil
+	}
+}
+
+// confluenceUpdatedAt returns the first parseable Confluence version
+// timestamp, falling back to the current time when the source omits it.
+func confluenceUpdatedAt(values ...string) time.Time {
+	for _, value := range values {
+		if updatedAt := parseConfluenceTime(value); !updatedAt.IsZero() {
+			return updatedAt
 		}
 	}
+	return time.Now().UTC()
 }
 
 func (s *confluenceSyncSession) includeResumed(doc SourceDocument) bool {

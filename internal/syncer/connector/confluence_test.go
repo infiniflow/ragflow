@@ -401,7 +401,9 @@ func TestConfluenceCQLQuoteEscapesBackslashes(t *testing.T) {
 // TestConfluenceCQLUpperBoundCoversWholeMinute pins the exclusive upper bound for
 // pages and attachments. CQL cannot express the seconds of the window end, so an
 // inclusive `<=` on the truncated value drops the rest of that minute and the
-// next window's lower bound skips those pages and attachments forever.
+// next window's lower bound skips those pages and attachments forever. The
+// bound is also widened by confluenceCQLZonePadding, because Confluence reads
+// the offset-less literal in its own time zone.
 func TestConfluenceCQLUpperBoundCoversWholeMinute(t *testing.T) {
 	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
 		"index_mode": "page",
@@ -414,13 +416,90 @@ func TestConfluenceCQLUpperBoundCoversWholeMinute(t *testing.T) {
 		"attachment": connector.attachmentCQL("123", nil, end, false),
 	}
 	for name, cql := range cases {
-		if !strings.Contains(cql, `lastmodified < '2026-01-04 00:01'`) {
-			t.Fatalf("%s CQL = %q, want an exclusive bound at the next minute tick", name, cql)
+		if !strings.Contains(cql, `lastmodified < '2026-01-05 00:01'`) {
+			t.Fatalf("%s CQL = %q, want an exclusive bound at the next minute tick, widened by the zone padding", name, cql)
 		}
 		if strings.Contains(cql, `lastmodified <=`) {
 			t.Fatalf("%s CQL = %q, want no inclusive upper bound", name, cql)
 		}
 	}
+}
+
+// TestConfluenceCQLBoundsCoverAnyServerTimeZone pins the reason the bounds are
+// widened: Confluence reads the offset-less CQL literal in its own configured
+// zone, so the query has to contain the intended absolute window whatever that
+// zone is. inConfluenceWindow then drops the candidates outside the window.
+func TestConfluenceCQLBoundsCoverAnyServerTimeZone(t *testing.T) {
+	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
+		"index_mode": "page",
+		"page_id":    "123",
+	})
+	start := mustTime(t, "2026-01-04T09:30:15Z")
+	end := mustTime(t, "2026-01-04T10:00:30Z")
+
+	cases := map[string]string{
+		"page":       connector.pageCQL(&start, end, false),
+		"attachment": connector.attachmentCQL("123", &start, end, false),
+	}
+	zones := []*time.Location{
+		time.UTC,
+		time.FixedZone("UTC+14", 14*60*60),
+		time.FixedZone("UTC-12", -12*60*60),
+		time.FixedZone("UTC+5:30", 5*60*60+30*60),
+	}
+	for name, cql := range cases {
+		lower, upper, ok := confluenceCQLBounds(t, cql)
+		if !ok {
+			t.Fatalf("%s CQL = %q, want both lastmodified bounds", name, cql)
+		}
+		for _, zone := range zones {
+			// A literal with no offset is read as wall-clock time in the
+			// server's zone, so rebuild the same clock fields in that zone.
+			if got := confluenceInZone(lower, zone); got.After(start.Truncate(time.Minute)) {
+				t.Fatalf("%s CQL lower bound %q reads as %v in %v, after the window start %v: pages inside the window would be missed", name, cql, got, zone, start)
+			}
+			if got := confluenceInZone(upper, zone); !got.After(end) {
+				t.Fatalf("%s CQL upper bound %q reads as %v in %v, before the window end %v: rows inside the window would be dropped", name, cql, got, zone, end)
+			}
+		}
+	}
+}
+
+// confluenceInZone reads a CQL literal, parsed here as UTC clock fields, as the
+// same wall-clock time in zone. That is how Confluence reads an offset-less
+// literal configured with that time zone.
+func confluenceInZone(literal time.Time, zone *time.Location) time.Time {
+	return time.Date(literal.Year(), literal.Month(), literal.Day(), literal.Hour(), literal.Minute(), 0, 0, zone)
+}
+
+// confluenceCQLBounds parses the two lastmodified literals out of a CQL string
+// and reads them as UTC, which is how they are formatted.
+func confluenceCQLBounds(t *testing.T, cql string) (time.Time, time.Time, bool) {
+	t.Helper()
+	lower := confluenceCQLLiteral(t, cql, "lastmodified >= '")
+	upper := confluenceCQLLiteral(t, cql, "lastmodified < '")
+	if lower.IsZero() || upper.IsZero() {
+		return time.Time{}, time.Time{}, false
+	}
+	return lower, upper, true
+}
+
+func confluenceCQLLiteral(t *testing.T, cql, prefix string) time.Time {
+	t.Helper()
+	index := strings.Index(cql, prefix)
+	if index < 0 {
+		return time.Time{}
+	}
+	rest := cql[index+len(prefix):]
+	end := strings.Index(rest, "'")
+	if end < 0 {
+		return time.Time{}
+	}
+	parsed, err := time.ParseInLocation("2006-01-02 15:04", rest[:end], time.UTC)
+	if err != nil {
+		t.Fatalf("CQL = %q, bound %q does not parse: %v", cql, rest[:end], err)
+	}
+	return parsed
 }
 
 func TestConfluenceSemanticIdentifierAlwaysUsesFullPath(t *testing.T) {
