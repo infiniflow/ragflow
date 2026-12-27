@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -340,6 +341,42 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 	if err != nil || strings.Join(documentIDs, ",") != "team-document,private-owned-document" {
 		t.Fatalf("ListReadableDocumentIDs across datasets = %v, %v", documentIDs, err)
 	}
+
+	t.Run("large selection", func(t *testing.T) {
+		// The first and last batches overlap. The private document of
+		// another owner must stay out even when selected in the last batch.
+		candidates := make([]string, 70000)
+		for i := range candidates {
+			candidates[i] = "missing-" + strconv.Itoa(i)
+		}
+		candidates[0] = "private-owned-document"
+		copy(candidates[len(candidates)-3:], []string{"private-other-document", "team-document", "private-owned-document"})
+		datasets := []string{"team-dataset", "private-dataset"}
+		ids, err := ListReadableDocumentIDs(ctx, db, datasets, candidates)
+		if err != nil || strings.Join(ids, ",") != "team-document,private-owned-document" {
+			t.Fatalf("large selection = %v, %v", ids, err)
+		}
+
+		// A later failure must discard results from the first statement.
+		failure := errors.New("second document read failed")
+		reads := 0
+		const hook = "test:fail_second_document_read"
+		if err := db.Callback().Row().Before("gorm:row").Register(hook, func(tx *gorm.DB) {
+			if tx.Statement.Table == "document" {
+				reads++
+				if reads == 2 {
+					tx.AddError(failure)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Callback().Row().Remove(hook) })
+		ids, err = ListReadableDocumentIDs(ctx, db, datasets, candidates)
+		if !errors.Is(err, failure) || ids != nil {
+			t.Fatalf("got %v, %v, want no ids and the batch error", ids, err)
+		}
+	})
 
 	checker := newEditionDatabaseChecker(db)
 	tenantOwnerCanReadTeamDataset := !teamDatasetRequiresResourceACL()

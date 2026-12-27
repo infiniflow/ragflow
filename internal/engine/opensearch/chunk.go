@@ -1985,13 +1985,9 @@ func buildBoolQueryFromConditionRaw(filter map[string]interface{}, kbIDs []strin
 			}
 		}
 		if listVal, ok := v.([]interface{}); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: listVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, listVal))
 		} else if strListVal, ok := v.([]string); ok {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"terms": map[string]interface{}{k: strListVal},
-			})
+			filterClauses = append(filterClauses, esoscommon.TermsFilter(k, strListVal))
 		} else if strVal, ok := v.(string); ok && strVal != "" {
 			filterClauses = append(filterClauses, map[string]interface{}{
 				"term": map[string]interface{}{k: strVal},
