@@ -876,6 +876,24 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT 'a' || 'b' qualify LIMIT 5",
 		"SELECT 'a'::text qualify LIMIT 5",
 		"SELECT 1 + 1 qualify LIMIT (5)",
+		"SELECT * FROM qualify escape LIMIT 5",
+		"SELECT * FROM qualify escape FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM qualify qualify LIMIT 5",
+		"SELECT * FROM escape escape LIMIT 5",
+		"SELECT * FROM escape qualify LIMIT 5",
+		"SELECT * FROM public.qualify escape LIMIT 5",
+		"SELECT * FROM t, qualify escape LIMIT 5",
+		"SELECT * FROM qualify escape QUALIFY limit + 1 LIMIT 5",
+		"SELECT qualify escape LIMIT 5",
+		"SELECT escape escape LIMIT 5",
+		"SELECT * FROM ONLY qualify escape LIMIT 5",
+		"SELECT CASE WHEN 'a' LIKE 'a' THEN 1 END escape LIMIT 5",
+		"SELECT CASE WHEN 'a' ILIKE 'a' THEN 1 END escape LIMIT 5",
+		"SELECT CASE WHEN 'a' SIMILAR TO 'a' THEN 1 END escape LIMIT 5",
+		"SELECT CASE WHEN 'a' LIKE 'a' ESCAPE '!' THEN 1 END escape LIMIT 5",
+		"SELECT CASE WHEN 'a' LIKE 'a' THEN 1 END qualify LIMIT 5",
+		"SELECT DISTINCT ON (a) 1 escape LIMIT 5",
+		"SELECT DISTINCT ON (a) a escape LIMIT 5",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT/FETCH must be kept: %q -> %q, error = %v", query, got, err)
@@ -906,6 +924,16 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT 'a'::text escape QUALIFY limit + 1",
 		"SELECT 'a' || 'b' escape QUALIFY limit + 1",
 		"SELECT 1 + 1 escape QUALIFY limit + 1",
+		"SELECT * FROM qualify escape QUALIFY limit + 1",
+		"SELECT * FROM escape escape QUALIFY limit(1)",
+		"SELECT * FROM public.qualify escape QUALIFY limit + 1",
+		"SELECT * FROM t, qualify escape QUALIFY limit + 1",
+		"SELECT qualify escape QUALIFY limit + 1",
+		"SELECT escape escape QUALIFY limit + 1",
+		"SELECT CASE WHEN 'a' LIKE 'a' THEN 1 END escape QUALIFY limit + 1",
+		"SELECT CASE WHEN 'a' ILIKE 'a' THEN 1 END escape QUALIFY limit + 1",
+		"SELECT CASE WHEN 'a' SIMILAR TO 'a' THEN 1 END escape QUALIFY limit(1)",
+		"SELECT CASE WHEN 'a' LIKE 'a' ESCAPE '!' THEN 1 END escape QUALIFY limit + 1",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -923,6 +951,8 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT 'a' qualify LIMIT ALL",
 		"SELECT ARRAY[1] qualify LIMIT ALL",
 		"SELECT 1 qualify LIMIT ALL",
+		"SELECT * FROM qualify escape LIMIT ALL",
+		"SELECT * FROM escape qualify LIMIT NULL",
 	} {
 		want := strings.Replace(strings.Replace(query, "LIMIT ALL", "LIMIT 1024", 1), "LIMIT NULL", "LIMIT 1024", 1)
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {

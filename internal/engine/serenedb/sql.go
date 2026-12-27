@@ -470,22 +470,88 @@ func runSQLMatchingDelimiter(tokens []runSQLToken, closeIdx int, openDelim, clos
 	return -1
 }
 
+func runSQLAliasDepthStep(tk runSQLToken, depth *int) (handled, valid bool) {
+	if tk.text == ")" || tk.text == "]" {
+		*depth = *depth + 1
+		return true, true
+	}
+	if tk.text == "(" || tk.text == "[" {
+		if *depth == 0 {
+			return true, false
+		}
+		*depth = *depth - 1
+		return true, true
+	}
+	return false, true
+}
+
+func runSQLAliasCaseStep(tk runSQLToken, caseDepth *int) (handled, valid bool) {
+	if tk.word && tk.text == "END" {
+		*caseDepth = *caseDepth + 1
+		return true, true
+	}
+	if tk.word && tk.text == "CASE" {
+		if *caseDepth == 0 {
+			return true, false
+		}
+		*caseDepth = *caseDepth - 1
+		return true, true
+	}
+	return false, true
+}
+
+func runSQLAliasWordBoundary(tokens []runSQLToken, j int) (stop, allowed bool) {
+	switch tokens[j].text {
+	case "SELECT", "FROM", "JOIN", "LATERAL":
+		return true, true
+	case "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "FETCH", "ON", "USING", "UNION", "INTERSECT", "EXCEPT", "WINDOW", "QUALIFY", "SET", "VALUES", "RETURNING", "WITH", "TABLESAMPLE", "LIKE", "ILIKE", "SIMILAR", "ESCAPE":
+		if runSQLStopWordIsIdentifier(tokens, j) {
+			return false, false
+		}
+		return true, false
+	}
+	return false, false
+}
+
+func runSQLStopWordIsIdentifier(tokens []runSQLToken, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	prev := tokens[idx-1]
+	if prev.word {
+		switch prev.text {
+		case "FROM", "JOIN", "LATERAL", "ONLY", "SELECT", "AS", "DISTINCT":
+			return true
+		}
+		return false
+	}
+	switch prev.text {
+	case ".", ",", "(", "[", "=", "<", ">", "!", "|", "+", "-", "*", "/", "%", "&", "^", "~", "@", "?", ":":
+		return true
+	}
+	return false
+}
+
 func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
-	depth := 0
+	depth, caseDepth := 0, 0
 	for j := endIdx; j >= 0; j-- {
 		tk := tokens[j]
-		if tk.text == ")" || tk.text == "]" {
-			depth++
-			continue
-		}
-		if tk.text == "(" || tk.text == "[" {
-			if depth == 0 {
+		if handled, ok := runSQLAliasDepthStep(tk, &depth); handled {
+			if !ok {
 				return false
 			}
-			depth--
 			continue
 		}
 		if depth > 0 {
+			continue
+		}
+		if handled, ok := runSQLAliasCaseStep(tk, &caseDepth); handled {
+			if !ok {
+				return false
+			}
+			continue
+		}
+		if caseDepth > 0 {
 			continue
 		}
 		if tk.text == "," {
@@ -494,11 +560,8 @@ func runSQLAliasFollowsExpr(tokens []runSQLToken, endIdx int) bool {
 		if !tk.word {
 			continue
 		}
-		switch tk.text {
-		case "SELECT", "FROM", "JOIN", "LATERAL":
-			return true
-		case "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "FETCH", "ON", "USING", "UNION", "INTERSECT", "EXCEPT", "WINDOW", "QUALIFY", "SET", "VALUES", "RETURNING", "WITH", "TABLESAMPLE", "LIKE", "ILIKE", "SIMILAR", "ESCAPE":
-			return false
+		if stop, allowed := runSQLAliasWordBoundary(tokens, j); stop {
+			return allowed
 		}
 	}
 	return false
