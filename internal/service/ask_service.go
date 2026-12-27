@@ -250,6 +250,8 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 	for delta := range StreamThinkTagDelta(ctx, ch, s.minStreamTokens) {
 		switch delta.Kind {
 		case ThinkDeltaMarker:
+			// ExtractVisibleAnswer finds the reasoning by its closing marker.
+			fullAnswer += delta.Value
 			s.sendOrCancel(out, AskDelta{Kind: AskDeltaMarker, Value: delta.Value}, ctx)
 		case ThinkDeltaText:
 			fullAnswer += delta.Value

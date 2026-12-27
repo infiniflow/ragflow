@@ -177,6 +177,26 @@ func TestAskService_ThinkTags(t *testing.T) {
 	if !hasMarker {
 		t.Error("expected think markers")
 	}
+	final := deltas[len(deltas)-1]
+	if final.Kind != AskDeltaFinal || final.Value != "visible answer" {
+		t.Errorf("final delta = %+v, want the answer without its reasoning", final)
+	}
+}
+
+func TestAskService_ReasoningOnlyIsAnError(t *testing.T) {
+	ret := &fakeRetriever{result: &RetrievalTestResponse{
+		Chunks: []map[string]interface{}{
+			{"id": "c1", "content_with_weight": "chunk", "docnm_kwd": "Doc", "kb_id": "kb1", "doc_id": "d1"},
+		},
+	}}
+	llm := &fakeStreamLLM{chunks: []string{"<think>", "reasoning...", "</think>"}}
+	svc := NewAskService(ret, nil, 0, 0)
+	deltas := collect(svc.Stream(t.Context(), llm, "test", []string{"kb1"}))
+
+	last := deltas[len(deltas)-1]
+	if last.Kind != AskDeltaError || last.Value != "LLM call failed" {
+		t.Errorf("last delta = %+v, want an error because the model gave no visible answer", last)
+	}
 }
 
 func TestAskService_LLMError(t *testing.T) {
