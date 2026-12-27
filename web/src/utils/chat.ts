@@ -138,15 +138,17 @@ export function mergeAnswerChunk(
 const BLOCK_MATH_RE = /\\\[([\s\S]*?)(?<![a-zA-Z])\\\]/g;
 const INLINE_MATH_RE = /\\\(([\s\S]*?)(?<![a-zA-Z])\\\)/g;
 
-export const preprocessLaTeX = (content: string) => {
+// Fenced code blocks, closed or still streaming, and inline code spans, which
+// cannot contain a blank line.
+const CODE_RE =
+  /^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)\2(?!`)/gm;
+
+const convertMathDelimiters = (content: string) => {
   const normalizedContent = content
     .replace(/\\\\\[/g, '\\[')
     .replace(/\\\\\(/g, '\\(')
     .replace(/\\\\\]/g, '\\]')
-    .replace(/\\\\\)/g, '\\)')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
+    .replace(/\\\\\)/g, '\\)');
 
   const blockProcessedContent = normalizedContent.replace(
     BLOCK_MATH_RE,
@@ -159,6 +161,24 @@ export const preprocessLaTeX = (content: string) => {
   );
 
   return inlineProcessedContent;
+};
+
+export const preprocessLaTeX = (content: string) => {
+  const decodedContent = content
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+
+  let result = '';
+  let lastIndex = 0;
+  for (const match of decodedContent.matchAll(CODE_RE)) {
+    result +=
+      convertMathDelimiters(decodedContent.slice(lastIndex, match.index)) +
+      match[0];
+    lastIndex = match.index + match[0].length;
+  }
+
+  return result + convertMathDelimiters(decodedContent.slice(lastIndex));
 };
 
 export function replaceThinkToSection(

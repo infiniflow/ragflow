@@ -129,6 +129,34 @@ describe('preprocessLaTeX', () => {
   it('passes through already correct single-escaped delimiters unchanged', () => {
     expect(preprocessLaTeX('\\(x = 1\\)')).toBe('$x = 1$');
   });
+
+  it.each([
+    ['inline code', "Run `grep '\\(1\\)' a.txt` now"],
+    ['inline code with a longer fence', '``a ` \\(1\\)``'],
+    ['a fenced block', "```bash\nsed 's/\\(1\\)/\\[2\\]/' a.txt\n```"],
+    ['a tilde fence', '~~~\n\\(1\\)\n~~~'],
+    ['an indented fence', '1. Step\n\n   ```\n   \\(1\\)\n   ```'],
+    ['a fence that is still streaming', '```bash\ngrep \\(1\\)\n'],
+    ['escaped brackets in code', '```js\nnew RegExp("\\\\[a\\\\]")\n```'],
+  ])('leaves %s unchanged', (_, content) => {
+    expect(preprocessLaTeX(content)).toBe(content);
+  });
+
+  it('converts math around code', () => {
+    expect(
+      preprocessLaTeX('\\(1\\) `\\(2\\)` \\(3\\)\n```\n\\[4\\]\n```\n\\[5\\]'),
+    ).toBe('$1$ `\\(2\\)` $3$\n```\n\\[4\\]\n```\n$$5$$');
+  });
+
+  it('does not treat unpaired backticks as code', () => {
+    expect(preprocessLaTeX('a ` b \\(1\\)\n\nc ` d \\(2\\)')).toBe(
+      'a ` b $1$\n\nc ` d $2$',
+    );
+  });
+
+  it('still decodes HTML entities in code', () => {
+    expect(preprocessLaTeX('`a &lt; b &amp;&amp; c`')).toBe('`a < b && c`');
+  });
 });
 
 describe('decodeAngleBracketEntities', () => {
