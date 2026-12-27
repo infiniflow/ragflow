@@ -894,6 +894,16 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT CASE WHEN 'a' LIKE 'a' THEN 1 END qualify LIMIT 5",
 		"SELECT DISTINCT ON (a) 1 escape LIMIT 5",
 		"SELECT DISTINCT ON (a) a escape LIMIT 5",
+		"SELECT * FROM t ORDER BY ALL LIMIT 5",
+		"SELECT * FROM t GROUP BY ALL LIMIT 5",
+		"SELECT * FROM t ORDER BY ALL FETCH FIRST 5 ROWS ONLY",
+		"SELECT * FROM t GROUP BY ALL FETCH FIRST 5 ROWS ONLY",
+		"SELECT 1 qualify LIMIT(5)",
+		"SELECT 1 qualify LIMIT + 5",
+		"SELECT 1 qualify LIMIT(5) OFFSET 2",
+		"SELECT 1 qualify LIMIT(5) FOR SHARE",
+		"SELECT 1e5 qualify LIMIT(5)",
+		"SELECT 1. qualify LIMIT(5)",
 	} {
 		if got, err := boundRunSQL(query, 1024); err != nil || got != query {
 			t.Errorf("real LIMIT/FETCH must be kept: %q -> %q, error = %v", query, got, err)
@@ -934,6 +944,7 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT CASE WHEN 'a' ILIKE 'a' THEN 1 END escape QUALIFY limit + 1",
 		"SELECT CASE WHEN 'a' SIMILAR TO 'a' THEN 1 END escape QUALIFY limit(1)",
 		"SELECT CASE WHEN 'a' LIKE 'a' ESCAPE '!' THEN 1 END escape QUALIFY limit + 1",
+		"SELECT * FROM t WHERE x = 1 QUALIFY limit + 1",
 	} {
 		want := query + "\nLIMIT 1024"
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {
@@ -953,6 +964,8 @@ func TestBoundRunSQLNumericAliasesAndPatternContexts(t *testing.T) {
 		"SELECT 1 qualify LIMIT ALL",
 		"SELECT * FROM qualify escape LIMIT ALL",
 		"SELECT * FROM escape qualify LIMIT NULL",
+		"SELECT * FROM t ORDER BY ALL LIMIT ALL",
+		"SELECT * FROM t GROUP BY ALL LIMIT NULL",
 	} {
 		want := strings.Replace(strings.Replace(query, "LIMIT ALL", "LIMIT 1024", 1), "LIMIT NULL", "LIMIT 1024", 1)
 		if got, err := boundRunSQL(query, 1024); err != nil || got != want {

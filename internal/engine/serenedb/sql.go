@@ -376,7 +376,7 @@ func runSQLDynamicWordIsAlias(tokens []runSQLToken, idx int, word string) bool {
 	if idx <= 0 {
 		return false
 	}
-	if word == "QUALIFY" && !runSQLSimpleBoundAfter(tokens, idx) {
+	if word == "QUALIFY" && !runSQLSimpleBoundAfter(tokens, idx) && !runSQLQualifyAliasFallback(tokens, idx) {
 		return false
 	}
 	prev := tokens[idx-1]
@@ -396,6 +396,18 @@ func runSQLDynamicWordIsAlias(tokens []runSQLToken, idx int, word string) bool {
 		return runSQLAliasFollowsExpr(tokens, idx-1)
 	}
 	return false
+}
+
+func runSQLQualifyAliasFallback(tokens []runSQLToken, idx int) bool {
+	prev := tokens[idx-1]
+	literal := isRunSQLDigitToken(prev) || prev.text == "" || prev.text == "]" || prev.text == "."
+	if !literal && prev.word && idx >= 2 && isRunSQLDigitToken(tokens[idx-2]) {
+		literal = tokens[idx-2].start+1 == prev.start
+	}
+	if !literal {
+		return false
+	}
+	return runSQLAliasFollowsExpr(tokens, idx-1)
 }
 
 func runSQLSimpleBoundAfter(tokens []runSQLToken, idx int) bool {
@@ -632,6 +644,14 @@ func runSQLPredecessorIsClauseBy(tokens []runSQLToken, idx int) bool {
 	return false
 }
 
+func runSQLPredecessorIsClauseAll(tokens []runSQLToken, idx int) bool {
+	if idx < 2 || !tokens[idx-1].word || tokens[idx-1].text != "BY" {
+		return false
+	}
+	prev := tokens[idx-2]
+	return prev.word && (prev.text == "ORDER" || prev.text == "GROUP")
+}
+
 func runSQLCloseParenFollowsKeyword(tokens []runSQLToken, closeIdx int, keyword string) bool {
 	depth := 0
 	for j := closeIdx; j >= 0; j-- {
@@ -666,6 +686,8 @@ func runSQLClausePredecessorAllowsKeyword(tokens []runSQLToken, i int) bool {
 		switch prev.text {
 		case "BY":
 			return !runSQLPredecessorIsClauseBy(tokens, i-1)
+		case "ALL":
+			return runSQLPredecessorIsClauseAll(tokens, i-1)
 		case "ESCAPE", "ZONE", "QUALIFY":
 			return runSQLPredecessorIsIdentifierContext(tokens, i-1, prev.text)
 		}
