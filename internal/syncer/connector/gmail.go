@@ -716,6 +716,7 @@ func gmailPayloadText(payload gmailPart) string {
 
 	var body strings.Builder
 	count := 0
+	skippedEmpty := false
 	var collect func(gmailPart)
 	collect = func(part gmailPart) {
 		if part.isAttachment() {
@@ -729,6 +730,7 @@ func gmailPayloadText(payload gmailPart) string {
 		}
 		text := gmailPreferredText(part)
 		if text == "" {
+			skippedEmpty = true
 			return
 		}
 		if count > 0 && !strings.HasSuffix(body.String(), "\n") {
@@ -738,6 +740,12 @@ func gmailPayloadText(payload gmailPart) string {
 		count++
 	}
 	collect(payload)
+	// A blank sibling may supply leading or trailing whitespace to a lone
+	// plain body. Preserve the original bytes, including a separator before
+	// the headers, when there are no independent bodies to combine.
+	if count == 1 && skippedEmpty {
+		return gmailPreferredText(payload)
+	}
 	// Separate the combined body from the headers without changing the
 	// fingerprint of a single body accompanied by attachments.
 	if count > 1 && !strings.HasSuffix(body.String(), "\n") {

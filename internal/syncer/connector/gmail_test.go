@@ -485,6 +485,9 @@ func TestGmailSyncMixedBodyParts(t *testing.T) {
 		{"existing line boundary", group("multipart/mixed", text("text/plain", "Order 42\r\n"), detail), "Order 42\r\nGate A & B\n"},
 		{"independent HTML parts", group("multipart/mixed", detail, text("text/html", "<p>Footer</p>")), "Gate A & B\nFooter\n"},
 		{"plain alternative", group("multipart/alternative", related, text("text/plain", "Preferred\n")), "Preferred\n"},
+		{"blank separator", group("multipart/mixed", first, text("text/plain", " \r\n"), attachment), "Order 42 \r\n"},
+		{"blank in nested group", group("multipart/mixed", group("multipart/mixed", text("text/plain", "\n"), first)), "\nOrder 42"},
+		{"blank and HTML", group("multipart/mixed", text("text/plain", " \r\n"), detail), "Gate A & B\n"},
 		{"plain with attachment", group("multipart/mixed", first, attachment), "Order 42"},
 		{"attachment subtree", group("multipart/mixed", attachment, detail), "Gate A & B\n"},
 	} {
