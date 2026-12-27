@@ -558,20 +558,24 @@ func TestGridOverlappingRowspansWithinBudget(t *testing.T) {
 
 func TestRegisterGridRowSpansChargesOnlyNewSlots(t *testing.T) {
 	covered := []map[int]origin{{}, {0: {9, 9}, 1: {9, 9}}}
-	remaining, ok := registerGridRowSpans(covered, 0, 0, 2, 2, 0)
-	if !ok || remaining != 0 {
-		t.Fatalf("overwriting existing slots: remaining=%d ok=%v", remaining, ok)
+	remaining, writeRemaining, ok := registerGridRowSpans(covered, 0, 0, 2, 2, 0, 2)
+	if !ok || remaining != 0 || writeRemaining != 0 {
+		t.Fatalf("overwriting existing slots: coverage=%d writes=%d ok=%v", remaining, writeRemaining, ok)
 	}
 	if covered[1][0] != (origin{0, 0}) || covered[1][1] != (origin{0, 0}) {
 		t.Fatalf("existing slots not overwritten: %+v", covered[1])
 	}
 	fresh := []map[int]origin{{}, {}}
-	if remaining, ok := registerGridRowSpans(fresh, 0, 0, 2, 2, 2); !ok || remaining != 0 {
-		t.Fatalf("two new slots with budget 2: remaining=%d ok=%v", remaining, ok)
+	if remaining, writeRemaining, ok := registerGridRowSpans(fresh, 0, 0, 2, 2, 2, 2); !ok || remaining != 0 || writeRemaining != 0 {
+		t.Fatalf("two new slots with budget 2: coverage=%d writes=%d ok=%v", remaining, writeRemaining, ok)
 	}
 	tooSmall := []map[int]origin{{}, {}}
-	if _, ok := registerGridRowSpans(tooSmall, 0, 0, 2, 2, 1); ok {
-		t.Fatal("two new slots must be rejected with budget 1")
+	if _, _, ok := registerGridRowSpans(tooSmall, 0, 0, 2, 2, 1, 2); ok {
+		t.Fatal("two new slots must be rejected with coverage budget 1")
+	}
+	overwriteWork := []map[int]origin{{}, {0: {9, 9}, 1: {9, 9}}}
+	if _, _, ok := registerGridRowSpans(overwriteWork, 0, 0, 2, 2, 0, 1); ok {
+		t.Fatal("two overwrite writes must be rejected with write budget 1")
 	}
 }
 

@@ -133,6 +133,7 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 var ErrTableTooLarge = errors.New("table grid exceeds cell budget")
 
 const maxGridCells = 1_000_000
+const maxGridCoverageWrites = 4 * maxGridCells
 
 // BuildTableData assembles the canonical TableData from collected cell rows,
 // per-row header flags and a caption. It owns the header-row count (leading
@@ -289,14 +290,15 @@ func buildGrid(rows [][]CellInput) ([][]entity.TableCell, error) {
 
 // gridCoveragePass discovers the columns ancestor rowspans occupy in each
 // later row and the true grid width. Placement mirrors buildGridRow exactly
-// so the width matches what the main pass reaches. Its covered-slot writes are
-// bounded separately so a hostile rowspan cannot exhaust memory before the
-// materialized-cell budget runs.
+// so the width matches what the main pass reaches. Retained coverage slots and
+// total span-write work are bounded so a hostile rowspan cannot exhaust memory
+// or CPU before the materialized-cell budget runs.
 func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, [][]int, int, error) {
 	covered := make([]map[int]origin, len(rows))
 	coveredKeys := make([][]int, len(rows))
 	width := 0
 	coverageBudget := maxGridCells
+	writeBudget := maxGridCoverageWrites
 	for r, row := range rows {
 		keys := sortedCoveredColumns(covered[r])
 		coveredKeys[r] = keys
@@ -314,7 +316,7 @@ func gridCoveragePass(rows [][]CellInput) ([]map[int]origin, [][]int, int, error
 				originCol := col
 				col += cs
 				var ok bool
-				coverageBudget, ok = registerGridRowSpans(covered, r, originCol, cs, rs, coverageBudget)
+				coverageBudget, writeBudget, ok = registerGridRowSpans(covered, r, originCol, cs, rs, coverageBudget, writeBudget)
 				if !ok {
 					return nil, nil, 0, ErrTableTooLarge
 				}
@@ -355,32 +357,36 @@ func nextSortedCoveredColumn(keys []int, cursor *int, col int) int {
 	return keys[*cursor]
 }
 
-func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, budget int) (int, bool) {
+func registerGridRowSpans(covered []map[int]origin, r, originCol, cs, rs, coverageBudget, writeBudget int) (int, int, bool) {
 	if rs <= 1 {
-		return budget, true
+		return coverageBudget, writeBudget, true
 	}
 	for dr := 1; dr < rs; dr++ {
 		rr := r + dr
 		if rr >= len(covered) {
-			return budget, true
+			return coverageBudget, writeBudget, true
 		}
 		for dc := 0; dc < cs; dc++ {
+			if writeBudget == 0 {
+				return 0, 0, false
+			}
+			writeBudget--
 			key := originCol + cs - 1 - dc
 			if _, exists := covered[rr][key]; exists {
 				covered[rr][key] = origin{r, originCol}
 				continue
 			}
-			if budget == 0 {
-				return 0, false
+			if coverageBudget == 0 {
+				return 0, 0, false
 			}
-			budget--
+			coverageBudget--
 			if covered[rr] == nil {
 				covered[rr] = map[int]origin{}
 			}
 			covered[rr][key] = origin{r, originCol}
 		}
 	}
-	return budget, true
+	return coverageBudget, writeBudget, true
 }
 
 func buildGridRow(r int, row []CellInput, coveredRow map[int]origin, coveredKeys []int, width, budget int) ([]entity.TableCell, int, bool) {
