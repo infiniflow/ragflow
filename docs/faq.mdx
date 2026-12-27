@@ -577,6 +577,10 @@ DOCLING_API_KEY=your-api-key
 
 The Go parser sends PDFs to Docling Serve using `/v1/convert/source` and also tries `/v1alpha/convert/source` for older servers. It sends `DOCLING_API_KEY` as a Bearer token. If neither the parser configuration nor the environment variable supplies a URL, Docling parsing fails with a configuration error. Leave the API key unset when the service does not require authentication.
 
+By default, RAGFlow refuses an endpoint on a private address, such as `localhost`, `host.docker.internal` or another container in the same network, with the error "URL resolves to a non-public address". Give the server an address that resolves publicly and protect it with `DOCLING_API_KEY`. For a local test you can set `ALLOW_ANY_HOST=1`, which allows private addresses for all of RAGFlow's guarded requests, so do not use it in production.
+
+Any server that answers `/v1/convert/source` in Docling Serve's format works here, for example [ReadAnyDoc's adapter](https://github.com/arpitpatel25/ReadAnyDoc/blob/main/docs/guides/integrations.md#ragflow).
+
 To skip OCR on PDFs that already contain text, set `docling_do_ocr` to `false` in the parser configuration or provide `DOCLING_DO_OCR=false`. Choose the PDF backend with `docling_pdf_backend` or `DOCLING_PDF_BACKEND`. RAGFlow passes these to Docling Serve as `do_ocr` and `pdf_backend` in every convert request. Leave them unset to keep Docling Serve's defaults.
 
 ```bash
