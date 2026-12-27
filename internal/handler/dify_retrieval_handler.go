@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"ragflow/internal/common"
@@ -36,6 +38,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 )
 
 // --- Interfaces (for testability) ---
@@ -89,7 +92,30 @@ type difyRetrievalRequest struct {
 type difyRetrievalSetting struct {
 	TopK                   *int     `json:"top_k" form:"top_k"`
 	ScoreThreshold         *float64 `json:"score_threshold" form:"score_threshold"`
-	VectorSimilarityWeight *float64 `json:"vector_similarity_weight" form:"vector_similarity_weight" binding:"omitempty,gte=0,lte=1"`
+	VectorSimilarityWeight *float64 `json:"vector_similarity_weight" form:"vector_similarity_weight"`
+}
+
+// bindQuery applies nonempty flat parameters over any serialized settings.
+// Gin otherwise converts empty numeric fields to zero and skips nested form
+// tags when it finds a value for the enclosing RetrievalSetting field.
+func (req *difyRetrievalRequest) bindQuery(query url.Values) error {
+	for _, name := range []string{"score_threshold", "vector_similarity_weight"} {
+		if query.Get(name) == "" {
+			query.Del(name)
+		}
+	}
+	if err := binding.MapFormWithTag(req, query, "form"); err != nil {
+		return err
+	}
+	if query.Has("RetrievalSetting") {
+		// A blank override keeps the serialized limit. A standalone blank
+		// top_k still fails the existing 1-1024 range check.
+		if query.Get("top_k") == "" {
+			query.Del("top_k")
+		}
+		return binding.MapFormWithTag(&req.RetrievalSetting, query, "form")
+	}
+	return nil
 }
 
 // difyCondition is a Dify-format metadata filter condition.
@@ -180,23 +206,9 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 
 	var req difyRetrievalRequest
 	if c.Request.Method == http.MethodGet {
-		err := c.ShouldBindQuery(&req)
-		// A serialized RetrievalSetting makes Gin skip its nested form tags.
-		// Reapply the flat parameters in that case so they still take precedence.
-		if err == nil && c.Query("RetrievalSetting") != "" {
-			err = c.ShouldBindQuery(&req.RetrievalSetting)
-		}
-		if err != nil {
+		if err := req.bindQuery(c.Request.URL.Query()); err != nil {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "invalid query parameters: "+err.Error())
 			return
-		}
-		// Gin binds empty numeric query values as zero. Keep an empty field
-		// eligible for the dataset default, while preserving an explicit "0".
-		if v, ok := c.GetQuery("score_threshold"); ok && v == "" {
-			req.RetrievalSetting.ScoreThreshold = nil
-		}
-		if v, ok := c.GetQuery("vector_similarity_weight"); ok && v == "" {
-			req.RetrievalSetting.VectorSimilarityWeight = nil
 		}
 	} else {
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -238,6 +250,10 @@ func (h *DifyRetrievalHandler) Retrieval(c *gin.Context) {
 	}
 	if settings.VectorSimilarityWeight == nil {
 		settings.VectorSimilarityWeight = &kb.VectorSimilarityWeight
+	}
+	if weight := *settings.VectorSimilarityWeight; math.IsNaN(weight) || weight < 0 || weight > 1 {
+		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, "vector_similarity_weight must be between 0 and 1")
+		return
 	}
 	topK := settings.TopK
 	pageSize := 1024

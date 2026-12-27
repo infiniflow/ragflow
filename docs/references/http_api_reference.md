@@ -2740,7 +2740,9 @@ For POST, put optional retrieval settings in `retrieval_setting`. For example, t
 }
 ```
 
-For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters. An empty `score_threshold` or `vector_similarity_weight` uses the dataset default. Send `0` to override it with zero.
+For GET, send `knowledge_id`, `query` and any retrieval settings as flat query parameters. An empty `score_threshold` or `vector_similarity_weight` uses the dataset default. Omit `top_k` to use its default. A standalone `top_k=` is invalid.
+
+If a client also sends a serialized `RetrievalSetting` object, each nonempty flat parameter overrides the corresponding field. Blank overrides leave the serialized values in place. An explicit `0` must satisfy the range below.
 
 | Setting | When omitted | When supplied |
 | --- | --- | --- |

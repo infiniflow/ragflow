@@ -639,6 +639,7 @@ func TestDifyRetrieval_DatasetDefaultsAndOverrides(t *testing.T) {
 	const endpoint = "/api/v1/dify/retrieval"
 	const query = endpoint + "?knowledge_id=kb1&query=test"
 	serialized := query + "&RetrievalSetting=" + url.QueryEscape(`{"score_threshold":0.2,"vector_similarity_weight":0.4}`)
+	invalidWeight := query + "&RetrievalSetting=" + url.QueryEscape(`{"top_k":5,"vector_similarity_weight":2}`)
 	for _, tc := range []struct {
 		name, method, url, body   string
 		wantThreshold, wantWeight float64
@@ -646,6 +647,8 @@ func TestDifyRetrieval_DatasetDefaultsAndOverrides(t *testing.T) {
 		{"POST defaults", "POST", endpoint, `{"knowledge_id":"kb1","query":"test"}`, 0.42, 0.75},
 		{"GET defaults", "GET", query, "", 0.42, 0.75},
 		{"GET serialized only", "GET", serialized, "", 0.2, 0.4},
+		{"GET empty overrides", "GET", serialized + "&score_threshold=&vector_similarity_weight=", "", 0.2, 0.4},
+		{"GET valid flat weight replaces invalid serialized weight", "GET", invalidWeight + "&vector_similarity_weight=0.6", "", 0.42, 0.6},
 		{"GET flat threshold wins", "GET", serialized + "&score_threshold=0", "", 0, 0.4},
 		{"GET flat weight wins", "GET", serialized + "&vector_similarity_weight=0.6", "", 0.2, 0.6},
 		{"POST zero threshold", "POST", endpoint, `{"knowledge_id":"kb1","query":"test","retrieval_setting":{"score_threshold":0}}`, 0, 0.75},
@@ -708,6 +711,28 @@ func TestDifyRetrieval_InvalidVectorWeight(t *testing.T) {
 	}
 }
 
+func TestDifyRetrieval_InvalidDatasetWeight(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.kbSvc = &mockKBService{
+		getKnowledgebaseByIDFn: func(_ context.Context, id string) (*entity.Knowledgebase, error) {
+			return &entity.Knowledgebase{ID: id, TenantID: "tenant1", EmbdID: "text-embedding", VectorSimilarityWeight: 1.1}, nil
+		},
+	}
+	got := captureRetrievalRequest(h)
+	const query = "/api/v1/dify/retrieval?knowledge_id=kb1&query=test"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", query, nil))
+	if w.Code != http.StatusBadRequest || *got != nil {
+		t.Fatalf("expected 400 before retrieval, got %d: %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", query+"&vector_similarity_weight=0.6", nil))
+	req := *got
+	if w.Code != http.StatusOK || req == nil || req.VectorSimilarityWeight == nil || *req.VectorSimilarityWeight != 0.6 {
+		t.Fatalf("expected a valid override to replace the stored weight, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 	cases := []struct {
 		name, method, url, body  string
@@ -717,6 +742,7 @@ func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 		{"top_k above 64", "POST", "/api/v1/dify/retrieval", `{"knowledge_id": "kb1", "query": "test", "retrieval_setting": {"top_k": 100}}`, 100, 100},
 		{"GET top_k", "GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k=200", "", 200, 200},
 		{"GET flat top_k wins", "GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k=5&RetrievalSetting=" + url.QueryEscape(`{"top_k":0}`), "", 5, 64},
+		{"GET empty top_k preserves serialized limit", "GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k=&RetrievalSetting=" + url.QueryEscape(`{"top_k":5}`), "", 5, 64},
 		{"top_k below 64 keeps the default window", "POST", "/api/v1/dify/retrieval", `{"knowledge_id": "kb1", "query": "test", "retrieval_setting": {"top_k": 10}}`, 10, 64},
 	}
 	for _, tc := range cases {
@@ -746,6 +772,18 @@ func TestDifyRetrieval_RerankWindowCoversTopK(t *testing.T) {
 				t.Errorf("RerankCandidatesCount = %d, want %d", *got.RerankCandidatesCount, tc.wantWindow)
 			}
 		})
+	}
+}
+
+func TestDifyRetrieval_InvalidFlatTopK(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	for _, limit := range []string{"", "0", "-1", "1025"} {
+		got := captureRetrievalRequest(h)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/dify/retrieval?knowledge_id=kb1&query=test&top_k="+limit, nil))
+		if w.Code != http.StatusBadRequest || *got != nil {
+			t.Errorf("top_k=%q: expected 400 before retrieval, got %d", limit, w.Code)
+		}
 	}
 }
 
