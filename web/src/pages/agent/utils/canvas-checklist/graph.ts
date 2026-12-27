@@ -31,12 +31,16 @@ const OrphanExemptOperators: string[] = [
 // References always use `begin@key` even when the Begin node's id is a legacy
 // one (`begin:0`), so the node is looked up by label. The pipeline (dataflow)
 // canvas names its entry node `File` instead of `Begin` — same structural
-// anchor, different label.
+// anchor, different label. A memory pipeline has no File: its entry node is
+// MemoryMessage.
 export function findBeginNode(
   nodes: RAGFlowNodeType[],
 ): RAGFlowNodeType | undefined {
   return nodes.find(
-    (x) => x.data?.label === Operator.Begin || x.data?.label === Operator.File,
+    (x) =>
+      x.data?.label === Operator.Begin ||
+      x.data?.label === Operator.File ||
+      x.data?.label === Operator.MemoryMessage,
   );
 }
 
