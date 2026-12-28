@@ -232,11 +232,7 @@ func (s *GitHubSource) fetchDirectoryContents(owner, repo, dirPath string) (map[
 				continue
 			}
 			for subPath, content := range subFiles {
-				relPath := subPath
-				if dirPath != "" && dirPath != "." {
-					relPath = strings.TrimPrefix(subPath, dirPath+"/")
-				}
-				files[relPath] = content
+				files[path.Join(item.Name, subPath)] = content
 			}
 		}
 	}
