@@ -29,8 +29,16 @@ func TestSDKChunkListSchemaAndEmptyDeletion(t *testing.T) {
 	insertChunkTestUserTenant(t, "user-1", "tenant-1")
 	insertChunkTestKB(t, "kb-1", "tenant-1")
 	insertChunkTestDoc(t, "doc-1", "kb-1")
-	engine := &listChunksSearchEngine{chunks: []map[string]interface{}{{"id": "chunk-1", "content_with_weight": "body", "important_kwd": []string{"key"}, "question_kwd": []string{"question"}}}}
-	engine.chunks = append(engine.chunks, map[string]interface{}{"id": "chunk-2", "content_with_weight": "plain"})
+	keywords, questions := []string{"first", "second"}, []string{"one?", "two?"}
+	engine := &listChunksSearchEngine{chunks: []map[string]interface{}{
+		{
+			"id": "chunk-1", "content_with_weight": "body",
+			"important_kwd": keywords, "question_kwd": questions,
+			"important_keywords": "first,second", "questions": "one?\ntwo?",
+		},
+		{"id": "chunk-2", "content_with_weight": "plain"},
+		{"id": "chunk-3", "important_keywords": keywords, "questions": questions},
+	}}
 	svc := &ChunkService{docEngine: engine, kbDAO: dao.NewKnowledgebaseDAO()}
 	ctx := chunkTestContext(t, "user-1", "tenant-1")
 	resp, err := svc.List(ctx, &service.ListChunksRequest{DatasetID: "kb-1", DocID: "doc-1"})
@@ -40,6 +48,16 @@ func TestSDKChunkListSchemaAndEmptyDeletion(t *testing.T) {
 	for _, field := range []string{"id", "content", "important_keywords", "questions"} {
 		if _, ok := resp.Chunks[0][field]; !ok {
 			t.Errorf("missing public field %s: %#v", field, resp.Chunks[0])
+		}
+	}
+	for field, want := range map[string][]string{
+		"important_keywords": keywords, "important_kwd": keywords,
+		"questions": questions, "question_kwd": questions,
+	} {
+		for _, row := range []map[string]interface{}{resp.Chunks[0], resp.Chunks[2]} {
+			if got := row[field]; !reflect.DeepEqual(got, want) {
+				t.Errorf("chunk %v: %s = %#v, want %q", row["id"], field, got, want)
+			}
 		}
 	}
 	for _, field := range []string{"important_keywords", "questions"} {

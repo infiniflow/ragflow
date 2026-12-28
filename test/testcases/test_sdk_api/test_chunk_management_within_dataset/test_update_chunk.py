@@ -40,7 +40,7 @@ class TestUpdatedChunk:
         _, document, chunks = add_chunks
         chunk = chunks[0]
         assert chunk.update({"content": content}) is None
-        assert_updated(document, chunk, "content_with_weight", content)
+        assert_updated(document, chunk, "content", content)
 
     @pytest.mark.parametrize(
         "content",
@@ -57,14 +57,22 @@ class TestUpdatedChunk:
         assert "content" in error.value.message
 
     @pytest.mark.parametrize("field, stored", [("important_keywords", "important_kwd"), ("questions", "question_kwd"), ("tag_kwd", "tag_kwd")])
-    @pytest.mark.parametrize("value", [["a", "b", "c"], [""], ["a", "a"], []])
-    def test_list_fields(self, add_chunks, field, stored, value):
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (["a", "b", "c"], ["a", "b", "c"]),
+            ([""], []),
+            (["a", "", "b"], ["a", "b"]),
+            (["a", "a"], ["a", "a"]),
+            ([], []),
+        ],
+    )
+    def test_list_fields(self, add_chunks, field, stored, value, expected):
         _, document, chunks = add_chunks
         # Seed first so [] must clear existing values rather than preserve defaults.
         chunks[0].update({field: ["seed"]})
         assert_updated(document, chunks[0], stored, ["seed"])
         chunks[0].update({field: value})
-        expected = [item.strip() for item in value if item.strip()] if field == "questions" else value
         assert_updated(document, chunks[0], stored, expected)
 
     @pytest.mark.parametrize(
@@ -104,7 +112,7 @@ class TestUpdatedChunk:
         _, document, chunks = add_chunks
         for content in ("chunk test 1", "chunk test 2", "chunk test 2"):
             chunks[0].update({"content": content})
-            assert_updated(document, chunks[0], "content_with_weight", content)
+            assert_updated(document, chunks[0], "content", content)
 
     def test_concurrent_update_chunk(self, add_chunks):
         _, document, chunks = add_chunks
@@ -118,9 +126,15 @@ class TestUpdatedChunk:
                 futures.append(executor.submit(chunk.update, {"content": content}))
             for future in as_completed(futures):
                 assert future.result() is None
-        # Completion order is unspecified; each final value must be a submitted write.
-        wait_until(lambda: all(row["content_with_weight"] in values[row["chunk_id"]] for row in raw_chunks(document)))
-        assert len(raw_chunks(document)) == len(chunks)
+
+        def updates_visible():
+            rows = raw_chunks(document)
+            if len(rows) != len(values) or {row["chunk_id"] for row in rows} != values.keys():
+                return False
+            # Completion order is unspecified. Each row must contain one of its submitted writes.
+            return all(row["content"] in values[row["chunk_id"]] for row in rows)
+
+        wait_until(updates_visible)
 
     def test_update_chunk_to_deleted_document(self, add_chunks):
         dataset, document, chunks = add_chunks

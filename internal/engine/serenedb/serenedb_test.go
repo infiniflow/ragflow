@@ -287,6 +287,37 @@ func TestBuildUpsert(t *testing.T) {
 	}
 }
 
+func TestUpdateChunksWritesBothVectors(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		value, raw, norm any
+	}{
+		{"clear", nil, nil, nil},
+		{"replace", []float64{3, 4}, "{3,4}", "{0.6,0.8}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			e := &serenedbEngine{db: db}
+			mock.ExpectQuery("SELECT 1 FROM information_schema.tables").WithArgs("ragflow_t1").
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
+			mock.ExpectExec(regexp.QuoteMeta("UPDATE ragflow_t1 SET content_with_weight = '', q_2_vec = $1, q_2_vec_n = $2 WHERE ")).
+				WithArgs(tc.raw, tc.norm).WillReturnResult(sqlmock.NewResult(0, 1))
+			if err := e.UpdateChunks(t.Context(), map[string]any{"id": "a"}, map[string]any{
+				"content_with_weight": "", "q_2_vec": tc.value,
+			}, "ragflow_t1", "kb1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestBuildUpdateSetsAddRemove(t *testing.T) {
 	sets := buildUpdateSets(map[string]interface{}{
 		"add":    map[string]interface{}{"tag_kwd": "x"},

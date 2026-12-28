@@ -80,6 +80,44 @@ func TestDeriveFieldsFromDSL_BuiltinParser(t *testing.T) {
 	}
 }
 
+// The API must update an existing row even when the same text would be
+// filtered out as an empty chunk during ingestion.
+func TestDeriveFieldsFromDSL_ClearChunkText(t *testing.T) {
+	svc := &ChunkService{
+		loadPipelineDSLFunc: func(context.Context, bool, string, *string, *string) ([]byte, error) {
+			return builtinDSLJSON(), nil
+		},
+		postChunkFactoryFunc: func(string, map[string]any) (runtime.Component, error) {
+			// A dry run without a dataset ID needs neither an analyzer nor a model.
+			return component.NewTokenizerComponent(map[string]any{"search_method": []string{"embedding"}})
+		},
+	}
+	name := "example.txt"
+	doc := &entity.Document{ParserID: "general", Name: &name}
+	existing := map[string]any{
+		"id": "row", "content_with_weight": "previous text",
+		"content_ltks": "previous text", "content_sm_ltks": "previous text",
+		"summary": "previous summary", "q_2_vec": []float64{1, 2},
+	}
+	for _, text := range []string{"", " "} {
+		edit := map[string]any{"content_with_weight": text}
+		if err := svc.deriveFieldsFromDSL(t.Context(), doc, &entity.Knowledgebase{}, "English", edit, existing); err != nil {
+			t.Fatalf("clear text to %q: %v", text, err)
+		}
+		if edit["content_with_weight"] != text {
+			t.Errorf("edited text = %q, want %q", edit["content_with_weight"], text)
+		}
+		for _, key := range []string{"content_ltks", "content_sm_ltks", "summary"} {
+			if edit[key] != "" {
+				t.Errorf("edit[%q] = %#v, want explicit clear", key, edit[key])
+			}
+		}
+		if v, ok := edit["q_2_vec"]; !ok || v != nil {
+			t.Errorf("vector = %#v, present = %t, want explicit null", v, ok)
+		}
+	}
+}
+
 // TestDeriveFieldsFromDSL_PipelineUsesVersionID is the adversarial versioning
 // fixture: a Pipeline doc with PipelineVersionID must pass it to the DSL
 // loader so edits use the same pinned canvas version as the parse.

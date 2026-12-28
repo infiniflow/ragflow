@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/pipeline"
@@ -433,7 +434,11 @@ func runPostChunkNodes(
 			if buildErr != nil {
 				return nil, fmt.Errorf("post-process: build %s: %w", node.Name, buildErr)
 			}
-			out, err = comp.Invoke(ctx, db, inputs)
+			if tokenizer, ok := comp.(*component.TokenizerComponent); ok {
+				out, err = tokenizer.InvokeForEdit(ctx, inputs)
+			} else {
+				out, err = comp.Invoke(ctx, db, inputs)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("post-process: %s: %w", node.Name, err)
 			}
@@ -617,10 +622,6 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	for k, v := range d {
 		row[k] = v
 	}
-	// Skip placeholders added for absent stored columns on a metadata-only edit.
-	// They exist only in the component row (to short-circuit the Extractor) and
-	// must never be copied back into d as engine writes.
-	skipInputs := map[string]bool{}
 	if !bodyChanged {
 		// An unchanged body must not re-extract. A stored derived column can be
 		// absent entirely (an earlier empty extraction wrote no column), and a
@@ -629,7 +630,6 @@ func (s *ChunkService) deriveFieldsFromDSL(
 		for _, key := range []string{"important_kwd", "question_kwd", "summary"} {
 			if _, exists := row[key]; !exists {
 				row[key] = "" // stringListValue("") -> []; "" skips summary too
-				skipInputs[key] = true
 			}
 		}
 	}
@@ -643,21 +643,26 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	if len(updated) != 1 {
 		return fmt.Errorf("post-process: unexpected row count %d", len(updated))
 	}
+	// A metadata edit may finish after another server changed the text.
+	// Only write tokens for submitted terms and vectors that use those
+	// terms. In particular, Infinity also maps content_ltks to the body.
+	_, keywords := d["important_kwd"]
+	_, questions := d["question_kwd"]
+	// A configuration change can remove an input from the new tokenizer
+	// while the stored vector still represents that input.
+	embedTerms := !bodyChanged && (keywords || questions) &&
+		(embeddingUsesEditedTerms(existing["extra"], keywords, questions) ||
+			embeddingUsesEditedTerms(updated[0]["extra"], keywords, questions))
 	for key, value := range updated[0] {
 		if !isDerivedColumn(key) {
 			continue
 		}
-		// A skip placeholder exists only to short-circuit the Extractor; it is
-		// not a value to write to the engine.
-		if skipInputs[key] {
-			continue
-		}
-		// The tagger has no skip check: on an unchanged body it re-runs and
-		// regenerates tags from text. A manual tag edit is not in d (it was
-		// made in an earlier edit), so it would be overwritten by copyback.
-		// Keep the stored/manual tag when the body did not change.
-		if !bodyChanged && key == common.TAG_FLD {
-			continue
+		if !bodyChanged {
+			termTokens := (keywords && key == "important_tks") || (questions && key == "question_tks")
+			termVector := embedTerms && (key == "extra" || common.IsVectorColumn(key))
+			if !termTokens && !termVector {
+				continue
+			}
 		}
 		// d is assembled only from fields the caller explicitly submitted.
 		// A derived column already in d is a user edit, not a stale value to
@@ -675,9 +680,9 @@ func (s *ChunkService) deriveFieldsFromDSL(
 	// user explicitly edited (already in d), successful extractions, and term
 	// fields whose extraction phase is disabled (or has no Extractor node at
 	// all) win — a disabled phase never re-derived them, so their stored values
-	// are still the user's current values and must be preserved. Summary is the
-	// exception: it is pipeline-only (not user-editable) and describes the old
-	// body, so it is always cleared on a body change regardless of phase state.
+	// are still the user's current values and must be preserved. A summary and
+	// full-text tokens describe the old body, so clear them whenever the
+	// pipeline produces no replacement, including when the text was cleared.
 	if bodyChanged {
 		disabled, err := extractorDisabledFields(dsl, componentParams)
 		if err != nil {
@@ -690,6 +695,8 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			{"important_kwd", []string{}},
 			{"question_kwd", []string{}},
 			{"summary", ""},
+			{"content_ltks", ""},
+			{"content_sm_ltks", ""},
 			{common.TAG_FLD, map[string]float64{}},
 		} {
 			if _, edited := d[field.key]; edited {
@@ -714,13 +721,12 @@ func (s *ChunkService) deriveFieldsFromDSL(
 			d[field.tokens] = ""
 		}
 	}
-	// If this pipeline does not embed (full_text only) or the text produced no
-	// embeddable content, no new vector was written. Clear any stale engine
-	// vector so the row is never left with new text and an old vector. The
+	// Clearing the text or the last embedded term can leave nothing to
+	// embed. A partial update must explicitly retire the old vector. The
 	// engine vector lives in existing (the stored row), not in d (the edit
 	// dict), so iterate existing and write an explicit null clear — ES rejects
 	// [] for dense_vector (dimension 0 vs N) but accepts null.
-	if bodyChanged {
+	if bodyChanged || embedTerms {
 		for key := range existing {
 			if !common.IsVectorColumn(key) {
 				continue
@@ -786,6 +792,21 @@ func extractorDisabledFields(dsl, componentParams entity.JSONMap) (map[string]bo
 		"summary":       !p.Summary.Enabled,
 		common.TAG_FLD:  !p.Tags.Enabled,
 	}, nil
+}
+
+// A tokenizer records its input fields alongside a newly generated vector.
+// An edit to a question or keyword does not replace a text-only embedding.
+func embeddingUsesEditedTerms(extra any, keywords, questions bool) bool {
+	input, err := types.ReadChunkEmbeddingInput(extra)
+	if err != nil || input == nil {
+		return false
+	}
+	for _, field := range input.Fields {
+		if (keywords && field == "keywords") || (questions && field == "questions") {
+			return true
+		}
+	}
+	return false
 }
 
 func isDerivedColumn(key string) bool {

@@ -18,8 +18,9 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pytest
-from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import wait_ids
 from ragflow_sdk import Document
+
+from test.testcases.test_sdk_api.test_chunk_management_within_dataset.conftest import wait_ids
 
 pytestmark = pytest.mark.integration
 
@@ -34,7 +35,7 @@ class TestChunksList:
             ({"page": 3, "page_size": 2}, 0, None),
             ({"page": "3", "page_size": 2}, 0, None),
             ({"page": -1}, 0, "page must be a positive integer"),
-            ({"page": "a"}, 0, "page must be a positive integer"),
+            ({"page": "a"}, 0, "page must be an integer"),
         ],
     )
     def test_page(self, add_chunks, params, size, error):
@@ -49,12 +50,14 @@ class TestChunksList:
         "value, size, error",
         [
             (None, 4, None),
-            (0, 0, "page_size must be a positive integer"),
+            (0, 0, "page_size must be between 1 and 100"),
             (1, 1, None),
             (6, 4, None),
+            (100, 4, None),
+            (101, 0, "page_size must be between 1 and 100"),
             ("1", 1, None),
-            (-1, 0, "page_size must be a positive integer"),
-            ("a", 0, "page_size must be a positive integer"),
+            (-1, 0, "page_size must be between 1 and 100"),
+            ("a", 0, "page_size must be an integer"),
         ],
     )
     def test_page_size(self, add_chunks, value, size, error):

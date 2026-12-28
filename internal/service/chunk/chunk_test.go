@@ -991,6 +991,110 @@ func TestUpdateChunkUpdatesSameDocumentWithDocumentCondition(t *testing.T) {
 	}
 }
 
+// A concurrent writer can clear the body after this edit reads it. Check the
+// partial update itself: it must not put that snapshot back in the index.
+func TestUpdateChunkAnnotationAfterConcurrentClear(t *testing.T) {
+	pushChunkTestDB(t, setupChunkTestDB(t))
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+	ctx := chunkTestContext(t, "user-1", "tenant-1")
+	terms := []string{"edited"}
+	for _, tt := range []struct {
+		field, embed string
+		wantVector   bool
+	}{
+		{"tag_kwd", "text", false},
+		{"important_kwd", "text", false},
+		{"question_kwd", "text", false},
+		{"important_kwd", "questions", false},
+		{"question_kwd", "keywords", false},
+		{"important_kwd", "keywords", true},
+		{"question_kwd", "questions", true},
+	} {
+		t.Run(tt.field+"/"+tt.embed, func(t *testing.T) {
+			engine := &updateChunkTestEngine{existingChunk: map[string]any{
+				"doc_id": "doc-a", "content_with_weight": "old text", "summary": "old summary",
+				"content_ltks": "old", "content_sm_ltks": "old", "q_2_vec": []float64{1, 0},
+				"important_kwd": []string{"old"}, "question_kwd": []string{"old?"},
+			}}
+			extra := map[string]any{"embedding_input": map[string]any{"fields": []string{tt.embed}}}
+			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(row map[string]any) {
+				row["important_tks"], row["question_tks"] = "keyword tokens", "question tokens"
+				row["extra"], row["q_2_vec"] = extra, []float64{0, 1}
+			}, nil)
+			svc.docEngine, svc.kbDAO = engine, dao.NewKnowledgebaseDAO()
+			req := &service.UpdateChunkRequest{DatasetID: "kb-1", DocumentID: "doc-a", ChunkID: "chunk-1"}
+			want := map[string]any{"id": req.ChunkID, tt.field: terms}
+			switch tt.field {
+			case "tag_kwd":
+				req.TagKwd = terms
+			case "important_kwd":
+				req.ImportantKwd = terms
+				want["important_tks"] = "keyword tokens"
+			case "question_kwd":
+				req.Questions = terms
+				want["question_tks"] = "question tokens"
+			}
+			if tt.wantVector {
+				want["extra"], want["q_2_vec"] = extra, []float64{0, 1}
+			}
+			if err := svc.UpdateChunk(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if len(engine.updateCalls) != 1 {
+				t.Fatalf("writes = %d, want 1", len(engine.updateCalls))
+			}
+			if got := engine.updateCalls[0].newValue; !reflect.DeepEqual(got, want) {
+				t.Fatalf("patch = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// Changing the tokenizer's fields does not re-embed an existing row. An
+// annotation edit must consider the inputs of the stored vector as well.
+func TestDeriveFieldsFromDSL_DeletedTermVector(t *testing.T) {
+	doc, kb := editDerivedEntity()
+	for _, tc := range []struct {
+		name, field, stored, fresh string
+		wantWrite                  bool
+	}{
+		{"last keyword", "important_kwd", "keywords", "", true},
+		{"last question", "question_kwd", "questions", "", true},
+		{"switched to text", "question_kwd", "questions", "text", true},
+		{"unchanged text vector", "important_kwd", "text", "text", false},
+		{"unrelated questions", "important_kwd", "questions", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := func(field string) any {
+				return map[string]any{"embedding_input": map[string]any{"fields": []string{field}}}
+			}
+			existing := map[string]any{
+				"content_with_weight": "", "q_2_vec": []float64{1, 0}, "extra": extra(tc.stored),
+				"important_kwd": []string{"old"}, "question_kwd": []string{"old?"},
+			}
+			if tc.fresh == "text" {
+				existing["content_with_weight"] = "retained text"
+			}
+			var want any
+			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(row map[string]any) {
+				if tc.fresh != "" {
+					want = []float64{0, 1}
+					row["q_2_vec"], row["extra"] = want, extra(tc.fresh)
+				}
+			}, nil)
+			edit := map[string]any{tc.field: []string{}}
+			if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", edit, existing); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := edit["q_2_vec"]; ok != tc.wantWrite || (ok && !reflect.DeepEqual(got, want)) {
+				t.Fatalf("vector = %v, present = %t, want %v, present = %t", got, ok, want, tc.wantWrite)
+			}
+		})
+	}
+}
+
 func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1000,6 +1104,8 @@ func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	}{
 		{name: "tags sent", tagKwd: []string{"alpha", "beta"}, want: []string{"alpha", "beta"}, present: true},
 		{name: "empty list clears tags", tagKwd: []string{}, want: []string{}, present: true},
+		{name: "empty tag clears tags", tagKwd: []string{""}, want: []string{}, present: true},
+		{name: "preserve nonempty tags", tagKwd: []string{"a", "", " a ", "a"}, want: []string{"a", " a ", "a"}, present: true},
 		{name: "absent leaves tags untouched", tagKwd: nil, present: false},
 	}
 	for _, tt := range tests {

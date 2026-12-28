@@ -657,6 +657,35 @@ func TestChunkOrderInt_EmbeddingOnly(t *testing.T) {
 	}
 }
 
+// Only the edit path needs a result for a row whose last text was cleared.
+func TestTokenizerComponent_BlankChunkEdit(t *testing.T) {
+	tokenizer, embedder := withStubEmbedder(t, 4)
+	tokenizer.param.SearchMethod = []string{"embedding"}
+	inputs := func() map[string]any {
+		return map[string]any{
+			"name": "report.txt", "kb_id": "kb", "output_format": "chunks",
+			"chunks": []map[string]any{{"id": "original", "text": " "}},
+		}
+	}
+	out, err := tokenizer.Invoke(t.Context(), nil, inputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, ok := schema.ChunkCarrierToMaps(out["chunks"]); !ok || len(rows) != 0 {
+		t.Fatalf("ingestion returned %#v, want no rows", out["chunks"])
+	}
+	out, err = tokenizer.InvokeForEdit(t.Context(), inputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, ok := schema.ChunkCarrierToMaps(out["chunks"]); !ok || len(rows) != 1 || rows[0]["id"] != "original" {
+		t.Fatalf("edit returned %#v, want the original row", out["chunks"])
+	}
+	if calls := embedder.calls.Load(); calls != 0 {
+		t.Errorf("blank content triggered %d embedding calls", calls)
+	}
+}
+
 // TestChunksFromTokenizerUpstream_FiltersPhantomChunks covers A5 at the
 // pipeline level: a chunk is dropped when canonical "text" is empty.
 func TestChunksFromTokenizerUpstream_FiltersPhantomChunks(t *testing.T) {
