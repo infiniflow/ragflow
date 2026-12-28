@@ -18,7 +18,6 @@ package elasticsearch
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,24 +77,7 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 		}
 		mapping = skillMapping
 	} else {
-		// Default mapping for dataset
-		mapping = map[string]interface{}{
-			"settings": map[string]interface{}{
-				"number_of_shards":   1,
-				"number_of_replicas": 0,
-			},
-			"mappings": map[string]interface{}{
-				"properties": map[string]interface{}{
-					// tag_feas must be an object of numeric values (the
-					// "rank_features" ES type) so tag-based ranking works and
-					// inserts succeed. Without this, dynamic mapping could
-					// infer an incompatible type when a JSON string is sent.
-					"tag_feas": map[string]interface{}{
-						"type": "rank_features",
-					},
-				},
-			},
-		}
+		mapping = esoscommon.DefaultChunkMapping()
 	}
 
 	// Prepare request body
@@ -307,9 +289,6 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
 		}
-		if raw, ok := esoscommon.FormatOrderedTagFeas(docCopy["tag_feas"]); ok {
-			docCopy["tag_feas"] = raw
-		}
 		if err := jsonIterator.NewEncoder(&buf).Encode(docCopy); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
@@ -353,6 +332,15 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	}
 
 	if strings.HasPrefix(fullIndexName, "memory_") {
+		// Consolidation groups rows by metadata, often leaving just one ID.
+		// Direct updates bypass query filters, so require a scoped message ID.
+		if ids, ok := condition["id"].([]string); ok && len(ids) == 1 && len(condition) == 1 && datasetID != "" {
+			if suffix, scoped := strings.CutPrefix(ids[0], datasetID+"_"); scoped {
+				if n, err := strconv.ParseInt(suffix, 10, 64); err == nil && n > 0 {
+					return e.updateSingleMemoryMessage(ctx, fullIndexName, ids[0], newValue)
+				}
+			}
+		}
 		condition["memory_id"] = datasetID
 		if messageDocID, ok := condition["id"].(string); ok {
 			return e.updateSingleMemoryMessage(ctx, fullIndexName, messageDocID, newValue)
@@ -363,13 +351,14 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Add kb_id to condition
 	condition["kb_id"] = datasetID
 
-	// Case 1: Single document update (when condition["id"] is a string)
-	if chunkID, ok := condition["id"].(string); ok {
-		return e.updateSingleChunk(ctx, fullIndexName, chunkID, condition, newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
 	}
-
-	// Case 2: Multi-document update via UpdateByQuery
-	return e.updateChunksByQuery(ctx, fullIndexName, condition, newValue)
+	if chunkID, ok := condition["id"].(string); ok {
+		return e.updateSingleChunk(ctx, fullIndexName, chunkID, condition, doc)
+	}
+	return e.updateChunksByQuery(ctx, fullIndexName, condition, doc)
 }
 
 // AdjustChunkPagerank atomically adjusts pagerank_fea and clamps it to
@@ -493,7 +482,7 @@ func (e *Engine) updateSingleMemoryMessage(ctx context.Context, indexName, messa
 }
 
 // updateSingleChunk handles single document update
-func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID string, condition, newValue map[string]interface{}) error {
+func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID string, condition, doc map[string]interface{}) error {
 	common.Debug("ElasticsearchConnection.updateSingleChunk called", zap.String("indexName", indexName), zap.String("chunkID", chunkID))
 
 	// Resolve the actual _id only within all of the caller's update conditions.
@@ -564,101 +553,13 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc, err := esoscommon.CopyChunkFields(newValue)
-	if err != nil {
-		return err
-	}
 	delete(doc, "id")
 
-	removeValue, _ := doc["remove"]
-	delete(doc, "remove")
-	removeField, _ := removeValue.(string)
-	removeDict, _ := removeValue.(map[string]interface{})
-
-	// Remove *_feas fields
-	var feasFields []string
-	for k := range doc {
-		if strings.HasSuffix(k, "feas") {
-			feasFields = append(feasFields, k)
-		}
-	}
-	for _, k := range feasFields {
-		scriptBody := map[string]interface{}{
-			"script": map[string]interface{}{
-				"source": fmt.Sprintf("ctx._source.remove(\"%s\");", k),
-			},
-		}
-		body, _ = json.Marshal(scriptBody)
-		req := esapi.UpdateRequest{
-			Index:      indexName,
-			DocumentID: actualID,
-			Body:       bytes.NewReader(body),
-		}
-		res, err = req.Do(ctx, e.client)
-		if err != nil {
-			common.Warn("Failed to remove feas field", zap.String("field", k), zap.Error(err))
-		}
-		closeESBody(res)
-	}
-
-	// Remove specific field if removeField is set
-	if removeField != "" {
-		scriptBody := map[string]interface{}{
-			"script": map[string]interface{}{
-				"source": fmt.Sprintf("ctx._source.remove('%s');", removeField),
-			},
-		}
-		body, _ = json.Marshal(scriptBody)
-		req := esapi.UpdateRequest{
-			Index:      indexName,
-			DocumentID: actualID,
-			Body:       bytes.NewReader(body),
-		}
-		res, err = req.Do(ctx, e.client)
-		if err != nil {
-			common.Warn("Failed to remove field", zap.String("field", removeField), zap.Error(err))
-		}
-		closeESBody(res)
-	}
-
-	// Remove specific values from array fields (removeDict)
-	if removeDict != nil {
-		scripts := []string{}
-		params := make(map[string]interface{})
-		for kk, vv := range removeDict {
-			scripts = append(scripts,
-				fmt.Sprintf("if (ctx._source.containsKey('%s') && ctx._source.%s != null) { int i = ctx._source.%s.indexOf(params.p_%s); if (i >= 0) { ctx._source.%s.remove(i); }}",
-					kk, kk, kk, kk, kk))
-			params[fmt.Sprintf("p_%s", kk)] = vv
-		}
-		if scripts != nil {
-			scriptBody := map[string]interface{}{
-				"script": map[string]interface{}{
-					"source": strings.Join(scripts, ""),
-					"params": params,
-				},
-			}
-			body, _ = json.Marshal(scriptBody)
-			req := esapi.UpdateRequest{
-				Index:      indexName,
-				DocumentID: actualID,
-				Body:       bytes.NewReader(body),
-			}
-			res, err = req.Do(ctx, e.client)
-			if err != nil {
-				common.Warn("Failed to remove dict fields", zap.Error(err))
-			}
-			closeESBody(res)
-		}
-	}
-
-	// Update document fields if any remain
 	if len(doc) > 0 {
-		if raw, ok := esoscommon.FormatOrderedTagFeas(doc["tag_feas"]); ok {
-			doc["tag_feas"] = raw
+		body, err := esoscommon.ChunkUpdate(doc, nil)
+		if err != nil {
+			return fmt.Errorf("encode chunk update: %w", err)
 		}
-		updateBody := map[string]interface{}{"doc": doc}
-		body, _ := json.Marshal(updateBody)
 		req := esapi.UpdateRequest{
 			Index:      indexName,
 			DocumentID: actualID,
@@ -681,13 +582,6 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 	common.Debug("ElasticsearchConnection.updateSingleChunk completed", zap.String("indexName", indexName), zap.String("chunkID", chunkID))
 	return nil
 }
-
-// conditionTermsList normalizes a condition or new-value field into the value
-// list a `terms` query / stored array field needs. Callers hand over either
-// []interface{} (decoded JSON payloads) or a typed slice such as []string
-// (internal callers, e.g. the document availability switch). A typed slice the
-// builder does not recognize silently drops the field, which turns a bounded
-// update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
 //
@@ -788,102 +682,7 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	}
 	boolQuery := map[string]interface{}{"bool": boolClauses}
 
-	// Build painless scripts from newValue
-	var scripts []string
-	params := make(map[string]interface{})
-
-	for k, v := range newValue {
-		if k == "remove" {
-			if removeStr, ok := v.(string); ok {
-				scripts = append(scripts, fmt.Sprintf("ctx._source.remove('%s');", removeStr))
-				continue
-			}
-			if removeDict, ok := v.(map[string]interface{}); ok {
-				for kk, vv := range removeDict {
-					scripts = append(scripts,
-						fmt.Sprintf("if (ctx._source.containsKey('%s') && ctx._source.%s != null) { int i = ctx._source.%s.indexOf(params.p_%s); if (i >= 0) { ctx._source.%s.remove(i); }}",
-							kk, kk, kk, kk, kk))
-					params[fmt.Sprintf("p_%s", kk)] = vv
-				}
-			}
-			continue
-		}
-		if k == "add" {
-			if addDict, ok := v.(map[string]interface{}); ok {
-				for kk, vv := range addDict {
-					vvStr, ok := vv.(string)
-					if ok {
-						vvStr = strings.TrimSpace(vvStr)
-						scripts = append(scripts, fmt.Sprintf("ctx._source.%s.add(params.pp_%s);", kk, kk))
-						params[fmt.Sprintf("pp_%s", kk)] = vvStr
-					}
-				}
-			}
-			continue
-		}
-		if (k == "" || v == nil) && k != "available_int" {
-			continue
-		}
-
-		if items, ok := esoscommon.ConditionTermsList(v); ok {
-			params[fmt.Sprintf("pp_%s", k)] = items
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=params.pp_%s;", k, k))
-			continue
-		}
-		switch val := v.(type) {
-		case string:
-			// Sanitize: replace ' \n \r with space
-			sanitized := esoscommon.SanitizeString(val)
-			params[fmt.Sprintf("pp_%s", k)] = sanitized
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=params.pp_%s;", k, k))
-		case int, int8, int16, int32, int64, float32, float64:
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=%v;", k, val))
-		}
-	}
-
-	scriptSource := strings.Join(scripts, "")
-	if scriptSource == "" {
-		return fmt.Errorf("no supported update fields for update by query")
-	}
-
-	// Build update by query body
-	updateBody := map[string]interface{}{
-		"query": boolQuery,
-		"script": map[string]interface{}{
-			"source": scriptSource,
-			"params": params,
-		},
-	}
-
-	bodyBytes, err := json.Marshal(updateBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal update body: %w", err)
-	}
-
-	// Execute update by query with refresh=true, slices=5, conflicts="proceed"
-	refreshTrue := true
-	req := esapi.UpdateByQueryRequest{
-		Index:     []string{indexName},
-		Body:      bytes.NewReader(bodyBytes),
-		Refresh:   &refreshTrue,
-		Slices:    5,
-		Conflicts: "proceed",
-	}
-
-	res, err := req.Do(ctx, e.client)
-	if err != nil {
-		common.Error("Failed to execute update by query", err)
-		return fmt.Errorf("failed to execute update by query: %w", err)
-	}
-	defer res.Body.Close()
-
-	if res.IsError() {
-		bodyBytes, _ := io.ReadAll(res.Body)
-		return fmt.Errorf("elasticsearch update by query error: %s, body: %s", res.Status(), string(bodyBytes))
-	}
-
-	common.Debug("ElasticsearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
-	return nil
+	return esoscommon.UpdateChunksByQuery(ctx, e.client.Perform, indexName, boolQuery, newValue)
 }
 
 // closeESBody releases an ES response body, tolerating the nil response the
@@ -897,189 +696,84 @@ func closeESBody(res *esapi.Response) {
 	}
 }
 
-// copyFields creates a shallow copy of a map
-
-// formatOrderedTagFeas formats tag_feas as json.RawMessage with keys ordered
-// strictly descending by score, preventing jsoniter map-key randomized output.
-
-// DeleteChunks deletes chunks from a dataset index by condition
+// DeleteChunks deletes chunks from a dataset index by condition and refreshes.
 func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+	return e.deleteChunks(ctx, condition, indexName, datasetID, true)
+}
+
+// DeleteChunksNoRefresh deletes chunks without waiting for an index refresh.
+// Callers deleting multiple batches use this for non-final batches and call
+// DeleteChunks on the final batch so the index refreshes once.
+func (e *Engine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
+	return e.deleteChunks(ctx, condition, indexName, datasetID, false)
+}
+
+func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string, refresh bool) (int64, error) {
 	if datasetID == "" {
 		return 0, fmt.Errorf("dataset_id is required")
 	}
-	// For ES, index name is just indexName (e.g., "ragflow_{tenantID}"), not indexName_datasetID
-	fullIndexName := indexName
-	common.Info("Deleting chunks from Elasticsearch index", zap.String("index_name", fullIndexName), zap.Any("condition", condition))
+	exists, err := esoscommon.IndexExistsForDelete(ctx, "Deleting chunks from Elasticsearch index", indexName, condition, e.indexExists)
+	if err != nil || !exists {
+		return 0, err
+	}
 
-	// Check if index exists
-	exists, err := e.indexExists(ctx, fullIndexName)
+	bodyBytes, err := esoscommon.BuildDeleteChunksBody(
+		condition,
+		indexName,
+		datasetID,
+		"ES",
+		func(cond map[string]interface{}) map[string]interface{} {
+			return buildBoolQueryFromConditionRaw(cond, nil, false, false)
+		},
+		mustNotExistsClauses,
+	)
 	if err != nil {
-		return 0, fmt.Errorf("failed to check index existence: %w", err)
-	}
-	if !exists {
-		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", fullIndexName))
-		return 0, nil
+		return 0, err
 	}
 
-	// Scope the delete to the dataset the caller asked for. The tenant index is
-	// shared by every dataset, so without this a condition that omits kb_id
-	// deletes matching chunks in other datasets too.
-	condition = esoscommon.CopyFields(condition)
-	if idVal, ok := condition["id"]; ok {
-		items, isList := esoscommon.ConditionTermsList(idVal)
-		if idVal == nil || (isList && len(items) == 0) {
-			return 0, fmt.Errorf("ES delete aborted: empty id list on index %s", fullIndexName)
-		}
+	result, ok, err := e.execDeleteByQuery(ctx, indexName, bodyBytes, refresh)
+	if err != nil || !ok {
+		return 0, err
 	}
-	condition["kb_id"] = datasetID
-	condition = types.CompilationFilter(condition)
-	// Build bool query from condition
-	var mustClauses []map[string]interface{}
-	var filterClauses []map[string]interface{}
-	var mustNotClauses []map[string]interface{}
-
-	// Handle chunk IDs - use terms query on "id" field instead of ids query on _id
-	if idVal, ok := condition["id"]; ok && idVal != nil {
-		if id, isString := idVal.(string); isString {
-			mustClauses = append(mustClauses, map[string]interface{}{
-				"term": map[string]interface{}{"id": id},
-			})
-		} else if items, isList := esoscommon.ConditionTermsList(idVal); isList {
-			ids := make([]interface{}, 0, len(items))
-			for _, item := range items {
-				if id, isString := item.(string); isString {
-					ids = append(ids, id)
-				}
-			}
-			if len(ids) > 0 {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"terms": map[string]interface{}{"id": ids},
-				})
-			}
-		}
-	}
-
-	// Handle kb_id - add as term filter
-	if kbID, ok := condition["kb_id"].(string); ok && kbID != "" {
-		filterClauses = append(filterClauses, map[string]interface{}{
-			"term": map[string]interface{}{"kb_id": kbID},
-		})
-	}
-
-	// Add all other conditions as filters/must/must_not
-	for k, v := range condition {
-		if k == "and" || k == "or" {
-			filterClauses = append(filterClauses, buildBoolQueryFromConditionRaw(map[string]interface{}{k: v}, nil, false, false))
-			continue
-		}
-		if k == "id" || k == "kb_id" {
-			continue // Already handled above
-		}
-		if k == "exists" {
-			filterClauses = append(filterClauses, map[string]interface{}{
-				"exists": map[string]interface{}{"field": v},
-			})
-		} else if k == "must_not" {
-			mustNotClauses = append(mustNotClauses, mustNotExistsClauses(v)...)
-		} else if v != nil {
-			if items, ok := esoscommon.ConditionTermsList(v); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"terms": map[string]interface{}{k: items},
-				})
-			} else if _, ok := v.(string); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"term": map[string]interface{}{k: v},
-				})
-			} else if _, ok := v.(int); ok {
-				mustClauses = append(mustClauses, map[string]interface{}{
-					"term": map[string]interface{}{k: v},
-				})
-			}
-		}
-	}
-
-	// Build the query
-	var qry map[string]interface{}
-	if len(filterClauses) == 0 && len(mustClauses) == 0 && len(mustNotClauses) == 0 {
-		if len(condition) > 0 {
-			return 0, fmt.Errorf("ES delete aborted: non-empty condition yielded match_all query on index %s", fullIndexName)
-		}
-		qry = map[string]interface{}{"match_all": map[string]interface{}{}}
-	} else {
-		boolMap := map[string]interface{}{}
-		if len(filterClauses) > 0 {
-			boolMap["filter"] = filterClauses
-		}
-		if len(mustClauses) > 0 {
-			boolMap["must"] = mustClauses
-		}
-		if len(mustNotClauses) > 0 {
-			boolMap["must_not"] = mustNotClauses
-		}
-		qry = map[string]interface{}{"bool": boolMap}
-	}
-
-	// Build delete by query body
-	deleteBody := map[string]interface{}{
-		"query": qry,
-	}
-
-	bodyBytes, err := json.Marshal(deleteBody)
+	deleted, err := esoscommon.ParseDeleteByQueryResult(result, indexName, "elasticsearch")
 	if err != nil {
-		return 0, fmt.Errorf("failed to marshal delete body: %w", err)
+		return deleted, err
 	}
+	common.Info("Successfully deleted chunks", zap.String("index_name", indexName), zap.Int64("deleted_count", deleted))
+	return deleted, nil
+}
 
-	// Execute delete by query with refresh=true
-	refreshTrue := true
+func (e *Engine) execDeleteByQuery(ctx context.Context, indexName string, bodyBytes []byte, refresh bool) (map[string]interface{}, bool, error) {
 	req := esapi.DeleteByQueryRequest{
-		Index:   []string{fullIndexName},
+		Index:   []string{indexName},
 		Body:    bytes.NewReader(bodyBytes),
-		Refresh: &refreshTrue,
+		Refresh: &refresh,
 	}
-
 	res, err := req.Do(ctx, e.client)
 	if err != nil {
 		common.Error("Failed to execute delete by query", err)
 		if strings.Contains(err.Error(), "not_found") {
-			return 0, nil
+			return nil, false, nil
 		}
-		return 0, fmt.Errorf("failed to execute delete by query: %w", err)
+		return nil, false, fmt.Errorf("failed to execute delete by query: %w", err)
 	}
 	defer res.Body.Close()
 
 	if res.IsError() {
-		bodyBytes, _ := io.ReadAll(res.Body)
-		errStr := string(bodyBytes)
-		if strings.Contains(errStr, "not_found") {
-			return 0, nil
+		errBody, _ := io.ReadAll(res.Body)
+		if strings.Contains(string(errBody), "not_found") {
+			return nil, false, nil
 		}
 		common.Sugar.Errorw("Elasticsearch delete by query returned error", "status", res.Status())
-		return 0, fmt.Errorf("elasticsearch delete by query returned error: %s", res.Status())
+		return nil, false, fmt.Errorf("elasticsearch delete by query returned error: %s", res.Status())
 	}
 
-	// Parse response
 	var result map[string]interface{}
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		common.Error("Failed to parse delete response", err)
-		return 0, fmt.Errorf("failed to parse delete response: %w", err)
+		return nil, false, fmt.Errorf("failed to parse delete response: %w", err)
 	}
-
-	deleted := int64(0)
-	if d, ok := result["deleted"].(float64); ok {
-		deleted = int64(d)
-	}
-
-	// delete_by_query can answer 200 while only part of the work was done.
-	// Surface that so callers do not treat leftover chunks as deleted.
-	if timedOut, _ := result["timed_out"].(bool); timedOut {
-		return deleted, fmt.Errorf("elasticsearch delete by query timed out after deleting %d chunks from %s", deleted, fullIndexName)
-	}
-	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
-		return deleted, fmt.Errorf("elasticsearch delete by query reported %d failures after deleting %d chunks from %s", len(failures), deleted, fullIndexName)
-	}
-
-	common.Info("Successfully deleted chunks", zap.String("index_name", fullIndexName), zap.Int64("deleted_count", deleted))
-	return deleted, nil
+	return result, true, nil
 }
 
 // SearchResponse Elasticsearch search response
@@ -1092,7 +786,7 @@ type SearchResponse struct {
 			ID        string                 `json:"_id"`
 			Index     string                 `json:"_index"`
 			Score     float64                `json:"_score"`
-			Source    map[string]interface{} `json:"_source"`
+			Source    esoscommon.ChunkSource `json:"_source"`
 			Fields    map[string]interface{} `json:"fields"` // ES 9.x stores dense_vector here
 			Highlight map[string]interface{} `json:"highlight,omitempty"`
 			// Sort is populated when the request body specifies a `sort`
@@ -1285,6 +979,11 @@ func (e *Engine) Search(ctx context.Context, req *types.SearchRequest) (*types.S
 	// Add sorting if order_by specified
 	if req.OrderBy != nil && len(req.OrderBy.Fields) > 0 {
 		sort := esoscommon.ParseOrderByExpr(req.OrderBy)
+		if isMemoryIndex && len(req.IndexNames) == 1 {
+			if err := esoscommon.MapMemoryMentionedAtSort(ctx, req.IndexNames[0], sort, e.memoryMessageIndexProperties); err != nil {
+				return nil, err
+			}
+		}
 		if len(sort) > 0 {
 			queryBody["sort"] = sort
 			// A field sort makes ES report _score as null, which reads back as 0.
@@ -1593,7 +1292,7 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 
 	// Parse response and return results
 	var esResp SearchResponse
-	if err = json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &esResp, []string{indexName}); err != nil {
 		common.Warn("Elasticsearch failed to parse response", zap.String("index", indexName), zap.Error(err))
 		return nil, 0, err
 	}
@@ -1821,7 +1520,7 @@ func (e *Engine) executeSearchRequest(
 	}
 
 	var esResp SearchResponse
-	if err := json.NewDecoder(res.Body).Decode(&esResp); err != nil {
+	if err := esoscommon.DecodeChunkResponse(res.Body, &esResp, req.IndexNames); err != nil {
 		return SearchResponse{}, fmt.Errorf("elasticsearch failed to parse response: %w", err)
 	}
 	return esResp, nil
@@ -2251,31 +1950,15 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 		return nil, false, fmt.Errorf("failed to search for chunk: %s", res.Status())
 	}
 
-	var searchResult map[string]interface{}
-	if err = json.NewDecoder(res.Body).Decode(&searchResult); err != nil {
-		return nil, false, fmt.Errorf("failed to parse search response: %w", err)
+	var result SearchResponse
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return nil, false, fmt.Errorf("search for chunk: %w", err)
 	}
-
-	hits, ok := searchResult["hits"].(map[string]interface{})
-	if !ok {
+	if len(result.Hits.Hits) == 0 {
 		return nil, false, nil
 	}
-
-	hitList, ok := hits["hits"].([]interface{})
-	if !ok || len(hitList) == 0 {
-		return nil, false, nil
-	}
-
-	firstHit, ok := hitList[0].(map[string]interface{})
-	if !ok {
-		return nil, false, nil
-	}
-
-	source, ok := firstHit["_source"].(map[string]interface{})
-	if !ok {
-		return nil, false, nil
-	}
-	return source, true, nil
+	source := result.Hits.Hits[0].Source
+	return source, source != nil, nil
 }
 
 func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) (interface{}, error) {
@@ -2300,7 +1983,7 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 		Found  bool                   `json:"found"`
 		Source map[string]interface{} `json:"_source"`
 	}
-	if err = json.NewDecoder(res.Body).Decode(&getResult); err != nil {
+	if err = esoscommon.DecodeChunkResponse(res.Body, &getResult, []string{indexName}); err != nil {
 		return nil, fmt.Errorf("failed to parse memory message get response: %w", err)
 	}
 	if !getResult.Found || getResult.Source == nil {
@@ -2311,197 +1994,6 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 	message["id"] = docID
 	esoscommon.NormalizeMemoryMessageChunks([]map[string]interface{}{message})
 	return message, nil
-}
-
-// GetFields extracts the requested fields from ES search response chunks
-//
-// Unlike Infinity, Elasticsearch does NOT use convertSelectFields before querying.
-// The original requested field names ARE the database column names:
-//   - "content_with_weight" is stored and returned as "content_with_weight"
-//   - No field name mapping is needed in GetFields
-func (e *Engine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
-	common.Info("GetFields called", zap.Int("chunkCount", len(chunks)), zap.Strings("fields", fields))
-	result := make(map[string]map[string]interface{})
-
-	if len(fields) == 0 || len(chunks) == 0 {
-		return result
-	}
-
-	// Build field set for lookup
-	fieldSet := make(map[string]bool)
-	for _, f := range fields {
-		fieldSet[f] = true
-	}
-
-	for _, chunk := range chunks {
-		docID, ok := esoscommon.ChunkID(chunk)
-		if !ok {
-			continue
-		}
-		if id, ok := chunk["id"].(string); !ok || id == "" {
-			chunk["id"] = docID
-		}
-
-		m := make(map[string]interface{})
-		for field := range fieldSet {
-			val := chunk[field]
-
-			if val == nil {
-				continue
-			}
-
-			if mapVal, ok := val.(map[string]interface{}); ok {
-				// Nested objects (tag_feas is a "rank_features" object) cannot
-				// take the string conversion below: "%v" renders map[k:v], which
-				// no rank-feature parser accepts. JSON is the string form the
-				// reranker parses.
-				if raw, err := json.Marshal(mapVal); err == nil {
-					m[field] = string(raw)
-					continue
-				}
-			}
-
-			if listVal, ok := val.([]interface{}); ok {
-				if len(listVal) == 1 {
-					if _, isArray := listVal[0].([]interface{}); !isArray {
-						val = listVal[0]
-					}
-				}
-			}
-
-			if _, ok = val.([]interface{}); ok {
-				m[field] = val
-				continue
-			}
-
-			if field == "available_int" {
-				if _, ok = val.(int); ok {
-					m[field] = val
-					continue
-				}
-				if _, ok = val.(float64); ok {
-					m[field] = val
-					continue
-				}
-			}
-
-			if _, ok = val.(string); !ok {
-				val = fmt.Sprintf("%v", val)
-			}
-			m[field] = val
-		}
-
-		if len(m) > 0 {
-			result[docID] = m
-		}
-	}
-
-	common.Info("GetFields result", zap.Int("resultCount", len(result)), zap.Strings("keys", func() []string {
-		keys := make([]string, 0, len(result))
-		for k := range result {
-			keys = append(keys, k)
-		}
-		return keys
-	}()))
-	return result
-}
-
-// GetAggregation aggregates chunk values by field name
-// Input: [{"docnm_kwd": "docA"}, {"docnm_kwd": "docA"}, {"docnm_kwd": "docB"}]
-// Returns: [{"key": "docA", "count": 2}, {"key": "docB", "count": 1}]
-func (e *Engine) GetAggregation(chunks []map[string]interface{}, fieldName string) []map[string]interface{} {
-	if len(chunks) == 0 || fieldName == "" {
-		return []map[string]interface{}{}
-	}
-
-	tagCounts := make(map[string]int)
-	for _, chunk := range chunks {
-		value, ok := chunk[fieldName]
-		if !ok || value == nil {
-			continue
-		}
-
-		if valueStr, ok := value.(string); ok {
-			if valueStr == "" {
-				continue
-			}
-			separator := ","
-			if fieldName == "tag_kwd" && strings.Contains(valueStr, "###") {
-				separator = "###"
-			}
-			for tag := range strings.SplitSeq(valueStr, separator) {
-				esoscommon.CountAggregationTag(tagCounts, tag)
-			}
-			continue
-		}
-
-		if valueList, ok := value.([]interface{}); ok {
-			for _, item := range valueList {
-				if itemStr, ok := item.(string); ok {
-					esoscommon.CountAggregationTag(tagCounts, itemStr)
-				}
-			}
-		}
-	}
-
-	if len(tagCounts) == 0 {
-		return []map[string]interface{}{}
-	}
-
-	tags := make([]string, 0, len(tagCounts))
-	for tag := range tagCounts {
-		tags = append(tags, tag)
-	}
-	slices.SortFunc(tags, func(a, b string) int {
-		if byCount := cmp.Compare(tagCounts[b], tagCounts[a]); byCount != 0 {
-			return byCount
-		}
-		return cmp.Compare(a, b)
-	})
-
-	result := make([]map[string]interface{}, len(tags))
-	for i, tag := range tags {
-		result[i] = map[string]interface{}{"key": tag, "count": tagCounts[tag]}
-	}
-
-	return result
-}
-
-// GetChunkIDs extracts chunk IDs from ES search response chunks.
-// Uses _id field (composite: {doc_id}_{kb_id}_{chunk_id}).
-func (e *Engine) GetChunkIDs(chunks []map[string]interface{}) []string {
-	ids := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		if id, ok := esoscommon.ChunkID(chunk); ok {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-// GetHighlight returns highlighted text for matching keywords
-func (e *Engine) GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string {
-	result := make(map[string]string)
-	pattern := esoscommon.CompileHighlightPattern(keywords)
-
-	for _, chunk := range chunks {
-		docID, ok := esoscommon.ChunkID(chunk)
-		if !ok {
-			continue
-		}
-
-		txt, ok := chunk[fieldName].(string)
-		if !ok {
-			continue
-		}
-		if pattern != nil {
-			txt = pattern.ReplaceAllStringFunc(txt, func(match string) string {
-				return "<em>" + match + "</em>"
-			})
-		}
-		result[docID] = txt
-	}
-	return result
 }
 
 // DropChunkStore deletes a chunk index

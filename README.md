@@ -176,6 +176,7 @@ Local deployment supports both Docker deployment and launching from source. Dock
    > ```bash
    > vm.max_map_count=262144
    > ```
+   >
 2. Clone the repository:
 
    ```bash

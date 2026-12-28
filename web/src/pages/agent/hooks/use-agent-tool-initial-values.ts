@@ -20,142 +20,127 @@ import { Operator } from '../constant';
 import { getQueritAgentInitialValues } from './querit-agent-initial-values';
 import { useInitializeOperatorParams } from './use-add-node';
 
+const GoogleSearchToolFields = [
+  'api_key',
+  'time_period',
+  'country',
+  'language',
+  'top_n',
+] as const;
+
+const ToolPickFields: Partial<Record<Operator, readonly string[]>> = {
+  [Operator.Email]: [
+    'smtp_server',
+    'smtp_port',
+    'email',
+    'smtp_username',
+    'password',
+    'sender_name',
+  ],
+  [Operator.DuckDuckGo]: ['top_n', 'channel'],
+  [Operator.Wikipedia]: ['top_n', 'language'],
+  [Operator.Google]: ['api_key', 'country', 'language'],
+  [Operator.ArXiv]: ['top_n', 'sort_by'],
+  [Operator.PubMed]: ['top_n', 'email'],
+  [Operator.BGPT]: ['top_n', 'api_key', 'days_back'],
+  [Operator.GitHub]: ['top_n'],
+  [Operator.WenCai]: ['top_n', 'query_type'],
+  [Operator.SearXNG]: ['searxng_url', 'top_n'],
+  [Operator.KeenableSearch]: ['api_key', 'mode', 'site', 'top_n'],
+  [Operator.YouComSearch]: ['api_key', 'freshness', 'top_n'],
+  [Operator.PerplexitySearch]: [
+    'api_key',
+    'search_type',
+    'search_recency_filter',
+    'search_domain_filter',
+    'country',
+    'top_n',
+  ],
+  [Operator.SofyaSearch]: ['api_key', 'search_depth', 'top_n'],
+  [Operator.Search1APISearch]: [
+    'api_key',
+    'channel',
+    'search_service',
+    'top_n',
+  ],
+  [Operator.SearchApiSearch]: GoogleSearchToolFields,
+  [Operator.SerpWizSearch]: GoogleSearchToolFields,
+  [Operator.TinyFishSearch]: [
+    'api_key',
+    'domain_type',
+    'location',
+    'language',
+    'top_n',
+  ],
+  [Operator.OctenSearch]: ['api_key', 'time_range', 'top_n'],
+  [Operator.ExaSearch]: [
+    'api_key',
+    'search_type',
+    'include_domains',
+    'exclude_domains',
+    'top_n',
+  ],
+  [Operator.GainflowSearch]: ['api_key', 'freshness', 'top_n'],
+  [Operator.BattleTraining]: ['operation', 'bot_name', 'top_n'],
+  [Operator.SpecStreamSearch]: ['api_key', 'passages', 'top_n'],
+  [Operator.AnySearchExtract]: ['api_key'],
+  [Operator.Datacircle]: ['sort', 'top_n'],
+};
+
+const ToolOmitFields: Partial<Record<Operator, readonly string[]>> = {
+  [Operator.ExeSQL]: ['sql'],
+  [Operator.Bing]: ['query'],
+  [Operator.YahooFinance]: ['stock_code'],
+  [Operator.GoogleScholar]: ['query', 'outputs'],
+  [Operator.AnySearchSearch]: ['query', 'outputs'],
+};
+
+const ToolStaticInitializers: Partial<
+  Record<Operator, () => Record<string, any>>
+> = {
+  [Operator.TavilySearch]: () => ({ api_key: '' }),
+  [Operator.TavilyExtract]: () => ({ api_key: '' }),
+  [Operator.QueritContents]: () => ({ api_key: '' }),
+  [Operator.Search1APICrawl]: () => ({ api_key: '' }),
+  [Operator.SpecStreamExtract]: () => ({ api_key: '' }),
+  [Operator.AnySearchDiscover]: () => ({ api_key: '' }),
+  [Operator.OneCLIRequest]: () => ({ api_key: '', api_url: '' }),
+  [Operator.Code]: () => ({}),
+};
+
+const ToolCustomInitializers: Partial<
+  Record<Operator, (initialValues: Record<string, any>) => Record<string, any>>
+> = {
+  [Operator.Retrieval]: (initialValues) => ({
+    ...omit(initialValues, 'query'),
+    description: '',
+  }),
+  [Operator.QueritSearch]: getQueritAgentInitialValues,
+};
+
 export function useAgentToolInitialValues() {
   const { initialFormValuesMap } = useInitializeOperatorParams();
 
   const initializeAgentToolValues = useCallback(
     (operatorName: Operator) => {
       const initialValues = initialFormValuesMap[operatorName];
-
-      switch (operatorName) {
-        case Operator.Retrieval:
-          return {
-            ...omit(initialValues, 'query'),
-            description: '',
-          };
-        case Operator.TavilySearch:
-        case Operator.TavilyExtract:
-          return {
-            api_key: '',
-          };
-        case Operator.QueritSearch:
-          return getQueritAgentInitialValues(initialValues);
-        case Operator.QueritContents:
-          return { api_key: '' };
-        case Operator.ExeSQL:
-          return omit(initialValues, 'sql');
-        case Operator.Bing:
-          return omit(initialValues, 'query');
-        case Operator.YahooFinance:
-          return omit(initialValues, 'stock_code');
-
-        case Operator.Email:
-          return pick(
-            initialValues,
-            'smtp_server',
-            'smtp_port',
-            'email',
-            'smtp_username',
-            'password',
-            'sender_name',
-          );
-
-        case Operator.DuckDuckGo:
-          return pick(initialValues, 'top_n', 'channel');
-
-        case Operator.Wikipedia:
-          return pick(initialValues, 'top_n', 'language');
-        case Operator.Google:
-          return pick(initialValues, 'api_key', 'country', 'language');
-        case Operator.GoogleScholar:
-          return omit(initialValues, 'query', 'outputs');
-        case Operator.ArXiv:
-          return pick(initialValues, 'top_n', 'sort_by');
-        case Operator.PubMed:
-          return pick(initialValues, 'top_n', 'email');
-        case Operator.BGPT:
-          return pick(initialValues, 'top_n', 'api_key', 'days_back');
-        case Operator.GitHub:
-          return pick(initialValues, 'top_n');
-        case Operator.WenCai:
-          return pick(initialValues, 'top_n', 'query_type');
-        case Operator.Code:
-          return {};
-        case Operator.SearXNG:
-          return pick(initialValues, 'searxng_url', 'top_n');
-        case Operator.KeenableSearch:
-          return pick(initialValues, 'api_key', 'mode', 'site', 'top_n');
-        case Operator.YouComSearch:
-          return pick(initialValues, 'api_key', 'freshness', 'top_n');
-        case Operator.PerplexitySearch:
-          return pick(
-            initialValues,
-            'api_key',
-            'search_type',
-            'search_recency_filter',
-            'search_domain_filter',
-            'country',
-            'top_n',
-          );
-        case Operator.SofyaSearch:
-          return pick(initialValues, 'api_key', 'search_depth', 'top_n');
-        case Operator.Search1APISearch:
-          return pick(
-            initialValues,
-            'api_key',
-            'channel',
-            'search_service',
-            'top_n',
-          );
-        case Operator.Search1APICrawl:
-          return { api_key: '' };
-        case Operator.SearchApiSearch:
-          return pick(
-            initialValues,
-            'api_key',
-            'time_period',
-            'country',
-            'language',
-            'top_n',
-          );
-        case Operator.TinyFishSearch:
-          return pick(
-            initialValues,
-            'api_key',
-            'domain_type',
-            'location',
-            'language',
-            'top_n',
-          );
-        case Operator.OctenSearch:
-          return pick(initialValues, 'api_key', 'time_range', 'top_n');
-        case Operator.ExaSearch:
-          return pick(
-            initialValues,
-            'api_key',
-            'search_type',
-            'include_domains',
-            'exclude_domains',
-            'top_n',
-          );
-        case Operator.SpecStreamSearch:
-          return pick(initialValues, 'api_key', 'passages', 'top_n');
-        case Operator.SpecStreamExtract:
-          return { api_key: '' };
-        case Operator.AnySearchSearch:
-          return omit(initialValues, 'query', 'outputs');
-        case Operator.AnySearchDiscover:
-          return { api_key: '' };
-        case Operator.OneCLIRequest:
-          return { api_key: '', api_url: '' };
-        case Operator.AnySearchExtract:
-          return pick(initialValues, 'api_key');
-        case Operator.Datacircle:
-          return pick(initialValues, 'sort', 'top_n');
-
-        default:
-          return initialValues;
+      const custom = ToolCustomInitializers[operatorName];
+      if (custom) {
+        return custom(initialValues);
       }
+      const staticInit = ToolStaticInitializers[operatorName];
+      if (staticInit) {
+        return staticInit();
+      }
+      const pickFields = ToolPickFields[operatorName];
+      if (pickFields) {
+        return pick(initialValues, ...pickFields);
+      }
+      const omitFields = ToolOmitFields[operatorName];
+      if (omitFields) {
+        return omit(initialValues, ...omitFields);
+      }
+      return initialValues;
     },
     [initialFormValuesMap],
   );

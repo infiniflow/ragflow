@@ -22,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 )
 
 // TestParseSessionTopicsKeepsTheModelOrder pins the one property the sequence
@@ -61,6 +63,11 @@ func TestParseSessionTopicsAcceptsPlainShapes(t *testing.T) {
 	_, got := parseSessionTopics(lines)
 	if len(got) != 2 || got[0] != "set up the CI pipeline" || got[1] != "fix the failing lint step" {
 		t.Fatalf("line list = %#v", got)
+	}
+	zhLines := "1、配置登录\n2、部署服务\n"
+	_, gotZh := parseSessionTopics(zhLines)
+	if len(gotZh) != 2 || gotZh[0] != "配置登录" || gotZh[1] != "部署服务" {
+		t.Fatalf("chinese line list = %#v", gotZh)
 	}
 	if _, got := parseSessionTopics("   "); len(got) != 0 {
 		t.Fatalf("blank reply = %#v, want none", got)
@@ -102,6 +109,11 @@ func TestCleanSessionTopicDropsDecoration(t *testing.T) {
 		"* `guard the fetch call`":  "guard the fetch call",
 		"a plain topic":             "a plain topic",
 		"2026 roadmap for the app":  "2026 roadmap for the app",
+		"1. 配置登录":                   "配置登录",
+		"1、配置登录":                    "配置登录",
+		"2、部署服务":                    "部署服务",
+		"12、  验证回调":                 "验证回调",
+		"1、":                        "",
 		"300ms debounce on input":   "300ms debounce on input",
 		"":                          "",
 		"1.":                        "",
@@ -176,25 +188,53 @@ func TestStoreSessionTopicsWritesAnOrderedSequence(t *testing.T) {
 	}
 }
 
-// TestStoreSessionTopicsSkipsARawOnlyMemory: the sequence is a compiled
-// artifact, so a memory that only stores transcripts gets none.
-func TestStoreSessionTopicsSkipsARawOnlyMemory(t *testing.T) {
-	db := setupConsolidationTestDB(t)
-	saved := 0
-	svc := NewMemoryMessageService(NewMemoryService(db, nil))
-	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error {
-		saved++
-		return nil
-	}
-	called := false
-	svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
-		called = true
-		return `{"topics":["anything"]}`, nil
-	}
-	mem := &CreateMemoryResponse{MemoryType: []string{"raw"}, Memory: entity.Memory{ID: "mem-1"}}
-	msg := MemoryMessage{SessionID: "session-1", Turns: []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}}}
-	svc.storeSessionTopics(t.Context(), mem, msg, &entity.MemoryTask{TaskID: "task-1", MemoryID: "mem-1"})
-	if called || saved != 0 {
-		t.Fatalf("raw-only memory wrote topics (model called=%v, saves=%d)", called, saved)
+func TestMemoryExtractionTopicSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		memoryType int64
+		enabled    bool
+		wantCalls  int
+	}{
+		{"default", dao.MemoryTypeRaw | dao.MemoryTypeFacts, false, 0},
+		{"enabled", dao.MemoryTypeRaw | dao.MemoryTypeFacts, true, 1},
+		{"raw only", dao.MemoryTypeRaw, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupConsolidationTestDB(t)
+			if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").Update("memory_type", tc.memoryType).Error; err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.DefaultMemoryIngestConfig()
+			cfg.WriteTopics = tc.enabled
+			cfg.WriteTranscript = tc.enabled
+			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
+			var calls int
+			var saved []map[string]any
+			svc.consolidationChat = func(context.Context, *CreateMemoryResponse, string, string) (string, error) {
+				calls++
+				return `{"topics":["plan the export"]}`, nil
+			}
+			svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+				saved = append(saved, messages...)
+				return nil
+			}
+			msg := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", UserInput: "plan the export", AgentResponse: "draft it"}
+			task, record := buildMemoryTaskRecords(42, "mem-1", msg)
+			record.State = entity.MemoryTaskStateExtracted
+			record.LeaseOwner, record.LeaseExpiresAt = "", nil
+			record.Extraction = entity.JSONSlice{}
+			if err := svc.insertMemoryTask(t.Context(), task, record); err != nil {
+				t.Fatal(err)
+			}
+			if disposition, err := svc.HandleSaveToMemoryTask(t.Context(), task.ID, "worker-1"); err != nil || disposition != MemoryTaskAcknowledge {
+				t.Fatalf("HandleSaveToMemoryTask = %v, %v", disposition, err)
+			}
+			if calls != tc.wantCalls || len(saved) != tc.wantCalls {
+				t.Fatalf("topic calls = %d, saved %d, want %d", calls, len(saved), tc.wantCalls)
+			}
+			if len(saved) > 0 && saved[0]["message_type"] != memoryTopicsMessageType {
+				t.Fatalf("saved row = %v, want a topic", saved[0])
+			}
+		})
 	}
 }

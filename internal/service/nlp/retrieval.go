@@ -500,7 +500,7 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	if err != nil {
 		return nil, fmt.Errorf("PruneDeletedChunks failed: %w", err)
 	}
-	if searchResult.Total == 0 {
+	if searchResult.Total == 0 || len(searchResult.IDs) == 0 {
 		return &RetrievalResult{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Total: 0}, nil
 	}
 	// Generated image descriptions must pass owner visibility before they are
@@ -1139,7 +1139,7 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 		// displays, doc_type_kwd marks image/table chunks, mom_id is what promotes
 		// child fragments to their parent, row_id() the table row identity.
 		"content_with_weight", "doc_type_kwd", "mom_id", "row_id()",
-		"compile_kwd", "scope_kwd", "source_doc_ids",
+		"compile_kwd", "scope_kwd", "source_doc_ids", "toc_kwd",
 		// Generated questions: question_tks feeds the reranker's term input (×6),
 		// question_kwd is what the dataset search API reports as "questions".
 		"question_tks", "question_kwd",
@@ -1226,7 +1226,8 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 				fusionExpr = buildRetrievalFusionExpr(s.docEngine.GetType(), knnTopK, req.VectorSimilarityWeight)
 			}
 
-			// Build source with vector column for ES
+			// Non-Infinity engines need the stored vector for local rerank scoring;
+			// Infinity ranks via SIMILARITY and projects vectors only when requested.
 			searchSrc := make([]string, len(searchRequest.SelectFields))
 			copy(searchSrc, searchRequest.SelectFields)
 			driverType := s.docEngine.GetType()
@@ -1348,6 +1349,11 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 			zap.Strings("docIDs", req.DocIDs),
 			zap.Int("knnTopN", knnTopN), zap.Any("knnExtra", knnExtra))
 	}
+	// Python PageIndex TOC chunks were stored as unavailable, but an older
+	// document status update may have made them searchable.
+	hitCount := len(searchResult.Chunks)
+	searchResult.Chunks = slices.DeleteFunc(searchResult.Chunks, types.IsRetiredPageIndexRow)
+	searchResult.Total = max(0, searchResult.Total-int64(hitCount-len(searchResult.Chunks)))
 	hits := searchResult.Chunks
 	var originalIDs map[string]string
 	if s.docEngine.GetType() == string(engine.EngineOpenGauss) {

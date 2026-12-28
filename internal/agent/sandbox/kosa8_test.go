@@ -28,6 +28,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // fakeKosa8 is an in-memory stand-in for the kosa8 REST API.
@@ -599,6 +600,37 @@ func TestKosa8Provider_APIErrorsCarryTheCode(t *testing.T) {
 	_, err := p.CreateInstance(context.Background(), "python")
 	if err == nil || !strings.Contains(err.Error(), "payment_required") || !strings.Contains(err.Error(), "add a card") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A non-JSON error body is quoted into the error, capped at 500 bytes. The cut
+// must not leave a partial character at the end of the message.
+func TestKosa8ErrorFrom_CutsANonJSONBodyOnACharacterBoundary(t *testing.T) {
+	t.Parallel()
+	errorFrom := func(body string) *kosa8APIError {
+		resp := &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(body))}
+		apiErr, ok := kosa8ErrorFrom(resp).(*kosa8APIError)
+		if !ok {
+			t.Fatalf("kosa8ErrorFrom did not return a *kosa8APIError")
+		}
+		return apiErr
+	}
+
+	// "x" plus 3-byte characters puts byte 500 inside a character.
+	got := errorFrom("x" + strings.Repeat("错", 400)).Message
+	if !utf8.ValidString(got) {
+		t.Fatalf("message is not valid UTF-8: ends in %q", got[len(got)-4:])
+	}
+	if want := "x" + strings.Repeat("错", 166); got != want {
+		t.Fatalf("message has %d bytes, want %d", len(got), len(want))
+	}
+
+	// ASCII bodies keep the 500-byte cap; short bodies are unchanged.
+	if got := errorFrom(strings.Repeat("a", 800)).Message; got != strings.Repeat("a", 500) {
+		t.Fatalf("ASCII message has %d bytes, want 500", len(got))
+	}
+	if got := errorFrom(" 上游网关错误 ").Message; got != "上游网关错误" {
+		t.Fatalf("short message = %q", got)
 	}
 }
 

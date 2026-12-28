@@ -142,7 +142,11 @@ func (x *llmDeduper) DecideBatch(ctx context.Context, groups []MergeGroup) ([]Me
 	for i, gi := range wikiIdx {
 		wikiGroups[i] = groups[gi]
 	}
-	for i, group := range wikiMergeBatch(ctx, wikiGroups) {
+	mergedWikiGroups, err := wikiMergeBatch(ctx, wikiGroups)
+	if err != nil {
+		return nil, err
+	}
+	for i, group := range mergedWikiGroups {
 		groups[wikiIdx[i]] = group
 	}
 	if len(structGroups) == 0 {

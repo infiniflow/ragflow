@@ -91,13 +91,10 @@ export function withChunkerImageDefaults(
     parser?.data.label === Operator.Parser &&
     Array.isArray(setups) &&
     setups.some((s: { fileFormat: FileType; parse_method?: string }) => {
-      const method = s.parse_method?.trim().toLowerCase() ?? '';
       if (table) {
-        return (
-          s.fileFormat === FileType.Spreadsheet &&
-          ['', 'deepdoc', 'deepdoc parser', 'excelize'].includes(method)
-        );
+        return s.fileFormat === FileType.Spreadsheet;
       }
+      const method = s.parse_method?.trim().toLowerCase() ?? '';
       if (
         s.fileFormat === FileType.PDF &&
         ['plain text', 'plaintext'].includes(method)

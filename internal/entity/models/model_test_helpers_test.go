@@ -17,6 +17,9 @@
 package models
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -31,6 +34,15 @@ import (
 func withSSRFBypass(t *testing.T) {
 	t.Helper()
 	t.Setenv(common.EnvAllowAnyHost, "true")
+}
+
+func newStaticBodyServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
 
 func requireNoSuchMethod(t *testing.T, name string, err error) {

@@ -19,7 +19,7 @@ package types
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
+	"maps"
 )
 
 const chunkEmbeddingInputKey = "embedding_input"
@@ -32,35 +32,32 @@ type ChunkEmbeddingInput struct {
 	TitleWeight float64  `json:"title_weight"`
 }
 
-// MergeChunkEmbeddingInput sets the embedding input while preserving other
-// members of the chunk's extra field.
-func MergeChunkEmbeddingInput(value any, input json.RawMessage) (map[string]json.RawMessage, error) {
-	extra, err := decodeChunkExtra(value)
-	if err != nil {
-		return nil, err
+// MergeChunkEmbeddingInput adds the vector settings without mutating the original chunk.
+func MergeChunkEmbeddingInput(extra map[string]any, input ChunkEmbeddingInput) map[string]any {
+	out := maps.Clone(extra)
+	if out == nil {
+		out = make(map[string]any, 1)
 	}
-	if extra == nil {
-		extra = make(map[string]json.RawMessage, 1)
-	}
-	extra[chunkEmbeddingInputKey] = input
-	return extra, nil
+	out[chunkEmbeddingInputKey] = input
+	return out
 }
 
 // ReadChunkEmbeddingInput reads the input stored under the chunk's extra field.
 // A nil input means the chunk predates recording the settings.
-func ReadChunkEmbeddingInput(value any) (*ChunkEmbeddingInput, error) {
-	extra, err := decodeChunkExtra(value)
-	if err != nil {
-		// Some older rows have a free-form extra value.
-		return nil, nil
-	}
-	raw, ok := extra[chunkEmbeddingInputKey]
+func ReadChunkEmbeddingInput(extra map[string]any) (*ChunkEmbeddingInput, error) {
+	value, ok := extra[chunkEmbeddingInputKey]
 	if !ok {
 		return nil, nil
 	}
-	var input ChunkEmbeddingInput
-	if err := json.Unmarshal(raw, &input); err != nil {
-		return nil, fmt.Errorf("decode chunk embedding input: %w", err)
+	input, typed := value.(ChunkEmbeddingInput)
+	if !typed {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return nil, fmt.Errorf("decode chunk embedding input: %w", err)
+		}
 	}
 	if len(input.Fields) == 0 {
 		return nil, fmt.Errorf("chunk embedding input has no tokenizer fields")
@@ -70,58 +67,16 @@ func ReadChunkEmbeddingInput(value any) (*ChunkEmbeddingInput, error) {
 
 // StripChunkEmbeddingInput removes the ingestion-time title and settings from
 // the public chunk response while preserving other extra data.
-func StripChunkEmbeddingInput(value any) any {
-	extra, err := decodeChunkExtra(value)
-	if err != nil {
-		return value
-	}
+func StripChunkEmbeddingInput(row map[string]any) {
+	extra, _ := row["extra"].(map[string]any)
 	if _, ok := extra[chunkEmbeddingInputKey]; !ok {
-		return value
+		return
 	}
-	delete(extra, chunkEmbeddingInputKey)
-	if len(extra) == 0 {
-		return nil
+	if len(extra) == 1 {
+		delete(row, "extra")
+		return
 	}
-	if _, ok := value.(string); ok {
-		if encoded, err := json.Marshal(extra); err == nil {
-			return string(encoded)
-		}
-		return nil
-	}
-	return extra
-}
-
-func decodeChunkExtra(value any) (map[string]json.RawMessage, error) {
-	var raw json.RawMessage
-	switch v := value.(type) {
-	case nil:
-		return nil, nil
-	case json.RawMessage:
-		raw = v
-	case []byte:
-		raw = v
-	case string:
-		raw = json.RawMessage(v)
-	default:
-		var err error
-		raw, err = json.Marshal(value)
-		if err != nil {
-			return nil, err
-		}
-	}
-	text := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(text, "\"") {
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, err
-		}
-		text = strings.TrimSpace(text)
-	}
-	if text == "" {
-		return nil, nil
-	}
-	var extra map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(text), &extra); err != nil {
-		return nil, err
-	}
-	return extra, nil
+	visible := maps.Clone(extra)
+	delete(visible, chunkEmbeddingInputKey)
+	row["extra"] = visible
 }

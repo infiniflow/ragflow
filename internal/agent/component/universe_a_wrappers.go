@@ -279,7 +279,7 @@ func (c *retrievalComponent) Stream(_ context.Context, _ *gorm.DB, _ map[string]
 //
 // The tool marshals its envelope with `chunks` tagged omitempty, so a
 // zero-hit search drops the key outright, as does every early-return
-// envelope (empty query, search error, GraphRAG opt-in) and
+// envelope (empty query, search error) and
 // parseToolEnvelope's `_raw` fallback. Without this, a downstream
 // {{<id>@json}} reference dies in ResolveTemplate with "Can't find variable"
 // instead of seeing the empty result set. Emptying the array — rather than

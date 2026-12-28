@@ -60,6 +60,7 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component"
 	"ragflow/internal/ingestion/knowledge_compile"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/service/document"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/storage"
@@ -244,10 +245,11 @@ func (s *ChunkService) RetrievalTest(ctx context.Context, req *service.Retrieval
 		if s.searchService == nil {
 			return nil, fmt.Errorf("search service not configured")
 		}
-		searchDetail, err := s.searchService.GetDetail(ctx, *req.SearchID)
+		executionCtx, searchDetail, err := s.searchService.ResolveExecution(ctx, *req.SearchID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get search app %s: %w", *req.SearchID, err)
 		}
+		ctx = executionCtx
 		if cfg, ok := searchConfigMap(searchDetail["search_config"]); ok && cfg != nil {
 			searchConfig = cfg
 			searchTenantID, _ = searchDetail["tenant_id"].(string)
@@ -687,12 +689,6 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		if isChunkRuntimeField(k) {
 			continue
 		}
-		if k == "extra" && v != nil {
-			v = types.StripChunkEmbeddingInput(v)
-			if v == nil {
-				continue
-			}
-		}
 		result[k] = v
 	}
 	// The body has two spellings, and a row can carry both with different values
@@ -706,6 +702,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
 	}
+	types.StripChunkEmbeddingInput(result)
 	entity.ProjectChunkImageRefs(result)
 	return &service.GetChunkResponse{Chunk: result}, nil
 }
@@ -1180,7 +1177,7 @@ func (s *ChunkService) List(ctx context.Context, req *service.ListChunksRequest)
 		"dataset_id":       doc.KbID,
 		"chunk_method":     doc.ParserID,
 		"pipeline_id":      doc.PipelineID,
-		"parser_config":    doc.ParserConfig,
+		"parser_config":    pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig),
 		"source_type":      doc.SourceType,
 		"type":             doc.Type,
 		"created_by":       doc.CreatedBy,
@@ -1504,20 +1501,8 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// Build update dict
 	d := make(map[string]interface{})
 
-	// Content - use new value or existing. A new value must not smuggle in an
-	// image reference the platform cannot serve (remote URL or data URI): the
-	// upload path below is the only way an image enters a chunk.
-	if req.Content != nil {
-		if err := validateEditedContent(chunkStoredContent(existing), *req.Content); err != nil {
-			return err
-		}
-		if err := validateChunkContentLength(*req.Content); err != nil {
-			return err
-		}
-		d["content_with_weight"] = *req.Content
-		reanchorChunkImages(existing, d)
-	} else {
-		d["content_with_weight"] = chunkStoredContent(existing)
+	if err := applyChunkContentEdit(existing, d, req.Content); err != nil {
+		return err
 	}
 
 	// Blank terms are dropped here so a list that is blank-only counts as an
@@ -1689,6 +1674,22 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// removed-document cleanup.
 
 	return nil
+}
+
+func applyChunkContentEdit(existing, update map[string]any, content *string) error {
+	stored := chunkStoredContent(existing)
+	if content == nil {
+		update["content_with_weight"] = stored
+		return nil
+	}
+	if err := validateEditedContent(stored, *content); err != nil {
+		return err
+	}
+	if err := validateChunkContentLength(*content); err != nil {
+		return err
+	}
+	update["content_with_weight"] = *content
+	return reanchorChunkImages(existing, update)
 }
 
 // chunkStringSlice normalizes a list field into the []string shape the engine

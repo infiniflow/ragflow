@@ -1823,6 +1823,10 @@ func TestAgent_CanvasAliasToolKeepsCanonicalToolParams(t *testing.T) {
 		{"tinyfish", "TinyFishSearch", "tinyfish", `{"query":"` + strings.Repeat("a", 2001) + `"}`, "query must be at most"},
 		// An unknown time_range fails after the key check and before any request.
 		{"octen", "OctenSearch", "octen", `{"query":"ragflow","time_range":"bogus"}`, "time_range"},
+		// An unknown freshness fails after the key check and before any request.
+		{"gainflow", "GainflowSearch", "gainflow", `{"query":"ragflow","freshness":"bogus"}`, "freshness"},
+		// An unknown time_period fails after the key check and before any request.
+		{"serpwiz", "SerpWizSearch", "serpwiz", `{"query":"ragflow","time_period":"bogus"}`, "time_period"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

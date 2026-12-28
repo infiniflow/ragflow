@@ -710,15 +710,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 // renameDatasetFolder updates an existing dataset folder in the caller's
 // transaction. Datasets without a folder do not create one during a rename.
 func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgebase, newName string) (common.ErrorCode, error) {
-	var root entity.File
-	err := tx.WithContext(ctx).
-		Where("tenant_id = ? AND parent_id = id AND type = ?", kb.TenantID, "folder").
-		Take(&root).Error
+	fileDAO := dao.NewFileDAO()
+	root, err := fileDAO.FindRootFolder(ctx, tx, kb.TenantID)
 	if dao.IsNotFoundErr(err) {
 		return common.CodeSuccess, nil
 	}
 	if err != nil {
 		return common.CodeServerError, err
+	}
+	if root.Type != "folder" {
+		return common.CodeSuccess, nil
 	}
 
 	var kbRoot entity.File
@@ -735,7 +736,6 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 	if kbRoot.Type != "folder" {
 		return common.CodeDataError, errors.New("Knowledgebase root is not a folder")
 	}
-	fileDAO := dao.NewFileDAO()
 
 	entries := func() *gorm.DB {
 		return tx.WithContext(ctx).Model(&entity.File{}).

@@ -20,15 +20,19 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/permission"
+	"ragflow/internal/tokenizer"
 )
 
 // Memory recall reranks after fusion, the way hindsight's recall does: the four
@@ -54,14 +58,6 @@ const (
 	// cut from something deeper than the page or it has nothing to cut. Three
 	// times the page leaves room to backfill exact fact/observation duplicates.
 	memoryNoRerankDepthFactor = 3
-	// memoryRerankPoolCap bounds that pool. It is a fixed number rather than
-	// memoryArmCandidateCap*4 (480): every judged row is one decision-model
-	// question, so the cap is a cost ceiling, not a free depth increase.
-	memoryRerankPoolCap = 300
-	// A reranker's score is a ranking, not a gate: it is normalised inside the
-	// pool and ordered, so no absolute floor is applied. The old floor — a
-	// probability borrowed from another calibration — split the page into two
-	// bands and handed every tie inside a band to a date sort.
 	// memoryRerankMaxChars caps the passage sent to the judge. The calibration
 	// judged passages up to 6000 characters, so a longer row must be cut to the
 	// same span rather than judged on a different one.
@@ -99,19 +95,19 @@ func memoryRerankEnabled(mem *entity.Memory) bool {
 }
 
 // memoryDecisionRef is the decision model the memory named, preferring the
-// resolved row id (TenantDecisionID) over the reference the operator typed, in
-// the same order as internal/agentic_rag's resolver.
+// authoritative DecisionID and falling back to TenantDecisionID only when
+// DecisionID is unset or empty.
 func memoryDecisionRef(mem *entity.Memory) string {
 	if mem == nil {
 		return ""
 	}
-	if mem.TenantDecisionID != nil {
-		if id := strings.TrimSpace(*mem.TenantDecisionID); id != "" {
-			return id
+	if mem.DecisionID != nil {
+		if ref := strings.TrimSpace(*mem.DecisionID); ref != "" {
+			return ref
 		}
 	}
-	if mem.DecisionID != nil {
-		return strings.TrimSpace(*mem.DecisionID)
+	if mem.TenantDecisionID != nil {
+		return strings.TrimSpace(*mem.TenantDecisionID)
 	}
 	return ""
 }
@@ -255,7 +251,7 @@ func (s *MemoryService) rerankWithDecisionModel(ctx context.Context, mem *entity
 						"passages": passages,
 					},
 					Questions: questions,
-				}, target.APIConfig, nil)
+				}, target.APIConfig, decisionUsageForContext(ctx, name, target.APIConfig))
 				if decideErr != nil {
 					results[index] = outcome{err: decideErr}
 					continue
@@ -402,7 +398,7 @@ func normaliseRerankScores(probs []float64, judged []bool) {
 
 // orderMemoryRerank turns per-row relevance into an order.
 //
-// Rows are ordered by probability, near-identical text collapses to one row, and
+// Rows are ordered by probability, duplicate statements in the same scope collapse, and
 // rows under the floor follow the relevant ones instead of being dropped: the
 // pool is what the arms found, and a judge's "not relevant to this question" is
 // not evidence that the row is wrong. Dropping it is how the newer value of an
@@ -433,9 +429,9 @@ func orderMemoryRerank(rows []*memoryFusionScore, probs []float64, judged []bool
 	})
 
 	out := make([]*memoryFusionScore, 0, len(rows))
-	seen := make(map[string]struct{}, len(rows))
+	seen := make(map[memoryRerankFingerprint]struct{}, len(rows))
 	appendRow := func(index int) {
-		if fingerprint := memoryRowFingerprint(rows[index].Row); fingerprint != "" {
+		if fingerprint := memoryRowFingerprint(rows[index].Row); fingerprint.content != "" {
 			if _, duplicate := seen[fingerprint]; duplicate {
 				return
 			}
@@ -584,8 +580,8 @@ func balanceMemoryPageByDate(rows []*memoryFusionScore, limit int) []*memoryFusi
 // time, and summarization/abstention/knowledge_update lost 7 questions between
 // them while page-head evidence density rose 41%. The page therefore keeps the
 // rows relevance chose, groups them by session and day, orders the groups by
-// their best fused score (so the most relevant session still leads) and the rows
-// inside a group by time.
+// their best rerank score when they were reranked (else best fused score), and
+// the rows inside a group by time.
 func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memoryFusionScore {
 	if limit < 2 || len(rows) < 2 {
 		return rows
@@ -594,29 +590,47 @@ func groupMemoryPageByChronology(rows []*memoryFusionScore, limit int) []*memory
 		limit = len(rows)
 	}
 	page := rows[:limit]
-	buckets := make(map[string][]*memoryFusionScore, len(page))
+	type chronologyBucket struct {
+		rows     []*memoryFusionScore
+		reranked bool
+		score    float64
+	}
+	buckets := make(map[string]*chronologyBucket, len(page))
 	order := make([]string, 0, len(page))
-	best := make(map[string]float64, len(page))
 	for _, row := range page {
 		key := memoryRowChronologyKey(row.Row)
-		if _, ok := buckets[key]; !ok {
+		bucket, ok := buckets[key]
+		if !ok {
+			bucket = &chronologyBucket{score: row.Score}
+			if row.Reranked {
+				bucket.reranked = true
+				bucket.score = row.RerankScore
+			}
 			order = append(order, key)
-			best[key] = row.Score
+			buckets[key] = bucket
+		} else if row.Reranked {
+			if !bucket.reranked || row.RerankScore > bucket.score {
+				bucket.reranked = true
+				bucket.score = row.RerankScore
+			}
+		} else if !bucket.reranked && row.Score > bucket.score {
+			bucket.score = row.Score
 		}
-		if row.Score > best[key] {
-			best[key] = row.Score
-		}
-		buckets[key] = append(buckets[key], row)
+		bucket.rows = append(bucket.rows, row)
 	}
 	sort.SliceStable(order, func(i, j int) bool {
-		if best[order[i]] != best[order[j]] {
-			return best[order[i]] > best[order[j]]
+		left, right := buckets[order[i]], buckets[order[j]]
+		if left.reranked != right.reranked {
+			return left.reranked
+		}
+		if left.score != right.score {
+			return left.score > right.score
 		}
 		return order[i] < order[j]
 	})
 	grouped := make([]*memoryFusionScore, 0, len(page))
 	for _, key := range order {
-		bucket := buckets[key]
+		bucket := buckets[key].rows
 		sort.SliceStable(bucket, func(i, j int) bool {
 			return memoryRowSortKey(bucket[i].Row) < memoryRowSortKey(bucket[j].Row)
 		})
@@ -661,15 +675,20 @@ func memoryRerankPassage(text string) string {
 	return string(runes[:memoryRerankMaxChars])
 }
 
-// memoryRowFingerprint is the text two rows must share to count as the same
-// statement once relevance orders them: case and whitespace do not distinguish
-// a memory worth showing twice.
-func memoryRowFingerprint(row map[string]interface{}) string {
-	text := strings.ToLower(memoryRowText(row))
-	if text == "" {
-		return ""
+type memoryRerankFingerprint struct {
+	memoryID, messageType, validAt, invalidAt, sessionID, content string
+}
+
+// memoryRowFingerprint keeps independently scoped statements in the reranked pool.
+func memoryRowFingerprint(row map[string]interface{}) memoryRerankFingerprint {
+	return memoryRerankFingerprint{
+		memoryID:    memoryStringParam(row["memory_id"]),
+		messageType: memoryStringParam(row["message_type"]),
+		validAt:     memoryStringParam(row["valid_at"]),
+		invalidAt:   memoryStringParam(row["invalid_at"]),
+		sessionID:   memoryStringParam(row["session_id"]),
+		content:     strings.Join(strings.Fields(strings.ToLower(memoryRowText(row))), " "),
 	}
-	return strings.Join(strings.Fields(text), " ")
 }
 
 // pairMemoryConflicts moves a denial next to the claim it contradicts, so the
@@ -773,24 +792,36 @@ func memoryRowID(row map[string]interface{}) string {
 	return strings.TrimSpace(memoryStringParam(row["message_id"]))
 }
 
-// memoryRowDenied reports whether the row states that something is not the case.
-// Only the leading negations matter: a row that says "the user has never written
-// Flask routes" denies, one that says "no errors were found" is a result, not a
-// denial of the topic, and the shared-term test keeps the two apart.
+// memoryRowDenied finds a denial at a word boundary in either script.
 func memoryRowDenied(text string) bool {
-	if text == "" {
-		return false
+	lower := strings.ReplaceAll(strings.ToLower(text), "’", "'")
+	for _, word := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\''
+	}) {
+		if slices.Contains(memoryDenialWords, strings.Trim(word, "'")) {
+			return true
+		}
 	}
-	lower := strings.ToLower(text)
-	for _, denial := range memoryDenialWords {
-		if denial.hasSpace {
-			if strings.Contains(lower, denial.word) {
-				return true
-			}
+	if memoryNoLongerPattern.MatchString(lower) {
+		return true
+	}
+	// Match whole lexical tokens within each uninterrupted Han run. A cue
+	// such as 并不 can be split into two tokens, while 合并 + 不同 cannot form it.
+	for _, run := range strings.FieldsFunc(lower, func(r rune) bool { return !unicode.Is(unicode.Han, r) }) {
+		if !slices.ContainsFunc(memoryChineseDenials, func(phrase string) bool {
+			return strings.Contains(run, phrase)
+		}) {
 			continue
 		}
-		for _, term := range memoryTextTerms(lower) {
-			if term == denial.word {
+		tokens, err := tokenizer.Analyze(run)
+		if err != nil {
+			continue
+		}
+		for i, token := range tokens {
+			if slices.Contains(memoryChineseDenials, token.Text) {
+				return true
+			}
+			if i+1 < len(tokens) && slices.Contains(memoryChineseDenials, token.Text+tokens[i+1].Text) {
 				return true
 			}
 		}
@@ -798,34 +829,12 @@ func memoryRowDenied(text string) bool {
 	return false
 }
 
-// memoryDenial is one way a sentence says "not": a word, or a phrase that only
-// means denial when its parts stay together ("no longer", "没有").
-type memoryDenial struct {
-	word     string
-	hasSpace bool
+// Bare "not" and "不" are too general to identify a conflicting claim.
+var memoryDenialWords = []string{
+	"never", "cannot", "haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't", "wasn't", "isn't", "aren't",
 }
-
-var memoryDenialWords = []memoryDenial{
-	// A bare "not" is left out on purpose: "does not affect" and "not
-	// necessarily" are statements about a detail, not denials of the topic, and
-	// a maths conversation is full of them.
-	{word: "never"},
-	{word: "cannot"},
-	{word: "haven't"},
-	{word: "hasn't"},
-	{word: "hadn't"},
-	{word: "didn't"},
-	{word: "doesn't"},
-	{word: "don't"},
-	{word: "wasn't"},
-	{word: "isn't"},
-	{word: "aren't"},
-	{word: "no longer", hasSpace: true},
-	{word: "没有", hasSpace: true},
-	{word: "从未", hasSpace: true},
-	{word: "未曾", hasSpace: true},
-	{word: "不曾", hasSpace: true},
-}
+var memoryChineseDenials = []string{"没有", "从未", "未曾", "不曾", "不再", "不是", "不会", "不能", "并非", "并不"}
+var memoryNoLongerPattern = regexp.MustCompile(`\bno\s+longer\b`)
 
 // memoryStopWords are the words that say nothing about the topic: function words
 // plus the vocabulary every memory row shares (user, project, app), which would
@@ -847,6 +856,8 @@ func init() {
 		"user", "users", "project", "projects", "app", "application", "agent",
 		"assistant", "conversation", "memory", "stated", "mentioned", "said",
 		"has", "been", "now", "still", "yet", "already", "one", "two",
+		"用户", "项目", "应用", "程序", "助手", "代理", "系统", "会话", "对话", "记忆",
+		"表示", "提到", "使用", "正在", "已经", "仍然", "目前",
 	} {
 		memoryStopWords[word] = struct{}{}
 	}
@@ -859,7 +870,9 @@ func init() {
 func memoryRowTerms(text string) map[string]struct{} {
 	terms := make(map[string]struct{}, 16)
 	for _, term := range memoryTextTerms(strings.ToLower(text)) {
-		terms[term] = struct{}{}
+		if _, stop := memoryStopWords[term]; !stop {
+			terms[term] = struct{}{}
+		}
 	}
 	return terms
 }
