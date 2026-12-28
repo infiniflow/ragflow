@@ -232,21 +232,18 @@ func looksLatin(text string) bool {
 	return accented <= max(mixed, 1)
 }
 
+// greekAlphaWord matches words such as "Άρθρο". A Greek word has one accent, so
+// "Άμήλα", which is "¶μήλα" read as ISO-8859-7, does not match, and neither does
+// a list item such as "¶α)".
+var greekAlphaWord = regexp.MustCompile(`Ά[α-ω]{2,}(?:\P{L}|$)`)
+
 // isISOGreek reports whether Greek data is ISO-8859-7 rather than Windows-1253.
-// "Ά" is 0xB6 in the first and 0xA2 in the second. In the other charset these
-// bytes are "¶" and "’", which hardly ever stand right before a lowercase
-// letter, as "Ά" does in "Άρθρο".
+// Both have the same letters except "Ά", which the wrong one reads as "¶" or "’",
+// so the right one gives more words that start with "Ά".
 func isISOGreek(data []byte) bool {
-	count := func(alpha byte) int {
-		n := 0
-		for i := 1; i < len(data); i++ {
-			if data[i-1] == alpha && data[i] >= 0xDC { // lowercase starts at 0xDC
-				n++
-			}
-		}
-		return n
-	}
-	return count(0xB6) > count(0xA2)
+	iso, _ := decodeWithCharset(data, "iso-8859-7")
+	windows, _ := decodeWithCharset(data, "windows-1253")
+	return len(greekAlphaWord.FindAllString(iso, -1)) > len(greekAlphaWord.FindAllString(windows, -1))
 }
 
 // detectNonLatinCharsets lists the nonLatinCharsets chardet finds in data, best

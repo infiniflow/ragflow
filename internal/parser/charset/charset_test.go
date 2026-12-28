@@ -747,7 +747,7 @@ func TestDecodeToUTF8_UndeclaredNonLatinText(t *testing.T) {
 		{"ukrainian text", charmap.Windows1251, "windows-1251", "Гарантійний строк на обладнання становить дванадцять місяців з дня передачі товару покупцеві."},
 		{"greek text", charmap.Windows1253, "windows-1253", "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
 		{"greek text iso-8859-7", charmap.ISO8859_7, "iso-8859-7", "Άρθρο 5. Η εγγύηση του εξοπλισμού είναι δώδεκα μήνες από την ημερομηνία παράδοσης."},
-		{"greek text with paragraph signs", charmap.Windows1253, "windows-1253", "¶Ο πωλητής εγγυάται το προϊόν (Άρθρο 5).\r\n¶Η εγγύηση δεν καλύπτει:\r\n¶α) ζημιές από νερό."},
+		{"greek text with paragraph signs", charmap.Windows1253, "windows-1253", "¶Ο πωλητής εγγυάται το προϊόν (Άρθρο 5).\r\n¶Η εγγύηση δεν καλύπτει:\r\n¶α) ζημιές από νερό,\r\n¶β) ζημιές από φωτιά,\r\n¶βλάβες από πτώση\r\n¶και φθορά."},
 		{"arabic text", charmap.Windows1256, "windows-1256", "مدة الضمان على المعدات اثنا عشر شهرا من تاريخ تسليم البضاعة إلى المشتري."},
 		{"hebrew text", charmap.Windows1255, "windows-1255", "תקופת האחריות על הציוד היא שנים עשר חודשים מיום מסירת הטובין לקונה."},
 		{"long ASCII table before the text", charmap.Windows1251, "windows-1251", strings.Repeat("1001;22;17;4;9\r\n", 100) + "Итого по складу;Количество принятых и отгруженных товаров\r\n"},
