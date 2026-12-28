@@ -155,14 +155,6 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 			// vector in place. Saving parser settings changes only the document.
 			stored := maps.Clone(row)
 			stored["docnm_kwd"] = docName
-			if tc.docName != "" {
-				// Infinity returns extra as a JSON string.
-				extra, err := json.Marshal(stored["extra"])
-				if err != nil {
-					t.Fatal(err)
-				}
-				stored["extra"] = string(extra)
-			}
 			svc.docEngine = &switchProbeEngine{chunk: stored}
 			inputs = nil
 			result, code, err := svc.CheckEmbedding(ctx, datasetID, checkRequest)
@@ -180,6 +172,15 @@ func TestCheckEmbeddingMatchesIngestion(t *testing.T) {
 			}
 		})
 	}
+	t.Run("reject invalid extra before embedding", func(t *testing.T) {
+		stored := maps.Clone(row)
+		stored["extra"] = "{bad"
+		svc.docEngine = &switchProbeEngine{chunk: stored}
+		inputs = nil
+		if _, _, err := svc.CheckEmbedding(ctx, datasetID, checkRequest); err == nil || len(inputs) != 0 {
+			t.Fatalf("invalid extra: err=%v, provider calls=%d", err, len(inputs))
+		}
+	})
 	t.Run("legacy content vector", func(t *testing.T) {
 		stored := maps.Clone(row)
 		delete(stored, "extra")

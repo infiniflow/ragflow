@@ -17,6 +17,7 @@
   },
   "mappings": {
     "properties": {
+      "extra": {"type": "text", "index": false},
       "lat_lon": {
         "type": "geo_point",
         "store": "true"

@@ -170,7 +170,27 @@ func TestClientSnapshotDropsWhatTheRowWasIndexedBy(t *testing.T) {
 	assertSnapshotKeys(t, client,
 		"available_int", "chunk_order_int", "content_with_weight", "img_id",
 		"important_kwd", "tag_feas", "tag_kwd", "extra")
-	if client["extra"] != `{"annotation":"preserved"}` || snapshot["extra"] != row["extra"] {
+	if extra, ok := client["extra"].(map[string]any); !ok || extra["annotation"] != "preserved" || len(extra) != 1 || snapshot["extra"] != row["extra"] {
 		t.Fatalf("client extra = %v, snapshot extra = %v", client["extra"], snapshot["extra"])
+	}
+}
+
+func TestClientSnapshotStripsQuotedEmbeddingInput(t *testing.T) {
+	raw, err := json.Marshal(`{"annotation":"keep","embedding_input":{"title":"internal","fields":["text"]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := ClientSnapshot(entity.JSONMap{"extra": string(raw)})
+	extra, ok := row["extra"].(map[string]any)
+	if !ok || len(extra) != 1 || extra["annotation"] != "keep" {
+		t.Fatalf("visible extra = %#v", row["extra"])
+	}
+}
+
+func TestFullSnapshotRejectsMalformedExtra(t *testing.T) {
+	snapshot := FullSnapshot(fullSnapshotRow(), SnapshotMeta{EmbeddingID: "embd-1"})
+	snapshot["extra"] = `{"source":`
+	if _, _, ok := FullSnapshotRow(snapshot); ok || ClientSnapshot(snapshot) != nil {
+		t.Fatal("malformed snapshot accepted")
 	}
 }

@@ -20,89 +20,53 @@ package engine_test
 
 import (
 	"context"
-	"os"
+	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
-	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
-	"ragflow/internal/engine/elasticsearch"
-	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
-	"ragflow/internal/server/config"
+	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/nlp"
-
-	"github.com/google/uuid"
 )
 
 func TestPDFImageRefsEngineRoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-
-	t.Run("elasticsearch", func(t *testing.T) {
-		host := os.Getenv("RAGFLOW_PDF_IMAGE_TEST_ES")
-		if host == "" {
-			t.Skip("RAGFLOW_PDF_IMAGE_TEST_ES is not set")
-		}
-		eng, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
-			Hosts: host, Username: common.GetEnv(common.EnvESUsername), Password: common.GetEnv(common.EnvESPassword),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = eng.Close() })
-		testPDFImageRefsEngine(t, ctx, eng)
-	})
-
-	t.Run("infinity", func(t *testing.T) {
-		uri := os.Getenv("RAGFLOW_INFINITY_URI")
-		if uri == "" {
-			t.Skip("RAGFLOW_INFINITY_URI is not set")
-		}
-		eng, err := infinity.NewEngine(ctx, config.InfinityConfig{URI: uri, DBName: "default_db"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = eng.Close() })
-		testPDFImageRefsEngine(t, ctx, eng)
+	const datasetID = "pdfimgtest"
+	testutil.RunPDFEngines(t, datasetID, func(t *testing.T, ctx context.Context, eng engine.DocEngine, tenant string) {
+		testPDFImageRefsEngine(t, ctx, eng, tenant, datasetID)
 	})
 }
 
-func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEngine) {
+const imageDocID, imageChunkID = "doc-1", "0a9187c60d310e18"
+
+func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEngine, tenant, datasetID string) {
 	t.Helper()
-	index := "ragflow_pdfimg_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	const datasetID, docID, chunkID = "pdfimgtest", "doc-1", "0a9187c60d310e18"
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		if err := eng.DropChunkStore(cleanupCtx, index, datasetID); err != nil {
-			t.Error(err)
-		}
-	})
+	index := "ragflow_" + tenant
 	refs := []entity.ChunkImageRef{
 		{ImageID: datasetID + "-figure-1", TextOffset: 8, Caption: "retry", Page: 1},
 		{ImageID: datasetID + "-figure-2", TextOffset: 14, Page: 1},
 	}
 	row := map[string]any{
-		"id": chunkID, "doc_id": docID, "docnm_kwd": "fixture.pdf",
+		"id": imageChunkID, "doc_id": imageDocID, "docnm_kwd": "fixture.pdf",
 		"available_int": 1, "doc_type_kwd": "text",
 		"content_with_weight":      "gateway\nretry\nqueue",
 		"content_ltks":             "gateway retry queue",
 		"content_sm_ltks":          "gateway retry queue",
 		common.VectorColumnName(4): []float64{1, 0, 0, 0},
-		"extra":                    map[string]any{"producer": "pdf"},
+		"extra":                    map[string]any{"producer": "pdf", "handle": uint64(1<<64 - 1)},
 	}
-	entity.SetChunkImageRefs(row, refs)
-	// CAD can establish a text mapping for extra before the first PDF is indexed.
+	if err := entity.SetChunkImageRefs(row, refs); err != nil {
+		t.Fatal(err)
+	}
+	// A second document must retain independent metadata.
 	if _, err := eng.InsertChunks(ctx, []map[string]any{{
-		"id": "0a9187c60d310e17", "doc_id": docID, "available_int": 1,
+		"id": "0a9187c60d310e17", "doc_id": imageDocID, "available_int": 1,
 		"content_with_weight": "standard", "content_ltks": "standard",
-		"extra":                    `{"kind":"dimension"}`,
+		"extra":                    map[string]any{"kind": "dimension"},
 		common.VectorColumnName(4): []float64{0, 1, 0, 0},
 	}}, index, datasetID, "English"); err != nil {
 		t.Fatal(err)
@@ -110,19 +74,16 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 	if _, err := eng.InsertChunks(ctx, []map[string]any{row}, index, datasetID, "English"); err != nil {
 		t.Fatal(err)
 	}
-	read := func(want []entity.ChunkImageRef) map[string]any {
-		t.Helper()
-		raw, err := eng.GetChunk(ctx, index, chunkID, []string{datasetID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored, ok := raw.(map[string]any)
-		if !ok || !reflect.DeepEqual(entity.StoredChunkImageRefs(stored), want) {
-			t.Fatalf("read refs = %#v, want %#v", raw, want)
-		}
-		return stored
+	checkImageRefSearch(t, ctx, eng, index, datasetID, refs)
+	checkImageRefEdits(t, ctx, eng, index, datasetID, refs)
+	if eng.GetType() == "elasticsearch" || eng.GetType() == "opensearch" {
+		checkChunkFieldUpdates(t, ctx, eng, index, datasetID)
 	}
-	stored := read(refs)
+	checkImageParent(t, ctx, eng, tenant, datasetID, refs)
+}
+
+func checkImageRefSearch(t *testing.T, ctx context.Context, eng engine.DocEngine, index, datasetID string, refs []entity.ChunkImageRef) {
+	t.Helper()
 	for _, term := range []string{"gateway", "retry", "queue"} {
 		result, err := eng.Search(ctx, &types.SearchRequest{
 			IndexNames: []string{index}, KbIDs: []string{datasetID},
@@ -138,8 +99,30 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 		if result == nil || len(result.Chunks) == 0 || !reflect.DeepEqual(entity.StoredChunkImageRefs(result.Chunks[0]), refs) {
 			t.Fatalf("query %q returned %#v", term, result)
 		}
+		if extra, ok := result.Chunks[0]["extra"].(map[string]any); !ok || extra["handle"] != json.Number("18446744073709551615") {
+			t.Fatalf("Search extra lost precision: %#v", result.Chunks[0]["extra"])
+		}
 	}
+}
 
+func checkImageRefEdits(t *testing.T, ctx context.Context, eng engine.DocEngine, index, datasetID string, refs []entity.ChunkImageRef) {
+	t.Helper()
+	read := func(want []entity.ChunkImageRef) map[string]any {
+		t.Helper()
+		raw, err := eng.GetChunk(ctx, index, imageChunkID, []string{datasetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, ok := raw.(map[string]any)
+		if !ok || !reflect.DeepEqual(entity.StoredChunkImageRefs(stored), want) {
+			t.Fatalf("read refs = %#v, want %#v", raw, want)
+		}
+		if extra, ok := stored["extra"].(map[string]any); !ok || extra["handle"] != json.Number("18446744073709551615") {
+			t.Fatalf("GetChunk extra lost precision: %#v", stored["extra"])
+		}
+		return stored
+	}
+	stored := read(refs)
 	snapshot := chunkversion.FullSnapshot(stored, chunkversion.SnapshotMeta{EmbeddingID: "fixture"})
 	const editedText = "edited\ngateway\nretry\nqueue"
 	updated := map[string]any{"content_with_weight": editedText, "extra": stored["extra"]}
@@ -147,38 +130,87 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 	for i := range next {
 		next[i].TextOffset += 7
 	}
-	entity.SetChunkImageRefs(updated, next)
-	if err := eng.UpdateChunks(ctx, map[string]any{"id": chunkID, "doc_id": docID}, updated, index, datasetID); err != nil {
+	if err := entity.SetChunkImageRefs(updated, next); err != nil {
 		t.Fatal(err)
+	}
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": imageChunkID, "doc_id": imageDocID}, updated, index, datasetID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := updated["extra"].(map[string]any); !ok {
+		t.Fatalf("update mutated caller extra into %T", updated["extra"])
 	}
 	if got := read(next)["content_with_weight"]; got != editedText {
 		t.Fatalf("edited content = %q, want %q", got, editedText)
 	}
 	restored := chunkversion.SnapshotRow(snapshot)
-	restored["id"], restored["doc_id"] = chunkID, docID
-	// SnapshotRow intentionally preserves the engine's native extra encoding.
+	restored["id"], restored["doc_id"] = imageChunkID, imageDocID
 	if _, err := eng.InsertChunks(ctx, []map[string]any{restored}, index, datasetID, "English"); err != nil {
 		t.Fatal(err)
 	}
 	read(refs)
 	clearImages := map[string]any{"extra": stored["extra"]}
-	entity.SetChunkImageRefs(clearImages, nil)
-	if err := eng.UpdateChunks(ctx, map[string]any{"id": chunkID, "doc_id": docID}, clearImages, index, datasetID); err != nil {
+	if err := entity.SetChunkImageRefs(clearImages, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": imageChunkID, "doc_id": imageDocID}, clearImages, index, datasetID); err != nil {
 		t.Fatal(err)
 	}
 	read(nil)
+}
 
+func checkChunkFieldUpdates(t *testing.T, ctx context.Context, eng engine.DocEngine, index, datasetID string) {
+	t.Helper()
+	for _, filter := range []map[string]any{{"id": imageChunkID}, {"doc_id": imageDocID}} {
+		initial := map[string]any{
+			"extra": map[string]any{"stale": 1}, "tag_feas": map[string]int{"obsolete": 1},
+			"tag_kwd":  []string{"keep", "old"},
+			"metadata": map[string]any{"nested": map[string]any{"keep": "value", "change": "before"}},
+		}
+		patch := map[string]any{
+			"extra": map[string]any{}, "tag_feas": map[string]int{"current": 2},
+			"remove":   map[string]any{"tag_kwd": "old"},
+			"metadata": map[string]any{"nested": map[string]any{"change": "after"}},
+		}
+		tags := []any{"keep"}
+		if filter["id"] == nil {
+			patch["add"] = map[string]any{"tag_kwd": "new"}
+			tags = append(tags, "new")
+		}
+		for _, fields := range []map[string]any{initial, patch} {
+			if err := eng.UpdateChunks(ctx, filter, fields, index, datasetID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		raw, err := eng.GetChunk(ctx, index, imageChunkID, []string{datasetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := raw.(map[string]any)
+		want := map[string]any{"nested": map[string]any{"keep": "value", "change": "after"}}
+		if !reflect.DeepEqual(got["tag_kwd"], tags) || !reflect.DeepEqual(got["tag_feas"], map[string]any{"current": float64(2)}) {
+			t.Fatalf("filter %v: tag_kwd=%v tag_feas=%v", filter, got["tag_kwd"], got["tag_feas"])
+		}
+		if !reflect.DeepEqual(got["extra"], map[string]any{}) || !reflect.DeepEqual(got["metadata"], want) {
+			t.Fatalf("filter %v: extra=%v metadata=%v", filter, got["extra"], got["metadata"])
+		}
+	}
+}
+
+func checkImageParent(t *testing.T, ctx context.Context, eng engine.DocEngine, tenant, datasetID string, refs []entity.ChunkImageRef) {
+	t.Helper()
+	index := "ragflow_" + tenant
 	// Check a generated child through the same storage and parent lookup as a search hit.
 	const parentID, childID = "0a9187c60d310e19", "0a9187c60d310e20"
-	parent := map[string]any{"id": parentID, "doc_id": docID, "content_with_weight": "original", "available_int": 1, "img_id": "pdfimgtest-preview", "doc_type_kwd": "table", common.VectorColumnName(4): []float64{1, 0, 0, 0}}
-	entity.SetChunkImageRefs(parent, refs)
-	description := map[string]any{"id": childID, "doc_id": docID, "available_int": 1, "mom_id": parentID,
+	parent := map[string]any{"id": parentID, "doc_id": imageDocID, "content_with_weight": "original", "available_int": 1, "img_id": "pdfimgtest-preview", "doc_type_kwd": "table", common.VectorColumnName(4): []float64{1, 0, 0, 0}}
+	if err := entity.SetChunkImageRefs(parent, refs); err != nil {
+		t.Fatal(err)
+	}
+	description := map[string]any{"id": childID, "doc_id": imageDocID, "available_int": 1, "mom_id": parentID,
 		"content_with_weight": "diagnostic", "content_ltks": "diagnostic", "content_sm_ltks": "diagnostic",
 		"extra": map[string]any{"source_image_id": refs[1].ImageID}, common.VectorColumnName(4): []float64{0, 1, 0, 0}}
 	if _, err := eng.InsertChunks(ctx, []map[string]any{description, parent}, index, datasetID, "English"); err != nil {
 		t.Fatal(err)
 	}
-	tenant := strings.TrimPrefix(index, "ragflow_")
 	old := dao.DB
 	dao.DB = metadataParityDB(t, tenant, datasetID)
 	defer func() { dao.DB = old }()
@@ -193,6 +225,17 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 		t.Fatalf("search: %v, %v", result, err)
 	}
 	parents := nlp.RetrievalByChildren(result.Chunks, []string{tenant}, eng, ctx)
+	checkParentMatch(t, parents, parentID)
+	if err := eng.UpdateChunks(ctx, map[string]any{"id": parentID, "doc_id": imageDocID}, map[string]any{"available_int": 0}, index, datasetID); err != nil {
+		t.Fatal(err)
+	}
+	if len(nlp.RetrievalByChildren(result.Chunks, []string{tenant}, eng, ctx)) != 0 {
+		t.Fatal("description exposed disabled owner")
+	}
+}
+
+func checkParentMatch(t *testing.T, parents []map[string]any, parentID string) {
+	t.Helper()
 	if len(parents) != 1 || parents[0]["chunk_id"] != parentID || parents[0]["image_id"] != "pdfimgtest-preview" || !reflect.DeepEqual(parents[0]["matched_image_descriptions"], []string{"diagnostic"}) {
 		t.Fatalf("wrong parent: %v", parents)
 	}
@@ -200,11 +243,4 @@ func testPDFImageRefsEngine(t *testing.T, ctx context.Context, eng engine.DocEng
 	if len(got) != 2 || got[0].MatchRank != 0 || got[1].MatchRank != 1 {
 		t.Fatalf("wrong matched image: %v", got)
 	}
-	if err := eng.UpdateChunks(ctx, map[string]any{"id": parentID, "doc_id": docID}, map[string]any{"available_int": 0}, index, datasetID); err != nil {
-		t.Fatal(err)
-	}
-	if len(nlp.RetrievalByChildren(result.Chunks, []string{tenant}, eng, ctx)) != 0 {
-		t.Fatal("description exposed disabled owner")
-	}
-
 }
