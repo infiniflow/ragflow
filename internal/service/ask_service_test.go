@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -203,12 +204,19 @@ func TestAskService_TemperatureFromLLMSetting(t *testing.T) {
 	llm := &capturingStreamLLM{fakeStreamLLM: fakeStreamLLM{chunks: []string{"answer"}}}
 	svc := NewAskService(ret, nil, 0, 0)
 
-	opts := BuildAskStreamOptions("s1", map[string]interface{}{
+	searchConfig := map[string]interface{}{
 		"llm_setting": map[string]interface{}{
 			"temperature":         0.6,
 			"temperature_enabled": true,
 		},
-	})
+	}
+	want := BuildAskStreamOptions("s1", searchConfig)
+	searchConfig["use_kg"] = true
+	searchConfig["toc_enhance"] = true
+	opts := BuildAskStreamOptions("s1", searchConfig)
+	if !reflect.DeepEqual(opts, want) {
+		t.Fatalf("retired retrieval settings changed search options: got %+v, want %+v", opts, want)
+	}
 	deltas := collect(svc.StreamWithOptions(t.Context(), llm, "test", []string{"kb1"}, opts))
 
 	var hasFinal bool

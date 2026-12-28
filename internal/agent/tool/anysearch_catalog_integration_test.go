@@ -139,7 +139,7 @@ func TestAnySearchCatalogLive(t *testing.T) {
 			}
 			if tc.Tag == "code.snippet" && tc.Params["repo"] == "react/react" {
 				for _, result := range q.Results {
-					u, err := url.Parse(anySearchText(result["url"]))
+					u, err := url.Parse(searchReferenceText(result["url"]))
 					if err != nil || !strings.EqualFold(u.Hostname(), "github.com") || u.Path != "/react/react/blob/main/packages/react/src/ReactHooks.js" {
 						t.Fatal("repository-filtered snippet did not identify the requested GitHub repository")
 					}
@@ -147,7 +147,7 @@ func TestAnySearchCatalogLive(t *testing.T) {
 			}
 			if tc.Tag == "business.company" && tc.Params["type"] == "GlobalLEI" {
 				for _, result := range q.Results {
-					if anySearchText(result["url"]) != "https://search.gleif.org/#/record/HWUPKR0MPOU8FGXBT394" || !strings.Contains(anySearchText(result["content"]), "Apple") {
+					if searchReferenceText(result["url"]) != "https://search.gleif.org/#/record/HWUPKR0MPOU8FGXBT394" || !strings.Contains(searchReferenceText(result["content"]), "Apple") {
 						t.Fatal("exact LEI lookup did not return the requested legal entity")
 					}
 				}
@@ -155,10 +155,10 @@ func TestAnySearchCatalogLive(t *testing.T) {
 			if tc.Tag == "gaming.esports" && tc.Params["game_name"] == "Hide on bush#KR1" {
 				identified := false
 				for _, result := range q.Results {
-					text := anySearchText(result["title"]) + " " + anySearchText(result["content"]) + " " + anySearchText(result["url"])
+					text := searchReferenceText(result["title"]) + " " + searchReferenceText(result["content"]) + " " + searchReferenceText(result["url"])
 					decoded, _ := url.QueryUnescape(text)
 					decoded = strings.ToLower(decoded)
-					identified = identified || strings.Contains(decoded, "hide on bush#kr1") || strings.Contains(decoded, "hide on bush-kr1") || anySearchCatalogRiotIdentity.MatchString(anySearchText(result["content"]))
+					identified = identified || strings.Contains(decoded, "hide on bush#kr1") || strings.Contains(decoded, "hide on bush-kr1") || anySearchCatalogRiotIdentity.MatchString(searchReferenceText(result["content"]))
 				}
 				if !identified {
 					t.Fatal("player operation did not identify the requested Riot account")

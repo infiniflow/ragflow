@@ -80,7 +80,7 @@ Enterprise-only code lives in the downstream enterprise repository, never here: 
 The `desktop` build tag selects the single-process desktop product, not an edition, and it never goes through `_stub.go` — that suffix is reserved for the open-source/enterprise split above.
 
 - Desktop-only code lives in `*_desktop.go` carrying `//go:build desktop`; the server counterpart lives in `*_default.go` carrying `//go:build !desktop`. Do not invent a third naming scheme.
-- The pair names the feature, not the variant: `cmd/ui_desktop.go` + `cmd/ui_default.go`, `internal/webui/assets_desktop.go` + `internal/webui/assets_default.go`, `internal/engine/backends_desktop.go` + `internal/engine/backends_default.go`, `internal/server/bootstrap/config_desktop.go` + `internal/server/bootstrap/config_default.go`.
+- The pair names the feature, not the variant: `internal/webui/assets_desktop.go` + `internal/webui/assets_default.go`, `internal/engine/backends_desktop.go` + `internal/engine/backends_default.go`, `internal/server/bootstrap/config_desktop.go` + `internal/server/bootstrap/config_default.go`.
 - `desktop` and `default` are not implicit GOOS/GOARCH suffixes, so every one of these files needs the explicit `//go:build` line.
 - A whole package that only exists for the desktop build (e.g. `internal/desktop/`) needs no counterpart file.
 - Keep both sides compiling: `go vet ./cmd ./internal/server/bootstrap` plus the same with `-tags desktop`.

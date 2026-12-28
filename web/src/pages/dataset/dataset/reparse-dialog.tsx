@@ -25,6 +25,7 @@ export const ReparseDialog = memo(
     handleOperationIconClick,
     visible = true,
     hideModal,
+    loading = false,
   }: DialogProps & {
     handleOperationIconClick: (options?: {
       delete: boolean;
@@ -32,6 +33,7 @@ export const ReparseDialog = memo(
     }) => void;
     visible: boolean;
     hideModal: () => void;
+    loading?: boolean;
   }) => {
     const { t } = useTranslation();
 
@@ -46,11 +48,17 @@ export const ReparseDialog = memo(
     const formCallbackRef = useRef<DynamicFormRef>(null);
 
     const handleCancel = useCallback(() => {
+      if (loading) {
+        return;
+      }
       hideModal?.();
       formCallbackRef?.current?.reset();
-    }, [formCallbackRef, hideModal]);
+    }, [formCallbackRef, hideModal, loading]);
 
     const handleSave = useCallback(async () => {
+      if (loading) {
+        return;
+      }
       const instance = formCallbackRef?.current;
       if (!instance) {
         console.error('Form instance is null');
@@ -66,14 +74,15 @@ export const ReparseDialog = memo(
           apply_kb: formValues.apply_kb,
         });
       }
-    }, [formCallbackRef, handleOperationIconClick]);
+    }, [formCallbackRef, handleOperationIconClick, loading]);
 
     return (
       <ConfirmDeleteDialog
         title={t(`knowledgeDetails.parseFile`)}
-        onOk={() => handleSave()}
-        onCancel={() => handleCancel()}
+        onOk={handleSave}
+        onCancel={handleCancel}
         open={visible}
+        confirmLoading={loading}
         okButtonText={t('common.confirm')}
         content={{
           title: t(`knowledgeDetails.clearChunksReparseTip`),
