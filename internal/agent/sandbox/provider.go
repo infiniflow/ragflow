@@ -61,6 +61,10 @@ const (
 	// sandbox through the kosa8 REST API (hosted or self-hosted).
 	ProviderKosa8 ProviderType = "kosa8"
 
+	// ProviderAgent37 runs each execution in a disposable Agent37
+	// instance through the Agent37 REST API.
+	ProviderAgent37 ProviderType = "agent37"
+
 	// ProviderBoxd runs each execution in a disposable, isolated boxd
 	// machine through the boxd public gRPC API.
 	ProviderBoxd ProviderType = "boxd"
