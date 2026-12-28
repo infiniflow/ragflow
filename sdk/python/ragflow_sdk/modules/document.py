@@ -48,9 +48,7 @@ class Document(Base):
         self.run = "0"
         self.status = "1"
         self.meta_fields = {}
-        for k in list(res_dict.keys()):
-            if k not in self.__dict__:
-                res_dict.pop(k)
+        res_dict = {k: v for k, v in res_dict.items() if k in self.__dict__}
         super().__init__(rag, res_dict)
 
     def update(self, update_message: dict):

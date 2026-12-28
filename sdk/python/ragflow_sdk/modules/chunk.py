@@ -47,9 +47,11 @@ class Chunk(Base):
         self.positions = []
         doc_type = res_dict.get("doc_type_kwd")
         self.doc_type = doc_type if isinstance(doc_type, str) else ""
-        for k in list(res_dict.keys()):
-            if k not in self.__dict__:
-                res_dict.pop(k)
+        optional_fields = ("compile_kwd", "source_doc_ids", "image_refs", "matched_image_descriptions")
+        # Retrieval also sends mom_id for ordinary text chunks.
+        if res_dict.get("source_image_id"):
+            optional_fields += ("source_image_id", "mom_id")
+        res_dict = {k: v for k, v in res_dict.items() if k in self.__dict__ or k in optional_fields}
         super().__init__(rag, res_dict)
 
         # for backward compatibility
