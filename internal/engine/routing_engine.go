@@ -128,21 +128,6 @@ func (r *RoutingEngine) allEngines() []DocEngine {
 	return out
 }
 
-func (r *RoutingEngine) enginesForDatasets(ctx context.Context, datasetIDs []string) ([]DocEngine, error) {
-	if len(datasetIDs) == 0 {
-		return r.allEngines(), nil
-	}
-	routes, err := r.datasetRoutes(ctx, datasetIDs)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]DocEngine, 0, len(routes))
-	for _, route := range routes {
-		out = append(out, route.engine)
-	}
-	return out, nil
-}
-
 // datasetRoute is one engine and the requested datasets it holds.
 type datasetRoute struct {
 	engine DocEngine
@@ -218,18 +203,15 @@ func (r *RoutingEngine) DeleteChunks(ctx context.Context, condition map[string]i
 }
 
 func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	engines, err := r.enginesForDatasets(ctx, nil)
+	if req == nil {
+		return r.primary.Search(ctx, req)
+	}
+	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {
 		return nil, err
 	}
-	if req != nil {
-		engines, err = r.enginesForDatasets(ctx, req.KbIDs)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(engines) == 1 {
-		return engines[0].Search(ctx, req)
+	if len(routes) == 1 {
+		return routes[0].engine.Search(ctx, req)
 	}
 	merged := &types.SearchResult{}
 	fetch := *req
@@ -240,8 +222,10 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 			fetch.Limit = req.Limit
 		}
 	}
-	for _, impl := range engines {
-		part, err := impl.Search(ctx, &fetch)
+	for _, route := range routes {
+		scoped := fetch
+		scoped.KbIDs = route.kbIDs
+		part, err := route.engine.Search(ctx, &scoped)
 		if err != nil {
 			return nil, err
 		}
@@ -257,13 +241,13 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 }
 
 func (r *RoutingEngine) GetChunk(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error) {
-	engines, err := r.enginesForDatasets(ctx, datasetIDs)
+	routes, err := r.datasetRoutes(ctx, datasetIDs)
 	if err != nil {
 		return nil, err
 	}
 	var lastErr error
-	for _, impl := range engines {
-		chunk, err := impl.GetChunk(ctx, baseName, chunkID, datasetIDs)
+	for _, route := range routes {
+		chunk, err := route.engine.GetChunk(ctx, baseName, chunkID, route.kbIDs)
 		if err == nil && chunk != nil {
 			return chunk, nil
 		}

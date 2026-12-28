@@ -311,3 +311,45 @@ func TestRoutingEngineResolvesPlacementsOnce(t *testing.T) {
 		t.Fatalf("scoped kbIDs primary=%v group=%v", primary.kbIDs, grouped.kbIDs)
 	}
 }
+
+type scopedEngine struct {
+	stubDocEngine
+	searched []string
+	fetched  []string
+}
+
+func (s *scopedEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	s.searched = append([]string{}, req.KbIDs...)
+	return &types.SearchResult{}, nil
+}
+
+func (s *scopedEngine) GetChunk(_ context.Context, _, _ string, datasetIDs []string) (interface{}, error) {
+	s.fetched = append([]string{}, datasetIDs...)
+	return nil, nil
+}
+
+func TestRoutingEngineScopesSearchAndGetChunk(t *testing.T) {
+	primary := &scopedEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &scopedEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+	kbIDs := []string{"kb-user", "kb-ictihat"}
+	if _, err := routing.Search(context.Background(), &types.SearchRequest{KbIDs: kbIDs, Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = routing.GetChunk(context.Background(), "ragflow_t", "chunk-1", kbIDs)
+	for name, got := range map[string][]string{"primary search": primary.searched, "primary get": primary.fetched} {
+		if len(got) != 1 || got[0] != "kb-user" {
+			t.Fatalf("%s kbIDs = %v", name, got)
+		}
+	}
+	for name, got := range map[string][]string{"group search": grouped.searched, "group get": grouped.fetched} {
+		if len(got) != 1 || got[0] != "kb-ictihat" {
+			t.Fatalf("%s kbIDs = %v", name, got)
+		}
+	}
+}
