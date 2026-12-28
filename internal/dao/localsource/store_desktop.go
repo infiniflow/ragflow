@@ -44,6 +44,47 @@ func KeyFor(connectorID, rel string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// desktopSchemaDDL creates only the three desktop-local tables and their
+// indexes. Repo migration policy (tools/migrationcheck) reserves AutoMigrate
+// for the historical metadata baseline in database.go, and versioned
+// migrations cannot carry a desktop build tag without touching server schema;
+// explicit idempotent DDL here gives desktop its own tables while leaving the
+// server baseline, migration versions and tables completely untouched.
+// Column types/sizes and index names match the GORM model definitions above.
+var desktopSchemaDDL = []string{
+	`CREATE TABLE IF NOT EXISTS desktop_local_source_files (
+		doc_id varchar(64) PRIMARY KEY,
+		connector_id varchar(64),
+		source_id varchar(512),
+		rel varchar(1024),
+		content_hash varchar(128),
+		state varchar(32),
+		updated_at datetime
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_desktop_local_source_files_connector_id ON desktop_local_source_files (connector_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_desktop_local_source_files_rel ON desktop_local_source_files (rel)`,
+	`CREATE INDEX IF NOT EXISTS idx_desktop_local_source_files_state ON desktop_local_source_files (state)`,
+
+	`CREATE TABLE IF NOT EXISTS desktop_local_source_skips (
+		id varchar(64) PRIMARY KEY,
+		connector_id varchar(64),
+		rel varchar(1024),
+		reason_code varchar(32),
+		reason varchar(1024),
+		revision varchar(128),
+		size integer,
+		updated_at datetime
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_local_skip_conn_rel ON desktop_local_source_skips (connector_id, rel)`,
+	`CREATE INDEX IF NOT EXISTS idx_desktop_local_source_skips_reason_code ON desktop_local_source_skips (reason_code)`,
+
+	`CREATE TABLE IF NOT EXISTS desktop_local_source_meta (
+		"key" varchar(191) PRIMARY KEY,
+		"value" varchar(512),
+		updated_at datetime
+	)`,
+}
+
 // EnsureSchema creates the desktop tables if needed and runs crash recovery
 // once per database handle. Recovery clears the acknowledgement hash of
 // documents left mid-replacement by a killed process and drops their unfinished
@@ -61,7 +102,14 @@ func EnsureSchema(ctx context.Context, db *gorm.DB) error {
 	if schemaState.sqlDB == sqlDB {
 		return nil
 	}
-	if err := db.WithContext(ctx).AutoMigrate(&FileState{}, &SkipEntry{}, &Meta{}); err != nil {
+	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, stmt := range desktopSchemaDDL {
+			if err := tx.Exec(stmt).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err := recoverUnfinishedLocked(ctx, db); err != nil {

@@ -20,6 +20,7 @@ package localsource
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -84,5 +85,49 @@ func TestSkipLedgerDiffDedupAndSummary(t *testing.T) {
 	totalB, _, _, _ := SkipSummary(ctx, db, "conn-b")
 	if totalA != 0 || totalB != 1 {
 		t.Fatalf("connector-scoped cleanup wrong: A=%d B=%d", totalA, totalB)
+	}
+}
+func TestEnsureSchemaExplicitDDLIdempotentAndGormCompatible(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "desktop-test.db")
+	openDB := func() *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{
+			Logger: testutil.NewDBLogger(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+
+	db1 := openDB()
+	ctx := context.Background()
+	if err := EnsureSchema(ctx, db1); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []any{&FileState{}, &SkipEntry{}, &Meta{}} {
+		if !db1.Migrator().HasTable(model) {
+			t.Fatalf("table for %T missing", model)
+		}
+	}
+	if !db1.Migrator().HasIndex(&FileState{}, "ConnectorID") {
+		t.Fatal("GORM HasIndex could not find connector_id index by field name")
+	}
+	if !db1.Migrator().HasIndex(&SkipEntry{}, "idx_local_skip_conn_rel") {
+		t.Fatal("unique index idx_local_skip_conn_rel missing")
+	}
+	if err := db1.Create(&Meta{Key: "embd:conn-1", Value: "model-a"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Open a second handle to the same file DB (simulating a new process/reopen):
+	// schemaState cache misses and EnsureSchema must be idempotent and lossless.
+	db2 := openDB()
+	if err := EnsureSchema(ctx, db2); err != nil {
+		t.Fatalf("second EnsureSchema on existing schema failed: %v", err)
+	}
+	var got Meta
+	if err := db2.Where("key = ?", "embd:conn-1").First(&got).Error; err != nil || got.Value != "model-a" {
+		t.Fatalf("existing data lost or unreadable after idempotent EnsureSchema: %+v err=%v", got, err)
 	}
 }

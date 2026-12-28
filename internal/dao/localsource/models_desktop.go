@@ -18,9 +18,10 @@
 
 // Package localsource stores the desktop-only local folder source's durable
 // sync journal, skip ledger and per-source metadata. Its tables live in the
-// desktop SQLite database and are created with AutoMigrate on desktop startup
-// (never through versioned migrations, so the server database schema version is
-// untouched). Nothing in this package exists in the server build.
+// desktop SQLite database and are created with explicit CREATE TABLE IF NOT
+// EXISTS DDL in EnsureSchema (not via AutoMigrate and not via versioned
+// migrations), so the server baseline and migration version are untouched.
+// Nothing in this package exists in the server build.
 package localsource
 
 import "time"

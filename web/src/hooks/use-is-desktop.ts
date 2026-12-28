@@ -22,20 +22,36 @@ import { useEffect, useState } from 'react';
 // or test tree without requiring a QueryClientProvider. Failures resolve to
 // false, never throwing into render.
 let probePromise: Promise<boolean> | null = null;
+let confirmedDesktop = IS_DESKTOP_BUILD;
 
 function probeDesktopCapability(): Promise<boolean> {
   if (!probePromise) {
     probePromise = fetch('/api/v1/capabilities', { credentials: 'include' })
       .then((res) => (res.ok ? res.json() : null))
-      .then((body) => Boolean(body?.data?.desktop))
+      .then((body) => {
+        const isDesktop = Boolean(body?.data?.desktop);
+        if (isDesktop) confirmedDesktop = true;
+        return isDesktop;
+      })
       .catch(() => false);
   }
   return probePromise;
 }
 
+// isDesktopRuntimeConfirmed is a synchronous, non-hook check for plain utility
+// functions (such as redirectToLogin) once a background probe has confirmed
+// the backend is desktop. It lazily starts the probe if not started yet.
+export function isDesktopRuntimeConfirmed(): boolean {
+  if (!probePromise && !IS_DESKTOP_BUILD) {
+    void probeDesktopCapability();
+  }
+  return confirmedDesktop;
+}
+
 // For Jest tests that need to reset the module-level cache between cases.
 export function resetDesktopCapabilityProbeForTests() {
   probePromise = null;
+  confirmedDesktop = IS_DESKTOP_BUILD;
 }
 
 /**
