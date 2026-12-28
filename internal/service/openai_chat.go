@@ -284,7 +284,7 @@ func (s *OpenAIChatService) OpenAIChatCompletions(c *gin.Context, chatID string,
 			s.writeArgError(c, fmt.Sprintf("`llm_id` %s doesn't exist", req.Model))
 			return
 		}
-		dialog.LLMID = resolvedModel
+		overrideDialogModel(permission.WithTenantID(ctx, dialog.TenantID), s.pipeline.ModelFactory, dialog, resolvedModel)
 	}
 
 	genCfg := extractGenerationConfig(&req)

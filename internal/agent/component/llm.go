@@ -83,19 +83,20 @@ type LLMParam struct {
 	FrequencyPenalty *float64
 
 	// RepetitionPenalty (greater than 0, 1.0 is neutral) is an opt-in
-	// multiplier for providers such as vLLM. Nil leaves it out of the request.
+	// multiplier for providers such as vLLM. It is sent only while
+	// RepetitionPenaltyEnabled is set (see activeRepetitionPenalty).
 	RepetitionPenalty *float64
 
 	// TemperatureDisabled, TopPDisabled, MaxTokensDisabled,
 	// PresencePenaltyDisabled and FrequencyPenaltyDisabled record a DSL
 	// *Enabled switch set to false, so runtime inputs that carry the value
 	// without its switch do not bring it back (see gateSampler).
-	TemperatureDisabled       bool
-	TopPDisabled              bool
-	MaxTokensDisabled         bool
-	PresencePenaltyDisabled   bool
-	FrequencyPenaltyDisabled  bool
-	RepetitionPenaltyDisabled bool
+	TemperatureDisabled      bool
+	TopPDisabled             bool
+	MaxTokensDisabled        bool
+	PresencePenaltyDisabled  bool
+	FrequencyPenaltyDisabled bool
+	RepetitionPenaltyEnabled bool
 
 	// Driver is the configured provider driver to use (e.g. "openai"). When
 	// empty, the default ChatInvoker derives it from ModelID or uses the explicit
@@ -973,7 +974,7 @@ func (c *LLMComponent) prepareChatRequest(
 		TopP:              p.TopP,
 		PresencePenalty:   p.PresencePenalty,
 		FrequencyPenalty:  p.FrequencyPenalty,
-		RepetitionPenalty: p.RepetitionPenalty,
+		RepetitionPenalty: p.activeRepetitionPenalty(),
 		MaxTokens:         p.MaxTokens,
 		Thinking:          p.Thinking,
 	}
@@ -1031,7 +1032,7 @@ func (c *LLMComponent) postProcessResponse(
 				TopP:              p.TopP,
 				PresencePenalty:   p.PresencePenalty,
 				FrequencyPenalty:  p.FrequencyPenalty,
-				RepetitionPenalty: p.RepetitionPenalty,
+				RepetitionPenalty: p.activeRepetitionPenalty(),
 				MaxTokens:         p.MaxTokens,
 				Thinking:          p.Thinking,
 			})
@@ -1172,7 +1173,7 @@ func (c *LLMComponent) Inputs() map[string]string {
 		"cite":               "When true (default), the citation-instruction prompt is appended to the system message.",
 		"output_structure":   "Optional map of expected top-level keys. LLM is asked to produce JSON containing these keys; one retry on failure. Populates outputs[\"structured\"].",
 		"max_tokens":         "Maximum tokens to generate. Optional.",
-		"repetition_penalty": "Multiplier for repeated tokens (greater than 0, 1.0 is neutral), for providers such as vLLM. Optional.",
+		"repetition_penalty": "Multiplier for repeated tokens (greater than 0, 1.0 is neutral), for providers such as vLLM. Sent only when repetitionPenaltyEnabled is true. Optional.",
 		"json_output":        "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
 		"driver":             "Provider driver name (openai, anthropic, …). Defaults to \"dummy\".",
 		"api_key":            "Override API key for this call. Empty defers to env.",
@@ -1490,7 +1491,9 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 		f := v
 		p.RepetitionPenalty = &f
 	}
-	gateSampler(inputs, "repetitionPenaltyEnabled", &p.RepetitionPenalty, &p.RepetitionPenaltyDisabled)
+	if v, ok := boolFrom(inputs, "repetitionPenaltyEnabled"); ok {
+		p.RepetitionPenaltyEnabled = v
+	}
 	// visual_files: accept []string or single string with embedded
 	// data URIs. The current implementation only walks top-level
 	// string values; recursive walk is a future enhancement.
@@ -1550,6 +1553,16 @@ func boolFrom(inputs map[string]any, name string) (bool, bool) {
 		return b, true
 	}
 	return false, false
+}
+
+// activeRepetitionPenalty returns the value to send, or nil. Unlike the other
+// samplers the switch must be explicitly on: nodes saved without it can still
+// carry a value, and some providers reject the parameter.
+func (p LLMParam) activeRepetitionPenalty() *float64 {
+	if !p.RepetitionPenaltyEnabled {
+		return nil
+	}
+	return p.RepetitionPenalty
 }
 
 // gateSampler applies the sampler switch inputs[flag] to value. The switch
@@ -1646,7 +1659,9 @@ func init() {
 			f := v
 			p.RepetitionPenalty = &f
 		}
-		gateSampler(params, "repetitionPenaltyEnabled", &p.RepetitionPenalty, &p.RepetitionPenaltyDisabled)
+		if v, ok := boolFrom(params, "repetitionPenaltyEnabled"); ok {
+			p.RepetitionPenaltyEnabled = v
+		}
 		// cite defaults to true when neither LLMParam nor inputs set it.
 		p.Cite = true
 		if v, ok := boolFrom(params, "cite"); ok {

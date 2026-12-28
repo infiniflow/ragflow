@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package component
 
 import (
@@ -11,14 +27,15 @@ func TestRepetitionPenaltyParamIsOptIn(t *testing.T) {
 		want   *float64
 	}{
 		{name: "unset", inputs: map[string]any{}},
-		{name: "set", inputs: map[string]any{"repetition_penalty": 1.2}, want: new(1.2)},
+		{name: "switched on", inputs: map[string]any{"repetition_penalty": 1.2, "repetitionPenaltyEnabled": true}, want: new(1.2)},
 		{name: "switched off", inputs: map[string]any{"repetition_penalty": 1.2, "repetitionPenaltyEnabled": false}},
-		{name: "not positive", inputs: map[string]any{"repetition_penalty": 0.0}},
+		{name: "saved without a switch", inputs: map[string]any{"repetition_penalty": 1.0}},
+		{name: "not positive", inputs: map[string]any{"repetition_penalty": 0.0, "repetitionPenaltyEnabled": true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for component, got := range map[string]*float64{
-				"llm":   mergeLLMParam(LLMParam{}, tt.inputs).RepetitionPenalty,
-				"agent": mergeAgentParam(AgentParam{}, tt.inputs).RepetitionPenalty,
+				"llm":   mergeLLMParam(LLMParam{}, tt.inputs).activeRepetitionPenalty(),
+				"agent": mergeAgentParam(AgentParam{}, tt.inputs).activeRepetitionPenalty(),
 			} {
 				switch {
 				case tt.want == nil && got != nil:
