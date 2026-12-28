@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/infinity"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
@@ -90,6 +91,154 @@ func TestSearchDatasetsResolvesSavedRerankerInSearchTenant(t *testing.T) {
 	req.RerankID = sptr("team-model")
 	if _, err := svc.SearchDatasets(ctx, req); err == nil || !strings.Contains(err.Error(), "can use only its owner's model configuration") {
 		t.Errorf("search with request-supplied team model returned %v, want active tenant ownership error", err)
+	}
+}
+
+func TestSearchDatasetsDebugEmptyScope(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ctx := withDatasetTestContext(t.Context(), "owner", "owner")
+	ids := seedSearchBatchKBs(t, db, "owner", 1)
+	svc := NewDatasetService()
+	search := func(extra string) string {
+		t.Helper()
+		req := service.SearchDatasetsRequest{DatasetIDs: ids}
+		if err := json.Unmarshal([]byte(`{"question":"hello","include_knowledge_compilation":false`+extra+`}`), &req); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := svc.SearchDatasets(ctx, &req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	plain := search("")
+	if plain != `{"chunks":[],"doc_aggs":[],"labels":{},"total":0}` || search(`,"debug":false`) != plain {
+		t.Fatalf("unexpected default response %s", plain)
+	}
+	debug := search(`,"debug":true`)
+	if !strings.Contains(debug, `"debug":{"funnel":{"candidates":0,"after_threshold":0,"returned":0},"similarity_threshold":0.2,"vector_similarity_weight":0.3,"dropped_total":0,"dropped":[]}`) {
+		t.Fatalf("missing empty retrieval diagnostics in %s", debug)
+	}
+}
+
+func TestSearchDatasetsDebugAfterParentPromotion(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
+	ensureDatasetTestMembership(t, "user-1", "user-1", "owner")
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "user-1", CreatedBy: "user-1", Permission: "me", Status: sptr(string(entity.StatusValid))}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertMessageDocument(t, kb.ID, "doc")
+	svc := NewDatasetService()
+	svc.docEngine = &compilationSearchEngine{rows: []map[string]interface{}{
+		{"id": "child-1", "doc_id": "doc", "kb_id": "kb", "mom_id": "parent", "available_int": 1, "_score": 0.9},
+		{"id": "child-2", "doc_id": "doc", "kb_id": "kb", "mom_id": "parent", "available_int": 1, "_score": 0.7},
+		{"id": "weak", "doc_id": "doc", "kb_id": "kb", "available_int": 1, "_score": 0.1},
+		{"id": "parent", "doc_id": "doc", "kb_id": "kb", "available_int": 0, "content_with_weight": "parent text"},
+	}}
+	req := service.SearchDatasetsRequest{Question: "hello", DatasetIDs: []string{kb.ID}}
+	plain, err := svc.SearchDatasets(ctx, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	got, err := svc.SearchDatasets(ctx, &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := got.Debug
+	if len(got.Chunks) != 1 || got.Chunks[0]["id"] != "parent" || got.Total != plain.Total ||
+		d == nil || d.Funnel.Candidates != 3 || d.Funnel.AfterThreshold != 2 || d.Funnel.Returned != 1 ||
+		len(d.Dropped) != 1 || d.Dropped[0].ChunkID != "weak" {
+		t.Fatalf("chunks=%v total=%d debug=%+v", got.Chunks, got.Total, d)
+	}
+}
+
+func TestSearchDatasetsDebugCompilationScope(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := nlp.InitQueryBuilder(""); err != nil {
+		t.Fatal(err)
+	}
+	ctx := withDatasetTestContext(t.Context(), "user-1", "user-1")
+	ensureDatasetTestMembership(t, "user-1", "user-1", "owner")
+	kb := &entity.Knowledgebase{ID: "kb", TenantID: "user-1", CreatedBy: "user-1", Permission: "me", Status: sptr(string(entity.StatusValid))}
+	if err := db.Create(kb).Error; err != nil {
+		t.Fatal(err)
+	}
+	insertMessageDocument(t, kb.ID, "selected")
+	insertMessageDocument(t, kb.ID, "other")
+	artifact := func(id string, score float64, sources ...string) map[string]any {
+		return map[string]any{
+			"id": id, "doc_id": kb.ID, "kb_id": kb.ID, "available_int": 1,
+			"compile_kwd": "graph", "scope_kwd": "dataset", "source_doc_ids": sources, "_score": score,
+		}
+	}
+	svc := NewDatasetService()
+	svc.docEngine = &compilationSearchEngine{rows: []map[string]any{
+		artifact("pass", 0.9, "selected"), artifact("other-pass", 0.8, "other"),
+		artifact("other-drop", 0.19, "other"), artifact("no-source", 0.15),
+		artifact("drop", 0.1, "other", "selected"),
+	}}
+	for _, tc := range []struct {
+		name                         string
+		docs, otherOwner             []string
+		candidates, passing, dropped int
+	}{
+		{"unfiltered", nil, nil, 4, 2, 2},
+		{"selected", []string{"selected"}, nil, 2, 1, 1},
+		{"empty selection", []string{"missing"}, nil, 0, 0, 0},
+		{"metadata miss", nil, nil, 0, 0, 0},
+		{"partial readable scope", nil, []string{"other"}, 2, 1, 1},
+		{"no readable sources", nil, []string{"selected", "other"}, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.otherOwner) > 0 {
+				setOwner := func(owner string) {
+					t.Helper()
+					if err := db.Model(&entity.Document{}).Where("id IN ?", tc.otherOwner).Update("user_id", owner).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				setOwner("user-2")
+				t.Cleanup(func() { setOwner("") })
+			}
+			req := service.SearchDatasetsRequest{Question: "alpha", DatasetIDs: []string{kb.ID}, DocumentIDs: tc.docs}
+			if tc.name == "metadata miss" {
+				req.MetadataCondition = map[string]any{"conditions": []any{
+					map[string]any{"name": "author", "comparison_operator": "=", "value": "absent"},
+				}}
+			}
+			plain, err := svc.SearchDatasets(ctx, &req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Debug = true
+			got, err := svc.SearchDatasets(ctx, &req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := got.Debug
+			got.Debug = nil
+			if !reflect.DeepEqual(got, plain) {
+				t.Fatalf("diagnostics changed results: got %+v, want %+v", got, plain)
+			}
+			if d == nil || d.Funnel.Candidates != tc.candidates || d.Funnel.AfterThreshold != tc.passing ||
+				d.Funnel.Returned != tc.passing || d.DroppedTotal != tc.dropped || len(d.Dropped) != tc.dropped ||
+				(tc.dropped == 1 && d.Dropped[0].ChunkID != "drop") {
+				t.Fatalf("unexpected scoped diagnostics: %+v", d)
+			}
+		})
 	}
 }
 
@@ -482,7 +631,7 @@ func TestDisabledCompilationStillPromotesOrdinaryParent(t *testing.T) {
 }
 
 type compilationSearchEngine struct {
-	fakeChatDocEngine
+	infinity.Engine
 	rows []map[string]interface{}
 }
 
