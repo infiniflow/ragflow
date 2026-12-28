@@ -302,9 +302,7 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 // Returns the number of deleted documents
 func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenantID string) (int64, error) {
 	indexName := esoscommon.BuildMetadataIndexName(tenantID)
-	common.Info("ElasticsearchConnection.DeleteMetadata called", zap.String("index_name", indexName), zap.Any("condition", condition))
-
-	exists, err := esoscommon.IndexExistsForDelete(ctx, indexName, e.indexExists)
+	exists, err := esoscommon.IndexExistsForDelete(ctx, "ElasticsearchConnection.DeleteMetadata called", indexName, condition, e.indexExists)
 	if err != nil || !exists {
 		return 0, err
 	}

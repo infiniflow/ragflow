@@ -766,9 +766,7 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	if datasetID == "" {
 		return 0, fmt.Errorf("dataset_id is required")
 	}
-	common.Info("Deleting chunks from OpenSearch index", zap.String("index_name", indexName), zap.Any("condition", condition))
-
-	exists, err := esoscommon.IndexExistsForDelete(ctx, indexName, e.indexExists)
+	exists, err := esoscommon.IndexExistsForDelete(ctx, "Deleting chunks from OpenSearch index", indexName, condition, e.indexExists)
 	if err != nil || !exists {
 		return 0, err
 	}

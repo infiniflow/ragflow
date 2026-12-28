@@ -23,11 +23,19 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+
+	"go.uber.org/zap"
 )
 
-// IndexExistsForDelete checks index existence via checkExists, wrapping lookup
-// errors and warning before skipping deletion when the index is absent.
-func IndexExistsForDelete(ctx context.Context, indexName string, checkExists func(context.Context, string) (bool, error)) (bool, error) {
+// IndexExistsForDelete logs the delete operation, checks index existence via
+// checkExists, wraps lookup errors, and warns before skipping when absent.
+func IndexExistsForDelete(
+	ctx context.Context,
+	logMsg, indexName string,
+	condition map[string]interface{},
+	checkExists func(context.Context, string) (bool, error),
+) (bool, error) {
+	common.Info(logMsg, zap.String("index_name", indexName), zap.Any("condition", condition))
 	exists, err := checkExists(ctx, indexName)
 	if err != nil {
 		return false, fmt.Errorf("failed to check index existence: %w", err)
