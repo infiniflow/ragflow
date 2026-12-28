@@ -51,9 +51,7 @@ class Chunk(Base):
         # Retrieval also sends mom_id for ordinary text chunks.
         if res_dict.get("source_image_id"):
             optional_fields += ("source_image_id", "mom_id")
-        for k in list(res_dict.keys()):
-            if k not in self.__dict__ and k not in optional_fields:
-                res_dict.pop(k)
+        res_dict = {k: v for k, v in res_dict.items() if k in self.__dict__ or k in optional_fields}
         super().__init__(rag, res_dict)
 
         # for backward compatibility

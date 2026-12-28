@@ -39,9 +39,7 @@ class DataSet(Base):
         self.language = None
         self.parser_config = None
         self.pagerank = 0
-        for k in list(res_dict.keys()):
-            if k not in self.__dict__:
-                res_dict.pop(k)
+        res_dict = {k: v for k, v in res_dict.items() if k in self.__dict__}
         super().__init__(rag, res_dict)
 
     def _update_from_dict(self, rag, res_dict):
