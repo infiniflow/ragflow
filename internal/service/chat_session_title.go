@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/common"
@@ -69,6 +70,11 @@ func (s *ChatSessionService) startChatSessionTitle(ctx context.Context, session 
 	return true
 }
 
+// Match the Chat composer's whitespace set before and after truncation.
+func trimChatPreview(text string) string {
+	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+}
+
 // Compare against the exact name assigned at creation, including its source.
 func chatTitlePrefix(ctx context.Context, session *entity.ChatSession, question, metadata string) (string, bool) {
 	name := *session.Name
@@ -79,7 +85,7 @@ func chatTitlePrefix(ctx context.Context, session *entity.ChatSession, question,
 		channel, _ := ctx.Value(channelChatSessionContextKey{}).(channelChatSession)
 		return channelSessionPrefix(channel.name), channel.sessionID == session.ID && name == channelSessionName(question, channel.name)
 	default:
-		if name == "New session" || name == strings.TrimSpace(common.TruncateRunes(question, chatSessionTitleLimit)) {
+		if name == "New session" || name == trimChatPreview(common.TruncateRunes(trimChatPreview(question), chatSessionTitleLimit)) {
 			return "", true
 		}
 		// Uploading before the first question creates the session with the first filename.

@@ -30,6 +30,7 @@ import outcomes from './turn-results.fixture.json';
 
 const mockRequest = jest.fn();
 const mockLookup = jest.fn();
+const mockHistory = jest.fn();
 const mockGetChat = jest.fn();
 const mockInterrupt = jest.fn();
 let mockIdentity = 'owner';
@@ -49,9 +50,7 @@ jest.mock('@/ee/services/chat-interaction', () => ({
 jest.mock('@/services/chat-completion-stream', () => ({
   requestChatCompletionStream: (...args: unknown[]) => mockRequest(...args),
   fetchTurn: (...args: unknown[]) => mockLookup(...args),
-  fetchSessionHistory: async () => [
-    { role: 'user', content: 'first', id: 'q1' },
-  ],
+  fetchSessionHistory: () => mockHistory(),
   interruptTurn: (...args: unknown[]) => mockInterrupt(...args),
   parseCompletionEventStream: ({ body }: { body: unknown }) => body,
 }));
@@ -87,6 +86,7 @@ const enqueue = (key: string) =>
 
 beforeEach(() => {
   jest.resetAllMocks();
+  mockHistory.mockResolvedValue([{ role: 'user', content: 'first', id: 'q1' }]);
   mockIdentity = 'owner';
   useChatStreamStore.setState({ sessions: {} });
   state().ensureSession('s', 'c');
@@ -253,6 +253,8 @@ test.each(outcomes.receipts)(
     await send();
     expect(mockRequest).toHaveBeenCalledTimes(1);
     expect(session().paused).toBe(true);
+    expect(session().prediction).toBeUndefined();
+    expect(fixture.refreshTitle).not.toHaveBeenCalled();
     if (receipt.creation === 'created' || receipt.creation === 'deleted') {
       expect(session().messages).toHaveLength(1);
       expect(session().queue?.length ?? 0).toBe(0);
@@ -452,9 +454,15 @@ test('a missing operation unlocks a draft once the target is released', async ()
   });
 });
 
-test('receipt reconciliation reports a completed send and clears stale priority', async () => {
-  mockRequest.mockResolvedValueOnce(response([]));
+test('recovering a lost final frame restores the draft and title hint without draining the queue', async () => {
+  mockRequest.mockResolvedValueOnce(response(frames.slice(0, -1)));
+  mockHistory.mockResolvedValueOnce([
+    { role: 'user', content: 'first', id: 'q1' },
+    { role: 'assistant', content: 'answer', id: 'q1', turn_id: 't1' },
+  ]);
   mockLookup.mockResolvedValueOnce({
+    turn_id: 't1',
+    title_pending: true,
     creation: 'created',
     phase: 'completed',
     saved: true,
@@ -464,6 +472,8 @@ test('receipt reconciliation reports a completed send and clears stale priority'
   enqueue('next');
   state().patchSession('s', { priority: 'next' });
   expect((await run).ok).toBe(true);
+  expect(session().prediction).toEqual({ turnId: 't1' });
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
   expect(session().priority).toBeUndefined();
   expect(session().paused).toBe(true);
 });

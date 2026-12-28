@@ -527,7 +527,13 @@ async function reconcile(
         priority: undefined,
         dispatchBlocked: receipt.creation === 'created' && !receipt.saved,
       });
-      return receipt.phase === 'completed' && !!receipt.saved;
+      if (
+        receipt.creation === 'created' &&
+        receipt.phase === 'completed' &&
+        receipt.saved
+      )
+        return receipt;
+      return;
     }
   }
   if (!active()) return;
@@ -569,8 +575,7 @@ export async function runChatCompletionStream({
   let duplicate = false;
   let deleted = false;
   let settledHere = false;
-  let refreshTitle = false;
-  let reconciled = false;
+  let completed: ChatTurn | undefined;
   const flush = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -639,7 +644,7 @@ export async function runChatCompletionStream({
           flush();
         else timer ??= setTimeout(flush, delay);
         if (turn.finished) {
-          refreshTitle = frame.title_pending === true;
+          if (turn.persisted && turn.phase === 'completed') completed = frame;
           if (turn.native && active())
             store().patchSession(id, {
               dispatchBlocked:
@@ -671,7 +676,7 @@ export async function runChatCompletionStream({
           queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
         });
       } else if (active() && (duplicate || turn.incomplete || !turn.finished)) {
-        reconciled = !!(await reconcile(item, controller, turn.turnId));
+        completed = await reconcile(item, controller, turn.turnId);
       }
     } finally {
       settledHere = active();
@@ -683,15 +688,16 @@ export async function runChatCompletionStream({
     session(id)?.ownerId === item.userId &&
     owns(id) &&
     !controller.signal.aborted;
-  if (settled && turn.persisted && turn.phase === 'completed' && turn.turnId) {
-    store().patchSession(id, { prediction: { turnId: turn.turnId } });
-    if (refreshTitle) item.refreshTitle(item.chatId);
+  if (settled && completed?.turn_id) {
+    if (session(id).messages.at(-1)?.turn_id === completed.turn_id)
+      store().patchSession(id, { prediction: { turnId: completed.turn_id } });
+    if (completed.title_pending) item.refreshTitle(item.chatId);
   }
   if (settled && turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
   return {
     ok:
       deleted ||
-      reconciled ||
+      !!completed ||
       (!rejected &&
         !duplicate &&
         !turn.incomplete &&

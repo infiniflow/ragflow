@@ -26,7 +26,6 @@ import { useVirtualMessages } from '@/hooks/use-virtual-messages';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
 import notification from '@/utils/notification';
-import { trim } from 'lodash';
 import { type RefObject, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
@@ -48,6 +47,16 @@ import { useCreateConversationBeforeSendMessage } from './use-chat-url';
 import { useSmartAutoScroll } from './use-smart-auto-scroll';
 import { useFindPrologueFromDialogList } from './use-select-conversation-list';
 import { useUploadFile } from './use-upload-file';
+
+// Include next-line (U+0085) alongside JavaScript whitespace and BOM.
+function trimChatPreview(text: string) {
+  const space = /[\s\u0085]/u;
+  let start = 0;
+  let end = text.length;
+  while (start < end && space.test(text[start])) start++;
+  while (end > start && space.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
 
 /**
  * Subscribes to the current conversation's entry in the chat stream store and
@@ -241,14 +250,15 @@ export const useSendMessage = (
       enableInternet,
       immediate,
     }: NextMessageInputOnPressEnterParameter) => {
-      if (!userId || restoring || !trim(value) || isUploading) return;
+      const question = trimChatPreview(value);
+      if (!userId || restoring || !question || isUploading) return;
       const entry = useChatStreamStore.getState().sessions[conversationId];
       if (entry?.isStreaming || entry?.queue?.length) {
         if (entry.isStreaming && entry.messages.at(-1)?.turn_view_version !== 1)
           return;
         const message = makeEntry(
           conversationId,
-          { content: value.trim(), files, id: uuid(), role: MessageType.User },
+          { content: question, files, id: uuid(), role: MessageType.User },
           { enableThinking, enableInternet },
         );
         if (!queueMessage(message)) return;
@@ -258,7 +268,7 @@ export const useSendMessage = (
         return;
       }
 
-      const name = Array.from(value.trim()).slice(0, 30).join('').trim();
+      const name = trimChatPreview(Array.from(question).slice(0, 30).join(''));
       const data = await createConversationBeforeSendMessage(name);
 
       if (data === undefined) {
@@ -312,7 +322,7 @@ export const useSendMessage = (
         currentConversationId: targetConversationId,
         message: {
           id,
-          content: value.trim(),
+          content: question,
           role: MessageType.User,
           files,
           conversationId: targetConversationId,

@@ -60,7 +60,6 @@ export type CompletionChunk = Partial<IAnswer> & {
   duplicate?: boolean;
   think_event?: Omit<Partial<TurnBlock>, 'kind'> & { kind: string };
   final?: boolean;
-  title_pending?: boolean;
   start_to_think?: boolean;
   end_to_think?: boolean;
 };

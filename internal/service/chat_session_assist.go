@@ -68,13 +68,18 @@ func savedChatPrediction(ctx context.Context, chat *entity.Chat, session *entity
 }
 
 func runChatSessionTask(ctx context.Context, turn *entity.ChatTurn, run func(context.Context) (string, error)) (string, error) {
+	// Model resolution uses the active tenant, while failover uses the saved turn.
+	ctx = permission.WithTenantID(ctx, turn.TenantID)
+	if turn.TenantID == "" || permission.TenantIDFromContext(ctx) != turn.TenantID {
+		return "", nil
+	}
 	select {
 	case chatSessionModelSlots <- struct{}{}:
 	default:
 		return "", nil
 	}
 	defer func() { <-chatSessionModelSlots }()
-	ctx, cancel := context.WithTimeout(permission.WithTenantID(ctx, turn.TenantID), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ctx, err := compliance.WithOutputFilter(ctx)
 	if err != nil {

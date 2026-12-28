@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -355,5 +356,32 @@ func TestPredictionRechecksSavedDatasetScope(t *testing.T) {
 				t.Fatal("revoked dataset still enters prediction history")
 			}
 		})
+	}
+}
+
+func TestChatSessionTaskTenant(t *testing.T) {
+	for _, active := range []string{"", "owner", "other"} {
+		ctx := permission.WithIdentity(t.Context(), "user", active)
+		turn := &entity.ChatTurn{TenantID: "owner"}
+		got, err := runChatSessionTask(ctx, turn, func(ctx context.Context) (string, error) {
+			return permission.TenantIDFromContext(ctx), nil
+		})
+		want := turn.TenantID
+		if active == "other" {
+			want = ""
+		}
+		if err != nil || got != want {
+			t.Fatalf("active tenant %q: got %q, %v, want %q", active, got, err, want)
+		}
+	}
+}
+
+func TestChatTitlePreviewWhitespace(t *testing.T) {
+	name := strings.Repeat("🚆", 29)
+	session := &entity.ChatSession{Name: &name}
+	for _, space := range []string{"\u0085", "\uFEFF"} {
+		if _, ok := chatTitlePrefix(t.Context(), session, space+name+space+"more", ""); !ok {
+			t.Errorf("preview ending in %q treated as a manual rename", space)
+		}
 	}
 }

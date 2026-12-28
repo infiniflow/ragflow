@@ -206,6 +206,10 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 		return map[string]any{"creation": "unknown"}, errors.New("turn storage unavailable")
 	}
 	data := turnReceipt(&turn)
+	// A lost terminal frame may have hidden the first turn's title refresh hint.
+	if needsChatTitle(&turn) {
+		data["title_pending"] = true
+	}
 	if turnID == "" || turn.Phase == "deleted" {
 		return data, nil
 	}

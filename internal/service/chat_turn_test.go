@@ -188,7 +188,7 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 		t.Fatalf("bad history: %v / %v", view, err)
 	}
 	entry, err := s.ChatTurn(ctx, "chat", "session", "", TurnAction{ClientMessageID: "m1"})
-	if err != nil || entry["turn_id"] != final.TurnID {
+	if err != nil || entry["turn_id"] != final.TurnID || entry["title_pending"] != true {
 		t.Fatalf("lookup %v: %v", entry, err)
 	}
 	if receipt, err := send("test"); err != nil || receipt["duplicate"] != true {
