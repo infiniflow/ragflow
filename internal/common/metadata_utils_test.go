@@ -289,6 +289,8 @@ func TestConvertOperator(t *testing.T) {
 		{"<=", "≤"},
 		{"!=", "≠"},
 		{"contains", "contains"},
+		{"contain", "contains"},
+		{"not contain", "not contains"},
 		{"==", "="},
 		{"start with", "start with"},
 	}
@@ -534,7 +536,7 @@ func TestMetaFilter_EmptyInput(t *testing.T) {
 func TestFilterSet_In_Basic(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}, "C": {"doc3"}}
 	value := []interface{}{"A", "B"}
-	result := filterSet(v2docs, "in", value)
+	result := filterSet(v2docs, "in", value, "")
 	if len(result) != 2 {
 		t.Errorf("expected 2 docs, got %d: %v", len(result), result)
 	}
@@ -543,24 +545,25 @@ func TestFilterSet_In_Basic(t *testing.T) {
 func TestFilterSet_In_NoMatch(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}}
 	value := []interface{}{"X"}
-	result := filterSet(v2docs, "in", value)
+	result := filterSet(v2docs, "in", value, "")
 	if len(result) != 0 {
 		t.Errorf("expected 0 docs, got %d: %v", len(result), result)
 	}
 }
 
-func TestFilterSet_In_CaseSensitive(t *testing.T) {
+func TestFilterSet_In_CaseInsensitive(t *testing.T) {
 	v2docs := MetaValueDocs{"ABC": {"doc1"}, "abc": {"doc2"}}
 	value := []interface{}{"abc"}
-	result := filterSet(v2docs, "in", value)
-	if len(result) != 1 || result[0] != "doc2" {
-		t.Errorf("expected only [doc2] (case-sensitive), got %v", result)
+	result := filterSet(v2docs, "in", value, "")
+	sort.Strings(result)
+	if want := []string{"doc1", "doc2"}; !reflect.DeepEqual(result, want) {
+		t.Errorf("expected %v (case-insensitive), got %v", want, result)
 	}
 }
 
 func TestFilterSet_In_NonListValue(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}}
-	result := filterSet(v2docs, "in", "not a list")
+	result := filterSet(v2docs, "in", "not a list", "")
 	if result != nil {
 		t.Errorf("expected nil for non-list value, got %v", result)
 	}
@@ -568,7 +571,7 @@ func TestFilterSet_In_NonListValue(t *testing.T) {
 
 func TestFilterSet_In_EmptyList(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}}
-	result := filterSet(v2docs, "in", []interface{}{})
+	result := filterSet(v2docs, "in", []interface{}{}, "")
 	if len(result) != 0 {
 		t.Errorf("expected 0 docs for empty list, got %d", len(result))
 	}
@@ -577,7 +580,7 @@ func TestFilterSet_In_EmptyList(t *testing.T) {
 func TestFilterSet_NotIn_Basic(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}, "C": {"doc3"}}
 	value := []interface{}{"A"}
-	result := filterSet(v2docs, "not in", value)
+	result := filterSet(v2docs, "not in", value, "")
 	if len(result) != 2 {
 		t.Errorf("expected 2 docs, got %d: %v", len(result), result)
 	}
@@ -586,7 +589,7 @@ func TestFilterSet_NotIn_Basic(t *testing.T) {
 func TestFilterSet_NotIn_CaseInsensitive(t *testing.T) {
 	v2docs := MetaValueDocs{"ABC": {"doc1"}, "xyz": {"doc2"}}
 	value := []interface{}{"abc"}
-	result := filterSet(v2docs, "not in", value)
+	result := filterSet(v2docs, "not in", value, "")
 	if len(result) != 1 || result[0] != "doc2" {
 		t.Errorf("expected only [doc2] (case-insensitive), got %v", result)
 	}
@@ -595,7 +598,7 @@ func TestFilterSet_NotIn_CaseInsensitive(t *testing.T) {
 func TestFilterSet_NotIn_ExcludeAll(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}}
 	value := []interface{}{"A", "B"}
-	result := filterSet(v2docs, "not in", value)
+	result := filterSet(v2docs, "not in", value, "")
 	if len(result) != 0 {
 		t.Errorf("expected 0 docs when all excluded, got %d", len(result))
 	}
@@ -603,7 +606,7 @@ func TestFilterSet_NotIn_ExcludeAll(t *testing.T) {
 
 func TestFilterSet_NotIn_NonListValue(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}}
-	result := filterSet(v2docs, "not in", "not a list")
+	result := filterSet(v2docs, "not in", "not a list", "")
 	if result != nil {
 		t.Errorf("expected nil for non-list value, got %v", result)
 	}
@@ -612,7 +615,7 @@ func TestFilterSet_NotIn_NonListValue(t *testing.T) {
 func TestFilterSet_NotIn_MultipleExcludes(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}, "C": {"doc3"}}
 	value := []interface{}{"A", "B"}
-	result := filterSet(v2docs, "not in", value)
+	result := filterSet(v2docs, "not in", value, "")
 	if len(result) != 1 || result[0] != "doc3" {
 		t.Errorf("expected only [doc3], got %v", result)
 	}
@@ -659,7 +662,7 @@ func TestMetaFilter_NotIn_CaseInsensitive(t *testing.T) {
 	}
 }
 
-func TestMetaFilter_In_CaseSensitive(t *testing.T) {
+func TestMetaFilter_In_CaseInsensitive(t *testing.T) {
 	metas := MetaData{
 		"code": {"ABC": {"doc1"}, "abc": {"doc2"}},
 	}
@@ -667,14 +670,15 @@ func TestMetaFilter_In_CaseSensitive(t *testing.T) {
 		Conditions: []MetaCondition{{Operator: "in", Key: "code", Value: []interface{}{"abc"}}},
 	}
 	result := MetaFilter(metas, input)
-	if len(result) != 1 || result[0] != "doc2" {
-		t.Errorf("expected only [doc2] (case-sensitive), got %v", result)
+	sort.Strings(result)
+	if want := []string{"doc1", "doc2"}; !reflect.DeepEqual(result, want) {
+		t.Errorf("expected %v (case-insensitive), got %v", want, result)
 	}
 }
 
 func TestFilterSet_NotIn_EmptyList(t *testing.T) {
 	v2docs := MetaValueDocs{"A": {"doc1"}, "B": {"doc2"}}
-	result := filterSet(v2docs, "not in", []interface{}{})
+	result := filterSet(v2docs, "not in", []interface{}{}, "")
 	if len(result) != 2 {
 		t.Errorf("expected all 2 docs for not in empty list, got %d: %v", len(result), result)
 	}
@@ -781,5 +785,331 @@ func TestDeclaredMetadataFieldsEmptyWhenNothingDeclared(t *testing.T) {
 		if got := DeclaredMetadataFieldsFromParserConfig(pc); len(got) != 0 {
 			t.Errorf("%s: fields = %#v, want none", name, got)
 		}
+	}
+}
+
+func TestNormalizeMetaConditionsCollectionEqualityBecomesSetMembership(t *testing.T) {
+	conditions := []MetaCondition{
+		{Key: "tags", Operator: "=", Value: "foo"},
+		{Key: "tags", Operator: "≠", Value: []interface{}{"foo", "bar"}},
+		{Key: "author", Operator: "=", Value: []interface{}{"alice", "bob"}},
+		{Key: "author", Operator: "is", Value: "carol"},
+	}
+	fieldTypes := map[string]string{
+		"tags":   MetadataTypeList,
+		"author": MetadataTypeString,
+	}
+
+	got, err := NormalizeMetaConditions(conditions, fieldTypes)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []MetaCondition{
+		{Key: "tags", Operator: "in", Value: []interface{}{"foo"}, FieldType: MetadataTypeList},
+		{Key: "tags", Operator: "not in", Value: []interface{}{"foo", "bar"}, FieldType: MetadataTypeList},
+		{Key: "author", Operator: "in", Value: []interface{}{"alice", "bob"}, FieldType: MetadataTypeString},
+		{Key: "author", Operator: "=", Value: "carol", FieldType: MetadataTypeString},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("normalized = %#v, want %#v", got, want)
+	}
+}
+
+func TestNormalizeMetaConditionsRejectsInvalidShapes(t *testing.T) {
+	cases := []struct {
+		name      string
+		condition MetaCondition
+		fieldType string
+	}{
+		{"equality list value on unknown field", MetaCondition{Key: "tags", Operator: "=", Value: []interface{}{"foo"}}, ""},
+		{"contains list value", MetaCondition{Key: "tags", Operator: "contains", Value: []interface{}{"foo"}}, MetadataTypeList},
+		{"range on list field", MetaCondition{Key: "tags", Operator: ">", Value: 1}, MetadataTypeList},
+		{"start with on list field", MetaCondition{Key: "tags", Operator: "start with", Value: "f"}, MetadataTypeList},
+		{"contains on number field", MetaCondition{Key: "year", Operator: "contains", Value: "20"}, MetadataTypeNumber},
+		{"empty contains value", MetaCondition{Key: "author", Operator: "contains", Value: ""}, MetadataTypeString},
+		{"empty set value", MetaCondition{Key: "author", Operator: "in", Value: []interface{}{}}, MetadataTypeString},
+		{"nil equality on list field", MetaCondition{Key: "tags", Operator: "=", Value: nil}, MetadataTypeList},
+		{"nil equality on scalar field", MetaCondition{Key: "author", Operator: "=", Value: nil}, MetadataTypeString},
+		{"nil set member", MetaCondition{Key: "author", Operator: "in", Value: []interface{}{nil}}, MetadataTypeString},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fieldTypes := map[string]string{}
+			if tc.fieldType != "" {
+				fieldTypes[tc.condition.Key] = tc.fieldType
+			}
+			if _, err := NormalizeMetaConditions([]MetaCondition{tc.condition}, fieldTypes); err == nil {
+				t.Fatal("expected normalization error, got nil")
+			}
+		})
+	}
+}
+
+func TestFilterSetNotInIsComplementOfInForMultiValuedMetadata(t *testing.T) {
+	v2docs := MetaValueDocs{
+		"a": {"d1", "d2"},
+		"b": {"d2", "d3"},
+		"c": {"d4"},
+	}
+	got := filterSet(v2docs, "not in", []interface{}{"a"}, "")
+	sort.Strings(got)
+	want := []string{"d3", "d4"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("not in = %v, want %v", got, want)
+	}
+}
+
+func TestMetaFilterNotContainsExcludesAnyOverlappingBucket(t *testing.T) {
+	metas := MetaData{
+		"tags": {
+			"foo": {"d1", "d2"},
+			"bar": {"d2", "d3"},
+		},
+	}
+	got := MetaFilter(metas, &MetaFilterInput{
+		Conditions: []MetaCondition{{Key: "tags", Operator: "not contains", Value: "oo"}},
+		Logic:      "and",
+	})
+	if !reflect.DeepEqual(got, []string{"d3"}) {
+		t.Fatalf("not contains = %v, want [d3]", got)
+	}
+}
+
+func TestMetaFilterListContainsNumericElementIsExact(t *testing.T) {
+	metas := MetaData{
+		"scores": {
+			"111": {"d1"},
+			"222": {"d1"},
+			"333": {"d2"},
+		},
+	}
+	tests := []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{name: "exact element", value: "111", want: []string{"d1"}},
+		{name: "numeric substring", value: "11", want: nil},
+		{name: "trailing substring", value: "22", want: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Key: "scores", Operator: "contains", Value: tc.value, FieldType: MetadataTypeList}},
+				Logic:      "and",
+			})
+			sort.Strings(got)
+			if len(got) != len(tc.want) {
+				t.Fatalf("%q = %v, want %v", tc.value, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("%q = %v, want %v", tc.value, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestMetaFilterMissingKeyEmptySemantics(t *testing.T) {
+	metas := MetaData{"year": {"2024": {"d1"}}}
+	tests := []struct {
+		name       string
+		conditions []MetaCondition
+		logic      string
+		want       []string
+	}{
+		{"and only empty missing key is match-all", []MetaCondition{{Key: "missing", Operator: "empty"}}, "and", nil},
+		{"and empty missing key is a no-op", []MetaCondition{{Key: "missing", Operator: "empty"}, {Key: "year", Operator: "=", Value: "2024"}}, "and", []string{"d1"}},
+		{"or empty missing key is match-all", []MetaCondition{{Key: "missing", Operator: "empty"}}, "or", nil},
+		{"or not empty missing key matches nothing", []MetaCondition{{Key: "missing", Operator: "not empty"}}, "or", []string{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{Conditions: tc.conditions, Logic: tc.logic})
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetaFilterEmptyWithDocumentUniverse(t *testing.T) {
+	// d2 has a blank value (dropped by flattening), d3 has no bucket at all;
+	// both must be reported as empty, matching the engine push-down.
+	metas := MetaData{"note": {"alpha": {"d1"}, "": {"d2"}}}
+	universe := []string{"d1", "d2", "d3"}
+	tests := []struct {
+		name string
+		op   string
+		want []string
+	}{
+		{"empty", "empty", []string{"d2", "d3"}},
+		{"not empty", "not empty", []string{"d1"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Key: "note", Operator: tc.op}},
+				Logic:      "and",
+				DocIDs:     universe,
+			})
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetaFilterFallbackMatchesPushdownSemantics(t *testing.T) {
+	// Same fixture shape as the engine parity test: a missing "note" bucket for
+	// d3, an int filter value, and the two negative operators both engines
+	// decline to push down.
+	metas := MetaData{
+		"author": {"alice": {"d1"}, "bob": {"d2"}, "carol": {"d3"}},
+		"year":   {"2023": {"d1"}, "2024": {"d2"}, "2025": {"d3"}},
+		"note":   {"alpha": {"d1"}},
+	}
+	universe := []string{"d1", "d2", "d3"}
+	tests := []struct {
+		name  string
+		key   string
+		op    string
+		value interface{}
+		want  []string
+	}{
+		{"int equality", "year", "=", 2024, []string{"d2"}},
+		{"not equal", "author", "≠", "alice", []string{"d2", "d3"}},
+		{"not in", "author", "not in", []interface{}{"alice"}, []string{"d2", "d3"}},
+		{"empty missing key", "note", "empty", nil, []string{"d2", "d3"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Key: tc.key, Operator: tc.op, Value: tc.value}},
+				Logic:      "and",
+				DocIDs:     universe,
+			})
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetaFilterDeclaredStringDoesNotCoerceNumericLookingValues(t *testing.T) {
+	metas := MetaData{"code": {"01": {"d1"}, "1": {"d2"}}}
+	tests := []struct {
+		name string
+		op   string
+		want []string
+	}{
+		{"equal", "=", []string{"d1"}},
+		{"not equal", "≠", []string{"d2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Key: "code", Operator: tc.op, Value: "01", FieldType: MetadataTypeString}},
+				Logic:      "and",
+			})
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMetaFilterDeclaredNumberCoercesNumericLookingValues(t *testing.T) {
+	metas := MetaData{"code": {"1": {"d1"}, "2": {"d2"}}}
+	tests := []struct {
+		name  string
+		op    string
+		value interface{}
+		want  []string
+	}{
+		{"equal", "=", "01", []string{"d1"}},
+		{"in", "in", []interface{}{"01"}, []string{"d1"}},
+		{"not in", "not in", []interface{}{"01"}, []string{"d2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaFilter(metas, &MetaFilterInput{
+				Conditions: []MetaCondition{{Key: "code", Operator: tc.op, Value: tc.value, FieldType: MetadataTypeNumber}},
+				Logic:      "and",
+			})
+			sort.Strings(got)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only `empty` / `not empty` are evaluated against the document universe, so
+// only they force the document-table read; every other operator is answered
+// from the flattened metadata buckets.
+func TestMetaConditionsNeedDocUniverse(t *testing.T) {
+	cases := []struct {
+		name string
+		op   string
+		want bool
+	}{
+		{"empty", "empty", true},
+		{"not empty", "not empty", true},
+		{"equal", "=", false},
+		{"not equal", "≠", false},
+		{"in", "in", false},
+		{"not in", "not in", false},
+		{"contains", "contains", false},
+		{"not contains", "not contains", false},
+		{"start with", "start with", false},
+		{"end with", "end with", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MetaConditionsNeedDocUniverse([]MetaCondition{{Key: "author", Operator: tc.op, Value: "x"}})
+			if got != tc.want {
+				t.Fatalf("MetaConditionsNeedDocUniverse(%q) = %v, want %v", tc.op, got, tc.want)
+			}
+		})
+	}
+
+	if MetaConditionsNeedDocUniverse(nil) {
+		t.Fatal("empty condition list must not need the document universe")
+	}
+	if !MetaConditionsNeedDocUniverse([]MetaCondition{
+		{Key: "author", Operator: "=", Value: "Alice"},
+		{Key: "year", Operator: "empty"},
+	}) {
+		t.Fatal("any `empty` condition must need the document universe")
+	}
+}
+
+func TestMetadataConditionNeedsDocUniverse(t *testing.T) {
+	withEmpty := map[string]interface{}{
+		"logic": "and",
+		"conditions": []interface{}{
+			map[string]interface{}{"name": "author", "comparison_operator": "is", "value": "Alice"},
+			map[string]interface{}{"name": "year", "comparison_operator": "not empty"},
+		},
+	}
+	if !MetadataConditionNeedsDocUniverse(withEmpty) {
+		t.Fatal("raw condition holding `not empty` must need the document universe")
+	}
+	withoutEmpty := map[string]interface{}{
+		"logic": "and",
+		"conditions": []interface{}{
+			map[string]interface{}{"name": "author", "comparison_operator": "is", "value": "Alice"},
+		},
+	}
+	if MetadataConditionNeedsDocUniverse(withoutEmpty) {
+		t.Fatal("raw condition without `empty`/`not empty` must not need the document universe")
+	}
+	if MetadataConditionNeedsDocUniverse(nil) {
+		t.Fatal("nil metadata_condition must not need the document universe")
 	}
 }

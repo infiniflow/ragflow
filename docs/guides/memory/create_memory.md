@@ -16,7 +16,7 @@ This chapter describes how to create and configure memories in RAGFlow, view and
 
 ## Create Memory
 
-1. Go to the **Memory** page.
+1. Open **Context > Memory**.
 2. Click **Create memory**.
 3. Enter the memory name.
 4. Select the memory type, embedding model, and large language model.

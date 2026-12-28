@@ -19,6 +19,7 @@
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
+import { ResponseCode } from '@/constants/response';
 import { redirectToLogin } from '@/ee/utils/private-util';
 import { handleEnterpriseResponseError } from '@/ee/utils/response-private';
 import { ResponseType } from '@/interfaces/database/base';
@@ -195,6 +196,17 @@ request.interceptors.response.use(async (response: Response, options: any) => {
     }
     authorizationUtil.removeAll();
     redirectToLogin();
+  } else if (
+    data?.code === ResponseCode.Warning &&
+    !skipErrorCodes?.includes(data?.code)
+  ) {
+    if (!options.noToast) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
+    }
   } else if (data?.code !== 0 && !skipErrorCodes?.includes(data?.code)) {
     if (!(await handleEnterpriseResponseError(data, options))) {
       if (!options.noToast) {

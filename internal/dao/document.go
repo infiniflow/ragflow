@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
@@ -128,13 +129,38 @@ type DocumentListOptions struct {
 	Name               string
 	DocIDs             []string
 	DocIDFilterApplied bool
-	AccessScope        *permission.QueryScope
-	CreateTimeFrom     int64
-	CreateTimeTo       int64
-	OrderBy            string
-	Desc               bool
-	Offset             int
-	Limit              int
+	// ParentPath, when non-nil, restricts the list to documents whose source
+	// directory is exactly this folder ("" = the source root). It is only set
+	// for folder navigation over a zero-copy source.
+	ParentPath     *string
+	AccessScope    *permission.QueryScope
+	CreateTimeFrom int64
+	CreateTimeTo   int64
+	OrderBy        string
+	Desc           bool
+	Offset         int
+	Limit          int
+}
+
+// SourceDirectoryCount is one distinct source folder and how many documents it
+// (directly) holds.
+type SourceDirectoryCount struct {
+	Dir   string `gorm:"column:source_dir"`
+	Total int64  `gorm:"column:total"`
+}
+
+// ListSourceDirectoryCounts groups a dataset's documents by their source folder.
+func (dao *DocumentDAO) ListSourceDirectoryCounts(ctx context.Context, db *gorm.DB, kbID string) ([]SourceDirectoryCount, error) {
+	var rows []SourceDirectoryCount
+	err := db.WithContext(ctx).Model(&entity.Document{}).
+		Select("source_dir, COUNT(*) AS total").
+		Where("kb_id = ? AND source_dir IS NOT NULL AND source_dir <> ''", kbID).
+		Group("source_dir").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // ListByKBID list documents by knowledge base ID
@@ -195,9 +221,8 @@ func restoredParseMarkerExpression(db *gorm.DB) string {
 	return restoredParseMarkerExists
 }
 
-// runStatusExpression is the status a row showed before restores were
-// distinguishable: the latest ingestion task's status, or the legacy run column
-// for a database written before the task table existed.
+// A running or queued parse without an ingestion task cannot resume.
+// Report it as failed so the user can start a new parse.
 func runStatusExpression(db *gorm.DB) string {
 	const taskStatus = "COALESCE(NULLIF(ingestion_task.status, ''), 'UNSTART')"
 	if !db.Migrator().HasColumn(&entity.Document{}, "run") {
@@ -206,11 +231,9 @@ func runStatusExpression(db *gorm.DB) string {
 
 	return `CASE
 		WHEN ingestion_task.id IS NOT NULL THEN ` + taskStatus + `
-		WHEN document.run = '1' THEN 'RUNNING'
 		WHEN document.run = '2' THEN 'STOPPED'
 		WHEN document.run = '3' THEN 'COMPLETED'
-		WHEN document.run = '4' THEN 'FAILED'
-		WHEN document.run = '5' THEN 'SCHEDULED'
+		WHEN document.run IN ('1', '4', '5') THEN 'FAILED'
 		ELSE 'UNSTART'
 	END`
 }
@@ -402,6 +425,13 @@ func applyDocumentListFilters(query *gorm.DB, opts DocumentListOptions, qualifie
 	if opts.Name != "" {
 		query = query.Where(column("name")+" = ?", opts.Name)
 	}
+	if opts.ParentPath != nil {
+		if strings.TrimSpace(*opts.ParentPath) == "" {
+			query = query.Where("(" + column("source_dir") + " IS NULL OR " + column("source_dir") + " = '')")
+		} else {
+			query = query.Where(column("source_dir")+" = ?", strings.TrimSpace(*opts.ParentPath))
+		}
+	}
 	// The document ID clause is not gated on DocIDFilterApplied here: with the
 	// flag false and IDs present, applying them narrows the query instead of
 	// silently widening it, which is the safe direction to fail in.
@@ -530,7 +560,7 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 	return result, nil
 }
 
-// ListParserConfigsByKBIDs returns each dataset's distinct document
+// ListParserConfigsByKBIDs returns each readable document's distinct
 // parser_config that declares a tag source file, keyed by dataset ID.
 //
 // Because parser_config is a LONGTEXT column and also carries per-document
@@ -539,9 +569,12 @@ func (dao *DocumentDAO) GetAllDocIDsByKBIDs(ctx context.Context, db *gorm.DB, kb
 // by `parser_config LIKE '%tag_file_id%'` drops the vast majority of
 // documents that carry no tag configuration before distinct deduplication,
 // avoiding OOM and slow queries on large datasets.
-func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs []string) (map[string][]entity.JSONMap, error) {
+func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.DB, kbIDs, documentIDs []string) (map[string][]entity.JSONMap, error) {
 	if len(kbIDs) == 0 {
 		return nil, nil
+	}
+	if len(documentIDs) == 0 {
+		return map[string][]entity.JSONMap{}, nil
 	}
 	var rows []struct {
 		KbID         string         `gorm:"column:kb_id"`
@@ -549,7 +582,7 @@ func (dao *DocumentDAO) ListParserConfigsByKBIDs(ctx context.Context, db *gorm.D
 	}
 	query := db.WithContext(ctx).Table("document").
 		Distinct("kb_id", "parser_config").
-		Where("kb_id IN ?", kbIDs)
+		Where("kb_id IN ? AND id IN ?", kbIDs, documentIDs)
 	if db.Dialector.Name() == "sqlite" {
 		query = query.Where("CAST(parser_config AS TEXT) LIKE '%tag_file_id%'")
 	} else {
@@ -683,9 +716,17 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, db *gorm.DB,
 // NameExistsInKB reports whether a document with the given name already
 // exists in the dataset, comparing names case-insensitively.
 func (dao *DocumentDAO) NameExistsInKB(ctx context.Context, db *gorm.DB, kbID, name string) (bool, error) {
-	var count int64
+	var hit int
 	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("LOWER(name) = LOWER(?) AND kb_id = ?", name, kbID).
-		Count(&count).Error
-	return count > 0, err
+		Select("1").
+		Where("kb_id = ? AND LOWER(name) = LOWER(?)", kbID, name).
+		Limit(1).
+		Take(&hit).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

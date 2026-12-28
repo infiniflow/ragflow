@@ -125,6 +125,12 @@ const (
 	TokenASR
 	TokenTTS
 	TokenOCR
+	TokenOCRDetect
+	TokenOCRRecognition
+	TokenDLA
+	TokenWorker
+	TokenWorkers
+	TokenDevices
 	TokenDocParse
 	TokenEmbed
 	TokenText
@@ -186,6 +192,8 @@ const (
 	TokenIngestors
 	TokenSyncer
 	TokenSyncers
+	TokenDeepDoc
+	TokenDeepDocs
 	TokenStart
 	TokenStop
 	TokenIngestion
@@ -208,6 +216,9 @@ const (
 	TokenDays
 	TokenWindow
 	TokenActivity
+	TokenLoad
+	TokenUnload
+	TokenGPU
 	TokenHardware
 	TokenData
 	TokenPurge

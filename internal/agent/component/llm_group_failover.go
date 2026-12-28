@@ -97,18 +97,22 @@ func invokeChatWithGroupFailover(
 // streamChatWithGroupFailover performs one streaming chat invocation with
 // gp- group failover. onDelta delivers one streaming delta to its
 // destination; emit delivers a whole response when the invoker is not a
-// StreamingInvoker. Returning an error from either aborts the current
-// attempt. Failover only happens while nothing was delivered — once output
-// reached the caller the output cannot be replayed on another model, so the
-// error surfaces as-is.
+// StreamingInvoker. Both callbacks report whether they actually emitted
+// anything visible: buffered, hidden, or discarded deltas must not pin the
+// attempt as delivered, otherwise a real failover would be skipped. Returning
+// an error from either aborts the current attempt. onAttempt, when provided,
+// resets attempt-local state (e.g. marker filters) before each try. Failover
+// only happens while nothing was delivered — once output reached the caller
+// the output cannot be replayed on another model, so the error surfaces as-is.
 func streamChatWithGroupFailover(
 	ctx context.Context,
 	db *gorm.DB,
 	fo chatGroupFailover,
 	inv ChatInvoker,
 	req ChatInvokeRequest,
-	onDelta func(delta string, isThink bool) error,
-	emit func(thinking, content string) error,
+	onDelta func(delta string, isThink bool) (bool, error),
+	emit func(thinking, content string) (bool, error),
+	onAttempt func(),
 ) (*ChatInvokeResponse, ChatInvokeRequest, error) {
 	delivered := false
 	usedReq := req
@@ -117,14 +121,18 @@ func streamChatWithGroupFailover(
 		func(context.Context) (ChatInvokeRequest, error) { return req, nil },
 		func(ctx context.Context) (ChatInvokeRequest, error) { return reresolveChatRequest(ctx, db, fo, req) },
 		func(ctx context.Context, attempt ChatInvokeRequest) error {
+			if onAttempt != nil {
+				onAttempt()
+			}
 			delivered = false
 			var ierr error
 			if streamer, ok := inv.(chat.StreamingInvoker); ok {
 				resp, ierr = streamer.Stream(ctx, db, attempt, func(delta string, isThink bool) error {
-					if derr := onDelta(delta, isThink); derr != nil {
+					emitted, derr := onDelta(delta, isThink)
+					if derr != nil {
 						return derr
 					}
-					if delta != "" {
+					if emitted {
 						delivered = true
 					}
 					return nil
@@ -132,10 +140,13 @@ func streamChatWithGroupFailover(
 			} else {
 				resp, ierr = inv.Invoke(ctx, db, attempt)
 				if ierr == nil && resp != nil {
-					if derr := emit(resp.Thinking, resp.Content); derr != nil {
+					emitted, derr := emit(resp.Thinking, resp.Content)
+					if derr != nil {
 						return derr
 					}
-					delivered = true
+					if emitted {
+						delivered = true
+					}
 				}
 			}
 			if ierr == nil {
@@ -144,7 +155,7 @@ func streamChatWithGroupFailover(
 			return ierr
 		},
 		func(r ChatInvokeRequest) string { return r.ModelID },
-		func(error) bool { return !delivered },
+		func(err error) bool { return !delivered && ctx.Err() == nil && failoverCanRetry(err) },
 	)
 	return resp, usedReq, err
 }

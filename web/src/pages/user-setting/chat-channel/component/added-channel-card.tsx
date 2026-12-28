@@ -15,13 +15,16 @@
  */
 
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Modal } from '@/components/ui/modal/modal';
 import { useSetModalState } from '@/hooks/common-hooks';
 import { fetchChatChannelRuntime } from '@/services/chat-channel-service';
 import { Link2, QrCode, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  AddedIntegrationCard,
+  IntegrationActionButton,
+} from '../../components/added-integration-card';
 import {
   ChatChannelKey,
   getChatChannelRuntimeStatusClass,
@@ -112,54 +115,39 @@ export const AddedChannelCard = (props: IAddedChannelCardProps) => {
   }, [qrVisible, loadQr]);
 
   return (
-    <Card className="bg-transparent border border-border-button px-5 pt-[10px] pb-5 rounded-md">
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 p-0 pb-3">
-        <CardTitle className="text-base items-center flex gap-1 font-normal">
-          {icon}
-          {name}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="p-2 flex flex-col gap-2">
-        {list.map((item) => (
-          <div
-            key={item.id}
-            className="flex flex-row items-center justify-between rounded-md bg-bg-card px-[10px] py-4"
-          >
-            <div className="flex flex-col gap-0.5">
-              <div className="text-sm text-text-primary">{item.name}</div>
-              {item.chat_id || item.agent_id ? (
-                <div className="text-xs text-text-secondary flex items-center gap-1">
-                  <Link2 size={12} />
-                  {item.agent_id
-                    ? `[${t('setting.chatChannelAgent')}] ${item.agent_name || item.agent_id}`
-                    : item.dialog_name || item.chat_id}
-                </div>
-              ) : (
-                <div className="text-xs text-text-secondary/60">
-                  {t('setting.notConnected')}
-                </div>
-              )}
-            </div>
-            <div className="text-sm text-text-secondary flex gap-2">
-              <Button
-                variant={'ghost'}
-                className="rounded-lg px-2 py-1 bg-transparent hover:bg-bg-card"
+    <>
+      <AddedIntegrationCard
+        icon={icon}
+        name={name}
+        items={list.map((item) => ({
+          id: item.id,
+          name: item.name,
+          subtitle:
+            item.chat_id || item.agent_id ? (
+              <div className="text-xs text-text-secondary flex items-center gap-1">
+                <Link2 size={12} />
+                {item.agent_id
+                  ? `[${t('setting.chatChannelAgent')}] ${item.agent_name || item.agent_id}`
+                  : item.dialog_name || item.chat_id}
+              </div>
+            ) : (
+              <div className="text-xs text-text-secondary/60">
+                {t('setting.notConnected')}
+              </div>
+            ),
+          actions: (
+            <>
+              <IntegrationActionButton
                 onClick={() => handleConnect(item)}
                 title={t('setting.connectDialog')}
               >
                 <Link2 size={14} />
-              </Button>
-              <Button
-                variant={'ghost'}
-                className="rounded-lg px-2 py-1 bg-transparent hover:bg-bg-card"
-                onClick={() => handleEdit(item.id)}
-              >
+              </IntegrationActionButton>
+              <IntegrationActionButton onClick={() => handleEdit(item.id)}>
                 <Settings size={14} />
-              </Button>
+              </IntegrationActionButton>
               {channel.id === ChatChannelKey.WHATSAPP && (
-                <Button
-                  variant={'ghost'}
-                  className="rounded-lg px-2 py-1 bg-transparent hover:bg-bg-card"
+                <IntegrationActionButton
                   onClick={() => {
                     setQrChannelId(item.id);
                     setQrData('');
@@ -170,11 +158,10 @@ export const AddedChannelCard = (props: IAddedChannelCardProps) => {
                   title="Show QR"
                 >
                   <QrCode size={14} />
-                </Button>
+                </IntegrationActionButton>
               )}
-              <Button
-                variant={'ghost'}
-                className="rounded-lg px-2 py-1 bg-transparent hover:bg-state-error-5 hover:text-state-error"
+              <IntegrationActionButton
+                danger
                 onClick={() =>
                   delChannelModal({
                     data: item,
@@ -185,12 +172,12 @@ export const AddedChannelCard = (props: IAddedChannelCardProps) => {
                   })
                 }
               >
-                <Trash2 className="cursor-pointer" size={14} />
-              </Button>
-            </div>
-          </div>
-        ))}
-      </CardContent>
+                <Trash2 size={14} />
+              </IntegrationActionButton>
+            </>
+          ),
+        }))}
+      />
       {connectVisible && (
         <ConnectDialogModal
           visible={connectVisible}
@@ -238,6 +225,6 @@ export const AddedChannelCard = (props: IAddedChannelCardProps) => {
           )}
         </div>
       </Modal>
-    </Card>
+    </>
   );
 };

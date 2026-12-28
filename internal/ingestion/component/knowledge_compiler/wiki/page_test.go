@@ -1,8 +1,25 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseOutline_Basic(t *testing.T) {
@@ -249,5 +266,26 @@ func TestSlugify(t *testing.T) {
 		if got := slugify(c.in); got != c.want {
 			t.Errorf("slugify(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestFirstParagraph_TruncationDoesNotSplitUTF8(t *testing.T) {
+	// 299 ASCII bytes + a 3-byte rune straddling the 300-byte cap.
+	md := strings.Repeat("a", 299) + "中" + "tail"
+	got := firstParagraph(md)
+	if !utf8.ValidString(got) {
+		t.Fatalf("firstParagraph returned invalid UTF-8: %q", got)
+	}
+	if len(got) != 299 {
+		t.Fatalf("len = %d, want 299 (rune dropped whole, not split)", len(got))
+	}
+	// ASCII truncation is unchanged.
+	if got := firstParagraph(strings.Repeat("a", 400)); len(got) != 300 {
+		t.Fatalf("ASCII len = %d, want 300", len(got))
+	}
+	// A rune ending exactly at the cap is kept.
+	md = strings.Repeat("a", 297) + "中" + "tail"
+	if got := firstParagraph(md); len(got) != 300 || !utf8.ValidString(got) {
+		t.Fatalf("exact-boundary len = %d valid=%v, want 300/true", len(got), utf8.ValidString(got))
 	}
 }

@@ -17,6 +17,7 @@
 package chunkcache
 
 import (
+	"context"
 	"testing"
 
 	"ragflow/internal/engine/kvrocks"
@@ -39,9 +40,8 @@ func TestClient_NilInterfaceWhenRedisAbsent(t *testing.T) {
 		t.Fatalf("Client() = %#v, want a nil interface", got)
 	}
 	// The guards must hold for the value Client() actually returns.
-	Set(taskCtx("task-1"), Client(), "k", "v")
-	if got, ok := Get(taskCtx("task-1"), Client(), "k"); ok || got != "" {
+	Set(context.Background(), Client(), "k", "v")
+	if got, ok := Get(context.Background(), Client(), "k"); ok || got != "" {
 		t.Errorf("Get = (%q, %v), want (\"\", false)", got, ok)
 	}
-	PurgeTask(taskCtx("task-1"), Client(), "task-1")
 }

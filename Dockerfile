@@ -226,7 +226,7 @@ COPY Dockerfile ./
 # go-builder checkout. These .a files are consumed at link time only and do NOT
 # enter the final image (only the compiled /ragflow/bin is COPY --from=go-builder).
 # ARG ORT_VERSION stays because build.sh's check_ort_version_consistency greps it
-# to cross-check the pinned ORT release against internal/common/environments.go.
+# to cross-check the pinned ORT release against internal/common/model_assets.go.
 ARG ORT_VERSION=1.29.0
 
 # CI sets this to 1 so a missing --build-context fails instead of silently
@@ -288,7 +288,6 @@ RUN rm -f /etc/nginx/sites-enabled/default
 
 
 COPY conf conf
-COPY internal/agent/templates agent/templates
 COPY internal/rag/res/ner.json internal/rag/res/synonym.json ./internal/rag/res/
 
 # Wiki page-structure presets read at runtime by the Go backend

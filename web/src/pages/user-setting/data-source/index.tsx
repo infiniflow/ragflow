@@ -14,14 +14,11 @@
  *  limitations under the License.
  */
 
-import type { MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { PageFrame } from '@/components/page-frame';
-import { TruncatedText } from '@/components/truncated-text';
-import { Button } from '@/components/ui/button';
-import { Plus } from 'lucide-react';
 import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
+import { AvailableIntegrationCard } from '../components/available-integration-card';
 import AddDataSourceModal from './add-datasource-modal';
 import {
   getAvailableDataSourceKeys,
@@ -30,53 +27,6 @@ import {
 import { AddedSourceCard } from './component/added-source-card';
 import { useDataSourceInfo } from './constant';
 import { useAddDataSource, useListDataSource } from './hooks';
-import { IDataSorceInfo } from './interface';
-
-type AvailableSourceCardProps = {
-  source: IDataSorceInfo;
-  onAdd: (source: IDataSorceInfo) => void;
-};
-
-const AvailableSourceCard = ({ source, onAdd }: AvailableSourceCardProps) => {
-  const { t } = useTranslation();
-  const { name, icon } = source;
-
-  const handleAdd = () => {
-    onAdd(source);
-  };
-
-  const handleButtonClick = (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    handleAdd();
-  };
-
-  return (
-    <article
-      className="group relative flex size-full cursor-pointer items-center gap-2.5 rounded-lg border-0.5 border-border-button p-5 hover:bg-bg-card focus-within:bg-bg-card"
-      onClick={handleAdd}
-    >
-      <span className="w-6 shrink-0">{icon}</span>
-
-      <TruncatedText
-        as="h4"
-        className="min-w-0 flex-1 truncate text-base font-normal text-text-primary"
-        tooltip={name}
-      >
-        {name}
-      </TruncatedText>
-
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="ml-auto shrink-0 self-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-        aria-label={t('setting.add')}
-        onClick={handleButtonClick}
-      >
-        <Plus className="size-4" />
-      </Button>
-    </article>
-  );
-};
 
 const DataSource = () => {
   const { t } = useTranslation();
@@ -156,9 +106,10 @@ const DataSource = () => {
                 <ul className="@container grid gap-4 sm:grid-cols-1 lg:grid-cols-2 xl:grid-cols-2 2xl:grid-cols-4 3xl:grid-cols-4">
                   {group.sources.map((source) => (
                     <li key={source.id} className="h-full">
-                      <AvailableSourceCard
-                        source={source}
-                        onAdd={showAddingModal}
+                      <AvailableIntegrationCard
+                        icon={source.icon}
+                        name={source.name}
+                        onAdd={() => showAddingModal(source)}
                       />
                     </li>
                   ))}

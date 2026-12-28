@@ -199,8 +199,8 @@ func (e *Engine) ensureQueryTimeout(ctx context.Context) {
 		common.Warn("Failed to set OceanBase query timeout", zap.Error(err))
 		return
 	}
-	// Existing sessions retain the old global value. Closing idle sessions
-	// mirrors Python's engine.dispose() while keeping in-flight work alive.
+	// Existing sessions retain the old global value; closing idle sessions
+	// forces new connections to pick it up while keeping in-flight work alive.
 	maxIdle := e.maxIdleConns
 	if maxIdle <= 0 {
 		maxIdle = e.db.Stats().MaxOpenConnections

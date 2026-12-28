@@ -18,7 +18,13 @@ package elasticsearch
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 
 	"ragflow/internal/engine/types"
@@ -187,5 +193,76 @@ func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	}
 	if len(fake.closedFor) != 0 {
 		t.Fatalf("closed = %v, want no clear without a cursor", fake.closedFor)
+	}
+}
+
+// TestWalkMetadataScansWithScrollNotOffset pins the metadata scan on the doc-meta
+// index: SearchMetadata's from/size paging is refused past
+// index.max_result_window, so a caller that must read the whole store has to be
+// given a cursor walk instead.
+func TestWalkMetadataScansWithScrollNotOffset(t *testing.T) {
+	const indexName = "ragflow_doc_meta_tenant-a"
+
+	var openBody map[string]interface{}
+	opens, nexts, closes := 0, 0, 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		switch {
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/_search/scroll"):
+			closes++
+			_, _ = w.Write([]byte(`{"succeeded":true}`))
+		case r.URL.Path == "/_search/scroll":
+			nexts++
+			_, _ = w.Write([]byte(`{"_scroll_id":"c2","hits":{"total":{"value":2},"hits":[]}}`))
+		case r.URL.Path == "/"+indexName+"/_search":
+			opens++
+			if r.URL.Query().Get("scroll") == "" {
+				t.Errorf("search must open a cursor, query = %q", r.URL.RawQuery)
+			}
+			raw, _ := io.ReadAll(r.Body)
+			if err := json.Unmarshal(raw, &openBody); err != nil {
+				t.Errorf("decode search body: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"_scroll_id":"c1","hits":{"total":{"value":2},"hits":[` +
+				`{"_id":"doc-1","_index":"` + indexName + `","_source":{"meta_fields":{"author":"Alice"}}},` +
+				`{"_id":"doc-2","_index":"` + indexName + `","_source":{"meta_fields":{"author":"Bob"}}}]}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	var rows []map[string]interface{}
+	if err := engine.WalkMetadata(t.Context(), "tenant-a", []string{"kb-1"}, func(page []map[string]interface{}) error {
+		rows = append(rows, page...)
+		return nil
+	}); err != nil {
+		t.Fatalf("WalkMetadata: %v", err)
+	}
+
+	if opens != 1 || nexts != 1 || closes != 1 {
+		t.Fatalf("opens/nexts/closes = %d/%d/%d, want 1/1/1", opens, nexts, closes)
+	}
+	if len(rows) != 2 || rows[0]["id"] != "doc-1" || rows[1]["id"] != "doc-2" {
+		t.Fatalf("rows = %v, want doc-1 and doc-2 shimmed from _id", rows)
+	}
+	fields, _ := rows[0]["meta_fields"].(map[string]interface{})
+	if fields["author"] != "Alice" {
+		t.Fatalf("meta_fields = %v, want the document metadata", rows[0]["meta_fields"])
+	}
+	if openBody["size"] != float64(allRowsBatch) {
+		t.Fatalf("size = %v, want %d", openBody["size"], allRowsBatch)
+	}
+	if _, paged := openBody["from"]; paged {
+		t.Fatal("the metadata scan must not page with from")
+	}
+	query, _ := openBody["query"].(map[string]interface{})
+	terms, _ := query["terms"].(map[string]interface{})
+	if got, ok := terms["kb_id"]; !ok || !reflect.DeepEqual(got, []interface{}{"kb-1"}) {
+		t.Fatalf("query = %v, want the datasets' kb_id terms filter", query)
 	}
 }

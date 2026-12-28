@@ -384,3 +384,58 @@ func TestRestoreLegacyUserRoleIDDefaultSkipsConvergedAndFreshInstalls(t *testing
 		})
 	}
 }
+
+func TestRestoreLegacyColumnDefaults(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []legacyColumnDefault{
+		{"file", "source_type", "''"},
+		{"user_canvas", "release", "0"},
+	}
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("file", "source_type").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("varchar(128)", nil))
+	mock.ExpectExec(`ALTER TABLE \x60file\x60 ALTER COLUMN \x60source_type\x60 SET DEFAULT ''`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("user_canvas", "release").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("tinyint(1)", nil))
+	mock.ExpectExec(`ALTER TABLE \x60user_canvas\x60 ALTER COLUMN \x60release\x60 SET DEFAULT 0`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	if err := restoreLegacyColumnDefaults(t.Context(), db, specs); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestoreLegacyColumnDefaultsSkipsConvergedAndMissingColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []legacyColumnDefault{
+		{"tenant", "credit", "512"},
+		{"billing_point_account", "held_points", "0"},
+	}
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("tenant", "credit").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}).AddRow("bigint", "512"))
+	mock.ExpectQuery(`SELECT COLUMN_TYPE[\s\S]*FROM INFORMATION_SCHEMA.COLUMNS`).
+		WithArgs("billing_point_account", "held_points").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "column_default"}))
+	if err := restoreLegacyColumnDefaults(t.Context(), db, specs); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyColumnDefaultsMatchCompatibilityPolicies(t *testing.T) {
+	for _, spec := range append(append([]legacyColumnDefault{}, legacyColumnDefaults...), legacyColumnDefaultsEE()...) {
+		_, expected := mysqlColumnPolicy(spec.table, spec.column)
+		restored := strings.Trim(spec.literal, "'")
+		if restored != expected {
+			t.Errorf("%s.%s restores DEFAULT %s but its policy expects %q",
+				spec.table, spec.column, spec.literal, expected)
+		}
+	}
+}

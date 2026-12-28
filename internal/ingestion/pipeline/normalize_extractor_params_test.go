@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pipeline
 
 import (
@@ -9,7 +25,7 @@ import (
 // TestNormalizeExtractorOverrides_NilReturnsNonNilEmpty locks that a nil input
 // yields a usable (non-nil) empty map, not nil — callers range/assign into it.
 func TestNormalizeExtractorOverrides_NilReturnsNonNilEmpty(t *testing.T) {
-	out := normalizeExtractorOverrides(nil)
+	out := normalizeExtractorOverrides(nil, nil)
 	if out == nil {
 		t.Fatal("nil input must yield a non-nil empty map")
 	}
@@ -27,7 +43,7 @@ func TestNormalizeExtractorOverrides_KnownKeyMapIsDistinctCopy(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			sub := map[string]any{"top_n": 5}
 			raw := map[string]any{key: sub}
-			out := normalizeExtractorOverrides(raw)
+			out := normalizeExtractorOverrides(raw, nil)
 			got, ok := out[key].(map[string]any)
 			if !ok {
 				t.Fatalf("%s: expected map, got %T", key, out[key])
@@ -52,7 +68,7 @@ func TestNormalizeExtractorOverrides_KnownKeyMapIsDistinctCopy(t *testing.T) {
 func TestNormalizeExtractorOverrides_UnknownMapKeyIsShared(t *testing.T) {
 	custom := map[string]any{"a": 1}
 	raw := map[string]any{"custom_map": custom}
-	out := normalizeExtractorOverrides(raw)
+	out := normalizeExtractorOverrides(raw, nil)
 	if mapDataPtr(out["custom_map"]) != mapDataPtr(raw["custom_map"]) {
 		t.Errorf("non-modular map key must remain shared by reference, got %#v", out["custom_map"])
 	}
@@ -73,7 +89,7 @@ func mapDataPtr(v any) uintptr {
 // modular sub-maps, never the scalars).
 func TestNormalizeExtractorOverrides_TopLevelScalarShared(t *testing.T) {
 	raw := map[string]any{"llm_id": "llm-a", "temperature": 0.7}
-	out := normalizeExtractorOverrides(raw)
+	out := normalizeExtractorOverrides(raw, nil)
 	if out["llm_id"] != "llm-a" {
 		t.Errorf("llm_id = %v, want llm-a", out["llm_id"])
 	}
@@ -90,7 +106,7 @@ func TestNormalizeExtractorOverrides_OneLevelCopyOfKnownMap(t *testing.T) {
 	inner := []map[string]any{{"key": "cat", "type": "string"}}
 	sub := map[string]any{"metadata": inner}
 	raw := map[string]any{"metadata": sub}
-	out := normalizeExtractorOverrides(raw)
+	out := normalizeExtractorOverrides(raw, nil)
 	got, ok := out["metadata"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected metadata map, got %T", out["metadata"])

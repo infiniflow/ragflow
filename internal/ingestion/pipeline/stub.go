@@ -26,3 +26,5 @@ func editionTemplateFS() fs.ReadDirFS { return builtinTemplateFS }
 
 // applyEditionTemplateDefaults contributes no build-specific defaults.
 func applyEditionTemplateDefaults(*BuiltinPipeline) {}
+
+func applyEditionExtractorOverrides(overrides, defaults map[string]any) {}

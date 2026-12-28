@@ -181,7 +181,6 @@ func (m *MCPToolAdapter) InvokableRun(ctx context.Context, argumentsInJSON strin
 // The primary resource is the http.Client's idle-connection pool;
 // calling Close explicitly drops those idle connections so they don't
 // accumulate across many adapter instances over long-running processes.
-// Mirrors Python's close_sync() in common/mcp_tool_call_conn.py.
 func (m *MCPToolAdapter) Close() {
 	if m.httpClient != nil {
 		m.httpClient.CloseIdleConnections()

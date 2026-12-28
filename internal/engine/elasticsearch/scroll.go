@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 )
 
@@ -235,9 +236,45 @@ func decodeScrollPage(body io.Reader) (scrollPage, error) {
 	return page, nil
 }
 
-// The engine advertises the capability so a caller can type-assert for it
-// instead of paging and hoping the set stays small.
 var _ types.RowWalker = (*Engine)(nil)
+
+// WalkMetadata scrolls through every row of one tenant's document-metadata
+// index, scoped to kbIDs. Scroll avoids the from/size result window that
+// SearchMetadata hits on large stores; a missing index yields an empty walk.
+func (e *Engine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
+	if tenantID == "" {
+		return fmt.Errorf("elasticsearch WalkMetadata: empty tenant id")
+	}
+	if visit == nil {
+		return fmt.Errorf("elasticsearch WalkMetadata: nil visitor")
+	}
+
+	body := map[string]interface{}{"size": allRowsBatch}
+	if query := e.buildMetadataQueryFromCondition(map[string]interface{}{"kb_id": kbIDs}); query != nil {
+		body["query"] = query
+	} else {
+		body["query"] = map[string]interface{}{"match_all": map[string]interface{}{}}
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("elasticsearch WalkMetadata: encode request: %w", err)
+	}
+	indexName := esoscommon.BuildMetadataIndexName(tenantID)
+
+	return scrollPaginate(
+		ctx,
+		func(ctx context.Context, scrollID string) (scrollPage, error) {
+			if scrollID == "" {
+				return e.scrollOpen(ctx, []string{indexName}, encoded)
+			}
+			return e.scrollNext(ctx, scrollID)
+		},
+		e.scrollClose,
+		visit,
+	)
+}
+
+var _ types.MetadataRowWalker = (*Engine)(nil)
 
 // classifyIndexRoles mirrors the prefix check the paged search does, so a
 // memory or skill index is queried against the fields it actually stores.

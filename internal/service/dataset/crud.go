@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
@@ -24,10 +40,9 @@ import (
 )
 
 // resolvePipelineVersionID determines which canvas version to bind for a
-// dataset/document in Pipeline mode (design section 5 sticky snapshot). When a
-// specific version is requested it must belong to the bound pipeline (ownership
-// check, design T13); otherwise the latest version of the bound canvas is used.
-// BuiltIn mode (no pipelineID) yields nil.
+// dataset/document in Pipeline mode. When a specific version is requested it
+// must belong to the bound pipeline; otherwise the latest version of the bound
+// canvas is used. BuiltIn mode (no pipelineID) yields nil.
 func resolvePipelineVersionID(ctx context.Context, db *gorm.DB, pipelineID *string, requestedVersionID *string) (*string, error) {
 	if pipelineID == nil || strings.TrimSpace(*pipelineID) == "" {
 		return nil, nil
@@ -239,12 +254,23 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	modelCtx := permission.WithTenantID(ctx, tenantID)
 	embdID, tenantEmbdID := "", ""
 	if embeddingModel == "" {
-		embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
-		if embeddingErr == nil {
-			embdID = service.ModelReference(embeddingInfo)
-			tenantEmbdID = embeddingInfo.ID
-		} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
-			return nil, common.CodeServerError, embeddingErr
+		// A gp- default must round-trip unchanged into both columns. Resolving
+		// it here would pin the dataset to whichever member the picker chose and
+		// strip the group's failover provenance.
+		if defaultRef, refErr := modelFactory.DefaultModelReference(modelCtx, entity.ModelTypeEmbedding); refErr == nil {
+			if _, isGroup := common.ParseGroupModelRef(defaultRef); isGroup {
+				embdID = defaultRef
+				tenantEmbdID = defaultRef
+			}
+		}
+		if tenantEmbdID == "" {
+			embeddingInfo, embeddingErr := modelFactory.ResolveDefaultInfo(modelCtx, entity.ModelTypeEmbedding)
+			if embeddingErr == nil {
+				embdID = service.ModelReference(embeddingInfo)
+				tenantEmbdID = embeddingInfo.ID
+			} else if !errors.Is(embeddingErr, service.ErrNoDefaultModel) {
+				return nil, common.CodeServerError, embeddingErr
+			}
 		}
 	}
 	if embeddingModel != "" {
@@ -254,6 +280,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		}
 		embdID = embeddingModel
 		tenantEmbdID = ""
+		if _, isGroup := common.ParseGroupModelRef(embeddingModel); isGroup {
+			tenantEmbdID = embeddingModel
+		}
 	}
 	if embdID != "" && tenantEmbdID == "" {
 		target, err := modelFactory.ResolveInfo(modelCtx, entity.ModelTypeEmbedding, embdID)
@@ -263,6 +292,9 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 			return nil, common.CodeDataError, err
 		}
 	}
+	// embd_id is authoritative: persist the resolved row id / gp- reference
+	// there too, keeping tenant_embd_id in sync for the dual-write window.
+	embdID = service.ModelWriteRef(embdID, tenantEmbdID)
 
 	kbID := common.GenerateToken()
 	status := string(entity.StatusValid)
@@ -358,8 +390,8 @@ func (d *DatasetService) GetDataset(ctx context.Context, datasetID string) (map[
 		return nil, common.CodeDataError, errors.New("lack of \"Dataset ID\"")
 	}
 
-	// Mirror Python's get_dataset: no UUID validation up front — any unknown
-	// or malformed id simply fails the permission check.
+	// No UUID validation up front: any unknown or malformed id fails the
+	// lookup/permission check with the normalized hidden error.
 	normalizedID, err := normalizeDatasetID(datasetID)
 	if err != nil {
 		code, permissionErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
@@ -603,8 +635,22 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 				return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 			}
 			if len(fileIDs) > 0 {
-				if err := tx.Unscoped().Where("id IN ? AND source_type = ?", fileIDs, string(entity.FileSourceKnowledgebase)).Delete(&entity.File{}).Error; err != nil {
-					return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+				var files []entity.File
+				if err := tx.Where("id IN ?", fileIDs).Find(&files).Error; err != nil {
+					return fmt.Errorf("load dataset files for %s: %w", kb.ID, err)
+				}
+				generatedIDs := make([]string, 0, len(files))
+				for _, file := range files {
+					if file.SourceType == string(entity.FileSourceKnowledgebase) || dao.IsMirrorRow(&file) {
+						generatedIDs = append(generatedIDs, file.ID)
+					}
+				}
+				if len(generatedIDs) > 0 {
+					if err := tx.Unscoped().Where("id IN ?", generatedIDs).
+						Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+						Delete(&entity.File{}).Error; err != nil {
+						return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+					}
 				}
 			}
 			if err := tx.Where("id IN ?", docIDs).Delete(&entity.Document{}).Error; err != nil {
@@ -612,16 +658,60 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			}
 		}
 
-		// Delete the KB folder file record.
+		// Keep surviving children's ancestry: local blob buckets use the parent folder ID.
+		var folders []entity.File
+		if err := tx.Where("type = ? AND dataset_id = ? AND tenant_id = ?", "folder", kb.ID, kb.TenantID).Find(&folders).Error; err != nil {
+			return fmt.Errorf("load dataset folders for %s: %w", kb.ID, err)
+		}
+		if len(folders) > 0 {
+			parents := make(map[string]string, len(folders))
+			folderIDs := make([]string, 0, len(folders))
+			for _, folder := range folders {
+				parents[folder.ID] = folder.ParentID
+				folderIDs = append(folderIDs, folder.ID)
+			}
+			var survivingParents []string
+			if err := tx.Model(&entity.File{}).Where("parent_id IN ? AND id NOT IN ?", folderIDs, folderIDs).Distinct().Pluck("parent_id", &survivingParents).Error; err != nil {
+				return fmt.Errorf("load surviving dataset children for %s: %w", kb.ID, err)
+			}
+			retained := make(map[string]bool)
+			for _, parentID := range survivingParents {
+				for {
+					next, bound := parents[parentID]
+					if !bound || retained[parentID] {
+						break
+					}
+					retained[parentID] = true
+					parentID = next
+				}
+			}
+			retainedIDs := make([]string, 0, len(retained))
+			for id := range retained {
+				retainedIDs = append(retainedIDs, id)
+			}
+			if len(retainedIDs) > 0 {
+				if err := tx.Model(&entity.File{}).Where("id IN ?", retainedIDs).Updates(map[string]interface{}{
+					"dataset_id": nil, "source_type": "", "source_identity": nil, "source_locator": nil,
+				}).Error; err != nil {
+					return fmt.Errorf("retain dataset folder ancestry for %s: %w", kb.ID, err)
+				}
+			}
+		}
+
+		// Delete generated folders that no longer have surviving children.
 		if err := tx.Unscoped().
-			Where("source_type = ? AND type = ? AND name = ? AND tenant_id = ?",
-				string(entity.FileSourceKnowledgebase), "folder", kb.Name, kb.TenantID).
+			Where("type = ? AND dataset_id = ? AND tenant_id = ?",
+				"folder", kb.ID, kb.TenantID).
 			Delete(&entity.File{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
 		}
 
+		// Delete first to serialize timer writes on the dataset row before cleanup.
 		if err := tx.Where("id = ?", kb.ID).Delete(&entity.Knowledgebase{}).Error; err != nil {
 			return fmt.Errorf("delete dataset error for %s: %w", kb.ID, err)
+		}
+		if err := deleteDatasetAvailabilityTxEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset availability: %w", err)
 		}
 		// The recorded metadata field types are scoped to this dataset: nothing can
 		// write against them once its row is gone, and a dataset recreated under the
@@ -640,11 +730,84 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 		if err := deleteDatasetChunkRuntimeTxEE(ctx, tx, kb.ID); err != nil {
 			return fmt.Errorf("delete dataset content history for %s: %w", kb.ID, err)
 		}
+		// A dataset that disappears must not leave a source binding behind: the
+		// orphan binding would block re-using the same folder (it looks like an
+		// overlap) and keep scheduling scans for a dataset that is gone.
+		if err := deleteDatasetConnectorBindingsTx(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete dataset source bindings for %s: %w", kb.ID, err)
+		}
 		return nil
 	}); err != nil {
 		return plan, err
 	}
 	return plan, nil
+}
+
+// deleteDatasetConnectorBindingsTx removes the dataset's source bindings and
+// any local folder source that was theirs alone. Cloud connectors are kept even
+// when unbound: they are user-configured accounts, not per-dataset resources.
+func deleteDatasetConnectorBindingsTx(ctx context.Context, tx *gorm.DB, kbID string) error {
+	var bindings []entity.Connector2Kb
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Find(&bindings).Error; err != nil {
+		return err
+	}
+	if len(bindings) == 0 {
+		return nil
+	}
+	connectorIDs := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		connectorIDs = append(connectorIDs, binding.ConnectorID)
+	}
+	if err := tx.WithContext(ctx).Where("kb_id = ?", kbID).Delete(&entity.Connector2Kb{}).Error; err != nil {
+		return err
+	}
+	for _, connectorID := range connectorIDs {
+		var remaining int64
+		if err := tx.WithContext(ctx).Model(&entity.Connector2Kb{}).
+			Where("connector_id = ?", connectorID).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining > 0 {
+			continue
+		}
+		var connector entity.Connector
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				continue
+			}
+			return err
+		}
+		if connector.Source != "filesystem" {
+			continue
+		}
+		// The mirrored file rows and the queue entries belong to the source, not
+		// to the dataset: with the last binding gone they would be orphans that
+		// the next File page listing cannot place (their parent folder is being
+		// deleted) and that keep a task pointed at a dataset that no longer
+		// exists.
+		sourceType := "filesystem/" + connectorID
+		var linkedDocuments int64
+		if err := tx.Model(&entity.Document{}).Where("source_type = ?", sourceType).Count(&linkedDocuments).Error; err != nil {
+			return err
+		}
+		if linkedDocuments > 0 {
+			continue
+		}
+		if err := tx.WithContext(ctx).Unscoped().
+			Where("source_type = ?", sourceType).
+			Where("NOT EXISTS (SELECT 1 FROM file2document WHERE file2document.file_id = file.id)").
+			Delete(&entity.File{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).
+			Where("connector_id = ?", connectorID).Delete(&entity.SyncLogs{}).Error; err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Where("id = ?", connectorID).Delete(&entity.Connector{}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CleanupDatasetExternal removes the non-transactional resources of a deleted
@@ -904,11 +1067,9 @@ func (d *DatasetService) ListDatasets(ctx context.Context, id, name string, page
 		item["operator_permission"] = operatorPermissions[kb.ID]
 		// Mirror the memory list: surface the concrete model display name
 		// (modelName@instance@provider) instead of a raw tenant_model ID.
-		tenantEmbdID := ptrStringValue(kb.TenantEmbdID)
-		if tenantEmbdID == "" && isHexID(kb.EmbdID) {
-			tenantEmbdID = kb.EmbdID
-		}
-		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, tenantEmbdID, kb.EmbdID, modelNameCache)
+		// embd_id is authoritative (backfilled to a tenant_model UUID or gp-
+		// reference); the legacy tenant_embd_id column is no longer read.
+		item["embedding_model"] = service.ResolveTenantModelDisplayName(ctx, dao.DB, kb.EmbdID, kb.EmbdID, modelNameCache)
 		data = append(data, item)
 	}
 	return data, total, common.CodeSuccess, nil

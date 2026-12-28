@@ -631,3 +631,34 @@ func TestCatalogProviderNameMapsStoredMistralOCR(t *testing.T) {
 		t.Fatalf("model types = %v, want ocr", model.ModelTypes)
 	}
 }
+
+func TestMistralOCRCredentialsPrefersCredentialBaseURL(t *testing.T) {
+	apiKey := `{"api_key":"sk-fixture","mistral_ocr_base_url":"http://credential.invalid/v1"}`
+	t.Run("no instance base url reads credential endpoint", func(t *testing.T) {
+		got := mistralOCRCredentials(&APIConfig{ApiKey: &apiKey})
+		if got == nil || got.BaseURL == nil || *got.BaseURL != "http://credential.invalid/v1" {
+			t.Fatalf("BaseURL = %v, want credential endpoint", got)
+		}
+		if got.ApiKey == nil || *got.ApiKey != "sk-fixture" {
+			t.Fatalf("ApiKey = %v, want bare key", got.ApiKey)
+		}
+	})
+
+	t.Run("instance base url wins over credential endpoint", func(t *testing.T) {
+		// This is the regression mechanism: once resolveTarget fills BaseURL
+		// with the catalog default, the credential endpoint is ignored.
+		base := "https://api.mistral.ai"
+		got := mistralOCRCredentials(&APIConfig{ApiKey: &apiKey, BaseURL: &base})
+		if got == nil || got.BaseURL == nil || *got.BaseURL != base {
+			t.Fatalf("BaseURL = %v, want instance/catalog URL to win", got)
+		}
+	})
+
+	t.Run("bare key leaves base url untouched", func(t *testing.T) {
+		bare := "sk-bare"
+		got := mistralOCRCredentials(&APIConfig{ApiKey: &bare})
+		if got == nil || got.ApiKey == nil || *got.ApiKey != bare || got.BaseURL != nil {
+			t.Fatalf("bare key config = %+v", got)
+		}
+	})
+}

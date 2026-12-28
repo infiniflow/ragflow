@@ -459,14 +459,18 @@ func (m *UnlimitedOCRModel) ParseFile(ctx context.Context, modelName *string, co
 	}, nil
 }
 
-// OCRFile exercises CheckConnection for verification probes, or parses content and returns text for actual OCR requests.
+// VerifyOCRConnection checks connectivity through the health endpoint. It is
+// the verification path preferred by verifyOCRModel, so small real images are
+// no longer mistaken for verification probes by OCRFile.
+func (m *UnlimitedOCRModel) VerifyOCRConnection(ctx context.Context, apiConfig *APIConfig) error {
+	return m.CheckConnection(ctx, apiConfig)
+}
+
+// OCRFile parses content and returns text. Verification uses
+// VerifyOCRConnection instead of a probe image, so every image is parsed.
 func (m *UnlimitedOCRModel) OCRFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
 	if err := m.CheckConnection(ctx, apiConfig); err != nil {
 		return nil, err
-	}
-	// Fast path for verification probe (empty content or 1x1 test image)
-	if len(content) == 0 || (len(content) < 100 && bytes.HasPrefix(content, []byte{0x89, 0x50, 0x4E, 0x47})) {
-		return &OCRFileResponse{}, nil
 	}
 
 	backend := "pipeline"
@@ -632,4 +636,29 @@ func (m *UnlimitedOCRModel) AudioSpeechWithSender(ctx context.Context, modelName
 // Decide reports unsupported operation for this provider.
 func (m *UnlimitedOCRModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
 	return nil, fmt.Errorf("%s no such method", m.Name())
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver using only
+// user configuration: the instance URL or the credential JSON server keys.
+// It deliberately does NOT read the process environment or the hardcoded
+// localhost default — those are verification-only fallbacks.
+func (m *UnlimitedOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	if apiConfig != nil && apiConfig.BaseURL != nil {
+		if u := normalizeServerURL(*apiConfig.BaseURL); u != "" {
+			return u, nil
+		}
+	}
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		var cfg map[string]interface{}
+		if err := json.Unmarshal([]byte(*apiConfig.ApiKey), &cfg); err == nil {
+			for _, key := range []string{"unlimited_ocr_server_url", "unlimited_ocr_apiserver"} {
+				if u, ok := cfg[key].(string); ok {
+					if norm := normalizeServerURL(u); norm != "" {
+						return norm, nil
+					}
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("Unlimited-OCR-2 image OCR requires an explicit instance URL")
 }

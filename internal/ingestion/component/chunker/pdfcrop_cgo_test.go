@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package chunker
@@ -13,8 +29,10 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/deepdoc/parser/pdf/util"
 	deepdoctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/media"
 )
 
 // mockCropEngine returns a fixed solid image for any rendered page. It
@@ -737,7 +755,7 @@ func TestLimitCropPositions(t *testing.T) {
 		{PageNumbers: []int{7}, Left: 10, Right: 50, Top: 10, Bottom: 50},
 		{PageNumbers: []int{2}, Left: 60, Right: 90, Top: 60, Bottom: 90},
 	}
-	got := limitCropPositions(in, 5)
+	got := util.LimitCropPositions(in, 5)
 	if len(got) != 5 {
 		t.Fatalf("len(limitCropPositions) = %d, want 5", len(got))
 	}
@@ -780,20 +798,52 @@ func TestCropImageChunks_CapsPreviewPagesAndMergesTextPositions(t *testing.T) {
 	if len(out) != 1 || len(rec.calls) != 1 {
 		t.Fatalf("out=%d uploads=%d, want 1 and 1", len(out), len(rec.calls))
 	}
-	if len(eng.rendered) != maxChunkPreviewPages {
-		t.Fatalf("rendered %d distinct pages %v, want %d", len(eng.rendered), eng.rendered, maxChunkPreviewPages)
+	if len(eng.rendered) != util.MaxPreviewPages {
+		t.Fatalf("rendered %d distinct pages %v, want %d", len(eng.rendered), eng.rendered, util.MaxPreviewPages)
 	}
-	for pn := 0; pn < maxChunkPreviewPages; pn++ {
+	for pn := 0; pn < util.MaxPreviewPages; pn++ {
 		if !eng.rendered[pn] {
 			t.Fatalf("expected 0-based page %d (including positions-only pages) to be rendered; got %v", pn, eng.rendered)
 		}
 	}
-	for pn := maxChunkPreviewPages; pn < 7; pn++ {
+	for pn := util.MaxPreviewPages; pn < 7; pn++ {
 		if eng.rendered[pn] {
 			t.Fatalf("expected 0-based page %d beyond cap not to be rendered; got %v", pn, eng.rendered)
 		}
 	}
 	if string(out[0].PDFPositions) != string(in.PDFPositions) || string(out[0].Positions) != string(in.Positions) {
 		t.Fatalf("expected chunk metadata positions to remain unmodified")
+	}
+}
+
+func TestCropImageChunksCachedPDFFigures(t *testing.T) {
+	cache := &chunkerMediaCache{}
+	ref, err := cache.Put(t.Context(), "pdf", "image/png", []byte("cached"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	figure := schema.ChunkDoc{DocType: "image", Text: "caption", MediaRef: &ref, Extra: map[string]json.RawMessage{"media_preview": json.RawMessage("true")}, PDFPositions: jsonPositions(t, []float64{1, 10, 100, 10, 100})}
+	empty := figure
+	empty.Text = ""
+	got := cropImageChunks(t.Context(), mockCropEngine{}, []schema.ChunkDoc{figure, empty})
+	if got[0].Image != "" || got[0].MediaRef == nil {
+		t.Fatal("cached figure was rendered again")
+	}
+	if kept := finalizeGeneralChunks(got, nil); len(kept) != 1 || kept[0].Text != "caption" {
+		t.Fatalf("empty figure survived: %d", len(kept))
+	}
+}
+
+func TestCropImageChunksSkipsDeniedFiguresButKeepsPreviews(t *testing.T) {
+	ctx := media.WithCache(t.Context(), &chunkerMediaCache{})
+	pos := jsonPositions(t, []float64{1, 10, 100, 10, 100})
+	got := cropImageChunks(ctx, mockCropEngine{}, []schema.ChunkDoc{
+		{DocType: "image", Text: "only caption", PDFPositions: pos, Extra: map[string]json.RawMessage{"media_omitted": json.RawMessage("true")}},
+		{DocType: "table", Text: "table", PDFPositions: pos},
+		{DocType: "text", Text: "body", PDFPositions: pos},
+		{DocType: "image", Text: "uncached", PDFPositions: pos},
+	})
+	if got[0].Image != "" || got[1].Image == "" || got[2].Image == "" || got[3].Image == "" {
+		t.Fatal("only the omitted image should skip rendering")
 	}
 }

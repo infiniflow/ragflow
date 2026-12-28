@@ -9,11 +9,11 @@ sidebar_custom_props: {
 
 # Use Agent with Your Team
 
-Share workflows and ingestion pipelines from the **Agent** page to enable team collaboration.
+Share workflows and ingestion pipelines from **Studio** to enable team collaboration.
 
 ## Workflow Member Permissions
 
-After joining the team, members can view, edit, and run shared workflows under **Agent > Workflow**. All members edit the same draft.
+After joining the team, members can view, edit, and run shared workflows under **Studio > Workflow**. All members edit the same draft.
 
 See [Workflow canvas: Sharing Scope](../../agent/understand_workflow_canvas.md#sharing-scope) for the configuration steps.
 
@@ -34,6 +34,6 @@ A selected published version remains in use until another version is selected. S
 
 ## Ingestion Pipeline Member Permissions
 
-Find shared pipelines under **Agent > Ingestion pipeline**. Members can view and edit them, and use a published version to process Dataset files. Draft edits do not update the version already selected by a Dataset. Only the owner can delete a pipeline or change its sharing scope.
+Find shared pipelines under **Studio > Pipeline**. Members can view and edit them, and use a published version to process Dataset files. Draft edits do not update the version already selected by a Dataset. Only the owner can delete a pipeline or change its sharing scope.
 
 See [Ingestion pipeline sharing settings](../../agent/ingestion_pipeline/create_ingestion_pipeline.md#sharing-scope) for the configuration steps.

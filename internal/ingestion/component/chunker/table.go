@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
@@ -44,12 +45,14 @@ import (
 )
 
 type tableChunkerParam struct {
+	chunkerImageParam
 	schema.TableChunkerParam
 	invalidRowsPerChunk  any
 	invalidIncludeHeader any
 }
 
 func (p *tableChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
 	if conf == nil {
 		return
 	}
@@ -116,7 +119,7 @@ func (c *TableChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 }
 
 // invoke expands the decoded upstream tables into row-grouped table chunks.
-func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
+func (c *TableChunkerComponent) invoke(ctx context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -126,25 +129,47 @@ func (c *TableChunkerComponent) invoke(_ context.Context, inputs map[string]any)
 	}
 
 	// Row-structured payload: batch non-empty table rows according to rows_per_chunk.
-	items := tableItems(schema.PickChunks(upstream.Chunks, upstream.JSONResult), c.param.RowsPerChunk, c.param.IncludeHeader)
+	items := c.tableItems(ctx, schema.PickChunks(upstream.Chunks, upstream.JSONResult))
 	if len(items) == 0 {
 		return emptyOutputs(), nil
 	}
 	return chunkOutputs(items), nil
 }
 
-// tableItems expands each table record into row-grouped chunks of at most
-// rowsPerChunk non-empty data rows; every non-table record passes through as
-// one chunk.
-func tableItems(items []schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
-	if len(items) == 0 {
-		return nil
+// Excel anchors use the original one-based worksheet and row numbers.
+func tableFigureRow(item schema.ChunkDoc) [2]int {
+	if item.SheetIndex != nil && *item.SheetIndex > 0 && isDocumentFigure(item) {
+		if row := nonNegativeIndex(item.Extra["row_start"]); row != nil && *row > 0 {
+			return [2]int{*item.SheetIndex, *row}
+		}
 	}
-	filtered := make([]schema.ChunkDoc, 0, len(items))
+	return [2]int{}
+}
+
+// A floating picture can precede or follow its row in the parser output.
+// Index only the pictures and let the existing row batches claim them.
+func (c *TableChunkerComponent) tableItems(ctx context.Context, items []schema.ChunkDoc) []schema.ChunkDoc {
+	var figures map[[2]int][]schema.ChunkFigure
+	if c.param.references(ctx) {
+		figures = make(map[[2]int][]schema.ChunkFigure)
+		for i, item := range items {
+			if key := tableFigureRow(item); key != [2]int{} {
+				figures[key] = append(figures[key], schema.ChunkFigure{Source: &items[i], Index: i})
+			}
+		}
+	}
+	chunks := make([]schema.ChunkDoc, 0, len(items))
 	for _, item := range items {
-		filtered = append(filtered, expandHTMLTableRows(item, rowsPerChunk, includeHeader)...)
+		chunks = append(chunks, expandHTMLTableRows(item, c.param.RowsPerChunk, c.param.IncludeHeader, figures)...)
 	}
-	return filtered
+	if len(figures) > 0 {
+		// Unmatched pictures (including headers and empty rows) stay standalone.
+		chunks = slices.DeleteFunc(chunks, func(item schema.ChunkDoc) bool {
+			refs, found := figures[tableFigureRow(item)]
+			return found && len(refs) == 0
+		})
+	}
+	return chunks
 }
 
 // expandHTMLTableRows turns one table payload into chunks of at most
@@ -157,7 +182,7 @@ func tableItems(items []schema.ChunkDoc, rowsPerChunk int, includeHeader bool) [
 // spans are repeated across their covered slots and each projected row keeps
 // the same column count as the header, while a header-origin span stays inside
 // the header block and is not stamped into a data row.
-func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int, includeHeader bool) []schema.ChunkDoc {
+func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int, includeHeader bool, figures map[[2]int][]schema.ChunkFigure) []schema.ChunkDoc {
 	td := item.TableData
 	if td == nil {
 		return []schema.ChunkDoc{item}
@@ -271,7 +296,18 @@ func expandHTMLTableRows(item schema.ChunkDoc, rowsPerChunk int, includeHeader b
 		if aligned {
 			tuples := make([][]float64, 0, len(batch))
 			for _, r := range batch {
-				tuples = append(tuples, matrix[r.rowIdx])
+				pos := matrix[r.rowIdx]
+				tuples = append(tuples, pos)
+				if len(figures) == 0 || pos[0] != float64(*item.SheetIndex) || pos[1] != pos[2] || pos[1] != math.Trunc(pos[1]) {
+					continue
+				}
+				key := [2]int{*item.SheetIndex, int(pos[1])}
+				if refs := figures[key]; len(refs) > 0 {
+					for _, fig := range refs {
+						appendFigure(&doc, fig)
+					}
+					figures[key] = nil
+				}
 			}
 			if encoded, err := json.Marshal(tuples); err == nil {
 				doc.Positions = encoded
@@ -302,7 +338,7 @@ func cellGrid(rows [][]string) [][]entity.TableCell {
 // it on ChunkDoc.TableData; items without it (pre-upgrade HTML markup or
 // non-table records) return nil and pass through unchanged. Re-chunk always
 // re-parses from the source document, so a payload never arrives with HTML
-// but no TableData, and no HTML fallback is performed (decision §9.1).
+// but no TableData, and no HTML fallback is performed.
 func tableDataOf(item schema.ChunkDoc) *entity.TableData {
 	return item.TableData
 }

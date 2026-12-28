@@ -1,8 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package handler
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"math"
 	"slices"
@@ -135,22 +151,15 @@ func TestMCPRetrievalUsesFixedWindowAndForwardsPagination(t *testing.T) {
 			if probe.searchUser != "user-1" {
 				t.Fatalf("search userID = %q, want user-1", probe.searchUser)
 			}
-			if probe.getCalls != 1 || !slices.Equal(probe.getIDs, []string{"ds-1"}) {
-				t.Fatalf("GetDataset calls = %d (%v), want 1 ([ds-1])", probe.getCalls, probe.getIDs)
+			if probe.getCalls != 0 {
+				t.Fatalf("GetDataset calls = %d (%v), want none for an empty page", probe.getCalls, probe.getIDs)
 			}
 
-			var payload map[string]interface{}
-			if err := json.Unmarshal([]byte(result), &payload); err != nil {
-				t.Fatalf("result is not valid JSON: %v (%q)", err, result)
-			}
-			pagination, ok := payload["pagination"].(map[string]interface{})
-			if !ok {
-				t.Fatalf("pagination missing from result: %#v", payload)
-			}
-			if pagination["page"] != float64(tc.wantJSONPg) || pagination["page_size"] != float64(tc.wantJSONPS) {
+			pagination := result.Pagination
+			if pagination["page"] != tc.wantJSONPg || pagination["page_size"] != tc.wantJSONPS {
 				t.Fatalf("pagination = %#v, want page=%d page_size=%d", pagination, tc.wantJSONPg, tc.wantJSONPS)
 			}
-			if pagination["total_chunks"] != float64(0) {
+			if pagination["total_chunks"] != int64(0) {
 				t.Fatalf("total_chunks = %#v, want 0", pagination["total_chunks"])
 			}
 		})
@@ -183,8 +192,8 @@ func TestMCPRetrievalRejectsOutOfWindowBeforeAnyDownstreamCall(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "exceeds the fixed rerank candidate window") {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if result != "" {
-				t.Fatalf("unexpected result on rejection: %q", result)
+			if result != nil {
+				t.Fatalf("unexpected result on rejection: %+v", result)
 			}
 			if probe.listCalls != 0 || probe.searchCalls != 0 || probe.getCalls != 0 {
 				t.Fatalf("out-of-window request invoked downstream services: list=%d search=%d get=%d",
@@ -208,8 +217,8 @@ func TestMCPRetrievalPropagatesSearchError(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("error = %v, want the downstream sentinel", err)
 	}
-	if result != "" {
-		t.Fatalf("unexpected result on failure: %q", result)
+	if result != nil {
+		t.Fatalf("unexpected result on failure: %+v", result)
 	}
 	if probe.searchCalls != 1 {
 		t.Fatalf("SearchDatasets calls = %d, want 1", probe.searchCalls)
@@ -228,4 +237,72 @@ func sameIntPtr(got, want *int) bool {
 		return got == nil && want == nil
 	}
 	return *got == *want
+}
+
+func TestMCPRetrievalExplicitScope(t *testing.T) {
+	ctx := permission.WithIdentity(t.Context(), "user-1", "")
+	probe := &recordingDatasetService{listRows: []map[string]any{{"id": "ds-1"}, {"id": "ds-2"}}}
+	if _, err := mcpRetrievalWithDocs(ctx, probe, nil, mcp.RetrievalRequest{Question: "  ", SearchAll: true}); err == nil {
+		t.Fatal("blank question reached search")
+	}
+	for _, req := range []mcp.RetrievalRequest{
+		{}, {DocumentIDs: []string{"doc"}}, {DatasetIDs: []string{}}, {DatasetIDs: []string{"ds-1", " "}},
+		{DatasetIDs: []string{}, SearchAll: true}, {DatasetIDs: []string{"ds-1"}, SearchAll: true},
+	} {
+		req.Question = "q"
+		if _, err := mcpRetrievalWithDocs(ctx, probe, nil, req); err == nil {
+			t.Errorf("accepted ambiguous scope: %+v", req)
+		}
+	}
+	if probe.searchCalls != 0 || probe.listCalls != 0 || probe.getCalls != 0 {
+		t.Fatal("invalid scope reached dataset service")
+	}
+	if _, err := mcpRetrievalWithDocs(ctx, probe, nil, mcp.RetrievalRequest{Question: "q", SearchAll: true}); err != nil || probe.listCalls != 1 || probe.searchCalls != 1 || !slices.Equal(probe.request.DatasetIDs, []string{"ds-1", "ds-2"}) {
+		t.Fatalf("explicit all: %+v %v", probe, err)
+	}
+	probe.listRows = nil
+	if _, err := mcpRetrievalWithDocs(ctx, probe, nil, mcp.RetrievalRequest{Question: "q", SearchAll: true}); err == nil || probe.searchCalls != 1 {
+		t.Fatal("empty directory must stop retrieval")
+	}
+}
+
+func TestMCPRetrievalEnrichesOnlyHits(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		ds := &recordingDatasetService{response: &service.SearchDatasetsResponse{Chunks: []map[string]any{{"kb_id": "b"}, {"dataset_id": "b"}, {"dataset_id": "unrequested"}}}}
+		out, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "user", ""), ds, nil, mcp.RetrievalRequest{DatasetIDs: []string{"a", "b", "c"}, Question: "q", Compact: compact})
+		if err != nil || !slices.Equal(ds.getIDs, []string{"b"}) || out.Chunks[0]["dataset_name"] != "dataset-b" || out.QueryInfo["dataset_count"] != 3 {
+			t.Fatalf("compact=%v lookups=%v result=%+v err=%v", compact, ds.getIDs, out, err)
+		}
+	}
+}
+
+func TestMCPRetrievalKnownIDsSkipDirectoryListing(t *testing.T) {
+	probe := &recordingDatasetService{}
+	ctx := permission.WithIdentity(t.Context(), "alice", "")
+	result, err := mcpRetrievalWithDocs(ctx, probe, nil, mcp.RetrievalRequest{Question: "对比两个库", DatasetIDs: []string{"a", "b", "a"}, Compact: true})
+	if err != nil || probe.listCalls != 0 || probe.searchCalls != 1 || !slices.Equal(probe.request.DatasetIDs, []string{"a", "b"}) || result.QueryInfo["dataset_count"] != 2 {
+		t.Fatalf("direct joint retrieval: %+v %v", probe, err)
+	}
+}
+
+func TestMCPRetrievalRankingModes(t *testing.T) {
+	for _, tc := range []struct {
+		ids              []string
+		weight           float64
+		rerank           string
+		boost, diversify bool
+	}{
+		{[]string{"a"}, .3, "", true, false},
+		{[]string{"a", "a"}, .3, "", true, false},
+		{[]string{"a", "b"}, .3, "", false, true},
+		{[]string{"a", "b"}, 1, "", false, false},
+		{[]string{"a"}, .3, "custom", false, false},
+	} {
+		ds := &recordingDatasetService{}
+		req := mcp.RetrievalRequest{Question: "travel", DatasetIDs: tc.ids, VectorSimilarityWeight: tc.weight, RerankID: tc.rerank}
+		_, err := mcpRetrievalWithDocs(permission.WithIdentity(t.Context(), "u", ""), ds, nil, req)
+		if err != nil || ds.request.BoostEvidence != tc.boost || ds.request.DiversifyDatasets != tc.diversify {
+			t.Fatalf("%+v: unexpected ranking mode %+v (%v)", tc, ds.request, err)
+		}
+	}
 }

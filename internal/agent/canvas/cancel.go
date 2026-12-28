@@ -60,8 +60,7 @@ var cancelClientFn = func() (*redis.Client, error) {
 
 // WatchCancel blocks until either ctx is canceled or the Redis
 // "{sessionID}-cancel" key contains a non-empty value. When fired, it calls
-// onCancel exactly once and returns. Polling interval is fixed
-// at 500ms (see plan §4.9 — revised 2026-06-03 from 1s to 500ms).
+// onCancel exactly once and returns. Polling interval is fixed at 500ms.
 //
 // WatchCancel is intended to run as a side goroutine with onCancel wired to
 // the cancel function for the workflow context:

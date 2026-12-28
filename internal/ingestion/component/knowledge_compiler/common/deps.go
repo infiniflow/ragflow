@@ -19,10 +19,14 @@ package common
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/progress"
 )
 
@@ -55,6 +59,9 @@ type ChatRequest struct {
 	// transient-error retries (GenJSON is such a caller). It is internal
 	// plumbing and is not part of the user-facing model request.
 	DisableRetry bool
+	// JSONArray marks callers whose JSON reply may be a top-level array
+	// (GenJSONOrArray). It is internal cache-validation plumbing.
+	JSONArray bool
 }
 
 // ChatSettings are caller-provided LLM overrides for every request in one
@@ -225,17 +232,102 @@ type RedisClient interface {
 	// Minimal lock surface; full API added in M8.
 }
 
+// MapCheckpointStore persists successful MAP batches until a memory task can
+// finish its ordered embedding and deduplication phases.
+type MapCheckpointStore interface {
+	Get(context.Context, string) (string, error)
+	Set(context.Context, string, string, time.Duration) bool
+}
+
+// BatchSubmitter fans out independent compiler jobs on the shared worker
+// pool. Production wiring supplies knowledge_compile.SubmitCompilerLLMJobs;
+// nil falls back to bounded local concurrency so direct package use never
+// silently serializes work.
+type BatchSubmitter func(ctx context.Context, jobs []func() error) error
+
+// RunBatches executes jobs with the configured submitter, or with a bounded
+// local concurrent runner when none is injected. Permanent errors cancel
+// queued work; transient provider errors let sibling jobs finish.
+func RunBatches(ctx context.Context, submit BatchSubmitter, jobs []func() error) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	if submit != nil {
+		return submit(ctx, jobs)
+	}
+	return runLocalBatches(ctx, jobs)
+}
+
+func runLocalBatches(ctx context.Context, jobs []func() error) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := runtime.NumCPU()
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	jobCh := make(chan func() error)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+		if !appcommon.IsTransientError(err) {
+			cancel()
+		}
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				if runCtx.Err() != nil {
+					continue
+				}
+				if err := job(); err != nil {
+					recordErr(err)
+				}
+			}
+		}()
+	}
+	for _, job := range jobs {
+		select {
+		case <-runCtx.Done():
+			goto drain
+		case jobCh <- job:
+		}
+	}
+drain:
+	close(jobCh)
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
+
 // Deps bundles the runtime capabilities a variant needs. All fields are
 // interfaces so tests inject stubs; production wiring lives in
-// internal/ingestion/task (see PORT_PLAN.md §4 dependency injection seam).
+// internal/ingestion/task.
 type Deps struct {
 	// Progress is the fraction budget allocated to this compilation template.
-	Progress      progress.Window
-	Chat          ChatInvoker
-	Embed         Embedder
-	Tokenizer     Tokenizer
-	HistoricalKNN HistoricalKNN // optional (wiki)
-	WikiPages     WikiPageStore // optional (wiki)
+	Progress             progress.Window
+	BatchSubmitter       BatchSubmitter
+	MapCheckpoints       MapCheckpointStore
+	MapCheckpointAttempt int
+	Chat                 ChatInvoker
+	Embed                Embedder
+	Tokenizer            Tokenizer
+	HistoricalKNN        HistoricalKNN // optional (wiki)
+	WikiPages            WikiPageStore // optional (wiki)
 	// WikiMapVersions requires BOTH TenantID and DatasetID on every access:
 	// the DocStore-backed store keys its rows ragflow_<tenant_id>/<kb_id> and
 	// fails loudly on an empty scope.
@@ -343,6 +435,12 @@ type TemplateInfo struct {
 	ID     string
 	Kind   string
 	Config map[string]any
+	// Version is the published version Config was resolved from; 0 means nothing
+	// has ever been published and the working config is in force. It is stamped
+	// on every compiled row because an edit takes effect on publish, not on
+	// save: rows outlive the version that wrote them, and without the stamp a
+	// reader cannot tell "this assertion is stale" from "the model says this".
+	Version int
 }
 
 var (
@@ -370,4 +468,48 @@ func ResolveTemplate(ctx context.Context, db *gorm.DB, tenantID, templateID stri
 		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: compilation_template_id provided but no TemplateResolver installed (production wiring must call common.SetTemplateResolver)")
 	}
 	return r(ctx, db, tenantID, templateID)
+}
+
+// BuiltinCompilerResolver loads a compiler definition shipped with the product
+// by its id. It is deliberately narrower than TemplateResolver: it takes no db
+// and no tenant, because a built-in compiler must resolve to the same template
+// for every tenant. A built-in id that also names a tenant's template row must
+// not depend on which tenant happens to run the pipeline, otherwise the same
+// saved canvas would compile differently per tenant.
+type BuiltinCompilerResolver func(ctx context.Context, id string) (TemplateInfo, error)
+
+var (
+	builtinCompilerResolverMu sync.RWMutex
+	builtinCompilerResolver   BuiltinCompilerResolver
+)
+
+// SetBuiltinCompilerResolver installs the production (or test)
+// BuiltinCompilerResolver. Production wiring calls this from an init() in
+// internal/ingestion/task; tests may inject a stub.
+func SetBuiltinCompilerResolver(r BuiltinCompilerResolver) {
+	builtinCompilerResolverMu.Lock()
+	defer builtinCompilerResolverMu.Unlock()
+	builtinCompilerResolver = r
+}
+
+// ResolveBuiltinCompiler resolves a built-in compiler id to its template
+// definition. Returns an error when no resolver is installed (a
+// builtin_compiler_id was provided but the wiring is missing) rather than
+// falling through to the tenant table, so a misconfigured deployment fails
+// loudly instead of silently compiling from a possibly unrelated template.
+func ResolveBuiltinCompiler(ctx context.Context, id string) (TemplateInfo, error) {
+	builtinCompilerResolverMu.RLock()
+	r := builtinCompilerResolver
+	builtinCompilerResolverMu.RUnlock()
+	if r == nil {
+		return TemplateInfo{}, fmt.Errorf("knowledge_compiler: builtin_compiler_id provided but no BuiltinCompilerResolver installed (production wiring must call common.SetBuiltinCompilerResolver)")
+	}
+	info, err := r(ctx, id)
+	if err != nil {
+		return TemplateInfo{}, err
+	}
+	if strings.TrimSpace(info.ID) == "" {
+		info.ID = id
+	}
+	return info, nil
 }

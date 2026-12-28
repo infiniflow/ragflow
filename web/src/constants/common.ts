@@ -72,11 +72,13 @@ export enum LanguageAbbreviation {
   It = 'it',
   Bg = 'bg',
   Ar = 'ar',
+  Fa = 'fa',
   Tr = 'tr',
   Ko = 'ko',
   Nl = 'nl',
   Az = 'az',
   Uz = 'uz',
+  Sv = 'sv',
 }
 
 export const LanguageAbbreviationMap = {
@@ -94,11 +96,13 @@ export const LanguageAbbreviationMap = {
   [LanguageAbbreviation.It]: 'Italiano',
   [LanguageAbbreviation.Bg]: 'Български',
   [LanguageAbbreviation.Ar]: 'العربية',
+  [LanguageAbbreviation.Fa]: 'فارسی',
   [LanguageAbbreviation.Tr]: 'Türkçe',
   [LanguageAbbreviation.Ko]: '한국어',
   [LanguageAbbreviation.Nl]: 'Nederlands',
   [LanguageAbbreviation.Az]: 'Azərbaycanca',
   [LanguageAbbreviation.Uz]: 'O‘zbekcha',
+  [LanguageAbbreviation.Sv]: 'Svenska',
 };
 
 export const LanguageTranslationMap = {

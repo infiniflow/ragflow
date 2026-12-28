@@ -37,20 +37,24 @@ import (
 	"regexp"
 	"strings"
 
-	"gorm.io/gorm"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/parser/tableutil"
 	"ragflow/internal/tokenizer"
+
+	"gorm.io/gorm"
 )
 
 type qaChunkerParam struct {
+	chunkerImageParam
 	Lang string `json:"lang,omitempty"`
 }
 
 func (p *qaChunkerParam) Update(conf map[string]any) {
+	p.updateImageOptions(conf)
+
 	if v, ok := conf["lang"]; ok {
 		if s, ok := v.(string); ok {
 			p.Lang = s
@@ -83,11 +87,6 @@ func (c *QAChunkerComponent) Inputs() map[string]string { return ChunkerInputs }
 func (c *QAChunkerComponent) Outputs() map[string]string { return ChunkerOutputs }
 
 func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	return c.invoke(ctx, inputs)
-}
-
-// invoke extracts question-answer pairs from the decoded upstream payload.
-func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (map[string]any, error) {
 	if inputs == nil {
 		return emptyOutputs(), nil
 	}
@@ -97,9 +96,79 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	}
 
 	lang, _ := inputs["lang"].(string)
+	fileType := upstream.FileType
+	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
+		fileType = "csv"
+	}
+	refs := c.param.prepareBody(ctx, &upstream)
+	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
+	pairs := extractQAJSON(items, fileType, refs)
+	docs := c.qaChunks(pairs, lang)
+	if refs {
+		paired := docs
+		docs = make([]schema.ChunkDoc, 0, len(paired))
+		first := 0
+		for i, item := range items {
+			end := first
+			for end < len(pairs) && pairs[end].source == i {
+				end++
+			}
+			if isDocumentFigure(item) {
+				docs = append(docs, item)
+			}
+			var trailing []schema.ChunkDoc
+			for _, fig := range item.Figures {
+				owner := 0
+				if end-first != 1 {
+					owner = -1
+					if rows := parser.PDFPositionRowsFromJSON(item.PDFPositions); len(rows) == end-first {
+						owner = qaFigureRow(rows, *fig.Source)
+					}
+				}
+				if parent, _ := fig.Source.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
+					if fig.Leading {
+						docs = append(docs, *fig.Source)
+					} else {
+						trailing = append(trailing, *fig.Source)
+					}
+					continue
+				}
+				doc := &paired[first+owner]
+				if fig.Leading {
+					doc.Figures = append(doc.Figures, fig)
+				} else if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
+					// Anchor in the parsed field, independent of the source separator
+					// and of the localized labels added by qaChunks.
+					pair := pairs[first]
+					answer := rmQAPrefix(pair.Answer)
+					start := strings.LastIndex(item.Text, answer)
+					if start >= 0 && fig.Offset >= visibleLength(item.Text[:start]) {
+						fig.Offset += visibleLength(doc.Text) - visibleLength(answer) - visibleLength(item.Text[:start])
+					} else {
+						question := rmQAPrefix(pair.Question)
+						rendered, _, _ := strings.Cut(doc.Text, "\t")
+						if start := strings.Index(item.Text, question); start >= 0 {
+							fig.Offset += visibleLength(rendered) - visibleLength(question) - visibleLength(item.Text[:start])
+						}
+					}
+					fig.Offset = max(0, fig.Offset)
+					doc.Figures = append(doc.Figures, fig)
+				} else {
+					appendFigure(doc, fig)
+				}
+			}
+			docs = append(docs, paired[first:end]...)
+			docs = append(docs, trailing...)
+			first = end
+		}
+	}
+	return chunkOutputs(docs), nil
+}
+
+func (c *QAChunkerComponent) qaChunks(qaPairs []qaPair, lang string) []schema.ChunkDoc {
 	qPrefix, aPrefix := "问题：", "回答："
-	// The component's lang wins, else the dataset language (as Python's
-	// qa.chunk(lang=...)); Chinese when neither is set.
+	// The component's lang wins, else the dataset language; Chinese when
+	// neither is set.
 	prefixLang := c.param.Lang
 	if prefixLang == "" {
 		prefixLang = lang
@@ -107,12 +176,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 	if strings.EqualFold(prefixLang, "english") {
 		qPrefix, aPrefix = "Question: ", "Answer: "
 	}
-
-	fileType := upstream.FileType
-	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-		fileType = "csv"
-	}
-	qaPairs := extractQAJSON(schema.PickChunks(upstream.Chunks, upstream.JSONResult), fileType)
 
 	chunks := make([]schema.ChunkDoc, 0, len(qaPairs))
 	tok := tokenizer.New(lang)
@@ -133,8 +196,6 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 			Sheet:         pair.Sheet,
 			SheetIndex:    pair.SheetIndex,
 		}
-		//
-		// index), image id + coordinates carried from the source item.
 		if pair.RowNum >= 0 {
 			chunk.TopInt = []int{pair.RowNum}
 		}
@@ -152,10 +213,11 @@ func (c *QAChunkerComponent) invoke(_ context.Context, inputs map[string]any) (m
 		chunks = append(chunks, chunk)
 	}
 
-	return chunkOutputs(chunks), nil
+	return chunks
 }
 
 type qaPair struct {
+	source   int
 	Question string
 	Answer   string
 	// RowNum is the 0-based source line/record index, mapped to
@@ -183,9 +245,9 @@ type qaPair struct {
 // cannot be confused with leading text that way and keep accepting a space.
 var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[\t:： ]+|(?:user|assistant|question|answer|q|a) *[\t:：][\t:： ]*)`)
 
-// rmQAPrefix mirrors rag/app/qa.py's rmPrefix: strip the cell first and only
-// then remove a leading question/answer label. The table path hands over cells
-// exactly as the parser read them, so a single leading space used to defeat the
+// rmQAPrefix strips surrounding whitespace first and only then removes a
+// leading question/answer label. The table path hands over cells exactly as
+// the parser read them, so a single leading space used to defeat the
 // ^-anchored pattern and leave the label in place — the chunk then read
 // "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
@@ -199,8 +261,6 @@ func isCSV(name string) bool {
 // ---------------------------------------------------------------------------
 // Markdown QA extraction
 // ---------------------------------------------------------------------------
-
-var mdHeading = regexp.MustCompile(`^(#*)`)
 
 // ---------------------------------------------------------------------------
 // Text / delimiter-based QA extraction (txt, csv)
@@ -251,8 +311,7 @@ func extractQATextTab(lines []string) []qaPair {
 }
 
 // extractQATextCSV uses a full-text csv.Reader so that quoted fields
-// that span multiple physical lines are parsed correctly (mirrors the
-// fix in infiniflow/ragflow#16881)
+// spanning multiple physical lines are parsed correctly.
 //
 // Because csv.Reader can merge several physical lines into one record,
 // we track the byte offset via InputOffset() and map it back to the
@@ -315,9 +374,8 @@ func extractQATextCSV(text string, lines []string) []qaPair {
 }
 
 // detectDelimiter decides how a text Q&A payload separates question from
-// answer, mirroring Python's csv_pair_delimiter (rag/app/qa.py): TAB is the
-// documented delimiter, but a file that reads as comma separated must keep
-// reading with comma.
+// answer: TAB is the documented delimiter, but a file that reads as comma
+// separated must keep reading with comma.
 //
 // A file with no TAB anywhere is comma separated. Otherwise the payload is read
 // as comma-separated records, and a record that carries a TAB is TAB separated
@@ -379,10 +437,13 @@ func detectDelimiter(text string) string {
 // JSON / structured QA extraction
 // ---------------------------------------------------------------------------
 
-func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
+func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
-	for _, item := range items {
+	for i, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
 		var tmp []qaPair
 		td := tableDataOf(item)
 		txt, _ := itemText(item)
@@ -419,6 +480,7 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string) []qaPair {
 		// pair its own tuple (R1: a row chunk must not carry the whole
 		// table's matrix in positions[0]).
 		for _, p := range tmp {
+			p.source = i
 			p.Sheet = item.Sheet
 			p.SheetIndex = item.SheetIndex
 			p.Image = item.Image
@@ -499,4 +561,26 @@ func qaPairsFromRows(rows [][]string, strictPairs bool, positions json.RawMessag
 
 func init() {
 	MustRegisterChunker(ComponentNameQAChunker)
+}
+
+// A single page box cannot distinguish several pairs. Accept a row only
+// when the source has one ordered box per pair and it contains the figure.
+func qaFigureRow(rows [][]float64, figure schema.ChunkDoc) int {
+	box, ok := firstPositionRow(lineRecord{pdfPositions: figure.PDFPositions, positions: figure.Positions})
+	if !ok || box[4] <= box[3] || box[2] <= box[1] {
+		return -1
+	}
+	match := -1
+	for i, row := range rows {
+		if i > 0 {
+			prev := rows[i-1]
+			if row[0] < prev[0] || row[0] == prev[0] && row[3] < prev[4] {
+				return -1
+			}
+		}
+		if box[0] == row[0] && box[1] >= row[1] && box[2] <= row[2] && box[3] >= row[3] && box[4] <= row[4] {
+			match = i
+		}
+	}
+	return match
 }
