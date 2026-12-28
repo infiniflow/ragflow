@@ -19,7 +19,6 @@ package dao
 import (
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"gorm.io/gorm"
@@ -537,65 +536,36 @@ func TestMigrateIngestionLegacyConfigsCanvasDSL(t *testing.T) {
 	}
 }
 
-func TestMigrateIngestionLegacyConfigsRejectsMalformed(t *testing.T) {
+func TestMigrateIngestionLegacyConfigsSkipsMalformedParserConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, db *gorm.DB)
-		want  string
+		name string
+		raw  string
 	}{
-		{
-			name: "extractor top_n",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"Extractor:AutoExtractDefault":{"auto_keywords":"many"}}`)
-			},
-			want: "auto_keywords",
-		},
-		{
-			name: "extractor metadata_config",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"Extractor:AutoExtractDefault":{"metadata_config":"bad"}}`)
-			},
-			want: "metadata_config",
-		},
-		{
-			name: "extractor fields",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"Extractor:AutoExtractDefault":{"fields":"bad"}}`)
-			},
-			want: "metadata",
-		},
-		{
-			name: "extractor field_name",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"Extractor:AutoExtractDefault":{"field_name":5}}`)
-			},
-			want: "field_name",
-		},
-		{
-			name: "extractor sys_prompt",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"Extractor:AutoExtractDefault":{"sys_prompt":5}}`)
-			},
-			want: "sys_prompt",
-		},
-		{
-			name: "title rules",
-			setup: func(t *testing.T, db *gorm.DB) {
-				insertIngestionConfig(t, db, "knowledgebase", "kb", "general", `{"TitleChunker:X":{"rules":"bad"}}`)
-			},
-			want: "rules",
-		},
+		{"page range", `{"pages":[[0,0]]}`},
+		{"extractor top_n", `{"Extractor:AutoExtractDefault":{"auto_keywords":"many"}}`},
+		{"extractor metadata_config", `{"Extractor:AutoExtractDefault":{"metadata_config":"bad"}}`},
+		{"extractor fields", `{"Extractor:AutoExtractDefault":{"fields":"bad"}}`},
+		{"extractor field_name", `{"Extractor:AutoExtractDefault":{"field_name":5}}`},
+		{"extractor sys_prompt", `{"Extractor:AutoExtractDefault":{"sys_prompt":5}}`},
+		{"title rules", `{"TitleChunker:X":{"rules":"bad"},"chunk_token_num":128}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openIngestionMigrationDB(t)
 			writeDatabaseVersion(t, db, "v1.0.0.1")
-			tc.setup(t, db)
-			err := migrateIngestionLegacyConfigs(t.Context(), db)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v; want containing %q", err, tc.want)
+			insertIngestionConfig(t, db, "document", "bad", "general", tc.raw)
+			insertIngestionConfig(t, db, "document", "good", "general", `{"Extractor:AutoExtractDefault":{"auto_keywords":3}}`)
+			if err := migrateIngestionLegacyConfigs(t.Context(), db); err != nil {
+				t.Fatal(err)
 			}
-			if got := databaseVersion(t, db); got != "v1.0.0.1" {
-				t.Fatalf("failed migration advanced version to %q", got)
+			if got := readLegacyParserConfig(t, db, "document", "bad"); !reflect.DeepEqual(got, decodeIngestionConfig(t, tc.raw)) {
+				t.Errorf("invalid parser config was modified: %v", got)
+			}
+			want := decodeIngestionConfig(t, `{"Extractor:AutoExtractDefault":{"keywords":{"top_n":3}}}`)
+			if got := readLegacyParserConfig(t, db, "document", "good"); !reflect.DeepEqual(got, want) {
+				t.Errorf("valid parser config = %v; want %v", got, want)
+			}
+			if got := databaseVersion(t, db); got != ingestionLegacyConfigTargetVersion {
+				t.Errorf("version = %q; want %q", got, ingestionLegacyConfigTargetVersion)
 			}
 		})
 	}
