@@ -20,15 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
-
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/component/knowledge_compiler/internal/templatetest"
 	"ragflow/internal/ingestion/component/progress"
 	"ragflow/internal/utility"
 )
@@ -51,30 +48,10 @@ func TestRenderPrompt(t *testing.T) {
 }
 
 func TestBuiltinMindmapTemplate(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "knowledge_compile", "templates", "mind_map.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var template struct {
-		Config map[string]any `yaml:"config"`
-	}
-	if err := yaml.Unmarshal(data, &template); err != nil {
-		t.Fatal(err)
-	}
-	guidance := templateGuidance(template.Config, "English")
+	cfg := templatetest.LoadConfig(t, "mind_map.yaml")
+	guidance := templateGuidance(cfg, "English")
 	for _, section := range []string{"entity", "relation"} {
-		fields := common.TemplateFields(common.GetMap(template.Config, section))
-		if len(fields) == 0 {
-			t.Fatalf("missing built-in %s fields", section)
-		}
-		for _, raw := range fields {
-			field := raw.(map[string]any)
-			for _, key := range []string{"type", "description", "rule"} {
-				if want := strings.TrimSpace(field[key].(string)); !strings.Contains(guidance, want) {
-					t.Errorf("missing built-in %s %s %q", section, key, want)
-				}
-			}
-		}
+		templatetest.CheckFields(t, cfg, section, guidance, "type", "description", "rule")
 	}
 }
 
@@ -428,11 +405,13 @@ func TestRunUsesMindmapTemplate(t *testing.T) {
 	}
 }
 
-func TestRunRetriesInvalidJSON(t *testing.T) {
+func runWithJSONRetry(t *testing.T, ctx context.Context, window progress.Window) common.Outputs {
+	t.Helper()
 	chat := &retryChat{}
-	outputs, err := Run(context.Background(), common.Deps{
+	outputs, err := Run(ctx, common.Deps{
 		Chat:     chat,
 		TenantID: "t1",
+		Progress: window,
 	}, common.Param{}, common.Inputs{
 		Chunks: []common.Chunk{{ID: "c1", Text: "source text"}},
 		DocID:  "d1",
@@ -443,41 +422,29 @@ func TestRunRetriesInvalidJSON(t *testing.T) {
 	if len(chat.requests) != 2 {
 		t.Fatalf("chat calls = %d, want 2 after one invalid JSON response", len(chat.requests))
 	}
+	return outputs
+}
+
+func TestRunRetriesInvalidJSON(t *testing.T) {
+	outputs := runWithJSONRetry(t, t.Context(), progress.Window{})
 	if len(outputs.Products) != 3 {
 		t.Fatalf("products = %d, want root, child, and relation", len(outputs.Products))
 	}
 }
 
 func TestRunReportsBatchGenerateUnit(t *testing.T) {
-	// The generation counter advances once per batch (including a batch whose
-	// JSON retries were exhausted), so it must be reported as a batch unit,
-	// not as a number of generated entities.
 	var details []runtime.ProgressDetail
 	base := runtime.WithProgressDetailCallback(t.Context(), func(_ string, d runtime.ProgressDetail) {
 		details = append(details, d)
 	})
 	ctx := runtime.BindComponentDetail(base, "mindmap")
-	_, err := Run(ctx, common.Deps{
-		Chat:     &retryChat{},
-		TenantID: "t1",
-		Progress: progress.Window{Span: 1},
-	}, common.Param{}, common.Inputs{
-		Chunks: []common.Chunk{{ID: "c1", Text: "source text"}},
-		DocID:  "d1",
-	})
-	if err != nil {
-		t.Fatalf("Run returned error: %v", err)
+	runWithJSONRetry(t, ctx, progress.Window{Span: 1})
+	if len(details) != 1 {
+		t.Fatalf("got %d progress updates, want one for the retried batch", len(details))
 	}
-	if len(details) == 0 {
-		t.Fatal("no progress detail reported")
-	}
-	for _, d := range details {
-		if d.Unit != "batch:generate" {
-			t.Fatalf("unit = %q, want batch:generate (counter tracks batches, not entities)", d.Unit)
-		}
-		if d.Total != 1 || d.Current == 0 {
-			t.Fatalf("position = %d/%d, want a batch position", d.Current, d.Total)
-		}
+	d := details[0]
+	if d.Unit != "batch:generate" || d.Current != 1 || d.Total != 1 {
+		t.Fatalf("got %s %d/%d, want batch:generate 1/1", d.Unit, d.Current, d.Total)
 	}
 }
 
