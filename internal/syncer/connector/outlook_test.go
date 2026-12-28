@@ -102,7 +102,10 @@ func TestOutlookConnectorModificationWindow(t *testing.T) {
 		name, received, modified, want string
 	}{
 		{"edited after delivery", old, edited, edited},
-		{"edit after window", received, "2026-01-04T00:00:01Z", ""},
+		{"receipt in window with later edit", received, "2026-01-04T00:00:01Z", received},
+		{"old receipt with future edit", old, "2026-01-04T00:00:01Z", ""},
+		{"two events in window", received, edited, edited},
+		{"only future edit", "", "2026-01-04T00:00:01Z", ""},
 		{"unchanged old mail", old, old, ""},
 		{"delivery after modification", received, old, received},
 		{"no modification time", received, "", received},
@@ -151,6 +154,20 @@ func TestOutlookConnectorModificationWindow(t *testing.T) {
 				t.Fatalf("checkpoint = %+v, want same message and time", cp)
 			}
 		})
+	}
+}
+
+func TestOutlookConnectorRestartsReceiptOnlyCheckpoint(t *testing.T) {
+	// A receipt-only scan could have skipped an edited message before m2.
+	// Even if m2 is still on the page, we cannot resume after it safely.
+	connector := newFixtureOutlookConnector()
+	checkpoint := &SyncCheckpoint{
+		SourceID: "m2",
+		Cursor:   `{"user_id":"user-1","page_url":"https://graph.example.test/page","offset":1,"source_id":"m2"}`,
+	}
+	_, err := connector.OpenSync(t.Context(), SyncRequest{Resume: checkpoint})
+	if !errors.Is(err, ErrSyncResumeInvalid) {
+		t.Fatalf("OpenSync err = %v, want ErrSyncResumeInvalid", err)
 	}
 }
 
