@@ -26,7 +26,7 @@ import (
 	"strings"
 
 	"ragflow/internal/mcp"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/permission"
 )
 
@@ -133,8 +133,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusUnauthorized, -32001, "Authentication required", nil)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, memoryagent.MaxCaptureRequest+1))
-	if err != nil || len(body) > memoryagent.MaxCaptureRequest {
+	body, err := io.ReadAll(io.LimitReader(r.Body, memorypkg.MaxCaptureRequest+1))
+	if err != nil || len(body) > memorypkg.MaxCaptureRequest {
 		writeRPCError(w, http.StatusRequestEntityTooLarge, -32600, "request too large", nil)
 		return
 	}
@@ -151,7 +151,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	target := ""
 	if snap.round != nil {
 		hostTarget, ok := cfg.Target(snap.session.Host)
-		if !ok || hostTarget.Mode == memoryagent.ModeDisabled || !hostTarget.ReadEnabled() || strings.TrimSpace(hostTarget.MemoryID) == "" {
+		if !ok || hostTarget.Mode == memorypkg.ModeDisabled || !hostTarget.ReadEnabled() || strings.TrimSpace(hostTarget.MemoryID) == "" {
 			writeRPCError(w, http.StatusForbidden, -32002, "Memory binding is unavailable", rpcid)
 			return
 		}

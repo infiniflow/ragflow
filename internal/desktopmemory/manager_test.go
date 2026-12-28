@@ -25,31 +25,31 @@ import (
 	"sync"
 	"testing"
 
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 type recordingConnector struct {
 	mu       sync.Mutex
 	targets  []string
-	searches []memoryagent.SearchRequest
+	searches []memorypkg.SearchRequest
 }
 
-func (c *recordingConnector) SearchAgentMemory(_ context.Context, memoryID string, req *memoryagent.SearchRequest) (*memoryagent.SearchResponse, *memoryagent.Error) {
+func (c *recordingConnector) SearchMemoryRecords(_ context.Context, memoryID string, req *memorypkg.SearchRequest) (*memorypkg.SearchResponse, *memorypkg.Error) {
 	c.mu.Lock()
 	c.targets = append(c.targets, memoryID)
 	c.searches = append(c.searches, *req)
 	c.mu.Unlock()
-	return &memoryagent.SearchResponse{Results: []memoryagent.SearchItem{{
-		ID: memoryID + "-1", Type: memoryagent.RecordTypeRaw, Origin: memoryagent.OriginHook,
+	return &memorypkg.SearchResponse{Results: []memorypkg.SearchItem{{
+		ID: memoryID + "-1", Type: memorypkg.RecordTypeRaw, Origin: memorypkg.OriginHook,
 		Content: "record from " + memoryID, ValidAt: "2026-12-25 09:00:00",
 	}}}, nil
 }
 
-func (c *recordingConnector) GetAgentMemoryMessage(_ context.Context, memoryID, id string) (*memoryagent.Record, *memoryagent.Error) {
+func (c *recordingConnector) GetMemoryRecord(_ context.Context, memoryID, id string) (*memorypkg.Record, *memorypkg.Error) {
 	c.mu.Lock()
 	c.targets = append(c.targets, memoryID)
 	c.mu.Unlock()
-	return &memoryagent.Record{ID: id, Type: memoryagent.RecordTypeRaw, Content: "record from " + memoryID, ValidAt: "2026-12-25 09:00:00"}, nil
+	return &memorypkg.Record{ID: id, Type: memorypkg.RecordTypeRaw, Content: "record from " + memoryID, ValidAt: "2026-12-25 09:00:00"}, nil
 }
 
 func (c *recordingConnector) lastTarget() string {
@@ -73,7 +73,7 @@ type localTest struct {
 func newLocalTest(t *testing.T) *localTest {
 	t.Helper()
 	lt := &localTest{t: t, cfgPath: t.TempDir() + "/config.json", conn: &recordingConnector{}}
-	lt.writeConfig("mem-A", memoryagent.ModeReadCapture)
+	lt.writeConfig("mem-A", memorypkg.ModeReadCapture)
 	lt.manager = NewManager(lt.conn, func() string { return lt.cfgPath }, func(context.Context) (string, string, error) { return "owner-1", "tenant-1", nil })
 	lt.server = httptest.NewServer(lt.manager)
 	lt.manager.SetListenerAddr(lt.server.Listener.Addr().String())
@@ -86,10 +86,10 @@ func newLocalTest(t *testing.T) *localTest {
 
 func (lt *localTest) writeConfig(memoryID, mode string) {
 	lt.t.Helper()
-	cfg := memoryagent.DefaultFileConfig()
-	cfg.Hosts["codex"] = memoryagent.HostTarget{MemoryID: memoryID, Mode: mode}
-	cfg.Hosts["dsh"] = memoryagent.HostTarget{MemoryID: "mem-D", Mode: memoryagent.ModeReadOnly}
-	if err := memoryagent.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
+	cfg := memorypkg.DefaultFileConfig()
+	cfg.Hosts["codex"] = memorypkg.HostTarget{MemoryID: memoryID, Mode: mode}
+	cfg.Hosts["dsh"] = memorypkg.HostTarget{MemoryID: "mem-D", Mode: memorypkg.ModeReadOnly}
+	if err := memorypkg.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
 		lt.t.Fatal(err)
 	}
 }
@@ -172,7 +172,7 @@ func TestLocalMemoryMCPBindingLifecycleReadOnlyDisabledAndUnbound(t *testing.T) 
 	if _, err := lt.manager.EndRound(created.ID, "r1"); err != nil {
 		t.Fatal(err)
 	}
-	if round, err := lt.manager.StartRound(created.ID, "r2"); err != nil || round.MemoryID != "mem-B" || round.Mode != memoryagent.ModeReadOnly {
+	if round, err := lt.manager.StartRound(created.ID, "r2"); err != nil || round.MemoryID != "mem-B" || round.Mode != memorypkg.ModeReadOnly {
 		t.Fatalf("round2 = %+v err=%v", round, err)
 	}
 	if resp, body := lt.post(created.Token, `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"memory_search_facts","arguments":{"query":"q"}}}`); resp.StatusCode != 200 || !strings.Contains(body, "record from mem-B") {
@@ -209,10 +209,10 @@ func TestLocalMemoryMCPConcurrentSessionsAndEnabledTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Configure two libraries: codex keeps mem-A frozen, dsh uses mem-D.
-	cfg := memoryagent.DefaultFileConfig()
-	cfg.Hosts["codex"] = memoryagent.HostTarget{MemoryID: "mem-NEW", Mode: memoryagent.ModeReadOnly}
-	cfg.Hosts["dsh"] = memoryagent.HostTarget{MemoryID: "mem-D", Mode: memoryagent.ModeReadOnly}
-	if err := memoryagent.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
+	cfg := memorypkg.DefaultFileConfig()
+	cfg.Hosts["codex"] = memorypkg.HostTarget{MemoryID: "mem-NEW", Mode: memorypkg.ModeReadOnly}
+	cfg.Hosts["dsh"] = memorypkg.HostTarget{MemoryID: "mem-D", Mode: memorypkg.ModeReadOnly}
+	if err := memorypkg.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	lt.conn.mu.Lock()
@@ -245,7 +245,7 @@ func TestLocalMemoryMCPConcurrentSessionsAndEnabledTools(t *testing.T) {
 	// Explicit enabled tools subset filters tools/list and disables calls.
 	falseVal := []string{"memory_search_messages"}
 	cfg.MCPEnabledTools = &falseVal
-	if err := memoryagent.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
+	if err := memorypkg.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if resp, body := lt.post(codex.Token, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); resp.StatusCode != 200 || !strings.Contains(body, "memory_search_messages") || strings.Contains(body, "memory_search_facts") {
@@ -257,7 +257,7 @@ func TestLocalMemoryMCPConcurrentSessionsAndEnabledTools(t *testing.T) {
 	// Empty enabled list disables all tools; config still validates.
 	empty := []string{}
 	cfg.MCPEnabledTools = &empty
-	if err := memoryagent.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
+	if err := memorypkg.SaveFileConfig(lt.cfgPath, &cfg); err != nil {
 		t.Fatal(err)
 	}
 	if resp, body := lt.post(codex.Token, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`); resp.StatusCode != 200 || !strings.Contains(body, `"tools":[]`) {

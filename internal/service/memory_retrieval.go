@@ -417,6 +417,13 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		}
 		eligible = append(eligible, entry)
 	}
+	if len(memories) == 1 {
+		visible, err := visibleMemoryRows(ctx, s, memories[0].ID, eligible, func(entry *memoryFusionScore) map[string]any { return entry.Row })
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
+		eligible = visible
+	}
 	head := memoryFusionPool(eligible, headDepth, headCap)
 	candidates := append([]*memoryFusionScore(nil), head...)
 	tail := append([]*memoryFusionScore(nil), eligible[len(head):]...)

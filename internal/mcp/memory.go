@@ -27,15 +27,15 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 // MemoryConnector is the read-only memory surface exposed through MCP. There
 // is intentionally no write method: agent-initiated memory writes are not part
 // of this tool group.
 type MemoryConnector interface {
-	SearchAgentMemory(ctx context.Context, memoryID string, req *memoryagent.SearchRequest) (*memoryagent.SearchResponse, *memoryagent.Error)
-	GetAgentMemoryMessage(ctx context.Context, memoryID, rawMessageID string) (*memoryagent.Record, *memoryagent.Error)
+	SearchMemoryRecords(ctx context.Context, memoryID string, req *memorypkg.SearchRequest) (*memorypkg.SearchResponse, *memorypkg.Error)
+	GetMemoryRecord(ctx context.Context, memoryID, rawMessageID string) (*memorypkg.Record, *memorypkg.Error)
 }
 
 //go:embed memory_tools.json
@@ -63,23 +63,23 @@ func newMemoryServer(ctx context.Context, connector MemoryConnector, memoryID st
 		}
 		switch t.Name {
 		case "memory_search_facts", "memory_search_messages":
-			scope := memoryagent.ScopeFacts
+			types := []string{memorypkg.MessageTypeFacts, memorypkg.MessageTypeObservation}
 			if t.Name == "memory_search_messages" {
-				scope = memoryagent.ScopeRaw
+				types = []string{memorypkg.MessageTypeRaw}
 			}
 			server.AddTool(t, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 				if target == "" {
-					return memoryToolErrorResult(memoryagent.ScopeUnavailable()), nil
+					return memoryToolErrorResult(memorypkg.ScopeUnavailable()), nil
 				}
 				args := normalizeMemoryArgs(req.Params.Arguments)
-				searchReq, argErr := decodeMCPMemorySearchArguments(args, scope)
+				searchReq, argErr := decodeMCPMemorySearchArguments(args, types)
 				if argErr != nil {
 					return memoryToolErrorResult(argErr), nil
 				}
 				if connector == nil {
-					return memoryToolErrorResult(memoryagent.NewError(memoryagent.ErrUnavailable, "memory service is not initialized", true)), nil
+					return memoryToolErrorResult(memorypkg.NewError(memorypkg.ErrUnavailable, "memory service is not initialized", true)), nil
 				}
-				resp, svcErr := connector.SearchAgentMemory(ctx, target, searchReq)
+				resp, svcErr := connector.SearchMemoryRecords(ctx, target, searchReq)
 				if svcErr != nil {
 					return memoryToolErrorResult(svcErr), nil
 				}
@@ -88,16 +88,16 @@ func newMemoryServer(ctx context.Context, connector MemoryConnector, memoryID st
 		case "memory_read_record":
 			server.AddTool(t, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 				if target == "" {
-					return memoryToolErrorResult(memoryagent.ScopeUnavailable()), nil
+					return memoryToolErrorResult(memorypkg.ScopeUnavailable()), nil
 				}
 				id, argErr := decodeMemoryGetArguments(normalizeMemoryArgs(req.Params.Arguments))
 				if argErr != nil {
 					return memoryToolErrorResult(argErr), nil
 				}
 				if connector == nil {
-					return memoryToolErrorResult(memoryagent.NewError(memoryagent.ErrUnavailable, "memory service is not initialized", true)), nil
+					return memoryToolErrorResult(memorypkg.NewError(memorypkg.ErrUnavailable, "memory service is not initialized", true)), nil
 				}
-				record, svcErr := connector.GetAgentMemoryMessage(ctx, target, id)
+				record, svcErr := connector.GetMemoryRecord(ctx, target, id)
 				if svcErr != nil {
 					return memoryToolErrorResult(svcErr), nil
 				}
@@ -116,46 +116,46 @@ func normalizeMemoryArgs(raw json.RawMessage) []byte {
 	return trimmed
 }
 
-func decodeMCPMemorySearchArguments(body []byte, scope string) (*memoryagent.SearchRequest, *memoryagent.Error) {
-	if scope != memoryagent.ScopeFacts && scope != memoryagent.ScopeRaw {
-		return nil, memoryagent.InvalidArgument("fixed search scope is invalid")
+func decodeMCPMemorySearchArguments(body []byte, types []string) (*memorypkg.SearchRequest, *memorypkg.Error) {
+	if len(types) == 0 {
+		return nil, memorypkg.InvalidArgument("fixed search types are invalid")
 	}
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(body)))
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, memoryagent.InvalidArgument("arguments must be a JSON object")
+		return nil, memorypkg.InvalidArgument("arguments must be a JSON object")
 	}
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return nil, memoryagent.InvalidArgument("arguments must be a JSON object")
+		return nil, memorypkg.InvalidArgument("arguments must be a JSON object")
 	}
-	req := &memoryagent.SearchRequest{
-		Scope: scope, Limit: memoryagent.DefaultLimit, PreviewChars: memoryagent.DefaultPreviewChars,
+	req := &memorypkg.SearchRequest{
+		Types: append([]string(nil), types...), Limit: memorypkg.DefaultLimit, PreviewChars: memorypkg.DefaultPreviewChars,
 	}
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
-			return nil, memoryagent.InvalidArgument("invalid argument key")
+			return nil, memorypkg.InvalidArgument("invalid argument key")
 		}
 		key, ok := keyTok.(string)
 		if !ok {
-			return nil, memoryagent.InvalidArgument("invalid argument key")
+			return nil, memorypkg.InvalidArgument("invalid argument key")
 		}
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return nil, memoryagent.InvalidArgument("invalid value for argument " + key)
+			return nil, memorypkg.InvalidArgument("invalid value for argument " + key)
 		}
 		switch key {
 		case "query", "host", "agent_id", "session_id", "user_id":
 			var value string
 			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, memoryagent.InvalidArgument("invalid string value for argument " + key)
+				return nil, memorypkg.InvalidArgument("invalid string value for argument " + key)
 			}
 			switch key {
 			case "query":
 				req.Query = value
 			case "host":
 				if strings.TrimSpace(value) != "" {
-					host, hostErr := memoryagent.NormalizeHost(value)
+					host, hostErr := memorypkg.NormalizeHost(value)
 					if hostErr != nil {
 						return nil, hostErr
 					}
@@ -172,78 +172,78 @@ func decodeMCPMemorySearchArguments(body []byte, scope string) (*memoryagent.Sea
 		case "limit":
 			var value int
 			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, memoryagent.InvalidArgument("limit must be an integer")
+				return nil, memorypkg.InvalidArgument("limit must be an integer")
 			}
 			req.Limit = value
 		case "preview_chars":
 			var value int
 			if err := json.Unmarshal(raw, &value); err != nil {
-				return nil, memoryagent.InvalidArgument("preview_chars must be an integer")
+				return nil, memorypkg.InvalidArgument("preview_chars must be an integer")
 			}
 			req.PreviewChars = value
 		default:
-			return nil, memoryagent.InvalidArgument("unknown field: " + key)
+			return nil, memorypkg.InvalidArgument("unknown field: " + key)
 		}
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, memoryagent.InvalidArgument("invalid JSON arguments")
+		return nil, memorypkg.InvalidArgument("invalid JSON arguments")
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, memoryagent.InvalidArgument("unexpected trailing JSON data")
+		return nil, memorypkg.InvalidArgument("unexpected trailing JSON data")
 	}
-	if argErr := memoryagent.ValidateSearchRequest(req); argErr != nil {
+	if argErr := memorypkg.ValidateSearchRequest(req); argErr != nil {
 		return nil, argErr
 	}
 	return req, nil
 }
 
-func decodeMemoryGetArguments(body []byte) (string, *memoryagent.Error) {
+func decodeMemoryGetArguments(body []byte) (string, *memorypkg.Error) {
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(body)))
 	tok, err := dec.Token()
 	if err != nil {
-		return "", memoryagent.InvalidArgument("arguments must be a JSON object")
+		return "", memorypkg.InvalidArgument("arguments must be a JSON object")
 	}
 	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return "", memoryagent.InvalidArgument("arguments must be a JSON object")
+		return "", memorypkg.InvalidArgument("arguments must be a JSON object")
 	}
 	var id string
 	hasID := false
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
-			return "", memoryagent.InvalidArgument("invalid argument key")
+			return "", memorypkg.InvalidArgument("invalid argument key")
 		}
 		key, ok := keyTok.(string)
 		if !ok {
-			return "", memoryagent.InvalidArgument("invalid argument key")
+			return "", memorypkg.InvalidArgument("invalid argument key")
 		}
 		var val json.RawMessage
 		if err := dec.Decode(&val); err != nil {
-			return "", memoryagent.InvalidArgument(fmt.Sprintf("invalid value for argument %s", key))
+			return "", memorypkg.InvalidArgument(fmt.Sprintf("invalid value for argument %s", key))
 		}
 		if key != "id" {
-			return "", memoryagent.InvalidArgument("unknown field: " + key)
+			return "", memorypkg.InvalidArgument("unknown field: " + key)
 		}
 		trimmed := bytes.TrimSpace(val)
 		if len(trimmed) == 0 || trimmed[0] != '"' {
-			return "", memoryagent.InvalidArgument("id must be a string")
+			return "", memorypkg.InvalidArgument("id must be a string")
 		}
 		if err := json.Unmarshal(trimmed, &id); err != nil {
-			return "", memoryagent.InvalidArgument("id must be a string")
+			return "", memorypkg.InvalidArgument("id must be a string")
 		}
 		hasID = true
 	}
 	if _, err := dec.Token(); err != nil {
-		return "", memoryagent.InvalidArgument("invalid JSON arguments")
+		return "", memorypkg.InvalidArgument("invalid JSON arguments")
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "", memoryagent.InvalidArgument("unexpected trailing JSON data")
+		return "", memorypkg.InvalidArgument("unexpected trailing JSON data")
 	}
 	if !hasID {
-		return "", memoryagent.InvalidArgument("id is required")
+		return "", memorypkg.InvalidArgument("id is required")
 	}
 	if strings.TrimSpace(id) == "" {
-		return "", memoryagent.InvalidArgument("id must not be empty or whitespace")
+		return "", memorypkg.InvalidArgument("id must not be empty or whitespace")
 	}
 	return id, nil
 }
@@ -251,9 +251,9 @@ func decodeMemoryGetArguments(body []byte) (string, *memoryagent.Error) {
 func memoryToolSuccessResult(payload any) *sdk.CallToolResult {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return memoryToolErrorResult(memoryagent.NewError(memoryagent.ErrUnavailable, "failed to encode response", true))
+		return memoryToolErrorResult(memorypkg.NewError(memorypkg.ErrUnavailable, "failed to encode response", true))
 	}
-	if sizeErr := memoryagent.CheckResponseSize(encoded, 0); sizeErr != nil {
+	if sizeErr := memorypkg.CheckResponseSize(encoded, 0); sizeErr != nil {
 		return memoryToolErrorResult(sizeErr)
 	}
 	return &sdk.CallToolResult{
@@ -263,11 +263,11 @@ func memoryToolSuccessResult(payload any) *sdk.CallToolResult {
 	}
 }
 
-func memoryToolErrorResult(agentErr *memoryagent.Error) *sdk.CallToolResult {
+func memoryToolErrorResult(agentErr *memorypkg.Error) *sdk.CallToolResult {
 	if agentErr == nil {
-		agentErr = memoryagent.NewError(memoryagent.ErrUnavailable, "internal server error", true)
+		agentErr = memorypkg.NewError(memorypkg.ErrUnavailable, "internal server error", true)
 	}
-	encoded, err := json.Marshal(memoryagent.Envelope{Error: *agentErr})
+	encoded, err := json.Marshal(memorypkg.Envelope{Error: *agentErr})
 	if err != nil {
 		encoded = []byte(`{"error":{"code":"UNAVAILABLE","message":"internal server error","retryable":true}}`)
 	}

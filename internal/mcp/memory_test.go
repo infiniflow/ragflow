@@ -27,34 +27,34 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 type fakeMemoryConnector struct {
 	mu      sync.Mutex
 	target  string
 	queries []string
-	gotReq  *memoryagent.SearchRequest
+	gotReq  *memorypkg.SearchRequest
 }
 
-func (f *fakeMemoryConnector) SearchAgentMemory(_ context.Context, memoryID string, req *memoryagent.SearchRequest) (*memoryagent.SearchResponse, *memoryagent.Error) {
+func (f *fakeMemoryConnector) SearchMemoryRecords(_ context.Context, memoryID string, req *memorypkg.SearchRequest) (*memorypkg.SearchResponse, *memorypkg.Error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.target = memoryID
 	f.queries = append(f.queries, req.Query)
 	copied := *req
 	f.gotReq = &copied
-	return &memoryagent.SearchResponse{Results: []memoryagent.SearchItem{{
-		ID: "7", Type: memoryagent.RecordTypeRaw, Origin: memoryagent.OriginHook,
+	return &memorypkg.SearchResponse{Results: []memorypkg.SearchItem{{
+		ID: "7", Type: memorypkg.RecordTypeRaw, Origin: memorypkg.OriginHook,
 		Content: "hello world", ValidAt: "2026-12-24 10:00:00",
 	}}}, nil
 }
 
-func (f *fakeMemoryConnector) GetAgentMemoryMessage(_ context.Context, memoryID, id string) (*memoryagent.Record, *memoryagent.Error) {
+func (f *fakeMemoryConnector) GetMemoryRecord(_ context.Context, memoryID, id string) (*memorypkg.Record, *memorypkg.Error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.target = memoryID
-	return &memoryagent.Record{ID: id, Type: memoryagent.RecordTypeRaw, Content: "complete body", ValidAt: "2026-12-24 10:00:00"}, nil
+	return &memorypkg.Record{ID: id, Type: memorypkg.RecordTypeRaw, Content: "complete body", ValidAt: "2026-12-24 10:00:00"}, nil
 }
 
 func TestMemoryMCPGroupExposesThreeFixedScopeTools(t *testing.T) {
@@ -79,7 +79,7 @@ func TestMemoryMCPGroupExposesThreeFixedScopeTools(t *testing.T) {
 	}
 	names := map[string]map[string]json.RawMessage{}
 	for _, tool := range res.Tools {
-		if !memoryagent.IsDesktopMemoryTool(tool.Name) {
+		if !memorypkg.IsDesktopMemoryTool(tool.Name) {
 			t.Fatalf("unexpected tool %q", tool.Name)
 		}
 		raw, _ := json.Marshal(tool.InputSchema)
@@ -130,7 +130,8 @@ func TestMemoryMCPGroupExposesThreeFixedScopeTools(t *testing.T) {
 		t.Fatalf("memory_search_facts = %s err=%t", out, isErr)
 	}
 	connector.mu.Lock()
-	if connector.target != "mem-1" || connector.gotReq == nil || connector.gotReq.Scope != memoryagent.ScopeFacts ||
+	if connector.target != "mem-1" || connector.gotReq == nil || len(connector.gotReq.Types) != 2 ||
+		connector.gotReq.Types[0] != memorypkg.MessageTypeFacts || connector.gotReq.Types[1] != memorypkg.MessageTypeObservation ||
 		connector.gotReq.Limit != 3 || connector.gotReq.Host != "codex" {
 		t.Fatalf("facts connector request = %+v target=%q", connector.gotReq, connector.target)
 	}
@@ -140,7 +141,7 @@ func TestMemoryMCPGroupExposesThreeFixedScopeTools(t *testing.T) {
 		t.Fatalf("memory_search_messages = %s err=%t", out, isErr)
 	}
 	connector.mu.Lock()
-	if connector.gotReq == nil || connector.gotReq.Scope != memoryagent.ScopeRaw || connector.gotReq.PreviewChars != 12 {
+	if connector.gotReq == nil || len(connector.gotReq.Types) != 1 || connector.gotReq.Types[0] != memorypkg.MessageTypeRaw || connector.gotReq.PreviewChars != 12 {
 		t.Fatalf("messages connector request = %+v", connector.gotReq)
 	}
 	connector.mu.Unlock()
@@ -181,7 +182,7 @@ func TestMemoryMCPRequiresTargetBindingAndHonoursEnabledTools(t *testing.T) {
 		t.Fatalf("missing target did not fail closed: %+v", result)
 	}
 	encoded, _ := json.Marshal(result)
-	if !strings.Contains(string(encoded), memoryagent.ErrScopeUnavailable) {
+	if !strings.Contains(string(encoded), memorypkg.ErrScopeUnavailable) {
 		t.Fatalf("missing target error = %s", encoded)
 	}
 

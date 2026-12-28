@@ -30,7 +30,7 @@ import (
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 // The memory graph is three networks written next to the fact rows they describe:
@@ -816,15 +816,15 @@ pages:
 			if rawInput := strings.TrimSpace(memoryStringParam(chunk["raw_input_json"])); rawInput != "" {
 				var prior MemoryMessage
 				if json.Unmarshal([]byte(rawInput), &prior) == nil && len(prior.turns()) > 0 {
-					if prior.Origin == memoryagent.OriginHook {
-						content = renderAgentFactsHistory(prior.turns())
+					if prior.Origin == memorypkg.OriginHook {
+						content = renderHookFactsHistory(prior.turns())
 					} else {
 						content = renderFactsTranscript(prior.turns())
 					}
 				}
 			}
 			if content == "" && rawContent != "" {
-				content = memoryagent.FilterRenderedTranscriptForFacts(rawContent)
+				content = memorypkg.FilterRenderedTranscriptForFacts(rawContent)
 			}
 			if content == "" {
 				continue

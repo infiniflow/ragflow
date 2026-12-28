@@ -64,7 +64,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
@@ -111,9 +111,9 @@ type MemoryTurn struct {
 	Progress               []string
 	CreatedAt              string
 	OriginalConversationAt string
-	Execution              []memoryagent.ExecutionItem
+	Execution              []memorypkg.ExecutionItem
 	ExecutionOmitted       int
-	Attachments            []memoryagent.Attachment
+	Attachments            []memorypkg.Attachment
 	TurnStatus             string
 }
 
@@ -173,19 +173,19 @@ const memoryConversationTimePrefix = "Conversation time: "
 // single turn gets. A turn without a time keeps its text and says nothing about
 // when it happened, so the extractor cannot invent a date for it.
 func renderTranscript(turns []MemoryTurn) string {
-	return memoryagent.RenderTranscript(memoryAgentTurns(turns))
+	return memorypkg.RenderTranscript(memoryProtocolTurns(turns))
 }
 
 // renderFactsTranscript is the Facts extraction view: temporary tool use and
 // attachment metadata are filtered out before the model sees the text.
 func renderFactsTranscript(turns []MemoryTurn) string {
-	return memoryagent.RenderFactsTranscript(memoryAgentTurns(turns))
+	return memorypkg.RenderFactsTranscript(memoryProtocolTurns(turns))
 }
 
-func memoryAgentTurns(turns []MemoryTurn) []memoryagent.Turn {
-	out := make([]memoryagent.Turn, 0, len(turns))
+func memoryProtocolTurns(turns []MemoryTurn) []memorypkg.Turn {
+	out := make([]memorypkg.Turn, 0, len(turns))
 	for _, turn := range turns {
-		out = append(out, memoryagent.Turn{
+		out = append(out, memorypkg.Turn{
 			UserInput:        turn.UserInput,
 			AgentResponse:    turn.AgentResponse,
 			Progress:         turn.Progress,

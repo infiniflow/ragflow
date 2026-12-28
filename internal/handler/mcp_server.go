@@ -26,7 +26,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/mcp"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/permission"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service"
@@ -134,7 +134,7 @@ func (h *MCPServerHandler) HandleMCP(c *gin.Context) {
 // X-RAGFlow-Memory request header; tools only expose the three fixed-scope
 // read-only tools and never accept a memory ID argument.
 func (h *MCPServerHandler) HandleMemoryMCP(c *gin.Context) {
-	target := strings.TrimSpace(c.GetHeader(memoryagent.MemoryIDHeader))
+	target := strings.TrimSpace(c.GetHeader(memorypkg.MemoryIDHeader))
 	hdl := h.newMemoryTransport(func(ctx context.Context, _ string) (string, error) {
 		userID := permission.UserIDFromContext(ctx)
 		if userID == "" {

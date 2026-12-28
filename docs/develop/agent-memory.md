@@ -1,6 +1,6 @@
-# Agent Memory capture and read-only recall
+# Memory capture and read-only recall
 
-Agent Memory records conversations captured automatically by a coding-agent host
+Memory records conversations captured automatically by a host
 hook (Codex, DeepSeek Harness/DSH, WorkBuddy), stores the sanitized structured
 turn as a Raw record, and lets an agent recall Raw, Fact and Observation records
 through HTTP, the read-only Memory MCP tool group, or the CLI.
@@ -188,9 +188,21 @@ Visibility changes (disable/restore/forget) update the current
 Extraction tasks pin the version and fail closed when the source is withdrawn
 or superseded. Message detail readback checks the current source state.
 
-Raw IDs use the shared kvrocks auto-increment generator (no >31-bit fallback in
-production), so existing Infinity tables created with the previous integer
-mapping remain writable while new tables use the widened bigint mapping.
+Raw IDs use the shared kvrocks auto-increment generator. Infinity keeps the
+integer types of `message_id` and `source_id` and adds `origin_kwd`,
+`host_kwd` and `raw_input_json` to the message mapping.
+
+Migration 31 creates two tables. Both include the standard creation and
+update timestamps in addition to the fields below.
+
+| Table | Fields | Responsibility |
+| --- | --- | --- |
+| `memory_capture_operation` | id, memory_id, payload_hash, raw_id, state, next_check_at | Reserve a Raw ID, detect conflicting retries and resume incomplete saves. |
+| `memory_raw_source` | id, memory_id, raw_id, version, visible, forgotten, vector_ready, next_vector_retry_at | Check source validity and schedule vector retries. |
+
+The reservation key still includes tenant and principal identity. The task
+reads the host from the message. Vector recovery reads the dimension from
+the structured Raw input.
 
 Asynchronous embedding (`ReconcileRawVectors`, called by the existing memory
 reconciler) fills the vector column in place and marks `vector_ready`; an
@@ -199,23 +211,93 @@ builtin embedding models (`BAAI/bge-small-en-v1.5` 384, `BAAI/bge-m3` and
 `Qwen/Qwen3-Embedding-0.6B` 1024) provide their configured dimension in desktop
 local mode so Raw capture works offline while vector backfill retries.
 
-Migration: `internal/migration/v000031_agent_memory_capture.go` adds
-`memory_capture_operation` and `memory_raw_source`.
+## How a captured turn becomes Facts input
+
+Capture determines what can be read back. Facts preparation selects a
+subset of that stored evidence for extraction. Both stages use deterministic
+rules and require no additional model call.
+
+1. **Identify the speaker and pair events.** DSH accepts user messages with
+   a user source or no source. It skips tagged runtime and skill injections
+   and keeps public assistant text. Hook adapters associate tool calls and
+   results by call ID when available. A missing result has unknown status.
+2. **Sanitize before storage.** The CLI and the capture service apply
+   `RedactTurn`. Known credentials, passwords in connection strings,
+   authorization headers, signed URLs and inline data are masked or removed.
+   Pattern matching cannot identify every sensitive value. Attachments keep
+   metadata only. The product's own recall calls lose their returned evidence
+   to prevent feedback. Tool input, output and diff are each bounded to 512
+   Unicode code points. The CLI keeps the last 200 execution items per turn.
+3. **Select evidence for Facts.** Skip self-recall and routine successful
+   reads. Require explicit success for file changes. Retain build and test
+   outcomes. Match retries before shortening fields. A failure opens a group
+   keyed by the operation and its target. Keep a representative failure and
+   the last attempt with a repeat count. Independent edits stay separate.
+4. **Bound evidence and split windows.** Output and error each get 320 code
+   points, diff 360, input, query and summary 240 each, command 300 and task
+   220. Keep up to six progress entries of 220 each. Above the 12,000-point
+   execution budget, drop lower-priority items first, oldest first on ties,
+   protecting the last item. User questions and final answers are outside
+   this budget. Fit complete turns into 3,000-point windows where possible.
+   Split long turns at event boundaries, then split oversized events.
+   Continuations can include up to 400 points of read-only task context
+   outside the source span.
+
+For example, two timeouts followed by a successful calendar lookup remain
+three attempts in Raw. Facts can see one timeout and the final result with
+`repeat_count=3`. A successful lookup reporting no availability provides
+no evidence of a reservation.
+
+See `internal/memory/redact.go`, `internal/memory/execution.go`
+and `internal/service/memory_hook_facts.go` for the corresponding rules.
 
 ## Read-only recall
 
-HTTP keeps reusing the existing routes (no separate search route):
+Retrieval and detail use the ordinary Memory HTTP response format.
+The CLI and MCP adapt records to their own output formats.
 
-- `POST /api/v1/memories/:memory_id/retrieve?view=agent`
-  - `scope` omitted: Facts for Facts-enabled memories, Raw for Raw-only.
-  - `scope=facts`: existing `Retrieve` with types `memory_facts` and
-    `observation`, `raw_agent_chars=0`, optional HTTP-only `fact_options`.
-    Facts-disabled returns `PIPELINE_DISABLED`.
-  - `scope=raw`: offline keyword search or empty-query recent browse.
-  - Filters `host`, `agent_id`, `session_id`, `user_id` only narrow results.
-- `GET /api/v1/messages/:memory_id:message_id/content?view=agent` returns a
-  complete Raw, Fact or Observation record with source IDs/source pairs; Raw
-  detail checks current visibility.
+- `POST /api/v1/memories/{memory_id}/retrieve` returns ordinary message rows
+  in `data`. Use top-level `types` to select records. The optional
+  `similarity_threshold` and `keywords_similarity_weight` are top-level
+  parameters. Filters such as `host` and `session_id` narrow results within
+  the authorized memory.
+- `GET /api/v1/messages/{memory_id}:{message_id}/content` reads one message.
+  Use the returned `message_id` after the literal colon. Source visibility
+  applies to readback.
+
+For conclusions, send the following retrieval body.
+
+```json
+{"query":"Saturday availability","types":["memory_facts","observation"],"limit":5}
+```
+
+For recent original messages, use an empty query and the Raw type.
+
+```json
+{"query":"","types":["raw"],"host":"codex","limit":5}
+```
+
+The CLI and MCP present search previews in `results`. Their record IDs are
+strings. Read a record by ID to see the full stored content.
+
+### Ranking and source links
+
+The CLI sends Raw searches to the standard retrieval endpoint, which can
+combine keyword and vector results. MCP searches Raw messages by keyword
+without requiring an embedding model. Both support browsing recent messages
+with an empty query. The same query can return different rankings.
+
+When a search explicitly includes Observations, the service resolves their
+`sources` for the returned page. Detail reads use the same resolver. Each
+entry keeps the Fact ID and omits the Raw ID value if that source was
+withdrawn. The CLI consumes these links directly.
+
+A request for exactly `memory_facts` and `observation` reports a disabled
+Facts pipeline with application code 409. Adding `raw` keeps mixed retrieval
+available. Browsing counts visible rows toward the offset and continues
+scanning until the page fills or results run out. Ranked searches filter
+withdrawn Raw rows before reranking and paging the existing candidate pool.
+The service checks Raw visibility in batches of up to 500 source keys.
 
 ### MCP tools (three)
 
@@ -223,10 +305,10 @@ HTTP keeps reusing the existing routes (no separate search route):
 exactly these three fixed-scope read-only tools; old `memory_search`/`memory_get`
 are not registered:
 
-- `memory_search_facts`: fixed `scope=facts`; args `query`, `limit`,
+- `memory_search_facts`: Facts and Observations; args `query`, `limit`,
   `preview_chars`, `host`, `agent_id`, `session_id`, `user_id`. Facts disabled
   returns `PIPELINE_DISABLED`.
-- `memory_search_messages`: fixed `scope=raw`; same args; empty query browses
+- `memory_search_messages`: Raw messages; same args; empty query browses
   recent messages.
 - `memory_read_record`: required `id`; reads complete Raw/Fact/Observation.
 
@@ -259,8 +341,8 @@ require the discovered stable `instance_id` to equal the config's
 `--filter-host` only filters the source `host` of search results; it never
 selects the target memory. When no matching local instance is running and no
 legacy explicit remote config exists, read commands fail with
-`DESKTOP_UNAVAILABLE` (exit 1). `search-facts` always sends `scope=facts`;
-`search-messages` always sends `scope=raw`.
+`DESKTOP_UNAVAILABLE` (exit 1). `search-facts` selects Facts and Observations.
+`search-messages` selects Raw messages.
 
 ## Hook queue, flush and instance binding
 
@@ -353,7 +435,7 @@ WorkBuddy.
 
 ## Testing and boundaries
 
-- Unit tests: `internal/memoryagent` (protocol/redaction/adapters),
+- Unit tests: `internal/memory` (protocol/redaction/adapters),
   `internal/desktopmemory` (local MCP protocol, three tools, unbound/ReadOnly/
   Disabled, session isolation, concurrent round snapshots, enabled-tool filter),
   `internal/mcp` (standalone three tools/auto target), `internal/cli` (three

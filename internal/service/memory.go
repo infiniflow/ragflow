@@ -44,6 +44,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/component/knowledge_compiler/structure"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/server/config"
 	"ragflow/internal/service/nlp"
 )
@@ -1612,6 +1613,13 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 
 	indexName := MemoryIndexName(memory.TenantID)
 	docID := fmt.Sprintf("%s_%d", memoryID, messageID)
+	readable, err := s.rawSourceReadable(ctx, memoryID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	if !readable {
+		return nil, &ResourceNotFoundError{Resource: "Message", ID: docID}
+	}
 	res, err := s.docEngine.GetChunk(ctx, indexName, docID, []string{memoryID})
 	if err != nil {
 		if isMessageDocumentNotFound(err) {
@@ -1628,6 +1636,9 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 		return nil, fmt.Errorf("unexpected message content type %T", res)
 	}
 	delete(message, "raw_input_json")
+	if message["message_type"] == memoryObservationType {
+		s.attachObservationSources(ctx, memory, []map[string]any{message})
+	}
 	return common.ConvertFloatsToPyFormat(message).(map[string]interface{}), nil
 }
 
@@ -1766,6 +1777,19 @@ func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req Memor
 		return nil, common.CodeArgumentError, err
 	}
 	explicitTypes := len(requestedTypes) > 0
+	var sourceMemory *entity.Memory
+	if slices.Contains(requestedTypes, memoryObservationType) {
+		memories, err := s.filterAccessibleMemories(ctx, []string{memoryID})
+		if err != nil {
+			return nil, common.CodeServerError, err
+		}
+		if len(memories) > 0 {
+			sourceMemory = memories[0]
+		}
+		if sourceMemory != nil && memoryTypesRequestAgentFacts(requestedTypes) && !memoryHasFactsEnabled(sourceMemory) {
+			return nil, common.CodeConflict, errors.New(memorypkg.PipelineDisabled().Message)
+		}
+	}
 	scoped := req.scope()
 	scoped["memory_id"] = []string{memoryID}
 	if explicitTypes {
@@ -1774,6 +1798,9 @@ func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req Memor
 		scoped["message_type"] = s.factMessageTypes(ctx, memoryID)
 	}
 	rows, code, err := s.searchMessage(ctx, scoped, params, explicitTypes)
+	if err == nil && sourceMemory != nil {
+		s.attachObservationSources(ctx, sourceMemory, rows)
+	}
 	// Raw rows carry the whole turn, which is not a page: a types filter that
 	// includes raw used to return entire conversations. A cap applies whenever
 	// the caller did not ask for the full text; an explicit 0 still means
@@ -1791,6 +1818,91 @@ func (s *MemoryService) Retrieve(ctx context.Context, memoryID string, req Memor
 		}
 	}
 	return rows, code, err
+}
+
+func (s *MemoryService) attachObservationSources(ctx context.Context, memory *entity.Memory, rows []map[string]any) {
+	links := s.resolveMemoryObservationSources(ctx, memory, rows)
+	for _, row := range rows {
+		if row["message_type"] == memoryObservationType {
+			row["sources"] = links[memoryRecordIDString(row, 0)]
+		}
+	}
+}
+
+// Filter before cutting a page. The document index can still contain a Raw
+// message whose withdrawal has already committed in the source ledger.
+func visibleMemoryRows[T any](ctx context.Context, s *MemoryService, memoryID string, rows []T, rowOf func(T) map[string]any) ([]T, error) {
+	if s.db == nil || memoryID == "" {
+		return rows, nil
+	}
+	var ids []int64
+	hasRaw := false
+	for _, item := range rows {
+		row := rowOf(item)
+		if row["message_type"] == memorypkg.MessageTypeRaw {
+			hasRaw = true
+			if id, ok := memoryRecordNumericID(row); ok {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if !hasRaw {
+		return rows, nil
+	}
+	hidden, err := s.hiddenRawSources(ctx, memoryID, ids)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(rows, func(item T) bool {
+		row := rowOf(item)
+		if row["message_type"] != memorypkg.MessageTypeRaw {
+			return false
+		}
+		id, ok := memoryRecordNumericID(row)
+		return !ok || hidden[id]
+	}), nil
+}
+
+// Engine offsets count withdrawn documents too. Advance the engine cursor
+// by scanned rows and the caller's offset only by visible rows.
+func (s *MemoryService) searchVisibleMemoryPage(ctx context.Context, memoryID string, req *enginetypes.SearchRequest, validity memoryValidityFilter, offset, limit int) (*enginetypes.SearchResult, error) {
+	cursor := *req
+	cursor.Offset = 0
+	cursor.Limit = min(maxMessageLimit, max(req.Limit, limit))
+	page := make([]map[string]any, 0, limit)
+	for len(page) < limit {
+		result, err := s.docEngine.Search(ctx, &cursor)
+		if err != nil {
+			return nil, err
+		}
+		if result == nil || len(result.Chunks) == 0 {
+			break
+		}
+		scanned := len(result.Chunks)
+		rows, err := visibleMemoryRows(ctx, s, memoryID, result.Chunks, func(row map[string]any) map[string]any { return row })
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if validity.active() && !validity.matches(row) {
+				continue
+			}
+			if offset > 0 {
+				offset--
+				continue
+			}
+			page = append(page, row)
+			if len(page) == limit {
+				break
+			}
+		}
+		cursor.Offset += scanned
+		if scanned < cursor.Limit || (result.Total > 0 && int64(cursor.Offset) >= result.Total) {
+			break
+		}
+		cursor.Limit = maxMessageLimit
+	}
+	return &enginetypes.SearchResult{Chunks: page, Total: int64(len(page))}, nil
 }
 
 // memoryRawTranscriptDefaultChars bounds a raw transcript row when the caller
@@ -2069,7 +2181,16 @@ func (s *MemoryService) queryMessage(ctx context.Context, memories []*entity.Mem
 		searchReq.Offset = offset
 	}
 
-	searchResult, err := s.docEngine.Search(ctx, searchReq)
+	var searchResult *enginetypes.SearchResult
+	if len(memories) == 1 && (len(messageTypes) == 0 || slices.Contains(messageTypes, memorypkg.MessageTypeRaw)) {
+		// Multiple batches must use the same ordering when timestamps tie.
+		searchReq.OrderBy.Desc("message_id")
+		searchResult, err = s.searchVisibleMemoryPage(ctx, memories[0].ID, searchReq, validity, offset, topN)
+		// The scanner applied both validity and pagination to visible rows.
+		validity = memoryValidityFilter{}
+	} else {
+		searchResult, err = s.docEngine.Search(ctx, searchReq)
+	}
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}

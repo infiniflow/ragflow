@@ -27,7 +27,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/service"
 )
 
@@ -92,6 +92,7 @@ type memoryRetrieveRequest struct {
 	AgentID             string                      `json:"agent_id"`
 	SessionID           string                      `json:"session_id"`
 	UserID              string                      `json:"user_id"`
+	Host                string                      `json:"host"`
 	AsOf                string                      `json:"as_of"`
 	ValidAtFrom         string                      `json:"valid_at_from"`
 	ValidAtTo           string                      `json:"valid_at_to"`
@@ -135,14 +136,6 @@ func (h *MemoryHandler) RetrieveMemoryFacts(c *gin.Context) {
 	memoryID := strings.TrimSpace(c.Param("memory_id"))
 	if memoryID == "" {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
-		return
-	}
-	if view, hasView := c.GetQuery("view"); hasView {
-		if strings.TrimSpace(view) != "agent" {
-			respondMemoryAgentError(c, memoryagent.InvalidArgument("unsupported view parameter"))
-			return
-		}
-		h.retrieveAgentMemory(c)
 		return
 	}
 	var request memoryRetrieveRequest
@@ -201,9 +194,19 @@ func memoryRetrieveParams(c *gin.Context, request *memoryRetrieveRequest) (servi
 			return req, false
 		}
 	}
+	host := strings.TrimSpace(request.Host)
+	if host != "" {
+		canonical, hostErr := memorypkg.NormalizeHost(host)
+		if hostErr != nil {
+			common.RespondError(c, common.CodeArgumentError, hostErr.Message)
+			return req, false
+		}
+		host = canonical
+	}
 	req = service.MemoryRetrieveRequest{
 		Query: request.Query, Limit: limit, Offset: request.Offset, Types: request.Types,
 		AgentID: request.AgentID, SessionID: request.SessionID, UserID: request.UserID,
+		Host: host,
 		AsOf: strings.TrimSpace(request.AsOf), ValidAtFrom: strings.TrimSpace(request.ValidAtFrom),
 		ValidAtTo: strings.TrimSpace(request.ValidAtTo), QueryDate: strings.TrimSpace(request.QueryDate),
 		SimilarityThreshold: &similarityThreshold, KeywordsSimilarityWeight: &keywordsWeight,

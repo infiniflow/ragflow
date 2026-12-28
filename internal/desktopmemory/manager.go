@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"ragflow/internal/mcp"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 const (
@@ -147,7 +147,7 @@ type Manager struct {
 
 func NewManager(connector mcp.MemoryConnector, configPath func() string, owner func(context.Context) (userID, tenantID string, err error)) *Manager {
 	if configPath == nil {
-		configPath = memoryagent.DefaultConfigPath
+		configPath = memorypkg.DefaultConfigPath
 	}
 	if owner == nil {
 		owner = func(context.Context) (string, string, error) {
@@ -211,7 +211,7 @@ func (m *Manager) cleanupLocked(now time.Time) {
 	}
 }
 
-func (m *Manager) loadConfig() (*memoryagent.FileConfig, *Error) {
+func (m *Manager) loadConfig() (*memorypkg.FileConfig, *Error) {
 	path := ""
 	if m.configPath != nil {
 		path = strings.TrimSpace(m.configPath())
@@ -219,7 +219,7 @@ func (m *Manager) loadConfig() (*memoryagent.FileConfig, *Error) {
 	if path == "" {
 		return nil, newError("SCOPE_UNAVAILABLE", "trusted local Agent Memory config is unavailable", http.StatusForbidden, false)
 	}
-	cfg, err := memoryagent.LoadFileConfig(path, true)
+	cfg, err := memorypkg.LoadFileConfig(path, true)
 	if err != nil {
 		return nil, newError("SCOPE_UNAVAILABLE", "trusted local Agent Memory config is invalid", http.StatusForbidden, false)
 	}
@@ -227,7 +227,7 @@ func (m *Manager) loadConfig() (*memoryagent.FileConfig, *Error) {
 }
 
 func validateSessionFields(host, sessionID, agentID string) (string, string, string, *Error) {
-	canonical, err := memoryagent.NormalizeHost(host)
+	canonical, err := memorypkg.NormalizeHost(host)
 	if err != nil {
 		return "", "", "", newError("INVALID_ARGUMENT", "host must be one of codex, dsh, workbuddy", http.StatusBadRequest, false)
 	}

@@ -446,7 +446,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
-				memory.POST("/:memory_id/raw", r.memoryHandler.CaptureAgentMemory)
+				memory.POST("/:memory_id/raw", r.memoryHandler.CaptureMemory)
 				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
 				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)

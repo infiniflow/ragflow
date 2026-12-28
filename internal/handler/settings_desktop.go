@@ -29,7 +29,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ragflow/internal/common"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/server/bootstrap"
 	desktopruntime "ragflow/internal/server/desktop"
 )
@@ -61,8 +61,8 @@ func (h *DesktopSettingsHandler) Get(c *gin.Context) {
 		"data_dir":                 endpoints.DataDir,
 		"saved_data_dir":           savedDir,
 		"settings_file":            endpoints.SettingsFile,
-		"agent_memory_config_path": desktopAgentMemoryConfigPath(),
-		"mcp_memory_header":        memoryagent.MemoryIDHeader,
+		"agent_memory_config_path": desktopMemoryConfigPath(),
+		"mcp_memory_header":        memorypkg.MemoryIDHeader,
 	}
 	if runtime := desktopruntime.ActiveLocalMemory(); runtime != nil {
 		view["mcp_endpoint"] = runtime.Endpoint
@@ -109,32 +109,32 @@ func (h *DesktopSettingsHandler) Update(c *gin.Context) {
 	}, "")
 }
 
-func desktopAgentMemoryConfigPath() string {
-	return memoryagent.DefaultConfigPath()
+func desktopMemoryConfigPath() string {
+	return memorypkg.DefaultConfigPath()
 }
 
-type desktopAgentMemoryView struct {
-	ConfigPath       string                            `json:"config_path"`
-	ServerURL        string                            `json:"server_url,omitempty"`
-	Identity         string                            `json:"identity,omitempty"`
-	DefaultHost      string                            `json:"default_host,omitempty"`
-	RemindEnabled    *bool                             `json:"remind_enabled,omitempty"`
-	Hosts            map[string]memoryagent.HostTarget `json:"hosts"`
-	APIKeyConfigured bool                              `json:"api_key_configured"`
-	MCPEndpoint      string                            `json:"mcp_endpoint,omitempty"`
-	MCPHeader        string                            `json:"mcp_header"`
-	MCPEnabledTools  []string                          `json:"mcp_enabled_tools,omitempty"`
-	LocalInstanceID  string                            `json:"local_instance_id,omitempty"`
-	ControlHeader    string                            `json:"control_header"`
+type desktopMemoryView struct {
+	ConfigPath       string                          `json:"config_path"`
+	ServerURL        string                          `json:"server_url,omitempty"`
+	Identity         string                          `json:"identity,omitempty"`
+	DefaultHost      string                          `json:"default_host,omitempty"`
+	RemindEnabled    *bool                           `json:"remind_enabled,omitempty"`
+	Hosts            map[string]memorypkg.HostTarget `json:"hosts"`
+	APIKeyConfigured bool                            `json:"api_key_configured"`
+	MCPEndpoint      string                          `json:"mcp_endpoint,omitempty"`
+	MCPHeader        string                          `json:"mcp_header"`
+	MCPEnabledTools  []string                        `json:"mcp_enabled_tools,omitempty"`
+	LocalInstanceID  string                          `json:"local_instance_id,omitempty"`
+	ControlHeader    string                          `json:"control_header"`
 }
 
-func enabledToolsList(cfg *memoryagent.FileConfig) []string {
+func enabledToolsList(cfg *memorypkg.FileConfig) []string {
 	enabled := cfg.EnabledDesktopMemoryTools()
 	if enabled == nil {
-		return append([]string(nil), memoryagent.DesktopMemoryToolNames...)
+		return append([]string(nil), memorypkg.DesktopMemoryToolNames...)
 	}
 	out := make([]string, 0, len(enabled))
-	for _, name := range memoryagent.DesktopMemoryToolNames {
+	for _, name := range memorypkg.DesktopMemoryToolNames {
 		if enabled[name] {
 			out = append(out, name)
 		}
@@ -142,22 +142,22 @@ func enabledToolsList(cfg *memoryagent.FileConfig) []string {
 	return out
 }
 
-func desktopAgentMemoryViewFromConfig(path string, cfg *memoryagent.FileConfig) desktopAgentMemoryView {
+func desktopMemoryViewFromConfig(path string, cfg *memorypkg.FileConfig) desktopMemoryView {
 	hosts := cfg.Hosts
 	if hosts == nil {
-		hosts = map[string]memoryagent.HostTarget{}
+		hosts = map[string]memorypkg.HostTarget{}
 	}
 	endpoint := cfg.MCPEndpoint
 	if runtime := desktopruntime.ActiveLocalMemory(); runtime != nil {
 		endpoint = runtime.Endpoint
 	}
-	return desktopAgentMemoryView{
+	return desktopMemoryView{
 		ConfigPath: path, ServerURL: cfg.ServerURL, Identity: cfg.Identity,
 		DefaultHost: cfg.DefaultHost, RemindEnabled: cfg.RemindEnabled, Hosts: hosts,
 		APIKeyConfigured: strings.TrimSpace(cfg.APIKey) != "" || strings.TrimSpace(os.Getenv("RAGFLOW_API_KEY")) != "",
-		MCPEndpoint:      endpoint, MCPHeader: memoryagent.MemoryIDHeader,
+		MCPEndpoint:      endpoint, MCPHeader: memorypkg.MemoryIDHeader,
 		MCPEnabledTools: enabledToolsList(cfg), LocalInstanceID: cfg.LocalInstanceID,
-		ControlHeader: memoryagent.DesktopControlHeader,
+		ControlHeader: memorypkg.DesktopControlHeader,
 	}
 }
 
@@ -196,7 +196,7 @@ func desktopMemoryControl(c *gin.Context) (*desktopruntime.LocalMemoryMCP, bool)
 		common.RespondError(c, common.CodeServerError, "local Agent Memory MCP is not running in this desktop process")
 		return nil, false
 	}
-	token := strings.TrimSpace(c.GetHeader(memoryagent.DesktopControlHeader))
+	token := strings.TrimSpace(c.GetHeader(memorypkg.DesktopControlHeader))
 	if !runtime.ValidateControlToken(token) {
 		common.RespondError(c, common.CodeForbidden, "desktop control credential is required")
 		return nil, false
@@ -226,45 +226,45 @@ func decodeDesktopMemoryBody(c *gin.Context, dst any, allowEmpty bool) error {
 	return nil
 }
 
-func (h *DesktopSettingsHandler) GetAgentMemory(c *gin.Context) {
+func (h *DesktopSettingsHandler) GetMemorySettings(c *gin.Context) {
 	if _, ok := desktopMemoryControl(c); !ok {
 		return
 	}
-	path := desktopAgentMemoryConfigPath()
+	path := desktopMemoryConfigPath()
 	if path == "" {
 		common.RespondError(c, common.CodeServerError, "cannot resolve the Agent Memory config path")
 		return
 	}
-	cfg, err := memoryagent.LoadFileConfig(path, true)
+	cfg, err := memorypkg.LoadFileConfig(path, true)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, "load Agent Memory config: "+err.Error())
 		return
 	}
-	common.RespondSuccess(c, desktopAgentMemoryViewFromConfig(path, cfg), "")
+	common.RespondSuccess(c, desktopMemoryViewFromConfig(path, cfg), "")
 }
 
-func (h *DesktopSettingsHandler) UpdateAgentMemory(c *gin.Context) {
+func (h *DesktopSettingsHandler) UpdateMemorySettings(c *gin.Context) {
 	runtime, ok := desktopMemoryControl(c)
 	if !ok {
 		return
 	}
-	path := desktopAgentMemoryConfigPath()
+	path := desktopMemoryConfigPath()
 	if path == "" {
 		common.RespondError(c, common.CodeServerError, "cannot resolve the Agent Memory config path")
 		return
 	}
-	cfg, err := memoryagent.LoadFileConfig(path, true)
+	cfg, err := memorypkg.LoadFileConfig(path, true)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, "load Agent Memory config: "+err.Error())
 		return
 	}
 	var req struct {
-		ServerURL     *string                           `json:"server_url"`
-		Identity      *string                           `json:"identity"`
-		DefaultHost   *string                           `json:"default_host"`
-		RemindEnabled *bool                             `json:"remind_enabled"`
-		Hosts         map[string]memoryagent.HostTarget `json:"hosts"`
-		MCPEndpoint   *string                           `json:"mcp_endpoint"`
+		ServerURL     *string                         `json:"server_url"`
+		Identity      *string                         `json:"identity"`
+		DefaultHost   *string                         `json:"default_host"`
+		RemindEnabled *bool                           `json:"remind_enabled"`
+		Hosts         map[string]memorypkg.HostTarget `json:"hosts"`
+		MCPEndpoint   *string                         `json:"mcp_endpoint"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.RespondError(c, common.CodeArgumentError, "invalid request body: "+err.Error())
@@ -279,7 +279,7 @@ func (h *DesktopSettingsHandler) UpdateAgentMemory(c *gin.Context) {
 	if req.DefaultHost != nil {
 		host := strings.TrimSpace(*req.DefaultHost)
 		if host != "" {
-			canonical, hostErr := memoryagent.NormalizeHost(host)
+			canonical, hostErr := memorypkg.NormalizeHost(host)
 			if hostErr != nil {
 				common.RespondError(c, common.CodeArgumentError, hostErr.Message)
 				return
@@ -295,10 +295,10 @@ func (h *DesktopSettingsHandler) UpdateAgentMemory(c *gin.Context) {
 		cfg.MCPEndpoint = strings.TrimSpace(*req.MCPEndpoint)
 	}
 	if cfg.Hosts == nil {
-		cfg.Hosts = map[string]memoryagent.HostTarget{}
+		cfg.Hosts = map[string]memorypkg.HostTarget{}
 	}
 	for name, target := range req.Hosts {
-		canonical, hostErr := memoryagent.NormalizeHost(name)
+		canonical, hostErr := memorypkg.NormalizeHost(name)
 		if hostErr != nil {
 			common.RespondError(c, common.CodeArgumentError, hostErr.Message)
 			return
@@ -310,7 +310,7 @@ func (h *DesktopSettingsHandler) UpdateAgentMemory(c *gin.Context) {
 		cfg.Hosts[canonical] = target
 	}
 	for _, target := range cfg.Hosts {
-		if mode := target.Mode; mode != memoryagent.ModeReadCapture && mode != memoryagent.ModeReadOnly && mode != memoryagent.ModeDisabled {
+		if mode := target.Mode; mode != memorypkg.ModeReadCapture && mode != memorypkg.ModeReadOnly && mode != memorypkg.ModeDisabled {
 			common.RespondError(c, common.CodeArgumentError, "host mode must be read_capture, read_only or disabled")
 			return
 		}
@@ -322,24 +322,24 @@ func (h *DesktopSettingsHandler) UpdateAgentMemory(c *gin.Context) {
 		}
 	}
 	cfg.LocalInstanceID = runtime.InstanceID
-	if err := memoryagent.SaveFileConfig(path, cfg); err != nil {
+	if err := memorypkg.SaveFileConfig(path, cfg); err != nil {
 		common.RespondError(c, common.CodeArgumentError, "save Agent Memory config: "+err.Error())
 		return
 	}
-	common.RespondSuccess(c, desktopAgentMemoryViewFromConfig(path, cfg), "")
+	common.RespondSuccess(c, desktopMemoryViewFromConfig(path, cfg), "")
 }
 
-// GetAgentMemoryMCP reports the local dynamic MCP endpoint, available tools and
+// GetMemoryMCP reports the local dynamic MCP endpoint, available tools and
 // a token-free client template. No HTTP route issues session credentials; the
 // internal trusted lifecycle is not wired here, so the endpoint rejects calls
 // without a session token.
-func (h *DesktopSettingsHandler) GetAgentMemoryMCP(c *gin.Context) {
+func (h *DesktopSettingsHandler) GetMemoryMCP(c *gin.Context) {
 	runtime, ok := desktopMemoryControl(c)
 	if !ok {
 		return
 	}
-	path := desktopAgentMemoryConfigPath()
-	cfg, err := memoryagent.LoadFileConfig(path, true)
+	path := desktopMemoryConfigPath()
+	cfg, err := memorypkg.LoadFileConfig(path, true)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, "load Agent Memory config: "+err.Error())
 		return
@@ -352,7 +352,7 @@ func (h *DesktopSettingsHandler) GetAgentMemoryMCP(c *gin.Context) {
 	}, "")
 }
 
-func (h *DesktopSettingsHandler) UpdateAgentMemoryMCP(c *gin.Context) {
+func (h *DesktopSettingsHandler) UpdateMemoryMCP(c *gin.Context) {
 	if _, ok := desktopMemoryControl(c); !ok {
 		return
 	}
@@ -370,7 +370,7 @@ func (h *DesktopSettingsHandler) UpdateAgentMemoryMCP(c *gin.Context) {
 	tools := make([]string, 0, len(*req.EnabledTools))
 	seen := map[string]bool{}
 	for _, name := range *req.EnabledTools {
-		if !memoryagent.IsDesktopMemoryTool(name) {
+		if !memorypkg.IsDesktopMemoryTool(name) {
 			common.RespondError(c, common.CodeArgumentError, "enabled_tools contains unsupported tool: "+name)
 			return
 		}
@@ -379,14 +379,14 @@ func (h *DesktopSettingsHandler) UpdateAgentMemoryMCP(c *gin.Context) {
 			tools = append(tools, name)
 		}
 	}
-	path := desktopAgentMemoryConfigPath()
-	cfg, err := memoryagent.LoadFileConfig(path, true)
+	path := desktopMemoryConfigPath()
+	cfg, err := memorypkg.LoadFileConfig(path, true)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, "load Agent Memory config: "+err.Error())
 		return
 	}
 	cfg.MCPEnabledTools = &tools
-	if err := memoryagent.SaveFileConfig(path, cfg); err != nil {
+	if err := memorypkg.SaveFileConfig(path, cfg); err != nil {
 		common.RespondError(c, common.CodeArgumentError, "save Agent Memory config: "+err.Error())
 		return
 	}

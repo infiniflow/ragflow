@@ -47,7 +47,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -719,8 +719,8 @@ func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemo
 	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
 	var chunks []kccommon.Chunk
 	var windowSources map[string]memoryFactSource
-	if msg.Origin == memoryagent.OriginHook {
-		chunks, windowSources = agentFactsChunks(taskID, turns, earlier, memoryScopeContext(mem))
+	if msg.Origin == memorypkg.OriginHook {
+		chunks, windowSources = hookFactsChunks(taskID, turns, earlier, memoryScopeContext(mem))
 	} else {
 		conversation := renderFactsTranscript(turns)
 		windows := splitMemoryWindows(conversation, s.memories.effectiveIngestConfig().WindowChars)

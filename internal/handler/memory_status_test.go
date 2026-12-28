@@ -204,6 +204,7 @@ func TestRetrieveJSONContract(t *testing.T) {
 	c, _ := retrieveContext(t)
 	c.Request = httptest.NewRequest(http.MethodPost, "/memories/m/retrieve", strings.NewReader(`{
  "query":"q","limit":40,"agent_id":"a","session_id":"s","user_id":"u",
+ "host":"codex-desktop",
  "query_date":"2026-03-15","as_of":"2026-02-15","valid_at_from":"2026-02-01","valid_at_to":"2026-02-28",
  "profile":"unknown","raw_quota":99,"extra":true,"raw_agent_chars":0,
  "overrides":{"arms":"semantic,bm25","boosts":"none","fusion":"RRF","raw_quota":0,
@@ -216,7 +217,7 @@ func TestRetrieveJSONContract(t *testing.T) {
 	}
 	got, ok := memoryRetrieveParams(c, &body)
 	want := service.MemoryRetrieveRequest{
-		Query: "q", Limit: 40, AgentID: "a", SessionID: "s", UserID: "u", FactTraceID: "trace-1",
+		Query: "q", Limit: 40, AgentID: "a", SessionID: "s", UserID: "u", Host: "codex", FactTraceID: "trace-1",
 		QueryDate: "2026-03-15", AsOf: "2026-02-15", ValidAtFrom: "2026-02-01", ValidAtTo: "2026-02-28",
 		SimilarityThreshold: new(0.2), KeywordsSimilarityWeight: new(0.7), RawAgentChars: new(0),
 		Overrides: service.MemoryRetrieveOverrides{Arms: new("semantic,bm25"), Boosts: new("none"), Fusion: new("rrf"), RawQuota: new(0), OverviewQuota: new(8), TopicQuota: new(0), EntityQuota: new(0), ObservationQuota: new(0.1), EvidenceFloor: new(0.0), SupersededLast: new("off")},

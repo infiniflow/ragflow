@@ -37,7 +37,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/desktopmemory"
 	"ragflow/internal/mcp"
-	"ragflow/internal/memoryagent"
+	memorypkg "ragflow/internal/memory"
 )
 
 // LocalMemoryMCP is the desktop process's in-process Memory MCP endpoint. It
@@ -143,7 +143,7 @@ func StartLocalMemoryMCP(ctx context.Context, apiEndpoint string, dataDir string
 	if err != nil {
 		return nil, fmt.Errorf("listen local Memory MCP on 127.0.0.1: %w", err)
 	}
-	manager := desktopmemory.NewManager(connector, memoryagent.DefaultConfigPath, owner)
+	manager := desktopmemory.NewManager(connector, memorypkg.DefaultConfigPath, owner)
 	manager.SetListenerAddr(listener.Addr().String())
 	now := time.Now()
 	rt := &LocalMemoryMCP{
@@ -158,17 +158,17 @@ func StartLocalMemoryMCP(ctx context.Context, apiEndpoint string, dataDir string
 			IdleTimeout:       120 * time.Second,
 		},
 	}
-	discoveryPath := memoryagent.DefaultInstancePath()
+	discoveryPath := memorypkg.DefaultInstancePath()
 	if discoveryPath == "" {
 		_ = listener.Close()
 		return nil, errors.New("cannot resolve the desktop discovery path")
 	}
-	instance := &memoryagent.DesktopInstance{
-		Version: memoryagent.DesktopInstanceVersion, InstanceID: instanceID, PID: os.Getpid(),
+	instance := &memorypkg.DesktopInstance{
+		Version: memorypkg.DesktopInstanceVersion, InstanceID: instanceID, PID: os.Getpid(),
 		Endpoint: strings.TrimRight(apiEndpoint, "/"), MCPEndpoint: rt.Endpoint,
 		ControlToken: controlToken, StartedAt: rt.StartedAt,
 	}
-	if err := memoryagent.SaveDesktopInstance(discoveryPath, instance); err != nil {
+	if err := memorypkg.SaveDesktopInstance(discoveryPath, instance); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("write desktop instance discovery: %w", err)
 	}
@@ -201,8 +201,8 @@ func (p *LocalMemoryMCP) Close() error {
 			activeLocalMemory.runtime = nil
 		}
 		activeLocalMemory.mu.Unlock()
-		if discoveryPath := memoryagent.DefaultInstancePath(); discoveryPath != "" {
-			_ = memoryagent.RemoveDesktopInstance(discoveryPath, p.InstanceID, p.ControlToken)
+		if discoveryPath := memorypkg.DefaultInstancePath(); discoveryPath != "" {
+			_ = memorypkg.RemoveDesktopInstance(discoveryPath, p.InstanceID, p.ControlToken)
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
