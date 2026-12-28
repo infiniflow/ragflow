@@ -360,7 +360,7 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		// Group failover: a gp- default model whose member fails the keyword
 		// call flips inactive and retries on the next member.
 		var extractedKeywords string
-		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		if err := auxChatRef.Invoke(permission.WithTenantID(ctx, tenantIDs[0]), func(ctx context.Context, chatModel *modelModule.ChatModel) error {
 			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
 			extractedKeywords = kw
 			return kwErr

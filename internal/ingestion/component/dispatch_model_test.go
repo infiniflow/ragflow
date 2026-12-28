@@ -614,3 +614,24 @@ func TestOCRProviderAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestToModelInfo_SeparatesMultipleModelTypes(t *testing.T) {
+	r := &resolvedModelConfig{
+		requestedType: entity.ModelTypeImage2Text,
+		model: &entity.TenantModel{
+			ModelName: "multimodal-model",
+			ModelType: int(entity.ModelTypeChat | entity.ModelTypeImage2Text),
+		},
+	}
+	info := r.toModelInfo()
+	if info == nil {
+		t.Fatal("expected non-nil ModelInfo")
+	}
+	want := []string{"chat", "vlm"}
+	if !reflect.DeepEqual(info.ModelTypes, want) {
+		t.Errorf("ModelTypes = %v, want %v", info.ModelTypes, want)
+	}
+	if info.ProductType != "vlm" {
+		t.Errorf("ProductType = %q, want vlm", info.ProductType)
+	}
+}

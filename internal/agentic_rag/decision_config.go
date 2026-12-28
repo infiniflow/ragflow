@@ -289,7 +289,17 @@ func buildDecisionBackendFromResolvedModel(ctx context.Context, scope decisionSc
 		return nil
 	}
 
-	backend := newDecisionBackend(baseURL, key, model.ModelName)
+	info := &models.ModelInfo{
+		TenantID:      provider.TenantID,
+		Name:          model.ModelName,
+		ProviderName:  provider.ProviderName,
+		InstanceID:    instance.ID,
+		InstanceName:  instance.InstanceName,
+		ModelTypes:    []string{"decision"},
+		ProductType:   "decision",
+		IsSavedConfig: true,
+	}
+	backend := newDecisionBackendWithInfo(baseURL, key, model.ModelName, info)
 	backend.driver = driver
 	backend.providerName = provider.ProviderName
 	backend.instanceID = instance.ID

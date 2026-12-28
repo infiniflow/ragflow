@@ -107,6 +107,11 @@ func (m *SystemOneModel) Decide(ctx context.Context, modelName *string, request 
 	if apiConfig == nil || apiConfig.ApiKey == nil || strings.TrimSpace(*apiConfig.ApiKey) == "" {
 		return nil, fmt.Errorf("systemone: api key is required")
 	}
+	info := ModelInfoFromContext(ctx)
+	modelUsage = resolveModelUsage(ctx, modelUsage, modelName, apiConfig, info, "decision")
+	if modelUsage.ProviderName == "" {
+		modelUsage.ProviderName = m.Name()
+	}
 	return m.baseModel.decideMap(ctx, modelName, request, apiConfig, modelUsage, systemOneDefaultSuffix, false, MaxDecisionQuestions)
 
 }

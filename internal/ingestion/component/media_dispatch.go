@@ -455,6 +455,7 @@ func describeImage(
 		// group) the target resolved from; the flip retires exactly it.
 		modelID   string
 		apiConfig *modelModule.APIConfig
+		modelInfo *modelModule.ModelInfo
 		// fromGroup: the target was resolved from the gp- group member. A
 		// fallback to the tenant default says nothing about any member's
 		// health, so its failures must not flip one.
@@ -465,16 +466,16 @@ func describeImage(
 		var err error
 		primary := false
 		if modelRef != "" {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveModelConfig(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
+			target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveModelConfigFull(ctx, db, tenantID, entity.ModelTypeImage2Text, modelRef)
 			if err == nil {
 				primary = true
 			} else {
 				common.Warn("media dispatch image: per-call VLM resolve failed, falling back to tenant default",
 					zap.String("modelRef", modelRef), zap.String("tenant", tenantID), zap.Error(err))
-				target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+				target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveTenantModelFull(ctx, db, tenantID, entity.ModelTypeImage2Text)
 			}
 		} else {
-			target.driver, target.modelName, target.modelID, target.apiConfig, _, err = resolveTenantModelByType(ctx, db, tenantID, entity.ModelTypeImage2Text)
+			target.driver, target.modelName, target.modelID, target.apiConfig, target.modelInfo, _, err = resolveTenantModelFull(ctx, db, tenantID, entity.ModelTypeImage2Text)
 		}
 		if err == nil && target.driver == nil {
 			err = fmt.Errorf("no usable vision model")
@@ -514,9 +515,10 @@ func describeImage(
 		}, nil,
 		func(ctx context.Context, t *imageVisionTarget) error {
 			target = t
-			chatModel := modelModule.NewChatModel(t.driver, &t.modelName, t.apiConfig)
+			chatModel := modelModule.NewChatModelWithInfo(t.driver, &t.modelName, t.apiConfig, t.modelInfo, t.modelID)
 			finish := agentruntime.TrackIO(ctx, "Parser", "VLM", "media=image")
-			r, invErr := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, nil)
+			usage := &common.ModelUsage{TenantID: tenantID, Type: "image2text"}
+			r, invErr := chatModel.ChatWithMessages(ctx, messages, &modelModule.ChatConfig{Vision: &visionFlag}, usage)
 			finish()
 			resp = r
 			return invErr
