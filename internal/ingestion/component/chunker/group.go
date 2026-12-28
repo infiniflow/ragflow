@@ -38,8 +38,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"regexp"
-
 	"sort"
 	"strings"
 
@@ -353,7 +351,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// A generated preview belongs to the region. Its pixels do not
 		// determine the identity of the source item.
 		sourceRef := first.mediaRef
-		if string(first.extra["media_preview"]) == "true" {
+		if first.fields["media_preview"] == true {
 			chunk["media_preview"] = true
 			sourceRef = nil
 		}
@@ -388,7 +386,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			if first.image != "" {
 				chunk["image"] = first.image
 			}
-			if omitted := first.extra["media_omitted"]; omitted != nil {
+			if omitted := first.fields["media_omitted"]; omitted != nil {
 				chunk["media_omitted"] = omitted
 			}
 			if first.mediaRef != nil {
@@ -486,15 +484,8 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 	return chunks, outPrefixes
 }
 
-// posTagRemove matches parser-emitted position tags of the form
-// `@@<page>\t<left>\t<right>\t<top>\t<bottom>##`, mirroring
-// `re.sub(r"@@[\t0-9.-]+?##", "", txt)`.
-var posTagRemove = regexp.MustCompile(`@@[\t0-9.-]+?##`)
-
-// removeTag strips parser-emitted position tags from a chunk's text.
-// Mirrors deepdoc RAGFlowPdfParser.remove_tag.
 func removeTag(text string) string {
-	return posTagRemove.ReplaceAllString(text, "")
+	return schema.StripPositionTags(text)
 }
 
 // pdfPosRowLess orders two PDF coordinate 5-tuples [page,left,right,top,bottom]
@@ -699,7 +690,7 @@ func recordsFromStructured(items []schema.ChunkDoc) []lineRecord {
 				imgID:         imgID,
 				image:         image,
 				mediaRef:      it.MediaRef,
-				extra:         it.Extra,
+				fields:        it.Fields,
 				layout:        it.Layout,
 				pdfPositions:  it.PDFPositions,
 				positions:     it.Positions,

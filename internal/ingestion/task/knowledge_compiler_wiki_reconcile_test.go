@@ -176,6 +176,25 @@ func dirtyWikiReconcileSetup(t *testing.T, fileDB ...bool) (*dirtyWikiReconcileE
 func dirtyWikiReconcilePage(id, slug string) map[string]any {
 	return map[string]any{"id": id, "slug_kwd": slug, "type_kwd": "wiki_page", "compile_kwd": "wiki", "doc_id": "document", "kb_id": "dataset", "available_int": 0}
 }
+
+func TestLoadActiveSourceChunksIgnoresRetiredPageIndex(t *testing.T) {
+	eng, _, request := dirtyWikiReconcileSetup(t)
+	eng.rows["source"] = map[string]any{
+		"id": "source", "doc_id": "document", "kb_id": "dataset",
+		"available_int": 1, "content_with_weight": "normal document text",
+	}
+	eng.rows["toc"] = map[string]any{
+		"id": "toc", "doc_id": "document", "kb_id": "dataset",
+		"available_int": 1, "toc_kwd": "toc", "content_with_weight": "retired page index",
+	}
+	chunks, err := loadActiveSourceChunks(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunks) != 1 || chunks[0]["text"] != "normal document text" {
+		t.Fatalf("source chunks = %#v, want only document text", chunks)
+	}
+}
 func dirtyWikiReconcileSection(id, parent string) map[string]any {
 	return map[string]any{"id": id, "parent_kwd": parent, "type_kwd": "wiki_section", "compile_kwd": "wiki", "doc_id": "document", "kb_id": "dataset", "available_int": 0}
 }

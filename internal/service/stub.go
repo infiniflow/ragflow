@@ -446,7 +446,7 @@ func cleanupCodexThread(ctx context.Context, sessionID string) {}
 
 // selectProEngine returns an empty engine and nil fallback metadata so mode 8
 // requests use the regular CE pipeline.
-func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool) (agenticEngine, *chatModeFallback) {
+func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool, bool) (agenticEngine, *chatModeFallback) {
 	return "", nil
 }
 

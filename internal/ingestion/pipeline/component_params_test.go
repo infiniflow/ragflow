@@ -44,7 +44,7 @@ func TestExtractAllComponentParams(t *testing.T) {
 						"outputs": map[string]any{"html": map[string]any{"type": "string"}},
 						"setups": map[string]any{
 							"pdf":         map[string]any{"parse_method": "deepdoc"},
-							"spreadsheet": map[string]any{"parse_method": "deepdoc"},
+							"spreadsheet": map[string]any{},
 						},
 					},
 				},

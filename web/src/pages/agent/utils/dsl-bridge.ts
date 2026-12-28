@@ -50,7 +50,6 @@ import { Edge } from '@xyflow/react';
 import { parseCanvasBackground } from '@/components/canvas/canvas-background';
 import { withChunkerImageDefaults } from '@/components/chunker-image-schema';
 import { EmptyDsl, Operator } from '@/constants/agent';
-import { FileType } from '@/constants/file';
 import {
   CanvasBackgroundMode,
   CanvasBackgroundSetting,
@@ -61,25 +60,21 @@ import {
   RAGFlowNodeType,
 } from '@/interfaces/database/agent';
 import { DataflowEmptyDsl } from '@/pages/agent/empty-dsl';
-import omit from 'lodash/omit';
 
+import { stripRetiredParserOptions } from '../form/parser-form/utils';
 import { buildDslComponentsByGraph, buildDslGlobalVariables } from '../utils';
 
 const LEGACY_ITERATION_NODE_TYPE = 'group';
 const ITERATION_NODE_TYPE = 'iterationNode';
 
-function stripMarkdownTocOption(node: RAGFlowNodeType): RAGFlowNodeType {
+function cleanParserNode(node: RAGFlowNodeType): RAGFlowNodeType {
   const form = node.data?.form;
   const setups = form?.setups;
   if (node.data?.label !== Operator.Parser || !Array.isArray(setups)) {
     return node;
   }
 
-  const cleanedSetups = setups.map((setup) =>
-    setup?.fileFormat === FileType.TextMarkdown
-      ? omit(setup, 'remove_toc')
-      : setup,
-  );
+  const cleanedSetups = setups.map(stripRetiredParserOptions);
   return {
     ...node,
     data: { ...node.data, form: { ...form, setups: cleanedSetups } },
@@ -98,7 +93,7 @@ const normalizeGraphNodes = (nodes: RAGFlowNodeType[]): RAGFlowNodeType[] =>
       };
     }
 
-    return stripMarkdownTocOption(node);
+    return cleanParserNode(node);
   });
 
 // ─── Public API ─────────────────────────────────────────────────────────
@@ -215,7 +210,7 @@ export const graphToDsl = (
 ): DSL => {
   const nodes = currentNodes
     .filter((n) => n.data?.label !== Operator.Placeholder)
-    .map(stripMarkdownTocOption);
+    .map(cleanParserNode);
   const filteredEdges = currentEdges.filter((edge) => {
     const s = currentNodes.find((n) => n.id === edge.source);
     const t = currentNodes.find((n) => n.id === edge.target);

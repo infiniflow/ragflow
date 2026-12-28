@@ -536,7 +536,7 @@ func MetaStringSlice(meta map[string]any, key string) []string {
 // VectorFromChunkMap extracts a pre-computed embedding from a chunk map. The
 // upstream pipeline (and the knowledge-compile store) carry the vector under a
 // dimension-specific column key "q_<dim>_vec" — set by the tokenizer via
-// SetExtraValue and flattened into the map by ChunkDoc.ToMap. The value may
+// SetField and flattened into the map by ChunkDoc.ToMap. The value may
 // arrive as []float32 (store read) or []float64 (pipeline map); both are
 // normalised to []float32. A nil result means the chunk has no embedding yet.
 //

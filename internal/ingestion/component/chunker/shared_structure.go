@@ -19,11 +19,13 @@ package chunker
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
@@ -31,6 +33,98 @@ import (
 )
 
 var contextSentencePattern = regexp.MustCompile(`([。!?？；！\n]|\. )`)
+
+// A folded whitespace fragment may not be contiguous with the child's source
+// when a custom delimiter was dropped. Keep the original byte range separately.
+type childPart struct {
+	text       string
+	start, end int
+}
+
+type childSplit struct {
+	parts             []childPart
+	dropped           bool
+	preservePositions bool
+}
+
+// Each chunker decides whether to split a parent and which source ranges to keep.
+func splitChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, split func(schema.ChunkDoc) (childSplit, bool)) []schema.ChunkDoc {
+	out := make([]schema.ChunkDoc, 0, len(chunks))
+	for i, parent := range chunks {
+		children, ok := split(parent)
+		if !ok {
+			out = append(out, parent)
+			continue
+		}
+		var spans []pdfSourceSpan
+		if i < len(sources) {
+			spans = sources[i]
+		}
+		out = children.appendTo(out, parent, spans)
+	}
+	return out
+}
+
+func (s childSplit) appendTo(out []schema.ChunkDoc, parent schema.ChunkDoc, sources []pdfSourceSpan) []schema.ChunkDoc {
+	if len(s.parts) == 0 {
+		return appendStandaloneFigures(out, parent.Figures)
+	}
+	// Identity uses the original parent. Offsets use its visible text.
+	raw := parent.Text
+	parent.Mom = strings.TrimPrefix(raw, "\n")
+	trimmed := len(raw) - len(parent.Mom)
+	parent.Figures = shiftFigures(parent.Figures, -trimmed)
+	var visible string
+	if sources != nil {
+		visible = visibleSourceText(raw)
+	}
+	slicePositions := !s.preservePositions &&
+		(len(parent.PDFPositions) > 0 || len(parent.Positions) > 0)
+	var pdfSliced, posSliced []json.RawMessage
+	// Walk disjoint ranges once. Gaps include delimiters skipped by the split.
+	var rawEnd, visibleEnd, pdfEnd int
+	for i, part := range s.parts {
+		child := cloneChunkDoc(parent)
+		setChunkText(&child, part.text)
+		gap, selected := raw[rawEnd:part.start], raw[part.start:part.end]
+		rawEnd = part.end
+		if s.dropped || sources != nil {
+			gap, selected = removeTag(gap), removeTag(selected)
+		}
+		if s.dropped {
+			visibleEnd += len(gap) + len(selected)
+			offset := visibleEnd - len(strings.TrimLeftFunc(selected, unicode.IsSpace)) - trimmed
+			child.SetField(schema.ParentOffsetKey, offset)
+		}
+
+		positioned := false
+		if sources != nil {
+			// PDF coordinates use normalized line endings.
+			start := pdfEnd + len(normalizeGeneralNewlines(gap))
+			selected = normalizeGeneralNewlines(selected)
+			pdfEnd = start + len(selected)
+			if pdfEnd <= len(visible) && visible[start:pdfEnd] == selected {
+				spans := slicePDFSourceSpans(sources, visible, start, pdfEnd)
+				if pdf, pos := pdfSourcePositions(spans); len(pdf) > 0 || len(pos) > 0 {
+					child.PDFPositions, child.Positions = pdf, pos
+					positioned = true
+				}
+			}
+		}
+		if !positioned && slicePositions {
+			if pdfSliced == nil {
+				counts := make([]int, len(s.parts))
+				for k, p := range s.parts {
+					counts[k] = visibleLength(p.text)
+				}
+				pdfSliced, posSliced = slicePositionsByCounts(parent.PDFPositions, parent.Positions, counts)
+			}
+			child.PDFPositions, child.Positions = pdfSliced[i], posSliced[i]
+		}
+		out = append(out, child)
+	}
+	return out
+}
 
 func inferGeneralFileType(upstream schema.ChunkerFromUpstream) string {
 	name := strings.TrimSpace(upstream.Name)
@@ -116,7 +210,7 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	if err := json.Unmarshal(raw, &input); err != nil || len(input) == 0 {
 		return
 	}
-	outline := make([]map[string]any, 0, len(input))
+	outline := make([]any, 0, len(input))
 	for _, entry := range input {
 		title, _ := entry["title"].(string)
 		if title == "" {
@@ -131,14 +225,7 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	if len(outline) == 0 {
 		return
 	}
-	encoded, err := json.Marshal(outline)
-	if err != nil {
-		return
-	}
-	if chunks[0].Extra == nil {
-		chunks[0].Extra = make(map[string]json.RawMessage)
-	}
-	chunks[0].Extra["__outline__"] = encoded
+	chunks[0].SetField("__outline__", outline)
 }
 
 type mediaContextJoinMode uint8
@@ -174,8 +261,8 @@ func attachSharedMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens 
 		if budget <= 0 {
 			continue
 		}
-		if _, localImage := units[i].Extra[entity.DOCXCellContextKey]; docType == "image" && localImage {
-			local, _ := units[i].GetExtraString(entity.DOCXCellContextKey)
+		if _, localImage := units[i].Fields[entity.DOCXCellContextKey]; docType == "image" && localImage {
+			local, _ := units[i].StringField(entity.DOCXCellContextKey)
 			units[i].ContextAbove, units[i].ContextBelow = "", ""
 			if local != "" {
 				if snippet := tokenizer.TrimContentToTokenLimit(local, budget); snippet != "" {
@@ -376,7 +463,20 @@ func normalizeGeneralNewlines(text string) string {
 	return strings.ReplaceAll(text, "\r", "\n")
 }
 
+// Distinct metadata belongs to separate chunks. A unit without extra can
+// inherit the other unit's object when their text is joined.
+func chunkExtraConflicts(a, b schema.ChunkDoc) bool {
+	return len(a.Extra) > 0 && len(b.Extra) > 0 && !reflect.DeepEqual(a.Extra, b.Extra)
+}
+
+func inheritChunkExtra(dst *schema.ChunkDoc, src schema.ChunkDoc) {
+	if len(dst.Extra) == 0 && len(src.Extra) > 0 {
+		dst.Extra = common.DeepCopyMap(src.Extra)
+	}
+}
+
 func mergeGeneralMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
+	inheritChunkExtra(dst, src)
 	if dst.Image == "" {
 		dst.Image = src.Image
 	}
@@ -408,12 +508,12 @@ func mergeGeneralMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
 		dst.SheetIndex = src.SheetIndex
 	}
 
-	if dst.Extra == nil && len(src.Extra) > 0 {
-		dst.Extra = make(map[string]json.RawMessage, len(src.Extra))
+	if dst.Fields == nil && len(src.Fields) > 0 {
+		dst.Fields = make(map[string]any, len(src.Fields))
 	}
-	for key, value := range src.Extra {
-		if _, exists := dst.Extra[key]; !exists {
-			dst.Extra[key] = append(json.RawMessage(nil), value...)
+	for key, value := range src.Fields {
+		if _, exists := dst.Fields[key]; !exists {
+			dst.Fields[key] = common.DeepCopyValue(value)
 		}
 	}
 }

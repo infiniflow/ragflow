@@ -119,6 +119,7 @@ export function DatasetTable({
     showChangeParserModal,
     changeParserRecord,
     reparseVisible,
+    reparseLoading,
     hideReparseModal,
     confirmReparse,
   } = useChangeDocumentParser();
@@ -295,6 +296,7 @@ export function DatasetTable({
       {reparseVisible && (
         <ReparseConfirmDialog
           visible={reparseVisible}
+          loading={reparseLoading}
           onOk={confirmReparse}
           onCancel={hideReparseModal}
         />
