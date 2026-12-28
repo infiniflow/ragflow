@@ -131,24 +131,24 @@ func (h *ChatSessionHandler) ListChatSessions(c *gin.Context) {
 
 type ChatCompletionsRequest struct {
 	service.TurnOptions
-	ChannelContext   *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
-	ChatID           string                               `json:"chat_id,omitempty"`
-	SessionID        string                               `json:"session_id,omitempty"`
-	ConversationID   string                               `json:"conversation_id,omitempty"`
-	Messages         []map[string]interface{}             `json:"messages,omitempty"`
-	Question         string                               `json:"question,omitempty"`
-	Query            string                               `json:"query,omitempty"`
-	Files            []interface{}                        `json:"files,omitempty"`
-	LLMID            string                               `json:"llm_id,omitempty"`
-	Legacy           bool                                 `json:"legacy,omitempty"`
-	Stream           *bool                                `json:"stream"`
-	Thinking         string                               `json:"thinking"`
-	Temperature      *float64                             `json:"temperature,omitempty"`
-	TopP             *float64                             `json:"top_p,omitempty"`
-	FrequencyPenalty *float64                             `json:"frequency_penalty,omitempty"`
-	RepetitionPenalty *float64                            `json:"repetition_penalty,omitempty"`
-	PresencePenalty  *float64                             `json:"presence_penalty,omitempty"`
-	MaxTokens        *int                                 `json:"max_tokens,omitempty"`
+	ChannelContext    *service.ChatChannelExecutionContext `json:"channel_context,omitempty"`
+	ChatID            string                               `json:"chat_id,omitempty"`
+	SessionID         string                               `json:"session_id,omitempty"`
+	ConversationID    string                               `json:"conversation_id,omitempty"`
+	Messages          []map[string]interface{}             `json:"messages,omitempty"`
+	Question          string                               `json:"question,omitempty"`
+	Query             string                               `json:"query,omitempty"`
+	Files             []interface{}                        `json:"files,omitempty"`
+	LLMID             string                               `json:"llm_id,omitempty"`
+	Legacy            bool                                 `json:"legacy,omitempty"`
+	Stream            *bool                                `json:"stream"`
+	Thinking          string                               `json:"thinking"`
+	Temperature       *float64                             `json:"temperature,omitempty"`
+	TopP              *float64                             `json:"top_p,omitempty"`
+	FrequencyPenalty  *float64                             `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty *float64                             `json:"repetition_penalty,omitempty"`
+	PresencePenalty   *float64                             `json:"presence_penalty,omitempty"`
+	MaxTokens         *int                                 `json:"max_tokens,omitempty"`
 
 	StoreHistoryMessages *bool `json:"store_history_messages,omitempty"`
 }

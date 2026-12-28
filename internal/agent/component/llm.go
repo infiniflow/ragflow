@@ -82,15 +82,20 @@ type LLMParam struct {
 	// the model's likelihood to repeat the same line verbatim.
 	FrequencyPenalty *float64
 
+	// RepetitionPenalty (greater than 0, 1.0 is neutral) is an opt-in
+	// multiplier for providers such as vLLM. Nil leaves it out of the request.
+	RepetitionPenalty *float64
+
 	// TemperatureDisabled, TopPDisabled, MaxTokensDisabled,
 	// PresencePenaltyDisabled and FrequencyPenaltyDisabled record a DSL
 	// *Enabled switch set to false, so runtime inputs that carry the value
 	// without its switch do not bring it back (see gateSampler).
-	TemperatureDisabled      bool
-	TopPDisabled             bool
-	MaxTokensDisabled        bool
-	PresencePenaltyDisabled  bool
-	FrequencyPenaltyDisabled bool
+	TemperatureDisabled       bool
+	TopPDisabled              bool
+	MaxTokensDisabled         bool
+	PresencePenaltyDisabled   bool
+	FrequencyPenaltyDisabled  bool
+	RepetitionPenaltyDisabled bool
 
 	// Driver is the configured provider driver to use (e.g. "openai"). When
 	// empty, the default ChatInvoker derives it from ModelID or uses the explicit
@@ -236,6 +241,8 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvok
 		Temperature: req.Temperature,
 		TopP:        req.TopP,
 		MaxTokens:   req.MaxTokens,
+
+		RepetitionPenalty: req.RepetitionPenalty,
 	}
 	chatCfg.Thinking = new(req.Thinking == "enabled")
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
@@ -392,7 +399,7 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 	}
 	apiKey := req.APIKey
 	cm := models.NewChatModel(d, &bareModel, &models.APIConfig{ApiKey: &apiKey})
-	chatCfg := &models.ChatConfig{Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens}
+	chatCfg := &models.ChatConfig{Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens, RepetitionPenalty: req.RepetitionPenalty}
 	chatCfg.Thinking = new(req.Thinking == "enabled")
 
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
@@ -539,6 +546,8 @@ func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInv
 		Temperature: req.Temperature,
 		TopP:        req.TopP,
 		MaxTokens:   req.MaxTokens,
+
+		RepetitionPenalty: req.RepetitionPenalty,
 	}
 	chatCfg.Thinking = new(req.Thinking == "enabled")
 	wrapper := models.NewEinoChatModel(cm, chatCfg)
@@ -954,18 +963,19 @@ func (c *LLMComponent) prepareChatRequest(
 		inv = newRetryInvoker(unwrapChatInvoker(inv), maxRetries, delay)
 	}
 	req := ChatInvokeRequest{
-		Driver:           p.Driver,
-		ModelName:        p.ModelID,
-		APIKey:           p.APIKey,
-		BaseURL:          p.BaseURL,
-		ModelID:          p.memberModelID,
-		Messages:         msgs,
-		Temperature:      p.Temperature,
-		TopP:             p.TopP,
-		PresencePenalty:  p.PresencePenalty,
-		FrequencyPenalty: p.FrequencyPenalty,
-		MaxTokens:        p.MaxTokens,
-		Thinking:         p.Thinking,
+		Driver:            p.Driver,
+		ModelName:         p.ModelID,
+		APIKey:            p.APIKey,
+		BaseURL:           p.BaseURL,
+		ModelID:           p.memberModelID,
+		Messages:          msgs,
+		Temperature:       p.Temperature,
+		TopP:              p.TopP,
+		PresencePenalty:   p.PresencePenalty,
+		FrequencyPenalty:  p.FrequencyPenalty,
+		RepetitionPenalty: p.RepetitionPenalty,
+		MaxTokens:         p.MaxTokens,
+		Thinking:          p.Thinking,
 	}
 	return inv, req, p, fo, nil, nil
 }
@@ -1011,18 +1021,19 @@ func (c *LLMComponent) postProcessResponse(
 		parsed, ok := matchOutputStructure(resp.Content, p.OutputStructure)
 		if !ok {
 			retryResp, err := inv.Invoke(ctx, db, ChatInvokeRequest{
-				Driver:           p.Driver,
-				ModelName:        p.ModelID,
-				APIKey:           p.APIKey,
-				BaseURL:          p.BaseURL,
-				ModelID:          p.memberModelID,
-				Messages:         buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
-				Temperature:      p.Temperature,
-				TopP:             p.TopP,
-				PresencePenalty:  p.PresencePenalty,
-				FrequencyPenalty: p.FrequencyPenalty,
-				MaxTokens:        p.MaxTokens,
-				Thinking:         p.Thinking,
+				Driver:            p.Driver,
+				ModelName:         p.ModelID,
+				APIKey:            p.APIKey,
+				BaseURL:           p.BaseURL,
+				ModelID:           p.memberModelID,
+				Messages:          buildStructuredRetryMessages(p.SystemPrompt, p.UserPrompt, p.VisualFiles, p.Cite, p.OutputStructure, resp.Content),
+				Temperature:       p.Temperature,
+				TopP:              p.TopP,
+				PresencePenalty:   p.PresencePenalty,
+				FrequencyPenalty:  p.FrequencyPenalty,
+				RepetitionPenalty: p.RepetitionPenalty,
+				MaxTokens:         p.MaxTokens,
+				Thinking:          p.Thinking,
 			})
 			if err == nil {
 				parsed, ok = matchOutputStructure(retryResp.Content, p.OutputStructure)
@@ -1150,21 +1161,22 @@ func (c *LLMComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[strin
 // Inputs returns parameter metadata for tooling.
 func (c *LLMComponent) Inputs() map[string]string {
 	return map[string]string{
-		"model_id":          "Provider-side model identifier (e.g. \"gpt-4o-mini\")",
-		"system_prompt":     "Optional system prompt prepended to the conversation",
-		"user_prompt":       "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
-		"temperature":       "Sampling temperature (0.0-2.0). Optional.",
-		"top_p":             "Top-p (nucleus) sampling cutoff (0.0-1.0). Optional.",
-		"presence_penalty":  "Presence penalty (-2.0 to 2.0). Positive values encourage new topics. Optional.",
-		"frequency_penalty": "Frequency penalty (-2.0 to 2.0). Positive values discourage repetition. Optional.",
-		"visual_files":      "List of image URIs (data:image/... base64) attached to the user message as multi-modal content.",
-		"cite":              "When true (default), the citation-instruction prompt is appended to the system message.",
-		"output_structure":  "Optional map of expected top-level keys. LLM is asked to produce JSON containing these keys; one retry on failure. Populates outputs[\"structured\"].",
-		"max_tokens":        "Maximum tokens to generate. Optional.",
-		"json_output":       "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
-		"driver":            "Provider driver name (openai, anthropic, …). Defaults to \"dummy\".",
-		"api_key":           "Override API key for this call. Empty defers to env.",
-		"base_url":          "Override the driver default endpoint URL.",
+		"model_id":           "Provider-side model identifier (e.g. \"gpt-4o-mini\")",
+		"system_prompt":      "Optional system prompt prepended to the conversation",
+		"user_prompt":        "User prompt; supports {{cpn_id@param}} references resolved by the canvas engine",
+		"temperature":        "Sampling temperature (0.0-2.0). Optional.",
+		"top_p":              "Top-p (nucleus) sampling cutoff (0.0-1.0). Optional.",
+		"presence_penalty":   "Presence penalty (-2.0 to 2.0). Positive values encourage new topics. Optional.",
+		"frequency_penalty":  "Frequency penalty (-2.0 to 2.0). Positive values discourage repetition. Optional.",
+		"visual_files":       "List of image URIs (data:image/... base64) attached to the user message as multi-modal content.",
+		"cite":               "When true (default), the citation-instruction prompt is appended to the system message.",
+		"output_structure":   "Optional map of expected top-level keys. LLM is asked to produce JSON containing these keys; one retry on failure. Populates outputs[\"structured\"].",
+		"max_tokens":         "Maximum tokens to generate. Optional.",
+		"repetition_penalty": "Multiplier for repeated tokens (greater than 0, 1.0 is neutral), for providers such as vLLM. Optional.",
+		"json_output":        "If true, attempt to JSON-parse \"content\" into \"json\" output key.",
+		"driver":             "Provider driver name (openai, anthropic, …). Defaults to \"dummy\".",
+		"api_key":            "Override API key for this call. Empty defers to env.",
+		"base_url":           "Override the driver default endpoint URL.",
 	}
 }
 
@@ -1474,6 +1486,11 @@ func mergeLLMParam(base LLMParam, inputs map[string]any) LLMParam {
 		p.FrequencyPenalty = &f
 	}
 	gateSampler(inputs, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
+	if v, ok := floatFrom(inputs, "repetition_penalty"); ok && v > 0 {
+		f := v
+		p.RepetitionPenalty = &f
+	}
+	gateSampler(inputs, "repetitionPenaltyEnabled", &p.RepetitionPenalty, &p.RepetitionPenaltyDisabled)
 	// visual_files: accept []string or single string with embedded
 	// data URIs. The current implementation only walks top-level
 	// string values; recursive walk is a future enhancement.
@@ -1625,6 +1642,11 @@ func init() {
 			p.FrequencyPenalty = &f
 		}
 		gateSampler(params, "frequencyPenaltyEnabled", &p.FrequencyPenalty, &p.FrequencyPenaltyDisabled)
+		if v, ok := floatFrom(params, "repetition_penalty"); ok && v > 0 {
+			f := v
+			p.RepetitionPenalty = &f
+		}
+		gateSampler(params, "repetitionPenaltyEnabled", &p.RepetitionPenalty, &p.RepetitionPenaltyDisabled)
 		// cite defaults to true when neither LLMParam nor inputs set it.
 		p.Cite = true
 		if v, ok := boolFrom(params, "cite"); ok {

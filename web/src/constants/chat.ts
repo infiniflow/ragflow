@@ -30,6 +30,7 @@ export enum ChatVariableEnabledField {
   TopPEnabled = 'topPEnabled',
   PresencePenaltyEnabled = 'presencePenaltyEnabled',
   FrequencyPenaltyEnabled = 'frequencyPenaltyEnabled',
+  RepetitionPenaltyEnabled = 'repetitionPenaltyEnabled',
   MaxTokensEnabled = 'maxTokensEnabled',
 }
 
@@ -38,6 +39,7 @@ export const variableEnabledFieldMap = {
   [ChatVariableEnabledField.TopPEnabled]: 'top_p',
   [ChatVariableEnabledField.PresencePenaltyEnabled]: 'presence_penalty',
   [ChatVariableEnabledField.FrequencyPenaltyEnabled]: 'frequency_penalty',
+  [ChatVariableEnabledField.RepetitionPenaltyEnabled]: 'repetition_penalty',
   [ChatVariableEnabledField.MaxTokensEnabled]: 'max_tokens',
 };
 

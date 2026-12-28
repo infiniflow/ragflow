@@ -98,6 +98,7 @@ type AgentParam struct {
 	MaxTokens                *int
 	TopP                     *float64
 	Temperature              *float64
+	RepetitionPenalty        *float64                  // opt-in; nil leaves it out of the request
 	Tools                    []string                  // Agent-visible tool names resolved into Eino BaseTool instances
 	ToolParams               map[string]map[string]any // node-level tool constructor params keyed by tool name
 	SubAgents                []SubAgentTool
@@ -122,12 +123,13 @@ type AgentParam struct {
 	APIKey  string
 	BaseURL string
 
-	// MaxTokensDisabled, TopPDisabled and TemperatureDisabled record a DSL
+	// The *Disabled fields below record a DSL
 	// *Enabled switch set to false, so runtime inputs that carry the value
 	// without its switch do not bring it back (see gateSampler).
-	MaxTokensDisabled   bool
-	TopPDisabled        bool
-	TemperatureDisabled bool
+	MaxTokensDisabled         bool
+	TopPDisabled              bool
+	TemperatureDisabled       bool
+	RepetitionPenaltyDisabled bool
 
 	// OutputStructure is the expected top-level JSON key set for the
 	// Agent's structured output. Canvas DSL stores the JSON Schema under
@@ -815,7 +817,8 @@ func addToolCallMemory(ctx context.Context, db *gorm.DB, p AgentParam, msg *sche
 			{Role: schema.System, Content: system},
 			{Role: schema.User, Content: user},
 		},
-		TopP: p.TopP,
+		TopP:              p.TopP,
+		RepetitionPenalty: p.RepetitionPenalty,
 	}, failoverCanRetry)
 	if err != nil {
 		return "", err
@@ -870,7 +873,8 @@ func applyCitationGrounding(ctx context.Context, db *gorm.DB, p AgentParam, cont
 			{Role: schema.System, Content: systemPrompt},
 			{Role: schema.User, Content: content},
 		},
-		TopP: p.TopP,
+		TopP:              p.TopP,
+		RepetitionPenalty: p.RepetitionPenalty,
 	}
 	var resp *ChatInvokeResponse
 	var err error
@@ -1117,7 +1121,8 @@ func optimizeMultiTurnQuestion(ctx context.Context, db *gorm.DB, p AgentParam, h
 			{Role: schema.System, Content: system},
 			{Role: schema.User, Content: user},
 		},
-		TopP: p.TopP,
+		TopP:              p.TopP,
+		RepetitionPenalty: p.RepetitionPenalty,
 	}, failoverCanRetry)
 	if err != nil {
 		return "", err
@@ -1677,6 +1682,8 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 		MaxTokens:   p.MaxTokens,
 		Temperature: p.Temperature,
 		Thinking:    new(p.Thinking == "enabled"),
+
+		RepetitionPenalty: p.RepetitionPenalty,
 	}
 	return models.NewEinoChatModel(cm, chatCfg), nil
 }
@@ -2050,6 +2057,11 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		p.Temperature = &f
 	}
 	gateSampler(inputs, "temperatureEnabled", &p.Temperature, &p.TemperatureDisabled)
+	if v, ok := floatFrom(inputs, "repetition_penalty"); ok && v > 0 {
+		f := v
+		p.RepetitionPenalty = &f
+	}
+	gateSampler(inputs, "repetitionPenaltyEnabled", &p.RepetitionPenalty, &p.RepetitionPenaltyDisabled)
 	if v, ok := stringFrom(inputs, "thinking"); ok {
 		p.Thinking = v
 	}
