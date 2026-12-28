@@ -98,7 +98,12 @@ describe('parseModelValue — right-anchored split', () => {
   });
 
   test('an empty tenant suffix is undefined, not an empty string', () => {
-    expect(parseModelValue('model@inst@Provider#')?.tenant_id).toBeUndefined();
+    expect(parseModelValue('model@inst@Provider#')).toEqual({
+      model_name: 'model',
+      model_instance: 'inst',
+      model_provider: 'Provider',
+      tenant_id: undefined,
+    });
   });
 });
 
