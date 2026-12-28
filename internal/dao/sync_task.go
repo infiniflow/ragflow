@@ -530,7 +530,7 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 
 // scheduleNextPeriodicRoundAfterFailure creates the next scheduled round for a
 // periodic sync/prune binding whose round just exhausted its retries, so a
-// temporary source outage does not stop periodic sync for good (#22675).
+// temporary source outage does not stop periodic sync for good.
 //
 // The next round reuses the failed round's window (from_beginning and
 // poll_range_start): partial ingestion in the failed round must not skip
