@@ -398,6 +398,7 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 	grouped := make([]schema.ChunkDoc, 0, len(units))
 	var current *schema.ChunkDoc
 	var paragraphs []string
+	var nextParagraphOffset int
 	flush := func() {
 		if current == nil {
 			return
@@ -408,6 +409,7 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 		current.TKNums = nil
 		grouped = append(grouped, *current)
 		paragraphs = paragraphs[:0]
+		nextParagraphOffset = 0
 		current = nil
 	}
 	for _, unit := range units {
@@ -427,12 +429,14 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 		if docxTextStartsRecordBoundary(text.Text, recordPrefixes) || current != nil && chunkExtraConflicts(*current, text) {
 			flush()
 		}
-		paragraphs = append(paragraphs, text.Text)
 		if current == nil {
 			current = &text
-			continue
+		} else {
+			current.Figures = appendShiftedFigures(current.Figures, text.Figures, nextParagraphOffset)
+			mergeGeneralPositionsAndMetadata(current, text)
 		}
-		mergeGeneralPositionsAndMetadata(current, text)
+		paragraphs = append(paragraphs, text.Text)
+		nextParagraphOffset += visibleLength(text.Text) + 1 // Include the joining newline.
 	}
 	flush()
 	return grouped, true

@@ -1044,6 +1044,37 @@ func TestGeneralChunkerDOCXGroupsParagraphsBeforeFirstCustomDelimiter(t *testing
 	}
 }
 
+func TestGeneralChunkerDOCXPreservesInlineFigureAcrossParagraphs(t *testing.T) {
+	chunker, err := NewGeneralChunker(map[string]any{
+		"delimiters":            []string{"`Section:`"},
+		schema.ImageStrategyKey: schema.ImageReferences,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := component.WithImageUploadRun(t.Context(), &component.ImageUploadRun{})
+	out, err := chunker.Invoke(ctx, nil, map[string]any{
+		"name": "document.docx", "file_type": "docx",
+		"json": []map[string]any{
+			{"text": "Section: 前言"},
+			{"text": "Section: 标题"},
+			{"text": "图前图后"},
+			{"doc_type_kwd": "image", "image": pngBase64, "text_offset": 2},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := outputChunks(t, out)
+	if len(chunks) != 2 || chunks[1]["text"] != "标题\n图前图后" {
+		t.Fatalf("unexpected chunks: %v", chunks)
+	}
+	figures, _ := chunks[1][schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	if len(figures) != 1 || figures[0].Offset != 5 {
+		t.Fatalf("want one figure after %q, got %+v", "标题\n图前", figures)
+	}
+}
+
 func TestGeneralChunkerDOCXDropsCustomDelimiterRecordPrefix(t *testing.T) {
 	component, err := NewGeneralChunker(map[string]any{
 		"chunk_token_size": 512,
