@@ -331,6 +331,52 @@ func TestRetrievalDebugAllDropped(t *testing.T) {
 	}
 }
 
+func TestRetrievalDebugRerankScope(t *testing.T) {
+	newRetrievalTestDB(t, "doc-1", "doc-2")
+	oldQueryBuilder := globalQueryBuilder
+	globalQueryBuilder = NewQueryBuilder()
+	defer func() { globalQueryBuilder = oldQueryBuilder }()
+
+	eng := &retrievalCountEngine{rows: []map[string]any{
+		{"id": "low", "doc_id": "doc-1", "content_ltks": "alpha"},
+		{"id": "high", "doc_id": "doc-2", "content_ltks": "beta"},
+	}}
+	driver := &scoringDriver{results: []modelModule.RerankResult{
+		{Index: 0, RelevanceScore: 2},
+		{Index: 1, RelevanceScore: 10},
+	}}
+	svc := NewRetrievalService(eng, &dao.DocumentDAO{})
+	req := RetrievalRequest{
+		Question: "alpha", TenantIDs: []string{"tenant-1"},
+		SimilarityThreshold: new(0.5), VectorSimilarityWeight: new(1.0),
+		RerankModel: modelModule.NewRerankModel(driver, nil, nil, 0),
+	}
+	plain, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Debug = true
+	req.DebugSourceDocIDs = map[string]bool{"doc-1": true, "doc-2": true}
+	full, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.Debug == nil || len(full.Debug.Dropped) != 1 || full.Debug.Dropped[0].ChunkID != "low" || full.Debug.Dropped[0].VectorSimilarity != 0 {
+		t.Fatalf("expected the normalized low score in full-scope diagnostics, got %+v", full.Debug)
+	}
+	delete(req.DebugSourceDocIDs, "doc-2")
+	mixed, err := svc.Retrieval(t.Context(), &req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mixed.Debug != nil {
+		t.Fatalf("unexpected diagnostics for a mixed-scope rerank batch: %+v", mixed.Debug)
+	}
+	if !reflect.DeepEqual(mixed, plain) || mixed.Total != 1 || len(mixed.Chunks) != 1 || mixed.Chunks[0]["chunk_id"] != "high" {
+		t.Fatalf("diagnostic scope changed the result page: %+v", mixed)
+	}
+}
+
 func TestRetrievalDebugReturnedUsesDocumentScope(t *testing.T) {
 	req := &RetrievalRequest{DebugSourceDocIDs: map[string]bool{"selected": true}}
 	chunks := []map[string]interface{}{

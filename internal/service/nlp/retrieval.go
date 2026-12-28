@@ -624,6 +624,11 @@ func (s *RetrievalService) Retrieval(ctx context.Context, req *RetrievalRequest)
 	}
 	if result.Debug != nil {
 		result.Debug.recordScores(req, searchResult, sim, termSimilarity, vectorSimilarity)
+		// Model scores can be normalized across the whole batch. A partial
+		// breakdown would still reflect scores outside the diagnostic scope.
+		if req.RerankModel != nil && result.Debug.Funnel.Candidates != len(sim) {
+			result.Debug = nil
+		}
 	}
 	if len(validIdx) == 0 {
 		return result, nil
