@@ -282,13 +282,18 @@ func (c *DiscordConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 		return nil, err
 	}
 
+	// Merged documents are keyed by the newest message of each group, and the
+	// prune snapshot groups every message since startDate. Group the same
+	// messages here and apply the sync window per group, so an incremental
+	// window rebuilds a whole group instead of rewriting it with only the
+	// messages created inside the window.
 	lowerBound := c.startDate
-	if !request.FromBeginning && request.WindowStart != nil && request.WindowStart.After(lowerBound) {
-		lowerBound = *request.WindowStart
-	}
-	upperBound := time.Time{}
+	window := discordSyncWindow{all: request.FromBeginning, lower: lowerBound}
 	if !request.FromBeginning {
-		upperBound = request.WindowEnd
+		if request.WindowStart != nil && request.WindowStart.After(lowerBound) {
+			window.lower = *request.WindowStart
+		}
+		window.upper = request.WindowEnd
 	}
 
 	resumeTarget, resumeBefore, err := discordResumePosition(targets, request.Resume)
@@ -297,8 +302,9 @@ func (c *DiscordConnector) OpenSync(ctx context.Context, request SyncRequest) (S
 	}
 	return &discordSyncSession{
 		connector:          c,
-		iter:               newDiscordMessageIterator(c, targets, lowerBound, upperBound, resumeTarget, resumeBefore),
+		iter:               newDiscordMessageIterator(c, targets, lowerBound, time.Time{}, resumeTarget, resumeBefore),
 		targetsFingerprint: discordCursorFingerprint(targets),
+		window:             window,
 	}, nil
 }
 
@@ -714,12 +720,41 @@ func discordMessageUpdatedAt(msg discordMessage) time.Time {
 	return discordMessageCreatedAt(msg)
 }
 
+// discordSyncWindow is the [lower, upper) range of message times an
+// incremental sync selects. all selects every group.
+type discordSyncWindow struct {
+	all   bool
+	lower time.Time
+	upper time.Time
+}
+
+func (w discordSyncWindow) contains(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	if !w.upper.IsZero() && !t.Before(w.upper) {
+		return false
+	}
+	return !t.Before(w.lower)
+}
+
+// selects reports whether a message was created in the window, or was edited
+// in it after being created earlier.
+func (w discordSyncWindow) selects(msg discordMessage) bool {
+	if w.all {
+		return true
+	}
+	return w.contains(discordMessageCreatedAt(msg)) || w.contains(discordMessageUpdatedAt(msg))
+}
+
 // discordSyncSession streams merged documents for one sync window.
 type discordSyncSession struct {
 	connector          *DiscordConnector
 	iter               *discordMessageIterator
 	targetsFingerprint string
+	window             discordSyncWindow
 	pending            []discordMessageWithTarget
+	pendingSelected    bool
 	currentTarget      string
 	carry              *discordMessageWithTarget
 }
@@ -749,6 +784,17 @@ func (s *discordSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 			}
 			s.currentTarget = item.target.channelID
 			s.pending = append(s.pending, item)
+			if s.window.selects(item.message) {
+				s.pendingSelected = true
+			}
+		}
+		if len(s.pending) > 0 && !s.pendingSelected {
+			// No message in this group changed inside the window.
+			s.pending = nil
+			if s.carry != nil {
+				s.currentTarget = ""
+			}
+			continue
 		}
 		if len(s.pending) > 0 {
 			break
@@ -765,6 +811,7 @@ func (s *discordSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	merged := mergeDiscordDocuments(docs)
 	oldest := s.pending[len(s.pending)-1]
 	s.pending = nil
+	s.pendingSelected = false
 	if s.carry != nil {
 		s.currentTarget = ""
 	}
