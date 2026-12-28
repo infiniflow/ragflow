@@ -52,9 +52,7 @@ func TestNormalizeChunks_ChunksFormat(t *testing.T) {
 // writes).
 func TestNormalizeChunks_TypedChunkDocCarrier(t *testing.T) {
 	first := schema.ChunkDoc{Text: "typed-a", ID: "1"}
-	if err := first.SetExtraValue("q_2_vec", []float64{1, 2}); err != nil {
-		t.Fatal(err)
-	}
+	first.SetField("q_2_vec", []float64{1, 2})
 	input := map[string]any{
 		"chunks": []schema.ChunkDoc{
 			first,
@@ -435,5 +433,15 @@ func TestGetEmbeddingTokenConsumption_Zero(t *testing.T) {
 	result := GetEmbeddingTokenConsumption(input)
 	if result != 0 {
 		t.Errorf("got %d, want 0", result)
+	}
+}
+
+func TestCopyChunkMetadataAndVectors(t *testing.T) {
+	row := map[string]any{"extra": map[string]any{"ids": []string{"a"}}, "q_1_vec": []float32{0.5}}
+	cloned := CloneChunksForIndex([]map[string]any{row})[0]
+	cloned["extra"].(map[string]any)["ids"].([]string)[0] = "b"
+	cloned["q_1_vec"].([]float32)[0] = 1
+	if row["extra"].(map[string]any)["ids"].([]string)[0] != "a" || row["q_1_vec"].([]float32)[0] != 0.5 {
+		t.Fatal("index edits mutated upstream data")
 	}
 }

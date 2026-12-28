@@ -27,8 +27,8 @@ import (
 	"unicode/utf8"
 )
 
-// ChunkID returns the first non-empty chunk identifier from "id" or "_id".
-func ChunkID(chunk map[string]interface{}) (string, bool) {
+// chunkID returns the first non-empty chunk identifier from "id" or "_id".
+func chunkID(chunk map[string]interface{}) (string, bool) {
 	if id, ok := chunk["id"].(string); ok && id != "" {
 		return id, true
 	}
@@ -38,16 +38,16 @@ func ChunkID(chunk map[string]interface{}) (string, bool) {
 	return "", false
 }
 
-// CountAggregationTag increments the count for a non-blank tag.
-func CountAggregationTag(counts map[string]int, tag string) {
+// countAggregationTag increments the count for a non-blank tag.
+func countAggregationTag(counts map[string]int, tag string) {
 	if tag = strings.TrimSpace(tag); tag != "" {
 		counts[tag]++
 	}
 }
 
-// CompileHighlightPattern builds a case-insensitive regex from keywords,
+// compileHighlightPattern builds a case-insensitive regex from keywords,
 // ordered by descending rune length. Returns nil when no keyword is present.
-func CompileHighlightPattern(keywords []string) *regexp.Regexp {
+func compileHighlightPattern(keywords []string) *regexp.Regexp {
 	nonEmpty := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
 		if kw != "" {

@@ -25,11 +25,18 @@ import (
 
 func TestReanchorChunkImagesUsesUniqueUnicodeLines(t *testing.T) {
 	existing := map[string]any{"content_with_weight": "前😊\n图 1\n段落\n图 2", "extra": `{"producer":"PDF"}`}
-	entity.SetChunkImageRefs(existing, []entity.ChunkImageRef{
+	if err := entity.NormalizeChunkExtra(existing); err != nil {
+		t.Fatal(err)
+	}
+	if err := entity.SetChunkImageRefs(existing, []entity.ChunkImageRef{
 		{ImageID: "first", TextOffset: 3}, {ImageID: "second", TextOffset: 10},
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	updated := map[string]any{"content_with_weight": "新增\n前😊\n图 1\n图 2\n图 2"}
-	reanchorChunkImages(existing, updated)
+	if err := reanchorChunkImages(existing, updated); err != nil {
+		t.Fatal(err)
+	}
 	got := entity.StoredChunkImageRefs(updated)
 	want := []entity.ChunkImageRef{
 		{ImageID: "first", TextOffset: 6}, {ImageID: "second", TextOffset: 17},

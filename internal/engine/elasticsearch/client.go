@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/server/config"
 	"ragflow/internal/utility"
 	"time"
@@ -39,6 +40,7 @@ import (
 
 // Engine is the Elasticsearch engine implementation
 type Engine struct {
+	esoscommon.ChunkResults
 	client *elasticsearch.Client
 	config *config.ElasticsearchConfig
 }

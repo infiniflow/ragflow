@@ -347,7 +347,7 @@ func needsCrop(ck schema.ChunkDoc) bool {
 	}
 	switch cropChunkType(ck) {
 	case "image":
-		return ck.MediaRef == nil && string(ck.Extra["media_omitted"]) != "true" && hasCropRegion(ck)
+		return ck.MediaRef == nil && ck.Fields["media_omitted"] != true && hasCropRegion(ck)
 	case "table", "text":
 		return hasCropRegion(ck)
 	default:

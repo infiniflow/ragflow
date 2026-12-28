@@ -183,6 +183,7 @@ func CalculateScores(chunks []map[string]interface{}, scoreColumn, pagerankField
 	return chunks
 }
 
+// ConditionTermsList accepts typed slices as well as decoded JSON arrays so query filters keep all terms.
 func ConditionTermsList(value interface{}) ([]interface{}, bool) {
 	items, ok := value.([]interface{})
 	if ok {
@@ -211,19 +212,179 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 	return result
 }
 
-// CopyChunkFields keeps extra as JSON text so the first producer (e.g. CAD
-// or PDF) cannot give this shared field a conflicting dynamic mapping.
+// DefaultChunkMapping defines the fields that cannot rely on dynamic mapping.
+func DefaultChunkMapping() map[string]any {
+	return map[string]any{
+		"settings": map[string]any{
+			"number_of_shards":   1,
+			"number_of_replicas": 0,
+		},
+		"mappings": map[string]any{
+			"properties": map[string]any{
+				"extra":    map[string]any{"type": "text", "index": false},
+				"tag_feas": map[string]any{"type": "rank_features"},
+			},
+		},
+	}
+}
+
+// CopyChunkFields isolates storage-only transformations from the caller.
 func CopyChunkFields(fields map[string]any) (map[string]any, error) {
 	doc := CopyFields(fields)
-	switch extra := doc["extra"].(type) {
-	case map[string]any, entity.JSONMap:
-		raw, err := json.Marshal(extra)
+	if raw, ok := FormatOrderedTagFeas(doc["tag_feas"]); ok {
+		doc["tag_feas"] = raw
+	}
+	if v, ok := doc["extra"]; ok {
+		extra, err := entity.EncodeChunkExtra(v)
 		if err != nil {
-			return nil, fmt.Errorf("encode chunk extra: %w", err)
+			return nil, err
 		}
-		doc["extra"] = string(raw)
+		doc["extra"] = extra
 	}
 	return doc, nil
+}
+
+// Scripted updates preserve partial-document merging for nested metadata.
+// Rank features are replaced as a unit.
+const chunkPatch = `
+void mergeFields(Map target, Map patch) {
+  for (def entry : patch.entrySet()) {
+    def key = entry.getKey();
+    def value = entry.getValue();
+    if (value instanceof Map && target[key] instanceof Map) {
+      mergeFields(target[key], value);
+    } else {
+      target[key] = value;
+    }
+  }
+}
+if (params.remove instanceof String) {
+  ctx._source.remove(params.remove);
+} else if (params.remove instanceof Map) {
+  for (def entry : params.remove.entrySet()) {
+    def values = ctx._source[entry.getKey()];
+    if (values instanceof List) {
+      int i = values.indexOf(entry.getValue());
+      if (i >= 0) { values.remove(i); }
+    }
+  }
+}
+for (def entry : params.add.entrySet()) {
+  ctx._source[entry.getKey()].add(entry.getValue());
+}
+for (def key : params.replace) { ctx._source.remove(key); }
+mergeFields(ctx._source, params.fields);
+`
+
+// prepareUpdateFields returns rank feature columns that must be replaced in full.
+func prepareUpdateFields(fields map[string]any, byQuery bool) []string {
+	replace := []string{}
+	for k, v := range fields {
+		if byQuery {
+			if k == "" || v == nil {
+				delete(fields, k)
+				continue
+			}
+			// Sanitizing serialized JSON would change apostrophes in metadata.
+			if text, ok := v.(string); ok && k != "extra" {
+				fields[k] = SanitizeString(text)
+			}
+		}
+		if strings.HasSuffix(k, "feas") {
+			replace = append(replace, k)
+		}
+	}
+	return replace
+}
+
+// ChunkUpdate consumes the private field copy prepared for a single update or a filtered query.
+func ChunkUpdate(fields, query map[string]any) ([]byte, error) {
+	remove := fields["remove"]
+	delete(fields, "remove")
+	add := map[string]string{}
+	if query != nil {
+		values, _ := fields["add"].(map[string]any)
+		delete(fields, "add")
+		for key, item := range values {
+			if text, ok := item.(string); ok {
+				add[key] = strings.TrimSpace(text)
+			}
+		}
+	}
+	replace := prepareUpdateFields(fields, query != nil)
+	if query == nil && len(replace) == 0 && remove == nil {
+		return json.Marshal(map[string]any{"doc": fields})
+	}
+	if len(fields) == 0 && len(add) == 0 && remove == nil {
+		return nil, fmt.Errorf("no supported update fields")
+	}
+	params := map[string]any{"fields": fields, "replace": replace, "remove": remove, "add": add}
+	body := map[string]any{"script": map[string]any{"source": chunkPatch, "params": params}}
+	if query != nil {
+		body["query"] = query
+	}
+	return json.Marshal(body)
+}
+
+// UpdateChunksByQuery checks item-level results even when HTTP reports success.
+func UpdateChunksByQuery(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string, query, doc map[string]any) error {
+	body, err := ChunkUpdate(doc, query)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(index)+"/_update_by_query?refresh=true&slices=5&conflicts=proceed", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := perform(req)
+	if err != nil {
+		return fmt.Errorf("update chunks in %s: %w", index, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 300 {
+		data, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return fmt.Errorf("update chunks in %s: %s: %s", index, res.Status, data)
+	}
+	var result struct {
+		Updated   *int64            `json:"updated"`
+		TimedOut  bool              `json:"timed_out"`
+		Conflicts int64             `json:"version_conflicts"`
+		Failures  []json.RawMessage `json:"failures"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("decode update result for %s: %w", index, err)
+	}
+	if result.Updated == nil {
+		return fmt.Errorf("update result for %s missing updated count", index)
+	}
+	if result.TimedOut || result.Conflicts != 0 || len(result.Failures) > 0 {
+		return fmt.Errorf("incomplete update for %s: updated=%d timed_out=%t version_conflicts=%d failures=%d", index, *result.Updated, result.TimedOut, result.Conflicts, len(result.Failures))
+	}
+	return nil
+}
+
+// ChunkSource preserves integer identifiers inside extra while keeping the
+// existing numeric types for scores, vectors and other dynamic columns.
+type ChunkSource map[string]any
+
+func (s *ChunkSource) UnmarshalJSON(data []byte) error {
+	var row map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&row); err != nil {
+		return err
+	}
+	for k, v := range row {
+		if k != "extra" && k != "message_id" && k != "source_id" {
+			row[k] = chunkJSONValue(v)
+		}
+	}
+	if err := entity.NormalizeChunkExtra(row); err != nil {
+		return err
+	}
+	*s = row
+	return nil
 }
 
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
@@ -929,7 +1090,7 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 					}
 				}
 			}
-			val = memoryChunkJSONValue(val)
+			val = chunkJSONValue(val)
 			if memoryMessageVectorFieldRE.MatchString(key) {
 				chunk["content_embed"] = val
 				delete(chunk, key)
@@ -956,9 +1117,9 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	}
 }
 
-// memoryChunkJSONValue keeps the usual float64 representation for non-ID
+// chunkJSONValue keeps the usual float64 representation for non-ID
 // numbers, including vector components and numeric validity companions.
-func memoryChunkJSONValue(value any) any {
+func chunkJSONValue(value any) any {
 	switch val := value.(type) {
 	case json.Number:
 		if number, err := val.Float64(); err == nil {
@@ -966,11 +1127,11 @@ func memoryChunkJSONValue(value any) any {
 		}
 	case []interface{}:
 		for i, item := range val {
-			val[i] = memoryChunkJSONValue(item)
+			val[i] = chunkJSONValue(item)
 		}
 	case map[string]interface{}:
 		for key, item := range val {
-			val[key] = memoryChunkJSONValue(item)
+			val[key] = chunkJSONValue(item)
 		}
 	}
 	return value
