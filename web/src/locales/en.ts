@@ -575,7 +575,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       metadata: {
         fields: 'fields',
         selectFiles: 'Selected {{count}} files',
-        fieldNameInvalid: 'Field name can only contain letters or underscores.',
+        fieldNameInvalid:
+          'Field name can only contain letters, Chinese characters or underscores.',
         builtIn: 'Built-in',
         generation: 'Generation',
         toMetadataSetting: 'Generation settings',

@@ -527,7 +527,7 @@ export default {
       metadata: {
         fields: '字段',
         selectFiles: '已选择 {{count}} 个文件',
-        fieldNameInvalid: '字段名称只能包含字母或下划线。',
+        fieldNameInvalid: '字段名称只能包含字母、中文或下划线。',
         builtIn: '内置解析模板',
         generation: '生成',
         toMetadataSettingTip: '在配置中设置自动元数据',
