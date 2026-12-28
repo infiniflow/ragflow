@@ -899,6 +899,13 @@ func monkeyOCRv2RequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.
 	return time.Duration(seconds) * time.Second
 }
 
+// isArchiveImageEntry reports whether a ZIP member name looks like an image,
+// including Windows metafiles (EMF/WMF) that mime.TypeByExtension may not map.
+func isArchiveImageEntry(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != ""
+}
+
 func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []byte, budget *media.Budget) (parser.ParseResult, error) {
 	reader, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -918,8 +925,7 @@ func monkeyOCRv2ParseArchive(ctx context.Context, filename string, zipBytes []by
 	var documentMarkdown *zip.File
 	images := make(map[string]*zip.File)
 	for _, file := range reader.File {
-		ext := strings.ToLower(path.Ext(file.Name))
-		if strings.HasPrefix(strings.ToLower(mime.TypeByExtension(ext)), "image/") || media.MetafileMIMEForExtension(ext) != "" {
+		if isArchiveImageEntry(file.Name) {
 			images[path.Base(file.Name)] = file
 		}
 		cleanName := strings.TrimPrefix(path.Clean(file.Name), "./")

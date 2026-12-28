@@ -291,6 +291,92 @@ func TestPDFInlineIdentityAndMIME(t *testing.T) {
 	}
 }
 
+type monkeyOCRArchiveImageCase struct {
+	name     string
+	key      string
+	target   string
+	member   string
+	wantMIME string
+	data     []byte
+	wantPNG  bool
+}
+
+// resolveCachedPDFFigure caches the figures in result and resolves the media
+// reference of its first item. It is shared by the unit tests and the
+// integration && cgo PDF figure lifecycle test.
+func resolveCachedPDFFigure(t *testing.T, ctx context.Context, pdf []byte, result *parser.ParseResult) (map[string]any, []byte, *entity.MediaRef) {
+	t.Helper()
+	if err := cachePDFFigures(ctx, pdf, result); err != nil {
+		t.Fatal(err)
+	}
+	item := result.JSON[0].ToMap()
+	data, ref, err := ResolveMediaRef(ctx, item)
+	if err != nil || ref == nil {
+		t.Fatalf("resolve cached PDF figure: ref=%v err=%v warnings=%v", ref, err, result.Warnings)
+	}
+	return item, data, ref
+}
+
+func buildMonkeyOCRArchive(t *testing.T, tc monkeyOCRArchiveImageCase) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	layout, _ := writer.Create("sample/sample.json")
+	_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](` + tc.target + `)"}]}`))
+	if tc.member != "" {
+		file, _ := writer.Create("sample/images/" + tc.member)
+		_, _ = file.Write(tc.data)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func assertCachedFigureBytes(t *testing.T, tc monkeyOCRArchiveImageCase, data []byte) {
+	t.Helper()
+	if tc.wantPNG {
+		if !bytes.HasPrefix(data, []byte("\x89PNG")) {
+			t.Fatalf("cached %s: want PNG bytes, got %d bytes", tc.name, len(data))
+		}
+		return
+	}
+	if !bytes.Equal(data, tc.data) {
+		t.Fatalf("cached %s: bytes=%d, want %d", tc.name, len(data), len(tc.data))
+	}
+}
+
+type figureByteStore interface {
+	Get(ctx context.Context, bucket, key string, args ...string) ([]byte, error)
+}
+
+func assertUploadedFigureBytes(t *testing.T, ctx context.Context, store figureByteStore, tc monkeyOCRArchiveImageCase, data []byte) {
+	t.Helper()
+	if _, err := DefaultImageUploader(ctx, "kb", tc.key, data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(ctx, "kb", tc.key)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("upload %s: bytes=%d err=%v", tc.name, len(got), err)
+	}
+}
+
+func checkMonkeyOCRArchiveImage(t *testing.T, store figureByteStore, tc monkeyOCRArchiveImageCase) {
+	t.Helper()
+	archive := buildMonkeyOCRArchive(t, tc)
+	ctx := media.WithCache(t.Context(), &materializeCache{})
+	result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", archive, media.NewBudget())
+	if err != nil || len(result.JSON) != 1 {
+		t.Fatalf("archive: %v, %v", result.JSON, err)
+	}
+	item, data, ref := resolveCachedPDFFigure(t, ctx, nil, &result)
+	if ref.MIME != tc.wantMIME || item["image"] != nil || item["media_omitted"] != nil {
+		t.Fatalf("cached %s: item=%v ref=%v warnings=%v", tc.name, item, ref, result.Warnings)
+	}
+	assertCachedFigureBytes(t, tc, data)
+	assertUploadedFigureBytes(t, ctx, store, tc, data)
+}
+
 func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
 	withSVGTranscoderForTest(t, nil)
 	const svg = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`
@@ -308,15 +394,7 @@ func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := withMemoryStorage(t)
-	for _, tc := range []struct {
-		name     string
-		key      string
-		target   string
-		member   string
-		wantMIME string
-		data     []byte
-		wantPNG  bool
-	}{
+	for _, tc := range []monkeyOCRArchiveImageCase{
 		{"svg zip member", "figure.svg", "images/figure.svg", "figure.svg", "image/svg+xml", []byte(svg), false},
 		{"tiff zip member", "figure.tiff", "images/figure.tiff", "figure.tiff", "image/tiff", encoded.Bytes(), false},
 		{"avif zip member", "chart.avif", "images/chart.avif", "chart.avif", "image/avif", avif, false},
@@ -325,44 +403,7 @@ func TestPDFMonkeyOCRArchiveImages(t *testing.T) {
 		{"emf data uri", "chart-uri.emf", "data:image/x-emf;base64," + base64.StdEncoding.EncodeToString(emf), "", "image/png", emf, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			writer := zip.NewWriter(&buf)
-			layout, _ := writer.Create("sample/sample.json")
-			_, _ = layout.Write([]byte(`{"layouts":[{"label":"Picture","content":"![figure](` + tc.target + `)"}]}`))
-			if tc.member != "" {
-				file, _ := writer.Create("sample/images/" + tc.member)
-				_, _ = file.Write(tc.data)
-			}
-			if err := writer.Close(); err != nil {
-				t.Fatal(err)
-			}
-			ctx := media.WithCache(t.Context(), &materializeCache{})
-			result, err := monkeyOCRv2ParseArchive(ctx, "sample.pdf", buf.Bytes(), media.NewBudget())
-			if err != nil || len(result.JSON) != 1 {
-				t.Fatalf("archive: %v, %v", result.JSON, err)
-			}
-			if err := cachePDFFigures(ctx, nil, &result); err != nil {
-				t.Fatal(err)
-			}
-			item := result.JSON[0].ToMap()
-			data, ref, err := ResolveMediaRef(ctx, item)
-			if err != nil || ref == nil || ref.MIME != tc.wantMIME || item["image"] != nil || item["media_omitted"] != nil {
-				t.Fatalf("cached %s: item=%v ref=%v err=%v warnings=%v", tc.name, item, ref, err, result.Warnings)
-			}
-			if tc.wantPNG {
-				if !bytes.HasPrefix(data, []byte("\x89PNG")) {
-					t.Fatalf("cached %s: want PNG bytes, got %d bytes", tc.name, len(data))
-				}
-			} else if !bytes.Equal(data, tc.data) {
-				t.Fatalf("cached %s: bytes=%d, want %d", tc.name, len(data), len(tc.data))
-			}
-			if _, err := DefaultImageUploader(ctx, "kb", tc.key, data); err != nil {
-				t.Fatal(err)
-			}
-			got, err := store.Get(ctx, "kb", tc.key)
-			if err != nil || !bytes.Equal(got, data) {
-				t.Fatalf("upload %s: bytes=%d err=%v", tc.name, len(got), err)
-			}
+			checkMonkeyOCRArchiveImage(t, store, tc)
 		})
 	}
 }

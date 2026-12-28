@@ -203,19 +203,22 @@ const (
 	svgMaxPrologScan = 64 << 10
 )
 
-func isSVGImage(data []byte) bool {
+// stripSVGProlog skips a leading BOM, XML whitespace, an optional XML
+// declaration and any leading comments, returning the remaining slice and
+// whether an XML declaration was seen. ok is false when a declaration or
+// comment is unterminated within the bounded scan window. The scan is
+// allocation-free and bounded so huge non-SVG inputs stay cheap, while
+// leading comments longer than the sniff window are still skipped.
+func stripSVGProlog(data []byte) (rest []byte, hadXMLDecl bool, ok bool) {
 	trimmed := trimLeftXMLSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	// Bound total prolog + root-sniff scanning so huge non-SVG inputs stay bounded
-	// and allocation-free, while allowing leading comments longer than 1024 bytes.
 	if len(trimmed) > svgMaxPrologScan+svgSniffWindow {
 		trimmed = trimmed[:svgMaxPrologScan+svgSniffWindow]
 	}
-	hadXMLDecl := false
 	for {
 		if !hadXMLDecl && len(trimmed) >= 5 && bytes.EqualFold(trimmed[:5], []byte("<?xml")) {
 			end := bytes.Index(trimmed[5:], []byte("?>"))
 			if end < 0 {
-				return false
+				return nil, false, false
 			}
 			hadXMLDecl = true
 			trimmed = trimLeftXMLSpace(trimmed[5+end+2:])
@@ -224,12 +227,19 @@ func isSVGImage(data []byte) bool {
 		if bytes.HasPrefix(trimmed, []byte("<!--")) {
 			end := bytes.Index(trimmed[4:], []byte("-->"))
 			if end < 0 {
-				return false
+				return nil, false, false
 			}
 			trimmed = trimLeftXMLSpace(trimmed[4+end+3:])
 			continue
 		}
-		break
+		return trimmed, hadXMLDecl, true
+	}
+}
+
+func isSVGImage(data []byte) bool {
+	trimmed, hadXMLDecl, ok := stripSVGProlog(data)
+	if !ok {
+		return false
 	}
 	if len(trimmed) > svgSniffWindow {
 		trimmed = trimmed[:svgSniffWindow]
