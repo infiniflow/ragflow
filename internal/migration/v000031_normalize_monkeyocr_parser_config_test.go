@@ -17,11 +17,47 @@
 package migration
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
 	"ragflow/internal/entity"
 )
+
+func TestMonkeyOCREnginesByIDLimitsLookupToBatch(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModel{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.TenantModelProvider{ID: "p", ProviderName: "MonkeyOCR"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// One document can reference more models than the row batch size.
+	cfg := entity.JSONMap{}
+	want := map[string]string{}
+	var models []entity.TenantModel
+	for i := range monkeyOCRBatchSize + 2 {
+		id := fmt.Sprintf("%032d", i)
+		models = append(models, entity.TenantModel{ID: id, ProviderID: "p", ModelType: int(entity.ModelTypeOCR)})
+		pdf := map[string]any{"layout_recognizer": id}
+		if i == 0 {
+			pdf["parse_method"] = "DeepDoc"
+		} else {
+			want[id] = "monkeyocr"
+		}
+		cfg["Parser:"+id] = map[string]any{"pdf": pdf}
+	}
+	if err := db.CreateInBatches(&models, 50).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := monkeyOCREnginesByID(db, []entity.JSONMap{cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected only the %d selected models, got %d", len(want), len(got))
+	}
+}
 
 func TestMigrateMonkeyOCRPDFConfigs(t *testing.T) {
 	db := openMigrationTestDB(t)

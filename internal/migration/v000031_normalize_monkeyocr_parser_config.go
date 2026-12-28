@@ -18,6 +18,8 @@ package migration
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -25,30 +27,58 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 )
 
 func init() {
 	register("Normalize MonkeyOCR and MonkeyOCRv2 PDF parser configs", normalizeMonkeyOCRParserConfigs)
 }
 
-// Look up engine names once. Keep each model reference intact so dispatch
-// still resolves it with the caller's access checks.
-func monkeyOCREnginesByID(db *gorm.DB) (map[string]string, error) {
-	if !db.Migrator().HasTable("tenant_model") || !db.Migrator().HasTable("tenant_model_provider") ||
-		!modelReferenceHasColumn(db, "tenant_model", "model_type") {
-		return nil, nil
+const monkeyOCRBatchSize = 200
+
+// Only a single unambiguous selector can be migrated. In particular, a
+// stale layout must not override an explicit engine such as DeepDoc.
+func monkeyOCRPDFReference(raw any) (map[string]any, string) {
+	node, _ := raw.(map[string]any)
+	pdf, _ := node["pdf"].(map[string]any)
+	method, methodOK := pdf["parse_method"].(string)
+	layout, layoutOK := pdf["layout_recognizer"].(string)
+	if (!methodOK && pdf["parse_method"] != nil) || (!layoutOK && pdf["layout_recognizer"] != nil) {
+		return nil, ""
 	}
-	var rows []struct{ ID, Engine string }
-	if err := db.Table("tenant_model AS m").
-		Select("m.id, LOWER(p.provider_name) AS engine").
-		Joins("JOIN tenant_model_provider AS p ON p.id = m.provider_id").
-		Where("(m.model_type & ?) <> 0 AND LOWER(p.provider_name) IN ?", entity.ModelTypeOCR, []string{"monkeyocr", "monkeyocrv2"}).
-		Find(&rows).Error; err != nil {
-		return nil, err
+	method, layout = strings.TrimSpace(method), strings.TrimSpace(layout)
+	if method == "" {
+		return pdf, layout
 	}
-	engines := make(map[string]string, len(rows))
-	for _, row := range rows {
-		if common.IsUUID(row.ID) {
+	if layout != "" && layout != method {
+		return nil, ""
+	}
+	return pdf, method
+}
+
+// Resolve only the IDs referenced in this batch. Preserve the original IDs
+// so dispatch still enforces the caller's access checks.
+func monkeyOCREnginesByID(db *gorm.DB, configs []entity.JSONMap) (map[string]string, error) {
+	engines := make(map[string]string)
+	for _, cfg := range configs {
+		for _, raw := range cfg {
+			if _, ref := monkeyOCRPDFReference(raw); common.IsUUID(ref) {
+				engines[ref] = ""
+			}
+		}
+	}
+	// A single config can contain several parser nodes.
+	for ids := range slices.Chunk(slices.Collect(maps.Keys(engines)), monkeyOCRBatchSize) {
+		var rows []struct{ ID, Engine string }
+		if err := db.Table("tenant_model AS m").
+			Select("m.id, LOWER(p.provider_name) AS engine").
+			Joins("JOIN tenant_model_provider AS p ON p.id = m.provider_id").
+			Where("m.id IN ?", ids).
+			Where("(m.model_type & ?) <> 0 AND LOWER(p.provider_name) IN ?", entity.ModelTypeOCR, []string{"monkeyocr", "monkeyocrv2"}).
+			Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
 			engines[row.ID] = row.Engine
 		}
 	}
@@ -58,19 +88,8 @@ func monkeyOCREnginesByID(db *gorm.DB) (map[string]string, error) {
 func normalizeMonkeyOCRInParserConfig(cfg entity.JSONMap, engines map[string]string) bool {
 	changed := false
 	for _, raw := range cfg {
-		node, _ := raw.(map[string]any)
-		pdf, _ := node["pdf"].(map[string]any)
-		method, methodOK := pdf["parse_method"].(string)
-		layout, layoutOK := pdf["layout_recognizer"].(string)
-		if (!methodOK && pdf["parse_method"] != nil) || (!layoutOK && pdf["layout_recognizer"] != nil) {
-			continue
-		}
-		method, layout = strings.TrimSpace(method), strings.TrimSpace(layout)
-		ref := method
-		if method == "" {
-			ref = layout
-		} else if layout != "" && layout != method {
-			// A stale layout must not override an explicit engine such as DeepDoc.
+		pdf, ref := monkeyOCRPDFReference(raw)
+		if ref == "" {
 			continue
 		}
 		engine := engines[ref]
@@ -92,23 +111,33 @@ func normalizeMonkeyOCRInParserConfig(cfg entity.JSONMap, engines map[string]str
 
 func normalizeMonkeyOCRParserConfigs(ctx context.Context, db *gorm.DB) error {
 	db = db.WithContext(ctx)
-	engines, err := monkeyOCREnginesByID(db)
-	if err != nil {
-		return err
-	}
+	hasModels := db.Migrator().HasTable("tenant_model") && db.Migrator().HasTable("tenant_model_provider") &&
+		modelReferenceHasColumn(db, "tenant_model", "model_type")
 	for _, table := range []string{"knowledgebase", "document"} {
 		if !db.Migrator().HasTable(table) || !modelReferenceHasColumn(db, table, "parser_config") {
 			continue
 		}
 		var rows []parserConfigRow
-		err := db.Table(table).Select("id", "parser_config").FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
+		query := db.Table(table).Select("id", "parser_config")
+		err := progress.FindInBatches(query, table, &rows, monkeyOCRBatchSize, func(tx *gorm.DB, _ int) error {
+			configs := make([]entity.JSONMap, len(rows))
+			for i, row := range rows {
+				configs[i], _ = dao.DecodeMigrationParserConfig(row.ParserConfig)
+			}
+			var engines map[string]string
+			if hasModels {
+				var err error
+				engines, err = monkeyOCREnginesByID(tx, configs)
+				if err != nil {
+					return err
+				}
+			}
 			return tx.Transaction(func(batch *gorm.DB) error {
-				for _, row := range rows {
-					cfg, ok := dao.DecodeMigrationParserConfig(row.ParserConfig)
-					if !ok || !normalizeMonkeyOCRInParserConfig(cfg, engines) {
+				for i, cfg := range configs {
+					if !normalizeMonkeyOCRInParserConfig(cfg, engines) {
 						continue
 					}
-					if err := batch.Table(table).Where("id = ?", row.ID).Update("parser_config", cfg).Error; err != nil {
+					if err := batch.Table(table).Where("id = ?", rows[i].ID).Update("parser_config", cfg).Error; err != nil {
 						return err
 					}
 				}
