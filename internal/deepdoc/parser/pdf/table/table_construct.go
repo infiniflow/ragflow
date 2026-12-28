@@ -47,12 +47,6 @@ func StripCaptionFromCells(cells []pdf.TSRCell) {
 	// This pass is intentionally conservative — only clears clearly-non-data text.
 }
 
-// gridToStreamCells flattens a grid into the row-major cell stream that the
-// EE V/H renderer consumes, dropping fully-empty phantom / edge columns and
-// degenerate covered slots first. The RenderFromGrid dispatch no longer uses
-// this helper: builders now hand the renderer a pre-assembled flat cell stream
-// in item.Cells, so a textless-but-legitimate <ecel> column is not mistaken
-// for a phantom and dropped. Tests use this helper to flatten grid fixtures.
 func gridToStreamCells(grid [][]pdf.TSRCell) []pdf.TSRCell {
 	if len(grid) == 0 {
 		return nil
@@ -114,10 +108,6 @@ func ConstructTable(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string, it
 			if len(item.VHPageSpans) > 0 {
 				return ConstructTableVHPagedFromCells(item.Cells, item.VHPageSpans, caption)
 			}
-			// The builder already produced a clean flat origin-cell stream in
-			// item.Cells. Rendering it directly avoids gridToStreamCells's
-			// phantom-column cleanup, which would misidentify a legitimate
-			// all-empty <ecel> column as a phantom and drop it.
 			return ConstructTableVH(item.Cells, nil, caption)
 		}
 		if len(item.VHPageSpans) > 0 {
