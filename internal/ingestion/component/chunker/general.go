@@ -1276,7 +1276,7 @@ func generalChildParts(text string, pattern *regexp.Regexp) childSplit {
 			split.parts = append(split.parts, childPart{part, start, end})
 		}
 	}
-	for _, match := range pattern.FindAllStringIndex(text, -1) {
+	for _, match := range findBalancedSplitIndices(text, pattern) {
 		if match[0] == start {
 			split.dropped = true
 		} else {
