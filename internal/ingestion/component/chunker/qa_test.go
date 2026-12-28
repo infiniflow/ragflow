@@ -593,6 +593,44 @@ func TestQAChunkerLabelledPDF(t *testing.T) {
 	}
 }
 
+func TestQAChunkerPDFCompleteRecordBeforeAnswer(t *testing.T) {
+	for _, tc := range []struct{ text, question, answer string }{
+		{"Q: Capital of France?,Paris", "Capital of France?", "Paris"},
+		{"Question: Capital, Paris", "Capital", "Paris"},
+		{"问题：首都,北京", "首都", "北京"},
+		{"Q: Greeting,\"Hello, world\"", "Greeting", "Hello, world"},
+		{"Q: Status?,Are you sure?", "Status?", "Are you sure?"},
+		{"Q: Status,A: Are you sure?", "Status", "Are you sure?"},
+	} {
+		for _, refs := range []bool{false, true} {
+			items := []schema.ChunkDoc{
+				{Text: tc.text, Positions: json.RawMessage("[[1,2,3,4,5]]")},
+				{DocType: "image", Image: "YWJj"},
+				{Text: "A: unrelated", Positions: json.RawMessage("[[2,2,3,4,5]]")},
+				{Text: "Q: Next?"}, {Text: "A: Next answer"},
+			}
+			pairs := extractQAJSON(items, "pdf", refs)
+			if len(pairs) != 2 || rmQAPrefix(pairs[0].Question) != tc.question ||
+				rmQAPrefix(pairs[0].Answer) != tc.answer || pairs[0].answerSource != 0 ||
+				string(pairs[0].Positions) != string(items[0].Positions) || pairs[1].answerSource != 4 {
+				t.Errorf("refs=%t, %q: %+v", refs, tc.text, pairs)
+			}
+		}
+	}
+}
+
+func TestQAChunkerPDFCommaInQuestion(t *testing.T) {
+	for _, question := range []string{"Q: What, exactly?", "问题：哪种,为什么？", "Question: Red, green, or blue?"} {
+		items := []schema.ChunkDoc{{Text: question}, {Text: "A: One, two."}}
+		for _, refs := range []bool{false, true} {
+			pairs := extractQAJSON(items, "pdf", refs)
+			if len(pairs) != 1 || pairs[0].Question != question || pairs[0].Answer != items[1].Text {
+				t.Errorf("refs=%t, %q: %+v", refs, question, pairs)
+			}
+		}
+	}
+}
+
 func TestQAChunkerLabelledFigureOrder(t *testing.T) {
 	question := schema.ChunkDoc{Text: "Question: What is shown?"}
 	answer := schema.ChunkDoc{Text: "Answer: A circuit."}

@@ -488,8 +488,20 @@ func hasQALabel(item schema.ChunkDoc, question bool) bool {
 	if prefix == "" || len(prefix) == len(text) {
 		return false
 	}
-	if _, second, ok := strings.Cut(text, ","); ok && rmQAPrefixRe.MatchString(strings.TrimSpace(second)) {
-		return false
+	if first, second, comma := strings.Cut(text, ","); comma {
+		if rmQAPrefixRe.MatchString(strings.TrimSpace(second)) {
+			return false
+		}
+		// Prefer an existing CSV record over pairing it with a later answer.
+		// A comma inside a question ("What, exactly?") is punctuation when
+		// the question ends after the comma and the first field is unfinished.
+		if question {
+			endsInQuestion := strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？")
+			records := extractQAText(text)
+			if len(records) > 1 || len(records) == 1 && (!endsInQuestion || strings.ContainsAny(first, "?？")) {
+				return false
+			}
+		}
 	}
 	switch strings.ToLower(strings.TrimRight(prefix, " :：")) {
 	case "q", "question", "user", "问题", "问":
