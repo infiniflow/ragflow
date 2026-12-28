@@ -3747,6 +3747,18 @@ export default {
       searchApiTimePeriodMonth: '過去一個月',
       searchApiTimePeriodYear: '過去一年',
       searchApiApiKeyTip: '必填。請在 searchapi.io 建立 API Key。',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        '使用 SerpWiz Search API 進行 Google 網路搜尋。每筆結果包含標題、URL、描述，以及發布日期（若有）。需要 API Key。',
+      serpWizTimePeriod: '時間範圍',
+      serpWizTimePeriodTip: '依發布時間篩選搜尋結果。',
+      serpWizTimePeriodAny: '不限時間',
+      serpWizTimePeriodHour: '過去一小時',
+      serpWizTimePeriodDay: '過去一天',
+      serpWizTimePeriodWeek: '過去一週',
+      serpWizTimePeriodMonth: '過去一個月',
+      serpWizTimePeriodYear: '過去一年',
+      serpWizApiKeyTip: '必填。請在 serpwiz.com 建立 API Key。',
       exaSearch: 'Exa',
       exaSearchDescription:
         '使用 Exa Search API 的網路搜尋元件。每筆結果包含標題、URL、重點片段（與查詢最相符的段落），以及發布日期（若有）。需要 API Key。',

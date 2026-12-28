@@ -502,7 +502,7 @@ func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
 		t.Fatalf("defaults = %#v, apiKey = %q", serpWizTool.defaults, serpWizTool.apiKey)
 	}
 
-	for _, params := range []map[string]any{
+	assertBuildByNameRejects(t, "serpwiz", []map[string]any{
 		{"api_key": 1},
 		{"query": 5},
 		{"time_period": "last_decade"},
@@ -512,53 +512,44 @@ func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
 		{"top_n": float64(0)},
 		{"top_n": float64(11)},
 		{"top_n": "5"},
-	} {
-		if _, err := BuildByName("serpwiz", params); err == nil {
-			t.Errorf("BuildByName(serpwiz, %v) succeeded, want an error", params)
-		}
+	})
+}
+
+// allRegisteredToolNames lists every canonical key in registry for full-registry tests.
+var allRegisteredToolNames = []string{
+	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
+	"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
+	"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
+	"querit", "querit_contents", "querit_search",
+	"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
+	"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
+	"yahoo_finance", "youcom",
+}
+
+func defaultRegistryTestParams(keenableKey string) map[string]map[string]any {
+	sqlParams := map[string]any{
+		"db_type":     "mysql",
+		"host":        "127.0.0.1",
+		"port":        3306,
+		"database":    "demo",
+		"username":    "u",
+		"password":    "p",
+		"max_records": 10,
+	}
+	return map[string]map[string]any{
+		"execute_sql": sqlParams,
+		"exesql":      sqlParams,
+		"keenable":    {"api_key": keenableKey},
 	}
 }
 
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
-	// Every key in registry.
-	names := []string{
-		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
-		"duckduckgo", "email", "exa", "exesql", "execute_sql", "gainflow", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
-		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
-		"yahoo_finance", "youcom",
-	}
-	params := map[string]map[string]any{
-		"execute_sql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"exesql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"keenable": {
-			"api_key": "key-test",
-		},
-	}
-	tools, err := BuildAll(names, params)
+	tools, err := BuildAll(allRegisteredToolNames, defaultRegistryTestParams("key-test"))
 	if err != nil {
 		t.Fatalf("BuildAll(all registered): %v", err)
 	}
-	if len(tools) != len(names) {
-		t.Fatalf("len(tools) = %d, want %d", len(tools), len(names))
+	if len(tools) != len(allRegisteredToolNames) {
+		t.Fatalf("len(tools) = %d, want %d", len(tools), len(allRegisteredToolNames))
 	}
 }
 
@@ -613,40 +604,8 @@ func TestBuildAll_ExeSQLRequiresNodeParams(t *testing.T) {
 func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	t.Parallel()
 
-	// Every entry the registry advertises.
-	names := []string{
-		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
-		"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
-		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
-		"yahoo_finance", "youcom",
-	}
-	params := map[string]map[string]any{
-		"execute_sql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"exesql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"keenable": {
-			"api_key": "key-xyz",
-		},
-	}
-	tools, err := BuildAll(names, params)
+	names := allRegisteredToolNames
+	tools, err := BuildAll(names, defaultRegistryTestParams("key-xyz"))
 	if err != nil {
 		t.Fatalf("BuildAll(%d names): %v", len(names), err)
 	}

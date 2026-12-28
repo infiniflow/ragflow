@@ -14,31 +14,11 @@
  *  limitations under the License.
  */
 
-import { embeddedToolName } from './perplexity-tool-name';
-import { agentToolFunctionName, goAgentToolNames } from './tinyfish-tool-name';
+import { createToolNameMatchers } from './tool-name-matcher';
 
 // The backend registers the SerpWiz tool as `serpwiz` with the canvas alias
 // `serpwizsearch`; the model-facing name is `serpwiz_search`.
-export function isSerpWizOperator(value: unknown): boolean {
-  return (
-    typeof value === 'string' &&
-    ['serpwiz', 'serpwizsearch'].includes(
-      value.trim().replace(/_/g, '').toLowerCase(),
-    )
-  );
-}
-
-// BuildByName prefers a registered component over the function name.
-export function isSerpWizToolRecord(tool: unknown): boolean {
-  const componentName = embeddedToolName(tool);
-  if (componentName?.toLowerCase() === 'agent') {
-    return false;
-  }
-  if (isSerpWizOperator(componentName)) {
-    return true;
-  }
-  if (componentName && goAgentToolNames.has(componentName.toLowerCase())) {
-    return false;
-  }
-  return isSerpWizOperator(agentToolFunctionName(tool));
-}
+export const {
+  isOperator: isSerpWizOperator,
+  isToolRecord: isSerpWizToolRecord,
+} = createToolNameMatchers(['serpwiz', 'serpwizsearch']);

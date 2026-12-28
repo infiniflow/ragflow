@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -32,18 +31,7 @@ import (
 // status and body.
 func searchAPITestServer(t *testing.T, status int, respBody string) (*HTTPHelper, *http.Request, *atomic.Int32) {
 	t.Helper()
-	var gotReq http.Request
-	calls := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		gotReq = *r.Clone(r.Context())
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(respBody))
-	}))
-	t.Cleanup(srv.Close)
-	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
-	return helper, &gotReq, calls
+	return mockSearchServer(t, status, respBody)
 }
 
 func decodeSearchAPIEnvelope(t *testing.T, out string) searchAPIEnvelope {
@@ -167,8 +155,8 @@ func TestSearchAPI_MaxResultsArg(t *testing.T) {
 		{float64(99), 10}, // clamped to the max
 	}
 	for _, tc := range cases {
-		if got := searchAPIMaxResultsArg(tc.value, 7); got != tc.want {
-			t.Errorf("searchAPIMaxResultsArg(%v, 7) = %d, want %d", tc.value, got, tc.want)
+		if got := parseClampedIntArg(tc.value, 7, 1, searchAPIMaxResults); got != tc.want {
+			t.Errorf("parseClampedIntArg(%v, 7, 1, %d) = %d, want %d", tc.value, searchAPIMaxResults, got, tc.want)
 		}
 	}
 }

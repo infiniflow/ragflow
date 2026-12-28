@@ -4400,7 +4400,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
       serpWizSearch: 'SerpWiz',
       serpWizSearchDescription:
-        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API Key.',
+        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',
       serpWizTimePeriod: 'Time period',
       serpWizTimePeriodTip: 'Restrict results by publication time.',
       serpWizTimePeriodAny: 'Any time',
@@ -4409,7 +4409,7 @@ Best for: Documents with flowing, contextually connected content — such as boo
       serpWizTimePeriodWeek: 'Past week',
       serpWizTimePeriodMonth: 'Past month',
       serpWizTimePeriodYear: 'Past year',
-      serpWizApiKeyTip: 'Required. Create an API Key at serpwiz.com.',
+      serpWizApiKeyTip: 'Required. Create an API key at serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',

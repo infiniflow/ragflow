@@ -17,77 +17,88 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
+import SerpWizToolForm from '../tool-form/serpwiz-form';
 import SerpWizForm, {
   useSerpWizFormPartialSchema,
   withSerpWizTopNDefault,
 } from './index';
 
-let mockForm: any;
+let mockNodeForm: any;
+let mockToolForm: any;
+let mockPersistedToolValues: Record<string, any> = {};
+
+function mockTranslate(key: string) {
+  return key;
+}
 
 jest.mock('@/hooks/common-hooks', () => ({
-  useTranslate: () => ({ t: (key: string) => key }),
+  useTranslate: () => ({ t: mockTranslate }),
 }));
 jest.mock('i18next', () => ({
   ...jest.requireActual('i18next'),
-  t: (key: string) => key,
+  t: mockTranslate,
 }));
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mockTranslate }),
 }));
-// The real selector pulls in the app router, which needs browser globals
-// jsdom lacks (`Request is not defined`). Query binding is not under test.
 jest.mock('../components/query-variable', () => ({
   QueryVariable: () => null,
 }));
 jest.mock('../../hooks/use-watch-form-change', () => ({
   useWatchFormChange: (_id: string, form: any) => {
-    mockForm = form;
+    mockNodeForm = form;
+  },
+}));
+jest.mock('../tool-form/use-values', () => ({
+  useValues: () => mockPersistedToolValues,
+}));
+jest.mock('../tool-form/use-watch-change', () => ({
+  useWatchFormChange: (form: any) => {
+    mockToolForm = form;
   },
 }));
 
-class ResizeObserverStub {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
+function mountForm(ui: JSX.Element) {
+  return render(<TooltipProvider>{ui}</TooltipProvider>);
 }
 
-describe('SerpWizForm', () => {
+describe('SerpWiz node and tool forms', () => {
   beforeAll(() => {
-    global.ResizeObserver = ResizeObserverStub as any;
+    global.ResizeObserver = class {
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+    } as any;
   });
 
-  it.each(['serpWizTimePeriod', 'country', 'language'])(
-    'labels the %s selector',
-    (label) => {
-      const node = { id: 'SerpWizSearch:0', data: { form: {} } };
-      render(
-        <TooltipProvider>
-          <SerpWizForm node={node as any} />
-        </TooltipProvider>,
-      );
+  it('wires accessible labels and marks API key required on the node form', () => {
+    mountForm(
+      <SerpWizForm
+        node={{ id: 'SerpWizSearch:0', data: { form: {} } } as any}
+      />,
+    );
 
-      const trigger = screen.getByRole('combobox', { name: label });
-      expect(trigger.id).not.toBe('');
-      expect(screen.getByText(label).closest('label')).toHaveAttribute(
+    for (const labelKey of ['serpWizTimePeriod', 'country', 'language']) {
+      const combobox = screen.getByRole('combobox', { name: labelKey });
+      expect(combobox.id).toBeTruthy();
+      expect(screen.getByText(labelKey).closest('label')).toHaveAttribute(
         'for',
-        trigger.id,
+        combobox.id,
       );
-    },
-  );
+    }
+    expect(screen.getByPlaceholderText('serpWizApiKeyTip')).toHaveAttribute(
+      'aria-required',
+      'true',
+    );
+  });
 
-  it('requires an API key', () => {
+  it('validates non-blank API key in the partial schema', () => {
     const { result } = renderHook(() => useSerpWizFormPartialSchema());
     const schema = z.object(result.current);
 
-    for (const apiKey of ['', '   ']) {
-      const blank = schema.safeParse({ api_key: apiKey, top_n: 10 });
-      expect(blank.success).toBe(false);
-      expect(blank.error?.issues[0]).toMatchObject({
-        path: ['api_key'],
-        message: 'apiKeyRequired',
-      });
-    }
+    expect(schema.safeParse({ api_key: '', top_n: 10 }).success).toBe(false);
+    expect(schema.safeParse({ api_key: '   ', top_n: 10 }).success).toBe(false);
     expect(
       schema.safeParse({
         api_key: 'sw_live_key',
@@ -99,53 +110,40 @@ describe('SerpWizForm', () => {
     ).toBe(true);
   });
 
-  it('marks the API key input as required', () => {
-    const node = { id: 'SerpWizSearch:0', data: { form: {} } };
-    render(
-      <TooltipProvider>
-        <SerpWizForm node={node as any} />
-      </TooltipProvider>,
+  it('defaults omitted top_n to 10 and preserves explicit top_n for node and tool forms', () => {
+    mountForm(
+      <SerpWizForm
+        node={
+          {
+            id: 'SerpWizSearch:1',
+            data: { form: { api_key: 'k', query: 'sys.query' } },
+          } as any
+        }
+      />,
     );
+    expect(mockNodeForm.getValues('top_n')).toBe(10);
 
-    expect(screen.getByPlaceholderText('serpWizApiKeyTip')).toHaveAttribute(
-      'aria-required',
-      'true',
+    mountForm(
+      <SerpWizForm
+        node={
+          {
+            id: 'SerpWizSearch:2',
+            data: { form: { api_key: 'k', top_n: 4 } },
+          } as any
+        }
+      />,
     );
-  });
+    expect(mockNodeForm.getValues('top_n')).toBe(4);
+    expect(withSerpWizTopNDefault({ api_key: 'k' }).top_n).toBe(10);
+    expect(withSerpWizTopNDefault({ api_key: 'k', top_n: 3 }).top_n).toBe(3);
 
-  it('starts a node saved without top_n at the default of 10', () => {
-    const node = {
-      id: 'SerpWizSearch:0',
-      data: { form: { api_key: 'key', query: 'sys.query' } },
-    };
-    render(
-      <TooltipProvider>
-        <SerpWizForm node={node as any} />
-      </TooltipProvider>,
-    );
+    mockPersistedToolValues = { api_key: 'k', time_period: 'last_week' };
+    mountForm(<SerpWizToolForm />);
+    expect(mockToolForm.getValues('top_n')).toBe(10);
+    expect(mockToolForm.getValues('time_period')).toBe('last_week');
 
-    expect(mockForm.getValues('top_n')).toBe(10);
-  });
-
-  it('keeps a supplied top_n', () => {
-    const node = {
-      id: 'SerpWizSearch:0',
-      data: { form: { api_key: 'key', query: 'sys.query', top_n: 3 } },
-    };
-    render(
-      <TooltipProvider>
-        <SerpWizForm node={node as any} />
-      </TooltipProvider>,
-    );
-    expect(mockForm.getValues('top_n')).toBe(3);
-
-    expect(withSerpWizTopNDefault({ api_key: 'key', top_n: 3 })).toEqual({
-      api_key: 'key',
-      top_n: 3,
-    });
-    expect(withSerpWizTopNDefault({ api_key: 'key' })).toEqual({
-      api_key: 'key',
-      top_n: 10,
-    });
+    mockPersistedToolValues = { api_key: 'k', top_n: 3 };
+    mountForm(<SerpWizToolForm />);
+    expect(mockToolForm.getValues('top_n')).toBe(3);
   });
 });

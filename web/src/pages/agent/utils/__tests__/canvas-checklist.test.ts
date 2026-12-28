@@ -1280,43 +1280,42 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
-  it.each([
-    ['SerpWizSearch'],
-    ['serpwiz'],
-    ['serpwizsearch'],
-    [' serpwiz_search '],
-  ])(
-    'flags an agent-embedded %s tool without an API key on the Tool node',
-    (componentName) => {
-      const agent = makeNode('Agent:a1', 'Agent', {
-        llm_id: 'model-1',
-        tools: [
-          {
-            component_name: componentName,
-            id: 'tool-sw',
-            name: 'SerpWiz',
-            params: { api_key: '', top_n: 10 },
-          },
-        ],
-      });
-
+  it('flags embedded SerpWiz aliases when api_key is blank', () => {
+    for (const alias of [
+      'SerpWizSearch',
+      'serpwiz',
+      'serpwizsearch',
+      ' serpwiz_search ',
+    ]) {
       const issues = collect({
-        nodes: [agent, makeNode('Tool:t1', 'Tool')],
+        nodes: [
+          makeNode('Agent:a1', 'Agent', {
+            llm_id: 'model-1',
+            tools: [
+              {
+                component_name: alias,
+                id: 'tool-sw',
+                name: 'SerpWiz',
+                params: { api_key: '', top_n: 10 },
+              },
+            ],
+          }),
+          makeNode('Tool:t1', 'Tool'),
+        ],
         edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
       });
-
       expect(issues).toContainEqual(
         expect.objectContaining({
           nodeId: 'Tool:t1',
           toolId: 'tool-sw',
           nodeName: 'Agent:a1 / SerpWiz',
-          operatorLabel: componentName,
+          operatorLabel: alias,
           type: CanvasIssueType.MissingRequired,
           messageKey: 'flow.apiKeyMissing',
         }),
       );
-    },
-  );
+    }
+  });
 
   it.each([
     ['TinyFishSearch'],

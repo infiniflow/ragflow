@@ -638,42 +638,36 @@ describe('clearSensitiveFields', () => {
     ).toEqual(['', '', 'other']);
   });
 
-  it('clears SerpWiz keys on standalone nodes, embedded tools, and tool_params', () => {
-    const dsl = {
-      graph: {
-        nodes: [
-          {
-            id: 'SerpWizSearch:1',
-            data: {
-              label: 'SerpWizSearch',
-              form: { api_key: 'sw-node-secret', top_n: 10 },
-            },
-          },
-        ],
+  it('clears SerpWiz credentials across canvas nodes, tools, and tool_params without mutating input', () => {
+    const original = {
+      node: {
+        data: {
+          label: 'SerpWizSearch',
+          form: { api_key: 'sw-node', top_n: 10 },
+        },
       },
       tools: [
         'serpwiz',
         {
           component_name: 'SerpWizSearch',
-          function_name: 'web_google',
-          params: { api_key: 'sw-tool-secret', top_n: 5 },
+          function_name: 'google_alt',
+          params: { api_key: 'sw-tool', top_n: 5 },
         },
       ],
       tool_params: {
-        serpwiz: { api_key: 'sw-param-secret', top_n: 5 },
-        web_google: { api_key: 'sw-alias-secret' },
+        serpwiz: { api_key: 'sw-param', top_n: 5 },
+        google_alt: { api_key: 'sw-alias' },
       },
     };
 
-    const sanitized = clearSensitiveFields(dsl);
-    expect(sanitized.graph.nodes[0].data.form.api_key).toBe('');
-    expect(sanitized.graph.nodes[0].data.form.top_n).toBe(10);
-    expect((sanitized.tools[1] as any).params.api_key).toBe('');
-    expect(sanitized.tool_params).toEqual({
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '', top_n: 10 });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
       serpwiz: { api_key: '', top_n: 5 },
-      web_google: { api_key: '' },
+      google_alt: { api_key: '' },
     });
-    expect(dsl.graph.nodes[0].data.form.api_key).toBe('sw-node-secret');
+    expect(original.node.data.form.api_key).toBe('sw-node');
   });
 
   it('keeps the key of a tool that only mentions Exa in its domains', () => {

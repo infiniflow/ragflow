@@ -265,8 +265,8 @@ func TestGainflow_MaxResultsArg(t *testing.T) {
 		{"3.9", 3},          // fractional string: truncated
 	}
 	for _, tc := range cases {
-		if got := gainflowMaxResultsArg(tc.value, 7); got != tc.want {
-			t.Errorf("gainflowMaxResultsArg(%v, 7) = %d, want %d", tc.value, got, tc.want)
+		if got := parseClampedIntArg(tc.value, 7, 1, gainflowMaxResults); got != tc.want {
+			t.Errorf("parseClampedIntArg(%v, 7, 1, %d) = %d, want %d", tc.value, gainflowMaxResults, got, tc.want)
 		}
 	}
 }
@@ -413,7 +413,7 @@ func TestGainflow_DoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, "https://elsewhere.invalid/steal", http.StatusTemporaryRedirect)
 	}))
 	t.Cleanup(origin.Close)
-	helper := newGainflowHTTPHelper()
+	helper := newNoRedirectHTTPHelper()
 	helper.client.Transport = rewriteHostTransport(origin.URL)
 	tool := newGainflowTool(helper, "sk-secret", gainflowDefaults{})
 

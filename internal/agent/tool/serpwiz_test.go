@@ -19,7 +19,6 @@ package tool
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,235 +29,153 @@ import (
 	"ragflow/internal/agent/runtime"
 )
 
-func serpWizTestServer(t *testing.T, status int, respBody string) (*HTTPHelper, *http.Request, *atomic.Int32) {
-	t.Helper()
-	var gotReq http.Request
-	calls := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		gotReq = *r.Clone(r.Context())
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(respBody))
-	}))
-	t.Cleanup(srv.Close)
-	helper := NewHTTPHelper().WithClient(&http.Client{Transport: rewriteHostTransport(srv.URL)})
-	return helper, &gotReq, calls
-}
-
-func decodeSerpWizEnvelope(t *testing.T, out string) serpWizEnvelope {
-	t.Helper()
-	var env serpWizEnvelope
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		t.Fatalf("decode envelope %q: %v", out, err)
-	}
-	return env
-}
-
-func TestSerpWiz_Info(t *testing.T) {
+func TestSerpWiz_InfoSchema(t *testing.T) {
 	t.Parallel()
 	info, err := NewSerpWizTool().Info(t.Context())
 	if err != nil {
 		t.Fatalf("Info: %v", err)
 	}
-	if info.Name != "serpwiz_search" {
-		t.Errorf("Name = %q, want serpwiz_search", info.Name)
+	props := assertSearchToolSchema(t, info, "serpwiz_search", []string{"max_results", "page", "query", "time_period"}, []string{"query"})
+	if props["max_results"].Type != "integer" || props["page"].Type != "integer" {
+		t.Errorf("integer arg types = max_results:%q page:%q", props["max_results"].Type, props["page"].Type)
 	}
-	params, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("Info schema: %v", err)
-	}
-	encoded, err := json.Marshal(params)
-	if err != nil {
-		t.Fatalf("marshal Info schema: %v", err)
-	}
-	var decoded struct {
-		Properties map[string]struct {
-			Type string   `json:"type"`
-			Enum []string `json:"enum"`
-		} `json:"properties"`
-		Required []string `json:"required"`
-	}
-	if err = json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("decode Info schema: %v", err)
-	}
-	// The API key, country, and language are node settings and must never reach the model.
-	if got := slices.Sorted(maps.Keys(decoded.Properties)); !slices.Equal(got, []string{"max_results", "page", "query", "time_period"}) {
-		t.Errorf("properties = %v", got)
-	}
-	if !slices.Equal(decoded.Required, []string{"query"}) {
-		t.Errorf("required = %v, want [query]", decoded.Required)
-	}
-	if got := decoded.Properties["max_results"].Type; got != "integer" {
-		t.Errorf("max_results type = %q, want integer", got)
-	}
-	if got := decoded.Properties["page"].Type; got != "integer" {
-		t.Errorf("page type = %q, want integer", got)
-	}
-	if got := decoded.Properties["time_period"].Enum; !slices.Equal(got, serpWizTimePeriodValues) {
-		t.Errorf("time_period enum = %v, want %v", got, serpWizTimePeriodValues)
+	if !slices.Equal(props["time_period"].Enum, googleSearchTimePeriodValues) {
+		t.Errorf("time_period enum = %v, want %v", props["time_period"].Enum, googleSearchTimePeriodValues)
 	}
 }
 
-func TestSerpWiz_BuildRequest(t *testing.T) {
-	t.Parallel()
-	helper, req, _ := serpWizTestServer(t, http.StatusOK, `{"results":[]}`)
-	tool := newSerpWizTool(helper, " sw_live_test ", serpWizDefaults{TimePeriod: "last_year", Country: "de", Language: "de", TopN: 5})
-
-	out, err := tool.InvokableRun(t.Context(), `{"query":" ragflow go ","time_period":"last_month","page":2}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	if env := decodeSerpWizEnvelope(t, out); env.Error != "" {
-		t.Fatalf("unexpected _ERROR %q", env.Error)
-	}
-	if req.Method != http.MethodGet || req.URL.Path != "/v1/google/search" {
-		t.Errorf("request = %s %s, want GET /v1/google/search", req.Method, req.URL.Path)
-	}
-	if got := req.Header.Get("X-API-Key"); got != "sw_live_test" {
-		t.Errorf("X-API-Key = %q, want trimmed key", got)
-	}
-	if strings.Contains(req.URL.RawQuery, "sw_live_test") {
-		t.Errorf("query string %q carries the API key", req.URL.RawQuery)
-	}
-	params := req.URL.Query()
-	want := map[string]string{
-		"q":    "ragflow go",
-		"gl":   "de",
-		"hl":   "de",
-		"tbs":  "qdr:m",
-		"page": "2",
-	}
-	for key, value := range want {
-		if got := params.Get(key); got != value {
-			t.Errorf("%s = %q, want %q", key, got, value)
-		}
-	}
-}
-
-func TestSerpWiz_DefaultsOmitOptionalParams(t *testing.T) {
-	t.Parallel()
-	helper, req, _ := serpWizTestServer(t, http.StatusOK, `{"results":[]}`)
-	tool := newSerpWizTool(helper, "key", serpWizDefaults{})
-
-	if _, err := tool.InvokableRun(t.Context(), `{"query":"q"}`); err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	params := req.URL.Query()
-	for _, key := range []string{"gl", "hl", "tbs", "page"} {
-		if _, ok := params[key]; ok {
-			t.Errorf("%s sent for the default: %q", key, params.Get(key))
-		}
-	}
-}
-
-func TestSerpWiz_ClampedIntArg(t *testing.T) {
+func TestSerpWiz_RequestQueryAndHeaders(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		value any
-		want  int
+		name     string
+		defaults serpWizDefaults
+		args     string
+		want     map[string]string
+		absent   []string
 	}{
-		{nil, 7},
-		{"", 7},
-		{"lots", 7},
-		{float64(3), 3},
-		{"4", 4},
-		{float64(0), 1},
-		{float64(99), 10},
+		{
+			name:     "explicit filters and pagination",
+			defaults: serpWizDefaults{TimePeriod: "last_year", Country: "de", Language: "de", TopN: 5},
+			args:     `{"query":" ragflow go ","time_period":"last_month","page":2}`,
+			want:     map[string]string{"q": "ragflow go", "gl": "de", "hl": "de", "tbs": "qdr:m", "page": "2"},
+		},
+		{
+			name:   "defaults omit optional params",
+			args:   `{"query":"q"}`,
+			want:   map[string]string{"q": "q"},
+			absent: []string{"gl", "hl", "tbs", "page"},
+		},
 	}
 	for _, tc := range cases {
-		if got := serpWizClampedIntArg(tc.value, 7, 1, serpWizMaxResults); got != tc.want {
-			t.Errorf("serpWizClampedIntArg(%v, 7, 1, 10) = %d, want %d", tc.value, got, tc.want)
-		}
-	}
-}
-
-func TestSerpWiz_TrimsResultsToMaxResults(t *testing.T) {
-	t.Parallel()
-	results := make([]map[string]any, 0, 10)
-	for i := 0; i < 10; i++ {
-		results = append(results, map[string]any{
-			"position":    i + 1,
-			"title":       fmt.Sprintf("r%d", i),
-			"url":         fmt.Sprintf("https://example.com/%d", i),
-			"description": "d",
-			"date":        "Dec 1, 2026",
-		})
-	}
-	payload, err := json.Marshal(map[string]any{"results": results})
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	helper, _, _ := serpWizTestServer(t, http.StatusOK, string(payload))
-	tool := newSerpWizTool(helper, "key", serpWizDefaults{TopN: 5})
-
-	out, err := tool.InvokableRun(t.Context(), `{"query":"q","max_results":3}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	env := decodeSerpWizEnvelope(t, out)
-	if len(env.Results) != 3 {
-		t.Fatalf("results = %d, want 3", len(env.Results))
-	}
-	if env.Results[0]["url"] != "https://example.com/0" || env.Results[0]["date"] != "Dec 1, 2026" {
-		t.Errorf("results[0] = %#v, want upstream fields kept", env.Results[0])
-	}
-}
-
-func TestSerpWiz_EmptyQuerySkipsRequest(t *testing.T) {
-	t.Parallel()
-	helper, _, calls := serpWizTestServer(t, http.StatusOK, `{"results":[{"title":"x"}]}`)
-	tool := newSerpWizTool(helper, "key", serpWizDefaults{})
-
-	out, err := tool.InvokableRun(t.Context(), `{"query":"   "}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	env := decodeSerpWizEnvelope(t, out)
-	if env.Error != "" || len(env.Results) != 0 {
-		t.Fatalf("envelope = %#v, want empty results", env)
-	}
-	if calls.Load() != 0 {
-		t.Errorf("upstream calls = %d, want 0", calls.Load())
-	}
-}
-
-func TestSerpWiz_InvalidArgsSkipRequest(t *testing.T) {
-	t.Parallel()
-	cases := map[string]struct {
-		apiKey string
-		args   string
-		want   string
-	}{
-		"missing key":         {apiKey: "  ", args: `{"query":"q"}`, want: "serpwiz: api_key is required"},
-		"unknown time period": {apiKey: "key", args: `{"query":"q","time_period":"last_decade"}`, want: "serpwiz: time_period must be one of"},
-		"query too long":      {apiKey: "key", args: fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), want: "serpwiz: query must be at most"},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			helper, _, calls := serpWizTestServer(t, http.StatusOK, `{"results":[]}`)
-			tool := newSerpWizTool(helper, tc.apiKey, serpWizDefaults{})
+			helper, req, _ := mockSearchServer(t, http.StatusOK, `{"results":[]}`)
+			st := newSerpWizTool(helper, " sw_live_test ", tc.defaults)
 
-			out, err := tool.InvokableRun(t.Context(), tc.args)
+			raw, err := st.InvokableRun(t.Context(), tc.args)
 			if err != nil {
 				t.Fatalf("InvokableRun: %v", err)
 			}
-			if env := decodeSerpWizEnvelope(t, out); !strings.HasPrefix(env.Error, tc.want) {
-				t.Fatalf("_ERROR = %q, want prefix %q", env.Error, tc.want)
+			if env := decodeSearchJSONEnvelope(t, raw); env.Error != "" {
+				t.Fatalf("unexpected error: %q", env.Error)
 			}
-			if calls.Load() != 0 {
-				t.Errorf("upstream calls = %d, want 0", calls.Load())
+			if req.Method != http.MethodGet || req.URL.Path != "/v1/google/search" {
+				t.Fatalf("got %s %s, want GET /v1/google/search", req.Method, req.URL.Path)
+			}
+			if req.Header.Get("X-API-Key") != "sw_live_test" || strings.Contains(req.URL.RawQuery, "sw_live_test") {
+				t.Fatalf("key header=%q rawQuery=%q", req.Header.Get("X-API-Key"), req.URL.RawQuery)
+			}
+			q := req.URL.Query()
+			for k, wantVal := range tc.want {
+				if got := q.Get(k); got != wantVal {
+					t.Errorf("query[%s] = %q, want %q", k, got, wantVal)
+				}
+			}
+			for _, k := range tc.absent {
+				if _, present := q[k]; present {
+					t.Errorf("unexpected query param %s=%q", k, q.Get(k))
+				}
 			}
 		})
 	}
 }
 
-func TestSerpWiz_UpstreamErrorBecomesEnvelope(t *testing.T) {
+func TestSerpWiz_ClampedIntParsingAndResultTrimming(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   any
+		want int
+	}{
+		{nil, 7}, {"", 7}, {"nan", 7}, {float64(3), 3}, {"4", 4}, {float64(0), 1}, {float64(99), 10},
+	} {
+		if got := parseClampedIntArg(tc.in, 7, 1, serpWizMaxResults); got != tc.want {
+			t.Errorf("parseClampedIntArg(%v) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	items := make([]map[string]any, 10)
+	for i := range items {
+		items[i] = map[string]any{
+			"position":    i + 1,
+			"title":       fmt.Sprintf("item-%d", i),
+			"url":         fmt.Sprintf("https://serpwiz.example/%d", i),
+			"description": "summary",
+			"date":        "Dec 1, 2026",
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{"results": items})
+	helper, _, _ := mockSearchServer(t, http.StatusOK, string(payload))
+	raw, err := newSerpWizTool(helper, "k", serpWizDefaults{TopN: 5}).InvokableRun(t.Context(), `{"query":"q","max_results":3}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	env := decodeSearchJSONEnvelope(t, raw)
+	if len(env.Results) != 3 || env.Results[0]["url"] != "https://serpwiz.example/0" || env.Results[0]["date"] != "Dec 1, 2026" {
+		t.Fatalf("trimmed results = %#v", env.Results)
+	}
+}
+
+func TestSerpWiz_GuardrailsSkipUpstream(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		status int
-		want   string
+		name      string
+		apiKey    string
+		args      string
+		wantErr   string
+		wantEmpty bool
+	}{
+		{"blank query", "key", `{"query":"   "}`, "", true},
+		{"missing key", "  ", `{"query":"q"}`, "serpwiz: api_key is required", false},
+		{"bad time_period", "key", `{"query":"q","time_period":"last_decade"}`, "serpwiz: time_period must be one of", false},
+		{"overlong query", "key", fmt.Sprintf(`{"query":"%s"}`, strings.Repeat("a", serpWizMaxQueryRunes+1)), "serpwiz: query must be at most", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			helper, _, hits := mockSearchServer(t, http.StatusOK, `{"results":[{"title":"x"}]}`)
+			raw, err := newSerpWizTool(helper, tc.apiKey, serpWizDefaults{}).InvokableRun(t.Context(), tc.args)
+			if err != nil {
+				t.Fatalf("InvokableRun: %v", err)
+			}
+			env := decodeSearchJSONEnvelope(t, raw)
+			if tc.wantEmpty && (env.Error != "" || len(env.Results) != 0) {
+				t.Fatalf("got %#v, want empty results", env)
+			}
+			if tc.wantErr != "" && !strings.HasPrefix(env.Error, tc.wantErr) {
+				t.Fatalf("error = %q, want prefix %q", env.Error, tc.wantErr)
+			}
+			if hits.Load() != 0 {
+				t.Errorf("upstream hits = %d, want 0", hits.Load())
+			}
+		})
+	}
+}
+
+func TestSerpWiz_StatusAndRedirectHandling(t *testing.T) {
+	t.Parallel()
+	statusCases := []struct {
+		code int
+		want string
 	}{
 		{http.StatusBadRequest, "serpwiz: request rejected (400); check the query and parameters"},
 		{http.StatusUnauthorized, "serpwiz: authentication failed (401); update the node's api_key"},
@@ -268,105 +185,77 @@ func TestSerpWiz_UpstreamErrorBecomesEnvelope(t *testing.T) {
 		{http.StatusNotFound, "serpwiz: request failed (HTTP 404); retry later"},
 		{http.StatusBadGateway, "serpwiz: search request failed; verify network access, then retry"},
 	}
-	for _, tc := range cases {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+	for _, tc := range statusCases {
+		t.Run(http.StatusText(tc.code), func(t *testing.T) {
 			t.Parallel()
-			helper, _, _ := serpWizTestServer(t, tc.status, `{"error":{"message":"upstream-body-marker"}}`)
-			tool := newSerpWizTool(helper, "key", serpWizDefaults{})
-
-			out, err := tool.InvokableRun(t.Context(), `{"query":"q"}`)
+			helper, _, _ := mockSearchServer(t, tc.code, `{"error":{"message":"upstream-secret-marker"}}`)
+			raw, err := newSerpWizTool(helper, "key", serpWizDefaults{}).InvokableRun(t.Context(), `{"query":"q"}`)
 			if err != nil {
 				t.Fatalf("InvokableRun: %v", err)
 			}
-			env := decodeSerpWizEnvelope(t, out)
-			if env.Error != tc.want {
-				t.Fatalf("_ERROR = %q, want %q", env.Error, tc.want)
+			if env := decodeSearchJSONEnvelope(t, raw); env.Error != tc.want {
+				t.Fatalf("error = %q, want %q", env.Error, tc.want)
 			}
-			if strings.Contains(out, "upstream-body-marker") {
-				t.Fatalf("output %q echoes the upstream body", out)
+			if strings.Contains(raw, "upstream-secret-marker") {
+				t.Fatalf("response leaked upstream body: %q", raw)
 			}
 		})
 	}
+
+	t.Run("no redirect", func(t *testing.T) {
+		t.Parallel()
+		var targetHits atomic.Int32
+		dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { targetHits.Add(1) }))
+		defer dst.Close()
+		src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, dst.URL, http.StatusFound)
+		}))
+		defer src.Close()
+
+		helper := newNoRedirectHTTPHelper()
+		helper.client.Transport = rewriteHostTransport(src.URL)
+		raw, err := newSerpWizTool(helper, "secret-key", serpWizDefaults{}).InvokableRun(t.Context(), `{"query":"ragflow"}`)
+		if err != nil {
+			t.Fatalf("InvokableRun: %v", err)
+		}
+		if env := decodeSearchJSONEnvelope(t, raw); !strings.Contains(env.Error, "HTTP 302") || targetHits.Load() != 0 {
+			t.Fatalf("redirect error=%q targetHits=%d", env.Error, targetHits.Load())
+		}
+	})
 }
 
-func TestSerpWiz_DoesNotFollowRedirects(t *testing.T) {
-	t.Parallel()
-	targetCalls := &atomic.Int32{}
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		targetCalls.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer target.Close()
-
-	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusFound)
-	}))
-	defer redirector.Close()
-
-	helper := newSerpWizHTTPHelper()
-	helper.client.Transport = rewriteHostTransport(redirector.URL)
-	tool := newSerpWizTool(helper, "secret-key", serpWizDefaults{})
-
-	out, err := tool.InvokableRun(t.Context(), `{"query":"ragflow"}`)
-	if err != nil {
-		t.Fatalf("InvokableRun: %v", err)
-	}
-	if env := decodeSerpWizEnvelope(t, out); !strings.Contains(env.Error, "HTTP 302") {
-		t.Fatalf("_ERROR = %q, want HTTP 302", env.Error)
-	}
-	if targetCalls.Load() != 0 {
-		t.Fatalf("redirect target received %d calls, want 0", targetCalls.Load())
-	}
-}
-
-func TestSerpWiz_ResolveComponentInputs(t *testing.T) {
+func TestSerpWiz_CanvasResolutionAndOutputs(t *testing.T) {
 	t.Parallel()
 	state := runtime.NewCanvasState("run-serpwiz", "task-serpwiz")
 	state.SetSys("query", "ragflow serpwiz")
 	ctx := runtime.WithState(t.Context(), state)
 
-	tool := newSerpWizTool(nil, "key", serpWizDefaults{Query: "sys.query"})
-	resolved, err := tool.ResolveComponentInputs(ctx, map[string]any{"query": "upstream"})
-	if err != nil {
-		t.Fatalf("ResolveComponentInputs: %v", err)
+	bound := newSerpWizTool(nil, "key", serpWizDefaults{Query: "sys.query"})
+	resolved, err := bound.ResolveComponentInputs(ctx, map[string]any{"query": "upstream"})
+	if err != nil || resolved["query"] != "ragflow serpwiz" {
+		t.Fatalf("ResolveComponentInputs = %#v, err=%v", resolved, err)
 	}
-	if resolved["query"] != "ragflow serpwiz" {
-		t.Fatalf("resolved query = %#v, want ragflow serpwiz", resolved["query"])
+	if _, ok := bound.ComponentSpec().InputForm["sys.query"]; !ok {
+		t.Fatalf("InputForm missing sys.query: %#v", bound.ComponentSpec().InputForm)
 	}
-	form := tool.ComponentSpec().InputForm
-	if _, ok := form["sys.query"]; !ok {
-		t.Fatalf("InputForm missing sys.query key: %#v", form)
-	}
-}
 
-func TestSerpWiz_ComponentOutputsAndReferences(t *testing.T) {
-	t.Parallel()
-	tool := NewSerpWizTool()
-	envelope := map[string]any{
+	plain := NewSerpWizTool()
+	env := map[string]any{
 		"results": []any{
 			map[string]any{"title": "RAGFlow", "url": "https://ragflow.io", "description": "RAG  engine\n"},
-			map[string]any{"title": "Blank", "url": "https://example.com/blank", "description": "   "},
+			map[string]any{"title": "Empty", "url": "https://example.com/empty", "description": "   "},
 		},
 	}
-
-	outputs := tool.BuildComponentOutputs(envelope)
-	if _, ok := outputs["json"]; !ok {
-		t.Fatalf("outputs missing json: %#v", outputs)
-	}
+	outputs := plain.BuildComponentOutputs(env)
 	formalized, _ := outputs["formalized_content"].(string)
-	if !strings.Contains(formalized, "https://ragflow.io") || !strings.Contains(formalized, "RAG engine") {
-		t.Fatalf("formalized_content = %q, want the usable hit", formalized)
+	if _, hasJSON := outputs["json"]; !hasJSON || !strings.Contains(formalized, "https://ragflow.io") || !strings.Contains(formalized, "RAG engine") {
+		t.Fatalf("unexpected outputs: %#v", outputs)
 	}
-
-	chunks, docAggs := tool.BuildReferences(t.Context(), envelope)
-	if len(chunks) != 1 || len(docAggs) != 1 {
-		t.Fatalf("references = %d chunks / %d docAggs, want 1/1 (blank description dropped)", len(chunks), len(docAggs))
+	chunks, docAggs := plain.BuildReferences(t.Context(), env)
+	if len(chunks) != 1 || len(docAggs) != 1 || chunks[0]["url"] != "https://ragflow.io" || chunks[0]["document_name"] != "RAGFlow" {
+		t.Fatalf("unexpected references: chunks=%#v docAggs=%#v", chunks, docAggs)
 	}
-	if chunks[0]["url"] != "https://ragflow.io" || chunks[0]["document_name"] != "RAGFlow" {
-		t.Errorf("chunk = %#v", chunks[0])
-	}
-	form := tool.ComponentSpec().InputForm
-	if _, ok := form["query"]; !ok {
-		t.Errorf("InputForm missing query: %#v", form)
+	if _, ok := plain.ComponentSpec().InputForm["query"]; !ok {
+		t.Errorf("default InputForm missing query: %#v", plain.ComponentSpec().InputForm)
 	}
 }
