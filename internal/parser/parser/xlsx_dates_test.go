@@ -19,6 +19,7 @@ package parser
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"fmt"
 	"strings"
 	"testing"
@@ -300,6 +301,46 @@ func TestXLSXRegionalDatesStrictRelationship(t *testing.T) {
 	}
 	if html := tableItemHTML(t, items[0]); !strings.Contains(html, "<td>2025-01-01</td>") {
 		t.Fatalf("missing formatted date in %s", html)
+	}
+}
+
+func TestXLSXColumnStyles(t *testing.T) {
+	lastColumn := make([]int, excelize.MaxColumns)
+	lastColumn[excelize.MaxColumns-1] = 1
+	for _, tc := range []struct {
+		name  string
+		width int
+		cols  string
+		want  []int
+	}{
+		{"outside used columns", 2, `<col min="3" max="16384" style="1"/>`, nil},
+		{"oversized row", excelize.MaxColumns + 1, `<col min="16384" max="16384" style="1"/>`, lastColumn},
+		{"one column", 1, `<col min="1" max="16384" style="2"/>`, []int{2}},
+		{"overlapping defaults", 7, `
+			<col min="2" max="2" style="9"/>
+			<col min="1" max="16384" style="1"/>
+			<col min="2" max="5" style="2"/>
+			<col min="4" max="16384" style="3"/>
+			<col min="5" max="6" style="0"/>
+			<col min="7" max="7" style="4"/>
+			<col min="1" max="16385" style="5"/>`, []int{1, 2, 2, 3, 0, 0, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := [][]string{{"Header"}, nil, make([]string, tc.width)}
+			dec := xml.NewDecoder(strings.NewReader("<worksheet><cols>" + tc.cols + "</cols><sheetData/></worksheet>"))
+			styles, err := xlsxColumnStyles(dec, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(styles) != len(tc.want) {
+				t.Fatalf("got %d column defaults, want %d", len(styles), len(tc.want))
+			}
+			for i, want := range tc.want {
+				if styles[i].style != want {
+					t.Errorf("column %d: got style %d, want %d", i+1, styles[i].style, want)
+				}
+			}
+		})
 	}
 }
 

@@ -324,6 +324,76 @@ func xlsxAttr(el xml.StartElement, name string) string {
 	return ""
 }
 
+type xlsxColumnStyle struct {
+	style  int
+	offset int64
+}
+
+// Read column defaults up to sheetData. A segment tree records each range in
+// O(log width) nodes, even when many definitions overlap the entire sheet.
+// The XML offset breaks ties in favor of the last definition, including style 0.
+func xlsxColumnStyles(dec *xml.Decoder, rows [][]string) ([]xlsxColumnStyle, error) {
+	var tree []xlsxColumnStyle
+	width := -1
+	for {
+		token, err := dec.RawToken()
+		if err != nil {
+			return nil, err
+		}
+		el, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if el.Name.Local == "sheetData" {
+			break
+		}
+		if el.Name.Local != "col" {
+			continue
+		}
+		start, err1 := strconv.Atoi(xlsxAttr(el, "min"))
+		end, err2 := strconv.Atoi(xlsxAttr(el, "max"))
+		style, err := strconv.Atoi(xlsxAttr(el, "style"))
+		if err1 != nil || err2 != nil || err != nil || start < 1 || end < start || end > excelize.MaxColumns {
+			continue
+		}
+		if width < 0 {
+			width = 0
+			for _, row := range rows {
+				width = max(width, len(row))
+			}
+			width = min(width, excelize.MaxColumns)
+		}
+		if start > width {
+			continue
+		}
+		if tree == nil {
+			tree = make([]xlsxColumnStyle, 2*width)
+		}
+		// Leaves are the used columns. Convert the inclusive 1-based range
+		// into a half-open range of leaf indices.
+		value := xlsxColumnStyle{style: style, offset: dec.InputOffset()}
+		left, right := width+start-1, width+min(end, width)
+		for left < right {
+			if left%2 == 1 {
+				tree[left] = value
+				left++
+			}
+			if right%2 == 1 {
+				right--
+				tree[right] = value
+			}
+			left, right = left/2, right/2
+		}
+	}
+	// Propagate newer defaults once so cell lookups stay constant time.
+	for i := 2; i < len(tree); i++ {
+		if tree[i/2].offset > tree[i].offset {
+			tree[i] = tree[i/2]
+		}
+	}
+	return tree[len(tree)/2:], nil
+}
+
 // GetRows drops cell types. Scan the worksheet once, since calling
 // GetCellType for each candidate scans the row repeatedly on wide sheets.
 func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) error {
@@ -337,7 +407,10 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 	defer part.Close()
 	dec := xml.NewDecoder(part)
 	dec.CharsetReader = f.CharsetReader
-	var columnStyles []int
+	columnStyles, err := xlsxColumnStyles(dec, rows)
+	if err != nil {
+		return err
+	}
 	var customRow bool
 	var row, col, rowStyle int
 	var cells []string
@@ -354,19 +427,6 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			continue
 		}
 		switch el.Name.Local {
-		case "col":
-			start, err1 := strconv.Atoi(xlsxAttr(el, "min"))
-			end, err2 := strconv.Atoi(xlsxAttr(el, "max"))
-			style, err := strconv.Atoi(xlsxAttr(el, "style"))
-			if err1 != nil || err2 != nil || err != nil || start < 1 || end < start || end > excelize.MaxColumns {
-				continue
-			}
-			if end >= len(columnStyles) {
-				columnStyles = append(columnStyles, make([]int, end+1-len(columnStyles))...)
-			}
-			for i := start; i <= end; i++ {
-				columnStyles[i] = style
-			}
 		case "row":
 			row++
 			col = 0
@@ -399,8 +459,8 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			style := rowStyle
 			if raw := xlsxAttr(el, "s"); raw != "" {
 				style, _ = strconv.Atoi(raw)
-			} else if !customRow && col < len(columnStyles) {
-				style = columnStyles[col]
+			} else if !customRow && col <= len(columnStyles) {
+				style = columnStyles[col-1].style
 			}
 			if format, ok := d.byStyle[style]; ok {
 				cells[col-1] = d.formatSerial(cells[col-1], format)
