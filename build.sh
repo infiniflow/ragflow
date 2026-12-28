@@ -1000,12 +1000,18 @@ prepare_web_bundle() {
     fi
     local target="$PROJECT_ROOT/internal/webui/dist"
 
-    if [ ! -f "$dist/index.html" ]; then
-        if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+    # RAGFLOW_SKIP_WEB is an explicit opt-out (e.g. iterating on Go only after
+    # intentionally building the bundle yourself). Without it we ALWAYS rebuild
+    # from current sources: reusing a pre-existing dist/index.html silently
+    # embeds stale routes/menus from an older branch or earlier build.
+    if [ -n "${RAGFLOW_SKIP_WEB:-}" ]; then
+        if [ ! -f "$dist/index.html" ]; then
             echo -e "${RED}Error: $label is missing and RAGFLOW_SKIP_WEB is set.${NC}" >&2
             echo "  Run 'cd web && npm run $npm_script' first, or unset RAGFLOW_SKIP_WEB." >&2
             return 1
         fi
+    else
+        rm -rf "$dist"
         build_web_bundle "$npm_script" "$dist" || return 1
     fi
 
