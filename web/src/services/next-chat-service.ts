@@ -132,7 +132,7 @@ export async function requestChatTurnText(
   chatId: string,
   sessionId: string,
   turnId: string,
-  kind: 'title' | 'prediction' | 'chatbotPrediction',
+  kind: 'prediction' | 'chatbotPrediction',
 ): Promise<string | undefined> {
   const url =
     kind === 'chatbotPrediction'

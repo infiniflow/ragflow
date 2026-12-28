@@ -38,10 +38,10 @@ jest.mock('@/hooks/logic-hooks', () => ({
     setValue: jest.fn(),
   }),
 }));
-const mockGenerateTitle = jest.fn();
+const mockRefreshTitle = jest.fn();
 const mockCreate = jest.fn();
 jest.mock('@/hooks/use-chat-request', () => ({
-  useGenerateChatTitle: () => mockGenerateTitle,
+  useRefreshChatTitle: () => mockRefreshTitle,
   useFetchChat: () => ({ data: {} }),
   useGetChatSearchParams: () => ({
     conversationId: 'conversation-id',
@@ -174,7 +174,7 @@ describe('useSendMessage regenerateMessage', () => {
         expect.objectContaining({
           question: '站'.repeat(631),
           conversationId: targetConversationId,
-          generateTitle: mockGenerateTitle,
+          refreshTitle: mockRefreshTitle,
         }),
       );
     },

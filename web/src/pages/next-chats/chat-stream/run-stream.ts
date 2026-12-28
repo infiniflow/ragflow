@@ -569,7 +569,7 @@ export async function runChatCompletionStream({
   let duplicate = false;
   let deleted = false;
   let settledHere = false;
-  let generateTitle = false;
+  let refreshTitle = false;
   let reconciled = false;
   const flush = () => {
     clearTimeout(timer);
@@ -639,7 +639,7 @@ export async function runChatCompletionStream({
           flush();
         else timer ??= setTimeout(flush, delay);
         if (turn.finished) {
-          generateTitle = frame.generate_title === true;
+          refreshTitle = frame.title_pending === true;
           if (turn.native && active())
             store().patchSession(id, {
               dispatchBlocked:
@@ -685,7 +685,7 @@ export async function runChatCompletionStream({
     !controller.signal.aborted;
   if (settled && turn.persisted && turn.phase === 'completed' && turn.turnId) {
     store().patchSession(id, { prediction: { turnId: turn.turnId } });
-    if (generateTitle) item.generateTitle(item.chatId, id, turn.turnId);
+    if (refreshTitle) item.refreshTitle(item.chatId);
   }
   if (settled && turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
   return {

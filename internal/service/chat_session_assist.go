@@ -37,9 +37,9 @@ import (
 // Both optional tasks share a bounded budget independent of the answer stream.
 var chatSessionModelSlots = make(chan struct{}, 8)
 
-// ChatTurnText uses only server-side history of a saved turn owned by the caller.
-func (s *ChatSessionService) ChatTurnText(ctx context.Context, chatID, sessionID, turnID, kind string) (string, error) {
-	if !ValidTurnID(turnID) || (kind != "title" && kind != "prediction") {
+// ChatPrediction uses only server-side history of a saved turn owned by the caller.
+func (s *ChatSessionService) ChatPrediction(ctx context.Context, chatID, sessionID, turnID string) (string, error) {
+	if !ValidTurnID(turnID) {
 		return "", errTurnHidden
 	}
 	chat, session, err := s.authorizeTurn(ctx, chatID, sessionID)
@@ -47,18 +47,15 @@ func (s *ChatSessionService) ChatTurnText(ctx context.Context, chatID, sessionID
 	if err != nil || session.UserID == nil || *session.UserID != userID || chat.TenantID == "" || validateChatDatasetAccess(ctx, chat.KBIDs) != nil {
 		return "", errTurnHidden
 	}
-	if kind == "title" && authorizeChatSessionOwner(ctx, chatID, session, permission.OperationUpdate, s.permissionChecker) != nil {
-		return "", errTurnHidden
-	}
-	return savedChatTurnText(ctx, chat, session, turnID, kind)
+	return savedChatPrediction(ctx, chat, session, turnID)
 }
 
-func savedChatTurnText(ctx context.Context, chat *entity.Chat, session *entity.ChatSession, turnID, kind string) (string, error) {
+func savedChatPrediction(ctx context.Context, chat *entity.Chat, session *entity.ChatSession, turnID string) (string, error) {
 	userID := permission.UserIDFromContext(ctx)
 	sessionID := session.ID
 	var turn entity.ChatTurn
 	err := dao.DB.WithContext(ctx).
-		Select("id", "message_id", "position", "generation", "session_id", "tenant_id").
+		Select("id", "message_id", "position", "session_id", "tenant_id").
 		Where("id = ? AND session_id = ? AND tenant_id = ? AND user_id = ?", turnID, sessionID, chat.TenantID, userID).
 		Where("phase = ? AND saved = ? AND active_session IS NULL", turnCompleted, true).Take(&turn).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -67,10 +64,10 @@ func savedChatTurnText(ctx context.Context, chat *entity.Chat, session *entity.C
 	if err != nil {
 		return "", err
 	}
-	return runChatSessionTask(ctx, session, &turn, kind)
+	return runChatSessionTask(ctx, &turn, func(ctx context.Context) (string, error) { return predictChatMessage(ctx, &turn) })
 }
 
-func runChatSessionTask(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn, kind string) (string, error) {
+func runChatSessionTask(ctx context.Context, turn *entity.ChatTurn, run func(context.Context) (string, error)) (string, error) {
 	select {
 	case chatSessionModelSlots <- struct{}{}:
 	default:
@@ -83,10 +80,7 @@ func runChatSessionTask(ctx context.Context, session *entity.ChatSession, turn *
 	if err != nil {
 		return "", err
 	}
-	if kind == "title" {
-		return generateChatSessionTitle(ctx, session, turn)
-	}
-	return predictChatMessage(ctx, turn)
+	return run(ctx)
 }
 
 func generateChatSessionText(ctx context.Context, turn *entity.ChatTurn, kind string, messages []models.Message) string {

@@ -114,6 +114,7 @@ func newChatTurn(sessionID, tenantID, userID, messageID string) *entity.ChatTurn
 // completionWriter owns the single ordered stream. It publishes the terminal
 // result only after the producer closes and the history transaction settles.
 type completionWriter struct {
+	session                      *entity.ChatSession
 	ctx                          context.Context
 	stream                       chan<- string
 	streamLost                   bool
@@ -428,11 +429,9 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 	var message map[string]any
 	if w.native || final.Phase == turnCompleted || final.Phase == turnRejected {
 		message = map[string]any{"id": w.messageID, "turn_id": turn.ID, "role": "assistant", "content": content, "content_display": display, "created_at": float64(time.Now().UnixNano()) / 1e9, "status": turn.Phase, "reference": final.Reference}
+		message["turn_dataset_ids"] = chatDatasetIDs(dialog)
 		if w.native {
 			message["turn_view_version"] = 1
-			if len(frame.View.Blocks) > 0 {
-				message["turn_dataset_ids"] = chatDatasetIDs(dialog)
-			}
 		}
 		if final.Prompt != "" {
 			message["prompt"] = final.Prompt
@@ -458,6 +457,8 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		if !w.native {
 			return w.fail(err)
 		}
+	} else {
+		frame.TitlePending = s.startChatSessionTitle(w.ctx, w.session, turn)
 	}
 	if w.native {
 		if turn.Phase == "deleted" {
@@ -474,7 +475,6 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		frame.Capabilities = &turnCapabilities{}
 		queueEnabled := turnEnabled(turn.TenantID, "queue")
 		frame.QueueEnabled = &queueEnabled
-		frame.GenerateTitle = needsChatTitle(turn)
 		frame.Saved, frame.Released = &turn.Saved, &released
 		frame.View.Phase = turn.Phase
 		if w.stream != nil {

@@ -32,8 +32,8 @@ import (
 )
 
 func predictChatMessage(ctx context.Context, turn *entity.ChatTurn) (string, error) {
-	rows, err := dao.RecentChatText(ctx, dao.DB, turn.SessionID, 6)
-	if err != nil || !latestChatAnswer(rows, turn.MessageID) || rows[0].Position != turn.Position+1 {
+	rows, err := dao.RecentChatText(ctx, dao.DB, turn, 6)
+	if err != nil || !currentPredictionTurn(rows, turn) {
 		return "", err
 	}
 	messages := chatPredictionMessages(ctx, rows)
@@ -57,11 +57,27 @@ Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if
 		return "", nil
 	}
 
-	latest, err := dao.RecentChatText(ctx, dao.DB, turn.SessionID, 1)
-	if err != nil || !latestChatAnswer(latest, turn.MessageID) || latest[0].Position != turn.Position+1 {
+	latest, err := dao.RecentChatText(ctx, dao.DB, turn, 2)
+	if err != nil || !currentPredictionTurn(latest, turn) {
 		return "", err
 	}
 	return suggestion, nil
+}
+
+func currentPredictionTurn(rows []entity.ConversationMessage, turn *entity.ChatTurn) bool {
+	if len(rows) < 2 || !latestChatAnswer(rows, turn.MessageID) || rows[0].Position != turn.Position+1 || rows[1].Position != turn.Position ||
+		rows[1].Role == nil || *rows[1].Role != "user" || rows[1].MessageID == nil || *rows[1].MessageID != turn.MessageID {
+		return false
+	}
+	for _, row := range rows[:2] {
+		var meta struct {
+			TurnID string `json:"turn_id"`
+		}
+		if json.Unmarshal([]byte(row.Metadata), &meta) != nil || meta.TurnID != turn.ID {
+			return false
+		}
+	}
+	return true
 }
 
 func latestChatAnswer(rows []entity.ConversationMessage, id string) bool {
@@ -73,11 +89,17 @@ func latestChatAnswer(rows []entity.ConversationMessage, id string) bool {
 var pendingChatApproval = regexp.MustCompile(
 	`(?i)(?:等待?|待|[经經])(?:我|你|您|用[户戶])(?:确认|確認|批准|同意)|` +
 		`[请請](?:你|您|用[户戶])?(?:批准|同意)|(?:确认|確認)[^。！？\n]{0,32}[后後]再|` +
+		`\b(?:please (?:approve|authorize)|(?:confirm|approve|authorize) before|before I (?:send|proceed|submit|delete))\b|` +
 		`\b(?:wait for|after|pending) (?:my|your) (?:approval|confirmation)\b|\b(?:until|after) I (?:approve|confirm)\b`)
 
 var chatApprovalDraft = regexp.MustCompile(
 	`(?i)(?:^|[，。,.!！ ])(?:我(?:确认|確認|批准|同意)|已?(?:确认|確認|批准|同意)(?:$|[，。,.!！ 并並]|执行|執行|继续|繼續))|` +
-		`\b(?:I (?:confirm|approve|agree)|go ahead)\b|^(?:approved|confirmed)(?:$|[,.!])`)
+		`\b(?:I (?:confirm|approve|agree)|go ahead)\b|^(?:approved|confirmed|yes|ok(?:ay)?|sure|send it|do it|proceed)(?:$|[,.!])`)
+
+func invalidDatasetID(value any) bool {
+	id, ok := value.(string)
+	return !ok || strings.TrimSpace(id) == ""
+}
 
 func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessage) []models.Message {
 	var history []models.Message
@@ -95,7 +117,7 @@ func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessa
 		var scope struct {
 			Datasets entity.JSONSlice `json:"turn_dataset_ids"`
 		}
-		if a.Metadata != "" && (json.Unmarshal([]byte(a.Metadata), &scope) != nil || validateChatDatasetAccess(ctx, scope.Datasets) != nil) {
+		if json.Unmarshal([]byte(a.Metadata), &scope) != nil || scope.Datasets == nil || slices.ContainsFunc(scope.Datasets, invalidDatasetID) || validateChatDatasetAccess(ctx, scope.Datasets) != nil {
 			break
 		}
 		answer, err := compliance.FilterOutput(ctx, chatVisibleText(*a.Content))

@@ -28,6 +28,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
 const chatSessionTitleLimit = 30
@@ -48,18 +49,24 @@ func needsChatTitle(turn *entity.ChatTurn) bool {
 
 var chatTitleTasks sync.WaitGroup
 
-// Clients without a sidebar do not request the title from the final frame.
-func startChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) {
+// Schedule from the saved turn, independently of final frame delivery.
+func (s *ChatSessionService) startChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) bool {
 	if session == nil || !needsChatTitle(turn) ||
 		session.Name == nil || session.UserID == nil || *session.UserID != turn.UserID || turn.TenantID == "" || dao.DB == nil {
-		return
+		return false
 	}
 	savedSession, savedTurn := *session, *turn
+	savedSession.Name, savedSession.UserID, savedSession.Message = new(*session.Name), new(*session.UserID), nil
+	ctx = context.WithoutCancel(ctx)
 	chatTitleTasks.Go(func() {
-		if _, err := runChatSessionTask(context.WithoutCancel(ctx), &savedSession, &savedTurn, "title"); err != nil {
+		_, err := runChatSessionTask(ctx, &savedTurn, func(ctx context.Context) (string, error) {
+			return s.generateChatSessionTitle(ctx, &savedSession, &savedTurn)
+		})
+		if err != nil {
 			common.Warn("chat title generation failed")
 		}
 	})
+	return true
 }
 
 // Compare against the exact name assigned at creation, including its source.
@@ -82,8 +89,8 @@ func chatTitlePrefix(ctx context.Context, session *entity.ChatSession, question,
 	}
 }
 
-func generateChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) (string, error) {
-	if turn.Generation != 1 || session.Name == nil {
+func (s *ChatSessionService) generateChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) (string, error) {
+	if session.Source == entity.ChatSessionSourceNormal && (s.permissionChecker == nil || authorizeChatSessionOwner(ctx, session.DialogID, session, permission.OperationUpdate, s.permissionChecker) != nil) {
 		return "", nil
 	}
 	var row struct{ Content, Metadata string }
@@ -118,11 +125,8 @@ Return only the title (at most 30 characters). Omit personal details, serial num
 	if title == *session.Name {
 		return "", nil
 	}
-	updated, err := dao.SetChatSessionTitle(ctx, dao.DB, session, turn.ID, title)
-	if !updated || err != nil {
-		return "", err
-	}
-	return title, nil
+	_, err = dao.SetChatSessionTitle(ctx, dao.DB, session, turn.ID, title)
+	return "", err
 }
 
 func normalizeChatSessionTitle(raw string) string {

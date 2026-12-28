@@ -374,9 +374,13 @@ func SetChatSessionTitle(ctx context.Context, db *gorm.DB, session *entity.ChatS
 }
 
 // RecentChatText excludes files, prompts, references and turn views.
-func RecentChatText(ctx context.Context, db *gorm.DB, sessionID string, limit int) ([]entity.ConversationMessage, error) {
+func RecentChatText(ctx context.Context, db *gorm.DB, turn *entity.ChatTurn, limit int) ([]entity.ConversationMessage, error) {
 	var rows []entity.ConversationMessage
+	// A deleted exchange can be replaced at the same position with the same message ID.
+	source := db.Model(&entity.ChatTurn{}).Select("1").
+		Where("id = ? AND session_id = ? AND position = ? AND message_id = ?", turn.ID, turn.SessionID, turn.Position, turn.MessageID).
+		Where("saved = ? AND phase = ? AND active_session IS NULL", true, "completed")
 	err := db.WithContext(ctx).Select("position", "message_id", "role", "content", "content_type", "status", "metadata").
-		Where("conversation_id = ?", sessionID).Order("position DESC").Limit(limit).Find(&rows).Error
+		Where("conversation_id = ? AND EXISTS (?)", turn.SessionID, source).Order("position DESC").Limit(limit).Find(&rows).Error
 	return rows, err
 }

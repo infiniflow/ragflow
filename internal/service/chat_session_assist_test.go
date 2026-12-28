@@ -54,7 +54,16 @@ func configureChatAssistantModel(t *testing.T, handler http.HandlerFunc) {
 	}
 }
 
-func TestChatSessionAssistance(t *testing.T) {
+func waitForChatTitle(t *testing.T, id, want string) {
+	t.Helper()
+	chatTitleTasks.Wait()
+	var name string
+	if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", id).Select("name").Scan(&name).Error; err != nil || name != want {
+		t.Fatalf("title %q, want %q, err %v", name, want, err)
+	}
+}
+
+func TestNativeChatAutomaticTitleAndPrediction(t *testing.T) {
 	q := strings.Repeat("站", 631)
 	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "draft"})
 	var calls atomic.Int32
@@ -98,39 +107,33 @@ func TestChatSessionAssistance(t *testing.T) {
 	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 0 {
-		t.Fatal("ordinary chat initiated an extra model request")
+	waitForChatTitle(t, "session", "电站维修报告")
+	if calls.Load() != 1 {
+		t.Fatal("expected a single automatic title request")
 	}
-	if _, err := s.ChatTurnText(permission.WithIdentity(ctx, "other", "user"), "chat", "session", turn.ID, "prediction"); err == nil {
+	if _, err := s.ChatPrediction(permission.WithIdentity(ctx, "other", "user"), "chat", "session", turn.ID); err == nil {
 		t.Fatal("non-owner")
 	}
-	if _, err := s.ChatTurnText(ctx, "chat", "session", "wrong", "title"); err == nil {
+	if _, err := s.ChatPrediction(ctx, "chat", "session", "wrong"); err == nil {
 		t.Fatal("wrong turn")
 	}
 	if err := dao.DB.Model(&entity.ConversationMessage{}).Where("conversation_id = ? AND role = ?", "session", "assistant").Update("prompt", "private").Error; err != nil {
 		t.Fatal(err)
 	}
-	title, err := s.ChatTurnText(ctx, "chat", "session", turn.ID, "title")
-	if err != nil || title != "电站维修报告" {
-		t.Fatalf("title %q, %v", title, err)
-	}
-	if again, err := s.ChatTurnText(ctx, "chat", "session", turn.ID, "title"); err != nil || again != "" {
-		t.Fatal("replaced existing title", err)
-	}
-	prediction, err := s.ChatTurnText(ctx, "chat", "session", turn.ID, "prediction")
+	prediction, err := s.ChatPrediction(ctx, "chat", "session", turn.ID)
 	if err != nil || prediction != "翻译成葡萄牙语。" {
 		t.Fatalf("draft %q, %v", prediction, err)
 	}
 	if err := dao.DB.Model(&entity.ChatTurn{}).Where("id = ?", turn.ID).Update("phase", turnInterrupted).Error; err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := s.ChatTurnText(ctx, "chat", "session", turn.ID, "prediction"); p != "" || calls.Load() != 2 {
+	if p, _ := s.ChatPrediction(ctx, "chat", "session", turn.ID); p != "" || calls.Load() != 2 {
 		t.Fatal("interrupted turn triggered model", calls.Load())
 	}
 }
 
 func TestChatPredictionOutput(t *testing.T) {
-	for _, raw := range []string{"", "NO_PREDICTION", "确认，生成表格。", "确认并执行。", "第三条先删掉，我确认前两条。", "I approve, go ahead.", "Approved.", "Confirmed, proceed.", "已确认，继续。", "<think>hidden", "one\ntwo", "```code```", `{"question":"what?"}`, "Q", strings.Repeat("电", 101)} {
+	for _, raw := range []string{"", "NO_PREDICTION", "确认，生成表格。", "确认并执行。", "第三条先删掉，我确认前两条。", "I approve, go ahead.", "Approved.", "Confirmed, proceed.", "Yes, send the email.", "OK, proceed.", "Sure, do it.", "Send it.", "已确认，继续。", "<think>hidden", "one\ntwo", "```code```", `{"question":"what?"}`, "Q", strings.Repeat("电", 101)} {
 		if got := normalizeChatPrediction(raw, "Q"); got != "" {
 			t.Errorf("accepted %q", got)
 		}
@@ -142,9 +145,9 @@ func TestChatPredictionHistory(t *testing.T) {
 	var rows []entity.ConversationMessage
 	for _, id := range []string{"last", "previous", "first"} {
 		rows = append(rows, entity.ConversationMessage{Position: 1, ConversationMessageFields: entity.ConversationMessageFields{
-			Role: new("assistant"), MessageID: new(id), ContentType: "text", Content: new("answer " + id), Status: new("completed"),
+			Metadata: `{"turn_id":"` + id + `","turn_dataset_ids":[]}`, Role: new("assistant"), MessageID: new(id), ContentType: "text", Content: new("answer " + id), Status: new("completed"),
 		}}, entity.ConversationMessage{Position: 0, ConversationMessageFields: entity.ConversationMessageFields{
-			Role: new("user"), MessageID: new(id), ContentType: "text", Content: new(id),
+			Metadata: `{"turn_id":"` + id + `"}`, Role: new("user"), MessageID: new(id), ContentType: "text", Content: new(id),
 		}})
 	}
 	for _, tc := range []struct {
@@ -155,16 +158,25 @@ func TestChatPredictionHistory(t *testing.T) {
 		{1, "先給我三點，等我確認後再寫郵件。"},
 		{1, "Wait for my approval before sending."},
 		{0, "请确认摘要后再生成表格。"},
+		{0, "Please confirm before I send the email."},
+		{0, "Please approve this transfer."},
 	} {
 		pending := append([]entity.ConversationMessage(nil), rows...)
 		pending[tc.index].Content = new(tc.prompt)
 		if len(chatPredictionMessages(ctx, pending)) != 0 {
-			t.Fatalf("predicted a pending decision: %q", tc.prompt)
+			t.Errorf("predicted a pending decision: %q", tc.prompt)
 		}
 	}
 	got := chatPredictionMessages(ctx, rows)
 	if len(got) != 6 || got[0].Content != "first" || got[5].Content != "answer last" {
 		t.Fatalf("wrong history order: %+v", got)
+	}
+	for _, meta := range []string{"", "{}", `{"turn_id":"previous"}`, `{"turn_id":"previous","turn_dataset_ids":null}`, `{"turn_id":"previous","turn_dataset_ids":[1]}`} {
+		copyRows := append([]entity.ConversationMessage(nil), rows...)
+		copyRows[2].Metadata = meta
+		if got := chatPredictionMessages(ctx, copyRows); len(got) != 2 {
+			t.Errorf("included history with unknown scope %q", meta)
+		}
 	}
 	rows[2].Status = nil
 	if got := chatPredictionMessages(ctx, rows); len(got) != 2 {
@@ -203,11 +215,10 @@ func TestChatTitleWhileGenerating(t *testing.T) {
 		{"custom", "Custom", "Custom"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
-			var turn entity.ChatTurn
 			s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
 			configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
 				if tc.action == "delete" {
-					if _, _, err := s.DeleteSessionMessage(ctx, "chat", "session", turn.MessageID); err != nil {
+					if _, _, err := s.DeleteSessionMessage(ctx, "chat", "session", "question-id"); err != nil {
 						t.Error(err)
 					}
 				} else if tc.action == "rename" {
@@ -221,30 +232,15 @@ func TestChatTitleWhileGenerating(t *testing.T) {
 			if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", "session").Update("name", tc.initial).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.ChatCompletions(ctx, "chat", "session", nil, "question", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
-				t.Fatal(err)
-			}
-
-			if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
-				t.Fatal(err)
-			}
+			msg := map[string]any{"role": "user", "content": "question", "id": "question-id"}
 			if tc.action == "upload" || tc.action == "custom" {
-				if err := dao.DB.Model(&entity.ConversationMessage{}).Where("conversation_id = ? AND role = ?", "session", "user").Update("metadata", `{"files":[{"name":"report.pdf"}]}`).Error; err != nil {
-					t.Fatal(err)
-				}
+				msg["files"] = []any{map[string]any{"name": "report.pdf"}}
 			}
-			title, err := s.ChatTurnText(ctx, "chat", "session", turn.ID, "title")
-			wantTitle := ""
-			if tc.action == "upload" {
-				wantTitle = "Generated"
+			ctx = WithTurnOptions(ctx, TurnOptions{})
+			if _, err := s.ChatCompletions(ctx, "chat", "session", []map[string]any{msg}, "", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
+				t.Fatal(err)
 			}
-			if title != wantTitle || err != nil {
-				t.Fatalf("title %q, %v", title, err)
-			}
-			var name string
-			if err := dao.DB.Model(&entity.ChatSession{}).Select("name").Where("id = ?", "session").Scan(&name).Error; err != nil || name != tc.expected {
-				t.Fatalf("got %q, want %q, err %v", name, tc.expected, err)
-			}
+			waitForChatTitle(t, "session", tc.expected)
 		})
 	}
 }
@@ -255,7 +251,7 @@ func TestChatPredictionVerificationRequest(t *testing.T) {
 			t.Errorf("factual question treated as approval: %s", q)
 		}
 	}
-	for _, draft := range []string{"确认一下编号是否有前缀。", "List all confirmed orders.", "Show approved invoices.", "已确认的订单有多少？"} {
+	for _, draft := range []string{"确认一下编号是否有前缀。", "List all confirmed orders.", "Show approved invoices.", "已确认的订单有多少？", "Please confirm the invoice number.", "Send it as a table."} {
 		if normalizeChatPrediction(draft, "q") != draft {
 			t.Errorf("discarded a verification request: %s", draft)
 		}
@@ -263,7 +259,7 @@ func TestChatPredictionVerificationRequest(t *testing.T) {
 }
 
 func TestBackgroundTitleDoesNotBlockOnModelSetup(t *testing.T) {
-	_, ctx := turnTestSession(t)
+	s, ctx := turnTestSession(t)
 	// Occupy the only SQLite connection so even the first model lookup must wait.
 	pool, err := dao.DB.DB()
 	if err != nil {
@@ -277,12 +273,87 @@ func TestBackgroundTitleDoesNotBlockOnModelSetup(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		startChatSessionTitle(ctx, &entity.ChatSession{ID: "session", Name: new("New session"), UserID: new("user")},
+		s.startChatSessionTitle(ctx, &entity.ChatSession{ID: "session", Name: new("New session"), UserID: new("user")},
 			&entity.ChatTurn{ID: "turn", SessionID: "session", TenantID: "user", UserID: "user", Saved: true, Phase: turnCompleted, Generation: 1})
 	}()
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("title setup blocked the response")
+	}
+}
+
+func TestPredictionRejectsReplacedTurn(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "First"})
+	send := func(clientID string) error {
+		req := WithTurnOptions(ctx, TurnOptions{Version: 1, ClientMessageID: clientID})
+		_, err := s.ChatCompletions(req, "chat", "session", []map[string]any{{"id": "same", "role": "user", "content": clientID}}, "", nil, "", nil, nil, false, true, make(chan string, 16))
+		return err
+	}
+	if err := send("first"); err != nil {
+		t.Fatal(err)
+	}
+	var turn entity.ChatTurn
+	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
+		t.Fatal(err)
+	}
+	configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
+		if _, _, err := s.DeleteSessionMessage(ctx, "chat", "session", turn.MessageID); err != nil {
+			t.Error(err)
+			return
+		}
+		s.pipeline = &fakePipeline{resultChan: makeResultChan(AsyncChatResult{Final: true, Answer: "Second"})}
+		if err := send("second"); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"Explain the first answer"},"finish_reason":"stop"}]}`)
+	})
+	got, err := s.ChatPrediction(ctx, "chat", "session", turn.ID)
+	if err != nil || got != "" {
+		t.Fatalf("stale prediction %q, err %v", got, err)
+	}
+	var replacement entity.ChatTurn
+	if err := dao.DB.Where("session_id = ? AND id <> ?", "session", turn.ID).Take(&replacement).Error; err != nil || replacement.MessageID != turn.MessageID || replacement.Position != turn.Position {
+		t.Fatalf("expected the same message ID and position, err %v", err)
+	}
+}
+
+func TestPredictionRechecksSavedDatasetScope(t *testing.T) {
+	for _, version := range []int{0, 1} {
+		t.Run([]string{"plain", "native"}[version], func(t *testing.T) {
+			s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Private answer"})
+			kb := entity.Knowledgebase{ID: "original", TenantID: "user", UserID: "user", CreatedBy: "user", Name: "contracts", Status: sptr("1"), ParserConfig: entity.JSONMap{}}
+			if err := dao.DB.Create(&kb).Error; err != nil {
+				t.Fatal(err)
+			}
+			setScope := func(ids entity.JSONSlice) {
+				t.Helper()
+				if err := dao.DB.Model(&entity.Chat{}).Where("id = ?", "chat").Update("kb_ids", ids).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			setScope(entity.JSONSlice{kb.ID})
+			ctx = WithTurnOptions(ctx, TurnOptions{Version: version, ClientMessageID: "m1"})
+			if _, err := s.ChatCompletions(ctx, "chat", "session", nil, "test", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
+				t.Fatal(err)
+			}
+			var turn entity.ChatTurn
+			if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
+				t.Fatal(err)
+			}
+			rows, err := dao.RecentChatText(ctx, dao.DB, &turn, 2)
+			if err != nil || len(chatPredictionMessages(ctx, rows)) != 2 {
+				t.Fatalf("missing authorized pair: %v", err)
+			}
+			setScope(entity.JSONSlice{})
+			if err := dao.DB.Delete(&kb).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(chatPredictionMessages(ctx, rows)) != 0 {
+				t.Fatal("revoked dataset still enters prediction history")
+			}
+		})
 	}
 }

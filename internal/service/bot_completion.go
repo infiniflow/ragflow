@@ -448,7 +448,7 @@ func (s *BotService) ChatbotCompletion(
 	// Sending accumulated full text on every frame interacts badly with
 	// the front-end's start_to_think/end_to_think marker append, causing
 	// reasoning content to leak into the visible answer.
-	return s.streamChatbotTurn(context.WithValue(ctx, executionKey{}, execution), session, turn, results), common.CodeSuccess, nil
+	return s.streamChatbotTurn(context.WithValue(ctx, executionKey{}, execution), session, turn, chatDatasetIDs(dialog), results), common.CodeSuccess, nil
 }
 
 // streamChatbotTurn translates pipeline results into chatbot SSE frames and
@@ -470,6 +470,7 @@ func (s *BotService) streamChatbotTurn(
 	ctx context.Context,
 	session *entity.ChatSession,
 	turn *entity.ChatTurn,
+	datasets []string,
 	results <-chan AsyncChatResult,
 ) <-chan ChatbotSSEFrame {
 	out := make(chan ChatbotSSEFrame, 16)
@@ -554,7 +555,7 @@ func (s *BotService) streamChatbotTurn(
 						persisted = fullAnswer
 					}
 					saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-					if pErr := s.persistChatbotTurn(saveCtx, turn, persisted, finalRef, completedAt); pErr != nil {
+					if pErr := s.persistChatbotTurn(saveCtx, turn, datasets, persisted, finalRef, completedAt); pErr != nil {
 						common.Error("bot: ChatbotCompletion session update failed", pErr, zap.String("dialog_id", session.DialogID), zap.String("session_id", session.ID))
 					}
 					cancel()
@@ -581,7 +582,7 @@ func (s *BotService) streamChatbotTurn(
 				turnID := ""
 				if turn.Saved && turn.Phase == turnCompleted {
 					turnID = turn.ID
-					startChatSessionTitle(ctx, session, turn)
+					sessions.startChatSessionTitle(ctx, session, turn)
 				}
 				finalData := ""
 				if rawAnswer == "" || res.AnswerIsAuthoritative {
@@ -721,7 +722,7 @@ func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity
 // persistChatbotTurn completes an already-persisted user turn with its
 // assistant message and immutable retrieval reference.
 func (s *BotService) persistChatbotTurn(
-	ctx context.Context, turn *entity.ChatTurn, answer string, reference map[string]any,
+	ctx context.Context, turn *entity.ChatTurn, datasets []string, answer string, reference map[string]any,
 	completedAt float64,
 ) error {
 	if reference == nil {
@@ -730,7 +731,7 @@ func (s *BotService) persistChatbotTurn(
 	if turn.Phase == turnStarting {
 		turn.Phase = turnCompleted
 	}
-	message := map[string]any{"role": "assistant", "content": answer, "id": turn.MessageID, "turn_id": turn.ID, "created_at": completedAt, "reference": reference, "status": turn.Phase}
+	message := map[string]any{"role": "assistant", "content": answer, "id": turn.MessageID, "turn_id": turn.ID, "turn_dataset_ids": datasets, "created_at": completedAt, "reference": reference, "status": turn.Phase}
 	return (&ChatSessionService{chatSessionDAO: s.chatDAO}).saveTurn(ctx, turn, message, nil)
 }
 
@@ -809,5 +810,5 @@ func (s *BotService) ChatbotPrediction(ctx context.Context, dialogID, sessionID,
 	if err != nil || session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != permission.UserIDFromContext(ctx) {
 		return "", errTurnHidden
 	}
-	return savedChatTurnText(ctx, dialog, session, turnID, "prediction")
+	return savedChatPrediction(ctx, dialog, session, turnID)
 }

@@ -63,7 +63,6 @@ func TestChatTurnRoutesRequireAuthentication(t *testing.T) {
 		{http.MethodGet, base + "/turn"},
 		{http.MethodGet, base + "/turn/view"},
 		{http.MethodPost, base + "/turn/interrupt"},
-		{http.MethodPost, base + "/turn/title"},
 		{http.MethodPost, base + "/turn/prediction"},
 	} {
 		response := httptest.NewRecorder()

@@ -59,7 +59,7 @@ jest.mock('@/services/chat-completion-stream', () => ({
 const fixture = {
   sessionId: 's',
   chatId: 'c',
-  generateTitle: jest.fn(),
+  refreshTitle: jest.fn(),
   modelId: 'm',
   userId: 'u',
   tenantId: 't',
@@ -104,17 +104,17 @@ beforeEach(() => {
 const titleResponse = (saved = true) =>
   response([
     ...frames.slice(0, -1),
-    { ...frames.at(-1), saved, generate_title: true },
+    { ...frames.at(-1), saved, title_pending: true },
   ]);
 
-test('only a saved completed turn can offer a draft and request a title', async () => {
+test('only a saved completed turn can offer a draft and schedule a title refresh', async () => {
   mockRequest.mockResolvedValueOnce(titleResponse());
   await send();
-  expect(fixture.generateTitle).toHaveBeenCalledWith('c', 's', 't1');
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
   expect(session().prediction).toEqual({ turnId: 't1' });
   mockRequest.mockResolvedValueOnce(titleResponse(false));
   await send();
-  expect(fixture.generateTitle).toHaveBeenCalledTimes(1);
+  expect(fixture.refreshTitle).toHaveBeenCalledTimes(1);
   expect(session().prediction).toBeUndefined();
 });
 
@@ -391,8 +391,8 @@ test('a confirmed retry resumes the remaining queue', async () => {
   await run;
   mockRequest.mockResolvedValueOnce(titleResponse());
   await checkQueuedMessage(session().queue![0]);
-  expect(fixture.generateTitle).toHaveBeenCalledWith('c', 's', 't1');
-  expect(fixture.generateTitle.mock.invocationCallOrder[0]).toBeLessThan(
+  expect(fixture.refreshTitle).toHaveBeenCalledWith('c');
+  expect(fixture.refreshTitle.mock.invocationCallOrder[0]).toBeLessThan(
     mockRequest.mock.invocationCallOrder[2],
   );
   expect(mockRequest.mock.calls.map(([item]) => item.question)).toEqual([

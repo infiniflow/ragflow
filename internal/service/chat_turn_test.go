@@ -143,6 +143,9 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 
 func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 	s, ctx := turnTestSession(t, AsyncChatResult{StartToThink: true, Answer: "核对"}, AsyncChatResult{EndToThink: true, Answer: "首字"}, AsyncChatResult{Final: true, Answer: "首字 **ERROR**"})
+	if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", "session").Update("name", "test").Error; err != nil {
+		t.Fatal(err)
+	}
 	stream := make(chan string, 16)
 	send := func(text string) (map[string]any, error) {
 		return s.ChatCompletions(ctx, "chat", "session", nil, text, nil, "", nil, nil, false, true, stream)
@@ -174,7 +177,7 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 			final = chunk
 		}
 	}
-	if !final.GenerateTitle || final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
+	if !final.TitlePending || final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
 		t.Fatalf("bad final: %+v", final)
 	}
 	if final.View == nil || len(final.View.Blocks) != 1 || final.View.Blocks[0].Text != "核对" {

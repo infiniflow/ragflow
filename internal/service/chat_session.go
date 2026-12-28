@@ -1365,6 +1365,7 @@ func (s *ChatSessionService) ChatCompletions(
 		question["created_at"] = float64(time.Now().UnixNano()) / 1e9
 		question["turn_id"], question["status"] = turn.ID, turnStarting
 		writer.turn = turn
+		writer.session = session
 		if s.control != nil {
 			turn.Owner = s.control.instance
 			s.recoverTurns(ctx, sessionID)
@@ -1382,11 +1383,7 @@ func (s *ChatSessionService) ChatCompletions(
 		requestMsg = s.filterSystemAndLeadingAssistant(&entity.ChatSession{Message: prefix}, replay)
 		requestMsg = append(requestMsg, modelMessage(question))
 	}
-	result, err := s.runCompletion(&writer, dialog, requestMsg, kwargs)
-	if err == nil && (!writer.native || writer.stream == nil) {
-		startChatSessionTitle(ctx, session, writer.turn)
-	}
-	return result, err
+	return s.runCompletion(&writer, dialog, requestMsg, kwargs)
 }
 
 // Probe uploaded objects before taking the session lock. Apply the result only

@@ -18,7 +18,7 @@ import { NextMessageInputOnPressEnterParameter } from '@/components/message-inpu
 import { MessageType } from '@/constants/chat';
 import { useHandleMessageInputChange } from '@/hooks/logic-hooks';
 import {
-  useGenerateChatTitle,
+  useRefreshChatTitle,
   useFetchChat,
   useGetChatSearchParams,
 } from '@/hooks/use-chat-request';
@@ -100,7 +100,7 @@ export const useSendMessage = (
 ) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
-  const generateTitle = useGenerateChatTitle();
+  const refreshTitle = useRefreshChatTitle();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
 
   const { handleUploadFile, isUploading, removeFile, files, clearFiles } =
@@ -126,7 +126,7 @@ export const useSendMessage = (
     ): QueuedMessage => ({
       sessionId,
       chatId: chatId ?? '',
-      generateTitle,
+      refreshTitle,
       userId,
       clientMessageId: message.id,
       question: message.content,
@@ -139,7 +139,7 @@ export const useSendMessage = (
       enableThinking: options.enableThinking,
       enableInternet: options.enableInternet,
     }),
-    [chatId, userId, currentDialog, generateTitle],
+    [chatId, userId, currentDialog, refreshTitle],
   );
 
   const last = messages.at(-1);

@@ -91,22 +91,22 @@ type turnInteraction struct {
 }
 
 type turnFrame struct {
-	GenerateTitle bool              `json:"generate_title,omitempty"`
-	Version       int               `json:"turn_view_version,omitempty"`
-	QueueEnabled  *bool             `json:"queue_enabled,omitempty"`
-	Creation      string            `json:"creation,omitempty"`
-	TurnID        string            `json:"turn_id,omitempty"`
-	AttemptID     string            `json:"attempt_id,omitempty"`
-	Seq           int               `json:"seq,omitempty"`
-	Phase         string            `json:"phase,omitempty"`
-	Capabilities  *turnCapabilities `json:"capabilities,omitempty"`
-	BlockID       string            `json:"block_id,omitempty"`
-	DeltaKind     string            `json:"delta_kind,omitempty"`
-	Interaction   *turnInteraction  `json:"interaction,omitempty"`
-	Saved         *bool             `json:"saved,omitempty"`
-	Released      *bool             `json:"released,omitempty"`
-	ErrorCode     string            `json:"error_code,omitempty"`
-	View          *turnView         `json:"turn_view,omitempty"`
+	TitlePending bool              `json:"title_pending,omitempty"`
+	Version      int               `json:"turn_view_version,omitempty"`
+	QueueEnabled *bool             `json:"queue_enabled,omitempty"`
+	Creation     string            `json:"creation,omitempty"`
+	TurnID       string            `json:"turn_id,omitempty"`
+	AttemptID    string            `json:"attempt_id,omitempty"`
+	Seq          int               `json:"seq,omitempty"`
+	Phase        string            `json:"phase,omitempty"`
+	Capabilities *turnCapabilities `json:"capabilities,omitempty"`
+	BlockID      string            `json:"block_id,omitempty"`
+	DeltaKind    string            `json:"delta_kind,omitempty"`
+	Interaction  *turnInteraction  `json:"interaction,omitempty"`
+	Saved        *bool             `json:"saved,omitempty"`
+	Released     *bool             `json:"released,omitempty"`
+	ErrorCode    string            `json:"error_code,omitempty"`
+	View         *turnView         `json:"turn_view,omitempty"`
 }
 
 type turnView struct {

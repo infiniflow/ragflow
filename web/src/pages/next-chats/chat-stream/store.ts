@@ -38,7 +38,7 @@ import {
 } from './utils';
 
 export type QueuedMessage = ChatCompletionStreamParams & {
-  generateTitle: (chatId: string, sessionId: string, turnId: string) => void;
+  refreshTitle: (chatId: string) => void;
   clientMessageId: string;
   chatId: string;
   userId: string;
