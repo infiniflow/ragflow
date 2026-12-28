@@ -448,7 +448,7 @@ type CreateInstanceModelInfo struct {
 	Extra      map[string]interface{} `json:"extra"`
 }
 
-var providerInstanceNamePattern = regexp.MustCompile(`^[0-9A-Za-z_\p{Han}-]+$`)
+var providerInstanceNamePattern = regexp.MustCompile(`^[0-9A-Za-z_.\p{Han}-]+$`)
 
 // ValidateProviderInstanceName checks the name accepted by provider APIs.
 func ValidateProviderInstanceName(instanceName string) error {
@@ -456,7 +456,7 @@ func ValidateProviderInstanceName(instanceName string) error {
 		return errors.New("instance name is required")
 	}
 	if !providerInstanceNamePattern.MatchString(instanceName) {
-		return errors.New("instance name may only contain digits, letters, underscores, hyphens, and Chinese characters")
+		return errors.New("instance name may only contain digits, letters, underscores, hyphens, periods, and Chinese characters")
 	}
 	return nil
 }
