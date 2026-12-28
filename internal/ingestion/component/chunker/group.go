@@ -278,7 +278,8 @@ func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChun
 		if !rec.isText() {
 			if len(currentGroup) > 0 {
 				deferRootBlocked := p.RootChunkAsHeading && len(recordGroups) == 0
-				if currentHeadingOnly && !deferRootBlocked && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading) {
+				canMergeWithContinuation := tkCnt < minGroupTokens || p.ChunkTokenCap <= 0 || tkCnt < p.ChunkTokenCap
+				if currentHeadingOnly && !deferRootBlocked && canMergeWithContinuation && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading) {
 					deferredHeadings = append(deferredHeadings, currentGroup...)
 					if currentDeepestHeading > deferredDeepestHeading {
 						deferredDeepestHeading = currentDeepestHeading
@@ -514,6 +515,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		outPrefixes = make([]string, 0, len(groups))
 	}
 	seen := map[int]bool{}
+	firstChunkIsText := false
 	for i, g := range groups {
 		if len(g) == 0 {
 			continue
@@ -524,6 +526,9 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 		// taken verbatim — it emits records[0]["text"] unchanged instead of the
 		// group join, which would append a trailing newline.
 		first := g[0]
+		if len(chunks) == 0 {
+			firstChunkIsText = first.isText()
+		}
 		joined, figures := joinGroupText(g, seen)
 		chunkText := removeTag(joined)
 		if !first.isText() {
@@ -620,7 +625,7 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 			outPrefixes = append(outPrefixes, prefixes[i])
 		}
 	}
-	if p.RootChunkAsHeading && len(chunks) > 1 {
+	if p.RootChunkAsHeading && len(chunks) > 1 && firstChunkIsText {
 		rootText := toString(chunks[0]["text"])
 		for i := 1; i < len(chunks); i++ {
 			figures, _ := chunks[i][schema.ChunkFiguresKey].([]schema.ChunkFigure)
