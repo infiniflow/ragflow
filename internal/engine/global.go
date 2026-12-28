@@ -44,10 +44,14 @@ func InitDocEngine(ctx context.Context) error {
 		engineType = server.GetConfig().DocEngineType()
 		tokenizer.SetEngineType(engineType)
 		engine, err := newDocEngine(ctx, engineType)
-		globalEngine = engine
-
 		if err != nil {
 			initErr = fmt.Errorf("failed to create doc engine: %w", err)
+			return
+		}
+		engine, err = wrapResourceGroupEngines(ctx, engine, engineType)
+		globalEngine = engine
+		if err != nil {
+			initErr = fmt.Errorf("failed to create resource group engines: %w", err)
 			return
 		}
 		registerChunkHistory(globalEngine)

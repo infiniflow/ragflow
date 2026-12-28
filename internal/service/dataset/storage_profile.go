@@ -23,14 +23,43 @@ import (
 	"ragflow/internal/server"
 )
 
+func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, error) {
+	if resourceGroup == nil && storageProfile == nil {
+		return nil, nil
+	}
+	group := ""
+	if resourceGroup != nil {
+		group = strings.TrimSpace(*resourceGroup)
+	}
+	profile := ""
+	if storageProfile != nil {
+		profile = strings.TrimSpace(*storageProfile)
+	}
+	if resourceGroup != nil && storageProfile != nil && group != profile {
+		return nil, fmt.Errorf("resource_group and storage_profile must match")
+	}
+	value := group
+	if resourceGroup == nil {
+		value = profile
+	}
+	normalized, err := normalizeStorageProfile(value)
+	if err != nil {
+		return nil, err
+	}
+	return &normalized, nil
+}
+
 func normalizeStorageProfile(value string) (string, error) {
-	profile := strings.TrimSpace(value)
+	profile := strings.ToLower(strings.TrimSpace(value))
 	if profile == "" {
 		return "", nil
 	}
+	if len(profile) > 64 {
+		return "", fmt.Errorf("resource_group exceeds 64 characters")
+	}
 	cfg := server.GetConfig()
-	if cfg == nil || !cfg.HasStorageProfile(profile) {
-		return "", fmt.Errorf("unknown storage_profile %q", profile)
+	if cfg == nil || !cfg.HasResourceGroup(profile) {
+		return "", fmt.Errorf("unknown resource_group %q", profile)
 	}
 	return profile, nil
 }

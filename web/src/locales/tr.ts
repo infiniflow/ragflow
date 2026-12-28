@@ -759,6 +759,14 @@ Prosedürel Bellek: Öğrenilen beceriler, alışkanlıklar ve otomatik prosedü
       randomSeedTip:
         'Tohum, farklı çalıştırmalarda aynı çıktının yeniden üretilebilirliğini sağlayan sözde rastgele bir algoritmanın başlangıç noktasıdır.',
       datasetDescription: `Dataset'inizi açıklayın`,
+      resourceGroup: 'Kaynak grubu',
+      resourceGroupTip:
+        'Bu datasetin dosyalarının ve yapılandırıldıysa arama indeksinin nerede duracağını seçin. Varsayılan, kurulumun genel deposudur. Belge eklendikten sonra grup değiştirilemez.',
+      resourceGroupLockedTip:
+        'Belge eklendikten sonra kaynak grubu değiştirilemez; saklanan dosyalar ve indeksler taşınmaz.',
+      resourceGroupDefault: 'Varsayılan depo',
+      resourceGroupOption: '{{name}} · {{engine}}',
+      resourceGroupOptionSearch: '{{name}} · {{engine}} · ayrı arama indeksi',
       overlappedPercentTip: 'İki yakın parça arasındaki örtüşme yüzdesi',
       globalIndexModelTip:
         'Otomatik meta veri, otomatik anahtar kelime ve otomatik soru oluşturmak için kullanılır. Model performansı üretim kalitesini etkiler.',

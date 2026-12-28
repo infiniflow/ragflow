@@ -167,7 +167,7 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 	if len(tenants) == 1 {
 		data.ownedTenantID = tenants[0].TenantID
 	}
-	datasetQuery := db.Model(&entity.Knowledgebase{}).Select("id", "tenant_id", "created_by", "name").Where("created_by = ?", userID)
+	datasetQuery := db.Model(&entity.Knowledgebase{}).Select("id", "tenant_id", "created_by", "name", "storage_profile").Where("created_by = ?", userID)
 	if data.ownedTenantID != "" {
 		datasetQuery = datasetQuery.Or("tenant_id = ?", data.ownedTenantID)
 	}
@@ -266,6 +266,16 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	for _, id := range data.datasetIDs {
 		datasetIDs[id] = struct{}{}
 	}
+	for _, dataset := range data.datasets {
+		storage.PinDatasetStorageProfile(dataset.ID, dataset.StorageProfile)
+		engine.PinDatasetResourceGroup(dataset.ID, dataset.StorageProfile)
+	}
+	defer func() {
+		for _, dataset := range data.datasets {
+			storage.UnpinDatasetStorageProfile(dataset.ID)
+			engine.UnpinDatasetResourceGroup(dataset.ID)
+		}
+	}()
 	for _, document := range data.documents {
 		if document.Location == nil || *document.Location == "" {
 			continue

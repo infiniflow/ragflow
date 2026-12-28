@@ -19,6 +19,8 @@ package storage
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"ragflow/internal/common"
 	"ragflow/internal/server"
 	"ragflow/internal/server/config"
@@ -134,13 +136,20 @@ func newProfileStorage(ctx context.Context, profile config.StorageProfileConfig)
 			Region:     profile.Region,
 		})
 	case "s3":
+		addressing := strings.TrimSpace(profile.AddressingStyle)
+		if addressing == "" {
+			addressing = "path"
+		}
 		return NewS3Storage(ctx, config.S3Config{
-			AccessKey:   profile.AccessKey,
-			SecretKey:   profile.SecretKey,
-			Region:      profile.Region,
-			EndpointURL: profile.Endpoint,
-			Bucket:      profile.Bucket,
-			PrefixPath:  profile.PrefixPath,
+			AccessKey:        profile.AccessKey,
+			SecretKey:        profile.SecretKey,
+			Region:           profile.Region,
+			SessionToken:     profile.SessionToken,
+			EndpointURL:      profile.Endpoint,
+			SignatureVersion: profile.SignatureVersion,
+			AddressingStyle:  addressing,
+			Bucket:           profile.Bucket,
+			PrefixPath:       profile.PrefixPath,
 		})
 	default:
 		return nil, fmt.Errorf("unsupported engine %q", profile.Engine)

@@ -227,18 +227,32 @@ When using an external storage backend, you can remove the `minio` service from 
 
 For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google Cloud Storage), see the commented examples in [service_conf.yaml.template](https://github.com/infiniflow/ragflow/blob/main/docker/service_conf.yaml.template).
 
-### Dataset storage profiles
+### Dataset resource groups
 
-`general.storage_engine` remains the default object store for every dataset and for file-manager buckets. Optional `storage_profiles` add named backends. A dataset selects one profile with `storage_profile` on create or update. Empty keeps the default. Changing the profile after documents exist is rejected because objects are not migrated.
+`general.storage_engine` and the default document engine remain the placement for every dataset and for file-manager buckets. Optional `resource_groups` add named placements. Each group has its own object store and may point at a separate MinIO, S3 endpoint, or local directory, including a store on another server. A group may also set `elasticsearch` to a different cluster. A dataset selects one group with `resource_group` (or the alias `storage_profile`) on create or update. The dataset creation dialog and the dataset Configuration page list the configured groups. Empty keeps the default. Changing the group after documents exist is rejected because objects and indexes are not migrated.
 
 ```yaml
-storage_profiles:
+resource_groups:
+  ictihat:
+    storage:
+      engine: minio
+      host: minio-ictihat:9000
+      user: ragflow
+      password: infini_rag_flow
+      bucket: ictihat
+    elasticsearch:
+      hosts: http://es-ictihat:9200
+      username: elastic
+      password: infini_rag_flow
   local:
-    engine: fs
-    root: /data/ragflow-local
+    storage:
+      engine: fs
+      root: /data/ragflow-local
 ```
 
-Supported profile engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store.
+Mount `/data/ragflow-local` as a persistent volume. A path that exists only inside the container is lost when the container is recreated.
+
+`storage_profiles` remains accepted as a storage-only group. Supported storage engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store. Group Elasticsearch requires the default document engine to be Elasticsearch.
 
 ### `kvrocks`
 

@@ -18,6 +18,8 @@ package handler
 
 import (
 	"net/http"
+	"sort"
+
 	"ragflow/internal/common"
 	"ragflow/internal/server"
 	"ragflow/internal/service"
@@ -179,6 +181,34 @@ func (h *SystemHandler) ListEnvironments(c *gin.Context) {
 // choose the appropriate code path (Go vs Python).
 func (h *SystemHandler) Language(c *gin.Context) {
 	common.RespondSuccess(c, map[string]string{"language": "go"}, "success")
+}
+
+// ListResourceGroups returns the named dataset placements this deployment
+// accepts. Credentials and endpoints stay out of the response.
+func (h *SystemHandler) ListResourceGroups(c *gin.Context) {
+	type groupView struct {
+		Name             string `json:"name"`
+		StorageEngine    string `json:"storage_engine"`
+		HasElasticsearch bool   `json:"has_elasticsearch"`
+	}
+	groups := make([]groupView, 0)
+	if cfg := server.GetConfig(); cfg != nil {
+		configured := cfg.GetResourceGroups()
+		names := make([]string, 0, len(configured))
+		for name := range configured {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			group := configured[name]
+			groups = append(groups, groupView{
+				Name:             name,
+				StorageEngine:    group.Storage.Engine,
+				HasElasticsearch: group.Elasticsearch != nil,
+			})
+		}
+	}
+	common.RespondSuccess(c, gin.H{"groups": groups}, "success")
 }
 
 func (h *SystemHandler) GetHardwareInfo(c *gin.Context) {

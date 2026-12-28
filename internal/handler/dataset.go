@@ -405,7 +405,7 @@ var createDatasetAllowedFields = map[string]bool{
 	"name": true, "embedding_model": true, "parser_config": true,
 	"language": true, "permission": true, "parser_id": true,
 	"pipeline_id": true, "pipeline_version_id": true, "parse_type": true,
-	"storage_profile": true,
+	"storage_profile": true, "resource_group": true,
 }
 
 // updateDatasetAllowedFields is the allowed JSON field set for dataset updates.
@@ -416,7 +416,7 @@ var updateDatasetAllowedFields = map[string]bool{
 	"permission": true, "parse_type": true, "pipeline_id": true, "pipeline_version_id": true, "chunk_method": true,
 	"parser_id": true, "parser_config": true, "auto_metadata_config": true,
 	"dataset_id": true, "pagerank": true, "language": true, "connectors": true,
-	"storage_profile": true,
+	"storage_profile": true, "resource_group": true,
 }
 
 func (h *DatasetsHandler) UpdateDataset(c *gin.Context) {

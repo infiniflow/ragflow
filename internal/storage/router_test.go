@@ -12,11 +12,11 @@ func TestRoutingStorageSendsProfileBucketsToLocalDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := NewRoutingStorage(primary, map[string]Storage{"local": local}, func(bucket string) string {
+	router := NewRoutingStorage(primary, map[string]Storage{"local": local}, func(_ context.Context, bucket string) (string, error) {
 		if bucket == "ictihat" {
-			return "local"
+			return "local", nil
 		}
-		return ""
+		return "", nil
 	})
 
 	if err := router.Put(ctx, "ictihat", "karar.txt", []byte("disk")); err != nil {
@@ -34,5 +34,23 @@ func TestRoutingStorageSendsProfileBucketsToLocalDisk(t *testing.T) {
 	}
 	if _, err := primary.Get(ctx, "ictihat", "karar.txt"); err == nil {
 		t.Fatal("ictihat object leaked into default store")
+	}
+}
+
+func TestRoutingStorageRejectsUnknownProfile(t *testing.T) {
+	router := NewRoutingStorage(NewMemoryStorage(), map[string]Storage{}, func(context.Context, string) (string, error) {
+		return "missing", nil
+	})
+	if err := router.Put(context.Background(), "kb", "a.txt", []byte("x")); err == nil {
+		t.Fatal("expected unknown profile to fail")
+	}
+}
+
+func TestRoutingStoragePropagatesLookupError(t *testing.T) {
+	router := NewRoutingStorage(NewMemoryStorage(), map[string]Storage{}, func(context.Context, string) (string, error) {
+		return "", context.Canceled
+	})
+	if err := router.Put(context.Background(), "kb", "a.txt", []byte("x")); err == nil {
+		t.Fatal("expected lookup error to fail the write")
 	}
 }

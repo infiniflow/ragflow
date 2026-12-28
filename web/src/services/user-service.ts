@@ -30,6 +30,7 @@ const {
   removeSystemToken,
   createSystemToken,
   getSystemConfig,
+  getResourceGroups,
   setLangfuseConfig,
 } = api;
 
@@ -76,6 +77,10 @@ const methods = {
   },
   getSystemConfig: {
     url: getSystemConfig,
+    method: 'get',
+  },
+  getResourceGroups: {
+    url: getResourceGroups,
     method: 'get',
   },
   setLangfuseConfig: {

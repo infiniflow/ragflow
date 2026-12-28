@@ -43,6 +43,12 @@ func TestDatasetAllowsStorageProfile(t *testing.T) {
 	if !updateDatasetAllowedFields["storage_profile"] {
 		t.Fatalf("updateDatasetAllowedFields must include storage_profile")
 	}
+	if !createDatasetAllowedFields["resource_group"] {
+		t.Fatalf("createDatasetAllowedFields must include resource_group")
+	}
+	if !updateDatasetAllowedFields["resource_group"] {
+		t.Fatalf("updateDatasetAllowedFields must include resource_group")
+	}
 }
 
 func TestDatasetAllowedFieldsRejectUnknownField(t *testing.T) {

@@ -882,6 +882,15 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       randomSeedTip:
         'Seed is the starting point for a pseudo-random algorithm that ensures reproducibility of the same output across different runs.',
       datasetDescription: 'Describe your dataset',
+      resourceGroup: 'Resource group',
+      resourceGroupTip:
+        'Choose where this dataset stores files and, if configured, its search index. Leave the default to keep the deployment store. The group cannot change after documents exist.',
+      resourceGroupLockedTip:
+        'The resource group cannot change after documents exist, because stored files and indexes are not moved.',
+      resourceGroupDefault: 'Default store',
+      resourceGroupOption: '{{name}} · {{engine}}',
+      resourceGroupOptionSearch:
+        '{{name}} · {{engine}} · separate search index',
       overlappedPercentTip: 'The overlapped percent between two nearby chunks',
       globalIndexModelTip:
         'Used to generate auto-metadata, auto-keywords, and auto-questions. Model performance affects generation quality.',

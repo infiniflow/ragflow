@@ -18,25 +18,44 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/server"
+
+	"gorm.io/gorm"
 )
 
-func lookupDatasetStorageProfile(bucket string) string {
+func lookupDatasetStorageProfile(ctx context.Context, bucket string) (string, error) {
 	if dao.DB == nil || strings.TrimSpace(bucket) == "" {
-		return ""
+		return "", nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	var profile string
-	err := dao.DB.WithContext(context.Background()).
+	err := dao.DB.WithContext(ctx).
 		Model(&entity.Knowledgebase{}).
 		Select("storage_profile").
 		Where("id = ?", bucket).
 		Limit(1).
 		Scan(&profile).Error
 	if err != nil {
-		return ""
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
 	}
-	return strings.TrimSpace(profile)
+	name := strings.TrimSpace(profile)
+	if name == "" {
+		return "", nil
+	}
+	cfg := server.GetConfig()
+	if cfg == nil || !cfg.HasStorageProfile(name) {
+		return "", fmt.Errorf("unknown storage profile %q", name)
+	}
+	return name, nil
 }

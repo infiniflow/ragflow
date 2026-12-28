@@ -249,6 +249,9 @@ type CreateDatasetRequest struct {
 	// StorageProfile selects a named object store from storage_profiles.
 	// Empty uses the default storage engine. Changing it does not migrate objects.
 	StorageProfile *string `json:"storage_profile,omitempty"`
+	// ResourceGroup selects a named resource group (storage and optional
+	// Elasticsearch). Empty uses the default engines. Alias of storage_profile.
+	ResourceGroup *string `json:"resource_group,omitempty"`
 }
 
 // DatasetConnectorRequest represents a connector link request.
@@ -286,6 +289,8 @@ type UpdateDatasetRequest struct {
 	ParseType *int `json:"parse_type,omitempty"`
 	// StorageProfile selects a named object store from storage_profiles.
 	StorageProfile *string `json:"storage_profile,omitempty"`
+	// ResourceGroup selects a named resource group. Alias of storage_profile.
+	ResourceGroup *string `json:"resource_group,omitempty"`
 
 	// ParserConfigProvided reports whether the raw request body contained a
 	// "parser_config" key. An explicitly provided parser_config ({} or null) is a

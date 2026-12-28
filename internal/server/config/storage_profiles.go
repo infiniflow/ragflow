@@ -25,73 +25,145 @@ import (
 
 // StorageProfileConfig is a named object store that a dataset can select.
 type StorageProfileConfig struct {
-	Engine     string `mapstructure:"engine"`
-	Root       string `mapstructure:"root"`
-	Host       string `mapstructure:"host"`
-	User       string `mapstructure:"user"`
-	Password   string `mapstructure:"password"`
-	Bucket     string `mapstructure:"bucket"`
-	PrefixPath string `mapstructure:"prefix_path"`
-	Secure     bool   `mapstructure:"secure"`
-	Verify     bool   `mapstructure:"verify"`
-	Region     string `mapstructure:"region"`
-	AccessKey  string `mapstructure:"access_key"`
-	SecretKey  string `mapstructure:"secret_key"`
-	Endpoint   string `mapstructure:"endpoint_url"`
+	Engine           string `mapstructure:"engine"`
+	Root             string `mapstructure:"root"`
+	Host             string `mapstructure:"host"`
+	User             string `mapstructure:"user"`
+	Password         string `mapstructure:"password"`
+	Bucket           string `mapstructure:"bucket"`
+	PrefixPath       string `mapstructure:"prefix_path"`
+	Secure           bool   `mapstructure:"secure"`
+	Verify           bool   `mapstructure:"verify"`
+	Region           string `mapstructure:"region"`
+	AccessKey        string `mapstructure:"access_key"`
+	SecretKey        string `mapstructure:"secret_key"`
+	SessionToken     string `mapstructure:"session_token"`
+	SignatureVersion string `mapstructure:"signature_version"`
+	AddressingStyle  string `mapstructure:"addressing_style"`
+	Endpoint         string `mapstructure:"endpoint_url"`
+}
+
+// ResourceGroupConfig is a named placement for a dataset: its own object store
+// and, optionally, its own Elasticsearch cluster.
+type ResourceGroupConfig struct {
+	Storage       StorageProfileConfig
+	Elasticsearch *ElasticsearchConfig
 }
 
 func (c *Config) parseStorageProfiles(v *viper.Viper) error {
 	c.storageProfiles = map[string]StorageProfileConfig{}
-	if !v.IsSet("storage_profiles") {
-		return nil
+	c.resourceGroups = map[string]ResourceGroupConfig{}
+
+	if v.IsSet("storage_profiles") {
+		raw := v.GetStringMap("storage_profiles")
+		for name := range raw {
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" {
+				return fmt.Errorf("storage_profiles: empty profile name")
+			}
+			if len(key) > 64 {
+				return fmt.Errorf("storage_profiles.%s: name exceeds 64 characters", key)
+			}
+			sub := v.Sub("storage_profiles." + name)
+			if sub == nil {
+				return fmt.Errorf("storage_profiles.%s: invalid profile", key)
+			}
+			profile, err := parseStorageProfile("storage_profiles."+key, sub)
+			if err != nil {
+				return err
+			}
+			c.resourceGroups[key] = ResourceGroupConfig{Storage: profile}
+			c.storageProfiles[key] = profile
+		}
 	}
-	raw := v.GetStringMap("storage_profiles")
-	for name := range raw {
-		key := strings.TrimSpace(name)
-		if key == "" {
-			return fmt.Errorf("storage_profiles: empty profile name")
-		}
-		sub := v.Sub("storage_profiles." + name)
-		if sub == nil {
-			return fmt.Errorf("storage_profiles.%s: invalid profile", key)
-		}
-		profile := StorageProfileConfig{
-			Engine:     strings.ToLower(strings.TrimSpace(sub.GetString("engine"))),
-			Root:       strings.TrimSpace(sub.GetString("root")),
-			Host:       strings.TrimSpace(sub.GetString("host")),
-			User:       sub.GetString("user"),
-			Password:   sub.GetString("password"),
-			Bucket:     sub.GetString("bucket"),
-			PrefixPath: sub.GetString("prefix_path"),
-			Secure:     sub.GetBool("secure"),
-			Verify:     sub.GetBool("verify"),
-			Region:     sub.GetString("region"),
-			AccessKey:  sub.GetString("access_key"),
-			SecretKey:  sub.GetString("secret_key"),
-			Endpoint:   sub.GetString("endpoint_url"),
-		}
-		if profile.Engine == "aws_s3" {
-			profile.Engine = "s3"
-		}
-		switch profile.Engine {
-		case "fs":
-			if profile.Root == "" {
-				return fmt.Errorf("storage_profiles.%s: root is required for fs", key)
+
+	if v.IsSet("resource_groups") {
+		raw := v.GetStringMap("resource_groups")
+		for name := range raw {
+			key := strings.ToLower(strings.TrimSpace(name))
+			if key == "" {
+				return fmt.Errorf("resource_groups: empty group name")
 			}
-		case "minio":
-			if profile.Host == "" {
-				return fmt.Errorf("storage_profiles.%s: host is required for minio", key)
+			if len(key) > 64 {
+				return fmt.Errorf("resource_groups.%s: name exceeds 64 characters", key)
 			}
-		case "s3":
-		default:
-			return fmt.Errorf("storage_profiles.%s: unsupported engine %q", key, profile.Engine)
+			if _, exists := c.resourceGroups[key]; exists {
+				return fmt.Errorf("resource_groups.%s: name already used by storage_profiles", key)
+			}
+			sub := v.Sub("resource_groups." + name)
+			if sub == nil {
+				return fmt.Errorf("resource_groups.%s: invalid group", key)
+			}
+			storageSub := sub.Sub("storage")
+			if storageSub == nil {
+				return fmt.Errorf("resource_groups.%s: storage is required", key)
+			}
+			profile, err := parseStorageProfile("resource_groups."+key+".storage", storageSub)
+			if err != nil {
+				return err
+			}
+			group := ResourceGroupConfig{Storage: profile}
+			if sub.IsSet("elasticsearch") {
+				esSub := sub.Sub("elasticsearch")
+				if esSub == nil {
+					return fmt.Errorf("resource_groups.%s.elasticsearch: invalid section", key)
+				}
+				hosts := strings.TrimSpace(esSub.GetString("hosts"))
+				if hosts == "" {
+					return fmt.Errorf("resource_groups.%s.elasticsearch: hosts is required", key)
+				}
+				group.Elasticsearch = &ElasticsearchConfig{
+					Hosts:    hosts,
+					Username: esSub.GetString("username"),
+					Password: esSub.GetString("password"),
+				}
+			}
+			c.resourceGroups[key] = group
+			c.storageProfiles[key] = profile
 		}
-		c.storageProfiles[key] = profile
 	}
 	return nil
 }
 
-// GetStorageProfiles returns the configured named storage profiles.
+func parseStorageProfile(path string, sub *viper.Viper) (StorageProfileConfig, error) {
+	profile := StorageProfileConfig{
+		Engine:           strings.ToLower(strings.TrimSpace(sub.GetString("engine"))),
+		Root:             strings.TrimSpace(sub.GetString("root")),
+		Host:             strings.TrimSpace(sub.GetString("host")),
+		User:             sub.GetString("user"),
+		Password:         sub.GetString("password"),
+		Bucket:           sub.GetString("bucket"),
+		PrefixPath:       sub.GetString("prefix_path"),
+		Secure:           sub.GetBool("secure"),
+		Verify:           sub.GetBool("verify"),
+		Region:           sub.GetString("region"),
+		AccessKey:        sub.GetString("access_key"),
+		SecretKey:        sub.GetString("secret_key"),
+		SessionToken:     sub.GetString("session_token"),
+		SignatureVersion: sub.GetString("signature_version"),
+		AddressingStyle:  sub.GetString("addressing_style"),
+		Endpoint:         sub.GetString("endpoint_url"),
+	}
+	if profile.Engine == "aws_s3" {
+		profile.Engine = "s3"
+	}
+	switch profile.Engine {
+	case "fs":
+		if profile.Root == "" {
+			return profile, fmt.Errorf("%s: root is required for fs", path)
+		}
+	case "minio":
+		if profile.Host == "" {
+			return profile, fmt.Errorf("%s: host is required for minio", path)
+		}
+	case "s3":
+	default:
+		return profile, fmt.Errorf("%s: unsupported engine %q", path, profile.Engine)
+	}
+	return profile, nil
+}
+
+// GetStorageProfiles returns the object store of every named group.
 func (c *Config) GetStorageProfiles() map[string]StorageProfileConfig {
 	if c.storageProfiles == nil {
 		return map[string]StorageProfileConfig{}
@@ -99,8 +171,21 @@ func (c *Config) GetStorageProfiles() map[string]StorageProfileConfig {
 	return c.storageProfiles
 }
 
-// HasStorageProfile reports whether name is a configured profile.
+// GetResourceGroups returns the configured named resource groups.
+func (c *Config) GetResourceGroups() map[string]ResourceGroupConfig {
+	if c.resourceGroups == nil {
+		return map[string]ResourceGroupConfig{}
+	}
+	return c.resourceGroups
+}
+
+// HasStorageProfile reports whether name is a configured group.
 func (c *Config) HasStorageProfile(name string) bool {
-	_, ok := c.storageProfiles[strings.TrimSpace(name)]
+	return c.HasResourceGroup(name)
+}
+
+// HasResourceGroup reports whether name is a configured resource group.
+func (c *Config) HasResourceGroup(name string) bool {
+	_, ok := c.resourceGroups[strings.ToLower(strings.TrimSpace(name))]
 	return ok
 }

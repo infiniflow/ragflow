@@ -38,7 +38,7 @@ func NewFSStorage(root string) (*FSStorage, error) {
 	if cleaned == "" || cleaned == "." {
 		return nil, fmt.Errorf("fs storage: root is required")
 	}
-	if err := os.MkdirAll(cleaned, 0o755); err != nil {
+	if err := os.MkdirAll(cleaned, 0o700); err != nil {
 		return nil, fmt.Errorf("fs storage: create root: %w", err)
 	}
 	return &FSStorage{root: cleaned}, nil
@@ -53,7 +53,7 @@ func (s *FSStorage) Health(ctx context.Context) bool {
 		return false
 	}
 	probe := filepath.Join(s.root, ".health")
-	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
 		return false
 	}
 	_ = os.Remove(probe)
@@ -68,14 +68,31 @@ func (s *FSStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, binary, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".ragflow-put-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(binary); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *FSStorage) Get(ctx context.Context, bucket, fnm string, tenantID ...string) ([]byte, error) {
@@ -144,6 +161,9 @@ func (s *FSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...
 			return walkErr
 		}
 		if d.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".ragflow-put-") {
 			return nil
 		}
 		rel, relErr := filepath.Rel(dir, path)
@@ -215,7 +235,39 @@ func (s *FSStorage) RemoveEmptyBucket(ctx context.Context, bucket string) error 
 	if len(keys) > 0 {
 		return fmt.Errorf("bucket %s is not empty", bucket)
 	}
-	return s.RemoveBucket(ctx, bucket)
+	dir, err := s.bucketPath(bucket)
+	if err != nil {
+		return err
+	}
+	return removeEmptyTree(dir)
+}
+
+func removeEmptyTree(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			if err := removeEmptyTree(path); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(entry.Name(), ".ragflow-put-") {
+			_ = os.Remove(path)
+			continue
+		}
+		return fmt.Errorf("bucket directory %s is not empty", dir)
+	}
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func (s *FSStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {

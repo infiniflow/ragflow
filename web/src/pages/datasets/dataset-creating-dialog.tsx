@@ -49,6 +49,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { EmbeddingModelItem } from '../dataset/setting/common-item';
+import { ResourceGroupFormField } from '../dataset/setting/resource-group-form-field';
 
 const FormId = 'dataset-creating-form';
 
@@ -93,6 +94,7 @@ export function InputForm({ onOk, loading }: InputFormProps) {
       pipeline_id: z.string().optional(),
       pipeline_version_id: z.string().optional(),
       parser_config: z.record(z.string(), z.any()).optional(),
+      resource_group: z.string().optional(),
       source_kind: z.enum(['standard', 'folder']).optional(),
       source_path: z.string().optional(),
     })
@@ -133,6 +135,7 @@ export function InputForm({ onOk, loading }: InputFormProps) {
       pipeline_id: '',
       pipeline_version_id: '',
       embedding_model: defaultModelDictionary?.embd_id,
+      resource_group: '',
       source_kind: 'standard',
       source_path: '',
     },
@@ -326,6 +329,7 @@ export function InputForm({ onOk, loading }: InputFormProps) {
           )}
 
           <EmbeddingModelItem line={2} isEdit={false} />
+          <ResourceGroupFormField horizontal={false} />
           <FormField
             control={form.control}
             name={parseType === ParseType.BuiltIn ? 'parser_id' : 'pipeline_id'}

@@ -404,6 +404,7 @@ const apiEndpoints = {
   createSystemToken: `${restAPIv1}/system/keys`,
   removeSystemToken: `${restAPIv1}/system/keys`,
   getSystemConfig: `${restAPIv1}/system/config`,
+  getResourceGroups: `${restAPIv1}/system/resource-groups`,
   setLangfuseConfig: `${restAPIv1}/langfuse/api-key`,
 
   // flow

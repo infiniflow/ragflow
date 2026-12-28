@@ -327,12 +327,10 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
 	storageProfile := ""
-	if req.StorageProfile != nil {
-		normalized, profileErr := normalizeStorageProfile(*req.StorageProfile)
-		if profileErr != nil {
-			return nil, common.CodeDataError, profileErr
-		}
-		storageProfile = normalized
+	if requested, profileErr := requestedResourceGroup(req.ResourceGroup, req.StorageProfile); profileErr != nil {
+		return nil, common.CodeDataError, profileErr
+	} else if requested != nil {
+		storageProfile = *requested
 	}
 
 	kb := &entity.Knowledgebase{
@@ -570,11 +568,12 @@ func (d *DatasetService) DeleteDatasets(ctx context.Context, ids []string, delet
 // the caller then passes it to CleanupDatasetExternal exactly once, after the
 // handle has really committed. Discard the plan if the transaction rolls back.
 type DatasetCleanupPlan struct {
-	KBID         string
-	TenantID     string
-	DatasetName  string
-	DocLocations []string
-	DocIDs       []string
+	KBID           string
+	TenantID       string
+	DatasetName    string
+	StorageProfile string
+	DocLocations   []string
+	DocIDs         []string
 }
 
 // DeleteDatasetTx deletes a dataset's metadata rows through the caller-supplied
@@ -599,7 +598,7 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			Select("id", "name", "location").Where("kb_id = ?", kb.ID).Order("id").Find(&documents).Error; err != nil {
 			return fmt.Errorf("lock documents for dataset %s: %w", kb.ID, err)
 		}
-		plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, DocIDs: extractDocIDs(documents)}
+		plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, StorageProfile: kb.StorageProfile, DocIDs: extractDocIDs(documents)}
 		for _, document := range documents {
 			if document.Location == nil || *document.Location == "" {
 				continue
@@ -839,6 +838,10 @@ func (d *DatasetService) CleanupDatasetExternal(ctx context.Context, plan Datase
 	// full 5-minute window, matching the post-commit pattern in document/chunk.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
+	storage.PinDatasetStorageProfile(plan.KBID, plan.StorageProfile)
+	defer storage.UnpinDatasetStorageProfile(plan.KBID)
+	engine.PinDatasetResourceGroup(plan.KBID, plan.StorageProfile)
+	defer engine.UnpinDatasetResourceGroup(plan.KBID)
 	for _, location := range plan.DocLocations {
 		exists, err := storageImpl.ObjectExists(cleanupCtx, plan.KBID, location)
 		if err != nil {

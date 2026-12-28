@@ -26,6 +26,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
@@ -116,13 +117,12 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		simpleUpdates["language"] = language
 	}
-	if req.StorageProfile != nil {
-		profile, profileErr := normalizeStorageProfile(*req.StorageProfile)
-		if profileErr != nil {
-			return nil, common.CodeDataError, profileErr
-		}
+	if requested, profileErr := requestedResourceGroup(req.ResourceGroup, req.StorageProfile); profileErr != nil {
+		return nil, common.CodeDataError, profileErr
+	} else if requested != nil {
+		profile := *requested
 		if profile != kb.StorageProfile && kb.DocNum > 0 {
-			return nil, common.CodeDataError, errors.New("storage_profile cannot change after documents exist")
+			return nil, common.CodeDataError, errors.New("resource_group cannot change after documents exist")
 		}
 		simpleUpdates["storage_profile"] = profile
 	}
@@ -268,6 +268,17 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		updates := make(map[string]interface{}, len(simpleUpdates)+6)
 		for key, value := range simpleUpdates {
 			updates[key] = value
+		}
+		if profileValue, ok := updates["storage_profile"].(string); ok && profileValue != lockedKB.StorageProfile {
+			var documentCount int64
+			if err := tx.Model(&entity.Document{}).Where("kb_id = ?", datasetID).Count(&documentCount).Error; err != nil {
+				txCode = common.CodeServerError
+				return fmt.Errorf("database operation failed: %w", err)
+			}
+			if lockedKB.DocNum > 0 || documentCount > 0 {
+				txCode = common.CodeDataError
+				return errors.New("resource_group cannot change after documents exist")
+			}
 		}
 		if permissionValue, ok := updates["permission"].(string); ok {
 			if permissionValue != lockedKB.Permission {
@@ -696,8 +707,9 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, txCode, err
 	}
 	publishDatasetSyncerTasks(scheduledTaskIDs)
-	if req.StorageProfile != nil {
+	if req.StorageProfile != nil || req.ResourceGroup != nil {
 		storage.InvalidateDatasetStorageProfile(datasetID)
+		engine.InvalidateDatasetResourceGroup(datasetID)
 	}
 
 	if pagerankUpdate != nil {

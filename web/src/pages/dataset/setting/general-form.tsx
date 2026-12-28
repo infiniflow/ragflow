@@ -25,11 +25,13 @@ import { showPermissionField } from '@/ee/constants/feature-flags';
 import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
 import { EmbeddingModelItem } from './embedding-model-form-field';
 import { PermissionFormField } from './permission-form-field';
+import { ResourceGroupFormField } from './resource-group-form-field';
 
 export function GeneralForm() {
   const { t } = useTranslation();
   const { knowledgeBase } = useKnowledgeBaseContext();
   const resourceTenantId = knowledgeBase?.tenant_id;
+  const resourceGroupLocked = (knowledgeBase?.document_count ?? 0) > 0;
 
   const languageOptions = useMemo(() => {
     return Object.keys(LanguageTranslationMap).map((x) => ({
@@ -58,6 +60,9 @@ export function GeneralForm() {
         </RAGFlowFormItem>
       </div>
       {showPermissionField && <PermissionFormField></PermissionFormField>}
+      <ResourceGroupFormField
+        disabled={resourceGroupLocked}
+      ></ResourceGroupFormField>
       <EmbeddingModelItem
         isEdit={true}
         resourceTenantId={resourceTenantId}

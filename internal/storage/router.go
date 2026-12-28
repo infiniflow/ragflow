@@ -18,20 +18,23 @@ package storage
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
 
 // BucketProfileLookup returns the storage profile name for a bucket.
 // Dataset ids are buckets. An empty result uses the default backend.
-type BucketProfileLookup func(bucket string) string
+// A lookup error must fail the storage operation instead of selecting primary.
+type BucketProfileLookup func(ctx context.Context, bucket string) (string, error)
 
 // RoutingStorage sends each bucket to a named profile backend or to primary.
 type RoutingStorage struct {
 	primary  Storage
 	profiles map[string]Storage
 	lookup   BucketProfileLookup
-	cache    sync.Map
+	pins     sync.Map
 }
 
 // NewRoutingStorage wraps primary with optional named profile backends.
@@ -44,7 +47,7 @@ func NewRoutingStorage(primary Storage, profiles map[string]Storage, lookup Buck
 }
 
 func (r *RoutingStorage) Type() string {
-	return "routing+" + r.primary.Type()
+	return r.primary.Type()
 }
 
 func (r *RoutingStorage) Health(ctx context.Context) bool {
@@ -60,52 +63,102 @@ func (r *RoutingStorage) Health(ctx context.Context) bool {
 }
 
 func (r *RoutingStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, tenantID ...string) error {
-	return r.pick(bucket).Put(ctx, bucket, fnm, binary, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	return impl.Put(ctx, bucket, fnm, binary, tenantID...)
 }
 
 func (r *RoutingStorage) Get(ctx context.Context, bucket, fnm string, tenantID ...string) ([]byte, error) {
-	return r.pick(bucket).Get(ctx, bucket, fnm, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	return impl.Get(ctx, bucket, fnm, tenantID...)
 }
 
 func (r *RoutingStorage) Remove(ctx context.Context, bucket, fnm string, tenantID ...string) error {
-	return r.pick(bucket).Remove(ctx, bucket, fnm, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	return impl.Remove(ctx, bucket, fnm, tenantID...)
 }
 
 func (r *RoutingStorage) ObjExist(ctx context.Context, bucket, fnm string, tenantID ...string) bool {
-	return r.pick(bucket).ObjExist(ctx, bucket, fnm, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return false
+	}
+	return impl.ObjExist(ctx, bucket, fnm, tenantID...)
 }
 
 func (r *RoutingStorage) ObjectExists(ctx context.Context, bucket, fnm string) (bool, error) {
-	return r.pick(bucket).ObjectExists(ctx, bucket, fnm)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return false, err
+	}
+	return impl.ObjectExists(ctx, bucket, fnm)
 }
 
 func (r *RoutingStorage) ListObjects(ctx context.Context, bucket string, tenantID ...string) ([]string, error) {
-	return r.pick(bucket).ListObjects(ctx, bucket, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	return impl.ListObjects(ctx, bucket, tenantID...)
 }
 
 func (r *RoutingStorage) GetPresignedURL(ctx context.Context, bucket, fnm string, expires time.Duration, tenantID ...string) (string, error) {
-	return r.pick(bucket).GetPresignedURL(ctx, bucket, fnm, expires, tenantID...)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return "", err
+	}
+	return impl.GetPresignedURL(ctx, bucket, fnm, expires, tenantID...)
 }
 
 func (r *RoutingStorage) BucketExists(ctx context.Context, bucket string) bool {
-	return r.pick(bucket).BucketExists(ctx, bucket)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return false
+	}
+	return impl.BucketExists(ctx, bucket)
 }
 
 func (r *RoutingStorage) BucketExistsWithError(ctx context.Context, bucket string) (bool, error) {
-	return r.pick(bucket).BucketExistsWithError(ctx, bucket)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return false, err
+	}
+	return impl.BucketExistsWithError(ctx, bucket)
 }
 
 func (r *RoutingStorage) RemoveBucket(ctx context.Context, bucket string) error {
-	return r.pick(bucket).RemoveBucket(ctx, bucket)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	return impl.RemoveBucket(ctx, bucket)
 }
 
 func (r *RoutingStorage) RemoveEmptyBucket(ctx context.Context, bucket string) error {
-	return r.pick(bucket).RemoveEmptyBucket(ctx, bucket)
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	return impl.RemoveEmptyBucket(ctx, bucket)
 }
 
 func (r *RoutingStorage) Copy(ctx context.Context, srcBucket, srcPath, destBucket, destPath string) bool {
-	src := r.pick(srcBucket)
-	dest := r.pick(destBucket)
+	src, err := r.pick(ctx, srcBucket)
+	if err != nil {
+		return false
+	}
+	dest, err := r.pick(ctx, destBucket)
+	if err != nil {
+		return false
+	}
 	if src == dest {
 		return src.Copy(ctx, srcBucket, srcPath, destBucket, destPath)
 	}
@@ -125,6 +178,14 @@ func (r *RoutingStorage) Move(ctx context.Context, srcBucket, srcPath, destBucke
 	)
 }
 
+func (r *RoutingStorage) removeMany(ctx context.Context, bucket string, keys []string) error {
+	impl, err := r.pick(ctx, bucket)
+	if err != nil {
+		return err
+	}
+	return RemoveMany(ctx, impl, bucket, keys)
+}
+
 func (r *RoutingStorage) Close() error {
 	var first error
 	for _, impl := range r.profiles {
@@ -138,34 +199,46 @@ func (r *RoutingStorage) Close() error {
 	return first
 }
 
-// InvalidateBucket drops the cached profile for one bucket.
+// PinBucket keeps cleanup on the backend that owned the dataset before its row
+// was deleted. The pin lasts until UnpinBucket.
+func (r *RoutingStorage) PinBucket(bucket, profile string) {
+	r.pins.Store(strings.TrimSpace(bucket), strings.TrimSpace(profile))
+}
+
+// UnpinBucket drops a cleanup pin.
+func (r *RoutingStorage) UnpinBucket(bucket string) {
+	r.pins.Delete(strings.TrimSpace(bucket))
+}
+
+// InvalidateBucket is retained for callers that previously cleared a cache.
+// Routing now resolves the profile on every operation.
 func (r *RoutingStorage) InvalidateBucket(bucket string) {
-	r.cache.Delete(bucket)
+	_ = bucket
 }
 
-func (r *RoutingStorage) pick(bucket string) Storage {
-	name := r.profileName(bucket)
-	if name == "" {
-		return r.primary
-	}
-	if impl, ok := r.profiles[name]; ok && impl != nil {
-		return impl
-	}
-	return r.primary
-}
-
-func (r *RoutingStorage) profileName(bucket string) string {
-	if cached, ok := r.cache.Load(bucket); ok {
-		if name, ok := cached.(string); ok {
-			return name
-		}
+func (r *RoutingStorage) pick(ctx context.Context, bucket string) (Storage, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	name := ""
-	if r.lookup != nil {
-		name = r.lookup(bucket)
+	if pinned, ok := r.pins.Load(strings.TrimSpace(bucket)); ok {
+		if value, ok := pinned.(string); ok {
+			name = value
+		}
+	} else if r.lookup != nil {
+		resolved, err := r.lookup(ctx, bucket)
+		if err != nil {
+			return nil, err
+		}
+		name = strings.TrimSpace(resolved)
 	}
-	r.cache.Store(bucket, name)
-	return name
+	if name == "" {
+		return r.primary, nil
+	}
+	if impl, ok := r.profiles[name]; ok && impl != nil {
+		return impl, nil
+	}
+	return nil, fmt.Errorf("storage profile %q is not available", name)
 }
 
 // CurrentRoutingStorage returns the routing backend when profiles are active.
@@ -175,9 +248,22 @@ func CurrentRoutingStorage() *RoutingStorage {
 	return routing
 }
 
-// InvalidateDatasetStorageProfile clears a cached dataset storage profile.
+// InvalidateDatasetStorageProfile is kept for update callers. Lookups are no
+// longer cached, so the next operation reads the current profile.
 func InvalidateDatasetStorageProfile(datasetID string) {
+	_ = datasetID
+}
+
+// PinDatasetStorageProfile pins cleanup to the profile captured before delete.
+func PinDatasetStorageProfile(datasetID, profile string) {
 	if routing := CurrentRoutingStorage(); routing != nil {
-		routing.InvalidateBucket(datasetID)
+		routing.PinBucket(datasetID, profile)
+	}
+}
+
+// UnpinDatasetStorageProfile releases a cleanup pin.
+func UnpinDatasetStorageProfile(datasetID string) {
+	if routing := CurrentRoutingStorage(); routing != nil {
+		routing.UnpinBucket(datasetID)
 	}
 }

@@ -816,6 +816,14 @@ export default {
       randomSeedTip:
         '种子是伪随机算法的起点，它确保在不同运行中产生相同的输出，从而保证可重复性。',
       datasetDescription: '你的知识库描述。',
+      resourceGroup: '资源组',
+      resourceGroupTip:
+        '选择该数据集的文件存储位置，以及已配置时的检索引擎。留空则使用部署默认存储。已有文档后不能更改资源组。',
+      resourceGroupLockedTip:
+        '已有文档后不能更改资源组，因为已存储的文件和索引不会迁移。',
+      resourceGroupDefault: '默认存储',
+      resourceGroupOption: '{{name}} · {{engine}}',
+      resourceGroupOptionSearch: '{{name}} · {{engine}} · 独立检索引擎',
       overlappedPercentTip: '相邻两个块之间的重叠百分比',
       settings: '设置',
       autoMetadataTip:

@@ -26,6 +26,7 @@ type Config struct {
 	docEngine               DocEngineConfig
 	storageEngine           StorageConfig
 	storageProfiles         map[string]StorageProfileConfig
+	resourceGroups          map[string]ResourceGroupConfig
 	cacheEngine             CacheEngineConfig
 	queueEngine             QueueEngineConfig
 	analyticEngine          AnalyticEngineConfig

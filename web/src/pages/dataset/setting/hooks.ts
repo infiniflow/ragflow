@@ -79,9 +79,11 @@ export const useFetchDatasetSettingOnMount = (
         'pipeline_id',
         'pipeline_version_id',
         'parser_id',
+        'resource_group',
       ]),
       description: knowledgeDetails.description ?? '',
       embedding_model: knowledgeDetails.embedding_model,
+      resource_group: knowledgeDetails.resource_group ?? '',
       connectors: sourceData,
       parse_type: knowledgeDetails.pipeline_id
         ? ParseType.Pipeline

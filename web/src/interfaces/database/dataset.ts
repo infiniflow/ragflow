@@ -53,6 +53,8 @@ export interface IDataset {
   parser_config: Parserconfig;
   parser_id?: string;
   permission: string;
+  resource_group?: string;
+  storage_profile?: string;
   pipeline_id: string;
   // Pinned dataflow canvas version (design section 5/C2). Absent or empty
   // means the dataset tracks the canvas latest version.
