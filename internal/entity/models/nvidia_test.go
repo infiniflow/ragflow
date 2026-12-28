@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package models
 
 import (
@@ -230,15 +246,15 @@ func TestNvidiaCatalogResourceRejectsMalformedDeprecation(t *testing.T) {
 
 func withNvidiaProviderManager(t *testing.T, models []*Model) {
 	t.Helper()
-	saved := providerManager
-	providerManager = &ProviderManager{
+	saved := GetProviderManager()
+	setProviderManager(&ProviderManager{
 		Providers: []Provider{{
 			Name:   "NVIDIA",
 			URL:    map[string]string{"default": "https://integrate.api.nvidia.com/v1"},
 			Models: models,
 		}},
-	}
-	t.Cleanup(func() { providerManager = saved })
+	})
+	t.Cleanup(func() { setProviderManager(saved) })
 }
 
 func TestNvidiaResolveEndpointUsesModelURL(t *testing.T) {
@@ -286,9 +302,9 @@ func TestNvidiaResolveEndpointFallsBackToAssembly(t *testing.T) {
 }
 
 func TestNvidiaResolveEndpointIgnoresManagerWhenNil(t *testing.T) {
-	saved := providerManager
-	providerManager = nil
-	defer func() { providerManager = saved }()
+	saved := GetProviderManager()
+	setProviderManager(nil)
+	defer setProviderManager(saved)
 
 	driver := NewNvidiaModel(
 		map[string]string{"default": "https://integrate.api.nvidia.com/v1"},
@@ -387,3 +403,32 @@ func TestNvidiaEmbedUsesModelSpecificURL(t *testing.T) {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+func TestNvidiaEmbedInputTypeFollowsQuery(t *testing.T) {
+	withSSRFBypass(t)
+	ctx := t.Context()
+	baseURL, bodies := captureEmbedBodies(t, openAIShapeEmbeddingBody)
+	m := NewNvidiaModel(
+		map[string]string{"default": baseURL},
+		URLSuffix{Embedding: "embeddings"},
+	)
+	apiKey := "test-key"
+	model := "test-embed-model"
+
+	if _, err := m.Embed(ctx, &model, EmbedRequest{Texts: []string{"a"}}, &APIConfig{ApiKey: &apiKey}, nil, nil); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+	if _, err := m.Embed(ctx, &model, EmbedRequest{Texts: []string{"a"}, Query: true}, &APIConfig{ApiKey: &apiKey}, nil, nil); err != nil {
+		t.Fatalf("Embed(query): %v", err)
+	}
+	if got := (*bodies)[0]["input_type"]; got != "passage" {
+		t.Errorf("document input_type = %v, want passage", got)
+	}
+	if got := (*bodies)[1]["input_type"]; got != "query" {
+		t.Errorf("query input_type = %v, want query", got)
+	}
+}
+
+// TestJinaEmbedTaskFollowsQueryForV3V4 pins Python JinaMultiVecEmbed: the task
+// field is sent only for the v3/v4 models, as "retrieval.passage" in encode and
+// "retrieval.query" in encode_queries.

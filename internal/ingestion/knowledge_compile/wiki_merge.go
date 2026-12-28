@@ -12,34 +12,44 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
+	"ragflow/internal/common"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
 const maxMergedWikiMarkdownBytes = 256 * 1024
 
+// errWikiMarkdownTruncated reports that a deterministic evidence union dropped
+// blocks beyond maxMergedWikiMarkdownBytes. Merge callers must fail rather than
+// persist or acknowledge a page missing evidence.
+var errWikiMarkdownTruncated = fmt.Errorf("knowledge_compile: merged wiki markdown truncated at %d bytes", maxMergedWikiMarkdownBytes)
+
 // wikiEntityMerge combines evidence for the same stable page without
 // using a page replacement consumer. Existing and incoming Markdown blocks are
-// retained deterministically; source provenance is unioned.
-func wikiEntityMerge(existing, incoming kccommon.Product) kccommon.Product {
+// retained deterministically; source provenance is unioned. The second result
+// reports whether the content cap dropped distinct evidence blocks.
+func wikiEntityMerge(existing, incoming kccommon.Product) (kccommon.Product, bool) {
 	if existing.ID == "" {
 		incoming.Merged = true
-		return incoming
+		return incoming, false
 	}
 	merged := existing
-	merged.Content = unionWikiMarkdown(existing.Content, incoming.Content)
+	content, truncated := unionWikiMarkdown(existing.Content, incoming.Content)
+	merged.Content = content
 	merged.Vector = incoming.Vector
 	merged.Meta = unionWikiProvenance(existing.Meta, incoming.Meta)
 	merged.ID = existing.ID
 	merged.DocID = existing.DocID
 	merged.Merged = true
-	return merged
+	return merged, truncated
 }
 
 // selectMergedWikiTopicPath chooses the materialized path with the strongest
@@ -66,7 +76,7 @@ func selectMergedWikiTopicPath(products []kccommon.Product) string {
 			byKey[key] = current
 		}
 		current.products++
-		docIDs := metaStringSliceAny(product.Meta, "source_doc_ids")
+		docIDs := kccommon.MetaStringSlice(product.Meta, "source_doc_ids")
 		if len(docIDs) == 0 && product.DocID != "" {
 			docIDs = []string{product.DocID}
 		}
@@ -75,7 +85,7 @@ func selectMergedWikiTopicPath(products []kccommon.Product) string {
 				current.docs[docID] = struct{}{}
 			}
 		}
-		for _, chunkID := range metaStringSliceAny(product.Meta, "source_chunk_ids") {
+		for _, chunkID := range kccommon.MetaStringSlice(product.Meta, "source_chunk_ids") {
 			if chunkID = strings.TrimSpace(chunkID); chunkID != "" {
 				current.chunks[chunkID] = struct{}{}
 			}
@@ -97,16 +107,16 @@ func selectMergedWikiTopicPath(products []kccommon.Product) string {
 	return best.topic
 }
 
-func unionWikiMarkdown(left, right string) string {
+func unionWikiMarkdown(left, right string) (string, bool) {
 	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
 	if left == "" {
-		return right
+		return right, false
 	}
 	if right == "" || left == right || strings.Contains(left, right) {
-		return left
+		return left, false
 	}
 	if strings.Contains(right, left) {
-		return right
+		return right, false
 	}
 	blocks := append(splitMarkdownBlocks(left), splitMarkdownBlocks(right)...)
 	seen := map[string]struct{}{}
@@ -121,13 +131,13 @@ func unionWikiMarkdown(left, right string) string {
 			continue
 		}
 		if length+len(block)+2 > maxMergedWikiMarkdownBytes {
-			break
+			return strings.Join(unique, "\n\n"), true
 		}
 		seen[key] = struct{}{}
 		unique = append(unique, key)
 		length += len(block) + 2
 	}
-	return strings.Join(unique, "\n\n")
+	return strings.Join(unique, "\n\n"), false
 }
 
 func splitMarkdownBlocks(markdown string) []string {
@@ -175,13 +185,13 @@ func unionWikiProvenance(a, b map[string]any) map[string]any {
 	}
 	// The incoming page replaces current page metadata. Identity and creation
 	// time remain from the existing row.
-	for _, key := range []string{"summary", "kind"} {
+	for _, key := range []string{"summary", "kind", "content_md_raw"} {
 		if v, ok := b[key]; ok {
 			out[key] = v
 		}
 	}
-	out["source_doc_ids"] = unionStrs(metaStringSliceAny(a, "source_doc_ids"), metaStringSliceAny(b, "source_doc_ids"))
-	out["source_chunk_ids"] = unionStrs(metaStringSliceAny(a, "source_chunk_ids"), metaStringSliceAny(b, "source_chunk_ids"))
+	out["source_doc_ids"] = unionStrs(kccommon.MetaStringSlice(a, "source_doc_ids"), kccommon.MetaStringSlice(b, "source_doc_ids"))
+	out["source_chunk_ids"] = unionStrs(kccommon.MetaStringSlice(a, "source_chunk_ids"), kccommon.MetaStringSlice(b, "source_chunk_ids"))
 	if v, ok := b["entity_names"]; ok {
 		out["entity_names"] = v
 	}
@@ -201,34 +211,7 @@ func unionStrs(a, b []string) []string {
 	if len(b) == 0 {
 		return a
 	}
-	seen := make(map[string]struct{}, len(a)+len(b))
-	out := make([]string, 0, len(a)+len(b))
-	for _, s := range append(append([]string(nil), a...), b...) {
-		if _, ok := seen[s]; ok {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
-	return out
-}
-
-// metaStringSliceAny reads a []string from a meta map that may box the value as
-// []string or []any (engine/JSON round-trip does not guarantee a single type).
-func metaStringSliceAny(m map[string]any, key string) []string {
-	switch v := m[key].(type) {
-	case []string:
-		return v
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, e := range v {
-			if s, ok := e.(string); ok {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	return nil
+	return common.Deduplicate(append(append([]string(nil), a...), b...))
 }
 
 // isWikiGroup reports whether a merge group targets the wiki variant and needs
@@ -238,17 +221,22 @@ func isWikiGroup(g MergeGroup) bool {
 }
 
 // wikiMergeBatch folds every wiki-group candidate into its existing row while
-// retaining Markdown evidence and source provenance.
-func wikiMergeBatch(_ context.Context, groups []MergeGroup) []MergeGroup {
+// retaining Markdown evidence and source provenance. It fails when a union
+// would drop distinct evidence blocks.
+func wikiMergeBatch(_ context.Context, groups []MergeGroup) ([]MergeGroup, error) {
 	for gi := range groups {
 		existing := groups[gi].Existing
 		var distinct []kccommon.Product
 		duplicated := false
 		for _, cand := range groups[gi].Candidates {
+			var truncated bool
 			if isTopicPage(existing) && isTopicPage(cand) {
-				existing = mergeTopicPage(existing, cand)
+				existing, truncated = mergeTopicPage(existing, cand)
 			} else {
-				existing = wikiEntityMerge(existing, cand)
+				existing, truncated = wikiEntityMerge(existing, cand)
+			}
+			if truncated {
+				return nil, errWikiMarkdownTruncated
 			}
 			duplicated = true
 		}
@@ -256,5 +244,5 @@ func wikiMergeBatch(_ context.Context, groups []MergeGroup) []MergeGroup {
 		groups[gi].Duplicate = duplicated
 		groups[gi].Distinct = distinct
 	}
-	return groups
+	return groups, nil
 }

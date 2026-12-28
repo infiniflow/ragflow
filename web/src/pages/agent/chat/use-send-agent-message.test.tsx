@@ -1,7 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { act, renderHook } from '@testing-library/react';
 import { MessageEventType } from '@/hooks/use-send-message';
 import { MessageType } from '@/constants/chat';
-import { useSendAgentMessage } from './use-send-agent-message';
+import {
+  findMessageFromList,
+  useSendAgentMessage,
+} from './use-send-agent-message';
 
 let mockAnswerList: any[] = [];
 let mockDone = true;
@@ -44,7 +63,7 @@ jest.mock('@/hooks/logic-hooks', () => ({
   useSelectDerivedMessages: () => ({
     derivedMessages: [],
     setDerivedMessages: jest.fn(),
-    scrollRef: { current: null },
+    virtualizer: {},
     messageContainerRef: { current: null },
     removeLatestMessage: jest.fn(),
     removeMessageById: jest.fn(),
@@ -165,5 +184,24 @@ describe('useSendAgentMessage session-scoped stream gating', () => {
       });
     });
     expect(result.current.requestedSessionId).toBe('session-new');
+  });
+});
+
+describe('findMessageFromList memory errors', () => {
+  it.each([
+    [
+      MessageEventType.NodeFinished,
+      { outputs: { memory_error: 'failed' } },
+      'failed',
+    ],
+    [
+      MessageEventType.Message,
+      { content: 'hello', memory_error: 'failed' },
+      'failed',
+    ],
+    [MessageEventType.Message, { content: 'hello' }, undefined],
+  ])('extracts memory_error from %s with data %j', (event, data, expected) => {
+    mockAnswerList = [{ ...messageFrame('session-a', 'hello'), event, data }];
+    expect(findMessageFromList(mockAnswerList).memory_error).toBe(expected);
   });
 });

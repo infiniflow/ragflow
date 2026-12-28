@@ -43,7 +43,10 @@ const (
 	TokenInactive
 	TokenAdmin
 	TokenServer
+	TokenClient
+	TokenClients
 	TokenAPI
+	TokenAPIS
 	TokenAdd
 	TokenLive
 	TokenHealth
@@ -103,9 +106,14 @@ const (
 	TokenParser
 	TokenPipeline
 	TokenSearch
+	TokenFind
+	TokenWS
+	TokenNew
 	TokenAgent
 	TokenMemories
 	TokenMemory
+	TokenCores
+	TokenConcurrency
 	TokenRetrieve
 	TokenCurrent
 	TokenSoft
@@ -117,6 +125,12 @@ const (
 	TokenASR
 	TokenTTS
 	TokenOCR
+	TokenOCRDetect
+	TokenOCRRecognition
+	TokenDLA
+	TokenWorker
+	TokenWorkers
+	TokenDevices
 	TokenDocParse
 	TokenEmbed
 	TokenText
@@ -159,7 +173,6 @@ const (
 	TokenMax
 	TokenLS
 	TokenCat
-	TokenInsert
 	TokenFile
 	TokenMetadata
 	TokenTable
@@ -171,13 +184,16 @@ const (
 	TokenChunks
 	TokenDocument
 	TokenDocuments
-	TokenTag
 	TokenRegion
 	TokenURL
 	TokenTask
 	TokenTasks
 	TokenIngestor
 	TokenIngestors
+	TokenSyncer
+	TokenSyncers
+	TokenDeepDoc
+	TokenDeepDocs
 	TokenStart
 	TokenStop
 	TokenIngestion
@@ -200,6 +216,10 @@ const (
 	TokenDays
 	TokenWindow
 	TokenActivity
+	TokenLoad
+	TokenUnload
+	TokenGPU
+	TokenHardware
 	TokenData
 	TokenPurge
 	TokenPlan
@@ -213,7 +233,14 @@ const (
 	TokenWarn
 	TokenError
 	TokenFatal
+	TokenResync
 	TokenPanic
+	TokenBy
+	TokenDate
+	TokenGroup
+	TokenGroups
+	TokenFeatures
+	TokenDeploy
 	// Literals
 	TokenIdentifier
 	TokenQuotedString

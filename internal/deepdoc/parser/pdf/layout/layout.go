@@ -1,16 +1,35 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package layout
 
 import (
-	"log/slog"
 	"math"
-	pdf "ragflow/internal/deepdoc/parser/pdf/type"
-	util "ragflow/internal/deepdoc/parser/pdf/util"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"go.uber.org/zap"
+
+	"ragflow/internal/common"
+	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	util "ragflow/internal/deepdoc/parser/pdf/util"
 )
 
 // ---- Column assignment ----
@@ -22,12 +41,11 @@ import (
 // DedupIdenticalText collapses boxes whose text is byte-identical on the SAME
 // page AND whose Y bands are pairwise DISJOINT, keeping the first
 // (reading-order) occurrence. OCR repeatedly detects the same text at disjoint
-// Y positions (09_crosspage_paragraph detects each paragraph 14-18x per page);
-// Python's downstream merge collapses these, so Go must too or the replay
-// output duplicates every paragraph. Boxes that OVERLAP in Y are kept: multiple
-// columns / adjacent lines on one page legitimately share text (e.g.
-// eval_three_wide has 3 columns at the same Y). Different pages keep their own
-// copies (a cross-page paragraph appears once per page).
+// Y positions (e.g. a paragraph re-detected 14-18x per page), which would
+// otherwise duplicate every paragraph in the merged output. Boxes that OVERLAP
+// in Y are kept: multiple columns / adjacent lines on one page legitimately
+// share text (e.g. eval_three_wide has 3 columns at the same Y). Different
+// pages keep their own copies (a cross-page paragraph appears once per page).
 //
 // A same-text group is treated as a pseudo-duplicate only when it forms a
 // REGULAR rolling-stride CHAIN of at least pseudoDupChainMin boxes (same X,
@@ -123,14 +141,13 @@ func DedupIdenticalText(boxes []pdf.TextBox) []pdf.TextBox {
 // DedupSubstringOverlaps collapses a box whose text is a CONTIGUOUS SUBSTRING
 // of another same-page box AND is geometrically contained in that box (X AND Y
 // inside), keeping the longer box. OCR detects both a full paragraph and its
-// middle fragment at the same location (e.g. 01_english_simple: full paragraph
-// y=(105,166) plus fragment "language models. When a user asks..." y=(119,132));
-// Python drops the fragment, Go must too or the merged paragraph repeats it. A
-// substring box at a disjoint Y OR X (different column, e.g.
-// eval_two_wide_gutter) is kept — a real repeated heading or another column's
-// text is legal. The containment test is bound to the substring box (not just
-// the shorter-height box) so a physically taller box whose short text is a
-// substring of a neighbour is never silently dropped.
+// middle fragment at the same location (e.g. a full paragraph plus a contained
+// middle-line fragment); dropping the contained fragment prevents the merged
+// paragraph from repeating it. A substring box at a disjoint Y OR X (different
+// column, e.g. eval_two_wide_gutter) is kept — a real repeated heading or
+// another column's text is legal. The containment test is bound to the
+// substring box (not just the shorter-height box) so a physically taller box
+// whose short text is a substring of a neighbour is never silently dropped.
 //
 // The substring comparison is whitespace-insensitive: ocrMergeChars fills line
 // fragments with char-layer text that preserves the PDF's original spaces
@@ -142,17 +159,38 @@ func DedupIdenticalText(boxes []pdf.TextBox) []pdf.TextBox {
 // RAG分词, 三国人物). Geometry (boxInsideTolerant) remains the actual
 // containment proof; whitespace normalization only makes the fragment check
 // robust to the char-vs-OCR space divergence.
+// dedupBucket groups box indices by (page, column) so the substring-overlap scan
+// only walks boxes that can actually be OCR double-detection fragments of one
+// another. The original O(n²) loop skipped every pair whose PageNumber or ColID
+// differed, so restricting each i to its own bucket is exactly equivalent while
+// cutting the inner-loop count from n² to Σ_bucket size²: OCR fragments always
+// share their container's page and column (see the ColID guard below), so no
+// valid comparison pair is lost.
+func dedupBucket(boxes []pdf.TextBox) map[[2]int][]int {
+	byPageCol := make(map[[2]int][]int, len(boxes))
+	for i, b := range boxes {
+		key := [2]int{b.PageNumber, b.ColID}
+		byPageCol[key] = append(byPageCol[key], i)
+	}
+	return byPageCol
+}
+
 func DedupSubstringOverlaps(boxes []pdf.TextBox) []pdf.TextBox {
 	drop := make([]bool, len(boxes))
-	// Precompute the whitespace-normalized text once per box. The inner loop
-	// compares every OCR pair, so recomputing norm there would make the O(n²)
-	// loop O(n²·len) in the worst case (a large scan document hits ~3k boxes).
+	// Precompute the whitespace-normalized text once per box. The pair scan
+	// still touches many OCR boxes, so recomputing norm per comparison would
+	// make the worst case O(bucketSize²·len).
 	norm := make([]string, len(boxes))
 	for i, b := range boxes {
 		if b.IsOCR {
 			norm[i] = dedupNormText(strings.TrimSpace(b.Text))
 		}
 	}
+	// Index boxes by (page, column) so each i only compares against same-page,
+	// same-column boxes instead of the whole slice — equivalent to the original
+	// per-pair PageNumber/ColID guards, but O(n) to build and Σ_bucket size² to
+	// scan.
+	byPageCol := dedupBucket(boxes)
 	for i := range boxes {
 		if drop[i] {
 			continue
@@ -166,15 +204,19 @@ func DedupSubstringOverlaps(boxes []pdf.TextBox) []pdf.TextBox {
 		if ai == "" {
 			continue
 		}
-		for j := range boxes {
-			if i == j || drop[j] || boxes[i].PageNumber != boxes[j].PageNumber || !boxes[j].IsOCR {
+		ni := norm[i]
+		// Candidates are the boxes sharing i's (page, column). The bucket keeps
+		// the original slice order, so the early `break` (i is a substring of a
+		// larger box) fires at the same point as in the unindexed loop.
+		for _, j := range byPageCol[[2]int{boxes[i].PageNumber, boxes[i].ColID}] {
+			if i == j || drop[j] || !boxes[j].IsOCR {
 				continue
 			}
 			aj := strings.TrimSpace(boxes[j].Text)
 			if aj == "" || ai == aj {
 				continue
 			}
-			ni, nj := norm[i], norm[j]
+			nj := norm[j]
 			// Never collapse a substring across columns. OCR double-detection
 			// fragments always share the SAME column as their container; a
 			// substring in a DIFFERENT column (e.g. the opposite column of a
@@ -234,8 +276,8 @@ func dedupNormText(s string) string {
 }
 
 // FilterWatermarkBoxes drops single-character ASCII boxes whose text repeats
-// verbatim many times on the SAME page. This targets the "tiled watermark on a
-// rotated glyph string" pattern reported in #18145:
+// verbatim many times on the SAME page, targeting tiled rotated-glyph
+// watermarks:
 //
 //   - Resume / template PDFs plant a watermark string (e.g. "ce1a60…ZH1c56f")
 //     repeated diagonally across the page. The string is rotated so each
@@ -245,10 +287,9 @@ func dedupNormText(s string) string {
 //
 // This runs at the POST-PROCESS level (after char→box and OCR→box have both
 // converged into the same `[]pdf.TextBox` slice), so it covers both the
-// direct-text and OCR-merge code paths that the issue reproduces. An earlier
-// attempt to filter at the char-stage in `CharsToBoxes` was a dead branch
-// for the OCR-merge path and operated at the wrong granularity (multi-char
-// tokens), per the review on PR #18308.
+// direct-text and OCR-merge code paths. Filtering at the char-stage in
+// `CharsToBoxes` would miss the OCR-merge path and operate at multi-char
+// token granularity rather than single-glyph boxes.
 //
 // Scope is intentionally tight so legitimate content is never dropped:
 //
@@ -385,8 +426,6 @@ func boxInsideTolerant(inner, outer pdf.TextBox) bool {
 }
 
 // TextMerge horizontally merges adjacent boxes at similar vertical positions.
-//
-// Python: pdf_parser.py:888 _text_merge()
 func TextMerge(boxes []pdf.TextBox, medianHeights map[int]float64) []pdf.TextBox {
 	if len(boxes) < 2 {
 		return boxes
@@ -402,8 +441,7 @@ func TextMerge(boxes []pdf.TextBox, medianHeights map[int]float64) []pdf.TextBox
 			if cur.PageNumber != nxt.PageNumber || cur.ColID != nxt.ColID {
 				break
 			}
-			// Python: b.get("layoutno", "0") != b_.get("layoutno", "1") —
-			// asymmetric defaults mean empty/missing layoutno never merge horizontally.
+			// Empty/missing layoutno boxes never merge horizontally.
 			if cur.LayoutNo != nxt.LayoutNo || cur.LayoutNo == "" || nxt.LayoutNo == "" ||
 				cur.LayoutType == pdf.LayoutTypeTable || cur.LayoutType == pdf.LayoutTypeFigure || cur.LayoutType == pdf.LayoutTypeEquation {
 				break
@@ -430,8 +468,6 @@ func TextMerge(boxes []pdf.TextBox, medianHeights map[int]float64) []pdf.TextBox
 // ---- Naive vertical merge ----
 
 // NaiveVerticalMerge vertically merges boxes on the same page/column.
-//
-// Python: pdf_parser.py:926 _naive_vertical_merge()
 func NaiveVerticalMerge(boxes []pdf.TextBox, medianHeights map[int]float64, medianWidths map[int]float64, pageEnglish map[int]bool) []pdf.TextBox {
 	if len(boxes) < 2 {
 		return boxes
@@ -451,36 +487,30 @@ func NaiveVerticalMerge(boxes []pdf.TextBox, medianHeights map[int]float64, medi
 
 		mh := medianHeights[pg]
 		if pageEnglish[pg] {
-			// Python: for is_english documents chars are cleared so
-			// mean_height becomes 0 and _naive_vertical_merge skips every
-			// pair (gap > 0). Mirror that for English pages DIRECTLY — do not
-			// fall back to the (positive) char-derived median height, or real
-			// English pages would still merge and 'linexxx' rows (eval_*)
-			// concatenate into one giant line. The old guard `if mh <= 0`
-			// never fired for real pages because their char-derived median
-			// height is always positive.
+			// For English pages, force mh = 0 so the vertical gap check
+			// (gap > mh*1.5) skips merging positive-gap lines directly — do not
+			// fall back to a positive char-derived median height, or distinct
+			// English lines concatenate into one oversized block.
 			mh = 0
 		} else if mh <= 0 {
 			mh = util.MedianHeight(bxs)
 		}
 		mw := medianWidths[pg]
 		if mw <= 0 {
-			mw = 8 // Python fallback: np.median([...]) if chars else 8 (pdf_parser.py:1465)
+			mw = 8 // default median char width when char metrics are unavailable
 		}
 
 		// Process boxes for this page
 		processed := processPageBoxes(bxs, mh, mw, pageEnglish[pg])
 		result = append(result, processed...)
 	}
-	slog.Debug("vm result", "in", len(boxes), "out", len(result))
+	common.Debug("vm result", zap.Int("in", len(boxes)), zap.Int("out", len(result)))
 	return result
 }
 
 // ---- Reading order ----
 
 // FinalReadingOrderMerge sorts boxes by page → column → top → x0.
-//
-// Python: pdf_parser.py:1007 _final_reading_order_merge()
 func FinalReadingOrderMerge(boxes []pdf.TextBox) []pdf.TextBox {
 	if len(boxes) == 0 {
 		return boxes
@@ -526,23 +556,29 @@ func groupBoxesByPage(boxes []pdf.TextBox) (map[int][]int, []int) {
 
 // shouldMergeBoxes determines whether two boxes should be merged
 func shouldMergeBoxes(prev, curr *pdf.TextBox, mh, mw float64, isEnglish bool) bool {
+	if prev.LayoutType == pdf.LayoutTypeFigure || curr.LayoutType == pdf.LayoutTypeFigure {
+		return false
+	}
 	// Check layout number
 	if prev.LayoutNo != curr.LayoutNo {
-		slog.Debug("vm reject", "reason", "layoutNo", "prevLayout", prev.LayoutNo, "currLayout", curr.LayoutNo)
+		common.Debug("vm reject", zap.String("reason", "layoutNo"),
+			zap.String("prevLayout", prev.LayoutNo), zap.String("currLayout", curr.LayoutNo))
 		return false
 	}
 
 	// Check vertical gap
 	gap := curr.Top - prev.Bottom
 	if gap > mh*1.5 {
-		slog.Debug("vm reject", "reason", "gap", "gap", gap, "threshold", mh*1.5, "mh", mh)
+		common.Debug("vm reject", zap.String("reason", "gap"),
+			zap.Float64("gap", gap), zap.Float64("threshold", mh*1.5), zap.Float64("mh", mh))
 		return false
 	}
 
 	// Check horizontal overlap
 	ov := util.OverlapX(prev, curr)
 	if ov < 0.3 {
-		slog.Debug("vm reject", "reason", "ovX", "ov", ov, "threshold", 0.3)
+		common.Debug("vm reject", zap.String("reason", "ovX"),
+			zap.Float64("ov", ov), zap.Float64("threshold", 0.3))
 		return false
 	}
 
@@ -586,7 +622,7 @@ func mergeTwoBoxes(prev, curr pdf.TextBox) pdf.TextBox {
 	if r := []rune(currTrunc); len(r) > 40 {
 		currTrunc = string(r[:40])
 	}
-	slog.Debug("vm merge", "prev", prevTrunc, "curr", currTrunc)
+	common.Debug("vm merge", zap.String("prev", prevTrunc), zap.String("curr", currTrunc))
 
 	return prev
 }
@@ -643,6 +679,10 @@ func mergeColumnBoxes(sortedBoxes []pdf.TextBox, mh, mw float64, isEnglish bool)
 	out := make([]pdf.TextBox, 0, len(sortedBoxes))
 	for i := 0; i < len(sortedBoxes); i++ {
 		curr := sortedBoxes[i]
+		if curr.LayoutType == pdf.LayoutTypeFigure {
+			out = append(out, curr)
+			continue
+		}
 
 		// Skip cross-page suffixes (like previous page number)
 		if i > 0 && sortedBoxes[i-1].PageNumber < curr.PageNumber && pageNumSuffixPattern.MatchString(sortedBoxes[i-1].Text) {
@@ -654,8 +694,8 @@ func mergeColumnBoxes(sortedBoxes []pdf.TextBox, mh, mw float64, isEnglish bool)
 			if len(out) > 0 {
 				prev := &out[len(out)-1]
 				if curr.Top-prev.Bottom <= mh*1.5 && util.OverlapX(prev, &curr) >= 0.3 {
-					// TODO: prev.Bottom = math.Max(prev.Bottom, curr.Bottom) — direct assignment might shrink tall merged boxes
-					// Matches Python behavior (also direct assignment). Defer fix until pipeline alignment release.
+					// Direct assignment extends/sets prev.Bottom to curr.Bottom;
+					// note that if curr.Bottom < prev.Bottom this can shrink a tall merged box.
 					prev.Bottom = curr.Bottom
 				}
 			}

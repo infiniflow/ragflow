@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   QueritFormSchema,
   deserializeQueritFormValues,
@@ -42,13 +58,25 @@ describe('Querit form contract', () => {
     },
   );
 
-  it.each([0, -1, 1.5])('rejects the invalid result count %p', (count) => {
+  it.each([0, -1, 1.5, 101])('rejects the invalid result count %p', (count) => {
     expect(
       QueritFormSchema.safeParse({
         ...validValues,
         count,
       }).success,
     ).toBe(false);
+  });
+
+  it('leaves cleared result and snippet counts out of the saved workflow', () => {
+    const values = validateQueritFormValuesForPersistence({
+      ...validValues,
+      count: '',
+      chunks_per_doc: '',
+    });
+    expect(values).toBeDefined();
+    const persisted = JSON.parse(JSON.stringify(values));
+    expect(persisted).not.toHaveProperty('count');
+    expect(persisted).not.toHaveProperty('chunks_per_doc');
   });
 
   it.each([0, 1.5, 4])(

@@ -1,0 +1,12 @@
+{
+  "name": "AMD Token Lab",
+  "url": {
+    "default": "https://api.tokenlab.amd.com/v1"
+  },
+  "url_suffix": {
+    "chat": "chat/completions",
+    "models": "models"
+  },
+  "class": "amd-tokenlab",
+  "models": []
+}

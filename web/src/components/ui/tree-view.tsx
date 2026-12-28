@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 // https://github.com/MrLightful/shadcn-tree-view
 
 'use client';
@@ -9,17 +25,40 @@ import { ChevronRight } from 'lucide-react';
 import React from 'react';
 
 const treeVariants = cva(
-  'group hover:before:opacity-100 before:absolute before:rounded-lg before:left-0 px-2 before:w-full before:opacity-0 before:bg-accent/70 before:h-[2rem] before:-z-10 text-text-secondary',
+  'group relative hover:before:opacity-100 before:absolute before:rounded-xl before:left-0 px-2 before:w-full before:opacity-0 before:bg-bg-card before:h-[2rem] before:-z-10 text-text-secondary',
 );
 
 const selectedTreeVariants = cva(
   'before:opacity-100 before:bg-bg-card text-accent-foreground',
 );
 
+// The hit band is painted on the same ::before overlay the hover/selected states
+// use, so a search hit reads as a full row rather than a sliver behind the name.
+// It uses the accent teal the app reserves for matches (SearchHighlight paints a
+// matched substring with bg-accent-primary/25, list rows mark the active one with
+// bg-accent-primary/10) at the level in between.
+const highlightedTreeVariants = cva(
+  'before:opacity-100 before:bg-accent-primary/15',
+);
+
 export interface TreeDataItem {
   id: string;
   name: string;
   entityType?: string;
+  /**
+   * Domain-agnostic trailing slot next to the node name. The tree renders
+   * whatever the caller passes (e.g. the structure graph's claim-count pill);
+   * the shared component knows nothing about the business meaning. Hidden
+   * callers simply omit it.
+   */
+  badge?: React.ReactNode;
+  /**
+   * Marks the row as a search/filter hit: the row gets the app's match tint and
+   * the label switches to the accent colour, so the hit stands out among its
+   * (already filtered) siblings. Deciding which row is a hit is the caller's
+   * job — the tree only knows the flag.
+   */
+  highlighted?: boolean;
   icon?: any;
   selectedIcon?: any;
   openIcon?: any;
@@ -46,10 +85,23 @@ type TreeProps = React.HTMLAttributes<HTMLDivElement> & {
   defaultLeafIcon?: any;
 };
 
+// labelClass renders the row label, emphasising a hit on top of the row band.
+// Tinted text + tinted row is the pairing the app already uses for "this one is
+// the active/match" (file-status-badge, skills version list).
+const labelClass = (item: TreeDataItem, extra?: string) =>
+  cn(
+    'truncate text-sm',
+    extra,
+    item.highlighted && 'font-medium text-accent-primary',
+  );
+
 const TreeItemLabel = ({ item }: { item: TreeDataItem }) => {
   if (!item.entityType) {
     return (
-      <span className="flex-grow truncate text-sm text-left">{item.name}</span>
+      <span className="flex min-w-0 flex-grow items-center gap-2 text-left">
+        <span className={labelClass(item)}>{item.name}</span>
+        {item.badge}
+      </span>
     );
   }
 
@@ -57,9 +109,9 @@ const TreeItemLabel = ({ item }: { item: TreeDataItem }) => {
   return (
     <span className="flex min-w-0 flex-grow items-center gap-2">
       <span
-        className={cn(
-          'truncate text-sm',
-          isTitle && 'font-medium text-text-primary',
+        className={labelClass(
+          item,
+          isTitle ? 'font-medium text-text-primary' : undefined,
         )}
       >
         {item.name}
@@ -74,6 +126,7 @@ const TreeItemLabel = ({ item }: { item: TreeDataItem }) => {
       >
         {item.entityType}
       </span>
+      {item.badge}
     </span>
   );
 };
@@ -280,6 +333,7 @@ const TreeNode = ({
                 'flex flex-1 w-full items-center py-2 cursor-pointer',
                 treeVariants(),
                 isSelected && selectedTreeVariants(),
+                item.highlighted && highlightedTreeVariants(),
               )}
               onClick={handleSelect}
             >
@@ -313,7 +367,11 @@ const TreeNode = ({
     >
       <AccordionPrimitive.Item value={item.id}>
         <AccordionTrigger
-          className={cn(treeVariants(), isSelected && selectedTreeVariants())}
+          className={cn(
+            treeVariants(),
+            isSelected && selectedTreeVariants(),
+            item.highlighted && highlightedTreeVariants(),
+          )}
           onClick={handleSelect}
         >
           <TreeIcon
@@ -359,6 +417,7 @@ const TreeLeaf = React.forwardRef<
           treeVariants(),
           className,
           selectedItemId === item.id && selectedTreeVariants(),
+          item.highlighted && highlightedTreeVariants(),
         )}
         onClick={() => {
           handleSelectChange(item);

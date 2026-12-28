@@ -22,6 +22,37 @@ import (
 	"time"
 )
 
+func TestParallelMessageScope(t *testing.T) {
+	ctx := WithMessageContentSplitter(t.Context(), func(structured bool) MessageContentSplitter {
+		return func(content, reasoning string, final bool) string {
+			if structured {
+				return "structured"
+			}
+			return "plain"
+		}
+	})
+	SetMessageOutputMode(ctx, "outer@content", true)
+	first, second := WithParallelMessageScope(ctx), WithParallelMessageScope(ctx)
+	SetMessageOutputMode(first, "model@content", true)
+	SetMessageOutputMode(second, "model@content", false)
+	for _, tc := range []struct {
+		ctx       context.Context
+		ref, want string
+	}{
+		{first, "model@content", "structured"},
+		{second, "model@content", "plain"},
+		{second, "outer@content", "structured"},
+	} {
+		split := MessageSplitterFromContext(tc.ctx)(tc.ref)
+		if split == nil || split("", "", true) != tc.want {
+			t.Errorf("%s: want %s mode", tc.ref, tc.want)
+		}
+	}
+	if MessageSplitterFromContext(ctx)("model@content") != nil {
+		t.Error("item mode leaked into parent")
+	}
+}
+
 func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 	assertCompletes := func(name string, fn func()) {
 		t.Helper()
@@ -45,7 +76,7 @@ func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 
 	var sinkCtx context.Context
 	sinkCtx = WithAgentDeltaSink(t.Context(), func(string, string) {
-		_ = DeferredAgentMessageEventsEmitted(sinkCtx)
+		_ = AgentMessageEventsEmitted(sinkCtx)
 	})
 	assertCompletes("deferred sink", func() { EmitAgentMessage(sinkCtx, "token", "") })
 
@@ -68,6 +99,23 @@ func TestAgentMessageCallbacksRunOutsideStateLocks(t *testing.T) {
 	)
 	assertCompletes("finalize", func() { FinalizeAgentMessage(lifecycleCtx) })
 	assertCompletes("reset", func() { ResetAgentMessageEmission(lifecycleCtx) })
+}
+
+func TestGetStateFromContextReturnsCanvasState(t *testing.T) {
+	state := NewCanvasState("run", "session")
+	ctx := WithState(t.Context(), state)
+
+	got, err := GetStateFromContext(ctx)
+	if err != nil {
+		t.Fatalf("GetStateFromContext: %v", err)
+	}
+	if got != state {
+		t.Fatalf("GetStateFromContext returned %p, want %p", got, state)
+	}
+
+	if _, err := GetStateFromContext(t.Context()); err == nil {
+		t.Fatal("GetStateFromContext without state returned nil error")
+	}
 }
 
 func TestAgentMessageRunStateSurvivesInvocationReset(t *testing.T) {

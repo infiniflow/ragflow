@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package layout
 
 import (
@@ -13,7 +29,7 @@ import (
 // AssignColumn groups boxes into columns using the hybrid gap + KMeans
 // strategy that beats gap-only column detection on real documents.
 //
-// Decision per page (mirrors tool-py/diagnose_combined.py):
+// Decision per page:
 //  1. Geometric gap (whitespace gutter voting) finds candidate column
 //     separators. But "gap >= 2" is NOT blindly trusted:
 //     - If the resulting columns are NARROW (max column width <
@@ -44,26 +60,28 @@ func AssignColumn(boxes []pdf.TextBox) []pdf.TextBox {
 	result := make([]pdf.TextBox, len(boxes))
 	copy(result, boxes)
 
-	// Document-wide column majority, mirroring Python's _assign_column
-	// (pdf_parser.py:942 global_cols): per-page detectors (gap voting / balance
+	// Document-wide column majority: per-page detectors (gap voting / balance
 	// gate / 2D rescue) can mis-read indent-heavy single-column pages — e.g.
-	// 刑法's TOC and code-like pages, whose lines share a full-width right edge
-	// but start at staggered x0 (footnote 79, body 111, indents 144/176/270) —
-	// as 2-3 columns, which scrambles the reading order. Python sidesteps this
-	// by re-clustering EVERY page with the majority column count. Mirror that
-	// for the single-column majority: if most pages read as one column, the
-	// whole document reads as one column (ColID 0), so a few indent-staggered
-	// pages cannot break the flow. A multi-column majority keeps the per-page
-	// detector result (those documents are genuinely multi-column throughout).
-	// Deterministic majority matching Python's _assign_column global_cols
-	// (Counter(page_cols.values()).most_common(1)): the most frequent per-page
-	// column count wins; on a tie the FIRST page's count wins (Python keeps
-	// dict insertion order). Iterate in page order so the result never depends
-	// on Go map iteration order.
+	// TOC and code-like pages whose lines share a full-width right edge but
+	// start at staggered x0 — as 2-3 columns, which scrambles the reading
+	// order. When the document-wide majority is single-column, force the whole
+	// document to one column (ColID 0) so a few indent-staggered pages cannot
+	// break the flow. A multi-column majority keeps the per-page detector
+	// result (those documents are genuinely multi-column throughout).
+	//
+	// Tie-breaking is deterministic: the most frequent per-page column count
+	// wins, and on a tie the first-seen page's count wins. Iterate in page
+	// order so the result never depends on Go map iteration order.
+	type pageColumn struct {
+		k     int
+		cents []float64
+	}
+	perPage := make([]pageColumn, len(sortedPages))
 	colCount := map[int]int{}
 	var firstK []int
-	for _, pg := range sortedPages {
-		k, _ := detectColumnCount(boxes, pageGroups[pg])
+	for pi, pg := range sortedPages {
+		k, cents := detectColumnCount(boxes, pageGroups[pg])
+		perPage[pi] = pageColumn{k: k, cents: cents}
 		if colCount[k] == 0 {
 			firstK = append(firstK, k)
 		}
@@ -82,10 +100,10 @@ func AssignColumn(boxes []pdf.TextBox) []pdf.TextBox {
 		return result
 	}
 
-	for _, pg := range sortedPages {
+	for pi, pg := range sortedPages {
 		indices := pageGroups[pg]
-		k, cents := detectColumnCount(boxes, indices)
-		assignColIDs(boxes, result, indices, k, cents)
+		cached := perPage[pi]
+		assignColIDs(boxes, result, indices, cached.k, cached.cents)
 	}
 	return result
 }
@@ -125,11 +143,27 @@ const maxPageExtent = 14400.0
 // as-is: the "anomalies" are the norm, not noise.
 const maxTrimFraction = 0.10
 
-// maxBins caps the histogram allocation in gapColumnCount/detectColumnCount2D so
-// a malformed (ballooned) page extent cannot trigger an OOM-scale allocation
-// (mirrors pdf-inspector's bin cap). When the extent is huge, the bin is
-// widened so the projection still resolves real gutters.
+// maxBins caps the histogram allocation in gapColumnWidths/gapColumnCount/
+// detectColumnCount2D so a malformed (ballooned) page extent cannot trigger an
+// OOM-scale allocation (mirrors pdf-inspector's bin cap). When the extent is
+// huge, the bin is widened so the projection still resolves real gutters.
 const maxBins = 65536
+
+// columnHistogramBins returns the bin width and bin count for a page extent,
+// widening the bin when width/binPt would exceed maxBins. All three column
+// projections (gapColumnWidths, gapColumnCount, detectColumnCount2D) share this
+// so the allocation bound and the bin geometry cannot drift apart.
+func columnHistogramBins(width, baseBin float64) (float64, int) {
+	effBin := baseBin
+	if width/float64(maxBins) > effBin {
+		effBin = width / float64(maxBins)
+	}
+	nb := int(width/effBin) + 1
+	if nb < 1 {
+		nb = 1
+	}
+	return effBin, nb
+}
 
 // gapMinFrac: a horizontal run of low coverage counts as a column gap only if
 // it is at least this fraction of the page width. Reused by both gapColumnCount
@@ -152,7 +186,10 @@ func detectColumnCount(boxes []pdf.TextBox, indices []int) (int, []float64) {
 	}
 	g := gapColumnCount(lines, gapMinFrac, 0.15, binPt)
 	if g >= 2 {
-		_, width := pageExtent(lines)
+		// Use the same robust text extent as the gap/width projections: a
+		// malformed box must not inflate the denominator and make real columns
+		// look like narrow table cells.
+		_, width := robustPageExtent(textProjectionLines(lines))
 		if width > 0 {
 			widths := gapColumnWidths(lines)
 			maxw := 0.0
@@ -208,9 +245,9 @@ func detectColumnCount(boxes []pdf.TextBox, indices []int) (int, []float64) {
 	if k, cents := detectColumnCount2D(lines); k >= 2 {
 		return k, cents
 	}
-	// L3: median-width-ratio complement (PR #10475). Fires only after gap,
-	// balance, and the 2D valley rescue all returned 1, so it never touches
-	// the pages they already handle. Targets "gutter-less" doubles/triples.
+	// L3: median-width-ratio complement. Fires only after gap, balance, and
+	// the 2D valley rescue all returned 1, so it never touches the pages they
+	// already handle. Targets "gutter-less" doubles/triples.
 	if k, cents := detectColumnCountMedian(lines); k >= 2 {
 		return k, cents
 	}
@@ -261,16 +298,27 @@ func gapColumnWidths(lines []pdf.TextBox) []float64 {
 	if n == 0 {
 		return nil
 	}
-	minX0, width := pageExtent(lines)
+	// Mirror gapColumnCount's projection: drop figure/equation placeholders and
+	// derive the extent from the robust text body. Using the raw extent here let
+	// one malformed box set the bin geometry, so ordinary lines collapsed into
+	// the first bin and the width gate disagreed with the gap count.
+	lines = textProjectionLines(lines)
+	if len(lines) == 0 {
+		return nil
+	}
+	// Threshold must be relative to the projected text lines, not the pre-filter
+	// count: figure/equation placeholders can otherwise push thr above the
+	// maximum per-column coverage and yield no widths.
+	n = len(lines)
+	minX0, width := robustPageExtent(lines)
 	if width <= 0 {
 		return nil
 	}
-	binPt := 2.0
-	nb := int(width/binPt) + 1
+	effBin, nb := columnHistogramBins(width, binPt)
 	cov := make([]int, nb)
 	for _, b := range lines {
-		i0 := clampInt(int((b.X0-minX0)/binPt), 0, nb-1)
-		i1 := clampInt(int((b.X1-minX0)/binPt), 0, nb-1)
+		i0 := min(max(int((b.X0-minX0)/effBin), 0), nb-1)
+		i1 := min(max(int((b.X1-minX0)/effBin), 0), nb-1)
 		for i := i0; i <= i1; i++ {
 			cov[i]++
 		}
@@ -287,20 +335,12 @@ func gapColumnWidths(lines []pdf.TextBox) []float64 {
 		for j < nb && float64(cov[j]) >= thr {
 			j++
 		}
-		widths = append(widths, float64(j-i)*binPt)
+		// Bins were widened by columnHistogramBins; convert bin counts with the
+		// effective width, not the base resolution.
+		widths = append(widths, float64(j-i)*effBin)
 		i = j
 	}
 	return widths
-}
-
-func clampInt(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }
 
 // gapColumnCount mirrors column_detectors.gap_column_counts: rasterize the
@@ -319,6 +359,10 @@ func gapColumnCount(lines []pdf.TextBox, gapMinFrac, crossTol, binPt float64) in
 	if len(lines) == 0 {
 		return 1
 	}
+	// Threshold must be relative to the projected text lines, not the pre-filter
+	// count: figure/equation placeholders can otherwise push thr above the
+	// maximum per-column coverage and make the two detectors disagree.
+	n = len(lines)
 	// A2: robust page extent discards malformed/outlier lines so a single bad
 	// box cannot balloon the width and collapse detection to one column.
 	minX0, width := robustPageExtent(lines)
@@ -326,17 +370,7 @@ func gapColumnCount(lines []pdf.TextBox, gapMinFrac, crossTol, binPt float64) in
 		return 1
 	}
 	minGap := gapMinFrac * width
-	// Cap the bin count so a ballooned extent cannot allocate an OOM-scale
-	// histogram. When the extent is huge, widen the bin so the projection still
-	// resolves real gutters.
-	effBin := binPt
-	if width/float64(maxBins) > effBin {
-		effBin = width / float64(maxBins)
-	}
-	nb := int(width/effBin) + 1
-	if nb < 1 {
-		nb = 1
-	}
+	effBin, nb := columnHistogramBins(width, binPt)
 	cov := make([]int, nb)
 	for _, b := range lines {
 		i0 := int((b.X0 - minX0) / effBin)
@@ -388,9 +422,9 @@ const bridgingFrac = 0.60
 // and keeping them out of the buckets avoids a single wide line skewing cents.
 const medianFullWidthFrac = 0.80
 
-// medianColCap: max column count the median-width-ratio signal (L3, from PR
-// #10475's page_w/median_w) may assign. Capped at 3 so a raw_cols estimate of
-// 4 (common on 3-column pages) does not over-shoot, and well under
+// medianColCap: max column count the median-width-ratio signal (L3,
+// page_w/median_w) may assign. Capped at 3 so a raw_cols estimate of 4
+// (common on 3-column pages) does not over-shoot, and well under
 // maxColumnCount.
 const medianColCap = 3
 
@@ -440,19 +474,15 @@ func detectColumnCount2D(lines []pdf.TextBox) (int, []float64) {
 	// Cap the bin count so a ballooned extent cannot allocate an OOM-scale
 	// histogram. When the extent is huge, widen the bin so the projection still
 	// resolves real gutters.
-	effBin := binPt
-	if width/float64(maxBins) > effBin {
-		effBin = width / float64(maxBins)
-	}
-	nb := int(width/effBin) + 1
+	effBin, nb := columnHistogramBins(width, binPt)
 	proj := make([]int, nb)
 	for _, b := range body {
 		w := utf8.RuneCountInString(b.Text)
 		if w <= 0 {
 			w = 1
 		}
-		i0 := clampInt(int((b.X0-minX0)/effBin), 0, nb-1)
-		i1 := clampInt(int((b.X1-minX0)/effBin), 0, nb-1)
+		i0 := min(max(int((b.X0-minX0)/effBin), 0), nb-1)
+		i1 := min(max(int((b.X1-minX0)/effBin), 0), nb-1)
 		for i := i0; i <= i1; i++ {
 			proj[i] += w
 		}
@@ -472,8 +502,8 @@ func detectColumnCount2D(lines []pdf.TextBox) (int, []float64) {
 	// their gutter is clean (≈0 glyphs) and the minority column still carries
 	// enough ink to sit above valleyFrac*peak and bound the gutter. A minority
 	// column below ~30% of peak ink (e.g. a very sparse 6-line column) merges
-	// with the gutter and is NOT recovered — that is a real limitation, not a
-	// bug; such pages fall back to the confidence-labeling track (issue #18079).
+	// with the gutter and is NOT recovered — such pages fall back to the
+	// confidence-labeling track.
 	const valleyFrac = 0.30
 	minGap := gapMinFrac * width
 	edge := int(0.05 * width / effBin)
@@ -588,10 +618,10 @@ func maxWidth(lines []pdf.TextBox) float64 {
 	return m
 }
 
-// detectColumnCountMedian is the L3 complementary signal, inspired by PR
-// #10475's _assign_column (page_w / median_line_width). It fires only after
-// gap, the balance gate, and the 2D valley rescue have ALL returned a single
-// column, so it never touches the pages they already handle correctly.
+// detectColumnCountMedian is the L3 complementary signal based on
+// page_w / median_line_width. It fires only after gap, the balance gate, and
+// the 2D valley rescue have ALL returned a single column, so it never touches
+// the pages they already handle correctly.
 //
 // It targets "gutter-less" doubles/triples: pages whose two (or three) body
 // columns are separated by a gutter so narrow/bridged that the x-projection
@@ -605,8 +635,8 @@ func maxWidth(lines []pdf.TextBox) float64 {
 //     uniformly short lines whose small median width is not a real multi-column
 //     signal -> skip.
 //
-// When it fires, columns are assigned by normalized center-x bucketing
-// (matching PR #10475's col_id assignment); the bucket means become centroids.
+// When it fires, columns are assigned by normalized center-x bucketing; the
+// bucket means become centroids.
 func detectColumnCountMedian(lines []pdf.TextBox) (int, []float64) {
 	minX0, width := pageExtent(lines)
 	if width <= 0 {
@@ -635,7 +665,7 @@ func detectColumnCountMedian(lines []pdf.TextBox) (int, []float64) {
 	if k < 2 {
 		k = 2
 	}
-	// Bucket non-full-width lines by normalized center x, mirroring PR #10475.
+	// Bucket non-full-width lines by normalized center x.
 	// Collect the SAME non-full-width lines into body so the prune step counts
 	// the line set that produced the centroids — otherwise full-width
 	// titles/abstracts (which the bucket loop skips) would be re-counted by

@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -34,7 +34,7 @@ import (
 
 	"ragflow/internal/utility"
 
-	"github.com/zeebo/xxh3"
+	"golang.org/x/text/encoding/ianaindex"
 )
 
 const (
@@ -59,7 +59,7 @@ type RSSConnector struct {
 	entries   []rssEntry
 }
 
-// NewRSSConnector creates an RSS connector from Python-compatible config.
+// NewRSSConnector creates an RSS connector from connector config.
 func NewRSSConnector(config map[string]any) (*RSSConnector, error) {
 	feedURL, _ := config["feed_url"].(string)
 	batchSize := configInt(config["batch_size"], defaultRSSBatchSize)
@@ -110,10 +110,11 @@ func (c *RSSConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncS
 		if !request.WindowEnd.IsZero() && entry.updatedAt.After(request.WindowEnd) {
 			continue
 		}
-		if !request.FromBeginning && request.WindowStart != nil { // not reindex
-			if !entry.updatedAt.After(*request.WindowStart) {
-				continue
-			}
+		// RSS items may omit their publication date. Let the sync runner
+		// use the fingerprint to detect changes for those items.
+		if !request.FromBeginning && request.WindowStart != nil &&
+			!entry.updatedAt.IsZero() && !entry.updatedAt.After(*request.WindowStart) {
+			continue
 		}
 		documents = append(documents, entry.toSourceDocument(c.feedURL))
 	}
@@ -293,7 +294,6 @@ func (e rssEntry) semanticIdentifier() string {
 // toSourceDocument converts one feed entry into the syncer model.
 func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 	body := e.renderText()
-	fingerprint := rssFingerprint(body)
 	metadata := map[string]any{"feed_url": feedURL}
 	if e.link != "" {
 		metadata["link"] = e.link
@@ -312,7 +312,8 @@ func (e rssEntry) toSourceDocument(feedURL string) SourceDocument {
 		UpdatedAt:          e.updatedAt,
 		SizeBytes:          int64(len(body)),
 		Metadata:           metadata,
-		Fingerprint:        fingerprint,
+		// The runner skips metadata writes too when the fingerprint matches.
+		Fingerprint: stableFingerprint(map[string]any{"text": body, "metadata": metadata}),
 	}
 }
 
@@ -336,18 +337,24 @@ type rssChannel struct {
 }
 
 type rssXMLItem struct {
+	XMLName     xml.Name
 	GUID        string        `xml:"guid"`
-	Title       string        `xml:"title"`
-	Link        string        `xml:"link"`
+	Title       []rssText     `xml:"title"`
+	Link        []rssText     `xml:"link"`
 	Author      string        `xml:"author"`
 	Creator     string        `xml:"creator"`
 	PubDate     string        `xml:"pubDate"`
 	Published   string        `xml:"published"`
 	Updated     string        `xml:"updated"`
-	Description string        `xml:"description"`
+	Description []rssText     `xml:"description"`
 	Summary     string        `xml:"summary"`
 	Encoded     string        `xml:"encoded"`
 	Categories  []rssCategory `xml:"category"`
+}
+
+type rssText struct {
+	XMLName xml.Name
+	Text    string `xml:",chardata"`
 }
 
 type rssCategory struct {
@@ -393,6 +400,14 @@ type atomCategory struct {
 // parseRSSFeed parses RSS 2.0 and Atom payloads.
 func parseRSSFeed(data []byte) ([]rssEntry, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		// XML declarations use IANA encoding names, not HTML's aliases.
+		enc, err := ianaindex.IANA.Encoding(label)
+		if err != nil || enc == nil {
+			return nil, fmt.Errorf("unsupported RSS feed encoding %q", label)
+		}
+		return enc.NewDecoder().Reader(input), nil
+	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -401,9 +416,9 @@ func parseRSSFeed(data []byte) ([]rssEntry, error) {
 		if start, ok := token.(xml.StartElement); ok {
 			switch strings.ToLower(start.Name.Local) {
 			case "rss", "rdf":
-				return parseRSSXML(data)
+				return parseRSSXML(decoder, &start)
 			case "feed":
-				return parseAtomXML(data)
+				return parseAtomXML(decoder, &start)
 			default:
 				return nil, fmt.Errorf("failed to parse RSS feed")
 			}
@@ -412,21 +427,24 @@ func parseRSSFeed(data []byte) ([]rssEntry, error) {
 }
 
 // parseRSSXML parses an RSS-style feed document.
-func parseRSSXML(data []byte) ([]rssEntry, error) {
+func parseRSSXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, error) {
 	var root rssRoot
-	if err := xml.Unmarshal(data, &root); err != nil {
+	if err := decoder.DecodeElement(&root, start); err != nil {
 		return nil, fmt.Errorf("failed to parse RSS feed: %w", err)
 	}
 	entries := make([]rssEntry, 0, len(root.Channel.Items))
 	for _, item := range root.Channel.Items {
+		description := item.preferOwn(item.Description)
 		entry := rssEntry{
-			id:         strings.TrimSpace(item.GUID),
-			link:       strings.TrimSpace(item.Link),
-			title:      strings.TrimSpace(item.Title),
+			// Stored documents of items without a guid must keep their ID. It comes
+			// from the last link or title, even if that belongs to an extension.
+			id:         firstNonEmpty(item.GUID, lastText(item.Link), lastText(item.Title)),
+			link:       item.preferOwn(item.Link),
+			title:      item.preferOwn(item.Title),
 			author:     firstNonEmpty(item.Author, item.Creator),
 			categories: rssCategories(item.Categories),
-			content:    firstNonEmpty(item.Encoded, item.Description),
-			summary:    firstNonEmpty(item.Summary, item.Description),
+			content:    firstNonEmpty(item.Encoded, description),
+			summary:    firstNonEmpty(item.Summary, description),
 			updatedAt:  parseFeedTime(firstNonEmpty(item.Updated, item.Published, item.PubDate)),
 		}
 		entries = append(entries, entry.withDefaults())
@@ -435,9 +453,9 @@ func parseRSSXML(data []byte) ([]rssEntry, error) {
 }
 
 // parseAtomXML parses an Atom feed document.
-func parseAtomXML(data []byte) ([]rssEntry, error) {
+func parseAtomXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, error) {
 	var feed atomFeed
-	if err := xml.Unmarshal(data, &feed); err != nil {
+	if err := decoder.DecodeElement(&feed, start); err != nil {
 		return nil, fmt.Errorf("failed to parse RSS feed: %w", err)
 	}
 	entries := make([]rssEntry, 0, len(feed.Entries))
@@ -462,10 +480,26 @@ func (e rssEntry) withDefaults() rssEntry {
 	return e
 }
 
-// rssFingerprint returns a deterministic body fingerprint.
-func rssFingerprint(body string) string {
-	sum := xxh3.Hash128([]byte(body)).Bytes()
-	return hex.EncodeToString(sum[:])
+// preferOwn returns the text of the item's own element, or else of an extension
+// such as <media:title>. The field tags name no namespace, so they match both.
+func (i rssXMLItem) preferOwn(elements []rssText) string {
+	var own, extension string
+	for _, element := range elements {
+		if element.XMLName.Space == i.XMLName.Space {
+			own = firstNonEmpty(element.Text, own)
+		} else {
+			extension = firstNonEmpty(element.Text, extension)
+		}
+	}
+	return firstNonEmpty(own, extension)
+}
+
+// lastText returns the text of the last element in any namespace.
+func lastText(elements []rssText) string {
+	if len(elements) == 0 {
+		return ""
+	}
+	return elements[len(elements)-1].Text
 }
 
 // rssCategories returns RSS category labels.

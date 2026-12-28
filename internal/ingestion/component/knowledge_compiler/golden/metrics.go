@@ -1,9 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package golden
 
 import (
-	"encoding/json"
-	"strings"
-
+	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 )
 
@@ -38,7 +52,7 @@ type TreeMetrics struct {
 func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) TreeMetrics {
 	ids := make(map[string]bool, len(chunks))
 	for _, c := range chunks {
-		if id, ok := c.GetExtraString("id"); ok {
+		if id := c.ID; id != "" {
 			ids[id] = true
 		}
 	}
@@ -50,7 +64,8 @@ func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) Tre
 	m := TreeMetrics{AllParented: true, VectorOK: true, SchemaOK: true, covered: make(map[string]bool)}
 	maxLevel := -1
 	for _, c := range chunks {
-		kind, _ := c.GetExtraString("kc_kind")
+		// raptor_kwd / raptor_layer_int are the tree row's kind and depth.
+		kind, _ := c.StringField("raptor_kwd")
 		// Auxiliary tree-graph rows (kind entity/relation/graph, from the
 		// structure-graph projection) are not part of the RAPTOR tree structure,
 		// so they are excluded from the structural metrics (ProductCount,
@@ -60,7 +75,7 @@ func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) Tre
 		}
 		m.ProductCount++
 		level := 0
-		if lf, ok := extraFloat(c, "kc_level"); ok {
+		if lf, ok := extraFloat(c, "raptor_layer_int"); ok {
 			level = int(lf)
 		}
 		switch kind {
@@ -74,7 +89,7 @@ func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) Tre
 				// level-0 cluster in buildTree, so the union of these sets is
 				// the set of covered source chunks. Only IDs that belong to the
 				// input corpus count, so an unknown ID cannot inflate coverage.
-				if src, ok := c.GetExtraStringSlice("source_chunk_ids"); ok {
+				if src, ok := c.StringsField("source_chunk_ids"); ok {
 					for _, id := range src {
 						if checkValid && !validSet[id] {
 							continue
@@ -90,7 +105,7 @@ func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) Tre
 				maxLevel = level
 			}
 		}
-		parent, _ := c.GetExtraString("parent_kwd")
+		parent, _ := c.StringField("parent_kwd")
 		if kind != "root" && parent == "" {
 			m.AllParented = false
 		}
@@ -100,11 +115,10 @@ func AnalyzeTreeProducts(chunks []schema.ChunkDoc, validSourceIDs ...string) Tre
 		if !hasVector(c) {
 			m.VectorOK = false
 		}
-		id, _ := c.GetExtraString("id")
-		docID, _ := c.GetExtraString("doc_id")
-		tenant, _ := c.GetExtraString("tenant_id")
-		ck, _ := c.GetExtraString("compile_kwd")
-		if id == "" || docID == "" || tenant == "" || c.Text == "" || ck == "" {
+		id := c.ID
+		docID, _ := c.StringField("doc_id")
+		ck, _ := c.StringField("compile_kwd")
+		if id == "" || docID == "" || c.Text == "" || ck == "" {
 			m.SchemaOK = false
 		}
 	}
@@ -133,26 +147,22 @@ func (m TreeMetrics) CoverageFraction(nChunks int) float64 {
 	return frac
 }
 
-// extraFloat reads a numeric Extra value by key.
+// extraFloat reads a numeric field by key.
 func extraFloat(c schema.ChunkDoc, key string) (float64, bool) {
-	if c.Extra == nil {
+	switch v := c.Fields[key].(type) {
+	case int:
+		return float64(v), true
+	case float64:
+		return v, true
+	default:
 		return 0, false
 	}
-	raw, ok := c.Extra[key]
-	if !ok {
-		return 0, false
-	}
-	var f float64
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return 0, false
-	}
-	return f, true
 }
 
 // hasVector reports whether the chunk carries any q_<dim>_vec embedding.
 func hasVector(c schema.ChunkDoc) bool {
-	for k := range c.Extra {
-		if strings.HasPrefix(k, "q_") && strings.HasSuffix(k, "_vec") {
+	for k := range c.Fields {
+		if common.IsVectorColumn(k) {
 			return true
 		}
 	}

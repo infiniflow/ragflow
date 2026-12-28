@@ -17,10 +17,13 @@
 package chunker
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/ingestion/component/schema"
 )
 
 func TestHierarchyTitleChunker_Registered(t *testing.T) {
@@ -84,10 +87,7 @@ func TestHierarchyTitleChunker_InvokeEmptyInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	if got, want := out["output_format"], "chunks"; got != want {
-		t.Errorf("output_format = %v, want %v", got, want)
-	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 0 {
 		t.Errorf("chunks = %d, want 0", len(chunks))
 	}
@@ -105,12 +105,12 @@ func TestHierarchyTitleChunker_NestedHeadings(t *testing.T) {
 	input := "# H1\nbody1a\nbody1b\n## H2a\nbody2a1\nbody2a2\n## H2b\nbody2b1\n# H1-2\nbody-last"
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": input,
+		"json": []map[string]any{{"text": input, "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -134,7 +134,7 @@ func TestHierarchyTitleChunker_LeafOnlyDefault(t *testing.T) {
 	}
 	_, err = c.Invoke(t.Context(), nil, map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a\n## A1\nbody a1\n# B\nbody b",
+		"json": []map[string]any{{"text": "# A\nbody a\n## A1\nbody a1\n# B\nbody b", "doc_type_kwd": "text"}},
 	})
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
@@ -165,7 +165,7 @@ func TestHierarchyChunker_StructuredMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	found := false
 	for _, ck := range chunks {
 		if dt, _ := ck["doc_type_kwd"].(string); dt == "image" {
@@ -190,7 +190,7 @@ func TestHierarchyTitleChunker_InvokeDeterministic(t *testing.T) {
 	}
 	inputs := map[string]any{
 		"name": "doc.md",
-		"text": "# A\nbody a\n## A1\nbody a1\n## A2\nbody a2\n# B\nbody b",
+		"json": []map[string]any{{"text": "# A\nbody a\n## A1\nbody a1\n## A2\nbody a2\n# B\nbody b", "doc_type_kwd": "text"}},
 	}
 	var firstLen int
 	var firstTexts []string
@@ -199,7 +199,7 @@ func TestHierarchyTitleChunker_InvokeDeterministic(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Invoke run %d: %v", run, err)
 		}
-		chunks, _ := out["chunks"].([]map[string]any)
+		chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 		texts := make([]string, len(chunks))
 		for i, ck := range chunks {
 			texts[i], _ = ck["text"].(string)
@@ -252,7 +252,7 @@ func TestHierarchyTitleChunker_ColonTitlePromotion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -284,7 +284,7 @@ func TestHierarchyTitleChunker_ColonTitleShortLine_Negative(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -319,7 +319,7 @@ func TestHierarchyTitleChunker_ShortNumericLineFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -395,7 +395,7 @@ func TestHierarchyTitleChunker_ColonTitlePromotion_CJK_EdgeCase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -433,7 +433,7 @@ func TestHierarchyTitleChunker_ShortSingleCJKLineFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
@@ -444,12 +444,12 @@ func TestHierarchyTitleChunker_ShortSingleCJKLineFilter(t *testing.T) {
 	}
 }
 
-// TestHierarchyTitleChunker_CKTypeHeadingFallback verifies that
-// records with ck_type "heading" (from office_oxide DOCX parsing)
+// TestHierarchyTitleChunker_LayoutHeadingFallback verifies that
+// records with layout "heading" (from office_oxide DOCX parsing)
 // are treated as heading nodes in the tree, even when their text
 // doesn't match any regex pattern. Without the fix, such records
 // are treated as body text — all content merges into one chunk.
-func TestHierarchyTitleChunker_CKTypeHeadingFallback(t *testing.T) {
+func TestHierarchyTitleChunker_LayoutHeadingFallback(t *testing.T) {
 	c, err := NewHierarchyTitleChunker(map[string]any{
 		"hierarchy": 2,
 		"levels":    [][]string{{`^# `}, {`^## `}},
@@ -458,11 +458,11 @@ func TestHierarchyTitleChunker_CKTypeHeadingFallback(t *testing.T) {
 		t.Fatalf("NewHierarchyTitleChunker: %v", err)
 	}
 	items := []map[string]any{
-		{"text": "Introduction", "doc_type_kwd": "text", "ck_type": "heading"},
+		{"text": "Introduction", "doc_type_kwd": "text", "layout": "heading"},
 		{"text": "Intro body.", "doc_type_kwd": "text"},
-		{"text": "Background", "doc_type_kwd": "text", "ck_type": "heading"},
+		{"text": "Background", "doc_type_kwd": "text", "layout": "heading"},
 		{"text": "Background body.", "doc_type_kwd": "text"},
-		{"text": "Conclusion", "doc_type_kwd": "text", "ck_type": "heading"},
+		{"text": "Conclusion", "doc_type_kwd": "text", "layout": "heading"},
 		{"text": "Final words.", "doc_type_kwd": "text"},
 	}
 	out, err := c.Invoke(t.Context(), nil, map[string]any{
@@ -472,14 +472,14 @@ func TestHierarchyTitleChunker_CKTypeHeadingFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, ok := out["chunks"].([]map[string]any)
+	chunks, ok := schema.ChunkCarrierToMaps(out["chunks"])
 	if !ok || len(chunks) == 0 {
 		t.Fatal("chunks: want >=1, got 0")
 	}
 	// Without the fix: 1 chunk (all text merged as body under root).
 	// With the fix: 3 chunks (one per heading + its body).
 	if len(chunks) != 3 {
-		t.Fatalf("len(chunks) = %d, want 3 (3 ck_type=headings should produce 3 chunks)", len(chunks))
+		t.Fatalf("len(chunks) = %d, want 3 (3 layout=headings should produce 3 chunks)", len(chunks))
 	}
 	for _, ck := range chunks {
 		text, _ := ck["text"].(string)
@@ -513,7 +513,7 @@ func TestHierarchyTitleChunker_ConsecutiveNonTextOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	idx := func(sub string) int {
 		for i, ck := range chunks {
 			if text, _ := ck["text"].(string); strings.Contains(text, sub) {
@@ -530,5 +530,255 @@ func TestHierarchyTitleChunker_ConsecutiveNonTextOrder(t *testing.T) {
 	}
 	if !(iA < iB && iB < iBody) {
 		t.Errorf("non-text order wrong: imgA=%d imgB=%d body=%d, want imgA<imgB<body", iA, iB, iBody)
+	}
+}
+
+// hierarchyChunkTexts runs TitleChunker (method=hierarchy) over structured
+// items and returns the emitted chunk texts in order.
+func hierarchyChunkTexts(t *testing.T, params map[string]any, items []map[string]any) []string {
+	t.Helper()
+	conf := map[string]any{"method": "hierarchy"}
+	maps.Copy(conf, params)
+	c, err := NewTitleChunker(conf)
+	if err != nil {
+		t.Fatalf("NewTitleChunker: %v", err)
+	}
+	out, err := c.Invoke(t.Context(), nil, map[string]any{
+		"name":   "doc",
+		"chunks": items,
+	})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := out["chunks"].([]map[string]any)
+	texts := make([]string, len(chunks))
+	for i, ck := range chunks {
+		texts[i], _ = ck["text"].(string)
+	}
+	return texts
+}
+
+func textItem(text string) map[string]any {
+	return map[string]any{"text": text, "doc_type_kwd": "text"}
+}
+
+func imageItem(text string) map[string]any {
+	return map[string]any{"text": text, "doc_type_kwd": "image", "img_id": text}
+}
+
+// TestHierarchyTitleChunker_HeadingPathSurvivesMedia pins issue #18293:
+// body text that follows an image/table under the same heading keeps
+// its ancestor heading path, and headings carried over the media are
+// not re-emitted as heading-only chunks.
+func TestHierarchyTitleChunker_HeadingPathSurvivesMedia(t *testing.T) {
+	cases := []struct {
+		name           string
+		hierarchy      int
+		includeHeading bool
+		items          []map[string]any
+		want           []string
+	}{
+		{
+			name:           "single level",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("before figure"),
+				imageItem("figure"),
+				textItem("after figure"),
+			},
+			want: []string{
+				"# Chapter 1\nbefore figure\n",
+				"figure",
+				"# Chapter 1\nafter figure\n",
+			},
+		},
+		{
+			name:           "nested ancestors and following sibling",
+			hierarchy:      2,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("## 1.1 Background"),
+				textItem("before figure"),
+				imageItem("figure"),
+				textItem("after figure"),
+				textItem("## 1.2 Goals"),
+				textItem("goals body"),
+			},
+			want: []string{
+				"# Chapter 1\n## 1.1 Background\nbefore figure\n",
+				"figure",
+				"# Chapter 1\n## 1.1 Background\nafter figure\n",
+				"# Chapter 1\n## 1.2 Goals\ngoals body\n",
+			},
+		},
+		{
+			name:           "leaf-only paths without include_heading_content",
+			hierarchy:      2,
+			includeHeading: false,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("chapter intro"),
+				textItem("## 1.1 Background"),
+				textItem("before figure"),
+				imageItem("figure"),
+				textItem("after figure"),
+			},
+			want: []string{
+				"# Chapter 1\nchapter intro\n## 1.1 Background\nbefore figure\n",
+				"figure",
+				"# Chapter 1\n## 1.1 Background\nafter figure\n",
+			},
+		},
+		{
+			name:           "consecutive media emit no heading-only chunk",
+			hierarchy:      2,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("## 1.1 Background"),
+				textItem("before figures"),
+				imageItem("figure A"),
+				imageItem("figure B"),
+				textItem("after figures"),
+			},
+			want: []string{
+				"# Chapter 1\n## 1.1 Background\nbefore figures\n",
+				"figure A",
+				"figure B",
+				"# Chapter 1\n## 1.1 Background\nafter figures\n",
+			},
+		},
+		{
+			name:           "media before the first heading",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				imageItem("cover"),
+				textItem("# Chapter 1"),
+				textItem("body"),
+			},
+			want: []string{
+				"cover",
+				"# Chapter 1\nbody\n",
+			},
+		},
+		{
+			name:           "media directly after a heading",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				imageItem("figure"),
+				textItem("after figure"),
+			},
+			want: []string{
+				"# Chapter 1\n",
+				"figure",
+				"# Chapter 1\nafter figure\n",
+			},
+		},
+		{
+			name:           "new top-level heading after media",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("body one"),
+				imageItem("figure"),
+				textItem("# Chapter 2"),
+				textItem("body two"),
+			},
+			want: []string{
+				"# Chapter 1\nbody one\n",
+				"figure",
+				"# Chapter 2\nbody two\n",
+			},
+		},
+		{
+			// Only the open heading chain is carried over: 1.1 is
+			// closed by 1.2 before the figure and must not reappear.
+			name:           "closed sibling heading is not carried",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter 1"),
+				textItem("## 1.1 Background"),
+				textItem("background body"),
+				textItem("## 1.2 Goals"),
+				textItem("goals body"),
+				imageItem("figure"),
+				textItem("after figure"),
+			},
+			want: []string{
+				"# Chapter 1\n## 1.1 Background\nbackground body\n## 1.2 Goals\ngoals body\n",
+				"figure",
+				"# Chapter 1\n## 1.2 Goals\nafter figure\n",
+			},
+		},
+		{
+			// The post-media run keeps its own section boundaries: the
+			// carried chapter is context for each new section and does
+			// not pull them under one chunk, and the closed Background
+			// heading is not carried into them.
+			name:           "shallow hierarchy keeps sibling sections after media",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter"),
+				textItem("## Background"),
+				textItem("background body"),
+				imageItem("figure"),
+				textItem("## Goals"),
+				textItem("goals body"),
+				textItem("## Results"),
+				textItem("results body"),
+			},
+			want: []string{
+				"# Chapter\n## Background\nbackground body\n",
+				"figure",
+				"# Chapter\n## Goals\ngoals body\n",
+				"# Chapter\n## Results\nresults body\n",
+			},
+		},
+		{
+			// At depth 1, ## Goals is body of the run's root group, as it
+			// would be without the image: it closes the carried Background
+			// but does not split the group.
+			name:           "heading closing a carried heading keeps the group",
+			hierarchy:      1,
+			includeHeading: true,
+			items: []map[string]any{
+				textItem("# Chapter"),
+				textItem("## Background"),
+				textItem("intro"),
+				imageItem("figure"),
+				textItem("continuation"),
+				textItem("## Goals"),
+				textItem("goals body"),
+				textItem("# Next chapter"),
+				textItem("next body"),
+			},
+			want: []string{
+				"# Chapter\n## Background\nintro\n",
+				"figure",
+				"# Chapter\n## Background\ncontinuation\n## Goals\ngoals body\n",
+				"# Next chapter\nnext body\n",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := hierarchyChunkTexts(t, map[string]any{
+				"hierarchy":               tc.hierarchy,
+				"levels":                  [][]string{{`^# `, `^## `}},
+				"include_heading_content": tc.includeHeading,
+			}, tc.items)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("chunks mismatch\ngot:  %q\nwant: %q", got, tc.want)
+			}
+		})
 	}
 }

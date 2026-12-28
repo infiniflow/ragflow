@@ -1,30 +1,31 @@
-import { CircleX, WandSparkles } from 'lucide-react';
-import { useCallback } from 'react';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { EmptyStateTitleKeyMap } from '@/ee/pages/dataset/compilation/constants';
 import { useTranslation } from 'react-i18next';
 
-import { IconFontFill } from '@/components/icon-font';
-import { Button } from '@/components/ui/button';
-import {
-  ITraceInfo,
-  useDatasetGenerate,
-  useGenerateStatus,
-} from '@/hooks/use-dataset-generate';
-import { useIsGoBackend } from '@/utils/backend-variant';
+import { ITraceInfo, useGenerateStatus } from '@/hooks/use-dataset-generate';
 
-import {
-  GenerableViewMode,
-  ViewMode,
-  ViewModeGenerateTypeMap,
-  ViewModeLabelKeyMap,
-} from './constants';
-import { ProgressLogPanel } from './progress-log-panel';
-import { ProgressRing } from './progress-ring';
+import { GenerableViewMode, ViewMode, ViewModeLabelKeyMap } from './constants';
+import { CompileProgressBoard } from './compile-progress-board';
 
 type EmptyStateType = GenerableViewMode;
 
 interface ICompilationEmptyStateProps {
   type: EmptyStateType;
-  disabled?: boolean;
   data?: ITraceInfo;
 }
 
@@ -33,111 +34,34 @@ const TitleKeyMap: Record<EmptyStateType, string> = {
   [ViewMode.Skills]: 'knowledgeCompilation.noSkills',
   [ViewMode.Graph]: 'knowledgeCompilation.noStructureGraph',
   [ViewMode.MindMap]: 'knowledgeCompilation.noStructureMindmap',
-  [ViewMode.Timeline]: 'knowledgeCompilation.noStructureTimeline',
+  [ViewMode.Ontology]: 'knowledgeCompilation.noOntologyInstances',
+  ...EmptyStateTitleKeyMap,
 };
 
 export function CompilationEmptyState({
   type,
-  disabled,
   data,
 }: ICompilationEmptyStateProps) {
   const { t } = useTranslation();
-  const generateType = ViewModeGenerateTypeMap[type];
-  const { runGenerate, pauseGenerate } = useDatasetGenerate();
-  const { status, percent } = useGenerateStatus(data);
-
-  const handleGenerate = useCallback(() => {
-    runGenerate({ type: generateType }).catch(() => {});
-  }, [runGenerate, generateType]);
-
-  const handlePause = useCallback(() => {
-    if (data?.id) {
-      pauseGenerate({ task_id: data.id, type: generateType }).catch(() => {});
-    }
-  }, [pauseGenerate, data?.id, generateType]);
+  const { status } = useGenerateStatus(data);
 
   const showProgress = status === 'running' || status === 'failed';
-  const isGo = useIsGoBackend();
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col items-center justify-center border border-dashed border-border-button rounded-xl">
+    <div className="flex-1 min-h-0 flex flex-col items-center justify-center">
       {!showProgress ? (
         <div className="flex flex-col items-center gap-4">
           <p className="text-text-secondary text-lg">{t(TitleKeyMap[type])}</p>
-          {!isGo && (
-            <Button
-              variant="outline"
-              onClick={handleGenerate}
-              disabled={disabled}
-            >
-              <WandSparkles className="mr-2 size-4" />
-              {t('knowledgeCompilation.generate')}
-            </Button>
-          )}
-          {isGo && (
-            <p className="text-sm text-text-secondary">
-              {t('knowledgeCompilation.autoCompiled')}
-            </p>
-          )}
+          <p className="text-sm text-text-secondary">
+            {t('knowledgeCompilation.autoCompiled')}
+          </p>
         </div>
       ) : (
-        <div className="grid h-full w-full grid-cols-[1fr_auto_1fr] items-center gap-8 p-6">
-          <div />
-          <div className="flex flex-col items-center gap-5">
-            {isGo ? (
-              // Go: no stable percentage and no scheduler cancel, so show
-              // the MySQL inflight/backlog counts (or the error diagnostic).
-              status === 'failed' ? (
-                <div className="flex flex-col items-center gap-2 text-state-error">
-                  <IconFontFill name="reparse" className="size-8" />
-                  <span className="text-text-primary">
-                    {data?.compilationError || t('message.operated')}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2 text-text-secondary">
-                  <span className="text-4xl font-medium text-accent-primary">
-                    {t('knowledgeCompilation.compiling', {
-                      defaultValue: 'Compiling…',
-                    })}
-                  </span>
-                  <span>
-                    {t('knowledgeCompilation.compilingCounts', {
-                      inflight: data?.inflight ?? 0,
-                      backlog: data?.backlog ?? 0,
-                      defaultValue:
-                        '{{inflight}} processing / {{backlog}} queued',
-                    })}
-                  </span>
-                </div>
-              )
-            ) : (
-              <ProgressRing percent={percent} failed={status === 'failed'} />
-            )}
-            <div className="flex items-center gap-2 text-text-primary">
-              <span>{t(ViewModeLabelKeyMap[type])}</span>
-              {!isGo && status === 'failed' && (
-                <span className="cursor-pointer" onClick={handleGenerate}>
-                  <IconFontFill
-                    name="reparse"
-                    className="text-accent-primary"
-                  />
-                </span>
-              )}
-              {!isGo && status !== 'failed' && (
-                <span
-                  className="text-state-error cursor-pointer"
-                  onClick={handlePause}
-                >
-                  <CircleX className="size-5 text-state-error" />
-                </span>
-              )}
-            </div>
-          </div>
-          <div className="flex min-h-0 h-full justify-end">
-            <ProgressLogPanel progressMsg={data?.progress_msg} />
-          </div>
-        </div>
+        <CompileProgressBoard
+          status={status}
+          data={data}
+          label={t(ViewModeLabelKeyMap[type])}
+        />
       )}
     </div>
   );

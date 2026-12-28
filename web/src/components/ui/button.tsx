@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Slot } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
 import * as React from 'react';
@@ -84,11 +100,17 @@ const buttonVariants = cva(
         `,
 
         delete: `
-          text-text-secondary
-          hover:bg-state-error-5 hover:text-state-error
-          focus-visible:text-state-error focus-visible:bg-state-error-5
+          text-state-error
+          hover:bg-state-error/10 focus-visible:bg-state-error/10
         `,
 
+        metallic: `
+          text-bg-base shadow-xs transition-colors
+          border-b-2 border-b-[#00beb4]
+          bg-text-primary
+          hover:bg-text-primary/90 hover:border-b-[#02bcdd]
+          focus-visible:bg-text-primary/90 focus-visible:border-b-[#02bcdd]
+        `,
         link: 'text-primary underline-offset-4 hover:underline',
 
         // Static
@@ -101,13 +123,13 @@ const buttonVariants = cva(
 
         xl: 'h-12 rounded-xl px-5 gap-3',
         lg: 'h-10 rounded-lg px-4',
-        default: 'h-8 rounded px-3',
+        default: 'h-8 rounded-xl px-3',
         sm: 'h-7 rounded-sm px-2 gap-1',
         xs: 'h-6 rounded-xs px-1 gap-0.5',
 
         'icon-xl': 'size-12 rounded-xl',
         'icon-lg': 'size-10 rounded-lg',
-        icon: 'size-8 rounded',
+        icon: 'size-8 rounded-xl',
         'icon-sm': 'size-7 rounded-sm',
         'icon-xs': 'size-6 rounded-xs',
       },

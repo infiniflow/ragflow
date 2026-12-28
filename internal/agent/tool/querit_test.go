@@ -59,7 +59,7 @@ func TestQueritBuildsMinimalRequest(t *testing.T) {
 	if !strings.HasPrefix(gotContentType, "application/json") {
 		t.Fatalf("Content-Type = %q", gotContentType)
 	}
-	if gotBody["query"] != "ragflow" || gotBody["count"] != float64(10) || gotBody["chunksPerDoc"] != float64(3) {
+	if gotBody["query"] != "ragflow" || len(gotBody) != 1 {
 		t.Fatalf("request body = %#v", gotBody)
 	}
 	if _, exists := gotBody["filters"]; exists {
@@ -81,7 +81,7 @@ func TestQueritBuildsFiltersAndMergesRuntimeOverrides(t *testing.T) {
 
 	defaults := queritParams{
 		APIKey:          "stored-key",
-		Count:           20,
+		Count:           queritInt(20),
 		ChunksPerDoc:    queritInt(2),
 		SiteInclude:     []string{"stored.example"},
 		SiteExclude:     []string{"blocked.example"},
@@ -235,6 +235,8 @@ func TestQueritExplicitNullChunksPerDocIsOmitted(t *testing.T) {
 func TestQueritValidatesParametersBeforeRequest(t *testing.T) {
 	tests := []string{
 		`{"query":"x","count":0}`,
+		`{"query":"x","count":101}`,
+		`{"query":"x","count":null}`,
 		`{"query":"x","chunks_per_doc":4}`,
 		`{"query":"x","time_range":"last week"}`,
 		`{"query":"x","time_range":"2026-01-01,2026-01-31"}`,
@@ -317,28 +319,6 @@ func TestQueritHTTPFailuresAreSoftErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP helper retries temporary server errors", func(t *testing.T) {
-		var calls atomic.Int32
-		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			attempt := calls.Add(1)
-			if attempt < 3 {
-				writer.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			_, _ = writer.Write([]byte(`{"results":{"result":[]}}`))
-		}))
-		defer server.Close()
-		helper := NewHTTPHelperWithRetry(RetryConfig{
-			MaxAttempts: 3,
-			BaseBackoff: time.Nanosecond,
-			MaxBackoff:  time.Nanosecond,
-		}).WithClient(&http.Client{Transport: rewriteQueritHostTransport(server.URL)})
-		out, err := NewQueritToolWithEnvKey(helper, func() string { return "k" }).InvokableRun(t.Context(), `{"query":"x"}`)
-		if err != nil || calls.Load() != 3 || strings.Contains(out, "_ERROR") {
-			t.Fatalf("result = %s, err = %v, calls = %d", out, err, calls.Load())
-		}
-	})
-
 	t.Run("persistent server errors are soft", func(t *testing.T) {
 		var calls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -353,7 +333,7 @@ func TestQueritHTTPFailuresAreSoftErrors(t *testing.T) {
 		}).WithClient(&http.Client{Transport: rewriteQueritHostTransport(server.URL)})
 		querit := NewQueritToolWithEnvKey(helper, func() string { return "environment-secret" })
 		out, err := querit.InvokableRun(t.Context(), `{"query":"x"}`)
-		if err != nil || calls.Load() != 3 || !strings.Contains(out, "_ERROR") || !strings.Contains(out, "500") {
+		if err != nil || calls.Load() != 1 || !strings.Contains(out, "_ERROR") || !strings.Contains(out, "500") {
 			t.Fatalf("result = %s, err = %v, calls = %d", out, err, calls.Load())
 		}
 	})
@@ -399,7 +379,7 @@ func TestQueritHTTPFailuresAreSoftErrors(t *testing.T) {
 			return errors.New("offline")
 		})})
 		out, err := NewQueritToolWithEnvKey(helper, func() string { return "k" }).InvokableRun(t.Context(), `{"query":"x"}`)
-		if err != nil || calls.Load() != 3 || !strings.Contains(out, "_ERROR") {
+		if err != nil || calls.Load() != 1 || !strings.Contains(out, "_ERROR") {
 			t.Fatalf("result = %s, err = %v, calls = %d", out, err, calls.Load())
 		}
 	})

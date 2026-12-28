@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -26,10 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	netmail "net/mail"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -41,8 +39,10 @@ import (
 	// Register the charset decoder so text/* parts in non-UTF-8 charsets
 	// (e.g. ISO-8859-1, Windows-1252) are decoded to UTF-8 on read.
 	_ "github.com/emersion/go-message/charset"
+	"go.uber.org/zap"
 	xhtml "golang.org/x/net/html"
 
+	"ragflow/internal/common"
 	"ragflow/internal/utility"
 )
 
@@ -81,8 +81,8 @@ type imapClient interface {
 func NewIMAPConnector(config map[string]any) (*IMAPConnector, error) {
 	credentials, _ := config["credentials"].(map[string]any)
 	threshold := int64(defaultIMAPSizeThreshold)
-	if rawThreshold, err := strconv.ParseInt(os.Getenv("IMAP_CONNECTOR_SIZE_THRESHOLD"), 10, 64); err == nil && rawThreshold > 0 {
-		threshold = rawThreshold
+	if v := common.GetEnvInt("IMAP_CONNECTOR_SIZE_THRESHOLD", 0); v > 0 {
+		threshold = int64(v)
 	}
 	return &IMAPConnector{
 		host:          strings.TrimSpace(stringConfig(config["imap_host"])),
@@ -205,7 +205,7 @@ func (s *imapSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 		}
 		emailDoc, attachments, err := parseIMAPMessage(raw, s.connector.sizeThreshold)
 		if err != nil {
-			log.Printf("imap: skip message seq %d in mailbox %q: %v", seq, s.currentMailbox, err)
+			common.Warn("imap: skip message", zap.Uint64("seq", seq), zap.String("mailbox", s.currentMailbox), zap.Error(err))
 			continue
 		}
 		if !s.inWindow(emailDoc.UpdatedAt) {
@@ -679,7 +679,7 @@ func walkIMAPParts(entity *message.Entity, sizeThreshold int64) (string, []imapA
 			}
 		case "text/html":
 			if htmlBody == "" {
-				htmlBody = imapHTMLToText(string(payload))
+				htmlBody = mailHTMLToText(string(payload))
 			}
 		}
 		return nil
@@ -738,8 +738,8 @@ func imapAttachmentExtension(filename string) string {
 	return ""
 }
 
-// imapHTMLToText flattens HTML into space-separated text.
-func imapHTMLToText(value string) string {
+// mailHTMLToText flattens HTML into space-separated text.
+func mailHTMLToText(value string) string {
 	document, err := xhtml.Parse(strings.NewReader(value))
 	if err != nil {
 		return htmlToText(value)
@@ -813,7 +813,15 @@ func runIMAPCommand[T any](ctx context.Context, client *imapclient.Client, run f
 }
 
 func dialRealIMAPClient(ctx context.Context, host string, port int, username, password string) (imapClient, error) {
-	address := net.JoinHostPort(host, strconv.Itoa(port))
+	// The configured host is server-side controlled, so it is guarded by the
+	// shared host-type SSRF check and the TCP dial is pinned to the validated
+	// public IP. The TLS layer still presents the original hostname as SNI so
+	// certificate verification is unchanged.
+	pinIP, err := assertConnectorHostSafe(host)
+	if err != nil {
+		return nil, err
+	}
+	address := net.JoinHostPort(pinIP.String(), strconv.Itoa(port))
 	dialCtx, cancelDial := context.WithTimeout(ctx, imapDialTimeout)
 	defer cancelDial()
 	rawConn, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", address)

@@ -17,16 +17,17 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ragflow/internal/tokenizer"
 )
@@ -119,22 +120,9 @@ func TestSearXNGInfoMatchesPythonModelSchema(t *testing.T) {
 	if info.Desc != searxngToolDescription {
 		t.Fatalf("Desc = %q, want Python description", info.Desc)
 	}
-	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
-	raw, err := json.Marshal(jsonSchema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	schemaText := string(raw)
-	for _, key := range []string{`"query"`, `"searxng_url"`, `"required":["query"]`} {
-		if !strings.Contains(schemaText, key) {
-			t.Fatalf("schema missing %s: %s", key, schemaText)
-		}
-	}
-	if strings.Contains(schemaText, `"top_n"`) {
-		t.Fatalf("schema leaked node config top_n: %s", schemaText)
+	props := assertSearchToolSchema(t, info, "searxng_search", []string{"query", "searxng_url"}, []string{"query"})
+	if _, leaked := props["top_n"]; leaked {
+		t.Fatalf("schema leaked node config top_n: %#v", props)
 	}
 }
 
@@ -233,12 +221,8 @@ func TestSearXNGComponentContractReferencesAndOutputs(t *testing.T) {
 		t.Fatalf("references = %#v / %#v", chunks, docAggs)
 	}
 	cleaned := "RAGFlow content  remains"
-	documentID := hashSearXNGString(cleaned, 100000000)
-	referenceID := hashSearXNGString(strconv.Itoa(documentID), 500)
-	if documentID != 93760153 || referenceID != 491 {
-		t.Fatalf("hash parity = %d/%d, want Python 93760153/491", documentID, referenceID)
-	}
-	if chunks[0]["document_id"] != strconv.Itoa(documentID) || chunks[0]["id"] != strconv.Itoa(referenceID) || chunks[0]["content"] != cleaned {
+	documentID, referenceID := referenceIDs("https://ragflow.io", cleaned)
+	if chunks[0]["document_id"] != documentID || chunks[0]["id"] != referenceID || chunks[0]["content"] != cleaned {
 		t.Fatalf("reference chunk = %#v", chunks[0])
 	}
 
@@ -249,7 +233,7 @@ func TestSearXNGComponentContractReferencesAndOutputs(t *testing.T) {
 	}
 	formalized := outputs["formalized_content"].(string)
 	for _, want := range []string{
-		"ID: " + strconv.Itoa(referenceID),
+		"ID: " + referenceID,
 		"Title: RAGFlow Docs",
 		"URL: https://ragflow.io",
 		"Content:\n" + cleaned,
@@ -282,6 +266,52 @@ func TestRenderSearXNGReferencesStopsBeforeOverBudgetBlock(t *testing.T) {
 	if got := renderSearXNGReferences(chunks, 0); !strings.Contains(got, "Title: First") || !strings.Contains(got, "Title: Second") {
 		t.Fatalf("unlimited rendering dropped blocks: %q", got)
 	}
+}
+
+func TestSearXNGCallerCancellation(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, ctx context.Context, searchTool *SearXNGTool, want error) {
+		t.Helper()
+		out, err := searchTool.InvokableRun(ctx, `{"query":"ragflow"}`)
+		if !errors.Is(err, want) {
+			t.Errorf("InvokableRun error = %v, want %v", err, want)
+		}
+		var envelope searxngEnvelope
+		if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Error != want.Error() || len(envelope.Results) != 0 {
+			t.Errorf("output = %s, want _ERROR for %v and no results", out, want)
+		}
+	}
+
+	t.Run("expired before resolution", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Unix(1, 0))
+		defer cancel()
+		defaults := defaultSearXNGParams()
+		defaults.SearXNGURL = "https://searx.example.com"
+		searchTool := newSearXNGToolWithDefaults(nil, defaults)
+		searchTool.resolve = func(string) (string, net.IP, error) {
+			t.Error("unexpected resolution after caller deadline")
+			return "", nil, errors.New("unexpected resolution")
+		}
+		check(t, ctx, searchTool, context.DeadlineExceeded)
+	})
+
+	t.Run("canceled during request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			cancel()
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+
+		defaults := defaultSearXNGParams()
+		defaults.SearXNGURL = server.URL
+		check(t, ctx, newLocalSearXNGTool(t, defaults), context.Canceled)
+	})
 }
 
 func TestSearXNGDoesNotRetryFailedRequest(t *testing.T) {

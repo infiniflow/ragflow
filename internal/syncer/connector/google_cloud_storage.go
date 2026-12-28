@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -33,6 +33,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"ragflow/internal/utility"
 )
 
 const (
@@ -43,7 +45,7 @@ const (
 )
 
 // GoogleCloudStorageConnector reads objects from Google Cloud Storage through
-// the S3-compatible XML API used by the Python blob connector.
+// its S3-compatible XML API.
 type GoogleCloudStorageConnector struct {
 	bucketName    string
 	prefix        string
@@ -58,8 +60,7 @@ type GoogleCloudStorageConnector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewGoogleCloudStorageConnector creates a Google Cloud Storage connector from
-// Python-compatible config.
+// NewGoogleCloudStorageConnector creates a Google Cloud Storage connector from connector config.
 func NewGoogleCloudStorageConnector(config map[string]any) (*GoogleCloudStorageConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	batchSize := configInt(firstNonEmpty(stringConfig(config["sync_batch_size"]), stringConfig(config["batch_size"])), defaultGoogleCloudStorageBatchSize)
@@ -378,12 +379,12 @@ func (c *GoogleCloudStorageConnector) sourceDocument(sourceID string, object goo
 	}
 	fileName := path.Base(object.Key)
 	fetch := googleCloudStorageFetchReference{Key: object.Key}
-	fetchKey, _ := json.Marshal(fetch)
+	fetchKey := utility.MustJSON(fetch)
 	return SourceDocument{
 		SourceID:           sourceID,
 		SemanticIdentifier: c.semanticIdentifier(object.Key, fileName),
 		Extension:          strings.ToLower(filepath.Ext(fileName)),
-		FetchRef:           &FetchReference{Key: string(fetchKey), SizeHint: object.Size},
+		FetchRef:           &FetchReference{Key: fetchKey, SizeHint: object.Size},
 		UpdatedAt:          object.LastModified,
 		SizeBytes:          object.Size,
 		Metadata: map[string]any{

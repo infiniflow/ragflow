@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { FormContainer } from '@/components/form-container';
 import {
   Form,
@@ -8,7 +24,7 @@ import {
   FormMessage,
 } from '@/components/ui/form';
 import { MultiSelect } from '@/components/ui/multi-select';
-import { RAGFlowSelect } from '@/components/ui/select';
+import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { t } from 'i18next';
 import { toLower } from 'lodash';
@@ -87,16 +103,16 @@ function StringTransformForm({ node }: INextOperatorForm) {
               <FormItem>
                 <FormLabel>{t('flow.method')}</FormLabel>
                 <FormControl>
-                  <RAGFlowSelect
+                  <SelectWithSearch
                     {...field}
                     options={Object.values(StringTransformMethod).map(
                       (val) => ({ label: t('flow.' + val), value: val }),
                     )}
                     onChange={(value) => {
-                      handleMethodChange(value);
+                      handleMethodChange(value as StringTransformMethod);
                       field.onChange(value);
                     }}
-                  ></RAGFlowSelect>
+                  ></SelectWithSearch>
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -139,10 +155,11 @@ function StringTransformForm({ node }: INextOperatorForm) {
                       // {...field}
                     />
                   ) : (
-                    <RAGFlowSelect
+                    <SelectWithSearch
                       {...field}
+                      value={field.value as string}
                       options={DelimiterOptions}
-                    ></RAGFlowSelect>
+                    ></SelectWithSearch>
                   )}
                 </FormControl>
                 <FormMessage />

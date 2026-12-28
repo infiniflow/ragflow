@@ -18,14 +18,16 @@ package service
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
+	"ragflow/internal/entity"
+	"ragflow/internal/service/nlp"
 	"ragflow/internal/tokenizer"
 )
 
 // ChunksFormat normalizes retrieval chunks into the response format expected by
-// the ask endpoint.  It matches the Python chunks_format() in rag/prompts/generator.py.
-// Returns an empty slice for nil or empty input.
+// the ask endpoint. Returns an empty slice for nil or empty input.
 func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 	if len(chunks) == 0 {
 		return []map[string]interface{}{}
@@ -48,16 +50,17 @@ func ChunksFormat(chunks []SourcedChunk) []map[string]interface{} {
 			"doc_type":          ck.DocType,
 			"document_metadata": ck.DocumentMetadata,
 		}
+		if len(ck.ImageRefs) > 0 {
+			out[i][entity.ChunkImageRefsKey] = ck.ImageRefs
+		}
 	}
 	return out
 }
 
 // KbPrompt builds a knowledge-base context string from retrieved chunks for use
-// in the LLM system prompt.  Truncation uses the C++ tokenizer when available;
+// in the LLM system prompt. Truncation uses the C++ tokenizer when available;
 // falls back to a character-based approximation on systems where the tokenizer
 // dictionary is not installed.
-//
-// Corresponds to kb_prompt() in rag/prompts/generator.py.
 func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 	if len(chunks) == 0 || maxTokens <= 0 {
 		return ""
@@ -65,45 +68,86 @@ func KbPrompt(chunks []SourcedChunk, maxTokens int) string {
 	const tokenRatio = 0.97
 	limit := int(float64(maxTokens) * tokenRatio)
 
-	var b strings.Builder
-	used := 0
-	for _, ck := range chunks {
-		entry := formatChunkEntry(ck)
+	var blocks []string
+	var evidence [][]string
+	for i, ck := range chunks {
+		entry := formatChunkEntry(ck, i)
 		tokens := tokenizer.NumTokensFromString(entry)
-		if used+tokens > limit {
+		if tokens > limit {
 			break
 		}
-		b.WriteString(entry)
-		used += tokens
+		blocks = append(blocks, entry)
+		evidence = append(evidence, ck.ImageEvidence)
+		limit -= tokens
 	}
-	return b.String()
+	appendImageEvidence(blocks, evidence, limit)
+	return strings.Join(blocks, "")
 }
 
-// formatChunkEntry renders a single chunk as a tree-structured entry for the
-// LLM prompt.  Format matches Python kb_prompt() in rag/prompts/generator.py:
+// Reserve space for all selected passages before spending any on descriptions.
+func appendImageEvidence(blocks []string, evidence [][]string, budget int) {
+	for i, descriptions := range evidence {
+		for _, text := range descriptions {
+			if budget <= 0 {
+				return
+			}
+			entry := nlp.ImageDescriptionPrefix + text + "\n\n"
+			if n := tokenizer.NumTokensFromString(entry); n <= budget {
+				blocks[i] += entry
+				budget -= n
+			}
+		}
+	}
+}
+
+// formatChunkEntry renders a single chunk as a tree-structured entry for the LLM
+// prompt:
 //
-//	ID: <id>
+//	ID: <index>
 //	├── Title: <doc_name>
 //	├── URL: <url>
 //	├── <metadata_key>: <metadata_value>
 //	└── Content:
 //	<chunk content>
-func formatChunkEntry(ck SourcedChunk) string {
+//
+// index is the chunk's 0-based position in the list the caller returns as the
+// reference, because that list is what a marker's number indexes (see
+// citation.go) — a chunk id would come back as a dead marker. Both prompt
+// numbering and citation resolution stay 0-based.
+func formatChunkEntry(ck SourcedChunk, index int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "ID: %s\n", ck.ID)
+	fmt.Fprintf(&b, "ID: %d\n", index)
 	if ck.DocName != "" {
-		fmt.Fprintf(&b, "├── Title: %s\n", ck.DocName)
+		fmt.Fprintf(&b, "├── Title: %s\n", collapseNewlines(ck.DocName))
 	}
 	if ck.URL != "" {
-		fmt.Fprintf(&b, "├── URL: %s\n", ck.URL)
+		fmt.Fprintf(&b, "├── URL: %s\n", collapseNewlines(ck.URL))
 	}
 	if ck.DocumentMetadata != nil {
-		for k, v := range ck.DocumentMetadata {
-			fmt.Fprintf(&b, "├── %s: %v\n", k, v)
+		keys := make([]string, 0, len(ck.DocumentMetadata))
+		for k := range ck.DocumentMetadata {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "├── %s: %v\n", k, collapseNewlines(fmt.Sprint(ck.DocumentMetadata[k])))
 		}
 	}
 	b.WriteString("└── Content:\n")
 	b.WriteString(ck.Content)
 	b.WriteString("\n\n")
 	return b.String()
+}
+
+// collapseNewlines flattens embedded newlines in a title, URL, or metadata
+// value into single spaces so they stay on one line and do not break the
+// rendered tree structure the model reads.
+func collapseNewlines(s string) string {
+	if !strings.Contains(s, "\n") {
+		return s
+	}
+	for strings.Contains(s, "\n\n") {
+		s = strings.ReplaceAll(s, "\n\n", "\n")
+	}
+	return strings.ReplaceAll(s, "\n", " ")
 }

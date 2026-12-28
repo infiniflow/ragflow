@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package wiki
 
 import (
@@ -66,18 +82,46 @@ func (p *wikiPipeline) buildTopicCandidateCommunities() []wikiExtract {
 	for i := range items {
 		items[i].vector = vectors[i]
 	}
+	// Explicit relation edges widen the embedding candidate window: entities
+	// connected by a relation are allowed to share a community even when their
+	// name embeddings are not close. The LLM planner still decides page
+	// membership, so this only supplies better candidate communities.
+	relationNeighbors := map[string]map[string]struct{}{}
+	addNeighbor := func(a, b string) {
+		ka, kb := normKey(a), normKey(b)
+		if ka == "" || kb == "" || ka == kb {
+			return
+		}
+		if relationNeighbors[ka] == nil {
+			relationNeighbors[ka] = map[string]struct{}{}
+		}
+		relationNeighbors[ka][kb] = struct{}{}
+	}
+	for _, relation := range p.reduced.Relations {
+		addNeighbor(relation.From, relation.To)
+		addNeighbor(relation.To, relation.From)
+	}
 	communities := make([][]topicCommunityItem, 0)
 	for _, item := range items {
 		placed := -1
 		best := -1.0
+		itemKey := normKey(item.name)
 		for i, community := range communities {
 			if len(community) >= wikiTopicCommunityMaxItems {
 				continue
 			}
 			for _, member := range community {
 				score := cosine32(item.vector, member.vector)
-				if score >= wikiTopicCandidateThreshold && score > best {
-					best = score
+				related := false
+				if neighbors := relationNeighbors[itemKey]; neighbors != nil {
+					_, related = neighbors[normKey(member.name)]
+				}
+				effective := score
+				if related {
+					effective += 1.0
+				}
+				if (score >= wikiTopicCandidateThreshold || related) && effective > best {
+					best = effective
 					placed = i
 				}
 			}
@@ -114,12 +158,15 @@ func (p *wikiPipeline) buildTopicCandidateCommunities() []wikiExtract {
 			}
 		}
 		for relationIndex, relation := range p.reduced.Relations {
+			if assignedRelations[relationIndex] {
+				continue
+			}
 			_, fromOK := nameSet[normKey(relation.From)]
 			_, toOK := nameSet[normKey(relation.To)]
 			if fromOK || toOK {
 				extract.Relations = append(extract.Relations, relation)
 				assignedRelations[relationIndex] = true
-			} else if i == len(communities)-1 && !assignedRelations[relationIndex] {
+			} else if i == len(communities)-1 {
 				residual.Relations = append(residual.Relations, relation)
 			}
 		}
@@ -197,26 +244,19 @@ func (p *wikiPipeline) runTopicPlan() (wikiPlan, error) {
 	if len(communities) == 0 {
 		return wikiPlan{}, nil
 	}
-	totalItems := 0
+	totalIdentities := 0
 	for _, community := range communities {
-		totalItems += wikiExtractItemCount(community)
+		totalIdentities += wikiExtractIdentityCount(community)
 	}
-	p.planBudget = deriveWikiPlanBudget(p.deps.ModelMaxOutput, totalItems)
+	p.planBudget = deriveWikiPlanBudget(p.deps.ModelMaxOutput, totalIdentities)
+	communities = foldPlanBatchesToCap(communities, p.planBudget.Cap())
 	quotas := allocatePlanQuotas(communities, p.planBudget.Cap())
-	approved := wikiExtract{}
 	plans := make([]wikiPlan, len(communities))
+	var planDone func()
 	jobs := make([]func() error, 0, len(communities))
 	for i, community := range communities {
 		i, community := i, community
 		quota := quotas[i]
-		if quota <= 0 {
-			continue
-		}
-		approved.Entities = append(approved.Entities, community.Entities...)
-		approved.Concepts = append(approved.Concepts, community.Concepts...)
-		approved.Claims = append(approved.Claims, community.Claims...)
-		approved.Relations = append(approved.Relations, community.Relations...)
-		approved.Topics = append(approved.Topics, community.Topics...)
 		jobs = append(jobs, func() error {
 			if err := p.ctx.Err(); err != nil {
 				return err
@@ -230,16 +270,21 @@ func (p *wikiPipeline) runTopicPlan() (wikiPlan, error) {
 				plan.Pages[pageIndex].PlanGroup = group
 			}
 			plans[i] = plan
+			planDone()
 			return nil
 		})
 	}
-	if err := runBatches(p.ctx, jobs); err != nil {
+	planDone = p.deps.Progress.Sub(2, 6).WithPhase("job:plan").Counter(p.ctx, len(jobs))
+	if err := p.runBatches(jobs); err != nil {
 		return wikiPlan{}, err
 	}
-	merged := p.mergePlanCandidates(plans, approved)
-	var excluded int
-	merged.Pages, excluded = truncatePlanPagesByCap(merged.Pages, p.planBudget.Max, approved)
-	p.planCapacityExcluded += excluded
+	merged := p.mergePlanCandidates(plans, p.reduced)
+	var backfilled int
+	merged.Pages, backfilled = ensureWikiPlanCoversIdentities(merged.Pages, p.reduced)
+	merged.Pages = normalizeWikiPlanPages(merged.Pages, p.reduced)
+	var folded int
+	merged.Pages, folded = foldPlanPagesByCap(merged.Pages, p.planBudget.Max, p.reduced)
+	p.planCapacityExcluded += folded
 	merged.Pages = normalizeWikiPlanPageLinks(merged.Pages)
 	reconciled, err := p.reconcilePlan(merged)
 	if err != nil {
@@ -248,6 +293,7 @@ func (p *wikiPipeline) runTopicPlan() (wikiPlan, error) {
 	reconciled.Pages = normalizeWikiPlanPageLinks(reconciled.Pages)
 	appcommon.Info("wiki: topic candidate communities planned",
 		zap.String("dataset_id", p.datasetID), zap.String("doc_id", p.runKey()),
-		zap.Int("communities", len(communities)), zap.Int("plan_pages", len(reconciled.Pages)))
+		zap.Int("communities", len(communities)), zap.Int("plan_pages", len(reconciled.Pages)),
+		zap.Int("backfilled_identities", backfilled), zap.Int("folded_pages", folded))
 	return reconciled, nil
 }

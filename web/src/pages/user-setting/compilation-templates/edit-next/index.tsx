@@ -15,88 +15,159 @@
  */
 
 import BackButton from '@/components/back-button';
+import { OntologyModelsSheet } from '@/components/ontology-models-sheet';
+import {
+  CompilationTemplateGroupEditor,
+  CompilationTemplateGroupEditorState,
+} from '@/components/compilation-template-group';
 import { Button } from '@/components/ui/button';
-import { Form } from '@/components/ui/form';
-import { CompilationTemplateKind } from '@/constants/compilation';
+import { useCompilationTemplateSidebarCollapse } from '@/hooks/use-compilation-template-sidebar-collapse';
 import { useFetchCompilationTemplateGroup } from '@/hooks/use-compilation-template-group-request';
+import { useNavigatePage } from '@/hooks/logic-hooks/navigate-hooks';
+import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar-collapse';
 import { Routes } from '@/routes';
-import { useCallback, useMemo } from 'react';
-import { useWatch } from 'react-hook-form';
+import { isCreateCompilationTemplateGroup } from '@/utils/compilation-template-util';
+import { Redo2, Undo2 } from 'lucide-react';
+import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router';
-
-import { BlueprintSection } from './components/blueprint-section';
-import { TemplateConfiguration } from './components/template-configuration';
-import { useEditNextCompilationTemplateGroup } from './hooks/use-edit-next-compilation-template-group';
-
-const SelectedTemplateIndex = 0;
-
-const agentsUrl = Routes.Agents;
+import { useNavigate, useParams, useSearchParams } from 'react-router';
 
 export default function EditNextCompilationTemplate() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const { navigateToAgentsFromCompilation } = useNavigatePage();
+  const { collapsed, setCollapsed } = useCompilationTemplateSidebarCollapse();
+  const { setCollapsed: setPrimarySidebarCollapsed } = useSidebarCollapse();
 
-  const navigateToAgents = useCallback(() => {
-    navigate(agentsUrl);
-  }, [navigate]);
+  useEffect(() => {
+    setCollapsed(false);
+    setPrimarySidebarCollapsed(true);
+  }, [setCollapsed, setPrimarySidebarCollapsed]);
+  /** Where the model's three workspaces hang off. */
+  const basePath = Routes.CompilationTemplatesEditNext;
 
-  const { form, kindOptions, builtins, onSubmit, isCreate, isLoading } =
-    useEditNextCompilationTemplateGroup({
-      onSuccess: navigateToAgents,
-    });
-  const { data: group } = useFetchCompilationTemplateGroup();
+  const isCreate = isCreateCompilationTemplateGroup(id);
+  const { data: group } = useFetchCompilationTemplateGroup(id);
 
-  const selectedKind = useWatch({
-    control: form.control,
-    name: `templates.${SelectedTemplateIndex}.kind`,
-  });
-
-  const isArtifacts = selectedKind === CompilationTemplateKind.Artifacts;
-
-  const handleSave = useMemo(
-    () => form.handleSubmit(onSubmit),
-    [form, onSubmit],
+  const navigateToAgents = navigateToAgentsFromCompilation(
+    searchParams.get('source'),
   );
 
-  return (
-    <section className="h-full flex flex-col bg-bg-base">
+  const collapseSidebars = useCallback(() => {
+    setCollapsed(true);
+    setPrimarySidebarCollapsed(true);
+  }, [setCollapsed, setPrimarySidebarCollapsed]);
+
+  // Three questions about the same model, and they need three places: here what
+  // it says, the panel below what it produced, and the two sheets here what it
+  // produced and whether the version that says it is the one datasets compile
+  // with. They read the form, so the editor hands its state up.
+  const openInstancesPage = () => navigate(`${basePath}/${id}/instances`);
+  const openQuestionsPage = () => navigate(`${basePath}/${id}/questions`);
+  const openActionsPage = () => navigate(`${basePath}/${id}/actions`);
+  const openActionAuditPage = () => navigate(`${basePath}/${id}/action-audit`);
+
+  const renderHeader = useCallback(
+    ({
+      isOntology,
+      templateId,
+      canUndo,
+      canRedo,
+      onUndo,
+      onRedo,
+      isDirty,
+    }: CompilationTemplateGroupEditorState) => (
       <header className="shrink-0 px-5 py-4 border-b border-border-button flex gap-3 items-center">
-        <BackButton to={agentsUrl} />
+        <BackButton onClick={navigateToAgents} />
         <h2 className="font-medium text-text-secondary">
           {isCreate
             ? t('knowledgeCompilation.addTemplateGroup')
             : group?.name || t('knowledgeCompilation.editTemplateGroup')}
         </h2>
-      </header>
-
-      <Form {...form}>
-        <form className="flex-1 min-h-0 flex flex-col" onSubmit={handleSave}>
-          <TemplateConfiguration
-            form={form}
-            builtins={builtins}
-            kindOptions={kindOptions}
-            selectedTemplateIndex={SelectedTemplateIndex}
-          >
-            {isArtifacts && (
-              <BlueprintSection
-                form={form}
-                selectedTemplateIndex={SelectedTemplateIndex}
-                builtins={builtins}
-              />
+        {isOntology && (
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title={t('knowledgeCompilation.undo', { defaultValue: 'Undo' })}
+            >
+              <Undo2 className="size-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title={t('knowledgeCompilation.redo', { defaultValue: 'Redo' })}
+            >
+              <Redo2 className="size-4" />
+            </Button>
+            {isDirty && (
+              <span className="text-xs text-state-warning">
+                {t('knowledgeCompilation.unsavedChanges', {
+                  defaultValue: 'Unsaved changes',
+                })}
+              </span>
             )}
-          </TemplateConfiguration>
+          </div>
+        )}
+        <div className="ml-auto flex items-center gap-3">
+          {/* The three workspaces that answer different questions about the same
+              model. They are pages, not sheets: browsing a few hundred rows is
+              what a reviewer does, and a modal gets in the way of it.
 
-          <footer className="shrink-0 px-5 py-4 border-t border-border-button flex items-center justify-end gap-5">
-            <Button type="button" variant="outline" onClick={navigateToAgents}>
-              {t('common.back')}
-            </Button>
-            <Button type="submit" loading={isLoading}>
-              {t('common.save')}
-            </Button>
-          </footer>
-        </form>
-      </Form>
+              They hang off the group's URL (`:id`), not the template's: the
+              group is what the editor route addresses, and a sub-page that
+              carried the template id fetched a group by a foreign id — 404 —
+              while its body asked the model APIs about a model the id did not
+              name. A group that was never saved has no compiled rows, so the
+              links stay off until it has an id. */}
+          {isOntology && !isCreate && templateId && (
+            <div className="flex items-center gap-1">
+              <Button variant="ghost" size="sm" onClick={openInstancesPage}>
+                {t('knowledgeCompilation.ontologyOpenInstances', {
+                  defaultValue: 'Instances',
+                })}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={openQuestionsPage}>
+                {t('knowledgeCompilation.ontologyOpenQuestions', {
+                  defaultValue: 'Competency questions',
+                })}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={openActionsPage}>
+                {t('knowledgeCompilation.ontologyOpenActions', {
+                  defaultValue: 'Actions & bindings',
+                })}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={openActionAuditPage}>
+                {t('knowledgeCompilation.ontologyOpenAudit', {
+                  defaultValue: 'Audit',
+                })}
+              </Button>
+            </div>
+          )}
+          {isOntology && <OntologyModelsSheet templateId={templateId} />}
+        </div>
+      </header>
+    ),
+    [basePath, group?.name, id, isCreate, navigate, navigateToAgents, t],
+  );
+
+  return (
+    <section className="h-full flex flex-col bg-bg-base">
+      <CompilationTemplateGroupEditor
+        id={id}
+        onSuccess={navigateToAgents}
+        onCancel={navigateToAgents}
+        cancelText={t('common.back')}
+        renderHeader={renderHeader}
+        sidebarCollapsed={collapsed}
+        onSidebarCollapse={collapseSidebars}
+      />
     </section>
   );
 }

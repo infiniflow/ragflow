@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package toolsearch provides dynamic tool search middleware.
 // Instead of passing all tools to the model, agents can search for tools
 // by keyword using a meta-tool, suitable for large tool libraries.
@@ -9,6 +25,7 @@ import (
 	"strings"
 	"sync"
 
+	"ragflow/internal/common"
 	"ragflow/internal/harness/core"
 	"ragflow/internal/harness/core/schema"
 )
@@ -165,7 +182,7 @@ func (m *middleware[M]) newSearchTool() core.Tool {
 							score += 10
 							continue
 						}
-						if strings.Contains(strings.ToLower(part), kw) {
+						if common.ContainsFold(part, kw) {
 							score += 5
 						}
 					}

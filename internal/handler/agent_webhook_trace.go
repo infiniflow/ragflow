@@ -1,16 +1,20 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
 
 package handler
 
@@ -56,15 +60,14 @@ func parseWebhookSinceTS(raw string) (float64, bool) {
 }
 
 // pollWebhookTrace advances one webhook trace polling step.
+// Missing data ends polling for a selected run without implying execution success.
 func pollWebhookTrace(raw string, sinceTS float64, webhookID string) (webhookTracePoll, error) {
 	empty := newWebhookTracePoll(nil, sinceTS, false)
-	if strings.TrimSpace(raw) == "" {
-		return empty, nil
-	}
-
 	var store webhookTraceStore
-	if err := json.Unmarshal([]byte(raw), &store); err != nil {
-		return webhookTracePoll{}, fmt.Errorf("decode webhook trace: %w", err)
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &store); err != nil {
+			return webhookTracePoll{}, fmt.Errorf("decode webhook trace: %w", err)
+		}
 	}
 	if webhookID == "" {
 		startKey, startTS, ok := nextWebhookTraceRun(store.Webhooks, sinceTS)
@@ -126,16 +129,16 @@ func decodeWebhookID(webhookID string, webhooks map[string]webhookTraceRun) (str
 }
 
 // collectWebhookTraceEvents returns only events newer than the supplied cursor.
+// Completion depends on the stored terminal event, even when it was already read.
 func collectWebhookTraceEvents(run webhookTraceRun, sinceTS float64, webhookID string) webhookTracePoll {
 	result := newWebhookTracePoll(&webhookID, sinceTS, false)
 	for _, event := range run.Events {
 		eventTS := webhookTraceEventTimestamp(event)
-		if eventTS <= sinceTS {
-			continue
-		}
-		result.Events = append(result.Events, event)
-		if eventTS > result.NextSinceTS {
-			result.NextSinceTS = eventTS
+		if eventTS > sinceTS {
+			result.Events = append(result.Events, event)
+			if eventTS > result.NextSinceTS {
+				result.NextSinceTS = eventTS
+			}
 		}
 		if eventType, _ := event["event"].(string); eventType == "finished" {
 			result.Finished = true

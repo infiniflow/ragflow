@@ -1,12 +1,63 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package utility
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestWorkerPoolStatsPendingTotal(t *testing.T) {
+	tests := []struct {
+		name      string
+		submitted uint64
+		completed uint64
+		pending   uint64
+	}{
+		{name: "idle"},
+		{name: "all pending", submitted: 3, pending: 3},
+		{name: "partially completed", submitted: 3, completed: 1, pending: 2},
+		{name: "all completed", submitted: 3, completed: 3},
+		{name: "completion before submission counter", completed: 1},
+		{name: "completion ahead of nonzero submissions", submitted: 2, completed: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Model the counters observed by Stats without relying on goroutine scheduling.
+			pool := &WorkerPool[int, int]{
+				submittedTotal: tt.submitted,
+				completedTotal: tt.completed,
+			}
+			stats := pool.Stats()
+			if stats.PendingTotal != tt.pending {
+				t.Fatalf("PendingTotal = %d, want %d (submitted=%d completed=%d)",
+					stats.PendingTotal, tt.pending, tt.submitted, tt.completed)
+			}
+			if stats.SubmittedTotal != tt.submitted || stats.CompletedTotal != tt.completed {
+				t.Fatalf("stats totals = %+v, want submitted=%d completed=%d",
+					stats, tt.submitted, tt.completed)
+			}
+		})
+	}
+}
 
 func TestWorkerPoolSubmitAndStats(t *testing.T) {
 	pool := NewWorkerPool[int, int](2, 4, func(_ context.Context, in int) (int, error) {
@@ -134,7 +185,7 @@ func TestStopWaitConcurrentSubmitDoesNotPanic(t *testing.T) {
 					default:
 					}
 					if _, err := pool.Submit(t.Context(), seed+i); err != nil {
-						if err != ErrWorkerPoolStopped {
+						if !errors.Is(err, ErrWorkerPoolStopped) {
 							t.Errorf("unexpected submit error: %v", err)
 						}
 						return
@@ -211,7 +262,7 @@ func TestSubmitAfterStopWaitReturnsStopped(t *testing.T) {
 		return in, nil
 	})
 	pool.StopWait()
-	if _, err := pool.Submit(t.Context(), 1); err != ErrWorkerPoolStopped {
+	if _, err := pool.Submit(t.Context(), 1); !errors.Is(err, ErrWorkerPoolStopped) {
 		t.Fatalf("Submit after StopWait = %v, want ErrWorkerPoolStopped", err)
 	}
 }

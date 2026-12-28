@@ -14,35 +14,26 @@
 //  limitations under the License.
 //
 
-// reset.go: DSL-level "reset" transform that mirrors the runtime
-// behaviour of agent/canvas.py:Canvas.reset() in the Python backend.
+// reset.go: DSL-level "reset" transform for persisted canvas state.
 //
-// Python's Canvas.reset() does two things:
+// Because the canvas executor is reconstructed from the DSL on every Run,
+// per-component runtime caches are discarded automatically and per-session
+// Redis keys remain owned by the runtime. ResetForCanvas handles the
+// persisted DSL wipe before writing `user_canvas.dsl` back via the service
+// layer, returning the reset DSL shape expected by POST
+// /api/v1/agents/:canvas_id/reset:
 //
-//  1. Graph.reset(): clears the per-component state (path, in-memory
-//     caches) and removes the per-session Redis log/cancel keys.
-//
-//  2. Per-run state wipe: empties self.history / retrieval / memory,
-//     then walks self.globals to zero out every "sys.*" key and to
-//     restore every "env.*" key from its declared default in
-//     self.variables.
-//
-// In the Go port there is no per-canvas "Graph" runtime — the
-// executor is reconstructed from the DSL on every Run. So the
-// Python "Graph.reset()" side (step 1) is implicitly handled by the
-// per-run rebuild and the Redis keys are still owned by the runtime. The Go
-// port is responsible for the
-// per-DSL-state wipe (step 2): it transforms the persisted DSL
-// saved in user_canvas.dsl, the same way the Python handler does
-// before writing it back via UserCanvasService.update_by_id.
-//
-// Frontend parity note: api/apps/restful_apis/agent_api.py:992
-// (reset_agent) calls Canvas.reset() and returns the reset DSL in
-// the response. The Go handler returns the same shape so existing
-// frontends that call POST /api/v1/agents/:canvas_id/reset continue
-// to receive the new DSL.
+//   - empties history, retrieval, memory, and path;
+//   - zeroes out every "sys.*" key in globals;
+//   - restores every "env.*" key in globals from its declared default in
+//     variables.
 
 package dsl
+
+import (
+	"maps"
+	"ragflow/internal/common"
+)
 
 // ResetForNewSession returns a defensive copy of dsl with only
 // conversation-owned state cleared. A fresh session must not inherit the
@@ -53,7 +44,7 @@ func ResetForNewSession(dsl map[string]any) map[string]any {
 	if dsl == nil {
 		return map[string]any{}
 	}
-	out := deepCopyMap(dsl)
+	out := common.DeepCopyMap(dsl)
 	out["history"] = []any{}
 	out["path"] = []any{}
 
@@ -67,10 +58,7 @@ func ResetForNewSession(dsl map[string]any) map[string]any {
 }
 
 // ResetForCanvas returns a defensive copy of dsl with all per-run
-// state cleared, ready to be persisted back into user_canvas.dsl.
-//
-// The transform matches the Python Canvas.reset() semantics on the
-// persisted DSL:
+// state cleared, ready to be persisted back into user_canvas.dsl:
 //
 //   - history, retrieval, memory, path → emptied
 //   - globals["sys.<name>"] → zeroed by type (string→"", number→0,
@@ -80,19 +68,15 @@ func ResetForNewSession(dsl map[string]any) map[string]any {
 //     "type" (number→0, boolean→false, object→{}, array→[], else→"")
 //
 // Anything else in the DSL (graph, components, messages, ...)
-// is left untouched, matching the Python implementation which
-// only mutates history/retrieval/memory + globals.
+// is left untouched.
 func ResetForCanvas(dsl map[string]any) map[string]any {
 	if dsl == nil {
 		return map[string]any{}
 	}
-	out := copyMapStringAny(dsl)
+	out := maps.Clone(dsl)
 
-	// Per-run accumulators. The Python implementation assigns fresh
-	// empty lists to each; we mirror that by replacing whatever is
-	// stored under these keys with a fresh slice. Using a fresh slice
-	// (not a shared nil sentinel) matches the Python [] list literal
-	// in __str__ / reset.
+	// Per-run accumulators: replace whatever is stored under these keys with
+	// fresh empty slices (not nil) so JSON serialization emits `[]`.
 	out["history"] = []any{}
 	out["retrieval"] = []any{}
 	out["memory"] = []any{}
@@ -108,17 +92,15 @@ func ResetForCanvas(dsl map[string]any) map[string]any {
 	if vars == nil {
 		vars = map[string]any{}
 	}
-	vars = deepCopyMap(vars)
+	vars = common.DeepCopyMap(vars)
 
 	globals, _ := out["globals"].(map[string]any)
 	if globals == nil {
-		// An empty / missing globals map is valid: Python's reset
-		// iterates self.globals.keys() and is a no-op when empty,
-		// leaving globals as the (possibly empty) dict it was. We
-		// preserve that shape instead of inserting a nil.
+		// An empty / missing globals map is valid: leave globals as-is
+		// instead of inserting a nil.
 		return out
 	}
-	globals = deepCopyMap(globals)
+	globals = common.DeepCopyMap(globals)
 	// Stash the (deep-copied) globals back into out so the
 	// returned DSL reflects every change the reset loop makes.
 	out["globals"] = globals
@@ -224,49 +206,4 @@ func zeroByVariableType(v map[string]any) any {
 		return []any{}
 	}
 	return ""
-}
-
-// deepCopyMap returns a fresh map with the same keys, recursively
-// copying nested map / slice values. Primitives are shared by
-// reference (they are immutable in Go). This is a focused helper
-// for the reset path: in practice globals is a flat
-// string→primitive map and variables is a flat
-// string→{type, value} map, so a full deep walk is overkill, but
-// the cost is negligible and it eliminates a class of
-// "the caller's map got mutated" bugs the shallow `copyMapStringAny`
-// helper would let through.
-func deepCopyMap(m map[string]any) map[string]any {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		switch x := v.(type) {
-		case map[string]any:
-			out[k] = deepCopyMap(x)
-		case []any:
-			out[k] = deepCopySlice(x)
-		default:
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func deepCopySlice(s []any) []any {
-	if s == nil {
-		return nil
-	}
-	out := make([]any, len(s))
-	for i, v := range s {
-		switch x := v.(type) {
-		case map[string]any:
-			out[i] = deepCopyMap(x)
-		case []any:
-			out[i] = deepCopySlice(x)
-		default:
-			out[i] = x
-		}
-	}
-	return out
 }

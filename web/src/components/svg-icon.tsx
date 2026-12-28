@@ -18,6 +18,7 @@ import { IconMap, LLMFactory } from '@/constants/llm';
 import { cn } from '@/lib/utils';
 import Icon from '@ant-design/icons';
 import { IconComponentProps } from '@ant-design/icons/lib/components/Icon';
+import { File as LucideFile } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { IconFontFill } from './icon-font';
 import { RAGFlowAvatar } from './ragflow-avatar';
@@ -49,6 +50,15 @@ interface IProps extends IconComponentProps {
 const SvgIcon = memo(
   ({ name, width, height, imgClass, ...restProps }: IProps) => {
     const ListItem = routeList.find((item) => item.name === name);
+    if (!ListItem) {
+      // A missing file-type icon (e.g. a CAD .dwg/.dxf document) must not fall
+      // through to an <img> without src, which the browser paints as a broken
+      // image. Fall back to a generic document glyph, and render nothing for
+      // any other unknown icon.
+      return name.startsWith('file-icon/') ? (
+        <LucideFile size={Number(width) || 16} className={imgClass} />
+      ) : null;
+    }
     return (
       <Icon
         component={() => (
@@ -77,6 +87,9 @@ const themeIcons = [
   LLMFactory.MinerUNet,
   LLMFactory.JiekouAI,
   LLMFactory.Perplexity,
+  LLMFactory.Sarvam,
+  LLMFactory.Scaleway,
+  LLMFactory.AMDTokenLab,
 ];
 
 const svgIcons = [
@@ -89,16 +102,19 @@ const svgIcons = [
   LLMFactory.MinerUNet,
   LLMFactory.PaddleOCR,
   LLMFactory.PaddleOCRLocal,
+  LLMFactory.MiniCPMOCR,
   LLMFactory.N1n,
   // LLMFactory.DeerAPI,
   LLMFactory.Avian,
   LLMFactory.RAGcon,
   LLMFactory.SoMark,
   LLMFactory.NewAPI,
+  LLMFactory.DaoXE,
   LLMFactory.Astraflow,
   LLMFactory.AstraflowCN,
   LLMFactory.FuturMix,
   LLMFactory.Xiaomi,
+  LLMFactory.XiaomiOCR,
   LLMFactory.YouDao,
   LLMFactory.BAAI,
   LLMFactory.NomicAI,
@@ -113,7 +129,42 @@ const svgIcons = [
   LLMFactory.AIMLAPI,
   LLMFactory.GreenPT,
   LLMFactory.Synthorai,
+  LLMFactory.ApiRoute,
   LLMFactory.MWS,
+  LLMFactory.CheaperInference,
+  LLMFactory.Opper,
+  LLMFactory.TrustedRouter,
+  LLMFactory.EmpirioLabs,
+  LLMFactory.AIStupidLevel,
+  LLMFactory.Runcrate,
+  LLMFactory.Nace,
+  LLMFactory.WorldRouter,
+  LLMFactory.CloudGPU,
+  LLMFactory.Obscurify,
+  LLMFactory.HostingerRouter,
+  LLMFactory.Cheapaimodel,
+  LLMFactory.Wally,
+  LLMFactory.Onomeo,
+  LLMFactory.Shengsuanyun,
+  LLMFactory.Synap,
+  LLMFactory.Wiro,
+  LLMFactory.Crusoe,
+  LLMFactory.MartLLM,
+  LLMFactory.HopBase,
+  LLMFactory.GreenNode,
+  LLMFactory.Morse,
+  LLMFactory.Scaleway,
+  LLMFactory.TeamoRouter,
+  LLMFactory.Straitly,
+  LLMFactory.Sarvam,
+  LLMFactory.UncensoredLabs,
+  LLMFactory.Lunomi,
+  LLMFactory.RuAPI,
+  LLMFactory.Vuto,
+  LLMFactory.Infer,
+  LLMFactory.AtmoRouter,
+  LLMFactory.AMDTokenLab,
+  LLMFactory.BF16,
 ];
 
 export const LlmIcon = ({

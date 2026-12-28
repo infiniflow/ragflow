@@ -1,13 +1,52 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"ragflow/internal/agent/runtime"
 )
+
+func TestRetryFailureReporterCoalescesRepeatedErrors(t *testing.T) {
+	reporter := RetryFailureReporter{}
+	err := errors.New("429 rate limit")
+
+	if message, ok := reporter.FailureMessage(1, 6, time.Second, err, false); !ok || !strings.HasPrefix(message, "[WARN] LLM call failed (attempt 1/6)") {
+		t.Fatalf("first failure = (%q, %v), want an emitted attempt message", message, ok)
+	}
+	if message, ok := reporter.FailureMessage(2, 6, 2*time.Second, err, false); ok || message != "" {
+		t.Fatalf("second repeated failure = (%q, %v), want suppressed", message, ok)
+	}
+	if message, ok := reporter.FailureMessage(3, 6, 4*time.Second, err, false); ok || message != "" {
+		t.Fatalf("third repeated failure = (%q, %v), want suppressed", message, ok)
+	}
+	if message, ok := reporter.FailureMessage(4, 6, 8*time.Second, err, false); !ok || !strings.HasPrefix(message, "[WARN] LLM call failed: 3 repeated failures") {
+		t.Fatalf("fourth failure = (%q, %v), want a coalesced retry update", message, ok)
+	}
+	if message, ok := reporter.RecoveryMessage(5); !ok || !strings.Contains(message, "recovered after 4 failures") {
+		t.Fatalf("recovery = (%q, %v), want recovery summary", message, ok)
+	}
+}
 
 type captureChat struct{ req ChatRequest }
 
@@ -23,6 +62,59 @@ func TestGenJSONDisablesInvokerRetry(t *testing.T) {
 	}
 	if !chat.req.DisableRetry {
 		t.Fatal("GenJSON must disable retries in the underlying ChatInvoker")
+	}
+}
+
+func TestRepairJSONTextRepairsMalformedResponse(t *testing.T) {
+	got, err := RepairJSONText("Here is the result: {id: 'root', children: [{id: 'child',},]}")
+	if err != nil {
+		t.Fatalf("RepairJSONText: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("repaired JSON is invalid: %v", err)
+	}
+	if parsed["id"] != "root" {
+		t.Errorf("repaired id = %v, want root", parsed["id"])
+	}
+}
+
+type replyChat struct{ reply string }
+
+func (c replyChat) Chat(context.Context, ChatRequest) (*ChatResponse, error) {
+	return &ChatResponse{Content: c.reply}, nil
+}
+
+// A reply that drops the {"items": [...]} wrapper is still the extraction
+// contract for the callers that declare a homogeneous item list; unmarshalling
+// it as a map used to fail for every array with two or more items, discarding a
+// valid extraction after six attempts. Accepting an array is opt-in: GenJSON
+// stays object-only so a wrapper the prompt never asked for still retries.
+func TestGenJSONOrArrayAcceptsTopLevelArray(t *testing.T) {
+	const reply = `[{"type": "person", "name": "Ada"}, {"type": "person", "name": "Bob"}]`
+	m, err := GenJSONOrArray(context.Background(), replyChat{reply: reply}, ChatRequest{}, 0)
+	if err != nil {
+		t.Fatalf("GenJSONOrArray: %v", err)
+	}
+	items, ok := m["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("items = %v, want the two array entries", m["items"])
+	}
+}
+
+func TestResponseShapeClassification(t *testing.T) {
+	cases := map[string]string{
+		"":                              "empty",
+		"   \n":                         "empty",
+		"```json\n{}\n```":              "fenced",
+		`{"items": []}`:                 "object",
+		`[{"type": "place"}]`:           "array",
+		"Here is the JSON: {\"items\":": "prose",
+	}
+	for raw, want := range cases {
+		if got := responseShape(raw); got != want {
+			t.Errorf("responseShape(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 
@@ -49,6 +141,28 @@ func TestGenJSONReportsLLMFailure(t *testing.T) {
 	}
 	if !strings.Contains(messages[0], "[ERROR] LLM call failed (attempt 1/1)") || strings.Contains(messages[0], "\n") {
 		t.Fatalf("unexpected progress message: %q", messages[0])
+	}
+}
+
+// TestGenJSONRetryDelayOverride verifies the ctx-based retry-delay override
+// shortens the backoff so failure-path tests need not wait out the real ~60s
+// budget. Without the override GenJSON sleeps ~62s per failed call.
+func TestGenJSONRetryDelayOverride(t *testing.T) {
+	ctx := WithRetryDelay(context.Background(), time.Millisecond)
+	var messages []string
+	ctx = runtime.WithProgressMessageCallback(ctx, func(_, message string) {
+		messages = append(messages, message)
+	})
+	start := time.Now()
+	_, err := GenJSON(ctx, failingChat{err: errors.New("llm down")}, ChatRequest{})
+	if err == nil {
+		t.Fatal("expected the transient LLM error to surface")
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("override did not shorten retry backoff: %s", time.Since(start))
+	}
+	if len(messages) != 3 || !strings.HasPrefix(messages[0], "[WARN]") || !strings.HasPrefix(messages[1], "[WARN]") || !strings.HasPrefix(messages[2], "[ERROR] LLM call failed after 6 attempts") {
+		t.Fatalf("unexpected retry progress messages: %v", messages)
 	}
 }
 

@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -25,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -34,17 +35,21 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"go.uber.org/zap"
 
 	"ragflow/internal/channels/core"
+	"ragflow/internal/common"
 )
 
 const (
 	defaultQQBotBaseURL  = "https://api.sgroup.qq.com"
 	defaultQQBotTokenURL = "https://bots.qq.com/app/getAppAccessToken"
 	qqBotRequestTimeout  = 60 * time.Second
-	qqBotReconnectDelay  = 3 * time.Second
+	qqBotMaxRetryDelay   = time.Minute
 	qqBotIntents         = (1 << 30) | (1 << 12) | (1 << 25) | (1 << 26)
 )
+
+var errQQBotGatewayReconnect = errors.New("gateway requested reconnect")
 
 type qqBotAccount struct {
 	AccountID    string
@@ -57,7 +62,6 @@ type qqBotAccount struct {
 type qqBotChannel struct {
 	account qqBotAccount
 	client  *http.Client
-	dialer  *websocket.Dialer
 
 	mu        sync.Mutex
 	writeMu   sync.Mutex
@@ -66,6 +70,8 @@ type qqBotChannel struct {
 	done      chan struct{}
 	sessionID string
 	sequence  *int64
+
+	retryAttempts int
 }
 
 type qqBotGatewayPayload struct {
@@ -88,8 +94,7 @@ func newQQBotChannel(account qqBotAccount) *qqBotChannel {
 	}
 	return &qqBotChannel{
 		account: account,
-		client:  &http.Client{Timeout: qqBotRequestTimeout},
-		dialer:  websocket.DefaultDialer,
+		client:  newSafeChannelHTTPClient(qqBotRequestTimeout, channelURLPolicy{exactHosts: []string{"api.sgroup.qq.com", "bots.qq.com"}}),
 	}
 }
 
@@ -143,7 +148,7 @@ func (c *qqBotChannel) Start(ctx context.Context) error {
 		c.mu.Unlock()
 		close(done)
 	}()
-	log.Printf("[qqbot:%s] starting gateway client", c.account.AccountID)
+	common.Info("qqbot: starting gateway client", zap.String("account_id", c.account.AccountID))
 	return nil
 }
 
@@ -199,8 +204,13 @@ func (c *qqBotChannel) Send(ctx context.Context, msg core.OutgoingMessage) error
 	return c.requestJSON(ctx, token, http.MethodPost, path, body, true, false, nil)
 }
 
+// run maintains the QQ gateway connection and reconnects when it closes.
 func (c *qqBotChannel) run(ctx context.Context) {
+	c.mu.Lock()
+	c.retryAttempts = 0
+	c.mu.Unlock()
 	for ctx.Err() == nil {
+		// 1. Fetch credentials and the gateway URL to open or resume a session.
 		token, err := c.getAccessToken(ctx)
 		if err == nil {
 			var gatewayURL string
@@ -209,22 +219,48 @@ func (c *qqBotChannel) run(ctx context.Context) {
 				err = c.runGatewaySession(ctx, gatewayURL, token)
 			}
 		}
-		if err != nil && ctx.Err() == nil {
-			log.Printf("[qqbot:%s] gateway loop error: %v", c.account.AccountID, err)
+		if ctx.Err() != nil {
+			return
 		}
-		if !waitForContext(ctx, qqBotReconnectDelay) {
+
+		// 2. Wait according to the disconnect reason, unless the channel stops.
+		delay := c.gatewayRetryDelay(err)
+		switch {
+		case errors.Is(err, errQQBotGatewayReconnect):
+			common.Info("qqbot: reconnecting at gateway request", zap.String("account_id", c.account.AccountID), zap.Duration("retry_delay", delay))
+		case err != nil:
+			common.Error("qqbot: gateway loop error", err, zap.String("account_id", c.account.AccountID), zap.Duration("retry_delay", delay))
+		}
+		if !waitForContext(ctx, delay) {
 			return
 		}
 	}
 }
 
+// gatewayRetryDelay returns the delay before the next QQ gateway connection.
+func (c *qqBotChannel) gatewayRetryDelay(err error) time.Duration {
+	// 1. Use a short delay for a gateway request and keep the failure count.
+	if errors.Is(err, errQQBotGatewayReconnect) {
+		return initialChannelRetryDelay
+	}
+
+	// 2. Count connection failures and cap the QQ retry delay at one minute.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retryAttempts++
+	return min(channelRetryDelay(c.retryAttempts), qqBotMaxRetryDelay)
+}
+
+// runGatewaySession keeps one QQ WebSocket session open until it ends.
 func (c *qqBotChannel) runGatewaySession(ctx context.Context, gatewayURL string, token string) error {
-	conn, _, err := c.dialer.DialContext(ctx, gatewayURL, nil)
+	conn, _, err := dialSafeChannelWebSocket(ctx, gatewayURL, nil, qqBotRequestTimeout, channelURLPolicy{
+		hostSuffixes: []string{"qq.com"},
+	})
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	log.Printf("[qqbot:%s] connected to gateway", c.account.AccountID)
+	common.Info("qqbot: connected to gateway", zap.String("account_id", c.account.AccountID))
 
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -247,7 +283,7 @@ func (c *qqBotChannel) runGatewaySession(ctx context.Context, gatewayURL string,
 		}
 		var payload qqBotGatewayPayload
 		if err := json.Unmarshal(data, &payload); err != nil {
-			log.Printf("[qqbot:%s] invalid gateway payload: %.200s", c.account.AccountID, data)
+			common.Warn("qqbot: invalid gateway payload", zap.String("account_id", c.account.AccountID), zap.String("payload", fmt.Sprintf("%.200s", data)))
 			continue
 		}
 		if payload.Sequence != nil {
@@ -272,20 +308,17 @@ func (c *qqBotChannel) runGatewaySession(ctx context.Context, gatewayURL string,
 		case 11:
 			continue
 		case 7:
-			return errors.New("gateway requested reconnect")
+			return errQQBotGatewayReconnect
 		case 9:
 			var canResume bool
 			_ = json.Unmarshal(payload.Data, &canResume)
 			if !canResume {
 				c.clearSession()
-				if !waitForContext(ctx, qqBotReconnectDelay) {
-					return ctx.Err()
-				}
 			}
 			return fmt.Errorf("invalid gateway session (can_resume=%t)", canResume)
 		case 0:
 			if err := c.handleDispatch(ctx, payload.Type, payload.Data); err != nil {
-				log.Printf("[qqbot:%s] ignored invalid %s event: %v", c.account.AccountID, payload.Type, err)
+				common.Warn("qqbot: ignored invalid event", zap.String("account_id", c.account.AccountID), zap.String("event_type", payload.Type), zap.Error(err))
 			}
 		}
 	}
@@ -306,7 +339,7 @@ func (c *qqBotChannel) runHeartbeat(ctx context.Context, conn *websocket.Conn, i
 		case <-ticker.C:
 			payload := map[string]any{"op": 1, "d": c.currentSequence()}
 			if err := c.writeJSON(conn, payload); err != nil {
-				log.Printf("[qqbot:%s] heartbeat failed: %v", c.account.AccountID, err)
+				common.Error("qqbot: heartbeat failed", err, zap.String("account_id", c.account.AccountID))
 				_ = conn.Close()
 				return
 			}
@@ -352,10 +385,14 @@ func (c *qqBotChannel) handleDispatch(ctx context.Context, eventType string, dat
 	if eventType == "READY" {
 		c.mu.Lock()
 		c.sessionID = anyToString(raw["session_id"])
+		c.retryAttempts = 0
 		c.mu.Unlock()
 		return nil
 	}
 	if eventType == "RESUMED" {
+		c.mu.Lock()
+		c.retryAttempts = 0
+		c.mu.Unlock()
 		return nil
 	}
 	incoming := c.normalizeIncomingEvent(eventType, raw)
@@ -369,11 +406,11 @@ func (c *qqBotChannel) handleDispatch(ctx context.Context, eventType string, dat
 		go func() {
 			defer func() {
 				if r := recover(); r != nil {
-					log.Printf("[qqbot:%s] handler panic: %v\n%s", c.account.AccountID, r, debug.Stack())
+					common.Error("qqbot: handler panic", fmt.Errorf("panic: %v", r), zap.String("account_id", c.account.AccountID), zap.String("stack", string(debug.Stack())))
 				}
 			}()
 			if err := handler(ctx, *incoming); err != nil {
-				log.Printf("[qqbot:%s] handler error: %v", c.account.AccountID, err)
+				common.Error("qqbot: handler error", err, zap.String("account_id", c.account.AccountID))
 			}
 		}()
 	}
@@ -496,12 +533,12 @@ func (c *qqBotChannel) requestJSON(
 		return err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("status: %d, response: %s", resp.StatusCode, payload)
+		return fmt.Errorf("status: %d, response: %.200s", resp.StatusCode, payload)
 	}
 	if len(bytes.TrimSpace(payload)) == 0 {
 		return nil
@@ -576,15 +613,4 @@ func anyToString(value any) string {
 		return ""
 	}
 	return fmt.Sprint(value)
-}
-
-func waitForContext(ctx context.Context, delay time.Duration) bool {
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }

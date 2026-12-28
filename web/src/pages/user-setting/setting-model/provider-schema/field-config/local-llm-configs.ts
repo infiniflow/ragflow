@@ -51,6 +51,7 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     undefined,
     'https://github.com/infiniflow/ragflow/blob/main/docs/guides/models/deploy_local_llm.mdx',
   ),
+  [LLMFactory.XiaomiOCR]: buildLocalConfig(LLMFactory.XiaomiOCR, 'XiaomiOCR'),
   [LLMFactory.Xinference]: buildLocalConfig(
     LLMFactory.Xinference,
     'Xinference',
@@ -104,6 +105,16 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     undefined,
     'https://platform.openai.com/docs/models/gpt-4',
   ),
+  [LLMFactory.Shengsuanyun]: {
+    ...buildLocalConfig(
+      LLMFactory.Shengsuanyun,
+      'Shengsuanyun',
+      false,
+      undefined,
+      'https://lean.shengsuanyun.com/apidocs',
+    ),
+    defaultInstanceName: 'shengsuanyun',
+  },
   [LLMFactory.MWS]: buildLocalConfig(
     LLMFactory.MWS,
     'MWS',
@@ -181,7 +192,7 @@ export const LocalLlmConfigs: Record<string, ProviderConfig> = {
     'GPUStack',
     false,
     undefined,
-    'https://docs.gpustack.ai/latest/quickstart',
+    'https://docs.gpustack.ai/latest/integrations/integrate-with-ragflow/',
   ),
   [LLMFactory.VLLM]: buildLocalConfig(
     LLMFactory.VLLM,
@@ -242,20 +253,20 @@ function buildLocalConfig(
     //   placeholder: 'modelNameMessage',
     // },
     {
-      name: 'base_url',
-      label: 'addLlmBaseUrl',
-      type: 'inputSelect',
-      required: true,
-      placeholder: 'baseUrlNameMessage',
-      autoComplete: 'new-password',
-      shouldRender: 'hideWhenInstanceExists',
-    },
-    {
       name: 'api_key',
       label: 'apiKey',
       type: FormFieldType.Password,
       required: false,
       placeholder: 'apiKeyMessage',
+      autoComplete: 'new-password',
+      shouldRender: 'hideWhenInstanceExists',
+    },
+    {
+      name: 'base_url',
+      label: 'addLlmBaseUrl',
+      type: 'inputSelect',
+      required: true,
+      placeholder: 'baseUrlNameMessage',
       autoComplete: 'new-password',
       shouldRender: 'hideWhenInstanceExists',
     },

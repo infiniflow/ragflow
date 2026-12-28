@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package nats
@@ -68,12 +68,34 @@ func (n *NatsEngine) initSyncerStreamLocked() error {
 		Retention:  jetstream.WorkQueuePolicy,
 		Storage:    jetstream.FileStorage,
 		Discard:    jetstream.DiscardNew,
-		MaxMsgs:    1024 * 128,
-		MaxBytes:   1024 * 1024 * 64,
+		MaxMsgs:    1024 * 1024,
+		MaxBytes:   1024 * 1024 * 1024,
 		Duplicates: 10 * time.Minute,
 	})
 	if err != nil {
-		return fmt.Errorf("syncer: create stream: %w", err)
+		if !isStreamExistsErr(err) {
+			return fmt.Errorf("syncer: create stream: %w", err)
+		}
+		stream, err = n.jetStream.Stream(ctx, syncerStreamName)
+		if err != nil {
+			return fmt.Errorf("syncer: get existing stream: %w", err)
+		}
+		// Reconcile an existing stream created under older settings with the
+		// current config (DiscardNew + larger MaxMsgs/MaxBytes). CreateStream
+		// never touches an already-existing stream, so UpdateStream is required.
+		stream, err = n.jetStream.UpdateStream(ctx, jetstream.StreamConfig{
+			Name:       syncerStreamName,
+			Subjects:   []string{syncerSubjectPattern},
+			Retention:  jetstream.WorkQueuePolicy,
+			Storage:    jetstream.FileStorage,
+			Discard:    jetstream.DiscardNew,
+			MaxMsgs:    1024 * 1024,
+			MaxBytes:   1024 * 1024 * 1024,
+			Duplicates: 10 * time.Minute,
+		})
+		if err != nil {
+			return fmt.Errorf("syncer: update existing stream: %w", err)
+		}
 	}
 	n.syncerStream = stream
 	return nil
@@ -124,7 +146,25 @@ func (n *NatsEngine) initSyncCheckpointsLocked() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	kv, err := n.jetStream.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{
+	kv, err := n.openSyncCheckpointBucket(ctx)
+	if err != nil {
+		return fmt.Errorf("syncer checkpoint: open kv: %w", err)
+	}
+	n.syncCheckpointKV = kv
+	return nil
+}
+
+// openSyncCheckpointBucket reuses an existing checkpoint bucket and creates it
+// only when it is absent. CreateOrUpdateKeyValue rewrites the backing stream on
+// every start, and nats.go turns a zero Replicas into one, so a bucket an
+// operator provisioned on a replicated JetStream cluster would be asked to
+// shrink to a single replica each time a Syncer initialises its checkpoints.
+func (n *NatsEngine) openSyncCheckpointBucket(ctx context.Context) (jetstream.KeyValue, error) {
+	kv, err := n.jetStream.KeyValue(ctx, syncCheckpointBucket)
+	if !errors.Is(err, jetstream.ErrBucketNotFound) {
+		return kv, err
+	}
+	kv, err = n.jetStream.CreateKeyValue(ctx, jetstream.KeyValueConfig{
 		Bucket:       syncCheckpointBucket,
 		Description:  "running datasource sync checkpoints",
 		History:      1,
@@ -132,11 +172,12 @@ func (n *NatsEngine) initSyncCheckpointsLocked() error {
 		MaxValueSize: 1024 * 1024,
 		Storage:      jetstream.FileStorage,
 	})
-	if err != nil {
-		return fmt.Errorf("syncer checkpoint: create kv: %w", err)
+	if errors.Is(err, jetstream.ErrBucketExists) {
+		// Another instance created the bucket between the lookup and the
+		// create; reuse the one it provisioned.
+		return n.jetStream.KeyValue(ctx, syncCheckpointBucket)
 	}
-	n.syncCheckpointKV = kv
-	return nil
+	return kv, err
 }
 
 func syncerPushConsumerConfig() jetstream.ConsumerConfig {

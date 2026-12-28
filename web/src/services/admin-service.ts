@@ -19,14 +19,19 @@ import axios from 'axios';
 
 import message from '@/components/ui/message';
 import { Authorization } from '@/constants/authorization';
+import { ResponseCode } from '@/constants/response';
 import i18n from '@/locales/config';
 import { Routes } from '@/routes';
 import api from '@/utils/api';
-import authorizationUtil, {
-  getAuthorization,
-} from '@/utils/authorization-util';
+import { adminStorage } from '@/utils/authorization-util';
+import notification from '@/utils/notification';
 import { convertTheKeysOfTheObjectToSnake } from '@/utils/common-util';
 import { ResultCode, RetcodeMessage } from '@/utils/request';
+import {
+  adaptServiceDetail,
+  adaptServiceList,
+  GoServiceStatus,
+} from './admin-service-adapter';
 
 const request = axios.create({
   timeout: 300000,
@@ -40,7 +45,7 @@ request.interceptors.request.use((config) => {
 
   // @ts-ignore
   if (!newConfig.skipToken) {
-    newConfig.headers.set(Authorization, getAuthorization());
+    newConfig.headers.set(Authorization, adminStorage.getAuthorization());
   }
 
   return newConfig;
@@ -55,18 +60,26 @@ request.interceptors.response.use(
     const { data } = response ?? {};
 
     if (data?.code === 100) {
-      message.error(data?.message);
+      message.error(data?.message, { position: 'top-right' });
     } else if (data?.code === 401) {
       message.error(data?.message, {
         description: data?.message,
+        position: 'top-right',
       });
 
-      authorizationUtil.removeAll();
+      adminStorage.removeAll();
       history.push(Routes.Admin);
       window.location.reload();
+    } else if (data?.code === ResponseCode.Warning) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
     } else if (data?.code && data.code !== 0) {
       message.error(`${i18n.t('message.hint')}: ${data?.code}`, {
         description: data?.message,
+        position: 'top-right',
       });
     }
 
@@ -91,9 +104,15 @@ request.interceptors.response.use(
         duration: 3,
       });
 
-      authorizationUtil.removeAll();
+      adminStorage.removeAll();
       history.push(Routes.Admin);
       window.location.reload();
+    } else if (data?.code === ResponseCode.Warning) {
+      notification.warning({
+        message: `${i18n.t('message.hint')} : ${data?.code}`,
+        description: data?.message,
+        duration: 3,
+      });
     } else if (data?.code && data.code !== 0) {
       message.error({
         message: `${i18n.t('message.hint')}: ${data?.code}`,
@@ -139,15 +158,8 @@ const {
   adminRevokeRolePermissions,
 
   adminGetUserPermissions,
-  adminUpdateUserRole,
 
   adminListResources,
-
-  adminListWhitelist,
-  adminCreateWhitelistEntry,
-  adminUpdateWhitelistEntry,
-  adminDeleteWhitelistEntry,
-  adminImportWhitelist,
 
   adminGetSystemVersion,
 
@@ -166,21 +178,26 @@ type ResponseData<D = NonNullable<unknown>> = {
 
 export const login = (params: { email: string; password: string }) =>
   request.post<ResponseData<AdminService.LoginData>>(adminLogin, params);
-export const logout = () => request.post<ResponseData<boolean>>(adminLogout);
+export const logout = () => request.post<ResponseData<void>>(adminLogout);
 export const listUsers = () =>
   request.get<ResponseData<AdminService.ListUsersItem[]>>(adminListUsers, {});
 
-export const createUser = (email: string, password: string) =>
-  request.post<ResponseData<boolean>>(adminCreateUser, {
+export const createUser = (
+  email: string,
+  password: string,
+  nickname?: string,
+) =>
+  request.post<ResponseData<Record<string, unknown>>>(adminCreateUser, {
     username: email,
     password,
+    nickname,
   });
 
-export const grantSuperuser = (email: string) =>
-  request.put<ResponseData<void>>(api.adminSetSuperuser(email));
+export const grantSuperuser = (userId: string) =>
+  request.put<ResponseData<void>>(api.adminSetSuperuser(userId));
 
-export const revokeSuperuser = (email: string) =>
-  request.delete<ResponseData<void>>(api.adminSetSuperuser(email));
+export const revokeSuperuser = (userId: string) =>
+  request.delete<ResponseData<void>>(api.adminSetSuperuser(userId));
 
 export const getUserDetails = (email: string) =>
   request.get<ResponseData<[AdminService.UserDetail]>>(
@@ -194,19 +211,24 @@ export const listUserAgents = (email: string) =>
   request.get<ResponseData<AdminService.ListUserAgentItem[]>>(
     adminListUserAgents(email),
   );
-export const updateUserStatus = (email: string, status: 'on' | 'off') =>
-  request.put(adminUpdateUserStatus(email), { activate_status: status });
-export const updateUserPassword = (email: string, password: string) =>
-  request.put(adminUpdateUserPassword(email), { new_password: password });
-export const deleteUser = (email: string) =>
-  request.delete(adminDeleteUser(email));
+export const updateUserStatus = (userId: string, enabled: boolean) =>
+  request.put(adminUpdateUserStatus(userId), { enabled });
+export const updateUserPassword = (userId: string, password: string) =>
+  request.put(adminUpdateUserPassword(userId), { new_password: password });
+export const deleteUser = (userId: string) =>
+  request.delete(adminDeleteUser(userId));
 
-export const listServices = () =>
-  request.get<ResponseData<AdminService.ListServicesItem[]>>(adminListServices);
-export const showServiceDetails = (serviceId: number) =>
-  request.get<ResponseData<AdminService.ServiceDetail>>(
-    adminShowServiceDetails(String(serviceId)),
+export const listServices = async () => {
+  const { data } =
+    await request.get<ResponseData<GoServiceStatus[]>>(adminListServices);
+  return data.code === 0 ? adaptServiceList(data.data) : [];
+};
+export const showServiceDetails = async (serviceId: number | string) => {
+  const { data } = await request.get<ResponseData<GoServiceStatus>>(
+    adminShowServiceDetails(encodeURIComponent(String(serviceId))),
   );
+  return data.code === 0 ? adaptServiceDetail(data.data) : undefined;
+};
 
 export const createRole = (params: {
   roleName: string;
@@ -250,41 +272,12 @@ export const revokeRolePermissions = (
     data: { revoke_permissions: permissions },
   });
 
-export const updateUserRole = (username: string, role: string) =>
-  request.put<ResponseData<never>>(adminUpdateUserRole(username), {
-    role_name: role,
-  });
 export const getUserPermissions = (username: string) =>
   request.get<ResponseData<AdminService.UserDetailWithPermission>>(
     adminGetUserPermissions(username),
   );
 export const listResources = () =>
   request.get<ResponseData<AdminService.ResourceType>>(adminListResources);
-
-export const listWhitelist = () =>
-  request.get<
-    ResponseData<{
-      total: number;
-      white_list: AdminService.ListWhitelistItem[];
-    }>
-  >(adminListWhitelist);
-
-export const createWhitelistEntry = (email: string) =>
-  request.post<ResponseData<never>>(adminCreateWhitelistEntry, { email });
-
-export const updateWhitelistEntry = (id: number, email: string) =>
-  request.put<ResponseData<never>>(adminUpdateWhitelistEntry(id), { email });
-
-export const deleteWhitelistEntry = (email: string) =>
-  request.delete<ResponseData<never>>(adminDeleteWhitelistEntry(email));
-
-export const importWhitelistFromExcel = (file: File) => {
-  const fd = new FormData();
-
-  fd.append('file', file);
-
-  return request.post<ResponseData<never>>(adminImportWhitelist, fd);
-};
 
 export const getSystemVersion = () =>
   request.get<ResponseData<{ version: string }>>(adminGetSystemVersion);
@@ -300,8 +293,10 @@ export const getSandboxProviderSchema = (providerId: string) =>
     adminGetSandboxProviderSchema(providerId),
   );
 
-export const getSandboxConfig = () =>
-  request.get<ResponseData<AdminService.SandboxConfig>>(adminGetSandboxConfig);
+export const getSandboxConfig = (providerType?: string) =>
+  request.get<ResponseData<AdminService.SandboxConfig>>(adminGetSandboxConfig, {
+    params: { provider_type: providerType },
+  });
 
 export const setSandboxConfig = (params: {
   providerType: string;

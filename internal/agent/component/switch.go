@@ -28,18 +28,17 @@
 // MultiBranch wiring (see canvas/multibranch.go). The eino
 // `compose.NewGraphMultiBranch` integration is a thin pass-through:
 // the routing decision lives here, MultiBranch just wires the edges.
-//
-// Mirrors the Python agent/component/switch.py behavior.
 package component
 
 import (
 	"context"
 	"fmt"
-	"maps"
+	"math"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 
 	"gorm.io/gorm"
 )
@@ -68,20 +67,20 @@ func (s *SwitchComponent) Name() string { return s.name }
 
 // Invoke evaluates the conditions list in order, returns the first
 // matching group's downstream cpn_ids at outputs["_next"]. If no
-// group matches, outputs["_next"] = inputs["default"] (a
-// free-form string — resolved to a real cpn_id by the canvas
-// scheduler's MultiBranch wiring in canvas/multibranch.go).
+// group matches, outputs["_next"] is the explicit "default" cpn_id
+// when set; otherwise it is every non-empty end_cpn_ids entry — the
+// legacy ELSE/Other destinations, which may fan out to several
+// targets (see switchDefaultTargets).
 // Unknown / empty inputs are tolerated: an absent "conditions"
-// list yields outputs["_next"] = inputs["default"].
+// list yields the default / end_cpn_ids routing described above.
 //
 // The "to" field in each condition group can be a single string
-// or a list of strings — Python's Switch routes to ALL targets
-// in the "to" list simultaneously. The Go port mirrors this by
-// returning "_next" as a []any (list of cpn_ids). The canvas
-// scheduler's MultiBranch condition consumes this list via
-// NewGraphMultiBranch so every declared target fires.
+// or a list of strings — Switch routes to ALL targets in the "to"
+// list simultaneously by returning "_next" as a []any (list of
+// cpn_ids). The canvas scheduler's MultiBranch condition consumes
+// this list via NewGraphMultiBranch so every declared target fires.
 func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Switch: %w", err)
 	}
@@ -97,10 +96,7 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 		merged[k] = v
 	}
 
-	defaultNext, _ := merged["default"].(string)
-	if defaultNext == "" {
-		defaultNext = legacySwitchDefaultTarget(merged)
-	}
+	defaultTargets := switchDefaultTargets(merged)
 	if raw, ok := merged["conditions"].([]any); ok {
 		for i, item := range raw {
 			group, ok := item.(map[string]any)
@@ -118,10 +114,9 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			if len(targets) == 0 {
 				targets = []string{"matched_" + strconv.Itoa(i)}
 			}
-			// Return all targets as a list. Python's Switch routes
-			// to every cpn_id in the "to" list; the canvas
-			// scheduler's MultiBranch condition uses
-			// NewGraphMultiBranch to fire all of them.
+			// Return all targets as a list so the canvas scheduler's
+			// MultiBranch condition fires every cpn_id in "to" via
+			// NewGraphMultiBranch.
 			nextAny := make([]any, len(targets))
 			for j, t := range targets {
 				nextAny[j] = t
@@ -129,9 +124,16 @@ func (s *SwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[st
 			return map[string]any{"_next": nextAny}, nil
 		}
 	}
-	// Default: single target. Wrap as a one-element list so the
-	// MultiBranch condition can still consume it uniformly.
-	return map[string]any{"_next": []any{defaultNext}}, nil
+	// No condition matched: route to the default / ELSE targets.
+	// Wrapped as a list so the MultiBranch condition can consume it
+	// uniformly — the same shape the matched-condition path above
+	// returns, so an ELSE branch fanning out to several end_cpn_ids
+	// fires all of them.
+	nextAny := make([]any, len(defaultTargets))
+	for i, t := range defaultTargets {
+		nextAny[i] = t
+	}
+	return map[string]any{"_next": nextAny}, nil
 }
 
 // Stream is a synchronous facade over Invoke for P0. Switch is a
@@ -175,9 +177,8 @@ func evaluateGroup(group map[string]any, state *runtime.CanvasState) (bool, erro
 		// An empty group must NOT match — otherwise a Switch with
 		// no clauses (or all skipped `cpn_id`s) routes to the empty
 		// group's `to` target before reaching the else / end_cpn_ids
-		// branch. Mirrors PR #15644: the Python `if all(res):` form
-		// was buggy for the same reason (all([]) is True) and was
-		// tightened to `if res and all(res):`. The Go fix is the
+		// branch. Mirrors Python's `if res and all(res):` tightening
+		// (since bare `all([])` is True). The Go fix is the
 		// empty-clauses short-circuit: an un-matchable group falls
 		// through to the next condition or the end targets.
 		return false, nil
@@ -223,10 +224,20 @@ func normalizeLegacyGroup(group map[string]any) (string, []any) {
 			continue
 		}
 		left := legacySwitchLeft(item)
+		if left == "" {
+			// No operand: neither the legacy `cpn_id` nor the newer `left`
+			// field names what to compare. Python skips such an item
+			// (`if not item["cpn_id"]: continue`), and the front end creates
+			// one whenever "Add" is pressed and the row is left unfilled — it
+			// appends `{operator}` only. Keeping the clause would compare ""
+			// against "", which satisfies `contains`, `=` and `empty` and
+			// routes the run to a branch whose condition was never configured.
+			continue
+		}
 		operator, _ := item["operator"].(string)
 		clause := map[string]any{
 			"left": left,
-			"op":   normalizeLegacySwitchOperator(operator),
+			"op":   operator,
 		}
 		if v, ok := item["value"]; ok {
 			clause["right"] = v
@@ -254,22 +265,25 @@ func legacySwitchLeft(item map[string]any) string {
 	return cpnRef
 }
 
-func normalizeLegacySwitchOperator(op string) string {
+func normalizeSwitchOperator(op string) string {
 	switch op {
-	case "", "=":
+	case "", "=", "==":
 		return "=="
-	case "<>":
+	case "<>", "≠", "!=":
 		return "!="
+	case "≥":
+		return ">="
+	case "≤":
+		return "<="
 	default:
 		return op
 	}
 }
 
 // switchGroupTargets returns all cpn_ids from the group's "to" field.
-// The "to" field can be a single string or a list of strings —
-// Python's Switch routes to ALL targets simultaneously, and the
-// Go port mirrors this via NewGraphMultiBranch in the canvas
-// scheduler. Returns nil when "to" is absent or empty.
+// The "to" field can be a single string or a list of strings — Switch
+// routes to ALL targets simultaneously via NewGraphMultiBranch in the
+// canvas scheduler. Returns nil when "to" is absent or empty.
 func switchGroupTargets(group map[string]any) []string {
 	if group == nil {
 		return nil
@@ -311,25 +325,39 @@ func switchGroupTarget(group map[string]any) (string, bool) {
 	return "", false
 }
 
-func legacySwitchDefaultTarget(merged map[string]any) string {
+// switchDefaultTargets resolves the no-match routing set: the
+// explicit "default" cpn_id when set, otherwise every non-empty
+// end_cpn_ids entry in configuration order, mirroring the
+// matched-condition path, which returns every "to" target. Entries
+// that are empty or not strings are skipped. When neither source
+// yields a target, the single-empty-string shape is kept so
+// downstream consumers see the "no successor" signal.
+func switchDefaultTargets(merged map[string]any) []string {
+	if next, _ := merged["default"].(string); next != "" {
+		return []string{next}
+	}
+	var targets []string
 	if merged == nil {
-		return ""
+		return []string{""}
 	}
 	if raw, ok := merged["end_cpn_ids"].([]any); ok {
 		for _, item := range raw {
 			if next, ok := item.(string); ok && next != "" {
-				return next
+				targets = append(targets, next)
 			}
 		}
 	}
 	if raw, ok := merged["end_cpn_ids"].([]string); ok {
 		for _, next := range raw {
 			if next != "" {
-				return next
+				targets = append(targets, next)
 			}
 		}
 	}
-	return ""
+	if len(targets) == 0 {
+		return []string{""}
+	}
+	return targets
 }
 
 // evaluateClause resolves a single clause. left is a {{...}} reference
@@ -347,28 +375,24 @@ func legacySwitchDefaultTarget(merged map[string]any) string {
 func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, error) {
 	left, _ := clause["left"].(string)
 	op, _ := clause["op"].(string)
-	if op == "" {
-		op = "=="
-	}
+	op = normalizeSwitchOperator(op)
 
 	// "empty" / "not empty" don't read `right`.
 	if op == "empty" {
-		return isEmptyValue(leftValue(left, state)), nil
+		return isEmptyValue(leftValueForEmpty(left, state)), nil
 	}
 	if op == "not empty" {
-		return !isEmptyValue(leftValue(left, state)), nil
+		return !isEmptyValue(leftValueForEmpty(left, state)), nil
 	}
 
 	right := clause["right"]
 	lv := leftValue(left, state)
 
-	// Port of python PR #16320: for the four string operators,
-	// coerce nil on either side to "". In Python this avoids
-	// AttributeError on `.lower()`; in Go there's no crash (fmt
-	// renders nil as "<nil>"), but the Python post-fix semantic —
-	// where "foo" contains None is True — diverges from Go's
-	// "<nil>" rendering. Coercing to "" aligns the Go port with
-	// the Python workflow.
+	// For the four string operators, coerce nil on either side to "".
+	// In Python this avoids AttributeError on `.lower()`; in Go there's
+	// no crash (fmt renders nil as "<nil>"), but Python's semantic —
+	// where "foo" contains None is True — diverges from Go's "<nil>"
+	// rendering. Coercing to "" aligns the Go port with Python.
 	if op == "contains" || op == "not contains" || op == "start with" || op == "end with" {
 		if lv == nil {
 			lv = ""
@@ -385,10 +409,10 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 		return !equalFoldValues(lv, right), nil
 	case "contains":
 		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return containsString(strings.ToLower(ls), strings.ToLower(rs)), nil
+		return common.ContainsFold(ls, rs), nil
 	case "not contains":
 		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
-		return !containsString(strings.ToLower(ls), strings.ToLower(rs)), nil
+		return !common.ContainsFold(ls, rs), nil
 	case "start with":
 		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
 		return strings.HasPrefix(strings.ToLower(ls), strings.ToLower(rs)), nil
@@ -396,10 +420,18 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 		ls, rs := fmt.Sprintf("%v", lv), fmt.Sprintf("%v", right)
 		return strings.HasSuffix(strings.ToLower(ls), strings.ToLower(rs)), nil
 	case ">", "<", ">=", "<=":
+		// An operand that does not parse as a number makes the clause a
+		// non-match instead of an error: the comparison value comes
+		// straight from the condition config and defaults to "" (the
+		// component's check() only requires a branch target), so a
+		// numeric variable against an empty or text value used to abort
+		// the whole canvas run. Falling through to the next condition or
+		// the else targets matches how the string operators already
+		// tolerate unparseable operands.
 		ln, lok := numericize(lv)
 		rn, rok := numericize(right)
 		if !lok || !rok {
-			return false, fmt.Errorf("operator %q requires numeric operands (left=%T, right=%T)", op, lv, right)
+			return false, nil
 		}
 		switch op {
 		case ">":
@@ -408,7 +440,7 @@ func evaluateClause(clause map[string]any, state *runtime.CanvasState) (bool, er
 			return ln < rn, nil
 		case ">=":
 			return ln >= rn, nil
-		case "<=":
+		default:
 			return ln <= rn, nil
 		}
 	}
@@ -428,13 +460,28 @@ func leftValue(left string, state *runtime.CanvasState) any {
 	if !runtime.VarRefPattern.MatchString(left) {
 		return left
 	}
-	resolved, err := runtime.ResolveTemplate(left, state)
+	resolved, err := runtime.ResolveTemplateOperand(left, state)
 	if err != nil {
 		// On resolution failure, return the raw string so == can still
 		// operate; we don't want a misconfigured ref to crash the run.
 		return left
 	}
 	return resolved
+}
+
+func leftValueForEmpty(left string, state *runtime.CanvasState) any {
+	if !runtime.VarRefPattern.MatchString(left) {
+		return left
+	}
+	match := runtime.VarRefPattern.FindStringSubmatch(left)
+	if len(match) < 2 {
+		return left
+	}
+	value, err := state.GetVar(match[1])
+	if err != nil {
+		return left
+	}
+	return value
 }
 
 // equalValues compares two any values with a forgiving type coercion
@@ -450,8 +497,8 @@ func equalValues(a, b any) bool {
 
 // equalFoldValues is the case-insensitive variant of equalValues.
 // Used by the "==" / "!=" operators in evaluateClause so user-facing
-// labels like "Hello" and "hello" compare equal — matches Python's
-// Categorize / Switch node semantics.
+// labels like "Hello" and "hello" compare equal (consistent with
+// Categorize / Switch node semantics).
 func equalFoldValues(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -469,48 +516,30 @@ func equalFoldValues(a, b any) bool {
 	return strings.EqualFold(as, bs)
 }
 
-func containsString(haystack, needle string) bool {
-	if needle == "" {
-		return true
-	}
-	return indexOf(haystack, needle) >= 0
-}
-
-// indexOf is a tiny wrapper around strings.Index to keep the operator
-// table readable. strings import is hidden behind this helper to
-// minimize the import list surface.
-func indexOf(s, sub string) int {
-	// use stdlib to avoid hand-rolling
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
 // numericize attempts to convert v to float64. Returns ok=false if v
 // is a string that doesn't parse as a number (e.g. an LLM response);
-// numeric operators will then error out with a clear message.
+// numeric operators treat that as a non-match rather than an error.
 func numericize(v any) (float64, bool) {
+	var n float64
 	switch x := v.(type) {
 	case int:
-		return float64(x), true
+		n = float64(x)
 	case int64:
-		return float64(x), true
+		n = float64(x)
 	case float64:
-		return x, true
+		n = x
 	case float32:
-		return float64(x), true
+		n = float64(x)
 	case string:
 		f, err := strconv.ParseFloat(x, 64)
 		if err != nil {
 			return 0, false
 		}
-		return f, true
+		n = f
 	default:
 		return 0, false
 	}
+	return n, !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
 // isEmptyValue reports whether a value is "empty" by the canvas DSL
@@ -528,13 +557,6 @@ func isEmptyValue(v any) bool {
 	}
 	return false
 }
-
-// mapsCopyDup is a no-op duplicate alias kept for symmetry with the
-// begin.go / message.go helpers in the package; here Switch doesn't
-// need to copy maps but the alias documents the convention.
-var _ = mapsCopyDup
-
-func mapsCopyDup(dst, src map[string]any) { maps.Copy(dst, src) }
 
 func init() {
 	Register(componentNameSwitch, NewSwitchComponent)

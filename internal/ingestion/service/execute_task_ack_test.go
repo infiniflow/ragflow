@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -36,6 +52,7 @@ type fakeTaskHandle struct {
 }
 
 func (f *fakeTaskHandle) GetMessage() common.TaskMessage { return f.msg }
+func (f *fakeTaskHandle) Subject() string                { return "" }
 
 func (f *fakeTaskHandle) Ack() error {
 	f.mu.Lock()
@@ -100,7 +117,7 @@ func TestExecuteTask_AcksMessageOnCompletion(t *testing.T) {
 	)
 
 	ctx := t.Context()
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return nil
 	}
@@ -134,7 +151,7 @@ func TestExecuteTask_AcksMessageOnFailure(t *testing.T) {
 	)
 	ctx := t.Context()
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return errors.New("boom")
 	}
@@ -156,7 +173,7 @@ func TestExecuteTask_AcksMessageOnFailure(t *testing.T) {
 
 // TestExecuteTask_AcksMessageOnContextCancel: a task with a cancelled context
 // (e.g. Redis cancel flag or Ingestor shutdown) is now terminal — the cancel
-// is durably recorded (progress=-1, run=CANCEL) and the message is Acked to
+// is durably recorded (progress=-1, STOPPED) and the message is Acked to
 // prevent indefinite redeliveries of an already-cancelled task.
 func TestExecuteTask_AcksMessageOnContextCancel(t *testing.T) {
 	db := testutil.SetupTestDB(t)
@@ -168,7 +185,7 @@ func TestExecuteTask_AcksMessageOnContextCancel(t *testing.T) {
 		testutil.WithTenantID("tenant-1"),
 	)
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	var runCalled bool
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		runCalled = true
@@ -204,7 +221,7 @@ func TestExecuteTask_HeartbeatsInProgressDuringLongTask(t *testing.T) {
 	)
 	ctx := t.Context()
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.heartbeatInterval = 5 * time.Millisecond
 
 	started := make(chan struct{})
@@ -248,7 +265,7 @@ func TestExecuteTask_HeartbeatsInProgressDuringLongTask(t *testing.T) {
 // succeed; a second claim while the first worker is still processing must
 // fail. This is the local guard that catches MQ redeliveries.
 func TestClaimTask_FirstTrueThenFalse(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 
 	if !ingestor.claimTask("task-1") {
 		t.Fatal("first claim should succeed")
@@ -268,7 +285,7 @@ func TestClaimTask_FirstTrueThenFalse(t *testing.T) {
 // TestClaimTask_AfterReleaseCanReclaim: after a worker finishes and releases
 // the task, a fresh claim (e.g. on restart) must succeed again.
 func TestClaimTask_AfterReleaseCanReclaim(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.claimTask("task-1")
 	ingestor.releaseTask("task-1")
 
@@ -290,7 +307,7 @@ func TestExecuteTask_ReleasesTaskFromCurrentTasks(t *testing.T) {
 		testutil.WithTenantID("tenant-1"),
 	)
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	ingestor.runDocumentTask = func(ctx context.Context, _ *entity.IngestionTask) error {
 		return nil
 	}
@@ -311,12 +328,14 @@ func TestExecuteTask_ReleasesTaskFromCurrentTasks(t *testing.T) {
 
 // TestSettleMessage_AckOnTerminal: body returns true -> Ack, no Nack.
 func TestSettleMessage_AckOnTerminal(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	ctx := t.Context()
 	taskCtx := newAckTaskCtx(t.Context(), "task-1", "doc-1", handle)
+	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, ingestor.heartbeatInterval).WithContext(taskCtx.Ctx)
+	hb.Start()
 
-	ingestor.settleMessage(ctx, taskCtx, func(ctx context.Context) bool { return true })
+	ingestor.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool { return true })
 
 	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {
 		t.Fatalf("body=true: expected 1 Ack/0 Nack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
@@ -325,12 +344,14 @@ func TestSettleMessage_AckOnTerminal(t *testing.T) {
 
 // TestSettleMessage_NackOnNonTerminal: body returns false -> Nack, no Ack.
 func TestSettleMessage_NackOnNonTerminal(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	ctx := t.Context()
 	taskCtx := newAckTaskCtx(t.Context(), "task-1", "doc-1", handle)
+	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, ingestor.heartbeatInterval).WithContext(taskCtx.Ctx)
+	hb.Start()
 
-	ingestor.settleMessage(ctx, taskCtx, func(ctx context.Context) bool { return false })
+	ingestor.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool { return false })
 
 	if handle.nacks.Load() != 1 || handle.acks.Load() != 0 {
 		t.Fatalf("body=false: expected 1 Nack/0 Ack, got acks=%d nacks=%d", handle.acks.Load(), handle.nacks.Load())
@@ -351,10 +372,12 @@ func TestSettleMessage_RecoversPanicAndAcksWhenTaskTerminal(t *testing.T) {
 		testutil.WithTenantID("tenant-1"),
 	)
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	ctx := t.Context()
 	taskCtx := newAckTaskCtx(t.Context(), taskID, docID, handle)
+	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, ingestor.heartbeatInterval).WithContext(taskCtx.Ctx)
+	hb.Start()
 
 	panicked := false
 	func() {
@@ -363,7 +386,7 @@ func TestSettleMessage_RecoversPanicAndAcksWhenTaskTerminal(t *testing.T) {
 				panicked = true
 			}
 		}()
-		ingestor.settleMessage(ctx, taskCtx, func(ctx context.Context) bool {
+		ingestor.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {
 			panic("boom")
 		})
 	}()
@@ -386,7 +409,7 @@ func TestSettleMessage_RecoversPanicAndAcksWhenTaskTerminal(t *testing.T) {
 
 // TestAckOrNack_AckOnTerminal: terminal=true -> Ack called, Nack not called.
 func TestAckOrNack_AckOnTerminal(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	taskCtx := newAckTaskCtx(t.Context(), "task-1", "doc-1", handle)
 
@@ -399,7 +422,7 @@ func TestAckOrNack_AckOnTerminal(t *testing.T) {
 
 // TestAckOrNack_NackOnNonTerminal: terminal=false -> Nack called, Ack not called.
 func TestAckOrNack_NackOnNonTerminal(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	taskCtx := newAckTaskCtx(t.Context(), "task-1", "doc-1", handle)
 
@@ -412,7 +435,7 @@ func TestAckOrNack_NackOnNonTerminal(t *testing.T) {
 
 // TestAckOrNack_NoOpWhenNoHandle: nil handle -> no ack/nack, no panic.
 func TestAckOrNack_NoOpWhenNoHandle(t *testing.T) {
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	taskCtx := taskpkg.NewTaskContextForScheduling(
 		t.Context(),
 		&entity.IngestionTask{ID: "task-1", DocumentID: "doc-1", DatasetID: "kb-1", Status: common.RUNNING},
@@ -438,7 +461,7 @@ func TestSettleMessage_DBTruthOverridesBodyReturn(t *testing.T) {
 		testutil.WithTenantID("tenant-1"),
 	)
 
-	ingestor := newUnitIngestor("test", 1, []string{"pdf"})
+	ingestor := newUnitIngestor("test", 1)
 	handle := &fakeTaskHandle{}
 	taskCtx := newAckTaskCtx(t.Context(), taskID, docID, handle)
 
@@ -446,12 +469,14 @@ func TestSettleMessage_DBTruthOverridesBodyReturn(t *testing.T) {
 	// recovery where markFailed succeeded: the task is terminal (FAILED)
 	// but the body signals non-terminal.
 	body := func(ctx context.Context) bool {
-		ingestor.markFailed(ctx, taskID)
+		ingestor.markFailed(ctx, taskID, "")
 		return false
 	}
 
 	ctx := t.Context()
-	ingestor.settleMessage(ctx, taskCtx, body)
+	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, ingestor.heartbeatInterval).WithContext(taskCtx.Ctx)
+	hb.Start()
+	ingestor.settleMessage(ctx, taskCtx, hb, body)
 
 	// DB shows FAILED → terminal → Ack, overriding body's false.
 	if handle.acks.Load() != 1 || handle.nacks.Load() != 0 {

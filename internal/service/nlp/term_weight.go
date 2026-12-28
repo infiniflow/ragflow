@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -30,8 +32,27 @@ import (
 	"go.uber.org/zap"
 )
 
-// TermWeightDealer calculates term weights for text processing
-// Reference: rag/nlp/term_weight.py
+// Hoisted out of Weights' per-token loops: MatchString and MustCompile compile
+// the pattern on every call.
+var (
+	rePretokenDigit  = regexp.MustCompile(`^[0-9]$`)
+	reShortAlnum     = regexp.MustCompile(`^[0-9a-z]{1,2}$`)
+	reLeadingAlnum   = regexp.MustCompile(`^[0-9a-zA-Z]`)
+	reSpaceRun       = regexp.MustCompile(`[ \t]+`)
+	reEndsWithLetter = regexp.MustCompile(`.*[a-zA-Z]$`)
+	reNumLike        = regexp.MustCompile(`^[0-9,.]{2,}$`)
+	reShortLetters   = regexp.MustCompile(`^[a-z]{1,2}$`)
+	reNumSpace       = regexp.MustCompile(`^[0-9. -]{2,}$`)
+	reTagNumeric     = regexp.MustCompile(`^[0-9-]+`)
+)
+
+// Punctuation that marks a token as noise. "^" anchors the match to the first
+// character; the trailing `\\]` is a literal backslash plus the class terminator.
+const pretokenPunctPattern = `^[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？》•●○↓《；‘’：“”【¥ 】…￥！、·（）×` + "`" + `&/「」\\]`
+
+var rePretokenPunct = regexp.MustCompile(pretokenPunctPattern)
+
+// TermWeightDealer calculates term weights for text processing.
 type TermWeightDealer struct {
 	stopWords map[string]struct{}
 	ne        map[string]string // named entities
@@ -54,12 +75,12 @@ func NewTermWeightDealer(resPath string) *TermWeightDealer {
 
 	// Load named entity dictionary
 	if resPath == "" {
-		resPath = "rag/res"
+		resPath = "internal/rag/res"
 	}
 
 	nerPath := filepath.Join(resPath, "ner.json")
 	if data, err := os.ReadFile(nerPath); err == nil {
-		if err := json.Unmarshal(data, &d.ne); err != nil {
+		if err = json.Unmarshal(data, &d.ne); err != nil {
 			common.Warn("Failed to load ner.json", zap.Error(err))
 		}
 	} else {
@@ -118,7 +139,9 @@ func loadDict(fnm string) map[string]int {
 	res := make(map[string]int)
 	data, err := os.ReadFile(fnm)
 	if err != nil {
-		if !os.IsNotExist(err) {
+		if os.IsNotExist(err) {
+			common.Warn("Dictionary file not found; falling back to default term frequencies", zap.String("file", fnm))
+		} else {
 			common.Warn("Failed to load dictionary", zap.String("file", fnm), zap.Error(err))
 		}
 		return res
@@ -149,13 +172,10 @@ func loadDict(fnm string) map[string]int {
 	return res
 }
 
-// Pretoken preprocesses and tokenizes text
-// Reference: term_weight.py L92-114
-func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool) []string {
-	patt := `[~—\t @#%!<>,\.\?":;'\{\}\[\]_=\(\)\|，。？》•●○↓《；'：""【¥ 】…￥！、·（）×\` + "`" + `&/「」\]`
-
+// Pretoken preprocesses and tokenizes text with the dataset language.
+func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool, lang string) []string {
 	res := []string{}
-	tokenized, err := tokenizer.Tokenize(txt)
+	tokenized, err := tokenizer.New(lang).Tokenize(txt)
 	if err != nil {
 		// Fallback to simple split
 		tokenized = txt
@@ -170,11 +190,12 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool) []string {
 			}
 		}
 		// Check single digit (unless num is true)
-		if matched, _ := regexp.MatchString("^[0-9]$", tk); matched && !num {
+		if rePretokenDigit.MatchString(tk) && !num {
 			continue
 		}
-		// Check patterns
-		if matched, _ := regexp.MatchString(patt, t); matched {
+		// Only the first character is checked: a token starting with punctuation
+		// becomes "#" and is dropped below, while "a,b" is kept.
+		if rePretokenPunct.MatchString(t) {
 			tk = "#"
 		}
 		if tk != "#" && tk != "" {
@@ -184,8 +205,7 @@ func (d *TermWeightDealer) Pretoken(txt string, num bool, stpwd bool) []string {
 	return res
 }
 
-// TokenMerge merges short tokens into phrases
-// Reference: term_weight.py L116-143
+// TokenMerge merges short tokens into phrases.
 func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	oneTerm := func(t string) bool {
 		// Use rune count for proper Unicode handling
@@ -194,8 +214,7 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 			return true
 		}
 		// Match 1-2 alphanumeric characters
-		matched, _ := regexp.MatchString("^[0-9a-z]{1,2}$", t)
-		return matched
+		return reShortAlnum.MatchString(t)
 	}
 
 	if len(tks) == 0 {
@@ -209,7 +228,7 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 		if i == 0 && len(tks) > 1 && oneTerm(tks[i]) {
 			nextLen := len([]rune(tks[i+1]))
 			isNextMultiChar := nextLen > 1
-			isNextNotAlnum, _ := regexp.MatchString("^[0-9a-zA-Z]", tks[i+1])
+			isNextNotAlnum := reLeadingAlnum.MatchString(tks[i+1])
 			if isNextMultiChar && !isNextNotAlnum {
 				res = append(res, tks[0]+" "+tks[1])
 				i = 2
@@ -261,8 +280,7 @@ func (d *TermWeightDealer) TokenMerge(tks []string) []string {
 	return filtered
 }
 
-// Ner gets named entity type for a term
-// Reference: term_weight.py L145-150
+// Ner gets named entity type for a term.
 func (d *TermWeightDealer) Ner(t string) string {
 	if d.ne == nil {
 		return ""
@@ -273,8 +291,7 @@ func (d *TermWeightDealer) Ner(t string) string {
 	return ""
 }
 
-// Split splits text into tokens, merging consecutive English words
-// Reference: term_weight.py L152-161
+// Split splits text into tokens, merging consecutive English words.
 func (d *TermWeightDealer) Split(txt string) []string {
 	if txt == "" {
 		return []string{""}
@@ -282,7 +299,7 @@ func (d *TermWeightDealer) Split(txt string) []string {
 
 	tks := []string{}
 	// Normalize spaces (tabs and multiple spaces -> single space)
-	txt = regexp.MustCompile("[ \\t]+").ReplaceAllString(txt, " ")
+	txt = reSpaceRun.ReplaceAllString(txt, " ")
 	txt = strings.TrimSpace(txt)
 
 	for t := range strings.SplitSeq(txt, " ") {
@@ -291,8 +308,8 @@ func (d *TermWeightDealer) Split(txt string) []string {
 			continue
 		}
 		if len(tks) > 0 {
-			prevEndsWithLetter, _ := regexp.MatchString(".*[a-zA-Z]$", tks[len(tks)-1])
-			currEndsWithLetter, _ := regexp.MatchString(".*[a-zA-Z]$", t)
+			prevEndsWithLetter := reEndsWithLetter.MatchString(tks[len(tks)-1])
+			currEndsWithLetter := reEndsWithLetter.MatchString(t)
 			prevNE := d.ne[tks[len(tks)-1]]
 			currNE := d.ne[t]
 			if prevEndsWithLetter && currEndsWithLetter &&
@@ -306,19 +323,34 @@ func (d *TermWeightDealer) Split(txt string) []string {
 	return tks
 }
 
-// Weights calculates weights for tokens
-// Reference: term_weight.py L163-246
-func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
-	numPattern := regexp.MustCompile("^[0-9,.]{2,}$")
-	shortLetterPattern := regexp.MustCompile("^[a-z]{1,2}$")
-	numSpacePattern := regexp.MustCompile("^[0-9. -]{2,}$")
+// Weights calculates weights for tokens with the dataset language ("" = English).
+func (d *TermWeightDealer) Weights(tks []string, preprocess bool, lang string) []TermWeight {
+	tok := tokenizer.New(lang)
+	// One dictionary lookup per distinct term. Both halves come from the same
+	// entry, tks repeats terms (title x2, important x5, question x6), and the
+	// consumers below are pure functions of the term, so caching the pair for the
+	// duration of this call cannot change any weight.
+	type freqTag struct {
+		freq int32
+		tag  string
+	}
+	lookups := make(map[string]freqTag, len(tks))
+	lookup := func(t string) freqTag {
+		if v, ok := lookups[t]; ok {
+			return v
+		}
+		freq, tag := tokenizer.GetTermFreqAndTag(t)
+		v := freqTag{freq: freq, tag: tag}
+		lookups[t] = v
+		return v
+	}
 
 	// ner weight function
 	nerWeight := func(t string) float64 {
-		if numPattern.MatchString(t) {
+		if reNumLike.MatchString(t) {
 			return 2
 		}
-		if shortLetterPattern.MatchString(t) {
+		if reShortLetters.MatchString(t) {
 			return 0.01
 		}
 		if d.ne == nil {
@@ -338,7 +370,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 
 	// postag weight function using real POS tagger
 	postagWeight := func(t string) float64 {
-		tag := tokenizer.GetTermTag(t)
+		tag := lookup(t).tag
 		// Map POS tags to weights (matching Python implementation)
 		if tag == "r" || tag == "c" || tag == "d" {
 			return 0.3
@@ -350,7 +382,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 			return 2
 		}
 		// Fallback to heuristic for terms without tags
-		if matched, _ := regexp.MatchString("^[0-9-]+", tag); matched {
+		if reTagNumeric.MatchString(tag) {
 			return 2
 		}
 		return 1
@@ -359,11 +391,11 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 	// freq function using real frequency dictionary
 	var freq func(t string) float64
 	freq = func(t string) float64 {
-		if numSpacePattern.MatchString(t) {
+		if reNumSpace.MatchString(t) {
 			return 3
 		}
-		// Use tokenizer's freq function
-		s := tokenizer.GetTermFreq(t)
+		// Use the entry resolved for this term earlier in the call.
+		s := lookup(t).freq
 		if s == 0 {
 			if oovFrequency, ok := alphabeticOOVFrequency(t); ok {
 				return oovFrequency
@@ -371,7 +403,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 		}
 		if s == 0 && len([]rune(t)) >= 4 {
 			// Try fine-grained tokenization
-			fgTokens, _ := tokenizer.FineGrainedTokenize(t)
+			fgTokens, _ := tok.FineGrainedTokenize(t)
 			tokens := strings.Fields(fgTokens)
 
 			// Filter: only keep tokens with length > 1
@@ -407,7 +439,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 	// df function
 	var df func(t string) float64
 	df = func(t string) float64 {
-		if numSpacePattern.MatchString(t) {
+		if reNumSpace.MatchString(t) {
 			return 5
 		}
 		if v, ok := d.df[t]; ok {
@@ -418,7 +450,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 		}
 		if len([]rune(t)) >= 4 {
 			// Use fine-grained tokenization
-			fgTokens, _ := tokenizer.FineGrainedTokenize(t)
+			fgTokens, _ := tok.FineGrainedTokenize(t)
 			tokens := strings.Fields(fgTokens)
 
 			// Filter: only keep tokens with length > 1
@@ -448,11 +480,10 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 		return 3
 	}
 
-	// idf function
-	// Uses common.PyLog10 (C library's log10 via cgo) instead of
-	// math.Log10 to match Python's math.log10 exactly. Go's pure-Go
-	// math.Log10 can differ by 1 ULP from glibc's log10, causing parity
-	// test failures.
+	// idf function.
+	// Uses common.PyLog10 (libc log10 via cgo) instead of Go's pure-Go
+	// math.Log10 so log10 rounding stays deterministic against glibc's log10
+	// (which can otherwise differ by 1 ULP).
 	idf := func(s, N float64) float64 {
 		arg := 10 + ((N - s + 0.5) / (s + 0.5))
 		result := common.PyLog10(arg)
@@ -485,7 +516,7 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 	} else {
 		// With preprocessing
 		for _, tk := range tks {
-			tokens := d.Pretoken(tk, true, true)
+			tokens := d.Pretoken(tk, true, true, lang)
 			tt := d.TokenMerge(tokens)
 			if len(tt) == 0 {
 				continue
@@ -517,7 +548,8 @@ func (d *TermWeightDealer) Weights(tks []string, preprocess bool) []TermWeight {
 		return tw
 	}
 
-	// Use PairwiseSum to match Python's np.sum() which uses pairwise summation
+	// Use pairwise summation to reduce floating-point rounding error when
+	// summing weights for normalization.
 	weightBuf := make([]float64, len(tw))
 	for i, twItem := range tw {
 		weightBuf[i] = twItem.Weight

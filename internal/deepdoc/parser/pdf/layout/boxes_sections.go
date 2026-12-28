@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package layout
 
 import (
@@ -47,22 +63,36 @@ func ResolvePageSpan(pageNum int, bottom float64, pageHeights map[int]float64) (
 // BoxesToSections converts layout boxes to section format with position tags.
 //
 // pageHeights provides the PDF-point height of each page (image height / zoom).
-// Boxes that extend beyond their page produce multi-page position tags
-// (Python's _line_tag while-loop detection via resolvePageSpan).
-//
-// Python equivalent: output consumed by naive.py::chunk()
+// Boxes that extend beyond their page produce multi-page position tags via
+// ResolvePageSpan.
 func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Section {
 	sections := make([]pdf.Section, 0, len(boxes))
 	for _, b := range boxes {
 		t := strings.TrimSpace(b.Text)
-		if t == "" {
+		if t == "" && b.LayoutType != pdf.LayoutTypeFigure {
 			continue
 		}
 
 		var posTag string
 		var pageNums []int
 		var bottom float64
-		if len(b.Pages) > 0 {
+		positions := b.Positions
+		if len(positions) > 0 {
+			// Per-page positions carry the full geometry; the tag is only the
+			// legacy single-box summary of it. A one-page section must keep the
+			// @@N form: @@N-N round-trips through ExtractPositions as two
+			// identical page numbers.
+			first, last := positions[0], positions[len(positions)-1]
+			if len(first.PageNumbers) > 0 && len(last.PageNumbers) > 0 {
+				fromPage := first.PageNumbers[0]
+				toPage := last.PageNumbers[len(last.PageNumbers)-1]
+				if fromPage == toPage {
+					posTag = util.FormatPositionTag(fromPage, first.Left, last.Right, first.Top, last.Bottom)
+				} else {
+					posTag = util.FormatPositionTagRange(fromPage, toPage, first.Left, last.Right, first.Top, last.Bottom)
+				}
+			}
+		} else if len(b.Pages) > 0 {
 			// Box carries an explicit page span (e.g. a cross-page merged
 			// table). Use it directly instead of inferring from geometry, so
 			// the section records every page the box occupies.
@@ -87,11 +117,14 @@ func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Sec
 				}
 			}
 		}
+		if len(positions) == 0 {
+			positions = []pdf.Position{{PageNumbers: pageNums, Left: b.X0, Right: b.X1, Top: b.Top, Bottom: bottom}}
+		}
 		sections = append(sections, pdf.Section{
 			Text:        t,
 			PositionTag: posTag,
 			LayoutType:  b.LayoutType,
-			Positions:   []pdf.Position{{PageNumbers: pageNums, Left: b.X0, Right: b.X1, Top: b.Top, Bottom: bottom}},
+			Positions:   positions,
 		})
 	}
 	return sections
@@ -101,8 +134,8 @@ func BoxesToSections(boxes []pdf.TextBox, pageHeights map[int]float64) []pdf.Sec
 // by parsing PositionTag when Positions is empty. Sections that already have
 // Positions populated are left unchanged.
 //
-// This mirrors the Python normalize_pdf_items_metadata — canonicalizing
-// position metadata from the string tag format into the typed []Position form.
+// This canonicalizes position metadata from the string tag format into the
+// typed []Position form.
 //
 // Callers should invoke this AFTER Parse() returns, just before consuming
 // Sections (e.g., before serialization to JSON or passing to the chunker).
@@ -146,39 +179,24 @@ func InlinePNGDataURL(raw string) string {
 	return "data:image/png;base64," + cleaned
 }
 
-func SectionsToMarkdown(sections []pdf.Section) string {
-	var b strings.Builder
-	for _, s := range sections {
-		if s.LayoutType == pdf.LayoutTypeTitle {
-			b.WriteString("\n## ")
-		}
-		imgURL := InlinePNGDataURL(s.Image)
-		if (s.LayoutType == pdf.LayoutTypeFigure || s.LayoutType == "image" || s.DocTypeKwd == "image" || (s.LayoutType == pdf.LayoutTypeTable && strings.TrimSpace(s.Text) == "")) && imgURL != "" {
-			b.WriteString("\n![Image](")
-			b.WriteString(imgURL)
-			b.WriteString(")")
-			continue
-		}
-		b.WriteString(s.Text)
-		b.WriteString("\n")
-	}
-	return b.String()
-}
-
-// SectionsToJSON converts Sections to a Python-compatible JSON dict format.
+// SectionsToJSON converts Sections to the JSON dict format consumed by the
+// chunker.
 //
 // Each dict has keys: text, layout_type, doc_type_kwd, _pdf_positions, image.
-// The _pdf_positions key mirrors Python's PDF_POSITIONS_KEY constant —
-// the canonical position format consumed by the chunker's extract_pdf_positions.
-//
-// This mirrors the Python parser.py:662 set_output("json", bboxes) path.
+// _pdf_positions carries the canonical position tuples [[pages, left, right,
+// top, bottom], ...].
 func SectionsToJSON(sections []pdf.Section) []map[string]any {
 	result := make([]map[string]any, len(sections))
 	for i, s := range sections {
 		positions := make([][]any, len(s.Positions))
 		for j, p := range s.Positions {
-			pages := make([]any, len(p.PageNumbers))
-			for k, pn := range p.PageNumbers {
+			pageNumbers := p.PageNumbers
+			if j == 0 && s.LayoutType == pdf.LayoutTypeTable && len(pageNumbers) > 1 {
+				// A merged table's primary bounds belong to its first page.
+				pageNumbers = pageNumbers[:1]
+			}
+			pages := make([]any, len(pageNumbers))
+			for k, pn := range pageNumbers {
 				pages[k] = pn
 			}
 			positions[j] = []any{pages, p.Left, p.Right, p.Top, p.Bottom}
@@ -189,6 +207,9 @@ func SectionsToJSON(sections []pdf.Section) []map[string]any {
 			"doc_type_kwd":   s.DocTypeKwd,
 			"_pdf_positions": positions,
 			"image":          s.Image,
+		}
+		if s.FigureCaption != "" {
+			result[i]["figure_caption"] = s.FigureCaption
 		}
 	}
 	return result

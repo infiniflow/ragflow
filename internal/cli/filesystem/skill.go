@@ -25,9 +25,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"ragflow/internal/cli/utils"
 	"ragflow/internal/common"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,6 +77,36 @@ var defaultIgnorePatterns = []string{
 	".DS_Store", "._*", "*.log", "*.tmp", "*.temp", "*.swp", "*.swo", "*~",
 	".env", ".env.*", ".vscode/", ".idea/", "Thumbs.db", "desktop.ini",
 	".skill-meta.json",
+}
+
+var (
+	dotSlashPrefixRe   = regexp.MustCompile(`^\./+`)
+	slugInvalidCharsRe = regexp.MustCompile(`[^a-z0-9-]+`)
+	dashRunRe          = regexp.MustCompile(`-+`)
+	skillNameRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	semverRe           = regexp.MustCompile(`^\d+\.\d+\.\d+`)
+	// neverMatchRe is the fallback for an invalid glob pattern; it preserves
+	// the old regexp.MatchString behavior of ignoring compile errors.
+	neverMatchRe = regexp.MustCompile(`a^`)
+)
+
+// globRegexpCache caches compiled glob ignore patterns. The patterns in use
+// come from the fixed defaultIgnorePatterns list, so the cache stays bounded.
+var globRegexpCache sync.Map // map[string]*regexp.Regexp
+
+// cachedGlobRegexp compiles a glob pattern at most once. An invalid pattern
+// compiles to a never-matching expression, preserving the original
+// regexp.MatchString behavior that ignored compile errors.
+func cachedGlobRegexp(pattern string) *regexp.Regexp {
+	if re, ok := globRegexpCache.Load(pattern); ok {
+		return re.(*regexp.Regexp)
+	}
+	re, err := regexp.Compile(globToRegex(pattern))
+	if err != nil {
+		re = neverMatchRe
+	}
+	actual, _ := globRegexpCache.LoadOrStore(pattern, re)
+	return actual.(*regexp.Regexp)
 }
 
 // ============================================================================
@@ -327,7 +359,7 @@ func (p *SkillProvider) Cat(ctx stdctx.Context, path string) ([]byte, error) {
 	}
 
 	// Find the version folder
-	filesResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", skillFolderID), "auto", nil, nil)
+	filesResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", skillFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list versions: %w", err)
 	}
@@ -371,7 +403,7 @@ func (p *SkillProvider) Cat(ctx stdctx.Context, path string) ([]byte, error) {
 
 	// If there's a directory path before the file, navigate through it
 	for i := 0; i < len(pathParts)-1; i++ {
-		subResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", currentFolderID), "auto", nil, nil)
+		subResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", currentFolderID), "auto", nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to navigate path: %w", err)
 		}
@@ -415,7 +447,7 @@ func (p *SkillProvider) Cat(ctx stdctx.Context, path string) ([]byte, error) {
 
 	// Step 5: Find the file in the current directory
 	fileName := pathParts[len(pathParts)-1]
-	finalResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", currentFolderID), "auto", nil, nil)
+	finalResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", currentFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list directory: %w", err)
 	}
@@ -456,7 +488,7 @@ func (p *SkillProvider) Cat(ctx stdctx.Context, path string) ([]byte, error) {
 
 	// Step 6: Download the file content
 	// First get file info to get the download URL
-	contentResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files/%s", fileID), "auto", nil, nil)
+	contentResp, err := p.httpClient.Request("GET", utils.APIPath("/files", fileID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get file info: %w", err)
 	}
@@ -620,7 +652,7 @@ func (p *SkillProvider) listSkillsInSpaceFromFileSystem(ctx stdctx.Context, spac
 	common.Debug("Got space folder ID", zap.String("spaceName", spaceName), zap.String("spaceFolderID", spaceFolderID))
 
 	// List all subfolders in the space folder (each subfolder is a skill)
-	skillsResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", spaceFolderID), "auto", nil, nil)
+	skillsResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", spaceFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list skills: %w", err)
 	}
@@ -722,7 +754,7 @@ func (p *SkillProvider) getSkillsFolderID(ctx stdctx.Context) (string, error) {
 
 // findFolderID finds a folder by name under a parent folder
 func (p *SkillProvider) findFolderID(ctx stdctx.Context, parentID, folderName string) (string, error) {
-	resp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", parentID), "auto", nil, nil)
+	resp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", parentID), "auto", nil, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to list folders: %w", err)
 	}
@@ -812,7 +844,7 @@ func (p *SkillProvider) listSkillVersions(ctx stdctx.Context, spaceID, skillName
 	}
 
 	// List the skill folder to get versions (subdirectories)
-	filesResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", skillFolderID), "auto", nil, nil)
+	filesResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", skillFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list versions: %w", err)
 	}
@@ -873,7 +905,7 @@ func (p *SkillProvider) listSkillContent(ctx stdctx.Context, spaceID, skillName,
 	}
 
 	// List the version folder under the skill folder
-	filesResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", skillFolderID), "auto", nil, nil)
+	filesResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", skillFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list skill versions: %w", err)
 	}
@@ -930,7 +962,7 @@ func (p *SkillProvider) listSkillContent(ctx stdctx.Context, spaceID, skillName,
 		isLastPart := (i == len(extraParts)-1)
 
 		// List current folder to find the next part
-		subResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", currentFolderID), "auto", nil, nil)
+		subResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", currentFolderID), "auto", nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to navigate path: %w", err)
 		}
@@ -1001,7 +1033,7 @@ func (p *SkillProvider) listSkillContent(ctx stdctx.Context, spaceID, skillName,
 	}
 
 	// Step 5: List the final folder contents
-	finalResp, err := p.httpClient.Request("GET", fmt.Sprintf("/files?parent_id=%s", currentFolderID), "auto", nil, nil)
+	finalResp, err := p.httpClient.Request("GET", "/files?"+utils.APIQuery("parent_id", currentFolderID), "auto", nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list folder contents: %w", err)
 	}
@@ -1639,14 +1671,12 @@ func parseFrontmatter(content string) (*SkillMetadata, error) {
 
 // isValidSkillName checks if skill name follows slug format
 func isValidSkillName(name string) bool {
-	matched, _ := regexp.MatchString(`^[a-z0-9][a-z0-9_-]*$`, name)
-	return matched
+	return skillNameRe.MatchString(name)
 }
 
 // isValidSemver checks basic semver format
 func isValidSemver(version string) bool {
-	matched, _ := regexp.MatchString(`^\d+\.\d+\.\d+`, version)
-	return matched
+	return semverRe.MatchString(version)
 }
 
 // isTextFile checks if file is text-based
@@ -1675,7 +1705,7 @@ func isTextFile(filePath, contentType string) bool {
 
 // sanitizeRelPath sanitizes relative path
 func sanitizeRelPath(path string) string {
-	normalized := regexp.MustCompile(`^\./+`).ReplaceAllString(path, "")
+	normalized := dotSlashPrefixRe.ReplaceAllString(path, "")
 	normalized = strings.TrimLeft(normalized, "/")
 
 	if normalized == "" || strings.HasSuffix(normalized, "/") {
@@ -1728,9 +1758,7 @@ func matchPattern(filePath, pattern string) bool {
 		return true
 	}
 
-	regex := globToRegex(pattern)
-	matched, _ := regexp.MatchString(regex, filePath)
-	return matched
+	return cachedGlobRegexp(pattern).MatchString(filePath)
 }
 
 // globToRegex converts glob pattern to regex
@@ -1779,10 +1807,8 @@ func normalizeSkillName(name string) string {
 	name = strings.ToLower(name)
 	name = strings.ReplaceAll(name, " ", "-")
 	name = strings.ReplaceAll(name, "_", "-")
-	re := regexp.MustCompile(`[^a-z0-9-]+`)
-	name = re.ReplaceAllString(name, "-")
-	re = regexp.MustCompile(`-+`)
-	name = re.ReplaceAllString(name, "-")
+	name = slugInvalidCharsRe.ReplaceAllString(name, "-")
+	name = dashRunRe.ReplaceAllString(name, "-")
 	name = strings.Trim(name, "-")
 	return name
 }

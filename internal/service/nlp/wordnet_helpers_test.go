@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -21,14 +23,13 @@ import (
 )
 
 // requireWordNetData skips the test when the WordNet dictionary files
-// are not present at testWordNetDir. The data ships outside the repo
-// (downloaded by Python `download_deps.py`), so CI hosts without it
-// must skip rather than fail. The check looks for the lemma-pos offset
+// are not present at testWordNetDir. The data ships outside the repo, so
+// hosts without it must skip rather than fail. The check looks for the lemma-pos offset
 // file the loader opens first.
 func requireWordNetData(t testing.TB) {
 	t.Helper()
 	probe := filepath.Join(testWordNetDir, "index.noun")
 	if _, err := os.Stat(probe); err != nil {
-		t.Skipf("WordNet data not present at %s; skipping (run download_deps.py to populate)", testWordNetDir)
+		t.Skipf("WordNet data not present at %s", testWordNetDir)
 	}
 }

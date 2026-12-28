@@ -1,3 +1,4 @@
+//
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
@@ -11,11 +12,13 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,7 +31,7 @@ import (
 	// DefaultRegistry with File/Parser/TokenChunker/KnowledgeCompiler.
 	_ "ragflow/internal/ingestion/component"
 	_ "ragflow/internal/ingestion/component/chunker"
-	_ "ragflow/internal/ingestion/component/knowledge_compiler"
+	knowledgecompiler "ragflow/internal/ingestion/component/knowledge_compiler"
 
 	kc "ragflow/internal/ingestion/component/knowledge_compiler/common"
 
@@ -65,7 +68,7 @@ func installStubResolvers(t *testing.T, groupToTemplates map[string][]string, te
 // singular compilation_template_group_id (see the frontend
 // accordion-operators.tsx restriction and the pipeline.tsx default).
 func TestKnowledgeCompilerDSL_FixtureDecodesAndBindsParams(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "compiler.json"))
+	raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "internal", "agent", "templates", "compiler.json"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
@@ -113,7 +116,7 @@ func TestKnowledgeCompilerDSL_FixtureDecodesAndBindsParams(t *testing.T) {
 // rather than compiling with no template config.
 func TestKnowledgeCompilerDSL_FrontendDSLDecodesAndConstructs(t *testing.T) {
 	ctx := t.Context()
-	raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "agent", "templates", "compiler.json"))
+	raw, err := os.ReadFile(filepath.Join(repoRootFromPipelineTest(t), "internal", "agent", "templates", "compiler.json"))
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
@@ -233,48 +236,21 @@ func TestKnowledgeCompilerDSL_ParamBinding(t *testing.T) {
 		t.Errorf("Extra = %v, want prompt=summarize", p.Extra)
 	}
 	// Defaults must be applied for fields the DSL omits.
-	if p.MaxWorkers != 4 {
-		t.Errorf("MaxWorkers default = %d, want 4", p.MaxWorkers)
-	}
 	if p.SimilarityThreshold != 0.99 {
 		t.Errorf("SimilarityThreshold default = %v, want 0.99", p.SimilarityThreshold)
 	}
 	if p.EnableHistoricalDedup {
 		t.Errorf("EnableHistoricalDedup default = true, want false")
 	}
-	if p.Plan != nil {
-		t.Errorf("Plan = %v, want nil when omitted from DSL", *p.Plan)
-	}
-
-	for _, tc := range []struct {
-		name string
-		plan bool
-	}{
-		{name: "mode_a", plan: false},
-		{name: "mode_b", plan: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			parsed, err := kc.ParseParam(map[string]any{
-				"compilation_template_id": "t1",
-				"plan":                    tc.plan,
-			})
-			if err != nil {
-				t.Fatalf("ParseParam: %v", err)
-			}
-			if parsed.Plan == nil || *parsed.Plan != tc.plan {
-				t.Fatalf("Plan = %v, want explicit %t", parsed.Plan, tc.plan)
-			}
-			if parsed.PlanEnabled() != tc.plan {
-				t.Errorf("PlanEnabled() = %t, want %t", parsed.PlanEnabled(), tc.plan)
-			}
-		})
+	if p.Plan {
+		t.Error("Plan = true, want false (template mode decides)")
 	}
 }
 
 // TestKnowledgeCompilerDSL_KindToVariant locks the compilation_template.kind ->
 // Go Variant mapping. tree->tree, mind_map->mindmap, wiki->wiki; the
-// graph-family kinds (page_index / session_essence / session_graph / timeline /
-// knowledge_graph) all collapse onto the structure (graph) variant; unknown
+// graph-family kinds (page_index / memory_facts / knowledge_graph) all
+// collapse onto the structure (graph) variant; unknown
 // kinds return ErrUnknownVariant.
 func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
 	cases := []struct {
@@ -285,9 +261,7 @@ func TestKnowledgeCompilerDSL_KindToVariant(t *testing.T) {
 		{"mind_map", kc.VariantMindmap},
 		{"wiki", kc.VariantWiki},
 		{"page_index", kc.VariantStructure},
-		{"session_essence", kc.VariantStructure},
-		{"session_graph", kc.VariantStructure},
-		{"timeline", kc.VariantStructure},
+		{"memory_facts", kc.VariantStructure},
 		{"knowledge_graph", kc.VariantStructure},
 	}
 	for _, c := range cases {
@@ -353,5 +327,67 @@ func TestKnowledgeCompilerDSL_ResolveTemplateSeam(t *testing.T) {
 	}
 	if v, _ := kc.KindToVariant(info.Kind); v != kc.VariantMindmap {
 		t.Errorf("kind %q -> variant %q, want mindmap", info.Kind, v)
+	}
+}
+
+func TestPipelineForwardsDatasetEmbeddingModelThroughChunkerToCompiler(t *testing.T) {
+	const wantModel = "dataset-embedding-model"
+	stop := errors.New("stop after dependency resolution")
+	var gotModel string
+	kc.SetTemplateResolver(func(_ context.Context, _ *gorm.DB, _, templateID string) (kc.TemplateInfo, error) {
+		if templateID != "template-1" {
+			return kc.TemplateInfo{}, fmt.Errorf("unexpected template id %q", templateID)
+		}
+		return kc.TemplateInfo{ID: templateID, Kind: "structure", Config: map[string]any{}}, nil
+	})
+	kc.SetGroupResolver(nil)
+	kc.SetDepsResolver(func(_ context.Context, _, _, embeddingModel string) (kc.Deps, error) {
+		gotModel = embeddingModel
+		return kc.Deps{}, stop
+	})
+	t.Cleanup(func() {
+		kc.SetTemplateResolver(nil)
+		kc.SetGroupResolver(nil)
+		kc.SetDepsResolver(nil)
+	})
+
+	pipe, err := NewPipelineFromDSL([]byte(`{
+		"components": {
+			"begin": {"obj": {"component_name": "Begin", "params": {}}, "downstream": ["chunker"]},
+			"chunker": {"obj": {"component_name": "TestChunker", "params": {}}, "upstream": ["begin"], "downstream": ["compiler"]},
+			"compiler": {"obj": {"component_name": "Compiler", "params": {"compilation_template_id": "template-1"}}, "upstream": ["chunker"]}
+		},
+		"path": ["begin", "chunker", "compiler"],
+		"graph": {"nodes": []}
+	}`), "task-kc-embedding")
+	if err != nil {
+		t.Fatalf("NewPipelineFromDSL: %v", err)
+	}
+	runtime.InstallDefaultRegistryFactory()
+	defaultFactory := runtime.DefaultFactory()
+	if defaultFactory == nil {
+		t.Fatal("runtime default component factory is not installed")
+	}
+	pipe.WithComponentFactory(func(name string, params map[string]any) (runtime.Component, error) {
+		switch name {
+		case "TestChunker":
+			return &mockCanvasStage{output: map[string]any{
+				"output_format": "chunks",
+				"chunks":        []map[string]any{{"id": "chunk-1", "text": "source text"}},
+			}}, nil
+		case "Compiler":
+			return knowledgecompiler.NewKnowledgeCompilerComponent(name, params)
+		default:
+			return defaultFactory(name, params)
+		}
+	})
+
+	ctx := knowledgecompiler.WithDatasetEmbeddingModel(t.Context(), wantModel)
+	_, err = pipe.Run(ctx, map[string]any{"tenant_id": "tenant-1", "kb_id": "dataset-1"}, nil)
+	if !errors.Is(err, stop) {
+		t.Fatalf("Run error = %v, want dependency resolver stop", err)
+	}
+	if gotModel != wantModel {
+		t.Fatalf("embedding model = %q, want %q", gotModel, wantModel)
 	}
 }

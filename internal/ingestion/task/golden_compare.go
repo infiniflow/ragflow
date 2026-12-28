@@ -19,7 +19,7 @@ package task
 import (
 	"time"
 
-	indexdoc "ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/ingestion/task/indexdoc"
 )
 
 // GoldenCompareResult is the structured output used by the local golden tools.
@@ -41,7 +41,7 @@ func ProcessPipelineOutputForGolden(
 		normalized = []map[string]any{}
 	}
 
-	processed := indexdoc.DeepCopyChunks(normalized)
+	processed := indexdoc.CloneChunksForIndex(normalized)
 	metadata, err := indexdoc.ProcessChunksForPipeline(processed, docID, docName, time.Now())
 	if err != nil {
 		return GoldenCompareResult{}, err

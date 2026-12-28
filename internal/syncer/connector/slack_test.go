@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -7,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -962,6 +979,80 @@ func TestSlackConnectorChannelListPagination(t *testing.T) {
 	}
 }
 
+// TestSlackConnectorChannelListFallbackOnlyOnMissingScope verifies that the
+// public-only fallback is taken only when the token lacks the scope for private
+// channels. After any other failure of the combined listing, a public-only list
+// would drop every private channel from the prune snapshot, and the runner
+// deletes the indexed documents of the channels that are missing from it.
+func TestSlackConnectorChannelListFallbackOnlyOnMissingScope(t *testing.T) {
+	withSlackTestHooks(t)
+	cases := map[string]struct {
+		status       int
+		body         string
+		wantFallback bool
+	}{
+		"missing scope falls back to public channels": {body: `{"ok":false,"error":"missing_scope","needed":"groups:read"}`, wantFallback: true},
+		"persistent rate limit":                       {status: http.StatusTooManyRequests, body: `{"ok":false,"error":"ratelimited"}`},
+		"slack internal error":                        {body: `{"ok":false,"error":"internal_error"}`},
+		"server error with a non-JSON body":           {status: http.StatusBadGateway, body: `<html>bad gateway</html>`},
+		"truncated JSON":                              {body: `{"ok":true,"channels":[`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var publicOnlyCalls atomic.Int64
+			mux := http.NewServeMux()
+			mux.HandleFunc("/api/auth.test", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"ok":true}`))
+			})
+			mux.HandleFunc("/api/conversations.list", func(w http.ResponseWriter, r *http.Request) {
+				if r.FormValue("types") == "public_channel" {
+					if r.FormValue("limit") != "1" { // Validate probes with limit=1
+						publicOnlyCalls.Add(1)
+					}
+					w.Write([]byte(`{"ok":true,"channels":[{"id":"C1","name":"general","is_member":true}],"response_metadata":{"next_cursor":""}}`))
+					return
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				w.Write([]byte(tc.body))
+			})
+			mux.HandleFunc("/api/conversations.history", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"ok":true,"messages":[],"has_more":false,"response_metadata":{"next_cursor":""}}`))
+			})
+			mux.HandleFunc("/api/users.info", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(slackUserAlice()))
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+
+			connector := mustSlackConnector(t, server.URL, nil)
+			channels, err := connector.resolvedChannels(context.Background())
+			if tc.wantFallback {
+				if err != nil {
+					t.Fatalf("resolvedChannels: %v", err)
+				}
+				if len(channels) != 1 || channels[0].ID != "C1" {
+					t.Fatalf("channels = %+v, want the public channel", channels)
+				}
+				if _, err := connector.OpenPrune(context.Background(), PruneRequest{}); err != nil {
+					t.Fatalf("OpenPrune: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("resolvedChannels = %+v, want the listing error", channels)
+			}
+			if _, err := connector.OpenPrune(context.Background(), PruneRequest{}); err == nil {
+				t.Fatal("OpenPrune returned a snapshot built from a public-only listing")
+			}
+			if got := publicOnlyCalls.Load(); got != 0 {
+				t.Fatalf("public-only listing requested %d times after a non-scope failure, want 0", got)
+			}
+		})
+	}
+}
+
 func TestSlackConnectorRetriesTransientHistory(t *testing.T) {
 	withSlackTestHooks(t)
 	var calls atomic.Int64
@@ -1199,5 +1290,51 @@ func TestSlackConnectorJoinRestrictedToSelectedChannels(t *testing.T) {
 	}
 	if joinCalls.Load() != 2 {
 		t.Fatalf("join calls after regex selected channel = %d, want 2", joinCalls.Load())
+	}
+}
+
+func TestSlackConnectorOpenSyncDecodesOnlySlackEntities(t *testing.T) {
+	for _, tc := range []struct{ name, text, want, bob string }{
+		{"operators and URL", "Use x &lt; 3 &amp;&amp; x &gt; 0; /export?id=1&amp;copy=2", "Use x < 3 && x > 0; /export?id=1&copy=2", ""},
+		{"single decoding", "Show &amp;lt; and &amp;amp;", "Show &lt; and &amp;", ""},
+		{"other entities stay literal", "Keep &copy; &quot; &#60; and &#x3c;", "Keep &copy; &quot; &#60; and &#x3c;", ""},
+		{"literal mention syntax", "Write &lt;@U456&gt; in docs", "Write <@U456> in docs", ""},
+		{"real mention", "Hi <@U456> &amp; all", "Hi @Bob & all", ""},
+		{"display name preserves entities", "Hi <@U456> &amp; all", "Hi @Bob &amp; Co <team> & all", "Bob &amp; Co <team>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSlackTestHooks(t)
+			fixtures := &slackTestFixtures{
+				channelsJSON:     `{"ok":true,"channels":[{"id":"C1","name":"general","is_member":true}],"response_metadata":{"next_cursor":""}}`,
+				historyByChannel: map[string]string{"C1": slackHistoryBody(`{"type":"message","ts":"1700000000.000001","user":"U123","text":` + strconv.Quote(tc.text) + `}`)},
+				usersByID:        map[string]string{"U123": slackUserAlice(), "U456": slackUserBob()},
+			}
+			if tc.bob != "" {
+				fixtures.usersByID["U456"] = strings.ReplaceAll(slackUserBob(), "Bob", tc.bob)
+			}
+			connector := mustSlackConnector(t, newTestSlackServer(t, fixtures).URL, nil)
+			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			documents := collectSlackDocuments(t, session)
+			if len(documents) != 1 {
+				t.Fatalf("got %d documents", len(documents))
+			}
+			doc := documents[0]
+			if string(doc.Blob) != tc.want {
+				t.Fatalf("blob = %q, want %q", doc.Blob, tc.want)
+			}
+			if doc.SizeBytes != int64(len(tc.want)) {
+				t.Fatalf("size = %d", doc.SizeBytes)
+			}
+			if doc.SourceID != "C1__1700000000.000001" {
+				t.Fatalf("source ID = %q", doc.SourceID)
+			}
+			if doc.SemanticIdentifier != "Alice in #general: "+tc.want {
+				t.Fatalf("semantic = %q", doc.SemanticIdentifier)
+			}
+		})
 	}
 }

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package knowledge_compile
 
 import (
@@ -5,6 +21,7 @@ import (
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/service/nav"
 )
 
 func wikiContributionTestProduct(slug, content string, chunkIDs ...string) kccommon.Product {
@@ -66,6 +83,38 @@ func TestDiffWikiDocumentContributionTreatsDisabledDocumentAsRetraction(t *testi
 	}
 }
 
+func TestProcessBatchRetractionWithoutWikiContributionSkipsMerge(t *testing.T) {
+	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
+	previousNav := nav.GetNavService()
+	nav.SetNavService(&recordingNavService{})
+	t.Cleanup(func() { nav.SetNavService(previousNav) })
+	fw := &fakeWriter{}
+	factoryCalled := false
+	consumer := NewConsumer(NewFakeScheduler(),
+		WithReader(&fakeReader{}),
+		WithWriter(fw),
+		withWikiContributionStore(store),
+		WithDeduperFactory(func(context.Context, string) (Deduper, error) {
+			factoryCalled = true
+			return nil, nil
+		}),
+	)
+	if err := consumer.processBatch(context.Background(), "tenant-1", "kb-1", "", []BacklogEntry{{
+		DocID: "doc-1", EventType: string(EventTypeDisabled), Variants: []string{"wiki"},
+	}}, []string{kccommon.TaskTypeWiki}); err != nil {
+		t.Fatalf("processBatch failed: %v", err)
+	}
+	if factoryCalled {
+		t.Fatal("retraction-only Wiki event initialized the dataset merge path")
+	}
+	if fw.writeMergedCalls != 0 {
+		t.Fatalf("retraction-only Wiki event wrote %d merged product batches", fw.writeMergedCalls)
+	}
+	if fw.projectWikiGraphCalls != 0 {
+		t.Fatalf("retraction without a Wiki contribution projected graph %d times, want 0", fw.projectWikiGraphCalls)
+	}
+}
+
 func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 	product := wikiContributionTestProduct("cao-cao", "same content", "chunk-1")
 	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}
@@ -76,14 +125,14 @@ func TestProcessBatchSkipsUnchangedWikiOnlyEvent(t *testing.T) {
 	consumer := NewConsumer(NewFakeScheduler(),
 		WithReader(&fakeReader{products: []kccommon.Product{product}}),
 		withWikiContributionStore(store),
-		WithDeduperFactory(func(string) (Deduper, error) {
+		WithDeduperFactory(func(context.Context, string) (Deduper, error) {
 			factoryCalled = true
 			return nil, nil
 		}),
 	)
 	if err := consumer.processBatch(context.Background(), "tenant-1", "kb-1", "token-1", []BacklogEntry{{
 		DocID: "doc-1", EventType: string(EventTypeCompleted), Variants: []string{"wiki"},
-	}}); err != nil {
+	}}, []string{kccommon.TaskTypeWiki}); err != nil {
 		t.Fatalf("processBatch failed: %v", err)
 	}
 	if factoryCalled {

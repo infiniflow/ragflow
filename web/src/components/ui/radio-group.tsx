@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 'use client';
 
 import * as RadioGroupPrimitive from '@radix-ui/react-radio-group';
@@ -35,7 +51,7 @@ const RadioGroupItem = React.forwardRef<
         'transition-all outline-none border border-border-button bg-bg-component',
         'hover:border-border-default hover:bg-border-default',
         'focus-visible:border-border-default focus-visible:bg-border-default',
-        'aria-[invalid]:border-state-error aria-[invalid]:bg-state-error/5 aria-[invalid]:text-state-error',
+        'aria-[invalid=true]:border-state-error aria-[invalid=true]:bg-state-error/5 aria-[invalid=true]:text-state-error',
         'disabled:cursor-not-allowed disabled:opacity-50',
         className,
       )}

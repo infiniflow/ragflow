@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package chunker
 
 import (
@@ -9,7 +25,7 @@ import (
 )
 
 // xlsxQATableHTML is the HTML the spreadsheet parser emits for a
-// headerless two-column Q&A workbook (renderSheetTables repeats the
+// headerless two-column Q&A workbook (the table renderer repeats the
 // first row as the <th> header; extractQATable still reads it as a pair).
 const xlsxQATableHTML = `<table><caption>Sheet1</caption>
 <tr><th>门打不开怎么办</th><th>请家人回来开门</th></tr>
@@ -26,9 +42,8 @@ const xlsxQATableHTML = `<table><caption>Sheet1</caption>
 // qa.py's beAdoc(..., row_num=ii).
 func TestQAChunker_HTMLTable_TextCarrierAndTopInt(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "售后常见问题.xlsx",
-		"output_format": "html",
-		"html":          xlsxQATableHTML,
+		"name": "售后常见问题.xlsx",
+		"json": []map[string]any{{"table": mustTableData(t, xlsxQATableHTML), "doc_type_kwd": "table"}},
 	}
 	chunks := qaInvoke(t, inputs)
 	if len(chunks) != 3 {
@@ -56,9 +71,8 @@ func TestQAChunker_HTMLTable_TextCarrierAndTopInt(t *testing.T) {
 // not one shared empty-text id with only the last row surviving.
 func TestQAChunker_ChunksGetDistinctIndexIDs(t *testing.T) {
 	inputs := map[string]any{
-		"name":          "售后常见问题.xlsx",
-		"output_format": "html",
-		"html":          xlsxQATableHTML,
+		"name": "售后常见问题.xlsx",
+		"json": []map[string]any{{"table": mustTableData(t, xlsxQATableHTML), "doc_type_kwd": "table"}},
 	}
 	comp, err := NewQAChunker(nil)
 	if err != nil {

@@ -18,7 +18,10 @@ package runtime
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
+
+	"ragflow/internal/entity"
 )
 
 // TestCanvasState_MarshalUnmarshalJSON pins the JSON wire shape
@@ -63,6 +66,230 @@ func TestCanvasState_MarshalUnmarshalJSON(t *testing.T) {
 	}
 	if len(dst.Path) != 2 || dst.Path[0] != "begin_0" || dst.Path[1] != "message_0" {
 		t.Errorf("Path = %v, want [begin_0 message_0]", dst.Path)
+	}
+}
+
+func TestCanvasState_RestoreKeepsExactLargeIntegerToolIDs(t *testing.T) {
+	t.Parallel()
+
+	// The Querit tool returns JSON numbers, including IDs larger than int64.
+	// After an interrupt, downstream nodes must see the same numeric IDs.
+	const largeID = json.Number("11099848653006015581")
+	const negativeID = json.Number("-9007199254740993")
+	src := NewCanvasState("run-1", "session-1")
+	src.SetVar("search_0", "result", map[string]any{
+		"records": []any{map[string]any{"id": largeID}, map[string]any{"id": negativeID}},
+		"count":   2,
+		"score":   0.25,
+	})
+	wire, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dst CanvasState
+	if err := json.Unmarshal(wire, &dst); err != nil {
+		t.Fatal(err)
+	}
+	result, err := dst.GetVar("search_0@result")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(map[string]any)
+	records := got["records"].([]any)
+	for i, want := range []json.Number{largeID, negativeID} {
+		if id := records[i].(map[string]any)["id"]; id != want {
+			t.Errorf("record %d ID = %v (%T), want %s (json.Number)", i, id, id, want)
+		}
+	}
+	if got["count"] != float64(2) || got["score"] != float64(0.25) {
+		t.Errorf("ordinary restored numbers changed type or value: count=%v (%T), score=%v (%T)",
+			got["count"], got["count"], got["score"], got["score"])
+	}
+}
+
+func TestCanvasState_RestoreNumberTypesAtSafeIntegerBoundary(t *testing.T) {
+	t.Parallel()
+
+	var state CanvasState
+	// Raw JSON also covers old checkpoint payloads and both typed slice fields.
+	const wire = `{"history":[{"values":[9007199254740991,-9007199254740991,9007199254740992,-9007199254740992]}],"memory":[{"values":[1.25,1e3]}]}`
+	if err := json.Unmarshal([]byte(wire), &state); err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		got  []any
+		want []any
+	}{
+		{state.History[0]["values"].([]any), []any{float64(9007199254740991), float64(-9007199254740991), json.Number("9007199254740992"), json.Number("-9007199254740992")}},
+		{state.Memory[0]["values"].([]any), []any{float64(1.25), float64(1000)}},
+	}
+	for _, check := range checks {
+		for i, want := range check.want {
+			if got := check.got[i]; got != want {
+				t.Errorf("value %d = %v (%T), want %v (%T)", i, got, got, want, want)
+			}
+		}
+	}
+}
+
+func TestCanvasState_RestoreRejectsInvalidPayloadWithoutChangingState(t *testing.T) {
+	t.Parallel()
+
+	// 1e400 is a syntactically valid JSON number whose magnitude exceeds
+	// float64's range: since the out-of-range fix it is PRESERVED (as a
+	// json.Number), not rejected — so the invalid-payload case here is the
+	// trailing-data one, which a decoder refuses outright.
+	for _, wire := range []string{`{"run_id":"new"} {}`} {
+		state := NewCanvasState("old", "session")
+		state.SetEnv("kept", "value")
+		if err := state.UnmarshalJSON([]byte(wire)); err == nil {
+			t.Fatalf("UnmarshalJSON accepted %s", wire)
+		}
+		if state.RunID != "old" || state.Env["kept"] != "value" {
+			t.Fatalf("invalid checkpoint changed state: run=%q, env=%#v", state.RunID, state.Env)
+		}
+	}
+	// The out-of-range exponent must not corrupt the restore either: it stays
+	// a json.Number and the rest of the payload still lands.
+	state := NewCanvasState("old", "session")
+	if err := state.UnmarshalJSON([]byte(`{"run_id":"new","env":{"overflow":1e400}}`)); err != nil {
+		t.Fatalf("UnmarshalJSON rejected an out-of-range exponent: %v", err)
+	}
+	if state.RunID != "new" {
+		t.Fatalf("exponent restore = run=%q, env=%#v", state.RunID, state.Env)
+	}
+	if overflow, ok := state.Env["overflow"].(json.Number); !ok || overflow.String() != "1e400" {
+		t.Fatalf("overflow = %#v (%T), want the preserved json.Number", state.Env["overflow"], state.Env["overflow"])
+	}
+}
+
+func TestCanvasState_UnmarshalInitializesMutableState(t *testing.T) {
+	t.Parallel()
+
+	var state CanvasState
+	if err := json.Unmarshal([]byte(`{"outputs":null,"sys":null,"env":null,"retrieval":null,"globals":null}`), &state); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+
+	state.SetVar("message_0", "content", "hello")
+	state.RecordOutput("message_0", "result", map[string]any{"ok": true})
+	state.SetGlobal("flag", true)
+
+	if got := state.Outputs["message_0"]["content"]; got != "hello" {
+		t.Fatalf("SetVar after restore = %#v, want hello", got)
+	}
+	if got := state.Outputs["message_0"]["result"]; got == nil {
+		t.Fatal("RecordOutput after restore did not persist")
+	}
+	if got, ok := state.GetGlobal("flag"); !ok || got != true {
+		t.Fatalf("SetGlobal after restore = %#v, %v; want true, true", got, ok)
+	}
+}
+
+func TestCanvasStateRestoreReplacesNamespaces(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"outputs":null,"sys":null,"env":null,"retrieval":null,"globals":null}`} {
+		t.Run(raw, func(t *testing.T) {
+			state := NewCanvasState("old-run", "old-session")
+			state.SetVar("old", "value", true)
+			state.Sys["old"] = true
+			state.Env["old"] = true
+			state.Retrieval["old"] = true
+			state.SetGlobal("old", true)
+			state.CancelFlag.Store(true)
+			if err := json.Unmarshal([]byte(raw), state); err != nil {
+				t.Fatal(err)
+			}
+			if state.Outputs == nil || len(state.Outputs) != 0 {
+				t.Fatalf("outputs = %#v, want empty writable map", state.Outputs)
+			}
+			for name, namespace := range map[string]map[string]any{
+				"sys": state.Sys, "env": state.Env, "retrieval": state.Retrieval, "globals": state.Globals,
+			} {
+				if namespace == nil || len(namespace) != 0 {
+					t.Fatalf("%s = %#v, want empty writable map", name, namespace)
+				}
+			}
+			if state.CancelFlag.Load() || state.RunID != "" || state.SessionID != "" {
+				t.Fatal("restore retained prior cancellation or identity")
+			}
+		})
+	}
+}
+
+func TestCanvasStateMergeAndReplaceNamespaces(t *testing.T) {
+	state := NewCanvasState("run", "session")
+	state.MergeNamespaces(
+		map[string]any{"query": "hello"},
+		map[string]any{"region": "test"},
+		map[string]any{"item": 1},
+	)
+	state.MergeNamespaces(map[string]any{"user_id": "user", "query": "updated"}, nil, nil)
+
+	sys, env, globals := state.SnapshotNamespaces()
+	if sys["query"] != "updated" || sys["user_id"] != "user" || env["region"] != "test" || globals["item"] != 1 {
+		t.Fatalf("merged namespaces = %#v, %#v, %#v", sys, env, globals)
+	}
+
+	replacement := map[string]any{"query": "replacement"}
+	state.ReplaceNamespaces(replacement, nil, nil)
+	replacement["query"] = "mutated"
+
+	sys, env, globals = state.SnapshotNamespaces()
+	if sys["query"] != "replacement" || len(sys) != 1 {
+		t.Fatalf("replaced sys = %#v", sys)
+	}
+	if env == nil || globals == nil || len(env) != 0 || len(globals) != 0 {
+		t.Fatalf("replaced empty namespaces = %#v, %#v", env, globals)
+	}
+}
+
+func TestCanvasStateWritesNullOutputBuckets(t *testing.T) {
+	for _, method := range []string{"SetVar", "RecordOutput"} {
+		t.Run(method, func(t *testing.T) {
+			var state CanvasState
+			if err := json.Unmarshal([]byte(`{"outputs":{"node":null}}`), &state); err != nil {
+				t.Fatal(err)
+			}
+			if method == "SetVar" {
+				state.SetVar("node", "value", "result")
+			} else {
+				state.RecordOutput("node", "value", "result")
+			}
+			if got, _ := state.GetVar("node@value"); got != "result" {
+				t.Fatalf("value = %#v, want result", got)
+			}
+		})
+	}
+}
+
+func TestCanvasStateNestedWritePreservesSourceAndSnapshot(t *testing.T) {
+	t.Parallel()
+	s := NewCanvasState("run", "session")
+	s.SetVar("Source", "order", map[string]any{
+		"id":       "A1",
+		"shipping": map[string]any{"city": "Paris", "zip": "75001"},
+	})
+	order, err := s.GetVar("Source@order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetVar("Draft", "order", order)
+	before := s.Snapshot()
+
+	s.SetVar("Draft", "order.shipping.city", "Lyon")
+
+	for ref, want := range map[string]string{
+		"Source@order.shipping.city": "Paris",
+		"Draft@order.shipping.city":  "Lyon",
+		"Draft@order.shipping.zip":   "75001",
+		"Draft@order.id":             "A1",
+	} {
+		if got, err := s.GetVar(ref); err != nil || got != want {
+			t.Errorf("GetVar(%q) = %v, %v, want %q", ref, got, err, want)
+		}
+	}
+	if got := ValueAtPath(before["Draft"], "order.shipping.city"); got != "Paris" {
+		t.Errorf("previous draft city = %v, want Paris", got)
 	}
 }
 
@@ -243,6 +470,38 @@ func TestCanvasState_EnsureSysDate(t *testing.T) {
 	}
 }
 
+func TestCanvasState_SeedIdentity(t *testing.T) {
+	t.Parallel()
+
+	state := NewCanvasState("r", "t")
+	state.SeedIdentity("user-1", "tenant-1")
+	if got := state.Sys["user_id"]; got != "user-1" {
+		t.Fatalf("sys.user_id = %v, want user-1", got)
+	}
+	if got := state.Sys["tenant_id"]; got != "tenant-1" {
+		t.Fatalf("sys.tenant_id = %v, want tenant-1", got)
+	}
+
+	// Empty values must not materialize empty-string keys.
+	state = NewCanvasState("r", "t")
+	state.SeedIdentity("", "")
+	if _, ok := state.Sys["user_id"]; ok {
+		t.Fatal("empty user_id should not be written")
+	}
+	if _, ok := state.Sys["tenant_id"]; ok {
+		t.Fatal("empty tenant_id should not be written")
+	}
+
+	// A second call overwrites the previously seeded identity.
+	state.SeedIdentity("user-2", "tenant-2")
+	if got := state.Sys["user_id"]; got != "user-2" {
+		t.Fatalf("sys.user_id = %v, want user-2", got)
+	}
+	if got := state.Sys["tenant_id"]; got != "tenant-2" {
+		t.Fatalf("sys.tenant_id = %v, want tenant-2", got)
+	}
+}
+
 func TestCanvasState_SetRetrievalReferencesMergesCalls(t *testing.T) {
 	t.Parallel()
 
@@ -291,6 +550,104 @@ func TestCanvasState_SetRetrievalReferencesMergesCalls(t *testing.T) {
 	}
 }
 
+func TestCanvasState_SetRetrievalReferencesMergesImageRanks(t *testing.T) {
+	state := NewCanvasState("run-1", "task-1")
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-a", "match_rank": 2}},
+	}}, nil)
+	chunks := state.GetRetrievalChunks()
+	reference := state.GetRetrievalReference()
+	state.SetRetrievalReferences([]map[string]any{{
+		"id": "chunk-1", "image_refs": []map[string]any{{"image_id": "image-b", "match_rank": 1}, {"image_id": "image-a", "match_rank": 1}},
+	}}, nil)
+	refs := entity.DecodeChunkImageRefs(state.GetRetrievalChunks()[0])
+	if len(refs) != 2 || refs[0].MatchRank != 1 || refs[1].ImageID != "image-b" {
+		t.Fatalf("merged image refs = %#v", refs)
+	}
+	for name, chunk := range map[string]map[string]any{
+		"chunks":    chunks[0],
+		"reference": reference["chunks"].([]any)[0].(map[string]any),
+	} {
+		original := entity.DecodeChunkImageRefs(chunk)
+		if len(original) != 1 || original[0].ImageID != "image-a" || original[0].MatchRank != 2 {
+			t.Errorf("%s snapshot changed after merge: %#v", name, original)
+		}
+	}
+}
+
+// TestCanvasState_SetRetrievalReferencesKeepsSameTitleDifferentIDs covers two
+// search hits that share a title but point at different URLs. Keying doc_aggs
+// by document name would drop the second source; the chunk and its doc_agg must
+// both survive so the citation card can resolve the document.
+func TestCanvasState_SetRetrievalReferencesKeepsSameTitleDifferentIDs(t *testing.T) {
+	t.Parallel()
+
+	state := NewCanvasState("run-1", "task-1")
+	state.SetRetrievalReferences(
+		[]map[string]any{{"id": "chunk-1", "document_id": "doc-1"}},
+		[]map[string]any{{"doc_name": "Same Title", "doc_id": "doc-1", "url": "https://a.example", "count": 1}},
+	)
+	state.SetRetrievalReferences(
+		[]map[string]any{{"id": "chunk-2", "document_id": "doc-2"}},
+		[]map[string]any{{"doc_name": "Same Title", "doc_id": "doc-2", "url": "https://b.example", "count": 1}},
+	)
+	// A repeated id keeps the first aggregate, preserving the previous
+	// first-writer-wins behavior.
+	state.SetRetrievalReferences(nil, []map[string]any{
+		{"doc_name": "Same Title", "doc_id": "doc-1", "url": "https://duplicate.example", "count": 9},
+	})
+
+	docAggs := state.GetRetrievalDocAggs()
+	if len(docAggs) != 2 {
+		t.Fatalf("doc_aggs length = %d, want 2", len(docAggs))
+	}
+	if got := docAggs["doc-1"]["url"]; got != "https://a.example" {
+		t.Errorf("doc-1 url = %v, want the first aggregate", got)
+	}
+	if got := docAggs["doc-2"]["url"]; got != "https://b.example" {
+		t.Errorf("doc-2 url = %v, want the second aggregate", got)
+	}
+
+	reference := state.GetRetrievalReference()
+	list, _ := reference["doc_aggs"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("reference doc_aggs length = %d, want 2", len(list))
+	}
+	// Same document name sorts by document id, so doc-1 precedes doc-2.
+	for i, want := range []string{"doc-1", "doc-2"} {
+		agg, _ := list[i].(map[string]any)
+		if got := agg["doc_id"]; got != want {
+			t.Errorf("doc_aggs[%d].doc_id = %v, want %s", i, got, want)
+		}
+	}
+}
+
+// TestCanvasState_SetRetrievalReferencesDedupesLegacyCheckpointKeys covers a
+// checkpoint restored from the previous storage scheme, where doc_aggs were
+// keyed by document name. Merging by the aggregate's fields must not append a
+// second copy of the same document.
+func TestCanvasState_SetRetrievalReferencesDedupesLegacyCheckpointKeys(t *testing.T) {
+	t.Parallel()
+
+	state := NewCanvasState("run-1", "task-1")
+	state.Retrieval["doc_aggs"] = map[string]any{
+		"Same Title": map[string]any{
+			"doc_name": "Same Title",
+			"doc_id":   "doc-1",
+			"url":      "https://a.example",
+		},
+	}
+	state.SetRetrievalReferences(nil, []map[string]any{
+		{"doc_name": "Same Title", "doc_id": "doc-1", "url": "https://duplicate.example"},
+	})
+
+	reference := state.GetRetrievalReference()
+	list, _ := reference["doc_aggs"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("reference doc_aggs length = %d, want 1 after legacy merge", len(list))
+	}
+}
+
 func TestCanvasState_GetRetrievalReferenceReturnsFrontendPayload(t *testing.T) {
 	t.Parallel()
 
@@ -321,4 +678,66 @@ func contains(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// Repeated retrieval can return the same chunks in a different order on the
+// next query. Keep fixture creation outside the timed region: the operation
+// being measured is merging one result page into an existing reference list.
+func BenchmarkCanvasStateMergeRepeatedReferences(b *testing.B) {
+	for _, size := range []int{16, 64, 128} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			initial := make([]map[string]any, size)
+			next := make([]map[string]any, size)
+			for i := range initial {
+				id := "chunk-" + strconv.Itoa(i)
+				initial[i] = map[string]any{"id": id, "content": "original passage"}
+				next[size-1-i] = map[string]any{"id": id, "content": "same passage"}
+			}
+			state := NewCanvasState("run", "session")
+			state.SetRetrievalReferences(initial, nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				state.SetRetrievalReferences(next, nil)
+			}
+		})
+	}
+}
+
+func TestRepeatedRetrievalPreservesSnapshotTargets(t *testing.T) {
+	state := NewCanvasState("run", "session")
+	// A restored snapshot can carry multiple rows for an ID alongside the
+	// distinct excerpts that AgenticSearch has already published for it.
+	if err := json.Unmarshal([]byte(`{"retrieval":{
+		"chunks": [{"id":"same","content":"first"},{"id":"other"},{"id":"same","content":"last"}],
+		"agentic_search_excerpts": {"same":["last"]}
+	}}`), state); err != nil {
+		t.Fatal(err)
+	}
+	before := state.GetRetrievalReference()
+	state.SetAgenticSearchReferences([]map[string]any{
+		{"id": "same", "chunk_id": "same", "image_refs": []map[string]any{{"image_id": "figure", "match_rank": 1}}},
+		{"id": "new", "chunk_id": "new", "content": "new"},
+	}, nil, map[string][]string{"same": {"next excerpt"}, "new": {"new"}})
+	chunks := state.GetRetrievalChunks()
+	if len(chunks) != 4 {
+		t.Fatalf("got %d chunks, want 4", len(chunks))
+	}
+	for i, want := range []string{"same", "other", "same", "new"} {
+		if chunks[i]["id"] != want {
+			t.Fatalf("chunk %d: got id %v, want %s", i, chunks[i]["id"], want)
+		}
+	}
+	if chunks[0]["content"] != "first" || chunks[2]["content"] != "last\nnext excerpt" {
+		t.Fatalf("unexpected excerpt targets: first=%v last=%v", chunks[0]["content"], chunks[2]["content"])
+	}
+	if refs := entity.DecodeChunkImageRefs(chunks[0]); len(refs) != 1 || refs[0].ImageID != "figure" {
+		t.Fatalf("first match missing image: %#v", refs)
+	}
+	if refs := entity.DecodeChunkImageRefs(chunks[2]); len(refs) != 0 {
+		t.Fatalf("later duplicate gained images: %#v", refs)
+	}
+	original := before["chunks"].([]any)
+	if len(entity.DecodeChunkImageRefs(original[0].(map[string]any))) != 0 || original[2].(map[string]any)["content"] != "last" {
+		t.Fatalf("previous snapshot changed: %#v", original)
+	}
 }

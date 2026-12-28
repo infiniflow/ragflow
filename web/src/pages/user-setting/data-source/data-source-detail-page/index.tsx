@@ -20,16 +20,22 @@ import {
   FormFieldConfig,
   FormFieldType,
 } from '@/components/dynamic-form';
+import { PageFrame } from '@/components/page-frame';
+import { SettingsFormContainer } from '@/components/settings-form-container';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Separator } from '@/components/ui/separator';
 import { RunningStatus, RunningStatusOld } from '@/constants/knowledge';
+import {
+  prepareEeDataSourceValues,
+  shouldDisableEeDataSourceField,
+} from '@/ee/pages/user-setting/data-source/ee-extensions';
 import { isEqual } from 'lodash';
+import { ArrowLeft, RefreshCcw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FieldValues } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import {
   DataSourceFormDefaultValues,
   getCommonExtraDefaultValues,
@@ -50,7 +56,12 @@ const SourceDetailPage = () => {
   const { t } = useTranslation();
   const formRef = useRef<DynamicFormRef>(null);
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const connectorId = searchParams.get('id')!;
+
+  const handleBack = useCallback(() => {
+    navigate(-1);
+  }, [navigate]);
 
   const { data: detail } = useFetchDataSourceDetail();
   const { updateStatus, loading: statusUpdateLoading } =
@@ -62,6 +73,11 @@ const SourceDetailPage = () => {
     }
   }, [detail, dataSourceInfo]);
 
+  const canConfigure = Boolean(
+    detail &&
+    Object.hasOwn(DataSourceFormDefaultValues, detail.source) &&
+    prepareEeDataSourceValues(detail, detail),
+  );
   const [isDirty, setIsDirty] = useState(false);
 
   const customFields = useMemo(() => {
@@ -77,6 +93,7 @@ const SourceDetailPage = () => {
             <Input
               {...fieldProps}
               type={FormFieldType.Number}
+              placeholder="e.g. 60"
               suffix={
                 <span className="px-2 text-text-secondary italic">
                   {t('setting.minutes')}
@@ -91,10 +108,12 @@ const SourceDetailPage = () => {
         name: 'refresh_freq',
         type: FormFieldType.Number,
         required: false,
+        placeholder: 'e.g. 60',
         render: (fieldProps: FormFieldConfig) => (
           <Input
             {...fieldProps}
             type={FormFieldType.Number}
+            placeholder="e.g. 60"
             suffix={
               <span className="px-2 text-text-secondary italic">
                 {t('setting.minutes')}
@@ -108,12 +127,14 @@ const SourceDetailPage = () => {
         name: 'timeout_secs',
         type: FormFieldType.Number,
         required: false,
+        placeholder: 'e.g. 3600',
         render: (fieldProps: FormFieldConfig) => (
           <div className="flex items-center gap-1 w-full relative">
             <div className="flex-1">
               <Input
                 {...fieldProps}
                 type={FormFieldType.Number}
+                placeholder="e.g. 3600"
                 suffix={
                   <span className="px-2 text-text-secondary italic">
                     {t('setting.seconds')}
@@ -143,6 +164,7 @@ const SourceDetailPage = () => {
       ...field,
       horizontal: true,
       onChange: undefined,
+      ...(shouldDisableEeDataSourceField(field.name) ? { disabled: true } : {}),
     }));
   }, [detail, customFields, t]);
 
@@ -164,6 +186,16 @@ const SourceDetailPage = () => {
     formRef,
     connectorId,
     fields,
+  );
+
+  const handleSave = useCallback(
+    (data: FieldValues) => {
+      const values = prepareEeDataSourceValues(data, detail);
+      if (canConfigure && values) {
+        return handleAddOk(values);
+      }
+    },
+    [canConfigure, detail, handleAddOk],
   );
 
   const onSubmit = useCallback(() => {
@@ -233,56 +265,76 @@ const SourceDetailPage = () => {
   }, [defaultValues, fields]);
 
   return (
-    <div className="px-10 py-5">
-      {/* <BackButton /> */}
-      <Card className="bg-transparent border border-border-button px-5 pt-[10px] pb-5 rounded-md mt-5">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 p-0 pb-3">
-          {/* <Users className="mr-2 h-5 w-5 text-[#1677ff]" /> */}
-          <CardTitle className="text-2xl text-text-primary flex gap-1 items-center font-normal pb-3">
-            {detailInfo?.icon}
-            {detail?.name}
-          </CardTitle>
-        </CardHeader>
-        <Separator className="border-border-button bg-border-button w-[calc(100%+2rem)] -translate-x-4 -translate-y-4" />
-        <CardContent className="p-2 flex flex-col gap-10 max-h-[calc(100vh-230px)] overflow-y-auto scrollbar-auto">
-          <div className="max-w-[1200px]">
-            <DynamicForm.Root
-              ref={formRef}
-              fields={fields}
-              onSubmit={(data) => handleAddOk(data)}
-              defaultValues={defaultValues}
-            />
-          </div>
-          <div className="max-w-[1200px] flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleTest}
-              disabled={testLoading}
-              loading={testLoading}
-            >
-              {t('setting.dataSourceTestConnection')}
-            </Button>
-            <Button
-              type="button"
-              onClick={handlePrimaryAction}
-              disabled={addLoading || statusUpdateLoading}
-              loading={
-                (addLoading && actionMode === 'save') ||
-                (statusUpdateLoading && actionMode !== 'save')
-              }
-            >
-              {primaryActionLabel}
-            </Button>
-          </div>
-          <section className="flex flex-col gap-2">
-            <div className="text-2xl text-text-primary mb-2">
-              {t('setting.log')}
+    <div className="h-full pt-2.5">
+      <PageFrame>
+        <SettingsFormContainer className="flex min-h-0 flex-1 flex-col max-w-none">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 p-5 shrink-0">
+            <CardTitle className="text-2xl text-text-primary flex gap-1 items-center font-normal">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('common.back')}
+                title={t('common.back')}
+                onClick={handleBack}
+              >
+                <ArrowLeft className="size-4" />
+              </Button>
+              {detailInfo?.icon}
+              {detail?.name}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="px-5 py-0 flex-1 min-h-0 overflow-y-auto scrollbar-auto">
+            <div className="flex min-h-full flex-col gap-10">
+              <div className="shrink-0 w-full max-w-3xl mx-auto">
+                {canConfigure && (
+                  <DynamicForm.Root
+                    ref={formRef}
+                    fields={fields}
+                    onSubmit={handleSave}
+                    defaultValues={defaultValues}
+                  />
+                )}
+              </div>
+              <div className="flex shrink-0 justify-between gap-2 w-full max-w-3xl mx-auto">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleTest}
+                  disabled={testLoading || !canConfigure}
+                >
+                  <RefreshCcw
+                    size={14}
+                    className={testLoading ? 'animate-spin-reverse' : ''}
+                  />
+                  {t('setting.dataSourceTestConnection')}
+                </Button>
+                <Button
+                  type="button"
+                  onClick={handlePrimaryAction}
+                  disabled={
+                    addLoading ||
+                    statusUpdateLoading ||
+                    (!canConfigure && actionMode !== 'stop')
+                  }
+                  loading={
+                    (addLoading && actionMode === 'save') ||
+                    (statusUpdateLoading && actionMode !== 'save')
+                  }
+                >
+                  {primaryActionLabel}
+                </Button>
+              </div>
+              <section className="flex flex-1 flex-col gap-2">
+                <div className="mb-2 shrink-0 text-2xl text-text-primary">
+                  {t('setting.log')}
+                </div>
+                <DataSourceLogsTable autoRefresh={isConnectorActive} />
+              </section>
             </div>
-            <DataSourceLogsTable autoRefresh={isConnectorActive} />
-          </section>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </SettingsFormContainer>
+      </PageFrame>
     </div>
   );
 };

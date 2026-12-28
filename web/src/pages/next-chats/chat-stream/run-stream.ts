@@ -1,135 +1,698 @@
-/**
- * Module-level SSE driver. Deliberately not a hook: it must keep running (and
- * keep writing into the store) after the chat page unmounts, so that navigating
- * away mid-answer and back shows the stream still in progress.
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
  */
-import { IMessage, Variable } from '@/interfaces/database/chat';
+
+import { MessageType } from '@/constants/chat';
+import { submitInteraction } from '@/ee/services/chat-interaction';
+import type { ChatTurn, IDialog, IMessage } from '@/interfaces/database/chat';
 import {
-  CompletionChunk,
+  fetchSessionHistory,
+  fetchTurn,
+  interruptTurn,
   parseCompletionEventStream,
-  readJsonSafely,
   requestChatCompletionStream,
 } from '@/services/chat-completion-stream';
+import chatService from '@/services/next-chat-service';
+import { getAuthorization } from '@/utils/authorization-util';
+import { buildMessageListWithUuid } from '@/utils/chat';
+import { v4 as uuid } from 'uuid';
 import { AnswerFlushIntervalMs } from './constants';
-import { useChatStreamStore } from './store';
-import { mergeAnswerChunk } from './utils';
+import { useChatStreamStore, type QueuedMessage } from './store';
+import { TurnStream } from './turn';
+import { mergeLocalFiles } from './utils';
 
-export type RunChatCompletionStreamParams = {
+export type RunChatCompletionStreamParams = Omit<QueuedMessage, 'sessionId'> & {
   conversationId: string;
-  chatId?: string;
-  messages: IMessage[];
-  enableThinking?: string;
-  enableInternet?: boolean;
-  llmSetting?: Variable;
 };
+const store = useChatStreamStore.getState;
+const session = (id: string) => store().sessions[id];
 
-export type RunChatCompletionStreamResult = {
-  ok: boolean;
-  aborted: boolean;
-};
+// Auth is held outside the devtools-visible store. Never drain a previous
+// user's queued question with the next user's credentials.
+const owners = new WeakMap<object, string>();
+function owns(id: string) {
+  const entry = session(id);
+  if (!entry) return false;
+  if (entry.identity && owners.get(entry.identity) === getAuthorization())
+    return true;
+  store().removeSessions([id]);
+  return false;
+}
+
+export function queueMessage(item: QueuedMessage) {
+  const entry = session(item.sessionId);
+  if (
+    !entry ||
+    !item.tenantId ||
+    !item.configVersion ||
+    !owns(item.sessionId) ||
+    entry.ownerId !== item.userId ||
+    entry.chatId !== item.chatId ||
+    (entry.current && entry.current.tenantId !== item.tenantId) ||
+    entry.messages.at(-1)?.queue_enabled === false ||
+    entry.current?.clientMessageId === item.clientMessageId ||
+    entry.queue?.some(
+      (queued) => queued.clientMessageId === item.clientMessageId,
+    )
+  )
+    return false;
+  store().patchSession(item.sessionId, {
+    queue: [...(entry.queue ?? []), item],
+  });
+  return true;
+}
+
+function findItem(id: string, key: string) {
+  return session(id)?.queue?.find((x) => x.clientMessageId === key);
+}
+export function changeQueue(
+  id: string,
+  key: string,
+  patch?: Partial<QueuedMessage>,
+) {
+  const entry = session(id);
+  if (!entry?.queue) return;
+  const queue = entry.queue.flatMap((x) => {
+    if (x.clientMessageId !== key) return [x];
+    return patch ? [{ ...x, ...patch }] : [];
+  });
+  const clearPriority =
+    entry.priority === key &&
+    (!patch || (patch.clientMessageId && patch.clientMessageId !== key));
+  store().patchSession(id, {
+    queue,
+    priority: clearPriority ? undefined : entry.priority,
+  });
+  if (
+    patch?.editing === false &&
+    (entry.priority ?? entry.queue[0]?.clientMessageId) === key
+  )
+    void resumeAfterTurn(id, entry.messages.at(-1)?.turn_id);
+}
+
+function optimisticPair(messages: IMessage[], key: string) {
+  const question = messages.at(-2);
+  const answer = messages.at(-1);
+  return (
+    question?.role === MessageType.User &&
+    question.awaitingServerId &&
+    question.id === key &&
+    answer?.role === MessageType.Assistant &&
+    answer.id === key
+  );
+}
+
+function appendDraft(item: QueuedMessage) {
+  store().appendQuestion(item.sessionId, {
+    role: MessageType.User,
+    id: item.clientMessageId,
+    conversationId: item.sessionId,
+    content: item.question,
+    files: item.files,
+  });
+}
+
+export function discardDraft(item: QueuedMessage) {
+  const { sessionId: id, clientMessageId: key } = item;
+  if (!owns(id) || findItem(id, key) !== item) return;
+  const { messages, isStreaming } = session(id);
+  if (
+    !isStreaming &&
+    item.state === 'not_found' &&
+    optimisticPair(messages, key)
+  )
+    store().patchSession(id, { messages: messages.slice(0, -2) });
+  changeQueue(id, key);
+}
+
+export async function checkQueuedMessage(item: QueuedMessage) {
+  const {
+    chatId,
+    sessionId: id,
+    clientMessageId: key,
+    operationId,
+    targetTurnId,
+  } = item;
+  if (!owns(id)) return;
+  if (item.state === 'not_found') {
+    const { isStreaming, messages, dispatchBlocked } = session(id);
+    if (isStreaming || dispatchBlocked || findItem(id, key) !== item) return;
+    changeQueue(id, key);
+    if (!optimisticPair(messages, key)) appendDraft(item);
+    store().patchSession(id, { paused: false });
+    await runChatCompletionStream({ ...item, conversationId: id });
+    return;
+  }
+  try {
+    const receipt = await fetchTurn(
+      chatId,
+      id,
+      targetTurnId,
+      targetTurnId ? undefined : key,
+    );
+    if (!owns(id) || findItem(id, key) !== item) return;
+    if (operationId) {
+      const status = receipt.operations?.[operationId];
+      if (status === 'stopping' && targetTurnId) {
+        await resumeInterruptedDraft(id, key, targetTurnId);
+        return;
+      }
+      if (
+        status === 'unknown' ||
+        (!status && !receipt.released && receipt.creation !== 'deleted')
+      )
+        return;
+      if (status === 'accepted') changeQueue(id, key);
+      else
+        changeQueue(id, key, {
+          state: undefined,
+          operationId: undefined,
+          targetTurnId: undefined,
+        });
+      store().patchSession(id, { paused: true, priority: undefined });
+      return;
+    }
+    if (receipt.creation === 'not_found') {
+      changeQueue(id, key, { state: 'not_found' });
+      return;
+    }
+    if (receipt.creation !== 'deleted' && !receipt.released) return;
+    const messages = await fetchSessionHistory(chatId, id);
+    if (!owns(id) || session(id).isStreaming || !findItem(id, key)) return;
+    const idAliases =
+      receipt.creation === 'created' && receipt.id
+        ? { [receipt.id]: key }
+        : undefined;
+    changeQueue(id, key);
+    store().patchSession(id, {
+      messages: mergeLocalFiles(
+        buildMessageListWithUuid(messages) as IMessage[],
+        session(id)?.messages ?? [],
+        idAliases,
+      ),
+      dispatchBlocked: receipt.creation !== 'deleted' && !receipt.saved,
+      priority: undefined,
+      paused: true,
+    });
+  } catch {
+    changeQueue(id, key, { state: 'unknown' });
+  }
+}
+
+function currentTurn(id: string) {
+  const entry = session(id);
+  if (!entry?.isStreaming) return;
+  return entry.messages.at(-1);
+}
+
+export function immediateAction(
+  item: QueuedMessage,
+  turn?: ChatTurn,
+  current?: QueuedMessage,
+) {
+  if (
+    !turn?.turn_id ||
+    !turn.attempt_id ||
+    turn.phase !== 'running' ||
+    item.state
+  )
+    return;
+  if (
+    turn.capabilities?.steer &&
+    !item.files?.length &&
+    current &&
+    item.modelId === current.modelId &&
+    item.enableThinking === current.enableThinking &&
+    item.enableInternet === current.enableInternet &&
+    item.configVersion === current.configVersion &&
+    JSON.stringify(item.llmSetting) === JSON.stringify(current.llmSetting)
+  )
+    return 'steer';
+  if (turn.capabilities?.interrupt) return 'interrupt';
+}
+
+export async function stopTurn(id: string) {
+  const turn = currentTurn(id);
+  const entry = session(id);
+  if (!entry || !owns(id)) return;
+  store().patchSession(id, { paused: true, priority: undefined });
+  if (!turn?.capabilities?.interrupt || !turn.turn_id || !turn.attempt_id) {
+    store().stopStream(id);
+    return;
+  }
+  try {
+    const receipt = await interruptTurn(
+      entry.chatId,
+      id,
+      turn.turn_id,
+      turn.attempt_id,
+      uuid(),
+    );
+    if (receipt.status === 'stopping' || receipt.released) return;
+  } catch {
+    // Disconnect the same local request when the control route is unavailable.
+  }
+  if (session(id)?.abortController === entry.abortController)
+    store().stopStream(id);
+}
+
+async function resumeInterruptedDraft(id: string, key: string, turnId: string) {
+  changeQueue(id, key, {
+    state: undefined,
+    operationId: undefined,
+    targetTurnId: undefined,
+  });
+  if (session(id).priority !== key) return;
+  store().patchSession(id, { paused: false });
+  if (!session(id).isStreaming) await resumeAfterTurn(id, turnId);
+}
+
+export async function sendNow(id: string, key: string) {
+  const entry = session(id);
+  const item = findItem(id, key);
+  if (!entry || !item || item.state || item.editing || !owns(id)) return;
+  if (!entry.isStreaming) {
+    await drainQueue(id, key);
+    return;
+  }
+  const turn = currentTurn(id);
+  const action = immediateAction(item, turn, entry.current);
+  if (!action || !turn?.turn_id || !turn.attempt_id || entry.priority) return;
+  const operationId = uuid();
+  store().patchSession(id, { paused: true, priority: key });
+  changeQueue(id, key, {
+    state: action === 'steer' ? 'steering' : 'waiting',
+    operationId,
+    targetTurnId: turn.turn_id,
+  });
+  let receipt: ChatTurn;
+  try {
+    receipt =
+      action === 'steer'
+        ? await submitInteraction(item.chatId, id, turn.turn_id, {
+            operation_id: operationId,
+            attempt_id: turn.attempt_id,
+            text: item.question,
+          })
+        : await interruptTurn(
+            item.chatId,
+            id,
+            turn.turn_id,
+            turn.attempt_id,
+            operationId,
+          );
+    if (
+      action === 'interrupt' &&
+      receipt.status === 'rejected' &&
+      receipt.error_code === 'stale_attempt'
+    ) {
+      const latest = await fetchTurn(item.chatId, id, turn.turn_id).catch(
+        () => undefined,
+      );
+      if (
+        latest?.turn_id === turn.turn_id &&
+        latest.attempt_id &&
+        latest.attempt_id !== turn.attempt_id &&
+        latest.phase === 'running' &&
+        latest.capabilities?.interrupt &&
+        owns(id) &&
+        session(id).priority === key &&
+        currentTurn(id)?.turn_id === turn.turn_id &&
+        findItem(id, key)?.operationId === operationId
+      ) {
+        receipt = await interruptTurn(
+          item.chatId,
+          id,
+          turn.turn_id,
+          latest.attempt_id,
+          operationId,
+        );
+      }
+    }
+  } catch {
+    receipt = await fetchTurn(item.chatId, id, turn.turn_id).catch(
+      () => ({}) as ChatTurn,
+    );
+    receipt.status = receipt.operations?.[operationId];
+  }
+  if (!owns(id) || findItem(id, key)?.operationId !== operationId) return;
+  if (
+    currentTurn(id) &&
+    (currentTurn(id)?.turn_id !== turn.turn_id ||
+      (action === 'steer' && currentTurn(id)?.attempt_id !== turn.attempt_id))
+  ) {
+    changeQueue(id, key, { state: 'unknown' });
+    store().patchSession(id, { paused: true, priority: undefined });
+    return;
+  }
+  if (!receipt.status || receipt.status === 'unknown') {
+    changeQueue(id, key, { state: 'unknown' });
+    return;
+  }
+  if (action === 'steer' && receipt.status === 'accepted') {
+    const resume = session(id).priority === key;
+    changeQueue(id, key);
+    if (!resume) return;
+    store().patchSession(id, { paused: false, priority: undefined });
+    if (!session(id).isStreaming && successful(session(id).messages.at(-1)))
+      await drainQueue(id);
+    return;
+  }
+  if (
+    action === 'interrupt' &&
+    (receipt.status === 'stopping' ||
+      (receipt.status === 'expired' && receipt.phase === 'completed'))
+  ) {
+    await resumeInterruptedDraft(id, key, turn.turn_id);
+    return;
+  }
+  store().patchSession(id, { paused: true, priority: undefined });
+  changeQueue(id, key, {
+    state: 'rejected',
+    operationId: undefined,
+    targetTurnId: undefined,
+  });
+}
+
+function successful(turn?: ChatTurn) {
+  return (
+    turn?.phase === 'completed' &&
+    turn.queue_enabled !== false &&
+    turn.saved &&
+    turn.released &&
+    !turn.incomplete
+  );
+}
+
+async function resumeAfterTurn(id: string, turnId?: string) {
+  const entry = session(id);
+  const turn = entry?.messages.at(-1);
+  if (
+    !entry ||
+    entry.isStreaming ||
+    entry.paused ||
+    !turn ||
+    turn.queue_enabled === false ||
+    turn.turn_id !== turnId ||
+    !entry.queue?.length
+  )
+    return;
+  if (
+    successful(turn) ||
+    (entry.priority &&
+      turn.phase === 'interrupted' &&
+      turn.saved &&
+      turn.released &&
+      !turn.incomplete)
+  ) {
+    await drainQueue(id, entry.priority);
+  } else store().patchSession(id, { paused: true, priority: undefined });
+}
+
+async function drainQueue(id: string, key?: string) {
+  const entry = session(id);
+  const item = key ? findItem(id, key) : entry?.queue?.[0];
+  if (
+    !item ||
+    entry.isStreaming ||
+    entry.dispatchBlocked ||
+    !owns(id) ||
+    item.state ||
+    item.editing ||
+    entry.queue?.some(
+      (x) =>
+        x.state === 'sending' ||
+        x.state === 'unknown' ||
+        x.state === 'not_found',
+    )
+  )
+    return;
+  changeQueue(id, item.clientMessageId, { state: 'sending' });
+  store().patchSession(id, { paused: false, priority: undefined });
+  try {
+    const response = await chatService.getChat(item.chatId);
+    const chat: IDialog = response.data?.data;
+    if (!owns(id) || !findItem(id, item.clientMessageId)) return;
+    if (
+      response.data?.code ||
+      !chat?.tenant_id ||
+      !chat.config_version ||
+      !item.configVersion
+    ) {
+      changeQueue(id, item.clientMessageId, { state: undefined });
+      store().patchSession(id, { paused: true });
+      return;
+    }
+    if (chat.tenant_id !== item.tenantId) {
+      store().removeSessions([id]);
+      return;
+    }
+    if (
+      chat.config_version !== item.configVersion ||
+      chat.llm_id !== item.modelId
+    ) {
+      changeQueue(id, item.clientMessageId, {
+        state: 'changed',
+        replacement: {
+          configVersion: chat.config_version,
+          modelId: chat.llm_id,
+          llmSetting: chat.llm_setting,
+          datasets: chat.dataset_ids,
+        },
+      });
+      store().patchSession(id, { paused: true });
+      return;
+    }
+    if (
+      session(id).isStreaming ||
+      session(id).paused ||
+      session(id).dispatchBlocked
+    ) {
+      changeQueue(id, item.clientMessageId, { state: undefined });
+      return;
+    }
+    changeQueue(id, item.clientMessageId);
+    appendDraft(item);
+    await runChatCompletionStream({ ...item, conversationId: id });
+  } catch {
+    changeQueue(id, item.clientMessageId, { state: undefined });
+    store().patchSession(id, { paused: true });
+  }
+}
+
+async function reconcile(
+  item: QueuedMessage,
+  controller: AbortController,
+  turnId?: string,
+) {
+  const { sessionId: id, chatId, clientMessageId } = item;
+  const active = () => session(id)?.abortController === controller && owns(id);
+  const receipt = await fetchTurn(chatId, id, undefined, clientMessageId).catch(
+    () => ({ creation: 'unknown' }) as ChatTurn,
+  );
+  if (!active()) return;
+  if (
+    receipt.creation === 'deleted' ||
+    (receipt.creation === 'created' &&
+      receipt.released &&
+      (!turnId || receipt.turn_id === turnId))
+  ) {
+    const messages = await fetchSessionHistory(chatId, id).catch(
+      () => undefined,
+    );
+    if (messages && active()) {
+      const idAliases =
+        receipt.creation === 'created' && receipt.id
+          ? { [receipt.id]: clientMessageId }
+          : undefined;
+      store().patchSession(id, {
+        messages: mergeLocalFiles(
+          buildMessageListWithUuid(messages) as IMessage[],
+          session(id)?.messages ?? [],
+          idAliases,
+        ),
+        paused: true,
+        priority: undefined,
+        dispatchBlocked: receipt.creation === 'created' && !receipt.saved,
+      });
+      return receipt.phase === 'completed' && !!receipt.saved;
+    }
+  }
+  if (!active()) return;
+  store().patchSession(id, {
+    paused: true,
+    priority: undefined,
+    queue: [
+      {
+        ...item,
+        state: receipt.creation === 'not_found' ? 'not_found' : 'unknown',
+      },
+      ...(session(id).queue ?? []),
+    ],
+  });
+}
 
 export async function runChatCompletionStream({
-  conversationId,
-  chatId,
-  messages,
-  enableThinking,
-  enableInternet,
-  llmSetting,
-}: RunChatCompletionStreamParams): Promise<RunChatCompletionStreamResult> {
-  const { beginStream, applyAnswer, endStream } = useChatStreamStore.getState();
-
+  conversationId: id,
+  ...params
+}: RunChatCompletionStreamParams) {
   const controller = new AbortController();
-  if (!beginStream(conversationId, controller)) {
+  const item: QueuedMessage = { ...params, sessionId: id };
+  if (!item.userId || !store().beginStream(id, controller, item))
     return { ok: false, aborted: false };
-  }
-
-  // Kept local rather than read back from the store: it must stay immune to
-  // concurrent mutations of the message list, and mergeAnswerChunk's
-  // `startsWith` / think-marker behaviour depends on the raw accumulated text
-  // rather than on the rendered message content.
-  let accumulatedAnswer = '';
-  let aborted = false;
-  let ok = true;
-
-  // Chunks arrive faster than the UI can use them, so they're coalesced into a
-  // single store write per AnswerFlushIntervalMs. Fields are merged rather than
-  // replaced so a `reference` or `prompt` that arrived on a skipped chunk isn't
-  // lost; the buffer resets on each flush, matching the legacy "newest chunk
-  // wins" semantics across flush windows.
-  let pendingChunk: CompletionChunk | undefined;
-  let lastFlushAt = 0;
-
-  const flushAnswer = () => {
-    if (!pendingChunk) return;
-    applyAnswer(conversationId, {
-      ...pendingChunk,
-      answer: accumulatedAnswer,
-      conversationId,
-    });
-    pendingChunk = undefined;
-    lastFlushAt = Date.now();
+  const identity = {};
+  owners.set(identity, getAuthorization());
+  store().patchSession(id, {
+    identity,
+    ownerId: item.userId,
+    chatId: item.chatId,
+  });
+  const active = () => session(id)?.abortController === controller && owns(id);
+  const turn = new TurnStream();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let dirty = false;
+  let lastFlush = 0;
+  let rejected = false;
+  let rejection: QueuedMessage['state'] = 'rejected';
+  let duplicate = false;
+  let deleted = false;
+  let settledHere = false;
+  let reconciled = false;
+  const flush = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!dirty || !active()) return;
+    dirty = false;
+    store().applyAnswer(id, turn.snapshot(), controller);
+    lastFlush = Date.now();
   };
-
+  const failDenied = (message: string) => {
+    turn.push({
+      id: item.clientMessageId,
+      answer: `403: ${message}`,
+      phase: 'failed',
+      final: true,
+    });
+    dirty = true;
+    if (active()) store().patchSession(id, { paused: true });
+  };
   try {
-    const response = await requestChatCompletionStream(
-      {
-        chatId,
-        sessionId: conversationId,
-        messages,
-        enableThinking,
-        enableInternet,
-        llmSetting,
-      },
-      controller.signal,
-    );
-
-    // Clone before the body is consumed: an error response carries a JSON
-    // body, which is how a failed completion is detected. On a successful SSE
-    // response this parse simply fails and yields undefined.
-    const errorBodyPromise = readJsonSafely(response.clone());
-
-    try {
-      for await (const chunk of parseCompletionEventStream(response)) {
-        accumulatedAnswer = mergeAnswerChunk(accumulatedAnswer, chunk);
-        pendingChunk = pendingChunk ? { ...pendingChunk, ...chunk } : chunk;
-
-        // The first chunk flushes immediately (lastFlushAt is 0), so the empty
-        // placeholder is replaced without waiting out an interval.
-        if (chunk.final || Date.now() - lastFlushAt >= AnswerFlushIntervalMs) {
-          flushAnswer();
+    const response = await requestChatCompletionStream(item, controller.signal);
+    if (
+      !response.ok ||
+      response.headers.get('Content-Type')?.includes('application/json')
+    ) {
+      const payload = await response.json();
+      if (response.status === 403 || payload?.code === 403) {
+        failDenied(payload?.message || response.statusText);
+      } else {
+        rejected = payload?.data?.creation === 'rejected';
+      }
+      if (payload?.data?.error_code === 'attachment_unavailable')
+        rejection = 'attachment_unavailable';
+    } else {
+      for await (const frame of parseCompletionEventStream(response)) {
+        if (!active() || controller.signal.aborted) break;
+        if (frame.session_id && frame.session_id !== id) continue;
+        if (frame.creation === 'deleted') {
+          if (turn.turnId && frame.turn_id !== turn.turnId) continue;
+          deleted = true;
+          break;
+        }
+        if (frame.code === 403) {
+          failDenied(frame.message || frame.answer || 'Forbidden');
+          break;
+        }
+        if (frame.creation === 'rejected') {
+          if (frame.error_code === 'attachment_unavailable')
+            rejection = 'attachment_unavailable';
+          rejected = true;
+          break;
+        }
+        if (frame.duplicate || frame.creation === 'unknown') {
+          duplicate = true;
+          break;
+        }
+        if (!turn.push(frame)) continue;
+        dirty = true;
+        const delay = AnswerFlushIntervalMs - (Date.now() - lastFlush);
+        if (
+          delay <= 0 ||
+          frame.final ||
+          frame.interaction ||
+          frame.phase ||
+          frame.error_code
+        )
+          flush();
+        else timer ??= setTimeout(flush, delay);
+        if (turn.finished) {
+          if (turn.native && active())
+            store().patchSession(id, {
+              dispatchBlocked:
+                !frame.saved ||
+                !frame.released ||
+                frame.queue_enabled === false,
+            });
+          break;
         }
       }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        aborted = true;
-      } else {
-        throw error;
-      }
     }
-
-    // A healthy stream body isn't valid JSON, so errorBody stays undefined and
-    // the request counts as successful. A parseable body means the endpoint
-    // answered with an error envelope instead of a stream.
-    const errorBody = await errorBodyPromise;
-    if (
-      !aborted &&
-      errorBody !== undefined &&
-      (response.status !== 200 || errorBody.code !== 0)
-    ) {
-      ok = false;
-    }
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      aborted = true;
-    } else {
-      ok = false;
-    }
+  } catch {
+    // The creation receipt distinguishes an unsubmitted draft from a lost reply.
   } finally {
-    // Whatever was buffered must land, including on abort: a stopped answer
-    // keeps the text produced up to that point.
-    flushAnswer();
-    endStream(conversationId);
+    flush();
+    try {
+      if (active() && deleted) {
+        const entry = session(id);
+        store().patchSession(id, {
+          paused: true,
+          priority: undefined,
+          messages: entry.messages.slice(0, -2),
+        });
+      } else if (active() && rejected) {
+        const entry = session(id);
+        store().patchSession(id, {
+          paused: true,
+          messages: entry.messages.slice(0, -2),
+          queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
+        });
+      } else if (active() && (duplicate || turn.incomplete || !turn.finished)) {
+        reconciled = !!(await reconcile(item, controller, turn.turnId));
+      }
+    } finally {
+      settledHere = active();
+      store().endStream(id, controller);
+    }
   }
-
-  return { ok, aborted };
+  if (
+    settledHere &&
+    session(id)?.ownerId === item.userId &&
+    owns(id) &&
+    turn.canAdvance &&
+    !controller.signal.aborted
+  )
+    await resumeAfterTurn(id, turn.turnId);
+  return {
+    ok:
+      deleted ||
+      reconciled ||
+      (!rejected &&
+        !duplicate &&
+        !turn.incomplete &&
+        turn.finished &&
+        turn.phase !== 'failed'),
+    aborted: controller.signal.aborted,
+  };
 }

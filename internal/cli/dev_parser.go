@@ -21,89 +21,6 @@ import (
 	"strconv"
 )
 
-// INSERT CHUNKS FROM FILE "file_path"
-// INSERT METADATA FROM FILE "file_path"
-func (p *Parser) parseDevInsertCommand() (*Command, error) {
-	p.nextToken() // consume INSERT
-
-	// Expect CHUNKS or METADATA
-	if p.curToken.Type == TokenChunks {
-		return p.parseInsertChunksFromFile()
-	}
-	if p.curToken.Type == TokenMetadata {
-		return p.parseInsertMetadataFromFile()
-	}
-	return nil, fmt.Errorf("expected CHUNKS or METADATA after INSERT, got %s", p.curToken.Value)
-}
-
-// Internal CLI for GO
-// parseInsertChunksFromFile parses: INSERT CHUNKS FROM FILE "file_path"
-func (p *Parser) parseInsertChunksFromFile() (*Command, error) {
-	p.nextToken() // consume CHUNKS
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Expect FILE
-	if p.curToken.Type != TokenFile {
-		return nil, fmt.Errorf("expected FILE, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Get file path (quoted string)
-	filePath, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("dev_insert_chunks_from_file")
-	cmd.Params["file_path"] = filePath
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
-// Internal CLI for GO
-// parseInsertMetadataFromFile parses: INSERT METADATA FROM FILE "file_path"
-func (p *Parser) parseInsertMetadataFromFile() (*Command, error) {
-	p.nextToken() // consume METADATA
-
-	// Expect FROM
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Expect FILE
-	if p.curToken.Type != TokenFile {
-		return nil, fmt.Errorf("expected FILE, got %s", p.curToken.Value)
-	}
-	p.nextToken()
-
-	// Get file path (quoted string)
-	filePath, err := p.parseQuotedString()
-	if err != nil {
-		return nil, err
-	}
-
-	cmd := NewCommand("dev_insert_metadata_from_file")
-	cmd.Params["file_path"] = filePath
-
-	p.nextToken()
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-	return cmd, nil
-}
-
 // parseDevGetCommand parses: GET CHUNK or GET METADATA
 func (p *Parser) parseDevGetCommand() (*Command, error) {
 	p.nextToken() // consume GET
@@ -366,61 +283,6 @@ func (p *Parser) parseDevDeleteMeta() (*Command, error) {
 	return cmd, nil
 }
 
-// parseDevRemoveTags parses: REMOVE TAGS 'tag1', 'tag2' from DATASET 'dataset_name';
-func (p *Parser) parseDevRemoveTags() (*Command, error) {
-	p.nextToken() // consume TAGS
-
-	// Parse first tag
-	tag, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected tag: %w", err)
-	}
-	tags := []string{tag}
-
-	// Parse additional tags separated by commas
-	for {
-		p.nextToken()
-		if p.curToken.Type == TokenComma {
-			p.nextToken()
-			tag, err := p.parseQuotedString()
-			if err != nil {
-				return nil, fmt.Errorf("expected tag after comma: %w", err)
-			}
-			tags = append(tags, tag)
-		} else {
-			break
-		}
-	}
-	cmd := NewCommand("dev_rm_tags")
-	cmd.Params["tags"] = tags
-
-	// Expect from
-	if p.curToken.Type != TokenFrom {
-		return nil, fmt.Errorf("expected FROM after tags")
-	}
-	p.nextToken()
-
-	// Expect DATASET
-	if p.curToken.Type != TokenDataset {
-		return nil, fmt.Errorf("expected DATASET after FROM")
-	}
-	p.nextToken()
-
-	// Parse dataset_name
-	datasetName, err := p.parseQuotedString()
-	if err != nil {
-		return nil, fmt.Errorf("expected dataset_name: %w", err)
-	}
-	cmd.Params["dataset_name"] = datasetName
-
-	// Semicolon is optional
-	if p.curToken.Type == TokenSemicolon {
-		p.nextToken()
-	}
-
-	return cmd, nil
-}
-
 // parseDevRemoveChunk parses:
 //   - REMOVE CHUNKS 'chunk_id1', 'chunk_id2' FROM DOCUMENT 'doc_id' IN DATASET 'dataset_name';
 //   - REMOVE ALL CHUNKS FROM DOCUMENT 'doc_id' IN DATASET 'dataset_name';
@@ -513,6 +375,31 @@ func (p *Parser) parseDevRemoveChunk() (*Command, error) {
 }
 
 // Internal CLI for GO
+// parseAPIResyncDataset parses: RESYNC DATASET 'name'
+//
+// Rebuilds the dataset's index by re-ingesting every enabled document.
+func (p *Parser) parseAPIResyncDataset() (*Command, error) {
+	p.nextToken() // consume RESYNC
+
+	if p.curToken.Type != TokenDataset {
+		return nil, fmt.Errorf("expected DATASET after RESYNC, got %s", p.curToken.Value)
+	}
+	p.nextToken()
+
+	datasetName, err := p.parseQuotedString()
+	if err != nil {
+		return nil, err
+	}
+	p.nextToken() // consume the dataset name
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	cmd := NewCommand("api_resync_dataset")
+	cmd.Params["dataset_name"] = datasetName
+	return cmd, nil
+}
+
 // parseDevDropChunkStore parses: DROP CHUNK STORE for Dataset 'name'
 func (p *Parser) parseDevDropChunkStore() (*Command, error) {
 	p.nextToken() // consume CHUNK STORE

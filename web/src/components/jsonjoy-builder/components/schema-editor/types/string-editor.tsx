@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -141,7 +157,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <Label
             htmlFor={minLengthId}
             className={
-              (!!minMaxError || !!minLengthError) && 'text-destructive'
+              !!minMaxError || !!minLengthError ? 'text-destructive' : undefined
             }
           >
             {t.stringMinimumLengthLabel}
@@ -167,7 +183,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <Label
             htmlFor={maxLengthId}
             className={
-              (!!minMaxError || !!maxLengthError) && 'text-destructive'
+              !!minMaxError || !!maxLengthError ? 'text-destructive' : undefined
             }
           >
             {t.stringMaximumLengthLabel}
@@ -200,7 +216,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
       <div className="space-y-2">
         <Label
           htmlFor={patternId}
-          className={!!patternError && 'text-destructive'}
+          className={patternError ? 'text-destructive' : undefined}
         >
           {t.stringPatternLabel}
         </Label>
@@ -220,7 +236,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
       <div className="space-y-2">
         <Label
           htmlFor={formatId}
-          className={!!formatError && 'text-destructive'}
+          className={formatError ? 'text-destructive' : undefined}
         >
           {t.stringFormatLabel}
         </Label>
@@ -259,7 +275,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
             enumValues.map((value) => (
               <div
                 key={`enum-string-${value}`}
-                className="flex items-center bg-muted/40 border rounded-md px-2 py-1 text-xs"
+                className="flex items-center bg-bg-canvas/40 border rounded-md px-2 py-1 text-xs"
               >
                 <span className="mr-1">{value}</span>
                 <button
@@ -292,7 +308,7 @@ const StringEditor: React.FC<TypeEditorProps> = ({
           <button
             type="button"
             onClick={handleAddEnumValue}
-            className="px-3 py-1 h-8 rounded-md bg-secondary text-xs font-medium hover:bg-secondary/80"
+            className="px-3 py-1 h-8 rounded-md bg-bg-card text-xs font-medium hover:bg-border-button"
           >
             Add
           </button>

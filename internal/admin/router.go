@@ -17,6 +17,8 @@
 package admin
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,9 +34,9 @@ func NewRouter(handler *Handler) *Router {
 	}
 }
 
-// Setup setup routes
-func (r *Router) Setup(engine *gin.Engine) {
-	SetupEERouter(engine)
+// Setup registers admin routes and returns the handler for the admin listener.
+func (r *Router) Setup(engine *gin.Engine) http.Handler {
+	handler := SetupEERouter(engine)
 
 	// Healthz to get system health
 	engine.GET("/healthz", r.handler.Healthz)
@@ -52,7 +54,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 		//admin.POST("/ingestion/tasks", r.handler.StartIngestionTask)
 		//admin.DELETE("/ingestion", r.handler.CancelIngestionTask) // cancel ingestion
-		//admin.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
 
 		// Protected routes
 		protected := admin.Group("")
@@ -61,20 +62,22 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.POST("/logout", r.handler.Logout)
 			// Auth
 			protected.GET("/auth", r.handler.AuthCheck)
+			protected.POST("/chat-turns/confirm-exit", r.handler.ConfirmChatTurnExits)
 
 			// User management
 			protected.GET("/users", r.handler.ListUsers)
 			protected.POST("/users", r.handler.CreateUser)
 			protected.GET("/users/:username", r.handler.GetUser)
-			protected.DELETE("/users/:username", r.handler.DeleteUser)
-			protected.PUT("/users/:username/password", r.handler.ChangePassword)
-			protected.PUT("/users/:username/activate", r.handler.UpdateUserActivateStatus)
-			protected.PUT("/users/:username/admin", r.handler.GrantAdmin)
-			protected.DELETE("/users/:username/admin", r.handler.RevokeAdmin)
+			// Gin requires the same wildcard name for all DELETE routes under /users.
+			protected.DELETE("/users/:user", r.handler.DeleteUser)
+			protected.PUT("/users/:user_id/password", r.handler.ChangePassword)
+			protected.PUT("/users/:user_id/status", r.handler.UpdateUserActivateStatus)
+			protected.PUT("/users/:user_id/admin", r.handler.GrantAdmin)
+			protected.DELETE("/users/:user/admin", r.handler.RevokeAdmin)
 
 			// Service management
 			protected.GET("/services", r.handler.GetServices)
-			protected.GET("/service_types/:service_type", r.handler.GetServicesByType)
+			protected.GET("/service-types/:service_type", r.handler.GetServicesByType)
 			protected.GET("/services/:service_name", r.handler.GetService)
 			protected.DELETE("/services/:service_name", r.handler.ShutdownService)
 			protected.PUT("/services/:service_name", r.handler.RestartService)
@@ -93,6 +96,7 @@ func (r *Router) Setup(engine *gin.Engine) {
 
 			// Environments
 			protected.GET("/environments", r.handler.ListEnvironments)
+			protected.GET("/hardware", r.handler.GetHardwareInfo)
 
 			// Version
 			protected.GET("/version", r.handler.GetVersion)
@@ -122,15 +126,11 @@ func (r *Router) Setup(engine *gin.Engine) {
 			protected.GET("/all-models", r.handler.ListAllModels)
 			protected.GET("/all-models/:model_name", r.handler.ShowModel)
 
-			// Ingestion tasks
-			protected.DELETE("/ingestion/tasks", r.handler.RemoveIngestionTasks)
-			protected.PUT("/ingestion/tasks", r.handler.StopIngestionTasks)
-			protected.GET("/ingestion/tasks", r.handler.ListIngestionTasks)
-
 			RegisterEERouter(protected, r)
 		}
 	}
 
 	// Handle undefined routes
 	engine.NoRoute(r.handler.HandleNoRoute)
+	return handler
 }

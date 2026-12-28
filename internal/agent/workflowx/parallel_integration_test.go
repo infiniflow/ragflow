@@ -25,6 +25,7 @@ package workflowx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -142,12 +143,11 @@ func TestIntegration_InvokeResume_ReplaysOnlyNonCompletedIndices(t *testing.T) {
 			return "resume-only-cp:" + itoa(idx)
 		}),
 	})
-	bridge := newParallelBridgeState(nil)
 	// First run: items 0, 1, 2 succeed (item 2 = 7 interrupts
 	// on the first call); item 3 also runs and returns 9+1=10.
 	// My code processes all items in order even if some
 	// interrupt, so calls = 4 after the first run.
-	_, err := runParallelInvoke(ctx, "par", sub, []int{1, 3, 7, 9}, opts, bridge)
+	_, err := runParallelInvoke(ctx, "par", sub, []int{1, 3, 7, 9}, opts)
 	if err == nil {
 		t.Fatal("expected interrupt error, got nil")
 	}
@@ -167,12 +167,11 @@ func TestIntegration_InvokeResume_ReplaysOnlyNonCompletedIndices(t *testing.T) {
 	}
 	payload, _ := encodeParallelState(state)
 	resumeCtx := injectResumeState(ctx, payload)
-	resumeBridge := newParallelBridgeState(nil)
 	// The "interrupted" bool is shared across the test, so
 	// the resume's lambda call for in=7 returns 7+1=8. Item 3 is
 	// replayed from scratch because it was not present in
 	// CompletedResults at the interrupt boundary.
-	out, err := runParallelInvoke(resumeCtx, "par", sub, []int{1, 3, 7, 9}, opts, resumeBridge)
+	out, err := runParallelInvoke(resumeCtx, "par", sub, []int{1, 3, 7, 9}, opts)
 	if err != nil {
 		t.Fatalf("resume: %v", err)
 	}
@@ -188,6 +187,67 @@ func TestIntegration_InvokeResume_ReplaysOnlyNonCompletedIndices(t *testing.T) {
 	// 2 additional calls: replay of items 2 and 3 only.
 	if got := calls.Load(); got != 6 {
 		t.Errorf("total calls: got %d, want 6", got)
+	}
+}
+
+func TestIntegration_InvokeResume_PreservesCompletedResultsAcrossInterrupts(t *testing.T) {
+	ctx := t.Context()
+	first, err := encodeParallelState(ParallelInterruptState{
+		OriginalInputsJSON: []byte(`[0,1]`),
+		CompletedResults:   map[int]any{0: 10},
+		InterruptedIndices: []int{1},
+		TotalCount:         2,
+	})
+	if err != nil {
+		t.Fatalf("encode first interrupt: %v", err)
+	}
+	var calls [2]atomic.Int32
+	interruptAgain := true
+	runner := testCountingRunnable{fn: func(ctx context.Context, in int, _ ...compose.Option) (int, error) {
+		calls[in].Add(1)
+		if in == 1 && interruptAgain {
+			return 0, compose.StatefulInterrupt(ctx, "second pause", in)
+		}
+		return in + 10, nil
+	}}
+	opts := getParallelOptions([]ParallelOption{WithParallelMaxConcurrency(0), WithParallelEnableSubCheckpoint(false)})
+	_, err = runParallelInvoke(injectResumeState(ctx, first), "par", runner, []int{0, 1}, opts)
+	if err == nil {
+		t.Fatal("first resume: expected second interrupt")
+	}
+	encodedSignal, err := json.Marshal(err)
+	if err != nil {
+		t.Fatalf("marshal composite interrupt: %v", err)
+	}
+	var signal struct{ State []byte }
+	if err := json.Unmarshal(encodedSignal, &signal); err != nil {
+		t.Fatalf("decode composite interrupt: %v", err)
+	}
+	var second ParallelInterruptState
+	if err := json.Unmarshal(signal.State, &second); err != nil {
+		t.Fatalf("decode second checkpoint: %v", err)
+	}
+	if got := second.CompletedResults[0]; got != float64(10) {
+		t.Errorf("completed item 0 missing from second checkpoint: got %v", got)
+	}
+	if len(second.InterruptedIndices) != 1 || second.InterruptedIndices[0] != 1 {
+		t.Errorf("second checkpoint pending indices = %v, want [1]", second.InterruptedIndices)
+	}
+
+	interruptAgain = false
+	out, err := runParallelInvoke(injectResumeState(ctx, signal.State), "par", runner, []int{0, 1}, opts)
+	if err != nil {
+		t.Fatalf("second resume: %v", err)
+	}
+	for i, want := range []int{10, 11} {
+		if out[i] != want {
+			t.Errorf("out[%d] = %d, want %d", i, out[i], want)
+		}
+	}
+	for i, want := range []int32{0, 2} {
+		if got := calls[i].Load(); got != want {
+			t.Errorf("item %d invoked %d times, want %d", i, got, want)
+		}
 	}
 }
 
@@ -347,8 +407,7 @@ func TestIntegration_WithForceNewRun_ResetsState(t *testing.T) {
 		WithParallelEnableSubCheckpoint(false),
 	})
 	// First run: interrupted at item 0.
-	bridge := newParallelBridgeState(nil)
-	if _, err := runParallelInvoke(ctx, "par", makeRunner(), []int{0, 1, 2}, opts, bridge); err == nil {
+	if _, err := runParallelInvoke(ctx, "par", makeRunner(), []int{0, 1, 2}, opts); err == nil {
 		t.Fatal("expected first interrupt, got nil")
 	}
 	if got := interruptCount.Load(); got != 1 {
@@ -357,8 +416,7 @@ func TestIntegration_WithForceNewRun_ResetsState(t *testing.T) {
 	// Simulate WithForceNewRun: a fresh ctx (no prior parallel
 	// state) makes the next runParallelInvoke behave as a
 	// fresh run. Item 0 interrupts again.
-	bridge2 := newParallelBridgeState(nil)
-	if _, err := runParallelInvoke(ctx, "par", makeRunner(), []int{0, 1, 2}, opts, bridge2); err == nil {
+	if _, err := runParallelInvoke(ctx, "par", makeRunner(), []int{0, 1, 2}, opts); err == nil {
 		t.Fatal("expected second interrupt, got nil")
 	}
 	if got := interruptCount.Load(); got != 2 {

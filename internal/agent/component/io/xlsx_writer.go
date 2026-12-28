@@ -17,8 +17,7 @@
 // Package io — XLSX writer for the Message component's "Excel" export
 // format.
 //
-// It mirrors Python agent/component/message.py's xlsx branch: every
-// Markdown table found in the content becomes its own sheet (named
+// Every Markdown table found in the content becomes its own sheet (named
 // after the closest preceding title line, sanitized to Excel's 31-char
 // sheet-name rules), numeric-looking cells are coerced to native
 // numbers, and content without any table falls back to a single
@@ -36,8 +35,8 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-// XLSXOptions is the public contract for the XLSX writer. Reserved for
-// future header/footer support; the Python xlsx branch has none.
+// XLSXOptions is the public contract for the XLSX writer, reserved for
+// future header/footer support.
 type XLSXOptions struct{}
 
 var (
@@ -48,11 +47,10 @@ var (
 	leadingZeroRe = regexp.MustCompile(`^[+-]?0\d+$`)
 )
 
-// xlsxCell mirrors Python's _coerce_excel_cell_type: convert cell text
-// to a native numeric type when it is safe, so Excel stores real number
-// cells instead of text. Values with leading zeros ("00123") stay text
-// to avoid losing information, and thousand separators ("1,234.5")
-// are stripped before numeric detection.
+// xlsxCell converts cell text to a native numeric type when it is safe,
+// so Excel stores real number cells instead of text. Values with leading
+// zeros ("00123") stay text to avoid losing information, and thousand
+// separators ("1,234.5") are stripped before numeric detection.
 func xlsxCell(cell string) any {
 	value := strings.TrimSpace(cell)
 	if value == "" {

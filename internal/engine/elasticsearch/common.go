@@ -36,8 +36,7 @@ func (e *Engine) dropIndex(ctx context.Context, indexName string) error {
 		return fmt.Errorf("failed to check index existence: %w", err)
 	}
 	if !exists {
-		// Tolerate missing index (mirrors Python's docStoreConn which
-		// silently returns False on a non-existent index).
+		// Tolerate missing index as a no-op.
 		return nil
 	}
 
@@ -92,9 +91,4 @@ func (e *Engine) indexExists(ctx context.Context, indexName string) (bool, error
 		return false, fmt.Errorf("elasticsearch error: %s", reason)
 	}
 	return false, fmt.Errorf("elasticsearch returned error: %s", res.Status())
-}
-
-// buildMetadataIndexName returns the metadata index name for a tenant
-func buildMetadataIndexName(tenantID string) string {
-	return fmt.Sprintf("ragflow_doc_meta_%s", tenantID)
 }

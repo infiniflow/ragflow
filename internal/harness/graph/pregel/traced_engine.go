@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package pregel provides tracing/callback wrappers around the Pregel Engine.
 //
 // TracedEngine wraps Engine.Run with OpenTelemetry spans and lifecycle callbacks
@@ -225,10 +241,8 @@ func (te *TracedEngine) traceEvent(ctx context.Context, event any, rootSpan trac
 		intSpan.SetStatus(codes.Ok, "")
 		intSpan.End()
 	case EventTypeError:
-		if rootSpan != nil {
-			rootSpan.SetStatus(codes.Error, fmt.Sprintf("%v", se.Error))
-			rootSpan.RecordError(se.Error)
-		}
+		rootSpan.SetStatus(codes.Error, fmt.Sprintf("%v", se.Error))
+		rootSpan.RecordError(se.Error)
 	case EventTypeTaskStart:
 		_, taskSpan := te.tracer.Start(ctx, SpanNodeExecute,
 			trace.WithSpanKind(trace.SpanKindInternal),

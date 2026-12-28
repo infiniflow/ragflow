@@ -1,13 +1,49 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package common
 
 import "testing"
+
+func TestParseParamThinkingSettings(t *testing.T) {
+	for _, thinking := range []string{"", "default", "disabled", "enabled"} {
+		t.Run(thinking, func(t *testing.T) {
+			p, err := ParseParam(map[string]any{
+				"compilation_template_id": "template-1",
+				"thinking":                thinking,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !p.ChatSettings.ThinkingSet || p.ChatSettings.Thinking == nil {
+				t.Fatal("thinking choice must set an explicit override")
+			}
+			if got, want := *p.ChatSettings.Thinking, thinking == "enabled"; got != want {
+				t.Errorf("thinking = %v, want %v", got, want)
+			}
+		})
+	}
+}
 
 // TestKindToVariant_WhitelistCoversAllValidKinds covers O2a: every whitelisted
 // template kind maps to a non-empty variant without error.
 func TestKindToVariant_WhitelistCoversAllValidKinds(t *testing.T) {
 	validKinds := []string{
 		"tree", "mind_map", "mindmap", "wiki", "page_index",
-		"session_essence", "session_graph", "timeline",
+		"memory_facts",
 		"knowledge_graph", "structure", "knowledgegraph", "graph",
 	}
 	for _, kind := range validKinds {
@@ -50,4 +86,94 @@ func TestKindToVariant_CanonicalForms(t *testing.T) {
 	if a != b || a != c {
 		t.Errorf("structure/knowledge_graph/graph should map to the same variant, got %q %q %q", a, b, c)
 	}
+}
+
+func TestKindToTaskTypePreservesFrontendCategories(t *testing.T) {
+	tests := map[string]string{
+		"wiki":            TaskTypeWiki,
+		"tree":            TaskTypeTree,
+		"knowledge_graph": TaskTypeGraph,
+		"mind_map":        TaskTypeMindmap,
+		"page_index":      TaskTypePageIndex,
+	}
+	for kind, want := range tests {
+		got, err := KindToTaskType(kind)
+		if err != nil {
+			t.Errorf("KindToTaskType(%q) unexpected error: %v", kind, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("KindToTaskType(%q) = %q, want %q", kind, got, want)
+		}
+	}
+}
+
+// TestParseParamBuiltinCompilerAndFields covers the DSL surface added for
+// builtin compilers: builtin_compiler_id alone satisfies the selector
+// requirement, and fields / relation_fields distinguish "absent" from "empty".
+func TestParseParamBuiltinCompilerAndFields(t *testing.T) {
+	t.Run("builtin id alone is a valid selector", func(t *testing.T) {
+		p, err := ParseParam(map[string]any{"builtin_compiler_id": " memory_facts "})
+		if err != nil {
+			t.Fatalf("ParseParam: %v", err)
+		}
+		if p.BuiltinCompilerID != "memory_facts" {
+			t.Fatalf("BuiltinCompilerID = %q, want trimmed memory_facts", p.BuiltinCompilerID)
+		}
+		if p.Fields != nil || p.RelationFields != nil {
+			t.Fatalf("fields = %v / %v, want nil when not configured", p.Fields, p.RelationFields)
+		}
+	})
+
+	t.Run("no selector is rejected", func(t *testing.T) {
+		if _, err := ParseParam(map[string]any{"llm_id": "llm1"}); err == nil {
+			t.Fatal("ParseParam must reject a param set with no compiler selector")
+		}
+	})
+
+	t.Run("lists are parsed and empty lists survive", func(t *testing.T) {
+		p, err := ParseParam(map[string]any{
+			"builtin_compiler_id": "page_index",
+			"fields":              []any{"title", " claim "},
+			"relation_fields":     []any{},
+		})
+		if err != nil {
+			t.Fatalf("ParseParam: %v", err)
+		}
+		if len(p.Fields) != 2 || p.Fields[0] != "title" || p.Fields[1] != "claim" {
+			t.Fatalf("Fields = %v, want [title claim]", p.Fields)
+		}
+		if p.RelationFields == nil || len(p.RelationFields) != 0 {
+			t.Fatalf("RelationFields = %v, want a non-nil empty list", p.RelationFields)
+		}
+	})
+
+	t.Run("a single string is accepted as one entry", func(t *testing.T) {
+		p, err := ParseParam(map[string]any{"builtin_compiler_id": "tree", "fields": "title"})
+		if err != nil {
+			t.Fatalf("ParseParam: %v", err)
+		}
+		if len(p.Fields) != 1 || p.Fields[0] != "title" {
+			t.Fatalf("Fields = %v, want [title]", p.Fields)
+		}
+	})
+
+	t.Run("a blank string means not configured", func(t *testing.T) {
+		p, err := ParseParam(map[string]any{"builtin_compiler_id": "tree", "fields": "  "})
+		if err != nil {
+			t.Fatalf("ParseParam: %v", err)
+		}
+		if p.Fields != nil {
+			t.Fatalf("Fields = %v, want nil so the template section is untouched", p.Fields)
+		}
+	})
+
+	t.Run("non-string entries are rejected", func(t *testing.T) {
+		if _, err := ParseParam(map[string]any{
+			"builtin_compiler_id": "tree",
+			"fields":              []any{"title", 3},
+		}); err == nil {
+			t.Fatal("ParseParam must reject a non-string fields entry")
+		}
+	})
 }

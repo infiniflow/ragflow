@@ -1,28 +1,32 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package canvas
 
-import "errors"
+import (
+	"errors"
+
+	"ragflow/internal/agent/runtime"
+)
 
 const (
-	// RunErrorKindInternal marks an error whose cause is safe for server logs
-	// but must not be exposed through Agent event streams.
+	// RunErrorKindInternal marks an internal Agent execution failure.
 	RunErrorKindInternal = "internal"
 
-	// InternalRunErrorMessage is the public message used for internal Agent
-	// execution failures.
+	// InternalRunErrorMessage is the public message for internal Agent failures.
 	InternalRunErrorMessage = "Internal storage error while accessing the agent."
 )
 
@@ -30,8 +34,7 @@ type internalRunError struct {
 	cause error
 }
 
-// NewInternalRunError preserves cause for server-side logging and errors.Is
-// while exposing only InternalRunErrorMessage in the terminal RunEvent.
+// NewInternalRunError preserves cause and classifies the terminal RunEvent.
 func NewInternalRunError(cause error) error {
 	if cause == nil {
 		cause = errors.New("internal agent run error")
@@ -48,6 +51,10 @@ func (e *internalRunError) Unwrap() error {
 }
 
 func runErrorEvent(err error) ErrorEvent {
+	var userErr *runtime.UserFacingError
+	if errors.As(err, &userErr) {
+		return ErrorEvent{Message: userErr.Error(), Kind: "user"}
+	}
 	var internalErr *internalRunError
 	if errors.As(err, &internalErr) {
 		return ErrorEvent{
@@ -55,5 +62,5 @@ func runErrorEvent(err error) ErrorEvent {
 			Kind:    RunErrorKindInternal,
 		}
 	}
-	return ErrorEvent{Message: err.Error()}
+	return ErrorEvent{Message: runtime.MarkdownSafeErrorText(err)}
 }

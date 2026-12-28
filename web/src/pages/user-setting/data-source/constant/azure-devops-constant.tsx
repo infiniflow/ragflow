@@ -23,19 +23,98 @@ export const azureDevOpsConstant = (t: TFunction) => [
     name: 'config.credentials.azure_devops_pat',
     type: FormFieldType.Password,
     required: true,
+    placeholder: 'Azure DevOps personal access token',
     tooltip: t('setting.azureDevOpsPatTip'),
+  },
+  {
+    label: t('setting.dataSourceFieldAzureDevOpsBaseUrl'),
+    name: 'config.base_url',
+    type: FormFieldType.Text,
+    required: false,
+    placeholder: 'https://dev.azure.com',
+    tooltip: t('setting.azureDevOpsBaseUrlTip'),
+    customValidate: (val: string) => {
+      const trimmed = val?.trim();
+      if (!trimmed) {
+        return true;
+      }
+      if (!/^https?:\/\//i.test(trimmed)) {
+        return t('setting.azureDevOpsBaseUrlTip');
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (!parsed.hostname || parsed.search || parsed.hash) {
+          return t('setting.azureDevOpsBaseUrlTip');
+        }
+        if (parsed.username || parsed.password) {
+          return t('setting.azureDevOpsPatTip');
+        }
+      } catch {
+        return t('setting.azureDevOpsBaseUrlTip');
+      }
+      return true;
+    },
   },
   {
     label: t('setting.dataSourceFieldAzureDevOpsOrganization'),
     name: 'config.organization',
     type: FormFieldType.Text,
-    required: true,
+    required: false,
+    customValidate: (val: string, formValues: any) => {
+      const org = val?.trim();
+      if (org) {
+        if (/^https?:\/\//i.test(org)) {
+          try {
+            const parsed = new URL(org);
+            if (!parsed.hostname || parsed.search || parsed.hash) {
+              return t('setting.azureDevOpsOrganizationTip');
+            }
+            if (parsed.username || parsed.password) {
+              return t('setting.azureDevOpsPatTip');
+            }
+          } catch {
+            return t('setting.azureDevOpsOrganizationTip');
+          }
+        } else if (
+          org.includes('?') ||
+          org.includes('#') ||
+          org.includes('://')
+        ) {
+          return t('setting.azureDevOpsOrganizationTip');
+        }
+        return true;
+      }
+      const baseUrl = formValues?.config?.base_url?.trim();
+      if (!baseUrl) {
+        return t('setting.dataSourceValidationFieldRequired', {
+          label: t('setting.dataSourceFieldAzureDevOpsOrganization'),
+        });
+      }
+      try {
+        const parsed = new URL(baseUrl);
+        const pathSegments = parsed.pathname.split('/').filter(Boolean);
+        if (pathSegments.length === 0) {
+          return t('setting.dataSourceValidationFieldRequired', {
+            label: t('setting.dataSourceFieldAzureDevOpsOrganization'),
+          });
+        }
+      } catch {
+        const withoutScheme = baseUrl.replace(/^[a-zA-Z]+:\/\//, '');
+        const segments = withoutScheme.split('/').slice(1).filter(Boolean);
+        if (segments.length === 0) {
+          return t('setting.dataSourceValidationFieldRequired', {
+            label: t('setting.dataSourceFieldAzureDevOpsOrganization'),
+          });
+        }
+      }
+      return true;
+    },
     tooltip: t('setting.azureDevOpsOrganizationTip'),
   },
   {
     label: t('setting.dataSourceFieldIndexMode'),
     name: 'config.index_mode',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       {
         label: t('setting.dataSourceOptionOrganization'),
@@ -52,6 +131,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldProjects'),
     name: 'config.projects',
     type: FormFieldType.Text,
+    placeholder: 'ProjectA, ProjectB',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val?.trim() && index_mode === 'projects') {
@@ -69,6 +149,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
     label: t('setting.dataSourceFieldAzureDevOpsRepositories'),
     name: 'config.repositories',
     type: FormFieldType.Text,
+    placeholder: 'repo-one, repo-two',
     customValidate: (val: string, formValues: any) => {
       const index_mode = formValues?.config?.index_mode;
       if (!val?.trim() && index_mode === 'repositories') {
@@ -97,7 +178,7 @@ export const azureDevOpsConstant = (t: TFunction) => [
   {
     label: t('setting.dataSourceFieldAzureDevOpsContentTypes'),
     name: 'config.content_types',
-    type: FormFieldType.Segmented,
+    type: FormFieldType.RadioGroup,
     options: [
       { label: t('setting.dataSourceOptionCode'), value: 'code' },
       {

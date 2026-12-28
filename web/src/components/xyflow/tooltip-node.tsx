@@ -56,7 +56,7 @@ export const TooltipNode = forwardRef<HTMLDivElement, TooltipNodeProps>(
           onBlur={hideTooltip}
           tabIndex={0}
           selected={selected}
-          className="h-full bg-transparent"
+          className="h-full bg-transparent rounded-4xl"
         >
           {children}
         </BaseNode>

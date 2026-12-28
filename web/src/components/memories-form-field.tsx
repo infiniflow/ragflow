@@ -79,7 +79,12 @@ export function useDisableDifferenceEmbeddingMemory(name: string) {
             name={item.name}
           />
         ),
-        suffix: <MemoryLabel text={item.embd_name || item.embd_id} />,
+        suffix: (
+          <section className="flex gap-2">
+            {item.nickname && <MemoryLabel text={item.nickname} />}
+            <MemoryLabel text={item.embd_name || item.embd_id} />
+          </section>
+        ),
         value: item.id,
         disabled: item.embd_id !== selectedEmbedId && selectedEmbedId !== '',
       };

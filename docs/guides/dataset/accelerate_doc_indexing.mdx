@@ -1,0 +1,22 @@
+---
+sidebar_position: 19
+title: Accelerate Indexing
+sidebar_label: Accelerate Indexing
+slug: /accelerate_doc_indexing
+sidebar_custom_props: {
+  categoryIcon: LucideZap
+}
+---
+
+# Accelerate Indexing
+import APITable from '@site/src/components/APITable';
+
+A checklist to speed up document parsing and indexing.
+
+---
+
+Please note that some of your settings may consume a significant amount of time. If you often find that document parsing is time-consuming, here is a checklist to consider:
+
+- For parsing only, use a pipeline without **Compiler**. Knowledge compilation adds processing time.
+- In **Extractor**, disable keyword, question, summary, or metadata generation you do not need.
+- For text-based PDFs, use **Parser > PDF > Parser** to select **Naive** for simple text extraction when layout and OCR are unnecessary.

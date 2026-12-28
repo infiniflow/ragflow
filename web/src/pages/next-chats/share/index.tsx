@@ -1,13 +1,29 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { EmbedContainer } from '@/components/embed-container';
 import { NextMessageInput } from '@/components/message-input/next';
 import MessageItem from '@/components/message-item';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
 import { useSyncThemeFromParams } from '@/components/theme-provider';
+import { VirtualMessageList } from '@/components/virtual-message-list';
 import { MessageType } from '@/constants/chat';
 import { useFetchExternalChatInfo } from '@/hooks/use-chat-request';
 import i18n, { changeLanguageAsync } from '@/locales/config';
-import { buildMessageUuidWithRole } from '@/utils/chat';
 import React, { forwardRef } from 'react';
 import { useSendButtonDisabled } from '../hooks/use-button-disabled';
 import {
@@ -36,14 +52,14 @@ const ChatContainer = () => {
     derivedMessages,
     hasError,
     stopOutputMessage,
-    scrollRef,
+    virtualizer,
     messageContainerRef,
     removeAllMessagesExceptFirst,
   } = useSendSharedMessage();
   const sendDisabled = useSendButtonDisabled(value);
   const { data: chatInfo } = useFetchExternalChatInfo();
 
-  const messageReferences = useMessageReferences(derivedMessages, undefined);
+  const messageReferences = useMessageReferences(derivedMessages);
 
   React.useEffect(() => {
     if (locale && i18n.language !== locale) {
@@ -72,31 +88,31 @@ const ChatContainer = () => {
             }
             ref={messageContainerRef}
           >
-            <div>
-              {derivedMessages?.map((message, i) => {
-                return (
-                  <MessageItem
-                    visibleAvatar={visibleAvatar}
-                    key={buildMessageUuidWithRole(message)}
-                    avatarDialog={avatarDialogSrc}
-                    item={message}
-                    nickname="You"
-                    reference={messageReferences.get(message) ?? EmptyReference}
-                    loading={
-                      message.role === MessageType.Assistant &&
-                      sendLoading &&
-                      derivedMessages?.length - 1 === i
-                    }
-                    index={i}
-                    isLast={i === derivedMessages.length - 1}
-                    clickDocumentButton={clickDocumentButton}
-                    showLikeButton={false}
-                    showLoudspeaker={false}
-                  ></MessageItem>
-                );
-              })}
-            </div>
-            <div ref={scrollRef} />
+            <VirtualMessageList
+              className="w-full pr-6"
+              items={derivedMessages}
+              virtualizer={virtualizer}
+              renderItem={(message, i) => (
+                <MessageItem
+                  visibleAvatar={visibleAvatar}
+                  avatarDialog={avatarDialogSrc}
+                  item={message}
+                  nickname="You"
+                  reference={messageReferences.get(message) ?? EmptyReference}
+                  loading={
+                    message.role === MessageType.Assistant &&
+                    sendLoading &&
+                    derivedMessages.length - 1 === i
+                  }
+                  index={i}
+                  isLast={derivedMessages.length - 1 === i}
+                  sendLoading={sendLoading}
+                  clickDocumentButton={clickDocumentButton}
+                  showLikeButton={false}
+                  showLoudspeaker={false}
+                />
+              )}
+            />
           </div>
           <div className="flex w-full justify-center md:mb-8">
             <div className="w-full md:w-5/6">

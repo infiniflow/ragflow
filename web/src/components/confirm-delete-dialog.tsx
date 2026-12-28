@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 import { DialogProps } from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
+import { Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { RAGFlowAvatar } from './ragflow-avatar';
 import { Separator } from './ui/separator';
@@ -43,6 +43,7 @@ interface IProps {
   };
   okButtonText?: string;
   cancelButtonText?: string;
+  confirmLoading?: boolean;
   testId?: string;
   confirmButtonTestId?: string;
   cancelButtonTestId?: string;
@@ -60,6 +61,7 @@ export function ConfirmDeleteDialog({
   content,
   okButtonText,
   cancelButtonText,
+  confirmLoading = false,
   testId,
   confirmButtonTestId,
   cancelButtonTestId,
@@ -89,6 +91,7 @@ export function ConfirmDeleteDialog({
             {title ?? t('common.deleteModalTitle')}
             <AlertDialogCancel
               onClick={onCancel}
+              disabled={confirmLoading}
               className="border-none bg-transparent hover:border-none hover:bg-transparent absolute right-3 top-3 hover:text-text-primary"
             >
               <X size={16} />
@@ -97,12 +100,14 @@ export function ConfirmDeleteDialog({
           {content && (
             <>
               <Separator className="w-[calc(100%+48px)] -translate-x-6"></Separator>
-              <AlertDialogDescription className="mt-5">
-                <div className="flex flex-col gap-2 text-base mb-10 px-5 [overflow-wrap:anywhere]">
-                  <div className="text-text-primary">
-                    {content.title || t('common.deleteModalTitle')}
+              <AlertDialogDescription asChild className="mt-5">
+                <div>
+                  <div className="flex flex-col gap-2 text-base mb-10 px-5 [overflow-wrap:anywhere]">
+                    <div className="text-text-primary">
+                      {content.title || t('common.deleteModalTitle')}
+                    </div>
+                    {content.node}
                   </div>
-                  {content.node}
                 </div>
               </AlertDialogDescription>
             </>
@@ -111,6 +116,7 @@ export function ConfirmDeleteDialog({
         <AlertDialogFooter className="px-5 flex items-center">
           <AlertDialogCancel
             onClick={onCancel}
+            disabled={confirmLoading}
             data-testid={
               cancelButtonTestId ?? 'confirm-delete-dialog-cancel-btn'
             }
@@ -120,10 +126,17 @@ export function ConfirmDeleteDialog({
           <AlertDialogAction
             className="bg-state-error text-text-primary hover:text-text-primary hover:bg-state-error"
             onClick={onOk}
+            disabled={confirmLoading}
             data-testid={
               confirmButtonTestId ?? 'confirm-delete-dialog-confirm-btn'
             }
           >
+            {confirmLoading && (
+              <Loader2
+                className="mr-2 size-4 animate-spin"
+                aria-hidden="true"
+              />
+            )}
             {okButtonText || t('common.delete')}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -134,18 +147,20 @@ export function ConfirmDeleteDialog({
 
 export const ConfirmDeleteDialogNode = ({
   avatar,
+  icon,
   name,
   warnText,
   children,
 }: {
   avatar?: { avatar?: string; name?: string; isPerson?: boolean };
+  icon?: React.ReactNode;
   name?: string;
   warnText?: string;
   children?: React.ReactNode;
 }) => {
   return (
     <div className="flex flex-col gap-2.5">
-      {(avatar || name) && (
+      {(avatar || icon || name) && (
         <div className="flex items-center border-0.5 text-text-secondary border-border-button rounded-lg px-3 py-4">
           {avatar && (
             <RAGFlowAvatar
@@ -155,7 +170,12 @@ export const ConfirmDeleteDialogNode = ({
               name={avatar.name}
             />
           )}
-          {name && <div className="ml-3">{name}</div>}
+          {(icon || name) && (
+            <div className="ml-3 flex min-w-0 items-center gap-2">
+              {icon}
+              {name && <span className="min-w-0 break-all">{name}</span>}
+            </div>
+          )}
         </div>
       )}
       {warnText && <div className="text-state-error text-xs">{warnText}</div>}

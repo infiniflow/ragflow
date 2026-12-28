@@ -1,58 +1,141 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"strconv"
+	"time"
+
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/permission"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 	"strings"
+
+	"gorm.io/gorm"
 )
 
-// GetRootFolder gets or creates root folder for tenant
-func (s *FileService) GetRootFolder(ctx context.Context, tenantID string) (map[string]interface{}, error) {
+// GetRootFolder gets or creates root folder for the active tenant.
+func (s *FileService) GetRootFolder(ctx context.Context) (map[string]interface{}, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = userID
+	}
 	file, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err = checkFileAccess(ctx, file, permission.OperationRead); err != nil {
 		return nil, err
 	}
 	return s.toFileResponse(file), nil
 }
 
-// ListFiles lists files by parent folder ID (matching Python /files endpoint)
-// This method includes init_dataset_docs initialization when parent_id is empty
-func (s *FileService) ListFiles(ctx context.Context, tenantID, pfID string, page, pageSize int, orderby string, desc bool, keywords string) (*ListFilesResponse, error) {
+// lookupError classifies a file lookup failure: a missing row is a client-facing
+// not-found (CodeNotFound), while any other error (connection loss, timeout,
+// etc.) is returned unchanged so handlers keep reporting it as a server error.
+func lookupError(err error, message string) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.NewCodedError(common.CodeNotFound, message)
+	}
+	return err
+}
+
+// ListFilesForTenant allows active tenant members to browse files owned by an active member.
+func (s *FileService) ListFilesForTenant(ctx context.Context, tenantID, accessUserID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	if accessUserID == "" {
+		accessUserID = userID
+	}
+	if tenantID != currentFileTenantID(ctx) {
+		return nil, permission.ErrResourceNotFound
+	}
+	if userID != tenantID {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+		return nil, err
+	}
+	return s.listFiles(ctx, tenantID, accessUserID, pfID, page, pageSize, terms, keywords)
+}
+
+func (s *FileService) listFiles(ctx context.Context, tenantID, accessUserID, pfID string, page, pageSize int, terms []dao.OrderTerm, keywords string) (*ListFilesResponse, error) {
+	if tenantID == "" {
+		return nil, permission.ErrInvalidPermission
+	}
+	ctx = permission.WithTenantID(ctx, tenantID)
 	// If pfID is empty, get root folder and initialize dataset docs
 	if pfID == "" {
 		rootFolder, err := s.fileDAO.GetRootFolder(ctx, dao.DB, tenantID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get root folder: %w", err)
 		}
+		if err := checkFileAccessForOwner(ctx, rootFolder, permission.OperationRead, accessUserID); err != nil {
+			return nil, err
+		}
 		pfID = rootFolder.ID
 
-		// Initialize dataset docs (matching Python init_knowledgebase_docs logic)
+		// Dataset document entries are attributed to their dataset owner, then
+		// filtered below by accessUserID.
+		if tenantID == accessUserID {
+			// Initialize skills folder (matching Python init_skills_folder logic)
+			if err = s.initSkillsFolder(ctx, pfID, tenantID); err != nil {
+				return nil, fmt.Errorf("failed to initialize skills folder: %w", err)
+			}
+		}
 		if err = s.initDatasetDocs(ctx, pfID, tenantID); err != nil {
 			return nil, fmt.Errorf("failed to initialize dataset docs: %w", err)
-		}
-
-		// Initialize skills folder (matching Python init_skills_folder logic)
-		if err = s.initSkillsFolder(ctx, pfID, tenantID); err != nil {
-			return nil, fmt.Errorf("failed to initialize skills folder: %w", err)
 		}
 	}
 
 	// Check if parent folder exists
 	folder, err := s.fileDAO.GetByID(ctx, dao.DB, pfID)
 	if err != nil {
-		return nil, fmt.Errorf("folder not found")
+		return nil, lookupError(err, "folder not found")
+	}
+	if folder.Type != FileTypeFolder {
+		return nil, permission.ErrResourceNotFound
+	}
+	if folder.TenantID != tenantID {
+		return nil, permission.ErrResourceNotFound
+	}
+	if err := s.checkFilePathAccessForOwner(ctx, tenantID, folder.ID, accessUserID); err != nil {
+		return nil, err
 	}
 
-	// Get files by parent folder ID
+	// Filter by file owner in SQL before counting and paginating.
 	excludeSkills := folder.ID == folder.ParentID
-	files, total, err := s.fileDAO.GetByPfID(ctx, dao.DB, tenantID, pfID, page, pageSize, orderby, desc, keywords, excludeSkills)
+	files, total, err := s.fileDAO.GetByPfIDForOwner(ctx, dao.DB, tenantID, accessUserID, pfID, page, pageSize, terms, keywords, excludeSkills, func(query *gorm.DB) *gorm.DB {
+		return permission.ApplyDatasetFileAvailability(ctx, dao.DB, query)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +144,9 @@ func (s *FileService) ListFiles(ctx context.Context, tenantID, pfID string, page
 	parentFolder, err := s.fileDAO.GetParentFolder(ctx, dao.DB, pfID)
 	if err != nil {
 		return nil, fmt.Errorf("folder not found")
+	}
+	if parentFolder.TenantID != tenantID {
+		return nil, permission.ErrResourceNotFound
 	}
 
 	// Process files to add additional info, deduplicating by ID as a safety net
@@ -104,8 +190,7 @@ func (s *FileService) ListFiles(ctx context.Context, tenantID, pfID string, page
 	}, nil
 }
 
-// initDatasetDocs initializes dataset documents for tenant
-// This matches Python's FileService.init_dataset_docs method
+// initDatasetDocs initializes dataset documents for tenant.
 func (s *FileService) initDatasetDocs(ctx context.Context, rootID, tenantID string) error {
 	return s.fileDAO.InitDatasetDocs(ctx, dao.DB, rootID, tenantID, s.file2DocumentDAO)
 }
@@ -141,8 +226,9 @@ func (s *FileService) initSkillsFolder(ctx context.Context, rootID, tenantID str
 	}
 
 	folder := &entity.File{
-		ID:         utility.GenerateToken(),
+		ID:         common.GenerateToken(),
 		ParentID:   rootID,
+		UserID:     tenantID,
 		TenantID:   tenantID,
 		CreatedBy:  tenantID,
 		Name:       SkillsFolderName,
@@ -213,16 +299,16 @@ func (s *FileService) fileInfoToResponse(info *FileInfo) map[string]interface{} 
 }
 
 // GetParentFolder gets parent folder of a file with permission check
-func (s *FileService) GetParentFolder(ctx context.Context, userID, fileID string) (map[string]interface{}, error) {
+func (s *FileService) GetParentFolder(ctx context.Context, fileID string) (map[string]interface{}, error) {
 	// Get file
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
-		return nil, err
+		return nil, lookupError(err, "file or folder not found")
 	}
 
 	// Permission check
-	if !s.checkFilePerm(ctx, s.fileDAO, file, userID) {
-		return nil, ErrNoAuthorization
+	if err := checkFileAccess(ctx, file, permission.OperationRead); err != nil {
+		return nil, err
 	}
 
 	// Get parent folder
@@ -230,27 +316,71 @@ func (s *FileService) GetParentFolder(ctx context.Context, userID, fileID string
 	if err != nil {
 		return nil, err
 	}
+	if err := checkFileAccess(ctx, parentFolder, permission.OperationRead); err != nil {
+		return nil, err
+	}
 
 	return s.toFileResponse(parentFolder), nil
 }
 
 // GetAllParentFolders gets all parent folders in path with permission check
-func (s *FileService) GetAllParentFolders(ctx context.Context, userID, fileID string) ([]map[string]interface{}, error) {
+func (s *FileService) GetAllParentFolders(ctx context.Context, fileID string) ([]map[string]interface{}, error) {
+	return s.getAllParentFolders(ctx, "", permission.UserIDFromContext(ctx), fileID)
+}
+
+// GetAllParentFoldersForTenant allows active tenant members to resolve file paths owned by an active member.
+func (s *FileService) GetAllParentFoldersForTenant(ctx context.Context, tenantID, accessUserID, fileID string) ([]map[string]interface{}, error) {
+	if tenantID == "" {
+		return nil, permission.ErrInvalidPermission
+	}
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	if accessUserID == "" {
+		accessUserID = userID
+	}
+	if tenantID != currentFileTenantID(ctx) {
+		return nil, permission.ErrResourceNotFound
+	}
+	if userID != tenantID {
+		if err := permission.NewDatabaseChecker(dao.DB).CheckTenant(ctx, tenantID, permission.TenantMember); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.validateFileAccessOwner(ctx, tenantID, userID, accessUserID); err != nil {
+		return nil, err
+	}
+	return s.getAllParentFolders(ctx, tenantID, accessUserID, fileID)
+}
+
+func (s *FileService) getAllParentFolders(ctx context.Context, tenantID, accessUserID, fileID string) ([]map[string]interface{}, error) {
 	// Get file
 	file, err := s.fileDAO.GetByID(ctx, dao.DB, fileID)
 	if err != nil {
-		return nil, err
+		return nil, lookupError(err, "file or folder not found")
+	}
+	if tenantID != "" && file.TenantID != tenantID {
+		return nil, permission.ErrResourceNotFound
 	}
 
 	// Permission check
-	if !s.checkFilePerm(ctx, s.fileDAO, file, userID) {
-		return nil, ErrNoAuthorization
+	if err := checkFileAccessForOwner(ctx, file, permission.OperationRead, accessUserID); err != nil {
+		return nil, err
 	}
 
 	// Get all parent folders
 	parentFolders, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, fileID)
 	if err != nil {
 		return nil, err
+	}
+	for _, folder := range parentFolders {
+		if tenantID != "" && folder.TenantID != tenantID {
+			return nil, permission.ErrResourceNotFound
+		}
+		if err := checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
+			return nil, err
+		}
 	}
 
 	// Convert to response format
@@ -262,10 +392,36 @@ func (s *FileService) GetAllParentFolders(ctx context.Context, userID, fileID st
 	return result, nil
 }
 
-// GetDocCount gets document count for a tenant
-func (s *FileService) GetDocCount(ctx context.Context, tenantID string) (int64, error) {
-	documentDAO := dao.NewDocumentDAO()
-	return documentDAO.CountByTenantID(ctx, dao.DB, tenantID)
+func (s *FileService) checkFilePathAccessForOwner(ctx context.Context, tenantID, fileID, accessUserID string) error {
+	folders, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, fileID)
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		if folder.TenantID != tenantID {
+			return permission.ErrResourceNotFound
+		}
+		if err = checkFileAccessForOwner(ctx, folder, permission.OperationRead, accessUserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *FileService) validateFileAccessOwner(ctx context.Context, tenantID, userID, accessUserID string) error {
+	if accessUserID == userID {
+		return nil
+	}
+	if tenantID == userID {
+		return permission.ErrResourceNotFound
+	}
+	if _, err := s.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, accessUserID, tenantID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return permission.ErrResourceNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *entity.File, names []string, count int, tenantID string) (*entity.File, error) {
@@ -273,7 +429,8 @@ func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *e
 		return parentFolder, nil
 	}
 
-	newFolder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentFolder.ID, tenantID, names[count], FileTypeFolder)
+	var newFolder *entity.File
+	newFolder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentFolder.ID, tenantID, permission.UserIDFromContext(ctx), names[count], FileTypeFolder)
 	if err != nil {
 		return nil, err
 	}
@@ -281,41 +438,30 @@ func (s *FileService) createFolderRecursive(ctx context.Context, parentFolder *e
 	return s.createFolderRecursive(ctx, newFolder, names, count+1, tenantID)
 }
 
+// getUniqueFilename returns a non-colliding file name within the folder,
+// appending (1), (2), ... when the requested name is already taken.
 func (s *FileService) getUniqueFilename(ctx context.Context, name, parentID, tenantID string) (string, error) {
-	existingFiles, err := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
-	if err != nil {
-		return "", err
-	}
-
-	if len(existingFiles) == 0 {
-		return name, nil
-	}
-
-	base := filepath.Base(name)
-	ext := filepath.Ext(name)
-	nameWithoutExt := strings.TrimSuffix(base, ext)
-
-	counter := 1
-	for {
-		newName := fmt.Sprintf("%s_%d%s", nameWithoutExt, counter, ext)
-		existingFiles, err = s.fileDAO.Query(ctx, dao.DB, newName, parentID, tenantID)
-		if err != nil {
-			return "", err
-		}
-		if len(existingFiles) == 0 {
-			return newName, nil
-		}
-		counter++
-	}
+	return common.UniqueFileName(name, common.NameLimit255, func(candidate string) (bool, error) {
+		return s.fileDAO.NameExists(ctx, dao.DB, candidate, parentID, tenantID, "")
+	})
 }
 
 // CreateFolder creates a new folder or virtual file
-func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID, fileType string) (map[string]interface{}, error) {
+func (s *FileService) CreateFolder(ctx context.Context, name, parentID, fileType string) (map[string]interface{}, error) {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return nil, permission.ErrUnauthenticated
+	}
+	tenantID := permission.TenantIDFromContext(ctx)
+	if tenantID == "" {
+		tenantID = userID
+	}
+	var err error
 	// "/" is the root folder name and the path separator used by recursive
 	// folder creation, so names containing it collide with the root folder
 	// and break path-based lookups.
 	if strings.Contains(name, "/") {
-		return nil, errors.New(`Folder name cannot contain "/"`)
+		return nil, errors.New(`folder name cannot contain "/"`)
 	}
 
 	if parentID == "" {
@@ -326,29 +472,41 @@ func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID
 		parentID = rootFolder.ID
 	}
 
-	if !s.fileDAO.IsParentFolderExist(ctx, dao.DB, parentID) {
+	parentFolder, err := s.fileDAO.GetByID(ctx, dao.DB, parentID)
+	if err != nil || parentFolder == nil || parentFolder.Type != FileTypeFolder {
 		return nil, fmt.Errorf("parent folder not found")
 	}
-
-	existingFiles, err := s.fileDAO.Query(ctx, dao.DB, name, parentID, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query existing files: %w", err)
+	if parentFolder.TenantID != tenantID {
+		return nil, permission.ErrResourceNotFound
 	}
-	if len(existingFiles) > 0 {
-		return nil, fmt.Errorf("duplicated folder name in the same folder")
+	if err = checkFileAccess(ctx, parentFolder, permission.OperationCreate); err != nil {
+		return nil, err
 	}
 
 	if fileType == "" {
 		fileType = FileTypeVirtual
 	}
-
-	if fileType == FileTypeFolder {
-		fileType = FileTypeFolder
-	} else {
+	if fileType != FileTypeFolder {
 		fileType = FileTypeVirtual
 	}
 
-	folder, err := s.fileDAO.CreateFolder(ctx, dao.DB, parentID, tenantID, name, fileType)
+	existsInParent := func(candidate string) (bool, error) {
+		return s.fileDAO.NameExists(ctx, dao.DB, candidate, parentID, tenantID, "")
+	}
+	var uniqueName string
+	if fileType == FileTypeFolder {
+		// A folder is not a file: append the counter to the whole name.
+		uniqueName, err = common.UniqueName(name, common.NameLimit255, existsInParent)
+	} else {
+		uniqueName, err = common.UniqueFileName(name, common.NameLimit255, existsInParent)
+	}
+	if err != nil {
+		return nil, err
+	}
+	name = uniqueName
+
+	var folder *entity.File
+	folder, err = s.fileDAO.CreateFolder(ctx, dao.DB, parentID, tenantID, userID, name, fileType)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create folder: %w", err)
 	}
@@ -361,150 +519,193 @@ func (s *FileService) CreateFolder(ctx context.Context, tenantID, name, parentID
 // - new_name only: rename in place (no storage operation)
 // - dest_file_id only: move to new folder (keep names)
 // - both: move and rename simultaneously
-func (s *FileService) MoveFiles(ctx context.Context, uid string, srcFileIDs []string, destFileID string, newName string) (bool, string) {
-	// 1. Get all source files
+func (s *FileService) MoveFiles(ctx context.Context, srcFileIDs []string, destFileID string, newName string) error {
+	userID := permission.UserIDFromContext(ctx)
+	if userID == "" {
+		return permission.ErrUnauthenticated
+	}
 	files, err := s.fileDAO.GetByIDs(ctx, dao.DB, srcFileIDs)
-	if err != nil || len(files) == 0 {
-		return false, "source files not found"
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return errors.New("source files not found")
+	}
+	filesByID := make(map[string]*entity.File, len(files))
+	for _, file := range files {
+		filesByID[file.ID] = file
 	}
 
-	// Create a map for quick lookup
-	filesMap := make(map[string]*entity.File)
-	for _, f := range files {
-		filesMap[f.ID] = f
-	}
-
-	// 2. Validate all source files
 	for _, fileID := range srcFileIDs {
-		file, ok := filesMap[fileID]
+		file, ok := filesByID[fileID]
 		if !ok {
-			return false, "file or folder not found"
+			return errors.New("file or folder not found")
 		}
 		if file.TenantID == "" {
-			return false, "tenant not found"
+			return errors.New("tenant not found")
 		}
-		// 3. Permission check
-		if !s.checkFilePerm(ctx, s.fileDAO, file, uid) {
-			return false, "no authorization"
+		documentOperation := permission.Operation("")
+		if newName != "" {
+			documentOperation = permission.OperationUpdate
 		}
-	}
-
-	// 4. Validate destination folder if provided
-	var destFolder *entity.File
-	if destFileID != "" {
-		destFolder, err = s.fileDAO.GetByID(ctx, dao.DB, destFileID)
-		if err != nil || destFolder == nil {
-			return false, "parent folder not found"
+		if err := s.checkFileTreeAccess(ctx, file, permission.OperationUpdate, documentOperation); err != nil {
+			return err
 		}
-		// Check destination folder permission
-		if !s.checkFilePerm(ctx, s.fileDAO, destFolder, uid) {
-			return false, "no authorization to write to destination folder"
-		}
-
-		if destFolder.Type != FileTypeFolder {
-			return false, "destination is not a folder"
-		}
-
-		destAncestors, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, destFolder.ID)
-		if err != nil {
-			return false, "parent folder not found"
-		}
-
-		destAncestorIDs := make(map[string]struct{}, len(destAncestors))
-		for _, folder := range destAncestors {
-			destAncestorIDs[folder.ID] = struct{}{}
-		}
-
-		for _, file := range files {
-			if file.Type != FileTypeFolder {
-				continue
-			}
-
-			if file.ID == destFolder.ID {
-				return false, "cannot move a folder to itself"
-			}
-
-			if _, ok := destAncestorIDs[file.ID]; ok {
-				return false, "cannot move a folder into its own subfolder"
-			}
-		}
-	}
-
-	// 5. Validate new_name if provided
-	if newName != "" {
-		if len(srcFileIDs) > 1 {
-			return false, "new name can only be used with a single file"
-		}
-		if strings.Contains(newName, "/") {
-			return false, `Name cannot contain "/"`
-		}
-
-		file := filesMap[srcFileIDs[0]]
-		// Check extension for non-folder files
-		if file.Type != FileTypeFolder {
-			oldExt := utility.GetFileExtension(file.Name)
-			newExt := utility.GetFileExtension(newName)
-			if oldExt != newExt {
-				return false, "The extension of file can't be changed"
-			}
-		}
-
-		// Check for duplicate names in target folder
-		targetParentID := file.ParentID
-		if destFolder != nil {
-			targetParentID = destFolder.ID
-		}
-		var existingFiles []*entity.File
-		existingFiles, err = s.fileDAO.Query(ctx, dao.DB, newName, targetParentID, file.TenantID)
-		if err != nil {
-			return false, fmt.Sprintf("failed to query existing files: %v", err)
-		}
-		for _, f := range existingFiles {
-			if f.Name == newName {
-				return false, "duplicated file name in the same folder"
-			}
-		}
-	} else if destFolder != nil {
-		// Plain move (no rename): check for duplicate names in destination folder
-		for _, file := range files {
-			var existingFiles []*entity.File
-			existingFiles, err = s.fileDAO.Query(ctx, dao.DB, file.Name, destFolder.ID, file.TenantID)
+		if destFileID != "" && file.Type == FileTypeFolder {
+			entries, err := s.fileDAO.ListDescendants(ctx, dao.DB, file.ID)
 			if err != nil {
-				return false, fmt.Sprintf("failed to query existing files: %v", err)
+				return err
 			}
-			for _, f := range existingFiles {
-				// Ignore the source file itself
-				if f.ID != file.ID {
-					return false, "Duplicated file name in the same folder."
+			entries = append(entries, *file)
+			for _, entry := range entries {
+				if entry.Type == FileTypeFolder && (entry.SourceType == string(entity.FileSourceKnowledgebase) || entry.DatasetID != nil && *entry.DatasetID != "") {
+					return errors.New("dataset-managed folders cannot be moved")
 				}
 			}
 		}
 	}
 
-	// 6. Perform the move operation
-	if destFolder != nil {
-		// Move to destination folder
-		for _, file := range files {
-			if err = s.moveEntryRecursive(ctx, file, destFolder, newName); err != nil {
-				return false, err.Error()
-			}
+	if ok, msg := s.checkSourcesDisjoint(ctx, files); !ok {
+		return errors.New(msg)
+	}
+
+	var destFolder *entity.File
+	if destFileID != "" {
+		destFolder, err = s.fileDAO.GetByID(ctx, dao.DB, destFileID)
+		if err != nil || destFolder == nil || destFolder.Type != FileTypeFolder {
+			return errors.New("parent folder not found")
 		}
-	} else {
-		// Pure rename: no storage operation needed
-		if newName == "" {
-			return false, "new_name is required for rename"
-		}
-		if len(srcFileIDs) == 0 {
-			return false, "Source files not found!"
-		}
-		file := filesMap[srcFileIDs[0]]
-		if err = s.fileDAO.UpdateByID(ctx, dao.DB, file.ID, map[string]interface{}{"name": newName}); err != nil {
-			return false, "Database error (File rename)!"
+		if err := checkFileAccess(ctx, destFolder, permission.OperationCreate); err != nil {
+			return err
 		}
 
-		// Update names of all linked documents if any exist
-		if err = s.renameLinkedDocuments(ctx, file.ID, newName); err != nil {
-			return false, "Database error (Document rename)!"
+		destAncestors, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, destFolder.ID)
+		if err != nil {
+			return errors.New("parent folder not found")
+		}
+		destAncestorIDs := make(map[string]struct{}, len(destAncestors))
+		for _, folder := range destAncestors {
+			destAncestorIDs[folder.ID] = struct{}{}
+		}
+		for _, file := range files {
+			if file.Type != FileTypeFolder {
+				continue
+			}
+			if file.ID == destFolder.ID {
+				return errors.New("cannot move a folder to itself")
+			}
+			if _, ok := destAncestorIDs[file.ID]; ok {
+				return errors.New("cannot move a folder into its own subfolder")
+			}
+		}
+	}
+
+	trimmedName := strings.TrimSpace(newName)
+	if newName != "" && trimmedName == "" {
+		return errors.New("new_name must not be blank")
+	}
+	newName = trimmedName
+	if newName != "" {
+		if err := common.ValidateNameRunes(newName, common.NameLimit255); err != nil {
+			return err
+		}
+		if len(srcFileIDs) > 1 {
+			return errors.New("new name can only be used with a single file")
+		}
+		if strings.Contains(newName, "/") {
+			return errors.New(`Name cannot contain "/"`)
+		}
+
+		file := filesByID[srcFileIDs[0]]
+		if file.Type != FileTypeFolder && utility.GetFileExtension(file.Name) != utility.GetFileExtension(newName) {
+			return errors.New("The extension of file can't be changed")
+		}
+
+		targetParentID := file.ParentID
+		if destFolder != nil {
+			targetParentID = destFolder.ID
+		}
+		existsInTarget := func(candidate string) (bool, error) {
+			return s.fileDAO.NameExists(ctx, dao.DB, candidate, targetParentID, file.TenantID, file.ID)
+		}
+		if targetParentID == file.ParentID {
+			available, err := common.NameAvailable(file.Name, newName, existsInTarget)
+			if err != nil {
+				return fmt.Errorf("failed to query existing files: %w", err)
+			}
+			if !available {
+				return errors.New("duplicated file name in the same folder")
+			}
+		} else {
+			taken, err := existsInTarget(newName)
+			if err != nil {
+				return fmt.Errorf("failed to query existing files: %w", err)
+			}
+			if taken {
+				return errors.New("duplicated file name in the same folder")
+			}
+		}
+	} else if destFolder != nil {
+		for _, file := range files {
+			exists, err := s.fileDAO.NameExists(ctx, dao.DB, file.Name, destFolder.ID, file.TenantID, file.ID)
+			if err != nil {
+				return fmt.Errorf("failed to query existing files: %w", err)
+			}
+			if exists {
+				return errors.New("Duplicated file name in the same folder.")
+			}
+		}
+	}
+
+	if destFolder != nil {
+		for _, fileID := range srcFileIDs {
+			if err := s.moveEntryRecursive(ctx, filesByID[fileID], destFolder, newName); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if newName == "" {
+		return errors.New("new_name is required for rename")
+	}
+	if len(srcFileIDs) == 0 {
+		return errors.New("Source files not found!")
+	}
+	file := filesByID[srcFileIDs[0]]
+	if err := s.renameLinkedDocuments(ctx, file.ID, newName); err != nil {
+		return fmt.Errorf("Database error (Document rename)!: %w", err)
+	}
+	return nil
+}
+
+// checkSourcesDisjoint reports false with a message when a selected source
+// entry is an ancestor or descendant of another selected source entry.
+// moveEntryRecursive already relocates and deletes an entire subtree, so a
+// descendant selected alongside its ancestor would otherwise be processed
+// twice, recreating a duplicate folder or moving an already-removed object.
+func (s *FileService) checkSourcesDisjoint(ctx context.Context, files []*entity.File) (bool, string) {
+	if len(files) < 2 {
+		return true, ""
+	}
+
+	srcIDs := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		srcIDs[f.ID] = struct{}{}
+	}
+
+	for _, file := range files {
+		ancestors, err := s.fileDAO.GetAllParentFolders(ctx, dao.DB, file.ID)
+		if err != nil {
+			return false, "failed to check source folder hierarchy: " + err.Error()
+		}
+		for _, ancestor := range ancestors {
+			if ancestor.ID == file.ID {
+				// GetAllParentFolders includes the entry itself.
+				continue
+			}
+			if _, ok := srcIDs[ancestor.ID]; ok {
+				return false, "cannot move a folder together with its descendant"
+			}
 		}
 	}
 
@@ -513,24 +714,47 @@ func (s *FileService) MoveFiles(ctx context.Context, uid string, srcFileIDs []st
 
 // renameLinkedDocuments renames every knowledgebase document linked to the
 // given file so the new name is reflected in all linked datasets. Only the
-// document name is synced: the Python reference (_rename_linked_documents in
-// api/apps/services/file_api_service.py) updates no other denormalized field
-// on rename.
+// document name is synced; no other denormalized field is updated on rename.
 func (s *FileService) renameLinkedDocuments(ctx context.Context, fileID, newName string) error {
-	informs, err := s.file2DocumentDAO.GetByFileID(ctx, dao.DB, fileID)
-	if err != nil {
-		return err
-	}
-	documentDAO := dao.NewDocumentDAO()
-	for _, inform := range informs {
-		if inform.DocumentID == nil {
-			continue
-		}
-		if err := documentDAO.UpdateByID(ctx, dao.DB, *inform.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+	return s.withLockedFileLinks(ctx, fileID, permission.OperationUpdate, func(tx *gorm.DB, file *entity.File, links []*entity.File2Document) error {
+		if err := s.fileDAO.UpdateByID(ctx, tx, file.ID, map[string]interface{}{"name": newName}); err != nil {
 			return err
 		}
+		documentDAO := dao.NewDocumentDAO()
+		for _, link := range links {
+			if link.DocumentID == nil {
+				continue
+			}
+			if err := documentDAO.UpdateByID(ctx, tx, *link.DocumentID, map[string]interface{}{"name": newName}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// uniqueStorageLocation returns an object name free in the destination bucket.
+// The conflict-free path is unchanged: one probe and the original name. Once
+// the name is taken, a unique token replaces the old name_, name__, ... walk,
+// so K occupied names no longer cost K+1 sequential storage calls. A fresh,
+// unpredictable suffix also narrows the check-then-move window in which another
+// writer could claim the probed name. A token collision falls back to the
+// original deterministic naming so correctness never depends on the clock.
+func uniqueStorageLocation(ctx context.Context, store storage.Storage, bucket, name string) string {
+	if !store.ObjExist(ctx, bucket, name) {
+		return name
 	}
-	return nil
+	candidate := name + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// The location column is capped; an over-long candidate would let the
+	// storage move succeed while the DB update fails, orphaning the file.
+	if len(candidate) <= common.NameLimit255 && !store.ObjExist(ctx, bucket, candidate) {
+		return candidate
+	}
+	candidate = name + "_"
+	for store.ObjExist(ctx, bucket, candidate) {
+		candidate += "_"
+	}
+	return candidate
 }
 
 // moveEntryRecursive recursively moves a file or folder entry
@@ -553,10 +777,13 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 				return fmt.Errorf("cannot move folder into itself")
 			}
 			newFolder = existingFolders[0]
+			if err := checkFileAccess(ctx, newFolder, permission.OperationCreate); err != nil {
+				return err
+			}
 		} else {
 			// Create new folder
 			var err error
-			newFolder, err = s.fileDAO.CreateFolder(ctx, dao.DB, destFolder.ID, sourceFile.TenantID, effectiveName, FileTypeFolder)
+			newFolder, err = s.fileDAO.CreateFolder(ctx, dao.DB, destFolder.ID, sourceFile.TenantID, permission.UserIDFromContext(ctx), effectiveName, FileTypeFolder)
 			if err != nil {
 				return fmt.Errorf("failed to create destination folder: %w", err)
 			}
@@ -589,10 +816,7 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 		}
 
 		// Calculate new location
-		newLocation := effectiveName
-		for storageImpl.ObjExist(ctx, destFolder.ID, newLocation) {
-			newLocation += "_"
-		}
+		newLocation := uniqueStorageLocation(ctx, storageImpl, destFolder.ID, effectiveName)
 
 		// Perform storage move (copy + delete)
 		if sourceFile.Location == nil || *sourceFile.Location == "" {
@@ -605,10 +829,6 @@ func (s *FileService) moveEntryRecursive(ctx context.Context, sourceFile *entity
 
 		updates["parent_id"] = destFolder.ID
 		updates["location"] = newLocation
-	}
-
-	if overrideName != "" {
-		updates["name"] = overrideName
 	}
 
 	if len(updates) > 0 {

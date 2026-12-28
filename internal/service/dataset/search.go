@@ -1,40 +1,66 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dataset
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+
 	"ragflow/internal/dao"
+	"ragflow/internal/permission"
+	"slices"
 
 	"go.uber.org/zap"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
+	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
 	"ragflow/internal/service/nlp"
 )
 
-func (d *DatasetService) SearchDataset(ctx context.Context, datasetID, userID string, req *service.SearchDatasetRequest) (*service.SearchDatasetsResponse, error) {
+func (d *DatasetService) SearchDataset(ctx context.Context, datasetID string, req *service.SearchDatasetRequest) (*service.SearchDatasetsResponse, error) {
 	if datasetID == "" {
 		return nil, fmt.Errorf("dataset_id is required")
 	}
-	return d.SearchDatasets(ctx, req.ToSearchDatasetsRequest(datasetID), userID)
+	return d.SearchDatasets(ctx, req.ToSearchDatasetsRequest(datasetID))
 }
 
-func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.SearchDatasetsRequest, userID string) (*service.SearchDatasetsResponse, error) {
+func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.SearchDatasetsRequest) (*service.SearchDatasetsResponse, error) {
 	if req.Question == "" {
 		return nil, fmt.Errorf("question is required")
 	}
 	if len(req.DatasetIDs) == 0 {
 		return nil, fmt.Errorf("dataset_ids is required")
 	}
+	if err := service.ValidateKnowledgeCompilationScope(req.KnowledgeCompilationScope); err != nil {
+		return nil, err
+	}
+	userID := permission.UserIDFromContext(ctx)
 	common.Info("SearchDatasets started", zap.String("userID", userID), zap.Any("datasets", req.DatasetIDs), zap.String("question", req.Question))
 
-	page := 1
+	page := common.DefaultPage
 	if req.Page != nil {
 		page = *req.Page
 	}
-	pageSize := 30
+	pageSize := common.DefaultPageSize
 	if req.PageSize != nil {
 		pageSize = *req.PageSize
 	} else if req.Size != nil {
@@ -43,10 +69,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	rerankCandidatesCount := 64
 	if req.RerankCandidatesCount != nil {
 		rerankCandidatesCount = *req.RerankCandidatesCount
-	}
-	useKG := false
-	if req.UseKG != nil {
-		useKG = *req.UseKG
 	}
 	similarityThreshold := 0.2
 	if req.SimilarityThreshold != nil {
@@ -87,7 +109,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	question := req.Question
 	datasetIDs := req.DatasetIDs
 	metadataFilter := req.MetadataFilter
-	hasMetadataCondition := req.MetadataCondition != nil
 	if req.MetadataCondition != nil {
 		manual := make([]interface{}, 0)
 		if conditions, ok := req.MetadataCondition["conditions"].([]interface{}); ok {
@@ -105,22 +126,24 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		documentIDs = req.DocIDs
 	}
 
-	modelProviderSvc := service.NewModelProviderService()
+	modelFactory := service.NewModelFactory()
 
-	// Access check for all datasets
+	// Access check for all datasets in one batch, preserving request order and
+	// the first authorization error.
+	loaded, loadErr := service.LoadAuthorizedKBs(ctx, dao.DB, permission.NewDatabaseChecker(dao.DB), d.kbDAO, datasetIDs, permission.OperationUse)
+	if loadErr != nil {
+		common.Warn("SearchDatasets access denied", zap.String("userID", userID), zap.Error(loadErr))
+		_, permissionErr := permissionresponse.Normalize(loadErr)
+		return nil, permissionErr
+	}
+
 	var tenantIDs []string
-	var kbRecords []*entity.Knowledgebase
+	kbRecords := make([]*entity.Knowledgebase, 0, len(loaded))
 	seenTenants := make(map[string]bool)
-	for _, datasetID := range datasetIDs {
-		if !d.kbDAO.Accessible(ctx, dao.DB, datasetID, userID) {
-			common.Warn("SearchDatasets access denied", zap.String("datasetID", datasetID), zap.String("userID", userID))
-			return nil, fmt.Errorf("only owner of dataset %s is authorized for this operation", datasetID)
-		}
-
-		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
-		if err != nil || kb == nil {
-			common.Warn("SearchDatasets dataset not found", zap.String("datasetID", datasetID))
-			return nil, fmt.Errorf("dataset %s not found", datasetID)
+	for i, kb := range loaded {
+		if kb == nil {
+			common.Warn("SearchDatasets dataset not found", zap.String("datasetID", datasetIDs[i]))
+			return nil, fmt.Errorf("dataset %s not found", datasetIDs[i])
 		}
 		if !seenTenants[kb.TenantID] {
 			seenTenants[kb.TenantID] = true
@@ -136,29 +159,34 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 
 	// Override request fields with values from saved search config
 	var chatID string
+	rerankCtx := permission.WithTenantID(ctx, tenantIDs[0])
+	rerankFailoverTenantID := tenantIDs[0]
 	if searchID != "" {
 		if d.searchService == nil {
 			common.Warn("Search service is not initialized for search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
 		}
-		searchDetail, err := d.searchService.GetDetail(ctx, searchID)
+		executionCtx, searchDetail, err := d.searchService.ResolveExecution(ctx, searchID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			var coded *common.CodedError
+			if errors.As(err, &coded) {
+				return nil, err
+			}
+			if permissionresponse.IsPermissionError(err) {
+				return nil, err
+			}
 			common.Warn("Invalid search_id", zap.String("searchID", searchID), zap.Error(err))
 			return nil, fmt.Errorf("invalid search_id")
 		}
+		ctx = executionCtx
+		rerankCtx = permission.WithTenantID(ctx, tenantIDs[0])
 		if searchDetail == nil || len(searchDetail) == 0 {
 			common.Warn("Invalid search_id", zap.String("searchID", searchID))
 			return nil, fmt.Errorf("invalid search_id")
 		}
-		searchTenantID, ok := searchDetail["tenant_id"].(string)
-		if !ok || searchTenantID != userID {
-			common.Warn("Invalid search_id", zap.String("searchID", searchID))
-			return nil, fmt.Errorf("invalid search_id")
-		}
-
 		if searchConfig, ok := searchDetail["search_config"].(map[string]interface{}); ok && searchConfig != nil {
 			rerankCandidatesCount = 100
 			if scMetadataFilter, ok := searchConfig["meta_data_filter"].(map[string]interface{}); ok {
@@ -181,9 +209,6 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			if scRerankCandidatesCount, ok := common.GetInt(searchConfig["rerank_candidates_count"]); ok {
 				rerankCandidatesCount = scRerankCandidatesCount
 			}
-			if scUseKG, ok := searchConfig["use_kg"].(bool); ok {
-				useKG = scUseKG
-			}
 			if scLangs, ok := searchConfig["cross_languages"].([]interface{}); ok {
 				crossLanguages = make([]string, len(scLangs))
 				for i, l := range scLangs {
@@ -197,6 +222,15 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 			if scRerankID, ok := searchConfig["rerank_id"].(string); ok {
 				rerankID = scRerankID
+				if rerankID != "" {
+					searchTenantID, _ := searchDetail["tenant_id"].(string)
+					searchTenantID = strings.TrimSpace(searchTenantID)
+					if searchTenantID == "" {
+						return nil, fmt.Errorf("search %s has no tenant", searchID)
+					}
+					rerankCtx = permission.WithIdentity(ctx, userID, searchTenantID)
+					rerankFailoverTenantID = searchTenantID
+				}
 			}
 			chatID, _ = searchConfig["chat_id"].(string)
 		} else {
@@ -206,51 +240,110 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	}
 	knnNumCandidates = max(knnNumCandidates, knnTopK)
 
-	// If meta_data_filter method is auto/semi_auto, get chat model
-	var chatModelForFilter *modelModule.ChatModel
+	// If meta_data_filter method is auto/semi_auto, resolve the chat model
+	// reference for the filter's LLM call (gp- group failover applies).
+	var filterChatRef *service.ChatModelRef
 	if metadataFilter != nil {
 		method, _ := metadataFilter["method"].(string)
 		if method == "auto" || method == "semi_auto" {
-			if chatID != "" {
-				driver, modelName, apiConfig, _, err := modelProviderSvc.ResolveModelConfig(ctx, tenantIDs[0], entity.ModelTypeChat, chatID)
-				if err != nil {
-					common.Warn("Failed to get chat model config from search_config chat_id, using tenant default", zap.String("chatID", chatID), zap.Error(err))
-				} else {
-					chatModelForFilter = modelModule.NewChatModel(driver, &modelName, apiConfig)
-				}
-			}
-
-			if chatModelForFilter == nil {
-				driver, modelName, apiConfig, _, err := modelProviderSvc.GetTenantDefaultModelByType(ctx, tenantIDs[0], entity.ModelTypeChat)
-				if err != nil {
-					common.Warn("Failed to get tenant default chat model for meta_data_filter", zap.Error(err))
-				} else {
-					chatModelForFilter = modelModule.NewChatModel(driver, &modelName, apiConfig)
-				}
-			}
+			filterChatRef = &service.ChatModelRef{TenantID: tenantIDs[0], Ref: strings.TrimSpace(chatID), Factory: modelFactory}
 		}
 	}
 
 	// Apply meta_data_filter to get filtered doc_ids
-	docIDs := make([]string, len(documentIDs))
-	copy(docIDs, documentIDs)
-	if len(metadataFilter) > 0 {
-		metadataSvc := service.NewMetadataService()
-		flattedMeta, err := metadataSvc.GetFlattedMetaByKBs(ctx, datasetIDs)
-		if err != nil {
-			common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
-			flattedMeta = make(common.MetaData)
-		}
-		if hasMetadataCondition {
-			filteredDocIDs, _ := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, chatModelForFilter, documentIDs, datasetIDs)
-			docIDs = filteredDocIDs
-		} else {
-			filteredDocIDs, filterReturnedEmpty := service.ApplyMetaDataFilter(ctx, metadataFilter, flattedMeta, question, chatModelForFilter, nil, datasetIDs)
-			if !filterReturnedEmpty {
-				docIDs = append(docIDs, filteredDocIDs...)
+	var err error
+	var docIDs []string
+	if len(documentIDs) > 0 {
+		docIDs = append([]string(nil), documentIDs...)
+	}
+	metadataApplied := false
+	var manualCandidates []string
+	if method, _ := metadataFilter["method"].(string); method == "manual" && len(docIDs) == 0 {
+		// A bounded metadata selection can be intersected with the ACL in SQL,
+		// avoiding a full readable-document list before the intersection.
+		// The store is read lazily: the push-down normally answers this in one
+		// query, and a read failure keeps the old behaviour (the shortcut is
+		// skipped and the readable scope is resolved below instead).
+		candidates, metaErr := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter,
+			service.NewMetadataService().Loader(datasetIDs), question, nil, nil, datasetIDs)
+		if metaErr == nil {
+			manualCandidates = candidates
+			const maxMetadataACLCandidates = 1000
+			if len(manualCandidates) > 0 && len(manualCandidates) <= maxMetadataACLCandidates && manualCandidates[0] != service.NoMatchDocIDSentinel {
+				readableIDs, err := service.ListReadableDocumentIDs(ctx, datasetIDs, manualCandidates)
+				if err != nil {
+					return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
+				}
+				if len(readableIDs) > 0 {
+					docIDs = readableIDs
+					metadataApplied = true
+				}
 			}
 		}
 	}
+	// coveredAllDocuments is set only when the readable list provably equals
+	// every document row of the datasets, read in the same snapshot. The checks
+	// below only narrow docIDs further, so a narrowed list can no longer stand
+	// for the whole dataset and the flag is dropped when the length changes.
+	coveredAllDocuments := false
+	listedDocuments := 0
+	if !metadataApplied {
+		docIDs, coveredAllDocuments, err = service.ListReadableDocumentScope(ctx, datasetIDs, docIDs)
+		listedDocuments = len(docIDs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve readable documents: %w", err)
+		}
+	}
+	includeDatasetProducts := (req.IncludeCompiledChunks == nil || *req.IncludeCompiledChunks) && req.KnowledgeCompilationScope != "document"
+	if len(docIDs) == 0 && !includeDatasetProducts {
+		emptyLabels := map[string]float64{}
+		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+	}
+	if !metadataApplied && len(docIDs) > 0 && manualCandidates != nil {
+		matching := make(map[string]struct{}, len(manualCandidates))
+		for _, id := range manualCandidates {
+			matching[id] = struct{}{}
+		}
+		docIDs = slices.DeleteFunc(docIDs, func(id string) bool {
+			_, matched := matching[id]
+			return !matched
+		})
+		if len(docIDs) == 0 {
+			docIDs = []string{service.NoMatchDocIDSentinel}
+		}
+	}
+	if !metadataApplied && len(metadataFilter) > 0 && manualCandidates == nil && len(docIDs) > 0 {
+		metadataSvc := service.NewMetadataService()
+		// The store is read lazily. A read failure keeps the old behaviour: warn
+		// and filter over an empty view (no results) rather than searching
+		// unfiltered, which would return the documents the user excluded.
+		load := func(ctx context.Context) (common.MetaData, []string, error) {
+			flattedMeta, universe, err := metadataSvc.GetFlattedMetaByKBsWithDocIDs(ctx, datasetIDs)
+			if err != nil {
+				common.Warn("Failed to get flatted metadata, using empty metadata for filter", zap.Error(err))
+				return make(common.MetaData), nil, nil
+			}
+			return flattedMeta, universe, nil
+		}
+		// nil means the metadata filter produced no scope at all, so the
+		// request keeps the document scope it came with.
+		if filteredDocIDs, _ := service.ApplyMetaDataFilterWithLoader(ctx, metadataFilter, load, question, filterChatRef, docIDs, datasetIDs); filteredDocIDs != nil {
+			docIDs = filteredDocIDs
+		}
+	}
+	if len(docIDs) == 0 && !includeDatasetProducts {
+		emptyLabels := map[string]float64{}
+		return &service.SearchDatasetsResponse{Chunks: []map[string]interface{}{}, DocAggs: []map[string]interface{}{}, Labels: &emptyLabels, Total: 0}, nil
+	}
+
+	// A whole-dataset search hands the engine every readable document id as a
+	// doc_id terms filter, which exceeds the terms-query ceiling on a large
+	// corpus. When the readable set provably covers the whole dataset, the id
+	// list says nothing the kb_id filter does not already say, so drop it. A
+	// partial grant keeps the list and with it the per-document restriction, and
+	// so does any narrowing applied above: it can only shrink docIDs, so a
+	// changed length means the list no longer stands for the dataset.
+	elideDocScope := coveredAllDocuments && len(docIDs) == listedDocuments
 
 	// Apply cross_languages and keyword extraction
 	modifiedQuestion := question
@@ -263,17 +356,18 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		}
 	}
 	if keyword {
-		driver, modelName, apiConfig, _, err := modelProviderSvc.GetTenantDefaultModelByType(ctx, tenantIDs[0], entity.ModelTypeChat)
-		if err != nil {
-			common.Warn("Failed to get default chat model for LLM transformations", zap.Error(err))
+		auxChatRef := &service.ChatModelRef{TenantID: tenantIDs[0], Factory: modelFactory}
+		// Group failover: a gp- default model whose member fails the keyword
+		// call flips inactive and retries on the next member.
+		var extractedKeywords string
+		if err := auxChatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+			kw, kwErr := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
+			extractedKeywords = kw
+			return kwErr
+		}); err != nil {
+			common.Warn("Failed to extract keywords from question", zap.Error(err))
 		} else {
-			chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
-			extractedKeywords, err := service.KeywordExtraction(ctx, chatModel, modifiedQuestion, 3)
-			if err != nil {
-				common.Warn("Failed to extract keywords from question", zap.Error(err))
-			} else if extractedKeywords != "" {
-				modifiedQuestion = modifiedQuestion + extractedKeywords
-			}
+			modifiedQuestion = service.AppendKeywords(modifiedQuestion, extractedKeywords)
 		}
 	}
 
@@ -281,60 +375,161 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 	metadataSvc := service.NewMetadataService()
 	labels := metadataSvc.LabelQuestion(ctx, modifiedQuestion, kbRecords)
 
-	// Determine embedding model
-	var embeddingModel *modelModule.EmbeddingModel
-	if kbRecords[0].EmbdID != "" {
-		driver, modelName, apiConfig, maxTokens, embErr := modelProviderSvc.ResolveModelConfig(ctx, tenantIDs[0], entity.ModelTypeEmbedding, kbRecords[0].EmbdID)
-		if embErr != nil {
-			return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", embErr)
+	// Each gp- group gets its own failover layer: an embedding failure flips
+	// and cascades the embedding group, a rerank failure flips and cascades the
+	// rerank group. The pipeline is read-only, so replay is safe.
+	embdRef := kbRecords[0].EmbdID
+	targets := nlp.RetrievalFailoverTargets(embdRef, rerankID, tenantIDs[0], rerankFailoverTenantID)
+
+	runRetrieval := func(ctx context.Context, embeddingModel *modelModule.EmbeddingModel, rerankModel *modelModule.RerankModel) (*service.SearchDatasetsResponse, error) {
+		retrievalReq := &nlp.RetrievalRequest{
+			TenantIDs:                  tenantIDs,
+			Question:                   modifiedQuestion,
+			DiversifyDatasets:          req.DiversifyDatasets,
+			KbIDs:                      datasetIDs,
+			DocIDs:                     docIDs,
+			DocumentPermissionsChecked: true,
+			Page:                       page,
+			PageSize:                   pageSize,
+			RerankCandidatesCount:      &rerankCandidatesCount,
+			KNNTopK:                    &knnTopK,
+			KNNNumCandidates:           &knnNumCandidates,
+			SimilarityThreshold:        &similarityThreshold,
+			VectorSimilarityWeight:     &vectorSimilarityWeight,
+			RerankModel:                rerankModel,
+			RankFeature:                &labels,
+			EmbeddingModel:             embeddingModel,
+			Highlight:                  req.Highlight,
+			Language:                   entity.KnowledgebasesLanguage(kbRecords),
 		}
-		embeddingModel = modelModule.NewEmbeddingModel(driver, &modelName, apiConfig, maxTokens)
-	}
-
-	// Get rerank model if rerankID is specified
-	var rerankModel *modelModule.RerankModel
-	if rerankID != "" {
-		driver, modelName, apiConfig, _, rErr := modelProviderSvc.ResolveModelConfig(ctx, tenantIDs[0], entity.ModelTypeRerank, rerankID)
-		if rErr != nil {
-			return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", rErr)
+		if req.BoostEvidence {
+			retrievalReq.EvidenceQuery = question
 		}
-		rerankModel = modelModule.NewRerankModel(driver, &modelName, apiConfig)
+		retrievalReq.Filter = knowledgeCompilationFilter(req.IncludeCompiledChunks, req.KnowledgeCompilationScope)
+		if elideDocScope {
+			retrievalReq.DocIDs = nil
+		} else if includeDatasetProducts {
+			// Dataset artifacts use dataset IDs instead of source document IDs.
+			retrievalReq.DocIDs = append(slices.Clone(docIDs), datasetIDs...)
+		}
+
+		retrievalResult, err := nlp.NewRetrievalService(d.docEngine, d.documentDAO).Retrieval(ctx, retrievalReq)
+		if err != nil {
+			return nil, fmt.Errorf("retrieval search failed: %w", err)
+		}
+
+		filteredChunks := retrievalResult.Chunks
+
+		if req.BoostEvidence || req.DiversifyDatasets {
+			// Evidence or diversification ordered this page; parent expansion
+			// must keep that order instead of re-sorting by children's average
+			// similarity.
+			filteredChunks = nlp.RetrievalByChildrenKeepingOrder(filteredChunks, tenantIDs, d.docEngine, ctx)
+		} else {
+			filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
+		}
+
+		if includeMetadata, metadataFields := req.DocumentMetadataSelection(); includeMetadata {
+			attachDocumentMetadata(ctx, d.metadataEnricher, filteredChunks, kbRecords, metadataFields)
+		}
+
+		formatDatasetSearchChunks(filteredChunks, req.IncludeCompiledChunks)
+
+		common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
+
+		pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
+
+		return &service.SearchDatasetsResponse{
+			Chunks:  pyChunks,
+			DocAggs: retrievalResult.DocAggs,
+			Labels:  &labels,
+			Total:   retrievalResult.Total,
+		}, nil
 	}
 
-	retrievalReq := &nlp.RetrievalRequest{
-		TenantIDs:              tenantIDs,
-		Question:               modifiedQuestion,
-		KbIDs:                  datasetIDs,
-		DocIDs:                 docIDs,
-		Page:                   page,
-		PageSize:               pageSize,
-		RerankCandidatesCount:  &rerankCandidatesCount,
-		KNNTopK:                &knnTopK,
-		KNNNumCandidates:       &knnNumCandidates,
-		SimilarityThreshold:    &similarityThreshold,
-		VectorSimilarityWeight: &vectorSimilarityWeight,
-		RerankModel:            rerankModel,
-		RankFeature:            &labels,
-		EmbeddingModel:         embeddingModel,
-		Highlight:              req.Highlight,
-	}
-	if req.IncludeCompiledChunks != nil && !*req.IncludeCompiledChunks {
-		retrievalReq.Filter = map[string]interface{}{"must_not": map[string]interface{}{"exists": "compile_kwd"}}
+	if len(targets) == 0 {
+		// Get embedding model
+		var embeddingModel *modelModule.EmbeddingModel
+		if embdRef != "" {
+			embeddingModel, err = modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), embdRef)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", err)
+			}
+		}
+		// Get rerank model if rerankID is specified
+		var rerankModel *modelModule.RerankModel
+		if rerankID != "" {
+			rerankModel, err = modelFactory.NewRerankModel(rerankCtx, rerankID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", err)
+			}
+		}
+		return runRetrieval(ctx, embeddingModel, rerankModel)
 	}
 
-	retrievalResult, err := nlp.NewRetrievalService(d.docEngine, d.documentDAO).Retrieval(ctx, retrievalReq)
+	resolveModels := func(ctx context.Context) (*nlp.RetrievalModels, error) {
+		var embeddingModel *modelModule.EmbeddingModel
+		if embdRef != "" {
+			m, rerr := modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantIDs[0]), embdRef)
+			if rerr != nil {
+				return nil, fmt.Errorf("failed to get embedding model by embd_id: %w", rerr)
+			}
+			embeddingModel = m
+		}
+		var rerankModel *modelModule.RerankModel
+		if rerankID != "" {
+			m, rerr := modelFactory.NewRerankModel(rerankCtx, rerankID)
+			if rerr != nil {
+				return nil, fmt.Errorf("failed to get rerank model by rerank_id: %w", rerr)
+			}
+			rerankModel = m
+		}
+		return &nlp.RetrievalModels{Embedding: embeddingModel, Rerank: rerankModel}, nil
+	}
+	var result *service.SearchDatasetsResponse
+	err = nlp.InvokeRetrievalWithFailover(ctx, dao.DB, targets, resolveModels,
+		func(ctx context.Context, resolved *nlp.RetrievalModels) error {
+			resp, invErr := runRetrieval(ctx, resolved.Embedding, resolved.Rerank)
+			if invErr != nil {
+				return invErr
+			}
+			result = resp
+			return nil
+		})
 	if err != nil {
-		return nil, fmt.Errorf("retrieval search failed: %w", err)
+		return nil, err
 	}
+	return result, nil
+}
 
-	filteredChunks := retrievalResult.Chunks
+type docMetadataEnricher interface {
+	EnrichChunksWithDocMetadata(ctx context.Context, chunks []map[string]interface{}, tenantID string, metadataFields []string)
+}
 
-	if useKG {
-		common.Warn("use_kg is not yet implemented in Go - skipping KG retrieval")
+// attachDocumentMetadata sets document_metadata on retrieved chunks. Chunks are
+// enriched per owning tenant because each tenant has its own metadata index.
+func attachDocumentMetadata(ctx context.Context, enricher docMetadataEnricher, chunks []map[string]interface{}, kbRecords []*entity.Knowledgebase, metadataFields []string) {
+	if enricher == nil {
+		return
 	}
+	tenantByKB := make(map[string]string, len(kbRecords))
+	for _, kb := range kbRecords {
+		tenantByKB[kb.ID] = kb.TenantID
+	}
+	chunksByTenant := make(map[string][]map[string]interface{})
+	for _, chunk := range chunks {
+		kbID, _ := chunk["kb_id"].(string)
+		if tenantID, ok := tenantByKB[kbID]; ok {
+			chunksByTenant[tenantID] = append(chunksByTenant[tenantID], chunk)
+		}
+	}
+	for tenantID, tenantChunks := range chunksByTenant {
+		enricher.EnrichChunksWithDocMetadata(ctx, tenantChunks, tenantID, metadataFields)
+	}
+}
 
-	filteredChunks = nlp.RetrievalByChildren(filteredChunks, tenantIDs, d.docEngine, ctx)
-
+// formatDatasetSearchChunks applies API field names and compilation visibility after parent promotion.
+func formatDatasetSearchChunks(filteredChunks []map[string]interface{}, includeCompiledChunks *bool) {
 	keyMapping := map[string]string{
 		"chunk_id":            "id",
 		"content_with_weight": "content",
@@ -345,6 +540,10 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 		"kb_id":               "dataset_id",
 	}
 	for i := range filteredChunks {
+		if includeCompiledChunks != nil && !*includeCompiledChunks {
+			delete(filteredChunks[i], "compile_kwd")
+			delete(filteredChunks[i], "source_doc_ids")
+		}
 		delete(filteredChunks[i], "vector")
 		for oldKey, newKey := range keyMapping {
 			if value, ok := filteredChunks[i][oldKey]; ok {
@@ -353,15 +552,20 @@ func (d *DatasetService) SearchDatasets(ctx context.Context, req *service.Search
 			}
 		}
 	}
+}
 
-	common.Info("SearchDatasets completed", zap.String("userID", userID), zap.Any("kbID", datasetIDs), zap.String("question", question), zap.Int64("chunkCount", int64(len(filteredChunks))))
-
-	pyChunks := common.ConvertFloatsToPyFormat(filteredChunks).([]map[string]interface{})
-
-	return &service.SearchDatasetsResponse{
-		Chunks:  pyChunks,
-		DocAggs: retrievalResult.DocAggs,
-		Labels:  &labels,
-		Total:   retrievalResult.Total,
-	}, nil
+func knowledgeCompilationFilter(include *bool, scope string) map[string]interface{} {
+	ordinary := map[string]interface{}{"must_not": map[string]interface{}{"exists": "compile_kwd"}}
+	if include != nil && !*include {
+		return ordinary
+	}
+	switch scope {
+	case "all":
+		return nil
+	case "document":
+		scope = "doc"
+	default:
+		scope = "dataset"
+	}
+	return map[string]interface{}{"or": []map[string]interface{}{ordinary, {"scope_kwd": scope}}}
 }

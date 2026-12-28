@@ -17,20 +17,23 @@ After creating a Chat, configure its datasets, model, system prompt, and retriev
 
 ## Create a Chat
 
-1. Select **Chat** in the left navigation bar.
+1. Open **Application > Chat**.
 2. Click **Create chat**.
+
+   ![Open Chat from the navigation bar](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_1.jpg)
+
 3. Enter a name for the Chat.
 4. Confirm the creation.
-5. Open **Chat setting**, then configure the datasets, model, system prompt, and retrieval parameters.
-6. Save the setting, then open the chat window to test and use the Chat.
 
-![Open Chat from the navigation bar](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_1.jpg)
+   ![Enter a name for the Chat](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_2.jpg)
 
-![Create a Chat](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_2.jpg)
+5. Open **Configuration** in the left sidebar. Set **LLM Model**, **Opening greeting**, and **Datasets**. Expand **Advanced settings** for shared, **Naive**, and **Agentic** options.
 
-![Enter a name for the Chat](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_3.jpg)
+   ![Open the newly created Chat conversation page](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_3.jpg)
 
-![Configure the newly created Chat](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_4.jpg)
+   ![Configure the newly created Chat](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/create_chat_4.jpg)
+
+6. Click **Save**, then select a conversation or click **New conversation** to test the Chat.
 
 You do not need to complete every setting when creating a Chat. You can return to the corresponding Chat from the Chat list and update its configuration later.
 
@@ -49,9 +52,12 @@ You can set the following basic information for a Chat:
 Complete the main Chat settings according to the actual scenario:
 
 - **Dataset**: Select the dataset the Chat can retrieve from. When answering a question, the system searches for relevant content in the associated dataset.
-- **Model**: Select the large language model used to generate answers.
-- **Retrieval configuration**: Configure the similarity threshold, vector similarity weight, Top N, and other settings to control the retrieval scope and results.
-- **Advanced settings**: Use the options available in the current version to further tune answer generation and retrieval behavior.
+- **LLM Model**: Select the model used to generate answers.
+- **Naive settings**: Under **Advanced settings > Naive**, configure **System prompt**, **Similarity threshold**, **Keyword similarity weight**, **Top N**, and other retrieval options. Keyword similarity weight is the full-text weight; the vector weight is `1` minus this value.
+- **Shared options**: Under **Advanced settings**, configure **Show citations**, **Text to speech**, and **Web search provider**.
+- **Agentic settings**: Under **Advanced settings > Agentic**, configure **Decision model** and **Agentic template**.
+
+These groups configure the two modes. Select **Naive** or **Agentic** beside the message box when asking a question. See [Chat Configuration](./chat_configuration.md) for the complete settings and web search prerequisites.
 
 Save the setting and test it in the chat window.
 
@@ -61,6 +67,6 @@ Start with the default parameters for a basic test. Then gradually adjust the re
 
 ## Modify an Existing Chat
 
-You can modify an existing Chat at any time. Find the Chat in the Chat list, open **Chat setting**, update its datasets, model, system prompt, or retrieval parameters, and save the changes.
+Open the Chat under **Application > Chat**, select **Configuration** in the sidebar, make your changes, and click **Save**.
 
 After changing the configuration, rerun tests with representative questions to confirm that the new settings meet expectations.

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { cn } from '@/lib/utils';
 import { Clock } from 'lucide-react';
 import * as React from 'react';
@@ -111,7 +127,7 @@ const ScrollPicker = React.memo<ScrollPickerProps>(
                   if (!isDisabled) onChange(option);
                 }}
                 className={cn(
-                  'h-8 flex items-center justify-center cursor-pointer text-sm',
+                  'h-8 flex items-center justify-center rounded-xl cursor-pointer text-sm',
                   'transition-colors duration-150',
                   {
                     'text-text-primary bg-bg-card': isSelected,
@@ -523,7 +539,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
                       e.stopPropagation();
                       handleClear();
                     }}
-                    className="mr-2 text-muted-foreground hover:text-foreground"
+                    className="mr-2 text-text-secondary hover:text-foreground"
                   >
                     {clearIcon || '✕'}
                   </button>
@@ -531,7 +547,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
 
                 <div className="cursor-pointer">
                   {suffixIcon || (
-                    <Clock size={16} className="text-muted-foreground" />
+                    <Clock size={16} className="text-text-secondary" />
                   )}
                 </div>
               </div>
@@ -550,7 +566,7 @@ const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
             avoidCollisions={true}
           >
             <div className="flex items-center space-x-0">
-              {/* <Clock className="text-muted-foreground" size={16} /> */}
+              {/* <Clock className="text-text-secondary" size={16} /> */}
               <div className="flex space-x-2">
                 {/* Hour selection */}
                 <div className="flex flex-col">

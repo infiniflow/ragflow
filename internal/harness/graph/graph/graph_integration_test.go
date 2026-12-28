@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package graph
 
 import (
@@ -266,19 +282,22 @@ func TestGraphIntegration_Streaming(t *testing.T) {
 	outCh, errCh := cg.Stream(ctx, map[string]interface{}{"value": ""}, types.StreamModeValues)
 
 	events := 0
-loop:
-	for {
+	for outCh != nil || errCh != nil {
 		select {
 		case _, ok := <-outCh:
 			if !ok {
-				break loop
+				outCh = nil
+				continue
 			}
 			events++
-		case err := <-errCh:
+		case err, ok := <-errCh:
+			if !ok {
+				errCh = nil
+				continue
+			}
 			if err != nil {
 				t.Fatalf("Stream error: %v", err)
 			}
-			break loop
 		case <-time.After(3 * time.Second):
 			t.Fatal("stream timeout")
 		}

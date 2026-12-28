@@ -1,16 +1,18 @@
-// Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2025 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package nlp
 
@@ -18,13 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/observability"
 
 	"go.uber.org/zap"
 )
@@ -35,56 +38,6 @@ type SearchResult struct {
 	IDs         []string
 	QueryVector []float64
 	Field       map[string]map[string]interface{} // id -> fields
-}
-
-// Rerank performs reranking based on whether a reranker model is provided
-// This implements the logic from rag/nlp/search.py L404-L429
-// Parameters:
-//   - rerankModel: the reranker model (can be nil)
-//   - sres: search results
-//   - query: the query string
-//   - tkWeight: weight for token similarity
-//   - vtWeight: weight for vector similarity
-//   - useInfinity: whether using Infinity engine
-//   - cfield: content field name (default: "content_ltks")
-//   - qb: QueryBuilder instance for token processing
-//
-// Returns:
-//   - sim: combined similarity scores
-//   - tsim: token similarity scores
-//   - vsim: vector similarity scores
-func Rerank(
-	ctx context.Context,
-	rerankModel *models.RerankModel,
-	chunks []map[string]interface{},
-	total int,
-	keywords []string,
-	questionVector []float64,
-	query string,
-	tkWeight, vtWeight float64,
-	useInfinity bool,
-	cfield string,
-	qb *QueryBuilder,
-	rankFeature map[string]float64,
-) (sim []float64, tsim []float64, vsim []float64) {
-	// If reranker model is provided and there are results, use model reranking
-	if rerankModel != nil && total > 0 {
-		return RerankByModel(ctx, rerankModel, chunks, nil, nil, query, tkWeight, vtWeight, cfield, qb, rankFeature)
-	}
-
-	// Otherwise, use fallback logic based on engine type
-	if useInfinity {
-		// For Infinity: scores are already normalized before fusion
-		// Just extract the scores from results
-		if chunks == nil || total == 0 || len(chunks) == 0 {
-			return []float64{}, []float64{}, []float64{}
-		}
-
-		return RerankInfinityFallback(chunks)
-	}
-
-	// For Elasticsearch: need to perform reranking and apply rank features
-	return RerankStandard(chunks, keywords, questionVector, query, tkWeight, vtWeight, cfield, qb, rankFeature)
 }
 
 // RerankByModel performs reranking using a reranker model
@@ -99,9 +52,11 @@ func RerankByModel(
 	cfield string,
 	qb *QueryBuilder,
 	rankFeature map[string]float64,
-) (sim []float64, tsim []float64, vsim []float64) {
+	language string,
+) (sim []float64, tsim []float64, vsim []float64, err error) {
+	defer observability.BeginRetrieval("retrieval_rerank")(&err)
 	if chunks == nil || len(chunks) == 0 {
-		return []float64{}, []float64{}, []float64{}
+		return []float64{}, []float64{}, []float64{}, nil
 	}
 
 	chunkCount := len(chunks)
@@ -111,7 +66,7 @@ func RerankByModel(
 	// Extract keywords from query
 	keywords := []string{}
 	if qb != nil {
-		_, keywords = qb.Question(query, "qa", 0.6)
+		_, keywords = qb.Question(query, "qa", 0.6, language)
 	}
 	common.Info("RerankByModel keywords extracted", zap.Any("keywords", keywords))
 
@@ -131,35 +86,33 @@ func RerankByModel(
 			}
 		}
 
-		contentLtks := extractContentTokens(chunk, cfield)
-		titleTks := extractTitleTokens(chunk)
-		importantKwd := extractImportantKeywords(chunk)
-		questionTks := extractQuestionTokens(chunk)
-
 		// Unlike RerankStandard/RerankWithKNN, the fields are not repeated here:
 		// these tokens are joined back into `docs` for a cross-encoder, where
 		// duplicating a field would distort the model's own scoring.
-		tks := make([]string, 0, len(contentLtks)+len(titleTks)+len(importantKwd)+len(questionTks))
-		tks = append(tks, contentLtks...)
-		tks = append(tks, titleTks...)
-		tks = append(tks, importantKwd...)
-		tks = append(tks, questionTks...)
+		tks := buildRerankTokens(chunk, cfield, 1, 1, 1)
 		insTw = append(insTw, tks)
 
-		// Build document text for model reranking
-		docText := RemoveRedundantSpaces(strings.Join(tks, " "))
+		// Feed the reranker the natural chunk text (markup preserved), not the
+		// tokenized content_ltks. Neural rerankers score stemmed / accent-split
+		// tokens far lower, which collapses relevance scores and forces an
+		// artificially low similarity_threshold. The natural text is passed
+		// as-is; common.RemoveRedundantSpaces is only applied to the tokenized
+		// fallback used when content_with_weight is absent, where it drops the
+		// space before punctuation tokens.
+		docText := extractNaturalText(chunk)
+		if docText == "" {
+			docText = common.RemoveRedundantSpaces(strings.Join(tks, " "))
+		}
 		docs = append(docs, docText)
 	}
 
 	// Calculate token similarity
-	tsim = TokenSimilarity(keywords, insTw, qb)
+	tsim = TokenSimilarity(keywords, insTw, qb, language)
 
 	// Get similarity scores from reranker model
-	rerankResponse, err := rerankModel.ModelDriver.Rerank(ctx, rerankModel.ModelName, models.RerankRequest{Query: query, Documents: docs}, rerankModel.APIConfig, &models.RerankConfig{}, nil)
+	rerankResponse, err := rerankModel.Rerank(ctx, models.RerankRequest{Query: query, Documents: docs}, &models.RerankConfig{}, nil)
 	if err != nil {
-		common.Error("RerankByModel: rerankModel.Rerank failed; falling back to token-only similarity", err)
-		// If model fails, fall back to token similarity only
-		rerankResponse = &models.RerankResponse{}
+		return nil, nil, nil, err
 	}
 
 	// Use the Index field from the response to place scores in the correct position,
@@ -193,12 +146,11 @@ func RerankByModel(
 	sim = applyRankFeatureScoresForIDs(ids, field, sim, rankFeature)
 
 	common.Info("RerankByModel completed")
-	return sim, tsim, modelSim
+	return sim, tsim, modelSim, nil
 }
 
 // NormalizeRerankScores rescales reranker scores into [0, 1] for the
-// hybrid blend in RerankByModel. Mirrors the contract enforced by
-// Base.similarity / _normalize_rank in rag/llm/rerank_model.py.
+// hybrid blend in RerankByModel.
 //
 // Providers that already return calibrated [0, 1] relevance scores
 // (Cohere, Jina, Voyage, ...) are returned unchanged, so
@@ -269,6 +221,7 @@ func RerankStandard(
 	cfield string,
 	qb *QueryBuilder,
 	rankFeature map[string]float64,
+	language string,
 ) (sim []float64, tsim []float64, vsim []float64) {
 	chunkCount := len(chunks)
 	if chunkCount == 0 {
@@ -279,13 +232,13 @@ func RerankStandard(
 
 	// Compute keywords fresh from query
 	if qb != nil && len(keywords) == 0 {
-		_, keywords = qb.Question(query, "qa", 0.6)
+		_, keywords = qb.Question(query, "qa", 0.6, language)
 	}
 	common.Info("RerankStandard keywords", zap.Any("keywords", keywords))
 
 	// Get vector information
 	vectorSize := len(questionVector)
-	vectorColumn := getVectorColumnName(vectorSize)
+	vectorColumn := common.VectorColumnName(vectorSize)
 	zeroVector := make([]float64, vectorSize)
 
 	// Extract embeddings and tokens from search results
@@ -298,25 +251,8 @@ func RerankStandard(
 		chunkVector := extractVector(chunk, vectorColumn, zeroVector)
 		insEmbd = append(insEmbd, chunkVector)
 
-		// Extract tokens
-		contentLtks := extractContentTokens(chunk, cfield)
-		titleTks := extractTitleTokens(chunk)
-		questionTks := extractQuestionTokens(chunk)
-		importantKwd := extractImportantKeywords(chunk)
-
-		// Combine tokens with weights: content + title*2 + important_kwd*5 + question_tks*6
-		tks := make([]string, 0, len(contentLtks)+len(titleTks)*2+len(importantKwd)*5+len(questionTks)*6)
-		tks = append(tks, contentLtks...)
-		for i := 0; i < 2; i++ {
-			tks = append(tks, titleTks...)
-		}
-		for i := 0; i < 5; i++ {
-			tks = append(tks, importantKwd...)
-		}
-		for i := 0; i < 6; i++ {
-			tks = append(tks, questionTks...)
-		}
-		insTw = append(insTw, tks)
+		insTw = append(insTw, buildRerankTokens(
+			chunk, cfield, titleRepeat, importantRepeat, questionRepeat))
 	}
 
 	if len(insEmbd) == 0 {
@@ -324,7 +260,7 @@ func RerankStandard(
 	}
 
 	// Calculate hybrid similarity
-	sim, tsim, vsim = HybridSimilarity(questionVector, insEmbd, keywords, insTw, tkWeight, vtWeight, qb)
+	sim, tsim, vsim = HybridSimilarity(questionVector, insEmbd, keywords, insTw, tkWeight, vtWeight, qb, language)
 
 	// Apply rank feature scores (tag_score * 10 + pagerank)
 	// Always apply pageranks, even when rankFeature is nil/empty
@@ -332,32 +268,6 @@ func RerankStandard(
 
 	common.Info("RerankStandard completed", zap.Int("outputChunks", len(sim)))
 	return sim, tsim, vsim
-}
-
-// RerankInfinityFallback is used as a fallback when no reranker model is provided for Infinity engine.
-// Infinity can return scores in various field names (SCORE, score, SIMILARITY, etc.),
-// so we check multiple possible field names. If no score is found, we default to 1.0
-// to ensure the chunk passes through any similarity threshold filters.
-func RerankInfinityFallback(chunks []map[string]interface{}) (sim []float64, tsim []float64, vsim []float64) {
-	common.Info("RerankInfinityFallback started", zap.Int("chunkCount", len(chunks)))
-
-	sim = make([]float64, len(chunks))
-	for i, chunk := range chunks {
-		scoreFound := false
-		scoreFields := []string{"SCORE", "score", "SIMILARITY", "similarity", "_score", "score()", "similarity()"}
-		for _, field := range scoreFields {
-			if score, ok := chunk[field].(float64); ok {
-				sim[i] = score
-				scoreFound = true
-				break
-			}
-		}
-		if !scoreFound {
-			sim[i] = 1.0
-		}
-	}
-	common.Info("RerankInfinityFallback completed")
-	return sim, sim, sim
 }
 
 // HybridSimilarity calculates hybrid similarity between query and documents
@@ -368,6 +278,7 @@ func HybridSimilarity(
 	btkss [][]string,
 	tkWeight, vtWeight float64,
 	qb *QueryBuilder,
+	language string,
 ) (sim []float64, tsim []float64, vsim []float64) {
 	// Calculate vector similarities using cosine similarity
 	vsim = make([]float64, len(bvecs))
@@ -375,7 +286,7 @@ func HybridSimilarity(
 		vsim[i] = cosineSimilarity(avec, bvec)
 	}
 
-	tsim = TokenSimilarity(atks, btkss, qb)
+	tsim = TokenSimilarity(atks, btkss, qb, language)
 
 	// Check if all vector similarities are zero
 	allZero := true
@@ -387,7 +298,7 @@ func HybridSimilarity(
 	}
 
 	if allZero {
-		return tsim, tsim, vsim
+		return slices.Clone(tsim), tsim, vsim
 	}
 
 	// Combine similarities
@@ -401,11 +312,11 @@ func HybridSimilarity(
 }
 
 // TokenSimilarity calculates token-based similarity
-func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder) []float64 {
-	atksDict, atksKeyOrder := tokensToDict(atks, qb)
+func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder, language string) []float64 {
+	atksDict, atksKeyOrder := tokensToDict(atks, qb, language)
 	btkssDicts := make([]map[string]float64, len(btkss))
 	for i, btks := range btkss {
-		btkssDicts[i], _ = tokensToDict(btks, qb)
+		btkssDicts[i], _ = tokensToDict(btks, qb, language)
 	}
 
 	similarities := make([]float64, len(btkssDicts))
@@ -416,15 +327,15 @@ func TokenSimilarity(atks []string, btkss [][]string, qb *QueryBuilder) []float6
 	return similarities
 }
 
-// tokensToDict converts tokens to a weighted dictionary.
-// Also returns the insertion order of keys to match Python's dict insertion order.
-func tokensToDict(tks []string, qb *QueryBuilder) (map[string]float64, []string) {
+// tokensToDict converts tokens to a weighted dictionary and returns the key
+// insertion order so downstream float accumulation is deterministic.
+func tokensToDict(tks []string, qb *QueryBuilder, language string) (map[string]float64, []string) {
 	d := make(map[string]float64)
 	var keyOrder []string
 	if qb == nil || qb.termWeight == nil {
 		return d, keyOrder
 	}
-	wts := qb.termWeight.Weights(tks, false)
+	wts := qb.termWeight.Weights(tks, false, language)
 
 	for i, tw := range wts {
 		t := tw.Term
@@ -447,9 +358,8 @@ func tokensToDict(tks []string, qb *QueryBuilder) (map[string]float64, []string)
 }
 
 // tokenDictSimilarity calculates similarity between two token dictionaries.
-// Uses the query key order (from tokensToDict) to match Python's dict insertion order.
-// Python iterates dict.items() in insertion order (guaranteed since Python 3.7).
-// Floating-point addition is non-associative, so the iteration order matters.
+// Iterates in query key insertion order (from tokensToDict) because Go map
+// iteration is randomized and floating-point addition is non-associative.
 func tokenDictSimilarity(qtwt, dtwt map[string]float64, qKeyOrder []string) float64 {
 	if len(qtwt) == 0 || len(dtwt) == 0 {
 		return 0.0
@@ -465,10 +375,9 @@ func tokenDictSimilarity(qtwt, dtwt map[string]float64, qKeyOrder []string) floa
 		sort.Strings(keys)
 	}
 
-	// s = sum of query weights for matching tokens
-	// NOTE: Use naive left-to-right summation (not PairwiseSum) to match Python's
-	// exact float64 behavior in query.py similarity(). Python iterates dict.items()
-	// in insertion order with simple +=, which is left-to-right accumulation.
+	// s = sum of query weights for matching tokens.
+	// Use deterministic left-to-right summation in insertion order so
+	// floating-point accumulation stays reproducible across runs.
 	s := 1e-9
 	matchCount := 0
 	for _, t := range keys {
@@ -503,11 +412,6 @@ func ArgsortDescending(values []float64) []int {
 }
 
 // Helper functions
-
-// getVectorColumnName returns the vector column name based on dimension
-func getVectorColumnName(dim int) string {
-	return "q_" + strconv.Itoa(dim) + "_vec"
-}
 
 // extractVector extracts vector from chunk fields
 func extractVector(fields map[string]interface{}, column string, zeroVector []float64) []float64 {
@@ -549,13 +453,23 @@ func extractContentTokens(fields map[string]interface{}, cfield string) []string
 	return result
 }
 
+// extractNaturalText returns the natural chunk text (content_with_weight),
+// or "" when the field is absent or not a string.
+func extractNaturalText(fields map[string]interface{}) string {
+	v, ok := fields["content_with_weight"].(string)
+	if !ok {
+		return ""
+	}
+	return v
+}
+
 // extractTitleTokens extracts title tokens from chunk fields
 func extractTitleTokens(fields map[string]interface{}) []string {
 	v, ok := fields["title_tks"].(string)
 	if !ok {
 		return []string{}
 	}
-	// NOTE: Do NOT call RemoveRedundantSpaces here - it removes spaces between Chinese chars
+	// title_tks is a space-separated token list: split it, do not clean it as prose.
 	var result []string
 	for t := range strings.FieldsSeq(v) {
 		if t != "" {
@@ -605,6 +519,44 @@ func extractImportantKeywords(fields map[string]interface{}) []string {
 	}
 }
 
+// Field repetition multipliers for the token-based rerank paths. RerankByModel
+// passes 1 for all three: it joins the tokens into natural text for a
+// cross-encoder, where duplication would distort the model's own score.
+const (
+	titleRepeat     = 2
+	importantRepeat = 5
+	questionRepeat  = 6
+)
+
+// buildRerankTokens assembles content + title*titleRepeat +
+// important*importantRepeat + question*questionRepeat, in that order.
+// The returned slice is never nil.
+func buildRerankTokens(
+	chunk map[string]interface{},
+	cfield string,
+	titleRepeat, importantRepeat, questionRepeat int,
+) []string {
+	content := extractContentTokens(chunk, cfield)
+	title := extractTitleTokens(chunk)
+	important := extractImportantKeywords(chunk)
+	question := extractQuestionTokens(chunk)
+
+	tks := make([]string, 0,
+		len(content)+len(title)*titleRepeat+
+			len(important)*importantRepeat+len(question)*questionRepeat)
+	tks = append(tks, content...)
+	for i := 0; i < titleRepeat; i++ {
+		tks = append(tks, title...)
+	}
+	for i := 0; i < importantRepeat; i++ {
+		tks = append(tks, important...)
+	}
+	for i := 0; i < questionRepeat; i++ {
+		tks = append(tks, question...)
+	}
+	return tks
+}
+
 // cosineSimilarity calculates cosine similarity between two vectors.
 // Three parallel pairwise sums (dot, ||a||², ||b||²) keep precision
 // comparable to numpy's float64 reductions.
@@ -632,21 +584,6 @@ func cosineSimilarity(a, b []float64) float64 {
 	return dot / (common.PySqrt(normA) * common.PySqrt(normB))
 }
 
-// RemoveRedundantSpaces removes redundant spaces from text
-// First pass: remove spaces after left-boundary characters
-// Second pass: remove spaces before right-boundary characters
-func RemoveRedundantSpaces(s string) string {
-	// First pass: remove spaces after left-boundary characters (opening brackets, etc.)
-	// e.g., "（ text" -> "（text", "【 text" -> "【text"
-	s = regexp.MustCompile(`([^\sa-z0-9.,\)>]) +([^\s])`).ReplaceAllString(s, "$1$2")
-
-	// Second pass: remove spaces before right-boundary characters (closing brackets, punctuation)
-	// e.g., "text ！" -> "text！"
-	s = regexp.MustCompile(`([^\s]) +([^\sa-z0-9.,\(])`).ReplaceAllString(s, "$1$2")
-
-	return s
-}
-
 // parseFloat parses a string to float64
 func parseFloat(s string) (float64, error) {
 	return strconv.ParseFloat(strings.TrimSpace(s), 64)
@@ -656,6 +593,17 @@ func parseFloat(s string) (float64, error) {
 // Formula: tag_score * 10 + pagerank (per document)
 func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rankFeature map[string]float64) []float64 {
 	if len(chunks) == 0 || len(sim) == 0 {
+		return sim
+	}
+	// Only the overlapping prefix carries chunk-level rank features; scores
+	// beyond the chunk list keep their input value. A length mismatch is an
+	// upstream bug, so log it instead of silently scoring part of the list.
+	if len(sim) != len(chunks) {
+		common.Warn("rank feature: sim/chunks length mismatch, applying rank features to the overlapping prefix only",
+			zap.Int("simLen", len(sim)), zap.Int("chunkLen", len(chunks)))
+	}
+	if len(sim) > len(chunks) {
+		applyRankFeatureScores(chunks, sim[:len(chunks)], rankFeature)
 		return sim
 	}
 
@@ -695,8 +643,7 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 	qDenor := common.PySqrt(common.PairwiseSum(qDenorBuf))
 
 	// If the query has no usable tag-feature weights (e.g. pagerank-only), fall
-	// back to pageranks-only. Mirrors Python's `if q_denor == 0: return pageranks`
-	// in _rank_feature_scores(); otherwise the later `... / qDenor` divides by 0
+	// back to pageranks-only; otherwise the later `... / qDenor` divides by 0
 	// and turns matching chunks into NaN, contaminating the final ranking.
 	if qDenor == 0 {
 		for i := range sim {
@@ -730,9 +677,7 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 			}
 			denorBuf = append(denorBuf, sc*sc)
 		}
-		// NOTE: Use naive left-to-right summation to match Python's exact float64
-		// behavior in _rank_feature_scores(). Python uses nor += ... and denor += ...
-		// in dict iteration order, which is simple left-to-right accumulation.
+		// Accumulate left-to-right over sorted keys for deterministic float64 summation.
 		var nor, denor float64
 		for _, v := range norBuf {
 			nor += v
@@ -759,6 +704,17 @@ func applyRankFeatureScores(chunks []map[string]interface{}, sim []float64, rank
 // This is used when we have the field map from search results
 func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]interface{}, sim []float64, rankFeature map[string]float64) []float64 {
 	if len(ids) == 0 || len(sim) == 0 {
+		return sim
+	}
+	// Only the overlapping prefix carries chunk-level rank features; scores
+	// beyond the id list keep their input value. A length mismatch is an
+	// upstream bug, so log it instead of silently scoring part of the list.
+	if len(sim) != len(ids) {
+		common.Warn("rank feature: sim/ids length mismatch, applying rank features to the overlapping prefix only",
+			zap.Int("simLen", len(sim)), zap.Int("idLen", len(ids)))
+	}
+	if len(sim) > len(ids) {
+		applyRankFeatureScoresForIDs(ids, field, sim[:len(ids)], rankFeature)
 		return sim
 	}
 
@@ -800,12 +756,11 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 			qDenorBuf = append(qDenorBuf, s*s)
 		}
 	}
-	// NOTE: Python uses np.sum([s*s for...]) which is pairwise, so PairwiseSum is correct here
+	// Use pairwise summation for numerically stable L2-norm denominator accumulation.
 	qDenor := common.PySqrt(common.PairwiseSum(qDenorBuf))
 
 	// If the query has no usable tag-feature weights (e.g. pagerank-only), fall
-	// back to pageranks-only. Mirrors Python's `if q_denor == 0: return pageranks`
-	// in _rank_feature_scores(); otherwise the later `... / qDenor` divides by 0
+	// back to pageranks-only; otherwise the later `... / qDenor` divides by 0
 	// and turns matching chunks into NaN, contaminating the final ranking.
 	if qDenor == 0 {
 		for i := range sim {
@@ -844,8 +799,7 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 			}
 			denorBuf = append(denorBuf, sc*sc)
 		}
-		// NOTE: Use naive left-to-right summation to match Python's exact float64
-		// behavior in _rank_feature_scores(). Python uses nor += ... and denor += ...
+		// Accumulate left-to-right over sorted keys for deterministic float64 summation.
 		var nor, denor float64
 		for _, v := range norBuf {
 			nor += v
@@ -868,33 +822,26 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 	return sim
 }
 
-// RerankWithKNN performs reranking using KNN scores (ES two-pass approach)
-// Matches Python's rerank_with_knn()
+// RerankWithKNN performs reranking using KNN scores (ES two-pass approach).
 //
-// TWO-PASS APPROACH (matching Python's Dealer._knn_scores + get_scores pattern):
+// TWO-PASS APPROACH:
 //
-//	PASS 1 (KNNScores / _knn_scores):
+//	PASS 1 (KNNScores):
 //	  - First search returns text-matched chunks with hybrid scores (BM25 + vector fusion)
 //	  - Second KNN-only search filtered by those chunk IDs
 //	  - ES computes cosine similarity between query vector and stored chunk vectors
 //	  - Vectors stay in ES index (no need to ship them to application)
 //	  - Returns raw KNN search result containing _id -> _score mappings
 //
-//	PASS 2 (GetScores / get_scores):
+//	PASS 2 (GetScores):
 //	  - Extracts doc_id -> score from the KNN result
 //	  - Produces the clean vector similarity scores needed for reranking
 //
-//	RERANK (RerankWithKNN / rerank_with_knn):
+//	RERANK (RerankWithKNN):
 //	  - Combines token similarity (keyword overlap) with vector similarity (cosine)
 //	  - Formula: sim = tkWeight * tksim + vtWeight * vtsim + rank_features
 //	  - Token weighting: content + title*2 + important_kwd*5 + question_tks*6
 //	  - Rank features: tag_score * 10 + pagerank (per chunk)
-//
-// Python equivalent in rag/nlp/search.py:
-//
-//	knn_scores = await self._knn_scores(sres, idx_names, kb_ids)  # Pass 1
-//	knn_scores = self.dataStore.get_scores(res)                    # Pass 2
-//	sim, tsim, vsim = self.rerank_with_knn(sres, question, knn_scores, ...)  # Rerank
 //
 // Parameters:
 //   - chunks: search results from first pass (used for fallback)
@@ -908,6 +855,7 @@ func applyRankFeatureScoresForIDs(ids []string, field map[string]map[string]inte
 //   - qb: QueryBuilder for token processing
 //   - rankFeature: rank feature weights (e.g., {"pagerank_fea": 10.0})
 func RerankWithKNN(
+	ctx context.Context,
 	chunks []map[string]interface{},
 	ids []string,
 	field map[string]map[string]interface{},
@@ -917,17 +865,15 @@ func RerankWithKNN(
 	cfield string,
 	qb *QueryBuilder,
 	rankFeature map[string]float64,
+	language string,
 ) (sim []float64, tsim []float64, vsim []float64) {
 	if len(ids) == 0 {
 		return []float64{}, []float64{}, []float64{}
 	}
 
-	common.Info("RerankWithKNN started", zap.Int("chunkCount", len(ids)), zap.Float64("tkWeight", tkWeight), zap.Float64("vtWeight", vtWeight))
+	common.InfoCtx(ctx, "RerankWithKNN started", zap.Int("chunkCount", len(ids)), zap.Float64("tkWeight", tkWeight), zap.Float64("vtWeight", vtWeight))
 
-	// Normalize important_kwd - Python checks if it's a string and wraps in list
-	// for i in sres.ids:
-	//     if isinstance(sres.field[i].get("important_kwd", []), str):
-	//         sres.field[i]["important_kwd"] = [sres.field[i]["important_kwd"]]
+	// Normalize important_kwd: wrap a scalar string into a single-element slice.
 	for _, chunkID := range ids {
 		chunk, ok := field[chunkID]
 		if !ok {
@@ -943,11 +889,11 @@ func RerankWithKNN(
 	// Extract keywords from query
 	keywords := []string{}
 	if qb != nil {
-		_, keywords = qb.Question(query, "qa", 0.6)
+		_, keywords = qb.Question(query, "qa", 0.6, language)
 	}
-	common.Info("RerankWithKNN keywords", zap.Any("keywords", keywords))
+	common.InfoCtx(ctx, "RerankWithKNN keywords", zap.Any("keywords", keywords))
 
-	// Build token lists matching Python's OrderedDict approach
+	// Build deduplicated, order-preserving token lists for each chunk.
 	insTw := make([][]string, 0, len(ids))
 	for i, chunkID := range ids {
 		chunk, ok := field[chunkID]
@@ -961,37 +907,20 @@ func RerankWithKNN(
 		}
 
 		// Normalize text content - split, dedupe while preserving order (OrderedDict effect)
-		contentLtks := extractContentTokens(chunk, cfield)
-		titleTks := extractTitleTokens(chunk)
-		questionTks := extractQuestionTokens(chunk)
-		importantKwd := extractImportantKeywords(chunk)
-
-		// Combine tokens with weights: content + title*2 + important_kwd*5 + question_tks*6
-		// This matches Python: tks = content_ltks + title_tks * 2 + important_kwd * 5 + question_tks * 6
-		tks := make([]string, 0, len(contentLtks)+len(titleTks)*2+len(importantKwd)*5+len(questionTks)*6)
-		tks = append(tks, contentLtks...)
-		for i := 0; i < 2; i++ {
-			tks = append(tks, titleTks...)
-		}
-		for i := 0; i < 5; i++ {
-			tks = append(tks, importantKwd...)
-		}
-		for i := 0; i < 6; i++ {
-			tks = append(tks, questionTks...)
-		}
-		insTw = append(insTw, tks)
+		insTw = append(insTw, buildRerankTokens(
+			chunk, cfield, titleRepeat, importantRepeat, questionRepeat))
 	}
 
 	// Calculate token similarity
-	tsim = TokenSimilarity(keywords, insTw, qb)
-	common.Info("RerankWithKNN tsim", zap.Float64s("tsim", tsim))
+	tsim = TokenSimilarity(keywords, insTw, qb, language)
+	common.InfoCtx(ctx, "RerankWithKNN tsim", zap.Float64s("tsim", tsim))
 
-	// Build vector similarity from knnScores - matches Python's np.array([knn_scores.get(chunk_id, 0.0) for chunk_id in sres.ids])
+	// Build vector similarity slice from knnScores, defaulting missing chunk IDs to 0.0.
 	vsim = make([]float64, len(ids))
 	for i, chunkID := range ids {
 		vsim[i] = knnScores[chunkID] // Returns 0.0 if not found (Go map default)
 	}
-	common.Info("RerankWithKNN knnScores", zap.Int("knnScoreCount", len(knnScores)), zap.Float64s("vsim", vsim), zap.Strings("ids", ids), zap.Float64s("knnScores", func() []float64 {
+	common.InfoCtx(ctx, "RerankWithKNN knnScores", zap.Int("knnScoreCount", len(knnScores)), zap.Float64s("vsim", vsim), zap.Strings("ids", ids), zap.Float64s("knnScores", func() []float64 {
 		scores := make([]float64, 0, len(knnScores))
 		for _, id := range ids {
 			if s, ok := knnScores[id]; ok {
@@ -1009,28 +938,15 @@ func RerankWithKNN(
 
 	// Apply rank feature scores (tag_score * 10 + pagerank)
 	sim = applyRankFeatureScoresForIDs(ids, field, sim, rankFeature)
-	common.Info("RerankWithKNN rankFeatureScores", zap.Any("rankFeature", rankFeature), zap.Any("simAfterRank", sim))
+	common.InfoCtx(ctx, "RerankWithKNN rankFeatureScores", zap.Any("rankFeature", rankFeature), zap.Any("simAfterRank", sim))
 
-	common.Info("RerankWithKNN completed", zap.Int("outputChunks", len(sim)))
+	common.InfoCtx(ctx, "RerankWithKNN completed", zap.Int("outputChunks", len(sim)))
 	return sim, tsim, vsim
 }
 
 // toFloat64 converts various numeric types to float64
 func toFloat64(v interface{}) (float64, bool) {
-	switch val := v.(type) {
-	case float64:
-		return val, true
-	case float32:
-		return float64(val), true
-	case int:
-		return float64(val), true
-	case int64:
-		return float64(val), true
-	case int32:
-		return float64(val), true
-	default:
-		return 0, false
-	}
+	return common.ToFloat(v)
 }
 
 // parseTagFeasRerank parses a tag_feas JSON string into a map
@@ -1076,6 +992,23 @@ func extractTagFeasMap(v interface{}) map[string]float64 {
 		out := make(map[string]float64, len(t))
 		for k, val := range t {
 			out[k] = float64(val)
+		}
+		return out
+	case []interface{}:
+		// The Infinity backend stores tag_feas as an array of single-key
+		// objects so its rankfeatures analyzer can invert the value;
+		// fold that shape back here for callers that read the raw column.
+		out := make(map[string]float64, len(t))
+		for _, entry := range t {
+			pair, ok := entry.(map[string]interface{})
+			if !ok || len(pair) != 1 {
+				return nil
+			}
+			for k, val := range pair {
+				if f, ok := toFloat64(val); ok {
+					out[k] = f
+				}
+			}
 		}
 		return out
 	case nil:

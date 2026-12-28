@@ -1,24 +1,29 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 // Package component — retry decorator for ChatInvoker.
 //
 // retryInvoker wraps any ChatInvoker and retries it on error with
-// exponential backoff. It mirrors Python's
-//
-//	for attempt in range(max_retries + 1):
-//	    try: return self._chat(...)
-//	    except: time.sleep(delay * 2 ** attempt)
-//
-// semantics from agent/component/llm.py (the actual loop is hidden
-// inside LLMBundle / Base._chat; for the Go port we implement it
-// directly at the ChatInvoker boundary so every chat path
-// — LLMComponent, Agent component, citation grounding — benefits
-// without touching the call sites).
+// exponential backoff (attempt delay = initialDelay * 2^attempt) at the
+// ChatInvoker boundary so every chat path — LLMComponent, Agent
+// component, citation grounding — benefits without touching call sites.
 //
 // Defaults (set by getDefaultChatInvoker): 3 retries, 2s initial
-// delay. The defaults match LLMParam's zero-value semantics: a
-// caller who leaves both fields unset still gets retries, mirroring
-// Python's LLMBundle max_retries=5 / base_delay=2.0 closely enough
-// for the Go port (we use 3/2s to keep tests snappy; per-call
-// overrides flow through LLMComponent.Invoke).
+// delay. A caller who leaves both fields unset still gets retries, and
+// per-call overrides flow through LLMComponent.Invoke.
 package component
 
 import (
@@ -26,6 +31,8 @@ import (
 	"fmt"
 	"time"
 
+	"ragflow/internal/agent/chat"
+	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
 
 	"gorm.io/gorm"
@@ -62,13 +69,13 @@ func (r *retryInvoker) Unwrap() ChatInvoker {
 }
 
 // retryInvokerBackoff is the default backoff used when the param
-// leaves DelayAfterError at its zero value. Matches Python's
-// LLM_BASE_DELAY=2.0.
+// leaves DelayAfterError at its zero value.
 const retryInvokerBackoff = 2 * time.Second
 
-// retryInvokerDefaultRetries matches Python's LLMBundle default of
-// 5, but the Go port uses 3 to keep the test suite fast while still
-// demonstrating the loop. Users override via LLMParam.MaxRetries.
+// retryInvokerDefaultRetries is the default retry count used when
+// LLMParam.MaxRetries is left unset (3 keeps the test suite fast while
+// still protecting transient failures). Users override via
+// LLMParam.MaxRetries.
 const retryInvokerDefaultRetries = 3
 
 // newRetryInvoker wraps inner in a retry loop with the given
@@ -122,10 +129,19 @@ func (r *retryInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRe
 		return nil, fmt.Errorf("component: retryInvoker: nil inner")
 	}
 	var resp *ChatInvokeResponse
-	err := common.RetryWithBackoff(ctx, r.maxRetries, r.initialDelay, func() error {
-		r, e := r.inner.Invoke(ctx, db, req)
-		resp = r
-		return e
+	var attempt uint32
+	err := common.RetryWithBackoff(ctx, r.maxRetries, r.initialDelay, func() (attemptErr error) {
+		attempt++
+		attemptCtx, finish := runtime.ObserveAgentNode(ctx, "model:"+req.ModelName, req.ModelName, "ModelCall", attempt, map[string]any{"model": req.ModelName, "driver": req.Driver})
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				finish(nil, fmt.Errorf("model panic: %v", recovered))
+				panic(recovered)
+			}
+			finish(agentModelCallOutput(resp), attemptErr)
+		}()
+		resp, attemptErr = r.inner.Invoke(attemptCtx, db, req)
+		return attemptErr
 	})
 	// On failure, return nil (not the last partial response) so callers
 	// that check err first never dereference a half-formed resp.
@@ -133,4 +149,99 @@ func (r *retryInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvokeRe
 		return nil, err
 	}
 	return resp, nil
+}
+
+// Stream satisfies chat.StreamingInvoker. It delegates to the inner invoker
+// when it implements chat.StreamingInvoker, or falls back to Invoke.
+func (r *retryInvoker) Stream(ctx context.Context, db *gorm.DB, req ChatInvokeRequest, onDelta func(delta string, isThink bool) error) (*ChatInvokeResponse, error) {
+	if r == nil || r.inner == nil {
+		return nil, fmt.Errorf("component: retryInvoker: nil inner")
+	}
+	if onDelta == nil {
+		onDelta = func(string, bool) error { return nil }
+	}
+
+	streamer, ok := r.inner.(chat.StreamingInvoker)
+	if !ok {
+		resp, err := r.Invoke(ctx, db, req)
+		if err != nil {
+			return nil, err
+		}
+		if resp != nil {
+			if resp.Thinking != "" {
+				if err := onDelta(resp.Thinking, true); err != nil {
+					return nil, err
+				}
+			}
+			if resp.Content != "" {
+				if err := onDelta(resp.Content, false); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return resp, nil
+	}
+
+	var resp *ChatInvokeResponse
+	var callbackErr error
+	emitted := false
+	var attempt uint32
+	err := common.RetryWithBackoff(ctx, r.maxRetries, r.initialDelay, func() (attemptErr error) {
+		attempt++
+		attemptCtx, finish := runtime.ObserveAgentNode(ctx, "model:"+req.ModelName, req.ModelName, "ModelCall", attempt, map[string]any{"model": req.ModelName, "driver": req.Driver})
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				finish(nil, fmt.Errorf("model panic: %v", recovered))
+				panic(recovered)
+			}
+			finish(agentModelCallOutput(resp), attemptErr)
+		}()
+		callbackErr = nil
+		var streamErr error
+		resp, streamErr = streamer.Stream(attemptCtx, db, req, func(delta string, isThink bool) error {
+			if delta != "" {
+				emitted = true
+			}
+			if err := onDelta(delta, isThink); err != nil {
+				callbackErr = err
+				return err
+			}
+			return nil
+		})
+		if callbackErr != nil {
+			return callbackErr
+		}
+		return streamErr
+	}, func(error) bool {
+		return callbackErr == nil && !emitted
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+var _ chat.StreamingInvoker = (*retryInvoker)(nil)
+
+// agentModelCallOutput keeps provider results compatible with bounded event snapshots.
+func agentModelCallOutput(resp *ChatInvokeResponse) any {
+	if resp == nil {
+		return nil
+	}
+	output := map[string]any{"content": resp.Content, "thinking": resp.Thinking, "model": resp.Model, "stopped": resp.Stopped, "tokens": resp.Tokens}
+	if resp.Usage != nil {
+		output["usage"] = map[string]any{"prompt_tokens": resp.Usage.PromptTokens, "completion_tokens": resp.Usage.CompletionTokens, "total_tokens": resp.Usage.TotalTokens}
+	}
+	if len(resp.ToolCalls) > 0 {
+		calls := make([]any, 0, min(len(resp.ToolCalls), 64))
+		for i, call := range resp.ToolCalls {
+			if i >= 64 {
+				output["tool_calls_truncated"] = true
+				break
+			}
+			calls = append(calls, map[string]any{"id": call.ID, "name": call.Name, "arguments": call.Arguments})
+		}
+		output["tool_calls"] = calls
+	}
+	return output
 }

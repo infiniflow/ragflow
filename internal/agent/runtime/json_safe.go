@@ -15,7 +15,7 @@
 //
 
 // json_safe.go — Safe JSON marshaling with fallback for non-serializable
-// values, mirroring the Python PR #14210 approach.
+// values, mirroring Python's _serialize_default / _canvas_json_default approach.
 //
 // Agent components may store functools.partial-like objects (function
 // closures) or non-copyable client objects in their output slots. These
@@ -36,8 +36,8 @@ import (
 )
 
 // SafeJSONMarshal marshals v to JSON after recursively replacing
-// non-serializable Go values (func, chan) with nil. This mirrors the
-// Python PR #14210 _serialize_default / _canvas_json_default fallback
+// non-serializable Go values (func, chan) with nil. This mirrors
+// Python's _serialize_default / _canvas_json_default fallback
 // that converts callables to None.
 //
 // Use this in preference to json.Marshal when the input is a canvas
@@ -52,6 +52,9 @@ func SafeJSONMarshal(v any) ([]byte, error) {
 func cleanForJSON(v any) any {
 	if v == nil {
 		return nil
+	}
+	if _, ok := v.(json.Marshaler); ok {
+		return v
 	}
 	switch val := v.(type) {
 	case map[string]any:
@@ -96,6 +99,9 @@ func cleanForJSON(v any) any {
 			}
 			return cleaned
 		case reflect.Slice, reflect.Array:
+			if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+				return v
+			}
 			length := rv.Len()
 			cleaned := make([]any, length)
 			for i := 0; i < length; i++ {

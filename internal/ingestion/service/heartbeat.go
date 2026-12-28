@@ -40,6 +40,7 @@ type Heartbeat struct {
 	handle   common.TaskHandle
 	interval time.Duration
 	ctx      context.Context
+	onError  func(error)
 
 	mu      sync.Mutex
 	started bool
@@ -119,6 +120,9 @@ func (h *Heartbeat) loop() {
 		case <-ticker.C:
 			if err := h.handle.InProgress(); err != nil {
 				common.Error(fmt.Sprintf("heartbeat task %s", h.id), err)
+				if h.onError != nil {
+					h.onError(err)
+				}
 			}
 		case <-h.stopCh:
 			return

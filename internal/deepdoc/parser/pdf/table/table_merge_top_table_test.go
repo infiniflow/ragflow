@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -38,7 +54,7 @@ func TestMergeTablesAcrossPages_TopTablesOnConsecutivePagesNotMerged(t *testing.
 	pageH := map[int]float64{10: 842, 11: 842}
 	medianH := map[int]float64{10: 10, 11: 10}
 
-	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, medianH, pageH)
+	merged := MergeTablesAcrossPages([]pdf.TableItem{anchor, cont}, medianH, pageH, nil)
 	if len(merged) != 2 {
 		t.Fatalf("top-of-page tables on consecutive pages: expected 2 SEPARATE tables (no over-merge), got %d (Table 5 dropped)", len(merged))
 	}

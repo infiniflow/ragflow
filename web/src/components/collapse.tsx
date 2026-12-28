@@ -45,6 +45,7 @@ export function Collapse({
   title,
   children,
   rightContent,
+  className,
   open,
   defaultOpen = false,
   onOpenChange,
@@ -76,6 +77,7 @@ export function Collapse({
       open={currentOpen}
       onOpenChange={handleOpenChange}
       disabled={disabled}
+      className={cn('bg-bg-card p-2.5 rounded-3xl', className)}
     >
       <section className="flex justify-between items-center gap-2">
         <CollapsibleTrigger className="flex min-w-0 flex-1 items-center">

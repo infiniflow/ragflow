@@ -19,9 +19,11 @@ package dao
 import (
 	"context"
 	"fmt"
-	"ragflow/internal/entity"
+	"strings"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
 )
 
 // CompilationTemplateDAO is the data-access object for compilation templates and
@@ -49,16 +51,9 @@ func (dao *CompilationTemplateDAO) ResolveGroupTemplateIDs(ctx context.Context, 
 		return nil, nil
 	}
 
-	// Verify the requested groups exist and are valid. The built-in group
-	// (compiler.json's default) is a global, tenant-agnostic catalogue, so it
-	// resolves for every tenant; other groups are scoped to the caller's
-	// tenant.
-	isBuiltin := make(map[string]bool, len(groupIDs))
-	for _, gid := range groupIDs {
-		if gid == BuiltinCompilationTemplateGroupID {
-			isBuiltin[gid] = true
-		}
-	}
+	// Verify the requested groups exist, are valid, and belong to the caller's
+	// tenant. Built-in template definitions are read-only YAML test fixtures;
+	// they are not persisted as a global template group.
 	var validGroups []entity.CompilationTemplateGroup
 	if err := db.WithContext(ctx).
 		Where("id IN ? AND status = ?", groupIDs, string(entity.StatusValid)).
@@ -75,11 +70,8 @@ func (dao *CompilationTemplateDAO) ResolveGroupTemplateIDs(ctx context.Context, 
 		if _, ok := valid[gid]; !ok {
 			return nil, fmt.Errorf("compilation_template_group %q not found for tenant %q", gid, tenantID)
 		}
-		// Non-built-in groups must belong to the requesting tenant.
-		if !isBuiltin[gid] {
-			if byID[gid].TenantID != tenantID {
-				return nil, fmt.Errorf("compilation_template_group %q not found for tenant %q", gid, tenantID)
-			}
+		if byID[gid].TenantID != tenantID {
+			return nil, fmt.Errorf("compilation_template_group %q not found for tenant %q", gid, tenantID)
 		}
 	}
 
@@ -117,7 +109,8 @@ func (dao *CompilationTemplateDAO) ResolveGroupTemplateIDs(ctx context.Context, 
 func (dao *CompilationTemplateDAO) GetTemplate(ctx context.Context, db *gorm.DB, tenantID, templateID string) (*entity.CompilationTemplate, error) {
 	var t entity.CompilationTemplate
 	if err := db.WithContext(ctx).
-		Where("id = ? AND tenant_id = ? AND status = ?", templateID, tenantID, string(entity.StatusValid)).
+		Where("id = ? AND status = ? AND tenant_id = ?",
+			templateID, string(entity.StatusValid), tenantID).
 		First(&t).Error; err != nil {
 		return nil, fmt.Errorf("load compilation template %q: %w", templateID, err)
 	}
@@ -128,23 +121,18 @@ func (dao *CompilationTemplateDAO) GetTemplate(ctx context.Context, db *gorm.DB,
 // ordered by create_time asc, mirroring Python
 // CompilationTemplateGroupService child loading.
 func (dao *CompilationTemplateDAO) ListByGroup(ctx context.Context, db *gorm.DB, groupID string) ([]*entity.CompilationTemplate, error) {
-	var templates []*entity.CompilationTemplate
-	if err := db.WithContext(ctx).
-		Where("group_id = ? AND status = ?", groupID, string(entity.StatusValid)).
-		Order("create_time asc").
-		Find(&templates).Error; err != nil {
-		return nil, err
-	}
-	return templates, nil
+	return dao.ListByGroupIDs(ctx, db, []string{groupID})
 }
 
-// ListBuiltins returns the valid, built-in (is_builtin) compilation templates,
-// ordered by create_time then name. Mirrors Python list_builtins().
-func (dao *CompilationTemplateDAO) ListBuiltins(ctx context.Context, db *gorm.DB) ([]*entity.CompilationTemplate, error) {
+// ListByGroupIDs loads valid templates for the supplied groups in creation order.
+func (dao *CompilationTemplateDAO) ListByGroupIDs(ctx context.Context, db *gorm.DB, groupIDs []string) ([]*entity.CompilationTemplate, error) {
+	if len(groupIDs) == 0 {
+		return nil, nil
+	}
 	var templates []*entity.CompilationTemplate
 	if err := db.WithContext(ctx).
-		Where("is_builtin = ? AND status = ?", true, string(entity.StatusValid)).
-		Order("create_time asc, name asc").
+		Where("group_id IN ? AND status = ?", groupIDs, string(entity.StatusValid)).
+		Order("create_time asc").
 		Find(&templates).Error; err != nil {
 		return nil, err
 	}
@@ -156,7 +144,7 @@ func (dao *CompilationTemplateDAO) ListBuiltins(ctx context.Context, db *gorm.DB
 // Python duplicate-child guard.
 func (dao *CompilationTemplateDAO) NameExistsInGroup(ctx context.Context, db *gorm.DB, tenantID, groupID, name, excludeID string) (bool, error) {
 	q := db.WithContext(ctx).Model(&entity.CompilationTemplate{}).
-		Where("tenant_id = ? AND group_id = ? AND name = ? AND is_builtin = ? AND status = ?",
+		Where("tenant_id = ? AND group_id = ? AND LOWER(name) = LOWER(?) AND is_builtin = ? AND status = ?",
 			tenantID, groupID, name, false, string(entity.StatusValid))
 	if excludeID != "" {
 		q = q.Where("id <> ?", excludeID)
@@ -172,7 +160,7 @@ func (dao *CompilationTemplateDAO) NameExistsInGroup(ctx context.Context, db *go
 // (used for reconciling group children).
 func (dao *CompilationTemplateDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.CompilationTemplate, error) {
 	var t entity.CompilationTemplate
-	if err := db.WithContext(ctx).Where("id = ?", id).First(&t).Error; err != nil {
+	if err := db.WithContext(ctx).Take(&t, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &t, nil
@@ -215,4 +203,54 @@ func (dao *CompilationTemplateDAO) HardDeleteOrphansByName(ctx context.Context, 
 		"tenant_id = ? AND group_id = ? AND name = ? AND is_builtin = ? AND status = ?",
 		tenantID, groupID, name, false, string(entity.StatusInvalid),
 	).Delete(&entity.CompilationTemplate{}).Error
+}
+
+// ListByTenant returns every valid template of the tenant, optionally narrowed
+// to a single kind, oldest first.
+//
+// It deliberately does not join the group table: the model library has to show a
+// published model the tenant owns even when it currently sits in no group the
+// caller happens to be looking at, and a join would quietly turn "my models"
+// into "the models in the groups I listed".
+func (dao *CompilationTemplateDAO) ListByTenant(ctx context.Context, db *gorm.DB, tenantID, kind string) ([]*entity.CompilationTemplate, error) {
+	query := db.WithContext(ctx).
+		Where("tenant_id = ? AND status = ?", tenantID, string(entity.StatusValid))
+	if trimmed := strings.TrimSpace(kind); trimmed != "" {
+		query = query.Where("kind = ?", trimmed)
+	}
+	var templates []*entity.CompilationTemplate
+	if err := query.Order("create_time ASC, id ASC").Find(&templates).Error; err != nil {
+		return nil, err
+	}
+	return templates, nil
+}
+
+// PublishSnapshot records one immutable snapshot and moves the template onto it
+// in a single transaction, so a snapshot can never exist without the template
+// pointing at it.
+//
+// expectedVersion is the version the caller read before publishing. The update
+// is guarded on it, which makes two simultaneous publishes collide loudly
+// instead of both writing version N+1 and leaving one of them unattributable.
+func (dao *CompilationTemplateDAO) PublishSnapshot(ctx context.Context, db *gorm.DB, templateID, tenantID string, expectedVersion int, snapshot *entity.CompilationTemplateVersion) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(snapshot).Error; err != nil {
+			return fmt.Errorf("record model version %d: %w", snapshot.Version, err)
+		}
+		result := tx.Model(&entity.CompilationTemplate{}).
+			Where("id = ? AND tenant_id = ? AND version = ?", templateID, tenantID, expectedVersion).
+			Updates(map[string]interface{}{
+				"version":        snapshot.Version,
+				"publish_status": entity.PublishStatusPublished,
+				"published_at":   snapshot.PublishedAt,
+				"published_by":   snapshot.PublishedBy,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return fmt.Errorf("compilation template %s: version is no longer %d, another publish won the race", templateID, expectedVersion)
+		}
+		return nil
+	})
 }

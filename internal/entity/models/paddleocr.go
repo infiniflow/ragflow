@@ -17,10 +17,11 @@
 package models
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -33,6 +34,10 @@ import (
 	"go.uber.org/zap"
 )
 
+// ErrPaddleOCRNoReplay marks a possibly accepted job or a failed document result.
+// Switching members would submit the document again.
+var ErrPaddleOCRNoReplay = errors.New("PaddleOCR request must not be replayed")
+
 type PaddleOCRModel struct {
 	baseModel BaseModel
 }
@@ -43,7 +48,7 @@ func NewPaddleOCRModel(baseURL map[string]string, urlSuffix URLSuffix) *PaddleOC
 			BaseURL:          baseURL,
 			URLSuffix:        urlSuffix,
 			AllowEmptyAPIKey: true,
-			httpClient:       NewDriverHTTPClient(false),
+			httpClient:       common.GetSSRFHTTPClient(),
 		},
 	}
 }
@@ -57,35 +62,35 @@ func (p *PaddleOCRModel) Name() string {
 }
 
 func (p *PaddleOCRModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: ChatWithMessages", p.Name())
 }
 
 func (p *PaddleOCRModel) ChatStreamlyWithSender(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, modelConfig *ChatConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", p.Name())
+	return fmt.Errorf("%s: no such method: ChatStreamlyWithSender", p.Name())
 }
 
 func (p *PaddleOCRModel) Embed(ctx context.Context, modelName *string, request EmbedRequest, apiConfig *APIConfig, embeddingConfig *EmbeddingConfig, modelUsage *common.ModelUsage) ([]EmbeddingData, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: Embed", p.Name())
 }
 
 func (p *PaddleOCRModel) Rerank(ctx context.Context, modelName *string, request RerankRequest, apiConfig *APIConfig, rerankConfig *RerankConfig, modelUsage *common.ModelUsage) (*RerankResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: Rerank", p.Name())
 }
 
 func (p *PaddleOCRModel) TranscribeAudio(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage) (*ASRResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: TranscribeAudio", p.Name())
 }
 
 func (p *PaddleOCRModel) TranscribeAudioWithSender(ctx context.Context, modelName *string, file *string, apiConfig *APIConfig, asrConfig *ASRConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", p.Name())
+	return fmt.Errorf("%s: no such method: TranscribeAudioWithSender", p.Name())
 }
 
 func (p *PaddleOCRModel) AudioSpeech(ctx context.Context, modelName *string, audioContent *string, apiConfig *APIConfig, ttsConfig *TTSConfig, modelUsage *common.ModelUsage) (*TTSResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: AudioSpeech", p.Name())
 }
 
 func (p *PaddleOCRModel) AudioSpeechWithSender(ctx context.Context, modelName *string, audioContent *string, apiConfig *APIConfig, ttsConfig *TTSConfig, modelUsage *common.ModelUsage, sender func(*string, *string) error) error {
-	return fmt.Errorf("%s, no such method", p.Name())
+	return fmt.Errorf("%s: no such method: AudioSpeechWithSender", p.Name())
 }
 
 type paddleSubmitResponse struct {
@@ -96,30 +101,13 @@ type paddleSubmitResponse struct {
 
 type paddlePollResponse struct {
 	Data struct {
-		State     string `json:"state"`
-		ErrorMsg  string `json:"errorMsg"`
-		ResultUrl struct {
+		State         string `json:"state"`
+		ResultJSONURL string `json:"resultJsonUrl"`
+		ErrorMsg      string `json:"errorMsg"`
+		ResultUrl     struct {
 			JsonUrl string `json:"jsonUrl"`
 		} `json:"resultUrl"`
 	} `json:"data"`
-}
-
-type paddleJsonlLine struct {
-	LogId     string `json:"logId"`
-	ErrorCode int    `json:"errorCode"`
-	ErrorMsg  string `json:"errorMsg"`
-	Result    struct {
-		LayoutParsingResults []struct {
-			Markdown struct {
-				Text string `json:"text"`
-			} `json:"markdown"`
-		} `json:"layoutParsingResults"`
-		OcrResults []struct {
-			PrunedResult struct {
-				RecTexts []string `json:"rec_texts"`
-			} `json:"prunedResult"`
-		} `json:"ocrResults"`
-	} `json:"result"`
 }
 
 // maxErrorBodyBytes caps how much of a failed HTTP response body is read and
@@ -134,129 +122,29 @@ func readErrorBody(body io.Reader) string {
 	return string(data)
 }
 
-// logBody truncates an already-buffered response payload to maxErrorBodyBytes
-// so it is safe for log fields and error strings.
-func logBody(body []byte) string {
-	if len(body) > maxErrorBodyBytes {
-		return string(body[:maxErrorBodyBytes]) + "…(truncated)"
-	}
-	return string(body)
-}
-
-// appendOCRText appends the markdown or OCR text fragments carried by one
-// result entry to fullMarkdown and reports whether any text was added.
-// Entries whose errorCode != 0 are treated as errored rather than silently
-// empty so a partial/errored page is not invisible to the caller.
-func (p *PaddleOCRModel) appendOCRText(fullMarkdown *strings.Builder, entry paddleJsonlLine) (added, errored bool) {
-	if entry.ErrorCode != 0 {
-		return false, true
-	}
-	before := fullMarkdown.Len()
-	for _, layoutRes := range entry.Result.LayoutParsingResults {
-		fullMarkdown.WriteString(layoutRes.Markdown.Text)
-		fullMarkdown.WriteString("\n\n")
-	}
-
-	// Fallback to ocrResults for models like PP-OCRv6
-	if len(entry.Result.LayoutParsingResults) == 0 {
-		for _, ocrRes := range entry.Result.OcrResults {
-			for _, text := range ocrRes.PrunedResult.RecTexts {
-				text = strings.TrimSpace(text)
-				if text != "" {
-					fullMarkdown.WriteString(text)
-					fullMarkdown.WriteString("\n")
-				}
-			}
-		}
-	}
-	return fullMarkdown.Len() > before, false
-}
-
-// parseOCRResultBody extracts markdown/OCR text from the downloaded result
-// payload. The online service returns a JSON array of page objects (list of
-// dict), while older endpoints may return newline-delimited JSON objects;
-// both forms are accepted. It reports how the payload was interpreted
-// (arrayParsed) together with parse accounting counters so callers can log
-// why the result was empty: entries dropped by json.Unmarshal (skippedLines),
-// decoded entries carrying no text fragment (emptyResultLines), entries whose
-// errorCode != 0 (erroredLines), and entries that yielded text (contentLines).
-func (p *PaddleOCRModel) parseOCRResultBody(rawBody []byte, fullMarkdown *strings.Builder) (arrayParsed bool, scannedLines, skippedLines, emptyResultLines, contentLines, erroredLines int, err error) {
-	var entries []paddleJsonlLine
-	err = json.Unmarshal(rawBody, &entries)
-	if err == nil {
-		arrayParsed = true
-		scannedLines = len(entries)
-		for _, entry := range entries {
-			added, errored := p.appendOCRText(fullMarkdown, entry)
-			switch {
-			case errored:
-				erroredLines++
-				p.logErroredEntry(entry)
-			case added:
-				contentLines++
-			default:
-				emptyResultLines++
-			}
-		}
-		return
-	}
-
-	scanner := bufio.NewScanner(bytes.NewReader(rawBody))
-	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		scannedLines++
-
-		var lineData paddleJsonlLine
-		if err := json.Unmarshal([]byte(line), &lineData); err != nil {
-			skippedLines++
-			continue
-		}
-		added, errored := p.appendOCRText(fullMarkdown, lineData)
-		switch {
-		case errored:
-			erroredLines++
-			p.logErroredEntry(lineData)
-		case added:
-			contentLines++
-		default:
-			emptyResultLines++
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return false, 0, 0, 0, 0, 0, fmt.Errorf("error reading jsonl: %w", err)
-	}
-	// The array-parse error stored in err is expected on this path; the jsonl
-	// fallback succeeded, so clear it before the bare return.
-	return false, scannedLines, skippedLines, emptyResultLines, contentLines, erroredLines, nil
-}
-
-// logErroredEntry makes an entry with a non-zero errorCode visible instead of
-// silently dropping the page as empty.
-func (p *PaddleOCRModel) logErroredEntry(entry paddleJsonlLine) {
-	common.Warn("paddleocr result: entry errored",
-		zap.String("log_id", entry.LogId),
-		zap.Int("error_code", entry.ErrorCode),
-		zap.String("error_msg", entry.ErrorMsg))
-}
-
 func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content []byte, fileURL *string, apiConfig *APIConfig, ocrConfig *OCRConfig, modelUsage *common.ModelUsage) (*OCRFileResponse, error) {
 	if err := p.baseModel.APIConfigCheck(apiConfig); err != nil {
 		return nil, err
 	}
 
+	model := ""
+	if modelName != nil {
+		model = strings.TrimSpace(*modelName)
+	}
+	if model == "" {
+		return nil, fmt.Errorf("PaddleOCR requires a non-empty model name")
+	}
+
+	apiConfig = paddleOCRResolvedAPIConfig(apiConfig)
+
 	if (content == nil || len(content) == 0) && (fileURL == nil || *fileURL == "") {
 		return nil, fmt.Errorf("content and fileURL cannot be both empty")
 	}
 
-	resolvedBaseURL, err := p.baseModel.GetBaseURL(apiConfig)
+	url, err := p.baseModel.EndpointURL(apiConfig, p.baseModel.URLSuffix.OCR)
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s/%s", resolvedBaseURL, p.baseModel.URLSuffix.OCR)
 
 	optionalPayload := map[string]bool{
 		"useDocOrientationClassify": false,
@@ -267,7 +155,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 
 	// One generous deadline bounds the whole OCR operation (submit + poll +
 	// result download), so the poll loop below can no longer spin forever.
-	ctx, cancel := context.WithTimeout(ctx, longOpCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, paddleOCRCallTimeout(ocrConfig))
 	defer cancel()
 
 	var req *http.Request
@@ -275,7 +163,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 	if fileURL != nil && strings.HasPrefix(*fileURL, "http") {
 		reqData := map[string]interface{}{
 			"fileUrl":         *fileURL,
-			"model":           *modelName,
+			"model":           model,
 			"optionalPayload": optionalPayload,
 		}
 		jsonData, err := json.Marshal(reqData)
@@ -283,15 +171,18 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			return nil, fmt.Errorf("failed to marshal json: %w", err)
 		}
 		req, err = http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create submit request: %w", err)
+		}
 		req.Header.Set("Content-Type", "application/json")
 	} else {
 		body := &bytes.Buffer{}
 		writer := multipart.NewWriter(body)
 
-		_ = writer.WriteField("model", *modelName)
+		_ = writer.WriteField("model", model)
 		_ = writer.WriteField("optionalPayload", string(optBytes))
 
-		part, err := writer.CreateFormFile("file", "document.pdf")
+		part, err := writer.CreateFormFile("file", ocrUploadFilename(content))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create form file: %w", err)
 		}
@@ -299,6 +190,9 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		writer.Close()
 
 		req, err = http.NewRequestWithContext(ctx, "POST", url, body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create submit request: %w", err)
+		}
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 	}
 
@@ -310,11 +204,11 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 	common.Info("paddleocr submit: sending job",
 		zap.String("driver", p.Name()),
 		zap.String("url", url),
-		zap.String("model", *modelName),
+		zap.String("model", model),
 		zap.Int("content_bytes", len(content)),
 		zap.Bool("by_url", fileURL != nil && strings.HasPrefix(*fileURL, "http")))
 
-	resp, err := p.baseModel.httpClient.Do(req)
+	respBody, err := submitPaddleOCR(p.baseModel.httpClient, req)
 	if err != nil {
 		common.Error("paddleocr submit: request failed",
 			err,
@@ -322,19 +216,6 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			zap.String("url", url))
 		return nil, fmt.Errorf("failed to submit job: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		errBody := readErrorBody(resp.Body)
-		common.Error("paddleocr submit: non-200",
-			fmt.Errorf("status %d", resp.StatusCode),
-			zap.String("driver", p.Name()),
-			zap.String("url", url),
-			zap.Int("status", resp.StatusCode),
-			zap.String("body", errBody))
-		return nil, fmt.Errorf("submit job failed: %s", errBody)
-	}
-	respBody, _ := io.ReadAll(resp.Body)
 
 	var submitResp paddleSubmitResponse
 	if err := json.Unmarshal(respBody, &submitResp); err != nil {
@@ -342,12 +223,12 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 			err,
 			zap.String("driver", p.Name()),
 			zap.String("url", url))
-		return nil, fmt.Errorf("failed to parse submit response: %w", err)
+		return nil, fmt.Errorf("%w: failed to parse submit response: %w", ErrPaddleOCRNoReplay, err)
 	}
 
 	jobId := submitResp.Data.JobId
-	if jobId == "" {
-		return nil, fmt.Errorf("failed to get jobId from response")
+	if strings.TrimSpace(jobId) == "" {
+		return nil, fmt.Errorf("%w: failed to get jobId from response", ErrPaddleOCRNoReplay)
 	}
 
 	common.Info("paddleocr submit: ok",
@@ -355,8 +236,24 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		zap.String("url", url),
 		zap.String("job_id", jobId))
 
+	// Once the provider issues a job ID, losing the result does not cancel the job.
+	result, err := p.awaitJob(ctx, apiConfig, url, jobId)
+	if err != nil && !errors.Is(err, ErrPaddleOCRNoReplay) {
+		return nil, fmt.Errorf("%w: %w", ErrPaddleOCRNoReplay, err)
+	}
+	return result, err
+}
+
+func (p *PaddleOCRModel) awaitJob(ctx context.Context, apiConfig *APIConfig, url, jobId string) (*OCRFileResponse, error) {
+	jsonlUrl, err := p.pollPaddleOCRJob(ctx, apiConfig, url, jobId)
+	if err != nil {
+		return nil, err
+	}
+	return p.downloadPaddleOCRResult(ctx, jsonlUrl, jobId)
+}
+
+func (p *PaddleOCRModel) pollPaddleOCRJob(ctx context.Context, apiConfig *APIConfig, url, jobId string) (string, error) {
 	pollUrl := fmt.Sprintf("%s/%s", url, jobId)
-	var jsonlUrl string
 
 	pollInterval := 3 * time.Second
 	const pollMultiplier = 1.5
@@ -367,7 +264,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		attempt++
 		pollReq, err := http.NewRequestWithContext(ctx, "GET", pollUrl, nil)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create poll request: %w", err)
+			return "", fmt.Errorf("failed to create poll request: %w", err)
 		}
 		if auth := BearerAuth(apiConfig); auth != "" {
 			pollReq.Header.Set("Authorization", auth)
@@ -380,7 +277,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 				err,
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt))
-			return nil, fmt.Errorf("failed to poll job status: %w", err)
+			return "", fmt.Errorf("failed to poll job status: %w", err)
 		}
 
 		if pollResp.StatusCode != http.StatusOK {
@@ -392,7 +289,7 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 				zap.Int("attempt", attempt),
 				zap.Int("status", pollResp.StatusCode),
 				zap.String("body", errBody))
-			return nil, fmt.Errorf("poll job failed: %s", errBody)
+			return "", fmt.Errorf("poll job failed: %s", errBody)
 		}
 		pollBody, _ := io.ReadAll(pollResp.Body)
 		pollResp.Body.Close()
@@ -403,26 +300,29 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 				err,
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt))
-			return nil, fmt.Errorf("failed to parse poll response: %w", err)
+			return "", fmt.Errorf("failed to parse poll response: %w", err)
 		}
 
-		// end if 'done' or 'failed'
 		state := pollData.Data.State
-		if state == "done" {
+		switch state {
+		case "done":
 			common.Info("paddleocr poll: done",
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("state", state))
-			jsonlUrl = pollData.Data.ResultUrl.JsonUrl
-			break
-		} else if state == "failed" {
+			jsonlUrl := cmp.Or(pollData.Data.ResultUrl.JsonUrl, pollData.Data.ResultJSONURL)
+			if jsonlUrl == "" {
+				return "", fmt.Errorf("job done but jsonl url is empty")
+			}
+			return jsonlUrl, nil
+		case "failed":
 			common.Error("paddleocr poll: failed",
 				fmt.Errorf("job failed on server"),
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("state", state),
 				zap.String("error_msg", pollData.Data.ErrorMsg))
-			return nil, fmt.Errorf("ocr job failed on server: %s", pollData.Data.ErrorMsg)
+			return "", fmt.Errorf("ocr job failed on server: %s", pollData.Data.ErrorMsg)
 		}
 
 		common.Debug("paddleocr poll: in progress",
@@ -442,14 +342,12 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 				zap.String("job_id", jobId),
 				zap.Int("attempt", attempt),
 				zap.String("last_state", state))
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		}
 	}
+}
 
-	if jsonlUrl == "" {
-		return nil, fmt.Errorf("job done but jsonl url is empty")
-	}
-
+func (p *PaddleOCRModel) downloadPaddleOCRResult(ctx context.Context, jsonlUrl, jobId string) (*OCRFileResponse, error) {
 	common.Info("paddleocr result: downloading",
 		zap.String("job_id", jobId),
 		zap.String("jsonl_url", jsonlUrl))
@@ -487,36 +385,21 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		return nil, fmt.Errorf("failed to read result body: %w", err)
 	}
 
-	var fullMarkdown strings.Builder
-	arrayParsed, scannedLines, skippedLines, emptyResultLines, contentLines, erroredLines, err := p.parseOCRResultBody(rawBody, &fullMarkdown)
+	response, err := parsePaddleOCRResultBody(rawBody)
 	if err != nil {
+		common.Error("paddleocr result: parse failed", err,
+			zap.String("driver", p.Name()), zap.String("job_id", jobId),
+			zap.Int("body_bytes", len(rawBody)))
 		return nil, err
 	}
-
-	extractedText := strings.TrimSpace(fullMarkdown.String())
-	if extractedText == "" {
-		common.Warn("paddleocr result: parsed empty text",
-			zap.String("job_id", jobId),
-			zap.Bool("array_parsed", arrayParsed),
-			zap.Int("body_bytes", len(rawBody)),
-			zap.Int("scanned_lines", scannedLines),
-			zap.Int("skipped_lines", skippedLines),
-			zap.Int("errored_lines", erroredLines),
-			zap.Int("empty_result_lines", emptyResultLines),
-			zap.Int("content_lines", contentLines))
-		return nil, fmt.Errorf("paddleocr result: parsed empty text (scanned_lines=%d, skipped_lines=%d, errored_lines=%d, empty_result_lines=%d, content_lines=%d)",
-			scannedLines, skippedLines, erroredLines, emptyResultLines, contentLines)
+	if len(response.Warnings) > 0 {
+		common.Warn("paddleocr result: partial failure", zap.String("job_id", jobId), zap.Strings("warnings", response.Warnings))
 	}
+	extractedText := *response.Text
 	common.Info("paddleocr result: parsed",
-		zap.String("job_id", jobId),
-		zap.Bool("array_parsed", arrayParsed),
-		zap.Int("body_bytes", len(rawBody)),
-		zap.Int("text_len", len(extractedText)),
-		zap.Int("scanned_lines", scannedLines),
-		zap.Int("skipped_lines", skippedLines),
-		zap.Int("errored_lines", erroredLines),
-		zap.Int("empty_result_lines", emptyResultLines),
-		zap.Int("content_lines", contentLines))
+		zap.String("job_id", jobId), zap.Int("body_bytes", len(rawBody)),
+		zap.Int("text_len", len(extractedText)), zap.Int("page_count", len(response.Pages)))
+
 	// OCR text can contain sensitive document content; keep any preview out of
 	// default (Info) logs and only surface it when debug logging is enabled.
 	preview := extractedText
@@ -527,58 +410,68 @@ func (p *PaddleOCRModel) OCRFile(ctx context.Context, modelName *string, content
 		zap.String("job_id", jobId),
 		zap.String("text_preview", preview))
 
-	return &OCRFileResponse{Text: &extractedText}, nil
+	return response, nil
+}
+
+// ocrUploadFilename preserves the content-derived format expected by the
+// job API without trusting a user-supplied filename. Unknown data stays PDF.
+func ocrUploadFilename(content []byte) string {
+	// net/http's sniffer does not recognize TIFF, which the image parser accepts.
+	if bytes.HasPrefix(content, []byte("II*\x00")) || bytes.HasPrefix(content, []byte("MM\x00*")) {
+		return "document.tiff"
+	}
+	switch http.DetectContentType(content) {
+	case "image/png":
+		return "document.png"
+	case "image/jpeg":
+		return "document.jpg"
+	case "image/gif":
+		return "document.gif"
+	case "image/webp":
+		return "document.webp"
+	case "image/bmp":
+		return "document.bmp"
+	case "image/tiff":
+		return "document.tiff"
+	default:
+		return "document.pdf"
+	}
 }
 
 func (p *PaddleOCRModel) ParseFile(ctx context.Context, modelName *string, content []byte, url *string, apiConfig *APIConfig, parseFileConfig *ParseFileConfig, modelUsage *common.ModelUsage) (*ParseFileResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: ParseFile", p.Name())
 }
 
 func (p *PaddleOCRModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: ListModels", p.Name())
 }
 
 func (p *PaddleOCRModel) Balance(ctx context.Context, apiConfig *APIConfig) (map[string]interface{}, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: Balance", p.Name())
 }
 
 func (p *PaddleOCRModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
-	return fmt.Errorf("%s, no such method", p.Name())
+	return fmt.Errorf("%s: no such method: CheckConnection", p.Name())
 }
 
 func (p *PaddleOCRModel) ListTasks(ctx context.Context, apiConfig *APIConfig) ([]ListTaskStatus, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: ListTasks", p.Name())
 }
 
 func (p *PaddleOCRModel) ShowTask(ctx context.Context, taskID string, apiConfig *APIConfig) (*TaskResponse, error) {
-	return nil, fmt.Errorf("%s, no such method", p.Name())
+	return nil, fmt.Errorf("%s: no such method: ShowTask", p.Name())
 }
 
-// PaddleOCRConfigFromAPIKey parses the tenant PaddleOCR api_key payload the
-// same way Python's PaddleOCROcrModel does: the api_key is a JSON object
-// carrying paddleocr_base_url / paddleocr_api_url, paddleocr_access_token and
-// paddleocr_algorithm, optionally nested under an "api_key" key. A non-JSON
-// api_key — the PaddleOCR.local plain bearer token — yields zero values and
-// the caller falls back to plain-text semantics. base_url prefers
-// paddleocr_base_url over paddleocr_api_url, mirroring Python.
-func PaddleOCRConfigFromAPIKey(apiKey string) (baseURL, accessToken, algorithm string) {
-	if strings.TrimSpace(apiKey) == "" {
-		return "", "", ""
+func (p *PaddleOCRModel) Decide(ctx context.Context, modelName *string, request *DecideRequest, apiConfig *APIConfig, modelUsage *common.ModelUsage) (*DecideResponse, error) {
+	return nil, fmt.Errorf("%s: no such method: Decide", p.Name())
+}
+
+// ResolveImageOCREndpoint implements ImageOCREndpointResolver. PaddleOCR
+// keeps its compatibility credential keys; the catalog URL map is the default.
+func (p *PaddleOCRModel) ResolveImageOCREndpoint(apiConfig *APIConfig) (string, error) {
+	if resolved := ProviderJSONConfigValueFromAPIConfig(apiConfig,
+		"paddleocr_base_url", "PADDLEOCR_BASE_URL", "paddleocr_api_url", "PADDLEOCR_API_URL"); resolved != "" {
+		return resolved, nil
 	}
-	var raw map[string]interface{}
-	if err := json.Unmarshal([]byte(apiKey), &raw); err != nil {
-		return "", "", ""
-	}
-	if nested, ok := raw["api_key"].(map[string]interface{}); ok {
-		raw = nested
-	}
-	get := func(key string) string {
-		value, _ := raw[key].(string)
-		return strings.TrimSpace(value)
-	}
-	baseURL = get("paddleocr_base_url")
-	if baseURL == "" {
-		baseURL = get("paddleocr_api_url")
-	}
-	return baseURL, get("paddleocr_access_token"), get("paddleocr_algorithm")
+	return p.baseModel.GetBaseURL(apiConfig)
 }

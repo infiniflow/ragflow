@@ -16,7 +16,7 @@
 
 // Package component — Begin component (T3).
 //
-// Begin is the DSL entry node. It injects the request's `inputs` into
+// Begin is the DSL entry node. It injects the request's query into
 // the shared *CanvasState.Sys namespace and passes the input map
 // through to its downstream unchanged. File-input handling
 // (FileService.get_files) handles `query`, `user_id`, and file
@@ -43,21 +43,20 @@ func mapsCopy(dst, src map[string]any) {
 
 const componentNameBegin = "Begin"
 
-// BeginComponent is the canvas entry node. The exported fields are
-// populated by the factory (registered via init) from the DSL params map.
-// ParamBase surface is intentionally omitted for P0 — Begin is trivial
-// and needs no validation beyond what the State writes perform.
+// BeginComponent is the canvas entry node with its declared input metadata.
 type BeginComponent struct {
-	name        string
-	inputFields []string
+	name             string
+	inputFields      []string
+	inputDefinitions map[string]any
 }
 
-// NewBeginComponent constructs a Begin component. It accepts the DSL params
-// map but does not retain it (Begin has no per-instance configuration).
+// NewBeginComponent constructs a Begin component from its declared inputs.
 func NewBeginComponent(params map[string]any) (Component, error) {
+	definitions, _ := params["inputs"].(map[string]any)
 	return &BeginComponent{
-		name:        componentNameBegin,
-		inputFields: beginInputFields(params),
+		name:             componentNameBegin,
+		inputFields:      beginInputFields(params),
+		inputDefinitions: definitions,
 	}, nil
 }
 
@@ -65,12 +64,14 @@ func NewBeginComponent(params map[string]any) (Component, error) {
 // the eino node-name injection in BuildWorkflow.
 func (b *BeginComponent) Name() string { return b.name }
 
-// Invoke writes inputs["query"] and (when present) inputs["user_id"] into
-// the shared *CanvasState.Sys namespace, then returns the input map as
-// outputs unchanged. The input map is shallow-copied to avoid aliasing
+// Invoke writes inputs["query"] into the shared *CanvasState.Sys namespace,
+// then returns the input map as outputs, exposing structured webhook
+// sections at top level. Other inputs, including user_id, remain ordinary
+// Begin outputs and cannot override the authenticated runtime identity.
+// The input map is shallow-copied to avoid aliasing
 // surprises across concurrent goroutines that share an inputs map.
 func (b *BeginComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
@@ -80,31 +81,65 @@ func (b *BeginComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[str
 
 	// Query: required to drive downstream components.
 	query, _ := inputs["query"].(string)
-	state.Sys["query"] = query
+	state.SetSys("query", query)
 
-	// Optional user_id — present in interactive chat flows, absent in
-	// background jobs. Always a string when set; cast failure silently
-	// drops the value (mirrors Python's getattr fallback).
-	if uid, ok := inputs["user_id"].(string); ok && uid != "" {
-		state.Sys["user_id"] = uid
-	}
-
-	// Webhook payload injection. The webhook HTTP handler sets
-	// root["webhook_payload"] (see service/agent.go RunAgentWithWebhook)
-	// which BuildWorkflow forwards into inputs. Surfacing it on
-	// state.Sys lets downstream components read sys.webhook_payload the
-	// same way they read sys.query / sys.user_id. The chat path never
-	// sets this key, so existing tests stay green.
+	// Webhook payload injection. The webhook HTTP handler puts the request in
+	// root["webhook_payload"] (service/agent.go RunAgentWithWebhook) and
+	// workflowInputFromRoot joins it into the workflow input, which is what
+	// arrives here as inputs["webhook_payload"]. Do not look for it in the
+	// runner root: root is the runner's state, inputs are this component's view.
+	// Surfacing it on
+	// state.Sys lets downstream components read sys.webhook_payload the same way
+	// they read sys.query / sys.user_id. The chat path never sets this key, so
+	// existing tests stay green.
 	if payload, ok := inputs["webhook_payload"].(map[string]any); ok && len(payload) > 0 {
-		state.Sys["webhook_payload"] = payload
+		state.SetSys("webhook_payload", payload)
 	}
 
 	// Passthrough: a shallow copy keeps the caller's map un-aliased.
 	out := make(map[string]any, len(inputs))
 	mapsCopy(out, inputs)
+	singleField := len(b.inputFields) == 1
 	for _, field := range b.inputFields {
-		if value, ok := beginInputValue(inputs, field); ok {
+		definition, _ := b.inputDefinitions[field].(map[string]any)
+		optional, _ := definition["optional"].(bool)
+		value, supplied := beginInputValue(inputs, field, singleField)
+		if _, direct := inputs[field]; !direct {
+			if _, scalar := inputs["query"].(string); scalar {
+				if optional && len(b.inputFields) > 1 {
+					// A conversational query must not fill omitted optional fields.
+					value, supplied = nil, false
+				} else if previous, initialized := state.GetGlobal("begin@" + field); initialized {
+					value, supplied = previous, true
+				}
+			}
+		}
+		if !supplied {
+			value, supplied = state.GetGlobal("begin@" + field)
+		}
+		if optional && value == nil {
+			value, supplied = "", true
+		}
+		if supplied {
 			out[field] = value
+			state.SetGlobal("begin@"+field, value)
+		}
+	}
+	// Webhook fields are public Begin outputs referenced as Begin@headers.key,
+	// Begin@query.key and Begin@body.key by the workflow editor.
+	if payload, ok := inputs["webhook_payload"].(map[string]any); ok {
+		for _, section := range []string{"query", "headers", "body"} {
+			if fields, ok := payload[section].(map[string]any); ok {
+				out[section] = maps.Clone(fields)
+			}
+		}
+		// `request` is the whole parsed request — query, headers, body and the
+		// media type — not the schema-filtered view above. It exists for
+		// workflows that need a field the schema does not declare, and webhook
+		// canvases imported from RAGFlow reference `begin@request.*`, so without
+		// it those references resolve to nothing.
+		if request, ok := payload["input"].(map[string]any); ok {
+			out["request"] = maps.Clone(request)
 		}
 	}
 	return out, nil
@@ -135,7 +170,7 @@ func beginInputFields(params map[string]any) []string {
 // field. A scalar query is valid when the Begin node has one declared field;
 // a map query can populate several named fields. Directly supplied named
 // inputs are also accepted for webhook and programmatic callers.
-func beginInputValue(inputs map[string]any, field string) (any, bool) {
+func beginInputValue(inputs map[string]any, field string, singleField bool) (any, bool) {
 	if value, ok := inputs[field]; ok {
 		return unwrapBeginInputValue(value), true
 	}
@@ -149,6 +184,13 @@ func beginInputValue(inputs map[string]any, field string) (any, bool) {
 			return nil, false
 		}
 		return unwrapBeginInputValue(value), true
+	}
+	// A scalar query is ambiguous when the Begin node declares several
+	// inputs: the Python component maps it only to a single-field node and
+	// leaves every field unset otherwise. Mirror that instead of copying
+	// the whole query into every declared field.
+	if !singleField {
+		return nil, false
 	}
 	return query, true
 }
@@ -181,16 +223,18 @@ func (b *BeginComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[str
 func (b *BeginComponent) Inputs() map[string]string {
 	return map[string]string{
 		"query":           "User query string (the chat input).",
-		"user_id":         "Optional user/tenant identifier.",
+		"user_id":         "Optional user identifier passed through as a Begin input.",
 		"webhook_payload": "Optional structured webhook request (set by the webhook HTTP handler; absent on chat flows).",
 		"inputs":          "Optional free-form inputs map; passthrough only.",
 	}
 }
 
-// Outputs returns the same keys as Inputs (Begin is a passthrough).
+// Outputs describes the entry inputs and structured webhook request sections.
 func (b *BeginComponent) Outputs() map[string]string {
 	return map[string]string{
-		"query":           "Query string (passthrough).",
+		"query":           "Query string, or structured query fields for webhook runs.",
+		"headers":         "Schema-extracted webhook headers.",
+		"body":            "Schema-extracted webhook body fields.",
 		"user_id":         "User id, if provided (passthrough).",
 		"webhook_payload": "Webhook request payload, if provided (passthrough; also written to state.Sys[webhook_payload]).",
 		"inputs":          "Raw inputs map (passthrough).",

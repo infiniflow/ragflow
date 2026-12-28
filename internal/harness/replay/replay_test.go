@@ -1,7 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package replay
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"testing"
 
 	"ragflow/internal/harness/events"
@@ -105,11 +125,35 @@ func TestReplayEngine_ToolOverride(t *testing.T) {
 	}
 }
 
+func TestReplayEngine_ToolOverrideEncodingError(t *testing.T) {
+	ctx := t.Context()
+	store := events.NewMemoryEventStore()
+	rec := events.NewEventRecorder(store, events.WithTraceID("invalid-result"))
+	rec.RecordToolCall(ctx, "calc", nil, 2, 0, 0, "")
+	output := events.NewMemoryEventStore()
+
+	result, err := NewReplayEngine(store).Replay(ctx, &ReplayConfig{
+		TraceID:     "invalid-result",
+		OutputStore: output,
+		ToolOverride: func(string, map[string]any, any) (any, error) {
+			return math.NaN(), nil
+		},
+	})
+	var unsupported *json.UnsupportedValueError
+	if result != nil || !errors.As(err, &unsupported) {
+		t.Errorf("expected no replay and a JSON encoding error, got result %v, error %v", result, err)
+	}
+	if n, err := output.Length(ctx); err != nil || n != 0 {
+		t.Fatalf("expected no events in output store, got %d (err %v)", n, err)
+	}
+}
+
 func TestReplayEngine_StateOverride(t *testing.T) {
 	ctx := t.Context()
 	store := events.NewMemoryEventStore()
 	rec := events.NewEventRecorder(store, events.WithTraceID("so"))
 	rec.RecordStateWrite(ctx, "messages", nil, "initial", "append")
+	rec.RecordStateWrite(ctx, "messages", "initial", "next", "append")
 
 	engine := NewReplayEngine(store)
 	result, err := engine.Replay(ctx, &ReplayConfig{
@@ -123,11 +167,80 @@ func TestReplayEngine_StateOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.OriginalLen == 0 {
-		t.Fatal("expected events")
+	if len(result.Divergences) != 1 || result.ReplayMetrics.MatchCount != 1 {
+		t.Fatalf("expected only the initial write to differ, got %+v", result.ReplayMetrics)
 	}
-	// StateOverride modifies the first EventStateWrite payload.
-	fmt.Printf("Divergences: %+v\n", result.Divergences)
+	diff := result.Divergences[0]
+	if diff.Type != DivergenceMismatch {
+		t.Fatalf("expected a payload mismatch, got %v", diff.Type)
+	}
+	for _, tc := range []struct {
+		event *events.Event
+		want  string
+	}{{diff.OriginalEvent, "initial"}, {diff.ReplayEvent, "overridden"}} {
+		var payload events.StateTransitionPayload
+		if err := parsePayload(tc.event, &payload); err != nil || payload.NewValue != tc.want {
+			t.Fatalf("expected state value %q, got %v (err %v)", tc.want, payload.NewValue, err)
+		}
+	}
+}
+
+func TestStateOverridePreservesRecordedValues(t *testing.T) {
+	ctx := t.Context()
+	store := events.NewMemoryEventStore()
+	rec := events.NewEventRecorder(store, events.WithTraceID("precise"))
+	const large = int64(9007199254740993)
+	rec.RecordStateWrite(ctx, "catalog", large, map[string]any{"id": large, "count": 2}, "set")
+	engine := NewReplayEngine(store)
+	for _, change := range []bool{false, true} {
+		result, err := engine.Replay(ctx, &ReplayConfig{
+			TraceID: "precise", DiffEnabled: true,
+			StateOverride: func(recorded map[string]any) (map[string]any, error) {
+				catalog := recorded["catalog"].(map[string]any)
+				if catalog["count"] != float64(2) {
+					t.Fatalf("count type or value changed: %T %v", catalog["count"], catalog["count"])
+				}
+				if change {
+					catalog["count"] = 3
+				}
+				return recorded, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !change {
+			if len(result.Divergences) != 0 {
+				t.Fatal("identity override changed recorded payload")
+			}
+			continue
+		}
+		if len(result.Divergences) != 1 {
+			t.Fatalf("divergences: %d", len(result.Divergences))
+		}
+		var payload struct {
+			Old int64 `json:"old_value"`
+			New struct {
+				ID    int64
+				Count int
+			} `json:"new_value"`
+		}
+		if err := json.Unmarshal(result.Divergences[0].ReplayEvent.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Old != large || payload.New.ID != large || payload.New.Count != 3 {
+			t.Fatalf("changed unrelated values: %+v", payload)
+		}
+	}
+	_, err := engine.Replay(ctx, &ReplayConfig{
+		TraceID: "precise", StateOverride: func(recorded map[string]any) (map[string]any, error) {
+			recorded["catalog"] = make(chan int)
+			return recorded, nil
+		},
+	})
+	if err == nil {
+		t.Fatal("unencodable override produced a replay")
+	}
 }
 
 func TestReplayEngine_OutputStore(t *testing.T) {
@@ -294,10 +407,10 @@ func TestEventsContains_FindByType(t *testing.T) {
 		evts = append(evts, ev)
 	}
 
-	if !EventsContains(evts, events.EventNodeStart) {
+	if !slices.ContainsFunc(evts, func(e *events.Event) bool { return e.Type == events.EventNodeStart }) {
 		t.Fatal("should contain EventNodeStart")
 	}
-	if EventsContains(evts, events.EventGraphStart) {
+	if slices.ContainsFunc(evts, func(e *events.Event) bool { return e.Type == events.EventGraphStart }) {
 		t.Fatal("should not contain EventGraphStart")
 	}
 

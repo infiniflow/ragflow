@@ -25,13 +25,10 @@
 //   - "html"     — wrap in a minimal <div> + escape HTML; downloads
 //                  become <a href="..." download="...">filename</a>
 //   - "markdown" — pass through verbatim; downloads become
-//                  [filename](url) links. Python also passes
-//                  Markdown through with light normalization; we
-//                  match that for parity.
+//                  [filename](url) links.
 //   - "plain"    — strip HTML tags (best-effort) and present
 //                  downloads as "filename (url)" lines. Default
-//                  when the field is unset, matching Python's
-//                  "no renderer" fallback.
+//                  when the field is unset.
 //
 // The renderer is intentionally pure (no I/O) so the message
 // component can call it inside Stream() chunks without blocking
@@ -44,11 +41,12 @@ import (
 	"html"
 	"regexp"
 	"strings"
+
+	"github.com/cloudwego/eino/compose"
 )
 
 // OutputFormat is the value type of the `output_format` field on
-// the Message component. The string constants match the Python
-// DSL field values.
+// the Message component.
 type OutputFormat string
 
 const (
@@ -56,23 +54,25 @@ const (
 	OutputFormatMarkdown OutputFormat = "markdown"
 	OutputFormatPlain    OutputFormat = "plain"
 	// OutputFormatEmpty means "no renderer" — content passes through
-	// as-is. Python's default. The string value differs from "" only
-	// in the way the user expressed the choice ("none" vs unset).
+	// as-is (default). The string value differs from "" only in the
+	// way the user expressed the choice ("none" vs unset).
 	OutputFormatEmpty OutputFormat = ""
 )
 
 // DownloadInfo is the normalized shape of an extracted download
-// entry. Mirrors agent/component/message.py:_is_download_info
-// (the {doc_id, filename, mime_type} tuple).
+// entry (the {doc_id, filename, mime_type} tuple).
 type DownloadInfo struct {
-	DocID                        string `json:"doc_id"`
-	Filename                     string `json:"filename"`
-	MimeType                     string `json:"mime_type"`
-	URL                          string `json:"url,omitempty"`
-	Content                      string `json:"content,omitempty"`
-	Size                         int    `json:"size,omitempty"`
-	PreviewURL                   string `json:"preview_url,omitempty"`
-	IncludeDownloadInfoInContent bool   `json:"include_download_info_in_content,omitempty"`
+	DocID      string `json:"doc_id"`
+	Filename   string `json:"filename"`
+	MimeType   string `json:"mime_type"`
+	URL        string `json:"url,omitempty"`
+	Content    string `json:"content,omitempty"`
+	Size       int    `json:"size,omitempty"`
+	PreviewURL string `json:"preview_url,omitempty"`
+}
+
+func init() {
+	_ = compose.RegisterSerializableType[DownloadInfo]("component.DownloadInfo")
 }
 
 // RenderRequest is the renderer input. Text is the resolved
@@ -171,9 +171,8 @@ func joinPlain(body, dlBlock string) string {
 
 // htmlTagRe is the loose "best-effort" HTML stripper used by the
 // plain renderer. It removes paired and unpaired tags without
-// attempting to keep attribute content. This matches the
-// pragmatic behaviour in Python's `_stringify_message_value`
-// fallback path: "if Markdown → use as-is, if plain → strip tags".
+// attempting to keep attribute content ("if Markdown → use as-is,
+// if plain → strip tags").
 var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
 
 // StripHTMLTags removes HTML tags from s. Used by callers that
@@ -183,9 +182,8 @@ func StripHTMLTags(s string) string {
 	return strings.TrimSpace(htmlTagRe.ReplaceAllString(s, ""))
 }
 
-// IsDownloadInfo mirrors the Python `_is_download_info` static
-// method. A value is a download descriptor iff it is a map carrying
-// the three canonical keys (doc_id, filename, mime_type). Other
+// IsDownloadInfo reports whether value is a download descriptor — a map
+// carrying the three canonical keys (doc_id, filename, mime_type). Other
 // keys are allowed and ignored.
 func IsDownloadInfo(value any) bool {
 	m, ok := value.(map[string]any)
@@ -324,9 +322,6 @@ func downloadFromMap(m map[string]any) DownloadInfo {
 		d.Size = int(f)
 	} else if i, ok := m["size"].(int); ok {
 		d.Size = i
-	}
-	if b, ok := m["include_download_info_in_content"].(bool); ok {
-		d.IncludeDownloadInfoInContent = b
 	}
 	return d
 }

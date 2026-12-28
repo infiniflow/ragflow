@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
 import message from '@/components/ui/message';
 import { MessageType, SharedFrom } from '@/constants/chat';
@@ -10,12 +26,16 @@ import { useFetchExternalChatInfo } from '@/hooks/use-chat-request';
 import { Message } from '@/interfaces/database/chat';
 import { get } from 'lodash';
 import trim from 'lodash/trim';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { v4 as uuid } from 'uuid';
 
 const isCompletionError = (res: any) =>
-  res && (res?.response.status !== 200 || res?.data?.code !== 0);
+  res &&
+  (res?.error ||
+    res?.response === undefined ||
+    res?.response?.status !== 200 ||
+    res?.data?.code !== 0);
 
 export const useSendButtonDisabled = (value: string) => {
   return trim(value) === '';
@@ -23,11 +43,18 @@ export const useSendButtonDisabled = (value: string) => {
 
 export const useGetSharedChatSearchParams = () => {
   const [searchParams] = useSearchParams();
+  // useSearchParams returns a new object each render. Key the memo on the
+  // serialized query so the handshake effect does not fire on every render.
+  const search = searchParams.toString();
   const data_prefix = 'data_';
-  const data = Object.fromEntries(
-    Array.from(searchParams.entries())
-      .filter(([key]) => key.startsWith(data_prefix))
-      .map(([key, value]) => [key.replace(data_prefix, ''), value]),
+  const data = useMemo(
+    () =>
+      Object.fromEntries(
+        Array.from(new URLSearchParams(search).entries())
+          .filter(([key]) => key.startsWith(data_prefix))
+          .map(([key, value]) => [key.replace(data_prefix, ''), value]),
+      ),
+    [search],
   );
   return {
     from: searchParams.get('from') as SharedFrom,
@@ -55,8 +82,9 @@ export const useSendSharedMessage = () => {
     derivedMessages,
     removeLatestMessage,
     addNewestAnswer,
+    addNewestOneAnswer,
     addNewestQuestion,
-    scrollRef,
+    virtualizer,
     messageContainerRef,
     removeAllMessages,
     removeAllMessagesExceptFirst,
@@ -65,7 +93,7 @@ export const useSendSharedMessage = () => {
 
   const sendMessage = useCallback(
     async (
-      message: Message,
+      msg: Message,
       id?: string,
       enableThinking?: string,
       enableInternet?: boolean,
@@ -73,7 +101,7 @@ export const useSendSharedMessage = () => {
       const res = await send(completionUrl, {
         conversation_id: id ?? conversationId,
         quote: true,
-        question: message.content,
+        question: msg.content,
         session_id: get(derivedMessages, '0.session_id'),
         reasoning: Number(enableThinking),
         internet: enableInternet,
@@ -82,8 +110,15 @@ export const useSendSharedMessage = () => {
 
       if (isCompletionError(res)) {
         // cancel loading
-        setValue(message.content);
-        removeLatestMessage();
+        setValue(msg.content);
+        if (res?.response?.status === 403 || res?.data?.code === 403) {
+          addNewestAnswer({
+            answer: `403: ${res?.data?.message || res?.response?.statusText}`,
+          });
+        } else {
+          message.error(res?.error ?? res?.data?.message ?? 'Unknown error');
+          removeLatestMessage();
+        }
       }
     },
     [
@@ -93,6 +128,7 @@ export const useSendSharedMessage = () => {
       derivedMessages,
       setValue,
       removeLatestMessage,
+      addNewestAnswer,
       chatInfo,
     ],
   );
@@ -112,10 +148,16 @@ export const useSendSharedMessage = () => {
     const payload = { question: '' };
     const ret = await send(completionUrl, { ...payload, ...data });
     if (isCompletionError(ret)) {
-      message.error(ret?.data.message ?? 'Unknown error');
+      if (ret?.response?.status === 403 || ret?.data?.code === 403) {
+        addNewestOneAnswer({
+          answer: `403: ${ret?.data?.message || ret?.response?.statusText}`,
+        });
+      } else {
+        message.error(ret?.error ?? ret?.data?.message ?? 'Unknown error');
+      }
       setHasError(true);
     }
-  }, [send, completionUrl]);
+  }, [send, completionUrl, data, addNewestOneAnswer]);
 
   useEffect(() => {
     fetchSessionId();
@@ -165,7 +207,7 @@ export const useSendSharedMessage = () => {
     derivedMessages,
     hasError,
     stopOutputMessage,
-    scrollRef,
+    virtualizer,
     messageContainerRef,
     removeAllMessages,
     removeAllMessagesExceptFirst,

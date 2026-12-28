@@ -37,108 +37,66 @@ function resolveMinify(value: string | undefined): MinifyValue {
   return 'terser';
 }
 
+async function isDesktopBackendRunning(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 250);
+  try {
+    const response = await fetch('http://127.0.0.1:9380/api/v1/capabilities', {
+      signal: controller.signal,
+    });
+    if (!response.ok) return false;
+    const payload = (await response.json()) as {
+      data?: { desktop?: boolean };
+    };
+    return Boolean(payload?.data?.desktop);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveDesktopTarget(
+  mode: string,
+  command: string,
+  env: Record<string, string>,
+): Promise<boolean> {
+  const explicit = process.env.VITE_TARGET || env.VITE_TARGET || '';
+  if (explicit === 'desktop') return true;
+  if (explicit === 'server') return false;
+  if (mode === 'desktop') return true;
+  // In `vite` dev the target follows the running backend, so `npm run dev`
+  // against bin/ragflow-desktop gets the desktop route table instead of the
+  // server login/admin routes. Explicit VITE_TARGET or `npm run dev:desktop`
+  // also works when the backend is started later.
+  if (command === 'serve') return isDesktopBackendRunning();
+  return false;
+}
+
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode, command }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
+  const desktopTarget = await resolveDesktopTarget(mode, command, env);
 
-  // Try to load from .env file explicitly if API_PROXY_SCHEME not found
-  let proxyScheme = env.API_PROXY_SCHEME;
-  if (!proxyScheme) {
-    try {
-      const envLocal = loadEnv('', process.cwd(), '');
-      proxyScheme = envLocal.API_PROXY_SCHEME;
-    } catch {
-      // ignore
-    }
-  }
-  proxyScheme = proxyScheme || 'python';
-
-  console.log(`[vite.config] mode: ${mode}, API_PROXY_SCHEME: ${proxyScheme}`);
-
-  const proxySchemes = {
-    python: {
-      '/api/v1/admin': {
-        target: 'http://127.0.0.1:9381/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/api': {
-        target: 'http://127.0.0.1:9380/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/v1': {
-        target: 'http://127.0.0.1:9380/',
-        changeOrigin: true,
-        ws: true,
-      },
+  // The frontend serves only the Go backend.
+  const proxy = {
+    '/api/v1/admin': {
+      target: 'http://127.0.0.1:9381/',
+      changeOrigin: true,
+      ws: true,
     },
-    hybrid: {
-      '^(/v1/document)|^(/v1/llm/list)|^(/api/v1/datasets)|^(/api/v1/documents/ingest)|^(/api/v1/memories)|^(/v1/user)|^(/v1/user/tenant_info)|^(/v1/tenant/list)|^(/v1/system/config)|^(/v1/user/login)|^(/v1/user/logout)|^(/api/v1/files)':
-        {
-          target: 'http://127.0.0.1:9384/',
-          changeOrigin: true,
-          ws: true,
-        },
-      '^(/api/v1/admin/sandbox)|^(/api/v1/admin/roles)|^(/api/v1/admin/roles/owner/permission)|^(/api/v1/admin/roles_with_permission)|^(/api/v1/admin/whitelist)|^(/api/v1/admin/variables)':
-        {
-          target: 'http://127.0.0.1:9381/',
-          changeOrigin: true,
-          ws: true,
-        },
-      '/api/v1/admin': {
-        target: 'http://127.0.0.1:9383/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/api/v1/users/me/models': {
-        target: 'http://127.0.0.1:9380/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '^(/api/v1/users)|^(/api/v1/auth)|^(/api/v1/system/config)|^(/api/v1/system/version)|^(/api/v1/tenants)|^(/api/v1/chats)|^(/api/v1/searches)|^(/api/v1/files)|^(/api/v1/agents)':
-        {
-          target: 'http://127.0.0.1:9384/',
-          changeOrigin: true,
-          ws: true,
-        },
-      '^(/api/v1/chat/completions)': {
-        target: 'http://127.0.0.1:9384/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/api': {
-        target: 'http://127.0.0.1:9380/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/v1': {
-        target: 'http://127.0.0.1:9380/',
-        changeOrigin: true,
-        ws: true,
-      },
+    '/api': {
+      target: 'http://127.0.0.1:9380/',
+      changeOrigin: true,
+      ws: true,
     },
-    go: {
-      '/api/v1/admin': {
-        target: 'http://127.0.0.1:9383/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/api': {
-        target: 'http://127.0.0.1:9384/',
-        changeOrigin: true,
-        ws: true,
-      },
-      '/v1': {
-        target: 'http://127.0.0.1:9384/',
-        changeOrigin: true,
-        ws: true,
-      },
+    '/v1': {
+      target: 'http://127.0.0.1:9380/',
+      changeOrigin: true,
+      ws: true,
     },
   };
-
-  const proxy = proxySchemes[proxyScheme] || proxySchemes.python;
 
   return {
     plugins: [
@@ -173,8 +131,30 @@ export default defineConfig(({ mode }) => {
       }),
       inspectorServer(),
     ],
+    define: {
+      __DESKTOP_TARGET__: JSON.stringify(desktopTarget),
+    },
     resolve: {
       alias: {
+        // Desktop builds use a trimmed route table; server builds keep the
+        // complete route tree unchanged.
+        '@/routes': path.resolve(
+          __dirname,
+          desktopTarget ? './src/routes.desktop.tsx' : './src/routes.tsx',
+        ),
+        // Mirror the backend's stub.go / *_ee.go split: OSS resolves the
+        // logical seam to no-op stubs, while EE uses real src/ee files.
+        // Desktop has no login/logout mutations; shared shell hooks use a
+        // no-op seam so the login request module is not bundled.
+        ...(desktopTarget
+          ? {
+              '@/hooks/use-login-request': path.resolve(
+                __dirname,
+                './src/hooks/desktop-session.ts',
+              ),
+            }
+          : {}),
+        '@/ee': path.resolve(__dirname, './src/ee-stub'),
         '@': path.resolve(__dirname, './src'),
         '@parent': path.resolve(__dirname, '../'),
       },
@@ -297,7 +277,7 @@ export default defineConfig(({ mode }) => {
       },
       sourcemap: env.VITE_BUILD_SOURCEMAP !== 'false',
       cssCodeSplit: true,
-      target: 'es2015',
+      target: 'es2020',
     },
     esbuild: {
       tsconfigRaw: {

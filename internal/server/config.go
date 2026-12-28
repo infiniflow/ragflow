@@ -19,6 +19,8 @@ package server
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"ragflow/internal/common"
 	"ragflow/internal/server/config"
 	"strings"
@@ -45,9 +47,16 @@ func Init(configPath string) error {
 	if configPath != "" {
 		v.SetConfigFile(configPath)
 	} else {
-		// Try to load service_conf.yaml from conf directory first
+		// Try to load service_conf.yaml from conf directory first. The desktop
+		// shell runs the sidecar with a data-dir cwd and points RAGFLOW_CONF_DIR
+		// at the bundled conf directory (Resources/conf on macOS), so honour it
+		// before the cwd-relative and system locations.
 		v.SetConfigName("service_conf")
 		v.SetConfigType("yaml")
+		if confDir := strings.TrimSpace(os.Getenv(common.EnvRAGFlowConfDir)); confDir != "" {
+			v.AddConfigPath(confDir)
+			v.AddConfigPath(filepath.Join(confDir, "conf"))
+		}
 		v.AddConfigPath("./conf")
 		v.AddConfigPath(".")
 		v.AddConfigPath("/etc/ragflow/")
@@ -71,6 +80,7 @@ func Init(configPath string) error {
 	globalViper = v
 
 	globalConfig = &config.Config{}
+	globalConfig.ParseServerNames(v)
 	err := globalConfig.ParseGeneralConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse general config error: %w", err)
@@ -84,11 +94,6 @@ func Init(configPath string) error {
 	err = globalConfig.ParseDocEngineConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse doc engine config error: %w", err)
-	}
-
-	err = globalConfig.ParseStorageEngineConfig(v)
-	if err != nil {
-		return fmt.Errorf("parse storage engine config error: %w", err)
 	}
 
 	err = globalConfig.ParseCacheEngineConfig(v)
@@ -131,6 +136,11 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse syncer config error: %w", err)
 	}
 
+	err = globalConfig.ParseDeepDocConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse deepdoc config error: %w", err)
+	}
+
 	err = globalConfig.ParseLogConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse log config error: %w", err)
@@ -144,6 +154,11 @@ func Init(configPath string) error {
 	err = globalConfig.GetEnvironments()
 	if err != nil {
 		return fmt.Errorf("get environments error: %w", err)
+	}
+
+	err = globalConfig.ParseStorageEngineConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse storage engine config error: %w", err)
 	}
 
 	err = globalConfig.ParseBillingConfig(v)
@@ -161,6 +176,21 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse OAuth config error: %w", err)
 	}
 
+	err = globalConfig.ParseAuditConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse audit log config error: %w", err)
+	}
+
+	err = globalConfig.ParseIngestLogConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse ingestion log config error: %w", err)
+	}
+
+	err = globalConfig.ParseMemoryConfig()
+	if err != nil {
+		return fmt.Errorf("parse memory config error: %w", err)
+	}
+
 	return nil
 }
 
@@ -169,6 +199,20 @@ func GetConfig() *config.Config {
 	return globalConfig
 }
 
+// MCPAllowPrivateHosts reports whether self-hosted MCP servers on private
+// networks are permitted (ALLOW_ANY_HOST). It is nil-safe:
+// an uninitialized global config yields false so callers fail closed instead
+// of panicking on a nil *config.Config.
+func MCPAllowPrivateHosts() bool {
+	if globalConfig == nil {
+		return false
+	}
+	return globalConfig.GetMCPAllowPrivateHosts()
+}
+
+// GetAllConfigs collects backend connection settings for administrator inspection.
+// ExportConfigs intentionally retains plaintext credentials; the admin configuration
+// endpoint restricts access to superusers, while PrintAll masks credentials in logs.
 func GetAllConfigs() ([]map[string]interface{}, error) {
 	var allConfigs []map[string]interface{}
 
@@ -179,6 +223,9 @@ func GetAllConfigs() ([]map[string]interface{}, error) {
 		mysqlConfig := globalConfig.GetMySQLConfig()
 		exportedMySQLConfigs := mysqlConfig.ExportConfigs()
 		allConfigs = append(allConfigs, exportedMySQLConfigs)
+	case "vastbase":
+		vastbaseConfig := globalConfig.GetVastbaseMetaConfig()
+		allConfigs = append(allConfigs, vastbaseConfig.ExportConfigs())
 	default:
 		return nil, fmt.Errorf("not supported database: %s", databaseType)
 	}
@@ -194,12 +241,21 @@ func GetAllConfigs() ([]map[string]interface{}, error) {
 		infinityConfig := globalConfig.GetInfinityConfig()
 		exportedInfinityConfigs := infinityConfig.ExportConfigs()
 		allConfigs = append(allConfigs, exportedInfinityConfigs)
+	case "opensearch":
+		openSearchConfig := globalConfig.GetOpenSearchConfig()
+		allConfigs = append(allConfigs, openSearchConfig.ExportConfigs())
 	case "oceanbase":
 		oceanBaseConfig := globalConfig.GetOceanBaseConfig()
 		allConfigs = append(allConfigs, oceanBaseConfig.ExportConfigs())
 	case "seekdb":
 		seekDBConfig := globalConfig.GetSeekDBConfig()
 		allConfigs = append(allConfigs, seekDBConfig.ExportConfigs())
+	case "opengauss":
+		cfg := globalConfig.GetOpenGaussConfig()
+		allConfigs = append(allConfigs, cfg.ExportConfigs())
+	case "vastbase":
+		vastbaseConfig := globalConfig.GetVastbaseConfig()
+		allConfigs = append(allConfigs, vastbaseConfig.ExportConfigs())
 	default:
 		return nil, fmt.Errorf("not supported doc engine: %s", docEngineType)
 	}
@@ -230,8 +286,11 @@ func GetAllConfigs() ([]map[string]interface{}, error) {
 	// cache engine
 	cacheType := globalConfig.CacheEngineType()
 	switch cacheType {
-	case "redis":
-		redisConfig := globalConfig.GetRedisConfig()
+	// The Go stack talks to Kvrocks. "redis" is accepted for backwards
+	// compatibility with the shared service_conf.yaml.template; both map to
+	// the same Kvrocks backend, so export the same connection settings.
+	case "redis", "kvrocks":
+		redisConfig := globalConfig.GetKvrocksConfig()
 		exportedRedisConfigs := redisConfig.ExportConfigs()
 		allConfigs = append(allConfigs, exportedRedisConfigs)
 	default:
@@ -268,17 +327,65 @@ func GetAllConfigs() ([]map[string]interface{}, error) {
 	return allConfigs, nil
 }
 
-// PrintAll prints all configuration settings
+var sensitiveConfigKeys = map[string]struct{}{
+	"password":        {},
+	"mail_password":   {},
+	"secret":          {},
+	"secret_key":      {},
+	"client_secret":   {},
+	"api_key":         {},
+	"host_api_key":    {},
+	"http_app_key":    {},
+	"http_secret_key": {},
+	"access_key":      {},
+	"secret_id":       {},
+	"session_token":   {},
+	"sas_token":       {},
+
+	"open_dataloader_api_key": {},
+	"paddle_ocr_access_token": {},
+	"somark_api_key":          {},
+	"tcad_api_key":            {},
+	"docling_api_key":         {},
+	"mineru_api_key":          {},
+	"tavily_api_key":          {},
+	"querit_api_key":          {},
+}
+
+// PrintAll logs all configuration settings with credentials masked.
 func PrintAll() {
 	if globalViper == nil {
 		common.Info("Configuration not initialized")
 		return
 	}
 
-	allSettings := globalViper.AllSettings()
+	allSettings := maskConfigCredentials(globalViper.AllSettings()).(map[string]any)
 	common.Info("=== All Configurations ===")
 	for key, value := range allSettings {
 		common.Info("config", zap.String("key", key), zap.Any("value", value))
 	}
 	common.Info("=== End Configurations ===")
+}
+
+func maskConfigCredentials(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		settings := make(map[string]any, len(value))
+		for key, child := range value {
+			if _, sensitive := sensitiveConfigKeys[strings.ToLower(key)]; sensitive {
+				settings[key] = "******"
+				continue
+			}
+			settings[key] = maskConfigCredentials(child)
+		}
+		return settings
+	case []any:
+		settings := make([]any, len(value))
+		for i, child := range value {
+			settings[i] = maskConfigCredentials(child)
+		}
+		return settings
+	default:
+		return value
+	}
 }

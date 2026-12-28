@@ -1,0 +1,91 @@
+name: License checks
+
+on:
+  pull_request:
+    types: [synchronize, labeled]
+  push:
+    branches:
+      - main
+      - '*.*.*'
+  schedule:
+    - cron: '0 16 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci' && format('-ignore-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  license-checks:
+    name: license-checks
+    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci') && ((github.event.action != 'labeled') || github.event.label.name == 'ci')) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check changed Go and web files
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          full_scan=false
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            base="${BASE_SHA}"
+            diff_range="${base}...HEAD"
+          else
+            full_scan=true
+          fi
+
+          changed_go_list=$(mktemp)
+          changed_web_list=$(mktemp)
+          trap 'rm -f "${changed_go_list}" "${changed_web_list}"' EXIT
+          if [[ "${full_scan}" == true ]]; then
+            if ! git ls-files -z -- '*.go' >"${changed_go_list}"; then
+              echo "::error::unable to enumerate Go files for the full license scan"
+              exit 1
+            fi
+            if ! git ls-files -z -- web/src >"${changed_web_list}"; then
+              echo "::error::unable to enumerate web files for the full license scan"
+              exit 1
+            fi
+          else
+            if ! git diff --name-only -z --diff-filter=ACM --no-renames "${diff_range}" -- '*.go' >"${changed_go_list}"; then
+              echo "::error::unable to enumerate changed Go files"
+              exit 1
+            fi
+            if ! git diff --name-only -z --diff-filter=ACM --no-renames "${diff_range}" -- web/src >"${changed_web_list}"; then
+              echo "::error::unable to enumerate changed web files"
+              exit 1
+            fi
+          fi
+
+          mapfile -d '' changed_go_files <"${changed_go_list}"
+          if (( ${#changed_go_files[@]} > 0 )); then
+            printf 'Checking Go file %s\n' "${changed_go_files[@]}"
+            go run ./tools/licensecheck -- "${changed_go_files[@]}"
+          else
+            echo "No changed Go files require a license check."
+          fi
+
+          mapfile -d '' changed_web_files <"${changed_web_list}"
+          if (( ${#changed_web_files[@]} > 0 )); then
+            printf 'Checking web file %s\n' "${changed_web_files[@]}"
+            go run ./tools/weblicensecheck -- "${changed_web_files[@]}"
+          else
+            echo "No changed web files require a license check."
+          fi

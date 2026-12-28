@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Collapse } from '@/components/collapse';
 import {
   LargeModelFilterFormSchema,
@@ -7,20 +23,19 @@ import { LlmSettingSchema } from '@/components/llm-setting-items/next';
 import { MessageHistoryWindowSizeFormField } from '@/components/message-history-window-size-item';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
+import { SwitchFormField } from '@/components/switch-form-field';
 import { Button } from '@/components/ui/button';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-} from '@/components/ui/form';
-import { Input, NumberInput } from '@/components/ui/input';
+import { Form } from '@/components/ui/form';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
-import NumberInputStepper from '@/components/originui/number-input';
+import NumberInput from '@/components/originui/number-input';
 import { useFindLlmByUuid } from '@/hooks/use-llm-request';
+import {
+  useRevalidateUnavailableValue,
+  useUnavailableModelFormSchema,
+} from '@/hooks/use-unavailable-value-validation';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { get } from 'lodash';
 import { memo, useEffect, useMemo } from 'react';
@@ -33,6 +48,7 @@ import {
   NodeHandleId,
   VariableType,
 } from '../../constant';
+import { useResourceTenantId } from '../../context';
 import { INextOperatorForm } from '../../interface';
 import useGraphStore from '../../store';
 import { hasSubAgentOrTool, isBottomSubAgent } from '../../utils';
@@ -67,12 +83,15 @@ const FormSchema = z.object({
   //     }),
   //   )
   //   .optional(),
-  message_history_window_size: z.coerce.number(),
+  message_history_window_size: z.coerce
+    .number()
+    .int()
+    .max(Number.MAX_SAFE_INTEGER),
   ...LlmSettingSchema,
-  max_retries: z.coerce.number(),
+  max_retries: z.coerce.number().int(),
   delay_after_error: z.coerce.number().optional(),
   visual_files_var: z.string().optional(),
-  max_rounds: z.coerce.number().optional(),
+  max_rounds: z.coerce.number().int().optional(),
   exception_method: z.string().optional(),
   exception_goto: z.array(z.string()).optional(),
   exception_default_value: z.string().optional(),
@@ -94,6 +113,12 @@ function AgentForm({ node }: INextOperatorForm) {
 
   const defaultValues = useValues(node);
 
+  const resourceTenantId = useResourceTenantId();
+  const { formSchema, modelsFetched } = useUnavailableModelFormSchema(
+    FormSchema,
+    { resourceTenantId },
+  );
+
   const { extraOptions } = useBuildPromptExtraPromptOptions(edges, node?.id);
 
   const ExceptionMethodOptions = Object.values(AgentExceptionMethod).map(
@@ -109,7 +134,7 @@ function AgentForm({ node }: INextOperatorForm) {
 
   const form = useForm<AgentFormSchemaType>({
     defaultValues: defaultValues,
-    resolver: zodResolver(FormSchema),
+    resolver: zodResolver(formSchema),
   });
 
   const llmId = useWatch({ control: form.control, name: 'llm_id' });
@@ -157,102 +182,77 @@ function AgentForm({ node }: INextOperatorForm) {
 
   useWatchFormChange(node?.id, form);
 
+  // A persisted model from a shared canvas may be unusable to the current
+  // user — surface the error once the model list has loaded.
+  useRevalidateUnavailableValue(form, modelsFetched, 'llm_id');
+
   return (
     <>
       <Form {...form}>
         <FormWrapper>
           {isSubAgent && <DescriptionField></DescriptionField>}
-          <LargeModelFormField></LargeModelFormField>
-          {findLlmByUuid(llmId)?.model_type?.includes('vision') && (
+          <LargeModelFormField resourceTenantId={resourceTenantId} />
+          {findLlmByUuid(llmId)?.model_type?.includes('vlm') && (
             <QueryVariable
               name="visual_files_var"
               label={t('flow.visualInputFile')}
               types={[VariableType.File]}
             ></QueryVariable>
           )}
-          <FormField
-            control={form.control}
-            name={`sys_prompt`}
-            render={({ field }) => (
-              <FormItem className="flex-1">
-                <FormLabel>{t('flow.systemPrompt')}</FormLabel>
-                <FormControl>
-                  <PromptEditor
-                    {...field}
-                    placeholder={t('flow.messagePlaceholder')}
-                    showToolbar={true}
-                    extraOptions={extraOptions}
-                  ></PromptEditor>
-                </FormControl>
-              </FormItem>
-            )}
-          />
-          {isSubAgent || (
-            <FormField
-              control={form.control}
-              name={`prompts`}
-              render={({ field }) => (
-                <FormItem className="flex-1">
-                  <FormLabel>{t('flow.userPrompt')}</FormLabel>
-                  <FormControl>
-                    <section>
-                      <PromptEditor
-                        {...field}
-                        showToolbar={true}
-                      ></PromptEditor>
-                    </section>
-                  </FormControl>
-                </FormItem>
-              )}
+          <RAGFlowFormItem
+            name="sys_prompt"
+            label={t('flow.systemPrompt')}
+            className="flex-1"
+          >
+            <PromptEditor
+              placeholder={t('flow.messagePlaceholder')}
+              showToolbar={true}
+              extraOptions={extraOptions}
             />
+          </RAGFlowFormItem>
+          {isSubAgent || (
+            <RAGFlowFormItem
+              name="prompts"
+              label={t('flow.userPrompt')}
+              className="flex-1"
+            >
+              <PromptEditor showToolbar={true} />
+            </RAGFlowFormItem>
           )}
           <Separator></Separator>
           <AgentTools></AgentTools>
           <Agents node={node}></Agents>
           <Collapse defaultOpen title={<div>{t('flow.advancedSettings')}</div>}>
             <section className="space-y-5">
+              <SwitchFormField
+                name="cite"
+                label={t('flow.cite')}
+                tooltip={t('chat.quoteTip')}
+              />
+              {(mcpIds.length > 0 || hasSubAgentOrTool(edges, node?.id)) && (
+                <RAGFlowFormItem
+                  name="max_rounds"
+                  label={t('flow.maxRounds')}
+                  className="flex-1"
+                >
+                  <NumberInput min={0} integer className="w-full" />
+                </RAGFlowFormItem>
+              )}
               <MessageHistoryWindowSizeFormField></MessageHistoryWindowSizeFormField>
-              <FormField
-                control={form.control}
-                name={`cite`}
-                render={({ field }) => (
-                  <FormItem className="flex-1">
-                    <FormLabel tooltip={t('chat.quoteTip')}>
-                      {t('flow.cite')}
-                    </FormLabel>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      ></Switch>
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name={`max_retries`}
-                render={({ field }) => (
-                  <FormItem className="flex-1">
-                    <FormLabel>{t('flow.maxRetries')}</FormLabel>
-                    <FormControl>
-                      <NumberInput {...field} max={8} min={0}></NumberInput>
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name={`delay_after_error`}
-                render={({ field }) => (
-                  <FormItem className="flex-1">
-                    <FormLabel>{t('flow.delayAfterError')}</FormLabel>
-                    <FormControl>
-                      <NumberInput {...field} max={5} step={0.1}></NumberInput>
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
+              <RAGFlowFormItem
+                name="max_retries"
+                label={t('flow.maxRetries')}
+                className="flex-1"
+              >
+                <NumberInput max={8} min={0} integer className="w-full" />
+              </RAGFlowFormItem>
+              <RAGFlowFormItem
+                name="delay_after_error"
+                label={t('flow.delayAfterError')}
+                className="flex-1"
+              >
+                <NumberInput max={5} step={0.1} className="w-full" />
+              </RAGFlowFormItem>
               {mcpIds.length > 0 && (
                 <RAGFlowFormItem
                   label={t('flow.toolTimeout')}
@@ -261,7 +261,7 @@ function AgentForm({ node }: INextOperatorForm) {
                 >
                   {(field) => (
                     <div className="flex gap-2 items-center">
-                      <NumberInputStepper
+                      <NumberInput
                         value={field.value}
                         onChange={field.onChange}
                         min={1}
@@ -271,53 +271,25 @@ function AgentForm({ node }: INextOperatorForm) {
                   )}
                 </RAGFlowFormItem>
               )}
-              {hasSubAgentOrTool(edges, node?.id) && (
-                <FormField
-                  control={form.control}
-                  name={`max_rounds`}
-                  render={({ field }) => (
-                    <FormItem className="flex-1">
-                      <FormLabel>{t('flow.maxRounds')}</FormLabel>
-                      <FormControl>
-                        <NumberInput {...field} min={0}></NumberInput>
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-              )}
-              <FormField
-                control={form.control}
-                name={`exception_method`}
-                render={({ field }) => (
-                  <FormItem className="flex-1">
-                    <FormLabel>{t('flow.exceptionMethod')}</FormLabel>
-                    <FormControl>
-                      <SelectWithSearch
-                        {...field}
-                        options={ExceptionMethodOptions}
-                        allowClear
-                      />
-                    </FormControl>
-                  </FormItem>
-                )}
-              />
+
+              <RAGFlowFormItem
+                name="exception_method"
+                label={t('flow.exceptionMethod')}
+                className="flex-1"
+              >
+                <SelectWithSearch options={ExceptionMethodOptions} allowClear />
+              </RAGFlowFormItem>
               {exceptionMethod === AgentExceptionMethod.Comment && (
-                <FormField
-                  control={form.control}
-                  name={`exception_default_value`}
-                  render={({ field }) => (
-                    <FormItem className="flex-1">
-                      <FormLabel>{t('flow.ExceptionDefaultValue')}</FormLabel>
-                      <FormControl>
-                        <Input {...field} />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
+                <RAGFlowFormItem
+                  name="exception_default_value"
+                  label={t('flow.ExceptionDefaultValue')}
+                  className="flex-1"
+                >
+                  <Input />
+                </RAGFlowFormItem>
               )}
             </section>
           </Collapse>
-
           <Output list={outputList}>
             <RAGFlowFormItem name="showStructuredOutput">
               {(field) => (

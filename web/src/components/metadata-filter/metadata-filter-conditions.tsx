@@ -30,28 +30,38 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import { SwitchLogicOperator, SwitchOperatorOptions } from '@/constants/agent';
+import { ComparisonOperator, SwitchLogicOperator } from '@/constants/agent';
+import {
+  getEquivalentListOperator,
+  getMetadataTypeOperators,
+  isKnownComparisonOperator,
+  isMultiValueOperator,
+  reshapeOperatorValue,
+} from '@/constants/metadata';
 import { useBuildSwitchOperatorOptions } from '@/hooks/logic-hooks/use-build-operator-options';
-import { useFetchKnowledgeMetadata } from '@/hooks/use-knowledge-request';
+import {
+  MetadataValueType,
+  useFetchKnowledgeMetadata,
+  useFetchKnowledgeMetadataFieldTypes,
+} from '@/hooks/use-knowledge-request';
 import { cn } from '@/lib/utils';
-import { PromptEditor } from '@/pages/agent/form/components/prompt-editor';
 import { Plus, X } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { useFieldArray, useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { LogicalOperator } from '../logical-operator';
+import { SelectWithSearch } from '../originui/select-with-search';
 import { Card, CardContent } from '../ui/card';
-import { InputSelect } from '../ui/input-select';
-import { RAGFlowSelect } from '../ui/select';
+import { InputSelect, InputSelectOption } from '../ui/input-select';
 
 type ConditionCardsProps = {
   fieldName: string;
   index: number;
   name: string;
   remove: (index: number) => void;
-  switchOperatorOptions: ReturnType<typeof useBuildSwitchOperatorOptions>;
+  fieldTypes: Record<string, MetadataValueType>;
   metadata: ReturnType<typeof useFetchKnowledgeMetadata>;
-  canReference?: boolean;
+  variableOptions: InputSelectOption[];
 };
 
 function ConditionCards({
@@ -59,24 +69,81 @@ function ConditionCards({
   index,
   name,
   remove,
-  switchOperatorOptions,
+  fieldTypes,
   metadata,
-  canReference,
+  variableOptions,
 }: ConditionCardsProps) {
   const { t } = useTranslation();
   const form = useFormContext();
   const op = useWatch({ name: `${name}.${index}.op` });
   const key = useWatch({ name: fieldName });
-  const valueOptions = useMemo(() => {
-    if (!key || !metadata?.data || !metadata?.data[key]) return [];
-    if (typeof metadata?.data[key] === 'object') {
-      return Object.keys(metadata?.data[key]).map((item: string) => ({
-        value: item,
-        label: item,
-      }));
+
+  // The field's type decides which operators can express a condition on it.
+  // An untyped field keeps every operator.
+  const fieldType = key ? fieldTypes[key] : undefined;
+  const allowedOperators = useMemo(
+    () => getMetadataTypeOperators(fieldType),
+    [fieldType],
+  );
+  // A saved condition keeps its operator in the picker even when the field's
+  // type does not list it: it is still what the condition means, and filtering
+  // it out would render the picker blank.
+  const offeredOperators = useMemo(() => {
+    if (!op || allowedOperators.includes(op as ComparisonOperator)) {
+      return allowedOperators;
     }
-    return [];
-  }, [key, metadata?.data]);
+    return isKnownComparisonOperator(op)
+      ? [...allowedOperators, op as ComparisonOperator]
+      : allowedOperators;
+  }, [allowedOperators, op]);
+  const switchOperatorOptions = useBuildSwitchOperatorOptions(offeredOperators);
+
+  // A key typed or retyped after its operator was chosen keeps the operator that
+  // means the same thing ("=" on a collection is membership) and the value shape
+  // the new operator takes, so retyping never empties a saved condition.
+  useEffect(() => {
+    if (!fieldType) {
+      return;
+    }
+    if (op && allowedOperators.includes(op as ComparisonOperator)) {
+      return;
+    }
+    const equivalent = getEquivalentListOperator(op);
+    const equivalentOffered =
+      !!equivalent && allowedOperators.includes(equivalent);
+    // An operator the type does not offer but the picker can show is left as it
+    // is instead of being replaced by the first one offered: "start with" and
+    // "contains" are different queries, and swapping one for the other silently
+    // changes what the filter matches.
+    if (!equivalentOffered && op && isKnownComparisonOperator(op)) {
+      return;
+    }
+    // A condition with no operator, or one the picker cannot show at all, takes
+    // the type's first operator and that operator's value shape.
+    const nextOp = equivalentOffered
+      ? (equivalent as ComparisonOperator)
+      : allowedOperators[0];
+    const current = form.getValues(`${name}.${index}.value`);
+    form.setValue(`${name}.${index}.op`, nextOp);
+    form.setValue(
+      `${name}.${index}.value`,
+      reshapeOperatorValue(current, nextOp),
+    );
+  }, [allowedOperators, fieldType, form, index, name, op]);
+
+  const valueOptions = useMemo(() => {
+    const candidateOptions =
+      !key ||
+      !metadata?.data ||
+      !metadata.data[key] ||
+      typeof metadata.data[key] !== 'object'
+        ? []
+        : Object.keys(metadata.data[key]).map((item: string) => ({
+            value: item,
+            label: item,
+          }));
+    return [...candidateOptions, ...variableOptions];
+  }, [key, metadata?.data, variableOptions]);
 
   const handleChangeOp = useCallback(
     (value: string) => {
@@ -124,7 +191,7 @@ function ConditionCards({
               render={({ field }) => (
                 <FormItem>
                   <FormControl>
-                    <RAGFlowSelect
+                    <SelectWithSearch
                       {...field}
                       onChange={(value) => {
                         handleChangeOp(value);
@@ -148,21 +215,13 @@ function ConditionCards({
               return (
                 <FormItem>
                   <FormControl>
-                    {canReference ? (
-                      <PromptEditor
-                        {...valueField}
-                        multiLine={false}
-                        showToolbar={false}
-                      ></PromptEditor>
-                    ) : (
-                      <InputSelect
-                        placeholder={t('common.pleaseInput')}
-                        {...valueField}
-                        options={valueOptions}
-                        className="w-full"
-                        multi={op === 'in' || op === 'not in'}
-                      />
-                    )}
+                    <InputSelect
+                      placeholder={t('common.pleaseInput')}
+                      {...valueField}
+                      options={valueOptions}
+                      className="w-full"
+                      multi={op === 'in' || op === 'not in'}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -171,7 +230,12 @@ function ConditionCards({
           />
         </CardContent>
       </Card>
-      <Button variant={'ghost'} onClick={() => remove(index)}>
+      <Button
+        variant={'ghost'}
+        type="button"
+        disabled={form.formState.disabled}
+        onClick={() => remove(index)}
+      >
         <X />
       </Button>
     </div>
@@ -181,19 +245,23 @@ function ConditionCards({
 export function MetadataFilterConditions({
   kbIds,
   prefix = '',
-  canReference,
+  variableOptions = [],
 }: {
   kbIds: string[];
   prefix?: string;
-  canReference?: boolean;
+  variableOptions?: InputSelectOption[];
 }) {
   const { t } = useTranslation();
   const form = useFormContext();
   const name = prefix + 'meta_data_filter.manual';
   const logic = prefix + 'meta_data_filter.logic';
   const metadata = useFetchKnowledgeMetadata(kbIds);
+  const fieldTypes = useFetchKnowledgeMetadataFieldTypes(kbIds);
 
-  const switchOperatorOptions = useBuildSwitchOperatorOptions();
+  const metadataKeys = useMemo(
+    () => Object.keys(metadata.data),
+    [metadata.data],
+  );
 
   const { fields, remove, append } = useFieldArray({
     name,
@@ -205,13 +273,16 @@ export function MetadataFilterConditions({
       if (fields.length === 1) {
         form.setValue(logic, SwitchLogicOperator.And);
       }
+      // Start with an operator the field's type supports, so a list field never
+      // opens on an equality the filter cannot mean.
+      const op = getMetadataTypeOperators(fieldTypes.data[key])[0];
       append({
         key,
-        value: '',
-        op: SwitchOperatorOptions[0].value,
+        value: isMultiValueOperator(op) ? [] : '',
+        op,
       });
     },
-    [append, fields.length, form, logic],
+    [append, fieldTypes.data, fields.length, form, logic],
   );
 
   return (
@@ -219,19 +290,33 @@ export function MetadataFilterConditions({
       <div className="flex items-center justify-between">
         <FormLabel>{t('chat.conditions')}</FormLabel>
         <DropdownMenu>
-          <DropdownMenuTrigger>
-            <Button variant={'ghost'} type="button">
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant={'ghost'}
+              type="button"
+              disabled={form.formState.disabled}
+            >
               <Plus />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent className="max-h-[300px] !overflow-y-auto scrollbar-auto">
-            {Object.keys(metadata.data).map((key, idx) => {
-              return (
-                <DropdownMenuItem key={idx} onClick={add(key)}>
-                  {key}
-                </DropdownMenuItem>
-              );
-            })}
+            {metadataKeys.length === 0 ? (
+              <DropdownMenuItem disabled>
+                {t('knowledgeDetails.emptyMetadata')}
+              </DropdownMenuItem>
+            ) : (
+              metadataKeys.map((key, idx) => {
+                return (
+                  <DropdownMenuItem
+                    key={idx}
+                    disabled={form.formState.disabled}
+                    onClick={add(key)}
+                  >
+                    {key}
+                  </DropdownMenuItem>
+                );
+              })
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -247,9 +332,9 @@ export function MetadataFilterConditions({
                 index={index}
                 name={name}
                 remove={remove}
-                switchOperatorOptions={switchOperatorOptions}
+                fieldTypes={fieldTypes.data}
                 metadata={metadata}
-                canReference={canReference}
+                variableOptions={variableOptions}
               />
             );
           })}

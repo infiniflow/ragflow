@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
@@ -5,6 +21,7 @@ import {
 import { FileIcon } from '@/components/icon-font';
 import NewDocumentLink from '@/components/new-document-link';
 import { Button } from '@/components/ui/button';
+import { FilePrivilegeButton } from '@/ee/pages/files/file-privilege-button';
 import { UseRowSelectionType } from '@/hooks/logic-hooks/use-row-selection';
 import { useDownloadFile } from '@/hooks/use-file-request';
 import { IFile } from '@/interfaces/database/file-manager';
@@ -36,7 +53,9 @@ type IProps = Pick<CellContext<IFile, unknown>, 'row'> &
   Pick<UseHandleConnectToKnowledgeReturnType, 'showConnectToKnowledgeModal'> &
   Pick<UseRenameCurrentFileReturnType, 'showFileRenameModal'> &
   Pick<UseRowSelectionType, 'setRowSelection'> &
-  UseMoveDocumentShowType;
+  UseMoveDocumentShowType & {
+    showPrivilegeModal?(record: IFile): void;
+  };
 
 export function ActionCell({
   row,
@@ -44,6 +63,7 @@ export function ActionCell({
   showFileRenameModal,
   showMoveFileModal,
   setRowSelection,
+  showPrivilegeModal,
 }: IProps) {
   const record = row.original;
   const documentId = record.id;
@@ -95,7 +115,7 @@ export function ActionCell({
   }
 
   return (
-    <section className="flex gap-2 items-center text-text-sub-title-invert opacity-0 group-hover:opacity-100 transition-opacity">
+    <section className="flex gap-2 items-center text-text-secondary opacity-0 group-hover:opacity-100 transition-opacity">
       {isKnowledgeBase || (
         <Button
           variant="transparent"
@@ -106,6 +126,10 @@ export function ActionCell({
           <Link2 />
         </Button>
       )}
+      <FilePrivilegeButton
+        record={record}
+        showPrivilegeModal={showPrivilegeModal}
+      />
       {isKnowledgeBase || (
         <Button
           variant="transparent"
@@ -142,7 +166,7 @@ export function ActionCell({
           documentId={documentId}
           documentName={record.name}
           resource="files"
-          className="text-text-sub-title-invert"
+          className="text-text-secondary"
         >
           <Button
             variant="transparent"
@@ -200,11 +224,7 @@ export function ActionCell({
             ),
           }}
         >
-          <Button
-            variant="transparent"
-            className="border-none hover:bg-bg-card text-text-primary"
-            size="icon-sm"
-          >
+          <Button variant="delete" size="icon-sm">
             <Trash2 />
           </Button>
         </ConfirmDeleteDialog>

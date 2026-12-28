@@ -178,7 +178,11 @@ func NextThinkDelta(state *ThinkStreamState, chunk string, minTokens int) []Thin
 		return nil
 	}
 	state.fullText += newPart
+	return processThinkDelta(state, newPart, minTokens)
+}
 
+// processThinkDelta consumes incremental text without snapshot deduplication.
+func processThinkDelta(state *ThinkStreamState, newPart string, minTokens int) []ThinkDelta {
 	// Prepend carry from previous chunk that may complete a partial tag.
 	pending := state.carry + newPart
 	state.carry = ""

@@ -1,6 +1,26 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package file
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
 
 func TestSanitizeFilename(t *testing.T) {
 	cases := []struct {
@@ -14,6 +34,9 @@ func TestSanitizeFilename(t *testing.T) {
 		{"reserved device", "CON", "download"},
 		{"only dots", "...", "download"},
 		{"leading dots", ".hidden", "hidden"},
+		{"long name keeps extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 251) + ".pdf"},
+		// The leading "a" puts the 255-byte boundary inside a 3-byte character.
+		{"long CJK name cut on a character", "a" + strings.Repeat("报", 100), "a" + strings.Repeat("报", 84)},
 	}
 	for _, c := range cases {
 		got := sanitizeFilename(c.in)
@@ -32,6 +55,9 @@ func TestSanitizeFilename(t *testing.T) {
 		}
 		if got == "" {
 			t.Errorf("%s: empty result for %q", c.name, c.in)
+		}
+		if len(got) > maxUploadFilenameBytes || !utf8.ValidString(got) {
+			t.Errorf("%s: %q is longer than %d bytes or not valid UTF-8", c.name, got, maxUploadFilenameBytes)
 		}
 	}
 }

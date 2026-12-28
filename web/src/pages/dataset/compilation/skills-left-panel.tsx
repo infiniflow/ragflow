@@ -1,15 +1,25 @@
-import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
-import { Button } from '@/components/ui/button';
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { SearchInput } from '@/components/ui/input';
 import { Spin } from '@/components/ui/spin';
 import { TreeDataItem, TreeView } from '@/components/ui/tree-view';
-import {
-  useDeleteDatasetSkillPage,
-  useDeleteDatasetSkillTree,
-  useFetchDatasetSkillTree,
-} from '@/hooks/use-dataset-skill-request';
+import { useFetchDatasetSkillTree } from '@/hooks/use-dataset-skill-request';
 import { useDebounce } from 'ahooks';
-import { FileText, Folder, Trash2 } from 'lucide-react';
+import { FileText, Folder } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -29,64 +39,12 @@ type SkillsLeftPanelProps = {
   onSelectSkill: (skillKwd: string | null) => void;
 };
 
-type SkillDeleteActionProps = {
-  skillKwd: string;
-  deleteLoading: boolean;
-  onDelete: (skillKwd: string) => void;
-};
-
-function SkillDeleteAction({
-  skillKwd,
-  deleteLoading,
-  onDelete,
-}: SkillDeleteActionProps) {
-  const { t } = useTranslation();
-
-  const handleTriggerClick = useCallback(
-    (e: React.MouseEvent<HTMLButtonElement>) => {
-      // TreeView does not guard action clicks: without this the row would
-      // also get selected and a branch row would toggle its accordion.
-      e.stopPropagation();
-    },
-    [],
-  );
-
-  const handleConfirmDelete = useCallback(() => {
-    onDelete(skillKwd);
-  }, [skillKwd, onDelete]);
-
-  return (
-    <ConfirmDeleteDialog
-      title={t('knowledgeCompilation.skillDeleteTitle')}
-      content={{ title: t('knowledgeCompilation.skillDeleteDescription') }}
-      onOk={handleConfirmDelete}
-    >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        disabled={deleteLoading}
-        onClick={handleTriggerClick}
-        // TreeActions keeps actions always visible on the selected row;
-        // hide again so the button only appears while hovering the row.
-        // `hidden` (not opacity-0) so no invisible click target remains.
-        className="hidden group-hover:inline-flex"
-      >
-        <Trash2 />
-      </Button>
-    </ConfirmDeleteDialog>
-  );
-}
-
 export function SkillsLeftPanel({
-  selectedSkill,
+  selectedSkill: _selectedSkill,
   onSelectSkill,
 }: SkillsLeftPanelProps) {
   const { t } = useTranslation();
   const { data: tree, loading } = useFetchDatasetSkillTree();
-  const { deleteSkillTree, loading: deleteTreeLoading } =
-    useDeleteDatasetSkillTree();
-  const { deleteSkillPage, loading: deletePageLoading } =
-    useDeleteDatasetSkillPage();
   const [searchString, setSearchString] = useState('');
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
 
@@ -102,37 +60,9 @@ export function SkillsLeftPanel({
     [],
   );
 
-  const handleDeleteAll = useCallback(async () => {
-    const data = await deleteSkillTree();
-    if (data?.code === 0) {
-      onSelectSkill(null);
-    }
-  }, [deleteSkillTree, onSelectSkill]);
-
-  const handleDeleteSkill = useCallback(
-    async (skillKwd: string) => {
-      const data = await deleteSkillPage(skillKwd);
-      if (data?.code === 0 && selectedSkill === skillKwd) {
-        onSelectSkill(null);
-      }
-    },
-    [deleteSkillPage, selectedSkill, onSelectSkill],
-  );
-
-  const renderSkillActions = useCallback(
-    (skillKwd: string) => (
-      <SkillDeleteAction
-        skillKwd={skillKwd}
-        deleteLoading={deletePageLoading}
-        onDelete={handleDeleteSkill}
-      />
-    ),
-    [deletePageLoading, handleDeleteSkill],
-  );
-
   const treeData = useMemo(
-    () => buildSkillTreeData(tree?.skill_with_weight, renderSkillActions),
-    [tree?.skill_with_weight, renderSkillActions],
+    () => buildSkillTreeData(tree?.skill_with_weight),
+    [tree?.skill_with_weight],
   );
 
   const filteredTreeData = useMemo(
@@ -153,20 +83,6 @@ export function SkillsLeftPanel({
         <span className="text-sm font-medium text-text-primary">
           {t('knowledgeCompilation.skillFolders')} ({totalCount})
         </span>
-        <ConfirmDeleteDialog
-          title={t('knowledgeCompilation.skillDeleteAllTitle')}
-          content={{ title: t('knowledgeCompilation.skillDeleteAllDescription') }}
-          onOk={handleDeleteAll}
-        >
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={deleteTreeLoading}
-            data-testid="skills-clear-trigger"
-          >
-            <Trash2 />
-          </Button>
-        </ConfirmDeleteDialog>
       </section>
 
       <div className="px-3 py-2">

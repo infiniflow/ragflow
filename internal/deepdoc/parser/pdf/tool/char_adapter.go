@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package tool
 
 import (
@@ -10,9 +26,9 @@ import (
 )
 
 // PythonCharEngine implements pdf.PDFEngine by loading chars from a
-// charspy/{pdf}.json file exported by dump_py_results.py.
-// It is used for pipeline parity testing — same input chars as Python,
-// so any difference in pipeline output is a Go pipeline logic bug.
+// charspy/{pdf}.json dump file. It is used for pipeline parity testing —
+// feeding the exact input chars from the reference dump so any difference in
+// pipeline output isolates Go pipeline logic.
 type PythonCharEngine struct {
 	chars     map[int][]pdf.TextChar // pageNum → chars
 	dims      map[int][2]int         // pageNum → [w,h] in ZM/image pixels (optional)
@@ -42,10 +58,11 @@ func LoadPythonChars(jsonPath string) (*PythonCharEngine, error) {
 		// dim would fall back to a 1x1 placeholder, corrupting pageHeight and
 		// pushing every box off-page — LoadPythonChars fails fast instead.
 		Dims [][]int `json:"dims"`
-		// IsEnglish is the document-level english verdict from the SAME Python
-		// run that produced the text golden. Capturing it (instead of
-		// re-deriving via random sampling) keeps the replay input identical to
-		// Python's. Optional: older dumps omit it.
+		// IsEnglish is the document-level english verdict captured alongside the
+		// text golden. Replaying it keeps the input identical to the reference
+		// run. Re-deriving with the Go sampler is deterministic, whereas an
+		// unseeded random-choice draw does not reliably fire on a contiguous
+		// English block of about 30% of a page. Optional: older dumps omit it.
 		IsEnglish *bool `json:"is_english"`
 	}
 	if err := json.Unmarshal(data, &wrapper); err != nil {
@@ -101,24 +118,24 @@ func (e *PythonCharEngine) ExtractChars(pageNum int) ([]pdf.TextChar, error) {
 // detection (e.g. util.DetectEnglish) before the pipeline consumes them.
 func (e *PythonCharEngine) PageChars() map[int][]pdf.TextChar { return e.chars }
 
-// IsEnglish returns the document-level english verdict captured from the same
-// Python run that produced the dump, or nil when the dump omits it (older
-// charspy files). Prefer it over re-deriving via random sampling, which is
-// unstable on documents with small english runs.
+// IsEnglish returns the document-level english verdict captured alongside the
+// text dump, or nil when the dump omits it (older charspy files). Prefer the
+// captured verdict over re-sampling when available, since the deterministic Go
+// sampler behaves differently from an unseeded random draw on a modest
+// contiguous English block.
 func (e *PythonCharEngine) IsEnglish() *bool { return e.isEnglish }
 
 // PageDims returns per-page image dimensions [w,h] in ZM/image pixels. They
 // size the placeholder page image for image-only pages AND let TSR replay
-// derive Python's page_cum_height (sum of prior page image heights), which
+// derive the cumulative page height (sum of prior page image heights), which
 // the tsr_raw dump does not carry.
 func (e *PythonCharEngine) PageDims() map[int][2]int { return e.dims }
 
 // ClearChars empties every page's chars while keeping page count and dims.
-// Python clears chars for is_english documents (pdf_parser.py:1687) and feeds
-// pure OCR output instead, so replaying an English document must do the same —
-// processPageBoxes then falls through to ocrDetectAndRecognize, which consumes
-// the Phase 3 OCR dump. dims are untouched so image-only pages still get a
-// correctly sized placeholder page image.
+// Pure-OCR replay for is_english documents clears embedded chars and feeds
+// OCR output instead, so processPageBoxes falls through to
+// ocrDetectAndRecognize, which consumes the Phase 3 OCR dump. dims are
+// untouched so image-only pages still get a correctly sized placeholder image.
 func (e *PythonCharEngine) ClearChars() {
 	for pg := range e.chars {
 		e.chars[pg] = nil

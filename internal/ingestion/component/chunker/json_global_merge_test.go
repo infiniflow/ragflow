@@ -3,34 +3,26 @@
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
 //  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 //  Unless required by applicable law or agreed to in writing, software
 //  distributed under the License is distributed on an "AS IS" BASIS,
-//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied,
-//  including without limitation the rights to use, copy, modify, merge,
-//  publish, distribute, sublicense, and/or sell copies of the Software,
-//  and to permit persons to whom the Software is furnished to do so,
-//  subject to the following conditions:
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
-//  The above copyright notice and this permission notice shall be included
-//  in all copies or substantial portions of the Software.
-//
-//  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-//  EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-//  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-//  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-//  LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-//  OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-//  WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 package chunker
 
 // TestJSONGlobalMergeMatchesPython pins the TokenChunker json path's
 // cross-item merge: adjacent text chunks across JSON items collapse into one
-// chunk when they jointly fit chunk_token_size, matching Python's
-// _merge_text_chunks_by_token_size.
+// chunk when they jointly fit chunk_token_size, with a separator at the item
+// boundary like Python's _merge_text_chunks_by_token_size.
 import (
 	"context"
+	"ragflow/internal/ingestion/component/schema"
 	"strings"
 	"testing"
 )
@@ -66,7 +58,7 @@ func TestJSONGlobalMergeMatchesPython(t *testing.T) {
 	if msg, _ := out["_ERROR"].(string); msg != "" {
 		t.Fatalf("TokenChunker returned _ERROR: %s", msg)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) != 1 {
 		t.Fatalf("want 1 chunk (global merge across items), got %d", len(chunks))
 	}
@@ -82,6 +74,9 @@ func TestJSONGlobalMergeMatchesPython(t *testing.T) {
 	// The two items must appear in source order within the single merged chunk.
 	if i1 >= i2 {
 		t.Errorf("merged chunk reordered items (want %q before %q):\n%q", first, second, text)
+	}
+	if i2 == 0 || text[i2-1] != '\n' {
+		t.Errorf("items are missing a line break at their boundary:\n%q", text)
 	}
 }
 
@@ -116,7 +111,7 @@ func TestJSONSingleItemSubSplitUnderHardCap(t *testing.T) {
 	if msg, _ := out["_ERROR"].(string); msg != "" {
 		t.Fatalf("TokenChunker returned _ERROR: %s", msg)
 	}
-	chunks, _ := out["chunks"].([]map[string]any)
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
 	if len(chunks) < 2 {
 		t.Fatalf("over-budget item must be split, got %d chunk(s)", len(chunks))
 	}

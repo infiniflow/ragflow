@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — Parallel component (T3, plan §2.11.3 row 9).
+// Package component — Parallel component.
 //
 // Parallel is the parent node for an array-iteration subgraph. The Go port
 // implements a single-node parallel fan-out driven by workflowx.AddParallelNode:
@@ -28,8 +28,7 @@
 // returns an empty map; the actual iteration is driven by the
 // sub-graph run once per input item via AddParallelNode. Items are
 // processed with bounded concurrency; the output list order strictly
-// corresponds to the input list order (see
-// .claude/plans/eino-workflow-parallel.md §5 Order preservation).
+// corresponds to the input list order.
 //
 // The component still exists in the registry so:
 //   - tooling / introspection (component.New, RegisteredNames) work;
@@ -50,6 +49,8 @@ package component
 
 import (
 	"context"
+
+	"ragflow/internal/agent/runtime"
 
 	"gorm.io/gorm"
 )
@@ -179,6 +180,9 @@ func (c *ParallelComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[
 // by the parallel extension.
 func init() {
 	Register(componentNameParallel, func(params map[string]any) (Component, error) {
+		if err := validateDynamicParams(componentNameParallel, params, false); err != nil {
+			return nil, runtime.NewUserFacingError(err.Error())
+		}
 		var p ParallelParam
 		if err := p.Update(params); err != nil {
 			return nil, err

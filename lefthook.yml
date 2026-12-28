@@ -1,8 +1,7 @@
-# There are 6 fix-capable jobs and 5 pure-check jobs in pre-commit, plus a
+# There are 7 fix-capable jobs and 5 pure-check jobs in pre-commit, plus a
 # CI-only `web-checks` hook at the bottom of this file.
 # Dual-mode pre-commit: by default (local dev) jobs fix and stage changes
-# (`stage_fixed: true` batches the `git add` per job to avoid the index lock
-# that parallel `git add` calls would hit). In CI, set LEFTHOOK_CHECK_ONLY=1
+# in sequence because several jobs rewrite the same files. In CI, set LEFTHOOK_CHECK_ONLY=1
 # to skip --fix on every fix-capable job. With no files modified, `stage_fixed`
 # becomes a no-op, so CI only verifies and exits non-zero on issues.
 #
@@ -13,7 +12,7 @@
 # `sh: 1: [[: not found`. Keeping the hooks POSIX avoids pinning
 # lefthook to bash and keeps them portable to macOS/Linux/containers.
 pre-commit:
-  parallel: true
+  piped: true
   jobs:
     - name: end-of-file-fixer
       stage_fixed: true
@@ -71,6 +70,15 @@ pre-commit:
         else
           gofmt -w {staged_files}
         fi
+    - name: go-license-header
+      glob: "*.go"
+      stage_fixed: true
+      run: |
+        if [ "${LEFTHOOK_CHECK_ONLY:-}" = "1" ]; then
+          go run ./tools/licensecheck -- {staged_files}
+        else
+          go run ./tools/licensecheck --fix -- {staged_files}
+        fi
     - name: check-yaml
       run: python3 tools/hooks/check_files.py yaml
     - name: check-json
@@ -104,13 +112,13 @@ web-checks:
       root: "web/"
       run: '"$(../tools/hooks/web_tools.sh)/oxlint" {files}'
     # Convention guard: frontend tests grouped in a directory must use
-    # __tests__/, never tests/ (see web/CLAUDE.md "Test File Placement").
+    # __tests__/, never tests/ (see web/AGENTS.md "Test File Placement").
     # Lefthook skips a job whose glob matches no files, so this job only runs
     # — and fails — when a changed file sits inside a tests/ directory.
     - name: web-no-tests-dir
       glob: "web/**/tests/**"
       root: "web/"
       run: |
-        echo "Forbidden test directory: frontend tests belong in __tests__/, not tests/ (web/CLAUDE.md):"
+        echo "Forbidden test directory: frontend tests belong in __tests__/, not tests/ (web/AGENTS.md):"
         printf '  %s\n' {files}
         exit 1

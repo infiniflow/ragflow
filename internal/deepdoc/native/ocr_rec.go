@@ -1,12 +1,27 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo
 
 package native
 
 // ocr_rec.go — OCR text recognition (PP-OCRv4 CTC) recognizer.
 //
-// Ports deepdoc/vision/ocr.py TextRecognizer.resize_norm_img and
-// deepdoc/vision/postprocess.py CTCLabelDecode, emitting the wire format from
-// deepdoc/server/adapters/ocr_adapter.py (recognize mode).
+// Implements proportional resize/pad preprocessing, CTC decoding, and wire
+// encoding for cropped text lines.
 
 import (
 	"context"
@@ -29,6 +44,11 @@ const (
 	recMaxBatch = 1
 )
 
+// modelFileRec is the recognition model filename. Override seam: a downstream
+// build variant assigns this at init/startup, before any inference runs. Set
+// once, never mutated during serving.
+var modelFileRec = "rec.ort"
+
 // OCRRecResult is the recognized text for one cropped line.
 type OCRRecResult struct {
 	Text  string
@@ -37,9 +57,7 @@ type OCRRecResult struct {
 
 // RunOCRRec recognizes a single cropped text-line image. It is equivalent to a
 // one-line batch (see RunOCRRecBatchReal): the line is resized against its own
-// wh_ratio floored at 320/48, never the batch-max, so a caller recognizing
-// lines independently gets the same result as a standalone Python
-// TextRecognizer call.
+// wh_ratio floored at 320/48, never a multi-line batch max.
 func RunOCRRec(ctx context.Context, modelDir string, img *Image) (OCRRecResult, error) {
 	chars, err := loadCharDict(filepath.Join(modelDir, "ocr.res"))
 	if err != nil {
@@ -116,16 +134,14 @@ func RunOCRRecBatchReal(ctx context.Context, modelDir string, imgs []*Image) ([]
 		copy(batch[i*lineStride:(i+1)*lineStride], b)
 	}
 
-	// 0 → all cores, matching deepdoc's Python onnxruntime for bit-stable
-	// parity (no contour extraction in the OCR-rec Run path).
-	sess, release, err := getRecSession(filepath.Join(modelDir, "rec.onnx"), "x",
-		[]int64{int64(n), 3, recH, int64(imgW)}, "softmax_11.tmp_0", 0)
+	shape := []int64{int64(n), 3, recH, int64(imgW)}
+	sess, release, err := getRecSession(ctx, filepath.Join(modelDir, modelFileRec), "x", "softmax_11.tmp_0")
 	if err != nil {
 		return nil, err
 	}
 	defer release()
 
-	out, err := sess.Run(ctx, batch)
+	out, err := sess.Run(ctx, ModelInput{Data: batch, Shape: shape})
 	if err != nil {
 		return nil, err
 	}
@@ -159,16 +175,14 @@ func recognizeLine(ctx context.Context, modelDir string, img *Image, maxWhRatio 
 		resizedW = imgW
 	}
 	blob := ocrRecPreprocess(img, resizedW, imgW)
-	// 0 → all cores, matching deepdoc's Python onnxruntime for bit-stable
-	// parity (no contour extraction in the OCR-rec Run path).
-	sess, release, err := getRecSession(filepath.Join(modelDir, "rec.onnx"), "x",
-		[]int64{recMaxBatch, 3, recH, int64(imgW)}, "softmax_11.tmp_0", 0)
+	shape := []int64{recMaxBatch, 3, recH, int64(imgW)}
+	sess, release, err := getRecSession(ctx, filepath.Join(modelDir, modelFileRec), "x", "softmax_11.tmp_0")
 	if err != nil {
 		return OCRRecResult{}, err
 	}
 	defer release()
 
-	out, err := sess.Run(ctx, blob)
+	out, err := sess.Run(ctx, ModelInput{Data: blob, Shape: shape})
 	if err != nil {
 		return OCRRecResult{}, err
 	}
@@ -265,10 +279,10 @@ func ocrRecCTCDecode(out []float32, chars []string) OCRRecResult {
 	for _, p := range probs {
 		meanAcc += p
 	}
-	// Match deepdoc/vision/postprocess.py CTCLabelDecode: an empty decode
-	// (no characters recognized) yields confidence 0.0, not 1.0. The old 1.0
-	// sentinel made an unreadable/blank orientation outscore a real reading,
-	// which corrupted rotation selection and any max-confidence picker.
+	// An empty CTC decode (no characters recognized) yields confidence 0.0, not
+	// 1.0. Returning a 1.0 sentinel would make an unreadable/blank orientation
+	// outscore a real reading and corrupt rotation selection or any
+	// max-confidence picker.
 	score := float32(0.0)
 	if len(probs) > 0 {
 		score = meanAcc / float32(len(probs))
@@ -279,8 +293,7 @@ func ocrRecCTCDecode(out []float32, chars []string) OCRRecResult {
 // Wire emits the Go DocAnalyzer OCR-rec format: {"output": [[[text, score]]]}.
 func (r OCRRecResult) Wire() string {
 	// Emit the real recognition confidence (mean per-char softmax prob from
-	// ocrRecCTCDecode) so the wire schema matches ocr.py's
-	// recognize_batch_with_score, 4-level nesting.
+	// ocrRecCTCDecode) in the 4-level nested recognize-batch wire schema.
 	pair := []any{r.Text, r.Score}
 	arr1 := []any{pair}
 	arr2 := []any{arr1}
@@ -289,79 +302,68 @@ func (r OCRRecResult) Wire() string {
 	return string(out)
 }
 
-// recSession runs rec.onnx, whose output sequence length is dynamic: it scales
+// recSession runs rec.ort, whose output sequence length is dynamic: it scales
 // with the input width (≈ width/8), so a fixed-shape AdvancedSession cannot be
 // pre-sized per width and even a width-matched session would still emit a
 // varying seq length. Instead we use a DynamicAdvancedSession and pass a nil
 // output on every Run: onnxruntime allocates the correctly-shaped output
-// tensor, which we copy out before destroying it. The input tensor is
-// fixed-shape per (model, width), so one recSession is reused per width.
+// tensor, which we copy out before destroying it. The input tensor is NOT
+// cached: each Run allocates a fresh input tensor and frees it after (see
+// recSession.Run), so a pooled rec session holds only its weights in steady
+// state.
 type recSession struct {
 	inName   string
 	outName  string
 	sess     *ort.DynamicAdvancedSession
-	in       *ort.Tensor[float32]
 	poisoned bool
 }
 
-func newRecSession(modelPath, inName string, inShape []int64, outName string, intraOpThreads int) (*recSession, error) {
-	in := make([]float32, prod(inShape))
-	inT, err := ort.NewTensor(ort.NewShape(inShape...), in)
+func newRecSession(modelPath, inName string, inShape []int64, outName string, weights *weightSet) (*recSession, error) {
+	// Build the same options as NewSession: one intra-op thread, BFC arena
+	// disabled, and the shared initializers injected when weights != nil. See
+	// newSessionOptions in session.go for the rationale. Reusing it keeps the
+	// rec pool's session configuration in lockstep with the det/DLA/TSR pool.
+	opts, err := newSessionOptions(weights)
 	if err != nil {
 		return nil, err
 	}
-	opts, err := ort.NewSessionOptions()
-	if err != nil {
-		inT.Destroy()
-		return nil, err
-	}
-	// 0 → all cores (mirrors Python's onnxruntime default); OCR-rec does no
-	// contour extraction in the Run path, so parallelism is safe and matches
-	// deepdoc's reduction order for bit-stable parity.
-	if err := opts.SetIntraOpNumThreads(intraOpThreads); err != nil {
-		opts.Destroy()
-		inT.Destroy()
-		return nil, err
-	}
+	// The C session copies these options at creation time, so the options handle
+	// can be released once the session is built. The shared weight buffers are
+	// owned by the process-wide weightCache and outlive every session.
+	defer opts.Destroy()
 	sess, err := ort.NewDynamicAdvancedSession(modelPath,
 		[]string{inName}, []string{outName}, opts)
 	if err != nil {
-		opts.Destroy()
-		inT.Destroy()
 		return nil, err
 	}
-	return &recSession{inName: inName, outName: outName, sess: sess, in: inT}, nil
+	return &recSession{inName: inName, outName: outName, sess: sess}, nil
 }
 
-// Run copies input into the input tensor, executes with an auto-allocated
-// (dynamic) output, and returns the output data. The allocated output tensor
-// is destroyed before returning; out is a fresh copy the caller owns.
-func (s *recSession) Run(ctx context.Context, input []float32) ([]float32, error) {
-	if len(input) != len(s.in.GetData()) {
-		return nil, fmt.Errorf("recSession %s: input len %d != tensor len %d",
-			s.outName, len(input), len(s.in.GetData()))
+// Run allocates a fresh input tensor, executes with an auto-allocated
+// (dynamic) output, and returns the output data. Both tensors are destroyed
+// before returning; out is a fresh copy the caller owns.
+func (s *recSession) Run(ctx context.Context, in ModelInput) ([]float32, error) {
+	if err := in.validate(); err != nil {
+		return nil, fmt.Errorf("recSession %s: %w", s.outName, err)
 	}
 	opts, err := ort.NewRunOptions()
 	if err != nil {
 		return nil, err
 	}
 	defer opts.Destroy()
-	// Cancel an in-flight Run when the context is done. done closes once Run
-	// returns so the watcher exits even on the success path.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = opts.Terminate()
-		case <-done:
-		}
-	}()
+	// Terminate an in-flight Run on cancellation, and join the watcher before
+	// opts.Destroy() runs (defers are LIFO).
+	defer watchRunOptions(ctx, opts)()
 
-	copy(s.in.GetData(), input)
-	// nil output → onnxruntime allocates the actual-shaped tensor.
+	// Fresh input tensor per Run; freed right after the call. nil output →
+	// onnxruntime allocates the actual-shaped tensor.
+	inT, err := ort.NewTensor(ort.NewShape(in.Shape...), in.Data)
+	if err != nil {
+		return nil, err
+	}
+	defer inT.Destroy()
 	outputs := []ort.Value{nil}
-	if err := s.sess.RunWithOptions([]ort.Value{s.in}, outputs, opts); err != nil {
+	if err := s.sess.RunWithOptions([]ort.Value{inT}, outputs, opts); err != nil {
 		if ctx.Err() != nil {
 			s.poisoned = true
 		}
@@ -382,13 +384,11 @@ func (s *recSession) Run(ctx context.Context, input []float32) ([]float32, error
 	return out, nil
 }
 
-// Destroy releases the dynamic session and input tensor.
+// Destroy releases the dynamic session. Input/output tensors are no longer
+// owned by the session (allocated per Run and freed there).
 func (s *recSession) Destroy() {
 	if s.sess != nil {
 		s.sess.Destroy()
-	}
-	if s.in != nil {
-		s.in.Destroy()
 	}
 }
 

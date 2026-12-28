@@ -14,22 +14,21 @@
 //  limitations under the License.
 //
 
-// Package component — VariableAggregator (T3, plan §2.11.3 row 19).
+// Package component — VariableAggregator.
 //
 // For each "group" in its param, VariableAggregator walks a list of
 // variable selectors and picks the first one whose resolved value is
 // truthy. The picked value is exposed at outputs[<group_name>].
 //
-// Mirrors agent/component/variable_aggregator.py. The Python implementation
-// also records each group's variables list under the synthetic input key
-// "<group_name>.variables" for engine bookkeeping; the Go port skips that
-// side-effect because the canvas engine consumes param data directly via
-// the component factory, not via a re-emitted inputs map.
+// The canvas engine consumes param data directly via the component
+// factory, so there is no need to re-emit each group's variables list
+// under a synthetic "<group_name>.variables" input key.
 package component
 
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"ragflow/internal/agent/runtime"
 
@@ -42,12 +41,13 @@ const componentNameVariableAggregator = "VariableAggregator"
 // It mirrors the Python VariableAggregatorParam surface.
 type variableAggregatorParam struct {
 	// Groups is a list of {group_name, variables} dicts. Each
-	// group.variables entry is itself a {value: <ref-string>} dict.
+	// group.variables entry may be a plain ref string or a
+	// {value: <ref-string>} dict.
 	Groups []map[string]any `json:"groups"`
 }
 
 // Update copies a fresh param map into the receiver. Mirrors the Python
-// ComponentParamBase contract.
+// ComponentParamBase
 //
 // `groups` may arrive as either []any (engine-decoded from JSON) or
 // []map[string]any (test/direct construction); both shapes are accepted
@@ -77,7 +77,7 @@ func (p *variableAggregatorParam) Update(conf map[string]any) error {
 	out := make([]map[string]any, 0, len(groupsList))
 	for i, raw := range groupsList {
 		g, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || g == nil {
 			return &ParamError{Field: fmt.Sprintf("groups[%d]", i), Reason: "must be a map"}
 		}
 		out = append(out, g)
@@ -88,26 +88,7 @@ func (p *variableAggregatorParam) Update(conf map[string]any) error {
 
 // Check performs shallow validation. Mirrors VariableAggregatorParam.check.
 func (p *variableAggregatorParam) Check() error {
-	if len(p.Groups) == 0 {
-		return &ParamError{Field: "groups", Reason: "must not be empty"}
-	}
-	for i, g := range p.Groups {
-		name, _ := g["group_name"].(string)
-		if name == "" {
-			return &ParamError{Field: fmt.Sprintf("groups[%d].group_name", i), Reason: "must not be empty"}
-		}
-		vars, ok := g["variables"]
-		if !ok {
-			return &ParamError{Field: fmt.Sprintf("groups[%d].variables", i), Reason: "must be a list"}
-		}
-		switch vars.(type) {
-		case []any, []map[string]any:
-			// accept both shapes
-		default:
-			return &ParamError{Field: fmt.Sprintf("groups[%d].variables", i), Reason: "must be a list"}
-		}
-	}
-	return nil
+	return validateVariableAggregatorGroups(componentNameVariableAggregator, p.AsDict(), false)
 }
 
 // AsDict returns the params as a plain map.
@@ -135,7 +116,7 @@ func NewVariableAggregatorComponent(params map[string]any) (Component, error) {
 		return nil, fmt.Errorf("VariableAggregator: param update: %w", err)
 	}
 	if err := p.Check(); err != nil {
-		return nil, fmt.Errorf("VariableAggregator: param check: %w", err)
+		return nil, runtime.NewUserFacingError(err.Error())
 	}
 	return &VariableAggregatorComponent{
 		name:  componentNameVariableAggregator,
@@ -161,7 +142,7 @@ func (v *VariableAggregatorComponent) Name() string { return v.name }
 // per-invocation. When inputs["variables"] is absent the static param
 // config is used unchanged.
 func (v *VariableAggregatorComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	state, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx)
+	state, err := runtime.GetStateFromContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("VariableAggregator: %w", err)
 	}
@@ -212,11 +193,7 @@ func (v *VariableAggregatorComponent) Invoke(ctx context.Context, db *gorm.DB, i
 		}
 		selectors, _ := g["variables"].([]any)
 		for _, raw := range selectors {
-			sel, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			ref, _ := sel["value"].(string)
+			ref := normalizeSelectorRef(raw)
 			if ref == "" {
 				continue
 			}
@@ -229,6 +206,23 @@ func (v *VariableAggregatorComponent) Invoke(ctx context.Context, db *gorm.DB, i
 		}
 	}
 	return out, nil
+}
+
+// normalizeSelectorRef accepts selector maps from the UI and plain strings
+// from SDK/API-built canvases. Invalid or empty selectors are skipped.
+func normalizeSelectorRef(raw any) string {
+	var ref string
+	switch sel := raw.(type) {
+	case string:
+		ref = sel
+	case map[string]any:
+		ref, _ = sel["value"].(string)
+	default:
+		return ""
+	}
+	ref = strings.TrimSpace(ref)
+	ref = strings.Trim(ref, "{}")
+	return strings.TrimSpace(ref)
 }
 
 // Stream mirrors Invoke; VariableAggregator is a single-shot reduce.
@@ -275,9 +269,9 @@ func (v *VariableAggregatorComponent) Outputs() map[string]string {
 	return out
 }
 
-// isTruthy mirrors Python's bool() coercion: nil is false, empty
-// strings/slices/maps are false, zero numbers are false, false is
-// false, everything else is true.
+// isTruthy evaluates truthiness: nil is false, empty strings/slices/maps
+// are false, zero numbers are false, false is false, everything else
+// is true.
 func isTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:

@@ -4,28 +4,28 @@ title: "Files: Dataset Document Management"
 sidebar_label: "Files: Dataset Document Management"
 slug: /files_dataset_document_management
 sidebar_custom_props:
-  categoryIcon: LucideDatabaseZap
+  categoryIcon: LucideFiles
 ---
 
 # Files: Dataset Document Management
 
 ## Document Management Overview
 
-Document management is used to upload, add, parse, search, filter, enable, disable, delete, and maintain documents in a dataset. Documents become retrievable content only after parsing generates chunks. On the document management page, you can complete the complete process from importing files to parsing, checking results, maintaining metadata, and maintaining chunks.
+Document management is used to upload, parse, and manage documents in a dataset.
 
 ## Document List
 
-The document list is used to view the basic status of each document in the current dataset. The main fields in the list include **Name**, **Size**, **Source**, **Enabled**, **Chunks**, **Metadata**, **Parse**, **Status**, and **Action**.
+The document list shows each document's information and parsing progress.
 
-- **Name**: The document name.
-- **Size**: The document file size.
-- **Source**: The document source, such as local upload, associated data source, or file management.
-- **Enabled**: Whether the document participates in dataset retrieval. After a document is disabled, it remains in the dataset but is not used as a retrieval source.
-- **Chunks**: The number of chunks generated for the document. A value of `0` usually means the document has not been parsed, parsing failed, or no usable content was produced after parsing.
-- **Metadata**: The number of document-level metadata fields. Click this field to view or edit document metadata.
-- **Parse**: Displays the current parsing method or provides entries related to adjusting the parsing method and starting parsing.
-- **Status**: Displays the document parsing task status, used to determine whether the document is waiting for parsing, being parsed, parsed successfully, or failed.
-- **Action**: Provides operations such as renaming the document, viewing information, downloading, and deleting.
+- **Name**: The document name. Click it to view parsing results.
+- **Uploaded at**: When the document was uploaded.
+- **Chunks**: The number of chunks generated from the document.
+- **Metadata**: The number of document metadata fields. Click it to view or edit them.
+- **Parse**: The parsing method used for the document.
+- **Status**: Parsing status, progress, and log controls.
+- **Action**: Available document operations, such as renaming, downloading, and deleting.
+
+![Document list](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/document_list.jpg)
 
 ## Add Documents
 
@@ -39,28 +39,27 @@ Click **Add file** and select **Upload file** to upload documents from the local
 4. Choose whether to enable **Parse on creation** as needed.
 5. After confirming the upload, view the document status in the document list.
 
+![Upload documents and choose whether to parse on creation](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/upload_local_document.jpg)
+
 ### Add Documents from an Associated Data Source
 
-If a dataset has already been associated with an external data source in configuration, documents in the data source can be added to the dataset from the document management page. After addition, the documents enter the dataset document list. They still need to complete parsing before generating chunks, metadata, and retrieval content.
+To import external content, link a configured data source to the target Dataset through **Configuration**. Synchronization brings source documents into the Dataset; parsing then generates the chunks used for retrieval.
 
-Operation steps:
-
-1. Go to the **Files** page of the target dataset.
-2. Click **Add file** and select the associated data source entry.
-3. Select the documents to add.
-4. Confirm the addition and view the document status in the document list.
+1. Open the target **Dataset** and select **Configuration**.
+2. Find the **Data source** section and click **Link data source**.
+3. Select the configured data source connection and click **Confirm**.
+4. Review the linked source and its parsing settings. For synchronization and updates, follow [Add a Data Source to a Dataset and Synchronization and Updates](../data_source/add_to_knowledge_base_and_sync.md).
+5. Check synchronized documents and their parsing status on **Files**. Use **Logs > Data source** to inspect synchronization records.
 
 ### Add Documents from File
 
 Add documents from File Management
 
-Files that have already been uploaded to **File** can be added to a knowledge base by connecting them to the target knowledge base.
-Once connected, the files will be processed according to the configuration of the target knowledge base.
-For detailed instructions, see [**File > Connect to a knowledge base**](../file/link_dataset.md)
+Files already uploaded to **Library** can be added to a Dataset by connecting them to the target Dataset. Once connected, the files will be processed according to the configuration of the target Dataset. For detailed instructions, see [**Library > Connect to a Dataset**](../file/link_dataset.md).
 
 ## Parse Documents
 
-Document parsing converts source files into chunks, metadata, and other data available for retrieval. By default, documents use the current dataset configuration's parsing method. For documents that require special handling, you can also change the parsing method of a single document.
+Parsing generates chunks and metadata for retrieval. New documents inherit the Dataset's parser settings; existing documents keep their saved settings. You can change the parsing method of an individual document.
 
 ### Start Parsing
 
@@ -77,6 +76,10 @@ You can view the current parsing status of each document in the document list an
 
 If parsing fails, view the related information in **Logs**, troubleshoot the problem, and run parsing again.
 
+![View document parsing status](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/view_parsing_status.jpg)
+
+![View parsing task details and logs](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/start_parsing.jpg)
+
 ### Parse Again
 
 If parsing configuration changes or parsing results need to be updated, you can parse a document again. Common scenarios that require parsing again include:
@@ -88,13 +91,15 @@ If parsing configuration changes or parsing results need to be updated, you can 
 - The source document was updated or replaced.
 - Existing parsing results are incorrect and need to be regenerated.
 
-Parsing again may regenerate chunks and metadata. Before operating, confirm whether old results need to be retained, overwritten, or updated according to the interface prompt.
+After changing Dataset parser settings, click **Save** and choose **Yes** to apply them to existing files before reparsing. This replaces file-specific parser settings but does not regenerate content until you run parsing. Choose **No** to keep existing settings.
 
 ### Change the Parsing Method of a Single Document
 
 The parsing method in dataset configuration is the default parsing configuration for documents. If a document needs a different parsing method, you can change it separately in the document list or document detail page.
 
 This adjustment only applies to the current document and does not affect the default parsing configuration of the dataset.
+
+![Configure the parsing method of a document](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/reparse_document.jpg)
 
 ## Search and Filter Documents
 
@@ -119,7 +124,12 @@ After selecting the checkboxes on the left side of the document list, a batch op
 - **Metadata**: Maintain metadata for selected documents in bulk.
 - **Delete**: Delete selected documents.
 
+![Batch operations for selected documents](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/upload_local_document_2.jpg)
+
 ## Single-Document Operations
+
+
+![Single-document operation buttons](https://raw.githubusercontent.com/infiniflow/ragflow-docs/main/images/batch_operations.jpg)
 
 ### View and Manage Documents
 

@@ -15,13 +15,16 @@
  */
 
 import ArtifactForceGraph from '@/components/artifact-force-graph';
+import { OntologyAboxPanel } from '@/components/ontology-abox';
 import { TreeView, type TreeDataItem } from '@/components/ui/tree-view';
 import { CompilationTemplateKind } from '@/constants/compilation';
+import { renderRepresentation } from '@/ee/components/structure-graph/representation-renderer';
 import {
   type IArtifactGraph,
   type IArtifactGraphEntity,
 } from '@/interfaces/database/dataset';
 import {
+  type IClaimEvidence,
   type IStructureGraphTemplate,
   type StructureTemplateKind,
 } from '@/interfaces/database/document-structure';
@@ -30,26 +33,48 @@ import { useTranslation } from 'react-i18next';
 import {
   adaptKnowledgeGraphToForceGraph,
   adaptPageIndexToTreeData,
-  adaptTimelineToX6Data,
   adaptTreeToTreeData,
 } from './adapters';
 import MindMapG6Graph from './mindmap-g6-graph';
-import TimelineX6Graph from './timeline-x6-graph';
+import {
+  getKnowledgeGraphNodeLabel,
+  useKnowledgeGraphNodeColor,
+} from './use-knowledge-graph-node-style';
 
 export interface ClickableNode {
   id: string;
   name?: string;
   source_chunk_ids?: string[];
+  /** Tree leaves only: whether this node has child clusters. */
+  hasChildren?: boolean;
+  /** Leaf claim badge (tree slot). 0/undefined ⇒ nothing for the claims panel. */
+  badge?: React.ReactNode;
+  /** page_index fact/conclusion: gate-verified quotes for the detail panel. */
+  description?: string;
+  evidence?: IClaimEvidence[];
 }
 
 const EmptyForceGraphData: IArtifactGraph = { entities: [], relations: [] };
 
-interface RepresentationRendererProps {
+export interface RepresentationRendererProps {
   template?: IStructureGraphTemplate;
   onNodeClick?: (node: ClickableNode) => void;
   highlightNodeId?: string | null;
   totalEntities?: number;
   returnedEntities?: number;
+  /**
+   * Scope for the ontology model graph's drill-down (only that representation
+   * queries the index directly). Without it the graph still renders, but its
+   * class and property panels do not offer the drill-down.
+   */
+  datasetId?: string;
+  /**
+   * The document the page is showing, when it is a document page. Passed through
+   * so the ontology drill-down counts and lists the SAME scope the graph's
+   * numbers came from.
+   */
+  documentId?: string;
+  templateId?: string;
 }
 
 function UnsupportedPlaceholder({ kind }: { kind: StructureTemplateKind }) {
@@ -65,13 +90,22 @@ function UnsupportedPlaceholder({ kind }: { kind: StructureTemplateKind }) {
   );
 }
 
+/**
+ * Renders a structure template and forwards supported node selections.
+ * Knowledge graphs receive entity-type colors and labels; other graph views
+ * retain the shared defaults.
+ */
 export function RepresentationRenderer({
   template,
   onNodeClick,
   highlightNodeId,
   totalEntities,
   returnedEntities,
+  datasetId,
+  documentId,
+  templateId,
 }: RepresentationRendererProps) {
+  const getKnowledgeGraphNodeColor = useKnowledgeGraphNodeColor();
   const handleTreeItemClick = useCallback(
     (item: TreeDataItem | undefined) => {
       if (item?.source_chunk_ids?.length) {
@@ -79,6 +113,12 @@ export function RepresentationRenderer({
           id: item.id,
           name: item.name,
           source_chunk_ids: item.source_chunk_ids,
+          // Tree leaves are where the claims UI attaches; branches are pure
+          // structure and clicking them keeps the old behaviour.
+          hasChildren: !!item.children?.length,
+          badge: item.badge,
+          description: item.description,
+          evidence: item.evidence,
         });
       }
     },
@@ -93,15 +133,6 @@ export function RepresentationRenderer({
           name: node.name,
           source_chunk_ids: node.source_chunk_ids,
         });
-      }
-    },
-    [onNodeClick],
-  );
-
-  const handleTimelineNodeClick = useCallback(
-    (node: { id: string; name: string; source_chunk_ids?: string[] }) => {
-      if (node.source_chunk_ids?.length) {
-        onNodeClick?.(node);
       }
     },
     [onNodeClick],
@@ -174,6 +205,8 @@ export function RepresentationRenderer({
             data={forceGraphData}
             show
             getNodeId={getArtifactNodeName}
+            getNodeColor={getKnowledgeGraphNodeColor}
+            getNodeLabel={getKnowledgeGraphNodeLabel}
             onNodeClick={handleArtifactNodeClick}
             highlightNodeId={highlightNodeId}
             totalEntities={totalEntities}
@@ -181,13 +214,21 @@ export function RepresentationRenderer({
           />
         </div>
       );
-    case CompilationTemplateKind.Timeline:
+    case CompilationTemplateKind.Ontology:
+      // The ABox of this scope: the instances and assertions the model
+      // actually produced, as pages of rows with the source text behind each
+      // one. It is a list rather than a graph on purpose — the graph answered
+      // "what does the model declare", which is the template editor's job, and
+      // it left the rows of a class reachable only through a drill-down that
+      // could not say how much of them was on screen.
       return (
         <div className="mt-6 flex-1 min-h-0">
-          <TimelineX6Graph
-            data={adaptTimelineToX6Data(template)}
-            show
-            onNodeClick={handleTimelineNodeClick}
+          <OntologyAboxPanel
+            datasetId={datasetId ?? ''}
+            documentId={documentId}
+            templateId={templateId ?? template?.template_id}
+            classes={template.ontology?.classes}
+            properties={template.ontology?.properties}
           />
         </div>
       );
@@ -201,7 +242,7 @@ export function RepresentationRenderer({
           />
         </div>
       );
-    case CompilationTemplateKind.SessionGraph:
+    case CompilationTemplateKind.MemoryFacts:
       return (
         <div className="mt-6 flex-1 min-h-0">
           <ArtifactForceGraph
@@ -214,7 +255,7 @@ export function RepresentationRenderer({
           />
         </div>
       );
-    case CompilationTemplateKind.SessionEssence:
+    case CompilationTemplateKind.MemoryNotes:
       return (
         <div className="mt-6 flex-1 min-h-0">
           <MindMapG6Graph
@@ -238,6 +279,10 @@ export function RepresentationRenderer({
         </div>
       );
     default:
-      return <UnsupportedPlaceholder kind={template.kind} />;
+      return (
+        renderRepresentation({ template, onNodeClick }) ?? (
+          <UnsupportedPlaceholder kind={template.kind} />
+        )
+      );
   }
 }

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { getStructuredDatatype } from '@/utils/canvas-util';
 import { get, isPlainObject } from 'lodash';
 import { ReactNode, useCallback } from 'react';
@@ -6,7 +22,10 @@ import {
   JsonSchemaDataType,
   Operator,
 } from '../constant';
-import useGraphStore from '../store';
+import {
+  useSnapshotAwareGetNode,
+  useSnapshotAwareGetOperatorTypeFromId,
+} from './use-snapshot-graph';
 
 function splitValue(value?: string) {
   return typeof value === 'string' ? value?.split('@') : [];
@@ -16,7 +35,7 @@ function getNodeId(value: string) {
 }
 
 export function useShowSecondaryMenu() {
-  const { getOperatorTypeFromId } = useGraphStore((state) => state);
+  const getOperatorTypeFromId = useSnapshotAwareGetOperatorTypeFromId();
 
   const showSecondaryMenu = useCallback(
     (value: string, outputLabel: string) => {
@@ -33,7 +52,7 @@ export function useShowSecondaryMenu() {
 }
 
 export function useGetStructuredOutputByValue() {
-  const { getNode } = useGraphStore((state) => state);
+  const getNode = useSnapshotAwareGetNode();
 
   const getStructuredOutput = useCallback(
     (value: string) => {
@@ -52,9 +71,7 @@ export function useGetStructuredOutputByValue() {
 }
 
 export function useFindAgentStructuredOutputLabel() {
-  const getOperatorTypeFromId = useGraphStore(
-    (state) => state.getOperatorTypeFromId,
-  );
+  const getOperatorTypeFromId = useSnapshotAwareGetOperatorTypeFromId();
 
   const findAgentStructuredOutputLabel = useCallback(
     (
@@ -92,7 +109,7 @@ export function useFindAgentStructuredOutputLabel() {
 }
 
 export function useFindAgentStructuredOutputTypeByValue() {
-  const { getOperatorTypeFromId } = useGraphStore((state) => state);
+  const getOperatorTypeFromId = useSnapshotAwareGetOperatorTypeFromId();
   const filterStructuredOutput = useGetStructuredOutputByValue();
 
   const findTypeByValue = useCallback(
@@ -159,7 +176,7 @@ export function useFindAgentStructuredOutputTypeByValue() {
 }
 
 export function useFindAgentStructuredOutputLabelByValue() {
-  const { getNode } = useGraphStore((state) => state);
+  const getNode = useSnapshotAwareGetNode();
 
   const findAgentStructuredOutputLabel = useCallback(
     (value?: string) => {

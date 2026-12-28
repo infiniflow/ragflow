@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package chunk
@@ -24,7 +24,7 @@ import (
 )
 
 // backtickWrappedRE matches a backtick-wrapped multi-character token.
-// Case-sensitive on purpose (see #17384).
+// Case-sensitive on purpose.
 var backtickWrappedRE = regexp.MustCompile("`([^`]+)`")
 
 // HasWrappedDelimiter reports whether the delimiter field contains at least
@@ -36,6 +36,42 @@ func HasWrappedDelimiter(s string) bool {
 		return false
 	}
 	return backtickWrappedRE.MatchString(s)
+}
+
+// ParseDelimiterField converts the legacy Python delimiter string into the
+// canonical delimiter list used by the Go pipeline. Characters outside
+// backticks are individual Unicode delimiters; a backtick-wrapped token stays
+// as one list entry so multi-character delimiters remain lossless.
+func ParseDelimiterField(value string) []string {
+	if value == "" {
+		return []string{}
+	}
+	var delimiters []string
+	var wrapped strings.Builder
+	inWrapped := false
+	for _, r := range value {
+		if r == '`' {
+			if inWrapped {
+				wrapped.WriteRune(r)
+				delimiters = append(delimiters, wrapped.String())
+				wrapped.Reset()
+				inWrapped = false
+			} else {
+				inWrapped = true
+				wrapped.WriteRune(r)
+			}
+			continue
+		}
+		if inWrapped {
+			wrapped.WriteRune(r)
+			continue
+		}
+		delimiters = append(delimiters, string(r))
+	}
+	if wrapped.Len() > 0 {
+		delimiters = append(delimiters, wrapped.String())
+	}
+	return delimiters
 }
 
 // CompileDelimiterPattern builds an alternation regex from delimiter strings.
@@ -79,8 +115,8 @@ func CompileDelimiterPattern(delimiters []string) *regexp.Regexp {
 //     bare ones.
 //
 // Returns nil when no active entry remains. This helper exists for the
-// dataflow list API. The single-string parser_config.delimiter field is not
-// parsed in Go; only the []string list API is consumed.
+// dataflow list API. Call ParseDelimiterField before it when consuming the
+// legacy single-string parser_config field.
 func CompileDelimiterPatternList(delims []string, keepBare bool) *regexp.Regexp {
 	var out []string
 	seen := make(map[string]struct{})
@@ -141,4 +177,33 @@ func HasCustomDelimiterList(delims []string) bool {
 		}
 	}
 	return false
+}
+
+// CustomDelimiterPrefixes returns the inner text of every backtick-wrapped
+// entry in a TokenChunker-style delimiter list, longest-first and deduplicated.
+// Used when a custom delimiter marks record boundaries across DOCX paragraphs.
+func CustomDelimiterPrefixes(delims []string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, d := range delims {
+		if !strings.HasPrefix(d, "`") || !strings.HasSuffix(d, "`") || len(d) < 2 {
+			continue
+		}
+		inner := d[1 : len(d)-1]
+		if inner == "" {
+			continue
+		}
+		if _, ok := seen[inner]; ok {
+			continue
+		}
+		seen[inner] = struct{}{}
+		out = append(out, inner)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return utf8.RuneCountInString(out[i]) > utf8.RuneCountInString(out[j])
+	})
+	return out
 }

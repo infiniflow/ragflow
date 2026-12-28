@@ -1,3 +1,21 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+import { ChunkerMediaOptions } from '@/components/chunker-image-options';
+import { extendChunkerImageSchema } from '@/components/chunker-image-schema';
 import { FormFieldType, RenderField } from '@/components/dynamic-form';
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { useSyncExternalFormErrors } from '@/components/pipeline-operator-tabs/use-sync-external-form-errors';
@@ -10,6 +28,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { omit } from 'lodash';
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
 import {
@@ -57,16 +76,26 @@ const rulesSchema = z.array(
   }),
 );
 
-export const FormSchema = z.object({
-  method: z.nativeEnum(TitleChunkerMethod),
-  hierarchyHierarchy: z.string().optional(),
-  hierarchyGroup: z.string().optional(),
-  include_heading_content: z.boolean().optional(),
-  root_chunk_as_heading: z.boolean().optional(),
-  hierarchyRules: rulesSchema,
-  groupRules: rulesSchema,
-  chunk_token_cap: z.coerce.number().int().min(128).max(8000).optional(),
-});
+export const FormSchema = extendChunkerImageSchema(
+  z.object({
+    method: z.nativeEnum(TitleChunkerMethod),
+    hierarchyHierarchy: z.string().optional(),
+    hierarchyGroup: z.string().optional(),
+    include_heading_content: z.boolean().optional(),
+    root_chunk_as_heading: z.boolean().optional(),
+    hierarchyRules: rulesSchema,
+    groupRules: rulesSchema,
+    hierarchyChunkTokenCap: z.coerce
+      .number()
+      .int()
+      .min(128)
+      .max(8000)
+      .optional(),
+    groupChunkTokenCap: z.coerce.number().int().min(128).max(8000).optional(),
+    table_context_size: z.number().int().nonnegative().optional(),
+    image_context_size: z.number().int().nonnegative().optional(),
+  }),
+);
 
 export enum TitleChunkerRulesField {
   Hierarchy = 'hierarchyRules',
@@ -74,8 +103,15 @@ export enum TitleChunkerRulesField {
 }
 
 export type TitleChunkerFormSchemaType = z.infer<typeof FormSchema> & {
-  rules: z.infer<typeof rulesSchema>;
-  hierarchy: string;
+  // Pre-split keys carried by stored configs; the transforms migrate them
+  // into the split fields above, so they are absent from fresh form values.
+  rules?: z.infer<typeof rulesSchema>;
+  hierarchy?: string;
+  // Backend-facing cap key shared by both methods. The form edits the
+  // per-method split keys; transformTitleChunkerParams resolves the active
+  // method's value back into this one and falls back to it for canvas
+  // snapshots stored before the split existed.
+  chunk_token_cap?: number;
 };
 
 type LevelItemProps = {
@@ -114,7 +150,7 @@ function LevelItem({
         <Button
           className="self-end"
           type="button"
-          variant={'ghost'}
+          variant="delete"
           size="sm"
           onClick={handleRemove}
         >
@@ -195,7 +231,7 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
 
         return (
           <Card key={cardField.id}>
-            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-muted/20">
+            <CardHeader className="flex flex-row justify-between items-center py-3 px-4 border-b bg-bg-canvas/20">
               <div className="flex items-center gap-2">
                 <span className="font-medium text-sm">
                   {t('flow.rule', 'Rule')} {cardIndex + 1}
@@ -204,10 +240,10 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
               {fields.length > 1 && (
                 <Button
                   type="button"
-                  variant={'ghost'}
+                  variant="delete"
                   size="sm"
                   onClick={handleRemoveCard}
-                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+                  className="h-7 w-7 p-0"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>
@@ -224,17 +260,45 @@ function RulesFieldArray({ name }: RulesFieldArrayProps) {
   );
 }
 
+function RootChunkAsHeadingItem() {
+  const { t } = useTranslation();
+  return (
+    <RAGFlowFormItem
+      name="root_chunk_as_heading"
+      label={t('flow.rootAsHeading', 'Use root as heading')}
+      tooltip={t(
+        'flow.rootAsHeadingTip',
+        'Treat the root node as a H0 heading when building the hierarchy',
+      )}
+      horizontal={true}
+      labelClassName="w-full"
+      valueClassName="w-8"
+    >
+      {(field) => (
+        <Switch checked={field.value} onCheckedChange={field.onChange} />
+      )}
+    </RAGFlowFormItem>
+  );
+}
+
+// TitleChunkerForm also configures Manual's pinned-group variant.
 const TitleChunkerForm = ({
   node,
   onValuesChange,
   hideOutputs,
   externalErrors,
-}: INextOperatorForm) => {
+  pinMethodGroup,
+}: INextOperatorForm & { pinMethodGroup?: boolean }) => {
   const { t } = useTranslation();
   const initialValues = useFormValues(initialTitleChunkerValues, node);
 
   const form = useForm<TitleChunkerFormSchemaType>({
-    defaultValues: transformApiResponseToForm(initialValues),
+    defaultValues: pinMethodGroup
+      ? {
+          ...transformApiResponseToForm(initialValues),
+          method: TitleChunkerMethod.Group,
+        }
+      : transformApiResponseToForm(initialValues),
     resolver: zodResolver(FormSchema),
     mode: 'onChange',
   });
@@ -251,8 +315,25 @@ const TitleChunkerForm = ({
 
   const hierarchyOptions = useDynamicHierarchyOptions(form, activeRulesName);
 
+  const handleValuesChange = useCallback(
+    (values: any) => {
+      if (!pinMethodGroup) {
+        onValuesChange?.(values);
+        return;
+      }
+      onValuesChange?.(
+        omit(values, [
+          'include_heading_content',
+          'hierarchyChunkTokenCap',
+          'groupChunkTokenCap',
+        ]),
+      );
+    },
+    [pinMethodGroup, onValuesChange],
+  );
+
   useWatchFormChange(node?.id, form);
-  useFormChangeCallback(form, onValuesChange);
+  useFormChangeCallback(form, handleValuesChange);
 
   const handleToggleShowAllTip = useCallback(() => {
     setShowAllTip((prev) => !prev);
@@ -261,24 +342,26 @@ const TitleChunkerForm = ({
   return (
     <Form {...form}>
       <FormWrapper>
-        <RenderField
-          field={{
-            name: 'method',
-            type: FormFieldType.Segmented,
-            label: '',
-            options: [
-              {
-                label: t('flow.hierarchy'),
-                value: TitleChunkerMethod.Hierarchy,
-              },
-              // { label: t('flow.tree', 'Tree'), value: 'tree' },
-              {
-                label: t('flow.group', 'Group'),
-                value: TitleChunkerMethod.Group,
-              },
-            ],
-          }}
-        />
+        {!pinMethodGroup && (
+          <RenderField
+            field={{
+              name: 'method',
+              type: FormFieldType.Segmented,
+              label: '',
+              options: [
+                {
+                  label: t('flow.hierarchy'),
+                  value: TitleChunkerMethod.Hierarchy,
+                },
+                // { label: t('flow.tree', 'Tree'), value: 'tree' },
+                {
+                  label: t('flow.group', 'Group'),
+                  value: TitleChunkerMethod.Group,
+                },
+              ],
+            }}
+          />
+        )}
         <div
           className={`text-xs text-text-secondary w-full cursor-pointer `}
           onClick={handleToggleShowAllTip}
@@ -301,16 +384,26 @@ const TitleChunkerForm = ({
             </div>
           </div>
         </div>
-        <SliderInputFormField
-          name="chunk_token_cap"
-          max={8000}
-          min={128}
-          label={t('flow.chunkTokenCap', 'Chunk token cap')}
-          tooltip={t(
-            'flow.chunkTokenCapTip',
-            'Maximum tokens per chunk. Chunks exceeding the cap are re-split on sentence boundaries (Chinese/English period, exclamation mark, question mark, newline). 0 disables the cap.',
-          )}
-        />
+        {!pinMethodGroup && (
+          // Each method edits its own cap field; key={method} remounts the
+          // slider so it displays the active method's value.
+          <SliderInputFormField
+            key={method}
+            name={
+              method === TitleChunkerMethod.Group
+                ? 'groupChunkTokenCap'
+                : 'hierarchyChunkTokenCap'
+            }
+            max={8000}
+            min={128}
+            label={t('flow.chunkTokenCap', 'Chunk token cap')}
+            tooltip={t(
+              'flow.chunkTokenCapTip',
+              'Maximum tokens per text chunk. Chunks exceeding the cap are re-split on sentence boundaries; boundary-less runs are hard-split. Tables and images are not split.',
+            )}
+          />
+        )}
+        <ChunkerMediaOptions />
         <RAGFlowFormItem
           name={'hierarchyHierarchy'}
           label={''}
@@ -345,26 +438,10 @@ const TitleChunkerForm = ({
               )}
             </RAGFlowFormItem>
 
-            <RAGFlowFormItem
-              name="root_chunk_as_heading"
-              label={t('flow.rootAsHeading', 'Use root as heading')}
-              tooltip={t(
-                'flow.rootAsHeadingTip',
-                'Treat the root node as a H0 heading when building the hierarchy',
-              )}
-              horizontal={true}
-              labelClassName="w-full"
-              valueClassName="w-8"
-            >
-              {(field) => (
-                <Switch
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              )}
-            </RAGFlowFormItem>
+            <RootChunkAsHeadingItem />
           </>
         )}
+        {pinMethodGroup && <RootChunkAsHeadingItem />}
         <div
           className={
             method === TitleChunkerMethod.Hierarchy ? 'block' : 'hidden'

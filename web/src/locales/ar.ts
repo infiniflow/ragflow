@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -21,6 +37,7 @@ export default {
       next: 'التالي',
       create: 'إنشاء',
       edit: 'تعديل',
+      configuration: 'إعدادات',
       upload: 'رفع',
       english: 'الإنجليزية',
       portugueseBr: 'البرتغالية (البرازيل)',
@@ -74,6 +91,46 @@ export default {
       selected: 'محدد',
       seeAll: 'عرض الكل',
       owner: 'المالك',
+      removeIt: 'هل أنت متأكد من إزالته؟',
+      removeThem: 'هل أنت متأكد من إزالتها؟',
+      top: 'أعلى {{top}}',
+      stop: 'إيقاف',
+      resume: 'استئناف',
+      nameSlashError: 'لا يمكن أن يحتوي الاسم على "/"',
+      descriptionPlaceholder: 'أدخل الوصف',
+      descriptionMaxLength: 'يجب ألا يزيد الوصف على {{max}} حرفًا.',
+      createdAt: 'تاريخ الإنشاء',
+      turkish: 'التركية',
+      dutch: 'الهولندية',
+      slovak: 'السلوفاكية',
+      czech: 'التشيكية',
+      readOnly: 'للقراءة فقط',
+      viewMore: 'عرض المزيد',
+      viewLess: 'عرض أقل',
+      modelUnavailable:
+        'النموذج المحدد غير متاح (تم حذفه أو لا تملك صلاحية الوصول إليه)، يرجى اختيار نموذج آخر',
+      previous: 'السابق',
+      reset: 'إعادة تعيين',
+      searchOrEnterToAdd: 'ابحث أو اضغط Enter للإضافة',
+      bulkOperate: 'إجراء جماعي',
+      running: 'قيد التشغيل...',
+      renameDescription: 'أدخل اسمًا جديدًا لهذا العنصر.',
+      prev: 'السابق',
+      documentPreview: {
+        htmlTitle: 'معاينة مستند HTML',
+        emailHtmlTitle: 'معاينة HTML للبريد الإلكتروني',
+        decodeFailed: 'فشل فك ترميز محتوى المستند',
+        emailParseFallback:
+          'فشل تحليل هذه الرسالة. يُعرض المصدر الأصلي بدلًا منها.',
+        from: 'من',
+        to: 'إلى',
+        cc: 'نسخة إلى',
+        date: 'التاريخ',
+        noSubject: '(بدون موضوع)',
+        emptyEmailBody: '(لا يوجد محتوى)',
+        attachments: 'المرفقات ({{count}})',
+        unnamedAttachment: 'مرفق بدون اسم',
+      },
     },
     login: {
       loginTitle: 'سجّل الدخول إلى حسابك',
@@ -114,6 +171,33 @@ export default {
       welcome: 'مرحبا بكم في',
       dataset: 'مجموعة البيانات',
       memories: 'الذاكرة',
+    },
+    home: {
+      banner: 'أبرز التحديثات',
+      slide: 'الشريحة {{number}}',
+      recents: 'الأحدث',
+      noRecents: 'لا توجد تطبيقات حديثة',
+      templates: 'القوالب',
+      loading: 'جارٍ تحميل القوالب...',
+      noTemplates: 'لا توجد قوالب متاحة',
+    },
+    sidebar: {
+      context: 'السياق',
+      application: 'التطبيق',
+      studio: 'الاستوديو',
+      library: 'المكتبة',
+      integrations: 'عمليات التكامل',
+      team: 'الفريق',
+      mcp: 'MCP',
+      theme: 'المظهر',
+      darkTheme: 'المظهر الداكن',
+      lightTheme: 'المظهر الفاتح',
+      systemTheme: 'مظهر النظام',
+      docs: 'الوثائق',
+      language: 'اللغة',
+      version: 'الإصدار',
+      collapseSidebar: 'طي الشريط الجانبي',
+      expandSidebar: 'توسيع الشريط الجانبي',
     },
     memories: {
       llmTooltip:
@@ -168,6 +252,27 @@ export default {
         source: 'مصدر',
         enable: 'يُمكَِن',
         action: 'فعل',
+        observations: 'الملاحظات',
+        observationsDescription:
+          'تُدمج الحقائق والملاحظات القصيرة في ملاحظات مجمّعة. تكرار الحقيقة يضيف دليلًا، وتغيّر القيمة يحدّث الجملة.',
+        noObservations: 'لا توجد ملاحظات بعد.',
+        observationSources: 'عدد المصادر: {{count}}',
+        consolidateNow: 'الدمج الآن',
+        consolidationQueued: 'أُضيف الدمج إلى قائمة الانتظار.',
+        retryFailedRows: 'إعادة محاولة الصفوف الفاشلة',
+        consolidationResetQueued:
+          'مُسحت الصفوف الفاشلة وأُضيف الدمج إلى قائمة الانتظار.',
+        consolidationQueueFailed: 'فشلت إضافة الدمج إلى قائمة الانتظار.',
+        consolidationIdle: 'محدّثة',
+        consolidationPending: 'معلّق',
+        consolidationWaiting: 'في انتظار الاستخراج',
+        consolidationExhausted: 'توقفت المحاولات بعد تكرار الفشل',
+        consolidationRunning: 'قيد التشغيل',
+        consolidationFailed: 'فشل',
+        consolidatedAt: 'وقت الدمج',
+        neverConsolidated: 'لم يُدمج بعد',
+        consolidationAttempts: 'المحاولات',
+        consolidationError: 'آخر خطأ',
       },
       config: {
         memorySizeTooltip:
@@ -187,10 +292,12 @@ export default {
         systemPromptPlaceholder: 'الرجاء إدخال موجه النظام',
         userPrompt: 'موجه المستخدم',
         userPromptPlaceholder: 'الرجاء إدخال موجه المستخدم',
+        titleDescription:
+          'حدّث إعدادات الذاكرة هنا، وخصوصًا نموذج LLM والموجهات.',
+        descriptionPlaceholder: 'اكتب وصفًا للذاكرة',
       },
       sideBar: {
         messages: 'رسائل',
-        configuration: 'إعدادات',
       },
     },
     knowledgeList: {
@@ -203,8 +310,35 @@ export default {
       searchKnowledgePlaceholder: 'يبحث',
       noMoreData: 'هذا كل شيء. لا شيء أكثر.',
       parserRequired: 'طريقة التقسيم مطلوبة',
+      builtInTemplate: 'قالب مدمج',
+      ingestionPipeline: 'خط أنابيب الاستيعاب',
+      dataFlowRequired: 'تدفق البيانات مطلوب',
+      dataSource: 'مصدر البيانات',
+      dataSourceStandard: 'قياسي',
+      dataSourceStandardHint: 'رفع الملفات بعد الإنشاء',
+      dataSourceFolder: 'مجلد محلي',
+      dataSourceFolderHint: 'فهرسة في المكان نفسه دون نسخ (سطح المكتب)',
+      folderPath: 'المجلد',
+      folderPathPlaceholder: 'اختر مجلدًا',
+      pickFolder: 'اختيار…',
+      pickFolderUnavailable:
+        'نافذة اختيار المجلد غير متاحة هنا، اكتب المسار الكامل بدلًا منها.',
+      folderBrowserTitle: 'اختر مجلدًا',
+      folderBrowserHint:
+        'تصفّح الجهاز الذي يعمل عليه خادم تطبيق سطح المكتب واختر المجلد المراد فهرسته في مكانه.',
+      folderBrowserRoots: 'وحدات التخزين',
+      folderBrowserUp: 'للأعلى',
+      folderBrowserSelect: 'اختيار هذا المجلد',
+      folderBrowserEmpty: 'لا توجد مجلدات فرعية',
+      folderBrowserLoading: 'جارٍ قراءة المجلدات…',
+      folderBrowserFailed: 'تعذّرت قراءة هذا المجلد.',
+      attachFolderFailed:
+        'أُنشئت مجموعة البيانات لكن تعذّر ربط المجلد بها. افتح مجموعة البيانات وأضف المصدر من جديد.',
+      folderPathRequired: 'اختر مجلدًا محليًا أولًا',
     },
     knowledgeDetails: {
+      reselectParserAfterUploadHint:
+        'تابع الرفع، وسيحوّل النظام هذه الملفات تلقائيًا إلى إعداد تحليل مدمج يدعم أنواعها.',
       metadata: {
         fields: 'الحقول',
         selectFiles: 'الملفات المحددة ({{count}})',
@@ -297,14 +431,13 @@ export default {
       chunkMethodTab: 'طريقة القطعة',
       testResults: 'نتائج',
       testSetting: 'جلسة',
-      retrievalTesting: 'اختبار الاسترجاع',
+      retrievalTesting: 'الاسترجاع',
       retrievalTestingDescription:
-        'قم بإجراء اختبار استرجاع للتحقق مما إذا كان RAGFlow يمكنه استرداد المحتوى المقصود لـ LLM.',
+        'قم بإجراء الاسترجاع للتحقق مما إذا كان RAGFlow يمكنه استرداد المحتوى المقصود لـ LLM.',
       Parse: 'تحليل',
       dataset: 'مجموعة البيانات',
-      testing: 'اختبار الاسترجاع',
+      testing: 'الاسترجاع',
       files: 'ملفات',
-      configuration: 'إعدادات',
       knowledgeGraph: 'الرسم البياني المعرفي',
       name: 'اسم',
       namePlaceholder: 'الرجاء إدخال الاسم!',
@@ -318,7 +451,7 @@ export default {
       webCrawl: 'الزحف على شبكة الإنترنت',
       chunkNumber: 'قطع',
       uploadDate: 'تاريخ التحميل',
-      chunkMethod: 'طريقة التقطيع',
+      parsingMode: 'نمط التحليل',
       enabled: 'يُمكَِن',
       disabled: 'إبطال',
       action: 'فعل',
@@ -333,16 +466,16 @@ export default {
       noTestResultsForNotRuned:
         'لم يتم إجراء أي اختبار حتى الآن. سوف تظهر النتائج هنا.',
       testingDescription:
-        'قم بإجراء اختبار استرجاع للتحقق مما إذا كان RAGFlow يمكنه استرداد المحتوى المقصود لـ LLM. إذا قمت بتعديل الإعدادات الافتراضية، مثل وزن تشابه الكلمة الرئيسية أو حد التشابه، لتحقيق النتائج المثلى، فاعلم أن هذه التغييرات لن يتم حفظها تلقائيًا. يجب عليك تطبيقها على إعدادات مساعد الدردشة أو إعدادات مكون وكيل الاسترداد.',
+        'قم بإجراء الاسترجاع للتحقق مما إذا كان RAGFlow يمكنه استرداد المحتوى المقصود لـ LLM. إذا قمت بتعديل الإعدادات الافتراضية، مثل وزن تشابه الكلمة الرئيسية أو حد التشابه، لتحقيق النتائج المثلى، فاعلم أن هذه التغييرات لن يتم حفظها تلقائيًا. يجب عليك تطبيقها على إعدادات مساعد الدردشة أو إعدادات مكون وكيل الاسترداد.',
       similarityThreshold: 'عتبة التشابه',
       similarityThresholdTip:
-        'يستخدم RAGFlow إما مزيجًا من تشابه الكلمات الرئيسية المرجحة وتشابه جيب التمام المتجه المرجح، أو مزيجًا من تشابه الكلمات الرئيسية المرجحة ودرجة إعادة الترتيب المرجحة أثناء الاسترجاع. تحدد هذه المعلمة الحد الأدنى لأوجه التشابه بين استعلام المستخدم والقطع. سيتم استبعاد أي قطعة ذات درجة تشابه أقل من هذا الحد من النتائج. افتراضيًا، يتم تعيين العتبة على 20. وهذا يعني أنه سيتم استرداد الأجزاء ذات درجة التشابه الهجين 20 أو أعلى فقط.',
+        'يستخدم RAGFlow أثناء الاسترجاع إما مزيجًا من تشابه الكلمات الرئيسية الموزون وتشابه جيب التمام المتجهي الموزون، أو مزيجًا من تشابه الكلمات الرئيسية الموزون ودرجة إعادة الترتيب الموزونة عند اختيار نموذج لإعادة الترتيب. تحدد هذه المعلمة عتبة التشابه بين استعلام المستخدم والمقاطع. سيتم استبعاد أي مقطع تقل درجة تشابهه عن هذه العتبة من النتائج. افتراضيًا، تُضبط العتبة على 20، ما يعني أنه لن يتم استرداد سوى المقاطع التي تبلغ درجة التشابه الهجين لها 20 أو أكثر. إذا ضُبط وزن تشابه المتجهات على 0، فلا تنطبق هذه العتبة.',
       vectorSimilarityWeight: 'ناقل تشابه الوزن',
       vectorSimilarityWeightTip:
-        'يؤدي هذا إلى تعيين وزن تشابه الكلمات الرئيسية في درجة التشابه المجمعة، إما المستخدمة مع تشابه جيب التمام المتجه أو مع درجة إعادة الترتيب. مجموع الوزنين يجب أن يساوي 1.0.',
+        'يحدد هذا وزن تشابه المتجهات في درجة التشابه المجمعة، سواء استُخدم مع تشابه جيب التمام المتجهي أو مع درجة إعادة الترتيب. يجب أن يساوي مجموع الوزنين 1.0.',
       keywordSimilarityWeight: 'وزن تشابه الكلمات الرئيسية',
       keywordSimilarityWeightTip:
-        'يؤدي هذا إلى تعيين وزن تشابه الكلمات الرئيسية في درجة التشابه المجمعة، إما المستخدمة مع تشابه جيب التمام المتجه أو مع درجة إعادة الترتيب. مجموع الوزنين يجب أن يساوي 1.0.',
+        'يحدد هذا وزن تشابه الكلمات الرئيسية في درجة التشابه المجمعة. يجب أن يساوي مجموع وزني المتجهات والكلمات الرئيسية 1.0.',
       testText: 'نص الاختبار',
       testTextPlaceholder: 'أدخل سؤالك هنا!',
       testingLabel: 'يجري',
@@ -370,10 +503,6 @@ export default {
       layoutRecognize: 'محلل قوات الدفاع الشعبي',
       layoutRecognizeTip:
         'استخدم نموذجًا مرئيًا لتحليل تخطيط PDF لتحديد موقع عناوين المستندات وكتل النص والصور والجداول بشكل فعال. إذا تم اختيار الخيار البسيط، فسيتم استرداد النص العادي فقط في ملف PDF. يرجى ملاحظة أن هذا الخيار يعمل حاليًا فقط مع مستندات PDF.',
-      taskPageSize: 'حجم صفحة المهمة',
-      taskPageSizeMessage: 'الرجاء إدخال حجم صفحة المهمة الخاصة بك!',
-      taskPageSizeTip:
-        'أثناء التعرف على التخطيط، يتم تقسيم ملف PDF إلى أجزاء ومعالجته بالتوازي لزيادة سرعة المعالجة. تحدد هذه المعلمة حجم كل قطعة. يقلل حجم القطعة الأكبر من احتمالية تقسيم النص المستمر بين الصفحات.',
       addPage: 'إضافة صفحة',
       greaterThan: 'يجب أن تكون القيمة الحالية أكبر من!',
       greaterThanPrevious: 'يجب أن تكون القيمة الحالية أكبر من السابقة!',
@@ -389,7 +518,7 @@ export default {
       rerankModel: 'إعادة ترتيب النموذج',
       rerankPlaceholder: 'الرجاء التحديد',
       rerankTip:
-        'خياري. إذا تركت فارغة، فسوف يستخدم RAGFlow مجموعة من تشابه الكلمات الرئيسية الموزونة وتشابه جيب التمام المتجه الموزون؛ إذا تم تحديد نموذج إعادة الترتيب، فستحل درجة إعادة الترتيب المرجحة محل تشابه جيب تمام المتجه المرجح. يرجى العلم أن استخدام نموذج إعادة الترتيب سيؤدي إلى زيادة وقت استجابة النظام بشكل كبير. إذا كنت ترغب في استخدام نموذج إعادة الترتيب، فتأكد من استخدام أداة إعادة ترتيب SaaS؛ إذا كنت تفضل نموذج إعادة الترتيب المنشور محليًا، فتأكد من بدء تشغيل RAGFlow باستخدام docker-compose-gpu.yml.',
+        'خياري. إذا تركت فارغة، فسوف يستخدم RAGFlow مجموعة من تشابه الكلمات الرئيسية الموزونة وتشابه جيب التمام المتجه الموزون؛ إذا تم تحديد نموذج إعادة الترتيب، فستحل درجة إعادة الترتيب المرجحة محل تشابه جيب تمام المتجه المرجح. يرجى العلم أن استخدام نموذج إعادة الترتيب سيؤدي إلى زيادة وقت استجابة النظام بشكل كبير.',
       topK: 'توب ك',
       topKTip:
         'يستخدم هذا الإعداد مع نموذج إعادة الترتيب، ويحدد عدد مجموعات النص التي سيتم إرسالها إلى نموذج إعادة الترتيب المحدد.',
@@ -400,15 +529,12 @@ export default {
       childrenDelimiter: 'محدد للنص',
       childrenDelimiterTip:
         'يمكن أن يتكون المحدد أو الفاصل من حرف خاص واحد أو عدة أحرف. إذا كانت هناك أحرف متعددة، فتأكد من أنها محاطة بعلامات التحديد الخلفية (``). على سبيل المثال، إذا قمت بتكوين المحددات الخاصة بك على النحو التالي: \\n`##`;، فسيتم فصل النصوص الخاصة بك عند فواصل الأسطر ورموز التجزئة المزدوجة (##) والفواصل المنقوطة.',
-      html4excel: 'إكسل إلى HTML',
-      html4excelTip:
-        'استخدم مع طريقة التقطيع العامة. عند التعطيل، سيتم تحليل جداول البيانات (XLSX أو XLS(Excel 97-2003)) الموجودة في قاعدة المعرفة إلى أزواج قيمة المفتاح. عند التمكين، سيتم تحليلها إلى جداول HTML، مع تقسيم كل 12 صفًا إذا كان الجدول الأصلي يحتوي على أكثر من 12 صفًا. راجع https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration للحصول على التفاصيل.',
       autoKeywords: 'الكلمة الرئيسية التلقائية',
       autoKeywordsTip:
-        'قم باستخراج الكلمات الرئيسية N تلقائيًا لكل مجموعة لزيادة تصنيفها للاستعلامات التي تحتوي على تلك الكلمات الرئيسية. انتبه إلى أنه سيتم استهلاك الرموز المميزة الإضافية بواسطة نموذج الفهرسة المحدد في "التكوين". يمكنك التحقق من الكلمات الأساسية المضافة أو تحديثها لمقطع من قائمة المقاطع. للحصول على التفاصيل، راجع https://ragflow.io/docs/dev/autokeyword_autoquestion.',
+        'قم باستخراج الكلمات الرئيسية N تلقائيًا لكل مجموعة لزيادة تصنيفها للاستعلامات التي تحتوي على تلك الكلمات الرئيسية. انتبه إلى أنه سيتم استهلاك الرموز المميزة الإضافية بواسطة نموذج الفهرسة المحدد في "التكوين". يمكنك التحقق من الكلمات الأساسية المضافة أو تحديثها لمقطع من قائمة المقاطع. للحصول على التفاصيل، راجع https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.',
       autoQuestions: 'سؤال تلقائي',
       autoQuestionsTip:
-        'قم باستخراج الأسئلة N تلقائيًا لكل مجموعة لزيادة تصنيفها للاستعلامات التي تحتوي على تلك الأسئلة. يمكنك التحقق من الأسئلة المضافة أو تحديثها لمقطع من قائمة المقاطع. لن تعطل هذه الميزة عملية التقسيم في حالة حدوث خطأ، إلا أنها قد تضيف نتيجة فارغة إلى المقطع الأصلي. انتبه إلى أنه سيتم استهلاك الرموز المميزة الإضافية بواسطة نموذج الفهرسة المحدد في "التكوين". للحصول على التفاصيل، راجع https://ragflow.io/docs/dev/autokeyword_autoquestion.',
+        'قم باستخراج الأسئلة N تلقائيًا لكل مجموعة لزيادة تصنيفها للاستعلامات التي تحتوي على تلك الأسئلة. يمكنك التحقق من الأسئلة المضافة أو تحديثها لمقطع من قائمة المقاطع. لن تعطل هذه الميزة عملية التقسيم في حالة حدوث خطأ، إلا أنها قد تضيف نتيجة فارغة إلى المقطع الأصلي. انتبه إلى أنه سيتم استهلاك الرموز المميزة الإضافية بواسطة نموذج الفهرسة المحدد في "التكوين". للحصول على التفاصيل، راجع https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.',
       redo: 'هل تريد مسح القطع الموجودة ({{chunkNum}})؟',
       setMetaData: 'تعيين البيانات الوصفية',
       pleaseInputJson: 'الرجاء إدخال JSON',
@@ -419,8 +545,41 @@ export default {
         'الوثيقة مرتبطة بالرسم البياني المعرفي. بعد الحذف، سيتم حذف معلومات العقدة والعلاقة ذات الصلة، ولكن لن يتم تحديث الرسم البياني على الفور. يتم تنفيذ إجراء تحديث الرسم البياني أثناء عملية تحليل المستند الجديد الذي يحمل مهمة استخراج الرسم البياني المعرفي.',
       plainText: 'ساذج',
       reRankModelWaring: 'يستغرق نموذج إعادة التصنيف وقتًا طويلاً للغاية.',
+      ingestionProgress: {
+        status: 'الحالة',
+        parsing: 'جارٍ التحليل',
+        completed: 'مكتمل',
+        failed: 'فشل',
+        stopped: 'متوقف',
+        totalDuration: 'المدة الإجمالية',
+        chunks: 'القطع',
+        currentStage: 'المرحلة الحالية',
+        progress: 'التقدم',
+        elapsed: 'الوقت المنقضي',
+        updatedAt: 'آخر تحديث',
+        unavailable: 'معلومات التقدم غير متاحة مؤقتًا؛ راجع السجل الكامل.',
+        detailUnavailable: 'تفاصيل التقدم غير متاحة مؤقتًا',
+        viewFullLog: 'عرض السجل الكامل',
+        loadingEarlierEvents: 'جارٍ تحميل الأحداث السابقة…',
+        units: {
+          'page:parse': 'تحليل الصفحات',
+          'chunk:final': 'تقسيم النص',
+          'chunk:keywords': 'استخراج الكلمات المفتاحية',
+          'chunk:tags': 'استخراج العلامات',
+          'chunk:remaining': 'استكمال المعلومات',
+          'chunk:embed': 'التضمين',
+          'chunk:claim': 'استخراج الادعاءات',
+          'batch:generate': 'التوليد الدفعي',
+          'batch:embed': 'التضمين الدفعي',
+          'batch:map': 'معالجة الدفعات (Map)',
+          'job:plan': 'تخطيط المهمة',
+          'page:refine': 'تحسين الصفحات',
+          'row:dedup': 'إزالة تكرار الصفوف',
+        },
+      },
     },
     knowledgeConfiguration: {
+      builtInSuffix: ' (built in)',
       globalIndexModelTip:
         'يستخدم لإنشاء بيانات التعريف التلقائية والكلمات الرئيسية التلقائية والأسئلة التلقائية. سيؤثر أداء النموذج على جودة التوليد.',
       globalIndexModel: 'نموذج الفهرسة',
@@ -447,8 +606,8 @@ export default {
       paddleocrApiUrlPlaceholder:
         'على سبيل المثال https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'رمز الوصول إلى استوديو الذكاء الاصطناعي',
-      paddleocrAccessTokenTip: 'رمز الوصول إلى PaddleOCR API (اختياري)',
-      paddleocrAccessTokenPlaceholder: 'رمز AI Studio الخاص بك (اختياري)',
+      paddleocrAccessTokenTip: 'رمز الوصول إلى PaddleOCR API',
+      paddleocrAccessTokenPlaceholder: 'رمز AI Studio الخاص بك',
       paddleocrAlgorithm: 'خوارزمية PaddleOCR',
       paddleocrAlgorithmTip: 'الخوارزمية المستخدمة لتحليل PaddleOCR',
       paddleocrSelectAlgorithm: 'حدد الخوارزمية',
@@ -486,7 +645,7 @@ export default {
       dataFlowPlaceholder: 'الرجاء تحديد خط أنابيب.',
       buildItFromScratch: 'بنائها من الصفر',
       dataFlow: 'خط أنابيب',
-      parseType: 'نوع التحليل',
+      parsingMode: 'نمط التحليل',
       manualSetup: 'اختر خط الأنابيب',
       builtIn: 'مدمج',
       titleDescription:
@@ -508,8 +667,6 @@ export default {
         'إذا تم تعيينه على "فريق"، فسيتمكن جميع أعضاء فريقك من إدارة قاعدة المعرفة.',
       chunkTokenNumberTip:
         'إنه يعين نوعًا ما عتبة الرمز المميز لإنشاء قطعة. سيتم دمج المقطع الذي يحتوي على عدد أقل من الرموز المميزة من هذا الحد مع المقاطع التالية حتى يتجاوز عدد الرموز المميزة الحد، وعند هذه النقطة يتم إنشاء القطعة. لا يتم إنشاء أي قطعة جديدة ما لم تتم مواجهة محدد، حتى لو تم تجاوز الحد.',
-      chunkMethod: 'طريقة التقطيع',
-      chunkMethodTip: 'عرض النصائح على اليمين.',
       upload: 'رفع',
       english: 'إنجليزي',
       chinese: 'الصينية',
@@ -564,7 +721,7 @@ export default {
       tag: '<p> تعمل قاعدة المعرفة التي تستخدم طريقة التقطيع "Tag" كمجموعة علامات. تستخدمها قواعد المعرفة الأخرى لوضع علامات على الأجزاء الخاصة بها، ويتم أيضًا وضع علامات على الاستعلامات الخاصة بقواعد المعرفة هذه باستخدام مجموعة العلامات هذه.</p>\n<p> ستشارك مجموعة العلامات <b>NOT</b> بشكل مباشر في عملية إنشاء الاسترجاع المعزز (RAG).</p>\n<p>كل جزء في قاعدة المعرفة هذه عبارة عن زوج مستقل من علامات الوصف.</p>\n<p> تتضمن تنسيقات الملفات المدعومة <b>XLSX</b> و<b>CSV/TXT</b>:</p>\n<p>إذا كان الملف بتنسيق <b>XLSX</b>، فيجب أن يحتوي على عمودين بدون رؤوس: أحدهما لأوصاف العلامات والآخر لأسماء العلامات، مع عمود الوصف الذي يسبق عمود العلامة. يُقبل تعدد الأوراق، بشرط أن تكون الأعمدة منظمة بشكل صحيح.</p>\n<p>إذا كان الملف بتنسيق <b>CSV/TXT</b>، فيجب أن يكون مشفرًا بـ UTF-8 باستخدام TAB كمحدد لفصل الأوصاف والعلامات.</p>\n<p>في عمود العلامات، يتم استخدام <b>comma</b> لفصل العلامات.</p>\n<i> سيتم تجاهل سطور النصوص التي لا تتبع القواعد المذكورة أعلاه.</i>',
       useRaptor: 'رابتور',
       useRaptorTip:
-        'يمكن استخدام RAPTOR لمهام الإجابة على الأسئلة متعددة القفزات. انتقل إلى صفحة الملفات، وانقر فوق إنشاء > RAPTOR لتمكينه. راجع https://ragflow.io/docs/dev/enable_raptor للحصول على التفاصيل.',
+        'يمكن استخدام RAPTOR لمهام الإجابة على الأسئلة متعددة القفزات. انتقل إلى صفحة الملفات، وانقر فوق إنشاء > RAPTOR لتمكينه. راجع https://ragflow.io/docs/knowledge_compilation/built_in_templates_and_dedicated_configuration#tree للحصول على التفاصيل.',
       prompt: 'اِسْتَدْعَى',
       promptTip:
         'استخدم موجه النظام لوصف مهمة LLM، وتحديد كيفية الاستجابة لها، وتحديد المتطلبات المتنوعة الأخرى. غالبًا ما يتم استخدام موجه النظام جنبًا إلى جنب مع المفاتيح (المتغيرات)، والتي تعمل كمدخلات بيانات متنوعة لـ LLM. استخدم شرطة مائلة للأمام `/` أو الزر (x) لإظهار المفاتيح المطلوب استخدامها.',
@@ -601,7 +758,7 @@ export default {
       addTag: 'إضافة علامة',
       useGraphRag: 'الرسم البياني المعرفي',
       useGraphRagTip:
-        'قم بإنشاء رسم بياني معرفي على أجزاء ملف من قاعدة المعرفة الحالية لتحسين الإجابة على الأسئلة متعددة القفزات التي تتضمن منطقًا متداخلاً. راجع https://ragflow.io/docs/dev/construct_knowledge_graph للحصول على التفاصيل.',
+        'قم بإنشاء رسم بياني معرفي على أجزاء ملف من قاعدة المعرفة الحالية لتحسين الإجابة على الأسئلة متعددة القفزات التي تتضمن منطقًا متداخلاً. راجع https://ragflow.io/docs/knowledge_compilation/built_in_templates_and_dedicated_configuration#graph للحصول على التفاصيل.',
       graphRagMethod: 'طريقة',
       graphRagMethodTip:
         'Light: (افتراضي) استخدم المطالبات المقدمة من github.com/HKUDS/LightRAG لاستخراج الكيانات والعلاقات. يستهلك هذا الخيار عددًا أقل من الرموز المميزة، وذاكرة أقل، وموارد حسابية أقل.</br>\n      عام: استخدم المطالبات المقدمة من github.com/microsoft/graphrag لاستخراج الكيانات والعلاقات.</br>\n      NER: استخدم spaCy NER واستخراج الكلمات المفتاحية القائم على القواعد لاستخراج الكيانات والعلاقات. لا حاجة إلى LLM للاستخراج نفسه، مما يجعله سريعًا وفعالاً في الموارد.',
@@ -650,6 +807,24 @@ export default {
       enable: 'يُمكَِن',
       disable: 'إبطال',
       delete: 'يمسح',
+      imageDescription: 'وصف الصورة',
+      documentFigure: 'شكل من المستند',
+      figureUnavailable: 'الصورة غير متاحة',
+      fullFigureContent: 'عرض القطعة كاملة',
+      noChange: 'لم تُجرَ أي تغييرات، ولم يُرسل شيء.',
+      processingTip: 'تم الإرسال. تجري معالجة القطعة في الخلفية.',
+      copyChunkId: 'نسخ معرّف القطعة',
+      size: 'الحجم',
+      uploadedTime: 'وقت الرفع',
+      chunks: 'القطع',
+      representation: 'التمثيل',
+      representationKinds: {
+        knowledge_graph: 'الرسم البياني المعرفي',
+        mind_map: 'خريطة ذهنية',
+        page_index: 'فهرس الصفحات',
+        tree: 'شجرة',
+        raptor: 'RAPTOR',
+      },
     },
     chat: {
       chatSupport: 'دعم الدردشة',
@@ -789,9 +964,6 @@ export default {
       howUseId: 'كيفية استخدام معرف الدردشة؟',
       description: 'وصف المساعد',
       descriptionPlaceholder: 'على سبيل المثال مساعد الدردشة للسيرة الذاتية.',
-      useKnowledgeGraph: 'استخدام الرسم البياني المعرفة',
-      useKnowledgeGraphTip:
-        'ما إذا كان سيتم استخدام الرسم البياني (الرسومات) المعرفية في قاعدة (قواعد) المعرفة المحددة أثناء الاسترداد للإجابة على الأسئلة متعددة القفزات. عند التمكين، قد يتضمن ذلك عمليات بحث متكررة عبر أجزاء تقرير الكيان والعلاقة والمجتمع، مما يؤدي إلى زيادة وقت الاسترجاع بشكل كبير.',
       keyword: 'تحليل الكلمات الرئيسية',
       keywordTip:
         'استخدم LLM لتحليل أسئلة المستخدم، واستخراج الكلمات الرئيسية التي سيتم التأكيد عليها أثناء حساب الصلة. يعمل بشكل جيد مع الاستفسارات الطويلة ولكنه سيزيد من وقت الاستجابة.',
@@ -806,7 +978,7 @@ export default {
       tavilyApiKeyTip:
         'إذا تم تعيين مفتاح API بشكل صحيح هنا، فسيتم استخدام عمليات البحث على الويب المستندة إلى Tavily لتكملة استرجاع قاعدة المعرفة.',
       tavilyApiKeyMessage: 'الرجاء إدخال مفتاح Tavily API الخاص بك',
-      tavilyApiKeyHelp: 'كيفية الحصول عليه؟',
+      webSearchApiKeyHelp: 'كيفية الحصول عليه؟',
       crossLanguage: 'البحث عبر اللغات',
       crossLanguageTip:
         'حدد لغة واحدة أو أكثر للبحث بين اللغات. إذا لم يتم تحديد أي لغة، فسيقوم النظام بالبحث باستخدام الاستعلام الأصلي.',
@@ -825,9 +997,6 @@ export default {
       },
       cancel: 'يلغي',
       chatSetting: 'إعداد الدردشة',
-      tocEnhance: 'فهرس الصفحة',
-      tocEnhanceTip:
-        'أثناء تحليل المستند، تم إنشاء معلومات جدول المحتويات (راجع خيار "تمكين استخراج جدول المحتويات" في الطريقة العامة). يسمح هذا للنموذج الكبير بإرجاع عناصر جدول المحتويات ذات الصلة باستعلام المستخدم، وبالتالي استخدام هذه العناصر لاسترداد الأجزاء ذات الصلة وتطبيق الترجيح على هذه القطع أثناء عملية الفرز. يحاكي هذا الأسلوب سلوك الإنسان في البحث عن المعلومات في الكتب.',
       batchDeleteSessions: 'حذف دفعة',
       deleteSelectedConfirm: 'هل تريد حذف الجلسة/الجلسات المحددة ({{count}})؟',
       showChunkMetadata: 'عرض بيانات التعريف للمقطع',
@@ -924,7 +1093,10 @@ export default {
         'Upload the OAuth JSON generated from Google Console. If it only contains client credentials, run the browser-based verification once to mint long-lived refresh tokens.',
       dropboxDescription:
         'Connect your Dropbox to sync files and folders from a chosen account.',
-      azure_devopsDescription: 'اربط Azure DevOps لمزامنة ملفات المستودع وطلبات السحب.',
+      sitemapDescription:
+        'اربط ملف sitemap.xml عامًا لمزامنة صفحات الويب ومستندات PDF المدرجة فيه مع قاعدة المعرفة.',
+      azure_devopsDescription:
+        'اربط Azure DevOps لمزامنة ملفات المستودع وطلبات السحب.',
       bitbucketDescription: 'Connect Bitbucket to sync PR content.',
       bitbucketTopWorkspaceTip:
         'The Bitbucket workspace to index (e.g., "atlassian" from https://bitbucket.org/atlassian/workspace ).',
@@ -1109,19 +1281,19 @@ export default {
       chatModelTip: 'LLM الافتراضي لكل قاعدة معرفية تم إنشاؤها حديثًا.',
       embeddingModel: 'التضمين',
       embeddingModelTip:
-        'نموذج التضمين الافتراضي لكل قاعدة معرفية تم إنشاؤها حديثًا. إذا لم تتمكن من العثور على نموذج التضمين من القائمة المنسدلة، فتحقق مما إذا كنت تستخدم إصدار RAGFlow النحيف (الذي لا يتضمن نماذج التضمين) أو تحقق من https://ragflow.io/docs/dev/supported_models لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
+        'نموذج التضمين الافتراضي لكل قاعدة معرفية تم إنشاؤها حديثًا. إذا لم تتمكن من العثور على نموذج التضمين من القائمة المنسدلة، فتحقق مما إذا كنت تستخدم إصدار RAGFlow النحيف (الذي لا يتضمن نماذج التضمين) أو تحقق من صفحة «موفرو النماذج» لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
       img2txtModel: 'VLM',
       img2txtModelTip:
-        'VLM الافتراضي لكل قاعدة معارف تم إنشاؤها حديثًا. وهو يصف صورة أو مقطع فيديو. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع https://ragflow.io/docs/dev/supported_models لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
+        'VLM الافتراضي لكل قاعدة معارف تم إنشاؤها حديثًا. وهو يصف صورة أو مقطع فيديو. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع صفحة «موفرو النماذج» لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
       sequence2txtModel: 'ASR',
       sequence2txtModelTip:
         'نموذج ASR الافتراضي لكل مجموعة بيانات تم إنشاؤها حديثًا. استخدم هذا النموذج لترجمة الأصوات إلى النص المقابل.',
       rerankModel: 'إعادة الترتيب',
       rerankModelTip:
-        'نموذج إعادة الترتيب الافتراضي لإعادة ترتيب القطع. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع https://ragflow.io/docs/dev/supported_models لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
+        'نموذج إعادة الترتيب الافتراضي لإعادة ترتيب القطع. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع صفحة «موفرو النماذج» لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
       ttsModel: 'تحويل النص إلى كلام',
       ttsModelTip:
-        'النموذج الافتراضي لتحويل النص إلى كلام. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع https://ragflow.io/docs/dev/supported_models لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
+        'النموذج الافتراضي لتحويل النص إلى كلام. إذا لم تتمكن من العثور على نموذج من القائمة المنسدلة، فراجع صفحة «موفرو النماذج» لمعرفة ما إذا كان موفر النموذج الخاص بك يدعم هذا النموذج.',
       workspace: 'مساحة العمل',
       upgrade: 'يرقي',
       addLlmTitle: 'أضف LLM',
@@ -1140,7 +1312,7 @@ export default {
         apiUrlPlaceholder:
           'على سبيل المثال: https://paddleocr-server.com/layout-parsing',
         accessToken: 'رمز الوصول إلى استوديو الذكاء الاصطناعي',
-        accessTokenPlaceholder: 'رمز AI Studio الخاص بك (اختياري)',
+        accessTokenPlaceholder: 'رمز AI Studio الخاص بك',
         algorithm: 'خوارزمية PaddleOCR',
         selectAlgorithm: 'حدد الخوارزمية',
         modelNamePlaceholder: 'على سبيل المثال: paddleocr-from-env-1',
@@ -1286,8 +1458,9 @@ export default {
         rerank: 'إعادة الترتيب',
         sequence2text: 'ASR',
         tts: 'تحويل النص إلى كلام',
-        image2text: 'التعرف الضوئي على الحروف',
+        image2text: 'VLM',
         speech2text: 'ASR',
+        decision: 'Decision',
       },
       showToc: 'عرض المحتوى',
       hideToc: 'إخفاء المحتوى',
@@ -1353,13 +1526,6 @@ export default {
       pleaseUploadAtLeastOneFile: 'يرجى تحميل ملف واحد على الأقل',
     },
     flow: {
-      preprocess: {
-        preprocess: 'المعالجة المسبقة',
-        mainContent: 'المحتوى الرئيسي',
-        abstract: 'خلاصة',
-        author: 'مؤلف',
-        sectionTitle: 'عنوان القسم',
-      },
       autoPlay: 'تشغيل الصوت تلقائيًا',
       downloadFileTypeTip: 'نوع الملف المراد تنزيله',
       downloadFileType: 'تنزيل نوع الملف',
@@ -1442,7 +1608,7 @@ export default {
       dataManipulation: 'التلاعب بالبيانات',
       flow: 'تدفق',
       dialog: 'حوار',
-      cite: 'استشهد',
+      cite: 'إظهار الاستشهادات',
       citeTip: 'citeTip',
       name: 'اسم',
       nameMessage: 'الرجاء إدخال الاسم',
@@ -1485,6 +1651,14 @@ export default {
         'مكون يطالب LLM بإنشاء استجابات. تأكد من ضبط المطالبة بشكل صحيح.',
       categorizeDescription:
         'مكون يستخدم LLM لتصنيف مدخلات المستخدم إلى فئات محددة مسبقًا. تأكد من تحديد الاسم والوصف والأمثلة لكل فئة، بالإضافة إلى المكون التالي المقابل.',
+      scoredSwitchQuestionRequired: 'يحتاج كل سؤال إضافي إلى تعليمات',
+      scoredSwitchLevelMinimum: 'أضف مستويين على الأقل',
+      scoredSwitchFieldMinimum: 'أضف حقلاً واحداً على الأقل',
+      scoredSwitchFieldNameInvalid: 'يجب أن يبدأ اسم الحقل بحرف أو شرطة سفلية',
+      scoredSwitchListItemsRequired: 'تحتاج القائمة إلى نوع عنصر',
+      scoredSwitchEstimateBoundsRequired: 'يحتاج التقدير إلى حد أدنى وحد أقصى',
+      scoredSwitchForecastRequired: 'تحتاج التوقعات إلى أفق وفاصل',
+      scoredSwitchDecimalsRange: 'يجب أن تكون المنازل العشرية من 0 إلى 6',
       relevantDescription:
         'مكون يستخدم LLM لتقييم ما إذا كانت المخرجات الأولية ذات صلة بأحدث استعلام للمستخدم. تأكد من تحديد المكون التالي لكل نتيجة للحكم.',
       rewriteQuestionDescription:
@@ -1895,9 +2069,9 @@ export default {
       dynamicParameters: 'المعلمات الديناميكية',
       jsonFormatTip: 'يجب أن يوفر المكون الرئيسي سلسلة JSON بالتنسيق التالي:',
       toEmailTip: 'to_email: البريد الإلكتروني للمستلم (مطلوب)',
-      ccEmailTip: 'cc_email: البريد الإلكتروني CC (اختياري)',
-      subjectTip: 'الموضوع: موضوع البريد الإلكتروني (اختياري)',
-      contentTip: 'المحتوى: محتوى البريد الإلكتروني (اختياري)',
+      ccEmailTip: 'cc_email: البريد الإلكتروني CC',
+      subjectTip: 'الموضوع: موضوع البريد الإلكتروني',
+      contentTip: 'المحتوى: محتوى البريد الإلكتروني',
       jsonUploadTypeErrorMessage: 'يرجى تحميل ملف json',
       jsonUploadContentErrorMessage: 'خطأ في ملف json',
       iteration: 'التكرار',
@@ -1930,7 +2104,7 @@ export default {
         'قم بتعيين متغير مفتاح json الواضح بقيمة فارغة. على سبيل المثال\n      {\n        "رمز المستخدم":":"،\n        "رقم الهاتف:""\n      }',
       datatype: 'نوع الألغام لطلب HTTP',
       insertVariableTip: 'أدخل / أدخل المتغيرات',
-      historyVersion: 'تاريخ الإصدار',
+      historyVersion: 'الإصدارات',
       version: {
         created: 'مخلوق',
         details: 'تفاصيل الإصدار',
@@ -2067,14 +2241,13 @@ export default {
       parserDescription:
         'يستخرج النص الخام والبنية من الملفات للمعالجة النهائية.',
       tokenizer: 'مفهرس',
-      tokenizerRequired: 'الرجاء إضافة عقدة المفهرس أولاً',
       tokenizerDescription:
         'يحول النص إلى بنية البيانات المطلوبة (على سبيل المثال، التضمينات المتجهة لبحث التضمين) اعتمادًا على طريقة البحث المختارة.',
       tokenChunkerDescription:
         'قم بتقسيم النص إلى أجزاء حسب طول الرمز المميز باستخدام محددات وتداخلات اختيارية.',
       titleChunkerDescription:
         'قم بتقسيم المستندات إلى أقسام حسب التسلسل الهرمي للعناوين باستخدام قواعد regex للتحكم بشكل أفضل.',
-      extractor: 'محول',
+      extractor: 'مستخرج',
       extractorDescription:
         'استخدم LLM لاستخراج الرؤى المنظمة من أجزاء المستند، مثل الملخصات والتصنيفات وما إلى ذلك.',
       outputFormat: 'تنسيق الإخراج',
@@ -2105,8 +2278,6 @@ export default {
       markdownImageResponseType: 'نوع استجابة الصورة Markdown',
       systemPromptPlaceholder:
         'أدخل موجه النظام لتحليل الصور، إذا كان فارغًا، فسيتم استخدام القيمة الافتراضية للنظام',
-      exportJson: 'تصدير JSON',
-      viewResult: 'عرض النتيجة',
       running: 'جري',
       summary: 'ملخص',
       keywords: 'الكلمات الرئيسية',
@@ -2235,7 +2406,7 @@ export default {
       saveToMemory: 'حفظ في الذاكرة',
       retrievalFrom: 'الاسترجاع من',
       tags: 'العلامات',
-      canvasCategory: 'فئة قماش',
+      agentCategory: 'فئة قماش',
       id: 'ID',
       logTitle: 'العنوان',
     },
@@ -2405,10 +2576,10 @@ export default {
         write: 'يكتب',
         share: 'يشارك',
       },
-      serviceStatus: 'حالة الخدمة',
-      userManagement: 'إدارة المستخدم',
-      sandboxSettings: 'إعدادات وضع الحماية',
-      registrationWhitelist: 'القائمة البيضاء للتسجيل',
+      serviceStatus: 'الخدمات',
+      userManagement: 'المستخدمون',
+      sandboxSettings: 'صندوق الرمل',
+      registrationWhitelist: 'القائمة البيضاء',
       roles: 'الأدوار',
       monitoring: 'يراقب',
       sandboxSettingsPage: {
@@ -2495,7 +2666,7 @@ export default {
       importSelectExcelFile: 'ملف اكسل (.xlsx)',
       importOverwriteExistingEmails:
         'الكتابة فوق رسائل البريد الإلكتروني الموجودة',
-      importInvalidExcelFile: 'الرجاء تحديد ملف Excel صالح',
+      importValidExcelFile: 'الرجاء تحديد ملف Excel صالح',
       importFileRequired: 'الرجاء تحديد ملف لاستيراده',
       importFileTips:
         'يجب أن يحتوي الملف على عمود رأس واحد يسمى <code>email</code>.',
@@ -2507,7 +2678,6 @@ export default {
       updateDate: 'تاريخ التحديث',
       permission: 'إذن',
       agentTitle: 'عنوان الوكيل',
-      canvasCategory: 'فئة قماش',
       newRole: 'دور جديد',
       addNewRole: 'إضافة دور جديد',
       roleName: 'اسم الدور',
@@ -2523,18 +2693,14 @@ export default {
     },
     explore: {
       title: 'يطلق',
-      canvasList: 'قائمة قماش',
       sessions: 'الجلسات',
       newSession: 'جلسة جديدة',
       newSessionLabel: 'ابدأ محادثة جديدة',
       deleteSession: 'حذف الجلسة',
-      searchCanvas: 'لوحة بحث...',
       searchSessions: 'جلسات البحث...',
-      noCanvasSelected: 'الرجاء تحديد لوحة قماشية',
       noSessionSelected: 'الرجاء تحديد جلسة أو إنشاء جلسة جديدة',
       noSessionsFound: 'لم يتم العثور على جلسات',
       createFirstSession: 'قم بإنشاء جلستك الأولى',
-      noCanvasFound: 'لم يتم العثور على قماش',
       deleteSelectedConfirm:
         'هل أنت متأكد أنك تريد حذف الجلسة/الجلسات ({{count}})؟',
       batchDeleteSessions: 'حذف الجلسات',

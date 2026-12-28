@@ -2,7 +2,8 @@
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
 //  Licensed under the Apache License, Version 2.0 (the "License");
-//  you may not use this file except under the License.
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
 //      http://www.apache.org/licenses/LICENSE-2.0
 //
@@ -11,11 +12,12 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package chunker
 
-// Token-count cap for the title-chunker family (GroupTitle / HierarchyTitle),
-// mirroring Python title_chunker/common.py:_enforce_token_cap (#18455).
+// Token-count cap enforcement for the title-chunker family
+// (GroupTitle / HierarchyTitle).
 //
 // A built chunk that exceeds `chunk_token_cap` tokens is re-split on sentence
 // boundaries into <= cap sub-chunks; a single boundary-less run that still
@@ -23,28 +25,39 @@ package chunker
 // chunks are atomic and never split. Every sub-chunk keeps the source chunk's
 // merged PDF position matrix so each one still gets its page-region preview
 // image and position highlight.
+//
+// Hierarchy sub-chunks additionally re-prepend the source chunk's leading
+// segment, so a split never strips the parent headings from the continuation
+// pieces (see splitTitleChunkByCap).
 
 import (
 	"strings"
 	"unicode/utf8"
 
+	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/tokenizer"
 )
 
 // realNumTokens / realTrimToTokenLimit are the production tokenizer functions.
 // They are referenced through package-level vars (numTokens /
-// trimToTokenLimit) so tests can swap in a deterministic stub.
+// trimToTokenLimit, and encodeTokens / decodeTokens for the raw token-id
+// API the O(L) hard-split walk drives on) so tests can swap in a
+// deterministic stub.
 var (
 	realNumTokens        = tokenizer.NumTokensFromString
 	realTrimToTokenLimit = tokenizer.TrimContentToTokenLimit
 
 	numTokens        = realNumTokens
 	trimToTokenLimit = realTrimToTokenLimit
+
+	encodeTokens = tokenizer.EncodeCL100KTokens
+	decodeTokens = tokenizer.DecodeCL100KTokens
 )
 
-// titleTokenCount counts tokens for text. numTokensFromString returns 0 when
-// the encoder is unavailable; in that case fall back to the rune count so the
-// cap is still enforced (mirrors Python #18455's character-count fallback).
+// titleTokenCount counts tokens for text. tokenizer.NumTokensFromString
+// panics when the encoder is unavailable, so a 0 here can only come from the
+// counter itself (empty input, or the stubbed counter installed by tests);
+// fall back to the rune count so the cap is still enforced.
 func titleTokenCount(text string) int {
 	if text == "" {
 		return 0
@@ -59,7 +72,7 @@ func titleTokenCount(text string) int {
 // titleSentenceSplit splits text on sentence boundaries, keeping each
 // delimiter attached to the preceding sentence so the concatenation of the
 // returned pieces reproduces the original text exactly. It uses the shared
-// sentenceBoundaryRe (Python _sentence_boundary.py SENTENCE_BOUNDARY_RE),
+// sentenceBoundaryRe ( SENTENCE_BOUNDARY_RE)
 // which includes the English ". " boundary.
 func titleSentenceSplit(text string) []string {
 	if text == "" {
@@ -82,8 +95,9 @@ func titleSentenceSplit(text string) []string {
 	return out
 }
 
-// runePrefix returns the first n runes of s (a rune-safe prefix; never splits
-// a multi-byte character). Used by the offline/hard-split fallback.
+// runePrefix returns the first n runes of s as a prefix of the original bytes
+// (never splits a multi-byte character). Re-encoding through []rune would
+// rewrite invalid bytes as U+FFFD and break rest[len(head):] in the fallback.
 func runePrefix(s string, n int) string {
 	if n <= 0 {
 		return ""
@@ -99,10 +113,8 @@ func runePrefix(s string, n int) string {
 }
 
 // hardSplitByTokens hard-splits text into pieces whose token count is <= cap.
-// It mirrors Python's _hard_split_by_tokens (token_utils.truncate prefix).
 // When the tokenizer is unavailable (numTokens returns 0) it degrades to a
-// rune-prefix of length cap, keeping the ceiling intact (Python #18455
-// character-count fallback).
+// rune-prefix of length cap, keeping the ceiling intact.
 func hardSplitByTokens(text string, cap int) []string {
 	if cap <= 0 {
 		if text == "" {
@@ -137,17 +149,28 @@ func hardSplitByTokens(text string, cap int) []string {
 }
 
 // enforceTitleTokenCap applies the hard token ceiling to every text chunk
-// after build_chunks. Mirrors Python BaseTitleChunker._enforce_token_cap:
-//   - cap <= 0 disables the ceiling (chunks returned unchanged);
+// after build_chunks. Mirrors BaseTitleChunker._enforce_token_cap
+//   - cap <= 0 disables the ceiling (chunks returned unchanged); ManualChunker
+//     passes 0 explicitly, while TitleChunker validation requires 128..8000;
 //   - non-text chunks (table/image) are atomic and skipped;
 //   - a text chunk already within cap is kept;
 //   - an over-cap text chunk is re-split via splitTitleChunkByCap.
-func enforceTitleTokenCap(chunks []map[string]any, cap int) []map[string]any {
+//
+// prefixes is aligned 1:1 with chunks (nil outside the hierarchy strategy):
+// prefixes[i] is the leading segment chunk i starts with (ancestor headings
+// and any ancestor body text folded in). Every sub-chunk of a split
+// re-prepends it (see splitTitleChunkByCap), so a split does not strip the
+// parent headings from the continuation pieces.
+func enforceTitleTokenCap(chunks []map[string]any, prefixes []string, cap int) []map[string]any {
 	if cap <= 0 {
 		return chunks
 	}
 	out := make([]map[string]any, 0, len(chunks))
-	for _, chunk := range chunks {
+	for i, chunk := range chunks {
+		prefix := ""
+		if prefixes != nil {
+			prefix = prefixes[i]
+		}
 		if toStringOrDefault(chunk["doc_type_kwd"], "text") != "text" {
 			out = append(out, chunk)
 			continue
@@ -157,7 +180,7 @@ func enforceTitleTokenCap(chunks []map[string]any, cap int) []map[string]any {
 			out = append(out, chunk)
 			continue
 		}
-		out = append(out, splitTitleChunkByCap(chunk, cap)...)
+		out = append(out, splitTitleChunkByCap(chunk, prefix, cap)...)
 	}
 	return out
 }
@@ -168,9 +191,33 @@ func enforceTitleTokenCap(chunks []map[string]any, cap int) []map[string]any {
 // merged PDF position matrix (the coordinates are coarse, source-chunk
 // level), so the on-demand crop pass can attach a preview image to each
 // sub-chunk.
-func splitTitleChunkByCap(chunk map[string]any, cap int) []map[string]any {
+//
+// prefix is the leading segment the source chunk starts with (empty outside
+// the hierarchy strategy): the ancestor headings plus any ancestor body text
+// folded in, up to and including the leaf's own heading. It is detached from
+// the text before grouping and re-prepended to every piece: without that,
+// only the first piece would keep the parent headings and every continuation
+// piece would be a bare body fragment. The grouping budget subtracts the
+// prefix so each piece still fits the cap; a prefix that would leave the
+// body less than half the cap disables re-attachment (plain split) instead
+// of multiplying near-empty pieces that each repeat it.
+func splitTitleChunkByCap(chunk map[string]any, prefix string, cap int) []map[string]any {
 	text := toString(chunk["text"])
-	sentences := titleSentenceSplit(text)
+	body := text
+	if prefix != "" {
+		// Re-attaching the prefix only pays off while the body keeps at
+		// least half the cap: a larger prefix would multiply near-empty
+		// pieces that each repeat it, so fall back to a plain split. The
+		// HasPrefix check is a safety net (the prefix is the text's leading
+		// segment by construction).
+		if !strings.HasPrefix(text, prefix) || titleTokenCount(prefix) > cap/2 {
+			prefix = ""
+		} else {
+			body = text[len(prefix):]
+		}
+	}
+	budget := cap - titleTokenCount(prefix)
+	sentences := titleSentenceSplit(body)
 	if len(sentences) == 0 {
 		return []map[string]any{chunk}
 	}
@@ -181,7 +228,7 @@ func splitTitleChunkByCap(chunk map[string]any, cap int) []map[string]any {
 		if current != "" {
 			cand = current + s
 		}
-		if current != "" && titleTokenCount(cand) > cap {
+		if current != "" && titleTokenCount(cand) > budget {
 			groups = append(groups, current)
 			current = s
 		} else {
@@ -193,10 +240,10 @@ func splitTitleChunkByCap(chunk map[string]any, cap int) []map[string]any {
 	}
 	finalGroups := []string{}
 	for _, g := range groups {
-		if titleTokenCount(g) <= cap {
+		if titleTokenCount(g) <= budget {
 			finalGroups = append(finalGroups, g)
 		} else {
-			finalGroups = append(finalGroups, hardSplitByTokens(g, cap)...)
+			finalGroups = append(finalGroups, hardSplitByTokens(g, budget)...)
 		}
 	}
 	if len(finalGroups) == 0 {
@@ -208,33 +255,22 @@ func splitTitleChunkByCap(chunk map[string]any, cap int) []map[string]any {
 	// When no positions are present the old shallow-copy behaviour is kept.
 	_, hasPDF := chunk["_pdf_positions"]
 	_, hasPos := chunk["positions"]
-	if !hasPDF && !hasPos {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = g
-			out = append(out, sub)
-		}
-		return out
-	}
-	total := totalRunes(finalGroups)
-	if total == 0 {
-		out := make([]map[string]any, 0, len(finalGroups))
-		for _, g := range finalGroups {
-			sub := shallowCopyChunk(chunk)
-			sub["text"] = g
-			out = append(out, sub)
-		}
-		return out
-	}
+	total := max(1, totalRunes(finalGroups))
 	out := make([]map[string]any, 0, len(finalGroups))
+	figures, _ := chunk[schema.ChunkFiguresKey].([]schema.ChunkFigure)
+	prefixLen := utf8.RuneCountInString(prefix)
 	cum := 0
 	for _, g := range finalGroups {
 		pcRunes := utf8.RuneCountInString(g)
 		startRatio := float64(cum) / float64(total)
 		endRatio := float64(cum+pcRunes) / float64(total)
 		sub := shallowCopyChunk(chunk)
-		sub["text"] = g
+		sub["text"] = prefix + g
+		if own := takeFigures(&figures, cum, prefixLen+pcRunes, len(out) == len(finalGroups)-1); len(own) > 0 {
+			sub[schema.ChunkFiguresKey] = own
+		} else {
+			delete(sub, schema.ChunkFiguresKey)
+		}
 		if hasPDF {
 			if sliced := sliceAnyPositions(chunk["_pdf_positions"], startRatio, endRatio); sliced != nil {
 				sub["_pdf_positions"] = sliced

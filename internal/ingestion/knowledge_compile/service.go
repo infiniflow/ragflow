@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -23,7 +24,6 @@ import (
 	"time"
 
 	"ragflow/internal/engine"
-	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 
 	"gorm.io/gorm"
@@ -32,49 +32,28 @@ import (
 // Option configures a Consumer.
 type Option func(*Consumer)
 
-// WithTTL sets the per-KB claim lease TTL.
-func WithTTL(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.ttl = d
-		}
-	}
-}
-
-// WithHeartbeat sets the claim heartbeat period (must be < TTL).
-func WithHeartbeat(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.heartbeat = d
-		}
-	}
-}
-
-// WithPollInterval sets how often the worker poll loop looks for a claimable KB
-// when no NATS notify arrives.
-func WithPollInterval(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.pollInterval = d
-		}
-	}
-}
-
-// WithSweepInterval sets how often the worker tick calls TryClaim, which
-// reclaims inflight left by crashed workers before claiming any ready batch.
-func WithSweepInterval(d time.Duration) Option {
-	return func(c *Consumer) {
-		if d > 0 {
-			c.sweepInterval = d
-		}
-	}
-}
-
 // WithReader overrides the chunk Reader (used in tests).
 func WithReader(r Reader) Option { return func(c *Consumer) { c.reader = r } }
 
 // WithWriter overrides the chunk Writer (used in tests).
 func WithWriter(w Writer) Option { return func(c *Consumer) { c.writer = w } }
+
+// WithStorage wires the process-wide doc engine and database handle into the
+// consumer's default reader, writer, and wiki contribution store. The server
+// assembly point passes ingestion.Deps here; a consumer assembled without it
+// fails fast on its first storage access (errEngineNotConfigured) instead of
+// silently reading zero products. Apply it before any WithReader/WithWriter
+// overrides.
+func WithStorage(eng engine.DocEngine, db *gorm.DB) Option {
+	return func(c *Consumer) {
+		c.reader = engineReader{eng: eng, db: db}
+		c.writer = engineWriter{eng: eng, db: db}
+		c.contributions = newWikiContributionStore(eng)
+		c.db = db
+		c.docEngine = eng
+		c.storageConfigured = true
+	}
+}
 
 // WithDeduperFactory overrides the per-tenant Deduper factory.
 func WithDeduperFactory(f DeduperFactory) Option { return func(c *Consumer) { c.factory = f } }
@@ -111,11 +90,11 @@ func InitializePublisher(db *gorm.DB, mq engine.MessageQueue) {
 }
 
 // defaultDeduperFactory resolves the per-tenant LLM deps and builds the
-// KB-scoped deduper. On any failure it returns an error so the caller falls
-// back to the noop deduper (merged products are still written, just without
-// cross-document LLM merging).
-func defaultDeduperFactory(tenant string) (Deduper, error) {
-	deps, err := kccommon.ResolveDeps(tenant, defaultLLMID, defaultEmbedding)
+// KB-scoped deduper. On any failure it returns an error so the caller can fail
+// the batch: a noop deduper would silently disable cross-document LLM merging
+// and let duplicate merged products accumulate.
+func defaultDeduperFactory(ctx context.Context, tenant string) (Deduper, error) {
+	deps, err := kccommon.ResolveDeps(ctx, tenant, defaultLLMID, defaultEmbedding)
 	if err != nil {
 		return nil, err
 	}
@@ -141,21 +120,8 @@ func Provision(ctx context.Context, mq engine.MessageQueue, db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	kcDB = db
 	s := newScheduler(db, mq, generateHolder(), 2*time.Minute)
-	// Bound the startup AutoMigrate so a slow/unreachable DB cannot block
-	// startup indefinitely. The caller's ctx is also honoured (cancelled on
-	// shutdown).
-	runCtx := ctx
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := s.Provision(ctx); err != nil {
-		return err
-	}
-	if err := db.WithContext(ctx).AutoMigrate(&entity.WikiDocumentDirty{}); err != nil {
-		return err
-	}
 	SetScheduler(s)
-	go runWikiDirtyWorker(runCtx, db, s.holder)
+	go runWikiDirtyWorker(ctx, db, s.holder)
 	return nil
 }

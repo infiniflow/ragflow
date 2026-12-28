@@ -14,7 +14,7 @@
 //  limitations under the License.
 //
 
-// Package component — ExcelProcessor (T5, plan §2.11.3 row 22).
+// Package component — ExcelProcessor.
 //
 // ExcelProcessor supports three operations:
 //
@@ -22,11 +22,10 @@
 //	write  — create a new workbook from a [][]any grid, return bytes
 //	merge  — read 2+ workbooks, concatenate the first-sheet rows
 //
-// The implementation is built on github.com/xuri/excelize/v2 (BSD-3,
-// license-clean per plan §2.11.5). For P4 we ship the read and write
-// operations; merge is a basic concatenation of first-sheet rows.
+// The implementation is built on github.com/xuri/excelize/v2 (BSD-3). Read and
+// write handle single workbooks; merge concatenates first-sheet rows.
 //
-// file_ref points at a state-bound binary. For P4 we accept either:
+// file_ref points at a state-bound binary, accepting either:
 //   - inputs["file_ref"] carrying raw xlsx bytes ([]byte or base64
 //     string), or
 //   - inputs["file_ref"] / param.file_ref naming a state key whose value
@@ -159,7 +158,7 @@ func (e *ExcelProcessorComponent) Invoke(ctx context.Context, db *gorm.DB, input
 	// ExcelProcessor does not currently read from canvas state for
 	// binary blobs, but we still pull state so a nil-state error is
 	// surfaced early.
-	if _, _, err := runtime.GetStateFromContext[*runtime.CanvasState](ctx); err != nil {
+	if _, err := runtime.GetStateFromContext(ctx); err != nil {
 		return nil, fmt.Errorf("ExcelProcessor: %w", err)
 	}
 

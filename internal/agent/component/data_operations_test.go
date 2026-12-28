@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -87,16 +88,25 @@ func TestDataOperations_SelectKeys(t *testing.T) {
 	}
 }
 
-// TestDataOperations_Combine: merge 2 dicts; key conflict on "k":
-// first=[1], second=[2,3] → result has "k"=[1,2,3].
+// TestDataOperations_Combine merges duplicate keys for every scalar/list shape.
 func TestDataOperations_Combine(t *testing.T) {
 	c, _ := NewDataOperationsComponent(map[string]any{
 		"query":      []string{"cpn_0@d1", "cpn_1@d2"},
 		"operations": "combine",
 	})
 	state := canvas.NewCanvasState("run-2", "task-2")
-	state.Outputs["cpn_0"] = map[string]any{"d1": map[string]any{"k": []any{1}}}
-	state.Outputs["cpn_1"] = map[string]any{"d2": map[string]any{"k": []any{2, 3}}}
+	state.Outputs["cpn_0"] = map[string]any{"d1": map[string]any{
+		"scalar_list":   1,
+		"scalar_scalar": "a",
+		"list_list":     []any{2},
+		"list_scalar":   []any{4},
+	}}
+	state.Outputs["cpn_1"] = map[string]any{"d2": map[string]any{
+		"scalar_list":   []any{2, 3},
+		"scalar_scalar": "b",
+		"list_list":     []any{3, 4},
+		"list_scalar":   5,
+	}}
 	ctx := canvas.WithState(t.Context(), state)
 
 	out, err := c.Invoke(ctx, nil, nil)
@@ -107,8 +117,15 @@ func TestDataOperations_Combine(t *testing.T) {
 	if merged == nil {
 		t.Fatalf("expected map result, got %T", out["result"])
 	}
-	if got, want := merged["k"], []any{1, 2, 3}; !reflect.DeepEqual(got, want) {
-		t.Errorf("k: got %v, want %v", got, want)
+	for key, want := range map[string][]any{
+		"scalar_list":   {1, 2, 3},
+		"scalar_scalar": {"a", "b"},
+		"list_list":     {2, 3, 4},
+		"list_scalar":   {4, 5},
+	} {
+		if got := merged[key]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", key, got, want)
+		}
 	}
 }
 
@@ -218,6 +235,101 @@ func TestDataOperations_FilterValues(t *testing.T) {
 	got, _ := out["result"].([]any)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 kept dicts, got %d: %v", len(got), got)
+	}
+}
+
+// TestDataOperations_FilterValuesTemplateRefKeepsFormatting: a filter value
+// written as a {{ref}} is compared with the item value formatted the same way,
+// so a whole-number float64 reference still matches the same item number after
+// ResolveTemplate started writing non-string values as JSON.
+func TestDataOperations_FilterValuesTemplateRefKeepsFormatting(t *testing.T) {
+	c, _ := NewDataOperationsComponent(map[string]any{
+		"query":         []string{"cpn_0@items"},
+		"operations":    "filter_values",
+		"filter_values": []map[string]any{{"key": "id", "operator": "=", "value": "{{begin_0@id}}"}},
+	})
+	state := canvas.NewCanvasState("run-5b", "task-5b")
+	state.SetVar("begin_0", "id", float64(1234567))
+	state.Outputs["cpn_0"] = map[string]any{"items": []any{
+		map[string]any{"id": float64(1234567)},
+		map[string]any{"id": float64(7654321)},
+	}}
+	ctx := canvas.WithState(t.Context(), state)
+
+	out, err := c.Invoke(ctx, nil, nil)
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	got, _ := out["result"].([]any)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 kept dict, got %d: %v", len(got), got)
+	}
+}
+
+// TestDataOperations_FilterValuesOperands: the operand matrix of a filter rule,
+// for a literal value and for a {{ref}}. 1152921504606846976 (2^60) and
+// 1152921504606847000 are different IDs with the same float64.
+func TestDataOperations_FilterValuesOperands(t *testing.T) {
+	number, bigNumber, list := float64(1234567), float64(1<<60), []any{"a", "b"}
+	for _, tc := range []struct {
+		name  string
+		field any
+		value any
+		want  bool
+	}{
+		{"number, digits", number, "1234567", true},
+		{"number, old text", number, "1.234567e+06", true},
+		{"number, other digits", number, "1234568", false},
+		{"number, number", number, number, true},
+		{"number, ref to number", number, "{{begin_0@id}}", true},
+		{"string, number", "1234567", number, true},
+		{"string, ref to number", "1234567", "{{begin_0@id}}", true},
+		{"string, text with ref to number", "ORD-1234567", "ORD-{{begin_0@id}}", true},
+		{"string, old text of number", "1.234567e+06", "1234567", false},
+		{"largest exact number, digits", float64(1<<53 - 1), "9007199254740991", true},
+		{"first inexact number, digits", float64(1 << 53), "9007199254740992", false},
+		{"big number, digits of another ID", bigNumber, "1152921504606847000", false},
+		{"big number, old text", bigNumber, "1.152921504606847e+18", true},
+		{"big number, ref to it", bigNumber, "{{begin_0@big}}", true},
+		{"string of another ID, ref to big number", "1152921504606847000", "{{begin_0@big}}", false},
+		{"json.Number of another ID, ref to big number", json.Number("1152921504606847000"), "{{begin_0@big}}", false},
+		{"json.Number, digits", json.Number("1152921504606847000"), "1152921504606847000", true},
+		{"json.Number, digits of another ID", json.Number("1152921504606847000"), "1152921504606846976", false},
+		{"bool, text", true, "True", true},
+		{"bool, ref to bool", true, "{{begin_0@flag}}", true},
+		{"list, ref to list", list, "{{begin_0@tags}}", true},
+		{"list, ref to number", list, "{{begin_0@id}}", false},
+	} {
+		operators := map[string]bool{"=": tc.want, "equals": tc.want, "≠": !tc.want, "!=": !tc.want}
+		if tc.want {
+			operators["contains"], operators["start with"], operators["end with"] = true, true, true
+		}
+		for operator, want := range operators {
+			t.Run(tc.name+" "+operator, func(t *testing.T) {
+				c, err := NewDataOperationsComponent(map[string]any{
+					"query":         []string{"cpn_0@items"},
+					"operations":    "filter_values",
+					"filter_values": []map[string]any{{"key": "k", "operator": operator, "value": tc.value}},
+				})
+				if err != nil {
+					t.Fatalf("NewDataOperationsComponent: %v", err)
+				}
+				state := canvas.NewCanvasState("run", "task")
+				state.SetVar("begin_0", "id", number)
+				state.SetVar("begin_0", "big", bigNumber)
+				state.SetVar("begin_0", "tags", list)
+				state.SetVar("begin_0", "flag", true)
+				state.SetVar("cpn_0", "items", []any{map[string]any{"k": tc.field}})
+				out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				rows, _ := out["result"].([]any)
+				if got := len(rows) == 1; got != want {
+					t.Errorf("row kept = %v, want %v", got, want)
+				}
+			})
+		}
 	}
 }
 

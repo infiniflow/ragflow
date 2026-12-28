@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -21,6 +37,7 @@ export default {
       next: 'Напред',
       create: 'Създай',
       edit: 'Редактирай',
+      configuration: 'Конфигурация',
       upload: 'Качване',
       english: 'Английски',
       portugueseBr: 'Португалски (Бразилия)',
@@ -182,7 +199,6 @@ export default {
       },
       sideBar: {
         messages: 'Съобщения',
-        configuration: 'Конфигурация',
       },
     },
     knowledgeList: {
@@ -197,6 +213,8 @@ export default {
       parserRequired: 'Методът за разделяне е задължителен',
     },
     knowledgeDetails: {
+      reselectParserAfterUploadHint:
+        'Продължете с качването и системата автоматично ще превключи тези файлове към поддържана вградена конфигурация за анализиране.',
       metadata: {
         selectFiles: 'Избрани {{count}} файла',
         fieldNameInvalid:
@@ -290,14 +308,13 @@ export default {
       chunkMethodTab: 'Метод за разделяне',
       testResults: 'Резултати',
       testSetting: 'Настройки',
-      retrievalTesting: 'Тестване на извличане',
+      retrievalTesting: 'Извличане',
       retrievalTestingDescription:
-        'Проведете тест за извличане, за да проверите дали RAGFlow може да възстанови предвиденото съдържание за LLM.',
+        'Изпълнете извличане, за да проверите дали RAGFlow може да възстанови предвиденото съдържание за LLM.',
       Parse: 'Обработка',
       dataset: 'Данни',
-      testing: 'Тестване на извличане',
+      testing: 'Извличане',
       files: 'файлове',
-      configuration: 'Конфигурация',
       knowledgeGraph: 'Граф на знанията',
       name: 'Име',
       namePlaceholder: 'Моля, въведете име!',
@@ -311,7 +328,7 @@ export default {
       webCrawl: 'Уеб обхождане',
       chunkNumber: 'Фрагменти',
       uploadDate: 'Дата на качване',
-      chunkMethod: 'Метод за разделяне',
+      parsingMode: 'Режим на обработка',
       enabled: 'Активирай',
       disabled: 'Деактивирай',
       action: 'Действие',
@@ -326,16 +343,16 @@ export default {
       noTestResultsForNotRuned:
         'Все още не е изпълнен тест. Резултатите ще се появят тук.',
       testingDescription:
-        'Проведете тест за извличане, за да проверите дали RAGFlow може да възстанови предвиденото съдържание за LLM. Ако сте коригирали настройките по подразбиране, като тегло на сходство по ключови думи или праг на сходство, за да постигнете оптимални резултати, имайте предвид, че тези промени няма да бъдат автоматично запазени. Трябва да ги приложите в настройките на чат асистента или в настройките на компонента за извличане.',
+        'Изпълнете извличане, за да проверите дали RAGFlow може да възстанови предвиденото съдържание за LLM. Ако сте коригирали настройките по подразбиране, като тегло на сходство по ключови думи или праг на сходство, за да постигнете оптимални резултати, имайте предвид, че тези промени няма да бъдат автоматично запазени. Трябва да ги приложите в настройките на чат асистента или в настройките на компонента за извличане.',
       similarityThreshold: 'Праг на сходство',
       similarityThresholdTip:
-        'RAGFlow използва или комбинация от претеглено сходство по ключови думи и претеглено векторно косинусно сходство, или комбинация от претеглено сходство по ключови думи и претеглена оценка за преподреждане при извличане. Този параметър задава прага за сходство между потребителската заявка и фрагментите. Всеки фрагмент с оценка за сходство под този праг ще бъде изключен от резултатите. По подразбиране прагът е зададен на 20.',
+        'При извличане RAGFlow използва или комбинация от претеглено сходство по ключови думи и претеглено векторно косинусно сходство, или комбинация от претеглено сходство по ключови думи и претеглена оценка за преподреждане, когато е избран модел за преподреждане. Този параметър задава прага за сходство между потребителската заявка и фрагментите. Всеки фрагмент с оценка за сходство под този праг ще бъде изключен от резултатите. По подразбиране прагът е зададен на 20. Това означава, че ще бъдат извлечени само фрагменти с оценка за хибридно сходство 20 или по-висока. Ако теглото на векторното сходство е зададено на 0, този праг не се прилага.',
       vectorSimilarityWeight: 'Тегло на векторно сходство',
       vectorSimilarityWeightTip:
-        'Задава теглото на сходство по ключови думи в комбинираната оценка за сходство, използвано с векторно косинусно сходство или с оценка за преподреждане. Общата сума на двете тегла трябва да е равна на 1.0.',
+        'Задава теглото на векторното сходство в комбинираната оценка за сходство, използвано с векторно косинусно сходство или с оценка за преподреждане. Общата сума на двете тегла трябва да е равна на 1.0.',
       keywordSimilarityWeight: 'Тегло на сходство по ключови думи',
       keywordSimilarityWeightTip:
-        'Задава теглото на сходство по ключови думи в комбинираната оценка за сходство, използвано с векторно косинусно сходство или с оценка за преподреждане. Общата сума на двете тегла трябва да е равна на 1.0.',
+        'Задава теглото на сходството по ключови думи в комбинираната оценка за сходство. Общата сума на теглата за векторно сходство и сходство по ключови думи трябва да е равна на 1.0.',
       testText: 'Тестов текст',
       testTextPlaceholder: 'Въведете вашия въпрос тук!',
       testingLabel: 'Изпълни',
@@ -363,9 +380,6 @@ export default {
       layoutRecognize: 'PDF парсер',
       layoutRecognizeTip:
         'Използвайте визуален модел за анализ на оформлението на PDF, за ефективно разпознаване на заглавия, текстови блокове, изображения и таблици. Ако е избрана опцията naive, ще бъде извлечен само обикновеният текст от PDF. Моля, имайте предвид, че тази опция в момента работи САМО за PDF документи.',
-      taskPageSize: 'Размер на страница за задача',
-      taskPageSizeMessage: 'Моля, въведете размер на страница за задача!',
-      taskPageSizeTip: `По време на разпознаването на оформлението PDF файлът се разделя на части и се обработва паралелно за увеличаване на скоростта. Този параметър задава размера на всяка част. По-голям размер намалява вероятността от разделяне на непрекъснат текст между страниците.`,
       addPage: 'Добави страница',
       greaterThan: 'Текущата стойност трябва да е по-голяма от до!',
       greaterThanPrevious:
@@ -391,12 +405,10 @@ export default {
       childrenDelimiter: 'Разделител за текст',
       childrenDelimiterTip:
         'Разделителят може да се състои от един или повече специални символа. Ако са повече символи, уверете се, че са оградени с обратни кавички (``). Например, ако конфигурирате разделителите си така: \\n`##`;, текстовете ви ще бъдат разделени при нов ред, двоен хеш (##) и точка и запетая.',
-      html4excel: 'Excel към HTML',
-      html4excelTip: `Използвайте с метода за разделяне General. Когато е деактивирано, електронните таблици (XLSX или XLS(Excel 97-2003)) в базата от знания ще бъдат обработени като двойки ключ-стойност. Когато е активирано, те ще бъдат обработени като HTML таблици, разделяйки всеки 12 реда, ако оригиналната таблица има повече от 12 реда. Вижте https://ragflow.io/docs/dataset_configuration#other-format-processing-configuration за подробности.`,
       autoKeywords: 'Авто-ключови думи',
-      autoKeywordsTip: `Автоматично извлича N ключови думи за всеки фрагмент, за да увеличи класирането им за заявки, съдържащи тези ключови думи. Имайте предвид, че допълнителни токени ще бъдат консумирани от индексиращия модел, указан в 'Конфигурация'. Можете да проверите или актуализирате добавените ключови думи за фрагмент от списъка с фрагменти. За подробности вижте https://ragflow.io/docs/dev/autokeyword_autoquestion.`,
+      autoKeywordsTip: `Автоматично извлича N ключови думи за всеки фрагмент, за да увеличи класирането им за заявки, съдържащи тези ключови думи. Имайте предвид, че допълнителни токени ще бъдат консумирани от индексиращия модел, указан в 'Конфигурация'. Можете да проверите или актуализирате добавените ключови думи за фрагмент от списъка с фрагменти. За подробности вижте https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.`,
       autoQuestions: 'Авто-въпроси',
-      autoQuestionsTip: `Автоматично извлича N въпроса за всеки фрагмент, за да увеличи класирането им за заявки, съдържащи тези въпроси. Можете да проверите или актуализирате добавените въпроси за фрагмент от списъка с фрагменти. Тази функция няма да наруши процеса на разделяне при грешка, но може да добави празен резултат към оригиналния фрагмент. Имайте предвид, че допълнителни токени ще бъдат консумирани от индексиращия модел, указан в 'Конфигурация'. За подробности вижте https://ragflow.io/docs/dev/autokeyword_autoquestion.`,
+      autoQuestionsTip: `Автоматично извлича N въпроса за всеки фрагмент, за да увеличи класирането им за заявки, съдържащи тези въпроси. Можете да проверите или актуализирате добавените въпроси за фрагмент от списъка с фрагменти. Тази функция няма да наруши процеса на разделяне при грешка, но може да добави празен резултат към оригиналния фрагмент. Имайте предвид, че допълнителни токени ще бъдат консумирани от индексиращия модел, указан в 'Конфигурация'. За подробности вижте https://ragflow.io/docs/dataset_configuration#content-enhancement-configuration.`,
       redo: 'Искате ли да изчистите съществуващите {{chunkNum}} фрагменти?',
       setMetaData: 'Задай метаданни',
       pleaseInputJson: 'Моля, въведете JSON',
@@ -426,6 +438,7 @@ export default {
       reRankModelWaring: 'Моделът за преподреждане е много времеемък.',
     },
     knowledgeConfiguration: {
+      builtInSuffix: ' (built in)',
       globalIndexModelTip:
         'Използва се за генериране на авто-метаданни, авто-ключови думи и авто-въпроси. Производителността на модела влияе на качеството на генерирането.',
       globalIndexModel: 'Индексиращ модел',
@@ -451,10 +464,8 @@ export default {
       paddleocrApiUrlPlaceholder:
         'напр. https://paddleocr-server.com/layout-parsing',
       paddleocrAccessToken: 'AI Studio токен за достъп',
-      paddleocrAccessTokenTip:
-        'Токен за достъп до PaddleOCR API (незадължителен)',
-      paddleocrAccessTokenPlaceholder:
-        'Вашият AI Studio токен (незадължителен)',
+      paddleocrAccessTokenTip: 'Токен за достъп до PaddleOCR API',
+      paddleocrAccessTokenPlaceholder: 'Вашият AI Studio токен',
       paddleocrAlgorithm: 'PaddleOCR алгоритъм',
       paddleocrAlgorithmTip: 'Алгоритъм за използване при PaddleOCR обработка',
       paddleocrSelectAlgorithm: 'Изберете алгоритъм',
@@ -499,7 +510,7 @@ export default {
       dataFlowPlaceholder: 'Моля, изберете конвейер.',
       buildItFromScratch: 'Изградете от нулата',
       dataFlow: 'Конвейер',
-      parseType: 'Тип обработка',
+      parsingMode: 'Режим на обработка',
       manualSetup: 'Избери конвейер',
       builtIn: 'Вграден',
       titleDescription:
@@ -522,8 +533,6 @@ export default {
         "Ако е зададено на 'Екип', всички членове на вашия екип ще могат да управляват базата от знания.",
       chunkTokenNumberTip:
         'Задава прага на токените за създаване на фрагмент. Сегмент с по-малко токени от този праг ще бъде комбиниран със следващите сегменти, докато броят на токените не надвиши прага, след което се създава фрагмент.',
-      chunkMethod: 'Метод за разделяне',
-      chunkMethodTip: 'Вижте съветите вдясно.',
       upload: 'Качване',
       english: 'Английски',
       chinese: 'Китайски',
@@ -634,7 +643,7 @@ export default {
 `,
       useRaptor: 'RAPTOR',
       useRaptorTip:
-        'RAPTOR може да се използва за задачи с многостъпково отговаряне на въпроси. Навигирайте до страницата с файлове, натиснете Генерирай > RAPTOR, за да го активирате. Вижте https://ragflow.io/docs/dev/enable_raptor за подробности.',
+        'RAPTOR може да се използва за задачи с многостъпково отговаряне на въпроси. Навигирайте до страницата с файлове, натиснете Генерирай > RAPTOR, за да го активирате. Вижте https://ragflow.io/docs/knowledge_compilation/built_in_templates_and_dedicated_configuration#tree за подробности.',
       prompt: 'Подсказка',
       promptTip:
         'Използвайте системната подсказка, за да опишете задачата за LLM, укажете как да отговаря и очертайте други изисквания. Системната подсказка често се използва заедно с ключове (променливи), които служат като различни входни данни за LLM. Използвайте наклонена черта `/` или бутона (x), за да покажете ключовете за използване.',
@@ -681,7 +690,7 @@ The above is the content you need to summarize.`,
       addTag: 'Добави таг',
       useGraphRag: 'Граф на знанията',
       useGraphRagTip:
-        'Изграждане на граф на знанията върху фрагменти от файлове на текущата база от знания за подобряване на многостъпковото отговаряне на въпроси с вложена логика. Вижте https://ragflow.io/docs/dev/construct_knowledge_graph за подробности.',
+        'Изграждане на граф на знанията върху фрагменти от файлове на текущата база от знания за подобряване на многостъпковото отговаряне на въпроси с вложена логика. Вижте https://ragflow.io/docs/knowledge_compilation/built_in_templates_and_dedicated_configuration#graph за подробности.',
       graphRagMethod: 'Метод',
       graphRagMethodTip: `
       Light: (По подразбиране) Използва подсказки от github.com/HKUDS/LightRAG за извличане на обекти и връзки. Тази опция консумира по-малко токени, памет и изчислителни ресурси.</br>
@@ -869,9 +878,6 @@ The above is the content you need to summarize.`,
       howUseId: 'Как да използвате Chat ID?',
       description: 'Описание на асистента',
       descriptionPlaceholder: 'напр. Чат асистент за автобиографии.',
-      useKnowledgeGraph: 'Използвай граф на знанията',
-      useKnowledgeGraphTip:
-        'Дали да се използва граф на знанията от указаните бази от знания по време на извличане за многостъпково отговаряне на въпроси. Когато е активирано, ще включва итеративни търсения в обекти, връзки и отчети на общности, значително увеличавайки времето за извличане.',
       keyword: 'Анализ на ключови думи',
       keywordTip: `Използвайте LLM за анализ на въпросите на потребителя, извличане на ключови думи, които ще бъдат подчертани при изчисляването на релевантността. Работи добре с дълги заявки, но увеличава времето за отговор.`,
       languageTip:
@@ -884,7 +890,7 @@ The above is the content you need to summarize.`,
       tavilyApiKeyTip:
         'Ако API ключът е зададен правилно тук, ще бъдат използвани уеб търсения базирани на Tavily за допълване на извличането от базата от знания.',
       tavilyApiKeyMessage: 'Моля, въведете вашия Tavily API ключ',
-      tavilyApiKeyHelp: 'Как да го получите?',
+      webSearchApiKeyHelp: 'Как да го получите?',
       crossLanguage: 'Крос-езиково търсене',
       crossLanguageTip: `Изберете един или повече езици за крос-езиково търсене. Ако не е избран език, системата търси с оригиналната заявка.`,
       createChat: 'Създай чат',
@@ -902,8 +908,6 @@ The above is the content you need to summarize.`,
       },
       cancel: 'Отказ',
       chatSetting: 'Настройки на чат',
-      tocEnhance: 'PageIndex',
-      tocEnhanceTip: `По време на обработката на документа е генерирана информация за съдържание (вижте опцията 'Активиране на извличане на съдържание' в метода General). Това позволява на големия модел да върне елементи от съдържанието, релевантни на заявката на потребителя, като използва тези елементи за извличане на свързани фрагменти и прилагане на тегло върху тях при сортирането.`,
       batchDeleteSessions: 'Групово изтриване',
       deleteSelectedConfirm: 'Изтриване на избраните {count} сесия(и)?',
       showChunkMetadata: 'Показване на метаданни за чанк',
@@ -1001,7 +1005,10 @@ The above is the content you need to summarize.`,
       gmailTokenTip: 'Качете OAuth JSON, генериран от Google Console.',
       dropboxDescription:
         'Свържете вашия Dropbox за синхронизиране на файлове и папки от избран акаунт.',
-      azure_devopsDescription: 'Свържете Azure DevOps, за да синхронизирате файловете на хранилището и заявките за изтегляне (pull requests).',
+      sitemapDescription:
+        'Свържете публичен sitemap.xml, за да синхронизирате изброените уеб страници и PDF документи с базата от знания.',
+      azure_devopsDescription:
+        'Свържете Azure DevOps, за да синхронизирате файловете на хранилището и заявките за изтегляне (pull requests).',
       bitbucketDescription:
         'Свържете Bitbucket за синхронизиране на PR съдържание.',
       bitbucketTopWorkspaceTip:
@@ -1018,8 +1025,6 @@ The above is the content you need to summarize.`,
         'Свържете GitHub за синхронизиране на pull requests и issues за извличане.',
       airtableDescription:
         'Свържете се с Airtable и синхронизирайте файлове от определена таблица в определено работно пространство.',
-      dingtalkAITableDescription:
-        'Свържете се с Dingtalk AI Table и синхронизирайте записи от определена таблица.',
       gitlabDescription:
         'Свържете GitLab за синхронизиране на хранилища, issues, merge requests и свързана документация.',
       asanaDescription:
@@ -1174,7 +1179,7 @@ The above is the content you need to summarize.`,
         'LLM по подразбиране за всяка новосъздадена база от знания.',
       embeddingModel: 'Embedding',
       embeddingModelTip:
-        'Embedding модел по подразбиране за всяка новосъздадена база от знания. Ако не можете да намерите embedding модел от падащия списък, проверете дали използвате RAGFlow slim edition (която не включва embedding модели) или проверете https://ragflow.io/docs/dev/supported_models.',
+        'Embedding модел по подразбиране за всяка новосъздадена база от знания. Ако не можете да намерите embedding модел от падащия списък, проверете страницата „Доставчици на модели“.',
       img2txtModel: 'VLM',
       img2txtModelTip:
         'VLM по подразбиране за всяка новосъздадена база от знания. Описва изображение или видео.',
@@ -1203,7 +1208,7 @@ The above is the content you need to summarize.`,
         apiUrlPlaceholder:
           'Например: https://paddleocr-server.com/layout-parsing',
         accessToken: 'AI Studio токен за достъп',
-        accessTokenPlaceholder: 'Вашият AI Studio токен (незадължителен)',
+        accessTokenPlaceholder: 'Вашият AI Studio токен',
         algorithm: 'PaddleOCR алгоритъм',
         selectAlgorithm: 'Изберете алгоритъм',
         modelNamePlaceholder: 'Например: paddleocr-from-env-1',
@@ -1352,8 +1357,9 @@ The above is the content you need to summarize.`,
         rerank: 'Rerank',
         sequence2text: 'ASR',
         tts: 'TTS',
-        image2text: 'OCR',
+        image2text: 'VLM',
         speech2text: 'ASR',
+        decision: 'Decision',
       },
       showToc: 'Покажи съдържание',
       hideToc: 'Скрий съдържание',
@@ -1514,7 +1520,7 @@ The above is the content you need to summarize.`,
       dataManipulation: 'Манипулация на данни',
       flow: 'Поток',
       dialog: 'Диалог',
-      cite: 'Цитирай',
+      cite: 'Показвай цитатите',
       citeTip: 'citeTip',
       name: 'Име',
       nameMessage: 'Моля, въведете име',
@@ -1551,6 +1557,18 @@ The above is the content you need to summarize.`,
       retrievalDescription: `Компонент, който извлича информация от указани бази от знания (набори от данни). Уверете се, че избраните бази от знания използват един и същ embedding модел.`,
       generateDescription: `Компонент, който подканва LLM да генерира отговори. Уверете се, че подсказката е зададена правилно.`,
       categorizeDescription: `Компонент, който използва LLM за класифициране на потребителски входове в предварително дефинирани категории. Уверете се, че сте указали името, описанието и примерите за всяка категория, заедно със съответния следващ компонент.`,
+      scoredSwitchQuestionRequired:
+        'Всеки допълнителен въпрос се нуждае от указания',
+      scoredSwitchLevelMinimum: 'Добавете поне две нива',
+      scoredSwitchFieldMinimum: 'Добавете поне едно поле',
+      scoredSwitchFieldNameInvalid:
+        'Името на полето трябва да започва с буква или долна черта',
+      scoredSwitchListItemsRequired: 'Списъкът се нуждае от тип на елементите',
+      scoredSwitchEstimateBoundsRequired:
+        'Оценката се нуждае от минимум и максимум',
+      scoredSwitchForecastRequired:
+        'Прогнозата се нуждае от хоризонт и интервал',
+      scoredSwitchDecimalsRange: 'Десетичните знаци трябва да са от 0 до 6',
       relevantDescription: `Компонент, който използва LLM за оценка дали изходът от горния компонент е релевантен на последната заявка на потребителя. Уверете се, че сте указали следващия компонент за всеки резултат от оценката.`,
       rewriteQuestionDescription: `Компонент, който пренаписва потребителска заявка от компонента Interact, въз основа на контекста от предишни диалози.`,
       messageDescription:
@@ -1955,9 +1973,9 @@ The above is the content you need to summarize.`,
       jsonFormatTip:
         'Горният компонент трябва да предостави JSON низ в следния формат:',
       toEmailTip: 'to_email: Имейл на получателя (Задължително)',
-      ccEmailTip: 'cc_email: Копие до (Незадължително)',
-      subjectTip: 'subject: Тема на имейла (Незадължително)',
-      contentTip: 'content: Съдържание на имейла (Незадължително)',
+      ccEmailTip: 'cc_email: Копие до',
+      subjectTip: 'subject: Тема на имейла',
+      contentTip: 'content: Съдържание на имейла',
       jsonUploadTypeErrorMessage: 'Моля, качете json файл',
       jsonUploadContentErrorMessage: 'Грешка в json файла',
       iteration: 'Итерация',
@@ -1992,7 +2010,7 @@ The above is the content you need to summarize.`,
       }`,
       datatype: 'MINE тип на HTTP заявката',
       insertVariableTip: `Въведете / Вмъкнете променливи`,
-      historyVersion: 'История на версиите',
+      historyVersion: 'Версии',
       version: {
         created: 'Създадено',
         details: 'Детайли на версията',
@@ -2132,14 +2150,13 @@ The above is the content you need to summarize.`,
       parserDescription:
         'Извлича суров текст и структура от файлове за последваща обработка.',
       tokenizer: 'Индексатор',
-      tokenizerRequired: 'Моля, първо добавете възел Индексатор',
       tokenizerDescription:
         'Трансформира текст в необходимата структура от данни (напр. векторни вграждания за Embedding Search) в зависимост от избрания метод за търсене.',
       tokenChunkerDescription:
         'Разделя текст на фрагменти по дължина на токени с незадължителни разделители и припокриване.',
       titleChunkerDescription:
         'Разделя документи на секции по йерархия на заглавия с regex правила за по-фин контрол.',
-      extractor: 'Трансформатор',
+      extractor: 'Екстрактор',
       extractorDescription:
         'Използва LLM за извличане на структурирани прозрения от фрагменти на документи — като обобщения, класификации и др.',
       outputFormat: 'Изходен формат',
@@ -2170,8 +2187,6 @@ The above is the content you need to summarize.`,
       markdownImageResponseType: 'Тип отговор за Markdown изображение',
       systemPromptPlaceholder:
         'Въведете системна подсказка за анализ на изображения, ако е празно, ще се използва системната стойност по подразбиране',
-      exportJson: 'Експорт на JSON',
-      viewResult: 'Преглед на резултат',
       running: 'Изпълнява се',
       summary: 'Обобщение',
       keywords: 'Ключови думи',
@@ -2329,7 +2344,7 @@ Important structured information may include: names, dates, locations, events, k
       saveToMemory: 'Запази в паметта',
       retrievalFrom: 'Извличане от',
       tags: 'Тагове',
-      canvasCategory: 'Категория на платно',
+      agentCategory: 'Категория на платно',
       id: 'ID',
       logTitle: 'Заглавие',
     },
@@ -2514,10 +2529,10 @@ Important structured information may include: names, dates, locations, events, k
         write: 'Писане',
         share: 'Споделяне',
       },
-      serviceStatus: 'Статус на услугата',
-      userManagement: 'Управление на потребители',
-      sandboxSettings: 'Настройки на sandbox',
-      registrationWhitelist: 'Бял списък за регистрация',
+      serviceStatus: 'Услуги',
+      userManagement: 'Потребители',
+      sandboxSettings: 'Пясъчник',
+      registrationWhitelist: 'Бял списък',
       roles: 'Роли',
       monitoring: 'Мониторинг',
       back: 'Назад',
@@ -2578,7 +2593,7 @@ Important structured information may include: names, dates, locations, events, k
       importWhitelist: 'Импорт на бял списък (Excel)',
       importSelectExcelFile: 'Excel файл (.xlsx)',
       importOverwriteExistingEmails: 'Презапиши съществуващи имейли',
-      importInvalidExcelFile: 'Моля, изберете валиден Excel файл',
+      importValidExcelFile: 'Моля, изберете валиден Excel файл',
       importFileRequired: 'Моля, изберете файл за импорт',
       importFileTips:
         'Файлът трябва да съдържа една колона със заглавие <code>email</code>.',
@@ -2590,7 +2605,6 @@ Important structured information may include: names, dates, locations, events, k
       updateDate: 'Дата на актуализация',
       permission: 'Разрешение',
       agentTitle: 'Заглавие на агент',
-      canvasCategory: 'Категория на платно',
       newRole: 'Нова роля',
       addNewRole: 'Добави нова роля',
       roleName: 'Име на роля',
@@ -2606,18 +2620,14 @@ Important structured information may include: names, dates, locations, events, k
     },
     explore: {
       title: 'Стартиране',
-      canvasList: 'Списък с платна',
       sessions: 'Сесии',
       newSession: 'Нова сесия',
       newSessionLabel: 'Започнете нов разговор',
       deleteSession: 'Изтрий сесия',
-      searchCanvas: 'Търсене на платно...',
       searchSessions: 'Търсене на сесии...',
-      noCanvasSelected: 'Моля, изберете платно',
       noSessionSelected: 'Моля, изберете сесия или създайте нова',
       noSessionsFound: 'Няма намерени сесии',
       createFirstSession: 'Създайте първата си сесия',
-      noCanvasFound: 'Няма намерено платно',
       deleteSelectedConfirm:
         'Сигурни ли сте, че искате да изтриете {{count}} сесия(и)?',
       batchDeleteSessions: 'Изтрий сесии',
