@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 )
 
 // ingestionLegacyConfigTargetVersion is the version a completed legacy
@@ -41,8 +42,8 @@ const ingestionLegacyConfigTargetVersion = "v1.0.0.2"
 // keys inside Extractor / TitleChunker / TokenChunker nodes. Custom canvas DSLs
 // are normalized in user_canvas and user_canvas_version because those rows, not
 // the parser_config snapshot, are the source of truth for custom pipelines.
-// parser_config rows fail closed; a canvas row that cannot be parsed or
-// normalized is logged and skipped instead.
+// Parser config and canvas rows that cannot be parsed or normalized are logged
+// and skipped.
 func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := GetDatabaseMigrationVersion(ctx, db)
 	if err != nil {
@@ -113,45 +114,82 @@ type canvasDSLMigrationRow struct {
 func migrateCanvasDSLRows(ctx context.Context, db *gorm.DB, model any, table string) (int, error) {
 	count := 0
 	var rows []canvasDSLMigrationRow
-	result := db.WithContext(ctx).Model(model).
-		Select("id", "dsl").Order("id").
-		FindInBatches(&rows, parserConfigMigrationBatchSize, func(batch *gorm.DB, _ int) error {
-			return batch.Transaction(func(tx *gorm.DB) error {
-				for _, row := range rows {
-					if row.DSL == nil || strings.TrimSpace(*row.DSL) == "" {
-						continue
-					}
-					var dsl map[string]any
-					if err := json.Unmarshal([]byte(*row.DSL), &dsl); err != nil {
-						common.Warn("Skipping canvas DSL that is not valid JSON",
-							zap.String("table", table),
-							zap.String("row_id", row.ID),
-							zap.Error(err))
-						continue
-					}
-					if dsl == nil {
-						continue
-					}
-					changed, err := normalizeCanvasDSL(dsl, ingestionConfigRow{table: table, rowID: row.ID})
-					if err != nil {
-						common.Warn("Skipping canvas DSL the migration cannot normalize",
-							zap.String("table", table),
-							zap.String("row_id", row.ID),
-							zap.Error(err))
-						continue
-					}
-					if !changed {
-						continue
-					}
-					if err := tx.Model(model).Where("id = ?", row.ID).
-						Update("dsl", entity.JSONMap(dsl)).Error; err != nil {
-						return fmt.Errorf("row %s: update dsl: %w", row.ID, err)
-					}
-					count++
+	query := db.WithContext(ctx).Model(model).Select("id", "dsl").Order("id")
+	if db.Dialector.Name() == "mysql" {
+		// Only the supported component kinds can change. Match their names
+		// anywhere in the raw DSL to cover nested DSLs, IDs and graph labels.
+		// Keep Unicode escapes and malformed/non-object JSON for the existing
+		// Go decoder. Project NULL for other rows so paging and progress
+		// still use the primary key without transferring large unrelated DSLs.
+		query = query.Select(`id, CASE WHEN
+			LOCATE(?, BINARY dsl) > 0 OR LOCATE(?, BINARY dsl) > 0
+			OR LOCATE(?, BINARY dsl) > 0 OR LOCATE(?, BINARY dsl) > 0
+			OR LOCATE(?, BINARY dsl) > 0 OR LEFT(LTRIM(dsl), 1) <> '{'
+			OR JSON_VALID(dsl) = 0 THEN dsl END AS dsl`,
+			common.ComponentNameExtractor, common.ComponentNameTitleChunker,
+			common.ComponentNameManualChunker, common.ComponentNameTokenChunker, `\u`)
+	}
+	result := progress.FindInBatches(query, table, &rows, parserConfigMigrationBatchSize, func(batchDB *gorm.DB, _ int) error {
+		var changedRows int64
+		err := batchDB.Transaction(func(tx *gorm.DB) error {
+			updates := make([]ingestionConfigUpdate, 0, len(rows))
+			batchBytes := 0
+			flush := func() error {
+				updated, err := updateIngestionConfigs(tx, model, "dsl", updates)
+				if err != nil {
+					return err
 				}
+				changedRows += updated
+				updates = updates[:0]
+				batchBytes = 0
 				return nil
-			})
+			}
+			for _, row := range rows {
+				if row.DSL == nil || strings.TrimSpace(*row.DSL) == "" {
+					continue
+				}
+				var dsl map[string]any
+				if err := json.Unmarshal([]byte(*row.DSL), &dsl); err != nil {
+					common.Warn("Skipping canvas DSL that is not valid JSON",
+						zap.String("table", table),
+						zap.String("row_id", row.ID),
+						zap.Error(err))
+					continue
+				}
+				if dsl == nil {
+					continue
+				}
+				changed, err := normalizeCanvasDSL(dsl, ingestionConfigRow{table: table, rowID: row.ID})
+				if err != nil {
+					common.Warn("Skipping canvas DSL the migration cannot normalize",
+						zap.String("table", table),
+						zap.String("row_id", row.ID),
+						zap.Error(err))
+					continue
+				}
+				if !changed {
+					continue
+				}
+				encoded, err := json.Marshal(dsl)
+				if err != nil {
+					return fmt.Errorf("row %s: encode dsl: %w", row.ID, err)
+				}
+				rowBytes := len(encoded) + 2*len(row.ID)
+				if len(updates) > 0 && batchBytes+rowBytes > ingestionConfigUpdateBatchBytes {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				updates = append(updates, ingestionConfigUpdate{id: row.ID, config: string(encoded)})
+				batchBytes += rowBytes
+			}
+			return flush()
 		})
+		if err == nil {
+			count += int(changedRows)
+		}
+		return err
+	})
 	return count, result.Error
 }
 

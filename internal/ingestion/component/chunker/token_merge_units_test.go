@@ -287,3 +287,63 @@ func TestMergeUnitsOverlapPrefixIsTagFree(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenChunkerPreservesExtraOnSplit(t *testing.T) {
+	chunker, err := NewTokenChunker(map[string]any{"children_delimiters": []string{"。"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input any
+		key   string
+	}{
+		{map[string]any{"annotation": "keep"}, "annotation"},
+		{"keep", "raw"},
+	} {
+		out, err := chunker.Invoke(t.Context(), nil, map[string]any{
+			"name": "doc.json", "output_format": "json",
+			"json": []map[string]any{{"text": "第一句。第二句。", "doc_type_kwd": "text", "extra": tc.input}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, _ := schema.ChunkCarrierToMaps(out["chunks"])
+		if len(rows) != 2 {
+			t.Fatalf("split returned %v", out)
+		}
+		for _, row := range rows {
+			extra, ok := row["extra"].(map[string]any)
+			if !ok || extra[tc.key] != "keep" {
+				t.Fatalf("extra = %#v", row["extra"])
+			}
+			extra[tc.key] = "changed"
+		}
+	}
+}
+
+func TestMergeChunkExtra(t *testing.T) {
+	for name, merge := range map[string]func([]schema.ChunkDoc) []schema.ChunkDoc{
+		"token":   func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeUnits(units, 100, 0, "") },
+		"general": func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeGeneralUnits(units, 100, 0, "") },
+		"docx":    func(units []schema.ChunkDoc) []schema.ChunkDoc { return mergeDOCXUnits(units, 100) },
+		"markdown": func(units []schema.ChunkDoc) []schema.ChunkDoc {
+			return mergeMarkdownUnits(markdownSplit{chunks: units, blockStarts: make([]bool, len(units)), shortHeadings: make([]bool, len(units))}, 100, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := schema.ChunkDoc{Text: "a", Extra: map[string]any{"labels": []any{"one"}}}
+			b := schema.ChunkDoc{Text: "b", Extra: map[string]any{"labels": []any{"two"}}}
+			got := merge([]schema.ChunkDoc{{Text: "start"}, a, a, b})
+			if len(got) != 2 || got[0].Text != "startaa" || got[1].Text != "b" || got[0].Extra["labels"] == nil {
+				t.Fatalf("unexpected merged chunks: %v", chunkTexts(schema.ChunkDocsToMaps(got)))
+			}
+			got[0].Extra["labels"].([]any)[0] = "changed"
+			if a.Extra["labels"].([]any)[0] != "one" {
+				t.Error("merge mutated source metadata")
+			}
+			if mergeChunkMetadata(&a, b) {
+				t.Error("merged conflicting custom delimiter inputs")
+			}
+		})
+	}
+}

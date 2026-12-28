@@ -74,14 +74,14 @@ func TestChatTurnExecutorExit(t *testing.T) {
 	if err := db.AutoMigrate(&entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.chatSessionDAO.Create(t.Context(), db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user")}); err != nil {
+		t.Fatal(err)
+	}
 	// The budget below belongs to the executor exchange, not to schema setup:
 	// on a loaded CI runner SQLite DDL can take tens of seconds, which expired
 	// the context before the child process was ever started.
-	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	if err := s.chatSessionDAO.Create(ctx, db, &entity.ChatSession{ID: "session", DialogID: "chat", UserID: sptr("user")}); err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestChatTurnExecutorExit$")
 	cmd.Env = append(os.Environ(), childDB+"="+path)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

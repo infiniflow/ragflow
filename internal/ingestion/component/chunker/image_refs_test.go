@@ -600,9 +600,7 @@ func TestPDFImageQAPairPositions(t *testing.T) {
 	if len(rows) != 2 || len(entity.StoredChunkImageRefs(rows[0])) != 0 || len(entity.StoredChunkImageRefs(rows[1])) != 1 || rows[1]["text"] != "Question: two\tAnswer: second answer" {
 		t.Fatalf("unexpected QA output: %v", rows)
 	}
-	if err := figure.SetExtraValue("vlm_caption", ""); err != nil {
-		t.Fatal(err)
-	}
+	figure.SetField("vlm_caption", "")
 	if described := run(); len(described) != 3 || described[2]["mom_id"] != rows[1]["id"] || described[1]["text"] != rows[1]["text"] {
 		t.Fatalf("description changed QA: %v", described)
 	}
@@ -811,9 +809,7 @@ func TestLongSlideAttachesFiguresOnce(t *testing.T) {
 			img = "image"
 		}
 		item := schema.ChunkDoc{Text: value, DocType: kind, Image: img}
-		if err := item.SetExtraValue("slide_number", 1); err != nil {
-			t.Fatal(err)
-		}
+		item.SetField("slide_number", 1)
 		items = append(items, item)
 	}
 	chunks := buildSlideChunks(items, 40, true)
@@ -1174,7 +1170,7 @@ func TestDiscardedTextKeepsFigures(t *testing.T) {
 	for name, docs := range map[string][]schema.ChunkDoc{
 		"general":  splitGeneralUnits(items, delimiter, false),
 		"markdown": splitMarkdownUnits(items, delimiter, false).chunks,
-		"children": splitByChildren(items, delimiter, false),
+		"children": splitByChildren(items, nil, delimiter, false),
 	} {
 		if len(docs) != 1 || docs[0].Image != pngBase64 {
 			t.Errorf("%s lost standalone image", name)

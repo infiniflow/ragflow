@@ -118,6 +118,7 @@ func GenJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, retryMax ..
 // accepted and wrapped into {"items": [...]} for callers whose contract is a
 // homogeneous item list.
 func GenJSONOrArray(ctx context.Context, chat ChatInvoker, req ChatRequest, retryMax ...int) (map[string]any, error) {
+	req.JSONArray = true
 	return genJSON(ctx, chat, req, tryUnmarshalJSONOrArrayErr, retryMax...)
 }
 
@@ -249,6 +250,12 @@ func genJSON(ctx context.Context, chat ChatInvoker, req ChatRequest, unmarshalFn
 		// first call failure -> baseDelay) before reporting and sleeping, so the
 		// progress message names the wait the caller is about to take.
 		d := appcommon.ExponentialBackoff(baseDelay, time.Minute, calls)
+		if retryAfter, ok := appcommon.RetryAfter(lastErr); ok && retryAfter > d {
+			d = retryAfter
+			if d > 5*time.Minute {
+				d = 5 * time.Minute
+			}
+		}
 		if message, ok := failureReporter.FailureMessage(calls, maxCalls, d, lastErr, false); ok {
 			runtime.ReportProgressMessage(ctx, "Compiler", message)
 		}

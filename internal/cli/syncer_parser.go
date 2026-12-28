@@ -167,6 +167,8 @@ func (p *Parser) parseSyncerShow() (*Command, error) {
 		return p.parseSyncerShowIngestor()
 	case TokenSyncer:
 		return p.parseSyncerShowSyncer()
+	case TokenDeepDoc:
+		return p.parseSyncerShowDeepDoc()
 	case TokenLog:
 		return p.parseSyncerShowLogCommand()
 	case TokenHardware:
@@ -296,6 +298,35 @@ func (p *Parser) parseSyncerShowSyncer() (*Command, error) {
 
 	default:
 		return nil, fmt.Errorf("expected CLIENT after SYNCER")
+	}
+
+	// Semicolon is optional
+	if p.curToken.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return cmd, nil
+}
+
+// SHOW DEEPDOC CLIENT <client_name>
+func (p *Parser) parseSyncerShowDeepDoc() (*Command, error) {
+	p.nextToken() // consume DEEPDOC
+
+	var cmd *Command
+	switch p.curToken.Type {
+	case TokenClient:
+		p.nextToken()
+		cmd = NewCommand("syncer_show_deepdoc_client")
+
+		clientName, err := p.parseQuotedString()
+		if err != nil {
+			return nil, fmt.Errorf("expected DeepDoc client name: %w", err)
+		}
+		cmd.Params["deepdoc_client_name"] = clientName
+		p.nextToken()
+
+	default:
+		return nil, fmt.Errorf("expected CLIENT after DEEPDOC")
 	}
 
 	// Semicolon is optional

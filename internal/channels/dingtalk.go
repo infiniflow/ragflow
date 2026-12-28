@@ -869,7 +869,9 @@ func dingTalkExtractText(data any) string {
 	if content := dingTalkString(text); content != "" {
 		return content
 	}
-
+	// Existing content shapes keep precedence over the new top-level
+	// richText/recognition fields, so a payload carrying both still
+	// resolves the way it did before richText support.
 	content := dataMap["content"]
 	if contentMap := dingTalkMap(content); len(contentMap) > 0 {
 		for _, key := range []string{"text", "content", "recognition"} {
@@ -878,7 +880,38 @@ func dingTalkExtractText(data any) string {
 			}
 		}
 	}
+	if value, ok := content.(string); ok && strings.TrimSpace(value) != "" {
+		return value
+	}
+	if richText := dingTalkRichText(dataMap["richText"]); richText != "" {
+		return richText
+	}
+	if recognition := dingTalkString(dataMap["recognition"]); recognition != "" {
+		return recognition
+	}
+	if contentMap := dingTalkMap(content); len(contentMap) > 0 {
+		if richText := dingTalkRichText(contentMap["richText"]); richText != "" {
+			return richText
+		}
+		return ""
+	}
 	return dingTalkString(content)
+}
+
+// dingTalkRichText joins the text segments of a DingTalk richText payload,
+// e.g. [{"text": "hello "}, {"text": "world"}] from a formatted message.
+func dingTalkRichText(value any) string {
+	items, ok := value.([]any)
+	if !ok {
+		return ""
+	}
+	var builder strings.Builder
+	for _, item := range items {
+		if segment, ok := dingTalkMap(item)["text"].(string); ok {
+			builder.WriteString(segment)
+		}
+	}
+	return strings.TrimSpace(builder.String())
 }
 
 // dingTalkBotDedupKey builds a stable duplicate key for a DingTalk bot callback payload.

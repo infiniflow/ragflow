@@ -442,11 +442,11 @@ func TestValidateTokenizerOutputs_EmbeddingMissingReturnsError(t *testing.T) {
 func TestExportAndClearTokenizerChunks_TermFieldsRequireVector(t *testing.T) {
 	for _, field := range []string{"questions", "keywords"} {
 		ck := schema.ChunkDoc{Questions: []string{"who"}, Keywords: []string{"name"}}
-		for _, raw := range []string{"[]", `["invalid"]`} {
-			ck.Extra = map[string]json.RawMessage{"q_1_vec": json.RawMessage(raw)}
+		for _, raw := range []any{[]float64{}, []string{"invalid"}} {
+			ck.Fields = map[string]any{"q_1_vec": raw}
 			_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"embedding"}, []string{field}, "kb")
 			if err == nil || !strings.Contains(err.Error(), "missing embedding vector") {
-				t.Fatalf("field %s with vector %s: got %v", field, raw, err)
+				t.Fatalf("field %s with vector %v: got %v", field, raw, err)
 			}
 		}
 	}
@@ -454,8 +454,8 @@ func TestExportAndClearTokenizerChunks_TermFieldsRequireVector(t *testing.T) {
 
 func TestExportAndClearTokenizerChunks_PreservesOrderTermsAndVector(t *testing.T) {
 	chunks := []schema.ChunkDoc{
-		{Text: "first", Questions: []string{"who"}, Extra: map[string]json.RawMessage{
-			"q_1_vec": json.RawMessage(`["invalid"]`), "q_2_vec": json.RawMessage(`[1,2]`),
+		{Text: "first", Questions: []string{"who"}, Fields: map[string]any{
+			"q_1_vec": []string{"invalid"}, "q_2_vec": []float64{1, 2},
 		}},
 		{Text: "second", Keywords: []string{"name"}},
 	}

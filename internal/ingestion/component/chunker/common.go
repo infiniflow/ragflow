@@ -238,7 +238,7 @@ func isMediaDocType(docType string) bool {
 // A generated preview can illustrate a chunk once it has text, but does
 // not constitute a standalone attachment.
 func hasMediaPayload(ck schema.ChunkDoc) bool {
-	return len(ck.Figures) > 0 || ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && string(ck.Extra["media_preview"]) != "true")
+	return len(ck.Figures) > 0 || ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && ck.Fields["media_preview"] != true)
 }
 
 // itemTextOrFallback returns the item's preferred text, or "".
@@ -357,13 +357,13 @@ const mediaChunkIDPrefix = "\x00media:"
 // Title-family media IDs also retain source identity when context or headings
 // give distinct captionless media the same text.
 func canonicalChunkID(docID string, ck schema.ChunkDoc) string {
-	if ck.ID != "" && ck.Extra[schema.ParentImageIdentityKey] != nil {
+	if ck.ID != "" && ck.Fields[schema.ParentImageIdentityKey] != nil {
 		return ck.ID
 	}
 	if len(ck.Figures) > 0 {
 		return imageOwnerID(docID, canonicalChunkText(ck), ck.Figures)
 	}
-	if ck.ID != "" && string(ck.Extra[titleMediaContextIDKey]) == "true" {
+	if ck.ID != "" && ck.Fields[titleMediaContextIDKey] == true {
 		return ck.ID
 	}
 	return common.ChunkID(docID, chunkIDSource(ck))
@@ -462,8 +462,8 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 // The body goes through setChunkText, so TKNums keeps describing the body the
 // chunk carries now instead of the bare payload it replaced.
 //
-// Only media chunks carry context (attachMediaContext and
-// attachGeneralMediaContext write it), so text chunks pass through untouched.
+// Only media chunks carry context (attachSharedMediaContext writes it), so text
+// chunks pass through untouched.
 func materializeMediaContext(ck schema.ChunkDoc) schema.ChunkDoc {
 	if ck.ContextAbove == "" && ck.ContextBelow == "" {
 		return ck

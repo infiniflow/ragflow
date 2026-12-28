@@ -351,10 +351,8 @@ func TestExtractClaimsForChunksAttribution(t *testing.T) {
 func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 	// Mirrors Python _CLAIM_BATCH_SIZE: one call harvests a whole batch, so the
 	// call count stays flat instead of growing one-per-chunk.
-	previous := batchSubmitter
-	defer SetBatchSubmitter(previous)
 	submitted := 0
-	SetBatchSubmitter(func(ctx context.Context, jobs []func() error) error {
+	submitter := func(ctx context.Context, jobs []func() error) error {
 		submitted = len(jobs)
 		for _, job := range jobs {
 			if err := job(); err != nil {
@@ -362,7 +360,7 @@ func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 			}
 		}
 		return nil
-	})
+	}
 
 	reply, _ := json.Marshal(map[string]any{"items": []any{
 		map[string]any{
@@ -372,7 +370,7 @@ func TestExtractClaimsForChunksBatchesChunksPerCall(t *testing.T) {
 		},
 	}})
 	chat := &fakeChatForClaims{reply: string(reply)}
-	deps := common.Deps{Chat: chat, TenantID: "t"}
+	deps := common.Deps{Chat: chat, TenantID: "t", BatchSubmitter: submitter}
 	chunks := []common.Chunk{
 		{ID: "c1", Text: "alpha text"},
 		{ID: "c2", Text: "beta text"},
