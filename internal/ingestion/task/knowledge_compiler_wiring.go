@@ -278,7 +278,7 @@ func compileDirtyWikiDocument(ctx context.Context, request knowledge_compile.Wik
 		compiled = append(compiled, wikiCompiledRows(output)...)
 		affectedSlugs = append(affectedSlugs, stringValues(output["wiki_affected_slugs"])...)
 		removedSlugs = append(removedSlugs, stringValues(output["wiki_removed_slugs"])...)
-		states, err := wikiActiveStates(output)
+		states, err := decodeWikiActiveStates(output[wikiActiveStatesKey])
 		if err != nil {
 			return fmt.Errorf("Wiki dirty compile document %s: %w", request.DocumentID, err)
 		}
@@ -419,7 +419,7 @@ func loadActiveSourceChunks(ctx context.Context, request knowledge_compile.WikiD
 			Offset:     offset,
 			Limit:      1000,
 			SelectFields: []string{
-				"id", "doc_id", "docnm_kwd", "content_with_weight", "available_int", "compile_kwd",
+				"id", "doc_id", "docnm_kwd", "content_with_weight", "available_int", "compile_kwd", "toc_kwd",
 			},
 			Filter: map[string]any{
 				"doc_id":        []string{request.DocumentID},
@@ -433,7 +433,7 @@ func loadActiveSourceChunks(ctx context.Context, request knowledge_compile.WikiD
 			break
 		}
 		for _, row := range result.Chunks {
-			if strings.TrimSpace(anyString(row["compile_kwd"])) != "" {
+			if strings.TrimSpace(anyString(row["compile_kwd"])) != "" || enginetypes.IsRetiredPageIndexRow(row) {
 				continue
 			}
 			// Stored chunks use content_with_weight; the component accepts text.

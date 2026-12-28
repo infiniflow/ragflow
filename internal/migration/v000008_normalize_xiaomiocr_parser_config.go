@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 
 	"gorm.io/gorm"
 )
@@ -72,19 +73,19 @@ func normalizeXiaomiOCRParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		var rows []parserConfigRow
-		err := db.Table(table).Select("id", "parser_config").
-			FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
-				for _, row := range rows {
-					cfg, ok := normalizeRawParserConfig(row.ParserConfig)
-					if !ok || !normalizeXiaomiOCRInParserConfig(cfg) {
-						continue
-					}
-					if err := tx.Table(table).Where("id = ?", row.ID).Update("parser_config", cfg).Error; err != nil {
-						return err
-					}
+		query := db.Table(table).Select("id", "parser_config")
+		err := progress.FindInBatches(query, table, &rows, 200, func(tx *gorm.DB, _ int) error {
+			for _, row := range rows {
+				cfg, ok := normalizeRawParserConfig(row.ParserConfig)
+				if !ok || !normalizeXiaomiOCRInParserConfig(cfg) {
+					continue
 				}
-				return nil
-			}).Error
+				if err := tx.Table(table).Where("id = ?", row.ID).Update("parser_config", cfg).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		}).Error
 		if err != nil {
 			return err
 		}

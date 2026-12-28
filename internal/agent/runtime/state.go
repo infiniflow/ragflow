@@ -300,13 +300,9 @@ func (s *CanvasState) ReadVars(refs []string) (map[string]any, error) {
 	return out, nil
 }
 
-// Snapshot returns a shallow copy of every cpn's outputs map. It is the
-// snapshot that StatePreHandler exposes to component bodies. Shallow is
-// fine: components only re-read primitive values from this snapshot
-// during one execution; a deeper copy would just cost allocations.
-//
-// The lock is held only for the duration of the copy; callers may pass
-// the returned map around freely.
+// Snapshot returns a shallow copy of each component's outputs for
+// StatePreHandler. Nested values are shared and should be treated as
+// read-only. SetVar copies the maps along a nested write path.
 func (s *CanvasState) Snapshot() map[string]map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -945,14 +941,23 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	if chunkValues == nil {
 		chunkValues = make([]any, 0, len(chunks))
 	}
-	seenChunkIDs := make(map[string]int, len(chunkValues)+len(chunks))
+	// Normally both indices identify the same row. A pre-existing snapshot
+	// may contain duplicates: image references belong to the first match,
+	// while AgenticSearch updates the last match for its stored excerpts.
+	type positions struct{ first, last int }
+	seenChunkIDs := make(map[string]positions, len(chunkValues)+len(chunks))
 	for i, value := range chunkValues {
 		chunk, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			seenChunkIDs[id] = i
+			pos, found := seenChunkIDs[id]
+			if !found {
+				pos.first = i
+			}
+			pos.last = i
+			seenChunkIDs[id] = pos
 		}
 	}
 	// Excerpts can contain newlines or be prefixes of one another. Keep
@@ -965,29 +970,24 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	for _, chunk := range chunks {
 		if excerpts != nil {
 			id, _ := chunk["chunk_id"].(string)
-			if i, found := seenChunkIDs[id]; !found {
+			if pos, found := seenChunkIDs[id]; !found {
 				parts := make([]any, 0, len(excerpts[id]))
 				for _, excerpt := range excerpts[id] {
 					parts = append(parts, excerpt)
 				}
 				published[id] = parts
 			} else if parts, owned := published[id].([]any); owned {
-				existing := chunkValues[i].(map[string]any)
-				chunkValues[i], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
+				existing := chunkValues[pos.last].(map[string]any)
+				chunkValues[pos.last], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
 			}
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			if _, exists := seenChunkIDs[id]; exists {
-				for i, value := range chunkValues {
-					existing, ok := value.(map[string]any)
-					if ok && retrievalReferenceIDEquals(existing, id) {
-						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
-						break
-					}
-				}
+			if pos, exists := seenChunkIDs[id]; exists {
+				existing := chunkValues[pos.first].(map[string]any)
+				chunkValues[pos.first] = mergeRetrievalImageReferences(existing, chunk)
 				continue
 			}
-			seenChunkIDs[id] = len(chunkValues)
+			seenChunkIDs[id] = positions{first: len(chunkValues), last: len(chunkValues)}
 		}
 		chunkValues = append(chunkValues, chunk)
 	}
@@ -1042,11 +1042,6 @@ func mergeSearchExcerpts(existing map[string]any, parts []any, excerpts []string
 	updated := maps.Clone(existing)
 	updated["content"], updated["content_with_weight"] = text, text
 	return updated, parts
-}
-
-func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
-	got, ok := retrievalReferenceID(chunk)
-	return ok && got == id
 }
 
 func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
@@ -1139,9 +1134,9 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 	case ref == "index":
 		return s.Globals["__index__"], nil
 	case strings.HasPrefix(ref, "sys."):
-		return dotTraverse(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
+		return ValueAtPath(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
 	case strings.HasPrefix(ref, "env."):
-		return dotTraverse(s.Env, strings.TrimPrefix(ref, "env.")), nil
+		return ValueAtPath(s.Env, strings.TrimPrefix(ref, "env.")), nil
 	case strings.Contains(ref, "@"):
 		idx := strings.Index(ref, "@")
 		cpnID, tail := ref[:idx], ref[idx+1:]
@@ -1149,7 +1144,7 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 		if !ok {
 			return nil, nil
 		}
-		return dotTraverse(outputs, tail), nil
+		return ValueAtPath(outputs, tail), nil
 	default:
 		return nil, fmt.Errorf("agent: invalid variable reference %q", ref)
 	}
@@ -1169,16 +1164,19 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 			cur[p] = v
 			return
 		}
-		next, ok := cur[p].(map[string]any)
-		if !ok || next == nil {
+		next, _ := cur[p].(map[string]any)
+		if next == nil {
 			next = make(map[string]any)
-			cur[p] = next
+		} else {
+			// Other outputs and earlier snapshots may still share this map.
+			next = maps.Clone(next)
 		}
+		cur[p] = next
 		cur = next
 	}
 }
 
-// dotTraverse walks a dot-path inside a generic Go value. The path is split
+// ValueAtPath walks a dot-path inside a generic Go value. The path is split
 // on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
@@ -1188,7 +1186,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
-func dotTraverse(root any, path string) any {
+func ValueAtPath(root any, path string) any {
 	if path == "" {
 		return root
 	}

@@ -189,6 +189,9 @@ func (b *Bm25Adapter) SearchBm25(ctx context.Context, req runtime.Bm25Request) (
 			return nil, fmt.Errorf("search_bm25_chunks: query %q failed: %w", q, err)
 		}
 		for _, raw := range rows {
+			if enginetypes.IsRetiredPageIndexRow(raw) {
+				continue
+			}
 			id := runtime.FirstStringFromMap(raw, "id", "_id")
 			if _, dup := seen[id]; dup {
 				continue

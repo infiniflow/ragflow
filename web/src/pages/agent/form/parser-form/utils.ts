@@ -40,6 +40,21 @@ export const VisionEnhancementFileTypes: FileType[] = [
   FileType.Video,
 ];
 
+export function stripRetiredParserOptions(setup: Record<string, any>) {
+  if (setup?.fileFormat === FileType.TextMarkdown) {
+    return omit(setup, 'remove_toc');
+  }
+  if (setup?.fileFormat !== FileType.Spreadsheet) return setup;
+
+  return omit(setup, [
+    'parse_method',
+    'tcadp_api_key',
+    'tcadp_apiserver',
+    'table_result_type',
+    'markdown_image_response_type',
+  ]);
+}
+
 // Lifts the per-setup vision model onto the top level and migrates the image family onto its own contract:
 // `ocr_enabled` replaces parse_method, and the prompt the image setup used to
 // own moves into the global vlm block. Idempotent, so every boundary (form
@@ -90,7 +105,8 @@ export function normalizeParserFormValues<T extends Record<string, any>>(
       return omit(x, ['output_format', 'preprocess', 'suffix']);
     }
     const stripped = omit(x, ['vlm', 'output_format', 'preprocess', 'suffix']);
-    if (x?.fileFormat !== FileType.Image) return stripped;
+    if (x?.fileFormat !== FileType.Image)
+      return stripRetiredParserOptions(stripped);
     // Keep only the four contract fields (plus fileFormat); the family
     // language and prompt are retired — captions follow the knowledge base.
     const base = omit(stripped, [

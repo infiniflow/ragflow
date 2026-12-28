@@ -285,7 +285,7 @@ func (d *DatacircleTool) BuildComponentOutputs(envelope map[string]any) map[stri
 	}
 	chunks, _ := buildDatacircleReferences(envelope)
 	return map[string]any{
-		"formalized_content": renderSofyaReferences(chunks, datacirclePromptMaxTokens),
+		"formalized_content": renderSearchReferences(chunks, datacirclePromptMaxTokens),
 		"json":               results,
 	}
 }
@@ -402,7 +402,7 @@ func datacircleText(value any) string {
 	case json.Number:
 		return v.String()
 	}
-	return sofyaText(value)
+	return searchReferenceText(value)
 }
 
 // datacirclePay renders the plan's price in its own currency, "39 USD".
