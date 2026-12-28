@@ -148,3 +148,5 @@ func TestOCRBestScore(t *testing.T) {
 		}
 	}
 }
+
+func (*fakeRotateDoc) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

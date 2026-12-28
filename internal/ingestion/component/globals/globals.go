@@ -75,6 +75,13 @@ var GlobalMetadataKeys = []string{
 // input and no component output can overwrite the run's task scope.
 const taskIDKey = "task_id"
 
+// runIDKey is the CanvasState.Globals slot carrying the current ingestion run
+// identity (the pipeline operation log id). It is seeded once by the pipeline
+// and, like taskIDKey, is absent from GlobalMetadataKeys so no run input or
+// component output can overwrite it. Retrying a failed task keeps the task id
+// but opens a new run log, so a per-run key changes on retry.
+const runIDKey = "pipeline_run_id"
+
 // SetTaskID records the ingestion task id of the current run so components can
 // scope per-task bookkeeping (e.g. the per-chunk cache manifest). Called once
 // by the pipeline at run start. No-op when no CanvasState is attached.
@@ -93,6 +100,30 @@ func SetTaskID(ctx context.Context, taskID string) {
 func TaskID(ctx context.Context) string {
 	if st := canvasStateFromContext(ctx); st != nil {
 		if v, ok := st.GetGlobal(taskIDKey); ok {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// SetRunID records the current ingestion run identity for components that
+// need to scope per-run work. No-op when no CanvasState is attached.
+func SetRunID(ctx context.Context, runID string) {
+	if runID == "" {
+		return
+	}
+	if st := canvasStateFromContext(ctx); st != nil {
+		st.SetGlobal(runIDKey, runID)
+	}
+}
+
+// RunID returns the current ingestion run identity, or "" when the run has no
+// run scope.
+func RunID(ctx context.Context) string {
+	if st := canvasStateFromContext(ctx); st != nil {
+		if v, ok := st.GetGlobal(runIDKey); ok {
 			if s, ok := v.(string); ok {
 				return s
 			}

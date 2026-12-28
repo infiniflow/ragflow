@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -56,14 +57,6 @@ func (dao *TaskDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entit
 	return &task, nil
 }
 
-// UpdateProgress sets the progress and progress message of a task
-func (dao *TaskDAO) UpdateProgress(ctx context.Context, db *gorm.DB, id string, progress float64, progressMsg string) error {
-	return db.WithContext(ctx).Model(&entity.Task{}).Where("id = ?", id).Updates(map[string]any{
-		"progress":     progress,
-		"progress_msg": progressMsg,
-	}).Error
-}
-
 // MarkActiveMemoryTaskFailed marks an unfinished memory task's UI projection
 // as failed without overwriting a task that completed or failed concurrently.
 func (dao *TaskDAO) MarkActiveMemoryTaskFailed(ctx context.Context, db *gorm.DB, id, progressMsg string) (bool, error) {
@@ -82,6 +75,17 @@ func (dao *TaskDAO) DeleteIngestionTasksByDocIDs(ctx context.Context, db *gorm.D
 		return 0, nil
 	}
 	result := db.WithContext(ctx).Unscoped().Where("document_id IN ?", docIDs).Delete(&entity.IngestionTask{})
+	return result.RowsAffected, result.Error
+}
+
+// DeleteMemoryTasksByMemoryID deletes the UI task rows belonging to a memory (hard delete).
+func (dao *TaskDAO) DeleteMemoryTasksByMemoryID(ctx context.Context, db *gorm.DB, memoryID string) (int64, error) {
+	if strings.TrimSpace(memoryID) == "" {
+		return 0, nil
+	}
+	result := db.WithContext(ctx).Unscoped().
+		Where("doc_id = ? AND task_type = ?", memoryID, common.TaskTypeMemory).
+		Delete(&entity.Task{})
 	return result.RowsAffected, result.Error
 }
 

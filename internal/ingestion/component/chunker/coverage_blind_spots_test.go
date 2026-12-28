@@ -21,23 +21,8 @@ import (
 	"strings"
 	"testing"
 
-	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
-
-func TestSplitTextParserSentencesKeepsSentenceUnits(t *testing.T) {
-	item := schema.ChunkDoc{Text: "First!Second?第三。Fourth；", DocType: "text"}
-	parts := splitTextParserSentences(item)
-	if got, want := len(parts), 4; got != want {
-		t.Fatalf("sentence parts = %d, want %d: %#v", got, want, parts)
-	}
-	want := []string{"First!", "Second?", "第三。", "Fourth；"}
-	for i, part := range parts {
-		if part.Text != want[i] {
-			t.Errorf("part[%d] = %q, want %q", i, part.Text, want[i])
-		}
-	}
-}
 
 func TestTokenChunkerTextParserSentenceFallbackEndToEnd(t *testing.T) {
 	const source = "First!Second?第三。Fourth；"

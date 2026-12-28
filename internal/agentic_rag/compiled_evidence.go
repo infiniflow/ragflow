@@ -69,6 +69,7 @@ package agentic_rag
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,6 +84,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
+	"ragflow/internal/ingestion/component/knowledge_compiler/tree"
 	"ragflow/internal/service/nav"
 	"ragflow/internal/tokenizer"
 )
@@ -278,13 +280,13 @@ func searchOriginalChunksForQuestion(ctx context.Context, tenantID string, datas
 // variable so a test can supply claims without an engine.
 var compiledClaimsByChunk = readCompiledClaimsByChunk
 
-func readCompiledClaimsByChunk(ctx context.Context, tenantID string, datasetIDs, chunkIDs, docScope []string, limit int) []claimHit {
+func readCompiledClaimsByChunk(ctx context.Context, tenantID string, datasetIDs, chunkIDs, docScope []string, limit int) ([]claimHit, map[string]struct{}) {
 	if len(chunkIDs) == 0 || len(datasetIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 	de := engine.Get()
 	if de == nil {
-		return nil
+		return nil, nil
 	}
 	filter := map[string]interface{}{
 		"entity_type_kwd":  []string{navClaimRowType},
@@ -298,7 +300,7 @@ func readCompiledClaimsByChunk(ctx context.Context, tenantID string, datasetIDs,
 		IndexNames: IndexNamesFor(ctx, datasetIDs),
 		KbIDs:      datasetIDs,
 		SelectFields: []string{
-			"content_with_weight", "source_chunk_ids", "entity_type_kwd", "compile_kwd", "doc_id",
+			"content_with_weight", "source_chunk_ids", "entity_type_kwd", "compile_kwd", "doc_id", "kb_id",
 		},
 		Filter:             filter,
 		Limit:              limit,
@@ -307,15 +309,9 @@ func readCompiledClaimsByChunk(ctx context.Context, tenantID string, datasetIDs,
 	if err != nil || res == nil {
 		common.DebugCtx(ctx, "agentic_rag: compiled claim lookup failed",
 			zap.Strings("datasets", datasetIDs), zap.Error(err))
-		return nil
+		return nil, nil
 	}
-	out := make([]claimHit, 0, len(res.Chunks))
-	for _, row := range res.Chunks {
-		if h, ok := parseClaimHit(row); ok {
-			out = append(out, h)
-		}
-	}
-	return out
+	return resolveClaimRows(ctx, datasetIDs, docScope, res.Chunks)
 }
 
 // claimPageEnabled reports whether the claim page is served. Off means the
@@ -328,10 +324,9 @@ func claimPageEnabled() bool {
 
 // compiledClaimsForChunks pages the claims compiled FROM a retrieved chunk set.
 //
-// The chunk set is the whole evidence boundary: a claim exists because some
-// chunk stated it, so the page is exactly "the chunks the search returned, and
-// what each of them states". No claim of a chunk the search did not return is
-// offered - that would be evidence the retrieval rejected this turn.
+// The chunk set determines the anchored page. Normally the returned claims
+// belong to those chunks. A misfiled legacy claim can keep its retrieval rank
+// after its actual evidence source is recovered within the same scoped document.
 //
 // The anchor is the retrieval's rank, so the best-ranked chunk's claims come
 // first; within one chunk the claim closest to the question wins. The coverage
@@ -341,15 +336,17 @@ func claimPageEnabled() bool {
 // dropping a claim would drop part of the chunk it belongs to, and the caller's
 // verdict would then be judging an excerpt rather than the evidence.
 //
-// The second return names the chunks the store HAS claims for. It is not the
-// same as the chunks the page covers: a claim whose statement another chunk
-// already stated is deduped away, and a chunk whose every claim was such a
-// duplicate still has claims - it must not be served as raw text on top of them.
+// The second return names the chunks whose compiled claims can replace their
+// raw text. Deduplicated claims still count, but unresolved rows and claims
+// recovered from a different chunk cannot establish that the chunk is covered.
 func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, chunkIDs []string, question string) ([]claimHit, map[string]struct{}) {
 	if len(chunkIDs) == 0 {
 		return nil, nil
 	}
 	docScope, _ := resolveDocumentScope(ctx, nil)
+	if docScope != nil && len(docScope) == 0 {
+		return nil, nil
+	}
 	// The pool is sized by the ANCHOR COUNT: the store returns filter hits in its
 	// own order, so the query has to be wide enough to hold every anchor's whole
 	// claim set before the local ranking sees it. Every chunk asked about is
@@ -357,7 +354,7 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 	// that chunk's representation, so neither the chunk list nor the row count can
 	// be trimmed without serving a part of a chunk as if it were the whole.
 	pool := len(chunkIDs) * compiledClaimsPerChunk
-	raw := compiledClaimsByChunk(ctx, tenantID, datasetIDs, chunkIDs, docScope, pool)
+	raw, rejectedSources := compiledClaimsByChunk(ctx, tenantID, datasetIDs, chunkIDs, docScope, pool)
 	rank := make(map[string]int, len(chunkIDs))
 	for i, id := range chunkIDs {
 		if _, seen := rank[id]; !seen {
@@ -372,14 +369,16 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 	}
 	seen := map[string]struct{}{}
 	hasClaims := make(map[string]struct{}, len(chunkIDs))
+	incomplete := make(map[string]struct{}, len(rejectedSources))
+	for id := range rejectedSources {
+		if _, ok := rank[id]; ok {
+			incomplete[id] = struct{}{}
+		}
+	}
 	cands := make([]candidate, 0, len(raw))
 	matched, dropped := 0, 0
 	for _, h := range raw {
-		// Match against EVERY source chunk, and attribute the claim to the
-		// best-ranked one that matched. A claim with no source chunk in the page
-		// is not the compiled artifact of anything the search returned, so it is
-		// dropped rather than appended: the whole point of the anchor is that the
-		// compiled leg cannot speak about a document the retrieval rejected.
+		// Prefer attributable source chunks in the retrieved page.
 		best, bestID := -1, ""
 		for _, id := range h.sourceChunkIDs {
 			if r, ok := rank[id]; ok && (best < 0 || r < best) {
@@ -391,14 +390,41 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 				best, bestID = r, h.chunkID
 			}
 		}
+		// A legacy row may have matched an incorrect index source. Keep that
+		// retrieval rank only after verifying a real evidence source within
+		// the same scoped document.
 		if best < 0 {
+			for _, id := range h.storedSourceChunkIDs {
+				if r, ok := rank[id]; ok && (best < 0 || r < best) {
+					best = r
+				}
+			}
+			if best >= 0 {
+				if !h.recovered {
+					var ok bool
+					h, ok = recoverClaimSource(ctx, datasetIDs, docScope, h)
+					if !ok {
+						best = -1
+					}
+				}
+				bestID = h.chunkID
+			}
+		}
+		if best < 0 {
+			for _, id := range h.storedSourceChunkIDs {
+				if _, ok := rank[id]; ok {
+					incomplete[id] = struct{}{}
+				}
+			}
 			dropped++
 			continue
 		}
 		// Recorded BEFORE the duplicate check: a chunk whose statements were all
 		// already stated elsewhere still has claims, and must not be served as
 		// raw text on top of them.
-		hasClaims[bestID] = struct{}{}
+		if !h.recovered {
+			hasClaims[bestID] = struct{}{}
+		}
 		key := claimKey(h)
 		if key == "" {
 			continue
@@ -408,8 +434,14 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 		}
 		seen[key] = struct{}{}
 		matched++
-		h.chunkID = bestID
+		if h.chunkID != bestID {
+			h.chunkID = bestID
+			h.quote = h.quoteForChunk(bestID)
+		}
 		cands = append(cands, candidate{hit: h, rank: best, coverage: claimCoverage(questionTokens, h)})
+	}
+	for id := range incomplete {
+		delete(hasClaims, id)
 	}
 	common.DebugCtx(ctx, "agentic_rag: chunk-anchored claim lookup",
 		zap.Int("anchors", len(chunkIDs)),
@@ -417,7 +449,7 @@ func compiledClaimsForChunks(ctx context.Context, tenantID string, datasetIDs, c
 		zap.Int("rows_on_anchor", matched),
 		zap.Int("rows_dropped", dropped))
 
-	if len(cands) == 0 {
+	if len(cands) == 0 && len(incomplete) == 0 {
 		return nil, hasClaims
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
@@ -488,7 +520,7 @@ func claimSearchEnabled() bool {
 // deployment that cannot embed is byte-for-byte the run it was before this
 // existed.
 func searchClaimsForQuestion(ctx context.Context, tenantID string, datasetIDs, docScope []string, question string, limit int) []claimHit {
-	if limit <= 0 || !claimSearchEnabled() || len(datasetIDs) == 0 || tenantID == "" {
+	if limit <= 0 || !claimSearchEnabled() || len(datasetIDs) == 0 || tenantID == "" || (docScope != nil && len(docScope) == 0) {
 		return nil
 	}
 	question = strings.TrimSpace(question)
@@ -517,7 +549,7 @@ func searchClaimsForQuestion(ctx context.Context, tenantID string, datasetIDs, d
 			IndexNames: indexNames,
 			KbIDs:      group.KBIDs,
 			SelectFields: []string{
-				"content_with_weight", "source_chunk_ids", "entity_type_kwd", "compile_kwd", "doc_id",
+				"content_with_weight", "source_chunk_ids", "entity_type_kwd", "compile_kwd", "doc_id", "kb_id",
 			},
 			Filter:             filter,
 			Limit:              limit,
@@ -535,11 +567,8 @@ func searchClaimsForQuestion(ctx context.Context, tenantID string, datasetIDs, d
 				zap.Strings("datasets", group.KBIDs), zap.Error(err))
 			continue
 		}
-		for _, row := range rows {
-			if h, ok := parseClaimHit(row); ok {
-				out = append(out, h)
-			}
-		}
+		hits, _ := resolveClaimRows(ctx, group.KBIDs, docScope, rows)
+		out = append(out, hits...)
 	}
 	if len(out) > 1 {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].score > out[j].score })
@@ -1014,30 +1043,36 @@ const (
 )
 
 // claimHit is one recalled claim row: an atomic proposition plus its verbatim
-// evidence. chunkID is the FIRST source chunk id — the pointer the model feeds
-// to list_chunks when it needs the surrounding passage. docID names the document
-// the claim was compiled from, which is what makes document diversity checkable.
+// evidence. chunkID and quote identify the same passage for display and raw reads.
 type claimHit struct {
-	docID string
-	// chunkID is the chunk this claim is ATTRIBUTED to: the source chunk the
-	// caller matched it by, which is not necessarily sourceChunkIDs[0] — a claim
-	// compiled from a multi-chunk passage names several. Rendering and citation
-	// handles use this one.
+	docID     string
+	datasetID string
+	// chunkID is the attributable source chunk the caller matched. Rendering and
+	// citation handles use this one.
 	chunkID string
-	// sourceChunkIDs is every chunk the claim was compiled from, as stored. A
-	// chunk-anchored lookup must match against ALL of them: matching only the
-	// first would drop a claim whose first source chunk is not in the retrieved
-	// page while its second is.
+	// sourceChunkIDs contains the attributable source chunks. For claims with
+	// evidence, each accepted source has its own evidence quote.
 	sourceChunkIDs []string
-	name           string
-	description    string
-	quote          string
-	score          float64
+	// Preserve the original index attribution for ranking and coverage when
+	// a legacy row has to be recovered from its verified evidence source.
+	storedSourceChunkIDs []string
+	recovered            bool
+	evidenceQuotes       map[string][]string
+	name                 string
+	description          string
+	quote                string
+	score                float64
 }
 
-// parseClaimHit turns one claim row into a hit. A row that is not a usable
-// claim — bad payload, unnamed, or carrying no chunk pointer — is dropped: a
-// claim the model cannot open is not an answer anchor.
+func (h claimHit) quoteForChunk(id string) string {
+	if quotes := h.evidenceQuotes[id]; len(quotes) > 0 {
+		return quotes[0]
+	}
+	return ""
+}
+
+// parseClaimHit reads a stored claim and its evidence. Conflicting rows return
+// their candidate evidence sources with ok=false until scoped recovery succeeds.
 func parseClaimHit(row map[string]interface{}) (claimHit, bool) {
 	payload, ok := decodeJSONObject(contentWithWeightFromRaw(row))
 	if !ok {
@@ -1058,15 +1093,120 @@ func parseClaimHit(row map[string]interface{}) (claimHit, bool) {
 	if docID == "<nil>" {
 		docID = ""
 	}
-	return claimHit{
-		docID:          docID,
-		chunkID:        ids[0],
-		sourceChunkIDs: ids,
-		name:           name,
-		description:    strings.TrimSpace(stringFromAny(payload["description"])),
-		quote:          firstEvidenceQuote(payload["evidence"]),
-		score:          floatFromMap(row, "_score"),
-	}, true
+	h := claimHit{
+		docID:                docID,
+		datasetID:            runtime.StringFromMap(row, "kb_id"),
+		storedSourceChunkIDs: ids,
+		name:                 name,
+		description:          strings.TrimSpace(stringFromAny(payload["description"])),
+		score:                floatFromMap(row, "_score"),
+	}
+	evidence, _ := payload["evidence"].([]any)
+	quotes, evidenceIDs := evidenceQuotesByChunk(evidence)
+	h.evidenceQuotes = quotes
+	if len(evidence) > 0 {
+		// Stored sources with matching evidence can be used directly. If none
+		// match, return the candidate evidence sources for scoped recovery.
+		var grounded []string
+		for _, id := range ids {
+			if len(quotes[id]) > 0 {
+				grounded = append(grounded, id)
+			}
+		}
+		ids = grounded
+		if len(ids) == 0 {
+			h.sourceChunkIDs = evidenceIDs
+			return h, false
+		}
+	}
+	h.chunkID = ids[0]
+	h.sourceChunkIDs = ids
+	h.quote = h.quoteForChunk(ids[0])
+	return h, true
+}
+
+// resolveClaimRows is shared by both claim retrieval legs. Retain the index
+// sources of rows that could not be recovered so the caller knows which raw
+// chunks cannot be fully replaced by their compiled claim set.
+func resolveClaimRows(ctx context.Context, datasetIDs, docScope []string, rows []map[string]interface{}) ([]claimHit, map[string]struct{}) {
+	hits := make([]claimHit, 0, len(rows))
+	rejected := map[string]struct{}{}
+	for _, row := range rows {
+		h, ok := parseClaimHit(row)
+		if !ok {
+			h, ok = recoverClaimSource(ctx, datasetIDs, docScope, h)
+		}
+		if ok {
+			hits = append(hits, h)
+			continue
+		}
+		ids := h.storedSourceChunkIDs
+		if len(ids) == 0 {
+			ids = navStringList(row["source_chunk_ids"])
+		}
+		for _, id := range ids {
+			rejected[id] = struct{}{}
+		}
+	}
+	return hits, rejected
+}
+
+// recoverClaimSource resolves historical claims filed under a wrong chunk.
+// The extra raw lookup only runs for conflicting rows and checks the original
+// quote within the compiled row's document and allowed datasets. The fetched
+// passage is used for verification; only the verified quote is returned.
+func recoverClaimSource(ctx context.Context, datasetIDs, docScope []string, h claimHit) (claimHit, bool) {
+	if h.docID == "" || len(h.sourceChunkIDs) == 0 || len(h.evidenceQuotes) == 0 || len(h.storedSourceChunkIDs) == 0 || len(datasetIDs) == 0 ||
+		(docScope != nil && !slices.Contains(docScope, h.docID)) {
+		return h, false
+	}
+	if _, err := resolveDocumentScope(ctx, []string{h.docID}); err != nil {
+		return h, false
+	}
+	if h.datasetID != "" {
+		if !slices.Contains(datasetIDs, h.datasetID) {
+			return h, false
+		}
+		datasetIDs = []string{h.datasetID}
+	}
+	dr, ok := runtime.GetGrepService().(deepReadService)
+	if !ok {
+		return h, false
+	}
+	chunks, err := dr.FetchChunksByID(ctx, runtime.GrepRequest{
+		DatasetIDs: datasetIDs, DocScope: []string{h.docID}, ChunkScope: h.sourceChunkIDs,
+	})
+	if err != nil {
+		common.DebugCtx(ctx, "agentic_rag: legacy claim evidence lookup failed", zap.Error(err))
+		return h, false
+	}
+	quotes := make(map[string][]string, len(chunks))
+	for _, chunk := range chunks {
+		if chunk.DocumentID != h.docID || !slices.Contains(datasetIDs, chunk.DatasetID) {
+			continue
+		}
+		for _, quote := range h.evidenceQuotes[chunk.ID] {
+			if start, end, ok := tree.LocateEvidence(quote, chunk.Content); ok {
+				quotes[chunk.ID] = []string{chunk.Content[start:end]}
+				break
+			}
+		}
+	}
+	var recovered []string
+	for _, id := range h.sourceChunkIDs {
+		if len(quotes[id]) > 0 {
+			recovered = append(recovered, id)
+		}
+	}
+	if len(recovered) == 0 {
+		return h, false
+	}
+	h.sourceChunkIDs = recovered
+	h.evidenceQuotes = quotes
+	h.chunkID = recovered[0]
+	h.quote = h.quoteForChunk(h.chunkID)
+	h.recovered = true
+	return h, true
 }
 
 // claimTokens returns the set of content tokens of a text, the vocabulary the
@@ -1119,20 +1259,26 @@ func claimCoverage(question map[string]struct{}, c claimHit) float64 {
 	return float64(matched) / float64(len(question))
 }
 
-// firstEvidenceQuote returns the first non-empty verbatim quote of a claim's
-// evidence list.
-func firstEvidenceQuote(v any) string {
-	list, _ := v.([]any)
-	for _, item := range list {
+// evidenceQuotesByChunk groups quotes in their original order. Normal display
+// uses the first quote; recovery can try the others if it no longer matches.
+func evidenceQuotesByChunk(evidence []any) (map[string][]string, []string) {
+	quotes := make(map[string][]string, len(evidence))
+	var ids []string
+	for _, item := range evidence {
 		ev, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if q := strings.TrimSpace(stringFromAny(ev["quote"])); q != "" {
-			return q
+		id := strings.TrimSpace(stringFromAny(ev["chunk_id"]))
+		q := strings.TrimSpace(stringFromAny(ev["quote"]))
+		if id != "" && q != "" {
+			if len(quotes[id]) == 0 {
+				ids = append(ids, id)
+			}
+			quotes[id] = append(quotes[id], q)
 		}
 	}
-	return ""
+	return quotes, ids
 }
 
 // stringFromAny reads a scalar as a trimmed string, tolerating the numeric

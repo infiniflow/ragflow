@@ -470,7 +470,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		defer closeTokenizer()
 		bootstrap.SetIngestLog(serverName)
 		defer common.SyncIngestLog()
-		services = bootstrap.NewAgentServices()
+		services = bootstrap.NewAgentServices(globalConfig.GetMemoryConfig())
 	}
 	// Stop and join service work before closing any process-wide resource.
 	defer cancel()

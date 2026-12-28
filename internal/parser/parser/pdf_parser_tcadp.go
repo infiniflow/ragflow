@@ -143,7 +143,7 @@ func tcadpAnyToItems(raw any) []map[string]any {
 // extractTCADPPage returns the 1-indexed page number carried by a raw TCADP
 // element, using the same key set collectPDFPageNumbers walks
 // (pdf_parser_remote_common.go). It returns 0 when the element has no page
-// information (e.g. spreadsheet TCADP), so callers skip position emission.
+// information, so callers skip position emission.
 func extractTCADPPage(v map[string]any) int {
 	for _, key := range []string{"page_number", "page_num", "page_no", "page_index", "page_idx", "page"} {
 		if page := int(numberValue(v[key])); page > 0 {

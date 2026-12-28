@@ -258,8 +258,7 @@ func narrowByKeywords(chunks []RetrievalChunk, keywords string) ([]RetrievalChun
 	return out, originals
 }
 
-// splitKeywords normalizes a keyword string into a list of terms. When fewer
-// than 3 comma terms exist, it falls back to space-split bigrams.
+// splitKeywords keeps comma-separated terms intact and uses bigrams for free text.
 func splitKeywords(keywords string) []string {
 	if strings.TrimSpace(keywords) == "" {
 		return nil
@@ -270,7 +269,7 @@ func splitKeywords(keywords string) []string {
 			kwds = append(kwds, strings.ToLower(k))
 		}
 	}
-	if len(kwds) < 3 {
+	if !strings.Contains(keywords, ",") {
 		words := make([]string, 0, 8)
 		for w := range strings.SplitSeq(keywords, " ") {
 			if w = strings.TrimSpace(w); w != "" {

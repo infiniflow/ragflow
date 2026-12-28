@@ -35,6 +35,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -83,10 +85,17 @@ func RetryWithBackoff(ctx context.Context, maxRetries int, initialDelay time.Dur
 		if attempt == maxRetries {
 			break
 		}
+		wait := delay
+		if retryAfter, ok := RetryAfter(err); ok && retryAfter > wait {
+			wait = retryAfter
+			if wait > maxRetryAfterDelay {
+				wait = maxRetryAfterDelay
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-time.After(wait):
 		}
 		// Recompute the next delay from the normalized initial delay through the
 		// shared capped primitive, replacing the previous inline doubling so all
@@ -95,6 +104,101 @@ func RetryWithBackoff(ctx context.Context, maxRetries int, initialDelay time.Dur
 		delay = ExponentialBackoff(initialDelay, time.Minute, attempt+2)
 	}
 	return fmt.Errorf("failed after %d retries: %w", maxRetries, lastErr)
+}
+
+const maxRetryAfterDelay = 5 * time.Minute
+
+var (
+	statusCodePattern      = regexp.MustCompile(`(?i)\b(?:status|http)\s*(?:code)?\s*[:=]?\s*(\d{3})\b`)
+	errorCodePattern       = regexp.MustCompile(`(?i)\berror\s*[:=]\s*(\d{3})\b`)
+	retryAfterColonPattern = regexp.MustCompile(`(?i)retry[-_ ]?after["']?\s*[:=]\s*["']?(\d+)`)
+	retryAfterSpacePattern = regexp.MustCompile(`(?i)retry[-_ ]?after\s+(\d+)\s*(?:s|sec|secs|second|seconds)?\b`)
+)
+
+type httpStatusCarrier interface {
+	HTTPStatus() int
+}
+
+type retryAfterCarrier interface {
+	RetryAfterDuration() time.Duration
+}
+
+// ErrorHTTPStatus extracts an HTTP status code from a typed provider error or
+// from the error text ("status 429", "API error: 429", ...).
+func ErrorHTTPStatus(err error) (int, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var carrier httpStatusCarrier
+	if errors.As(err, &carrier) {
+		if status := carrier.HTTPStatus(); status > 0 {
+			return status, true
+		}
+	}
+	message := err.Error()
+	for _, pattern := range []*regexp.Regexp{statusCodePattern, errorCodePattern} {
+		match := pattern.FindStringSubmatch(message)
+		if len(match) != 2 {
+			continue
+		}
+		status, convErr := strconv.Atoi(match[1])
+		if convErr == nil && status >= 100 && status <= 599 {
+			return status, true
+		}
+	}
+	return 0, false
+}
+
+// IsRateLimitError reports whether err is a provider rate-limit or overload
+// response (429, 529, or a recognizable rate-limit message).
+func IsRateLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if status, ok := ErrorHTTPStatus(err); ok {
+		return status == 429 || status == 529
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"too many requests",
+		"rate limit",
+		"rate_limited",
+		"ratelimit",
+		"tpm limit",
+		"rpm limit",
+		"overloaded",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// RetryAfter extracts a provider Retry-After hint from a typed error or its
+// text form (seconds or an HTTP date rendered by a driver).
+func RetryAfter(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var carrier retryAfterCarrier
+	if errors.As(err, &carrier) {
+		if delay := carrier.RetryAfterDuration(); delay > 0 {
+			return delay, true
+		}
+	}
+	message := err.Error()
+	for _, pattern := range []*regexp.Regexp{retryAfterColonPattern, retryAfterSpacePattern} {
+		match := pattern.FindStringSubmatch(message)
+		if len(match) != 2 {
+			continue
+		}
+		seconds, convErr := strconv.Atoi(match[1])
+		if convErr == nil && seconds > 0 {
+			return time.Duration(seconds) * time.Second, true
+		}
+	}
+	return 0, false
 }
 
 // IsTransientError reports whether err is a transient provider failure worth
@@ -121,19 +225,11 @@ func IsTransientError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	if idx := strings.Index(msg, "status "); idx >= 0 {
-		code := 0
-		for _, r := range msg[idx+len("status "):] {
-			if r < '0' || r > '9' {
-				break
-			}
-			code = code*10 + int(r-'0')
-		}
-		if code >= 500 || code == 429 {
+	if status, ok := ErrorHTTPStatus(err); ok {
+		if status >= 500 || status == 429 || status == 529 {
 			return true
 		}
-		if code >= 400 {
+		if status >= 400 {
 			return false
 		}
 	}

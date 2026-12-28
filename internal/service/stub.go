@@ -446,7 +446,7 @@ func cleanupCodexThread(ctx context.Context, sessionID string) {}
 
 // selectProEngine returns an empty engine and nil fallback metadata so mode 8
 // requests use the regular CE pipeline.
-func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool) (agenticEngine, *chatModeFallback) {
+func (s *ChatPipelineService) selectProEngine(context.Context, string, *entity.Chat, bool, bool) (agenticEngine, *chatModeFallback) {
 	return "", nil
 }
 
@@ -553,3 +553,7 @@ func (s *IngestionTaskService) createDocumentIngestionTask(ctx context.Context, 
 func lockDatasetForDocumentIngestion(context.Context, *gorm.DB, string) error { return nil }
 
 func CheckDatasetReembedding(context.Context, *gorm.DB, string) error { return nil }
+
+func deleteUserBotExecutionAccessEE(context.Context, *gorm.DB, []string, []string, []string) error {
+	return nil
+}

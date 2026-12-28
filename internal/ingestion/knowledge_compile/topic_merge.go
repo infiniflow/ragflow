@@ -106,7 +106,7 @@ func prepareTopicProduct(product kccommon.Product, topic string) kccommon.Produc
 // mergeTopicProducts folds only pages with the same canonical slug and
 // preserves the first dataset-level page identity. Similar topics with
 // different slugs remain separate pages.
-func mergeTopicProducts(tenant, kb string, products []kccommon.Product) ([]kccommon.Product, []string) {
+func mergeTopicProducts(tenant, kb string, products []kccommon.Product) ([]kccommon.Product, []string, error) {
 	groups := make(map[string][]kccommon.Product)
 	order := make([]string, 0, len(products))
 	for _, product := range products {
@@ -127,15 +127,21 @@ func mergeTopicProducts(tenant, kb string, products []kccommon.Product) ([]kccom
 			continue
 		}
 		current := items[0]
+		truncated := false
 		for _, item := range items[1:] {
 			if item.ID != "" && item.ID != current.ID && item.Merged && item.DocID == kb {
 				stale = append(stale, item.ID)
 			}
+			var itemTruncated bool
 			if isTopicPage(current) {
-				current = mergeTopicPage(current, item)
+				current, itemTruncated = mergeTopicPage(current, item)
 			} else {
-				current = wikiEntityMerge(current, item)
+				current, itemTruncated = wikiEntityMerge(current, item)
 			}
+			truncated = truncated || itemTruncated
+		}
+		if truncated {
+			return nil, nil, errWikiMarkdownTruncated
 		}
 		current.Merged = true
 		currentID := datasetLevelID(tenant, kb, current)
@@ -162,11 +168,11 @@ func mergeTopicProducts(tenant, kb string, products []kccommon.Product) ([]kccom
 		seen[id] = struct{}{}
 		uniqueStale = append(uniqueStale, id)
 	}
-	return merged, uniqueStale
+	return merged, uniqueStale, nil
 }
 
-func mergeTopicPage(existing, incoming kccommon.Product) kccommon.Product {
-	merged := wikiEntityMerge(existing, incoming)
+func mergeTopicPage(existing, incoming kccommon.Product) (kccommon.Product, bool) {
+	merged, truncated := wikiEntityMerge(existing, incoming)
 	merged.Meta = copyMeta(merged.Meta)
 	merged.Meta["slug"] = kccommon.MetaString(existing.Meta, "slug")
 	merged.Meta["page_type"] = "topic"
@@ -174,5 +180,5 @@ func mergeTopicPage(existing, incoming kccommon.Product) kccommon.Product {
 	merged.Meta["topic"] = topic
 	merged.Meta["title"] = firstTopicString(kccommon.MetaString(existing.Meta, "title"), kccommon.MetaString(incoming.Meta, "title"), topic)
 	merged.Meta["entity_names"] = unionStrs(kccommon.MetaStringSlice(existing.Meta, "entity_names"), kccommon.MetaStringSlice(incoming.Meta, "entity_names"))
-	return merged
+	return merged, truncated
 }

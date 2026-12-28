@@ -33,7 +33,8 @@ import (
 
 func openMigrationTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "metadata.db")+"?_pragma=foreign_keys(1)"), &gorm.Config{Logger: testutil.NewDBLogger()})
+	// Disposable migration databases need foreign keys, but do not need durable disk writes.
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "metadata.db")+"?_pragma=foreign_keys(1)&_pragma=synchronous(OFF)"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
