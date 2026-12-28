@@ -77,22 +77,18 @@ var (
 	errOCRResponseTerminal = errors.New("OCR response handling failed terminally")
 )
 
-// ocrFailoverCanRetry excludes accepted-task polling timeouts and
-// document-property failures from the flip-and-retry decision. Per-member
-// timeouts (inner contexts: mineruStreamParse, cloudCtx, ParseMinerUV1) are
-// NOT excluded - a hung member must still fail over; caller cancellation on
-// the outer context is handled by InvokeWithGroupFailover's ctx.Err() guard.
+// ocrFailoverCanRetry excludes document errors and tasks that cannot safely
+// be submitted again. A timeout alone can still indicate a hung member.
+// InvokeWithGroupFailover checks cancellation of the outer context.
 func ocrFailoverCanRetry(err error) bool {
 	if err == nil {
 		return false
 	}
-	// A rejected request (payload too large, unsupported parameter, HTTP 4xx
-	// other than the transient 408/429) would fail identically on any member,
-	// so it must not flip one inactive.
 	if modelModule.IsRequestRejected(err) {
 		return false
 	}
-	return !errors.Is(err, errOCRTaskPollTimeout) &&
+	return !errors.Is(err, modelModule.ErrPaddleOCRNoReplay) &&
+		!errors.Is(err, errOCRTaskPollTimeout) &&
 		!errors.Is(err, errMonkeyOCRNoTextualLayouts) &&
 		!errors.Is(err, errOCRResultNoText) &&
 		!errors.Is(err, errOCRResponseTerminal)
@@ -1706,9 +1702,15 @@ var resolvePaddleOCRModelForDispatch = defaultResolvePaddleOCRModelForDispatch
 
 func defaultResolvePaddleOCRModelForDispatch(ctx context.Context, db *gorm.DB, tenantID, modelID string) (modelModule.ModelDriver, string, string, *modelModule.APIConfig, error) {
 	if strings.TrimSpace(modelID) != "" && !strings.Contains(modelID, "@") {
+		if db == nil {
+			return nil, "", "", nil, fmt.Errorf("selected PaddleOCR model requires a database")
+		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, modelID)
 		if err != nil {
 			return nil, "", "", nil, err
+		}
+		if resolved.instance.ProviderID != resolved.model.ProviderID {
+			return nil, "", "", nil, fmt.Errorf("PaddleOCR instance does not belong to the model provider")
 		}
 		return resolved.driver, resolved.model.ModelName, resolved.model.ID, resolved.apiConfig, nil
 	}
@@ -1727,9 +1729,7 @@ func dispatchPaddleOCRPdf(
 	setup schema.ParserSetup,
 	modelID string,
 ) (parser.ParseResult, error) {
-	// Group failover: resolution and timeout setup run once per attempt and
-	// their errors are terminal; only the OCRFile invocation failure flips a
-	// gp- reference's current member inactive and replays once.
+	// Resolve each member separately. A rejected PDF must not retire the member.
 	type paddleOCRTarget struct {
 		driver    modelModule.ModelDriver
 		modelName string
@@ -1764,7 +1764,7 @@ func dispatchPaddleOCRPdf(
 			}
 			result = parser.OCRPDFResult(ctx, "PaddleOCR", filename, binary, resp)
 			return nil
-		}, func(t *paddleOCRTarget) string { return t.modelID }, nil)
+		}, func(t *paddleOCRTarget) string { return t.modelID }, ocrFailoverCanRetry)
 	if err != nil {
 		return parser.ParseResult{}, err
 	}

@@ -96,6 +96,8 @@ export function BulkOperateBar({
                   <Button
                     variant={isDeleteItem ? 'danger' : 'outline'}
                     className="rounded-full"
+                    disabled={x.disabled}
+                    title={x.title}
                     onClick={isDeleteItem ? () => {} : x.onClick}
                     role="menuitem"
                   >

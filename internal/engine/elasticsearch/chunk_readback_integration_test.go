@@ -19,10 +19,10 @@
 package elasticsearch
 
 import (
-	"reflect"
 	"testing"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/internal/esostest"
 	"ragflow/internal/server/config"
 )
 
@@ -51,6 +51,7 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 	chunk := map[string]interface{}{
 		"doc_id":               "doc-1",
 		"id":                   chunkID,
+		"extra":                map[string]any{"source": "manual"},
 		"kb_id":                "producer-kb-1",
 		"docnm_kwd":            "sample.md",
 		"content_with_weight":  "hello world",
@@ -74,16 +75,15 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 		t.Fatalf("GetChunk returned %T, want map[string]interface{}", got)
 	}
 
-	assertStoredField(t, stored, "docnm_kwd", "sample.md")
-	assertStoredField(t, stored, "content_with_weight", "hello world")
-	assertStoredField(t, stored, "create_timestamp_flt", float64(123.0))
-	assertStoredField(t, stored, "page_num_int", float64(1))
+	esostest.AssertStoredField(t, stored, "extra", map[string]any{"source": "manual"})
+	esostest.AssertStoredField(t, stored, "docnm_kwd", "sample.md")
+	esostest.AssertStoredField(t, stored, "content_with_weight", "hello world")
+	esostest.AssertStoredField(t, stored, "create_timestamp_flt", float64(123.0))
+	esostest.AssertStoredField(t, stored, "page_num_int", float64(1))
 	// The input kb_id ("producer-kb-1") differs from datasetID ("kb-1"); the
 	// stored value must equal datasetID, proving InsertChunks overrides it.
-	assertStoredField(t, stored, "kb_id", datasetID)
-	if v, ok := stored["question_kwd"]; !ok || !reflect.DeepEqual(v, []interface{}{"q1", "q2"}) {
-		t.Errorf("stored question_kwd = %#v, want [q1 q2]", v)
-	}
+	esostest.AssertStoredField(t, stored, "kb_id", datasetID)
+	esostest.AssertStoredField(t, stored, "question_kwd", []any{"q1", "q2"})
 }
 
 // getESTestConfig builds an Elasticsearch config for integration tests from

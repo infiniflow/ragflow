@@ -203,7 +203,12 @@ func officeIRTableData(el docxIRElement, caption string) *entity.TableData {
 		rows = append(rows, cells)
 		headerFlags = append(headerFlags, row.IsHeader)
 	}
-	return tableutil.BuildTableData(rows, headerFlags, strings.TrimSpace(caption))
+	caption = strings.TrimSpace(caption)
+	td, err := tableutil.BuildTableData(rows, headerFlags, caption)
+	if err != nil {
+		return tableutil.BuildUnexpandedTableData(rows, headerFlags, caption)
+	}
+	return td
 }
 
 type docxTableImage struct {
