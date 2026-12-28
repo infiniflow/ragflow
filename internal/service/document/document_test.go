@@ -5580,27 +5580,35 @@ func TestGetDocumentThumbnailAuthorizesBeforeStorage(t *testing.T) {
 	}
 }
 
-func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
+func setupStartParseRerunTest(t *testing.T, docUpdates map[string]interface{}) (context.Context, *gorm.DB, *entity.Document, *entity.Knowledgebase) {
+	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
 	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
 	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
 	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
-	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(map[string]interface{}{
-		"location": "doc-1.txt", "parser_id": "knowledge_graph",
-	}).Error; err != nil {
-		t.Fatal(err)
+	if len(docUpdates) > 0 {
+		if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Updates(docUpdates).Error; err != nil {
+			t.Fatalf("update doc: %v", err)
+		}
 	}
 
 	ctx := documentTestContext(t.Context())
 	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get doc: %v", err)
 	}
 	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("get kb: %v", err)
 	}
+	return ctx, db, doc, kb
+}
+
+func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
+	ctx, db, doc, kb := setupStartParseRerunTest(t, map[string]interface{}{
+		"location": "doc-1.txt", "parser_id": "knowledge_graph",
+	})
 
 	engine := &rerunDeleteDocEngine{}
 	svc := testDocumentService(t)
@@ -5626,29 +5634,15 @@ func TestStartParseDocuments_RetiredParserPreservesResults(t *testing.T) {
 // runs before clearDocumentParseResults: when storage is invalid, we fail without
 // deleting existing parse results.
 func TestStartParseDocuments_FailsBeforeClearing(t *testing.T) {
-	db := setupServiceTestDB(t)
-	pushServiceDB(t, db)
-	insertTestKB(t, "kb-1", "tenant-1", 0, 10, 5)
-	insertTestDoc(t, "doc-1", "kb-1", 10, 5)
-	insertTestIngestionTaskWithStatus(t, "task-1", "user-1", "doc-1", "kb-1", common.COMPLETED)
-
-	ctx := documentTestContext(t.Context())
-	doc, err := dao.NewDocumentDAO().GetByID(ctx, db, "doc-1")
-	if err != nil {
-		t.Fatalf("get doc: %v", err)
-	}
-	kb, err := dao.NewKnowledgebaseDAO().GetByID(ctx, db, "kb-1")
-	if err != nil {
-		t.Fatalf("get kb: %v", err)
-	}
+	ctx, db, doc, kb := setupStartParseRerunTest(t, nil)
 
 	// Force GetDocumentStorageAddress to fail by clearing the document location.
-	if err = dao.DB.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
+	if err := db.Model(&entity.Document{}).Where("id = ?", "doc-1").Update("location", "").Error; err != nil {
 		t.Fatalf("clear location: %v", err)
 	}
 
 	svc := testDocumentService(t)
-	err = svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
+	err := svc.StartParseDocuments(ctx, doc, kb, StartParseOptions{RerunWithDelete: true})
 	if err == nil {
 		t.Fatal("expected error from GetDocumentStorageAddress, got nil")
 	}

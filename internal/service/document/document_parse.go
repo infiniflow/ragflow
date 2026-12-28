@@ -153,7 +153,7 @@ func ValidateDocumentParseSelection(doc *entity.Document) error {
 // KB config (ApplyKB), validates storage, and enqueues an ingestion task.
 // Extracted from Ingest so other entry points (e.g. ChunkService.Parse)
 // can reuse the same start-parse flow.
-func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, opts StartParseOptions) error {
+func (s *DocumentService) validateStartParsePreconditions(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase) error {
 	if permission.UserIDFromContext(ctx) == "" {
 		return permission.ErrUnauthenticated
 	}
@@ -173,6 +173,13 @@ func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.D
 	// because the document can't be read, leaving the document with neither
 	// old nor new parse results.
 	if _, err := s.ResolveDocumentBlob(ctx, doc); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *DocumentService) StartParseDocuments(ctx context.Context, doc *entity.Document, kb *entity.Knowledgebase, opts StartParseOptions) error {
+	if err := s.validateStartParsePreconditions(ctx, doc, kb); err != nil {
 		return err
 	}
 	unlock := lockDocumentParse(doc.ID)
