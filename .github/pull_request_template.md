@@ -4,29 +4,25 @@
 
 ### Current state
 
-<!-- What happens on the target branch today. A reviewer should be able to reproduce it from this text alone. -->
+<!--
+What happens on the target branch today. A reviewer should be able to reproduce it from this text alone.
+For `fix` PRs, explain why the defect occurs, not only its symptoms or triggering conditions: identify the
+underlying cause and cite the supporting evidence (failing test, trace or log line, debugger output,
+`file:line`, or the introducing commit).
+-->
 
 - Entry point: `...` (handler / CLI command / UI page), reached by `...`
 - Observed now: `...`
 - Expected instead: `...`
 - Traced on `<target-branch>` at `<sha>` (`file:line`). This PR is based on `<sha>`.
 
-### Root cause (bug fixes)
-
-<!--
-For `fix` PRs: explain why the defect occurs, not only its symptoms or triggering
-conditions. Identify the faulty code or state at `file:line` and give the evidence
-that links it to the observed behavior: a failing test, a trace or log line,
-debugger output, or the commit that introduced it. Delete this section for
-non-bug-fix PRs.
--->
-
-- Root cause: `...`
-- Evidence: `...`
-
 ### What this PR changes
 
-<!-- The smallest complete change. Name the callers, config, migrations and tests it had to reach, plus any user-visible trade-off. -->
+<!--
+The smallest complete change. For `fix` PRs, describe the fix for the underlying cause identified in
+Current state, not only a guard against the symptom. Name the callers, config, migrations and tests it
+had to reach, plus any user-visible trade-off.
+-->
 
 - `...`
 - Behavior change for existing deployments: none | `...`
@@ -37,7 +33,8 @@ non-bug-fix PRs.
 <!--
 Reviewers should be able to verify the change without running it. For each result, give the command
 and revision tested (the base commit or a local revert for the failure, the PR head for the fix).
-For changes with multiple user scenarios, group evidence by scenario. Show concrete inputs,
+For `fix` PRs, show evidence that confirms the root cause stated in Current state, not only the changed
+symptom. For changes with multiple user scenarios, group evidence by scenario. Show concrete inputs,
 observed results and relevant edge cases. Keep the detail proportional to the change.
 -->
 
@@ -64,7 +61,6 @@ Exclude real accounts, keys and user data. Explain any state you could not captu
 ### Checklist
 
 - [ ] I described the current behavior, not only my change
-- [ ] For bug fixes, the `Root cause` section above is complete
 - [ ] Every result in Evidence has the command and the state it ran on
 - [ ] I ran the narrowest tests for the touched packages (`bash build.sh --test ./path/...`, or the matching `npm run lint` / `type-check` / `test` for `web/`)
 - [ ] This PR is not stacked on another PR

@@ -4,8 +4,8 @@
 The author describes the concrete problem in their own words, concisely.
 Bloated descriptions, pasted log/stack dumps, repeated boilerplate, and a
 `Summary` left at its template placeholder are rejected. Bug-fix PRs (`fix`
-titles) must also explain why the defect occurs in a `Root cause` section and
-cite concrete supporting evidence.
+titles) must also explain the root cause in `Current state` and support it with
+concrete evidence.
 """
 
 import json
@@ -22,8 +22,7 @@ MAX_TOTAL_CODE_LINES = 120
 MAX_LINE_CHARS = 2000
 MIN_REPEAT_LINE_CHARS = 40
 MAX_LINE_REPEATS = 4
-MIN_ROOT_CAUSE_CHARS = 30
-MIN_ROOT_CAUSE_EVIDENCE_CHARS = 15
+MIN_CURRENT_STATE_CHARS = 40
 
 CONCRETE_EVIDENCE_RE = re.compile(
     r"""(?x)
@@ -101,34 +100,25 @@ def summary_text(body):
     return section_text(body, "Summary")
 
 
-def labelled_field(section, label):
-    """Content of a `Label: value` field inside a section."""
-    match = re.search(
-        rf"(?ims)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?{re.escape(label)}(?:\*\*)?[ \t]*:[ \t]*"
-        r"(.*?)(?=^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?(?:Root cause|Evidence)(?:\*\*)?[ \t]*:|\Z)",
-        section,
-    )
-    return match.group(1).strip() if match else ""
+def has_concrete_evidence(text):
+    cleaned = re.sub(r"`(?:\.\.\.|<[^>]*>|file:line)`", "", text)
+    return bool(CONCRETE_EVIDENCE_RE.search(cleaned))
 
 
 def is_bugfix_title(title):
     return title_type((title or "").strip()) == "fix"
 
 
-def validate_root_cause(body):
+def validate_bugfix_context(body):
     """Validate the root-cause explanation required for bug-fix PRs."""
-    section = section_text(body, "Root cause")
+    section = section_text(body, "Current state")
     if not section:
-        return [("bug-fix PRs must include a `Root cause` section explaining why the defect occurs - describing its symptoms or triggering conditions is not enough")]
+        return [("bug-fix PRs must fill the `Current state` section with the root cause - describing its symptoms or triggering conditions is not enough")]
     problems = []
-    cause = labelled_field(section, "Root cause")
-    if len(cause) < MIN_ROOT_CAUSE_CHARS:
-        problems.append("the `Root cause` field is missing or too short - identify the underlying cause (the faulty logic or state, not just the symptom) in at least a sentence")
-    evidence = labelled_field(section, "Evidence")
-    if len(evidence) < MIN_ROOT_CAUSE_EVIDENCE_CHARS:
-        problems.append("the `Root cause` section must include supporting `Evidence` - cite the failing test, trace or log line, debugger observation, `file:line`, or introducing commit")
-    elif not CONCRETE_EVIDENCE_RE.search(evidence):
-        problems.append("the root-cause `Evidence` is not concrete - reference a `file:line`, test, command or log excerpt, or commit rather than only asserting the cause")
+    if len(section) < MIN_CURRENT_STATE_CHARS:
+        problems.append("the `Current state` section is too short - identify the underlying cause (the faulty logic or state, not just the symptom) in at least a sentence")
+    if not has_concrete_evidence(section):
+        problems.append("the `Current state` section must cite concrete evidence for the root cause (a `file:line`, failing test, trace or log line, debugger output, or introducing commit)")
     return problems
 
 
@@ -142,7 +132,7 @@ def validate_body(body, title=""):
     if len(summary_text(body)) < MIN_SUMMARY_CHARS:
         problems.append("the `Summary` section has no real content - state the root cause or the user-visible problem and why this fix is correct, in at least a sentence or two")
     if is_bugfix_title(title):
-        problems.extend(validate_root_cause(body))
+        problems.extend(validate_bugfix_context(body))
     if len(body) > MAX_BODY_CHARS:
         problems.append(f"the description is {len(body)} characters (limit {MAX_BODY_CHARS}) - long generated essays are not reviewable; keep only what a human needs to understand the change")
 
