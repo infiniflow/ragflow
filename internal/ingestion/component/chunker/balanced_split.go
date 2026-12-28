@@ -19,40 +19,59 @@ package chunker
 import (
 	"regexp"
 	"sort"
+	"unicode"
 	"unicode/utf8"
 )
 
-func closingForOpener(r rune) rune {
+const enclosureSlotCount = 9
+
+func openerSlot(r rune) int {
 	switch r {
 	case '(':
-		return ')'
-	case '（':
-		return '）'
-	case '[':
-		return ']'
-	case '【':
-		return '】'
-	case '「':
-		return '」'
-	case '『':
-		return '』'
-	case '《':
-		return '》'
-	case '“':
-		return '”'
-	case '‘':
-		return '’'
-	default:
 		return 0
+	case '（':
+		return 1
+	case '[':
+		return 2
+	case '【':
+		return 3
+	case '「':
+		return 4
+	case '『':
+		return 5
+	case '《':
+		return 6
+	case '“':
+		return 7
+	case '‘':
+		return 8
+	default:
+		return -1
 	}
 }
 
-func isEnclosureCloser(r rune) bool {
+func closerSlot(r rune) int {
 	switch r {
-	case ')', '）', ']', '】', '」', '』', '》', '”', '’':
-		return true
+	case ')':
+		return 0
+	case '）':
+		return 1
+	case ']':
+		return 2
+	case '】':
+		return 3
+	case '」':
+		return 4
+	case '』':
+		return 5
+	case '》':
+		return 6
+	case '”':
+		return 7
+	case '’':
+		return 8
 	default:
-		return false
+		return -1
 	}
 }
 
@@ -61,24 +80,37 @@ func isEnclosureCloser(r rune) bool {
 //
 // Unclosed openers are dropped at blank lines ("\n\n") and at end of text so a
 // stray opener cannot suppress sentence splitting across the rest of a
-// document. ASCII straight quotes (' and ") are intentionally excluded because
-// contractions and possessives are not paired enclosures.
+// document. ASCII straight quotes (' and ") are intentionally excluded, and a
+// curly right single quote (U+2019) flanked by letters is treated as an
+// apostrophe rather than a closing quote. Pending openers are indexed by slot
+// so unmatched closers are skipped in O(1) time and the whole scan runs in
+// amortized O(len(text)) time.
 func closedEnclosureSpans(text string) [][2]int {
 	type openEntry struct {
-		want rune
+		slot int
 		pos  int
 	}
 	var stack []openEntry
+	var bySlot [enclosureSlotCount][]int
 	var spans [][2]int
 
+	clearStack := func() {
+		stack = stack[:0]
+		for s := range bySlot {
+			bySlot[s] = bySlot[s][:0]
+		}
+	}
+
 	prevNewline := false
+	var prevRune rune
 	for i := 0; i < len(text); {
 		r, size := utf8.DecodeRuneInString(text[i:])
 		if r == '\n' {
 			if prevNewline {
-				stack = stack[:0]
+				clearStack()
 			}
 			prevNewline = true
+			prevRune = r
 			i += size
 			continue
 		}
@@ -86,17 +118,26 @@ func closedEnclosureSpans(text string) [][2]int {
 			prevNewline = false
 		}
 
-		if closer := closingForOpener(r); closer != 0 {
-			stack = append(stack, openEntry{want: closer, pos: i})
-		} else if isEnclosureCloser(r) {
-			for j := len(stack) - 1; j >= 0; j-- {
-				if stack[j].want == r {
-					spans = append(spans, [2]int{stack[j].pos, i})
-					stack = stack[:j]
-					break
+		if slot := openerSlot(r); slot >= 0 {
+			bySlot[slot] = append(bySlot[slot], len(stack))
+			stack = append(stack, openEntry{slot: slot, pos: i})
+		} else if slot := closerSlot(r); slot >= 0 {
+			isWordApostrophe := false
+			if r == '’' && unicode.IsLetter(prevRune) && i+size < len(text) {
+				nextRune, _ := utf8.DecodeRuneInString(text[i+size:])
+				isWordApostrophe = unicode.IsLetter(nextRune)
+			}
+			if !isWordApostrophe && len(bySlot[slot]) > 0 {
+				j := bySlot[slot][len(bySlot[slot])-1]
+				spans = append(spans, [2]int{stack[j].pos, i})
+				for k := len(stack) - 1; k >= j; k-- {
+					s := stack[k].slot
+					bySlot[s] = bySlot[s][:len(bySlot[s])-1]
 				}
+				stack = stack[:j]
 			}
 		}
+		prevRune = r
 		i += size
 	}
 

@@ -74,6 +74,13 @@ func TestSplitByDelim_BalancedEnclosures(t *testing.T) {
 			},
 		},
 		{
+			name: "directional single quotes ignore word-internal curly apostrophe",
+			text: "Note: ‘It’s ready; try again!’ Next.",
+			want: []string{
+				"Note: ‘It’s ready; try again!’ Next.",
+			},
+		},
+		{
 			name: "ascii apostrophes do not suppress splits",
 			text: "It's ready; user's config loaded! Done.",
 			want: []string{
@@ -152,10 +159,13 @@ func TestTitleSentenceSplit_PreservesBalancedEnclosures(t *testing.T) {
 }
 
 func TestTokenChunker_PreservesParentheticalClauseAcrossSplit(t *testing.T) {
-	const src = "过滤规则（条件一；条件二；条件三）。后续执行清理操作。"
+	const first = "系统支持多种常见文档格式（包括 PDF 文件；Word 文档；Excel 表格；Markdown 笔记）。"
+	const second = "记录解析结果并导出运行日志，随后继续处理下一批待解析文件。"
+	const src = first + second
+
 	chunks := driveChunker(t, map[string]any{
-		"chunk_token_size": float64(24),
-		"delimiter":        "\n!?;。；！？",
+		"chunk_token_size": float64(45),
+		"delimiters":       []string{"\n", "!", "?", ";", "。", "；", "！", "？"},
 	}, map[string]any{
 		"name":          "rules.txt",
 		"output_format": "json",
@@ -164,10 +174,46 @@ func TestTokenChunker_PreservesParentheticalClauseAcrossSplit(t *testing.T) {
 	if got := joinChunks(chunks); got != src {
 		t.Fatalf("lossless reconstruction failed: got %q, want %q", got, src)
 	}
+	gotTexts := make([]string, len(chunks))
 	for i, ck := range chunks {
-		text, _ := ck["text"].(string)
-		if strings.Count(text, "（") != strings.Count(text, "）") {
-			t.Errorf("chunk[%d] split inside parentheses: %q", i, text)
-		}
+		gotTexts[i], _ = ck["text"].(string)
+	}
+	wantTexts := []string{first, second}
+	if !reflect.DeepEqual(gotTexts, wantTexts) {
+		t.Fatalf("TokenChunker chunks =\n got: %#v\nwant: %#v", gotTexts, wantTexts)
+	}
+}
+
+func TestGeneralChunker_CustomChildrenDelimiterIgnoresEnclosures(t *testing.T) {
+	component, err := NewGeneralChunker(map[string]any{
+		"chunk_token_size":    512,
+		"delimiters":          []string{},
+		"children_delimiters": []string{"`###`"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := component.Invoke(t.Context(), nil, map[string]any{
+		"name":          "guide.txt",
+		"file_type":     "txt",
+		"output_format": "json",
+		"json":          []map[string]any{{"text": "(left###right)", "doc_type_kwd": "text"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := outputTexts(t, out)
+	want := []string{"(left###", "right)"}
+	if !reflect.DeepEqual(texts, want) {
+		t.Fatalf("custom children_delimiters chunks = %#v, want %#v", texts, want)
+	}
+}
+
+func TestFindBalancedSplitIndices_LinearOnUnmatchedClosers(t *testing.T) {
+	pat := compileDelimPattern([]string{";"})
+	text := strings.Repeat("[", 40000) + strings.Repeat(")", 40000) + ";"
+	idxs := findBalancedSplitIndices(text, pat)
+	if len(idxs) != 1 || idxs[0][0] != len(text)-1 {
+		t.Fatalf("got %v, want single trailing semicolon match", idxs)
 	}
 }
