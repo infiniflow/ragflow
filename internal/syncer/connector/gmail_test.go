@@ -395,17 +395,9 @@ func TestGmailSyncRequestsCompleteMimePayload(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(data))}, nil
 				})}, nil
 			}
-			session, err := c.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.Documents) != 1 || !strings.Contains(string(batch.Documents[0].Blob), "invoice amount 125") {
-				t.Fatalf("mail body missing from synced document: %+v", batch.Documents)
+			doc := syncSingleGmailDocument(t, c)
+			if !strings.Contains(string(doc.Blob), "invoice amount 125") {
+				t.Fatalf("mail body missing from synced document: %+v", doc)
 			}
 		})
 	}
@@ -498,16 +490,7 @@ func TestGmailSyncMixedBodyParts(t *testing.T) {
 				payload.Headers = []gmailHeader{{Name: "Subject", Value: "Dispatch"}}
 				return gmailThread{ID: threadID, Messages: []gmailMessage{{Payload: payload}}}, nil
 			}
-			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if err != nil || len(batch.Documents) != 1 {
-				t.Fatalf("NextBatch returned %d documents, err = %v", len(batch.Documents), err)
-			}
-			doc := batch.Documents[0]
+			doc := syncSingleGmailDocument(t, connector)
 			if got, want := string(doc.Blob), tc.want+"subject: Dispatch\n"; got != want {
 				t.Fatalf("synced text = %q, want %q", got, want)
 			}
@@ -516,4 +499,22 @@ func TestGmailSyncMixedBodyParts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func syncSingleGmailDocument(t *testing.T, connector Connector) SourceDocument {
+	t.Helper()
+	ctx := t.Context()
+	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	batch, err := session.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("NextBatch returned %d documents, want 1", len(batch.Documents))
+	}
+	return batch.Documents[0]
 }
