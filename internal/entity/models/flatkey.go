@@ -77,6 +77,9 @@ type flatkeyReasoning struct {
 	off string
 	// highest is the highest reasoning_effort the model accepts.
 	highest string
+	// replay is set for models that want the reasoning of earlier assistant
+	// turns back once tools are in use, and that can be switched off.
+	replay bool
 }
 
 // flatkeyReasoningFor returns how a model takes its reasoning level. A model
@@ -89,9 +92,9 @@ func flatkeyReasoningFor(modelName string) (flatkeyReasoning, bool) {
 	name := strings.ToLower(strings.TrimSpace(modelName))
 	switch {
 	case strings.HasPrefix(name, "deepseek-v4-"):
-		return flatkeyReasoning{highest: "max"}, true
+		return flatkeyReasoning{highest: "max", replay: true}, true
 	case name == "kimi-k3":
-		return flatkeyReasoning{off: "none", highest: "max"}, true
+		return flatkeyReasoning{off: "none", highest: "max", replay: true}, true
 	case name == "glm-5.4":
 		return flatkeyReasoning{off: "low", highest: "max"}, true
 	case name == "minimax-m4", strings.HasPrefix(name, "gemini-4-"):
@@ -100,23 +103,42 @@ func flatkeyReasoningFor(modelName string) (flatkeyReasoning, bool) {
 	return flatkeyReasoning{}, false
 }
 
+// missesFlatkeyReasoning reports whether an earlier assistant turn lacks the
+// reasoning that a thinking model wants back: every assistant turn once the
+// request offers tools, and every turn that called one. The tool loop gets
+// here, because it keeps a turn's tool calls but not its reasoning.
+func missesFlatkeyReasoning(chatModelConfig *ChatConfig, messages []Message) bool {
+	offersTools := chatModelConfig != nil && chatModelConfig.Tools != nil
+	for _, message := range messages {
+		if message.Role == "assistant" && message.ReasoningContent == "" && (offersTools || len(message.ToolCalls) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // applyFlatkeyReasoning turns the thinking switch and the effort into the
 // field the model accepts. Switched-off thinking wins over an effort. With
 // thinking on and no effort nothing is sent: these models reason by default.
-func applyFlatkeyReasoning(reqBody map[string]any, modelName string, chatModelConfig *ChatConfig) {
-	if chatModelConfig == nil {
-		return
-	}
+// A model that would refuse the history for its missing reasoning answers
+// this request without thinking.
+func applyFlatkeyReasoning(reqBody map[string]any, modelName string, chatModelConfig *ChatConfig, messages []Message) {
 	reasoning, known := flatkeyReasoningFor(modelName)
 	if !known {
 		return
 	}
 
-	effort := ""
-	if chatModelConfig.Effort != nil {
-		effort = strings.ToLower(strings.TrimSpace(*chatModelConfig.Effort))
+	effort, thinking := "", true
+	if chatModelConfig != nil {
+		if chatModelConfig.Effort != nil {
+			effort = strings.ToLower(strings.TrimSpace(*chatModelConfig.Effort))
+		}
+		thinking = effort != "none" && (chatModelConfig.Thinking == nil || *chatModelConfig.Thinking)
 	}
-	if effort == "none" || (chatModelConfig.Thinking != nil && !*chatModelConfig.Thinking) {
+	if reasoning.replay && missesFlatkeyReasoning(chatModelConfig, messages) {
+		thinking = false
+	}
+	if !thinking {
 		if reasoning.off == "" {
 			reqBody["thinking"] = map[string]any{"type": "disabled"}
 		} else {
@@ -146,7 +168,7 @@ func buildFlatkeyRequestBody(chatModelConfig *ChatConfig, modelName string, mess
 	if stop, ok := reqBody["stop"].([]string); ok && len(stop) == 0 {
 		delete(reqBody, "stop")
 	}
-	applyFlatkeyReasoning(reqBody, modelName, chatModelConfig)
+	applyFlatkeyReasoning(reqBody, modelName, chatModelConfig, messages)
 
 	if history, ok := reqBody["messages"].([]map[string]any); ok {
 		for i, message := range messages {

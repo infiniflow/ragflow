@@ -178,8 +178,9 @@ func TestFlatkeyChat(t *testing.T) {
 	assertModelUsage(t, usage, 3, 5, 8)
 }
 
-// TestFlatkeyStream tests that a streamed call asks for usage and that
-// reasoning, content and usage are read from the stream.
+// TestFlatkeyStream tests that a streamed call asks for usage, that
+// reasoning, content and usage are read from the stream, and that the sender
+// gets the end marker once.
 func TestFlatkeyStream(t *testing.T) {
 	withSSRFBypass(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -202,6 +203,7 @@ func TestFlatkeyStream(t *testing.T) {
 	defer srv.Close()
 
 	var content, reasoning strings.Builder
+	endMarkers := 0
 	config := &ChatConfig{}
 	err := newFlatkeyForTest(srv.URL).ChatStreamlyWithSender(
 		t.Context(),
@@ -211,7 +213,9 @@ func TestFlatkeyStream(t *testing.T) {
 		config,
 		nil,
 		func(answer *string, thought *string) error {
-			if answer != nil && *answer != "[DONE]" {
+			if answer != nil && *answer == "[DONE]" {
+				endMarkers++
+			} else if answer != nil {
 				content.WriteString(*answer)
 			}
 			if thought != nil {
@@ -225,6 +229,9 @@ func TestFlatkeyStream(t *testing.T) {
 	}
 	if content.String() != "51" || reasoning.String() != "17*3=51" {
 		t.Errorf("content=%q reasoning=%q", content.String(), reasoning.String())
+	}
+	if endMarkers != 1 {
+		t.Errorf("[DONE] reached the sender %d times, want 1", endMarkers)
 	}
 	if config.UsageResult == nil || config.UsageResult.PromptTokens != 3 || config.UsageResult.CompletionTokens != 5 || config.UsageResult.TotalTokens != 8 {
 		t.Errorf("UsageResult=%+v", config.UsageResult)
@@ -327,6 +334,51 @@ func TestFlatkeyRequestReplaysReasoning(t *testing.T) {
 		if i != 1 && sent {
 			t.Errorf("message %d reasoning_content=%v, want none", i, got)
 		}
+	}
+}
+
+// DeepSeek V4 and Kimi K3 want the reasoning of earlier assistant turns back
+// once tools are in use. Where it is missing, as after a round of the tool
+// loop, they answer without thinking. Other requests keep their settings.
+func TestFlatkeyRequestMissingReasoning(t *testing.T) {
+	on, high := true, "high"
+	tools := []map[string]any{{"type": "function", "function": map[string]any{"name": "weather"}}}
+	question := Message{Role: "user", Content: "What is the weather in Lisbon?"}
+	result := Message{Role: "tool", Content: "18 degrees", ToolCallID: "call_1"}
+	toolCall := func(reasoning string) Message {
+		return Message{Role: "assistant", ReasoningContent: reasoning, ToolCalls: []map[string]any{{"id": "call_1", "type": "function"}}}
+	}
+	cases := []struct {
+		name     string
+		model    string
+		config   *ChatConfig
+		messages []Message
+		thinking string // thinking.type, empty when the field must be absent
+		effort   any    // reasoning_effort, nil when the field must be absent
+	}{
+		{"DeepSeek after a tool round", "deepseek-v4-1-flash-1214", &ChatConfig{Thinking: &on, Effort: &high, Tools: tools}, []Message{question, toolCall(""), result}, "disabled", nil},
+		{"DeepSeek with the reasoning", "deepseek-v4-1-flash-1214", &ChatConfig{Thinking: &on, Effort: &high, Tools: tools}, []Message{question, toolCall("I need the weather tool."), result}, "", "high"},
+		{"DeepSeek final round without tools", "deepseek-v4-pro", &ChatConfig{}, []Message{question, toolCall(""), result, question}, "disabled", nil},
+		{"DeepSeek without a config", "deepseek-v4-flash", nil, []Message{question, toolCall(""), result}, "disabled", nil},
+		{"DeepSeek offers tools after a plain answer", "deepseek-v4-1-flash", &ChatConfig{Tools: tools}, []Message{question, {Role: "assistant", Content: "18 degrees."}, question}, "disabled", nil},
+		{"DeepSeek offers tools on the first turn", "deepseek-v4-1-flash", &ChatConfig{Tools: tools}, []Message{question}, "", nil},
+		{"DeepSeek chat without tools", "deepseek-v4-1-flash", &ChatConfig{Effort: &high}, []Message{question, {Role: "assistant", Content: "18 degrees."}, question}, "", "high"},
+		{"Kimi K3 after a tool round", "kimi-k3", &ChatConfig{Thinking: &on, Effort: &high, Tools: tools}, []Message{question, toolCall(""), result}, "", "none"},
+		{"GLM 5.4 after a tool round", "glm-5.4", &ChatConfig{Thinking: &on, Effort: &high, Tools: tools}, []Message{question, toolCall(""), result}, "", "high"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, stream := range []bool{false, true} {
+				body := flatkeyRequestJSON(t, tc.config, tc.model, tc.messages, stream)
+				thinking, _ := body["thinking"].(map[string]any)
+				if _, sent := body["thinking"]; sent != (tc.thinking != "") || (sent && thinking["type"] != tc.thinking) {
+					t.Errorf("thinking=%v, want type %q", body["thinking"], tc.thinking)
+				}
+				if body["reasoning_effort"] != tc.effort {
+					t.Errorf("reasoning_effort=%v, want %v", body["reasoning_effort"], tc.effort)
+				}
+			}
+		})
 	}
 }
 
