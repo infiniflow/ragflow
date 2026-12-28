@@ -268,10 +268,12 @@ func TestResolveTitleLevels_MixedCJKAndASCIIParagraphStaysBody(t *testing.T) {
 	multiSentence := "3. 为什么请求超时？请检查网络设置。"
 	shortMixedHeading := "1. RAGFlow API 接口说明"
 	questionHeading := "2. 什么是 RAGFlow？"
+	emphaticHeading := "3. 注意！！"
 
 	records := []lineRecord{
 		{text: shortMixedHeading, docType: "text"},
 		{text: questionHeading, docType: "text"},
+		{text: emphaticHeading, docType: "text"},
 		{text: mixedLong, docType: "text"},
 		{text: mixedNoPeriodLong, docType: "text"},
 		{text: shortSentence, docType: "text"},
@@ -286,7 +288,10 @@ func TestResolveTitleLevels_MixedCJKAndASCIIParagraphStaysBody(t *testing.T) {
 	if levels[1] == bodyLevel {
 		t.Errorf("short question heading %q should stay a heading", questionHeading)
 	}
-	for _, idx := range []int{2, 3, 4, 5, 6} {
+	if levels[2] == bodyLevel {
+		t.Errorf("short emphatic heading %q should stay a heading", emphaticHeading)
+	}
+	for _, idx := range []int{3, 4, 5, 6, 7} {
 		if levels[idx] != bodyLevel {
 			t.Errorf("body line %d (%q) got level %d, want bodyLevel", idx, records[idx].text, levels[idx])
 		}

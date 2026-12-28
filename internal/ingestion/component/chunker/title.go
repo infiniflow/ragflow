@@ -298,7 +298,7 @@ func hasBodySentencePunct(s string) bool {
 			continue
 		}
 		for j := i + 1; j < len(runes); j++ {
-			if !unicode.IsSpace(runes[j]) && !strings.ContainsRune(`"'”’）)]】》」』`, runes[j]) {
+			if !unicode.IsSpace(runes[j]) && !strings.ContainsRune(`!?！？"'”’）)]】》」』`, runes[j]) {
 				return true
 			}
 		}
@@ -691,7 +691,7 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 			matchedCount++
 		}
 	}
-	if structuredMultiLevel && matchedCount == 0 {
+	if hasStructuredHeadings && matchedCount == 0 {
 		return nil, 0, false
 	}
 	return levels, max(1, maxLevel), true
