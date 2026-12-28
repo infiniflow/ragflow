@@ -91,6 +91,10 @@ func TestOutlookDeltaSelectsMessageTimes(t *testing.T) {
 	}
 }
 
+type outlookModificationCase struct {
+	name, received, modified, want string
+}
+
 func TestOutlookConnectorModificationWindow(t *testing.T) {
 	start := mustTime(t, "2026-01-02T00:00:00Z")
 	end := mustTime(t, "2026-01-04T00:00:00Z")
@@ -98,9 +102,7 @@ func TestOutlookConnectorModificationWindow(t *testing.T) {
 	const old = "2026-01-01T00:00:00Z"
 	const edited = "2026-01-03T13:00:00.1234567Z"
 
-	for _, tc := range []struct {
-		name, received, modified, want string
-	}{
+	for _, tc := range []outlookModificationCase{
 		{"edited after delivery", old, edited, edited},
 		{"receipt in window with later edit", received, "2026-01-04T00:00:01Z", received},
 		{"old receipt with future edit", old, "2026-01-04T00:00:01Z", ""},
@@ -114,46 +116,62 @@ func TestOutlookConnectorModificationWindow(t *testing.T) {
 		{"edit at window end", old, "2026-01-04T00:00:00Z", "2026-01-04T00:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			connector := newFixtureOutlookConnector()
-			connector.getDeltaPage = nil
-			connector.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-				message := map[string]string{"id": "m1", "subject": "Updated itinerary"}
-				if tc.received != "" {
-					message["receivedDateTime"] = tc.received
-				}
-				if tc.modified != "" {
-					message["lastModifiedDateTime"] = tc.modified
-				}
-				data, err := json.Marshal(message)
-				if err != nil {
-					t.Fatal(err)
-				}
-				body := `{"value":[` + string(data) + `]}`
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})}
-			session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: end})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if tc.want == "" {
-				if !errors.Is(err, io.EOF) || len(batch.Documents) != 0 {
-					t.Fatalf("got %d documents, err = %v, want EOF", len(batch.Documents), err)
-				}
-				return
-			}
-			if err != nil || len(batch.Documents) != 1 {
-				t.Fatalf("got %d documents, err = %v, want one message", len(batch.Documents), err)
-			}
-			doc := batch.Documents[0]
-			if doc.SourceID != "m1" || !doc.UpdatedAt.Equal(mustTime(t, tc.want)) {
-				t.Fatalf("got %s at %v, want m1 at %s", doc.SourceID, doc.UpdatedAt, tc.want)
-			}
-			if cp := batch.Checkpoint; cp == nil || cp.SourceID != doc.SourceID || cp.UpdatedAt == nil || !cp.UpdatedAt.Equal(doc.UpdatedAt) {
-				t.Fatalf("checkpoint = %+v, want same message and time", cp)
-			}
+			runOutlookModificationCase(t, start, end, tc)
 		})
+	}
+}
+
+func newOutlookSingleMessageClient(t *testing.T, received, modified string) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		message := map[string]string{"id": "m1", "subject": "Updated itinerary"}
+		if received != "" {
+			message["receivedDateTime"] = received
+		}
+		if modified != "" {
+			message["lastModifiedDateTime"] = modified
+		}
+		data, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"value":[` + string(data) + `]}`
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+}
+
+func runOutlookModificationCase(t *testing.T, start, end time.Time, tc outlookModificationCase) {
+	t.Helper()
+	connector := newFixtureOutlookConnector()
+	connector.getDeltaPage = nil
+	connector.httpClient = newOutlookSingleMessageClient(t, tc.received, tc.modified)
+	session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	batch, err := session.NextBatch(t.Context())
+	if tc.want == "" {
+		if !errors.Is(err, io.EOF) || len(batch.Documents) != 0 {
+			t.Fatalf("got %d documents, err = %v, want EOF", len(batch.Documents), err)
+		}
+		return
+	}
+	if err != nil || len(batch.Documents) != 1 {
+		t.Fatalf("got %d documents, err = %v, want one message", len(batch.Documents), err)
+	}
+	assertOutlookModifiedBatch(t, batch, mustTime(t, tc.want))
+}
+
+func assertOutlookModifiedBatch(t *testing.T, batch SyncBatch, want time.Time) {
+	t.Helper()
+	doc := batch.Documents[0]
+	if doc.SourceID != "m1" || !doc.UpdatedAt.Equal(want) {
+		t.Fatalf("got %s at %v, want m1 at %v", doc.SourceID, doc.UpdatedAt, want)
+	}
+	cp := batch.Checkpoint
+	if cp == nil || cp.SourceID != doc.SourceID || cp.UpdatedAt == nil || !cp.UpdatedAt.Equal(doc.UpdatedAt) {
+		t.Fatalf("checkpoint = %+v, want same message and time", cp)
 	}
 }
 
