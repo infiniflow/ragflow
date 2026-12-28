@@ -322,7 +322,7 @@ func TestResolveOutlineLevels_DOCXStructuredHeadingsSurviveLongDocument(t *testi
 		records = append(records, lineRecord{text: "普通正文段落内容。", docType: "text"})
 	}
 
-	levels, mostLevel, ok := resolveOutlineLevels(records, outline)
+	levels, mostLevel, ok := resolveOutlineLevelsWithMode(records, outline, true)
 	if !ok {
 		t.Fatal("expected multi-level structured DOCX outline to be accepted on a long document")
 	}
@@ -345,8 +345,135 @@ func TestResolveOutlineLevels_DOCXStructuredHeadingsSurviveLongDocument(t *testi
 	// A lone cover heading on a long document must still fall back to regex detection.
 	singleLevelOutline := []outlineEntry{{title: "文档封面标题", level: 0}}
 	singleRecords := append([]lineRecord{{text: "文档封面标题", docType: "text", layout: "heading"}}, records[3:]...)
-	if _, _, ok := resolveOutlineLevels(singleRecords, singleLevelOutline); ok {
+	if _, _, ok := resolveOutlineLevelsWithMode(singleRecords, singleLevelOutline, true); ok {
 		t.Error("single-level sparse heading must still respect the 3% sparsity guard")
+	}
+
+	// Unmatched structured outline (for example when an inline image splits a
+	// heading into fragments) must fall back rather than marking all records body.
+	splitRecords := []lineRecord{
+		{text: "1.", docType: "text", layout: "heading"},
+		{text: "Introduction", docType: "text", layout: "heading"},
+		{text: "Body text", docType: "text"},
+	}
+	if _, _, ok := resolveOutlineLevelsWithMode(splitRecords, []outlineEntry{{title: "1. Introduction", level: 0}}, true); ok {
+		t.Error("zero-match single-level structured outline should fall back")
+	}
+}
+
+func TestResolveOutlineLevels_MixedLayoutPDFBookmarksPreserved(t *testing.T) {
+	outline := []outlineEntry{
+		{title: "Introduction", level: 0},
+		{title: "Methods", level: 0},
+	}
+	records := []lineRecord{
+		{text: "# Introduction", docType: "text", layout: "heading"},
+		{text: "Methods", docType: "text", layout: "text"},
+	}
+	levels, _, ok := resolveOutlineLevels(records, outline)
+	if !ok {
+		t.Fatal("expected mixed-layout PDF bookmark outline to be accepted")
+	}
+	if levels[0] != 1 || levels[1] != 1 {
+		t.Errorf("mixed-layout PDF bookmark levels = %v, want [1 1]", levels)
+	}
+
+	upstream, err := decodeChunkerFromUpstream(map[string]any{
+		"name": "paper.pdf",
+		"file": map[string]any{
+			"format": "pdf",
+			"outline": []any{
+				map[string]any{"title": "Introduction", "level": 0},
+				map[string]any{"title": "Methods", "level": 0},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("decodeChunkerFromUpstream: %v", err)
+	}
+	lc := newLevelContextForUpstream(records, upstream, defaultsTitlePtr())
+	if got := lc.Levels(); got[0] != 1 || got[1] != 1 {
+		t.Errorf("upstream PDF outline levels = %v, want [1 1]", got)
+	}
+}
+
+func defaultsTitlePtr() *titleChunkerParam {
+	p := defaultsTitle()
+	return &p
+}
+
+func TestResolveOutlineLevels_WordSimilarAndRepeatedHeadings(t *testing.T) {
+	outline := []outlineEntry{
+		{title: "1. 系统接口调用与异常处理说明", level: 0},
+		{title: "1.1 系统接口调用与异常处理说明", level: 1},
+		{title: "Overview", level: 0},
+		{title: "Overview", level: 1},
+	}
+	records := []lineRecord{
+		{text: "1. 系统接口调用与异常处理说明", docType: "text", layout: "heading"},
+		{text: "正文段落一。", docType: "text"},
+		{text: "1.1 系统接口调用与异常处理说明", docType: "text", layout: "heading"},
+		{text: "正文段落二。", docType: "text"},
+		{text: "Overview", docType: "text", layout: "heading"},
+		{text: "Overview", docType: "text", layout: "heading"},
+	}
+
+	levels, _, ok := resolveOutlineLevelsWithMode(records, outline, true)
+	if !ok {
+		t.Fatal("expected structured Word outline to be accepted")
+	}
+	if levels[0] != 1 || levels[2] != 2 || levels[4] != 1 || levels[5] != 2 {
+		t.Errorf("levels = %v, want heading levels [1, 2, 1, 2] at [0, 2, 4, 5]", levels)
+	}
+
+	// Verify both doc and docx upstream metadata enable structured matching.
+	for _, format := range []string{"docx", "doc"} {
+		upstream, err := decodeChunkerFromUpstream(map[string]any{
+			"name": "spec." + format,
+			"file": map[string]any{
+				"format": format,
+				"outline": []any{
+					map[string]any{"title": "1. 系统接口调用与异常处理说明", "level": 0},
+					map[string]any{"title": "1.1 系统接口调用与异常处理说明", "level": 1},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s decodeChunkerFromUpstream: %v", format, err)
+		}
+		lc := newLevelContextForUpstream(records[:4], upstream, defaultsTitlePtr())
+		if got := lc.Levels(); got[0] != 1 || got[1] != bodyLevel || got[2] != 2 || got[3] != bodyLevel {
+			t.Errorf("%s upstream levels = %v, want [1 body 2 body]", format, got)
+		}
+	}
+}
+
+func TestResolveTitleLevels_BulletFallbackInlineChineseClauses(t *testing.T) {
+	records := []lineRecord{
+		{text: "一、适用范围。", docType: "text"},
+		{text: "二、办理流程。", docType: "text"},
+	}
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{"hierarchy": 3, "include_heading_content": false})
+	levels := resolveTitleLevels(records, p)
+	if levels[0] != 3 || levels[1] != 3 {
+		t.Errorf("bullet fallback levels with include_heading_content=false = %v, want [3 3]", levels)
+	}
+
+	p.IncludeHeadingContent = true
+	levels = resolveTitleLevels(records, p)
+	if levels[0] != bodyLevel || levels[1] != bodyLevel {
+		t.Errorf("bullet fallback levels with include_heading_content=true = %v, want [body body]", levels)
+	}
+}
+
+func TestHasBodySentencePunct_LongPunctuationRun(t *testing.T) {
+	trailing := "1. Attention " + strings.Repeat("!", 4000)
+	if hasBodySentencePunct(trailing) {
+		t.Error("trailing exclamation run should remain allowed")
+	}
+	if !hasBodySentencePunct(trailing + " Follow up.") {
+		t.Error("prose after exclamation run must be rejected as body sentence punctuation")
 	}
 }
 

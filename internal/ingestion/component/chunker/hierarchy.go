@@ -178,7 +178,7 @@ func invokeHierarchy(parentCtx context.Context, db *gorm.DB, inputs map[string]a
 		return emptyOutputs(), nil
 	}
 
-	ctx := newLevelContext(records, outlineFromUpstream(upstream), p)
+	ctx := newLevelContextForUpstream(records, upstream, p)
 	levels := ctx.Levels()
 	// Count heading level distribution for debugging.
 	headingCounts := make(map[int]int)

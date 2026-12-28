@@ -210,14 +210,7 @@ func selectLevelGroup(lines []string, rawLevels [][]string, allowInlineClauses b
 // is not prepended to descendant chunks.
 func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	stripped := trim(text)
-	if stripped == "" || notBullet(stripped) {
-		return 0
-	}
-	// A numbered body paragraph that is too long or carries body sentence
-	// punctuation stays body text. The exception is an inline Chinese clause
-	// when heading content is disabled, so long paragraphs are not repeated in
-	// every chunk. De Morgan form avoids staticcheck QF1001.
-	if (headingTooLong(stripped) || hasBodySentencePunct(stripped)) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
+	if stripped == "" || notHeadingCandidate(stripped, allowInlineClauses) {
 		return 0
 	}
 	for lvl, pattern := range group {
@@ -255,9 +248,17 @@ func notBullet(s string) bool {
 }
 
 // notHeadingCandidate reports whether a line matched by a level pattern must
-// still not be promoted to a heading.
-func notHeadingCandidate(s string) bool {
-	return notBullet(s) || headingTooLong(s) || hasBodySentencePunct(s)
+// still not be promoted to a heading. When allowInlineClauses is true, an
+// inline Chinese clause stays a heading candidate because its body is inline
+// and heading content is not prepended to descendant chunks.
+func notHeadingCandidate(s string, allowInlineClauses bool) bool {
+	if notBullet(s) {
+		return true
+	}
+	if allowInlineClauses && inlineChineseClause.MatchString(s) {
+		return false
+	}
+	return headingTooLong(s) || hasBodySentencePunct(s)
 }
 
 // isLongMixedHanLine reports whether s contains Han characters and at least 32
@@ -292,15 +293,16 @@ func hasBodySentencePunct(s string) bool {
 	if strings.ContainsAny(rest, "。；") {
 		return true
 	}
-	runes := []rune(rest)
-	for i, r := range runes {
-		if r != '！' && r != '？' && r != '!' && r != '?' {
+	seenTermPunct := false
+	for _, r := range rest {
+		if !seenTermPunct {
+			if r == '！' || r == '？' || r == '!' || r == '?' {
+				seenTermPunct = true
+			}
 			continue
 		}
-		for j := i + 1; j < len(runes); j++ {
-			if !unicode.IsSpace(runes[j]) && !strings.ContainsRune(`!?！？"'”’）)]】》」』`, runes[j]) {
-				return true
-			}
+		if !unicode.IsSpace(r) && !strings.ContainsRune(`!?！？"'”’）)]】》」』`, r) {
+			return true
 		}
 	}
 	return false
@@ -482,7 +484,7 @@ func resolveTitleLevels(records []lineRecord, p *titleChunkerParam) []int {
 				trimmed := strings.TrimSpace(rec.text)
 				matched := false
 				for j, pat := range bulletPatterns[bull] {
-					if pat.MatchString(trimmed) && !notHeadingCandidate(trimmed) {
+					if pat.MatchString(trimmed) && !notHeadingCandidate(trimmed, allowInlineClauses) {
 						out[i] = j + 1
 						matched = true
 						break
@@ -638,24 +640,36 @@ func outlineSimilarity(left, right string) float64 {
 // (len(outlines)/len(records) <= 0.03), in which case the caller falls back
 // to frequency-based detection. mostLevel is max(1, max_outline_level).
 func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels []int, mostLevel int, ok bool) {
+	return resolveOutlineLevelsWithMode(records, outline, false)
+}
+
+// resolveOutlineLevelsWithMode resolves heading levels from a document outline.
+// When structuredOutline is true (DOC/DOCX parsers that guarantee complete
+// layout="heading" markers in document order), only asserted heading records
+// match outline entries, multi-level outlines bypass the 3% sparsity guard,
+// and matching prefers unused exact titles in document order before fuzzy
+// similarity so similar or repeated Word headings retain their native levels.
+func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, structuredOutline bool) (levels []int, mostLevel int, ok bool) {
 	if len(outline) == 0 || len(records) == 0 {
 		return nil, 0, false
 	}
 	hasStructuredHeadings := false
-	for _, rec := range records {
-		if rec.isText() && isHeadingLayout(rec.layout) {
-			hasStructuredHeadings = true
-			break
+	if structuredOutline {
+		for _, rec := range records {
+			if rec.isText() && isHeadingLayout(rec.layout) {
+				hasStructuredHeadings = true
+				break
+			}
 		}
 	}
 	distinctLevels := make(map[int]struct{}, len(outline))
 	for _, o := range outline {
 		distinctLevels[o.level] = struct{}{}
 	}
-	// A parser that emits explicit heading layout markers alongside a
-	// multi-level document outline (such as DOCX Word Heading styles) carries
-	// authoritative hierarchy even on long documents where headings represent
-	// fewer than 3% of paragraphs.
+	// A parser that emits complete heading layout markers alongside a
+	// multi-level document outline (such as DOCX/DOC Word Heading styles)
+	// carries authoritative hierarchy even on long documents where headings
+	// represent fewer than 3% of paragraphs.
 	structuredMultiLevel := hasStructuredHeadings && len(distinctLevels) >= 2
 	if float64(len(outline))/float64(len(records)) <= 0.03 && !structuredMultiLevel {
 		return nil, 0, false
@@ -668,6 +682,11 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 	}
 	levels = make([]int, len(records))
 	matchedCount := 0
+	var used []bool
+	if hasStructuredHeadings {
+		used = make([]bool, len(outline))
+	}
+	cursor := 0
 	for i, rec := range records {
 		if !rec.isText() {
 			levels[i] = bodyLevel
@@ -678,10 +697,20 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 			continue
 		}
 		matched := 0
-		for _, o := range outline {
-			if outlineSimilarity(o.title, rec.text) > 0.8 {
-				matched = o.level + 1
-				break
+		if hasStructuredHeadings {
+			if lvl, idx, found := matchStructuredOutline(rec.text, outline, used, cursor); found {
+				matched = lvl
+				if !used[idx] {
+					used[idx] = true
+					cursor = idx + 1
+				}
+			}
+		} else {
+			for _, o := range outline {
+				if outlineSimilarity(o.title, rec.text) > 0.8 {
+					matched = o.level + 1
+					break
+				}
 			}
 		}
 		if matched == 0 {
@@ -695,6 +724,81 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 		return nil, 0, false
 	}
 	return levels, max(1, maxLevel), true
+}
+
+// matchStructuredOutline resolves a structured Word heading against outline
+// entries in document order, preferring unused exact matches over fuzzy
+// candidates so similar or repeated titles preserve their native levels.
+func matchStructuredOutline(text string, outline []outlineEntry, used []bool, cursor int) (level int, idx int, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0, -1, false
+	}
+	for i := cursor; i < len(outline); i++ {
+		if !used[i] && strings.TrimSpace(outline[i].title) == trimmed {
+			return outline[i].level + 1, i, true
+		}
+	}
+	for i := 0; i < cursor && i < len(outline); i++ {
+		if !used[i] && strings.TrimSpace(outline[i].title) == trimmed {
+			return outline[i].level + 1, i, true
+		}
+	}
+	bestIdx := -1
+	bestSim := 0.8
+	for off := 0; off < len(outline); off++ {
+		i := (cursor + off) % len(outline)
+		if used[i] {
+			continue
+		}
+		if sim := outlineSimilarity(outline[i].title, text); sim > bestSim {
+			bestSim = sim
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return outline[bestIdx].level + 1, bestIdx, true
+	}
+	for i, o := range outline {
+		if strings.TrimSpace(o.title) == trimmed {
+			return o.level + 1, i, true
+		}
+	}
+	bestIdx = -1
+	bestSim = 0.8
+	for i, o := range outline {
+		if sim := outlineSimilarity(o.title, text); sim > bestSim {
+			bestSim = sim
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return outline[bestIdx].level + 1, bestIdx, true
+	}
+	return 0, -1, false
+}
+
+// isWordOutlineSource reports whether upstream file metadata was produced by
+// the DOC or DOCX parser, which emits complete layout="heading" markers in
+// document order alongside file.outline.
+func isWordOutlineSource(upstream schema.ChunkerFromUpstream) bool {
+	if upstream.File == nil || len(upstream.File.Extra) == 0 {
+		return false
+	}
+	raw, ok := upstream.File.Extra["format"]
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	var format string
+	if err := json.Unmarshal(raw, &format); err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "doc", "docx":
+		return true
+	default:
+		return false
+	}
 }
 
 // outlineFromUpstream reads the parser-supplied PDF outline from the decoded
@@ -812,7 +916,15 @@ type LevelContext struct {
 // resolve_title_levels: try the PDF outline branch first (when an outline is
 // supplied and dense enough), otherwise fall back to frequency detection.
 func newLevelContext(records []lineRecord, outline []outlineEntry, p *titleChunkerParam) LevelContext {
-	if levels, mostLevel, ok := resolveOutlineLevels(records, outline); ok {
+	return newLevelContextWithOutlineMode(records, outline, false, p)
+}
+
+func newLevelContextForUpstream(records []lineRecord, upstream schema.ChunkerFromUpstream, p *titleChunkerParam) LevelContext {
+	return newLevelContextWithOutlineMode(records, outlineFromUpstream(upstream), isWordOutlineSource(upstream), p)
+}
+
+func newLevelContextWithOutlineMode(records []lineRecord, outline []outlineEntry, structuredOutline bool, p *titleChunkerParam) LevelContext {
+	if levels, mostLevel, ok := resolveOutlineLevelsWithMode(records, outline, structuredOutline); ok {
 		return LevelContext{levels: levels, mostLevel: mostLevel}
 	}
 	levels := resolveTitleLevels(records, p)
