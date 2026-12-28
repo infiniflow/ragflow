@@ -189,8 +189,9 @@ func TestFilesLinkToDatasetsContract(t *testing.T) {
 
 	t.Run("invalid mode", func(t *testing.T) {
 		r := restCall(t, TestConfig, http.MethodPost, "/files/link-to-datasets", apiObject{
-			"file_ids": []string{},
-			"kb_ids":   []string{},
+			"remove_kb_ids": []string{},
+			"file_ids":      []string{},
+			"kb_ids":        []string{},
 		}, apiObject{"mode": "bogus"})
 		restCode(t, r, http.StatusOK, 101)
 		if r.JSON["message"] != "mode must be 'add' or 'replace'" {
@@ -200,8 +201,9 @@ func TestFilesLinkToDatasetsContract(t *testing.T) {
 
 	t.Run("missing file", func(t *testing.T) {
 		r := restCall(t, TestConfig, http.MethodPost, "/files/link-to-datasets", apiObject{
-			"file_ids": []string{TestConfig.InvalidID},
-			"kb_ids":   []string{},
+			"remove_kb_ids": []string{},
+			"file_ids":      []string{TestConfig.InvalidID},
+			"kb_ids":        []string{},
 		}, nil)
 		restCode(t, r, http.StatusOK, 102)
 	})
@@ -211,16 +213,18 @@ func TestFilesLinkToDatasetsContract(t *testing.T) {
 
 	t.Run("missing dataset", func(t *testing.T) {
 		r := restCall(t, TestConfig, http.MethodPost, "/files/link-to-datasets", apiObject{
-			"file_ids": []string{fileID},
-			"kb_ids":   []string{TestConfig.InvalidID},
+			"remove_kb_ids": []string{},
+			"file_ids":      []string{fileID},
+			"kb_ids":        []string{TestConfig.InvalidID},
 		}, nil)
 		restCode(t, r, http.StatusOK, 102)
 	})
 
 	t.Run("success", func(t *testing.T) {
 		r := restCall(t, TestConfig, http.MethodPost, "/files/link-to-datasets", apiObject{
-			"file_ids": []string{fileID},
-			"kb_ids":   []string{},
+			"remove_kb_ids": []string{},
+			"file_ids":      []string{fileID},
+			"kb_ids":        []string{},
 		}, nil)
 		if data, exists := restOK(t, r)["data"]; exists {
 			t.Fatalf("link data must be omitted, got %v", data)

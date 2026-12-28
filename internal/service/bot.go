@@ -41,14 +41,13 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
-	"ragflow/internal/utility"
 )
 
 // BotService coordinates chatbot + agentbot reads and the matching
 // completion paths. It stays stateless — it does not own the LLM or
 // canvas runner; it just sequences them.
 type BotService struct {
-	chatDAO      *dao.ChatSessionDAO
+	chatDAO      *ChatSessionHistoryStore
 	canvasDAO    *dao.UserCanvasDAO
 	agentService *AgentService
 	pipeline     chatPipelineRunner
@@ -58,7 +57,7 @@ type BotService struct {
 // AgentbotCompletion and is nullable in unit tests.
 func NewBotService(agentSvc *AgentService) *BotService {
 	return &BotService{
-		chatDAO:      dao.NewChatSessionDAO(),
+		chatDAO:      NewChatSessionHistoryStore(),
 		canvasDAO:    dao.NewUserCanvasDAO(),
 		agentService: agentSvc,
 		pipeline:     NewChatPipelineService(),
@@ -151,6 +150,10 @@ func (s *BotService) AgentbotCompletion(
 		return nil, common.CodeServerError, fmt.Errorf("bot: agent service not wired")
 	}
 	if _, err := s.loadCanvas(ctx, agentID, permission.OperationRun); err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return nil, coded.Code, err
+		}
 		return nil, common.CodeDataError, err
 	}
 	userInput := NormalizeAgentInput(question, req.UserInput)
@@ -164,6 +167,10 @@ func (s *BotService) AgentbotCompletion(
 			req.SessionID, "", userInput, req.Files)
 	}
 	if err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			return nil, coded.Code, err
+		}
 		return nil, common.CodeDataError, err
 	}
 	return ch, common.CodeSuccess, nil
@@ -180,7 +187,7 @@ func embedWebSessionName(subject string) string {
 	if subject == "" {
 		return embedWebSessionNamePrefix
 	}
-	return utility.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
+	return common.TruncateRunes(embedWebSessionNamePrefix+" "+subject, common.NameLimit255)
 }
 
 // AgentbotLogs returns the stored execution timeline for an agentbot run.

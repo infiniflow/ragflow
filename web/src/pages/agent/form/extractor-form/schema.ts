@@ -15,7 +15,10 @@
  */
 
 import { LlmSettingSchema } from '@/components/llm-setting-items/next';
-import { isExclusiveExtractor } from '@/ee/utils/extractor-params-private';
+import {
+  extraExtractorIssue,
+  isExclusiveExtractor,
+} from '@/ee/utils/extractor-params-private';
 import i18n from '@/locales/config';
 import { z } from 'zod';
 
@@ -71,7 +74,7 @@ const standardSchema = z
   })
   .superRefine((data, ctx) => {
     // Same enabled-with-nothing-to-extract rules as the canvas checklist
-    // (pages/agent/utils/canvas-checklist.ts): a group switched on with
+    // (pages/agent/utils/canvas-checklist/required-fields.ts): a group switched on with
     // top_n < 1 fails the Go canvas build at parse time, and tags without
     // a tag file silently skip — catch both at save time instead.
     if (isGroupEnabled(data.keywords?.enabled)) {
@@ -115,6 +118,14 @@ export type ExtractorFormSchemaType = z.infer<typeof standardSchema>;
 export const FormSchema = z
   .custom<ExtractorFormSchemaType>()
   .transform((values, ctx) => {
+    const extraIssue = extraExtractorIssue(values);
+    if (extraIssue) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: extraIssue.path,
+        message: i18n.t(extraIssue.messageKey),
+      });
+    }
     const result = (
       isExclusiveExtractor(values) ? modelSchema : standardSchema
     ).safeParse(values);

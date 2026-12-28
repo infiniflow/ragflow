@@ -29,7 +29,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ragflow/internal/agent/canvas"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
@@ -97,7 +96,7 @@ func TestCancelSessionRunDoesNotAffectAnotherSession(t *testing.T) {
 func TestCancelSessionRunFinishedSessionDoesNotCreateCancelMarker(t *testing.T) {
 	testDB := setupServiceTestDB(t)
 	pushServiceDB(t, testDB)
-	if err := dao.NewAPI4ConversationDAO().Create(t.Context(), testDB, &entity.API4Conversation{
+	if err := NewAPIConversationHistoryStore().Create(t.Context(), testDB, &entity.API4Conversation{
 		ID:       "session-persisted",
 		DialogID: "agent-1",
 		UserID:   "user-a",

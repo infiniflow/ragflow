@@ -28,6 +28,12 @@ func TestStripMarkdownImages(t *testing.T) {
 		{"surrounding text", "before ![a](http://x/img_(1).png) after", "before  after"},
 		{"multiple images", "![a](a(1).png) ![b](b(2).png)", " "},
 		{"html image", `<div><img src="a(1).png"></div>`, ""},
+		{"quoted image alt", `before <img alt="x > y" src="plot.png"> after`, "before  after"},
+		{"quoted wrapper and image", `<div title = 'x > y'><img alt='a > b' src="plot.png"></div>`, ""},
+		{"unquoted apostrophe", `<img src=don't.png>Here's text <br>`, "Here's text <br>"},
+		{"slash before attributes", `<div/class=figure><img/src=x></div>`, ""},
+		{"unquoted less-than", `<img src=x<y> Keep`, " Keep"},
+		{"less-than in wrapper", `<div class=x<y><img src=x></div>`, ""},
 		{"regular link", "[a](http://x/img_(1).png)", "[a](http://x/img_(1).png)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

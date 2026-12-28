@@ -64,10 +64,8 @@ func anySlice(v any) []any {
 	}
 }
 
-// retrievalParams mirrors the Python RetrievalParam shape: the
-// values the canvas node declares at build time, applied as
-// defaults to the per-invocation RetrievalRequest. The fields are
-// the same the Python agent/component/retrieval.py exposes.
+// retrievalParams holds the values the canvas node declares at build
+// time, applied as defaults to the per-invocation RetrievalRequest.
 type retrievalParams struct {
 	Query                    string
 	KbIDs                    []string
@@ -88,8 +86,7 @@ type retrievalParams struct {
 // parseRetrievalParams reads the v1 DSL node params for Retrieval.
 // Unknown keys are ignored; nil/empty/missing-key inputs yield a
 // zero-value retrievalParams which the tool layer treats as
-// "default everything". This matches Python's
-// component.retrieval.RetrievalParam.__init__ tolerance.
+// "default everything".
 func parseRetrievalParams(params map[string]any) retrievalParams {
 	out := retrievalParams{}
 	if params == nil {
@@ -305,20 +302,18 @@ func normalizeRetrievalOutputs(decoded map[string]any) map[string]any {
 
 // applyDefaults folds the node-level params into the per-call
 // input map. Per-call values always win; node-level values fill
-// the gaps. This mirrors Python's RetrievalParam semantics where
-// the canvas DSL declares the defaults and the runtime input
-// overrides them.
+// the gaps declared in the canvas DSL.
 //
 // v1 → tool field name: the wrapper writes node-level kb_ids
-// (the v1 DSL / Python surface) but the tool's retrievalArgs
-// JSON struct only declares `dataset_ids`. Passing kb_ids
-// through unchanged would silently drop the filter (the tool's
-// json.Unmarshal would never see the key). To avoid that
-// regression, we normalise the merged map here: any `kb_ids`
-// present (whether from defaults or inputs) is copied into
-// `dataset_ids` (unless dataset_ids is already set), and the
-// stale `kb_ids` key is removed so the marshalled payload to
-// the tool carries exactly one canonical name.
+// (the v1 DSL surface) but the tool's retrievalArgs JSON struct
+// only declares `dataset_ids`. Passing kb_ids through unchanged
+// would silently drop the filter (the tool's json.Unmarshal would
+// never see the key). To avoid that regression, we normalise the
+// merged map here: any `kb_ids` present (whether from defaults or
+// inputs) is copied into `dataset_ids` (unless dataset_ids is
+// already set), and the stale `kb_ids` key is removed so the
+// marshalled payload to the tool carries exactly one canonical
+// name.
 func (c *retrievalComponent) applyDefaults(inputs map[string]any) map[string]any {
 	out := make(map[string]any, len(inputs)+8)
 	for k, v := range inputs {
@@ -935,7 +930,8 @@ func codeExecAttachmentSection(idx int, name, mimeType, url string) string {
 	return title + "\n" + codeExecArtifactMarkdown(name, mimeType, url)
 }
 
-// codeExecAttachmentType mirrors Python's _normalize_attachment_type.
+// codeExecAttachmentType normalizes a MIME type or file extension into a
+// short attachment category label.
 func codeExecAttachmentType(name, mimeType string) string {
 	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
 	switch {

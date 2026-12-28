@@ -253,10 +253,9 @@ func (s *StringTransformComponent) Outputs() map[string]string {
 	}
 }
 
-// doSplit runs the split method. Mirrors the Python _split helper
-// (string_transform.py:76-91): build a regex of the literal
-// delimiters, split with capture groups, keep the even-indexed
-// (non-delimiter) tokens.
+// doSplit runs the split method: build a regex of the literal delimiters,
+// collect the substrings between delimiter matches, and return them as a
+// slice of tokens.
 func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.CanvasState, inputs map[string]any) (map[string]any, error) {
 	var varValue string
 	if line, ok := inputs["line"].(string); ok && line != "" {
@@ -288,12 +287,11 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 	matches := re.FindAllStringIndex(varValue, -1)
 
 	// Walk the input string, collecting the content between delimiter
-	// matches. This mirrors Python's re.split with a capture group
-	// (which interleaves content and delimiter tokens) followed by
-	// dropping the odd-indexed (delimiter) tokens. When there are no
-	// matches, the whole input is a single content token. The result is
-	// []any, like other canvas lists, so ListOperations and the
-	// VariableAssigner list operators accept it.
+	// matches (equivalent to splitting with a capture group and dropping
+	// the delimiter tokens). When there are no matches, the whole input
+	// is a single content token. The result is []any, like other canvas
+	// lists, so ListOperations and the VariableAssigner list operators
+	// accept it.
 	kept := make([]any, 0, len(matches)+1)
 	prevEnd := 0
 	for _, m := range matches {
@@ -304,8 +302,7 @@ func (s *StringTransformComponent) doSplit(_ context.Context, state *runtime.Can
 	return map[string]any{"result": kept}, nil
 }
 
-// doMerge runs the merge method. Mirrors the Python _merge helper
-// (string_transform.py:93-112): collect {{name}} placeholders, resolve
+// doMerge runs the merge method: collect {{name}} placeholders, resolve
 // each from inputs (preferred) or canvas state, substitute, and emit
 // the resolved script.
 func (s *StringTransformComponent) doMerge(_ context.Context, state *runtime.CanvasState, inputs map[string]any) map[string]any {

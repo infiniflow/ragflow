@@ -31,28 +31,28 @@ import (
 )
 
 const (
-	// TaskTypeSync is the Python-compatible SYNC task type.
+	// TaskTypeSync is the SYNC task type stored in sync_logs.
 	TaskTypeSync = "sync"
-	// TaskTypePrune is the Python-compatible PRUNE task type.
+	// TaskTypePrune is the PRUNE task type stored in sync_logs.
 	TaskTypePrune = "prune"
-	// SyncStatusSchedule is the Python TaskStatus.SCHEDULE value for sync_logs.
+	// SyncStatusSchedule is the scheduled TaskStatus value for sync_logs.
 	SyncStatusSchedule = "5"
-	// SyncStatusRunning is the Python TaskStatus.RUNNING value for sync_logs.
+	// SyncStatusRunning is the running TaskStatus value for sync_logs.
 	SyncStatusRunning = "1"
-	// SyncStatusCancel is the Python TaskStatus.CANCEL value for sync_logs.
+	// SyncStatusCancel is the cancelled TaskStatus value for sync_logs.
 	SyncStatusCancel = "2"
-	// SyncStatusDone is the Python TaskStatus.DONE value for sync_logs.
+	// SyncStatusDone is the completed TaskStatus value for sync_logs.
 	SyncStatusDone = "3"
-	// SyncStatusFail is the Python TaskStatus.FAIL value for sync_logs.
+	// SyncStatusFail is the failed TaskStatus value for sync_logs.
 	SyncStatusFail = "4"
 )
 
-// SyncTask is the Python-compatible sync task row.
+// SyncTask represents a sync task row backed by sync_logs.
 type SyncTask struct {
 	entity.SyncLogs `gorm:"embedded"`
 }
 
-// TableName returns the Python-compatible sync task table.
+// TableName returns the database table name for SyncTask.
 func (SyncTask) TableName() string {
 	return "sync_logs"
 }
@@ -81,6 +81,16 @@ func NewSyncTaskDAO(db *gorm.DB) *SyncTaskDAO {
 // DB returns the DAO database handle.
 func (d *SyncTaskDAO) DB() *gorm.DB {
 	return d.db
+}
+
+// LastPollScope returns the selection covered by the most recent successful sync.
+func (d *SyncTaskDAO) LastPollScope(ctx context.Context, connectorID, kbID string) (string, error) {
+	var last entity.SyncLogs
+	err := d.db.WithContext(ctx).Select("poll_scope").Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, TaskTypeSync, SyncStatusDone).Order("update_time DESC").Take(&last).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	return last.PollScope, err
 }
 
 // ListDatasetSyncTasks returns running sync tasks and the latest non-scheduled
@@ -513,6 +523,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 		result := tx.Model(&entity.SyncLogs{}).Where("id = ? AND status = ?", taskContext.Task.ID, SyncStatusRunning).Updates(map[string]any{
 			"status":             SyncStatusDone,
 			"poll_range_end":     entity.FlexibleTime(pollRangeEnd),
+			"poll_scope":         taskContext.Task.PollScope,
 			"new_docs_indexed":   newDocs,
 			"total_docs_indexed": totalDocs,
 			"error_msg":          errorMsg,
@@ -533,7 +544,7 @@ func (d *SyncTaskDAO) CompleteSyncTask(ctx context.Context, taskContext SyncTask
 			return err
 		}
 
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypeSync, false, &pollRangeEnd, taskContext.Task.PollScope, mergedRetrySet, taskContext.Task.TotalDocsIndexed+totalDocs)
 		return err
 	})
 	return nextTaskID, err
@@ -635,7 +646,7 @@ func (d *SyncTaskDAO) CompletePruneTask(ctx context.Context, taskContext SyncTas
 			return nil
 		}
 		var err error
-		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", taskContext.Task.TotalDocsIndexed)
+		nextTaskID, err = createScheduledTask(ctx, tx, taskContext.Connector.ID, taskContext.Knowledgebase.ID, TaskTypePrune, false, nil, "", "", taskContext.Task.TotalDocsIndexed)
 		return err
 	})
 	return nextTaskID, err
@@ -703,8 +714,8 @@ func (d *SyncTaskDAO) RecoverRunning(ctx context.Context) (int64, error) {
 	return recovered, nil
 }
 
-// createScheduledTask creates the next Python-compatible scheduled task.
-func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
+// createScheduledTask creates the next scheduled task row in sync_logs.
+func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, taskType string, fromBeginning bool, pollRangeStart *time.Time, pollScope, fetchRetrySet string, totalDocsIndexed int64) (string, error) {
 	var existing entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, SyncStatusSchedule).
@@ -730,9 +741,16 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		// The scheduled row is reused, so it must carry this run's retry set:
 		// leaving the previous value would re-select documents that already
 		// succeeded, and dropping the update would lose the new failures.
+		updates := map[string]any{"fetch_retry_set": fetchRetrySet}
+		// A prune following this completion can invalidate the older selection's
+		// lower bound, even if the user restores that selection before the next run.
+		if existing.PollScope != pollScope {
+			updates["poll_scope"] = ""
+			updates["poll_range_start"] = nil
+		}
 		if updateErr := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 			Where("id = ?", existing.ID).
-			Update("fetch_retry_set", fetchRetrySet).Error; updateErr != nil {
+			Updates(updates).Error; updateErr != nil {
 			return "", updateErr
 		}
 		return existing.ID, nil
@@ -769,6 +787,7 @@ func createScheduledTask(ctx context.Context, tx *gorm.DB, connectorID, kbID, ta
 		Status:           SyncStatusSchedule,
 		FromBeginning:    &reindex,
 		PollRangeStart:   entity.NewFlexibleTime(pollRangeStart),
+		PollScope:        pollScope,
 		TimeStarted:      &now,
 		ErrorMsg:         "",
 		FetchRetrySet:    fetchRetrySet,

@@ -189,7 +189,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		pipelineHandler,
 		compilationTemplateHandler,
 		compilationTemplateGroupHandler,
-		datasetArtifactHandler)
+		nil,
+		datasetArtifactHandler,
+		nil)
 
 	// Create Gin engine
 	ginEngine := gin.New()

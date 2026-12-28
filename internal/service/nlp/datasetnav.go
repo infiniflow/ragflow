@@ -28,7 +28,6 @@ import (
 	"ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
 	"ragflow/internal/tokenizer"
-	"ragflow/internal/utility"
 
 	"go.uber.org/zap"
 )
@@ -598,7 +597,7 @@ func (s *NavService) nodeFromRow(row map[string]interface{}, fallbackType string
 	// back to a title derived from the payload description. Cluster names are the
 	// child-lookup key (parent_kwd references them verbatim), so they must stay
 	// intact; only non-cluster (leaf) rows get the readable fallback, otherwise
-	// GET /navigation/{cluster}/children would no longer match (review Major).
+	// GET /navigation/{cluster}/children would no longer match.
 	isCluster := common.FirstEngineString(row["type_kwd"]) == "nav_cluster"
 	if !isCluster && graphIsRawID(name) {
 		name = ""
@@ -1332,7 +1331,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	// many nav_doc children (a leaf that accumulated more docs than the cap). The
 	// cluster's own row is only re-read below when a split is actually happening,
 	// so the common (under-threshold) append path performs a single children
-	// search instead of two (review Major).
+	// search instead of two.
 	fanout := 0
 	navDocKids := 0
 	for _, c := range children {
@@ -1365,7 +1364,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	// Rehome each child under splitA/splitB by parity of child index, and
 	// accumulate the aggregate (doc_count_int, doc_ids_kwd, vector) that each
 	// split must inherit so the replacement clusters stay searchable by KNN and
-	// can support deletion bookkeeping (review issue 5). nav_doc children carry
+	// can support deletion bookkeeping. nav_doc children carry
 	// doc_ids_kwd of their own doc; nav_cluster children carry their subtree's.
 	accA := struct {
 		count int
@@ -1420,7 +1419,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 	}
 	// The original cluster may be tracked by a row id the engine assigned (not
 	// our deterministic navClusterID); delete by the search-returned id, falling
-	// back to the deterministic id, so the delete always matches (review Major).
+	// back to the deterministic id, so the delete always matches.
 	origRowID := ""
 	if len(clusterChunks) > 0 {
 		origRowID = common.FirstEngineString(clusterChunks[0]["id"])
@@ -1453,7 +1452,7 @@ func (s *NavService) maybeSplitCluster(ctx context.Context, tenantID, kbID, clus
 		ids   []string
 	}{{splitA, accA.count, accA.ids}, {splitB, accB.count, accB.ids}} {
 		// Distribute the original cluster's directly-held docs into each split by
-		// parity so no tracked document is lost (review Major).
+		// parity so no tracked document is lost.
 		for i, d := range origIDs {
 			if i%2 == 0 && spl.name == splitA {
 				spl.ids = common.AppendUnique(spl.ids, []string{d})
@@ -1721,7 +1720,7 @@ func (s *NavService) appendDocToCluster(ctx context.Context, de engine.DocEngine
 	}
 	// Use firstStringSlice (not a []interface{} assertion): the engine may return
 	// doc_ids_kwd as either []string or []interface{}, and a bare type assertion
-	// would silently clear the field on a []string (review Critical).
+	// would silently clear the field on a []string.
 	ids := make([]string, 0, 8)
 	for _, d := range firstStringSlice(chunks[0]["doc_ids_kwd"]) {
 		if d != docID {
@@ -1761,7 +1760,7 @@ func (s *NavService) appendDocToCluster(ctx context.Context, de engine.DocEngine
 	// Rebalance only when the cluster is plausibly overfull: the cluster's own
 	// doc count already exceeds the per-cluster cap, so a split is possible.
 	// Skipping the children-search on every append avoids 2N extra engine
-	// round-trips for a dataset compile (review Major). maybeSplitCluster still
+	// round-trips for a dataset compile. maybeSplitCluster still
 	// re-checks both thresholds, so fanout-only splits via the direct call path
 	// (tests, rebuild) are unaffected. A split failure aborts the batch.
 	if count <= navMaxDocsPerCluster {
@@ -1778,7 +1777,7 @@ func (s *NavService) deleteNavDoc(ctx context.Context, tenantID, kbID, docID str
 	if err != nil {
 		return "", err
 	}
-	// Restrict the delete to nav_doc rows only (review issue 8): a nav_cluster
+	// Restrict the delete to nav_doc rows only: a nav_cluster
 	// row must never be matched by a doc_id filter.
 	chunks, _, err := s.navSearch(ctx, tenantID, kbID,
 		navFilter(map[string]interface{}{"type_kwd": []string{"nav_doc"}, "doc_id": []string{docID}}),
@@ -1847,7 +1846,7 @@ func (s *NavService) findClusterContainingDoc(ctx context.Context, tenantID, kbI
 	if err != nil {
 		return "", err
 	}
-	// Page through clusters (review issue 19) so a KB with more than one page of
+	// Page through clusters so a KB with more than one page of
 	// clusters does not hide the doc's cluster past the first page.
 	const pageSize = 500
 	for offset := 0; ; offset += pageSize {
@@ -1894,7 +1893,7 @@ func (s *NavService) removeDocFromCluster(ctx context.Context, tenantID, kbID, c
 	}
 	// Use firstStringSlice (not a []interface{} assertion): the engine may return
 	// doc_ids_kwd as either []string or []interface{}, and a bare type assertion
-	// would silently clear the field on a []string (review Critical).
+	// would silently clear the field on a []string.
 	ids := make([]string, 0, 8)
 	for _, d := range firstStringSlice(chunks[0]["doc_ids_kwd"]) {
 		if d != docID {
@@ -1931,7 +1930,7 @@ func payloadJSONNav(v map[string]interface{}) string {
 
 // truncateString caps s to n runes (not bytes).
 func truncateString(s string, n int) string {
-	return utility.TruncateRunes(s, n)
+	return common.TruncateRunes(s, n)
 }
 
 // shortHash8 is a stable 8-char hash suffix for readable nav names.

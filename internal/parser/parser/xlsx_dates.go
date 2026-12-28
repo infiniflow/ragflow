@@ -17,12 +17,15 @@
 package parser
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xuri/excelize/v2"
@@ -33,6 +36,7 @@ type xlsxDateFormat func(time.Time) string
 type xlsxDateFormats struct {
 	byStyle  map[int]xlsxDateFormat
 	sheets   map[string]string
+	archive  func() (*zip.Reader, error)
 	date1904 bool
 }
 
@@ -149,10 +153,10 @@ func rocDate(long bool) xlsxDateFormat {
 
 // Excelize leaves regional built-ins as serials when no locale is forced.
 // Only handle those styles, leaving explicit format codes to Excelize.
-func readXLSXDateFormats(f *excelize.File) xlsxDateFormats {
+func prepareXLSXDates(f *excelize.File, data []byte) (xlsxDateFormats, []string, error) {
 	var dates xlsxDateFormats
 	if f.Styles == nil || f.Styles.CellXfs == nil {
-		return dates
+		return dates, nil, nil
 	}
 	custom := make(map[int]bool)
 	if f.Styles.NumFmts != nil {
@@ -179,60 +183,132 @@ func readXLSXDateFormats(f *excelize.File) xlsxDateFormats {
 		}
 	}
 	if len(dates.byStyle) == 0 {
-		return dates
+		return dates, nil, nil
 	}
-	dates.sheets = xlsxSheetPaths(f)
+	warnings, err := disambiguateXLSXSheets(f)
+	if err != nil {
+		return dates, nil, err
+	}
+	dates.sheets, err = xlsxSheetPaths(f)
+	if err != nil {
+		return xlsxDateFormats{}, append(warnings, fmt.Sprintf("read XLSX date relationships: %v", err)), nil
+	}
+	dates.archive = sync.OnceValues(func() (*zip.Reader, error) {
+		return zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	})
 	if props, err := f.GetWorkbookProps(); err == nil && props.Date1904 != nil {
 		dates.date1904 = *props.Date1904
 	}
-	return dates
+	return dates, warnings, nil
 }
 
-// Resolve sheet names through the workbook relationships. Sheet IDs and
-// worksheet part numbers need not match after sheets have been moved or deleted.
-func xlsxSheetPaths(f *excelize.File) map[string]string {
-	type relationship struct {
-		ID     string `xml:"Id,attr"`
-		Type   string `xml:"Type,attr"`
-		Target string `xml:"Target,attr"`
-	}
-	readRels := func(name string) []relationship {
-		var rels struct {
-			Items []relationship `xml:"Relationship"`
+// Excelize reads rows with EqualFold but SetSheetName uses exact names.
+// Rename case variants in memory, reserving names of later sheets too.
+func disambiguateXLSXSheets(f *excelize.File) ([]string, error) {
+	names := f.GetSheetList()
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		// Identical names share a single Excelize lookup key. Only the existing
+		// workbook normalization retry can recover both relationship IDs.
+		if seen[name] {
+			return nil, fmt.Errorf("duplicate XLSX sheet name %q", name)
 		}
-		if xlsxPartDecoder(f, name).Decode(&rels) != nil {
-			return nil
-		}
-		return rels.Items
+		seen[name] = true
 	}
-	for _, rel := range readRels("_rels/.rels") {
-		if rel.Type != excelize.SourceRelationshipOfficeDocument && rel.Type != excelize.StrictSourceRelationshipOfficeDocument {
+	var warnings []string
+	for i, name := range names {
+		if !containsEqualFold(names[:i], name) {
 			continue
 		}
-		dir, file := path.Split(strings.TrimPrefix(rel.Target, "/"))
-		parts := make(map[string]string)
-		for _, part := range readRels(path.Join(dir, "_rels", file+".rels")) {
-			target := strings.ReplaceAll(part.Target, "\\", "/")
-			if !path.IsAbs(target) {
-				target = path.Join(dir, target)
-			}
-			parts[part.ID] = strings.TrimPrefix(path.Clean(target), "/")
+		unique := normalizedXLSXSheetName(name, names)
+		if err := f.SetSheetName(name, unique); err != nil {
+			return nil, err
 		}
-		sheets := make(map[string]string)
-		for _, sheet := range f.WorkBook.Sheets.Sheet {
-			sheets[sheet.Name] = parts[sheet.ID]
-		}
-		return sheets
+		names[i] = unique
+		warnings = append(warnings, fmt.Sprintf("XLSX normalized sheet name %q to %q", name, unique))
 	}
-	return nil
+	return warnings, nil
 }
 
-func xlsxPartDecoder(f *excelize.File, name string) *xml.Decoder {
-	raw, _ := f.Pkg.Load(name)
-	data, _ := raw.([]byte)
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	dec.CharsetReader = f.CharsetReader
-	return dec
+type xlsxRelationship struct {
+	ID     string `xml:"Id,attr"`
+	Type   string `xml:"Type,attr"`
+	Target string `xml:"Target,attr"`
+}
+
+func xlsxRelationships(dec *xml.Decoder) ([]xlsxRelationship, error) {
+	var rels struct {
+		Items []xlsxRelationship `xml:"Relationship"`
+	}
+	if err := dec.Decode(&rels); err != nil {
+		return nil, err
+	}
+	return rels.Items, nil
+}
+
+func xlsxWorkbookPart(dec *xml.Decoder) (string, error) {
+	rels, err := xlsxRelationships(dec)
+	if err != nil {
+		return "", err
+	}
+	for _, rel := range rels {
+		if rel.Type == excelize.SourceRelationshipOfficeDocument || rel.Type == excelize.StrictSourceRelationshipOfficeDocument {
+			return strings.TrimPrefix(rel.Target, "/"), nil
+		}
+	}
+	return "", fmt.Errorf("missing XLSX workbook relationship")
+}
+
+// Resolve worksheet parts by relationship ID, independent of sheet order.
+func xlsxSheetPaths(f *excelize.File) (map[string]string, error) {
+	decoder := func(name string) *xml.Decoder {
+		raw, _ := f.Pkg.Load(name)
+		data, _ := raw.([]byte)
+		dec := xml.NewDecoder(bytes.NewReader(data))
+		dec.CharsetReader = f.CharsetReader
+		return dec
+	}
+	book, err := xlsxWorkbookPart(decoder("_rels/.rels"))
+	if err != nil {
+		return nil, err
+	}
+	dir, file := path.Split(book)
+	rels, err := xlsxRelationships(decoder(path.Join(dir, "_rels", file+".rels")))
+	if err != nil {
+		return nil, err
+	}
+	parts := make(map[string]string)
+	for _, part := range rels {
+		target := strings.ReplaceAll(part.Target, "\\", "/")
+		if !path.IsAbs(target) {
+			target = path.Join(dir, target)
+		}
+		parts[part.ID] = strings.TrimPrefix(path.Clean(target), "/")
+	}
+	sheets := make(map[string]string)
+	for _, sheet := range f.WorkBook.Sheets.Sheet {
+		sheets[sheet.Name] = parts[sheet.ID]
+	}
+	return sheets, nil
+}
+
+// Excelize can spill large worksheets to disk. Stream the original ZIP entry
+// on a cache miss, regardless of whether merge metadata has been read yet.
+func (d xlsxDateFormats) openWorksheet(f *excelize.File, sheet string) (io.ReadCloser, error) {
+	name := d.sheets[sheet]
+	if name == "" {
+		return nil, fmt.Errorf("missing worksheet relationship for %q", sheet)
+	}
+	if raw, ok := f.Pkg.Load(name); ok {
+		if data, ok := raw.([]byte); ok {
+			return io.NopCloser(bytes.NewReader(data)), nil
+		}
+	}
+	src, err := d.archive()
+	if err != nil {
+		return nil, err
+	}
+	return src.Open(name)
 }
 
 func xlsxAttr(el xml.StartElement, name string) string {
@@ -244,13 +320,21 @@ func xlsxAttr(el xml.StartElement, name string) string {
 	return ""
 }
 
-// GetRows drops cell types. Scan the cached worksheet once, since calling
+// GetRows drops cell types. Scan the worksheet once, since calling
 // GetCellType for each candidate scans the row repeatedly on wide sheets.
 func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) error {
 	if len(d.byStyle) == 0 {
 		return nil
 	}
-	dec := xlsxPartDecoder(f, d.sheets[sheet])
+	part, err := d.openWorksheet(f, sheet)
+	if err != nil {
+		return err
+	}
+	defer part.Close()
+	dec := xml.NewDecoder(part)
+	dec.CharsetReader = f.CharsetReader
+	var columnStyles []int
+	var customRow bool
 	var row, col, rowStyle int
 	var cells []string
 	for {
@@ -266,6 +350,19 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			continue
 		}
 		switch el.Name.Local {
+		case "col":
+			start, err1 := strconv.Atoi(xlsxAttr(el, "min"))
+			end, err2 := strconv.Atoi(xlsxAttr(el, "max"))
+			style, err := strconv.Atoi(xlsxAttr(el, "style"))
+			if err1 != nil || err2 != nil || err != nil || start < 1 || end < start || end > excelize.MaxColumns {
+				continue
+			}
+			if end >= len(columnStyles) {
+				columnStyles = append(columnStyles, make([]int, end+1-len(columnStyles))...)
+			}
+			for i := start; i <= end; i++ {
+				columnStyles[i] = style
+			}
 		case "row":
 			row++
 			col = 0
@@ -273,7 +370,9 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 				row, _ = strconv.Atoi(ref)
 			}
 			rowStyle = 0
-			if custom := xlsxAttr(el, "customFormat"); custom == "1" || custom == "true" {
+			custom := xlsxAttr(el, "customFormat")
+			customRow = custom == "1" || custom == "true"
+			if customRow {
 				rowStyle, _ = strconv.Atoi(xlsxAttr(el, "s"))
 			}
 			cells = nil
@@ -291,11 +390,13 @@ func (d xlsxDateFormats) apply(f *excelize.File, sheet string, rows [][]string) 
 			if kind := xlsxAttr(el, "t"); kind != "" && kind != "n" {
 				continue
 			}
-			// A column default applies to unallocated cells. An existing cell can
-			// override its row format with an explicit style, including style 0.
+			// Use a column default only for unstyled numeric cells. An explicit
+			// General style (s="0") on a cell or formatted row takes precedence.
 			style := rowStyle
 			if raw := xlsxAttr(el, "s"); raw != "" {
 				style, _ = strconv.Atoi(raw)
+			} else if !customRow && col < len(columnStyles) {
+				style = columnStyles[col]
 			}
 			if format, ok := d.byStyle[style]; ok {
 				cells[col-1] = d.formatSerial(cells[col-1], format)

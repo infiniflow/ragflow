@@ -121,19 +121,20 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
           <DialogDescription>{t('flow.editTagsDescription')}</DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap gap-1 min-h-8">
+        <div className="flex flex-wrap gap-1 min-h-8 min-w-0">
           {tags.map((tag) => (
             <Badge
               key={tag}
               variant="secondary"
-              className="text-xs font-normal gap-1"
+              className="text-xs font-normal gap-1 max-w-full min-w-0"
+              title={tag}
             >
-              {tag}
+              <span className="truncate">{tag}</span>
               <button
                 type="button"
                 onClick={() => removeTag(tag)}
                 aria-label={t('flow.removeTagAriaLabel', { tag })}
-                className="hover:text-state-error"
+                className="hover:text-state-error shrink-0"
               >
                 <X className="size-3" />
               </button>
@@ -154,19 +155,19 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
             <div className="text-xs text-text-secondary">
               {t('flow.tagSuggestionsLabel')}
             </div>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1 min-w-0">
               {suggestions.map((tag) => (
                 <button
                   key={tag}
                   type="button"
                   onClick={() => addTag(tag)}
-                  className="text-xs"
+                  className="text-xs max-w-full min-w-0"
                 >
                   <Badge
                     variant="outline"
-                    className="text-xs font-normal cursor-pointer hover:bg-accent"
+                    className="text-xs font-normal cursor-pointer hover:bg-accent max-w-full min-w-0"
                   >
-                    + {tag}
+                    <span className="truncate">+ {tag}</span>
                   </Badge>
                 </button>
               ))}

@@ -23,6 +23,9 @@ jest.mock('@/constants/agent', () => ({
     SearchApiSearch: 'SearchApiSearch',
     TinyFishSearch: 'TinyFishSearch',
     OctenSearch: 'OctenSearch',
+    ExaSearch: 'ExaSearch',
+    GainflowSearch: 'GainflowSearch',
+    BattleTraining: 'BattleTraining',
     SpecStreamExtract: 'SpecStreamExtract',
     SpecStreamSearch: 'SpecStreamSearch',
     AnySearchSearch: 'AnySearchSearch',
@@ -68,6 +71,27 @@ describe('getToolOperatorName', () => {
     'maps the SearchApi timeline name %p to its operator',
     (toolName) => {
       expect(getToolOperatorName(toolName)).toBe(Operator.SearchApiSearch);
+    },
+  );
+
+  it.each(['ExaSearch', 'exa_search', 'exasearch'])(
+    'maps the Exa timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.ExaSearch);
+    },
+  );
+
+  it.each(['GainflowSearch', 'gainflow_search', 'gainflowsearch'])(
+    'maps the Gainflow timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.GainflowSearch);
+    },
+  );
+
+  it.each(['BattleTraining', 'battle_training'])(
+    'maps the battle.training timeline name %p to its operator',
+    (toolName) => {
+      expect(getToolOperatorName(toolName)).toBe(Operator.BattleTraining);
     },
   );
 

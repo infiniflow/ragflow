@@ -869,3 +869,17 @@ func TestDifyRetrieval_InvalidMetadataConditionIsBadRequestWithoutMetadataRead(t
 		t.Fatalf("metadata was read %d times for an invalid condition, want 0", mock.universeCalls)
 	}
 }
+
+func TestDifyRetrievalImageDescription(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	h.retrievalSvc = &mockRetrievalService{retrievalFn: func(context.Context, *nlp.RetrievalRequest) (*nlp.RetrievalResult, error) {
+		return &nlp.RetrievalResult{Chunks: []map[string]any{{"doc_id": "doc1", "content_with_weight": "original", "matched_image_descriptions": []string{"ERR_10086"}}}}, nil
+	}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader("{\"knowledge_id\":\"kb1\",\"query\":\"diagnostic\"}"))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "ERR_10086") {
+		t.Fatalf("missing image evidence: %s", w.Body.String())
+	}
+}

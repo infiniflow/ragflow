@@ -18,15 +18,12 @@
 //
 // ExeSQL lets an Agent component execute a SQL statement on a
 // user-configured external database and return the rows as
-// column→value maps. It mirrors the Python `agent/tools/exesql.py`
-// semantics: per-invocation open/close of a fresh `database/sql` connection
+// column→value maps via a per-invocation `database/sql` connection
 // scoped to the tool's params (host/port/database/username/password),
-// no ORM, no GORM — those layers are for RAGFlow's own metadata DB
+// without ORM or GORM — those layers are for RAGFlow's own metadata DB
 // (`internal/dao`) and would be the wrong abstraction here.
 //
 // Why `database/sql` (not GORM, not sqlx):
-//   - The Python equivalent uses `pymysql.connect()` / `psycopg2.connect()`
-//     directly with no ORM in the path.
 //   - ExeSQL returns `[]map[string]any` (dynamic schema, LLM-supplied
 //     SQL), so there is nothing to struct-scan — sqlx's headline
 //     feature would be unused.
@@ -46,9 +43,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +59,7 @@ import (
 	_ "github.com/lib/pq"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/utility/sqllex"
 )
 
@@ -97,9 +96,9 @@ const (
 	exesqlDefaultTimeout    = 60 * time.Second
 )
 
-// exesqlConnParams mirrors Python's ExeSQLParam fields. SQL is the only
-// model-emitted runtime input; the remaining fields are Canvas node
-// configuration and are not exposed from Info.
+// exesqlConnParams holds the ExeSQL connection and query configuration. SQL
+// is the only model-emitted runtime input; the remaining fields are Canvas
+// node configuration and are not exposed from Info.
 type exesqlConnParams struct {
 	SQL        string `json:"sql" doc:"The SQL statement to execute. Must be a SELECT (read-only)." required:"true"`
 	DBType     string `json:"db_type" schema:"-"` // mysql | postgres | mariadb | mssql | oceanbase
@@ -127,7 +126,7 @@ func defaultExeSQLConnParams() exesqlConnParams {
 type ExeSQLConnParams = exesqlConnParams
 
 // NewExeSQLConnParams decodes a canvas-node params map into an
-// ExeSQLConnParams. Python defaults are applied before node values;
+// ExeSQLConnParams. Defaults are applied before node values;
 // host, database, and username remain required configuration.
 //
 // Callers (e.g. the Universe A exesqlComponent wrapper) build the
@@ -167,20 +166,26 @@ func NewExeSQLConnParams(params map[string]any) (ExeSQLConnParams, error) {
 	return conn, nil
 }
 
-// exesqlArgs is the JSON shape the model sends in. It matches Python's
-// ExeSQLParam ToolMeta: SQL is the only runtime parameter.
+// exesqlArgs is the JSON shape the model sends in; SQL is the only runtime
+// parameter.
 type exesqlArgs struct {
 	SQL string `json:"sql"`
 }
 
-// exesqlResult is the JSON envelope returned to the model. The shape
-// matches the Python tool's `rows` / `_ERROR` output convention so
-// downstream nodes can pattern-match unchanged. `Columns` lets the
-// caller preserve order even when `Rows` is empty.
+// exesqlResult is the JSON envelope returned to the model (`rows` / `_ERROR`).
+// `Columns` lists the columns of every statement and lets the caller preserve
+// order even when `Rows` is empty.
+// `MessageRows` holds the indexes of the `Rows` that are messages, not data.
 type exesqlResult struct {
-	Columns []string         `json:"columns,omitempty"`
-	Rows    []map[string]any `json:"rows,omitempty"`
-	Error   string           `json:"_ERROR,omitempty"`
+	Columns     []string         `json:"columns,omitempty"`
+	Rows        []map[string]any `json:"rows,omitempty"`
+	MessageRows []int            `json:"message_rows,omitempty"`
+	Error       string           `json:"_ERROR,omitempty"`
+}
+
+func (r *exesqlResult) addMessage(message string) {
+	r.MessageRows = append(r.MessageRows, len(r.Rows))
+	r.Rows = append(r.Rows, map[string]any{"content": message})
 }
 
 // exesqlDialer abstracts `sql.Open` for test injection. Production code
@@ -189,8 +194,7 @@ type exesqlResult struct {
 // required.
 //
 // Returning a *sql.DB (not a Tx) means each statement gets its own
-// fresh conn from the pool, matching the Python tool's
-// open → execute → close lifecycle.
+// fresh conn from the pool for an open → execute → close lifecycle.
 type exesqlDialer func(driver, dsn string) (*sql.DB, error)
 
 func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
@@ -198,10 +202,9 @@ func defaultExeSQLDialer(driver, dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The Python tool does not pool — every call is a fresh connect.
-	// Match that: set MaxOpenConns=1 and Close() in InvokableRun so
-	// we never leak a connection. Timeouts are honoured by the caller's
-	// context.
+	// Do not pool across tool calls — every invocation uses a fresh connect:
+	// set MaxOpenConns=1 and Close() in InvokableRun so we never leak a
+	// connection. Timeouts are honoured by the caller's context.
 	db.SetMaxOpenConns(1)
 	return db, nil
 }
@@ -248,11 +251,8 @@ func (e *ExeSQLTool) WithExeSQLDialer(d exesqlDialer) *ExeSQLTool {
 	return e
 }
 
-// Info returns the tool's metadata for the chat model. Mirrors the
-// Python ExeSQLParam ToolMeta: only `sql` is visible to the LLM.
-// Connection params are not exposed here —
-// they're set on the tool instance, matching the Python convention
-// where ExeSQLParam fields like `db_type` / `host` are tool
+// Info returns the tool's metadata for the chat model. Only `sql` is
+// visible to the LLM; connection params are set on the tool instance as
 // configuration, not function-call arguments.
 func (e *ExeSQLTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return BuildToolInfo(exesqlToolName, exesqlToolDescription, exesqlConnParams{})
@@ -276,8 +276,7 @@ func (e *ExeSQLTool) ComponentSpec() ComponentSpec {
 // InvokableRun validates the SQL, opens a fresh connection scoped to
 // the tool's params, executes each semicolon-separated statement, and
 // returns the rows. Per-statement errors do not abort the node: they
-// are accumulated in the `Errors` slice of the response (the Python
-// tool does the same — `sql_res.append({"content": msg})`).
+// are accumulated in the response.
 func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	if argumentsInJSON == "" {
 		return exesqlErrorResult(errors.New("exesql: empty arguments")), errors.New("exesql: empty arguments")
@@ -308,10 +307,9 @@ func (e *ExeSQLTool) InvokableRun(ctx context.Context, argumentsInJSON string, _
 
 	// The DB host/port are node-author-controlled and are connected to
 	// server-side, so guard against SSRF (internal hosts, loopback, cloud
-	// metadata) before any driver dispatch — mirroring the
-	// `test_db_connection` endpoint guard. Connect to the validated,
+	// metadata) before any driver dispatch. Connect to the validated,
 	// resolved public IP so a later DNS change cannot rebind the host
-	// to an internal address (mirrors agent/tools/exesql.py PR #15609).
+	// to an internal address.
 	safeHost, ssrfErr := ValidateDBHost(conn.Host)
 	if ssrfErr != nil {
 		return exesqlErrorResult(ssrfErr), ssrfErr
@@ -364,56 +362,64 @@ func (e *ExeSQLTool) BuildComponentOutputs(envelope map[string]any) map[string]a
 		jsonResult = append(jsonResult, rows)
 	}
 	return map[string]any{
-		"formalized_content": renderExeSQLMarkdown(columns, rows),
+		"formalized_content": renderExeSQLMarkdown(columns, rows, envelopeSlice(envelope, "message_rows")),
 		"json":               jsonResult,
 	}
 }
 
-func renderExeSQLMarkdown(columns, rows []any) string {
-	if len(rows) == 0 {
-		return ""
-	}
-	for _, value := range rows {
-		if row, ok := value.(map[string]any); ok && len(row) == 1 {
-			if message, exists := row["content"]; exists {
-				return fmt.Sprint(message)
-			}
-		}
-	}
+// renderExeSQLMarkdown renders one table per run of rows with the same columns,
+// and the rows listed in messageRows as plain text between them.
+func renderExeSQLMarkdown(columns, rows, messageRows []any) string {
 	columnNames := make([]string, 0, len(columns))
 	for _, column := range columns {
 		columnNames = append(columnNames, fmt.Sprint(column))
 	}
-	if len(columnNames) == 0 {
-		if first, ok := rows[0].(map[string]any); ok {
-			for column := range first {
-				columnNames = append(columnNames, column)
-			}
-			sort.Strings(columnNames)
+	isMessage := make(map[int]bool, len(messageRows))
+	for _, value := range messageRows {
+		if i, ok := common.ToFloat(value); ok {
+			isMessage[int(i)] = true
 		}
 	}
-	if len(columnNames) == 0 {
-		return ""
-	}
+
 	var builder strings.Builder
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(columnNames, " | "))
-	separators := make([]string, len(columnNames))
-	for i := range separators {
-		separators[i] = "---"
-	}
-	fmt.Fprintf(&builder, "| %s |\n", strings.Join(separators, " | "))
-	for _, value := range rows {
+	var header []string
+	for i, value := range rows {
 		row, ok := value.(map[string]any)
-		if !ok {
+		if !ok || len(row) == 0 {
 			continue
 		}
-		cells := make([]string, len(columnNames))
-		for i, column := range columnNames {
+		if isMessage[i] {
+			header = nil
+			fmt.Fprintf(&builder, "\n%v\n", row["content"])
+			continue
+		}
+		names := exesqlRowColumns(columnNames, row)
+		if !slices.Equal(names, header) {
+			header = names
+			fmt.Fprintf(&builder, "\n| %s |\n|%s\n", strings.Join(names, " | "), strings.Repeat(" --- |", len(names)))
+		}
+		cells := make([]string, len(names))
+		for i, column := range names {
 			cells[i] = strings.ReplaceAll(strings.ReplaceAll(fmt.Sprint(row[column]), "|", "\\|"), "\n", "<br>")
 		}
 		fmt.Fprintf(&builder, "| %s |\n", strings.Join(cells, " | "))
 	}
-	return strings.TrimSuffix(builder.String(), "\n")
+	return strings.Trim(builder.String(), "\n")
+}
+
+// exesqlRowColumns returns the columns present in row, in query order, or
+// sorted when the envelope carries no column list.
+func exesqlRowColumns(columnNames []string, row map[string]any) []string {
+	if len(columnNames) == 0 {
+		return slices.Sorted(maps.Keys(row))
+	}
+	names := make([]string, 0, len(columnNames))
+	for _, column := range columnNames {
+		if _, ok := row[column]; ok {
+			names = append(names, column)
+		}
+	}
+	return names
 }
 
 // exesqlExecute splits the SQL on statement-delimiting semicolons and runs
@@ -434,13 +440,17 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		if err != nil {
 			// Keep going; the Python tool appends {"content": msg}
 			// and continues with the next statement.
-			res.Rows = append(res.Rows, map[string]any{
-				"content": "SQL Execution Failed: " + stmt + "\n" + err.Error(),
-			})
+			res.addMessage("SQL Execution Failed: " + stmt + "\n" + err.Error())
 			continue
 		}
-		if len(res.Columns) == 0 && len(cols) > 0 {
+		if len(res.Columns) == 0 {
 			res.Columns = cols
+		} else {
+			for _, col := range cols {
+				if !slices.Contains(res.Columns, col) {
+					res.Columns = append(res.Columns, col)
+				}
+			}
 		}
 		res.Rows = append(res.Rows, rows...)
 	}
@@ -449,7 +459,7 @@ func exesqlExecute(ctx context.Context, db *sql.DB, sqlText, dbType string, maxR
 		// nodes (VariableAggregator, Message) can match on it.
 		// Trigger on zero row data; keep any columns that the first
 		// statement populated so the schema survives.
-		res.Rows = []map[string]any{{"content": "No record in the database!"}}
+		res.addMessage("No record in the database!")
 	}
 	return res, nil
 }
@@ -599,12 +609,12 @@ func exesqlMarshalResult(r *exesqlResult) (string, error) {
 // utf8mb4 charset — same trick the Python tool pulls in
 // `pymysql.connect(..., charset='utf8mb4')`.
 //
-// IPv6 safety: `ValidateDBHost` (PR #15609) can return a public IPv6
+// IPv6 safety: `ValidateDBHost` can return a public IPv6
 // literal (e.g. "2001:db8::1"). The MySQL driver requires bracketed
 // host:port for IPv6 — we route the MySQL/OceanBase paths through
 // net.JoinHostPort so an IPv6 host produces `tcp([2001:db8::1]:3306)`.
 //
-// Driver-specific format rules (PR review round 6, Major #4):
+// Driver-specific format rules:
 //   - mysql / oceanbase: `tcp(<host:port>)` URL form — host:port is
 //     a single bracketed value (JoinHostPort handles IPv6).
 //   - lib/pq: keyword=value DSN — `host=` and `port=` are DISTINCT

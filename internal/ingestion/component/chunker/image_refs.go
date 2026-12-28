@@ -307,10 +307,10 @@ func imageOwnerID(docID, text string, figures []schema.ChunkFigure) string {
 	return common.ChunkID(docID, text+"\x00figure:"+strconv.Itoa(figures[0].Index))
 }
 
-func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID string, figures []schema.ChunkFigure) error {
+func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID string, figures []schema.ChunkFigure) ([]map[string]any, error) {
 	run := component.ImageUploadRunFromContext(ctx)
 	if run == nil || run.DatasetID != kbID || run.DocumentID != docID {
-		return fmt.Errorf("chunk image references require a matching ingestion task")
+		return nil, fmt.Errorf("chunk image references require a matching ingestion task")
 	}
 	row := rows[0]
 	body, _ := row["text"].(string)
@@ -321,7 +321,6 @@ func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID strin
 		ownerID = common.ParentChunkID(kbID, docID, mom, identity)
 		body = mom
 	} else {
-		rows = rows[:1]
 		row["id"] = ownerID
 	}
 	size := utf8.RuneCountInString(body)
@@ -329,39 +328,41 @@ func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID strin
 	for i, f := range figures {
 		data, err := readChunkImage(ctx, *f.Source)
 		if err != nil {
-			return fmt.Errorf("read figure %d: %w", f.Index, err)
+			return nil, fmt.Errorf("read figure %d: %w", f.Index, err)
 		}
 		if len(data) == 0 {
-			return fmt.Errorf("empty figure %d", f.Index)
+			return nil, fmt.Errorf("empty figure %d", f.Index)
 		}
 		key, err := run.Register(ctx, ownerID, i, data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		imageID, err := uploadOneImage(ctx, ChunkImageUploader, kbID, key, data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		ref := figureRef(*f.Source)
 		ref.ImageID = imageID
 		ref.TextOffset = min(f.Offset, size)
 		refs = append(refs, ref)
 	}
-	addFigureContext(rows, body, figures, refs)
 	if mom != "" {
 		row[schema.ParentImageRefsKey] = refs
 	} else {
 		entity.SetChunkImageRefs(row, refs)
 	}
-	return nil
+	return assignFigureText(rows, body, figures, refs, docID, ownerID), nil
 }
 
-// Assign retrieval context after the chunker has finalized the stored text.
-// Siblings share a single upload and keep offsets relative to the parent.
-func addFigureContext(rows []map[string]any, body string, figures []schema.ChunkFigure, refs []entity.ChunkImageRef) {
+// Each figure contributes either a searchable description or ordinary caption
+// context. Offsets remain relative to the unsplit owner.
+func assignFigureText(rows []map[string]any, body string, figures []schema.ChunkFigure, refs []entity.ChunkImageRef, docID, ownerID string) []map[string]any {
+	var children []map[string]any
 	cursor, offset := body, 0
+	hasBody := strings.TrimSpace(body) != ""
+	index := 0
 	for i, row := range rows {
-		last := i+1 == len(rows) || rows[i+1][schema.ParentImageIdentityKey] != row[schema.ParentImageIdentityKey]
+		last := i+1 == len(rows)
 		own := figures
 		if !last {
 			text, _ := row["text"].(string)
@@ -371,9 +372,20 @@ func addFigureContext(rows []map[string]any, body string, figures []schema.Chunk
 		}
 		var contextText strings.Builder
 		for _, f := range own {
-			ref := refs[0]
-			refs = refs[1:]
+			ref := refs[index]
+			index++
 			text := strings.TrimSpace(removeTag(f.Source.Text))
+			if hasBody && f.Source.Extra["vlm_caption"] != nil && text != "" {
+				if ref.Caption != "" && !strings.Contains(text, ref.Caption) {
+					text = ref.Caption + "\n" + text
+				}
+				children = append(children, map[string]any{
+					"id":     common.ChunkID(docID, ownerID+"\x00image\x00"+strconv.Itoa(index-1)),
+					"mom_id": ownerID, "text": text, "doc_type_kwd": "text",
+					"extra": map[string]any{"source_image_id": ref.ImageID},
+				})
+				continue
+			}
 			if text == "" {
 				text = ref.Caption
 			}
@@ -387,9 +399,10 @@ func addFigureContext(rows []map[string]any, body string, figures []schema.Chunk
 			row["context_below"] = below + contextText.String()
 		}
 		if last || len(figures) == 0 {
-			return
+			break
 		}
 	}
+	return children
 }
 
 func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
@@ -398,7 +411,11 @@ func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
 		caption, _ = item.GetExtraString("alt")
 	}
 	if caption == "" {
-		caption = item.Text
+		if item.Extra["vlm_caption"] != nil {
+			caption, _ = item.GetExtraString("vlm_caption")
+		} else {
+			caption = item.Text
+		}
 	}
 	positions := parser.PDFPositionRowsFromJSON(item.PDFPositions)
 	if len(positions) == 0 {

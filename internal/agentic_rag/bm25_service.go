@@ -17,8 +17,12 @@
 package agentic_rag
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
@@ -55,19 +59,76 @@ type QueryTokenizer interface {
 	Question(txt string, tbl string, minMatch float64, language string) (*enginetypes.MatchTextExpr, []string)
 }
 
-// resolveDatasetsLanguage returns the language the searched datasets were
-// indexed with (see entity.KnowledgebasesLanguage), or "" when it cannot be
-// read. It is a package-level variable so unit tests can stub it without a
-// database.
-var resolveDatasetsLanguage = func(ctx context.Context, datasetIDs []string) string {
-	if dao.DB == nil || len(datasetIDs) == 0 {
-		return ""
+// datasetLanguages resolves the whole scope once per tool call. A single
+// language is enough for engines with native analysis. Whitespace indexes
+// need the same word forms that each dataset used at ingestion.
+func (b *Bm25Adapter) datasetLanguages(ctx context.Context, ids []string) map[string]string {
+	if b.queryTokenizer == nil || dao.DB == nil || len(ids) == 0 {
+		return nil
 	}
-	kbs, err := dao.NewKnowledgebaseDAO().GetByIDs(ctx, dao.DB, datasetIDs)
+	kbs, err := dao.NewKnowledgebaseDAO().GetByIDs(ctx, dao.DB.Select("id", "language"), ids)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return entity.KnowledgebasesLanguage(kbs)
+
+	languages := make(map[string]string, len(kbs))
+	switch engine.Type(b.docEngine) {
+	case engine.EngineElasticsearch, engine.EngineOpenSearch:
+		for _, kb := range kbs {
+			if kb != nil && kb.Language != nil {
+				languages[kb.ID] = strings.TrimSpace(*kb.Language)
+			}
+		}
+	default:
+		language := entity.KnowledgebasesLanguage(kbs)
+		for _, id := range ids {
+			languages[id] = language
+		}
+	}
+	return languages
+}
+
+type bm25QueryScope struct {
+	ids   []string
+	match *enginetypes.MatchTextExpr
+}
+
+// queryScopes tokenizes once per language. Different analyzers often emit
+// the same expression (e.g. for a product number). Share the search in that
+// case, preserving the caller's dataset order for ties.
+func (b *Bm25Adapter) queryScopes(q string, topN int, ids []string, languages map[string]string) []bm25QueryScope {
+	if len(ids) < 2 || len(languages) == 0 {
+		language := ""
+		if len(ids) == 1 {
+			language = languages[ids[0]]
+		}
+		return []bm25QueryScope{{ids: ids, match: b.buildMatchExpr(q, topN, language)}}
+	}
+	// The tool accepts at most ten datasets. Compare the full expression,
+	// including boosts and options, before sharing an engine request.
+	var scopes []bm25QueryScope
+	byLanguage := make(map[string]int)
+	for _, id := range ids {
+		lang := languages[id]
+		key := strings.ToLower(lang)
+		if key == "" {
+			key = "english" // tokenizer.New defaults to English
+		}
+		pos, ok := byLanguage[key]
+		if !ok {
+			match := b.buildMatchExpr(q, topN, lang)
+			pos = slices.IndexFunc(scopes, func(s bm25QueryScope) bool {
+				return reflect.DeepEqual(s.match, match)
+			})
+			if pos < 0 {
+				pos = len(scopes)
+				scopes = append(scopes, bm25QueryScope{match: match})
+			}
+			byLanguage[key] = pos
+		}
+		scopes[pos].ids = append(scopes[pos].ids, id)
+	}
+	return scopes
 }
 
 // SetQueryBuilder attaches the query tokenizer. Called at boot, after
@@ -117,37 +178,17 @@ func (b *Bm25Adapter) SearchBm25(ctx context.Context, req runtime.Bm25Request) (
 	ectx, ecancel := engineCallContext(ctx)
 	defer ecancel()
 
-	language := ""
-	if b.queryTokenizer != nil {
-		language = resolveDatasetsLanguage(ctx, req.DatasetIDs)
-	}
-
+	languages := b.datasetLanguages(ctx, req.DatasetIDs)
+	tenants := DatasetTenants(ctx, req.DatasetIDs)
 	seen := map[string]struct{}{}
 	var merged []runtime.RetrievalChunk
-	indexNames := IndexNamesFor(ctx, req.DatasetIDs)
 	for _, q := range queries {
-		// Tokenize the query through the same tokenizer family the ingestion
-		// pipeline used (see Bm25Adapter.queryTokenizer): raw query words
-		// cannot match their stemmed/subword index tokens. Falls back to the
-		// raw text match when no query tokenizer is attached.
-		matchExpr := b.buildMatchExpr(q, topN, language)
-		res, err := b.docEngine.Search(ectx, &enginetypes.SearchRequest{
-			IndexNames: indexNames,
-			KbIDs:      req.DatasetIDs,
-			Limit:      topN,
-			// Fields left nil: engines apply their default tokenized field set
-			// with per-field boosts. Text-only — no MatchDenseExpr, no
-			// FusionExpr — so no vector leg exists and scores are raw BM25.
-			MatchExprs: []interface{}{
-				matchExpr,
-			},
-			Filter:       filter,
-			SelectFields: grepChunksSelectFields,
-		})
+		scopes := b.queryScopes(q, topN, req.DatasetIDs, languages)
+		rows, err := b.searchScopes(ectx, scopes, tenants, filter, topN)
 		if err != nil {
 			return nil, fmt.Errorf("search_bm25_chunks: query %q failed: %w", q, err)
 		}
-		for _, raw := range res.Chunks {
+		for _, raw := range rows {
 			id := runtime.FirstStringFromMap(raw, "id", "_id")
 			if _, dup := seen[id]; dup {
 				continue
@@ -172,6 +213,43 @@ func (b *Bm25Adapter) SearchBm25(ctx context.Context, req runtime.Bm25Request) (
 	return merged, nil
 }
 
+// searchScopes returns one ranked window per input query. Only the
+// whitespace engines can produce multiple scopes, each with native BM25
+// scores. Resolve indexes separately so a group's IDs stay with their owners.
+func (b *Bm25Adapter) searchScopes(ctx context.Context, scopes []bm25QueryScope, tenants map[string]string, filter map[string]interface{}, topN int) ([]map[string]interface{}, error) {
+	var rows []map[string]interface{}
+	for _, scope := range scopes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		indexes := indexNamesForTenants(tenants, scope.ids)
+		if len(indexes) == 0 && len(scopes) > 1 {
+			// An unresolved tenant must not suppress other, resolved scopes.
+			continue
+		}
+		res, err := b.docEngine.Search(ctx, &enginetypes.SearchRequest{
+			IndexNames:   indexes,
+			KbIDs:        scope.ids,
+			Limit:        topN,
+			MatchExprs:   []interface{}{scope.match},
+			Filter:       filter,
+			SelectFields: grepChunksSelectFields,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(scopes) == 1 {
+			return res.Chunks, nil
+		}
+		rows = append(rows, res.Chunks...)
+	}
+	// Stable ties keep the first scope and the engine order within it.
+	slices.SortStableFunc(rows, func(a, b map[string]interface{}) int {
+		return cmp.Compare(floatFromMap(b, "_score"), floatFromMap(a, "_score"))
+	})
+	return rows[:min(topN, len(rows))], nil
+}
+
 // floatFromMap returns m[key] as float64 when present and numeric.
 func floatFromMap(m map[string]interface{}, key string) float64 {
 	f, _ := common.ToFloat(m[key])
@@ -181,7 +259,7 @@ func floatFromMap(m map[string]interface{}, key string) float64 {
 // buildMatchExpr converts a raw query into the match expression SearchBm25
 // sends to the engine: tokenized via the attached QueryTokenizer when one is
 // registered, otherwise the historical raw-text match.
-func (b *Bm25Adapter) buildMatchExpr(q string, topN int, language string) interface{} {
+func (b *Bm25Adapter) buildMatchExpr(q string, topN int, language string) *enginetypes.MatchTextExpr {
 	if b == nil || b.queryTokenizer == nil {
 		return &enginetypes.MatchTextExpr{MatchingText: q, TopN: topN}
 	}
