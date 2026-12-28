@@ -868,6 +868,44 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID strin
 	return documentNameOf(doc), nil
 }
 
+// FilterDocumentIDsByMetadataCondition returns the IDs of the dataset's documents
+// that match an API metadata_condition. The caller authorizes the dataset.
+// The IDs are never nil on success: the document list would read nil as "no
+// match", the batch update as "do not narrow".
+func (s *DocumentService) FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error) {
+	// ParseAndConvert parses incoming {name, comparison_operator, value}
+	// conditions, normalizes the operator, and preserves the (possibly
+	// non-string) value. NormalizeMetaConditions then enforces
+	// field-type/value-shape rules before MetaFilter runs. Both run before
+	// the metadata read so an invalid condition is answered without touching
+	// the store.
+	filterInput := common.ParseAndConvert(condition)
+	if filterInput == nil {
+		return nil, common.CodeDataError, fmt.Errorf("metadata_condition has no usable conditions")
+	}
+	fieldTypes, typeErr := s.metadataSvc.GetMetadataFieldTypeNames(ctx, []string{datasetID})
+	if typeErr != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to load metadata field types: %w", typeErr)
+	}
+	normalized, normErr := common.NormalizeMetaConditions(filterInput.Conditions, fieldTypes)
+	if normErr != nil {
+		return nil, common.CodeDataError, fmt.Errorf("invalid metadata_condition: %w", normErr)
+	}
+	filterInput.Conditions = normalized
+
+	// Only `empty` / `not empty` consult the document universe (documents
+	// without a metadata row); the other operators are answered from the
+	// flattened metadata buckets, so the document-table read is skipped for
+	// them.
+	needUniverse := common.MetaConditionsNeedDocUniverse(normalized)
+	flattedMeta, universe, err := s.metadataSvc.GetFlattedMetaForFilter(ctx, []string{datasetID}, needUniverse)
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("failed to get flattened metadata: %w", err)
+	}
+	filterInput.DocIDs = universe
+	return common.MetaFilter(flattedMeta, filterInput), common.CodeSuccess, nil
+}
+
 // BatchUpdateDocumentMetadatas implements the shared logic for
 // PATCH /datasets/:dataset_id/documents/metadatas  and
 // POST  /datasets/:dataset_id/metadata/update.
@@ -934,37 +972,10 @@ func (s *DocumentService) BatchUpdateDocumentMetadatas(
 
 	// Apply metadata_condition filter.
 	if len(selector.MetadataCondition) > 0 {
-		// ParseAndConvert parses incoming {name, comparison_operator, value}
-		// conditions, normalizes the operator, and preserves the (possibly
-		// non-string) value. NormalizeMetaConditions then enforces
-		// field-type/value-shape rules before MetaFilter runs. Both run before
-		// the metadata read so an invalid condition is answered without touching
-		// the store.
-		filterInput := common.ParseAndConvert(selector.MetadataCondition)
-		if filterInput == nil {
-			return nil, common.CodeDataError, fmt.Errorf("metadata_condition has no usable conditions")
-		}
-		fieldTypes, typeErr := s.metadataSvc.GetMetadataFieldTypeNames(ctx, []string{datasetID})
-		if typeErr != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to load metadata field types: %w", typeErr)
-		}
-		normalized, normErr := common.NormalizeMetaConditions(filterInput.Conditions, fieldTypes)
-		if normErr != nil {
-			return nil, common.CodeDataError, fmt.Errorf("invalid metadata_condition: %w", normErr)
-		}
-		filterInput.Conditions = normalized
-
-		// Only `empty` / `not empty` consult the document universe (documents
-		// without a metadata row); the other operators are answered from the
-		// flattened metadata buckets, so the document-table read is skipped for
-		// them.
-		needUniverse := common.MetaConditionsNeedDocUniverse(normalized)
-		flattedMeta, universe, err := s.metadataSvc.GetFlattedMetaForFilter(ctx, []string{datasetID}, needUniverse)
+		filteredIDs, code, err := s.FilterDocumentIDsByMetadataCondition(ctx, datasetID, selector.MetadataCondition)
 		if err != nil {
-			return nil, common.CodeServerError, fmt.Errorf("failed to get flattened metadata: %w", err)
+			return nil, code, err
 		}
-		filterInput.DocIDs = universe
-		filteredIDs := common.MetaFilter(flattedMeta, filterInput)
 		if filteredIDs != nil {
 			filteredSet := make(map[string]struct{}, len(filteredIDs))
 			for _, id := range filteredIDs {

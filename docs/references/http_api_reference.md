@@ -1463,7 +1463,7 @@ curl --request GET \
     - `5` / `SCHEDULE`: Document is scheduled and waiting to be processed
   Defaults to all statuses.
 - `metadata_condition`: (*Query parameter*), `object` (JSON in query)
-  Optional metadata filter applied to documents when `document_ids` is not provided. Uses the same structure as retrieval:
+  Optional metadata filter. Combined with other filters, including `id`, it lists only documents that match all of them. Uses the same structure as retrieval:
   - `logic`: `"and"` (default) or `"or"`
   - `conditions`: array of `{ "name": string, "comparison_operator": string, "value": string }`
     - `comparison_operator` supports: `is`, `not is`, `contains`, `not contains`, `in`, `not in`, `start with`, `end with`, `>`, `<`, `≥`, `≤`, `empty`, `not empty`

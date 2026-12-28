@@ -31,6 +31,7 @@ import (
 	"ragflow/internal/permission"
 	"ragflow/internal/utility"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ type documentServiceIface interface {
 	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
+	FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error)
 	GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error)
 	GetDocumentsByAuthorID(ctx context.Context, authorID, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	GetThumbnails(ctx context.Context, docIDs []string) (map[string]string, error)
@@ -867,12 +869,14 @@ func parseDocumentListOptions(c *gin.Context, datasetID string) (dao.DocumentLis
 // applyDocumentMetadataFilter intersects metadata matches with the existing document scope.
 func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.DocumentListOptions) (dao.DocumentListOptions, string) {
 	// Validate that metadata_condition, when provided, is a JSON object.
+	var condition map[string]interface{}
 	if raw := strings.TrimSpace(c.Query("metadata_condition")); raw != "" {
 		var mc interface{}
 		if err := json.Unmarshal([]byte(raw), &mc); err != nil {
 			return opts, fmt.Sprintf("metadata_condition must be valid JSON: %s.", raw)
 		}
-		if _, ok := mc.(map[string]interface{}); !ok {
+		var ok bool
+		if condition, ok = mc.(map[string]interface{}); !ok {
 			return opts, "metadata_condition must be an object."
 		}
 	}
@@ -882,11 +886,28 @@ func (h *DocumentHandler) applyDocumentMetadataFilter(c *gin.Context, opts dao.D
 		return opts, err.Error()
 	}
 	returnEmptyMetadata := strings.ToLower(strings.TrimSpace(c.Query("return_empty_metadata"))) == "true"
+	ctx := c.Request.Context()
+
+	// Only {} and a null or empty conditions list mean no filter. The service
+	// rejects a condition that has nothing to evaluate.
+	conditions, hasConditions := condition["conditions"]
+	list, isList := conditions.([]interface{})
+	noFilter := len(condition) == 0 || (hasConditions && conditions == nil) || (isList && len(list) == 0)
+	if !noFilter && !returnEmptyMetadata {
+		conditionIDs, _, err := h.documentService.FilterDocumentIDsByMetadataCondition(ctx, opts.KbID, condition)
+		if err != nil {
+			return opts, err.Error()
+		}
+		if opts.DocIDFilterApplied {
+			requestedIDs := stringSet(opts.DocIDs)
+			conditionIDs = slices.DeleteFunc(conditionIDs, func(id string) bool { return !requestedIDs[id] })
+		}
+		opts.DocIDs = conditionIDs
+		opts.DocIDFilterApplied = true
+	}
 	if !returnEmptyMetadata && len(metadata) == 0 {
 		return opts, ""
 	}
-
-	ctx := c.Request.Context()
 
 	candidateIDs, err := h.documentService.ListDocumentIDsByDatasetIDWithOptions(ctx, opts)
 	if err != nil {

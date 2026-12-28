@@ -25,8 +25,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"ragflow/internal/license"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -234,6 +236,10 @@ type fakeDocumentService struct {
 	documentList           []*entity.DocumentListItem
 	documentListTotal      int64
 	metadataByKBs          map[string]interface{}
+	conditionDatasetID     string
+	condition              map[string]interface{}
+	conditionIDs           []string
+	conditionErr           error
 	hasActiveTasks         bool
 	hasActiveTasksErr      error
 	resyncCalled           bool
@@ -382,7 +388,9 @@ func (f *fakeDocumentService) ListDocumentsByDatasetIDWithOptions(ctx context.Co
 }
 func (f *fakeDocumentService) ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error) {
 	f.listOpts = opts
-	return f.listIDs, nil
+	return slices.DeleteFunc(slices.Clone(f.listIDs), func(id string) bool {
+		return opts.DocIDFilterApplied && !slices.Contains(opts.DocIDs, id)
+	}), nil
 }
 func (f *fakeDocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error) {
 	f.filterOpts = opts
@@ -390,6 +398,10 @@ func (f *fakeDocumentService) GetDocumentFiltersByDatasetID(ctx context.Context,
 		return f.filterResult, f.filterTotal, nil
 	}
 	return map[string]interface{}{}, 0, nil
+}
+func (f *fakeDocumentService) FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error) {
+	f.conditionDatasetID, f.condition = datasetID, condition
+	return f.conditionIDs, common.CodeSuccess, f.conditionErr
 }
 func (f *fakeDocumentService) GetMetadataByKBs(ctx context.Context, kbIDs []string) (map[string]interface{}, error) {
 	if f.metadataByKBs != nil {
@@ -1877,6 +1889,75 @@ func TestListDocumentsHandler_MetadataFilterNarrowsDocumentIDs(t *testing.T) {
 	}
 	if len(fake.listOpts.DocIDs) != 1 || fake.listOpts.DocIDs[0] != "doc-2" {
 		t.Fatalf("expected metadata filter to keep doc-2, got %#v", fake.listOpts.DocIDs)
+	}
+}
+
+func TestListDocumentsHandlerAppliesMetadataCondition(t *testing.T) {
+	previousDB := dao.DB
+	t.Cleanup(func() { dao.DB = previousDB })
+	dao.DB = setupHandlerAccessDB(t)
+
+	const barByAlice = `{"logic":"and","conditions":[{"name":"tags","comparison_operator":"is","value":"bar"},{"name":"author","comparison_operator":"is","value":"alice"}]}`
+	all := []string{"doc-1", "doc-2", "doc-3"}
+	tests := []struct {
+		name      string
+		condition string
+		query     string
+		matches   []string
+		wantIDs   []string
+		// skipped marks requests whose condition must not be evaluated.
+		skipped bool
+	}{
+		{name: "matching documents", condition: barByAlice, matches: []string{"doc-2"}, wantIDs: []string{"doc-2"}},
+		{name: "no matching document", condition: barByAlice, matches: []string{}, wantIDs: []string{}},
+		{name: "with requested IDs", condition: barByAlice, query: "&ids=doc-1&ids=doc-2", matches: []string{"doc-2", "doc-3"}, wantIDs: []string{"doc-2"}},
+		{name: "with a metadata filter", condition: barByAlice, query: "&metadata[lang][]=en", matches: []string{"doc-1", "doc-2"}, wantIDs: []string{"doc-2"}},
+		{name: "empty object", condition: `{}`, matches: []string{}, skipped: true},
+		{name: "empty conditions", condition: `{"logic":"and","conditions":[]}`, matches: []string{}, skipped: true},
+		{name: "null conditions", condition: `{"logic":"and","conditions":null}`, matches: []string{}, skipped: true},
+		{name: "documents without metadata", condition: barByAlice, query: "&return_empty_metadata=true", matches: []string{"doc-2"}, wantIDs: []string{"doc-1"}, skipped: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeDocumentService{
+				listIDs:       all,
+				conditionIDs:  tt.matches,
+				metadataByKBs: map[string]interface{}{"lang": map[string][]string{"en": {"doc-2", "doc-3"}}},
+			}
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(tt.condition)+tt.query, "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			(&DocumentHandler{documentService: fake}).ListDocuments(c)
+
+			if !strings.Contains(w.Body.String(), `"code":0`) {
+				t.Fatalf("response = %s, want code 0", w.Body.String())
+			}
+			if fake.listOpts.DocIDFilterApplied != (tt.wantIDs != nil) || !slices.Equal(fake.listOpts.DocIDs, tt.wantIDs) {
+				t.Fatalf("listed IDs = %#v (filter applied: %t), want %#v", fake.listOpts.DocIDs, fake.listOpts.DocIDFilterApplied, tt.wantIDs)
+			}
+			if (fake.condition == nil) != tt.skipped || (fake.conditionDatasetID == "ds-1") == tt.skipped {
+				t.Fatalf("evaluated condition = %#v in dataset %q, want skipped = %t", fake.condition, fake.conditionDatasetID, tt.skipped)
+			}
+		})
+	}
+
+	for name, condition := range map[string]string{
+		"valid condition":              barByAlice,
+		"conditions as an object":      `{"conditions":{"name":"author","comparison_operator":"is","value":"alice"}}`,
+		"conditions as a string":       `{"conditions":"author"}`,
+		"conditions as a number":       `{"conditions":1}`,
+		"condition without conditions": `{"name":"author","comparison_operator":"is","value":"alice"}`,
+		"misspelt conditions":          `{"condition":[{"name":"author","comparison_operator":"is","value":"alice"}]}`,
+		"only logic":                   `{"logic":"and"}`,
+	} {
+		t.Run("rejected by the service/"+name, func(t *testing.T) {
+			fake := &fakeDocumentService{conditionErr: errors.New("unusable condition")}
+			c, w := setupHandlerAccessContext(http.MethodGet, "/api/v1/datasets/ds-1/documents?metadata_condition="+url.QueryEscape(condition), "")
+			c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
+			(&DocumentHandler{documentService: fake}).ListDocuments(c)
+			if body := w.Body.String(); fake.listOpts.KbID != "" || !strings.Contains(body, `"code":102`) || !strings.Contains(body, "unusable condition") {
+				t.Fatalf("listed %#v, response = %s, want code 102 and no listing", fake.listOpts, body)
+			}
+		})
 	}
 }
 
