@@ -474,6 +474,7 @@ func (s *ChatSessionService) runCompletion(w *completionWriter, dialog *entity.C
 		frame.Capabilities = &turnCapabilities{}
 		queueEnabled := turnEnabled(turn.TenantID, "queue")
 		frame.QueueEnabled = &queueEnabled
+		frame.GenerateTitle = needsChatTitle(turn)
 		frame.Saved, frame.Released = &turn.Saved, &released
 		frame.View.Phase = turn.Phase
 		if w.stream != nil {

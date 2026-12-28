@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import request from '@/utils/request';
 import api from '@/utils/api';
 import { registerNextServer } from '@/utils/register-server';
 
@@ -126,3 +127,28 @@ const methods = {
 const chatService = registerNextServer<keyof typeof methods>(methods);
 
 export default chatService;
+
+export async function requestChatTurnText(
+  chatId: string,
+  sessionId: string,
+  turnId: string,
+  kind: 'title' | 'prediction' | 'chatbotPrediction',
+): Promise<string | undefined> {
+  const url =
+    kind === 'chatbotPrediction'
+      ? api.chatbotPrediction(chatId, sessionId, turnId)
+      : `${api.chatTurns(chatId, sessionId)}/${encodeURIComponent(turnId)}/${kind}`;
+  const response = await request.post(url, {
+    data: {},
+    noToast: true,
+    errorHandler: () => undefined,
+  });
+  const data = response?.data;
+  if (
+    data?.code === 0 &&
+    data.data?.turn_id === turnId &&
+    typeof data.data.text === 'string'
+  ) {
+    return data.data.text;
+  }
+}

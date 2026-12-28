@@ -100,6 +100,62 @@ beforeEach(() => {
   mockRequest.mockResolvedValue(response(frames));
 });
 
+test('only a saved completed turn can offer a draft and request a title', async () => {
+  mockRequest.mockResolvedValueOnce(
+    response([
+      ...frames.slice(0, -1),
+      { ...frames.at(-1), generate_title: true },
+    ]),
+  );
+  expect((await send()).titleTurnId).toBe('t1');
+  expect(session().prediction).toEqual({ turnId: 't1' });
+  mockRequest.mockResolvedValueOnce(
+    response([
+      ...frames.slice(0, -1),
+      { ...frames.at(-1), saved: false, generate_title: true },
+    ]),
+  );
+  expect((await send()).titleTurnId).toBeUndefined();
+  expect(session().prediction).toBeUndefined();
+});
+
+const nextTurn = (turnId: string) =>
+  frames.map((f) => ({
+    ...f,
+    turn_id: turnId,
+    id: f.id ? 'q2' : undefined,
+    turn_view: f.turn_view && { ...f.turn_view, turn_id: turnId },
+  }));
+test('only the last queued reply owns the prediction', async () => {
+  mockRequest
+    .mockResolvedValueOnce(response(frames))
+    .mockResolvedValueOnce(response(nextTurn('t2')));
+  const run = send();
+  expect(enqueue('second')).toBe(true);
+  await run;
+  expect(mockRequest).toHaveBeenCalledTimes(2);
+  expect(session().prediction?.turnId).toBe('t2');
+});
+
+test('a regenerated answer gets a new prediction and deleting it removes the draft', async () => {
+  await send();
+  state().appendQuestion('s', {
+    id: 'again',
+    role: MessageType.User,
+    content: 'first',
+  });
+  expect(session().prediction).toBeUndefined();
+  mockRequest.mockResolvedValueOnce(response(nextTurn('regen')));
+  await runChatCompletionStream({
+    ...fixture,
+    conversationId: 's',
+    clientMessageId: 'again',
+  });
+  expect(session().prediction?.turnId).toBe('regen');
+  state().removeMessageById('s', 'q2');
+  expect(session().prediction).toBeUndefined();
+});
+
 test('sends 8 → 0 → 5 exactly once and ignores late errors after final', async () => {
   state().patchSession('s', { paused: true });
   mockRequest.mockResolvedValueOnce(

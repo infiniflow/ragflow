@@ -32,6 +32,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -1181,4 +1182,77 @@ func TestWriteChatbotFrame_GenericErrorWithoutMessage(t *testing.T) {
 	if got.Code != 500 || got.Message != "an internal error occurred" {
 		t.Errorf("expected generic failure fallback, got %+v", got)
 	}
+}
+
+func TestChatbotTitleAndPrediction(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Summary"})
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		answer := "Translate it into French."
+		if strings.Contains(string(raw), "message_to_title") {
+			answer = "Contract summary"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"`+answer+`"},"finish_reason":"stop"}]}`)
+	})
+	bot := NewBotService(nil)
+	bot.pipeline = s.pipeline
+	frames, _, err := bot.ChatbotCompletion(ctx, "chat", ChatbotCompletionRequest{Question: "Summarize this contract and then translate into French."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var final ChatbotSSEFrame
+	for frame := range frames {
+		if frame.Final {
+			final = frame
+		}
+	}
+	if final.TurnID == "" || final.SessionID == "" {
+		t.Fatal("missing saved chatbot turn")
+	}
+	if _, err := bot.ChatbotPrediction(ctx, "chat", "session", final.TurnID); err == nil {
+		t.Fatal("accepted non-embed session")
+	}
+	if _, err := bot.ChatbotPrediction(ctx, "chat", final.SessionID, "other"); err == nil {
+		t.Fatal("accepted unrelated turn")
+	}
+	waitForChatTitle(t, final.SessionID, "(embed web) Contract summary")
+	prediction, err := bot.ChatbotPrediction(ctx, "chat", final.SessionID, final.TurnID)
+	if err != nil || prediction != "Translate it into French." {
+		t.Fatalf("prediction %q %v", prediction, err)
+	}
+}
+
+func waitForChatTitle(t *testing.T, id, want string) {
+	t.Helper()
+	var name string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", id).Select("name").Scan(&name).Error; err != nil {
+			t.Fatal(err)
+		}
+		if name == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("title %q, want %q", name, want)
+}
+
+func TestChatChannelAutomaticTitle(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"维修报告"},"finish_reason":"stop"}]}`)
+	})
+	q := "整理电站维修记录"
+	session, err := s.GetOrCreateForChannel(ctx, "chat", "support", "room", q, "售后")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithTurnOptions(context.WithValue(ctx, channelChatSessionContextKey{}, session.ID), TurnOptions{})
+	if _, err := s.ChatCompletions(ctx, "chat", session.ID, nil, q, nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
+		t.Fatal(err)
+	}
+	waitForChatTitle(t, session.ID, "(channel: 售后) 维修报告")
 }

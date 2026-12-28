@@ -1383,7 +1383,11 @@ func (s *ChatSessionService) ChatCompletions(
 		requestMsg = s.filterSystemAndLeadingAssistant(&entity.ChatSession{Message: prefix}, replay)
 		requestMsg = append(requestMsg, modelMessage(question))
 	}
-	return s.runCompletion(&writer, dialog, requestMsg, kwargs)
+	result, err := s.runCompletion(&writer, dialog, requestMsg, kwargs)
+	if err == nil && (!writer.native || writer.stream == nil) {
+		startChatSessionTitle(ctx, session, writer.turn)
+	}
+	return result, err
 }
 
 // Probe uploaded objects before taking the session lock. Apply the result only

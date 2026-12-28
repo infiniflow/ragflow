@@ -24,6 +24,18 @@ import (
 	"ragflow/internal/service"
 )
 
+func (h *ChatSessionHandler) ChatTurnText(kind string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		turnID := c.Param("turn_id")
+		text, err := h.chatSessionService.ChatTurnText(c.Request.Context(), c.Param("chat_id"), c.Param("session_id"), turnID, kind)
+		if err != nil {
+			common.RespondError(c, common.CodeDataError, "Turn unavailable")
+			return
+		}
+		common.RespondSuccess(c, gin.H{"turn_id": turnID, "text": text}, "")
+	}
+}
+
 func (h *ChatSessionHandler) GetChatTurnView(c *gin.Context) {
 	options, err := sessionHistoryQuery(c)
 	if err != nil {

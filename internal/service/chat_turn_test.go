@@ -173,7 +173,7 @@ func TestNativeChatTurnReceiptAndHistory(t *testing.T) {
 			final = chunk
 		}
 	}
-	if final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
+	if !final.GenerateTitle || final.Phase != turnCompleted || final.Saved == nil || !*final.Saved || !*final.Released || final.Answer != "首字 **ERROR**" {
 		t.Fatalf("bad final: %+v", final)
 	}
 	if final.View == nil || len(final.View.Blocks) != 1 || final.View.Blocks[0].Text != "核对" {

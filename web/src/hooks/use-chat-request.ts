@@ -33,7 +33,7 @@ import {
 } from '@/interfaces/request/chat';
 import i18n from '@/locales/config';
 import { useGetSharedChatSearchParams } from '@/pages/next-chats/hooks/use-send-shared-message';
-import chatService from '@/services/next-chat-service';
+import chatService, { requestChatTurnText } from '@/services/next-chat-service';
 import api from '@/utils/api';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { markListItemsDeleted } from '@/utils/list-deletion-util';
@@ -540,6 +540,30 @@ export const useCreateSession = () => {
 
   return { data, loading, createSession: mutateAsync };
 };
+
+export function useGenerateChatTitle() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    async (chatId: string, sessionId: string, turnId: string) => {
+      try {
+        const title = await requestChatTurnText(
+          chatId,
+          sessionId,
+          turnId,
+          'title',
+        );
+        if (title) {
+          const queryKey = ChatSessionKeys.list(chatId);
+          await queryClient.cancelQueries({ queryKey });
+          await queryClient.invalidateQueries({ queryKey });
+        }
+      } catch {
+        // Keep the first-question preview if the optional request fails.
+      }
+    },
+    [queryClient],
+  );
+}
 
 export const useUpdateSession = () => {
   const { t } = useTranslation();

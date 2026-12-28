@@ -305,6 +305,8 @@ func (r *Router) Setup(engine *gin.Engine) {
 				turns.GET("", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id", r.chatSessionHandler.GetChatTurn)
 				turns.GET("/:turn_id/view", r.chatSessionHandler.GetChatTurnView)
+				turns.POST("/:turn_id/title", r.chatSessionHandler.ChatTurnText("title"))
+				turns.POST("/:turn_id/prediction", r.chatSessionHandler.ChatTurnText("prediction"))
 				turns.POST("/:turn_id/interrupt", r.chatSessionHandler.TurnAction("interrupt"))
 				chats.PATCH("/:chat_id/sessions/:session_id", r.chatSessionHandler.UpdateSession)
 				chats.DELETE("/:chat_id/sessions/:session_id/messages/:msg_id", r.chatSessionHandler.DeleteSessionMessage)

@@ -80,7 +80,8 @@ type ChatbotSSEFrame struct {
 	// accumulated text — required because the final pipeline
 	// result is decorated (citation markers inserted mid-text)
 	// and no longer a strict superset of the streamed deltas.
-	Final bool `json:"-"`
+	Final  bool   `json:"-"`
+	TurnID string `json:"-"`
 	// StartToThink / EndToThink bracket the reasoning segment,
 	// rendered as start_to_think / end_to_think so the
 	// front-end can wrap it in <think> markers like the python
@@ -121,6 +122,9 @@ func WriteChatbotFrame(w http.ResponseWriter, f ChatbotSSEFrame) error {
 		}
 		if f.Final {
 			data["final"] = true
+			if f.TurnID != "" {
+				data["turn_id"] = f.TurnID
+			}
 		}
 		if f.StartToThink {
 			data["start_to_think"] = true
@@ -305,35 +309,11 @@ func (s *BotService) ChatbotCompletion(
 		return nil, common.CodeArgumentError, err
 	}
 	req.Question = question
-	// 1. Authorize and load the dialog before touching session state.
-	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID}, permission.OperationRun); err != nil {
-		code, normalizedErr := permissionresponse.NormalizeHidden(err)
-		return nil, code, normalizedErr
-	}
-	userID := permission.UserIDFromContext(ctx)
-	dialog, err := s.chatDAO.GetDialogByID(ctx, dao.DB, dialogID)
+	ctx, dialog, code, err := s.authorizeChatbot(ctx, dialogID)
 	if err != nil {
-		if dao.IsNotFoundErr(err) {
-			code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
-			return nil, code, normalizedErr
-		}
-		return nil, common.CodeServerError, err
-	}
-	if dialog == nil {
-		code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
-		return nil, code, normalizedErr
-	}
-
-	ctx = permission.NewBotExecutionContext(ctx)
-	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID})
-	if err != nil {
-		code := common.CodeServerError
-		var coded *common.CodedError
-		if errors.As(err, &coded) {
-			code = coded.Code
-		}
 		return nil, code, err
 	}
+	userID := permission.UserIDFromContext(ctx)
 
 	// 2. Resolve or create the session row.
 	if req.SessionID == "" {
@@ -598,6 +578,11 @@ func (s *BotService) streamChatbotTurn(
 					}
 					continue
 				}
+				turnID := ""
+				if turn.Saved && turn.Phase == turnCompleted {
+					turnID = turn.ID
+					startChatSessionTitle(ctx, session, turn)
+				}
 				finalData := ""
 				if rawAnswer == "" || res.AnswerIsAuthoritative {
 					// The final frame is the only carrier of the text
@@ -606,6 +591,7 @@ func (s *BotService) streamChatbotTurn(
 				}
 				if !sendFrame(ChatbotSSEFrame{
 					Data:      finalData,
+					TurnID:    turnID,
 					Reference: referenceOrEmpty(finalRef),
 					SessionID: session.ID,
 					Final:     true,
@@ -723,7 +709,13 @@ func (s *BotService) persistChatbotQuestion(ctx context.Context, session *entity
 	if session.Name == nil || *session.Name == embedWebSessionNamePrefix {
 		updates["name"] = gorm.Expr("CASE WHEN name IS NULL OR name = ? THEN ? ELSE name END", embedWebSessionNamePrefix, embedWebSessionName(question))
 	}
-	return s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates)
+	if err := s.chatDAO.UpdateByID(ctx, dao.DB, session.ID, updates); err != nil {
+		return err
+	}
+	if _, ok := updates["name"]; ok {
+		session.Name = new(embedWebSessionName(question))
+	}
+	return nil
 }
 
 // persistChatbotTurn completes an already-persisted user turn with its
@@ -769,4 +761,53 @@ func referenceOrEmpty(ref map[string]any) map[string]any {
 		return map[string]any{}
 	}
 	return ref
+}
+
+func (s *BotService) authorizeChatbot(ctx context.Context, dialogID string) (context.Context, *entity.Chat, common.ErrorCode, error) {
+	// 1. Authorize and load the dialog before touching session state.
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID}, permission.OperationRun); err != nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(err)
+		return ctx, nil, code, normalizedErr
+	}
+
+	dialog, err := s.chatDAO.GetDialogByID(ctx, dao.DB, dialogID)
+	if err != nil {
+		if dao.IsNotFoundErr(err) {
+			code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
+			return ctx, nil, code, normalizedErr
+		}
+		return ctx, nil, common.CodeServerError, err
+	}
+	if dialog == nil {
+		code, normalizedErr := permissionresponse.NormalizeHidden(permission.ErrResourceNotFound)
+		return ctx, nil, code, normalizedErr
+	}
+
+	ctx = permission.NewBotExecutionContext(ctx)
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID})
+	if err != nil {
+		code := common.CodeServerError
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			code = coded.Code
+		}
+		return ctx, nil, code, err
+	}
+
+	return ctx, dialog, common.CodeSuccess, nil
+}
+
+func (s *BotService) ChatbotPrediction(ctx context.Context, dialogID, sessionID, turnID string) (string, error) {
+	if !ValidTurnID(turnID) || sessionID == "" {
+		return "", errTurnHidden
+	}
+	ctx, dialog, _, err := s.authorizeChatbot(ctx, dialogID)
+	if err != nil || validateChatDatasetAccess(ctx, dialog.KBIDs) != nil {
+		return "", errTurnHidden
+	}
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, dialogID, entity.ConversationHistoryOptions{NoHistory: true})
+	if err != nil || session.Source != entity.ChatSessionSourceEmbedWeb || session.UserID == nil || *session.UserID != permission.UserIDFromContext(ctx) {
+		return "", errTurnHidden
+	}
+	return savedChatTurnText(ctx, dialog, session, turnID, "prediction")
 }

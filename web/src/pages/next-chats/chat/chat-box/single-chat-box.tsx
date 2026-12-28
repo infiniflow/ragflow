@@ -38,6 +38,7 @@ import {
   useSendButtonDisabled,
 } from '../../hooks/use-button-disabled';
 import { useCreateConversationBeforeUploadDocument } from '../../hooks/use-create-conversation';
+import { useChatPrediction } from '../../hooks/use-chat-prediction';
 import { useSendMessage } from '../../hooks/use-send-chat-message';
 import { useMessageReferences } from '../../hooks/use-message-references';
 import { EmptyReference } from '../../utils';
@@ -65,6 +66,8 @@ export function SingleChatBox({ conversation }: IProps) {
   const trailingSpacerRef = useRef<HTMLDivElement>(null);
   const {
     value,
+    setValue,
+    hasAttachments,
     virtualizer,
     messageContainerRef,
     sendLoading,
@@ -123,6 +126,21 @@ export function SingleChatBox({ conversation }: IProps) {
     !disabled &&
     !isReadOnlyConversation &&
     sessionAccess.canSend;
+
+  const draft = useChatPrediction({
+    setValue,
+    chatId: currentDialog.id,
+    sessionId: conversationId,
+    hidden: Boolean(value || isUploading || hasAttachments),
+    lastTurnId: messages.at(-1)?.turn_id,
+    blocked: Boolean(
+      conversation.id !== conversationId ||
+      !canSend ||
+      restoring ||
+      sendLoading ||
+      hasQueue,
+    ),
+  });
 
   const [highlightedTarget, setHighlightedTarget] = useState<{
     conversationId: string;
@@ -246,6 +264,7 @@ export function SingleChatBox({ conversation }: IProps) {
     if (!canSend) {
       state.patchSession(conversationId, {
         queue: [],
+        prediction: undefined,
         paused: true,
         expanded: {},
       });
@@ -487,6 +506,7 @@ export function SingleChatBox({ conversation }: IProps) {
             </p>
           )}
           <NextMessageInput
+            {...draft}
             allowDraft
             allowQueue={
               queueReady &&

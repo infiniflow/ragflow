@@ -1429,6 +1429,7 @@ export default {
         '在擷取的文字區塊旁顯示文件中繼資料（如標題、頁碼、上傳日期）',
       metadataFields: '中繼資料欄位',
       metadataFieldsTip: '選擇要與每個區塊一起顯示的中繼資料欄位',
+      acceptPrediction: '按 Tab 或 → 採用，按 Esc 忽略。{{suggestion}}',
       messagePlaceholder: '在這裡輸入訊息...',
       addPhotosAndFiles: '新增相片和檔案',
       exit: '離開',

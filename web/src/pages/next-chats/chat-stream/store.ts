@@ -63,6 +63,7 @@ export type QueuedMessage = ChatCompletionStreamParams & {
 };
 
 export type ChatStreamSession = {
+  prediction?: { turnId: string; text?: string };
   queue?: QueuedMessage[];
   paused?: boolean;
   dispatchBlocked?: boolean;
@@ -231,6 +232,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...(previous ?? createSession('')),
+                    prediction:
+                      previous?.prediction?.turnId === messages.at(-1)?.turn_id
+                        ? previous?.prediction
+                        : undefined,
                     messages: mergeLocalFiles(
                       messages,
                       previous?.messages ?? [],
@@ -259,6 +264,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...previous,
+                    prediction: undefined,
                     messages: [
                       ...previous.messages,
                       ...buildQuestionAndPlaceholder(message),
@@ -300,6 +306,7 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
+                  prediction: undefined,
                   isStreaming: true,
                   dispatchBlocked: false,
                   paused: previous.queue?.length ? previous.paused : false,
@@ -437,6 +444,9 @@ export const useChatStreamStore = create<ChatStreamState>()(
                 [conversationId]: {
                   ...previous,
                   messages: previous.messages.filter((x) => x.id !== messageId),
+                  ...(removed?.some(
+                    (item) => item.turn_id === previous.prediction?.turnId,
+                  ) && { prediction: undefined }),
                   // Close the session right here instead of waiting for the
                   // reader's endStream, so the abort's trailing flush can't
                   // write the deleted answer back into the list.

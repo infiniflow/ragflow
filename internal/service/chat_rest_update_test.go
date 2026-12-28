@@ -44,6 +44,14 @@ func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
 
+	// SQLite :memory: databases are per connection. A background session title
+	// and a concurrent history read must see the same schema.
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+
 	if err = db.AutoMigrate(
 		&entity.Chat{},
 		&entity.Tenant{},
@@ -56,9 +64,7 @@ func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("failed to migrate test schema: %v", err)
 	}
 
-	origDB := dao.DB
-	dao.DB = db
-	t.Cleanup(func() { dao.DB = origDB })
+	pushServiceDB(t, db)
 
 	status := string(entity.StatusValid)
 	if err := db.Create(&entity.Tenant{

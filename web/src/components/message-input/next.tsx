@@ -16,6 +16,8 @@
 
 'use client';
 
+import { handleSuggestionKey } from './suggestion';
+
 import {
   FileUpload,
   FileUploadDropzone,
@@ -85,6 +87,9 @@ interface NextMessageInputProps {
   showAudio?: boolean;
   /** Overrides the default chat placeholder. */
   placeholder?: string;
+  promptSuggestion?: string;
+  onAcceptSuggestion?(): void;
+  onDismissSuggestion?(): void;
   isUploading?: boolean;
   onPressEnter({
     enableThinking,
@@ -113,6 +118,9 @@ export function NextMessageInput({
   showUploadIcon = true,
   showAudio = true,
   placeholder,
+  promptSuggestion,
+  onAcceptSuggestion,
+  onDismissSuggestion,
   resize = 'none',
   onUpload,
   onInputChange,
@@ -273,8 +281,25 @@ export function NextMessageInput({
     [disabled, sendDisabled, isUploading, busy, value, pressEnter],
   );
 
+  const suggestion =
+    !value &&
+    !disabled &&
+    !isUploading &&
+    !sendLoading &&
+    !files.length &&
+    onAcceptSuggestion
+      ? promptSuggestion
+      : undefined;
+  const acceptSuggestion = () => {
+    onAcceptSuggestion?.();
+    textareaRef.current?.focus();
+  };
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (!value && !sendLoading) {
+      handleSuggestionKey(e, suggestion, acceptSuggestion, onDismissSuggestion);
+      if (e.defaultPrevented) return;
+    }
     if (e.key === 'Escape' && sendLoading && stopOutputMessage) {
       e.preventDefault();
       stopOutputMessage();
@@ -432,7 +457,9 @@ export function NextMessageInput({
           data-testid="chat-textarea"
           value={value}
           onChange={onInputChange}
-          placeholder={placeholder ?? t('chat.messagePlaceholder')}
+          placeholder={
+            suggestion ?? placeholder ?? t('chat.messagePlaceholder')
+          }
           className="
               min-h-10 max-h-[400px] w-full min-w-0 flex-1 px-0 py-2 overflow-auto
               !outline-none !border-transparent !bg-transparent !shadow-none !ring-transparent !ring-offset-transparent
@@ -446,6 +473,18 @@ export function NextMessageInput({
         />
 
         <div className="flex h-10 shrink-0 items-center gap-2">
+          {suggestion && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              title={t('chat.acceptPrediction', { suggestion })}
+              aria-label={t('chat.acceptPrediction', { suggestion })}
+              onClick={acceptSuggestion}
+            >
+              Tab
+            </Button>
+          )}
           {showReasoning && (
             <>
               <SelectWithSearch

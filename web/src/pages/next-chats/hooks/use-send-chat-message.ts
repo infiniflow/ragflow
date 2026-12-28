@@ -17,7 +17,11 @@
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
 import { MessageType } from '@/constants/chat';
 import { useHandleMessageInputChange } from '@/hooks/logic-hooks';
-import { useFetchChat, useGetChatSearchParams } from '@/hooks/use-chat-request';
+import {
+  useGenerateChatTitle,
+  useFetchChat,
+  useGetChatSearchParams,
+} from '@/hooks/use-chat-request';
 import { useVirtualMessages } from '@/hooks/use-virtual-messages';
 import { buildMessageListWithUuid } from '@/utils/chat';
 import { IMessage, Message } from '@/interfaces/database/chat';
@@ -96,6 +100,7 @@ export const useSendMessage = (
 ) => {
   const { conversationId } = useGetChatSearchParams();
   const { t } = useTranslation();
+  const generateTitle = useGenerateChatTitle();
   const { handleInputChange, value, setValue } = useHandleMessageInputChange();
 
   const { handleUploadFile, isUploading, removeFile, files, clearFiles } =
@@ -157,14 +162,16 @@ export const useSendMessage = (
     } & NextMessageInputOnPressEnterParameter) => {
       const sessionId = currentConversationId ?? conversationId;
 
-      const { ok, aborted } = await runChatCompletionStream({
+      const { ok, aborted, titleTurnId } = await runChatCompletionStream({
         ...makeEntry(sessionId, message, { enableThinking, enableInternet }),
         conversationId: sessionId,
       });
       if (!ok && !aborted)
         notification.error({ message: t('message.requestError') });
+      if (chatId && titleTurnId)
+        void generateTitle(chatId, sessionId, titleTurnId);
     },
-    [conversationId, makeEntry, t],
+    [conversationId, makeEntry, t, chatId, generateTitle],
   );
 
   const removeMessageById = useCallback(
@@ -252,7 +259,8 @@ export const useSendMessage = (
         return;
       }
 
-      const data = await createConversationBeforeSendMessage(value);
+      const name = Array.from(value.trim()).slice(0, 30).join('').trim();
+      const data = await createConversationBeforeSendMessage(name);
 
       if (data === undefined) {
         return;
@@ -301,7 +309,7 @@ export const useSendMessage = (
       appendQuestion(targetConversationId, questionMessage);
 
       setValue('');
-      sendMessage({
+      void sendMessage({
         currentConversationId: targetConversationId,
         message: {
           id,
@@ -353,6 +361,7 @@ export const useSendMessage = (
 
   return {
     handlePressEnter,
+    hasAttachments: files.length > 0,
     handleInputChange,
     value,
     setValue,

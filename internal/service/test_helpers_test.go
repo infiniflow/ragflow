@@ -108,6 +108,13 @@ func pushServiceDB(t testing.TB, testDB *gorm.DB) {
 	orig := dao.DB
 	dao.DB = testDB
 	t.Cleanup(func() {
+		// Let background titles finish using this fixture before restoring the global DB.
+		for range cap(chatSessionModelSlots) {
+			chatSessionModelSlots <- struct{}{}
+		}
+		for range cap(chatSessionModelSlots) {
+			<-chatSessionModelSlots
+		}
 		dao.DB = orig
 	})
 }

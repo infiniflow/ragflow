@@ -39,6 +39,9 @@ jest.mock('../ui/audio-button', () => ({
 }));
 
 type InputOverrides = {
+  promptSuggestion?: string;
+  onAcceptSuggestion?: () => void;
+  onDismissSuggestion?: () => void;
   disabled?: boolean;
   value?: string;
   sendDisabled?: boolean;
@@ -99,6 +102,31 @@ afterEach(() => {
 });
 
 describe('NextMessageInput', () => {
+  it('previews a draft and accepts only explicit actions without sending', () => {
+    const accept = jest.fn();
+    const dismiss = jest.fn();
+    renderInput({
+      value: '',
+      sendDisabled: true,
+      promptSuggestion: 'Add a table',
+      onAcceptSuggestion: accept,
+      onDismissSuggestion: dismiss,
+    });
+    const input = screen.getByTestId('chat-textarea');
+    expect(input).toHaveValue('');
+    expect(input).toHaveAttribute('placeholder', 'Add a table');
+    fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'ArrowRight', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(accept).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Tab' });
+    fireEvent.keyDown(input, { key: 'ArrowRight' });
+    fireEvent.click(screen.getByText('Tab'));
+    expect(accept).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(mockOnPressEnter).not.toHaveBeenCalled();
+  });
   it('targets the queued head without submitting the draft or its IME input', () => {
     const onSendQueued = jest.fn();
     renderInput({ sendLoading: true, allowQueue: true, onSendQueued });

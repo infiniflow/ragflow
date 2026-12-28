@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { handleSuggestionKey } from './message-input/suggestion';
 import CopyToClipboard from '@/components/copy-to-clipboard';
 import PdfSheet from '@/components/pdf-drawer';
 import { useClickDrawer } from '@/components/pdf-drawer/hooks';
@@ -665,6 +666,40 @@ const FloatingChatWidget = () => {
     handlePressEnter,
   ]);
 
+  const draft =
+    'draft' in hookResult &&
+    !inputValue &&
+    !hasError &&
+    !sendLoading &&
+    !isWaiting &&
+    !isInitialLoading
+      ? hookResult.draft
+      : undefined;
+  const suggestion = draft?.promptSuggestion;
+  const acceptDraft = () => {
+    if (!suggestion) return;
+    draft?.onAcceptSuggestion();
+    setInputValue(suggestion);
+  };
+  const handleDraftKey = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    handleSuggestionKey(
+      event,
+      suggestion,
+      acceptDraft,
+      draft?.onDismissSuggestion,
+    );
+  };
+  const draftButton = suggestion && (
+    <button
+      type="button"
+      className="mb-2 w-full rounded-xl border border-gray-300 px-3 py-2 text-left text-sm hover:bg-gray-100"
+      title={t('chat.acceptPrediction', { suggestion })}
+      onClick={acceptDraft}
+    >
+      {suggestion}
+    </button>
+  );
+
   const handleKeyPress = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -996,6 +1031,7 @@ const FloatingChatWidget = () => {
             >
               <div className="flex items-end space-x-3">
                 <div className="flex-1">
+                  {draftButton}
                   <textarea
                     value={inputValue}
                     onChange={(e) => {
@@ -1003,6 +1039,7 @@ const FloatingChatWidget = () => {
                       setInputValue(newValue);
                       handleInputChange(e);
                     }}
+                    onKeyDown={handleDraftKey}
                     onKeyPress={handleKeyPress}
                     placeholder={t('chat.typeYourMessage')}
                     rows={1}
@@ -1202,6 +1239,7 @@ const FloatingChatWidget = () => {
               <div className="border-t border-gray-200 p-4">
                 <div className="flex items-end space-x-3">
                   <div className="flex-1">
+                    {draftButton}
                     <textarea
                       value={inputValue}
                       onChange={(e) => {
@@ -1210,6 +1248,7 @@ const FloatingChatWidget = () => {
                         // Also update the hook's state
                         handleInputChange(e);
                       }}
+                      onKeyDown={handleDraftKey}
                       onKeyPress={handleKeyPress}
                       placeholder={t('chat.typeYourMessage')}
                       rows={1}
@@ -1267,12 +1306,14 @@ const FloatingChatWidget = () => {
         )}
       </div>
       {beginParamsDialog}
-      <PdfSheet
-        visible={visible}
-        hideModal={hideModal}
-        documentId={documentId}
-        chunk={selectedChunk}
-      />
+      {visible && (
+        <PdfSheet
+          visible={visible}
+          hideModal={hideModal}
+          documentId={documentId}
+          chunk={selectedChunk}
+        />
+      )}
     </div>
   );
 };

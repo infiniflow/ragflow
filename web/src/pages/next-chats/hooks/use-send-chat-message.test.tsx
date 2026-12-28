@@ -34,11 +34,14 @@ function setMockScrollHeight(value: number) {
 jest.mock('@/hooks/logic-hooks', () => ({
   useHandleMessageInputChange: () => ({
     handleInputChange: jest.fn(),
-    value: '',
+    value: '站'.repeat(631),
     setValue: jest.fn(),
   }),
 }));
+const mockGenerateTitle = jest.fn();
+const mockCreate = jest.fn();
 jest.mock('@/hooks/use-chat-request', () => ({
+  useGenerateChatTitle: () => mockGenerateTitle,
   useFetchChat: () => ({ data: {} }),
   useGetChatSearchParams: () => ({
     conversationId: 'conversation-id',
@@ -76,7 +79,7 @@ jest.mock('../utils', () => ({
 }));
 jest.mock('./use-chat-url', () => ({
   useCreateConversationBeforeSendMessage: () => ({
-    createConversationBeforeSendMessage: jest.fn(),
+    createConversationBeforeSendMessage: mockCreate,
   }),
 }));
 jest.mock('./use-select-conversation-list', () => ({
@@ -147,6 +150,37 @@ describe('useSendMessage regenerateMessage', () => {
     });
     jest.restoreAllMocks();
   });
+
+  it.each(['created', 'conversation-id'])(
+    'uses a short preview and sends the full question for a first turn in %s',
+    async (targetConversationId) => {
+      mockCreate.mockResolvedValueOnce({
+        targetConversationId,
+        currentMessages: [],
+      });
+      mockRunChatCompletionStream.mockResolvedValueOnce({
+        ok: true,
+        aborted: false,
+        titleTurnId: 'saved',
+      });
+      const { result } = renderHook(() => useSendMessage('user'));
+      await act(async () => {
+        await result.current.handlePressEnter({
+          enableThinking: '0',
+          enableInternet: false,
+        });
+      });
+      expect(mockCreate).toHaveBeenCalledWith('站'.repeat(30));
+      expect(mockRunChatCompletionStream).toHaveBeenCalledWith(
+        expect.objectContaining({ question: '站'.repeat(631) }),
+      );
+      expect(mockGenerateTitle).toHaveBeenCalledWith(
+        'chat-id',
+        targetConversationId,
+        'saved',
+      );
+    },
+  );
 
   it('follows the real scroll height throughout the regenerated stream', async () => {
     const stream = mockControlledCompletion();
