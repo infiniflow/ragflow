@@ -241,13 +241,12 @@ type TableItem struct {
 	// tables. It is a plain (non-build-tagged) field so the shared
 	// ConstructTable can dispatch without branching on the edition.
 	RenderVH bool
-	// GridUnified is a reserved hook for an alternate renderer that consumes
-	// a cross-page unified grid. When set, it tells that renderer item.Grid is
-	// the text-bearing, Y-shifted and X-aligned structure to render, instead of
-	// the ragged cell stream (a per-page concat in mixed crop frames). No code
-	// in this tree sets it; a renderer that wants the unified-grid path must
-	// opt in on the TableItem it renders.
-	GridUnified bool
+	// RenderFromGrid opts into an alternate render path. When set together with
+	// RenderVH, ConstructTable renders the pre-assembled flat item.Cells through
+	// ConstructTableVH with nil boxes — cell text and span geometry come from the
+	// builder, so no phantom-column cleanup (gridToStreamCells) is applied and no
+	// OCR text is appended. Generation-based table builders set it.
+	RenderFromGrid bool
 	// VHPageSpans, when set by MergeTablesAcrossPages for a cross-page V/H
 	// table, records each source page's slice of the flat Cells and the crop
 	// transform for that page. The EE renderer uses it to overlay each page's

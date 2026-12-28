@@ -17,6 +17,7 @@
 package component
 
 import (
+	"encoding/json"
 	"testing"
 
 	"ragflow/internal/agent/canvas"
@@ -242,5 +243,12 @@ func TestNormalizeSelectorRef(t *testing.T) {
 		if got := normalizeSelectorRef(tc.in); got != tc.want {
 			t.Errorf("normalizeSelectorRef(%v)=%q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// A preserved number that float64 rounds to zero is not zero.
+func TestIsTruthy_TinyJSONNumber(t *testing.T) {
+	if !isTruthy(json.Number("1e-400")) {
+		t.Error(`isTruthy(json.Number("1e-400")) = false, want true`)
 	}
 }

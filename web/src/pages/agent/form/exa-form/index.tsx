@@ -24,17 +24,9 @@ import {
   FormItem,
   FormLabel,
   FormMessage,
-  useFormField,
 } from '@/components/ui/form';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { zodResolver } from '@hookform/resolvers/zod';
-import {
-  type ComponentPropsWithoutRef,
-  type ComponentRef,
-  forwardRef,
-  memo,
-  useMemo,
-} from 'react';
+import { memo, useMemo } from 'react';
 import { useForm, useFormContext } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
@@ -45,6 +37,7 @@ import { INextOperatorForm } from '../../interface';
 import { buildOutputList } from '../../utils/build-output-list';
 import { ApiKeyField } from '../components/api-key-field';
 import { FormWrapper } from '../components/form-wrapper';
+import { LabeledSelect } from '../components/labeled-select';
 import { Output } from '../components/output';
 import { QueryVariable } from '../components/query-variable';
 
@@ -52,14 +45,6 @@ const ExaSearchTypeLabelKeys: Record<ExaSearchType, string> = {
   [ExaSearchType.Auto]: 'exaSearchTypeAuto',
   [ExaSearchType.Lite]: 'exaSearchTypeLite',
 };
-
-const LabeledSelect = forwardRef<
-  ComponentRef<typeof SelectWithSearch>,
-  ComponentPropsWithoutRef<typeof SelectWithSearch>
->(function LabeledSelect(props, ref) {
-  const { formItemId } = useFormField();
-  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
-});
 
 type DomainListFieldProps = {
   name: 'include_domains' | 'exclude_domains';
