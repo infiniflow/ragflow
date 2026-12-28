@@ -141,3 +141,22 @@ func TestDOCXParserEmitsFileOutline(t *testing.T) {
 		t.Fatalf("File[outline] = %#v, want %#v", res.File["outline"], want)
 	}
 }
+
+func TestDOCXHeaderHeadingOmitsHeadingLayout(t *testing.T) {
+	irJSON := `{"sections":[{"title":"","header":{"content":[
+		{"type":"heading","level":1,"content":[{"type":"text","text":"Overview"}]}
+	]},"elements":[
+		{"type":"heading","level":1,"content":[{"type":"text","text":"Overview"}]},
+		{"type":"heading","level":2,"content":[{"type":"text","text":"Overview"}]}
+	]}]}`
+	sections := buildDOCXJSONSectionsCore(irJSON, nil, docxSectionOptions{includeHeaderFooter: true})
+	if len(sections) != 3 {
+		t.Fatalf("got %d sections, want 3: %#v", len(sections), sections)
+	}
+	if sections[0]["layout"] != nil {
+		t.Errorf("header heading emitted layout=%v, want nil", sections[0]["layout"])
+	}
+	if sections[1]["layout"] != "heading" || sections[2]["layout"] != "heading" {
+		t.Errorf("body headings lost heading layout: %#v", sections[1:])
+	}
+}

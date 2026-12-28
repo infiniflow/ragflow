@@ -680,6 +680,7 @@ func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, 
 			maxLevel = o.level
 		}
 	}
+	fallbackHeadingLevel := max(1, maxLevel+1)
 	levels = make([]int, len(records))
 	matchedCount := 0
 	var used []bool
@@ -714,7 +715,11 @@ func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, 
 			}
 		}
 		if matched == 0 {
-			levels[i] = bodyLevel
+			if hasStructuredHeadings {
+				levels[i] = fallbackHeadingLevel
+			} else {
+				levels[i] = bodyLevel
+			}
 		} else {
 			levels[i] = matched
 			matchedCount++
@@ -722,6 +727,9 @@ func resolveOutlineLevelsWithMode(records []lineRecord, outline []outlineEntry, 
 	}
 	if hasStructuredHeadings && matchedCount == 0 {
 		return nil, 0, false
+	}
+	if hasStructuredHeadings {
+		return levels, fallbackHeadingLevel, true
 	}
 	return levels, max(1, maxLevel), true
 }

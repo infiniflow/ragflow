@@ -326,8 +326,8 @@ func TestResolveOutlineLevels_DOCXStructuredHeadingsSurviveLongDocument(t *testi
 	if !ok {
 		t.Fatal("expected multi-level structured DOCX outline to be accepted on a long document")
 	}
-	if mostLevel != 1 {
-		t.Errorf("mostLevel = %d, want 1", mostLevel)
+	if mostLevel != 2 {
+		t.Errorf("mostLevel = %d, want 2", mostLevel)
 	}
 	if levels[0] != 1 || levels[1] != 2 {
 		t.Errorf("leading heading levels = [%d, %d], want [1, 2]", levels[0], levels[1])
@@ -358,6 +358,47 @@ func TestResolveOutlineLevels_DOCXStructuredHeadingsSurviveLongDocument(t *testi
 	}
 	if _, _, ok := resolveOutlineLevelsWithMode(splitRecords, []outlineEntry{{title: "1. Introduction", level: 0}}, true); ok {
 		t.Error("zero-match single-level structured outline should fall back")
+	}
+
+	// Partial match with an inline-image-split heading must keep asserted
+	// fragments classified as headings instead of demoting them to body text.
+	partialRecords := []lineRecord{
+		{text: "Overview", docType: "text", layout: "heading"},
+		{text: "1.", docType: "text", layout: "heading"},
+		{text: "Introduction", docType: "text", layout: "heading"},
+		{text: "Body text", docType: "text"},
+	}
+	partialOutline := []outlineEntry{
+		{title: "Overview", level: 0},
+		{title: "1. Introduction", level: 1},
+	}
+	partialLevels, partialMost, partialOK := resolveOutlineLevelsWithMode(partialRecords, partialOutline, true)
+	if !partialOK {
+		t.Fatal("expected partial structured outline match to succeed")
+	}
+	if partialMost != 2 {
+		t.Errorf("partialMost = %d, want 2", partialMost)
+	}
+	if partialLevels[0] != 1 || partialLevels[1] != 2 || partialLevels[2] != 2 || partialLevels[3] != bodyLevel {
+		t.Errorf("partialLevels = %v, want [1 2 2 bodyLevel]", partialLevels)
+	}
+
+	// Three-level structured outline must report 1-based mostLevel == 3 so
+	// Heading 3 still starts its own section when hierarchy is unset.
+	threeOutline := []outlineEntry{
+		{title: "Chapter 1", level: 0},
+		{title: "Section 1.1", level: 1},
+		{title: "Topic 1.1.1", level: 2},
+	}
+	threeRecords := []lineRecord{
+		{text: "Chapter 1", docType: "text", layout: "heading"},
+		{text: "Section 1.1", docType: "text", layout: "heading"},
+		{text: "Topic 1.1.1", docType: "text", layout: "heading"},
+		{text: "Body text.", docType: "text"},
+	}
+	threeLevels, threeMost, threeOK := resolveOutlineLevelsWithMode(threeRecords, threeOutline, true)
+	if !threeOK || threeMost != 3 || threeLevels[0] != 1 || threeLevels[1] != 2 || threeLevels[2] != 3 {
+		t.Errorf("three-level structured outline = (%v, %d, %v), want ([1 2 3 body], 3, true)", threeLevels, threeMost, threeOK)
 	}
 }
 
