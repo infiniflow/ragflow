@@ -21,10 +21,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +268,10 @@ func newConfluenceFixtureServer(t *testing.T, validateStatus int) *httptest.Serv
 			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
 		case r.URL.Path == "/rest/api/space/SPACE":
 			writeConfluenceJSON(t, w, map[string]any{"key": "SPACE", "name": "Engineering"})
+		case r.URL.Path == "/wiki/rest/api/user/current":
+			writeConfluenceJSON(t, w, map[string]any{"timeZone": "UTC"})
+		case r.URL.Path == "/wiki/rest/api/settings/systemInfo":
+			writeConfluenceJSON(t, w, map[string]any{"defaultTimeZone": "UTC"})
 		case r.URL.Path == "/wiki/rest/api/content/search":
 			cql := r.URL.Query().Get("cql")
 			switch {
@@ -402,8 +408,8 @@ func TestConfluenceCQLQuoteEscapesBackslashes(t *testing.T) {
 // pages and attachments. CQL cannot express the seconds of the window end, so an
 // inclusive `<=` on the truncated value drops the rest of that minute and the
 // next window's lower bound skips those pages and attachments forever. The
-// bound is also widened by confluenceCQLZonePadding, because Confluence reads
-// the offset-less literal in its own time zone.
+// bound also falls back to confluenceCQLZonePadding when the instance does not
+// report the time zone it reads the offset-less literal in.
 func TestConfluenceCQLUpperBoundCoversWholeMinute(t *testing.T) {
 	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
 		"index_mode": "page",
@@ -425,10 +431,11 @@ func TestConfluenceCQLUpperBoundCoversWholeMinute(t *testing.T) {
 	}
 }
 
-// TestConfluenceCQLBoundsCoverAnyServerTimeZone pins the reason the bounds are
-// widened: Confluence reads the offset-less CQL literal in its own configured
-// zone, so the query has to contain the intended absolute window whatever that
-// zone is. inConfluenceWindow then drops the candidates outside the window.
+// TestConfluenceCQLBoundsCoverAnyServerTimeZone pins the padded fallback, used
+// when the instance does not report its zone: Confluence reads the offset-less
+// CQL literal in that zone, so the query has to contain the intended absolute
+// window whatever the zone is. inConfluenceWindow then drops the candidates
+// outside the window.
 func TestConfluenceCQLBoundsCoverAnyServerTimeZone(t *testing.T) {
 	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
 		"index_mode": "page",
@@ -537,4 +544,292 @@ func TestConfluenceWindowKeepsWhatTheCQLAlreadyReturned(t *testing.T) {
 	if inConfluenceWindow(before, &start, end) {
 		t.Fatalf("page updated at %v belongs to the previous window", before)
 	}
+}
+
+// TestConfluenceCQLBoundsUseReportedTimeZone pins that the bounds are formatted
+// in the zone the instance reports, each bound with its own offset, so a window
+// that crosses a DST change still asks the server for exactly the intended
+// instants instead of a padded range.
+func TestConfluenceCQLBoundsUseReportedTimeZone(t *testing.T) {
+	connector := newTestConfluenceConnector(t, "https://example.atlassian.net/wiki", map[string]any{
+		"index_mode": "page",
+		"page_id":    "123",
+	})
+	connector.getJSON = func(ctx context.Context, path string, out any) error {
+		if path != "rest/api/user/current" {
+			return errors.New("unexpected path " + path)
+		}
+		return json.Unmarshal([]byte(`{"timeZone":"America/New_York"}`), out)
+	}
+	if connector.resolveCQLZone(context.Background()) == nil {
+		t.Fatalf("resolveCQLZone() = nil, want the reported zone")
+	}
+
+	// 01:30 EST to 03:30 EDT: the window spans the 2026-03-08 spring-forward.
+	start := mustTime(t, "2026-03-08T06:30:00Z")
+	end := mustTime(t, "2026-03-08T07:30:00Z")
+	for name, cql := range map[string]string{
+		"page":       connector.pageCQL(&start, end, false),
+		"attachment": connector.attachmentCQL("123", &start, end, false),
+	} {
+		if !strings.Contains(cql, `lastmodified >= '2026-03-08 01:30'`) {
+			t.Fatalf("%s CQL = %q, want the lower bound at 01:30 EST", name, cql)
+		}
+		if !strings.Contains(cql, `lastmodified < '2026-03-08 03:31'`) {
+			t.Fatalf("%s CQL = %q, want the upper bound at 03:31 EDT", name, cql)
+		}
+		if strings.Contains(cql, "2026-03-07") || strings.Contains(cql, "2026-03-09") {
+			t.Fatalf("%s CQL = %q, want the exact window with no zone padding", name, cql)
+		}
+	}
+}
+
+func TestConfluenceLocationAcceptsInstanceZoneSettings(t *testing.T) {
+	zone := confluenceLocation("Asia/Kolkata")
+	if zone == nil {
+		t.Fatalf("confluenceLocation(%q) = nil, want a location", "Asia/Kolkata")
+	}
+	if _, offset := time.Date(2026, 1, 4, 10, 0, 0, 0, zone).Zone(); offset != 5*60*60+30*60 {
+		t.Fatalf("Asia/Kolkata offset = %d, want 19800", offset)
+	}
+	if zone := confluenceLocation("+05:30"); zone == nil {
+		t.Fatalf("confluenceLocation(%q) = nil, want a fixed zone", "+05:30")
+	} else if _, offset := time.Date(2026, 1, 4, 10, 0, 0, 0, zone).Zone(); offset != 5*60*60+30*60 {
+		t.Fatalf("+05:30 offset = %d, want 19800", offset)
+	}
+	if zone := confluenceLocation(""); zone != nil {
+		t.Fatalf("confluenceLocation(%q) = %v, want nil", "", zone)
+	}
+	if zone := confluenceLocation("Not/AZone"); zone != nil {
+		t.Fatalf("confluenceLocation(%q) = %v, want nil", "Not/AZone", zone)
+	}
+}
+
+// TestConfluenceSyncQueriesWindowInReportedTimeZone is the regression test for
+// #22260. The instance reports a zone ahead of UTC and the space holds more
+// pages outside the window than one search may page through. Interpreting the
+// offset-less literals in the reported zone asks for the window itself, so the
+// in-window page arrives and no padded candidate is paged through.
+func TestConfluenceSyncQueriesWindowInReportedTimeZone(t *testing.T) {
+	zone, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		t.Fatalf("load Asia/Kolkata: %v", err)
+	}
+	windowStart := mustTime(t, "2026-01-04T10:00:00Z")
+	windowEnd := mustTime(t, "2026-01-04T10:05:00Z")
+
+	pages := make([]confluenceWindowPage, 0, maxConfluenceSearchPages+2)
+	for i := 0; i <= maxConfluenceSearchPages; i++ {
+		pages = append(pages, confluenceWindowPage{
+			id:    fmt.Sprintf("%d", 1000+i),
+			title: fmt.Sprintf("Older%d", i),
+			when:  windowStart.Add(-2 * time.Hour).Add(time.Duration(i) * time.Second),
+		})
+	}
+	pages = append(pages, confluenceWindowPage{id: "2000", title: "InWindow", when: windowStart.Add(2 * time.Minute)})
+
+	server, counters := newConfluenceWindowFixtureServer(t, "Asia/Kolkata", zone, pages)
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 1})
+	session, err := connector.OpenSync(context.Background(), SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+	if err != nil {
+		t.Fatalf("OpenSync() error = %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch() error = %v, want the in-window page", err)
+	}
+	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
+		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-01-04 15:30'`) ||
+		!strings.Contains(counters.pageCQL, `lastmodified < '2026-01-04 15:36'`) {
+		t.Fatalf("page CQL = %q, want the window formatted in the reported zone", counters.pageCQL)
+	}
+	if counters.pageSearches != 1 {
+		t.Fatalf("page searches = %d, want 1: no candidate outside the window may be paged through", counters.pageSearches)
+	}
+	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("second NextBatch() error = %v, want EOF", err)
+	}
+}
+
+// TestConfluenceSyncPadsBoundsWhenZoneIsUnknown covers the fallback: an instance
+// that reports no zone keeps the widened bounds, and the candidates the padding
+// admits are dropped before any comment, body or attachment work.
+func TestConfluenceSyncPadsBoundsWhenZoneIsUnknown(t *testing.T) {
+	windowStart := mustTime(t, "2026-01-04T10:00:00Z")
+	windowEnd := mustTime(t, "2026-01-04T10:05:00Z")
+	pages := []confluenceWindowPage{
+		{id: "1", title: "BeforeWindowA", when: windowStart.Add(-90 * time.Minute)},
+		{id: "2", title: "BeforeWindowB", when: windowStart.Add(-30 * time.Minute)},
+		{id: "3", title: "InWindow", when: windowStart.Add(2 * time.Minute)},
+	}
+	server, counters := newConfluenceWindowFixtureServer(t, "", time.UTC, pages)
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 10})
+	session, err := connector.OpenSync(context.Background(), SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+	if err != nil {
+		t.Fatalf("OpenSync() error = %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch() error = %v", err)
+	}
+	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
+		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-01-03 10:00'`) {
+		t.Fatalf("page CQL = %q, want the padded lower bound", counters.pageCQL)
+	}
+	if counters.commentSearches != 1 {
+		t.Fatalf("comment searches = %d, want 1: out-of-window candidates must not be built", counters.commentSearches)
+	}
+}
+
+// confluenceWindowPage is one page the window fixture serves, ordered by
+// lastmodified like a real Confluence search.
+type confluenceWindowPage struct {
+	id    string
+	title string
+	when  time.Time
+}
+
+type confluenceWindowCounters struct {
+	pageSearches       int
+	attachmentSearches int
+	commentSearches    int
+	pageCQL            string
+}
+
+// newConfluenceWindowFixtureServer serves a search that reads the offset-less
+// CQL lastmodified literals in zone, the way Confluence reads them, and returns
+// only the pages inside the bounds. An empty zoneName makes both settings
+// endpoints fail, standing in for an instance that cannot report its zone.
+func newConfluenceWindowFixtureServer(t *testing.T, zoneName string, zone *time.Location, pages []confluenceWindowPage) (*httptest.Server, *confluenceWindowCounters) {
+	t.Helper()
+	withConnectorLoopbackTestHook(t)
+	counters := &confluenceWindowCounters{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !confluenceHasBasicAuth(r, "user@example.com", "token") {
+			http.Error(w, "bad auth", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/wiki/api/v2/spaces":
+			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
+		case "/wiki/rest/api/user/current", "/wiki/rest/api/settings/systemInfo":
+			if zoneName == "" {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			field := "timeZone"
+			if r.URL.Path == "/wiki/rest/api/settings/systemInfo" {
+				field = "defaultTimeZone"
+			}
+			writeConfluenceJSON(t, w, map[string]any{field: zoneName})
+		case "/wiki/rest/api/content/search":
+			cql := r.URL.Query().Get("cql")
+			switch {
+			case strings.Contains(cql, "type=page"):
+				counters.pageSearches++
+				if counters.pageCQL == "" {
+					counters.pageCQL = cql
+				}
+				lower, hasLower := confluenceCQLBoundInZone(t, cql, "lastmodified >= '", zone)
+				upper, hasUpper := confluenceCQLBoundInZone(t, cql, "lastmodified < '", zone)
+				matched := make([]confluenceWindowPage, 0, len(pages))
+				for _, page := range pages {
+					if hasLower && page.when.Before(lower) {
+						continue
+					}
+					if hasUpper && !page.when.Before(upper) {
+						continue
+					}
+					matched = append(matched, page)
+				}
+				start := confluenceQueryInt(r, "start")
+				limit := confluenceQueryInt(r, "limit")
+				if limit <= 0 {
+					limit = 25
+				}
+				end := start + limit
+				if end > len(matched) {
+					end = len(matched)
+				}
+				results := make([]map[string]any, 0, len(matched))
+				if start < len(matched) {
+					for _, page := range matched[start:end] {
+						results = append(results, confluenceWindowPageJSON(page))
+					}
+				}
+				links := map[string]any{}
+				if end < len(matched) {
+					values := url.Values{}
+					values.Set("cql", cql)
+					values.Set("limit", fmt.Sprint(limit))
+					values.Set("start", fmt.Sprint(end))
+					links["next"] = "/wiki/rest/api/content/search?" + values.Encode()
+				}
+				writeConfluenceJSON(t, w, map[string]any{"results": results, "_links": links})
+			case strings.Contains(cql, "type=attachment"):
+				counters.attachmentSearches++
+				writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
+			case strings.Contains(cql, "type=comment"):
+				counters.commentSearches++
+				writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
+			default:
+				t.Errorf("unexpected CQL: %q", cql)
+				http.Error(w, "unexpected cql", http.StatusInternalServerError)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.String())
+			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		}
+	}))
+	return server, counters
+}
+
+func confluenceWindowPageJSON(page confluenceWindowPage) map[string]any {
+	return map[string]any{
+		"id":      page.id,
+		"type":    "page",
+		"title":   page.title,
+		"body":    map[string]any{"storage": map[string]any{"value": "<p>" + page.title + "</p>"}},
+		"space":   map[string]any{"key": "SPACE", "name": "Engineering"},
+		"version": map[string]any{"when": page.when.UTC().Format(time.RFC3339)},
+		"_links":  map[string]any{"webui": "/display/SPACE/" + page.title},
+	}
+}
+
+func confluenceCQLBoundInZone(t *testing.T, cql, prefix string, zone *time.Location) (time.Time, bool) {
+	t.Helper()
+	index := strings.Index(cql, prefix)
+	if index < 0 {
+		return time.Time{}, false
+	}
+	rest := cql[index+len(prefix):]
+	end := strings.Index(rest, "'")
+	if end < 0 {
+		t.Fatalf("CQL = %q, %q has no closing quote", cql, prefix)
+	}
+	parsed, err := time.ParseInLocation("2006-01-02 15:04", rest[:end], zone)
+	if err != nil {
+		t.Fatalf("CQL = %q, bound %q does not parse: %v", cql, rest[:end], err)
+	}
+	return parsed, true
+}
+
+func confluenceQueryInt(r *http.Request, key string) int {
+	value, err := strconv.Atoi(r.URL.Query().Get(key))
+	if err != nil {
+		return 0
+	}
+	return value
 }

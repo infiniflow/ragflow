@@ -31,7 +31,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	// Confluence reports its time zone as an IANA name and the sync formats the
+	// CQL bounds in it, so the zone database has to be present even in a runtime
+	// image without /usr/share/zoneinfo.
+	_ "time/tzdata"
 
 	xhtml "golang.org/x/net/html"
 )
@@ -42,9 +47,12 @@ const (
 	confluenceRequestTimeout             = 60 * time.Second
 	maxConfluenceResponseSize            = 32 * 1024 * 1024
 	maxConfluenceSearchPages             = 1000
-	// confluenceCQLZonePadding widens the CQL lastmodified bounds by more than
-	// any UTC offset, so the query still covers the intended absolute window
-	// when Confluence reads the offset-less literals in its own time zone.
+	// confluenceCQLZonePadding is the fallback widening for the CQL
+	// lastmodified bounds. It is only used when the instance does not report its
+	// time zone: it covers every possible UTC offset, so the query still contains
+	// the intended absolute window when Confluence reads the offset-less
+	// literals in its own zone. When the zone is known the bounds are exact; see
+	// (*ConfluenceConnector).syncCQL.
 	confluenceCQLZonePadding = 24 * time.Hour
 )
 
@@ -68,6 +76,9 @@ type ConfluenceConnector struct {
 	batchSize           int
 	attachmentThreshold int64
 	client              *http.Client
+
+	cqlZoneOnce sync.Once
+	cqlZone     *time.Location
 
 	getJSON        func(ctx context.Context, path string, out any) error
 	download       func(ctx context.Context, rawURL string) ([]byte, error)
@@ -184,6 +195,12 @@ func (c *ConfluenceConnector) OpenSync(ctx context.Context, request SyncRequest)
 	end := request.WindowEnd
 	if end.IsZero() {
 		end = time.Now().UTC()
+	}
+	// CQL date literals carry no offset, so an incremental window is only
+	// correct when its bounds are formatted in the zone Confluence reads them
+	// in. A full scan sends no bounds and needs no zone.
+	if !request.FromBeginning {
+		c.resolveCQLZone(ctx)
 	}
 	session := &confluenceSyncSession{
 		connector:     c,
@@ -515,34 +532,95 @@ func (c *ConfluenceConnector) basePageCQL() string {
 }
 
 func (c *ConfluenceConnector) pageCQL(start *time.Time, end time.Time, fromBeginning bool) string {
-	return confluenceSyncCQL(c.basePageCQL(), start, end, fromBeginning)
+	return c.syncCQL(c.basePageCQL(), start, end, fromBeginning)
 }
 
 func (c *ConfluenceConnector) attachmentCQL(pageID string, start *time.Time, end time.Time, fromBeginning bool) string {
 	query := fmt.Sprintf("type=attachment and container='%s'", confluenceCQLQuote(pageID))
-	return confluenceSyncCQL(query, start, end, fromBeginning)
+	return c.syncCQL(query, start, end, fromBeginning)
 }
 
-// confluenceSyncCQL adds the `lastmodified` bounds both Confluence searches use.
+// syncCQL adds the `lastmodified` bounds both Confluence searches use.
 //
-// CQL date literals carry no offset and Confluence reads them in its own
-// configured time zone, so a literal formatted from the UTC clock moves the
-// window by that server's offset. Instead of guessing the offset, both bounds
-// are widened by confluenceCQLZonePadding, which covers every possible offset,
-// and inConfluenceWindow keeps only the rows inside the intended absolute
-// window. CQL carries minute precision, so the upper bound is exclusive at the
-// next minute tick: an inclusive bound would drop the rest of that minute and
-// the next window's lower bound skips it for good.
-func confluenceSyncCQL(query string, start *time.Time, end time.Time, fromBeginning bool) string {
+// CQL date literals carry no offset and Confluence reads them in the time zone
+// of the account that runs the search, which defaults to the instance zone, so
+// a literal formatted from the UTC clock moves the window by that zone's
+// offset. When the instance reports its zone the bounds are formatted in it and
+// the query is the exact window. When it does not, both bounds fall back to
+// confluenceCQLZonePadding, which covers every offset, and inConfluenceWindow
+// keeps only the rows inside the intended absolute window.
+//
+// CQL carries minute precision, so the upper bound is exclusive at the next
+// minute tick: an inclusive bound would drop the rest of that minute and the
+// next window's lower bound skips it for good.
+func (c *ConfluenceConnector) syncCQL(query string, start *time.Time, end time.Time, fromBeginning bool) string {
+	zone := c.cqlZone
+	padding := time.Duration(0)
+	if zone == nil {
+		padding = confluenceCQLZonePadding
+	}
 	if !fromBeginning {
 		if lower := confluenceQueryLowerBound(start); lower != nil {
-			query += " and lastmodified >= '" + confluenceCQLTime(lower.Add(-confluenceCQLZonePadding)) + "'"
+			query += " and lastmodified >= '" + confluenceCQLTimeIn(lower.Add(-padding), zone) + "'"
 		}
 	}
 	if !end.IsZero() {
-		query += " and lastmodified < '" + confluenceCQLTime(end.Add(confluenceCQLZonePadding+time.Minute)) + "'"
+		query += " and lastmodified < '" + confluenceCQLTimeIn(end.Add(padding+time.Minute), zone) + "'"
 	}
 	return query + " order by lastmodified asc"
+}
+
+// resolveCQLZone reads the time zone Confluence interprets an offset-less CQL
+// date in. It is the zone of the account the sync runs as, which falls back to
+// the instance default, so both are tried once per connector. A nil result
+// means the instance reported neither and the bounds stay padded.
+func (c *ConfluenceConnector) resolveCQLZone(ctx context.Context) *time.Location {
+	c.cqlZoneOnce.Do(func() {
+		var user struct {
+			TimeZone string `json:"timeZone"`
+		}
+		if err := c.getJSON(ctx, "rest/api/user/current", &user); err == nil {
+			c.cqlZone = confluenceLocation(user.TimeZone)
+		}
+		if c.cqlZone != nil {
+			return
+		}
+		var info struct {
+			DefaultTimeZone string `json:"defaultTimeZone"`
+		}
+		if err := c.getJSON(ctx, "rest/api/settings/systemInfo", &info); err == nil {
+			c.cqlZone = confluenceLocation(info.DefaultTimeZone)
+		}
+	})
+	return c.cqlZone
+}
+
+// confluenceLocation turns a Confluence time zone setting into a location. It
+// accepts IANA names and plain UTC offsets such as "+05:30" or "GMT-0800". An
+// empty or unrecognized value returns nil so the caller keeps the padded
+// bounds instead of querying in the wrong zone.
+func confluenceLocation(name string) *time.Location {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if zone, err := time.LoadLocation(name); err == nil {
+		return zone
+	}
+	offset := name
+	for _, prefix := range []string{"GMT", "UTC", "UT"} {
+		if len(offset) > len(prefix) && strings.EqualFold(offset[:len(prefix)], prefix) {
+			offset = strings.TrimSpace(offset[len(prefix):])
+			break
+		}
+	}
+	for _, layout := range []string{"-07:00", "-0700", "-07"} {
+		if parsed, err := time.Parse(layout, offset); err == nil {
+			_, seconds := parsed.Zone()
+			return time.FixedZone(name, seconds)
+		}
+	}
+	return nil
 }
 
 type confluenceSyncSession struct {
@@ -849,6 +927,15 @@ func confluenceCQLQuote(value string) string {
 
 func confluenceCQLTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04")
+}
+
+// confluenceCQLTimeIn formats a CQL date in the zone Confluence reads the
+// literal in. A nil zone keeps UTC, which is the padded fallback's clock.
+func confluenceCQLTimeIn(value time.Time, zone *time.Location) string {
+	if zone == nil {
+		return confluenceCQLTime(value)
+	}
+	return value.In(zone).Format("2006-01-02 15:04")
 }
 
 func inConfluenceWindow(updatedAt time.Time, start *time.Time, end time.Time) bool {
