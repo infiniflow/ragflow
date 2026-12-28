@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   useFetchNextChunkList,
   useSwitchChunk,
@@ -51,6 +67,8 @@ import { useSidebarCollapse } from '@/layouts/components/app-sidebar/use-sidebar
 import { getExtension } from '@/utils/document-util';
 import { useMemoizedFn } from 'ahooks';
 import { ArrowLeft } from 'lucide-react';
+
+const EMPTY_POSITIONS: number[][] = [];
 
 function Chunk() {
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
@@ -248,9 +266,15 @@ function Chunk() {
   const { highlights, setWidthAndHeight } =
     useGetChunkHighlights(selectedChunkId);
   const selectedChunk = useGetSelectedChunk(selectedChunkId);
-  const positions = Array.isArray(selectedChunk?.positions)
-    ? selectedChunk.positions
-    : [];
+  // Stable identity while nothing is selected: a fresh [] per render would
+  // re-run every effect keyed on positions inside the preview.
+  const positions = useMemo(
+    () =>
+      Array.isArray(selectedChunk?.positions)
+        ? selectedChunk.positions
+        : EMPTY_POSITIONS,
+    [selectedChunk],
+  );
 
   // Two columns until the artifact tree opens a claims / evidence panel: the
   // middle column only exists while there is something to show in it.
@@ -406,7 +430,10 @@ function Chunk() {
                         canEditDocument={canEditDocument}
                         switchChunk={handleSwitchChunk}
                         removeChunk={handleRemoveChunk}
-                        checked={selectedChunkIds.length === data.length}
+                        checked={
+                          data.length > 0 &&
+                          selectedChunkIds.length === data.length
+                        }
                         selectedChunkIds={selectedChunkIds}
                       />
                     </div>
@@ -531,6 +558,7 @@ function ChunkVirtualList({
                 editChunk={editChunk}
                 removeChunk={removeChunk}
                 checked={selectedChunkIds.some((x) => x === item.chunk_id)}
+                selectionActive={selectedChunkIds.length > 0}
                 handleCheckboxClick={handleCheckboxClick}
                 switchChunk={switchChunk}
                 clickChunkCard={clickChunkCard}

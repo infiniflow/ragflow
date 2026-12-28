@@ -1,17 +1,18 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 // Package permission provides shared permission contracts and edition policies.
 package permission
@@ -179,6 +180,7 @@ const (
 // independent facts: the resource tenant, creator, and permission owner need
 // not be the same identity.
 type Resource struct {
+	datasetID         string
 	rootFolder        bool
 	integrationItem   string
 	aclID             string // Optional resource ID used to look up grants.
@@ -295,6 +297,14 @@ type resourceOwnerGranter interface {
 	GrantResourceOwner(context.Context, ResourceRef) error
 }
 
+// documentManagementPolicy reports which of a set of documents the caller
+// cannot manage. Grants are stored per document and never cascade from the
+// dataset: a document with no grant row is invisible to the caller, not
+// inherited, so it counts as unmanaged here.
+type documentManagementPolicy interface {
+	UnmanageableDocuments(context.Context, []string) ([]string, error)
+}
+
 // Checker exposes edition-independent permission methods.
 type Checker struct {
 	policy policy
@@ -354,6 +364,22 @@ func (c *Checker) CheckResourcePermission(ctx context.Context, resource Resource
 		return ErrSourceUnavailable
 	}
 	return c.policy.CheckResourcePermission(ctx, resource, required)
+}
+
+// UnmanageableDocuments returns, out of documentIDs, the documents the
+// authenticated identity cannot manage: no grant row, or a row below manage. The
+// caller names the set it is about to act on, so the answer follows the action
+// rather than the dataset's whole document set. Policies without per-document
+// grants report none, because a dataset grant is the whole story there.
+func (c *Checker) UnmanageableDocuments(ctx context.Context, documentIDs []string) ([]string, error) {
+	if c == nil || c.policy == nil {
+		return nil, ErrSourceUnavailable
+	}
+	manager, ok := c.policy.(documentManagementPolicy)
+	if !ok {
+		return nil, nil
+	}
+	return manager.UnmanageableDocuments(ctx, documentIDs)
 }
 
 // CheckDependencies checks entry access and both the caller's and the entry

@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"gorm.io/gorm"
 )
@@ -40,7 +41,7 @@ func openMigrationTestDB(t *testing.T) *gorm.DB {
 	if dsn == "" {
 		t.Skip("RAGFLOW_TEST_MYSQL_DSN unset: this test needs a throwaway MySQL database")
 	}
-	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(newMigrationAwareDialector(dsn), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("failed to connect to migration test database: %v", err)
 	}

@@ -23,17 +23,17 @@ import {
   useFetchInstanceModels,
 } from '../use-llm-request';
 
-const mockListProviders = jest.fn();
 const mockListProviderInstances = jest.fn();
+const mockAddProvider = jest.fn();
 const mockAddProviderInstance = jest.fn();
 const mockListInstanceModels = jest.fn();
 
 jest.mock('@/services/llm-service', () => ({
   __esModule: true,
   default: {
-    listProviders: (...args: unknown[]) => mockListProviders(...args),
     listProviderInstances: (...args: unknown[]) =>
       mockListProviderInstances(...args),
+    addProvider: (...args: unknown[]) => mockAddProvider(...args),
     addProviderInstance: (...args: unknown[]) =>
       mockAddProviderInstance(...args),
     listInstanceModels: (...args: unknown[]) => mockListInstanceModels(...args),
@@ -67,10 +67,12 @@ jest.mock('../use-warn-empty-model', () => ({
 }));
 
 describe('useAddProviderInstance', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockAddProvider.mockResolvedValue({ data: { code: 0, data: null } });
+  });
+
   it('invalidates the added-model catalog after creating an instance', async () => {
-    mockListProviders.mockResolvedValue({
-      data: { code: 0, data: [{ name: 'Bedrock' }] },
-    });
     mockListProviderInstances.mockResolvedValue({
       data: { code: 0, data: [] },
     });
@@ -110,5 +112,87 @@ describe('useAddProviderInstance', () => {
     expect(invalidateQueries).toHaveBeenCalledWith({
       queryKey: LlmKeys.allModels(),
     });
+  });
+
+  // Regression: when the provider only appears in the list because another
+  // user shared an instance, the caller has no owned provider row. The add must
+  // still run so a sibling instance does not 404 with
+  // "provider 'DeepSeek' does not exist".
+  it('adds the provider when the caller owns no instance (shared only)', async () => {
+    mockListProviderInstances.mockResolvedValue({
+      data: {
+        code: 0,
+        data: [{ id: 'shared', instance_name: 'shared', is_owner: false }],
+      },
+    });
+    mockAddProviderInstance.mockResolvedValue({
+      data: { code: 0, data: null },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useAddProviderInstance(), { wrapper });
+
+    await act(async () => {
+      await result.current.addProviderInstance({
+        llm_factory: 'DeepSeek',
+        instance_name: 'my-deepseek',
+        api_key: 'sk-test',
+        max_tokens: 8192,
+        model_info: [
+          {
+            model_name: 'deepseek-chat',
+            model_type: ['chat'],
+            max_tokens: 8192,
+          },
+        ],
+      });
+    });
+
+    expect(mockAddProvider).toHaveBeenCalledWith({ provider_name: 'DeepSeek' });
+    expect(mockAddProviderInstance).toHaveBeenCalled();
+  });
+
+  it('skips adding the provider when the caller already owns an instance', async () => {
+    mockListProviderInstances.mockResolvedValue({
+      data: {
+        code: 0,
+        data: [{ id: 'mine', instance_name: 'mine', is_owner: true }],
+      },
+    });
+    mockAddProviderInstance.mockResolvedValue({
+      data: { code: 0, data: null },
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useAddProviderInstance(), { wrapper });
+
+    await act(async () => {
+      await result.current.addProviderInstance({
+        llm_factory: 'DeepSeek',
+        instance_name: 'another-deepseek',
+        api_key: 'sk-test',
+        max_tokens: 8192,
+        model_info: [
+          {
+            model_name: 'deepseek-chat',
+            model_type: ['chat'],
+            max_tokens: 8192,
+          },
+        ],
+      });
+    });
+
+    expect(mockAddProvider).not.toHaveBeenCalled();
+    expect(mockAddProviderInstance).toHaveBeenCalled();
   });
 });

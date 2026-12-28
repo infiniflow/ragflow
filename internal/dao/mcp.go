@@ -91,7 +91,10 @@ func (dao *MCPServerDAO) ListMCPServers(ctx context.Context, db *gorm.DB, tenant
 	}
 
 	baseQuery := func() *gorm.DB {
-		query := db.WithContext(ctx).Model(&entity.MCPServer{}).Where("tenant_id = ?", tenantID)
+		query := db.WithContext(ctx).Model(&entity.MCPServer{})
+		if tenantID != "" {
+			query = query.Where("mcp_server.tenant_id = ?", tenantID)
+		}
 		if len(ids) > 0 {
 			query = query.Where("mcp_server.id IN ?", ids)
 		}

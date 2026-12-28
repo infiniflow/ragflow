@@ -1,18 +1,20 @@
-//go:build integration
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//go:build integration
 
 package service
 
@@ -20,13 +22,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/zap/zapcore"
 )
 
 // This checks the live provider contract, not the full ordinary Chat pipeline.
@@ -40,6 +44,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			logs := captureAnySearchLogs(t, zapcore.InfoLevel)
 			const query = "What is the capital of France?"
 			var response struct {
 				Code      *int   `json:"code"`
@@ -49,6 +54,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 				} `json:"data"`
 			}
 			requests, status := 0, 0
+			var headerID string
 			client := *anySearchWebSearchHTTPClient
 			client.Transport = anySearchTestTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
@@ -77,6 +83,7 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					return nil, err
 				}
 				status = res.StatusCode
+				headerID = res.Header.Get("X-Request-ID")
 				if status < 200 || status >= 300 {
 					return res, nil
 				}
@@ -127,10 +134,9 @@ func TestAnySearchLiveProvider(t *testing.T) {
 					t.Error("live citation is not scoped to AnySearch")
 				}
 			}
-			requestID := "redacted"
-			validID, _ := regexp.MatchString(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`, response.RequestID)
-			if validID && (tc.key == "" || !strings.Contains(strings.ToLower(response.RequestID), strings.ToLower(tc.key))) {
-				requestID = response.RequestID
+			requestID := assertAnySearchLiveDiagnostics(t, logs, status, response.RequestID, headerID)
+			if tc.key != "" && strings.Contains(fmt.Sprint(logs.All()), tc.key) {
+				t.Fatal("ordinary diagnostics exposed the configured key")
 			}
 			t.Logf("requests=%d HTTP=%d code=0 request_id=%s upstream_hits=%d delivered_chunks=%d mode=%s", requests, status, requestID, len(response.Data.Results), len(chunks), tc.name)
 		})

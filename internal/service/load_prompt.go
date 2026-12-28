@@ -23,10 +23,9 @@ import (
 )
 
 // jsonFenceRE matches Markdown code fences around JSON responses.
-// Mirrors Python's re.sub(r"(`{3}json\n|`{3}\n*$)", ..., flags=re.DOTALL).
-// Note: `\n*` is intentionally narrower than Go's `\s*` — Python only
-// matches newlines, not other whitespace, so a closing fence followed
-// by trailing spaces (e.g. "```   \n") is left intact.
+// Note: `\n*` is intentionally narrower than `\s*` — only trailing newlines
+// are stripped, so a closing fence followed by trailing spaces (e.g. "```   \n")
+// is left intact.
 var jsonFenceRE = regexp.MustCompile("```json\\n|```\\n*$")
 
 var (

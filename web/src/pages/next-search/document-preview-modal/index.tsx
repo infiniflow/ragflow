@@ -70,7 +70,7 @@ const PdfDrawer = ({
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-text-sub-title-invert underline"
+              className="text-text-secondary underline"
             >
               {documentName}
             </a>

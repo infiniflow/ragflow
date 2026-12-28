@@ -93,10 +93,9 @@ func stringListFromAny(in []any) []string {
 // compileDelimPattern compiles a TokenChunker-style []string delimiter list.
 // Every non-empty entry is active, including bare (non-backtick) delimiters,
 // and bare single-character delimiters still split the text. Backtick-wrapped
-// entries contribute their inner content. invokeTextPayload decides whether an
-// active delimiter yields one
+// entries contribute their inner content. Whether an active delimiter yields one
 // chunk per segment (custom/backtick, no merge) or splits into paragraphs that
-// are merged by token size (bare). Canonical single-string parser_config.delimiter
+// are merged by token size (bare) is decided by the caller. Canonical single-string parser_config.delimiter
 // Legacy single-string parsing is performed by GeneralChunker at its
 // configuration boundary; the shared regex helper only consumes canonical
 // delimiter lists.
@@ -236,13 +235,10 @@ func isMediaDocType(docType string) bool {
 	return false
 }
 
-// hasMediaPayload reports whether a chunk still carries retrievable media:
-// inline bytes, an uploaded reference, or a deferred media_ref that the
-// upload pass will materialize. A present but unusable reference counts:
-// dropping the item here would silently lose the image instead of letting
-// the materializer reject it.
+// A generated preview can illustrate a chunk once it has text, but does
+// not constitute a standalone attachment.
 func hasMediaPayload(ck schema.ChunkDoc) bool {
-	return ck.Image != "" || ck.ImgID != "" || ck.MediaRef != nil
+	return len(ck.Figures) > 0 || ck.Image != "" || ck.ImgID != "" || (ck.MediaRef != nil && string(ck.Extra["media_preview"]) != "true")
 }
 
 // itemTextOrFallback returns the item's preferred text, or "".
@@ -331,6 +327,7 @@ func chunkOutputs(chunks []schema.ChunkDoc) map[string]any {
 		clearStructuralLayout(&ck)
 		wire[i] = ck.ToMap()
 		delete(wire[i], entity.DOCXCellContextKey)
+		delete(wire[i], entity.SlideVisionContextKey)
 	}
 	return map[string]any{
 		"chunks": wire,
@@ -360,9 +357,12 @@ const mediaChunkIDPrefix = "\x00media:"
 // Title-family media IDs also retain source identity when context or headings
 // give distinct captionless media the same text.
 func canonicalChunkID(docID string, ck schema.ChunkDoc) string {
-	// A title-family captionless image can already carry a source/payload/body
-	// identity. Only the title crop bridge marks these finalized IDs; other
-	// chunkers may carry upstream IDs whose text they have since rewritten.
+	if ck.ID != "" && ck.Extra[schema.ParentImageIdentityKey] != nil {
+		return ck.ID
+	}
+	if len(ck.Figures) > 0 {
+		return imageOwnerID(docID, canonicalChunkText(ck), ck.Figures)
+	}
 	if ck.ID != "" && string(ck.Extra[titleMediaContextIDKey]) == "true" {
 		return ck.ID
 	}
@@ -462,11 +462,14 @@ func mediaChunkIdentity(image, imgID string, ref *entity.MediaRef) string {
 // The body goes through setChunkText, so TKNums keeps describing the body the
 // chunk carries now instead of the bare payload it replaced.
 //
-// Only media chunks carry context (attachMediaContext and
-// attachGeneralMediaContext write it), so text chunks pass through untouched.
+// Only media chunks carry context (attachSharedMediaContext writes it), so text
+// chunks pass through untouched.
 func materializeMediaContext(ck schema.ChunkDoc) schema.ChunkDoc {
 	if ck.ContextAbove == "" && ck.ContextBelow == "" {
 		return ck
+	}
+	if len(ck.Figures) > 0 {
+		ck.Figures = shiftFigures(ck.Figures, visibleLength(ck.ContextAbove))
 	}
 	setChunkText(&ck, removeTag(schema.ContextualText(ck)))
 	ck.ContextAbove = ""

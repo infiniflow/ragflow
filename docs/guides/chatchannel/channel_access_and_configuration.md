@@ -30,7 +30,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a Discord channel in RAGFlow, fill in the `BotToken` obtained from the Discord Developer Portal and connect the channel to a Chat after saving it. The bot must join the target server and have permissions to read and send messages. If `MessageContentIntent` is not enabled, the bot may appear online but fail to read the body text of user messages.
+When adding a Discord channel in RAGFlow, fill in the `BotToken` obtained from the Discord Developer Portal and connect the channel to a Chat or Agent after saving it. The bot must join the target server and have permissions to read and send messages. If `MessageContentIntent` is not enabled, the bot may appear online but fail to read the body text of user messages.
 
 Connection verification:
 
@@ -56,7 +56,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a DingTalk channel in RAGFlow, fill in the `ClientID` and `ClientSecret` from the DingTalk Open Platform and connect the channel to a Chat after saving it. DingTalk replies depend on the conversation `Webhook` returned in message events. Therefore, the user must first send a message to the bot in DingTalk before RAGFlow can return a reply in the corresponding conversation.
+When adding a DingTalk channel in RAGFlow, fill in the `ClientID` and `ClientSecret` from the DingTalk Open Platform and connect the channel to a Chat or Agent after saving it. DingTalk replies depend on the conversation `Webhook` returned in message events. Therefore, the user must first send a message to the bot in DingTalk before RAGFlow can return a reply in the corresponding conversation.
 
 Connection verification:
 
@@ -83,7 +83,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a Feishu / Lark channel in RAGFlow, fill in the `AppID` and `AppSecret` from the open platform and select the `Domain` based on the platform where the application is located. After saving the configuration, connect the channel to a Chat and add the bot to the Feishu / Lark conversation where it will be used.
+When adding a Feishu / Lark channel in RAGFlow, fill in the `AppID` and `AppSecret` from the open platform and select the `Domain` based on the platform where the application is located. After saving the configuration, connect the channel to a Chat or Agent and add the bot to the Feishu / Lark conversation where it will be used.
 
 Connection verification:
 
@@ -110,7 +110,7 @@ Configuration parameters:
 
 Usage:
 
-When adding a QQ Bot channel in RAGFlow, fill in the `AppID` and `ClientSecret` obtained from the QQ platform and connect the channel to a Chat after saving it. In ordinary public network environments, keep `BaseURL` empty and use the system default address. Fill in this parameter only when the platform requires another API domain name, a proxy gateway, or a private forwarding address.
+When adding a QQ Bot channel in RAGFlow, fill in the `AppID` and `ClientSecret` obtained from the QQ platform and connect the channel to a Chat or Agent after saving it. In ordinary public network environments, keep `BaseURL` empty and use the system default address. Fill in this parameter only when the platform requires another API domain name, a proxy gateway, or a private forwarding address.
 
 Connection verification:
 
@@ -177,7 +177,7 @@ Usage:
 
 The credentials for `Webhook` and `WebSocket` cannot be mixed. When selecting `WebSocket`, first create a smart bot in WeCom, then fill the obtained `BotID` and `Secret` into RAGFlow. When selecting `Webhook`, fill in `CorpID`, `AgentID`, `Secret`, `Token`, and `AESKey` according to the WeCom application callback configuration.
 
-After saving the channel, [connect it to a Chat](./connect_chat.md). Users can then send messages to the bot in WeCom and receive replies from the connected Chat.
+After saving the channel, [connect it to a Chat or Agent](./connect_chat.md). Users can then send messages to the bot in WeCom and receive replies.
 
 Connection verification:
 
@@ -210,7 +210,7 @@ WhatsApp depends on the `WhatsAppGateway` in the RAGFlow backend. By default, RA
 
 Connection verification:
 
-After completing QR scanning and connecting the channel to a Chat, use another WhatsApp account to send a test message to this account and verify whether replies are received normally.
+After completing QR scanning and connecting the channel to a Chat or Agent, use another WhatsApp account to send a test message to this account and verify whether replies are received normally.
 
 :::caution NOTE
 

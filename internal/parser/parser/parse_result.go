@@ -15,7 +15,7 @@
 //
 
 // ParseResult is the structured output contract for the Go parser
-// library. Parsers surface a Python-compatible stage-boundary payload:
+// library. Parsers surface a stage-boundary payload:
 //
 //	file (enriched metadata)
 //	JSON (structured backend output, typed as DocItems)
@@ -85,8 +85,8 @@ type ParseResultProducer interface {
 	ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult
 }
 
-// Canonical document type identifiers used in structured JSON items.
-// These align directly with Python's doc_type_kwd contract.
+// Canonical document type identifiers used in structured JSON items
+// under the doc_type_kwd key.
 const (
 	DocTypeKey   = "doc_type_kwd"
 	DocTypeText  = "text"

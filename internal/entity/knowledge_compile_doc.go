@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package entity
 
@@ -25,11 +26,12 @@ const (
 	DatasetStatePending   = "pending"   // backlog non-empty, awaiting claim
 	DatasetStateRunning   = "running"   // a worker holds the lease and is merging
 	DatasetStateCompleted = "completed" // backlog drained to empty
+	DatasetStateFailed    = "failed"    // retry budget exhausted; needs new work or manual retry
 )
 
 // KnowledgeCompileDataset is the MySQL scheduling row for the dataset-level
-// post-processing consumer (knowledge_compile_design.md §11.4, Option E). It is
-// the scheduling system of record together with KnowledgeCompileBacklog and
+// post-processing consumer. It is the scheduling system of record together with
+// KnowledgeCompileBacklog and
 // KnowledgeCompileInflight. The claim_* fields hold the owner/lease used for
 // crash recovery. NATS notify is only a wake-up; same-KB serialization comes
 // from locking this row before changing either queue, not from the broker.
@@ -49,7 +51,10 @@ type KnowledgeCompileDataset struct {
 	// ErrorMsg is the most recent failure/retry diagnostic. It is TEXT with no
 	// DDL default (MySQL 8.0.13+ rejects a literal default on TEXT, Error 1101);
 	// the application always writes it explicitly when set.
-	ErrorMsg     string  `gorm:"column:error_msg;type:text;not null" json:"error_msg"`
+	ErrorMsg string `gorm:"column:error_msg;type:text;not null" json:"error_msg"`
+	// RetryCount counts consecutive failed claim attempts; reset on Ack or when
+	// new backlog work arrives after a terminal failure.
+	RetryCount   int     `gorm:"column:retry_count;not null;default:0" json:"retry_count"`
 	Progress     float64 `gorm:"column:progress;not null;default:0" json:"progress"`
 	CurrentPhase string  `gorm:"column:current_phase;size:64;not null;default:''" json:"current_phase"`
 	ProgressMsg  string  `gorm:"column:progress_msg;type:text;not null" json:"progress_msg"`

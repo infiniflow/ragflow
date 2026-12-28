@@ -14,18 +14,29 @@
  *  limitations under the License.
  */
 
+import { CategorizedSelect } from '@/components/categorized-select';
+import { RAGFlowAvatar } from '@/components/ragflow-avatar';
 import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal/modal';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
-import { useFetchAllAgentList } from '@/hooks/use-agent-request';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  useFetchAgentById,
+  useFetchAgentListInfinite,
+} from '@/hooks/use-agent-request';
+import {
+  useFetchChatById,
+  useFetchChatListInfinite,
+} from '@/hooks/use-chat-request';
+import { useDebounce } from 'ahooks';
+import { MessagesSquare, Network } from 'lucide-react';
+import { useCallback, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  useChatChannelDialogList,
-  useConnectChatChannelDialog,
-} from '../hooks';
+  ChatChannelTargetType,
+  toChatChannelBinding,
+  toChatChannelTargetValue,
+} from '../connect-target';
+import { useConnectChatChannelDialog } from '../hooks';
 import { IChatChannelBase } from '../interface';
-import { toChatChannelTargetValue } from '../connect-target';
 
 const ConnectDialogModal = ({
   visible,
@@ -36,38 +47,164 @@ const ConnectDialogModal = ({
   hideModal: () => void;
   channel?: IChatChannelBase;
 }) => {
+  if (!visible) {
+    return null;
+  }
+
+  return <ConnectDialogContent hideModal={hideModal} channel={channel} />;
+};
+
+function getTargetValue(channel?: IChatChannelBase) {
+  return channel?.agent_id
+    ? toChatChannelTargetValue(ChatChannelTargetType.Agent, channel.agent_id)
+    : toChatChannelTargetValue(ChatChannelTargetType.Chat, channel?.chat_id);
+}
+
+// Keep the selected target listed when its page hasn't loaded yet, so the
+// trigger and the option list can resolve it by id.
+function withTarget<T extends { id: string }>(items: T[], target?: T) {
+  if (!target || items.some((item) => item.id === target.id)) {
+    return items;
+  }
+  return [...items, target];
+}
+
+function ConnectDialogContent({
+  hideModal,
+  channel,
+}: {
+  hideModal: () => void;
+  channel?: IChatChannelBase;
+}) {
   const { t } = useTranslation();
-  const { dialogs } = useChatChannelDialogList();
-  const { data: agents } = useFetchAllAgentList();
+  const selectId = useId();
   const { connect, connecting } = useConnectChatChannelDialog();
-  const [targetValue, setTargetValue] = useState<string | undefined>(
+  const [targetValue, setTargetValue] = useState<string | undefined>(() =>
+    getTargetValue(channel),
+  );
+  const [activeCategory, setActiveCategory] = useState<string>(() =>
     channel?.agent_id
-      ? toChatChannelTargetValue('agent', channel.agent_id)
-      : toChatChannelTargetValue('chat', channel?.chat_id),
+      ? ChatChannelTargetType.Agent
+      : ChatChannelTargetType.Chat,
+  );
+  const [searchString, setSearchString] = useState('');
+  const debouncedSearchString = useDebounce(searchString, { wait: 500 });
+
+  const dialogPage = useFetchChatListInfinite(debouncedSearchString);
+  const agentPage = useFetchAgentListInfinite(debouncedSearchString);
+
+  const binding = useMemo(
+    () => toChatChannelBinding(targetValue),
+    [targetValue],
+  );
+  // Only fetch the selected target when the loaded pages don't contain it.
+  const missingChatId =
+    binding.chat_id &&
+    !dialogPage.chats.some((chat) => chat.id === binding.chat_id)
+      ? binding.chat_id
+      : undefined;
+  const missingAgentId =
+    binding.agent_id &&
+    !agentPage.agents.some((agent) => agent.id === binding.agent_id)
+      ? binding.agent_id
+      : undefined;
+  const { data: selectedChat, isFetching: selectedChatLoading } =
+    useFetchChatById(missingChatId);
+  const { data: selectedAgent, isFetching: selectedAgentLoading } =
+    useFetchAgentById(missingAgentId);
+
+  const categories = useMemo(
+    () => [
+      {
+        value: ChatChannelTargetType.Chat,
+        label: t('setting.chatChannelChatTab'),
+        icon: <MessagesSquare className="size-4" />,
+        count: dialogPage.total,
+      },
+      {
+        value: ChatChannelTargetType.Agent,
+        label: t('setting.chatChannelAgent'),
+        icon: <Network className="size-4" />,
+        count: agentPage.total,
+      },
+    ],
+    [agentPage.total, dialogPage.total, t],
   );
 
-  useEffect(() => {
-    setTargetValue(
-      channel?.agent_id
-        ? toChatChannelTargetValue('agent', channel.agent_id)
-        : toChatChannelTargetValue('chat', channel?.chat_id),
-    );
-  }, [channel?.id, channel?.chat_id, channel?.agent_id]);
+  const options = useMemo(() => {
+    const chats = withTarget(dialogPage.chats, selectedChat);
+    const agents = withTarget(agentPage.agents, selectedAgent);
 
-  const options = useMemo(
-    () => [
-      ...(dialogs || []).map((d) => ({
-        label: `[${t('setting.chatChannelAssistant')}] ${d.name}`,
-        value: toChatChannelTargetValue('chat', d.id)!,
-      })),
-      ...(agents || [])
-        .filter((agent) => 'title' in agent)
-        .map((agent) => ({
-          label: `[${t('setting.chatChannelAgent')}] ${agent.title}`,
-          value: toChatChannelTargetValue('agent', agent.id)!,
+    return [
+      {
+        value: ChatChannelTargetType.Chat,
+        label: t('setting.chatChannelChatTab'),
+        options: chats.map((chat) => ({
+          label: chat.name,
+          value: toChatChannelTargetValue(ChatChannelTargetType.Chat, chat.id)!,
+          icon: (
+            <RAGFlowAvatar
+              className="size-4"
+              avatar={chat.icon}
+              name={chat.name}
+            />
+          ),
         })),
-    ],
-    [agents, dialogs, t],
+      },
+      {
+        value: ChatChannelTargetType.Agent,
+        label: t('setting.chatChannelAgent'),
+        options: agents.map((agent) => ({
+          label: agent.title,
+          value: toChatChannelTargetValue(
+            ChatChannelTargetType.Agent,
+            agent.id,
+          )!,
+          icon: (
+            <RAGFlowAvatar
+              className="size-4"
+              avatar={agent.avatar}
+              name={agent.title}
+            />
+          ),
+        })),
+      },
+    ];
+  }, [agentPage.agents, dialogPage.chats, selectedAgent, selectedChat, t]);
+
+  const { fetchNextPage: fetchNextChatPage } = dialogPage;
+  const { fetchNextPage: fetchNextAgentPage } = agentPage;
+  const isAgentCategory = activeCategory === ChatChannelTargetType.Agent;
+  const hasMore = isAgentCategory
+    ? agentPage.hasNextPage
+    : dialogPage.hasNextPage;
+  const loadingMore = isAgentCategory
+    ? agentPage.isFetching
+    : dialogPage.isFetching;
+  const targetLoading = selectedChatLoading || selectedAgentLoading;
+
+  const handleTargetChange = useCallback((value: string) => {
+    setTargetValue(value || undefined);
+  }, []);
+
+  const handleLoadMore = useCallback(
+    (category: string) => {
+      if (category === ChatChannelTargetType.Agent) {
+        fetchNextAgentPage();
+      } else {
+        fetchNextChatPage();
+      }
+    },
+    [fetchNextAgentPage, fetchNextChatPage],
+  );
+
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) {
+        hideModal();
+      }
+    },
+    [hideModal],
   );
 
   const handleConfirm = async () => {
@@ -83,30 +220,42 @@ const ConnectDialogModal = ({
   return (
     <Modal
       title={t('setting.connectDialogTitle', { name: channel?.name })}
-      open={visible}
+      open
       maskClosable={false}
-      onOpenChange={(open) => !open && hideModal()}
+      onOpenChange={handleOpenChange}
       footer={
         <div className="flex justify-end gap-2">
           <Button variant={'outline'} onClick={hideModal}>
             {t('common.cancel')}
           </Button>
           <Button onClick={handleConfirm} disabled={connecting}>
-            {t('common.confirm')}
+            {t('common.save')}
           </Button>
         </div>
       }
     >
       <div className="px-2 py-4 flex flex-col gap-1.5">
-        <label className="text-sm text-text-secondary">
+        <label htmlFor={selectId} className="text-sm text-text-secondary">
           {t('setting.selectDialog')}
         </label>
-        <SelectWithSearch
-          value={targetValue}
-          onChange={(val: string) => setTargetValue(val || undefined)}
+        <CategorizedSelect
+          triggerId={selectId}
+          categories={categories}
+          activeCategory={activeCategory}
+          onCategoryChange={setActiveCategory}
           options={options}
+          value={targetValue}
+          onChange={handleTargetChange}
           allowClear
+          showSelectedIcon
           placeholder={t('setting.selectDialog')}
+          alwaysShowSearch
+          shouldFilter={false}
+          onSearchChange={setSearchString}
+          onLoadMore={handleLoadMore}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loading={targetLoading}
         />
         <p className="text-xs text-text-secondary/70 mt-1">
           {t('setting.connectDialogTip')}
@@ -114,6 +263,6 @@ const ConnectDialogModal = ({
       </div>
     </Modal>
   );
-};
+}
 
 export default ConnectDialogModal;

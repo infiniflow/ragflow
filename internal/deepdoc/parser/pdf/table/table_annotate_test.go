@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -594,6 +610,25 @@ func (m *MockTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.T
 // AttachSpanInfo is a no-op for the fake builder.
 func (m *MockTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
+// BuildTable satisfies the single-method TableBuilder contract. The mock's
+// assembly is deliberately minimal: it runs the shared routine with no TSR
+// cells, so the annotation write-back tests exercise that path in isolation.
+func (m *MockTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return assembleTable(ctx, scale, croppedImg, match, boxes, m)
+}
+
+func (m *MockTableBuilder) detectCells(context.Context, image.Image) ([]pdf.TSRCell, error) {
+	return nil, nil
+}
+func (m *MockTableBuilder) groupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
+	return m.GroupCells(cells)
+}
+func (m *MockTableBuilder) finalizeGrid(g [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return m.FinalizeGrid(g, boxes)
+}
+func (m *MockTableBuilder) attachSpanInfo(item *pdf.TableItem) { m.AttachSpanInfo(item) }
+func (m *MockTableBuilder) rendersOwnHTML() bool               { return false }
+
 // ── writeTableAnnotations unit tests ──────────────────────────────────
 
 func TestWriteTableAnnotations_WriteBack(t *testing.T) {
@@ -612,7 +647,7 @@ func TestWriteTableAnnotations_WriteBack(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return [][]pdf.TSRCell{{cells[0]}, {cells[1]}}
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb.GroupCells)
 
 	if boxes[0].R != 0 {
 		t.Errorf("box 0 R = %d, want 0", boxes[0].R)
@@ -642,7 +677,7 @@ func TestWriteTableAnnotations_ScaleDown(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return [][]pdf.TSRCell{{cells[0]}}
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, scale, 0, 0, tb.GroupCells)
 
 	// After scale-down: RTop / 3 should be in PDF space (~10).
 	if boxes[0].RTop == 0 {
@@ -660,7 +695,7 @@ func TestWriteTableAnnotations_EmptyCells(t *testing.T) {
 	}}
 	// Should not panic with empty cells; R stays missing and C uses the
 	// X-order fallback.
-	WriteTableAnnotations(boxes, BoxIdx, cells, 3.0, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, cells, 3.0, 0, 0, tb.GroupCells)
 	if boxes[0].R != -1 || boxes[0].C != 0 {
 		t.Errorf("empty cells: R=%d C=%d, want -1,0", boxes[0].R, boxes[0].C)
 	}
@@ -676,7 +711,7 @@ func TestWriteTableAnnotations_EmptyGridKeepsCFallback(t *testing.T) {
 	tb := &MockTableBuilder{GroupCellsFn: func(cells []pdf.TSRCell) [][]pdf.TSRCell {
 		return nil
 	}}
-	WriteTableAnnotations(boxes, BoxIdx, nil, 3.0, 0, 0, tb)
+	writeTableAnnotations(boxes, BoxIdx, nil, 3.0, 0, 0, tb.GroupCells)
 
 	if boxes[1].C != 0 || boxes[0].C != 1 {
 		t.Errorf("C fallback = A:%d B:%d, want A:0 B:1", boxes[1].C, boxes[0].C)
@@ -684,86 +719,6 @@ func TestWriteTableAnnotations_EmptyGridKeepsCFallback(t *testing.T) {
 	if boxes[0].R != -1 || boxes[1].R != -1 {
 		t.Errorf("empty grid R = %d/%d, want -1/-1", boxes[0].R, boxes[1].R)
 	}
-}
-
-// ── markNoMergeTables unit tests ─────────────────────────────────────
-
-func TestMarkNoMergeTables_CaptionAfterTable(t *testing.T) {
-	boxes := []pdf.TextBox{
-		{X0: 0, X1: 100, Top: 0, Bottom: 30, LayoutType: "table"},
-		{X0: 0, X1: 100, Top: 35, Bottom: 50, LayoutType: "table caption", Text: "表1：标题"},
-	}
-	tables := []pdf.TableItem{
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 0, Bottom: 30}}},
-	}
-	MarkNoMergeTables(boxes, tables)
-	if !tables[0].NoMerge {
-		t.Error("table followed by caption should be marked NoMerge")
-	}
-}
-
-func TestMarkNoMergeTables_TitleAfterTable(t *testing.T) {
-	boxes := []pdf.TextBox{
-		{X0: 0, X1: 100, Top: 0, Bottom: 30, LayoutType: "table"},
-		{X0: 0, X1: 100, Top: 35, Bottom: 50, LayoutType: "title"},
-	}
-	tables := []pdf.TableItem{
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 0, Bottom: 30}}},
-	}
-	MarkNoMergeTables(boxes, tables)
-	if !tables[0].NoMerge {
-		t.Error("table followed by title should be marked NoMerge")
-	}
-}
-
-func TestMarkNoMergeTables_NoCaptionAfter(t *testing.T) {
-	boxes := []pdf.TextBox{
-		{X0: 0, X1: 100, Top: 0, Bottom: 30, LayoutType: "table"},
-		{X0: 0, X1: 100, Top: 35, Bottom: 50, LayoutType: "text"},
-		{X0: 0, X1: 100, Top: 55, Bottom: 70, LayoutType: "table"},
-	}
-	tables := []pdf.TableItem{
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 0, Bottom: 30}}},
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 55, Bottom: 70}}},
-	}
-	MarkNoMergeTables(boxes, tables)
-	if tables[0].NoMerge {
-		t.Error("table followed by text should NOT be marked NoMerge")
-	}
-	if tables[1].NoMerge {
-		t.Error("last table should NOT be marked NoMerge")
-	}
-}
-
-func TestMarkNoMergeTables_StaleLastTableTI(t *testing.T) {
-	// Scenario: table box that does NOT overlap any pdf.TableItem.Position
-	// should reset lastTableTI. Otherwise the next caption marks the
-	// wrong (non-adjacent) table as NoMerge.
-	// Box 0: "table", overlaps table[0] → lastTableTI = 0
-	// Box 1: "table", no overlap → lastTableTI should reset to -1
-	// Box 2: "title" → should be a no-op (no adjacent table)
-	boxes := []pdf.TextBox{
-		{X0: 0, X1: 100, Top: 0, Bottom: 30, LayoutType: "table"},
-		{X0: 500, X1: 600, Top: 100, Bottom: 130, LayoutType: "table"}, // far away, no overlap
-		{X0: 0, X1: 100, Top: 140, Bottom: 160, LayoutType: "title"},
-	}
-	tables := []pdf.TableItem{
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 0, Bottom: 30}}},  // table 0
-		{Positions: []pdf.Position{{Left: 0, Right: 100, Top: 35, Bottom: 65}}}, // table 1 — box 0 doesn't overlap this either
-	}
-	MarkNoMergeTables(boxes, tables)
-	// table[0] should NOT be NoMerge: the title follows a non-matching
-	// table box, not table[0] directly.
-	if tables[0].NoMerge {
-		t.Error("stale lastTableTI: table[0] incorrectly marked NoMerge — " +
-			"the non-overlapping table box (box 1) should have reset lastTableTI")
-	}
-}
-
-func TestMarkNoMergeTables_EmptyInputs(t *testing.T) {
-	// Should not panic with empty inputs.
-	MarkNoMergeTables(nil, nil)
-	MarkNoMergeTables([]pdf.TextBox{}, []pdf.TableItem{})
 }
 
 // TestGarbageKeepFeat_ReferenceKeepsCrossReference pins text retention: a

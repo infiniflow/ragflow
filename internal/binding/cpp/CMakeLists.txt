@@ -66,7 +66,7 @@ if(APPLE)
                 "Install pcre2 with the Homebrew that matches the target architecture, "
                 "or point CMake at a matching archive:\n"
                 "  cmake ... -DPCRE2_STATIC_LIB=/path/to/libpcre2-8.a\n"
-                "  build.sh: RAGFLOW_CMAKE_ARGS=-DPCRE2_STATIC_LIB=/path/to/libpcre2-8.a bash build.sh")
+                "  Pass the matching archive to CMake with -DPCRE2_STATIC_LIB.")
         endif()
     endforeach()
     set(PCRE2_LIB "${PCRE2_STATIC_LIB}")
@@ -83,7 +83,7 @@ elseif(MINGW)
         message(FATAL_ERROR
             "MinGW builds need a static PCRE2 archive. Pass\n"
             "  -DPCRE2_STATIC_LIB=/path/to/libpcre2-8.a\n"
-            "(build.sh: RAGFLOW_CMAKE_ARGS=-DPCRE2_STATIC_LIB=... bash build.sh --cpp)")
+            "(build.sh also accepts RAGFLOW_PCRE2_STATIC_LIB.)")
     endif()
     set(PCRE2_LIB "${PCRE2_STATIC_LIB}")
 else()

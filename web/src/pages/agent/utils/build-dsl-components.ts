@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   DSL,
   DSLComponents,
@@ -76,13 +92,48 @@ function buildAgentTools(edges: Edge[], nodes: Node[], nodeId: string) {
   };
 }
 
+type CategorizeNormalizeMeta = {
+  categoriesInferred?: boolean;
+  fallbackUuids?: string[];
+  defaultUuid?: string;
+};
+
+type CategorizeFormWithInferred = ICategorizeForm & {
+  categories?: string[];
+  default_category?: string;
+  __normalize_meta?: CategorizeNormalizeMeta;
+};
+
 function buildCategorize(edges: Edge[], nodes: Node[], nodeId: string) {
   const node = nodes.find((x) => x.id === nodeId);
-  const params = { ...(node?.data.form ?? {}) } as ICategorizeForm;
+  const params = { ...(node?.data.form ?? {}) } as CategorizeFormWithInferred;
   if (node && node.data.label === Operator.Categorize) {
     const subEdges = edges.filter((x) => x.source === nodeId);
 
     const items = params.items || [];
+    const meta = params.__normalize_meta;
+    if (meta) {
+      if (meta.categoriesInferred === true) {
+        const fallback = new Set(
+          Array.isArray(meta.fallbackUuids) ? meta.fallbackUuids : [],
+        );
+        params.categories = items
+          .filter((item) => !fallback.has(item.uuid))
+          .map((item) => item.name);
+      }
+      if (typeof meta.defaultUuid === 'string' && meta.defaultUuid) {
+        const defaultItem = items.find(
+          (item) => item.uuid === meta.defaultUuid,
+        );
+        if (defaultItem) {
+          params.default_category = defaultItem.name;
+        } else {
+          delete params.default_category;
+        }
+      }
+      // Retain the marker in component params so a components-only reload can
+      // keep synchronizing generated categories/defaults on later edits.
+    }
 
     const nextCategoryDescription = items.reduce<
       ICategorizeForm['category_description']
@@ -250,7 +301,7 @@ export const buildDslComponentsByGraph = (
           if (Array.isArray(params.inputs)) {
             params = {
               ...params,
-              inputs: params.inputs.reduce(
+              inputs: (params.inputs as BeginQuery[]).reduce(
                 (
                   inputs: Record<string, Omit<BeginQuery, 'key'>>,
                   { key, ...value }: BeginQuery,

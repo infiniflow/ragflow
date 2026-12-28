@@ -20,11 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
-	"ragflow/internal/server/local"
 	"ragflow/internal/service"
 	"ragflow/internal/service/billing"
 
@@ -99,8 +97,7 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 		}
 
 		if auth == "" {
-			// Mirror Python's login_required(auth_types=AUTH_BETA): any auth
-			// failure on beta endpoints is a business error, not an HTTP 401.
+			// Any auth failure on beta endpoints returns a business error, not an HTTP 401.
 			common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
 			c.Abort()
 			return
@@ -137,13 +134,14 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 			}
 			setAuthIdentity(c, identity)
 			c.Set("auth_via_beta_token", true)
+			markPublicExecution(c)
 			if identity.APIToken != nil && identity.APIToken.DialogID != nil {
 				c.Set("agent_id", *identity.APIToken.DialogID)
 			}
 			c.Next()
 			return
 		}
-		// Mirror Python's login_required(auth_types=AUTH_BETA).
+		// Reject unresolved credentials with a business error rather than HTTP 401.
 		common.RespondError(c, common.CodeDataError, "Authorization is not valid!")
 		c.Abort()
 	}
@@ -151,65 +149,10 @@ func (h *AuthHandler) BetaAuthMiddleware() gin.HandlerFunc {
 
 // AuthMiddleware authenticates API requests and rejects system admins from
 // using the tenant API surface.
-func (h *AuthHandler) AuthMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx := c.Request.Context()
-		token := c.GetHeader("Authorization")
-		if token == "" {
-			common.Respond(c, http.StatusUnauthorized, 401, nil, "Missing Authorization header")
-			c.Abort()
-			return
-		}
-
-		authViaAPIToken := false
-
-		identity, code, err := h.userService.ResolveAccessToken(ctx, token)
-		if err != nil {
-			identity, code, err = h.userService.ResolveAPIToken(ctx, token)
-			if err != nil {
-				common.Respond(c, http.StatusUnauthorized, code, nil, "Invalid access token")
-				c.Abort()
-				return
-			}
-			authViaAPIToken = true
-		}
-
-		if authViaAPIToken {
-			if allowed, err := billing.Get().APIAuthAllowed(ctx, identity.TenantID); !allowed {
-				if err == nil {
-					err = errors.New("access is not allowed")
-				}
-				common.Respond(c, http.StatusForbidden, common.CodeForbidden, nil, err.Error())
-				c.Abort()
-				return
-			}
-		}
-
-		if identity.User.IsSuperuser != nil && *identity.User.IsSuperuser {
-			common.Respond(c, http.StatusForbidden, common.CodeForbidden, nil, "Super user shouldn't access the URL")
-			c.Abort()
-			return
-		}
-
-		if !local.IsAdminAvailable() {
-			adminStatus := local.GetAdminStatus()
-			errMsg := fmt.Sprintf("server error: %s", adminStatus.Reason)
-			common.Warn(errMsg)
-			common.Respond(c, http.StatusServiceUnavailable, common.CodeUnauthorized, nil, errMsg)
-			c.Abort()
-			return
-		}
-
-		setAuthIdentity(c, identity)
-		c.Set("email", identity.User.Email)
-		c.Set("auth_via_api_token", authViaAPIToken)
-		c.Next()
-	}
-}
 
 func setAuthIdentity(c *gin.Context, identity *service.AuthIdentity) {
 	c.Set("user", identity.User)
 	c.Set("user_id", identity.User.ID)
 	c.Set("tenant_id", identity.TenantID)
-	c.Request = c.Request.WithContext(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID))
+	c.Request = c.Request.WithContext(permission.WithRequestCache(permission.WithIdentity(c.Request.Context(), identity.User.ID, identity.TenantID)))
 }

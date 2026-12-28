@@ -19,6 +19,7 @@ package dataset
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,13 +243,27 @@ func TestDeleteDatasetAbortsWhenStoppingTasksFails(t *testing.T) {
 // before the caller's transaction commits.
 type countingDeleteEngine struct {
 	fakeChatDocEngine
+	engineType   string
 	chunkCalls   int
+	chunkCond    map[string]interface{}
+	dropCalls    int
 	metadataCall int
 }
 
-func (e *countingDeleteEngine) DeleteChunks(_ context.Context, _ map[string]interface{}, _, _ string) (int64, error) {
+func (e *countingDeleteEngine) GetType() string {
+	if e.engineType != "" {
+		return e.engineType
+	}
+	return "fake"
+}
+func (e *countingDeleteEngine) DeleteChunks(_ context.Context, cond map[string]interface{}, _, _ string) (int64, error) {
 	e.chunkCalls++
+	e.chunkCond = cond
 	return 0, nil
+}
+func (e *countingDeleteEngine) DropChunkStore(_ context.Context, _, _ string) error {
+	e.dropCalls++
+	return nil
 }
 func (e *countingDeleteEngine) DeleteMetadata(_ context.Context, _ map[string]interface{}, _ string) (int64, error) {
 	e.metadataCall++
@@ -485,5 +500,131 @@ func TestCleanupDatasetExternalDetachesFromRequestContext(t *testing.T) {
 	}
 	if eng.liveChunkCalls == 0 || eng.liveMetaCalls == 0 {
 		t.Fatalf("cleanup skipped engine deletes on a canceled context: liveChunkCalls=%d liveMetaCalls=%d", eng.liveChunkCalls, eng.liveMetaCalls)
+	}
+}
+
+// TestDeleteDatasetsWithoutDocumentsDropsInfinityTable pins the empty-dataset
+// path: deleting a dataset whose last document was already removed must
+// still drop its Infinity chunk table and metadata, scoped by kb_id.
+func TestDeleteDatasetsWithoutDocumentsDropsInfinityTable(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	ensureDatasetTestMembership(t, "tenant-1", "tenant-1", "owner")
+	kbID := "11111111111111111111111111111111"
+	insertDatasetUpdateKB(t, kbID, "tenant-1", "Dataset")
+	factory := storage.GetStorageFactory()
+	previous := factory.GetStorage()
+	factory.SetStorage(storage.NewMemoryStorage())
+	t.Cleanup(func() { factory.SetStorage(previous) })
+
+	eng := &countingDeleteEngine{engineType: "infinity"}
+	svc := testDatasetUpdateService(t)
+	svc.docEngine = eng
+	ctx := withDatasetTestContext(t.Context(), "tenant-1", "tenant-1")
+	if _, code, err := svc.DeleteDatasets(ctx, []string{kbID}, false); err != nil || code != common.CodeSuccess {
+		t.Fatalf("delete datasets: code=%v err=%v", code, err)
+	}
+	if eng.dropCalls != 1 {
+		t.Fatalf("chunk table drops = %d, want 1", eng.dropCalls)
+	}
+	if eng.chunkCalls != 0 {
+		t.Fatalf("chunk row deletes = %d, want 0 for Infinity", eng.chunkCalls)
+	}
+	if eng.metadataCall != 1 {
+		t.Fatalf("metadata deletes = %d, want 1", eng.metadataCall)
+	}
+}
+
+func TestDeleteDatasetPreservesSharedMirrorsAndLocalChildren(t *testing.T) {
+	for _, source := range []string{"lark/connector", "filesystem/connector"} {
+		t.Run(source, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertDatasetUpdateKB(t, "kb-1", "tenant-1", "Dataset")
+			insertDatasetUpdateKB(t, "kb-2", "tenant-1", "Other")
+			kbID := "kb-1"
+			for _, folder := range []entity.File{
+				{ID: "root", ParentID: "root", TenantID: "tenant-1", UserID: "owner", CreatedBy: "owner", Name: "Root", Type: "folder"},
+				{ID: "dataset", ParentID: "root", TenantID: "tenant-1", UserID: "owner", CreatedBy: "owner", Name: "Dataset", Type: "folder", SourceType: "knowledgebase", DatasetID: &kbID},
+				{ID: "local-folder", ParentID: "dataset", TenantID: "tenant-1", UserID: "owner", CreatedBy: "owner", Name: "nested", Type: "folder"},
+				{ID: "local-file", ParentID: "local-folder", TenantID: "tenant-1", UserID: "owner", CreatedBy: "owner", Name: "local.txt", Type: "txt"},
+			} {
+				if err := db.Create(&folder).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Create(&entity.Connector{ID: "connector", TenantID: "tenant-1", UserID: "owner", Source: strings.Split(source, "/")[0], Name: "Source", Config: entity.ConnectorConfig{}}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.Connector2Kb{ID: "binding", ConnectorID: "connector", KbID: kbID, AutoParse: "1", ImportMode: "reference"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			fileDAO := dao.NewFileDAO()
+			for _, id := range []string{"shared", "unshared"} {
+				locator := "nested/" + id + ".txt"
+				doc := &entity.Document{ID: id, KbID: kbID, Name: &id, SourceType: source, SourceLocator: &locator, Type: "txt", ParserID: "naive", ParserConfig: entity.JSONMap{}, CreatedBy: "owner", Suffix: "txt"}
+				if err := db.Create(doc).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := fileDAO.AddMirroredFile(t.Context(), db, doc, "dataset", "tenant-1", "owner"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var shared, unshared, local entity.File
+			if err := db.Where("name = ? AND type <> ?", "shared", "folder").Take(&shared).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Where("name = ? AND type <> ?", "unshared", "folder").Take(&unshared).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Where("id = ?", "local-folder").Take(&local).Error; err != nil {
+				t.Fatal(err)
+			}
+			if local.DatasetID != nil || shared.ParentID == local.ID || shared.ParentID != unshared.ParentID {
+				t.Fatal("mirroring adopted the independent local folder")
+			}
+			survivorID := "survivor"
+			if err := db.Create(&entity.Document{ID: survivorID, KbID: "kb-2", Type: "txt", ParserID: "naive", ParserConfig: entity.JSONMap{}, CreatedBy: "owner", Suffix: "txt", SourceType: source}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&entity.File2Document{ID: "surviving-link", FileID: &shared.ID, DocumentID: &survivorID}).Error; err != nil {
+				t.Fatal(err)
+			}
+			kb, err := dao.NewKnowledgebaseDAO().GetByID(t.Context(), db, kbID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := testDatasetUpdateService(t).DeleteDatasetTx(t.Context(), db, kb); err != nil {
+				t.Fatal(err)
+			}
+			for _, check := range []struct{ id, parent string }{{shared.ID, shared.ParentID}, {"local-folder", "dataset"}, {"local-file", "local-folder"}} {
+				var file entity.File
+				if err := db.Where("id = ?", check.id).Take(&file).Error; err != nil || file.ParentID != check.parent {
+					t.Fatalf("surviving file %s: parent=%q err=%v", check.id, file.ParentID, err)
+				}
+			}
+			var count int64
+			if err := db.Model(&entity.File{}).Where("id IN ?", []string{unshared.ID}).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("deleted dataset file rows retained: count=%d err=%v", count, err)
+			}
+			for _, folderID := range []string{"dataset", shared.ParentID} {
+				var folder entity.File
+				if err := db.Where("id = ?", folderID).Take(&folder).Error; err != nil {
+					t.Fatal(err)
+				}
+				if folder.DatasetID != nil || folder.SourceType != "" || folder.SourceIdentity != nil || folder.SourceLocator != nil {
+					t.Fatalf("retained folder %s still has dataset provenance: %+v", folderID, folder)
+				}
+			}
+			if err := db.Model(&entity.File{}).Where("dataset_id = ?", kbID).Count(&count).Error; err != nil || count != 0 {
+				t.Fatalf("surviving folders still bound to deleted dataset: count=%d err=%v", count, err)
+			}
+			if err := db.Model(&entity.Connector{}).Where("id = ?", "connector").Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("shared source connector removed: count=%d err=%v", count, err)
+			}
+			if err := db.Model(&entity.File2Document{}).Where("id = ?", "surviving-link").Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("surviving mapping: count=%d err=%v", count, err)
+			}
+		})
 	}
 }

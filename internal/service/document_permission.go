@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package service
 
 import (
@@ -48,6 +64,14 @@ func CheckDatasetWriteAccess(ctx context.Context, datasetID string, operation pe
 		Kind: permission.ResourceKindDataset,
 		ID:   datasetID,
 	}, datasetOperation)
+}
+
+// ListReadableDocumentScope returns the readable documents visible to the
+// current user in datasetIDs, and whether they provably cover every document row
+// of those datasets. Both answers come from one transaction, so the coverage
+// decision cannot be invalidated by a concurrent delete.
+func ListReadableDocumentScope(ctx context.Context, datasetIDs, candidateIDs []string) ([]string, bool, error) {
+	return permission.ListReadableDocumentScope(ctx, dao.DB, datasetIDs, candidateIDs)
 }
 
 // PrepareDocumentWriteCheck batches authorization for documents in one dataset.

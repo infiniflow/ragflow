@@ -179,7 +179,7 @@ describe('useCopyBuiltinPipeline', () => {
     expect(ret).toBeNull();
   });
 
-  it('shows an error and stays on the list when createAgent reports a failure code', async () => {
+  it('leaves createAgent API errors to the request layer', async () => {
     agentService.getBuiltinPipeline.mockResolvedValue({
       data: { code: 0, message: 'ok', data: { dsl: { components: {} } } },
     });
@@ -194,12 +194,12 @@ describe('useCopyBuiltinPipeline', () => {
       await result.current.copy({ id: 'general', title: 'General' });
     });
 
-    expect(message.error).toHaveBeenCalledWith('boom');
+    expect(message.error).not.toHaveBeenCalled();
     expect(message.success).not.toHaveBeenCalled();
     expect(mockNavigateToAgent).not.toHaveBeenCalled();
   });
 
-  it('shows a request error when the fetch rejects', async () => {
+  it('leaves request errors to the request layer', async () => {
     agentService.getBuiltinPipeline.mockRejectedValue(new Error('network'));
 
     const { result } = renderHook(() => useCopyBuiltinPipeline(), {
@@ -209,7 +209,7 @@ describe('useCopyBuiltinPipeline', () => {
       await result.current.copy({ id: 'general', title: 'General' });
     });
 
-    expect(message.error).toHaveBeenCalled();
+    expect(message.error).not.toHaveBeenCalled();
     expect(agentService.createAgent).not.toHaveBeenCalled();
     expect(mockNavigateToAgent).not.toHaveBeenCalled();
   });

@@ -73,7 +73,13 @@ Any element rendering **user-generated or server-returned text** (names, titles,
 
 ### Color Tokens
 
-When writing or modifying styles, **use the project-defined color tokens from `src/tailwind.css`** (e.g., `bg-bg-base`, `text-text-primary`, `text-text-secondary`, `text-text-disabled`, `border-border-button`, `bg-bg-card`). Do not use arbitrary hex/RGB values or Tailwind's default palette colors (e.g., `emerald-500`, `blue-400`) directly in component class names. These tokens are defined for both light and dark modes and keep the UI consistent with the design system.
+When writing or modifying styles, **use the existing design colors defined under the `/* design colors */` marker in `tailwind.css`** (e.g., `bg-bg-base`, `text-text-primary`, `text-text-secondary`, `text-text-disabled`, `border-border-button`, `bg-bg-card`). Do not use arbitrary hex/RGB values or Tailwind's default palette colors (e.g., `emerald-500`, `blue-400`) directly in component class names. These tokens are defined for both light and dark modes and keep the UI consistent with the design system.
+
+**Do not add new colors to `tailwind.css` (or anywhere else) when a design color already exists.** Reuse the tokens under `/* design colors */` (and their dark-mode counterparts in `.dark`) — `--bg-base`, `--bg-card`, `--bg-component`, `--bg-input`, `--bg-canvas`, `--bg-list`, `--text-primary`, `--text-secondary`, `--text-disabled`, `--border-default`, `--border-accent`, `--border-button`, `--accent-primary`, `--graph-node-*`, `--bg-accent`, `--state-*`, `--team-*`, `--bg-member`, `--text-primary-inverse`, `--text-secondary-inverse`. Pick the closest existing token instead of introducing a new variable for a one-off shade. Adding a color token is only acceptable when no existing design color can represent it, and requires explicit user approval.
+
+### Tailwind Theme Config
+
+Do not assume Tailwind's default theme values. `tailwind.config.js` customizes the theme: `borderRadius` is fully redefined with non-default values (`rounded-xl` = 8px, `rounded-3xl` = 12px, `rounded-4xl` = 16px, plus `rounded-dialog`), while `screens`, `colors`, `borderWidth`, `fontFamily`, `backgroundImage`, `keyframes`, and `animation` extend the defaults with project tokens (`3xl`/`4xl` screens, `border-0.5`, semantic colors that must come from `src/tailwind.css` — see Color Tokens above). Before using a named scale class whose pixel value matters, check the matching key in `tailwind.config.js`. When a design gives an explicit pixel value, prefer the named scale that already matches it (e.g. 12px → `rounded-3xl`), and match sibling elements in the same component; use an arbitrary value such as `rounded-[12px]` only when no named scale matches, or a semantic token (e.g. `rounded-dialog`).
 
 ### Scope and Boundaries
 

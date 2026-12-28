@@ -582,6 +582,18 @@ func TestEPUBParserPreservesChapterTextUnits(t *testing.T) {
 	}
 }
 
+func TestEPUBParser_KeepsPreSeparatedInChapterProse(t *testing.T) {
+	res := parseTestEPUB(t, []epubTestChapter{
+		{name: "one.xhtml", content: epubTestHTML("<div>Run:<pre>step()</pre>Done.</div>")},
+	})
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("want one chapter item, got %d, err=%v", len(res.JSON), res.Err)
+	}
+	if got := res.JSON[0].ToMap()["text"]; got != "Test Run: step() Done." {
+		t.Errorf("chapter text = %q", got)
+	}
+}
+
 func TestEPUBParser_GB2312(t *testing.T) {
 	// Create an in-memory EPUB zip with GB2312-encoded chapter XHTML
 	chapterContent := `<?xml version="1.0" encoding="GB2312"?>

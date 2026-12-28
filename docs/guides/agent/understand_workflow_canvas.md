@@ -86,7 +86,7 @@ For slow workflows, see [Improve Agent Response Time](./accelerate_agent_questio
 
 ## Sharing Scope
 
-1. Open the workflow under **Agent > Workflow**.
+1. Open the workflow under **Studio > Workflow**.
 2. Click **Management > Settings** in the upper-right corner.
 3. In the **Edit** dialog, find **Permissions**.
 4. Select **me** to keep it private, or **Team** to share it with your team.

@@ -71,8 +71,11 @@ export function LangfuseConfigurationDialog({
           </a>
           <div className="flex items-center gap-4">
             <ConfirmDeleteDialog onOk={handleDelete}>
-              <Button variant={'outline'}>
-                <Trash2 className="text-red-500" /> {t('common.delete')}
+              <Button
+                variant={'outline'}
+                className="text-state-error hover:bg-state-error/10 hover:text-state-error focus-visible:bg-state-error/10 focus-visible:text-state-error"
+              >
+                <Trash2 /> {t('common.delete')}
               </Button>
             </ConfirmDeleteDialog>
 

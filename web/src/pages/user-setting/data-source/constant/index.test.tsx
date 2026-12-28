@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { fireEvent, render } from '@testing-library/react';
 import type { TFunction } from 'i18next';
 import { FormFieldType } from '@/components/dynamic-form';
 import {
@@ -113,6 +114,44 @@ describe('Mayday data source', () => {
   });
 });
 
+describe('Taskade data source', () => {
+  it('registers its catalog entry and defaults', () => {
+    const info = generateDataSourceInfo(translate)[DataSourceKey.TASKADE];
+    const defaults = DataSourceFormDefaultValues[DataSourceKey.TASKADE];
+
+    expect(info.name).toBe('Taskade');
+    expect(info.description).toBe('setting.taskadeDescription');
+    expect(defaults).toEqual({
+      name: '',
+      source: 'taskade',
+      config: {
+        workspace_ids: '',
+        include_notes: true,
+        credentials: { taskade_api_token: '' },
+      },
+    });
+  });
+
+  it('requires only the token and keeps it hidden', () => {
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.TASKADE,
+    ) as Array<{ name: string; type?: FormFieldType; required?: boolean }>;
+    const required = fields
+      .filter((field) => field.required)
+      .map((field) => field.name);
+    const token = fields.find(
+      (field) => field.name === 'config.credentials.taskade_api_token',
+    );
+
+    expect(required).toEqual(['config.credentials.taskade_api_token']);
+    expect(token?.type).toBe(FormFieldType.Password);
+    expect(fields.map((field) => field.name)).toEqual(
+      expect.arrayContaining(['config.workspace_ids', 'config.include_notes']),
+    );
+  });
+});
+
 describe('Sitemap data source', () => {
   it('registers its catalog entry and defaults', () => {
     const info = generateDataSourceInfo(translate)[DataSourceKey.SITEMAP];
@@ -126,6 +165,7 @@ describe('Sitemap data source', () => {
       config: {
         sitemap_url: '',
         url_filter: '',
+        url_exclude_filter: '',
         follow_pdf_links: false,
         restrict_pdf_to_domain: true,
         user_agent: '',
@@ -151,7 +191,11 @@ describe('Sitemap data source', () => {
     );
     const batchSize = fields.find((f) => f.name === 'config.batch_size');
 
+    const exclude = fields.find((f) => f.name === 'config.url_exclude_filter');
+
     expect(sitemapUrl?.required).toBe(true);
+    expect(exclude?.required).toBe(false);
+    expect(exclude?.type).toBe(FormFieldType.Text);
     expect(restrict?.type).toBe(FormFieldType.Switch);
     expect(
       restrict?.shouldRender?.({ config: { follow_pdf_links: false } }),
@@ -427,5 +471,65 @@ describe.each([
     expect(DataSourceFormDefaultValues[key].config).toMatchObject({
       batch_size: 32,
     });
+  });
+});
+
+describe('SharePoint data source', () => {
+  it('keeps a semicolon inside one folder name', () => {
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      render?: (props: {
+        value: string[];
+        onChange: jest.Mock;
+      }) => React.ReactElement;
+    }>;
+    const field = fields.find((item) => item.name === 'config.folder_paths');
+    const onChange = jest.fn();
+    const view = render(field!.render!({ value: [], onChange }));
+    fireEvent.click(view.getByRole('button'));
+    const input = view.getByRole('textbox');
+    fireEvent.change(input, { target: { value: '/Documents/Design;Review' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith(['/Documents/Design;Review']);
+  });
+
+  it('exposes optional folder scoping with recursive sync enabled by default', () => {
+    const defaults = DataSourceFormDefaultValues[DataSourceKey.SHAREPOINT];
+    expect(defaults.config).toMatchObject({
+      folder_paths: [],
+      include_subfolders: true,
+    });
+
+    const fields = getDataSourceFieldsWithExtras(
+      translate,
+      DataSourceKey.SHAREPOINT,
+    ) as Array<{
+      name: string;
+      type?: FormFieldType;
+      required?: boolean;
+      defaultValue?: boolean;
+      shouldRender?: (values: any) => boolean;
+    }>;
+    const folderPaths = fields.find((f) => f.name === 'config.folder_paths');
+    const includeSubfolders = fields.find(
+      (f) => f.name === 'config.include_subfolders',
+    );
+
+    expect(folderPaths?.type).toBe(FormFieldType.Tag);
+    expect(folderPaths?.required).toBe(false);
+    expect(includeSubfolders?.type).toBe(FormFieldType.Switch);
+    expect(includeSubfolders?.required).toBe(false);
+    expect(includeSubfolders?.defaultValue).toBe(true);
+    expect(
+      includeSubfolders?.shouldRender?.({ config: { folder_paths: [] } }),
+    ).toBe(false);
+    expect(
+      includeSubfolders?.shouldRender?.({
+        config: { folder_paths: ['/Shared Documents/ProjectA'] },
+      }),
+    ).toBe(true);
   });
 });

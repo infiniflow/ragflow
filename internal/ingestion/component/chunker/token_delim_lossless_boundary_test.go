@@ -65,7 +65,7 @@ func TestDelimiterLossless_BoundaryReconstruction(t *testing.T) {
 func TestSplitByChildrenKeepsWhitespaceOnlyPiece(t *testing.T) {
 	pat := compileDelimPattern([]string{"\n"})
 	doc := schema.ChunkDoc{Text: "A\n\nB", DocType: "text"}
-	out := splitByChildren([]schema.ChunkDoc{doc}, pat, true)
+	out := splitByChildren([]schema.ChunkDoc{doc}, nil, pat, true)
 	var got strings.Builder
 	for _, c := range out {
 		got.WriteString(c.Text)

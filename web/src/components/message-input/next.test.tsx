@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { fireEvent, render, screen } from '@testing-library/react';
 import { NextMessageInput } from './next';
 
@@ -27,6 +43,8 @@ type InputOverrides = {
   value?: string;
   sendDisabled?: boolean;
   sendLoading?: boolean;
+  allowQueue?: boolean;
+  onSendQueued?: () => void;
   isUploading?: boolean;
   showUploadIcon?: boolean;
   showReasoning?: boolean;
@@ -81,6 +99,24 @@ afterEach(() => {
 });
 
 describe('NextMessageInput', () => {
+  it('targets the queued head without submitting the draft or its IME input', () => {
+    const onSendQueued = jest.fn();
+    renderInput({ sendLoading: true, allowQueue: true, onSendQueued });
+    const input = screen.getByTestId('chat-textarea');
+    const combo = { key: 'Enter', ctrlKey: true, shiftKey: true };
+    fireEvent.keyDown(input, { ...combo, isComposing: true });
+    fireEvent.keyDown(input, { ...combo, repeat: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSendQueued).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, combo);
+    expect(onSendQueued).toHaveBeenCalledTimes(1);
+    expect(mockOnPressEnter).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true });
+    expect(mockOnPressEnter).toHaveBeenCalledWith(
+      expect.objectContaining({ immediate: true }),
+    );
+  });
+
   it('shows the upload and conditionally enabled web search actions', async () => {
     renderInput({ showInternet: true });
     openAddMenu();
@@ -192,5 +228,99 @@ describe('NextMessageInput', () => {
     expect(screen.getByTestId('chat-detail-audio-toggle')).toBeDisabled();
     expect(screen.getByTestId('chat-textarea')).toBeDisabled();
     expect(screen.getByTestId('chat-detail-send')).toBeDisabled();
+  });
+
+  it('reuses a single action button slot during streaming: Stop when empty, Queue Send when drafting', () => {
+    const stopOutputMessage = jest.fn();
+    const { rerender } = render(
+      <NextMessageInput
+        disabled={false}
+        value=""
+        sendDisabled={false}
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    // Empty input while streaming -> only Stop button, no second Send button.
+    expect(screen.getByTestId('chat-stream-status')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-detail-send')).not.toBeInTheDocument();
+
+    // Typing a follow-up morphs the single button into Queue Send.
+    rerender(
+      <NextMessageInput
+        disabled={false}
+        value="Follow-up question"
+        sendDisabled={false}
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    expect(screen.queryByTestId('chat-stream-status')).not.toBeInTheDocument();
+    const queueSend = screen.getByTestId('chat-detail-send');
+    expect(queueSend).toBeEnabled();
+    fireEvent.click(queueSend);
+    expect(mockOnPressEnter).toHaveBeenCalledTimes(1);
+
+    // Pressing Escape while drafting still allows stopping the active stream.
+    fireEvent.keyDown(screen.getByTestId('chat-textarea'), { key: 'Escape' });
+    expect(stopOutputMessage).toHaveBeenCalledTimes(1);
+
+    // If queueing is temporarily blocked (e.g. uploading or sendDisabled),
+    // fall back to showing the clickable Stop button instead of a disabled Send button.
+    rerender(
+      <NextMessageInput
+        disabled={false}
+        value="Follow-up question"
+        sendDisabled={false}
+        isUploading
+        sendLoading
+        allowQueue
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    const fallbackStop = screen.getByTestId('chat-stream-status');
+    expect(fallbackStop).toBeEnabled();
+    fireEvent.click(fallbackStop);
+    expect(stopOutputMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps textarea focusable as read-only while busy without queue/draft so Escape can stop generation', () => {
+    const stopOutputMessage = jest.fn();
+    render(
+      <NextMessageInput
+        disabled={false}
+        value=""
+        sendDisabled={false}
+        sendLoading
+        conversationId="conversation-1"
+        onPressEnter={mockOnPressEnter}
+        onInputChange={mockOnInputChange}
+        stopOutputMessage={stopOutputMessage}
+      />,
+    );
+
+    const textarea = screen.getByTestId('chat-textarea');
+    expect(textarea).not.toBeDisabled();
+    expect(textarea).toHaveAttribute('readonly');
+
+    fireEvent.keyDown(textarea, { key: 'Escape', isComposing: true });
+    expect(stopOutputMessage).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: 'Escape' });
+    expect(stopOutputMessage).toHaveBeenCalledTimes(1);
   });
 });

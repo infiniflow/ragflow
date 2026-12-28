@@ -136,6 +136,15 @@ func TestParserComponent_Check(t *testing.T) {
 			name:   "image: ocr_enabled alongside a stale parse_method → pass (switch wins)",
 			setups: map[string]schema.ParserSetup{"image": {"ocr_enabled": true, "parse_method": "ocr"}},
 		},
+		{
+			// Directly-built components bypass the normalization boundary, so
+			// Check must still reject an explicit engine with no model ref.
+			name: "image: paddleocr engine without a model → error",
+			setups: map[string]schema.ParserSetup{
+				"image": {"ocr_enabled": true, "parse_method": "paddleocr", "layout_recognizer": ""},
+			},
+			wantErr: "layout_recognizer",
+		},
 
 		// --- audio/video: vlm.llm_id not validated (matches Python check()) ---
 		{

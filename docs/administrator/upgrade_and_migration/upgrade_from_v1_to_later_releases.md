@@ -11,7 +11,7 @@ sidebar_custom_props: {
 # Upgrade from v1.x to Later Releases
 
 :::info Version scope
-This document applies to MySQL-based RAGFlow `v1.0.0-rc1` and later Docker deployments. To upgrade from an earlier release, first follow [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md).
+Use this guide after completing the v1 migration, on `v1.0.0-rc1`, `v1.0.0`, or a later release. It covers MySQL-based Docker deployments. For the first upgrade from v0.x, follow [Upgrade from v0.x to v1.x](./upgrade_from_v0_to_v1.md).
 :::
 
 The commands below start one application instance. For a custom multi-replica deployment, use the orchestration platform's documentation to reduce it to one application instance before migration and restore the remaining instances only after migration succeeds.
@@ -52,6 +52,8 @@ docker compose -p docker -f docker/docker-compose.yml logs -f ragflow-cpu
 ```
 
 Keep the log view open until the migration finishes and the application starts. Press `Ctrl+C` to leave the log view; the containers continue running. Review warnings as well as errors before allowing users, ingestion workers, or synchronization jobs to write data.
+
+A running container does not mean migration has finished. Keep other data-writing tasks stopped to avoid changing data while it is being migrated.
 
 If the logs report a migration failure, stop the deployment and preserve the logs. For a parser-config conversion error, follow the instructions below. For other failures, follow [Roll back after a failed migration](#roll-back-after-a-failed-migration).
 

@@ -205,7 +205,6 @@ const chunkService = {
       cross_languages: rest.cross_languages,
       meta_data_filter: rest.meta_data_filter,
       chat_id: rest.chat_id,
-      use_kg: rest.use_kg,
       include_knowledge_compilation: rest.include_knowledge_compilation,
     };
     const response = await request.post(api.retrievalTest, {
@@ -408,6 +407,22 @@ const compilationStatusProxy = registerNextServer({
 export const getDatasetCompilationStatus = (datasetId: string, kind: string) =>
   compilationStatusProxy.getDatasetCompilationStatus(
     { datasetId, params: { kind } },
+    true,
+  );
+
+// getCompilationPresence reports which artifacts views have readable compiled
+// data. It is a cosmetic probe for the view-mode dots, so a failed read must
+// leave the dots hidden instead of surfacing an error.
+const compilationPresenceProxy = registerNextServer({
+  getCompilationPresence: {
+    url: ({ datasetId }: { datasetId: string }) =>
+      api.compilationPresence(datasetId),
+    method: 'get',
+  },
+} as const);
+export const getCompilationPresence = (datasetId: string) =>
+  compilationPresenceProxy.getCompilationPresence(
+    { datasetId, skipGlobalErrorNotification: true },
     true,
   );
 

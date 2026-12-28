@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package core
 
 import (
@@ -6,7 +22,6 @@ import (
 	"ragflow/internal/harness/graph/checkpoint"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"ragflow/internal/harness/core/internal"
 	"ragflow/internal/harness/core/schema"
@@ -53,7 +68,6 @@ type ReActAgentResumeData struct {
 // ReActAgent implements the ReAct (Reasoning + Acting) pattern.
 //
 // Production features:
-//   - freeze-once: after first Run/Resume, configuration is frozen (atomic)
 //   - ToolsNode abstraction with middleware chain support
 //   - Enhanced Tool (4 endpoint types) support via handler interface
 //   - DeferredToolInfos for server-side tool search
@@ -67,7 +81,6 @@ type ReActAgent[M MessageType] struct {
 	config *ReActConfig[M]
 
 	once   sync.Once
-	frozen uint32
 	run    typedRunFunc[M]
 	exeCtx *execContext
 }
@@ -121,12 +134,6 @@ func (a *ReActAgent[M]) Name(_ context.Context) string           { return a.name
 func (a *ReActAgent[M]) Description(_ context.Context) string    { return a.desc }
 func (a *ReActAgent[M]) GetType() string                         { return "ReActAgent" }
 
-// ---- Freeze mechanism ----
-
-func (a *ReActAgent[M]) IsFrozen() bool { return atomic.LoadUint32(&a.frozen) == 1 }
-
-func (a *ReActAgent[M]) freeze() { atomic.StoreUint32(&a.frozen, 1) }
-
 // ---- Run / Resume ----
 
 func (a *ReActAgent[M]) Run(ctx context.Context, input *TypedAgentInput[M], opts ...RunOption) *AsyncIterator[*TypedAgentEvent[M]] {
@@ -140,7 +147,6 @@ func (a *ReActAgent[M]) Run(ctx context.Context, input *TypedAgentInput[M], opts
 		}()
 		runFunc := a.buildRunFunc(ctx)
 		runFunc(ctx, &typedRunParams[M]{input: input, generator: gen})
-		a.freeze()
 	}()
 	return it
 }
@@ -164,7 +170,6 @@ func (a *ReActAgent[M]) Resume(ctx context.Context, info *ResumeInfo, opts ...Ru
 					}
 				}
 				runFunc(ctx, params)
-				a.freeze()
 				return
 			}
 		}

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package task
 
 import (
@@ -23,14 +39,15 @@ import (
 	_ "ragflow/internal/ingestion/component"
 	_ "ragflow/internal/ingestion/component/chunker"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
+	ingestiontest "ragflow/internal/ingestion/testutil"
 	"ragflow/internal/server"
 	"ragflow/internal/storage"
+	"ragflow/internal/testutil"
 	"ragflow/internal/tokenizer"
 
 	"github.com/glebarez/sqlite"
 
 	"gorm.io/gorm"
-	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestPipelineExecutor_Run_RealCanvasDSL_UsesGeneralPipeline(t *testing.T) {
@@ -182,12 +199,8 @@ func TestPipelineExecutor_Run_RealPDF_ProducesIndexedChunks(t *testing.T) {
 		t.Fatalf("unmarshal template dsl: %v", err)
 	}
 
-	pdfPath := filepath.Join(taskRepoRoot(t), "internal", "deepdoc", "parser", "pdf", "testdata", "pdfs", "01_english_simple.pdf")
-	pdfBytes, err := os.ReadFile(pdfPath)
-	if err != nil {
-		t.Skipf("read pdf fixture %s: %v", pdfPath, err)
-		return
-	}
+	const pageText = "This page should be indexed with a preview image."
+	pdfBytes := ingestiontest.NewTextPDF(t, "Ingestion PDF Fixture", pageText)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	tenantID := taskLimit32("it_tenant_" + suffix)
@@ -196,7 +209,7 @@ func TestPipelineExecutor_Run_RealPDF_ProducesIndexedChunks(t *testing.T) {
 	fileID := taskLimit32("it_file_" + suffix)
 	canvasID := taskLimit32("it_canvas_" + suffix)
 	bucket := taskS3SafeBucketName(kbID)
-	docName := "01_english_simple.pdf"
+	docName := "ingestion-fixture.pdf"
 	objectPath := fmt.Sprintf("integration/task/%s/%s", docID, docName)
 
 	mustSeedTaskRealPipelineDocumentBytes(t, realDB, realStorage, tenantID, kbID, docID, fileID, bucket, objectPath, docName, ".pdf", "pdf", pdfBytes)
@@ -258,7 +271,7 @@ func TestPipelineExecutor_Run_RealPDF_ProducesIndexedChunks(t *testing.T) {
 	if len(chunks) == 0 {
 		t.Fatal("inserted 0 chunks")
 	}
-	sawImage := false
+	var sawText, sawImage bool
 	for i, chunk := range chunks {
 		if got := chunk["doc_id"]; got != docID {
 			t.Fatalf("chunk[%d].doc_id = %v, want %q", i, got, docID)
@@ -266,12 +279,19 @@ func TestPipelineExecutor_Run_RealPDF_ProducesIndexedChunks(t *testing.T) {
 		if got := chunk["docnm_kwd"]; got != docName {
 			t.Fatalf("chunk[%d].docnm_kwd = %v, want %q", i, got, docName)
 		}
-		if got := chunk["content_with_weight"]; got == nil || got == "" {
-			t.Fatalf("chunk[%d].content_with_weight = %v, want non-empty", i, got)
+		text, _ := chunk["content_with_weight"].(string)
+		if text == "" {
+			t.Fatalf("chunk[%d].content_with_weight = %v, want non-empty string", i, chunk["content_with_weight"])
+		}
+		if strings.Contains(strings.Join(strings.Fields(text), " "), pageText) {
+			sawText = true
 		}
 		if img, ok := chunk["img_id"]; ok && img != nil && img != "" {
 			sawImage = true
 		}
+	}
+	if !sawText {
+		t.Fatalf("expected the indexed chunks to contain %q", pageText)
 	}
 	if !sawImage {
 		t.Fatal("expected at least one chunk with img_id (pdf preview image uploaded to storage)")
@@ -424,7 +444,7 @@ func mustLoadTaskTestConfig(t *testing.T) *config.Config {
 func mustOpenTaskTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		Logger: testutil.NewDBLogger(),
 	})
 	if err != nil {
 		t.Fatalf("open in-memory sqlite db: %v", err)
@@ -580,7 +600,6 @@ func taskMustPrepareTokenizerOpenCC(t *testing.T, root string) {
 func requireTokenizerPool(t *testing.T) {
 	t.Helper()
 	if err := tokenizer.Init(&tokenizer.PoolConfig{
-		DictPath:       "/usr/share/infinity/resource",
 		MinSize:        1,
 		MaxSize:        2,
 		IdleTimeout:    30 * time.Second,

@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package agentic_rag
 
@@ -35,6 +36,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	einotool "github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -45,6 +49,7 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/service/nav"
+	"ragflow/internal/tokenizer"
 )
 
 const navigateStructureToolName = "navigate_structure"
@@ -167,6 +172,8 @@ type structureRow struct {
 	TemplateKind      string
 	KnowledgeGraphKwd string
 	Content           string
+	FromEntity        string
+	ToEntity          string
 }
 
 // structureReader reads a document's compiled structure rows. The production
@@ -204,7 +211,7 @@ func (engineStructureReader) ReadStructure(ctx context.Context, tenantID, kbID, 
 	req := &enginetypes.SearchRequest{
 		IndexNames:         IndexNamesFor(ctx, []string{kbID}),
 		KbIDs:              []string{kbID},
-		SelectFields:       []string{"content_with_weight", "compilation_template_kind_kwd", "type_kwd", "knowledge_graph_kwd"},
+		SelectFields:       []string{"content_with_weight", "compilation_template_kind_kwd", "type_kwd", "knowledge_graph_kwd", "from_entity_kwd", "to_entity_kwd"},
 		Filter:             map[string]interface{}{"doc_id": []string{docID}, "knowledge_graph_kwd": shapeKwds},
 		Limit:              3000,
 		IncludeUnavailable: true,
@@ -223,6 +230,8 @@ func (engineStructureReader) ReadStructure(ctx context.Context, tenantID, kbID, 
 			TemplateKind:      fmt.Sprint(row["compilation_template_kind_kwd"]),
 			KnowledgeGraphKwd: kg,
 			Content:           fmt.Sprint(row["content_with_weight"]),
+			FromEntity:        common.FirstEngineString(row["from_entity_kwd"]),
+			ToEntity:          common.FirstEngineString(row["to_entity_kwd"]),
 		}
 		rows = append(rows, sr)
 	}
@@ -281,8 +290,8 @@ func rowKind(row structureRow) string {
 	return normalizeKindKey(kind)
 }
 
-// parseCompiledStructure merges the two row shapes (graph blob / per-entity /
-// per-relation) into entities / relations, mirroring _query in navigation.py.
+// parseCompiledStructure merges compiled structure rows (graph blob,
+// per-entity, and per-relation) into unified entities and relations slices.
 func parseCompiledStructure(rows []structureRow, kinds []string) ([]map[string]any, []map[string]any) {
 	want := map[string]bool{}
 	for _, k := range kinds {
@@ -310,6 +319,10 @@ func parseCompiledStructure(rows []structureRow, kinds []string) ([]map[string]a
 		case "entity":
 			entities = append(entities, graph)
 		case "relation":
+			// The compiler also persists resolved endpoints in the index
+			// columns, including for template-defined member fields.
+			graph["from_entity_kwd"] = row.FromEntity
+			graph["to_entity_kwd"] = row.ToEntity
 			relations = append(relations, graph)
 		}
 	}
@@ -340,10 +353,13 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	}
 	var rels []structureRel
 	for _, r := range rawRels {
-		pRaw, _ := r["from"].(string)
-		cRaw, _ := r["to"].(string)
-		p := strings.TrimSpace(pRaw)
-		c := strings.TrimSpace(cRaw)
+		p := structureRelationEndpoint(r, "source", "src", "from")
+		c := structureRelationEndpoint(r, "target", "tgt", "to")
+		if p == "" || c == "" {
+			// Use the stored pair together, as in the structure graph API.
+			p = structureRelationEndpoint(r, "from_entity_kwd")
+			c = structureRelationEndpoint(r, "to_entity_kwd")
+		}
 		if p == "" || c == "" || p == c {
 			continue
 		}
@@ -353,28 +369,93 @@ func structureGraphFromRaw(rawEntities, rawRels []map[string]any) ([]structureNo
 	return out, rels
 }
 
-// queryTerms mirrors navigation.py's regex tokenizer: lowercase coarse word
-// tokens of length >= 2 (the BM25-ish keyword signal).
-func queryTerms(q string) []string {
-	if q == "" {
-		return nil
+// structureRelationEndpoint reads the first usable endpoint in alias order,
+// following the compiler's empty-value and "-1" sentinel contract.
+func structureRelationEndpoint(relation map[string]any, fields ...string) string {
+	for _, field := range fields {
+		value, _ := relation[field].(string)
+		value = strings.TrimSpace(value)
+		if value != "" && value != "-1" {
+			return value
+		}
 	}
-	lower := strings.ToLower(q)
+	return ""
+}
+
+// queryTerms returns lowercase query terms for literal matching against node
+// names and descriptions. CJK text needs segmentation even without spaces.
+func queryTerms(q string) []string {
 	var out []string
-	var cur []byte
-	for i := 0; i < len(lower); i++ {
-		c := lower[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
-			cur = append(cur, c)
+	for _, word := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && r != '_'
+	}) {
+		// Combining marks belong to a preceding character. Ignore standalone
+		// marks and keep marks inside a word attached to its current script.
+		word = strings.TrimLeftFunc(word, unicode.IsMark)
+		if word == "" {
 			continue
 		}
-		if len(cur) >= 2 {
-			out = append(out, string(cur))
+		first, _ := utf8.DecodeRuneInString(word)
+		cjk := isCJKQueryRune(first)
+		start := 0
+		// Split adjacent scripts too, e.g. TLS证书, so the English term and
+		// Chinese terms can match their respective node text.
+		for i, r := range word {
+			if unicode.IsMark(r) {
+				continue
+			}
+			if nextCJK := isCJKQueryRune(r); nextCJK != cjk {
+				out = appendQueryWord(out, word[start:i], cjk)
+				start, cjk = i, nextCJK
+			}
 		}
-		cur = cur[:0]
+		out = appendQueryWord(out, word[start:], cjk)
 	}
-	if len(cur) >= 2 {
-		out = append(out, string(cur))
+	return out
+}
+
+func isCJKQueryRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) || isKanaQueryRune(r)
+}
+
+func isKanaQueryRune(r rune) bool {
+	return r == '\u30fc' || unicode.In(r, unicode.Hiragana, unicode.Katakana)
+}
+
+func appendQueryWord(out []string, word string, cjk bool) []string {
+	runeCount := utf8.RuneCountInString(word)
+	if runeCount < 2 {
+		return out
+	}
+	if !cjk {
+		return append(out, word)
+	}
+	// Analyze runs the corpus tokenizer for every document engine. The
+	// resulting terms must occur literally in the query for nodeRelevance.
+	before := len(out)
+	if tokens, err := tokenizer.Analyze(word); err == nil {
+		for _, token := range tokens {
+			if !strings.Contains(word, token.Text) {
+				// The analyzer normalized the spelling, for example from
+				// traditional to simplified Chinese. Fall back to literal terms.
+				out = out[:before]
+				break
+			}
+			if utf8.RuneCountInString(token.Text) >= 2 {
+				out = append(out, token.Text)
+			}
+		}
+	}
+	// The analyzer may return an entire kana phrase as one token. Supplement
+	// that term with bigrams so its component headings can match as well.
+	unsegmentedKana := runeCount > 2 && len(out) == before+1 && out[before] == word && strings.ContainsFunc(word, isKanaQueryRune)
+	if len(out) == before || unsegmentedKana {
+		// A query can still match a short heading when segmentation is
+		// unavailable or too coarse.
+		runes := []rune(word)
+		for i := 0; i+1 < len(runes); i++ {
+			out = append(out, string(runes[i:i+2]))
+		}
 	}
 	return out
 }
@@ -612,8 +693,7 @@ func renderOutline(nodes []structureNode, rels []structureRel) string {
 // usable query terms fall back to the flat outline, otherwise the tree is
 // descended by keyword relevance. loader, when non-nil, fetches chunk texts so
 // short snippets can be appended.
-func renderTocDrilldown(query string, nodes []structureNode, rels []structureRel, loader func(ids []string) []chunkWithText) string {
-	terms := queryTerms(query)
+func renderTocDrilldown(terms []string, nodes []structureNode, rels []structureRel, loader func(ids []string) []chunkWithText) string {
 	if len(terms) == 0 {
 		return renderOutline(nodes, rels)
 	}
@@ -621,12 +701,14 @@ func renderTocDrilldown(query string, nodes []structureNode, rels []structureRel
 	if len(kept) == 0 {
 		return renderOutline(nodes, rels)
 	}
-	// depth_of: node -> number of kept ancestors (rendering indentation).
+	// Count distinct kept ancestors for indentation, since compiled graphs can have cycles.
 	depthOf := map[string]int{}
 	for n := range keptNames {
 		d := 0
+		visited := map[string]bool{n: true}
 		cur := parents[n]
-		for cur != "" && keptNames[cur] {
+		for cur != "" && keptNames[cur] && !visited[cur] {
+			visited[cur] = true
 			d++
 			cur = parents[cur]
 		}
@@ -681,14 +763,17 @@ func structureDocSegment(docID string, rank, entities, relations int, outline st
 // a single <structure_navigation> with one <doc> per readable structure. A
 // document without a compiled structure of the requested kind is skipped; an
 // empty result (no doc carried a structure) reports no_structure.
-func navigateStructures(ctx context.Context, tenantID string, query string, docIDs, datasetIDs []string, kind string, reader structureReader) string {
+func navigateStructures(ctx context.Context, tenantID string, query string, docIDs, datasetIDs []string, kind string, reader structureReader, tokenize func(string) []string) string {
 	if len(docIDs) == 0 {
 		return navStructEmpty("route first with navigate_tree")
 	}
 	kinds := structureKindsFor(kind)
+	// Compute the terms only when the first readable structure needs them.
+	// Every document in this request uses the same query, including empty terms.
+	termsForQuery := sync.OnceValue(func() []string { return tokenize(query) })
 	var segs []string
 	for _, did := range docIDs {
-		outline, entities, relations, ok := readStructureDocCore(ctx, tenantID, query, did, kinds, datasetIDs, reader)
+		outline, entities, relations, ok := readStructureDocCore(ctx, tenantID, query, did, kinds, datasetIDs, reader, termsForQuery)
 		if !ok {
 			continue
 		}
@@ -719,7 +804,7 @@ func kindListOf(kinds map[string]bool) []string {
 // readStructureDocCore reads ONE document's compiled structure of the requested
 // kind and drills it toward the query. It returns the rendered outline, the
 // entity/relation counts, and whether the document carried a structure at all.
-func readStructureDocCore(ctx context.Context, tenantID, query, docID string, kinds map[string]bool, datasetIDs []string, reader structureReader) (string, int, int, bool) {
+func readStructureDocCore(ctx context.Context, tenantID, query, docID string, kinds map[string]bool, datasetIDs []string, reader structureReader, termsForQuery func() []string) (string, int, int, bool) {
 	if query == "" || docID == "" {
 		return "", 0, 0, false
 	}
@@ -748,7 +833,7 @@ func readStructureDocCore(ctx context.Context, tenantID, query, docID string, ki
 		return "", 0, 0, false
 	}
 	loader := func(ids []string) []chunkWithText { return structureNodeLoader(ctx, datasetIDs, ids) }
-	return renderTocDrilldown(query, nodes, rels, loader), len(nodes), len(rels), true
+	return renderTocDrilldown(termsForQuery(), nodes, rels, loader), len(nodes), len(rels), true
 }
 
 // structureNodeLoader fetches chunk texts by id for the drill-down snippet pass.
@@ -779,7 +864,7 @@ func structureNodeLoader(ctx context.Context, datasetIDs, ids []string) []chunkW
 }
 
 // structureKindsFor maps a navigate_structure kind string to the compiled-kinds
-// set to read, mirroring navigation.py _structure_kinds_for. Defaults to catalog.
+// set to read, defaulting to catalog.
 func structureKindsFor(kind string) map[string]bool {
 	k := strings.TrimSpace(strings.ToLower(kind))
 	if k == "" {
@@ -1016,7 +1101,7 @@ func (g *NavigateStructureTool) invokableRun(ctx context.Context, argumentsInJSO
 		docIDs = docIDs[:10]
 	}
 
-	out := navigateStructures(ctx, g.tenantID, text, docIDs, datasetIDs, args.Kind, reader)
+	out := navigateStructures(ctx, g.tenantID, text, docIDs, datasetIDs, args.Kind, reader, queryTerms)
 	// Per-call INFO: the tool-usage gate (kg_tool_calls) is read off the server
 	// log, so a graph tool that rendered a structure without leaving a line here
 	// cannot be told from one that was never called.

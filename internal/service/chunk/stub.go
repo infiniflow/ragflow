@@ -37,6 +37,12 @@ func chunkHistoryVersion(context.Context, string, []entity.DatasetVersionChange)
 	return 0, nil
 }
 
+// chunkHistoryVersionAt has the same answer: the community edition reserves no
+// number for a write to land on, so there is no row to record at one.
+func chunkHistoryVersionAt(context.Context, string, int64, []entity.DatasetVersionChange) (int64, error) {
+	return 0, nil
+}
+
 // chunkEditMovesDataset cannot tell the two apart without a snapshot to compare,
 // but it does not have to: chunkHistoryVersion records nothing here, so the
 // caller's branch is a no-op either way.
@@ -49,24 +55,27 @@ func chunkSwitchMoves(_ map[string]interface{}, _ int) bool { return false }
 // beginChunkAddEE keeps no history: the chunk is inserted and nothing is
 // recorded, so there is no transaction to hold open across the insert.
 func (s *ChunkService) beginChunkAddEE(
-	_ context.Context, _, _, _ string, _ map[string]interface{}, _ chunkversion.SnapshotMeta,
+	_ context.Context, _, _, _, _ string, _ map[string]interface{}, _ chunkversion.SnapshotMeta,
 ) (func(error) error, int64, error) {
 	return nil, 0, nil
 }
 
 // beginChunkSwitchEE has no history to write, so a toggle holds no transaction:
-// the caller flips the rows and records nothing.
+// the caller flips the rows and records nothing. The notes of that write are still
+// useful - a toggle that dies mid-list leaves the same half-applied store - so they
+// are dropped on success and kept for the sweep on failure.
 func (s *ChunkService) beginChunkSwitchEE(
-	_ context.Context, _, _ string, _ []chunkSwitchTarget, _ map[string]bool, _ int, _ string, _ chunkversion.SnapshotMeta,
+	ctx context.Context, _, _ string, _ []chunkSwitchTarget, _ map[string]bool, _ int, _ string, _ chunkversion.SnapshotMeta,
+	intents []string,
 ) (func(error) error, int64, error) {
-	return nil, 0, nil
+	return chunkSwitchIntentsHook(ctx, intents), 0, nil
 }
 
 // beginChunkEditEE has no history counter to compare an expected version
 // against, so a request that carries one is rejected instead of silently
 // ignored: the caller would believe its edit was conflict-checked.
 func (s *ChunkService) beginChunkEditEE(
-	_ context.Context, _, _, _ string, expected *int, _, _ map[string]interface{}, _ chunkversion.SnapshotMeta,
+	_ context.Context, _, _, _, _ string, expected *int, _, _ map[string]interface{}, _ chunkversion.SnapshotMeta,
 ) (func(error) error, int, error) {
 	if expected == nil {
 		return nil, 0, nil

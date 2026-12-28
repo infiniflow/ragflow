@@ -495,30 +495,16 @@ func Close() {
 // withAnalyzer acquires an analyzer instance, applies the given language
 // (with "" mapping to defaultLanguage), and executes fn.
 func withAnalyzer(lang string, fn func(*rag.Analyzer) error) error {
-	// Load the pool once and use that pointer for both acquire and release, so a
-	// concurrent Init cannot swap the global pool between the two.
-	pool := globalPool.Load()
-	if pool == nil {
-		return fmt.Errorf("tokenizer pool not initialized")
-	}
-
-	instance, err := pool.acquire()
-	if err != nil {
-		return err
-	}
-	defer pool.release(instance)
-
-	if lang == "" {
-		lang = defaultLanguage
-	}
-	instance.analyzer.SetLanguage(lang)
-
-	return fn(instance.analyzer)
+	_, err := withAnalyzerResult(lang, func(analyzer *rag.Analyzer) (struct{}, error) {
+		return struct{}{}, fn(analyzer)
+	})
+	return err
 }
 
 // withAnalyzerResult is the result-returning variant of withAnalyzer.
 func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (T, error) {
 	var result T
+	// Pin the pool so a concurrent Init cannot separate acquisition and release.
 	pool := globalPool.Load()
 	if pool == nil {
 		return result, fmt.Errorf("tokenizer pool not initialized")
@@ -530,10 +516,12 @@ func withAnalyzerResult[T any](lang string, fn func(*rag.Analyzer) (T, error)) (
 	}
 	defer pool.release(instance)
 
-	if lang == "" {
-		lang = defaultLanguage
+	// The C ABI leaves the current language in place for unsupported languages.
+	// Reset the pooled instance so such requests always get English.
+	instance.analyzer.SetLanguage(defaultLanguage)
+	if lang != "" && lang != defaultLanguage {
+		instance.analyzer.SetLanguage(lang)
 	}
-	instance.analyzer.SetLanguage(lang)
 
 	return fn(instance.analyzer)
 }
@@ -552,7 +540,7 @@ var defaultTokenizer = New("")
 // Tokenize tokenizes the text and returns a space-separated string of tokens.
 // Example: "hello world" -> "hello world"
 //
-// NOTE: For Infinity engine, returns input unchanged to match python's behavior.
+// NOTE: For the Infinity engine, returns input unchanged.
 func Tokenize(text string) (string, error) {
 	return defaultTokenizer.Tokenize(text)
 }
@@ -605,7 +593,7 @@ func SetFineGrained(fineGrained bool) {
 // Input: space-separated tokens (e.g., "hello world 测试")
 // Output: space-separated fine-grained tokens (e.g., "hello world 测 试")
 //
-// NOTE: For Infinity engine, returns input unchanged to match python's behavior.
+// NOTE: For the Infinity engine, returns input unchanged.
 func FineGrainedTokenize(tokens string) (string, error) {
 	return defaultTokenizer.FineGrainedTokenize(tokens)
 }
@@ -780,14 +768,12 @@ func InitCL100KEncoder() error {
 // NumTokensFromString returns the number of tokens in s using the cl100k_base
 // BPE encoding.
 //
-// A missing BPE table PANICS instead of returning 0. Python's
-// num_tokens_from_string (common/token_utils.py) resolves its encoder OUTSIDE the
-// try, so an unavailable table raises there — only an encode() failure is folded
-// into 0. Returning 0 here would fail OPEN (every budget would "fit"), which is
-// the exact silent-corruption mode that made a Go image missing
-// cl100k_base.tiktoken zero every token count. InitCL100KEncoder still runs at
-// startup (cmd/ragflow_server.go) so a bad deployment dies with a clear message,
-// and this function now stays loud too in case a caller bypasses that guard.
+// A missing BPE table PANICS instead of returning 0: returning 0 would fail
+// OPEN (every budget would "fit"), which is the exact silent-corruption mode
+// that made an image missing cl100k_base.tiktoken zero every token count.
+// InitCL100KEncoder still runs at startup (cmd/ragflow_server.go) so a bad
+// deployment dies with a clear message, and this function now stays loud too
+// in case a caller bypasses that guard.
 func NumTokensFromString(s string) int {
 	if s == "" {
 		return 0
@@ -803,13 +789,12 @@ func NumTokensFromString(s string) int {
 }
 
 // TrimContentToTokenLimit truncates s to at most limit tokens using the
-// cl100k_base encoder. Mirrors Python's trim_content helper in
-// rag/prompts/generator.py: encoder.decode(encoder.encode(content)[:limit]).
-// Returns the original string if it already fits.
+// cl100k_base encoder (decoding the first limit encoded tokens). Returns the
+// original string if it already fits.
 //
-// Like Python's trim_content, an unavailable encoder PANICS: the previous
-// byte-length fallback silently produced a differently-truncated string instead
-// of surfacing the missing table. See NumTokensFromString.
+// An unavailable encoder PANICS: a byte-length fallback would silently produce
+// a differently-truncated string instead of surfacing the missing table. See
+// NumTokensFromString.
 // The decoded prefix is snapped back to a rune boundary before it is returned.
 // Cutting the token list is not enough on its own: a single emoji is four UTF-8
 // bytes and may span tokens, so a token-boundary cut can end mid-character and

@@ -140,6 +140,56 @@ func TestDuckDuckGo_ParseGeneralResults(t *testing.T) {
 	}
 }
 
+// TestDuckDuckGo_ResultLinksKeepTargetEscapes: DuckDuckGo percent-encodes the
+// target URL once into uddg, so a target that already has escapes ("%20",
+// "%3F") or a literal "+" must come back exactly as the site published it.
+func TestDuckDuckGo_ResultLinksKeepTargetEscapes(t *testing.T) {
+	ctx := t.Context()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><body>
+			<div class="results">
+				<div class="result">
+					<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs%2FAnnual%2520Report.pdf&amp;rut=abc">Report</a>
+				</div>
+				<div class="result">
+					<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fsearch%3Fq%3Dc%252B%252B%2Btutorial&amp;rut=abc">Search</a>
+				</div>
+				<div class="result">
+					<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fwiki%2FWhy%253F&amp;rut=abc">Why?</a>
+				</div>
+			</div>
+		</body></html>`))
+	}))
+	defer srv.Close()
+
+	prevSearch := duckduckgoSearchEndpoint
+	duckduckgoSearchEndpoint = srv.URL
+	t.Cleanup(func() { duckduckgoSearchEndpoint = prevSearch })
+
+	out, err := NewDuckDuckGoTool().InvokableRun(ctx, `{"query":"report","top_n":5}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	var env duckduckgoEnvelope
+	if jerr := json.Unmarshal([]byte(out), &env); jerr != nil {
+		t.Fatalf("output is not valid JSON: %v (raw=%s)", jerr, out)
+	}
+	want := []string{
+		"https://example.com/docs/Annual%20Report.pdf",
+		"https://example.com/search?q=c%2B%2B+tutorial",
+		"https://example.com/wiki/Why%3F",
+	}
+	if len(env.Results) != len(want) {
+		t.Fatalf("Results len = %d, want %d", len(env.Results), len(want))
+	}
+	for i, w := range want {
+		if got := env.Results[i].URL; got != w {
+			t.Errorf("Results[%d].URL = %q, want %q", i, got, w)
+		}
+	}
+}
+
 func TestDuckDuckGo_ParseNewsResults(t *testing.T) {
 	ctx := t.Context()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

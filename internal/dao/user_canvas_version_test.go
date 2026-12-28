@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 )
 
 // TestUserCanvasVersionDAO_Constructor verifies the DAO constructor returns
@@ -91,7 +92,7 @@ func TestUserCanvasVersionDAO_InterfaceSatisfied(t *testing.T) {
 // reference scan sums references across both the knowledgebase and document
 // tables (design section 12 A4).
 func TestCountPipelineVersionReferences_SumsKBAndDocument(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{TranslateError: true})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger(), TranslateError: true})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -149,7 +150,7 @@ func TestCountPipelineVersionReferences_SumsKBAndDocument(t *testing.T) {
 // field (design A2) is persisted on version save (T15: alias 存储/返回). The
 // alias column was previously write-dead: the DAO never copied it into the row.
 func TestUserCanvasVersionDAO_SaveOrReplaceLatestTxStoresAlias(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestUserCanvasVersionDAO_SaveOrReplaceLatestTxStoresAlias(t *testing.T) {
 func ptrStr(v string) *string { return &v }
 
 func TestLoadCanvasVersionDSLReturnsResolvedVersionID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

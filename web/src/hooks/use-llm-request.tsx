@@ -366,19 +366,31 @@ export const useAddProvider = () => {
   } = useMutation({
     mutationKey: [LLMApiAction.AddProvider],
     mutationFn: async (params: IAddProviderRequestBody) => {
+      // Skip the add only when the caller already owns an instance under this
+      // provider (that guarantees an owned provider row, so creating a sibling
+      // instance resolves). We must NOT decide from `GET /providers`: in the
+      // enterprise build that list also returns providers the caller can merely
+      // read because another user shared their instance. Such a provider is
+      // listed but has no row owned by the caller, so skipping the add there
+      // makes `CreateProviderInstance` fail with
+      // "provider '<name>' does not exist". Ownership is per-instance via
+      // `is_owner`, so check the instance list instead.
       try {
-        const { data: listRes } = await llmService.listProviders(
-          { params: {} },
+        const { data: instanceRes } = await llmService.listProviderInstances(
+          {
+            provider_name: params.provider_name,
+            // No readable instances / provider not added yet is an expected
+            // miss here - don't surface a global error toast.
+            skipGlobalErrorNotification: true,
+          },
           true,
         );
-        const isProviderAdded = listRes?.data?.some(
-          (p: IAvailableProvider) => p.name === params.provider_name,
-        );
-        if (isProviderAdded) {
+        const instances: IProviderInstance[] = instanceRes?.data ?? [];
+        if (instances.some((instance) => instance.is_owner === true)) {
           return { code: 0, data: null };
         }
       } catch {
-        // ignore list failure and proceed to add
+        // Treat an unreadable/absent instance list as "not owned yet" and add.
       }
       const { data } = await llmService.addProvider(params);
       return data;
@@ -844,3 +856,14 @@ export const useSetDefaultModel = () => {
 
   return { loading, setDefaultModel: mutateAsync };
 };
+
+/*
+ * Enterprise modifications - keep on sync from open-source ragflow.
+ * - useAddProvider: decides whether to add the provider from the provider's
+ *   instance list (`is_owner`) instead of `GET /providers`. The enterprise
+ *   build lists providers that are only shared by another user, so the old
+ *   "isProviderAdded" short-circuit skipped the add for a provider the caller
+ *   did not own, leaving no owned provider row and making sibling-instance
+ *   creation fail with "provider '<name>' does not exist". This could not live
+ *   in an ee overlay because the short-circuit is inside the OSS hook.
+ */

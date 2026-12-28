@@ -37,16 +37,7 @@ export function ReferenceDocumentList({ list }: { list: Docagg[] }) {
             }}
           >
             <FileIcon id={item.doc_id} name={item.doc_name}></FileIcon>
-            {/* <NewDocumentLink
-              documentId={item.doc_id}
-              documentName={item.doc_name}
-              prefix="document"
-              link={item.url}
-              className="text-text-sub-title-invert"
-            >
-              {middleEllipsis(item.doc_name)}
-            </NewDocumentLink> */}
-            <div className="text-text-sub-title-invert">
+            <div className="text-text-secondary">
               {middleEllipsis(item.doc_name)}
             </div>
           </CardContent>

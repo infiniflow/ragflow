@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"github.com/lib/pq"
@@ -37,7 +38,7 @@ import (
 )
 
 func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -110,6 +111,109 @@ func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
 	}
 }
 
+type duplicateIndexMigrationFixture struct {
+	ID     string `gorm:"column:id;primaryKey"`
+	UserID string `gorm:"column:user_id;index:idx_duplicate_index_migration_fixture_user_id"`
+}
+
+func (duplicateIndexMigrationFixture) TableName() string {
+	return "duplicate_index_migration_fixture"
+}
+
+func TestAutoMigrateDatabaseSchemaReplacesLegacyIndexName(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec(`CREATE TABLE duplicate_index_migration_fixture (id text PRIMARY KEY, user_id text)`).Error; err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if err := db.Exec(`CREATE INDEX duplicate_index_migration_fixture_user_id ON duplicate_index_migration_fixture (user_id)`).Error; err != nil {
+		t.Fatalf("create legacy Peewee index: %v", err)
+	}
+
+	ctx := context.Background()
+	model := &duplicateIndexMigrationFixture{}
+	if err := autoMigrateSafely(ctx, db, model); err != nil {
+		t.Fatalf("auto-migrate table schema: %v", err)
+	}
+
+	indexes, err := db.Migrator().GetIndexes(&duplicateIndexMigrationFixture{})
+	if err != nil {
+		t.Fatalf("inspect indexes after AutoMigrate: %v", err)
+	}
+	var migratedIndexNames []string
+	for _, index := range indexes {
+		if sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			migratedIndexNames = append(migratedIndexNames, index.Name())
+		}
+	}
+	if len(migratedIndexNames) != 2 {
+		t.Fatalf("user_id indexes after AutoMigrate = %v, want legacy and GORM indexes", migratedIndexNames)
+	}
+
+	if err := migrateDatabaseSchema(ctx, db, []interface{}{model}); err != nil {
+		t.Fatalf("migrate table schema: %v", err)
+	}
+	indexes, err = db.Migrator().GetIndexes(model)
+	if err != nil {
+		t.Fatalf("inspect indexes after deduplication: %v", err)
+	}
+	var userIDIndexes []string
+	for _, index := range indexes {
+		if sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			userIDIndexes = append(userIDIndexes, index.Name())
+		}
+	}
+	if len(userIDIndexes) != 1 || userIDIndexes[0] != "idx_duplicate_index_migration_fixture_user_id" {
+		t.Fatalf("user_id indexes after deduplication = %v, want only the GORM index", userIDIndexes)
+	}
+}
+
+func TestAutoMigrateDatabaseSchemaPreservesLegacyUniqueIndex(t *testing.T) {
+	db := newSQLiteTestDB(t)
+	if err := db.Exec(`CREATE TABLE duplicate_index_migration_fixture (id text PRIMARY KEY, user_id text)`).Error; err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if err := db.Exec(`CREATE UNIQUE INDEX duplicate_index_migration_fixture_user_id ON duplicate_index_migration_fixture (user_id)`).Error; err != nil {
+		t.Fatalf("create legacy unique index: %v", err)
+	}
+
+	ctx := context.Background()
+	model := &duplicateIndexMigrationFixture{}
+	if err := migrateDatabaseSchema(ctx, db, []interface{}{model}); err != nil {
+		t.Fatalf("migrate table schema: %v", err)
+	}
+	indexes, err := db.Migrator().GetIndexes(model)
+	if err != nil {
+		t.Fatalf("inspect indexes after migration: %v", err)
+	}
+	if len(indexes) != 3 {
+		t.Fatalf("indexes after migration = %v, want primary plus both user_id indexes", indexNames(indexes))
+	}
+	var legacyUniqueFound, canonicalFound bool
+	for _, index := range indexes {
+		if !sameIndexColumnOrder(index.Columns(), []string{"user_id"}) {
+			continue
+		}
+		unique, known := index.Unique()
+		if index.Name() == "duplicate_index_migration_fixture_user_id" && known && unique {
+			legacyUniqueFound = true
+		}
+		if index.Name() == "idx_duplicate_index_migration_fixture_user_id" && known && !unique {
+			canonicalFound = true
+		}
+	}
+	if !legacyUniqueFound || !canonicalFound {
+		t.Fatalf("indexes after migration = %v, want legacy unique and canonical non-unique indexes", indexNames(indexes))
+	}
+}
+
+func indexNames(indexes []gorm.Index) []string {
+	names := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		names = append(names, index.Name())
+	}
+	return names
+}
+
 // TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables guards the edition seam
 // that adds the chunk edit history and chunk embedding-state tables to the
 // server-mode migration. Those rows are written on every chunk mutation while
@@ -123,7 +227,7 @@ func TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables(t *testing.T) {
 		t.Skip("edition declares no chunk-version runtime tables")
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -304,7 +408,7 @@ func TestRepairDuplicateIngestionTasksRejectsOpenBoundPipelineLog(t *testing.T) 
 }
 
 func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -343,7 +447,7 @@ func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t
 // pipeline_log_id existed must gain the column, and running the migration again
 // must be a no-op.
 func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -377,7 +481,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 	}
 
 	// Missing table is a no-op, not an error.
-	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open second sqlite: %v", err)
 	}
@@ -391,7 +495,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 // pre-existing rows. A NULL legacy run_count lets the unique document/run
 // index protect only newly allocated runs.
 func TestMigrateIngestionLogRunIdentity(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -588,7 +692,7 @@ func TestWrappersExposeEverythingWrappedTypeDoes(t *testing.T) {
 }
 
 func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -607,7 +711,7 @@ func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
 }
 
 func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -77,6 +77,7 @@ export enum WebSearchProvider {
   SearchApi = 'searchapi',
   Serply = 'serply',
   SpecStream = 'specstream',
+  Tapline = 'tapline',
   Tavily = 'tavily',
   YouCom = 'youcom',
 }

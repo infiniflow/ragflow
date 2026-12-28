@@ -81,7 +81,76 @@ func buildOllamaMessages(messages []Message) []map[string]any {
 			apiMessages[i]["images"] = images
 		}
 	}
+	// Ollama's /api/chat expects tool_calls[].function.arguments as a JSON
+	// object (https://github.com/ollama/ollama/blob/main/docs/api.md), but the
+	// shared buildChatMessages path preserves the OpenAI string form used for
+	// dispatch (appendToolResults reads arguments as a string). Convert the
+	// assistant tool calls back to objects on the Ollama request path so a
+	// multi-turn tool-calling payload is not rejected (counterpart to
+	// ollamaToolCallsToOpenAI on the response path).
+	ollamaObjectArguments(apiMessages)
 	return apiMessages
+}
+
+// ollamaObjectArguments replaces tool_calls on each assistant message with a
+// copy whose function.arguments has been converted from the internal
+// JSON-string form to a JSON object, matching the Ollama chat API. The
+// original messages are not mutated: a history that later fails over to an
+// OpenAI-compatible provider must still carry arguments as a string.
+func ollamaObjectArguments(apiMessages []map[string]any) {
+	for _, msg := range apiMessages {
+		calls, ok := msg["tool_calls"].([]map[string]any)
+		if !ok {
+			continue
+		}
+		msg["tool_calls"] = ollamaToolCallsWithObjectArguments(calls)
+	}
+}
+
+// ollamaToolCallsWithObjectArguments returns a shallow copy of calls in which
+// each call's function map (also copied) has its arguments converted to the
+// JSON object Ollama expects. Empty, whitespace-only, or unparseable string
+// arguments are normalised to an empty object: Ollama rejects the whole
+// /api/chat request with an opaque "cannot unmarshal string into Go struct
+// field" when arguments is not an object, so leaving a string through does not
+// surface the tool call — it fails the request. A non-string value that is
+// already a map (for example a provider that ships arguments as an object) is
+// left untouched.
+func ollamaToolCallsWithObjectArguments(calls []map[string]any) []map[string]any {
+	converted := make([]map[string]any, len(calls))
+	for i, call := range calls {
+		cp := cloneMap(call)
+		if fn, ok := cp["function"].(map[string]any); ok {
+			fn = cloneMap(fn)
+			fn["arguments"] = ollamaArgumentsAsObject(fn["arguments"])
+			cp["function"] = fn
+		}
+		converted[i] = cp
+	}
+	return converted
+}
+
+// ollamaArgumentsAsObject converts the OpenAI JSON-string form of tool-call
+// arguments to the JSON object Ollama expects. A value that is already a map
+// is returned as-is; any string (empty, whitespace-only, or unparseable) is
+// decoded when possible and otherwise normalised to an empty object so the
+// request is not rejected over a malformed arguments field. Other value types
+// are returned unchanged.
+func ollamaArgumentsAsObject(value any) any {
+	if argsObj, ok := value.(map[string]any); ok {
+		return argsObj
+	}
+	argsStr, ok := value.(string)
+	if !ok {
+		return value
+	}
+	var obj map[string]any
+	decoder := json.NewDecoder(strings.NewReader(argsStr))
+	decoder.UseNumber()
+	if err := decoder.Decode(&obj); err == nil && obj != nil && decoder.Decode(new(any)) == io.EOF {
+		return obj
+	}
+	return map[string]any{}
 }
 
 func ollamaMultimodalContent(content interface{}) (string, []string, bool) {
@@ -240,8 +309,8 @@ type ollamaChatResponse struct {
 // reads (chat_tools.go). A call whose function map is missing is skipped; one
 // whose arguments field is absent defaults to "{}" rather than "null"
 // (json.Marshal(nil)), so the tool receives an empty object instead of nil —
-// matching how the request direction normalises empty/missing arguments
-// (#22061). Shared by the non-streaming and streaming response handlers.
+// matching how the request direction normalises empty/missing arguments.
+// Shared by the non-streaming and streaming response handlers.
 func ollamaToolCallsToOpenAI(calls []map[string]any) ([]map[string]any, error) {
 	converted := make([]map[string]any, 0, len(calls))
 	for _, tc := range calls {
@@ -545,9 +614,9 @@ func (o *OllamaModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]L
 
 	// Ollama's /api/tags returns {"models":[{"name":...,"model":...}]}, a shape
 	// that differs from the OpenAI list. Decode it into a local struct, map the
-	// names into ModelList, then enrich through the shared ParseListModel helper
-	// (issue #15853). Using a typed struct also avoids the previous unchecked
-	// type assertions, which panicked when "models" was absent or malformed.
+	// names into ModelList, then enrich through the shared ParseListModel
+	// helper. Using a typed struct also avoids unchecked type assertions that
+	// would panic when "models" is absent or malformed.
 	var result struct {
 		Models []struct {
 			Name  string `json:"name"`

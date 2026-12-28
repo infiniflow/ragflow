@@ -29,10 +29,10 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/server"
+	"ragflow/internal/testutil"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // TestCategorizeDecisionConfiguredModel reads an added SystemOne model from the
@@ -54,7 +54,7 @@ func TestCategorizeDecisionConfiguredModel(t *testing.T) {
 	cfg := server.GetConfig().GetMySQLConfig()
 	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&parseTime=True&timeout=10s", cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.DatabaseName, cfg.Charset)
 	// Open a connection directly: InitDB also performs migrations and seeding.
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal("connect to configured database:", err)
 	}

@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
+	"image"
 	"math"
 	"sort"
 	"strings"
@@ -19,6 +36,12 @@ type rb struct {
 // Rows split on R changes; missing-R boxes keep their Y position and also
 // split when Y advances, so a row missed by TSR is still assembled.
 func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
+	return GroupCropBoxesByRC(boxes, nil)
+}
+
+// GroupCropBoxesByRC also uses the original crop to verify two-line cells
+// before preserving their incoming reading order.
+func GroupCropBoxesByRC(boxes []pdf.TextBox, crop image.Image) [][]pdf.TSRCell {
 	if len(boxes) == 0 {
 		return nil
 	}
@@ -35,21 +58,22 @@ func GroupBoxesByRC(boxes []pdf.TextBox) [][]pdf.TSRCell {
 		return GroupBoxesByYX(boxes)
 	}
 
+	orders := twoLineCellOrders(boxes, crop)
 	sortRFirstly(boxes)
 
 	rowOf := assignRows(boxes)
 	compressed := rowOf[len(rowOf)-1]
 
-	cmap := collectBoxesPerRow(boxes, rowOf)
+	cmap := collectBoxesPerRow(boxes, rowOf, orders)
 	cCompressed, maxCol := compressColIndices(boxes, rowOf, compressed)
 
 	return buildGrid(cmap, cCompressed, maxCol, compressed)
 }
 
-// sortRFirstly mirrors Python's Recognizer.sort_R_firstly: sort by Y first
-// (with a fuzzy row-height threshold), then bubble boxes that carry an R label
-// into R order. Boxes without an R remain at their Y position and act as
-// barriers, so a missing-R row stays between the rows that surround it.
+// sortRFirstly sorts by Y first (with a fuzzy row-height threshold), then
+// bubbles boxes that carry an R label (>= 0) into R order. Boxes without an
+// R remain at their Y position and act as barriers, so a missing-R row stays
+// between the rows that surround it.
 func sortRFirstly(boxes []pdf.TextBox) {
 	rowh := 0.0
 	for _, b := range boxes {
@@ -76,10 +100,9 @@ func sortRFirstly(boxes []pdf.TextBox) {
 	}
 }
 
-// sortYFirstlyTextBoxes is Python's Recognizer.sort_Y_firstly for text boxes:
-// primary key is the top edge, with X as the tie-breaker when two boxes are
-// within threshold. Pages are ordered first because Go boxes carry page-local
-// Y coordinates, while Python's Y values are page-cumulative.
+// sortYFirstlyTextBoxes sorts text boxes by top edge, with X as the
+// tie-breaker when two boxes are within threshold. Pages are ordered first
+// because boxes carry page-local Y coordinates.
 func sortYFirstlyTextBoxes(boxes []pdf.TextBox, threshold float64) {
 	sort.SliceStable(boxes, func(i, j int) bool {
 		if boxes[i].PageNumber != boxes[j].PageNumber {
@@ -93,12 +116,11 @@ func sortYFirstlyTextBoxes(boxes []pdf.TextBox, threshold float64) {
 	})
 }
 
-// assignRows mirrors Python's construct_table row loop: a new row starts when
-// the R label changes. When R is missing, a box whose top has advanced past
-// the current row's running bottom also starts a new row (Python's -1/-2
-// sentinel comparison); same-R lines stay together so a multi-line cell is not
-// split. The running bottom is averaged across the row's boxes, matching
-// Python's `btm = (btm + b["bottom"]) / 2`.
+// assignRows starts a new row when the page or R label changes. When R is
+// missing (< 0), a box whose top has advanced past the current row's running
+// bottom (within a 3pt tolerance) also starts a new row; same-R lines stay
+// together so a multi-line cell is not split. The running bottom is averaged
+// across the row's boxes (`(btm + b.Bottom) / 2`).
 func assignRows(boxes []pdf.TextBox) []int {
 	rowOf := make([]int, len(boxes))
 	if len(boxes) == 0 {
@@ -119,15 +141,13 @@ func assignRows(boxes []pdf.TextBox) []int {
 	return rowOf
 }
 
-// GroupBoxesByYX groups boxes into a cell grid by Y/X coordinates,
-// matching Python's construct_table which uses sort_R_firstly and
-// sort_C_firstly when R/C annotations are absent. Falls back from
-// GroupBoxesByRC when boxes lack R/C annotations.
+// GroupBoxesByYX groups boxes into a cell grid by Y/X coordinates. Falls
+// back from GroupBoxesByRC when boxes lack R/C annotations.
 func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 	if len(boxes) == 0 {
 		return nil
 	}
-	// Sort by (page, top, x0) — same as Python sort_R_firstly with R=-1.
+	// Sort by (page, top, x0).
 	sort.Slice(boxes, func(i, j int) bool {
 		if boxes[i].PageNumber != boxes[j].PageNumber {
 			return boxes[i].PageNumber < boxes[j].PageNumber
@@ -138,7 +158,7 @@ func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 		return boxes[i].X0 < boxes[j].X0
 	})
 
-	// Group into rows by Y proximity (Python's row grouping).
+	// Group into rows by Y proximity.
 	type rowGroup struct {
 		boxes    []pdf.TextBox
 		top, btm float64
@@ -151,7 +171,7 @@ func GroupBoxesByYX(boxes []pdf.TextBox) [][]pdf.TSRCell {
 	})
 	for i := 1; i < len(boxes); i++ {
 		prev := &rowGroups[len(rowGroups)-1]
-		// Python: same row if top < prev.btm (Y overlaps) and same page.
+		// Same row if top < prev.btm (Y overlaps) and same page.
 		if boxes[i].PageNumber == prev.boxes[0].PageNumber && boxes[i].Top < prev.btm {
 			prev.boxes = append(prev.boxes, boxes[i])
 			if boxes[i].Top < prev.top {
@@ -252,7 +272,7 @@ func cellPosFromBox(b pdf.TextBox) (x0, y0, x1, y1 float64, label string) {
 // collectBoxesPerRow collects boxes into row groups, merging boxes in the same cell.
 // rowOf holds the row index assigned to each box by assignRows.
 // Returns cmap (row → col → entry).
-func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
+func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int, orders map[[2]int]string) map[int]map[int]*rb {
 	cmap := make(map[int]map[int]*rb) // row → col → entry
 	for i, b := range boxes {
 		t := strings.TrimSpace(b.Text)
@@ -269,7 +289,11 @@ func collectBoxesPerRow(boxes []pdf.TextBox, rowOf []int) map[int]map[int]*rb {
 		x0, y0, x1, y1, label := cellPosFromBox(b)
 		if v, ok := cmap[r][c]; ok {
 			if t != "" {
-				v.txt += " " + t
+				if orderedText, ok := orders[[2]int{b.R, b.C}]; ok {
+					v.txt = orderedText
+				} else {
+					v.txt += " " + t
+				}
 			}
 			// Keep the spanning label if any box in this cell is a span;
 			// CalSpans only spans cells labelled "table spanning cell".

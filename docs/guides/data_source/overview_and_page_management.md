@@ -18,7 +18,7 @@ Data sources are used to connect external systems and synchronize their document
 
 ### Enter the Data Source Page
 
-Enter the **Data Source** page from **User Settings**. The upper part of the page displays connected data sources, and the lower part displays data sources that can be added.
+Open **Integrations > Data sources**. The upper part of the page displays connected data sources, and the lower part displays data sources that can be added.
 
 ![Enter the Data Source Page](https://raw.githubusercontent.com/infiniflow/ragflow-docs/2ee87008723d56cb6ebf0e9c92f6ef2ad1a45254/images/Enter_Data_Source_Page.jpg)
 

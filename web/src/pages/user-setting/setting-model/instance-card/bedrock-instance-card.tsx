@@ -27,7 +27,8 @@ import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { MultiSelect } from '@/components/ui/multi-select';
 import message from '@/components/ui/message';
-import { Segmented } from '@/components/ui/segmented';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { useTranslate } from '@/hooks/common-hooks';
 import { useBuildModelTypeOptions } from '@/hooks/logic-hooks/use-build-options';
 import {
@@ -713,42 +714,43 @@ export const BedrockInstanceCard = forwardRef<
 
         <div>
           <RAGFlowFormItem name="auth_mode">
-            {(field) => (
-              <Segmented
-                value={field.value}
-                onChange={(value) => {
-                  if (isDraft && value !== field.value) {
-                    modelInfoRef.current = [];
-                  }
-                  if (value !== 'access_key_secret') {
-                    form.setValue('bedrock_ak', '');
-                    form.setValue('bedrock_sk', '');
-                  }
-                  if (value !== 'iam_role') {
-                    form.setValue('aws_role_arn', '');
-                  }
-                  if (value !== 'bedrock_api_key') {
-                    form.setValue('bedrock_api_key', '');
-                  }
-                  field.onChange(value);
-                }}
-                options={[
-                  {
-                    label: tSetting('awsAuthModeAccessKeySecret'),
-                    value: 'access_key_secret',
-                  },
-                  { label: tSetting('awsAuthModeIamRole'), value: 'iam_role' },
-                  {
-                    label: tSetting('awsAuthModeAssumeRole'),
-                    value: 'assume_role',
-                  },
-                  {
-                    label: tSetting('apiKey'),
-                    value: 'bedrock_api_key',
-                  },
-                ]}
-              />
-            )}
+            {(field) => {
+              const handleAuthModeChange = (value: string) => {
+                if (isDraft && value !== field.value) {
+                  modelInfoRef.current = [];
+                }
+                if (value !== 'access_key_secret') {
+                  form.setValue('bedrock_ak', '');
+                  form.setValue('bedrock_sk', '');
+                }
+                if (value !== 'iam_role') {
+                  form.setValue('aws_role_arn', '');
+                }
+                if (value !== 'bedrock_api_key') {
+                  form.setValue('bedrock_api_key', '');
+                }
+                field.onChange(value);
+              };
+
+              return (
+                <Tabs value={field.value} onValueChange={handleAuthModeChange}>
+                  <TabsList>
+                    <TabsTrigger value="access_key_secret">
+                      {tSetting('awsAuthModeAccessKeySecret')}
+                    </TabsTrigger>
+                    <TabsTrigger value="iam_role">
+                      {tSetting('awsAuthModeIamRole')}
+                    </TabsTrigger>
+                    <TabsTrigger value="assume_role">
+                      {tSetting('awsAuthModeAssumeRole')}
+                    </TabsTrigger>
+                    <TabsTrigger value="bedrock_api_key">
+                      {tSetting('apiKey')}
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              );
+            }}
           </RAGFlowFormItem>
         </div>
 
@@ -955,6 +957,11 @@ export const BedrockInstanceCard = forwardRef<
                 >
                   {draftName || instance.instance_name}
                 </span>
+                <ModelInstanceOwnerBadge
+                  isOwner={instance.is_owner}
+                  userId={instance.user_id}
+                  nickname={instance.nickname}
+                />
               </div>
               {canManage && (
                 <ConfirmDeleteDialog onOk={handleDelete}>
@@ -1016,3 +1023,10 @@ export default BedrockInstanceCard;
 // generic card (keeps the dispatch in provider-instance-card.tsx happy
 // when forwarding props + ref).
 export type { ProviderInstanceCardProps };
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * The saved Bedrock instance header now shows `ModelInstanceOwnerBadge` next to
+ * the instance name so shared instances show their owner. Preserve this when
+ * merging from upstream.
+ */

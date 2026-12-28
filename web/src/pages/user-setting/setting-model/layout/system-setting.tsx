@@ -26,7 +26,6 @@ import {
   useFetchDefaultModelDictionary,
   useSetDefaultModel,
 } from '@/hooks/use-llm-request';
-import { parseModelValue } from '@/utils/llm-util';
 import { CircleQuestionMark } from 'lucide-react';
 import { useCallback, useMemo } from 'react';
 
@@ -86,12 +85,7 @@ function SystemSetting() {
     async (field: string, value: string) => {
       const modelType = FieldToModelType[field];
       if (!modelType) return;
-      const parsed = parseModelValue(value);
-      if (parsed) {
-        await setDefaultModel({ ...parsed, model_type: modelType });
-      } else {
-        await setDefaultModel({ model_id: value, model_type: modelType });
-      }
+      await setDefaultModel({ model_id: value, model_type: modelType });
     },
     [setDefaultModel],
   );
@@ -121,6 +115,12 @@ function SystemSetting() {
         label: t('img2txtModel'),
         value: defaultModelDictionary.img2txt_id ?? '',
         tooltip: t('img2txtModelTip'),
+      },
+      {
+        id: 'ocr_id',
+        label: t('ocrModel'),
+        value: defaultModelDictionary.ocr_id ?? '',
+        tooltip: t('ocrModelTip'),
       },
       {
         id: 'asr_id',
@@ -177,3 +177,11 @@ function SystemSetting() {
 }
 
 export default SystemSetting;
+
+/*
+ * Upstream (oss/main) edit note — enterprise fork.
+ * Default model saves persist the opaque model_id value (UUID or builtin
+ * composite id) instead of splitting composite values into the legacy
+ * model_provider/model_instance/model_name fields. This is an unavoidable edit
+ * to an OSS-synced file; preserve it when merging from upstream.
+ */

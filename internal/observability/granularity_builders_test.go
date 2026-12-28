@@ -64,6 +64,9 @@ func TestBuildComponentIngestLog(t *testing.T) {
 	if log.Message != "done" {
 		t.Errorf("Message = %q, want done", log.Message)
 	}
+	if log.ErrorInfo != "" {
+		t.Errorf("ErrorInfo = %q, want empty for non-error phase", log.ErrorInfo)
+	}
 	if log.PipelineLogID != "run-1" {
 		t.Errorf("PipelineLogID = %q, want run-1", log.PipelineLogID)
 	}
@@ -72,6 +75,11 @@ func TestBuildComponentIngestLog(t *testing.T) {
 	}
 	if log.UserName != "alice" || log.TenantName != "Acme" {
 		t.Errorf("display identity not propagated: %+v", log)
+	}
+
+	errorLog := BuildComponentIngestLog(granularityCtx(), task, doc, run, "Parser", 2, "parse failed")
+	if errorLog.Message != "parse failed" || errorLog.ErrorInfo != "parse failed" {
+		t.Errorf("phase-error message/error info = %q/%q, want both parse failed", errorLog.Message, errorLog.ErrorInfo)
 	}
 }
 
@@ -113,6 +121,9 @@ func TestNormalizeStageStripsInstanceSuffix(t *testing.T) {
 		"Tokenizer:node-2": "Tokenizer",
 		"Compiler":         "Compiler",
 		"GeneralChunker:x": "Chunker",
+		"OneChunker":       "Chunker",
+		"TableChunker:id":  "Chunker",
+		"FooChunker":       "FooChunker",
 		"CustomThing:abc":  "CustomThing", // unknown kind preserved, instance stripped
 		"":                 "Other",
 	}
