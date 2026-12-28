@@ -60,11 +60,11 @@ func NewSyncer(taskWorkerCount int) *Syncer {
 	documentService := documentservice.NewDocumentService()
 	pruneService := service.NewSyncPruneService(documentService, nil)
 
-	return New(config, taskDAO, registry, documentService, pruneService)
+	return New(config, taskDAO, registry, documentService, pruneService, documentService)
 }
 
 // New creates a datasource syncer from explicit dependencies.
-func New(config Config, taskDAO *dao.SyncTaskDAO, registry ConnectorRegistry, sink service.DocumentSink, pruneService *service.SyncPruneService) *Syncer {
+func New(config Config, taskDAO *dao.SyncTaskDAO, registry ConnectorRegistry, sink service.DocumentSink, pruneService *service.SyncPruneService, deleter service.SyncDocumentDeleter) *Syncer {
 	config = config.Normalize()
 	queue := make(chan TaskEnvelope, config.TaskQueueSize)
 	locker := NewConnectorLock()
@@ -85,7 +85,7 @@ func New(config Config, taskDAO *dao.SyncTaskDAO, registry ConnectorRegistry, si
 		ItemRetryCount:        config.ItemRetryCount,
 		ItemRetryBaseDelay:    config.ItemRetryBaseDelay,
 		MaxAnchorRestartCount: config.MaxAnchorRestartCount,
-	}, taskDAO, taskService, registry, sink, pruneService, idResolver, executor, checkpoints)
+	}, taskDAO, taskService, registry, sink, pruneService, idResolver, deleter, executor, checkpoints)
 
 	scheduler := NewScheduler(queue, taskDAO)
 	if broker, ok := messageQueue.(SyncTaskBroker); ok {

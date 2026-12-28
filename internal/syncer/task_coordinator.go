@@ -42,6 +42,7 @@ type TaskCoordinator struct {
 	sink             service.DocumentSink
 	pruneService     *service.SyncPruneService
 	idResolver       *service.DocumentIDResolver
+	deleter          service.SyncDocumentDeleter
 	executor         *SyncJobExecutor
 	checkpoints      SyncCheckpointStore
 }
@@ -52,7 +53,7 @@ type TaskOutcome struct {
 }
 
 // NewTaskCoordinator creates a coordinator for one claimed task at a time.
-func NewTaskCoordinator(syncRunnerConfig SyncRunnerConfig, taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, registry ConnectorRegistry, sink service.DocumentSink, pruneService *service.SyncPruneService, idResolver *service.DocumentIDResolver, executor *SyncJobExecutor, checkpoints SyncCheckpointStore) *TaskCoordinator {
+func NewTaskCoordinator(syncRunnerConfig SyncRunnerConfig, taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, registry ConnectorRegistry, sink service.DocumentSink, pruneService *service.SyncPruneService, idResolver *service.DocumentIDResolver, deleter service.SyncDocumentDeleter, executor *SyncJobExecutor, checkpoints SyncCheckpointStore) *TaskCoordinator {
 	if executor == nil {
 		panic("task coordinator executor must not be nil")
 	}
@@ -60,7 +61,7 @@ func NewTaskCoordinator(syncRunnerConfig SyncRunnerConfig, taskDAO *dao.SyncTask
 		checkpoints = newMemorySyncCheckpointStore()
 	}
 
-	return &TaskCoordinator{syncRunnerConfig: syncRunnerConfig, taskDAO: taskDAO, taskService: taskService, registry: registry, sink: sink, pruneService: pruneService, idResolver: idResolver, executor: executor, checkpoints: checkpoints}
+	return &TaskCoordinator{syncRunnerConfig: syncRunnerConfig, taskDAO: taskDAO, taskService: taskService, registry: registry, sink: sink, pruneService: pruneService, idResolver: idResolver, deleter: deleter, executor: executor, checkpoints: checkpoints}
 }
 
 // Execute dispatches a sync_logs task by task type.
@@ -94,7 +95,7 @@ func (c *TaskCoordinator) Execute(ctx context.Context, taskContext dao.SyncTaskC
 		}
 		defer queue.Close()
 
-		runner := NewSyncRunner(c.syncRunnerConfig, c.taskDAO, c.taskService, c.sink, c.idResolver, queue, c.checkpoints)
+		runner := NewSyncRunner(c.syncRunnerConfig, c.taskDAO, c.taskService, c.sink, c.idResolver, c.deleter, queue, c.checkpoints)
 		nextTaskID, err := runner.Run(ctx, taskContext, connector)
 		return TaskOutcome{NextTaskID: nextTaskID}, err
 	case dao.TaskTypePrune:

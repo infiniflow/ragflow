@@ -374,7 +374,7 @@ func newCoordinatorWithCheckpoints(taskDAO *dao.SyncTaskDAO, taskService *servic
 
 func newCoordinatorWithConfigAndCheckpoints(taskDAO *dao.SyncTaskDAO, taskService *service.SyncTaskService, registry *syncerconnector.Registry, sink service.DocumentSink, pruneService *service.SyncPruneService, store service.DocumentStore, checkpoints SyncCheckpointStore, syncRunnerConfig SyncRunnerConfig) *TaskCoordinator {
 	executor := NewSyncJobExecutor(SyncJobExecutorConfig{WorkerCount: 16})
-	return NewTaskCoordinator(syncRunnerConfig, taskDAO, taskService, registry, sink, pruneService, service.NewDocumentIDResolver(store), executor, checkpoints)
+	return NewTaskCoordinator(syncRunnerConfig, taskDAO, taskService, registry, sink, pruneService, service.NewDocumentIDResolver(store), nil, executor, checkpoints)
 }
 
 // TestClaimBlocksSameConnectorKBRunningTasks verifies DB-backed task mutual exclusion.
@@ -1285,7 +1285,7 @@ func TestSyncRunnerResultWaitHonorsCancel(t *testing.T) {
 	}
 	connector := &connectormock.Connector{SyncBatches: []syncerconnector.SyncBatch{{Documents: []syncerconnector.SourceDocument{{SourceID: "source-1", Blob: []byte("x"), UpdatedAt: time.Now()}}}}}
 	queue := &SyncJobQueue{taskID: "task-1", jobs: make(chan *syncJob, 1)}
-	runner := NewSyncRunner(SyncRunnerConfig{ItemRetryCount: 1, ItemRetryBaseDelay: time.Millisecond}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), queue, newMemorySyncCheckpointStore())
+	runner := NewSyncRunner(SyncRunnerConfig{ItemRetryCount: 1, ItemRetryBaseDelay: time.Millisecond}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), nil, queue, newMemorySyncCheckpointStore())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
@@ -1867,7 +1867,7 @@ func TestSyncRunnerStopsAfterRepeatedInvalidResumeAnchors(t *testing.T) {
 		ItemRetryCount:        1,
 		ItemRetryBaseDelay:    time.Millisecond,
 		MaxAnchorRestartCount: 1,
-	}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), queue, checkpoints)
+	}, taskDAO, taskService, &fakeSink{}, service.NewDocumentIDResolver(fakeStore{}), nil, queue, checkpoints)
 	if _, err := runner.Run(t.Context(), taskContext, connector); !errors.Is(err, syncerconnector.ErrSyncResumeInvalid) {
 		t.Fatalf("Run error = %v, want ErrSyncResumeInvalid", err)
 	}
