@@ -161,7 +161,6 @@ describe('useSendMessage regenerateMessage', () => {
       mockRunChatCompletionStream.mockResolvedValueOnce({
         ok: true,
         aborted: false,
-        titleTurnId: 'saved',
       });
       const { result } = renderHook(() => useSendMessage('user'));
       await act(async () => {
@@ -172,12 +171,11 @@ describe('useSendMessage regenerateMessage', () => {
       });
       expect(mockCreate).toHaveBeenCalledWith('站'.repeat(30));
       expect(mockRunChatCompletionStream).toHaveBeenCalledWith(
-        expect.objectContaining({ question: '站'.repeat(631) }),
-      );
-      expect(mockGenerateTitle).toHaveBeenCalledWith(
-        'chat-id',
-        targetConversationId,
-        'saved',
+        expect.objectContaining({
+          question: '站'.repeat(631),
+          conversationId: targetConversationId,
+          generateTitle: mockGenerateTitle,
+        }),
       );
     },
   );

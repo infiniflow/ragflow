@@ -126,6 +126,7 @@ export const useSendMessage = (
     ): QueuedMessage => ({
       sessionId,
       chatId: chatId ?? '',
+      generateTitle,
       userId,
       clientMessageId: message.id,
       question: message.content,
@@ -138,7 +139,7 @@ export const useSendMessage = (
       enableThinking: options.enableThinking,
       enableInternet: options.enableInternet,
     }),
-    [chatId, userId, currentDialog],
+    [chatId, userId, currentDialog, generateTitle],
   );
 
   const last = messages.at(-1);
@@ -162,16 +163,14 @@ export const useSendMessage = (
     } & NextMessageInputOnPressEnterParameter) => {
       const sessionId = currentConversationId ?? conversationId;
 
-      const { ok, aborted, titleTurnId } = await runChatCompletionStream({
+      const { ok, aborted } = await runChatCompletionStream({
         ...makeEntry(sessionId, message, { enableThinking, enableInternet }),
         conversationId: sessionId,
       });
       if (!ok && !aborted)
         notification.error({ message: t('message.requestError') });
-      if (chatId && titleTurnId)
-        void generateTitle(chatId, sessionId, titleTurnId);
     },
-    [conversationId, makeEntry, t, chatId, generateTitle],
+    [conversationId, makeEntry, t],
   );
 
   const removeMessageById = useCallback(

@@ -115,17 +115,44 @@ describe('Chat prediction', () => {
     expect(result.current.promptSuggestion).toBe('Next');
   });
 
-  it('waits for session access before requesting a draft', async () => {
-    mockPredict.mockResolvedValue('Add a table');
-    const { result, rerender } = renderHook(useChatPrediction, {
-      initialProps: { ...initialProps, blocked: true },
+  it('ignores an empty shared turn ID', async () => {
+    renderHook(useChatPrediction, {
+      initialProps: { ...initialProps, shared: true, lastTurnId: '' },
     });
     await settle();
     expect(mockPredict).not.toHaveBeenCalled();
-    rerender(initialProps);
-    await settle();
-    expect(result.current.promptSuggestion).toBe('Add a table');
   });
+
+  it('leaves a regular session untouched when a shared draft unmounts', async () => {
+    const original = store().sessions.session;
+    mockPredict.mockResolvedValue('Shared draft');
+    const { result, unmount } = renderHook(useChatPrediction, {
+      initialProps: { ...initialProps, shared: true },
+    });
+    await settle();
+    expect(result.current.promptSuggestion).toBe('Shared draft');
+    act(() => result.current.onDismissSuggestion?.());
+    await settle();
+    expect(result.current.promptSuggestion).toBeUndefined();
+    expect(mockPredict).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(store().sessions.session).toBe(original);
+  });
+
+  it.each(['blocked', 'hidden'] as const)(
+    'defers the request while %s',
+    async (flag) => {
+      mockPredict.mockResolvedValue('Add a table');
+      const { result, rerender } = renderHook(useChatPrediction, {
+        initialProps: { ...initialProps, [flag]: true },
+      });
+      await settle();
+      expect(mockPredict).not.toHaveBeenCalled();
+      rerender(initialProps);
+      await settle();
+      expect(result.current.promptSuggestion).toBe('Add a table');
+    },
+  );
 
   it('cancels the delay if the user dismisses before a suggestion arrives', async () => {
     const { result } = renderHook(useChatPrediction, { initialProps });

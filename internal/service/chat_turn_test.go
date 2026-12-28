@@ -120,6 +120,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 	t.Helper()
 	db := setupServiceTestDB(t)
 	pushServiceDB(t, db)
+	t.Cleanup(chatTitleTasks.Wait)
 	if err := db.AutoMigrate(&entity.Chat{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}); err != nil {
 		t.Fatal(err)
 	}

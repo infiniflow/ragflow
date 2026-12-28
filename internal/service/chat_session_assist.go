@@ -67,48 +67,31 @@ func savedChatTurnText(ctx context.Context, chat *entity.Chat, session *entity.C
 	if err != nil {
 		return "", err
 	}
-	return runChatSessionTask(ctx, session, &turn, kind, false)
+	return runChatSessionTask(ctx, session, &turn, kind)
 }
 
-func runChatSessionTask(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn, kind string, background bool) (string, error) {
+func runChatSessionTask(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn, kind string) (string, error) {
 	select {
 	case chatSessionModelSlots <- struct{}{}:
 	default:
 		return "", nil
 	}
-	db := dao.DB
-	run := func() (string, error) {
-		defer func() { <-chatSessionModelSlots }()
-		taskCtx, cancel := context.WithTimeout(permission.WithTenantID(ctx, turn.TenantID), 10*time.Second)
-		defer cancel()
-		taskCtx, err := compliance.WithOutputFilter(taskCtx)
-		if err != nil {
-			return "", err
-		}
-		model, err := NewModelFactory().NewDefaultChatModel(taskCtx)
-		if err != nil {
-			common.Warn("chat default model unavailable", zap.String("task", kind))
-			return "", nil
-		}
-		if kind == "title" {
-			return generateChatSessionTitle(taskCtx, db, model, session, turn)
-		}
-		return predictChatMessage(taskCtx, model, turn)
+	defer func() { <-chatSessionModelSlots }()
+	ctx, cancel := context.WithTimeout(permission.WithTenantID(ctx, turn.TenantID), 10*time.Second)
+	defer cancel()
+	ctx, err := compliance.WithOutputFilter(ctx)
+	if err != nil {
+		return "", err
 	}
-	if background {
-		go func() {
-			if _, err := run(); err != nil {
-				common.Warn("chat title generation failed")
-			}
-		}()
-		return "", nil
+	if kind == "title" {
+		return generateChatSessionTitle(ctx, session, turn)
 	}
-	return run()
+	return predictChatMessage(ctx, turn)
 }
 
-func generateChatSessionText(ctx context.Context, model *models.ChatModel, kind, sessionID, turnID string, messages []models.Message) string {
+func generateChatSessionText(ctx context.Context, turn *entity.ChatTurn, kind string, messages []models.Message) string {
 	if kv := kvrocks.Get(); kv != nil {
-		ok, err := kv.SetNX(ctx, "chat:"+kind+":"+sessionID+":"+turnID, "1", time.Minute)
+		ok, err := kv.SetNX(ctx, "chat:"+kind+":"+turn.SessionID+":"+turn.ID, "1", time.Minute)
 		if err != nil {
 			common.Warn("chat session deduplication failed", zap.String("task", kind))
 			return ""
@@ -118,7 +101,13 @@ func generateChatSessionText(ctx context.Context, model *models.ChatModel, kind,
 		}
 	}
 
-	response, err := model.ChatWithMessages(ctx, messages, &models.ChatConfig{MaxTokens: new(64), Temperature: new(0.2), Thinking: new(false)}, nil)
+	ref := ChatModelRef{TenantID: turn.TenantID}
+	var response *models.ChatResponse
+	err := ref.Invoke(ctx, func(ctx context.Context, model *models.ChatModel) error {
+		var err error
+		response, err = model.ChatWithMessages(ctx, messages, &models.ChatConfig{MaxTokens: new(64), Temperature: new(0.2), Thinking: new(false)}, nil)
+		return err
+	})
 	if err != nil || response == nil || response.Answer == nil || ctx.Err() != nil {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			common.Warn("chat session model request failed", zap.String("task", kind), zap.Bool("timeout", errors.Is(ctx.Err(), context.DeadlineExceeded)))

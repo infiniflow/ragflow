@@ -16,8 +16,11 @@
 
 import { requestChatTurnText } from '@/services/next-chat-service';
 import { useDocumentVisibility } from 'ahooks';
-import { useEffect } from 'react';
-import { useChatStreamStore } from '../chat-stream/store';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  type ChatStreamSession,
+  useChatStreamStore,
+} from '../chat-stream/store';
 
 interface PredictionOptions {
   chatId?: string;
@@ -29,6 +32,7 @@ interface PredictionOptions {
   setValue: (value: string) => void;
 }
 
+type Prediction = NonNullable<ChatStreamSession['prediction']>;
 const store = useChatStreamStore.getState;
 
 export function useChatPrediction({
@@ -41,21 +45,33 @@ export function useChatPrediction({
   setValue,
 }: PredictionOptions) {
   const visible = useDocumentVisibility() === 'visible';
-  // Shared Chat has its own SSE reader. Keep only its current draft in the store.
-  useEffect(() => {
-    if (!shared || !sessionId || !chatId || !lastTurnId) return;
-    store().ensureSession(sessionId, chatId);
-    store().patchSession(sessionId, { prediction: { turnId: lastTurnId } });
-    return () => store().removeSessions([sessionId]);
-  }, [shared, sessionId, chatId, lastTurnId]);
+  const sharedTurnId = (shared && lastTurnId) || undefined;
+  const [local, setLocal] = useState<Prediction>();
+  if (local?.turnId !== sharedTurnId)
+    setLocal(sharedTurnId ? { turnId: sharedTurnId } : undefined);
 
   const prediction = useChatStreamStore((state) => {
+    if (shared) return local;
     const entry = sessionId ? state.sessions[sessionId] : undefined;
-    return entry?.chatId === chatId && entry?.prediction?.turnId === lastTurnId
-      ? entry?.prediction
-      : undefined;
+    return entry?.chatId === chatId ? entry?.prediction : undefined;
   });
-  const ready = !blocked && visible;
+  // A late response must not replace a dismissed draft or a newer turn.
+  const replace = useCallback(
+    (expected: Prediction, text = '') => {
+      const next = { turnId: expected.turnId, text };
+      if (shared) {
+        setLocal((current) => (current === expected ? next : current));
+      } else {
+        if (!sessionId || store().sessions[sessionId]?.prediction !== expected)
+          return;
+        store().patchSession(sessionId, { prediction: next });
+      }
+      return next;
+    },
+    [sessionId, shared],
+  );
+  const ready =
+    !blocked && !hidden && visible && prediction?.turnId === lastTurnId;
   useEffect(() => {
     if (
       !ready ||
@@ -66,10 +82,8 @@ export function useChatPrediction({
     )
       return;
     const timer = window.setTimeout(async () => {
-      // A response may arrive after navigation. Only write it to its original turn.
-      if (store().sessions[sessionId]?.prediction !== prediction) return;
-      const pending = { turnId: prediction.turnId, text: '' };
-      store().patchSession(sessionId, { prediction: pending });
+      const pending = replace(prediction);
+      if (!pending) return;
       try {
         const text = await requestChatTurnText(
           chatId,
@@ -77,30 +91,22 @@ export function useChatPrediction({
           prediction.turnId,
           shared ? 'chatbotPrediction' : 'prediction',
         );
-        if (text && store().sessions[sessionId]?.prediction === pending)
-          store().patchSession(sessionId, {
-            prediction: { turnId: prediction.turnId, text },
-          });
+        if (text) replace(pending, text);
       } catch {
         // A missing draft must never interrupt the conversation.
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [ready, chatId, sessionId, prediction, shared]);
+  }, [ready, chatId, sessionId, prediction, shared, replace]);
 
-  const promptSuggestion =
-    ready && !hidden ? prediction?.text || undefined : undefined;
+  const promptSuggestion = ready ? prediction?.text || undefined : undefined;
   return {
     promptSuggestion,
     onAcceptSuggestion: () => {
       if (promptSuggestion) setValue(promptSuggestion);
     },
-    onDismissSuggestion:
-      sessionId && prediction
-        ? () => {
-            if (store().sessions[sessionId]?.prediction === prediction)
-              store().patchSession(sessionId, { prediction: undefined });
-          }
-        : undefined,
+    onDismissSuggestion: prediction
+      ? () => void replace(prediction)
+      : undefined,
   };
 }

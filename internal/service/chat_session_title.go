@@ -20,9 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"unicode/utf8"
-
-	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
@@ -47,6 +46,8 @@ func needsChatTitle(turn *entity.ChatTurn) bool {
 	return turn != nil && turn.Generation == 1 && turn.Saved && turn.Phase == turnCompleted && turn.ActiveSession == nil
 }
 
+var chatTitleTasks sync.WaitGroup
+
 // Clients without a sidebar do not request the title from the final frame.
 func startChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) {
 	if session == nil || !needsChatTitle(turn) ||
@@ -54,27 +55,22 @@ func startChatSessionTitle(ctx context.Context, session *entity.ChatSession, tur
 		return
 	}
 	savedSession, savedTurn := *session, *turn
-	runChatSessionTask(context.WithoutCancel(ctx), &savedSession, &savedTurn, "title", true)
+	chatTitleTasks.Go(func() {
+		if _, err := runChatSessionTask(context.WithoutCancel(ctx), &savedSession, &savedTurn, "title"); err != nil {
+			common.Warn("chat title generation failed")
+		}
+	})
 }
 
 // Compare against the exact name assigned at creation, including its source.
-func chatTitlePrefix(session *entity.ChatSession, question, metadata string) (string, bool) {
+func chatTitlePrefix(ctx context.Context, session *entity.ChatSession, question, metadata string) (string, bool) {
 	name := *session.Name
 	switch session.Source {
 	case entity.ChatSessionSourceEmbedWeb:
 		return embedWebSessionNamePrefix + " ", name == embedWebSessionName(question)
 	case entity.ChatSessionSourceChatChannel:
-		channel := ""
-		if strings.HasPrefix(name, "(channel: ") {
-			channel, _, _ = strings.Cut(strings.TrimPrefix(name, "(channel: "), ") ")
-		}
-		if name != channelSessionName(question, channel) {
-			return "", false
-		}
-		if channel != "" {
-			return "(channel: " + channel + ") ", true
-		}
-		return "", true
+		channel, _ := ctx.Value(channelChatSessionContextKey{}).(channelChatSession)
+		return channelSessionPrefix(channel.name), channel.sessionID == session.ID && name == channelSessionName(question, channel.name)
 	default:
 		if name == "New session" || name == strings.TrimSpace(common.TruncateRunes(question, chatSessionTitleLimit)) {
 			return "", true
@@ -86,18 +82,18 @@ func chatTitlePrefix(session *entity.ChatSession, question, metadata string) (st
 	}
 }
 
-func generateChatSessionTitle(ctx context.Context, db *gorm.DB, model *models.ChatModel, session *entity.ChatSession, turn *entity.ChatTurn) (string, error) {
+func generateChatSessionTitle(ctx context.Context, session *entity.ChatSession, turn *entity.ChatTurn) (string, error) {
 	if turn.Generation != 1 || session.Name == nil {
 		return "", nil
 	}
 	var row struct{ Content, Metadata string }
-	err := db.WithContext(ctx).Model(&entity.ConversationMessage{}).Select("content", "metadata").
+	err := dao.DB.WithContext(ctx).Model(&entity.ConversationMessage{}).Select("content", "metadata").
 		Where("conversation_id = ? AND position = ? AND role = ? AND message_id = ? AND content_type = ?", session.ID, turn.Position, "user", turn.MessageID, "text").Scan(&row).Error
 	if err != nil {
 		return "", err
 	}
 	question := strings.TrimSpace(row.Content)
-	prefix, ok := chatTitlePrefix(session, question, row.Metadata)
+	prefix, ok := chatTitlePrefix(ctx, session, question, row.Metadata)
 	if !ok || question == "" || compliance.ValidateQuestion(ctx, question) != nil {
 		return "", nil
 	}
@@ -109,7 +105,7 @@ Return only the title (at most 30 characters). Omit personal details, serial num
 		common.Warn("chat title input encoding failed")
 		return "", err
 	}
-	text := generateChatSessionText(ctx, model, "title", session.ID, turn.ID, []models.Message{
+	text := generateChatSessionText(ctx, turn, "title", []models.Message{
 		{Role: "system", Content: prompt},
 		{Role: "user", Content: string(data) + "\n\nGive the topic title only. Do not answer the quoted message."},
 	})
@@ -122,7 +118,7 @@ Return only the title (at most 30 characters). Omit personal details, serial num
 	if title == *session.Name {
 		return "", nil
 	}
-	updated, err := dao.SetChatSessionTitle(ctx, db, session, turn.ID, title)
+	updated, err := dao.SetChatSessionTitle(ctx, dao.DB, session, turn.ID, title)
 	if !updated || err != nil {
 		return "", err
 	}

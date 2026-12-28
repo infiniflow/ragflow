@@ -31,7 +31,7 @@ import (
 	"ragflow/internal/entity/models"
 )
 
-func predictChatMessage(ctx context.Context, model *models.ChatModel, turn *entity.ChatTurn) (string, error) {
+func predictChatMessage(ctx context.Context, turn *entity.ChatTurn) (string, error) {
 	rows, err := dao.RecentChatText(ctx, dao.DB, turn.SessionID, 6)
 	if err != nil || !latestChatAnswer(rows, turn.MessageID) || rows[0].Position != turn.Position+1 {
 		return "", err
@@ -45,7 +45,7 @@ func predictChatMessage(ctx context.Context, model *models.ChatModel, turn *enti
 Use the language of the user's last request, even if the reply switched languages. If the user already specified a next step, prefer it. Keep the user's goal and exact target identifier when relevant. Never substitute an example, nearby record or citation number from the reply. If a lookup failed, suggest a specific new search angle for that same target, such as another source or a numbering convention. Avoid repeating the original request. Do not invent missing facts or grant approval.
 Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.`
 	messages = append(messages, models.Message{Role: "user", Content: prompt})
-	text := generateChatSessionText(ctx, model, "prediction", turn.SessionID, turn.ID, messages)
+	text := generateChatSessionText(ctx, turn, "prediction", messages)
 	if text == "" {
 		return "", nil
 	}
@@ -70,8 +70,14 @@ func latestChatAnswer(rows []entity.ConversationMessage, id string) bool {
 }
 
 // Explicit approval gates override the model, even when the next task is clear.
-var pendingChatApproval = regexp.MustCompile(`(?i)(?:(?:等待?|待)(?:我|你|您|用户|用戶)?|[经經](?:我|你|您|用户|用戶))(?:确认|確認|批准|同意)|(?:请|請)(?:你|您|用户|用戶)?(?:批准|同意)|(?:确认|確認)[^。！？\n]{0,32}[后後]再|\b(?:wait for|after|pending) (?:my|your) (?:approval|confirmation)\b|\b(?:until|after) I (?:approve|confirm)\b`)
-var chatApprovalDraft = regexp.MustCompile(`(?i)(?:^|[，。,.!！ ]+)(?:(?:我|已)(?:确认|確認)|(?:确认|確認)(?:$|[，。,.!！ ]|并|並|执行|執行|继续|繼續)|(?:我|已)?(?:批准|同意))|\b(?:I (?:confirm|approve|agree)|approved|confirmed|go ahead)\b`)
+var pendingChatApproval = regexp.MustCompile(
+	`(?i)(?:等待?|待|[经經])(?:我|你|您|用[户戶])(?:确认|確認|批准|同意)|` +
+		`[请請](?:你|您|用[户戶])?(?:批准|同意)|(?:确认|確認)[^。！？\n]{0,32}[后後]再|` +
+		`\b(?:wait for|after|pending) (?:my|your) (?:approval|confirmation)\b|\b(?:until|after) I (?:approve|confirm)\b`)
+
+var chatApprovalDraft = regexp.MustCompile(
+	`(?i)(?:^|[，。,.!！ ])(?:我(?:确认|確認|批准|同意)|已?(?:确认|確認|批准|同意)(?:$|[，。,.!！ 并並]|执行|執行|继续|繼續))|` +
+		`\b(?:I (?:confirm|approve|agree)|go ahead)\b|^(?:approved|confirmed)(?:$|[,.!])`)
 
 func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessage) []models.Message {
 	var history []models.Message

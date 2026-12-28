@@ -683,12 +683,10 @@ export async function runChatCompletionStream({
     session(id)?.ownerId === item.userId &&
     owns(id) &&
     !controller.signal.aborted;
-  const completed =
-    settled && turn.persisted && turn.phase === 'completed'
-      ? turn.turnId
-      : undefined;
-  if (completed)
-    store().patchSession(id, { prediction: { turnId: completed } });
+  if (settled && turn.persisted && turn.phase === 'completed' && turn.turnId) {
+    store().patchSession(id, { prediction: { turnId: turn.turnId } });
+    if (generateTitle) item.generateTitle(item.chatId, id, turn.turnId);
+  }
   if (settled && turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
   return {
     ok:
@@ -699,7 +697,6 @@ export async function runChatCompletionStream({
         !turn.incomplete &&
         turn.finished &&
         turn.phase !== 'failed'),
-    titleTurnId: generateTitle ? completed : undefined,
     aborted: controller.signal.aborted,
   };
 }

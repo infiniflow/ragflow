@@ -65,6 +65,7 @@ func setupChatRESTUpdateServiceTestDB(t *testing.T) *gorm.DB {
 	}
 
 	pushServiceDB(t, db)
+	t.Cleanup(chatTitleTasks.Wait)
 
 	status := string(entity.StatusValid)
 	if err := db.Create(&entity.Tenant{

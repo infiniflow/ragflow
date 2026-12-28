@@ -400,6 +400,7 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 		t.Fatalf("migrate chat: %v", err)
 	}
 	pushServiceDB(t, db)
+	t.Cleanup(chatTitleTasks.Wait)
 
 	prologue := "你好！我是你的AI助手。"
 	if err := db.Create(&entity.Chat{
@@ -1225,18 +1226,11 @@ func TestChatbotTitleAndPrediction(t *testing.T) {
 
 func waitForChatTitle(t *testing.T, id, want string) {
 	t.Helper()
+	chatTitleTasks.Wait()
 	var name string
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", id).Select("name").Scan(&name).Error; err != nil {
-			t.Fatal(err)
-		}
-		if name == want {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", id).Select("name").Scan(&name).Error; err != nil || name != want {
+		t.Fatalf("title %q, want %q, err %v", name, want, err)
 	}
-	t.Fatalf("title %q, want %q", name, want)
 }
 
 func TestChatChannelAutomaticTitle(t *testing.T) {
@@ -1245,14 +1239,16 @@ func TestChatChannelAutomaticTitle(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"维修报告"},"finish_reason":"stop"}]}`)
 	})
+	const channelName = "Ops (West) Team"
 	q := "整理电站维修记录"
-	session, err := s.GetOrCreateForChannel(ctx, "chat", "support", "room", q, "售后")
+	session, err := s.GetOrCreateForChannel(ctx, "chat", "support", "room", q, channelName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx = WithTurnOptions(context.WithValue(ctx, channelChatSessionContextKey{}, session.ID), TurnOptions{})
+	ctx = context.WithValue(ctx, channelChatSessionContextKey{}, channelChatSession{sessionID: session.ID, name: channelName})
+	ctx = WithTurnOptions(ctx, TurnOptions{})
 	if _, err := s.ChatCompletions(ctx, "chat", session.ID, nil, q, nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
 		t.Fatal(err)
 	}
-	waitForChatTitle(t, session.ID, "(channel: 售后) 维修报告")
+	waitForChatTitle(t, session.ID, "(channel: Ops (West) Team) 维修报告")
 }

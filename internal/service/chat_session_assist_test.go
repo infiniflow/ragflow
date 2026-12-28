@@ -130,7 +130,7 @@ func TestChatSessionAssistance(t *testing.T) {
 }
 
 func TestChatPredictionOutput(t *testing.T) {
-	for _, raw := range []string{"", "NO_PREDICTION", "确认，生成表格。", "确认并执行。", "第三条先删掉，我确认前两条。", "I approve, go ahead.", "<think>hidden", "one\ntwo", "```code```", `{"question":"what?"}`, "Q", strings.Repeat("电", 101)} {
+	for _, raw := range []string{"", "NO_PREDICTION", "确认，生成表格。", "确认并执行。", "第三条先删掉，我确认前两条。", "I approve, go ahead.", "Approved.", "Confirmed, proceed.", "已确认，继续。", "<think>hidden", "one\ntwo", "```code```", `{"question":"what?"}`, "Q", strings.Repeat("电", 101)} {
 		if got := normalizeChatPrediction(raw, "Q"); got != "" {
 			t.Errorf("accepted %q", got)
 		}
@@ -250,14 +250,15 @@ func TestChatTitleWhileGenerating(t *testing.T) {
 }
 
 func TestChatPredictionVerificationRequest(t *testing.T) {
-	for _, q := range []string{"请确认325222号柱的型号。", "請確認合約期限。", "请确认这份合同的有效期。", "已经确认编号，请查型号。"} {
+	for _, q := range []string{"请确认325222号柱的型号。", "請確認合約期限。", "请确认这份合同的有效期。", "已经确认编号，请查型号。", "统计状态为“待确认”的订单数量"} {
 		if pendingChatApproval.MatchString(q) {
 			t.Errorf("factual question treated as approval: %s", q)
 		}
 	}
-	const draft = "确认一下编号是否有前缀。"
-	if normalizeChatPrediction(draft, "q") != draft {
-		t.Fatal("discarded a verification request")
+	for _, draft := range []string{"确认一下编号是否有前缀。", "List all confirmed orders.", "Show approved invoices.", "已确认的订单有多少？"} {
+		if normalizeChatPrediction(draft, "q") != draft {
+			t.Errorf("discarded a verification request: %s", draft)
+		}
 	}
 }
 
