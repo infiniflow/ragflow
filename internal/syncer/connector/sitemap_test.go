@@ -1213,45 +1213,13 @@ func TestSitemapConnectorValidateDegradationFollowsUnresolvedLimits(t *testing.T
 	}
 }
 
-// TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs verifies that
-// task validation, which runs before prune, still refuses a sitemap that lists
-// pages when none passes the filter, so a mistyped filter cannot make prune
-// delete every indexed document, while a sitemap that lists nothing passes.
-func TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs(t *testing.T) {
-	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
-	pages := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
-		`<urlset` + ns + `><url><loc>https://example.com/blog/a</loc></url></urlset>`}}
-	empty := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
-	for name, tc := range map[string]struct {
-		fixture sitemapFixture
-		config  map[string]any
-		wantErr bool
-	}{
-		"pages, none match the filter":      {pages, map[string]any{"url_filter": "/docs/"}, true},
-		"pages, all excluded":               {pages, map[string]any{"url_exclude_filter": "/blog/"}, true},
-		"pages, some match":                 {pages, map[string]any{"url_filter": "/blog/"}, false},
-		"pages, no filter":                  {pages, map[string]any{}, false},
-		"no pages with a filter configured": {empty, map[string]any{"url_filter": "/docs/"}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			connector := newSitemapTestConnector(t, tc.config, tc.fixture)
-			err := connector.Validate(t.Context())
-			if tc.wantErr && (err == nil || !strings.Contains(err.Error(), "no URLs matching the filter")) {
-				t.Fatalf("Validate error = %v, want the no-matching-URL error", err)
-			}
-			if !tc.wantErr && err != nil {
-				t.Fatalf("Validate = %v, want nil", err)
-			}
-		})
-	}
-}
-
-// TaskCoordinator runs Validate and then OpenPrune, and each lists the sitemap
-// on its own. When the second listing differs from the first (or the filter was
-// edited in between), a sitemap that lists pages but none the filter accepts
-// must be refused by OpenPrune itself: an empty snapshot deletes every indexed
-// document. A sitemap that lists no page at all is still a valid snapshot.
-func TestSitemapConnectorOpenPruneRejectsSitemapWithoutMatchingURLs(t *testing.T) {
+// TestSitemapConnectorRejectsSitemapWithoutMatchingURLs verifies the guard for a
+// sitemap that lists pages when none passes the filter, so a mistyped filter
+// cannot make prune delete every indexed document. Task validation runs before
+// prune and OpenPrune lists the sitemap again on its own, so both must refuse it
+// (OpenPrune without returning a snapshot). A sitemap that lists no page at all
+// passes both: the site may have removed its last page, and prune must clear it.
+func TestSitemapConnectorRejectsSitemapWithoutMatchingURLs(t *testing.T) {
 	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
 	pages := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
 		`<urlset` + ns + `><url><loc>https://example.com/blog/a</loc></url></urlset>`}}
@@ -1260,28 +1228,31 @@ func TestSitemapConnectorOpenPruneRejectsSitemapWithoutMatchingURLs(t *testing.T
 		fixture  sitemapFixture
 		config   map[string]any
 		wantErr  bool
-		wantDocs int
+		wantDocs int // documents in the prune snapshot when it is accepted
 	}{
-		"pages, none match the filter": {pages, map[string]any{"url_filter": "/docs/"}, true, 0},
-		"pages, all excluded":          {pages, map[string]any{"url_exclude_filter": "/blog/"}, true, 0},
-		"pages, some match":            {pages, map[string]any{"url_filter": "/blog/"}, false, 1},
-		"pages, no filter":             {pages, map[string]any{}, false, 1},
-		"no pages with a filter":       {empty, map[string]any{"url_filter": "/docs/"}, false, 0},
+		"pages, none match the filter":      {pages, map[string]any{"url_filter": "/docs/"}, true, 0},
+		"pages, all excluded":               {pages, map[string]any{"url_exclude_filter": "/blog/"}, true, 0},
+		"pages, some match":                 {pages, map[string]any{"url_filter": "/blog/"}, false, 1},
+		"pages, no filter":                  {pages, map[string]any{}, false, 1},
+		"no pages with a filter configured": {empty, map[string]any{"url_filter": "/docs/"}, false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			connector := newSitemapTestConnector(t, tc.config, tc.fixture)
-			session, err := connector.OpenPrune(t.Context(), PruneRequest{})
+			validateErr := connector.Validate(t.Context())
+			session, pruneErr := connector.OpenPrune(t.Context(), PruneRequest{})
 			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "no URLs matching the filter") {
-					t.Fatalf("OpenPrune error = %v, want the no-matching-URL error", err)
+				for op, err := range map[string]error{"Validate": validateErr, "OpenPrune": pruneErr} {
+					if err == nil || !strings.Contains(err.Error(), "no URLs matching the filter") {
+						t.Fatalf("%s error = %v, want the no-matching-URL error", op, err)
+					}
 				}
 				if session != nil {
 					t.Fatalf("OpenPrune returned a snapshot together with an error")
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("OpenPrune failed: %v", err)
+			if validateErr != nil || pruneErr != nil {
+				t.Fatalf("Validate = %v, OpenPrune = %v, want both nil", validateErr, pruneErr)
 			}
 			batch, err := session.NextBatch(t.Context())
 			if err != nil && !errors.Is(err, io.EOF) {
