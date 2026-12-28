@@ -285,7 +285,7 @@ Create an API key with the `sandboxes:write` scope in the API Keys tab of the [P
 | **Max Artifacts** | No | `20` | Number of returned files. |
 | **Max Artifact Bytes** | No | `10485760` | Per returned file. |
 
-The settings can also come from the `PLATINUM_API_KEY`, `PLATINUM_API_URL`, `PLATINUM_PYTHON_TEMPLATE`, `PLATINUM_NODE_TEMPLATE`, `PLATINUM_TIMEOUT`, and `PLATINUM_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=platinum`. Keep internet access disabled unless executed code requires it. Without a Node.js template, Platinum builds the `node:22-bookworm-slim` image into a cached template the first time your organization runs JavaScript, so that first run can take a minute or two; later runs reuse it.
+The settings can also come from the `PLATINUM_API_KEY`, `PLATINUM_API_URL`, `PLATINUM_PYTHON_TEMPLATE`, `PLATINUM_NODE_TEMPLATE`, `PLATINUM_TIMEOUT`, and `PLATINUM_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=platinum`. `PLATINUM_API_URL` applies only together with `PLATINUM_API_KEY`: an API key entered in Admin goes to the **API Endpoint** set in Admin, or to `https://api.platinum.dev` when it is empty. Keep internet access disabled unless executed code requires it. Without a Node.js template, Platinum builds the `node:22-bookworm-slim` image into a cached template the first time your organization runs JavaScript, so that first run can take a minute or two; later runs reuse it.
 
 ## Verify code execution
 

@@ -206,14 +206,17 @@ func (p *PlatinumProvider) ProviderType() ProviderType { return ProviderPlatinum
 // Initialize checks the configuration and builds the HTTP client. The
 // API key comes from the admin config or PLATINUM_API_KEY.
 func (p *PlatinumProvider) Initialize(context.Context) error {
+	// The endpoint comes from where the key came from: PLATINUM_API_URL
+	// goes with PLATINUM_API_KEY, so a key entered in Admin with a blank
+	// API Endpoint goes to the default endpoint the form shows.
 	if p.apiKey == "" {
 		p.apiKey = strings.TrimSpace(common.GetEnv(common.EnvPlatinumAPIKey))
+		if p.baseURL == "" {
+			p.baseURL = strings.TrimRight(strings.TrimSpace(common.GetEnv(common.EnvPlatinumAPIURL)), "/")
+		}
 	}
 	if p.apiKey == "" {
 		return errors.New("platinum: API key is required (set it in Admin > Sandbox Settings or PLATINUM_API_KEY)")
-	}
-	if p.baseURL == "" {
-		p.baseURL = strings.TrimRight(strings.TrimSpace(common.GetEnv(common.EnvPlatinumAPIURL)), "/")
 	}
 	if p.baseURL == "" {
 		p.baseURL = platinumDefaultBaseURL
@@ -935,10 +938,16 @@ func (p *PlatinumProvider) sendRetrying(ctx context.Context, method, apiPath, bo
 	}
 }
 
-// platinumRetryAfter reads a Retry-After given in seconds.
+// platinumRetryAfter reads a Retry-After given in seconds or as an
+// HTTP-date; a date in the past asks for no wait.
 func platinumRetryAfter(resp *http.Response) time.Duration {
-	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-		return time.Duration(s) * time.Second
+	value := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if s, err := strconv.Atoi(value); err == nil {
+		// A day is longer than any request deadline, and cannot overflow.
+		return time.Duration(min(max(s, 0), 86400)) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return max(time.Until(at), 0)
 	}
 	return 0
 }
@@ -990,6 +999,9 @@ func platinumErrorFrom(resp *http.Response) error {
 	if len(apiErr.Message) > 500 {
 		apiErr.Message = apiErr.Message[:500]
 	}
+	// The cut can land inside a character, and a body need not be UTF-8:
+	// dropping the invalid bytes ends the text on a character boundary.
+	apiErr.Message = strings.ToValidUTF8(apiErr.Message, "")
 	return apiErr
 }
 

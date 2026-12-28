@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const platinumTestHandle = "p_0123456789abcdef"
@@ -443,6 +445,33 @@ func TestPlatinumProvider_InitializeRejectsBadConfig(t *testing.T) {
 	}
 }
 
+// PLATINUM_API_URL goes with PLATINUM_API_KEY: a key entered in Admin
+// with a blank API Endpoint goes to the default endpoint the form shows.
+func TestPlatinumProvider_EnvEndpointGoesOnlyWithTheEnvKey(t *testing.T) {
+	t.Setenv("PLATINUM_API_KEY", "pt_env_key")
+	t.Setenv("PLATINUM_API_URL", "https://platinum.example.com/")
+	for _, tc := range []struct {
+		name    string
+		cfg     map[string]any
+		key     string
+		baseURL string
+	}{
+		{"admin key, blank endpoint", map[string]any{"api_key": "pt_admin_key", "base_url": " "}, "pt_admin_key", platinumDefaultBaseURL},
+		{"admin key, no endpoint", map[string]any{"api_key": "pt_admin_key"}, "pt_admin_key", platinumDefaultBaseURL},
+		{"admin key and endpoint", map[string]any{"api_key": "pt_admin_key", "base_url": "https://admin.example.com"}, "pt_admin_key", "https://admin.example.com"},
+		{"env key", map[string]any{}, "pt_env_key", "https://platinum.example.com"},
+		{"env key, admin endpoint", map[string]any{"base_url": "https://admin.example.com"}, "pt_env_key", "https://admin.example.com"},
+	} {
+		p := newPlatinumProviderFromConfig(tc.cfg)
+		if err := p.Initialize(context.Background()); err != nil {
+			t.Fatalf("%s: Initialize: %v", tc.name, err)
+		}
+		if p.apiKey != tc.key || p.baseURL != tc.baseURL {
+			t.Errorf("%s: key %q to %q, want %q to %q", tc.name, p.apiKey, p.baseURL, tc.key, tc.baseURL)
+		}
+	}
+}
+
 func TestPlatinumProvider_AllOpsBeforeInit(t *testing.T) {
 	t.Parallel()
 	p := newPlatinumProviderFromConfig(map[string]any{"api_key": "k"})
@@ -733,6 +762,65 @@ func TestPlatinumProvider_CreateErrorCarriesTheAPICode(t *testing.T) {
 	}
 	if len(f.creates) != 1 {
 		t.Errorf("creates = %d, a refused create is not sent again", len(f.creates))
+	}
+}
+
+// An error body is quoted into the error, capped at 500 bytes. The cut
+// lands on a character boundary, and bytes that are not UTF-8 are dropped.
+func TestPlatinumErrorFrom_KeepsTheMessageValidUTF8(t *testing.T) {
+	t.Parallel()
+	errorFrom := func(body string) string {
+		resp := &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+		var apiErr *platinumAPIError
+		if !errors.As(platinumErrorFrom(resp), &apiErr) {
+			t.Fatalf("platinumErrorFrom did not return a *platinumAPIError")
+		}
+		return apiErr.Message
+	}
+	jsonError := func(msg string) string {
+		raw, _ := json.Marshal(map[string]any{"error": msg, "code": "upstream"})
+		return string(raw)
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		// "x" and 3-byte characters put byte 500 inside the 167th character.
+		{"3-byte characters", "x" + strings.Repeat("错", 400), "x" + strings.Repeat("错", 166)},
+		// "xy" and 4-byte characters put byte 500 inside the 125th character.
+		{"4-byte characters", "xy" + strings.Repeat("😀", 200), "xy" + strings.Repeat("😀", 124)},
+		{"JSON message", jsonError("x" + strings.Repeat("错", 400)), "x" + strings.Repeat("错", 166)},
+		{"ASCII", strings.Repeat("a", 800), strings.Repeat("a", 500)},
+		{"short", " 上游网关错误 ", "上游网关错误"},
+		{"not UTF-8", "caf\xe9 au lait", "caf au lait"},
+		{"not UTF-8 at the cut", strings.Repeat("a", 499) + "\x80\x80\x80\x80\x80", strings.Repeat("a", 499)},
+	} {
+		got := errorFrom(tc.body)
+		if !utf8.ValidString(got) {
+			t.Errorf("%s: message is not valid UTF-8: ends in %q", tc.name, got[max(len(got)-4, 0):])
+		}
+		if got != tc.want {
+			t.Errorf("%s: message has %d bytes, want %d", tc.name, len(got), len(tc.want))
+		}
+	}
+}
+
+// Retry-After is seconds or an HTTP-date (RFC 9110, section 10.2.3).
+func TestPlatinumRetryAfter_SecondsOrHTTPDate(t *testing.T) {
+	t.Parallel()
+	retryAfter := func(value string) time.Duration {
+		return platinumRetryAfter(&http.Response{Header: http.Header{"Retry-After": []string{value}}})
+	}
+	if got := retryAfter("3"); got != 3*time.Second {
+		t.Errorf("seconds: %s, want 3s", got)
+	}
+	if got := retryAfter(time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)); got < 25*time.Second || got > 30*time.Second {
+		t.Errorf("HTTP-date 30 s ahead: %s", got)
+	}
+	for _, value := range []string{time.Now().Add(-time.Minute).UTC().Format(http.TimeFormat), "-5", "soon", ""} {
+		if got := retryAfter(value); got != 0 {
+			t.Errorf("%q: %s, want no wait", value, got)
+		}
+	}
+	if got := retryAfter("99999999999999999"); got != 24*time.Hour {
+		t.Errorf("huge: %s, want the 24 h cap", got)
 	}
 }
 
