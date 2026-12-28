@@ -57,11 +57,15 @@ func resolvePDFDispatchSetup(setup schema.ParserSetup) pdfDispatchSetup {
 // backendSelector is the shared selector view: layout_recognizer takes
 // precedence over parse_method, with the latter as the legacy fallback.
 type backendSelector struct {
-	setup pdfDispatchSetup
+	setup          pdfDispatchSetup
+	explicitEngine string
+	explicitRef    string
 }
 
 func newBackendSelector(setup schema.ParserSetup) backendSelector {
-	return backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s := backendSelector{setup: resolvePDFDispatchSetup(setup)}
+	s.explicitEngine, s.explicitRef = unlimitedOCRSelection(s.setup.Method, s.setup.Layout)
+	return s
 }
 
 func (b backendSelector) method() string      { return b.setup.Method }
@@ -98,9 +102,12 @@ func (b backendSelector) isUUIDProbeCandidate() bool {
 }
 
 // modelRef builds the model reference handed to a backend resolver. A
-// resolved UUID always wins; a composite selector is forwarded only for
-// backends that accept it (PaddleOCR deliberately accepts UUIDs only).
+// selected engine owns its reference. For inferred engines, forward a
+// resolved ID or a composite selector supported by the backend.
 func (b backendSelector) modelRef(byUUID, uuidOnly bool) string {
+	if b.explicitEngine != "" {
+		return b.explicitRef
+	}
 	candidate := b.candidate()
 	if byUUID {
 		return candidate

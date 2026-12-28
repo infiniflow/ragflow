@@ -105,6 +105,7 @@ func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
 		{"missing tenant", "", "Unlimited-OCR-2", nil},
 		{"other parser", "tenant-1", "SoMark", nil},
 		{"other OCR", "tenant-1", "MonkeyOCRv2", nil},
+		{"PaddleOCR", "tenant-1", "PaddleOCR.local", nil},
 		{"disabled model", "tenant-1", "Unlimited-OCR-2", func(db *gorm.DB) error {
 			return db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "disabled").Error
 		}},

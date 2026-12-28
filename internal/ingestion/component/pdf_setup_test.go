@@ -88,6 +88,8 @@ func TestBackendSelectorModelRef(t *testing.T) {
 		want                 string
 	}{
 		{"bare name", "mineru", "", false, false, ""},
+		{"explicit UnlimitedOCR ID", "unlimited-ocr-2", "model-a", false, false, "model-a"},
+		{"UnlimitedOCR alias with no instance", "unlimited_ocr", "Unlimited-OCR", false, false, ""},
 		{"composite forwarded", "model-x@default@MinerU", "", false, false, "model-x@default@MinerU"},
 		{"uuid forwarded", "uuid-mineru", "", true, false, "uuid-mineru"},
 		{"uuid-only keeps composite empty", "", "model-x@default@PaddleOCR", false, true, ""},
