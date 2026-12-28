@@ -41,7 +41,7 @@ func ProcessPipelineOutputForGolden(
 		normalized = []map[string]any{}
 	}
 
-	processed := indexdoc.DeepCopyChunks(normalized)
+	processed := indexdoc.CloneChunksForIndex(normalized)
 	metadata, err := indexdoc.ProcessChunksForPipeline(processed, docID, docName, time.Now())
 	if err != nil {
 		return GoldenCompareResult{}, err

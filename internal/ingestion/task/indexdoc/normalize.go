@@ -19,19 +19,20 @@ package indexdoc
 import (
 	"fmt"
 
+	"ragflow/internal/common"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/parser"
 )
 
 // NormalizeChunks converts pipeline output into a uniform []map[string]any slice.
-// Mirrors DataflowService._normalize_chunks()
+// The returned rows can be edited, but their dense vectors are shared read-only.
 func NormalizeChunks(output map[string]any) []map[string]any {
 	if output == nil {
 		return nil
 	}
 
 	if chunks, ok := output["chunks"].([]map[string]any); ok {
-		return DeepCopyChunks(chunks)
+		return CloneChunksForIndex(chunks)
 	}
 	// Typed []ChunkDoc carrier (post-migration chunker/tokenizer output):
 	// normalize it to the map wire form. Match the concrete typed slice only —
@@ -40,19 +41,19 @@ func NormalizeChunks(output map[string]any) []map[string]any {
 	// non-ChunkDoc fields (e.g. content_with_weight). The legacy []any carrier
 	// must stay on the value-preserving toChunkMaps path below.
 	if typed, ok := output["chunks"].([]schema.ChunkDoc); ok {
-		return DeepCopyChunks(schema.ChunkDocsToMaps(typed))
+		return CloneChunksForIndex(schema.ChunkDocsToMaps(typed))
 	}
 	if chunks, ok := toChunkMaps(output["chunks"]); ok {
-		return DeepCopyChunks(chunks)
+		return CloneChunksForIndex(chunks)
 	}
 	if json, ok := output["json"].([]map[string]any); ok {
-		return DeepCopyChunks(json)
+		return CloneChunksForIndex(json)
 	}
 	if docs, ok := output["json"].([]parser.DocItem); ok {
-		return DeepCopyChunks(parser.ItemsToMaps(docs))
+		return CloneChunksForIndex(parser.ItemsToMaps(docs))
 	}
 	if json, ok := toChunkMaps(output["json"]); ok {
-		return DeepCopyChunks(json)
+		return CloneChunksForIndex(json)
 	}
 	if md, ok := output["markdown"].(string); ok && md != "" {
 		return []map[string]any{{"text": md}}
@@ -82,16 +83,10 @@ func toChunkMaps(v any) ([]map[string]any, bool) {
 	return out, true
 }
 
-// DeepCopyChunks returns a copy of the chunk slice and each chunk map.
-// The chunk maps themselves are freshly allocated, and the value types that
-// the pipeline actually emits — []float64 (vectors), []int, and []string — are
-// element-wise copied so callers cannot mutate the originals through them.
-// Other value types (nested maps, [][]float64 positions, etc.) are shared by
-// reference, not recursively deep-copied; positions are later flattened and
-// copied independently by processChunkPositions. It is therefore NOT a full
-// recursive deep copy (unlike copy.deepcopy), only the copy needed
-// for the post-processing pass over pipeline output.
-func DeepCopyChunks(chunks []map[string]any) []map[string]any {
+// CloneChunksForIndex copies each row and its mutable flat slices for index
+// post-processing. Dense vectors are shared read-only: clone the slice before
+// changing any element. Nested values are not recursively copied.
+func CloneChunksForIndex(chunks []map[string]any) []map[string]any {
 	if chunks == nil {
 		return nil
 	}
@@ -101,9 +96,13 @@ func DeepCopyChunks(chunks []map[string]any) []map[string]any {
 		for k, v := range c {
 			switch val := v.(type) {
 			case []float64:
-				vec := make([]float64, len(val))
-				copy(vec, val)
-				cp[k] = vec
+				if dim, ok := common.VectorColumnDim(k); ok && dim > 0 && dim == len(val) {
+					cp[k] = v
+					continue
+				}
+				dst := make([]float64, len(val))
+				copy(dst, val)
+				cp[k] = dst
 			case []int:
 				sl := make([]int, len(val))
 				copy(sl, val)

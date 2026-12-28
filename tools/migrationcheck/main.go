@@ -108,6 +108,36 @@ func main() {
 			}
 		}
 	}
+	// The 1.1.0 migration performance update preserves the version numbers,
+	// consolidating the model-reference passes into version 17. Permit only
+	// these exact changes to the historical files; subsequent edits still
+	// require a new migration.
+	replacements := make(map[string]bool)
+	if len(os.Args) == 2 {
+		for _, change := range []struct {
+			oldFile, oldBlob, newFile, newBlob string
+		}{
+			{"v000004_normalize_mineru_parser_config.go", "9a1c1646c843f13bfed24ebf306b1eb9e14b1f4b", "v000004_normalize_mineru_parser_config.go", "cece219d7210ed2e5f557af15d435a3a0548da47"},
+			{"v000006_normalize_image_parser_config.go", "65c643495dd96a4e98899c34cf4a523b3ea0fe04", "v000006_normalize_image_parser_config.go", "8425f480eb642da0ee52bdf6045819d8e19569fb"},
+			{"v000008_normalize_xiaomiocr_parser_config.go", "dbfbe0b0b0f5d284a320dc5aa4c6642be0f74c93", "v000008_normalize_xiaomiocr_parser_config.go", "8ea4183bb6802a615f1ba8ec7e4d4571bfd14c46"},
+			{"v000010_chat_turn.go", "acbc8a777668ecdb1c53b93c40c51281ffc16c02", "v000010_chat_turn.go", "1b911e433cee70837c8fd054e52e9b3ea40bd356"},
+			{"v000013_backfill_source_dir.go", "16c5cc6cb05d294f6a9145c13dd827c64d13e78a", "v000013_backfill_source_dir.go", "dc0bcdbc5eccda911e41dfb40dea792cf247cff3"},
+			{"v000015_normalize_dataset_model_refs.go", "187d5eacd74a0bff0f5a1617d1bc4f90ff7da2a9", "v000015_model_reference_migration_reserved.go", "77c1c9b5cecc6f2cfd28b98566b94cf3b34af9f4"},
+			{"v000016_normalize_model_config_ids.go", "72d847e0a906547a0433f751016dda60b6b01d74", "v000016_model_reference_migration_reserved.go", "208d63588745bcaad26395f9b7ca3bd6d2fcfb3c"},
+			{"v000017_repair_json_model_backup_ids.go", "7bc00745d003aeed5e5b39f3aa470d6cdc1f1e93", "v000017_model_reference_normalization.go", "ff8e398787ed80bdf7df65c68b6d4ebfdc3218a2"},
+		} {
+			oldFile, newFile := migrationDir+change.oldFile, migrationDir+change.newFile
+			if !baseFiles[oldFile] {
+				continue
+			}
+			before, beforeErr := exec.Command("git", "rev-parse", os.Args[1]+":"+oldFile).Output()
+			after, afterErr := exec.Command("git", "hash-object", newFile).Output()
+			if beforeErr == nil && afterErr == nil && strings.TrimSpace(string(before)) == change.oldBlob && strings.TrimSpace(string(after)) == change.newBlob {
+				repaired[oldFile] = true
+				replacements[newFile] = true
+			}
+		}
+	}
 	failed := false
 	fail := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -207,7 +237,7 @@ func main() {
 			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"] ||
 			version == baseMax && expectedTag == "//go:build !ee" &&
 				baseFiles[strings.TrimSuffix(file, "_ee_stub.go")+"_ee.go"]
-		if !baseFiles[file] && version <= baseMax && !completesBasePair {
+		if !baseFiles[file] && version <= baseMax && !completesBasePair && !replacements[file] {
 			fail("%s: new migration version must be greater than %s", file, baseMax)
 		}
 	}

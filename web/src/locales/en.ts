@@ -1519,8 +1519,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         scrollToBottom: 'Scroll to bottom',
         generating: 'Generating',
         timeline: 'Timeline',
-        timelineSearchPlaceholder: 'Search questions...',
-        timelineNoMatch: 'No matching questions',
+        timelineSearchPlaceholder: 'Search questions and answers...',
+        timelineNoMatch: 'No matching questions or answers',
         editMessage: 'Edit and resend',
         editMessageHint: 'Enter to send · Esc to cancel',
         jumpToTop: 'Jump to top',
@@ -1657,6 +1657,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       specstreamApiKeyTip:
         'When SpecStream is selected, its web search results supplement dataset retrieval.',
       specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
+      taplineApiKeyTip:
+        'When Tapline is selected, its Brave web search results supplement dataset retrieval.',
+      taplineApiKeyMessage: 'Please enter your Tapline API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
