@@ -126,6 +126,11 @@ func Init(configPath string) error {
 		return fmt.Errorf("parse API server config error: %w", err)
 	}
 
+	err = globalConfig.ParseFeaturesConfig(v)
+	if err != nil {
+		return fmt.Errorf("parse features config error: %w", err)
+	}
+
 	err = globalConfig.ParseIngestorConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse ingestor config error: %w", err)
@@ -208,6 +213,24 @@ func MCPAllowPrivateHosts() bool {
 		return false
 	}
 	return globalConfig.GetMCPAllowPrivateHosts()
+}
+
+// EnableChatChannels reports whether chat channels are enabled by deployment
+// configuration. An uninitialized global config defaults to true.
+func EnableChatChannels() bool {
+	if globalConfig == nil {
+		return true
+	}
+	return globalConfig.EnableChatChannels()
+}
+
+// EnableDataSourceSync reports whether data source sync is enabled by
+// deployment configuration. An uninitialized global config defaults to true.
+func EnableDataSourceSync() bool {
+	if globalConfig == nil {
+		return true
+	}
+	return globalConfig.EnableDataSourceSync()
 }
 
 // GetAllConfigs collects backend connection settings for administrator inspection.

@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { IS_DESKTOP_BUILD } from '@/constants/build-target';
 import { ISystemConfig } from '@/interfaces/database/system';
 import userService from '@/services/user-service';
 import { useQuery } from '@tanstack/react-query';
@@ -32,10 +33,26 @@ export const useSystemConfig = () => {
     queryFn: async () => {
       const { data = {} } = await userService.getSystemConfig();
       return (
-        data.data || { registerEnabled: 1, emailVerificationEnabled: false }
-      ); // Default to enabling registration, no email verification
+        data.data || {
+          registerEnabled: 1,
+          chatChannelsEnabled: true,
+          dataSourceSyncEnabled: true,
+          emailVerificationEnabled: false,
+        }
+      ); // Default to enabling registration and optional features, no email verification
     },
   });
 
   return { config: data, loading: isLoading };
+};
+
+export const useFeatureFlags = () => {
+  const { config, loading } = useSystemConfig();
+  return {
+    loading,
+    chatChannelsEnabled:
+      !IS_DESKTOP_BUILD && (config?.chatChannelsEnabled ?? true),
+    dataSourceSyncEnabled:
+      !IS_DESKTOP_BUILD && (config?.dataSourceSyncEnabled ?? true),
+  };
 };

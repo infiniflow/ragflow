@@ -43,9 +43,11 @@ func NewSystemService() *SystemService {
 
 // ConfigResponse system configuration response
 type ConfigResponse struct {
-	EnableRegister       bool `json:"registerEnabled"`
-	DisablePasswordLogin bool `json:"disablePasswordLogin"`
-	APIKeyMaxCount       int  `json:"apiKeyMaxCount"`
+	EnableRegister        bool `json:"registerEnabled"`
+	DisablePasswordLogin  bool `json:"disablePasswordLogin"`
+	ChatChannelsEnabled   bool `json:"chatChannelsEnabled"`
+	DataSourceSyncEnabled bool `json:"dataSourceSyncEnabled"`
+	APIKeyMaxCount        int  `json:"apiKeyMaxCount"`
 	configExtras
 }
 
@@ -62,10 +64,12 @@ func (s *SystemService) GetConfig(ctx context.Context) (*ConfigResponse, error) 
 		limit = dao.DefaultAPITokenLimit
 	}
 	return &ConfigResponse{
-		EnableRegister:       cfg.EnableRegister(),
-		DisablePasswordLogin: cfg.DisablePasswordLogin(),
-		APIKeyMaxCount:       limit,
-		configExtras:         extras,
+		EnableRegister:        cfg.EnableRegister(),
+		DisablePasswordLogin:  cfg.DisablePasswordLogin(),
+		ChatChannelsEnabled:   cfg.EnableChatChannels(),
+		DataSourceSyncEnabled: cfg.EnableDataSourceSync(),
+		APIKeyMaxCount:        limit,
+		configExtras:          extras,
 	}, nil
 }
 

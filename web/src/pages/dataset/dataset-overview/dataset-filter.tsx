@@ -15,7 +15,7 @@
  */
 
 import { FilterButton } from '@/components/list-filter-bar';
-import { IS_DESKTOP_BUILD } from '@/constants/build-target';
+import { useFeatureFlags } from '@/hooks/use-system-request';
 import {
   CheckboxFormMultipleProps,
   FilterPopover,
@@ -46,6 +46,7 @@ const DatasetFilter = (
     setActive,
   } = props;
   const { t } = useTranslation();
+  const { loading: featureLoading, dataSourceSyncEnabled } = useFeatureFlags();
   const handleTabChange = (value: string) => {
     setActive?.(value as (typeof LogTabs)[keyof typeof LogTabs]);
   };
@@ -78,7 +79,7 @@ const DatasetFilter = (
             <TabsTrigger value={LogTabs.DATASET_LOGS}>
               {t('knowledgeDetails.datasetLogs')}
             </TabsTrigger>
-            {!IS_DESKTOP_BUILD && (
+            {!featureLoading && dataSourceSyncEnabled && (
               <TabsTrigger value={LogTabs.DATASOURCE_LOGS}>
                 {t('knowledgeDetails.datasourceLogs')}
               </TabsTrigger>

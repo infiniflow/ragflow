@@ -325,6 +325,8 @@ const (
 	EnvRAGFlowConnectorKey               = "RAGFLOW_CONNECTOR_KEY"
 	EnvEnableRegister                    = "ENABLE_REGISTER"
 	EnvDisablePasswordLogin              = "DISABLE_PASSWORD_LOGIN"
+	EnvEnableChatChannels                = "ENABLE_CHAT_CHANNELS"
+	EnvEnableDataSourceSync              = "ENABLE_DATA_SOURCE_SYNC"
 	EnvMinioHost                         = "MINIO_HOST"
 	EnvMinioRegion                       = "MINIO_REGION"
 	EnvMinioHealthPath                   = "MINIO_HEALTH_PATH"

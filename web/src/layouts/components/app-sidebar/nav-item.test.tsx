@@ -18,7 +18,11 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { LucidePlug } from 'lucide-react';
 import { Link, MemoryRouter } from 'react-router';
-import { CollapsibleNavGroup, NavItemLink } from './nav-item';
+import {
+  CollapsibleNavGroup,
+  IntegrationsNavGroup,
+  NavItemLink,
+} from './nav-item';
 import { McpIcon, ModelIcon } from './nav-icons';
 import { NavItems, NavItemKey } from './navigation';
 
@@ -27,12 +31,26 @@ jest.mock('react-i18next', () => ({
 }));
 
 let mockCollapsed = false;
+let mockFeatureFlags = {
+  loading: false,
+  chatChannelsEnabled: true,
+  dataSourceSyncEnabled: true,
+};
 
 beforeEach(() => {
   mockCollapsed = false;
+  mockFeatureFlags = {
+    loading: false,
+    chatChannelsEnabled: true,
+    dataSourceSyncEnabled: true,
+  };
 });
 jest.mock('./use-sidebar-collapse', () => ({
   useSidebarCollapse: () => ({ collapsed: mockCollapsed }),
+}));
+
+jest.mock('@/hooks/use-system-request', () => ({
+  useFeatureFlags: () => mockFeatureFlags,
 }));
 
 jest.mock('@/ee/hooks/use-visible-integration-children', () => ({
@@ -168,5 +186,40 @@ describe('CollapsibleNavGroup', () => {
 
     fireEvent.click(screen.getByRole('link', { name: 'Outside' }));
     expect(group).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('IntegrationsNavGroup feature flags', () => {
+  const renderIntegrations = () =>
+    render(
+      <MemoryRouter initialEntries={['/integrations/model']}>
+        <TooltipProvider>
+          <IntegrationsNavGroup />
+        </TooltipProvider>
+      </MemoryRouter>,
+    );
+
+  it('hides data-source when dataSourceSyncEnabled is false while keeping chat-channel', () => {
+    mockFeatureFlags = {
+      loading: false,
+      chatChannelsEnabled: true,
+      dataSourceSyncEnabled: false,
+    };
+    renderIntegrations();
+
+    expect(screen.queryByText('setting.dataSources')).not.toBeInTheDocument();
+    expect(screen.getByText('setting.chatChannels')).toBeInTheDocument();
+  });
+
+  it('hides chat-channel when chatChannelsEnabled is false while keeping data-source', () => {
+    mockFeatureFlags = {
+      loading: false,
+      chatChannelsEnabled: false,
+      dataSourceSyncEnabled: true,
+    };
+    renderIntegrations();
+
+    expect(screen.getByText('setting.dataSources')).toBeInTheDocument();
+    expect(screen.queryByText('setting.chatChannels')).not.toBeInTheDocument();
   });
 });

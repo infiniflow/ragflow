@@ -16,6 +16,7 @@
 
 import { useTranslation } from 'react-i18next';
 
+import { FeatureGate } from '@/components/feature-gate';
 import { PageFrame } from '@/components/page-frame';
 import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
 import { AvailableIntegrationCard } from '../components/available-integration-card';
@@ -135,4 +136,10 @@ const DataSource = () => {
   );
 };
 
-export default DataSource;
+export default function DataSourcePage() {
+  return (
+    <FeatureGate feature="dataSourceSync">
+      <DataSource />
+    </FeatureGate>
+  );
+}

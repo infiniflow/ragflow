@@ -31,6 +31,7 @@ import (
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/server"
 	"ragflow/internal/service"
 
 	"go.uber.org/zap"
@@ -600,6 +601,20 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			}
 		}
 
+		connectorsChanged := connectorsProvided
+		if connectorsProvided && !server.EnableDataSourceSync() {
+			existingLinks, err := d.connectorDAO.ListByDatasetIDTx(ctx, tx, lockedKB.ID)
+			if err != nil {
+				txCode = common.CodeServerError
+				return fmt.Errorf("database operation failed: %w", err)
+			}
+			if !datasetConnectorLinksUnchanged(existingLinks, connectorLinks) {
+				txCode = common.CodeForbidden
+				return service.ErrDataSourceSyncDisabled
+			}
+			connectorsChanged = false
+		}
+
 		if len(updates) > 0 {
 			if err = tx.Model(&entity.Knowledgebase{}).Where("id = ?", lockedKB.ID).Updates(updates).Error; err != nil {
 				if dao.IsDuplicateKeyErr(err) {
@@ -632,7 +647,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// touches the bindings needs it; any other change leaves the table alone,
 		// and the writer reads it there.
 		var previousBindings []entity.JSONMap
-		if connectorsProvided {
+		if connectorsChanged {
 			previousBindings, err = d.datasetConfigBindingsEE(ctx, tx, lockedKB)
 			if err != nil {
 				txCode = common.CodeServerError
@@ -660,7 +675,7 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		// history yet) and updatedKB is the state it produced. A failure fails the
 		// whole update, because a committed configuration change without a version
 		// would be invisible to the history.
-		if len(updates) > 0 || connectorsProvided {
+		if len(updates) > 0 || connectorsChanged {
 			// The version computes its own diff from the two states this
 			// transaction holds, and stores it, so the history reads it back
 			// instead of diffing again.
@@ -813,4 +828,36 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 	}
 
 	return &kb, common.CodeSuccess, nil
+}
+
+func normalizeConnectorAutoParse(v string) string {
+	if strings.TrimSpace(v) == "0" {
+		return "0"
+	}
+	return "1"
+}
+
+// datasetConnectorLinksUnchanged reports whether requested links represent the
+// exact same connector set and auto_parse settings as the currently bound rows.
+func datasetConnectorLinksUnchanged(existing []*dao.ConnectorDatasetListItem, requested []dao.DatasetConnectorLink) bool {
+	existingByID := make(map[string]string, len(existing))
+	for _, item := range existing {
+		if item == nil {
+			continue
+		}
+		existingByID[item.ID] = normalizeConnectorAutoParse(item.AutoParse)
+	}
+	requestedByID := make(map[string]string, len(requested))
+	for _, item := range requested {
+		requestedByID[item.ID] = normalizeConnectorAutoParse(item.AutoParse)
+	}
+	if len(existingByID) != len(requestedByID) {
+		return false
+	}
+	for id, autoParse := range existingByID {
+		if reqAutoParse, ok := requestedByID[id]; !ok || reqAutoParse != autoParse {
+			return false
+		}
+	}
+	return true
 }

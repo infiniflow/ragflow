@@ -19,6 +19,7 @@ package service
 import (
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
@@ -57,5 +58,46 @@ func TestPublicConfigAPITokenLimit(t *testing.T) {
 	config, err := (&SystemService{}).GetConfig(t.Context())
 	if err != nil || config.APIKeyMaxCount != 16 {
 		t.Fatalf("database error did not use public default: config=%+v error=%v", config, err)
+	}
+}
+
+func TestPublicConfigFeatureFlags(t *testing.T) {
+	db := testutil.SetupTestDB(t, &entity.SystemSettings{})
+	t.Cleanup(testutil.ReplaceDBForTest(t, db))
+	t.Cleanup(func() {
+		t.Setenv(common.EnvEnableChatChannels, "")
+		t.Setenv(common.EnvEnableDataSourceSync, "")
+		_ = server.Init("")
+	})
+
+	cases := []struct {
+		name     string
+		chatEnv  string
+		syncEnv  string
+		wantChat bool
+		wantSync bool
+	}{
+		{"defaults enabled", "", "", true, true},
+		{"chat channels disabled", "0", "1", false, true},
+		{"data source sync disabled", "1", "0", true, false},
+		{"both disabled", "0", "0", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(common.EnvEnableChatChannels, tc.chatEnv)
+			t.Setenv(common.EnvEnableDataSourceSync, tc.syncEnv)
+			if err := server.Init(""); err != nil {
+				t.Fatalf("server.Init: %v", err)
+			}
+			cfg, err := (&SystemService{}).GetConfig(t.Context())
+			if err != nil {
+				t.Fatalf("GetConfig: %v", err)
+			}
+			if cfg.ChatChannelsEnabled != tc.wantChat || cfg.DataSourceSyncEnabled != tc.wantSync {
+				t.Fatalf("GetConfig() flags = (chat=%v, sync=%v), want (chat=%v, sync=%v)",
+					cfg.ChatChannelsEnabled, cfg.DataSourceSyncEnabled, tc.wantChat, tc.wantSync)
+			}
+		})
 	}
 }

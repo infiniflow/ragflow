@@ -17,9 +17,10 @@
 import { Button } from '@/components/ui/button';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
+import { useFeatureFlags } from '@/hooks/use-system-request';
 import { cn } from '@/lib/utils';
 import { LucideChevronDown } from 'lucide-react';
-import { useCallback, useState, type PropsWithChildren } from 'react';
+import { useCallback, useMemo, useState, type PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import {
@@ -223,8 +224,17 @@ export function CollapsibleNavGroup({
 }
 
 export function IntegrationsNavGroup() {
-  const integrationChildren =
-    useVisibleIntegrationChildren(IntegrationChildren);
+  const { chatChannelsEnabled, dataSourceSyncEnabled } = useFeatureFlags();
+  const enabledChildren = useMemo(
+    () =>
+      IntegrationChildren.filter((item) => {
+        if (item.key === 'data-source') return dataSourceSyncEnabled;
+        if (item.key === 'chat-channel') return chatChannelsEnabled;
+        return true;
+      }),
+    [chatChannelsEnabled, dataSourceSyncEnabled],
+  );
+  const integrationChildren = useVisibleIntegrationChildren(enabledChildren);
 
   return (
     <CollapsibleNavGroup

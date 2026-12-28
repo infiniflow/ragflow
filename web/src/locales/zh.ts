@@ -2086,6 +2086,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       dataSourceTestSuccess: '数据源连接验证成功。',
       dataSourceTestFailed: '数据源连接验证失败，请检查配置和日志。',
       chatChannels: '聊天渠道',
+      chatChannelsDisabledTitle: '聊天渠道已禁用',
+      chatChannelsDisabledDescription:
+        '当前部署配置已禁用聊天渠道功能。如需使用，请联系管理员开启。',
       chatChannelsDescription: '管理您的聊天渠道机器人及凭证',
       channelEmptyTip: '暂未添加任何聊天渠道，请从下方选择一个进行连接。',
       availableChannels: '可用渠道',
@@ -2166,6 +2169,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       model: '模型',
       systemModelDescription: '请在开始之前完成这些设置',
       dataSources: '数据源',
+      dataSourceSyncDisabledTitle: '数据源同步已禁用',
+      dataSourceSyncDisabledDescription:
+        '当前部署配置已禁用数据源同步功能。如需使用，请联系管理员开启。',
       team: '团队',
       system: '系统',
       logout: '登出',

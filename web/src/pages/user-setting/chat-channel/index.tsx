@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { FeatureGate } from '@/components/feature-gate';
 import { useVisibleRoleIntegrationItems } from '@/ee/hooks/use-visible-role-integration-items';
 import { useTranslation } from 'react-i18next';
 import { AvailableIntegrationCard } from '../components/available-integration-card';
@@ -126,4 +127,10 @@ const ChatChannel = () => {
   );
 };
 
-export default ChatChannel;
+export default function ChatChannelPage() {
+  return (
+    <FeatureGate feature="chatChannels">
+      <ChatChannel />
+    </FeatureGate>
+  );
+}

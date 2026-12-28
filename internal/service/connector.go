@@ -44,6 +44,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
+	"ragflow/internal/server"
 )
 
 const (
@@ -60,6 +61,11 @@ const (
 )
 
 var (
+	// ErrDataSourceSyncDisabled is returned when connector/sync operations are invoked while data source sync is disabled.
+	ErrDataSourceSyncDisabled = errors.New("data source sync is disabled by deployment configuration")
+	// ErrChatChannelsDisabled is returned when chat-channel operations are invoked while chat channels are disabled.
+	ErrChatChannelsDisabled = errors.New("chat channels are disabled by deployment configuration")
+
 	googleDriveOAuthScopes = []string{
 		"https://www.googleapis.com/auth/drive.readonly",
 		"https://www.googleapis.com/auth/drive.metadata.readonly",
@@ -1186,6 +1192,9 @@ func isConnectorScheduleStatus(status string) bool {
 
 // RebuildConnector schedules a rebuild for an accessible connector and knowledge base.
 func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, kbID string) (bool, common.ErrorCode, error) {
+	if !server.EnableDataSourceSync() {
+		return false, common.CodeForbidden, ErrDataSourceSyncDisabled
+	}
 	if connectorID == "" {
 		return false, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
@@ -1252,6 +1261,9 @@ func (s *ConnectorService) RebuildConnector(ctx context.Context, connectorID, kb
 
 // ResumeFailedSync schedules a failed sync task to continue from its saved checkpoint.
 func (s *ConnectorService) ResumeFailedSync(ctx context.Context, connectorID string, req *ResumeFailedSyncRequest) (bool, common.ErrorCode, error) {
+	if !server.EnableDataSourceSync() {
+		return false, common.CodeForbidden, ErrDataSourceSyncDisabled
+	}
 	if connectorID == "" {
 		return false, common.CodeDataError, fmt.Errorf("connector_id is required")
 	}
