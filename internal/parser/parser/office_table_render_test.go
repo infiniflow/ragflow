@@ -1922,18 +1922,20 @@ func TestDetectHeaderRow_MergedSubtitleInsideMetadataBlockDoesNotBreakRecovery(t
 }
 
 // TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata ensures the
-// title-stub fallback does not stop early on a narrow unstyled metadata row
-// when the real full-width column header sits directly underneath.
+// title-stub fallback skips a multi-row unstyled metadata preamble and finds
+// the real full-width column header underneath.
 func TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata(t *testing.T) {
 	data := newTestXLSX(t, func(f *excelize.File) {
 		mustSetCell(t, f, "Sheet1", "A1", "系统接口清单")
 		mustMergeCell(t, f, "Sheet1", "A1", "F1")
 		mustSetCell(t, f, "Sheet1", "A2", "维护团队")
 		mustSetCell(t, f, "Sheet1", "B2", "基础架构组")
+		mustSetCell(t, f, "Sheet1", "A3", "更新日期")
+		mustSetCell(t, f, "Sheet1", "B3", "2026-12-28")
 		for i, h := range []string{"接口ID", "名称", "方法", "路径", "负责人", "状态"} {
-			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 3), h)
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 4), h)
 		}
-		for r := 4; r <= 12; r++ {
+		for r := 5; r <= 12; r++ {
 			for c, v := range []string{"API-1", "查询", "GET", "/v1/items", "Bob", "启用"} {
 				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
 			}
@@ -1946,6 +1948,90 @@ func TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata(t *testing.T) {
 		t.Fatalf("ParseWithResult: %v", res.Err)
 	}
 	if got := spreadsheetHeaderText(res); got != "接口ID; 名称; 方法; 路径; 负责人; 状态" {
-		t.Fatalf("header text = %q, want row-3 full-width header", got)
+		t.Fatalf("header text = %q, want row-4 full-width header", got)
+	}
+}
+
+// TestDetectHeaderRow_FullWidthMergedBodyNoteKeepsRow1Header ensures a lone
+// full-width merged body note below a narrow bold row-1 header does not extend
+// a metadata block and promote row 3 data into the header.
+func TestDetectHeaderRow_FullWidthMergedBodyNoteKeepsRow1Header(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		for i, h := range []string{"Item", "Cat", "Owner"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 1), h)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A1", "C1", bold)
+		mustSetCell(t, f, "Sheet1", "A2", "Section note spanning the table")
+		mustMergeCell(t, f, "Sheet1", "A2", "F2")
+		for r := 3; r <= 10; r++ {
+			for c, v := range []string{"alpha", "beta", "gamma", "delta", "eps", "zeta"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "merged-body-note.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Item</th>") || strings.Contains(text, "<th>alpha</th>") {
+		t.Fatalf("row-1 header must be retained over a merged body note:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_WideSheetStyledMajorityUsesFullNonEmptyCount ensures
+// unstyled cells beyond column BL (64) still count against the styled majority
+// so a single bold cell in column A does not promote a data row.
+func TestDetectHeaderRow_WideSheetStyledMajorityUsesFullNonEmptyCount(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		for col := 1; col <= 67; col++ {
+			mustSetCell(t, f, "Sheet1", cellAxis(1, col), "H"+strconv.Itoa(col))
+		}
+		mustSetCell(t, f, "Sheet1", "A2", "row2-a")
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", bold)
+		for _, col := range []int{65, 66, 67} {
+			mustSetCell(t, f, "Sheet1", cellAxis(2, col), "tail")
+		}
+		for r := 3; r <= 8; r++ {
+			mustSetCell(t, f, "Sheet1", cellAxis(r, 1), "data")
+			mustSetCell(t, f, "Sheet1", cellAxis(r, 2), "val")
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "wide-styled.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>H1</th>") || strings.Contains(text, "<th>row2-a</th>") {
+		t.Fatalf("wide sheet must keep row-1 header:\n%s", text)
+	}
+}
+
+// TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData ensures a titled
+// sheet with a single unstyled sparse header row (partially blank labels) is
+// not replaced by the first unstyled text data row underneath.
+func TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "Report")
+		mustSetCell(t, f, "Sheet1", "A2", "Name")
+		mustSetCell(t, f, "Sheet1", "D2", "Owner")
+		for r := 3; r <= 10; r++ {
+			for c, v := range []string{"alpha", "beta", "gamma", "alice", "eps", "zeta"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "titled-sparse.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	text := spreadsheetText(res)
+	if !strings.Contains(text, "<th>Name</th>") || strings.Contains(text, "<th>alpha</th>") {
+		t.Fatalf("titled sparse row-2 header must be preserved:\n%s", text)
 	}
 }

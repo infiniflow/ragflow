@@ -892,16 +892,10 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 	// starts at row 6).
 	medWidth := medianRowWidth(records)
 
-	// width counts the distinct columns a row covers: filled cells plus the
-	// columns spanned by merges starting on that row, so a multi-column merged
-	// header is not mistaken for a narrow metadata row. A row with at most one
-	// non-empty cell is a single-value banner/title regardless of how many
-	// columns its merge spans, so it must stay narrow.
-	width := func(k int) int {
-		ne := rowNonEmpty(records[k])
-		if ne <= 1 {
-			return ne
-		}
+	// mergedWidth counts the distinct columns a row covers: filled cells plus
+	// the columns spanned by merges starting on that row, so a multi-column
+	// merged header is not mistaken for a narrow metadata row.
+	mergedWidth := func(k int) int {
 		covered := make(map[int]struct{})
 		for c, v := range records[k] {
 			if strings.TrimSpace(v) != "" {
@@ -917,6 +911,17 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 			}
 		}
 		return len(covered)
+	}
+
+	// width keeps single-value banner/title rows (at most one non-empty cell)
+	// narrow regardless of merge span, while retaining merge-aware width for
+	// genuine multi-column headers.
+	width := func(k int) int {
+		ne := rowNonEmpty(records[k])
+		if ne <= 1 {
+			return ne
+		}
+		return mergedWidth(k)
 	}
 
 	bestCandidate := 0
@@ -946,15 +951,14 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 			continue
 		}
 
-		// Styled signal over non-empty cells so trailing styled blank cells
-		// (such as the covered cells of a styled merged banner) do not inflate
-		// the styled majority.
-		styled, checkedStyled := 0, 0
+		// Styled signal over non-empty cells, compared against the full row's
+		// nonEmpty count so neither trailing styled blanks nor the 64-column
+		// lookup cap can manufacture a false styled majority.
+		styled := 0
 		for c := 0; c < nc && c < 64; c++ {
 			if strings.TrimSpace(row[c]) == "" {
 				continue
 			}
-			checkedStyled++
 			if cellIsStyled(f, sheet, k+1, c+1) {
 				styled++
 			}
@@ -978,7 +982,7 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 			}
 		}
 
-		if (checkedStyled > 0 && styled*2 >= checkedStyled) || contrast >= 2 {
+		if styled*2 >= nonEmpty || contrast >= 2 {
 			if k == 0 {
 				// Row 1 is subject to the same width validation as any other
 				// candidate: a narrow styled row at the top of a form sheet is
@@ -1014,14 +1018,18 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 	}
 
 	// 3) Title-stub fallback: when row 1 is a lone title cell and no styled or
-	// contrast anchor was found, prefer the first full-width text-majority row
-	// below it (remembering any narrow metadata row only as a fallback).
+	// contrast anchor was found, prefer the first text-majority row below it.
+	// A narrow row is deferred only when a later full-width row is backed by
+	// either a multi-row metadata preamble (>= 2 narrow rows) or an explicit
+	// header signal (styled or text-over-numeric contrast), so a single sparse
+	// column header is not replaced by the first text data row.
 	if bestCandidate == 0 && rowNonEmpty(records[0]) <= 1 {
 		stubScan := 12
 		if stubScan > n-1 {
 			stubScan = n - 1
 		}
 		stubFallback := 0
+		narrowMetaRows := 0
 		for k := 1; k < stubScan; k++ {
 			row := records[k]
 			ne := rowNonEmpty(row)
@@ -1041,7 +1049,27 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 				if stubFallback == 0 {
 					stubFallback = k + 1
 				}
+				narrowMetaRows++
 				continue
+			}
+			if stubFallback > 0 && narrowMetaRows < 2 {
+				styled, contrast := 0, 0
+				below := records[k+1]
+				for c := 0; c < len(row) && c < 64; c++ {
+					v := strings.TrimSpace(row[c])
+					if v == "" {
+						continue
+					}
+					if cellIsStyled(f, sheet, k+1, c+1) {
+						styled++
+					}
+					if !isNumericCell(v) && c < len(below) && isNumericCell(below[c]) {
+						contrast++
+					}
+				}
+				if styled*2 < ne && contrast < 2 {
+					return stubFallback
+				}
 			}
 			return k + 1
 		}
@@ -1077,23 +1105,27 @@ func detectHeaderRow(f *excelize.File, sheet string, records [][]string, tables 
 			}
 			// The row directly below the deferred candidate is not enough
 			// to distinguish a header from the first data row, even with merges.
-			// Recovery requires another narrow metadata row before this row;
-			// otherwise the narrow candidate remains the real header.
-			// The recovered row must close a contiguous narrow metadata block:
-			// a blank or body-width row between the deferred candidate and
-			// here ends the run, making this row part of a later block (a
-			// repeated header or a section title mid-sheet), and the first
-			// candidate was the real header all along.
+			// Recovery requires at least one truly narrow metadata row (even
+			// when counting its merge coverage) before this row; a single-value
+			// full-width merged subtitle may bridge truly narrow metadata rows
+			// but cannot by itself turn a narrow header into a metadata block.
 			contiguous := true
+			hasTrueNarrowMeta := false
 			for j := bestCandidate; j < k; j++ {
 				w := width(j)
 				if w == 0 || !rowIsNarrow(w, medWidth) {
 					contiguous = false
 					break
 				}
+				if mw := mergedWidth(j); mw > 0 && rowIsNarrow(mw, medWidth) {
+					hasTrueNarrowMeta = true
+				}
 			}
 			if !contiguous {
 				break
+			}
+			if !hasTrueNarrowMeta {
+				continue
 			}
 			// Reject data rows the same way step 2 does: a row whose
 			// non-empty cells are majority numbers is data, not a header.
