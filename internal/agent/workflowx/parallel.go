@@ -179,6 +179,16 @@ func getParallelOptions(opts []ParallelOption) *parallelOptions {
 	return o
 }
 
+// cleanupItemCheckpoint drops the per-item bridge checkpoint after a
+// successful item invocation so completed items never leave stale
+// sub-checkpoints behind for a later resume.
+func (o *parallelOptions) cleanupItemCheckpoint(itemErr error, bridgeState *parallelBridgeState, cpID string) {
+	if itemErr != nil || !o.enableSubCheckpoint || cpID == "" || bridgeState == nil {
+		return
+	}
+	bridgeState.delete(cpID)
+}
+
 // ParallelInterruptState is the parallel-local checkpoint payload.
 // It is persisted as the state argument of
 // compose.CompositeInterrupt so a resumed run can continue from the
@@ -688,9 +698,7 @@ func runParallelFanout[I, O any](
 			}()
 			out, err = sub.Invoke(subCtx, items[idx], invokeOpts...)
 		}()
-		if err == nil && options.enableSubCheckpoint && cpID != "" && bridgeState != nil {
-			bridgeState.delete(cpID)
-		}
+		options.cleanupItemCheckpoint(err, bridgeState, cpID)
 		resultCh <- parallelTaskResult{index: idx, output: out, err: err}
 	}
 
