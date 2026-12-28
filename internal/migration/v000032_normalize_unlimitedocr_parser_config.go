@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/migration/progress"
 )
 
 func init() {
@@ -89,7 +90,8 @@ func normalizeUnlimitedOCRParserConfigs(ctx context.Context, db *gorm.DB) error 
 			continue
 		}
 		var rows []parserConfigRow
-		err := db.Table(table).Select("id", "parser_config").FindInBatches(&rows, 200, func(tx *gorm.DB, _ int) error {
+		query := db.Table(table).Select("id", "parser_config")
+		err := progress.FindInBatches(query, table, &rows, 200, func(tx *gorm.DB, _ int) error {
 			var ids []string
 			for _, row := range rows {
 				if _, changed := normalizedUnlimitedOCRConfig(row.ParserConfig); changed {
