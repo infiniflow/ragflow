@@ -455,6 +455,9 @@ func ValidateProviderInstanceName(instanceName string) error {
 	if strings.TrimSpace(instanceName) == "" {
 		return errors.New("instance name is required")
 	}
+	if instanceName == "." || instanceName == ".." {
+		return errors.New("instance name cannot be '.' or '..'")
+	}
 	if !providerInstanceNamePattern.MatchString(instanceName) {
 		return errors.New("instance name may only contain digits, letters, underscores, hyphens, periods, and Chinese characters")
 	}

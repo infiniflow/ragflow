@@ -342,6 +342,8 @@ func TestValidateInstanceName(t *testing.T) {
 		{name: "_123", valid: true},
 		{name: "my-instance", valid: true},
 		{name: "DeepSeek-V4.1-Flash-1017", valid: true},
+		{name: ".", valid: false},
+		{name: "..", valid: false},
 		{name: "-my-instance-1", valid: true},
 		{name: "", valid: false},
 		{name: "my instance", valid: false},
