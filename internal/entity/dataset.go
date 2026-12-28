@@ -119,7 +119,13 @@ type Knowledgebase struct {
 	// Version is the number of the latest dataset version. It is redundant with
 	// MAX(dataset_version.version) and kept so lists and CAS checks do not need
 	// an aggregate. It advances only through the version recorder.
-	Version                int64      `gorm:"column:version;not null;default:0" json:"version"`
+	Version int64 `gorm:"column:version;not null;default:0" json:"version"`
+	// ChunkWriteSeq advances on every chunk reservation. A model switch
+	// compares it with the value it read during its preflight: the chunk count
+	// alone cannot tell an untouched dataset from one where a delete and an add
+	// cancelled out, and an add that reserved the count may still be about to
+	// store the previous model's vector.
+	ChunkWriteSeq          int64      `gorm:"column:chunk_write_seq;not null;default:0" json:"-"`
 	SimilarityThreshold    float64    `gorm:"column:similarity_threshold;default:0.2;index" json:"similarity_threshold"`
 	VectorSimilarityWeight float64    `gorm:"column:vector_similarity_weight;default:0.3;index" json:"vector_similarity_weight"`
 	ParserID               string     `gorm:"column:parser_id;size:32;not null;default:general;index" json:"parser_id"`

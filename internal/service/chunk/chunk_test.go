@@ -991,6 +991,92 @@ func TestUpdateChunkUpdatesSameDocumentWithDocumentCondition(t *testing.T) {
 	}
 }
 
+// A body edit re-derives the chunk's vector with the bound model, so the
+// dataset's write sequence must advance: an embedding-model switch whose
+// preflight scanned vectorless chunks compares that sequence under the row lock
+// and has to reject instead of stranding the edited old-space vector.
+func TestUpdateChunkAdvancesWriteSeqWhenEditWritesVector(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+
+	engine := &updateChunkTestEngine{
+		existingChunk: map[string]interface{}{
+			"doc_id":              "doc-a",
+			"content_with_weight": "old body",
+		},
+	}
+	body := "new body"
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			d["q_384_vec"] = []float32{0.1, 0.2}
+			return nil
+		},
+	}
+	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:  "kb-1",
+		DocumentID: "doc-a",
+		ChunkID:    "chunk-1",
+		Content:    &body,
+	}); err != nil {
+		t.Fatalf("UpdateChunk() error = %v", err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload kb: %v", err)
+	}
+	if kb.ChunkWriteSeq != 1 {
+		t.Fatalf("chunk_write_seq = %d, want 1 after an edit that wrote a vector", kb.ChunkWriteSeq)
+	}
+}
+
+// An annotation edit writes no vector, so it leaves the write sequence alone.
+func TestUpdateChunkKeepsWriteSeqWhenEditWritesNoVector(t *testing.T) {
+	db := setupChunkTestDB(t)
+	pushChunkTestDB(t, db)
+
+	insertChunkTestUserTenant(t, "user-1", "tenant-1")
+	insertChunkTestKB(t, "kb-1", "tenant-1")
+	insertChunkTestDoc(t, "doc-a", "kb-1")
+
+	engine := &updateChunkTestEngine{
+		existingChunk: map[string]interface{}{
+			"doc_id":              "doc-a",
+			"content_with_weight": "body",
+		},
+	}
+	svc := &ChunkService{
+		docEngine:   engine,
+		kbDAO:       dao.NewKnowledgebaseDAO(),
+		documentDAO: dao.NewDocumentDAO(),
+		postProcessDerivedFunc: func(_ context.Context, _ *entity.Document, _ *entity.Knowledgebase, _ string, d, _ map[string]interface{}) error {
+			d["q_384_vec"] = nil
+			return nil
+		},
+	}
+	if err := svc.UpdateChunk(chunkTestContext(t, "user-1", "tenant-1"), &service.UpdateChunkRequest{
+		DatasetID:    "kb-1",
+		DocumentID:   "doc-a",
+		ChunkID:      "chunk-1",
+		ImportantKwd: []string{"alpha"},
+	}); err != nil {
+		t.Fatalf("UpdateChunk() error = %v", err)
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.Where("id = ?", "kb-1").Take(&kb).Error; err != nil {
+		t.Fatalf("reload kb: %v", err)
+	}
+	if kb.ChunkWriteSeq != 0 {
+		t.Fatalf("chunk_write_seq = %d, want 0 when the edit wrote no vector", kb.ChunkWriteSeq)
+	}
+}
+
 func TestUpdateChunkStoresTagKwdOnlyWhenSent(t *testing.T) {
 	tests := []struct {
 		name    string

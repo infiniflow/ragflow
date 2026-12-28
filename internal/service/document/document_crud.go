@@ -175,12 +175,19 @@ func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string
 		if chunkDelta == 0 && tokenDelta == 0 {
 			return nil
 		}
+		kbUpdates := map[string]interface{}{
+			"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
+			"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
+		}
+		if chunkDelta != 0 {
+			// Ingestion's chunk count change is a chunk write too: advance the
+			// sequence a model switch compares so a count that later returns
+			// to the same value still reads as a change.
+			kbUpdates["chunk_write_seq"] = gorm.Expr("chunk_write_seq + 1")
+		}
 		return tx.WithContext(ctx).Model(&entity.Knowledgebase{}).
 			Where("id = ?", kbID).
-			Updates(map[string]interface{}{
-				"chunk_num": gorm.Expr("CASE WHEN chunk_num + ? >= 0 THEN chunk_num + ? ELSE 0 END", chunkDelta, chunkDelta),
-				"token_num": gorm.Expr("CASE WHEN token_num + ? >= 0 THEN token_num + ? ELSE 0 END", tokenDelta, tokenDelta),
-			}).Error
+			Updates(kbUpdates).Error
 	})
 }
 

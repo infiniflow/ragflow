@@ -885,6 +885,70 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateChunksByQueryFailsOnVersionConflicts locks the conflicts=proceed
+// guard: a document skipped by a version conflict still returns 200, and the
+// caller must see the incomplete update instead of a success.
+func TestUpdateChunksByQueryFailsOnVersionConflicts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		default:
+			if r.URL.Path != "/ragflow_tenant/_update_by_query" {
+				t.Errorf("path=%s, want /ragflow_tenant/_update_by_query", r.URL.Path)
+				http.Error(w, "unexpected request path", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"updated":1,"version_conflicts":3}`))
+		}
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	err := engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+		map[string]interface{}{"kb_id": "kb-1"},
+		map[string]interface{}{"available_int": 1})
+	if err == nil || !strings.Contains(err.Error(), "version conflicts") {
+		t.Fatalf("updateChunksByQuery error = %v, want a version-conflict failure", err)
+	}
+}
+
+// An update-by-query that timed out or reported failures still answers 200;
+// the update is incomplete and the caller must see an error.
+func TestUpdateChunksByQueryFailsOnIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "timed_out", body: `{"updated":1,"timed_out":true}`, want: "timed out"},
+		{name: "failures", body: `{"updated":1,"failures":[{"cause":"mapping error"}]}`, want: "1 failure(s)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(http.StatusOK)
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer server.Close()
+
+			engine := newTestEngine(t, server.URL)
+			err := engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+				map[string]interface{}{"kb_id": "kb-1"},
+				map[string]interface{}{"available_int": 1})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("updateChunksByQuery error = %v, want an incomplete-update failure containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenSearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
 	engine := &Engine{}
 	chunks := []map[string]interface{}{

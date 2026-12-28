@@ -596,6 +596,86 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	}
 }
 
+// TestUpdateChunksByQueryFailsOnVersionConflicts locks the conflicts=proceed
+// guard: a document skipped by a version conflict still returns 200, and the
+// caller must see the incomplete update instead of a success.
+func TestUpdateChunksByQueryFailsOnVersionConflicts(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		switch r.Method {
+		case http.MethodHead:
+			w.WriteHeader(http.StatusOK)
+		case http.MethodPost:
+			if r.URL.Path != "/ragflow_tenant/_update_by_query" {
+				t.Errorf("path=%s, want /ragflow_tenant/_update_by_query", r.URL.Path)
+				http.Error(w, "unexpected request path", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"updated":1,"version_conflicts":2}`))
+		default:
+			t.Errorf("method=%s", r.Method)
+			http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("new elasticsearch client: %v", err)
+	}
+	engine := &Engine{client: client}
+	err = engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+		map[string]interface{}{"kb_id": "kb-1"},
+		map[string]interface{}{"available_int": 1})
+	if err == nil || !strings.Contains(err.Error(), "version conflicts") {
+		t.Fatalf("updateChunksByQuery error = %v, want a version-conflict failure", err)
+	}
+}
+
+// An update-by-query that timed out or reported failures still answers 200;
+// the update is incomplete and the caller must see an error.
+func TestUpdateChunksByQueryFailsOnIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "timed_out", body: `{"updated":1,"timed_out":true}`, want: "timed_out=true"},
+		{name: "failures", body: `{"updated":1,"failures":[{"cause":"mapping error"}]}`, want: "1 failure(s)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Elastic-Product", "Elasticsearch")
+				switch r.Method {
+				case http.MethodHead:
+					w.WriteHeader(http.StatusOK)
+				case http.MethodPost:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.body))
+				default:
+					t.Errorf("method=%s", r.Method)
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+
+			client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+			if err != nil {
+				t.Fatalf("new elasticsearch client: %v", err)
+			}
+			engine := &Engine{client: client}
+			err = engine.updateChunksByQuery(t.Context(), "ragflow_tenant",
+				map[string]interface{}{"kb_id": "kb-1"},
+				map[string]interface{}{"available_int": 1})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("updateChunksByQuery error = %v, want an incomplete-update failure containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestElasticsearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
 	engine := &Engine{}
 	chunks := []map[string]interface{}{
@@ -1382,7 +1462,7 @@ func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
 
 	var puts []string
 	engine := newMemoryMappingServer(t, indexName, stored, &puts)
-	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+	if err := engine.ensureVectorFieldMapping(t.Context(), indexName, vectorSize); err != nil {
 		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
 	}
 	if len(puts) != 0 {
@@ -1393,7 +1473,7 @@ func TestMemoryMappingTopUpSendsOnlyMissingColumns(t *testing.T) {
 	delete(stored, "consolidation_failed_at")
 	delete(stored, vectorField)
 	puts = nil
-	if err := engine.ensureMemoryMessageVectorMapping(t.Context(), indexName, vectorSize); err != nil {
+	if err := engine.ensureVectorFieldMapping(t.Context(), indexName, vectorSize); err != nil {
 		t.Fatalf("ensureMemoryMessageVectorMapping: %v", err)
 	}
 	if len(puts) != 1 {
@@ -1457,5 +1537,80 @@ func TestUpdateChunksMemoryIDSlice(t *testing.T) {
 				t.Fatalf("writes=%d, want 1", writes)
 			}
 		})
+	}
+}
+
+// TestMemoryMappingTopUpHandlesIndexWithoutProperties pins the existing-index
+// case where the mapping carries no properties key: the index exists, so the
+// missing vector column must still be sent instead of being treated as a 404.
+func TestMemoryMappingTopUpHandlesIndexWithoutProperties(t *testing.T) {
+	indexName := "memory_empty"
+	vectorSize := 1024
+	vectorField := esoscommon.MemoryMessageVectorField(vectorSize)
+
+	var puts []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			// Existing index, mappings present but without a properties key.
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				indexName: map[string]interface{}{
+					"mappings": map[string]interface{}{},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/_mapping"):
+			body, _ := io.ReadAll(r.Body)
+			puts = append(puts, string(body))
+			_, _ = w.Write([]byte(`{"acknowledged":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	engine := &Engine{client: client}
+	if err := engine.ensureVectorFieldMapping(t.Context(), indexName, vectorSize); err != nil {
+		t.Fatalf("ensureVectorFieldMapping: %v", err)
+	}
+	if len(puts) != 1 {
+		t.Fatalf("mapping updates = %d, want 1", len(puts))
+	}
+	var body struct {
+		Properties map[string]interface{} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(puts[0]), &body); err != nil {
+		t.Fatalf("decode mapping update: %v", err)
+	}
+	if _, ok := body.Properties[vectorField]; !ok {
+		t.Fatalf("missing vector field not added: %s", puts[0])
+	}
+}
+
+// TestEnsureVectorFieldMappingFailsWhenIndexVanishes verifies a 404 from the
+// mapping read is reported so the caller retries preparation rather than
+// recording a store that does not exist.
+func TestEnsureVectorFieldMappingFailsWhenIndexVanishes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"reason":"no such index"}}`))
+	}))
+	defer server.Close()
+
+	client, err := elasticsearch.NewClient(elasticsearch.Config{Addresses: []string{server.URL}})
+	if err != nil {
+		t.Fatalf("elasticsearch.NewClient: %v", err)
+	}
+	engine := &Engine{client: client}
+	err = engine.ensureVectorFieldMapping(t.Context(), "memory_gone", 1024)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("ensureVectorFieldMapping error = %v, want index not found", err)
 	}
 }

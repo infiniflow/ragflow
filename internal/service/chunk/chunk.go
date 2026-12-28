@@ -1637,6 +1637,17 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 			message: "failed to derive the edited content, nothing was saved: " + err.Error(),
 		}
 	}
+	if chunkUpdateWritesVector(d) {
+		// A body edit re-derives the chunk's vector with the model the dataset
+		// is bound to. The embedding-model switch compares chunk_write_seq under
+		// the row lock against the value its preflight scanned; without this
+		// bump an edit landing after that scan would leave an old-space vector
+		// the switch never compared. Advancing before the write keeps the guard
+		// fail-closed: an edit that then fails costs only a retry.
+		if err := s.advanceChunkWriteSeq(req.DatasetID); err != nil {
+			return fmt.Errorf("failed to record the chunk vector write: %w", err)
+		}
+	}
 
 	condition := map[string]any{"id": req.ChunkID, "doc_id": req.DocumentID}
 	// An edit carrying expected_version CASes the chunk's history version: the
@@ -1690,6 +1701,48 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// The object is dropped with the history that refers to it, by the
 	// removed-document cleanup.
 
+	return nil
+}
+
+// chunkUpdateWritesVector reports whether the edit dict carries a fresh vector
+// to store. A nil or empty vector column clears a stale vector instead of
+// writing one.
+func chunkUpdateWritesVector(d map[string]interface{}) bool {
+	for key, value := range d {
+		if !common.IsVectorColumn(key) || value == nil {
+			continue
+		}
+		switch vector := value.(type) {
+		case []float32:
+			if len(vector) > 0 {
+				return true
+			}
+		case []float64:
+			if len(vector) > 0 {
+				return true
+			}
+		case []interface{}:
+			if len(vector) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// advanceChunkWriteSeq bumps the dataset's chunk write sequence, the counter an
+// embedding-model switch compares against its preflight scan to reject a
+// switch that raced a chunk write.
+func (s *ChunkService) advanceChunkWriteSeq(kbID string) error {
+	result := dao.DB.Model(&entity.Knowledgebase{}).
+		Where("id = ?", kbID).
+		Update("chunk_write_seq", gorm.Expr("chunk_write_seq + 1"))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("knowledgebase not found")
+	}
 	return nil
 }
 
@@ -2430,7 +2483,44 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 	if err != nil {
 		return nil, chunkHistoryWriteError(ctx, "add", req.DatasetID, req.DocumentID, chunkID, err)
 	}
+	// Reserve the count before writing the vector, after the baseline is open:
+	// the conditional update is the serialization point against an embedding
+	// switch. Once this add has counted the chunk the dataset is no longer empty,
+	// so a switch cannot commit in the window between writing the vector and
+	// counting it. That removes the need to withdraw a row from the engine —
+	// delete-by-query may miss a no-refresh insert, is process-local to guard,
+	// and cannot be retried on a spent context. If the switch won first, the
+	// reservation fails and no row is written at all.
+	tokenNum := int64(s.numTokens(req.Content))
+	if err = s.commitAddedChunk(req.DocumentID, req.DatasetID, kb.EmbdID, tokenNum); err != nil {
+		if finish != nil {
+			_ = finish(err)
+		}
+		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("count the new chunk: %v", err)}
+	}
 	if _, err = insertChunksForBackground(s.docEngine, ctx, []map[string]interface{}{chunkData}, indexName, req.DatasetID, datasetLanguageOf(kb)); err != nil {
+		// An error raised after the engine accepted the request does not prove
+		// the row was left out, and the store cannot settle it either: a
+		// no-refresh insert stays invisible to search until the next refresh.
+		// Keep the reservation in that case, so the dataset stays non-empty and
+		// an embedding switch cannot commit while a row carrying the old model's
+		// vector may exist. The count then includes a chunk that may not be
+		// stored; over-counting is recoverable, a stale vector behind a new
+		// embedding binding is not.
+		if errors.Is(err, types.ErrInsertOutcomeUnknown) {
+			common.Warn("Kept the reserved chunk count after an insert with unknown outcome",
+				zap.String("dataset_id", req.DatasetID), zap.String("document_id", req.DocumentID), zap.Error(err))
+			if finish != nil {
+				_ = finish(err)
+			}
+			return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("insert chunk: %v", err)}
+		}
+		// The engine rejected the write, so release the count with the same kind
+		// of deterministic DB update that reserved it. No engine row was stored.
+		if rbErr := s.decrementChunkStats(req.DocumentID, req.DatasetID, tokenNum, 1, 0); rbErr != nil {
+			common.Warn("Failed to release the reserved chunk count after insert failure",
+				zap.String("dataset_id", req.DatasetID), zap.String("document_id", req.DocumentID), zap.Error(rbErr))
+		}
 		if finish != nil {
 			_ = finish(err)
 		}
@@ -2443,10 +2533,6 @@ func (s *ChunkService) AddChunk(ctx context.Context, req *service.AddChunkReques
 		_ = finish(nil)
 	}
 
-	tokenNum := int64(s.numTokens(req.Content))
-	if err = s.incrementChunkStats(req.DocumentID, req.DatasetID, tokenNum, 1, 0); err != nil {
-		return nil, addChunkError{code: common.CodeServerError, message: fmt.Sprintf("increment chunk stats: %v", err)}
-	}
 	s.markWikiDirty(ctx, kb.TenantID, req.DatasetID, req.DocumentID, []string{chunkID}, historyVersion)
 
 	renamedChunk := map[string]interface{}{
@@ -2691,6 +2777,60 @@ func (s *ChunkService) numTokens(text string) int {
 	return tokenizer.NumTokensFromString(text)
 }
 
+// errDatasetEmbeddingChanged reports that the dataset switched its embedding
+// model while a chunk was being added, so the vector derived for that chunk
+// belongs to a model the dataset no longer uses.
+var errDatasetEmbeddingChanged = errors.New("the dataset's embedding model changed while the chunk was being added; retry the request")
+
+// commitAddedChunk moves the chunk counters for a chunk that is already written
+// to the engine, but only while the dataset is still bound to the model that
+// derived its vector. The conditional update is the serialisation point against
+// commitEmbeddingBinding, which updates the same row and only matches a dataset
+// with no chunks: a switch that committed first leaves a different embd_id here
+// and the add reports errDatasetEmbeddingChanged, while an add that commits
+// first leaves a non-zero chunk count there and the switch reports the dataset
+// as no longer empty.
+func (s *ChunkService) commitAddedChunk(docID, kbID, embdID string, tokenNum int64) error {
+	if s.incrementChunkStatsFunc != nil {
+		return s.incrementChunkStatsFunc(docID, kbID, tokenNum, 1, 0)
+	}
+	return dao.DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&entity.Knowledgebase{}).
+			Where("id = ? AND embd_id = ?", kbID, embdID).
+			Updates(map[string]interface{}{
+				"token_num":       gorm.Expr("token_num + ?", tokenNum),
+				"chunk_num":       gorm.Expr("chunk_num + ?", 1),
+				"chunk_write_seq": gorm.Expr("chunk_write_seq + 1"),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			var found int64
+			if err := tx.Model(&entity.Knowledgebase{}).Where("id = ?", kbID).Count(&found).Error; err != nil {
+				return err
+			}
+			if found == 0 {
+				return fmt.Errorf("knowledgebase not found")
+			}
+			return errDatasetEmbeddingChanged
+		}
+		result = tx.Model(&entity.Document{}).
+			Where("id = ? AND kb_id = ?", docID, kbID).
+			Updates(map[string]interface{}{
+				"token_num": gorm.Expr("token_num + ?", tokenNum),
+				"chunk_num": gorm.Expr("chunk_num + ?", 1),
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return fmt.Errorf("document not found")
+		}
+		return nil
+	})
+}
+
 func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNum int64, duration float64) error {
 	if s.incrementChunkStatsFunc != nil {
 		return s.incrementChunkStatsFunc(docID, kbID, tokenNum, chunkNum, duration)
@@ -2710,12 +2850,19 @@ func (s *ChunkService) incrementChunkStats(docID, kbID string, tokenNum, chunkNu
 			return fmt.Errorf("document not found")
 		}
 
+		kbUpdates := map[string]interface{}{
+			"token_num": gorm.Expr("token_num + ?", tokenNum),
+			"chunk_num": gorm.Expr("chunk_num + ?", chunkNum),
+		}
+		if chunkNum != 0 {
+			// A chunk reservation also advances the write sequence the model
+			// switch compares, so a delete and an add that restore the count
+			// still read as a change.
+			kbUpdates["chunk_write_seq"] = gorm.Expr("chunk_write_seq + 1")
+		}
 		result = tx.Model(&entity.Knowledgebase{}).
 			Where("id = ?", kbID).
-			Updates(map[string]interface{}{
-				"token_num": gorm.Expr("token_num + ?", tokenNum),
-				"chunk_num": gorm.Expr("chunk_num + ?", chunkNum),
-			})
+			Updates(kbUpdates)
 		if result.Error != nil {
 			return result.Error
 		}

@@ -19,18 +19,27 @@ package serenedb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/types"
 
 	"github.com/lib/pq"
 	"go.uber.org/zap"
 )
 
 const defaultVectorSize = 1024
+
+var _ types.SingleDimensionChunkStore = (*serenedbEngine)(nil)
+
+// ChunkStoreSingleDimension reports that the tenant shares one chunk table
+// whose vector columns are fixed at creation: a second dimension cannot be
+// added to it.
+func (e *serenedbEngine) ChunkStoreSingleDimension() bool { return true }
 
 // chunkTableDDL returns the statements that create a chunk table, its scored
 // dictionary, and the hybrid inverted index (text columns + normalized vector
@@ -62,15 +71,69 @@ func chunkTableDDL(tableName string, vectorSize int) []string {
 	}
 }
 
+// errChunkStoreColumnMissing marks a chunk store that exists but has no
+// vector column for the requested dimension. A failed catalog query is a
+// different error: it does not prove the column is absent.
+var errChunkStoreColumnMissing = errors.New("chunk store vector column missing")
+
 // CreateChunkStore ensures the tenant chunk table and its indexes exist. All
 // datasets in the tenant share this table, so it is created once and is a
 // no-op for later datasets.
 func (e *serenedbEngine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
 	tableName := chunkTableName(baseName)
-	for _, stmt := range chunkTableDDL(tableName, vectorSize) {
+	size := vectorSize
+	if size <= 0 {
+		size = defaultVectorSize
+	}
+	exists, err := e.tableExists(ctx, tableName)
+	if err != nil {
+		return fmt.Errorf("serenedb: check chunk store %s: %w", tableName, err)
+	}
+	column := rawVectorColumn(size)
+	requireColumn := func() error {
+		present, err := e.columnExists(ctx, tableName, column)
+		if err != nil {
+			return fmt.Errorf("serenedb: check vector column %s: %w", column, err)
+		}
+		if !present {
+			return fmt.Errorf("%w: chunk store %s has no %s column for %d-dimension vectors", errChunkStoreColumnMissing, tableName, column, size)
+		}
+		return nil
+	}
+	if exists {
+		// The tenant shares one table and CREATE TABLE IF NOT EXISTS cannot add
+		// a dimension to it, so report the missing vector column now instead of
+		// returning success for a store that will reject the new model's
+		// inserts. The inverted index also names the normalized column, so
+		// extending the table is an engine-level change, not a DDL patch here.
+		if err := requireColumn(); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range chunkTableDDL(tableName, size) {
 		if err := e.exec(ctx, stmt); err != nil {
 			return fmt.Errorf("serenedb: create chunk store %s: %w", tableName, err)
 		}
+	}
+	// Another dataset can create the shared table between the existence check
+	// and the DDL with a different dimension: CREATE TABLE IF NOT EXISTS then
+	// succeeds without touching it. Verify the requested vector column after
+	// the DDL so the switch fails instead of committing to a table its inserts
+	// cannot use. When the table did not exist before this call, this call may
+	// have created it with the requested dimension only, leaving the still-bound
+	// model without a vector column, or another dataset may have created it
+	// concurrently with vector columns this code never inspected. Other columns
+	// are therefore reported as unknown rather than asserted, and the error does
+	// not promise that a retry completes the switch.
+	if err := requireColumn(); err != nil {
+		// Only a verified absence of the column says anything about the store's
+		// vector columns; a catalog query failure leaves their state unknown and
+		// is reported as the query error it is.
+		if !exists && errors.Is(err, errChunkStoreColumnMissing) {
+			return fmt.Errorf("%w: chunk store %s did not exist before this call, so the requested %d-dimension column is missing now either because this call created the table with that dimension only, so the previously bound model has no vector column, or because another dataset created the shared table concurrently with unknown vector columns; retry the request to re-check the store",
+				err, tableName, size)
+		}
+		return err
 	}
 	common.Info("SereneDB created chunk store", zap.String("table", tableName))
 	return nil
@@ -267,10 +330,23 @@ func (e *serenedbEngine) InsertChunks(ctx context.Context, chunks []map[string]i
 	for _, g := range groups {
 		query, args := buildUpsert(tableName, g.cols, g.rows)
 		if err := e.exec(ctx, query, args...); err != nil {
-			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, err)
+			return nil, fmt.Errorf("serenedb: insert into %s: %w", tableName, classifyInsertError(err))
 		}
 	}
 	return []string{}, nil
+}
+
+// classifyInsertError marks an execution error as an unknown insert outcome
+// unless the server answered with a rejection. A *pq.Error is the server
+// refusing the statement; any other error - a dropped connection, a timeout
+// after the request was sent - leaves the outcome open, because the rows may
+// already be committed.
+func classifyInsertError(err error) error {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", types.ErrInsertOutcomeUnknown, err)
 }
 
 // buildUpsert renders a multi-row INSERT ... ON CONFLICT (id) DO UPDATE for one

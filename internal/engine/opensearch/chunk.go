@@ -75,7 +75,14 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 			common.Info("Skill index already exists, ensured vector mappings", zap.String("index_name", baseName))
 			return nil
 		}
-		common.Info("Index already exists, skipping creation", zap.String("index_name", baseName))
+		// A tenant index outlives the model it was created for. The packaged
+		// templates map only the dimensions they list, so a model outside that
+		// list would have its vector stored as a plain numeric field and every
+		// kNN search on it would fail.
+		if err := e.ensureVectorFieldMapping(ctx, baseName, vectorSize); err != nil {
+			return fmt.Errorf("failed to ensure vector mapping: %w", err)
+		}
+		common.Info("Index already exists, ensured vector mapping", zap.String("index_name", baseName), zap.Int("vector_size", vectorSize))
 		return nil
 	}
 
@@ -126,6 +133,13 @@ func (e *Engine) CreateChunkStore(ctx context.Context, baseName, datasetID strin
 	}
 
 	common.Info("Successfully created OpenSearch index", zap.String("index_name", baseName))
+	if strings.HasPrefix(baseName, "memory_") || datasetID == "skill" || strings.HasPrefix(baseName, "skill_") {
+		// Their mappings already declare the vector field.
+		return nil
+	}
+	if err := e.ensureVectorFieldMapping(ctx, baseName, vectorSize); err != nil {
+		return fmt.Errorf("failed to ensure vector mapping: %w", err)
+	}
 	return nil
 }
 
@@ -739,12 +753,40 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	}
 
 	// Execute update by query with refresh=true, slices=5, conflicts="proceed"
-	_, err = e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
+	result, err := e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return err
 	}
+	// An update-by-query can answer 200 while incomplete: conflicts=proceed
+	// reports a document changed after the snapshot in version_conflicts, and
+	// a partial run reports timed_out or per-shard entries in failures. None of
+	// them is a complete update, so the caller must not read it as success.
+	if conflicts := updateByQueryVersionConflicts(result); conflicts > 0 {
+		return fmt.Errorf("opensearch update by query skipped %d document(s) due to version conflicts on index %s", conflicts, indexName)
+	}
+	if timedOut, _ := result["timed_out"].(bool); timedOut {
+		return fmt.Errorf("opensearch update by query timed out on index %s", indexName)
+	}
+	if failures, ok := result["failures"].([]interface{}); ok && len(failures) > 0 {
+		return fmt.Errorf("opensearch update by query reported %d failure(s) on index %s", len(failures), indexName)
+	}
 	common.Debug("OpenSearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
 	return nil
+}
+
+// updateByQueryVersionConflicts extracts the version_conflicts count from an
+// update-by-query response body.
+func updateByQueryVersionConflicts(result map[string]interface{}) int {
+	switch v := result["version_conflicts"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	default:
+		return 0
+	}
 }
 
 // copyFields creates a shallow copy of a map
@@ -2659,6 +2701,52 @@ func (e *Engine) ensureMemoryMessageVectorMapping(ctx context.Context, indexName
 		return err
 	}
 
+	return nil
+}
+
+// ensureVectorFieldMapping maps q_<size>_vec as a knn_vector field. A field
+// the index already holds is accepted only as an indexed knn_vector of the
+// same dimension: OpenSearch cannot change a mapped field, a plain float field
+// (what a dimension the packaged dynamic templates do not list becomes) would
+// reject every kNN search on it, and index:false is not searchable at all.
+func (e *Engine) ensureVectorFieldMapping(ctx context.Context, indexName string, vectorSize int) error {
+	if vectorSize <= 0 {
+		return fmt.Errorf("vector size must be positive, got %d", vectorSize)
+	}
+	fieldName := common.VectorColumnName(vectorSize)
+	properties, err := e.getIndexProperties(ctx, indexName)
+	if err != nil {
+		return err
+	}
+	if property, ok := properties[fieldName].(map[string]interface{}); ok {
+		mappedType, _ := property["type"].(string)
+		if mappedType != "knn_vector" {
+			return fmt.Errorf("opensearch index %s maps %s as %q, not a %d-dimension knn_vector; reindex it before switching models",
+				indexName, fieldName, mappedType, vectorSize)
+		}
+		if dim, ok := common.GetInt(property["dimension"]); ok && dim != vectorSize {
+			return fmt.Errorf("opensearch index %s maps %s with %d dimensions, not %d",
+				indexName, fieldName, dim, vectorSize)
+		}
+		if indexed, ok := property["index"].(bool); ok && !indexed {
+			return fmt.Errorf("opensearch index %s maps %s with index: false; kNN search needs an indexed field, reindex it before switching models",
+				indexName, fieldName)
+		}
+		return nil
+	}
+
+	body := map[string]interface{}{
+		"properties": map[string]interface{}{
+			fieldName: esoscommon.MemoryMessageVectorProperty(vectorSize, esoscommon.OSVectorField),
+		},
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("failed to marshal vector mapping: %w", err)
+	}
+	if _, err := e.doIndicesPutMapping(ctx, []string{indexName}, bytes.NewReader(data)); err != nil {
+		return err
+	}
 	return nil
 }
 

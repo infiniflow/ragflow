@@ -201,11 +201,29 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, code, permissionErr
 	}
 
+	// Compare the requested reference by the identity the row stores: a model
+	// alias is persisted as its resolved model id, so resubmitting that alias
+	// is not a model change. Every check below (the dimension guard, the store
+	// plan and the locked-row switch) must see the same identity, otherwise an
+	// unchanged model would probe the provider and fail a rename while it is
+	// down.
+	if embdIDProvided && embdID != "" && kb != nil && embdID != kb.EmbdID {
+		embdID = canonicalEmbeddingModelRef(ctx, kb.TenantID, embdID)
+	}
+
 	// A switch to a model with a different dimension leaves every stored vector
 	// in a column retrieval no longer queries. The console refuses it before
 	// submitting; repeat the dimension half of that check here so an API client
 	// cannot skip it. Authorize before engine and provider work; the update is
 	// authorized again under the row lock, which stays the authority.
+	// switchValidated is only evidence for the binding the probe ran against:
+	// the stored vectors it compared belong to that model, and a row that names
+	// another one by the time the lock is taken — its chunks were rebuilt or
+	// replaced in between — was never validated.
+	switchValidated := false
+	switchValidatedEmbdID := ""
+	switchValidatedChunkNum := int64(0)
+	switchValidatedChunkSeq := int64(0)
 	if embdIDProvided && embeddingSwitchNeedsCheck(kb, embdID) {
 		if accessErr := permission.NewDatabaseChecker(dao.DB).CheckResource(
 			ctx,
@@ -218,19 +236,44 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		if code, switchErr := d.validateEmbeddingSwitch(ctx, kb, embdID); switchErr != nil {
 			return nil, code, switchErr
 		}
+		switchValidated = true
+		switchValidatedEmbdID = kb.EmbdID
+		switchValidatedChunkNum = kb.ChunkNum
+		switchValidatedChunkSeq = kb.ChunkWriteSeq
+	}
+
+	preparedLanguage := ""
+	if language, ok := simpleUpdates["language"].(string); ok {
+		preparedLanguage = language
+	}
+	storePlan, preflightCode, preflightErr := d.planChunkStoreForEmbeddingChange(ctx, kb, embdID, embdIDProvided, parserID, parserIDProvided, preparedLanguage)
+	if preflightErr != nil {
+		return nil, preflightCode, preflightErr
 	}
 
 	txCode := common.CodeSuccess
+	var previousKB *entity.Knowledgebase
 	var updatedKB *entity.Knowledgebase
 	var linkedConnectors []*dao.ConnectorDatasetListItem
 	var scheduledTaskIDs []string
 	var pagerankUpdate *datasetPagerankUpdate
+	// pagerankRetry is the same target for a request that repeats the stored
+	// PageRank, kept so a retry of an earlier failed save can repeat the
+	// propagation the value change no longer schedules. The community build
+	// records no debt, so this path is how it recognises such a retry.
+	var pagerankRetry *datasetPagerankUpdate
+	var chunkStoreEmbdID string
+	// pendingEmbdID is the model of an empty dataset's switch, committed only
+	// after its store is ready. pendingTenantEmbdID is its tenant binding.
+	var pendingEmbdID string
+	var pendingTenantEmbdID *string
 	err = dao.DB.Transaction(func(tx *gorm.DB) error {
 		lockedKB, code, authErr := d.lockAccessibleDatasetForUpdate(ctx, tx, datasetID)
 		if authErr != nil {
 			txCode = code
 			return authErr
 		}
+		previousKB = lockedKB
 		if sel != nil || pipelineID != nil || req.ParserConfig != nil || req.ParserConfigProvided {
 			current := service.CurrentSelection(lockedKB.ParserID, lockedKB.PipelineID)
 			effective, resolveErr := service.Resolve(current, sel)
@@ -355,8 +398,53 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			// embd_id is authoritative: persist the resolved row id / gp-
 			// reference there too, keeping tenant_embd_id in sync.
 			authoritativeEmbdID := service.ModelWriteRef(effectiveEmbdID, tenantEmbdID)
-			updates["embd_id"] = authoritativeEmbdID
-			updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
+			switch {
+			case effectiveEmbdID == lockedKB.EmbdID:
+				// Nothing can fail after this transaction that would need the binding
+				// to move, so it is updated like every other field.
+				updates["embd_id"] = authoritativeEmbdID
+				updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
+			case lockedKB.ChunkNum != 0:
+				// The probe ran against the row preflight read. Chunks committed
+				// since then need that check, and so does a dataset whose binding
+				// moved in between: its vectors were rebuilt or replaced, and the
+				// recorded validation no longer describes what is stored. The probe
+				// cannot run under this row lock, so both cases ask for a retry
+				// that reruns the preflight against the current row. A chunk write
+				// reserves its count before deriving and inserting its vector, so
+				// a changed count also covers a write that started after the scan
+				// and is about to store the old model's vector. The write sequence
+				// covers the case the count cannot see: a delete and a reservation
+				// that restore the count between the scan and this lock.
+				if !switchValidated || lockedKB.EmbdID != switchValidatedEmbdID ||
+					lockedKB.ChunkNum != switchValidatedChunkNum ||
+					lockedKB.ChunkWriteSeq != switchValidatedChunkSeq {
+					txCode = common.CodeServerError
+					return errors.New("dataset changed while the embedding model was being prepared; retry the request")
+				}
+				updates["embd_id"] = authoritativeEmbdID
+				updates["tenant_embd_id"] = stringPtrIfNotEmpty(tenantEmbdID)
+			default:
+				// An empty dataset keeps the previous binding here. An existing store
+				// was extended before this transaction; a missing one is created
+				// afterwards, and only a successful creation commits the switch. A
+				// failed one therefore leaves a row whose retry still prepares the
+				// store instead of skipping it as an unchanged model.
+				pendingEmbdID = authoritativeEmbdID
+				pendingTenantEmbdID = stringPtrIfNotEmpty(tenantEmbdID)
+				chunkStoreEmbdID = effectiveEmbdID
+			}
+		}
+		// The plan is decided before this transaction from a row that can still
+		// change: a last chunk deleted in between brings the update here on the
+		// empty-dataset path although no store was prepared for the new model.
+		// Committing that switch would outlive the request, because a retry
+		// resubmits the same model and an unchanged model is never prepared.
+		// Without a document engine there is no store to prepare, and the plan
+		// stays empty for that reason alone.
+		if chunkStoreEmbdID != "" && d.docEngine != nil && !storePlan.covers(chunkStoreEmbdID) {
+			txCode = common.CodeServerError
+			return errors.New("dataset changed while the embedding model was being prepared; retry the request")
 		}
 
 		// Fallback chain: when the request omits a field, fall back to the
@@ -468,6 +556,12 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				if intentErr := beginPagerankIntent(ctx, tx, lockedKB.ID, lockedKB.TenantID, requestedPagerank); intentErr != nil {
 					txCode = common.CodeServerError
 					return intentErr
+				}
+			} else if d.docEngine.SupportsPageRank() {
+				pagerankRetry = &datasetPagerankUpdate{
+					value:     requestedPagerank,
+					index:     fmt.Sprintf("ragflow_%s", lockedKB.TenantID),
+					datasetID: lockedKB.ID,
 				}
 			}
 		}
@@ -684,8 +778,10 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		}
 		return nil, txCode, err
 	}
-	publishDatasetSyncerTasks(scheduledTaskIDs)
-
+	// The saved PageRank has to reach the chunk store before any step that can
+	// fail after the commit: a retry sees the value already persisted, so its
+	// requested value equals the locked one and only the recovery below has to
+	// repeat the write.
 	if pagerankUpdate != nil {
 		if err = d.updateDatasetPagerankChunks(ctx, *pagerankUpdate); err != nil {
 			// The debt written in the transaction stays open: the next request for
@@ -701,6 +797,112 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 				zap.String("dataset_id", datasetID), zap.Error(sweepErr))
 		}
 	}
+	var recoveredTaskIDs []string
+	if pendingEmbdID != "" {
+		if storePlan.createEmbdID != "" && updatedKB != nil && updatedKB.ChunkNum == 0 {
+			// The store is created for the still-bound model first. The row
+			// names that model until the switch commits, so an insert can reach
+			// the new store at any point; creating the store with its vector
+			// column first leaves no window in which the bound model's inserts
+			// hit an undeclared column. Its probe failure is tolerated (see
+			// ensureBoundChunkStoreForEmbedding); a creation failure aborts the
+			// switch, so a retry repeats the same preparation.
+			//
+			// A store that holds one vector dimension only (see
+			// SingleDimensionChunkStore) is the exception: creating it for the
+			// still-bound model would fix that dimension and reject the requested
+			// one on every retry. The table is created for the requested model
+			// directly; an insert still bound to the previous model fails with a
+			// missing column until the binding moves, which is a clean rejection.
+			if previousKB != nil && previousKB.EmbdID != "" && previousKB.EmbdID != storePlan.createEmbdID && !chunkStoreHoldsOneDimension(d.docEngine) {
+				if keepErr := d.ensureBoundChunkStoreForEmbedding(ctx, updatedKB, previousKB.EmbdID); keepErr != nil {
+					return nil, common.CodeServerError, fmt.Errorf(
+						"dataset settings were saved, but the chunk store for the still-bound embedding model %s could not be prepared and the embedding model was not switched; retry the request: %w",
+						previousKB.EmbdID, keepErr)
+				}
+			}
+			if createErr := d.ensureCommittedChunkStoreForEmbedding(ctx, updatedKB, storePlan.createEmbdID); createErr != nil {
+				// This request never wrote the binding, so a retry prepares the
+				// store again. Which model the row names by now is not stated: a
+				// concurrent update may have moved it since the transaction.
+				if chunkStoreHoldsOneDimension(d.docEngine) {
+					// The store keeps a single vector dimension. Only a creation
+					// attempt can leave it with the requested dimension only and
+					// the still-bound model without a vector column; a failure
+					// before the DDL (an unprobeable model, a failed read) left
+					// the store untouched. Name each state only when it is known.
+					bound := "the previously bound model"
+					if previousKB != nil && previousKB.EmbdID != "" {
+						bound = fmt.Sprintf("the still-bound model %s", previousKB.EmbdID)
+					}
+					if errors.Is(createErr, errChunkStoreCreateAttempted) {
+						// A creation request reached the engine, so the store may
+						// hold the requested dimension only or may be unchanged
+						// (a failure before the DDL, or after it). Neither the
+						// bound model's column nor the store's state is verified
+						// here, so report both as unknown.
+						return nil, common.CodeServerError, fmt.Errorf(
+							"dataset settings were saved, but the chunk store for embedding model %s could not be created or verified and the embedding model was not switched; the shared store keeps one vector dimension, so whether %s still has a vector column in it is unknown until a retry verifies the store: %w",
+							storePlan.createEmbdID, bound, createErr)
+					}
+					return nil, common.CodeServerError, fmt.Errorf(
+						"dataset settings were saved, but the chunk store for embedding model %s could not be prepared and the embedding model was not switched; preparation stopped before any schema change, so the shared store was left untouched; retry the request to switch: %w",
+						storePlan.createEmbdID, createErr)
+				}
+				return nil, common.CodeServerError, fmt.Errorf(
+					"dataset settings were saved, but the chunk store for embedding model %s could not be created and the embedding model was not switched; retry the request to switch: %w",
+					storePlan.createEmbdID, createErr)
+			}
+		}
+		// Recovered tasks are read before the binding moves: a failed read after
+		// the switch would leave them pending with nothing to re-enter this path,
+		// because an unchanged model never repeats the recovery.
+		recoveredTaskIDs, err = pendingDatasetSyncTaskIDs(ctx, updatedKB)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf(
+				"dataset settings were saved, but the connector tasks of an earlier attempt could not be read, so the embedding model was not switched; retry the request: %w", err)
+		}
+		if bindErr := d.commitEmbeddingBinding(ctx, previousKB, updatedKB, pendingEmbdID, pendingTenantEmbdID); bindErr != nil {
+			return nil, common.CodeServerError, fmt.Errorf(
+				"dataset settings were saved, but the embedding model could not be switched: %w", bindErr)
+		}
+	} else if embdIDProvided || connectorsProvided {
+		// The binding is settled here: this transaction moved it because the
+		// dataset held chunks by then, or the row already named the requested
+		// model. Either way an earlier attempt can have committed the same links
+		// and tasks without publishing them, and a retry that repeats the model
+		// has no other path into this recovery. A connector-only retry reaches
+		// the same state: the links it resubmits already exist, so it gets no
+		// task IDs of its own and the rows an attempt that failed after the
+		// commit (pagerank propagation) still need their publish.
+		recoveredTaskIDs, err = pendingDatasetSyncTaskIDs(ctx, updatedKB)
+		if err != nil {
+			return nil, common.CodeServerError, fmt.Errorf(
+				"dataset settings were saved, but the connector tasks of an earlier attempt could not be read; retry the request: %w", err)
+		}
+	}
+	// A retry of a save that failed after its commit still finds the rows that
+	// attempt committed, and it repeats the same PageRank the failed attempt had
+	// already saved, so no value change remains to schedule a propagation;
+	// repeat the idempotent write here so a chunk-store write that failed before
+	// the first publication is repaired before the recovered task runs. Adding
+	// another connector in the same request schedules a task of its own, so the
+	// trigger is a recovered row this request did not schedule.
+	if pagerankRetry != nil && recoveredOutsideScheduled(scheduledTaskIDs, recoveredTaskIDs) {
+		if err = d.reapplyRetryPagerank(ctx, datasetID, *pagerankRetry); err != nil {
+			return nil, common.CodeServerError, fmt.Errorf(
+				"dataset settings were saved, but the PageRank of an earlier attempt could not be re-applied to the chunk store; retry the request: %w", err)
+		}
+	}
+	// Publish connector tasks only after the chunk store is ready: a task the
+	// syncer picks up earlier would run against a store whose vector column for
+	// the new model does not exist yet. A request that repairs the store of an
+	// earlier failed attempt has no task IDs of its own, because the links it
+	// re-submits already existed, so the rows that attempt committed still need
+	// their publish.
+	publishIDs := scheduledTaskIDs
+	publishIDs = append(publishIDs, recoveredTaskIDs...)
+	publishDatasetSyncerTasks(publishIDs)
 
 	data := datasetToMap(ctx, updatedKB)
 	data["connectors"] = datasetConnectorsOrEmpty(linkedConnectors)
@@ -768,6 +970,72 @@ func renameDatasetFolder(ctx context.Context, tx *gorm.DB, kb *entity.Knowledgeb
 	return common.CodeSuccess, nil
 }
 
+// pagerankRetryWriteAttempts bounds how often a retry re-applies a PageRank
+// that a concurrent save moved while the write was in flight.
+const pagerankRetryWriteAttempts = 3
+
+// pagerankVerifyReadAttempts bounds how often the post-write read of the row
+// is retried: a read that fails after the write succeeded leaves the chunks on
+// the weight this attempt wrote, so the row has to be read to learn whether a
+// newer save moved it in the meantime.
+const pagerankVerifyReadAttempts = 3
+
+// readDatasetPagerankAfterWrite reads the row after a PageRank write, retrying
+// a transient read failure. It returns the row's current weight.
+func (d *DatasetService) readDatasetPagerankAfterWrite(ctx context.Context, datasetID string) (int64, bool, error) {
+	var lastErr error
+	for attempt := 0; attempt < pagerankVerifyReadAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return 0, false, ctx.Err()
+		}
+		after, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		if err == nil {
+			if after == nil {
+				return 0, false, nil
+			}
+			return after.Pagerank, true, nil
+		}
+		if dao.IsNotFoundErr(err) {
+			return 0, false, nil
+		}
+		lastErr = err
+	}
+	return 0, false, lastErr
+}
+
+// reapplyRetryPagerank repeats the PageRank write of a failed attempt against
+// the weight the row currently holds. The row is the authority: a newer save
+// can move it after the failed attempt's transaction, and that save's own
+// propagation may have failed, so the retry repairs the chunks with the weight
+// the row holds now instead of replaying the weight it captured. A concurrent
+// save on another instance can also commit between the read and the write; our
+// older write then lands after its propagation, so the row is re-read after
+// each write and the newer weight is re-applied. When the row keeps moving
+// past the attempt budget the request fails and the next retry repeats it.
+func (d *DatasetService) reapplyRetryPagerank(ctx context.Context, datasetID string, captured datasetPagerankUpdate) error {
+	for attempt := 0; attempt < pagerankRetryWriteAttempts; attempt++ {
+		kb, err := d.kbDAO.GetByID(ctx, dao.DB, datasetID)
+		if err != nil {
+			return fmt.Errorf("read current PageRank: %w", err)
+		}
+		if kb == nil {
+			return nil
+		}
+		target := datasetPagerankUpdate{value: kb.Pagerank, index: captured.index, datasetID: datasetID}
+		if err = d.updateDatasetPagerankChunks(ctx, target); err != nil {
+			return err
+		}
+		current, exists, err := d.readDatasetPagerankAfterWrite(ctx, datasetID)
+		if err != nil {
+			return fmt.Errorf("verify current PageRank: %w", err)
+		}
+		if !exists || current == target.value {
+			return nil
+		}
+	}
+	return fmt.Errorf("PageRank of dataset %s kept changing during the retry write", datasetID)
+}
+
 func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update datasetPagerankUpdate) error {
 	newCtx, cancel := context.WithTimeout(ctx, datasetPagerankUpdateTimeout)
 	defer cancel()
@@ -786,7 +1054,59 @@ func (d *DatasetService) updateDatasetPagerankChunks(ctx context.Context, update
 }
 
 func publishDatasetSyncerTasks(taskIDs []string) {
-	service.PublishSyncerTasks(taskIDs)
+	if len(taskIDs) == 0 {
+		return
+	}
+	// A task can appear in both the scheduled and the recovered list: a retry
+	// resubmits connectors whose rows already exist. Publish each row once.
+	published := make(map[string]struct{}, len(taskIDs))
+	unique := make([]string, 0, len(taskIDs))
+	for _, taskID := range taskIDs {
+		if taskID == "" {
+			continue
+		}
+		if _, dup := published[taskID]; dup {
+			continue
+		}
+		published[taskID] = struct{}{}
+		unique = append(unique, taskID)
+	}
+	service.PublishSyncerTasks(unique)
+}
+
+// recoveredOutsideScheduled reports whether recovered holds a task ID the
+// transaction did not schedule itself: that row comes from an attempt that
+// committed it and failed before publication.
+func recoveredOutsideScheduled(scheduled, recovered []string) bool {
+	if len(recovered) == 0 {
+		return false
+	}
+	scheduledIDs := make(map[string]struct{}, len(scheduled))
+	for _, id := range scheduled {
+		scheduledIDs[id] = struct{}{}
+	}
+	for _, id := range recovered {
+		if _, ok := scheduledIDs[id]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingDatasetSyncTaskIDs returns the dataset's still-scheduled connector
+// tasks, which are the ones a failed attempt committed without publishing.
+func pendingDatasetSyncTaskIDs(ctx context.Context, kb *entity.Knowledgebase) ([]string, error) {
+	if ctx == nil || kb == nil {
+		return nil, nil
+	}
+	var ids []string
+	err := dao.DB.WithContext(ctx).Model(&entity.SyncLogs{}).
+		Where("kb_id = ? AND status = ?", kb.ID, dao.SyncStatusSchedule).
+		Pluck("id", &ids).Error
+	if err != nil {
+		return nil, fmt.Errorf("read the dataset's scheduled syncer tasks: %w", err)
+	}
+	return ids, nil
 }
 
 func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx *gorm.DB, datasetID string) (*entity.Knowledgebase, common.ErrorCode, error) {
@@ -813,4 +1133,244 @@ func (d *DatasetService) lockAccessibleDatasetForUpdate(ctx context.Context, tx 
 	}
 
 	return &kb, common.CodeSuccess, nil
+}
+
+// chunkStorePlan is what the pre-transaction store check decided.
+type chunkStorePlan struct {
+	// storeExists reports whether the dataset's chunk store existed before the
+	// transaction.
+	storeExists bool
+	// preparedEmbdID is the model whose vector column was added to the existing
+	// store before the transaction. Additive writes are safe there: a rejected
+	// update leaves every column the row still needs.
+	preparedEmbdID string
+	// createEmbdID is the model whose store must be created after the commit.
+	// Creating a store fixes its analyzer and dimensions, so doing it before a
+	// transaction that can still roll back would leave a store the row never
+	// asked for. The binding moves only after creation succeeds, so a failed
+	// creation leaves the retry on the preparation path.
+	createEmbdID string
+}
+
+// covers reports whether this plan prepared the store for model. The transaction
+// uses it to reject a switch whose preparation the plan decided not to run.
+func (p chunkStorePlan) covers(model string) bool {
+	return model != "" && (p.preparedEmbdID == model || p.createEmbdID == model)
+}
+
+// planChunkStoreForEmbeddingChange decides how an empty dataset's chunk store
+// is prepared for an embedding-model change. The caller passes the parser and
+// language the same update is about to persist, because engines fix both when
+// they create the store.
+func (d *DatasetService) planChunkStoreForEmbeddingChange(ctx context.Context, kb *entity.Knowledgebase, embdID string, embdIDProvided bool, parserID string, parserIDProvided bool, language string) (chunkStorePlan, common.ErrorCode, error) {
+	var plan chunkStorePlan
+	if d.docEngine == nil || kb == nil || !embdIDProvided || embdID == "" || kb.ChunkNum != 0 {
+		return plan, common.CodeSuccess, nil
+	}
+	// Re-submitting the current model is not a model change. Probing the
+	// provider here would make a rename fail while the provider is down, and a
+	// store missing in that state is not something this update can have left
+	// behind: a failed creation never moves the binding, so the retry of that
+	// request still sees a model change.
+	if embdID == kb.EmbdID {
+		return plan, common.CodeSuccess, nil
+	}
+	// Gate the store probes behind the update permission: reaching this point
+	// only required reading the row, and a caller without update access must
+	// not be able to tell whether a dataset has a chunk store from the error
+	// or timing of the probes below. The transaction re-checks under the row
+	// lock, which stays authoritative against a permission change in between.
+	if err := permission.NewDatabaseChecker(dao.DB).CheckResource(ctx, permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: kb.ID}, permission.OperationUpdate); err != nil {
+		code, permissionErr := permissionresponse.NormalizeHidden(err)
+		return plan, code, permissionErr
+	}
+	exists, err := d.docEngine.ChunkStoreExists(ctx, fmt.Sprintf("ragflow_%s", kb.TenantID), kb.ID)
+	if err != nil {
+		return plan, common.CodeServerError, fmt.Errorf("check the chunk store for dataset %s: %w", kb.ID, err)
+	}
+	plan.storeExists = exists
+	if !exists {
+		plan.createEmbdID = embdID
+		return plan, common.CodeSuccess, nil
+	}
+	// Keep the unavailable-model contract of the transaction below: the probe
+	// fails first for an unknown model, and that is a client error.
+	if ok, message := d.verifyEmbeddingAvailability(ctx, embdID, kb.TenantID); !ok {
+		return plan, common.CodeDataError, errors.New(message)
+	}
+	preparedKB := *kb
+	if parserIDProvided {
+		preparedKB.ParserID = parserID
+	}
+	if language != "" {
+		preparedKB.Language = &language
+	}
+	if err := d.ensureChunkStoreForEmbedding(ctx, &preparedKB, embdID); err != nil {
+		return plan, common.CodeServerError, fmt.Errorf("prepare the chunk store for embedding model %s: %w", embdID, err)
+	}
+	plan.preparedEmbdID = embdID
+	return plan, common.CodeSuccess, nil
+}
+
+// commitEmbeddingBinding switches an empty dataset to the model whose store was
+// prepared. The previous binding is the guard: a chunk that landed first, or a
+// concurrent settings write, leaves the row on the model its chunks actually
+// used, and the caller reports the failure instead of claiming a switch that
+// did not happen.
+func (d *DatasetService) commitEmbeddingBinding(ctx context.Context, previous, kb *entity.Knowledgebase, embdID string, tenantEmbdID *string) error {
+	if previous == nil || kb == nil {
+		return errors.New("the dataset row locked by the update is not available")
+	}
+	updates := map[string]interface{}{"embd_id": embdID}
+	if tenantEmbdID == nil {
+		updates["tenant_embd_id"] = nil
+	} else {
+		updates["tenant_embd_id"] = *tenantEmbdID
+	}
+	result := dao.DB.WithContext(ctx).Model(&entity.Knowledgebase{}).
+		Where("id = ? AND embd_id = ? AND chunk_num = 0", kb.ID, previous.EmbdID).
+		Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		// A concurrent request may have made the same switch already; a new chunk
+		// or a different model must be reported instead of overwritten.
+		fresh, err := d.kbDAO.GetByID(ctx, dao.DB, kb.ID)
+		if err != nil {
+			return err
+		}
+		if fresh.EmbdID != embdID || fresh.ChunkNum != 0 {
+			return fmt.Errorf("the dataset changed while its embedding model was being switched (model %s, %d chunks); retry the request",
+				fresh.EmbdID, fresh.ChunkNum)
+		}
+		kb.TenantEmbdID = fresh.TenantEmbdID
+	}
+	kb.EmbdID = embdID
+	if tenantEmbdID != nil {
+		kb.TenantEmbdID = tenantEmbdID
+	}
+	return nil
+}
+
+// ensureChunkStoreForEmbedding prepares the chunk store for a new embedding
+// model on an empty dataset. Every engine's CreateChunkStore is additive on an
+// existing store: Infinity adds the missing q_<n>_vec column, the SQL engines
+// add missing columns, and Elasticsearch leaves an existing chunk index
+// untouched.
+func (d *DatasetService) ensureChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, false, false)
+}
+
+// ensureCommittedChunkStoreForEmbedding creates the missing store of a model
+// switch after its settings transaction committed. Engines fix the fulltext
+// analyzer and the parser column when they create a store, so the row is read
+// again after the probe, right before the DDL: a language or parser edit
+// committed while this request was in flight must be the one the new store is
+// built with. An edit that lands after that read behaves like one made once the
+// store exists, which keeps the analyzer it was created with.
+func (d *DatasetService) ensureCommittedChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, true, false)
+}
+
+// ensureBoundChunkStoreForEmbedding prepares the chunk store for the model the
+// row still binds while a switch is pending, before the store is created for
+// the model being switched to. The row names that model until the switch
+// commits, so its vector column must exist first; otherwise an insert racing
+// the switch hits an undeclared column. A probe failure is tolerated: a model
+// whose provider cannot be probed cannot encode a chunk, and it must not block
+// switching away from it. A creation failure after the probe succeeded is
+// returned, so the switch is not left with the bound model's column missing.
+func (d *DatasetService) ensureBoundChunkStoreForEmbedding(ctx context.Context, kb *entity.Knowledgebase, embdID string) error {
+	return d.ensureChunkStore(ctx, kb, embdID, true, true)
+}
+
+// chunkStoreHoldsOneDimension reports whether the engine's chunk store holds
+// a single vector dimension at a time, so a missing store must be created for
+// the requested model instead of the model being left.
+func chunkStoreHoldsOneDimension(eng interface{}) bool {
+	store, ok := eng.(types.SingleDimensionChunkStore)
+	return ok && store.ChunkStoreSingleDimension()
+}
+
+// errChunkStoreCreateAttempted marks a chunk store failure that happened after
+// a creation request reached the engine, or after creation succeeded (the row
+// check that follows it), so callers can tell it apart from a failure before
+// any DDL ran (a probe or a read). The former leaves the store's vector columns
+// unverified: creation may have completed for the requested dimension only or
+// may have failed before the DDL.
+var errChunkStoreCreateAttempted = errors.New("chunk store creation attempted")
+
+func (d *DatasetService) ensureChunkStore(ctx context.Context, kb *entity.Knowledgebase, embdID string, reloadBeforeCreate, tolerateUnprobeable bool) error {
+	if d.docEngine == nil || kb == nil {
+		return nil
+	}
+	probe := d.embeddingDimension
+	if probe == nil {
+		factory := service.NewModelFactory()
+		probe = func(ctx context.Context, tenantID, embdID string) (int, error) {
+			return service.ProbeEmbeddingDimension(ctx, factory, tenantID, embdID)
+		}
+	}
+	dimension, err := probe(ctx, kb.TenantID, embdID)
+	if err != nil {
+		if tolerateUnprobeable {
+			common.Warn("chunk store: still-bound embedding model cannot be probed, its vector column is not declared",
+				zap.String("dataset_id", kb.ID), zap.String("embd_id", embdID), zap.Error(err))
+			return nil
+		}
+		return fmt.Errorf("resolve embedding dimension for %s: %w", embdID, err)
+	}
+	createKB := kb
+	if reloadBeforeCreate && d.kbDAO != nil {
+		fresh, readErr := d.kbDAO.GetByID(ctx, dao.DB, kb.ID)
+		if readErr != nil && !dao.IsNotFoundErr(readErr) {
+			return fmt.Errorf("read dataset %s before creating its chunk store: %w", kb.ID, readErr)
+		}
+		if readErr == nil && fresh != nil {
+			createKB = fresh
+		}
+	}
+	if err := d.createChunkStore(ctx, createKB, dimension); err != nil {
+		// Creation is additive on every engine, and the engines that write a
+		// table before its indexes can complete a half-built store by running
+		// the same request again. Retrying here keeps a transient failure from
+		// leaving a store a later request would accept as ready.
+		if retryErr := d.createChunkStore(ctx, createKB, dimension); retryErr != nil {
+			// Both attempts may have left a partially built store behind; when
+			// the dataset was deleted in the meantime, remove it before
+			// returning so no rowless store survives.
+			if d.kbDAO != nil {
+				if _, getErr := d.kbDAO.GetByID(ctx, dao.DB, kb.ID); dao.IsNotFoundErr(getErr) {
+					d.deleteDatasetEngineData(ctx, kb)
+				}
+			}
+			return fmt.Errorf("%w: prepare chunk store for embedding model %s: %w", errChunkStoreCreateAttempted, embdID, retryErr)
+		}
+	}
+	// The creation runs outside any transaction, so the dataset can be deleted
+	// while it is in flight: deletion removes the row and then drops the store,
+	// and a create that lands after that drop would leave a store no row owns.
+	// The row is checked after creation; when it is gone, the store this call
+	// created is removed again.
+	if d.kbDAO != nil {
+		if _, err := d.kbDAO.GetByID(ctx, dao.DB, kb.ID); err != nil {
+			if dao.IsNotFoundErr(err) {
+				d.deleteDatasetEngineData(ctx, kb)
+				return fmt.Errorf("dataset %s was deleted while its chunk store for embedding model %s was being prepared", kb.ID, embdID)
+			}
+			// Creation already ran, so a failed verification read leaves the
+			// store's state unverified rather than untouched.
+			return fmt.Errorf("%w: verify dataset %s after preparing its chunk store for embedding model %s: %w", errChunkStoreCreateAttempted, kb.ID, embdID, err)
+		}
+	}
+	return nil
+}
+
+func (d *DatasetService) createChunkStore(ctx context.Context, kb *entity.Knowledgebase, dimension int) error {
+	language := ""
+	if kb.Language != nil {
+		language = *kb.Language
+	}
+	return d.docEngine.CreateChunkStore(ctx, fmt.Sprintf("ragflow_%s", kb.TenantID), kb.ID, dimension, kb.ParserID, language)
 }

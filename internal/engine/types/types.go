@@ -30,6 +30,24 @@ var ErrDocumentNotFound = errors.New("document not found")
 // tolerable no-op.
 var ErrIndexNotFound = errors.New("index does not exist")
 
+// ErrInsertOutcomeUnknown marks an insert error raised after the write request
+// was handed to the engine, so the rows may or may not be stored: a bulk
+// request that reached the cluster can be applied even when reading its
+// response fails. Callers must not undo state reserved for the write on this
+// error, and cannot probe the store to settle it - a no-refresh insert stays
+// invisible to search until the next refresh.
+var ErrInsertOutcomeUnknown = errors.New("insert outcome unknown")
+
+// SingleDimensionChunkStore is the capability of an engine whose chunk store
+// holds one vector dimension at a time: the tenant shares one table whose
+// vector columns are fixed when it is created, so a second dimension cannot be
+// added later. An embedding switch over a missing store must therefore create
+// it for the requested model: creating it for the model being left would make
+// the requested dimension impossible to prepare.
+type SingleDimensionChunkStore interface {
+	ChunkStoreSingleDimension() bool
+}
+
 // SearchRequest unified search request for all engines
 type SearchRequest struct {
 	// Search target
