@@ -74,6 +74,32 @@ describe('parseModelValue — right-anchored split', () => {
   test('returns null when no "@" is present', () => {
     expect(parseModelValue('plain-model-name')).toBeNull();
   });
+
+  test('a "#" inside the model name is not a tenant suffix', () => {
+    expect(parseModelValue('model#v2@inst@Provider')).toEqual({
+      model_name: 'model#v2',
+      model_instance: 'inst',
+      model_provider: 'Provider',
+      tenant_id: undefined,
+    });
+    expect(parseModelValue('model#v2@inst@Provider#tenant1')).toEqual({
+      model_name: 'model#v2',
+      model_instance: 'inst',
+      model_provider: 'Provider',
+      tenant_id: 'tenant1',
+    });
+  });
+
+  test('empty name, instance or provider segments return null', () => {
+    expect(parseModelValue('@inst@Provider')).toBeNull();
+    expect(parseModelValue('model@@Provider')).toBeNull();
+    expect(parseModelValue('model@inst@')).toBeNull();
+    expect(parseModelValue('@Provider')).toBeNull();
+  });
+
+  test('an empty tenant suffix is undefined, not an empty string', () => {
+    expect(parseModelValue('model@inst@Provider#')?.tenant_id).toBeUndefined();
+  });
 });
 
 describe('buildModelValue round-trips parseModelValue', () => {
@@ -136,6 +162,17 @@ describe('parseModelUuid — right-anchored', () => {
     expect(parseModelUuid('plain-model')).toEqual({
       modelName: 'plain-model',
       factoryId: '',
+    });
+  });
+
+  test('a "#" inside the model name is not an instance suffix', () => {
+    expect(parseModelUuid('model#v2@Factory')).toEqual({
+      modelName: 'model#v2',
+      factoryId: 'Factory',
+    });
+    expect(parseModelUuid('model#v2@Factory#CI')).toEqual({
+      modelName: 'model#v2',
+      factoryId: 'Factory',
     });
   });
 });
