@@ -224,10 +224,12 @@ func TestTransientFailureBelowBudgetDoesNotScheduleNextRound(t *testing.T) {
 	}
 }
 
-// TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns covers the handoff
-// race: after the successor is committed, a sibling task of the same connector
-// can claim and mark the connector RUNNING before the worker looks the
-// successor up. The successor must still be found so its timer is armed.
+// TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns covers both the
+// handoff lookup and startup discovery races: a sibling task of the same
+// connector can claim and mark the connector RUNNING before GetScheduledTask
+// or ListScheduledTasks reaches this persisted successor. Both must still find
+// the successor while excluding cancelled connectors and removed bindings or
+// datasets.
 func TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns(t *testing.T) {
 	db := setupSyncTaskTestDB(t)
 	seedPeriodicFailureFixture(t, db, periodicFailureOpts{taskType: TaskTypeSync, refreshFreq: 30})
@@ -248,22 +250,49 @@ func TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns(t *testing.T) {
 	if task.ID != nextTaskID || task.ConnectorRefreshFreq != 30 {
 		t.Fatalf("scheduled successor = %+v, want %s with refresh_freq 30 so the periodic delay is kept", task, nextTaskID)
 	}
+	listed, err := dao.ListScheduledTasks(context.Background(), 10, nil)
+	if err != nil {
+		t.Fatalf("ListScheduledTasks with running connector = %v, want the successor to stay discoverable", err)
+	}
+	if len(listed) != 1 || listed[0].ID != nextTaskID || listed[0].ConnectorRefreshFreq != 30 {
+		t.Fatalf("ListScheduledTasks with running connector = %+v, want single task %s with refresh_freq 30", listed, nextTaskID)
+	}
 
-	// Pause and removal checks still apply.
+	// Pause and removal checks still apply to both lookup and startup discovery.
 	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", SyncStatusCancel).Error; err != nil {
 		t.Fatalf("pause connector: %v", err)
 	}
 	if _, err := dao.GetScheduledTask(context.Background(), nextTaskID); err == nil {
 		t.Fatal("GetScheduledTask(next) on a paused connector = nil error, want not found")
 	}
+	if listed, err := dao.ListScheduledTasks(context.Background(), 10, nil); err != nil || len(listed) != 0 {
+		t.Fatalf("ListScheduledTasks on a paused connector = (%+v, %v), want empty", listed, err)
+	}
+
 	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", SyncStatusRunning).Error; err != nil {
 		t.Fatalf("restore connector: %v", err)
+	}
+	if err := db.Where("id = ?", "kb-1").Delete(&entity.Knowledgebase{}).Error; err != nil {
+		t.Fatalf("remove dataset: %v", err)
+	}
+	if _, err := dao.GetScheduledTask(context.Background(), nextTaskID); err == nil {
+		t.Fatal("GetScheduledTask(next) after dataset removal = nil error, want not found")
+	}
+	if listed, err := dao.ListScheduledTasks(context.Background(), 10, nil); err != nil || len(listed) != 0 {
+		t.Fatalf("ListScheduledTasks after dataset removal = (%+v, %v), want empty", listed, err)
+	}
+
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "tenant-1", Name: "dataset"}).Error; err != nil {
+		t.Fatalf("restore dataset: %v", err)
 	}
 	if err := db.Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Delete(&entity.Connector2Kb{}).Error; err != nil {
 		t.Fatalf("remove binding: %v", err)
 	}
 	if _, err := dao.GetScheduledTask(context.Background(), nextTaskID); err == nil {
 		t.Fatal("GetScheduledTask(next) after unbind = nil error, want not found")
+	}
+	if listed, err := dao.ListScheduledTasks(context.Background(), 10, nil); err != nil || len(listed) != 0 {
+		t.Fatalf("ListScheduledTasks after unbind = (%+v, %v), want empty", listed, err)
 	}
 }
 

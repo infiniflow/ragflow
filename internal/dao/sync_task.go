@@ -155,16 +155,26 @@ func (t ScheduledSyncTask) Cursor() ScheduledSyncTaskCursor {
 	return ScheduledSyncTaskCursor{UpdateTime: updateTime, ID: t.ID}
 }
 
-// ListScheduledTasks returns one page of scheduled tasks with connector scheduling settings.
-func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor *ScheduledSyncTaskCursor) ([]ScheduledSyncTask, error) {
-	var rows []dueSyncTaskRow
-	query := d.db.WithContext(ctx).
+// scheduledTasksQuery builds the shared eligibility query for scheduled tasks.
+// The connector status is deliberately not required to be SCHEDULE: a sibling
+// task of the same connector can claim and mark the connector RUNNING before a
+// handoff lookup or startup scan reaches this scheduled row. Only a paused
+// (CANCEL) connector, a removed binding, or a removed dataset makes the row
+// ineligible.
+func (d *SyncTaskDAO) scheduledTasksQuery(ctx context.Context) *gorm.DB {
+	return d.db.WithContext(ctx).
 		Model(&entity.SyncLogs{}).
 		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.status = ? AND connector.status = ? AND sync_logs.task_type IN ?", SyncStatusSchedule, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune})
+		Where("sync_logs.status = ? AND connector.status <> ? AND sync_logs.task_type IN ?", SyncStatusSchedule, SyncStatusCancel, []string{TaskTypeSync, TaskTypePrune})
+}
+
+// ListScheduledTasks returns one page of scheduled tasks with connector scheduling settings.
+func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor *ScheduledSyncTaskCursor) ([]ScheduledSyncTask, error) {
+	var rows []dueSyncTaskRow
+	query := d.scheduledTasksQuery(ctx)
 	if cursor != nil {
 		query = query.Where("COALESCE(sync_logs.update_time, 0) < ? OR (COALESCE(sync_logs.update_time, 0) = ? AND sync_logs.id < ?)", cursor.UpdateTime, cursor.UpdateTime, cursor.ID)
 	}
@@ -190,19 +200,8 @@ func (d *SyncTaskDAO) ListScheduledTasks(ctx context.Context, limit int, cursor 
 // GetScheduledTask returns one scheduled task with connector scheduling settings.
 func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (ScheduledSyncTask, error) {
 	var row dueSyncTaskRow
-	if err := d.db.WithContext(ctx).
-		Model(&entity.SyncLogs{}).
-		Select("sync_logs.*, connector.refresh_freq AS connector_refresh_freq, connector.prune_freq AS connector_prune_freq, connector.config AS connector_config, connector.source AS connector_source").
-		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
-		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
-		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		// The connector status is deliberately not required to be SCHEDULE. A
-		// sibling task of the same connector can claim and mark the connector
-		// RUNNING between the successor commit and this handoff lookup; the
-		// successor row is still scheduled and must still get its timer. Only a
-		// paused (CANCEL) connector, a removed binding or a removed dataset
-		// makes the successor ineligible.
-		Where("sync_logs.id = ? AND sync_logs.status = ? AND connector.status <> ? AND sync_logs.task_type IN ?", taskID, SyncStatusSchedule, SyncStatusCancel, []string{TaskTypeSync, TaskTypePrune}).
+	if err := d.scheduledTasksQuery(ctx).
+		Where("sync_logs.id = ?", taskID).
 		First(&row).Error; err != nil {
 		return ScheduledSyncTask{}, err
 	}
