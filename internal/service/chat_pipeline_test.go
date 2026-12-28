@@ -41,12 +41,11 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
-// dialForTest builds a minimal *entity.Chat suitable for the
-// guard-clause tests. KBs are empty so AsyncChat goes through
+// dialForTest builds an unsaved chat for pipeline guard-clause tests.
+// KBs are empty so AsyncChat goes through
 // AsyncChatSolo.
 func dialForTest(llmid string) *entity.Chat {
 	return &entity.Chat{
-		ID:       "chat-1",
 		TenantID: "tenant-1",
 		LLMID:    llmid,
 		PromptConfig: map[string]interface{}{

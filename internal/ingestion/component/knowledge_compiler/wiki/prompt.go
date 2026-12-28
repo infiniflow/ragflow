@@ -206,6 +206,7 @@ Write in the same language as the source text. Do not translate content.
 
 # Page structure
 {template_example}
+{template_instruction}
 
 # Wikilinks
 - Use [[slug]] or [[slug|display text]] to cross-link.
@@ -222,7 +223,7 @@ Generate the complete page as a replacement. Page identity action: {action}.
 - Type: {page_type}
 
 ## Available pages (ONLY use these slugs for [[wikilinks]])
-{all_plan_slugs}
+{available_pages}
 
 ## Related KB pages (cross-link only those that are also in the available pages list above)
 {related_kb_pages}
@@ -321,13 +322,18 @@ func buildWikiMapPrompt(docID string, batch []common.Chunk, parserConfig any, la
 	return user, ids
 }
 
-func buildWikiRefineWriterSystem(example string) string {
+func buildWikiRefineWriterSystem(example, instruction string) string {
 	body := strings.TrimSpace(example)
 	if body == "" {
 		body = wikiRefineWriterExample
 	}
+	extra := strings.TrimSpace(instruction)
+	if extra != "" {
+		extra = "# Additional instructions\n" + extra
+	}
 	return renderWikiTemplate(wikiRefineWriterSystemTemplate, map[string]string{
-		"template_example": body,
+		"template_example":     body,
+		"template_instruction": extra,
 	})
 }
 

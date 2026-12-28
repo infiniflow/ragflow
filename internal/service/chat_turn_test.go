@@ -136,7 +136,7 @@ func turnTestSession(t testing.TB, results ...AsyncChatResult) (*ChatSessionServ
 	checker.dialogExists["user|chat"] = true
 	checker.sessions[session.ID] = session
 	s := &ChatSessionService{chatSessionDAO: store, permissionChecker: checker, pipeline: &fakePipeline{resultChan: makeResultChan(results...)}}
-	ctx := permission.WithIdentity(t.Context(), "user", "user")
+	ctx := serviceTestContext(t, "user", "user")
 	return s, WithTurnOptions(ctx, TurnOptions{Version: 1, ClientMessageID: "m1", ConfigVersion: chatConfigVersion(ctx, chat)})
 }
 

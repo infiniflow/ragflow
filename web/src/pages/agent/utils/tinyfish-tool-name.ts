@@ -41,6 +41,8 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'anysearchextract',
   'anysearchsearch',
   'arxiv',
+  'battle_training',
+  'battletraining',
   'bgpt',
   'bm25_search',
   'code_exec',

@@ -29,6 +29,8 @@
 package runtime
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -253,6 +255,58 @@ func TestResolveTemplateAutoIterationAliasScope(t *testing.T) {
 	got, err = ResolveTemplateAuto("{{ item | upper }}-{{ index }}", state)
 	if err != nil || got != "BUS-1" {
 		t.Fatalf("inside iteration: got %q, err %v", got, err)
+	}
+}
+
+// TestResolveTemplateAuto_NoFileAccess: canvas templates are written by
+// ordinary users, so no statement or filter may read the server's files.
+func TestResolveTemplateAuto_NoFileAccess(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(file, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// fileset resolves its pattern against the working directory.
+	relDir, err := filepath.Rel(wd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := NewCanvasState("run-1", "task-1")
+	state.SetVar("cpn_0", "path", file)
+
+	for _, tpl := range []string{
+		`{% include "` + file + `" %}`,
+		`{% include cpn_0.path %}`,
+		`{% extends "` + file + `" %}`,
+		`{% import "` + file + `" as m %}`,
+		`{% import cpn_0.path as m %}`,
+		`{% from "` + file + `" import m %}`,
+		`{{ "` + file + `" | file }}`,
+		`{{ cpn_0.path | file }}`,
+		`{{ "` + relDir + `/*" | fileset }}`,
+		`{% filter file %}` + file + `{% endfilter %}`,
+	} {
+		got, err := ResolveTemplateAuto(tpl, state)
+		if err == nil {
+			t.Errorf("ResolveTemplateAuto(%q): got %q, want an error", tpl, got)
+		}
+		if strings.Contains(got, "SECRET") || strings.Contains(got, "secret.txt") {
+			t.Errorf("ResolveTemplateAuto(%q) read the filesystem: %q", tpl, got)
+		}
+	}
+
+	// map reports a missing filter in its output rather than as an error.
+	if got, _ := ResolveTemplateAuto(`{{ ["`+file+`"] | map("file") | join }}`, state); strings.Contains(got, "SECRET") {
+		t.Errorf("map(\"file\") read the filesystem: %q", got)
+	}
+
+	got, err := ResolveTemplateAuto(`{% include "`+file+`" ignore missing %}ok`, state)
+	if err != nil || got != "ok" {
+		t.Errorf("include ignore missing: got %q, err %v, want \"ok\"", got, err)
 	}
 }
 

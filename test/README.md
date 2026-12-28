@@ -57,13 +57,6 @@ pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} test/testcases/test_sdk_api
 
 ```
 
-**b) Run http api tests against Elasticsearch:**
-
-```bash
-pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} test/testcases/test_http_api
-
-```
-
 ---
 
 ### (4). Test Infinity
@@ -87,12 +80,5 @@ docker compose -f docker/docker-compose.yml up -d
 
 ```bash
 DOC_ENGINE=infinity pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} test/testcases/test_sdk_api
-
-```
-
-**b) Run http api tests against Infinity:**
-
-```bash
-DOC_ENGINE=infinity pytest -s --tb=short --level=${HTTP_API_TEST_LEVEL} test/testcases/test_http_api
 
 ```
