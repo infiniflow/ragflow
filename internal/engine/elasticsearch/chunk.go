@@ -929,7 +929,7 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	}
 	common.Info("Deleting chunks from Elasticsearch index", zap.String("index_name", indexName), zap.Any("condition", condition))
 
-	exists, err := e.indexExistsForDelete(ctx, indexName)
+	exists, err := esoscommon.IndexExistsForDelete(ctx, indexName, e.indexExists)
 	if err != nil || !exists {
 		return 0, err
 	}

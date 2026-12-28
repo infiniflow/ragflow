@@ -17,11 +17,27 @@
 package esoscommon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 )
+
+// IndexExistsForDelete checks index existence via checkExists, wrapping lookup
+// errors and warning before skipping deletion when the index is absent.
+func IndexExistsForDelete(ctx context.Context, indexName string, checkExists func(context.Context, string) (bool, error)) (bool, error) {
+	exists, err := checkExists(ctx, indexName)
+	if err != nil {
+		return false, fmt.Errorf("failed to check index existence: %w", err)
+	}
+	if !exists {
+		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", indexName))
+		return false, nil
+	}
+	return true, nil
+}
 
 // BuildDeleteChunksBody validates and serializes the delete_by_query request
 // body shared by Elasticsearch and OpenSearch chunk deletion.

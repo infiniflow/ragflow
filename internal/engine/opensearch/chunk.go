@@ -768,13 +768,9 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 	}
 	common.Info("Deleting chunks from OpenSearch index", zap.String("index_name", indexName), zap.Any("condition", condition))
 
-	exists, err := e.indexExists(ctx, indexName)
-	if err != nil {
-		return 0, fmt.Errorf("failed to check index existence: %w", err)
-	}
-	if !exists {
-		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", indexName))
-		return 0, nil
+	exists, err := esoscommon.IndexExistsForDelete(ctx, indexName, e.indexExists)
+	if err != nil || !exists {
+		return 0, err
 	}
 
 	bodyBytes, err := esoscommon.BuildDeleteChunksBody(

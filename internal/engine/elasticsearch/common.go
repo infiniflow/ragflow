@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"ragflow/internal/common"
 
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 )
@@ -92,16 +91,4 @@ func (e *Engine) indexExists(ctx context.Context, indexName string) (bool, error
 		return false, fmt.Errorf("elasticsearch error: %s", reason)
 	}
 	return false, fmt.Errorf("elasticsearch returned error: %s", res.Status())
-}
-
-func (e *Engine) indexExistsForDelete(ctx context.Context, indexName string) (bool, error) {
-	exists, err := e.indexExists(ctx, indexName)
-	if err != nil {
-		return false, fmt.Errorf("failed to check index existence: %w", err)
-	}
-	if !exists {
-		common.Warn(fmt.Sprintf("Index %s does not exist, skipping delete", indexName))
-		return false, nil
-	}
-	return true, nil
 }

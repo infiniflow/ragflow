@@ -304,7 +304,7 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 	indexName := esoscommon.BuildMetadataIndexName(tenantID)
 	common.Info("ElasticsearchConnection.DeleteMetadata called", zap.String("index_name", indexName), zap.Any("condition", condition))
 
-	exists, err := e.indexExistsForDelete(ctx, indexName)
+	exists, err := esoscommon.IndexExistsForDelete(ctx, indexName, e.indexExists)
 	if err != nil || !exists {
 		return 0, err
 	}
