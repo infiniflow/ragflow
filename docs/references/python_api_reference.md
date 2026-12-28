@@ -613,6 +613,7 @@ The field by which documents should be sorted. Available options:
 
 - `"create_time"` (default)
 - `"update_time"`
+- `"name"`
 
 ##### desc: `bool`
 
@@ -683,6 +684,19 @@ for doc in dataset.list_documents(
 ):
     print(doc)
 ```
+
+---
+
+### Iterate over documents
+
+`DataSet.iter_documents()` yields `Document` objects in server order. It accepts the same filters, ordering and `page_size` as [`list_documents`](#list-documents), all as keyword arguments. It starts at page 1. Use `list_documents(page=...)` for a single page.
+
+```python
+for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name", desc=False):
+    print(doc.id, doc.name)
+```
+
+The iterator requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. Changes to the dataset during iteration can affect which rows you see. A failed request raises an exception during iteration.
 
 ---
 

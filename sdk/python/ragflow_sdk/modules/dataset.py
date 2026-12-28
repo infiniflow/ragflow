@@ -13,6 +13,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
+from collections.abc import Iterator
 from typing import Any
 
 from .base import Base
@@ -96,32 +97,64 @@ class DataSet(Base):
         create_time_from: int = 0,
         create_time_to: int = 0,
     ):
-        # Validate that id and ids are not used together
-        if id and ids:
-            raise ValueError("Cannot use both 'id' and 'ids' parameters at the same time.")
+        data = self._document_page(
+            id=id,
+            ids=ids,
+            name=name,
+            keywords=keywords,
+            page=page,
+            page_size=page_size,
+            orderby=orderby,
+            desc=desc,
+            create_time_from=create_time_from,
+            create_time_to=create_time_to,
+        )
+        return [Document(self.rag, row) for row in data["docs"]]
 
-        params = {
-            "id": id,
-            "name": name,
-            "keywords": keywords,
-            "page": page,
-            "page_size": page_size,
-            "orderby": orderby,
-            "desc": desc,
-            "create_time_from": create_time_from,
-            "create_time_to": create_time_to,
-        }
-        # Handle ids parameter - requests expands list values into multiple query params
+    def iter_documents(
+        self,
+        *,
+        id: str | None = None,
+        ids: list[str] | None = None,
+        name: str | None = None,
+        keywords: str | None = None,
+        page_size: int = 30,
+        orderby: str = "create_time",
+        desc: bool = True,
+        create_time_from: int = 0,
+        create_time_to: int = 0,
+    ) -> Iterator[Document]:
+        """Yield matching document rows in server order, fetching one page at a time."""
+        page = 1
+        while True:
+            data = self._document_page(
+                id=id,
+                ids=ids,
+                name=name,
+                keywords=keywords,
+                page=page,
+                page_size=page_size,
+                orderby=orderby,
+                desc=desc,
+                create_time_from=create_time_from,
+                create_time_to=create_time_to,
+            )
+            for row in data["docs"]:
+                yield Document(self.rag, row)
+            # Creation time filters apply after pagination. Even an empty page may have a successor.
+            if page * page_size >= data["total"]:
+                return
+            page += 1
+
+    def _document_page(self, *, ids: list[str] | None, **params: Any) -> dict[str, Any]:
+        if params["id"] and ids:
+            raise ValueError("Cannot use both 'id' and 'ids' parameters at the same time.")
         if ids:
             params["ids"] = ids
-        res = self.get(f"/datasets/{self.id}/documents", params=params)
-        res = res.json()
-        documents = []
-        if res.get("code") == 0:
-            for document in res["data"].get("docs"):
-                documents.append(Document(self.rag, document))
-            return documents
-        raise Exception(res["message"])
+        res = self.get(f"/datasets/{self.id}/documents", params=params).json()
+        if res.get("code") != 0:
+            raise Exception(res["message"])
+        return res["data"]
 
     def delete_documents(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.rm(f"/datasets/{self.id}/documents", {"ids": ids, "delete_all": delete_all})
