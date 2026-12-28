@@ -338,14 +338,35 @@ func TestRSSConnectorPrefersItemElementsOverExtensions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenSync failed: %v", err)
 			}
-			if doc.SourceID != expectedRSSSourceID("https://example.com/2.1") {
-				t.Errorf("source id = %s", doc.SourceID)
-			}
 			if doc.Metadata["link"] != "https://example.com/2.1" {
 				t.Errorf("link metadata = %v", doc.Metadata["link"])
 			}
 			if string(doc.Blob) != "Release 2.1\n\nFaster imports." {
 				t.Errorf("blob = %q", doc.Blob)
+			}
+		})
+	}
+}
+
+// A new ID for a stored document would import its item a second time.
+func TestRSSConnectorKeepsSourceIDWithoutGUID(t *testing.T) {
+	const own = `<title>Release 2.1</title><link>https://example.com/2.1</link>`
+	tests := []struct {
+		name, item, idText string
+	}{
+		{"own link", own, "https://example.com/2.1"},
+		{"cleared link", own + `<atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="https://example.com/2.1"/>`, "Release 2.1"},
+		{"replaced title", `<title>Release 2.1</title><media:title xmlns:media="http://search.yahoo.com/mrss/">Screenshot</media:title>`, "Screenshot"},
+		{"cleared link and title", own + `<x:link xmlns:x="https://example.com/ns"/><x:title xmlns:x="https://example.com/ns"/>`, "https://example.com/2.1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := syncSingleRSSItem(t, `<rss><channel><item>`+tc.item+`</item></channel></rss>`)
+			if err != nil {
+				t.Fatalf("OpenSync failed: %v", err)
+			}
+			if doc.SourceID != expectedRSSSourceID(tc.idText) {
+				t.Errorf("source ID %s is not made from %q", doc.SourceID, tc.idText)
 			}
 		})
 	}

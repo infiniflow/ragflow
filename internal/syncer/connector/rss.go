@@ -436,7 +436,9 @@ func parseRSSXML(decoder *xml.Decoder, start *xml.StartElement) ([]rssEntry, err
 	for _, item := range root.Channel.Items {
 		description := item.preferOwn(item.Description)
 		entry := rssEntry{
-			id:         strings.TrimSpace(item.GUID),
+			// Stored documents of items without a guid must keep their ID. It comes
+			// from the last link or title, even if that belongs to an extension.
+			id:         firstNonEmpty(item.GUID, lastText(item.Link), lastText(item.Title)),
 			link:       item.preferOwn(item.Link),
 			title:      item.preferOwn(item.Title),
 			author:     firstNonEmpty(item.Author, item.Creator),
@@ -490,6 +492,14 @@ func (i rssXMLItem) preferOwn(elements []rssText) string {
 		}
 	}
 	return firstNonEmpty(own, extension)
+}
+
+// lastText returns the text of the last element in any namespace.
+func lastText(elements []rssText) string {
+	if len(elements) == 0 {
+		return ""
+	}
+	return elements[len(elements)-1].Text
 }
 
 // rssCategories returns RSS category labels.
