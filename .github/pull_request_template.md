@@ -11,6 +11,19 @@
 - Expected instead: `...`
 - Traced on `<target-branch>` at `<sha>` (`file:line`). This PR is based on `<sha>`.
 
+### Root cause (bug fixes)
+
+<!--
+For `fix` PRs: explain why the defect occurs, not only its symptoms or triggering
+conditions. Identify the faulty code or state at `file:line` and give the evidence
+that links it to the observed behavior: a failing test, a trace or log line,
+debugger output, or the commit that introduced it. Delete this section for
+non-bug-fix PRs.
+-->
+
+- Root cause: `...`
+- Evidence: `...`
+
 ### What this PR changes
 
 <!-- The smallest complete change. Name the callers, config, migrations and tests it had to reach, plus any user-visible trade-off. -->
@@ -51,6 +64,7 @@ Exclude real accounts, keys and user data. Explain any state you could not captu
 ### Checklist
 
 - [ ] I described the current behavior, not only my change
+- [ ] For bug fixes, the `Root cause` section above is complete
 - [ ] Every result in Evidence has the command and the state it ran on
 - [ ] I ran the narrowest tests for the touched packages (`bash build.sh --test ./path/...`, or the matching `npm run lint` / `type-check` / `test` for `web/`)
 - [ ] This PR is not stacked on another PR
