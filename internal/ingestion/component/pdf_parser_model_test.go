@@ -192,11 +192,16 @@ func TestMonkeyOCRPDFSelector(t *testing.T) {
 }
 
 func TestMonkeyOCRPDFRejectsConflictingEngine(t *testing.T) {
-	for _, provider := range []string{"MonkeyOCRv2", "SoMark"} {
-		t.Run(provider, func(t *testing.T) {
-			db, composite, requests := tenantPDFParserFixture(t, provider)
+	for _, tc := range []struct{ method, provider string }{
+		{"monkeyocr", "MonkeyOCRv2"},
+		{"monkeyocr", "SoMark"},
+		{"monkeyocr", "PaddleOCR"},
+		{"monkeyocrv2", "PaddleOCR"},
+	} {
+		t.Run(tc.method+"/"+tc.provider, func(t *testing.T) {
+			db, composite, requests := tenantPDFParserFixture(t, tc.provider)
 			for _, ref := range []string{"model-b", composite} {
-				setup := schema.ParserSetup{keyParseMethod: "monkeyocr", keyLayoutRecognizer: ref}
+				setup := schema.ParserSetup{keyParseMethod: tc.method, keyLayoutRecognizer: ref}
 				_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), "tenant-1", setup)
 				if !handled || err == nil || len(requests) != 0 {
 					t.Fatalf("unexpected dispatch for %v: handled=%v err=%v requests=%d", setup, handled, err, len(requests))
