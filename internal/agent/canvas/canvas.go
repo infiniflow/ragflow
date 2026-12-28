@@ -76,8 +76,7 @@ type Canvas struct {
 }
 
 // CanvasComponent is the in-memory DSL node. The Obj.ComponentName
-// matches agent/component/<name>.py's class name (case-insensitive,
-// per Python v1 DSL semantics).
+// matches a registered component name (case-insensitive).
 // DisplayName is the editable graph node name used in execution logs. It is
 // runtime metadata rather than part of the executable component topology.
 type CanvasComponent struct {
@@ -95,11 +94,11 @@ type CanvasComponentObj struct {
 // Close releases resources held by components referenced in the canvas
 // DSL. It walks every component's params map and calls Close() on any
 // value that implements a Close() method (MCPToolAdapters, HTTP
-// clients, etc.). Mirrors Python's Graph.close() in agent/canvas.py.
+// clients, etc.).
 //
-// In Go's architecture MCP sessions are per-invocation and auto-torn
-// down; Close() is a best-effort hook that ensures idle HTTP
-// connections are released even when adapters outlive a single call.
+// MCP sessions are per-invocation and auto-torn down; Close() is a
+// best-effort hook that ensures idle HTTP connections are released even
+// when adapters outlive a single call.
 func (c *Canvas) Close() {
 	if c == nil {
 		return

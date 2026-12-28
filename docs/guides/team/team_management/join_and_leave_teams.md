@@ -9,7 +9,7 @@ sidebar_custom_props: {
 
 # Join and Leave Teams
 
-Use **User settings > Team** to view joined teams, respond to invitations, or leave a team.
+Use **Team** to view joined teams, respond to invitations, or leave a team.
 
 ## View Joined Teams
 

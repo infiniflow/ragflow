@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -6,11 +22,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/utility"
 )
 
 func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
@@ -39,6 +57,24 @@ func TestMarkdownParser_ParseWithResult_Basic(t *testing.T) {
 	}
 }
 
+func TestMarkdownParser_HeadingKeepsInlineSpacing(t *testing.T) {
+	p, err := NewMarkdownParser(GoMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := "### Prepare the SSH `known_hosts` file\n\n## Use **one** [key](keys.md) per `user`.\n"
+	res := p.ParseWithResult(t.Context(), "guide.md", []byte(md))
+	want := []string{"### Prepare the SSH known_hosts file", "## Use one [key](keys.md) per user."}
+	if res.Err != nil || len(res.JSON) != len(want) {
+		t.Fatalf("got %d items, err = %v", len(res.JSON), res.Err)
+	}
+	for i, heading := range want {
+		if got := res.JSON[i].ToMap()["text"]; got != heading {
+			t.Errorf("heading = %q, want %q", got, heading)
+		}
+	}
+}
+
 func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	p, err := NewMarkdownParser(GoMarkdown)
 	if err != nil {
@@ -50,7 +86,7 @@ func TestMarkdownParser_BlockquoteKeepsItsBlocksApart(t *testing.T) {
 	}{
 		{"> First quote\n>\n> Second quote\n", "First quote\nSecond quote"},
 		{"> One\n>\n> Two\n>\n> Three\n", "One\nTwo\nThree"},
-		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\nitem one\nitem two"},
+		{"> Intro\n>\n> - item one\n> - item two\n", "Intro\n- item one\n- item two"},
 	} {
 		res := p.ParseWithResult(t.Context(), "test.md", []byte(tc.md))
 		if res.Err != nil {
@@ -80,6 +116,80 @@ func TestMarkdownParser_ParseWithResult_UTF8BOM(t *testing.T) {
 	}
 	if got, _ := res.JSON[0].ToMap()["layout"].(string); got != "heading" {
 		t.Fatalf("first item layout = %q, want %q", got, "heading")
+	}
+}
+
+func TestMarkdownParser_FrontMatterIsPlainText(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		input    string
+		prefix   string
+		body     bool
+		textOnly bool
+	}{
+		{"dash closer", "---\ntitle: FAQ\n---\n# Real heading\nBody\n", "---\ntitle: FAQ\n---", true, false},
+		{"BOM CRLF and list", "\xef\xbb\xbf---\r\ntitle: 常见问题\r\ntags:\r\n  - search\r\n...\r\n# Real heading\r\nBody", "---\ntitle: 常见问题\ntags:\n  - search\n...", true, false},
+		{"closer at EOF", "---\ntitle: FAQ\n...", "---\ntitle: FAQ\n...", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.input)
+			p, _, err := GetParserWithMethod(utility.FileTypeMarkdown, "", data, tc.textOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []map[string]any{{"text": tc.prefix, "doc_type_kwd": "text"}}
+			if tc.body {
+				want = append(want,
+					map[string]any{"text": "# Real heading", "doc_type_kwd": "text", "layout": "heading", "heading_level": 1},
+					map[string]any{"text": "Body", "doc_type_kwd": "text"},
+				)
+			}
+			res := p.ParseWithResult(t.Context(), "faq.md", data)
+			if got := ItemsToMaps(res.JSON); res.Err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("ParseWithResult = %#v, err = %v, want %#v", got, res.Err, want)
+			}
+		})
+	}
+}
+
+func TestMarkdownParser_DashLinesOutsideFrontMatter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		heading string
+		body    string
+	}{
+		{"thematic break with blank line", "---\n \t\n# Real heading\n\n---\n\nBody\n", "# Real heading", "Body"},
+		{"unclosed opener", "---\nSection title\n--- \n\n... \n", "## Section title", "..."},
+		{"ordinary setext", "--- \nSection title\n---\nBody\n\n---\n", "## Section title", "Body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.input)
+			p, _, err := GetTextOnlyParser(utility.FileTypeMarkdown, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := p.ParseWithResult(t.Context(), "test.md", data)
+			if res.Err != nil || len(res.JSON) != 2 {
+				t.Fatalf("ParseWithResult = %#v, err = %v, want a heading and body", ItemsToMaps(res.JSON), res.Err)
+			}
+			if item := res.JSON[0].ToMap(); item["text"] != tc.heading || item["layout"] != "heading" {
+				t.Errorf("first item = %#v, want heading %q", item, tc.heading)
+			}
+			if item := res.JSON[1].ToMap(); item["text"] != tc.body || item["layout"] != nil {
+				t.Errorf("second item = %#v, want plain text %q", item, tc.body)
+			}
+		})
+	}
+}
+
+func TestMarkdownParser_PDFFragmentKeepsSetextHeading(t *testing.T) {
+	res := parsePDFMarkdown(t.Context(), "page.pdf", "---\nSection title\n---\n")
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("parsePDFMarkdown = %d items, err = %v, want one heading", len(res.JSON), res.Err)
+	}
+	if item := res.JSON[0].ToMap(); item["text"] != "## Section title" || item["layout"] != "heading" {
+		t.Errorf("PDF fragment item = %#v, want a setext heading", item)
 	}
 }
 
@@ -157,6 +267,11 @@ func TestMarkdownParser_OrderedListKeepsNumbers(t *testing.T) {
 			name: "starts at one",
 			md:   "1. first item\n2. second item\n",
 			want: []string{"1. first item", "2. second item"},
+		},
+		{
+			name: "nested list keeps its own numbers",
+			md:   "1. Install\n   1. Download the archive\n   2. Run the installer\n2. Configure\n",
+			want: []string{"1. Install\n1. Download the archive\n2. Run the installer", "2. Configure"},
 		},
 	}
 	for _, tc := range cases {

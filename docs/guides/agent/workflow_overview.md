@@ -11,7 +11,7 @@ sidebar_custom_props: {
 # Workflow Overview
 
 ## Purpose of Workflow
-Open **Agent > Workflow** to build automated workflows by connecting components on a visual canvas. Connections define the execution order; conditions, categories, and loops control which steps run.
+Open **Studio > Workflow** to build automated workflows by connecting components on a visual canvas. Connections define the execution order; conditions, categories, and loops control which steps run.
 
 Agents are commonly used in the following scenarios:
 - Answering user questions based on Datasets.

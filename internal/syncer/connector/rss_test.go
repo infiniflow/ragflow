@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -7,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +86,57 @@ func TestRSSConnectorOpenSyncFullAndIncremental(t *testing.T) {
 	}
 	if doc.Fingerprint == "" {
 		t.Fatalf("fingerprint is empty")
+	}
+}
+
+func TestRSSConnectorFingerprintTracksMetadata(t *testing.T) {
+	read := func(t *testing.T, fields string) SourceDocument {
+		t.Helper()
+		c, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.fetchFeed = func(context.Context, string) ([]byte, error) {
+			return []byte(`<rss version="2.0"><channel><item>
+<guid isPermaLink="false">release</guid><title>Release</title><description>Notes</description>` +
+				fields + `</item></channel></rss>`), nil
+		}
+		start := mustTime(t, "2026-01-02T00:00:00Z")
+		session, err := c.OpenSync(t.Context(), SyncRequest{WindowStart: &start})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		batch, err := session.NextBatch(t.Context())
+		if err != nil || len(batch.Documents) != 1 {
+			t.Fatalf("batch = %+v, err = %v", batch, err)
+		}
+		return batch.Documents[0]
+	}
+
+	const fields = `<category>beta</category><link>https://example.com/v1</link><author>Lee</author>`
+	base := read(t, fields)
+	if base.Fingerprint == "" || read(t, fields).Fingerprint != base.Fingerprint {
+		t.Fatal("an unchanged entry must have a stable, nonempty fingerprint")
+	}
+	for _, tc := range []struct{ key, old, new string }{
+		{"categories", "beta", "stable"},
+		{"link", "/v1", "/v2"},
+		{"author", "Lee", "Chen"},
+		{"categories", "<category>beta</category>", ""},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			next := read(t, strings.Replace(fields, tc.old, tc.new, 1))
+			if next.SourceID != base.SourceID || string(next.Blob) != string(base.Blob) {
+				t.Fatalf("metadata edit changed identity or body: %+v", next)
+			}
+			if reflect.DeepEqual(next.Metadata[tc.key], base.Metadata[tc.key]) {
+				t.Fatalf("expected %s to change", tc.key)
+			}
+			if next.Fingerprint == base.Fingerprint {
+				t.Fatalf("%s changed from %v to %v but fingerprint stayed %s", tc.key, base.Metadata[tc.key], next.Metadata[tc.key], next.Fingerprint)
+			}
+		})
 	}
 }
 

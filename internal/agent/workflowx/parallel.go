@@ -22,11 +22,8 @@
 // the outer workflow sees a single node; the fan-out is entirely
 // inside the lambda body.
 //
-// The first release is invoke-only on the outer lambda; the inner
-// per-item sub-workflow is invoked via runner.Invoke.
-//
-// See .claude/plans/eino-workflow-parallel.md (and
-// .omc/autopilot/spec.md) for the design rationale.
+// The outer lambda is invoke-only; the inner per-item sub-workflow is invoked
+// via runner.Invoke.
 package workflowx
 
 import (
@@ -630,9 +627,7 @@ type parallelTaskResult struct {
 // unscheduled work, then closes after admitted items finish.
 //
 // Concurrency policy:
-//   - maxConcurrency <= 1: strictly sequential, no goroutines
-//     spawned (matches plan §"Concurrency policy" and the P0
-//     acceptance criterion "no goroutine spawns for 0 or 1").
+//   - maxConcurrency <= 1: strictly sequential, no goroutines spawned.
 //   - maxConcurrency > 1: a fixed worker count processes queued
 //     items, so blocked work does not delay admission or create
 //     one goroutine per item.

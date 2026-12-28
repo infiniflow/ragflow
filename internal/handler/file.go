@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"ragflow/internal/common"
+	"ragflow/internal/dao"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
@@ -62,9 +63,9 @@ func NewFileHandler(fileService *file.FileService, userService *service.UserServ
 	}
 }
 
-// ListFiles list files (new endpoint at /api/v1/files matching Python /files)
+// ListFiles lists files under a folder.
 // @Summary List Files
-// @Description Get list of files under a folder with filtering, pagination and sorting (matches Python /files endpoint)
+// @Description Get list of files under a folder with filtering, pagination and sorting
 // @Tags file
 // @Param parent_id query string false "parent folder ID (empty means root folder)"
 // @Param access_user_id query string false "owner user ID whose files are listed (defaults to the current user)"
@@ -145,7 +146,7 @@ func (h *FileHandler) GetParentFolder(c *gin.Context) {
 	common.RespondSuccess(c, gin.H{"parent_folder": parentFolder}, common.CodeSuccess.Message())
 }
 
-// GetFileAncestors gets all ancestor folders of a file (matches Python /files/<file_id>/ancestors)
+// GetFileAncestors gets all ancestor folders of a file.
 // @Summary Get File Ancestors
 // @Description Get all ancestor folders in path from file to root
 // @Tags file
@@ -241,7 +242,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				totalSize += header.Size
 			}
 		}
-		if !billingEnforceStorage(c, userID, totalSize) {
+		if !billingEnforceStorage(c, activeRequestTenantID(c, userID), totalSize) {
 			return
 		}
 		parentID := c.PostForm("parent_id")
@@ -454,39 +455,50 @@ func (h *FileHandler) Download(c *gin.Context) {
 		return
 	}
 
-	// Get storage
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		common.RespondError(c, common.CodeServerError, "storage not initialized")
-		return
-	}
-
-	// Try to get file blob from primary location (parent_id, location)
+	// A mirrored row (the file-manager view of a zero-copy source) has no
+	// object key at all; read its bytes through the source locator instead of
+	// asking object storage for them.
 	var blob []byte
 	var getErr error
-	if fileContent.Location != nil && *fileContent.Location != "" {
-		blob, getErr = storageImpl.Get(ctx, fileContent.ParentID, *fileContent.Location)
-	}
-
-	// If blob is empty, try fallback via file2document
-	if len(blob) == 0 {
-		var storageAddr *file.StorageAddress
-		storageAddr, err = h.fileService.GetStorageAddress(ctx, fileID)
+	if dao.IsMirrorRow(fileContent) {
+		blob, err = h.fileService.ReadMirroredFile(ctx, fileContent)
 		if err != nil {
-			common.RespondError(c, common.CodeServerError, "Failed to get file storage address: "+err.Error())
+			respondFileServiceError(c, err)
 			return
 		}
-		blob, getErr = storageImpl.Get(ctx, storageAddr.Bucket, storageAddr.Name)
-	}
-
-	// Check if we got valid data
-	if len(blob) == 0 {
-		errMsg := "Failed to retrieve file blob"
-		if getErr != nil {
-			errMsg += ": " + getErr.Error()
+	} else {
+		// Get storage
+		storageImpl := storage.GetStorageFactory().GetStorage()
+		if storageImpl == nil {
+			common.RespondError(c, common.CodeServerError, "storage not initialized")
+			return
 		}
-		common.RespondError(c, common.CodeServerError, errMsg)
-		return
+
+		// Try to get file blob from primary location (parent_id, location)
+		if fileContent.Location != nil && *fileContent.Location != "" {
+			blob, getErr = storageImpl.Get(ctx, fileContent.ParentID, *fileContent.Location)
+		}
+
+		// If blob is empty, try fallback via file2document
+		if len(blob) == 0 {
+			var storageAddr *file.StorageAddress
+			storageAddr, err = h.fileService.GetStorageAddress(ctx, fileID)
+			if err != nil {
+				common.RespondError(c, common.CodeServerError, "Failed to get file storage address: "+err.Error())
+				return
+			}
+			blob, getErr = storageImpl.Get(ctx, storageAddr.Bucket, storageAddr.Name)
+		}
+
+		// Check if we got valid data
+		if len(blob) == 0 {
+			errMsg := "Failed to retrieve file blob"
+			if getErr != nil {
+				errMsg += ": " + getErr.Error()
+			}
+			common.RespondError(c, common.CodeServerError, errMsg)
+			return
+		}
 	}
 
 	// Extract file extension
@@ -502,11 +514,11 @@ func (h *FileHandler) Download(c *gin.Context) {
 }
 
 // LinkToDatasets links files (or folder trees) to one or more datasets.
-// Mirrors Python POST /api/v1/files/link-to-datasets (convert).
 // @Summary Link files to datasets
 // @Description Associate files with target knowledge-base datasets, re-indexing
 // as needed. Folder inputs are expanded to their innermost files.
-// The heavy DB work runs in a goroutine; the endpoint returns immediately.
+// Conversion completes before responding and stops on request cancellation.
+// Completed document removals remain committed if a later step fails.
 // @Tags file
 // @Param request body document.LinkToDatasetsRequest true "file_ids and kb_ids"
 // @Success 200 {object} map[string]interface{}
@@ -523,16 +535,12 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 
 	var req document.LinkToDatasetsRequest
 	// Tolerate bind errors: a malformed or empty body simply leaves the fields
-	// nil, which the validate_request-style check below reports as missing
-	// arguments — matching Python's @validate_request behavior and code.
+	// nil, which the presence check below reports as missing arguments.
 	_ = c.ShouldBindJSON(&req)
 
 	common.SetOperationResource(c, "file_ids", req.FileIDs)
 	common.SetOperationResource(c, "dataset_ids", req.KbIDs)
-	// Mirror Python @validate_request("file_ids", "kb_ids"): a key absent from
-	// the body returns ARGUMENT_ERROR (101) without data and with the aggregated
-	// message. Python's check is key-presence based, so an explicit empty list
-	// is valid — e.g. kb_ids: [] in replace mode unlinks all datasets.
+	// Require both keys; empty kb_ids unlinks all datasets in default replace mode.
 	var missing []string
 	if req.FileIDs == nil {
 		missing = append(missing, "file_ids")
@@ -562,11 +570,14 @@ func (h *FileHandler) LinkToDatasets(c *gin.Context) {
 	common.RespondSuccess(c, nil, "success")
 }
 
-// linkToDatasetsErrorCode maps File2DocumentService sentinel errors to
-// Python-compatible response codes. File/dataset-not-found and no-authorization
-// use DATA_ERROR (102), matching Python's get_data_error_result in convert();
-// any other (internal) error is reported as a server error.
+// linkToDatasetsErrorCode maps File2DocumentService sentinel errors to API
+// response codes. File/dataset-not-found uses DATA_ERROR (102), permission
+// failures normalize via permissionresponse, and other errors return a server error.
 func linkToDatasetsErrorCode(err error) common.ErrorCode {
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	switch {
 	case errors.Is(err, permission.ErrUnauthenticated), errors.Is(err, permission.ErrMembershipNotFound),
 		errors.Is(err, permission.ErrPermissionDenied), errors.Is(err, permission.ErrResourceNotFound):

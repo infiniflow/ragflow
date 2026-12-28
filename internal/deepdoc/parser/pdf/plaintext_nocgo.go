@@ -1,28 +1,28 @@
-//go:build !cgo
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//go:build !cgo
 
 package pdf
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
-	"github.com/ledongthuc/pdf"
-
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	"ragflow/internal/utility"
 )
 
@@ -30,7 +30,7 @@ import (
 // or malicious /Count in the catalog can claim billions of pages; honoring it
 // would either panic make (negative) or allocate/iterate without bound (huge).
 // One million pages is far beyond any real document RAGFlow ingests, so values
-// above it are treated as malformed (PR review Blocker).
+// above it are treated as malformed.
 const maxPDFPageCount = 1_000_000
 
 // PlainText extracts plain text per page using the pure-Go ledongthuc/pdf
@@ -42,8 +42,7 @@ func PlainText(data []byte, pages [][]int) ([]map[string]any, int, error) {
 	if len(data) == 0 {
 		return nil, 0, nil
 	}
-	reader := bytes.NewReader(data)
-	pdfReader, err := pdf.NewReader(reader, int64(len(data)))
+	pdfReader, err := safereader.New(data)
 	if err != nil {
 		return nil, 0, fmt.Errorf("deepdoc/pdf: plain_text open: %w", err)
 	}
@@ -53,7 +52,7 @@ func PlainText(data []byte, pages [][]int) ([]map[string]any, int, error) {
 	// make would panic ("makeslice: cap out of range") and a huge count would
 	// allocate a massive backing array or loop for billions of iterations,
 	// hanging the ingestor on one corrupt file. Reject implausible counts up
-	// front (PR review Blocker).
+	// front.
 	if pageCount < 0 {
 		return nil, 0, fmt.Errorf("deepdoc/pdf: plain_text: invalid negative page count %d", pageCount)
 	}

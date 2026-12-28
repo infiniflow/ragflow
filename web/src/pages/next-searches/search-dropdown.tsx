@@ -18,6 +18,7 @@ import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogNode,
 } from '@/components/confirm-delete-dialog';
+import { DeleteDropdownMenuItem } from '@/components/delete-dropdown-menu-item';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,6 +72,7 @@ export function SearchDropdown({
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <SearchDropdownGuard
+          resourceId={dataset.id}
           canManage={canManage}
           showPrivilegeModal={showPrivilegeModal}
           manageItems={
@@ -96,9 +98,8 @@ export function SearchDropdown({
                   ),
                 }}
               >
-                <DropdownMenuItem
+                <DeleteDropdownMenuItem
                   justifyBetween={false}
-                  className="text-state-error"
                   onSelect={(e) => {
                     e.preventDefault();
                   }}
@@ -107,7 +108,7 @@ export function SearchDropdown({
                   }}
                 >
                   <Trash2 /> {t('common.delete')}
-                </DropdownMenuItem>
+                </DeleteDropdownMenuItem>
               </ConfirmDeleteDialog>
             </>
           }

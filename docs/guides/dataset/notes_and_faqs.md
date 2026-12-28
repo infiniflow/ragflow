@@ -77,11 +77,9 @@ This setting controls the keyword similarity weight in hybrid retrieval. The def
 
 > Important: Using a rerank model significantly increases the time required to receive a response.
 
-#### Use Knowledge Graph
+#### Knowledge Compilation
 
-In dataset retrieval, **Use Knowledge Graph** (`use_kg`) does not currently enable graph-based retrieval. Setting `use_kg` to `true` does not add graph traversal, entity or relationship retrieval, or community-report retrieval. The request continues through the ordinary hybrid retrieval path.
-
-Knowledge graph generation and viewing are separate capabilities. You can still generate and view graph artifacts through Knowledge Compilation. Searchable compilation chunks may participate in ordinary retrieval according to the knowledge-compilation inclusion and scope settings; `use_kg` does not control their inclusion. See the [retrieval API reference](../../references/http_api_reference.md#retrieve-chunks) for these settings.
+Knowledge Compilation generates graph artifacts you can view in the dataset. The retrieval API uses `include_knowledge_compilation` and `knowledge_compilation_scope` to control which searchable compilation chunks are eligible for hybrid retrieval. [Retrieval API reference](../../references/http_api_reference.md#retrieve-chunks)
 
 #### Cross-Language Search
 
@@ -104,10 +102,6 @@ For example, hybrid retrieval combines weighted keyword similarity and weighted 
 
 ### FAQ
 
-#### Is an LLM Used When the Use Knowledge Graph Switch Is Enabled?
-
-In dataset retrieval, `use_kg` does not trigger graph retrieval or additional LLM calls for that step, even when set to `true`. Other enabled features, such as cross-language search or keyword extraction, may still call an LLM independently.
-
 #### Why does it take longer for RAGFlow to parse a document than LangChain?
 
 We put painstaking effort into document pre-processing tasks like layout analysis, table structure recognition, and OCR (Optical Character Recognition) using our vision models. This contributes to the additional time required.
@@ -119,7 +113,6 @@ A checklist for accelerating document parsing and indexing.
 
 Please note that some of your settings may consume a large amount of time. If you often find document parsing time-consuming, use the following checklist:
 
-- On the dataset configuration page, turn off **Use RAPTOR to enhance retrieval**.
-- Extracting the knowledge graph (GraphRAG) is time-consuming.
-- On the dataset configuration page, disable **Auto keyword** and **Auto question**, because both depend on the LLM.
-- v0.17.0+: If all PDFs in your dataset are pure text and do not require compute-intensive processing such as OCR (optical character recognition), TSR (table structure recognition), or DLA (document layout analysis), select **Naive** instead of **DeepDoc** or other time-consuming large model options in the **Document parser** drop-down menu. This significantly reduces document parsing time. In the RAGFlow open-source 1.0 release, DeepDoc performs these operations with CPU inference.
+- For parsing only, use a pipeline without **Compiler**. Knowledge compilation adds processing time.
+- In **Extractor**, disable keyword, question, summary, or metadata generation you do not need.
+- For text-based PDFs, use **Parser > PDF > Parser** to select **Naive** for simple text extraction when layout and OCR are unnecessary.

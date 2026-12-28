@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package connector
 
 import (
@@ -88,6 +104,83 @@ func asanaTestTask(gid, name, modifiedAt string) asanaTask {
 		ModifiedAt:   modifiedAt,
 		CreatedBy:    asanaUser{Name: "Alice"},
 	}
+}
+
+func asanaTestAttachment(gid, name string) asanaAttachment {
+	return asanaAttachment{
+		GID:         gid,
+		Name:        name,
+		DownloadURL: "https://example.com/" + name,
+		Size:        10,
+		CreatedAt:   "2026-01-02T00:00:00Z",
+	}
+}
+
+func asanaProjectTasksDoJSON(tasks []asanaTask, attachments map[string][]asanaAttachment) func(ctx context.Context, apiPath string, query url.Values, out any) error {
+	projects := []asanaProject{asanaTestProject("p1", "Project One", "team_1")}
+	return func(ctx context.Context, apiPath string, query url.Values, out any) error {
+		switch apiPath {
+		case "projects":
+			asanaSetEnvelope(out, projects, "")
+		case "tasks":
+			asanaSetEnvelope(out, tasks, "")
+		case "attachments":
+			asanaSetEnvelope(out, attachments[query.Get("parent")], "")
+		default:
+			if strings.HasPrefix(apiPath, "tasks/") && strings.HasSuffix(apiPath, "/stories") {
+				asanaSetEnvelope(out, []asanaStory{}, "")
+				return nil
+			}
+			return fmt.Errorf("unexpected path %q", apiPath)
+		}
+		return nil
+	}
+}
+
+func asanaSyncSourceIDs(t *testing.T, session SyncSession) []string {
+	t.Helper()
+	ids := make([]string, 0)
+	for {
+		batch, err := session.NextBatch(context.Background())
+		if errors.Is(err, io.EOF) {
+			return ids
+		}
+		if err != nil {
+			t.Fatalf("NextBatch failed: %v", err)
+		}
+		for _, document := range batch.Documents {
+			ids = append(ids, document.SourceID)
+		}
+	}
+}
+
+func asanaRequireSourceIDs(t *testing.T, session SyncSession, want []string) {
+	t.Helper()
+	got := asanaSyncSourceIDs(t, session)
+	if len(got) != len(want) {
+		t.Fatalf("source ids = %#v, want %#v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("source ids = %#v, want %#v", got, want)
+		}
+	}
+}
+
+func asanaIncrementalResumeRequest(t *testing.T, anchor SourceDocument, checkpoint *SyncCheckpoint) SyncRequest {
+	t.Helper()
+	windowStart := mustTime(t, "2026-01-01T00:00:00Z")
+	request := SyncRequest{
+		FromBeginning: false,
+		WindowStart:   &windowStart,
+		WindowEnd:     mustTime(t, "2026-01-03T00:00:00Z"),
+		Fingerprints:  map[string]string{anchor.SourceID: anchor.Fingerprint},
+		Resume:        checkpoint,
+	}
+	if anchor.Fingerprint == "" || includeAsanaDocument(request, anchor) {
+		t.Fatalf("anchor %s should be excluded by its committed fingerprint %q", anchor.SourceID, anchor.Fingerprint)
+	}
+	return request
 }
 
 func TestAsanaConnectorConfigParsing(t *testing.T) {
@@ -426,6 +519,74 @@ func TestAsanaOpenSyncResumeContinuesAfterAnchor(t *testing.T) {
 	if _, err := resumed.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("resumed final NextBatch = %v, want io.EOF", err)
 	}
+}
+
+func TestAsanaOpenSyncResumeMatchesTaskAnchorWithCommittedFingerprint(t *testing.T) {
+	tasks := []asanaTask{
+		asanaTestTask("t1", "Task One", "2026-01-02T00:00:00Z"),
+		asanaTestTask("t2", "Task Two", "2026-01-02T01:00:00Z"),
+	}
+	attachments := map[string][]asanaAttachment{
+		"t1": {asanaTestAttachment("a1", "plan.pdf")},
+	}
+	connector := asanaTestConnector(t, asanaProjectTasksDoJSON(tasks, attachments))
+	connector.batchSize = 1
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-03T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	first, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("first NextBatch failed: %v", err)
+	}
+	if len(first.Documents) != 1 || first.Documents[0].SourceID != "asana:t1" || first.Checkpoint == nil {
+		t.Fatalf("first batch = %#v, want task t1 checkpoint", first)
+	}
+
+	resumed, err := connector.OpenSync(context.Background(), asanaIncrementalResumeRequest(t, first.Documents[0], first.Checkpoint))
+	if err != nil {
+		t.Fatalf("resumed OpenSync failed: %v", err)
+	}
+	asanaRequireSourceIDs(t, resumed, []string{"asana:t1:a1", "asana:t2"})
+}
+
+func TestAsanaOpenSyncResumeMatchesAttachmentAnchorWithCommittedFingerprint(t *testing.T) {
+	tasks := []asanaTask{
+		asanaTestTask("t1", "Task One", "2026-01-02T00:00:00Z"),
+		asanaTestTask("t2", "Task Two", "2026-01-02T01:00:00Z"),
+	}
+	attachments := map[string][]asanaAttachment{
+		"t1": {
+			asanaTestAttachment("a1", "plan.pdf"),
+			asanaTestAttachment("a2", "notes.txt"),
+		},
+	}
+	connector := asanaTestConnector(t, asanaProjectTasksDoJSON(tasks, attachments))
+	connector.batchSize = 1
+	session, err := connector.OpenSync(context.Background(), SyncRequest{FromBeginning: true, WindowEnd: mustTime(t, "2026-01-03T00:00:00Z")})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	first, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("first NextBatch failed: %v", err)
+	}
+	if len(first.Documents) != 1 || first.Documents[0].SourceID != "asana:t1" {
+		t.Fatalf("first batch = %#v, want task t1", first)
+	}
+	second, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("second NextBatch failed: %v", err)
+	}
+	if len(second.Documents) != 1 || second.Documents[0].SourceID != "asana:t1:a1" || second.Checkpoint == nil {
+		t.Fatalf("second batch = %#v, want attachment a1 checkpoint", second)
+	}
+
+	resumed, err := connector.OpenSync(context.Background(), asanaIncrementalResumeRequest(t, second.Documents[0], second.Checkpoint))
+	if err != nil {
+		t.Fatalf("resumed OpenSync failed: %v", err)
+	}
+	asanaRequireSourceIDs(t, resumed, []string{"asana:t1:a2", "asana:t2"})
 }
 
 func TestAsanaOpenSyncResumeRejectsInvalidCheckpoint(t *testing.T) {

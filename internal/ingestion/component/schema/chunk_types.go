@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"ragflow/internal/entity"
@@ -83,10 +85,22 @@ func (m ChunkerFileMeta) MarshalJSON() ([]byte, error) {
 	return json.Marshal(raw)
 }
 
+// ChunkFigure is a transient occurrence anchored to a Unicode offset in the
+// visible body. It exists only between parser output and image upload.
+type ChunkFigure struct {
+	Source  *ChunkDoc `json:"-"`
+	Index   int
+	Offset  int
+	Leading bool // At a split boundary, this figure belongs to the following text.
+}
+
+const ChunkFiguresKey = "_chunk_figures"
+
 // ChunkDoc is the typed chunk item shared by chunker/tokenizer
 // boundaries. Common fields are explicit; dynamic enrichments are
 // preserved in Extra for forward compatibility.
 type ChunkDoc struct {
+	Figures       []ChunkFigure   `json:"-"`
 	Text          string          `json:"text,omitempty"`
 	DocType       string          `json:"doc_type_kwd,omitempty"`
 	TKNums        *int            `json:"tk_nums,omitempty"`
@@ -236,8 +250,8 @@ func (d ChunkDoc) wireMapErr() (map[string]any, error) {
 		return nil, err
 	}
 	for k, raw := range d.Extra {
-		// ck_type is a retired parser key (#21259); a stray Extra entry must
-		// not resurrect it through the wire form.
+		// ck_type is a retired parser key; a stray Extra entry must not
+		// resurrect it through the wire form.
 		if k == "ck_type" || k == "text" {
 			continue
 		}
@@ -271,9 +285,13 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	// owned storage. Let JSON normalize invalid UTF-8 as usual.
 	body, share := in["text"].(string)
 	share = share && utf8.ValidString(body)
-	if share {
+	figures, _ := in[ChunkFiguresKey].([]ChunkFigure)
+	if _, ok := in[ChunkFiguresKey]; share || ok {
 		in = maps.Clone(in)
-		delete(in, "text")
+		delete(in, ChunkFiguresKey)
+		if share {
+			delete(in, "text")
+		}
 	}
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -286,6 +304,7 @@ func ChunkDocFromMap(in map[string]any) (ChunkDoc, error) {
 	if share {
 		doc.Text = body
 	}
+	doc.Figures = figures
 	return doc, nil
 }
 
@@ -367,7 +386,11 @@ func chunkDocFromDocItem(it parser.DocItem) (ChunkDoc, error) {
 // ToMap converts a typed chunk back to the generic map form used by
 // runtime.Component boundaries.
 func (d ChunkDoc) ToMap() map[string]any {
-	return d.wireMap()
+	m := d.wireMap()
+	if len(d.Figures) > 0 {
+		m[ChunkFiguresKey] = d.Figures
+	}
+	return m
 }
 
 // ChunkDocsToMaps converts a typed chunk slice to the generic map form.
@@ -377,6 +400,39 @@ func ChunkDocsToMaps(in []ChunkDoc) []map[string]any {
 		out = append(out, doc.ToMap())
 	}
 	return out
+}
+
+// Transient metadata removed before indexing.
+const (
+	// ParentOffsetKey locates the child's trimmed text in the visible parent
+	// in bytes, excluding position tags but counting dropped separators.
+	ParentOffsetKey = "_parent_offset"
+	BodyLanguageKey = "_body_language"
+	// ParentContentKey overrides the indexed body while mom remains the source
+	// used to identify the parent and its previously attached images.
+	ParentContentKey       = "_parent_content"
+	ParentImageIdentityKey = "_parent_image_identity"
+	ParentImageRefsKey     = "_parent_image_refs"
+)
+
+var positionTag = regexp.MustCompile(`@@[\t0-9.-]+?##`)
+
+// StripPositionTags removes parser coordinates from display text.
+func StripPositionTags(text string) string {
+	if !strings.Contains(text, "@@") {
+		return text
+	}
+	return positionTag.ReplaceAllString(text, "")
+}
+
+// ParentText returns the source text used for grouping and parent identity.
+func ParentText(chunk map[string]any) string {
+	for _, field := range []string{"mom", "mom_with_weight"} {
+		if value, ok := chunk[field].(string); ok && strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // ContextualText joins a chunk's body with its surrounding media context in
@@ -464,4 +520,21 @@ func decodeStructuredValue(raw json.RawMessage) any {
 		return generic
 	}
 	return nil
+}
+
+const (
+	ForwardImageSource = "_forward_image_source"
+	ImageStrategyKey   = "image_strategy"
+	ImageStandard      = "standard"
+	ImageReferences    = "references"
+)
+
+// ValidateImageStrategy is used when saving configuration and when running the chunker.
+func ValidateImageStrategy(value any) error {
+	switch value {
+	case nil, ImageStandard, ImageReferences:
+		return nil
+	default:
+		return errors.New("invalid chunk image strategy")
+	}
 }

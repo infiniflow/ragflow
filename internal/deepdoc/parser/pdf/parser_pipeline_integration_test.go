@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build cgo && manual
 
 package pdf
@@ -96,7 +112,7 @@ func TestIntegration_SectionsText(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -139,7 +155,7 @@ func TestIntegration_SectionsCount(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -165,7 +181,7 @@ func TestIntegration_TableStructure(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -219,7 +235,7 @@ func TestIntegration_LayoutTypes(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -463,7 +479,7 @@ func TestIntegration_TableAlign(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -503,7 +519,7 @@ func TestIntegration_GarbageLayout(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -533,7 +549,7 @@ func TestIntegration_MultiChunk(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -562,7 +578,7 @@ func TestIntegration_NoRegression(t *testing.T) {
 			data := mustReadPDF(t, name)
 			cfg := pdf.DefaultParserConfig()
 			p := NewParser(cfg)
-			result, err := p.Parse(t.Context(), data, client)
+			result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
@@ -588,7 +604,7 @@ func TestIntegration_TableRotation(t *testing.T) {
 		data := mustReadPDF(t, "rotate_0.pdf")
 		cfg := pdf.DefaultParserConfig()
 		p := NewParser(cfg)
-		result, err := p.Parse(t.Context(), data, client)
+		result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -606,7 +622,7 @@ func TestIntegration_TableRotation(t *testing.T) {
 		// spaces post-rotation).  Character extraction and rotation are
 		// verified via the lyt.CharsToBoxes path.
 		p := NewParser(cfg)
-		result, err := p.Parse(t.Context(), data, client)
+		result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
@@ -625,7 +641,7 @@ func TestIntegration_WordSpacing(t *testing.T) {
 
 	cfg := pdf.DefaultParserConfig()
 	p := NewParser(cfg)
-	result, err := p.Parse(t.Context(), data, client)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(client))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -658,7 +674,7 @@ func TestE2E_ParseAndPostProcess(t *testing.T) {
 	mock := &MockDocAnalyzer{Healthy: true}
 	p := NewParser(pdf.DefaultParserConfig())
 
-	result, err := p.Parse(t.Context(), data, mock)
+	result, err := p.ParsePageService(t.Context(), data, testLocalParser(mock))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
@@ -693,7 +709,7 @@ func TestManualAN0590TableRows(t *testing.T) {
 	}
 	defer engine.Close()
 	cfg := pdf.DefaultParserConfig()
-	result, err := NewParser(cfg).ParseRaw(t.Context(), engine, mustConnectInProcessAnalyzer(t))
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), engine, mustConnectInProcessAnalyzer(t))
 	if err != nil {
 		t.Fatal(err)
 	}

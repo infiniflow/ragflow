@@ -208,9 +208,8 @@ func (c *CrawlerTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 	return crawlerJSON(page)
 }
 
-// extractPage parses the HTML body and returns its title, plain text
-// content, and absolute links. It uses golang.org/x/net/html per plan
-// §2.11.4 (T2: HTTP + golang.org/x/net/html).
+// extractPage parses the HTML body with golang.org/x/net/html and returns its
+// title, plain text content, and absolute links.
 func extractPage(body []byte) (crawlerResult, error) {
 	doc, err := html.Parse(strings.NewReader(string(body)))
 	if err != nil {

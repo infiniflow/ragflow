@@ -16,10 +16,11 @@
 
 import sitemapSvg from '@/assets/svg/data-source/sitemap.svg?raw';
 import { FormFieldType } from '@/components/dynamic-form';
+import EditTag from '@/components/edit-tag';
 import { IconFontFill } from '@/components/icon-font';
 import SvgIcon from '@/components/svg-icon';
 import { TFunction } from 'i18next';
-import { Mail, Rss, Search } from 'lucide-react';
+import { Folder, Mail, Rss, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import BoxTokenField from '../component/box-token-field';
@@ -329,6 +330,14 @@ const isDataSourceFeatureVisible = (
 
 export const generateDataSourceInfo = (t: TFunction) => {
   return {
+    // Desktop-only source: indexes a folder in place on the host that owns it.
+    // The entry exists in both builds so a dataset bound to one still renders
+    // its name and icon; only the desktop build can create one.
+    ['filesystem']: {
+      name: 'Local folder',
+      description: t('setting.filesystemDescription'),
+      icon: <Folder className="text-text-primary" size={22} />,
+    },
     [DataSourceKey.RSS]: {
       name: 'RSS',
       description: t(`setting.${DataSourceKey.RSS}Description`),
@@ -543,7 +552,10 @@ export const generateDataSourceInfo = (t: TFunction) => {
       icon: <SvgIcon name={'data-source/azure-blob'} width={38} />,
     },
     ...generateEeDataSourceInfo(t),
-  };
+    // 'filesystem' is deliberately absent from DataSourceKey: it exists only in
+    // the desktop build and has no form fields, so keeping it out of the enum
+    // leaves the exhaustive per-source maps untouched.
+  } as IDataSourceInfoMap;
 };
 
 export const useDataSourceInfo = () => {
@@ -1345,6 +1357,34 @@ const generateDataSourceFormFields = (t: TFunction) => ({
       type: FormFieldType.Password,
       required: true,
       placeholder: 'Client secret from your app registration',
+    },
+    {
+      label: t('setting.dataSourceFieldFolderPaths'),
+      name: 'config.folder_paths',
+      type: FormFieldType.Tag,
+      required: false,
+      placeholder: '/Shared Documents/ProjectA',
+      render: (props: any) => (
+        <EditTag
+          {...props}
+          splitOnSemicolon={false}
+          placeholder="/Shared Documents/ProjectA"
+        />
+      ),
+      tooltip: t('setting.sharepointFolderPathsTip'),
+    },
+    {
+      label: t('setting.dataSourceFieldIncludeSubfolders'),
+      name: 'config.include_subfolders',
+      type: FormFieldType.Switch,
+      required: false,
+      defaultValue: true,
+      horizontal: true,
+      valueClassName: 'items-end',
+      tooltip: t('setting.sharepointIncludeSubfoldersTip'),
+      shouldRender: (values: any) =>
+        Array.isArray(values?.config?.folder_paths) &&
+        values.config.folder_paths.length > 0,
     },
   ],
   [DataSourceKey.JIRA]: jiraConstant(t),
@@ -2782,6 +2822,8 @@ export const DataSourceFormDefaultValues = {
     name: '',
     source: DataSourceKey.SHAREPOINT,
     config: {
+      folder_paths: [],
+      include_subfolders: true,
       credentials: {
         site_url: '',
         tenant_id: '',

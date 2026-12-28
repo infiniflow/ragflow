@@ -163,9 +163,14 @@ func TestSnapshotVectorAcceptsOnlyNumbers(t *testing.T) {
 // version panel shows what the version said, so the token columns, the vector and
 // the producer metadata never reach a client.
 func TestClientSnapshotDropsWhatTheRowWasIndexedBy(t *testing.T) {
-	snapshot := FullSnapshot(fullSnapshotRow(), SnapshotMeta{EmbeddingID: "embd-1", Language: "en"})
+	row := fullSnapshotRow()
+	row["extra"] = `{"embedding_input":{"title":"previous.md","fields":["text"],"title_weight":0.1},"annotation":"preserved"}`
+	snapshot := FullSnapshot(row, SnapshotMeta{EmbeddingID: "embd-1", Language: "en"})
 	client := ClientSnapshot(snapshot)
 	assertSnapshotKeys(t, client,
 		"available_int", "chunk_order_int", "content_with_weight", "img_id",
-		"important_kwd", "tag_feas", "tag_kwd")
+		"important_kwd", "tag_feas", "tag_kwd", "extra")
+	if client["extra"] != `{"annotation":"preserved"}` || snapshot["extra"] != row["extra"] {
+		t.Fatalf("client extra = %v, snapshot extra = %v", client["extra"], snapshot["extra"])
+	}
 }

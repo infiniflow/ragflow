@@ -24,21 +24,20 @@ import (
 
 	modelModule "ragflow/internal/entity/models"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/permission"
 )
 
-// navNamingTemperature is the decoding temperature Python pins for both cluster
-// prompts (_knowledge_compile_gen_conf(chat_mdl, {"temperature": 0.1})).
+// navNamingTemperature is the decoding temperature pinned for both cluster
+// prompts.
 const navNamingTemperature = 0.1
 
-// navNamingMaxRetries mirrors Python gen_json's max_retry=2 for the JSON naming
-// prompt: each retry re-issues the call with the parse error appended, so a
-// formatting hiccup costs two calls, not the compiler's default five.
+// navNamingMaxRetries caps JSON naming retries at 2: each retry re-issues the
+// call with the parse error appended, so a formatting hiccup costs two calls
+// rather than the compiler's default five.
 const navNamingMaxRetries = 2
 
 // NavMergeLLM is the production implementation of the nav.NavMergeLLM seam: it
 // names dataset-nav clusters and fuses cluster descriptions with the tenant's
-// chat model, mirroring Python dataset_nav._llm_create_summary / _llm_merge.
+// chat model.
 //
 // It sits next to NavEmbedder in the service package, not with the seam it
 // implements, because it needs ModelFactory and no inner package may
@@ -151,9 +150,9 @@ func (l *NavMergeLLM) chatModelRef() (string, error) {
 	return strings.TrimSpace(l.llmID), nil
 }
 
-// navSummaryFromReply mirrors Python _llm_create_summary's response handling:
-// name from "name", summary from "summary" then "result", the input text as the
-// last resort. An empty name is returned as-is so the caller falls back to its
+// navSummaryFromReply extracts the cluster name from "name" and the summary
+// from "summary" then "result", falling back to the input text as a last
+// resort. An empty name is returned as-is so the caller falls back to its
 // deterministic name.
 func navSummaryFromReply(reply map[string]any, fallbackSummary string) (name, summary string) {
 	summary = navReplyString(reply["summary"])
@@ -166,12 +165,10 @@ func navSummaryFromReply(reply map[string]any, fallbackSummary string) (name, su
 	return navReplyString(reply["name"]), summary
 }
 
-// navMergedFromReply mirrors Python _llm_merge's reply handling, with one
-// deliberate deviation: a plain-text reply IS used. Python feeds the reply
-// through gen_json, whose json_repair parse of ordinary prose yields an empty
-// string, so its `isinstance(resp, str) and resp.strip()` branch never fires and
-// the merge silently keeps the old description — even though the prompt asks for
-// "only the merged text". Keeping the reply body is what the prompt intends.
+// navMergedFromReply extracts the merged description from a JSON object reply
+// ("merged" or "result") and otherwise uses the trimmed plain-text reply body,
+// since the merge prompt asks for only the merged text. Returns existing when
+// the reply is empty or a JSON object lacks both keys.
 func navMergedFromReply(reply, existing string) string {
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
@@ -205,7 +202,7 @@ func navReplyString(v any) string {
 
 // navChatInvoker adapts a factory-created chat model to the knowledge-compiler
 // ChatInvoker seam, so the JSON naming prompt reuses kccommon.GenJSON's
-// extraction/repair/retry handling (the Go counterpart of Python gen_json).
+// extraction/repair/retry handling.
 type navChatInvoker struct {
 	modelFactory *ModelFactory
 	tenantID     string
@@ -220,23 +217,12 @@ func (c navChatInvoker) Chat(ctx context.Context, req kccommon.ChatRequest) (*kc
 	return &kccommon.ChatResponse{Content: content}, nil
 }
 
-// navChatText dispatches one non-streaming chat call. system may be empty (both
-// nav prompts are single-turn, matching Python's gen_json("", prompt, ...)).
+// navChatText dispatches one non-streaming chat call under the shared gp-
+// group failover orchestration. system may be empty since both nav prompts
+// are single-turn.
 func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, modelRef, system, user string, temperature *float64) (string, error) {
 	if modelFactory == nil {
 		return "", fmt.Errorf("datasetnav: model factory not initialized")
-	}
-	var (
-		chatModel *modelModule.ChatModel
-		err       error
-	)
-	if strings.TrimSpace(modelRef) == "" {
-		chatModel, err = modelFactory.NewDefaultChatModel(permission.WithTenantID(ctx, tenantID))
-	} else {
-		chatModel, err = modelFactory.NewChatModel(permission.WithTenantID(ctx, tenantID), modelRef)
-	}
-	if err != nil {
-		return "", err
 	}
 	config := &modelModule.ChatConfig{}
 	if temperature != nil {
@@ -246,12 +232,19 @@ func navChatText(ctx context.Context, modelFactory *ModelFactory, tenantID, mode
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	}
-	resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil)
-	if err != nil {
-		return "", err
-	}
-	if resp == nil || resp.Answer == nil {
-		return "", nil
-	}
-	return strings.TrimSpace(*resp.Answer), nil
+	ref := &ChatModelRef{TenantID: tenantID, Ref: modelRef, Factory: modelFactory}
+	var content string
+	err := ref.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
+		resp, err := chatModel.ChatWithMessages(ctx, msgs, config, nil)
+		if err != nil {
+			return err
+		}
+		if resp == nil || resp.Answer == nil {
+			content = ""
+			return nil
+		}
+		content = strings.TrimSpace(*resp.Answer)
+		return nil
+	})
+	return content, err
 }

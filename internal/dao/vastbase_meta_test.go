@@ -105,7 +105,6 @@ func TestVastbaseUpsertModelsHaveNoReturningFields(t *testing.T) {
 	for _, model := range []interface{}{
 		&entity.SystemSettings{}, // migration version marker upsert
 		&entity.TenantLangfuse{}, // SaveByTenantID upsert
-		&entity.CanvasTemplate{}, // template seeding upsert
 	} {
 		stmt := &gorm.Statement{DB: db, Dest: model}
 		if err := stmt.Parse(model); err != nil {

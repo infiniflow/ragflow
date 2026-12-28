@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 package channels
 
 import (
@@ -272,7 +274,7 @@ type desiredChannel struct {
 
 // desiredChannels loads enabled chat-channel rows and reduces them to runtime configuration.
 func desiredChannels(ctx context.Context) (map[string]desiredChannel, error) {
-	rows, err := dao.NewChatChannel().ListActive(ctx, dao.DB)
+	rows, err := dao.NewChatChannelDAO().ListActive(ctx, dao.DB)
 	if err != nil {
 		return nil, err
 	}
