@@ -103,4 +103,6 @@ These settings apply only to indices created after RAGFlow restarts. Existing in
 
 At startup, each RAGFlow process writes the `ragflow_mapping` and `ragflow_doc_meta_mapping` index templates with its own settings, and the last process to start wins. Indices that OpenSearch creates automatically on first write take their counts from these templates. If several RAGFlow processes share a cluster, give them all the same `os.index_settings`, and restart them all when you change it.
 
+During a rolling restart, a process that has not restarted yet still creates indices with the old settings. A later restart does not change those indices. To avoid this, stop all RAGFlow processes and then start them again, or pause dataset creation and uploads until every process has restarted. Otherwise, check the shard and replica counts of every index created during the rollout, for example with `GET _cat/indices?v&h=index,pri,rep,creation.date.string`.
+
 The two templates are written one after the other. If startup fails between them, only the chunk template has the new counts. Fix the error and restart RAGFlow to write both again, then check the counts of any index created in the meantime.
