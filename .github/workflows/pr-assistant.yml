@@ -2,7 +2,7 @@ name: PR Assistant
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
+    types: [opened, reopened, edited, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read

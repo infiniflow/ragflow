@@ -501,9 +501,7 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 		flat, flatSources = mergeUnitsWithSources(flat, c.param.ChunkTokenSize, c.param.OverlappedPercent, "", trackSources)
 	}
 
-	if childrenPattern != nil {
-		flat = splitByChildrenWithSources(flat, flatSources, childrenPattern, !customChildren)
-	}
+	flat = splitByChildren(flat, flatSources, childrenPattern, !customChildren)
 	if customDelim {
 		attachSharedMediaContext(flat, c.param.TableContextSize, imageWindow, delimPattern, mediaJoinCustomDelim)
 	}
@@ -1664,119 +1662,58 @@ func flatten(perItem [][]schema.ChunkDoc) []schema.ChunkDoc {
 	return out
 }
 
-func splitByChildren(chunks []schema.ChunkDoc, pattern *regexp.Regexp, keepDelim bool) []schema.ChunkDoc {
-	return splitByChildrenWithSources(chunks, nil, pattern, keepDelim)
-}
-
-func splitByChildrenWithSources(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp, keepDelim bool) []schema.ChunkDoc {
+func splitByChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, pattern *regexp.Regexp, keepDelim bool) []schema.ChunkDoc {
 	if pattern == nil {
 		return chunks
 	}
-	var out []schema.ChunkDoc
-	for idx, ck := range chunks {
-		if ck.DocType != "text" {
-			out = append(out, ck)
-			continue
+	return splitChildren(chunks, sources, func(parent schema.ChunkDoc) (childSplit, bool) {
+		if parent.DocType != "text" {
+			return childSplit{}, false
 		}
-		mom := strings.TrimPrefix(ck.Text, "\n")
-		parts := splitByDelim(ck.Text, pattern, keepDelim)
-		// Whitespace-only pieces from consecutive delimiters ("A\n\nB") must be
-		// folded into an adjacent child, not discarded — otherwise the repeated
-		// newline disappears from the child text. A leading whitespace-only
-		// piece (no preceding child of this parent yet) is buffered and
-		// prepended to the first real child. This only matters when the
-		// delimiter is retained (keepDelim); a dropped custom delimiter leaves
-		// no whitespace-only pieces behind.
-		var childTexts []string
-		var leading string
-		for _, p := range parts {
-			if strings.TrimSpace(p) == "" {
-				if n := len(childTexts); n > 0 {
-					childTexts[n-1] += p
-					continue
-				}
-				leading += p
-				continue
-			}
-			if leading != "" {
-				p = leading + p
-				leading = ""
-			}
-			childTexts = append(childTexts, p)
-		}
-		if len(childTexts) == 0 {
-			out = appendStandaloneFigures(out, ck.Figures)
-			continue
-		}
+		split := tokenChildParts(parent.Text, pattern, keepDelim)
+		split.preservePositions = hasSpreadsheetIdentity(parent)
+		return split, true
+	})
+}
 
-		var parentSpans []pdfSourceSpan
-		if sources != nil && idx < len(sources) {
-			parentSpans = sources[idx]
+// Token folds blank runs into the preceding child, or the first child for a leading run.
+func tokenChildParts(text string, pattern *regexp.Regexp, keepDelim bool) childSplit {
+	matches := pattern.FindAllStringIndex(text, -1)
+	split := childSplit{parts: make([]childPart, 0, len(matches)+1), dropped: !keepDelim && len(matches) > 0}
+	var leading string
+	add := func(start, end int) {
+		part := text[start:end]
+		if strings.TrimSpace(part) == "" {
+			if n := len(split.parts); n > 0 {
+				last := &split.parts[n-1]
+				last.text += part
+				if keepDelim {
+					last.end = end
+				}
+			} else {
+				leading += part
+			}
+			return
 		}
-		parentVis := visibleSourceText(ck.Text)
-		rawParent := normalizeGeneralNewlines(ck.Text)
-		var dropRanges [][2]int
-		if parentSpans != nil && !keepDelim && pattern.MatchString(rawParent) {
-			for _, part := range splitDroppedDelimiterRanges(len(rawParent), pattern.FindAllStringIndex(rawParent, -1)) {
-				if strings.TrimSpace(rawParent[part[0]:part[1]]) != "" {
-					dropRanges = append(dropRanges, part)
-				}
-			}
+		if keepDelim {
+			start -= len(leading)
 		}
-
-		var pdfSliced, posSliced []json.RawMessage
-		cursor := 0
-		for j, text := range childTexts {
-			cp := cloneChunkDoc(ck)
-			// The count describes the child's own text. The delimiter branch
-			// attaches the media context after this split, and that walk is
-			// charged with TKNums, so an inherited parent count would spend the
-			// configured window on the first neighbour.
-			setChunkText(&cp, text)
-			if len(cp.Figures) > 0 {
-				cp.Figures = shiftFigures(cp.Figures, visibleLength(mom)-visibleLength(ck.Text))
-			}
-			cp.Mom = mom
-
-			positioned := false
-			if parentSpans != nil {
-				childVis := visibleSourceText(text)
-				var spans []pdfSourceSpan
-				if dropRanges != nil && len(dropRanges) == len(childTexts) {
-					r := dropRanges[j]
-					prefix := removeTag(rawParent[:r[0]])
-					selected := removeTag(rawParent[r[0]:r[1]])
-					suffix := removeTag(rawParent[r[1]:])
-					if (selected == childVis || strings.TrimSpace(selected) == strings.TrimSpace(childVis)) && prefix+selected+suffix == parentVis {
-						spans = slicePDFSourceSpans(parentSpans, parentVis, len(prefix), len(prefix)+len(selected))
-					}
-				} else if offset := strings.Index(parentVis[cursor:], childVis); offset >= 0 {
-					start := cursor + offset
-					end := start + len(childVis)
-					spans = slicePDFSourceSpans(parentSpans, parentVis, start, end)
-					cursor = end
-				}
-				if pdfPos, pos := pdfSourcePositions(spans); len(pdfPos) > 0 || len(pos) > 0 {
-					cp.PDFPositions = pdfPos
-					cp.Positions = pos
-					positioned = true
-				}
-			}
-			if !positioned && !hasSpreadsheetIdentity(ck) && (len(ck.PDFPositions) > 0 || len(ck.Positions) > 0) {
-				if pdfSliced == nil {
-					counts := make([]int, len(childTexts))
-					for k, ct := range childTexts {
-						counts[k] = utf8.RuneCountInString(removeTag(ct))
-					}
-					pdfSliced, posSliced = slicePositionsByCounts(ck.PDFPositions, ck.Positions, counts)
-				}
-				cp.PDFPositions = pdfSliced[j]
-				cp.Positions = posSliced[j]
-			}
-			out = append(out, cp)
+		split.parts = append(split.parts, childPart{leading + part, start, end})
+		leading = ""
+	}
+	if keepDelim {
+		start := 0
+		for _, match := range matches {
+			add(start, match[1])
+			start = match[1]
+		}
+		add(start, len(text))
+	} else {
+		for _, r := range splitDroppedDelimiterRanges(len(text), matches) {
+			add(r[0], r[1])
 		}
 	}
-	return out
+	return split
 }
 
 // ---------------------------------------------------------------------------
@@ -1803,45 +1740,8 @@ func applyChildrenDelimText(docs []schema.ChunkDoc, pattern *regexp.Regexp, keep
 	}
 	var out []schema.ChunkDoc
 	for _, d := range docs {
-		t := d.Text
-		if strings.TrimSpace(t) == "" {
-			continue
-		}
-		mom := strings.TrimPrefix(t, "\n")
-		// Whitespace-only pieces from consecutive delimiters must be folded into
-		// an adjacent child (or prepended to the first child when leading), so a
-		// repeated newline in the source is not silently dropped. This only
-		// matters when the delimiter is retained (keepDelim); a dropped custom
-		// delimiter leaves no whitespace-only pieces behind.
-		//
-		// Folding is scoped to the CURRENT parent only: parentStart records how
-		// many children existed before this parent's pieces, so a whitespace
-		// piece may only attach to this parent's own last child. Comparing
-		// out[n-1].Mom would be wrong because Mom holds the parent TEXT
-		// (TrimPrefix(t, "\n")), not a parent identity; two distinct parents
-		// with identical text would then cross-fold, corrupting one child and
-		// dropping the other's delimiter.
-		parentStart := len(out)
-		var leading string
-		for _, text := range splitByDelim(t, pattern, keepDelim) {
-			if strings.TrimSpace(text) == "" {
-				if n := len(out); n > parentStart {
-					prev := out[n-1]
-					setChunkText(&prev, prev.Text+text)
-					out[n-1] = prev
-					continue
-				}
-				leading += text
-				continue
-			}
-			if leading != "" {
-				text = leading + text
-				leading = ""
-			}
-			child := schema.ChunkDoc{DocType: d.DocType, Layout: d.Layout, Mom: mom}
-			setChunkText(&child, text)
-			out = append(out, child)
-		}
+		ck := schema.ChunkDoc{Text: d.Text, DocType: d.DocType, Layout: d.Layout}
+		out = tokenChildParts(d.Text, pattern, keepDelim).appendTo(out, ck, nil)
 	}
 	return out
 }

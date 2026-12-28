@@ -32,6 +32,98 @@ import (
 
 var contextSentencePattern = regexp.MustCompile(`([。!?？；！\n]|\. )`)
 
+// A folded whitespace fragment may not be contiguous with the child's source
+// when a custom delimiter was dropped. Keep the original byte range separately.
+type childPart struct {
+	text       string
+	start, end int
+}
+
+type childSplit struct {
+	parts             []childPart
+	dropped           bool
+	preservePositions bool
+}
+
+// Each chunker decides whether to split a parent and which source ranges to keep.
+func splitChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, split func(schema.ChunkDoc) (childSplit, bool)) []schema.ChunkDoc {
+	out := make([]schema.ChunkDoc, 0, len(chunks))
+	for i, parent := range chunks {
+		children, ok := split(parent)
+		if !ok {
+			out = append(out, parent)
+			continue
+		}
+		var spans []pdfSourceSpan
+		if i < len(sources) {
+			spans = sources[i]
+		}
+		out = children.appendTo(out, parent, spans)
+	}
+	return out
+}
+
+func (s childSplit) appendTo(out []schema.ChunkDoc, parent schema.ChunkDoc, sources []pdfSourceSpan) []schema.ChunkDoc {
+	if len(s.parts) == 0 {
+		return appendStandaloneFigures(out, parent.Figures)
+	}
+	// Identity uses the original parent. Offsets use its visible text.
+	raw := parent.Text
+	parent.Mom = strings.TrimPrefix(raw, "\n")
+	trimmed := len(raw) - len(parent.Mom)
+	parent.Figures = shiftFigures(parent.Figures, -trimmed)
+	var visible string
+	if sources != nil {
+		visible = visibleSourceText(raw)
+	}
+	slicePositions := !s.preservePositions &&
+		(len(parent.PDFPositions) > 0 || len(parent.Positions) > 0)
+	var pdfSliced, posSliced []json.RawMessage
+	// Walk disjoint ranges once. Gaps include delimiters skipped by the split.
+	var rawEnd, visibleEnd, pdfEnd int
+	for i, part := range s.parts {
+		child := cloneChunkDoc(parent)
+		setChunkText(&child, part.text)
+		gap, selected := raw[rawEnd:part.start], raw[part.start:part.end]
+		rawEnd = part.end
+		if s.dropped || sources != nil {
+			gap, selected = removeTag(gap), removeTag(selected)
+		}
+		if s.dropped {
+			visibleEnd += len(gap) + len(selected)
+			offset := visibleEnd - len(strings.TrimLeftFunc(selected, unicode.IsSpace)) - trimmed
+			_ = child.SetExtraValue(schema.ParentOffsetKey, offset)
+		}
+
+		positioned := false
+		if sources != nil {
+			// PDF coordinates use normalized line endings.
+			start := pdfEnd + len(normalizeGeneralNewlines(gap))
+			selected = normalizeGeneralNewlines(selected)
+			pdfEnd = start + len(selected)
+			if pdfEnd <= len(visible) && visible[start:pdfEnd] == selected {
+				spans := slicePDFSourceSpans(sources, visible, start, pdfEnd)
+				if pdf, pos := pdfSourcePositions(spans); len(pdf) > 0 || len(pos) > 0 {
+					child.PDFPositions, child.Positions = pdf, pos
+					positioned = true
+				}
+			}
+		}
+		if !positioned && slicePositions {
+			if pdfSliced == nil {
+				counts := make([]int, len(s.parts))
+				for k, p := range s.parts {
+					counts[k] = visibleLength(p.text)
+				}
+				pdfSliced, posSliced = slicePositionsByCounts(parent.PDFPositions, parent.Positions, counts)
+			}
+			child.PDFPositions, child.Positions = pdfSliced[i], posSliced[i]
+		}
+		out = append(out, child)
+	}
+	return out
+}
+
 func inferGeneralFileType(upstream schema.ChunkerFromUpstream) string {
 	name := strings.TrimSpace(upstream.Name)
 	if name == "" && upstream.File != nil {

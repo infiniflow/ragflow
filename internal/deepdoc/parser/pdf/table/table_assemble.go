@@ -54,60 +54,89 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	cropOffX := math.Max(0, match.Region.X0-util.TSRRegionMarginPx)
 	cropOffY := math.Max(0, match.Region.Y0-util.TSRRegionMarginPx)
 
-	if err := doctype.AcquireInference(ctx); err != nil {
-		reportAssembleFailure(ctx, "TSR failed", pageNum, err)
+	cells, tsrErr, acquireErr := detectTableCells(ctx, croppedImg, a)
+	if acquireErr != nil {
+		reportAssembleFailure(ctx, "TSR failed", pageNum, acquireErr)
 		return pdf.TableItem{}
 	}
-	// Open the TSR model-call span inside the inference permit, immediately
-	// before detectCells, and close it right after — matching the former
-	// inferTSR ordering (finish ran before ReleaseInference via defer).
-	var finishModelCall func()
-	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
-		finishModelCall = tracker("TSR")
-	}
-	cells, tsrErr := a.detectCells(ctx, croppedImg)
-	if finishModelCall != nil {
-		finishModelCall()
-	}
-	doctype.ReleaseInference()
 	if tsrErr != nil {
 		reportAssembleFailure(ctx, "TSR failed", pageNum, tsrErr)
 	}
+	boxInCrop := buildTableBoxInCrop(cells, boxes, match, scale, cropOffX, cropOffY, rot, tsrErr)
+	positions := tableBoxPositions(boxes, match, pageNum)
+	grid, headerRows := buildTableGrid(cells, boxInCrop, croppedImg, rot, a)
+	item := pdf.TableItem{
+		Cells: cells, Grid: grid, Positions: positions,
+		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
+		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
+		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
+		HeaderRows: headerRows,
+		Page:       pageNum,
+	}
+	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
+	a.attachSpanInfo(&item)
+	return item
+}
 
-	var boxInCrop []pdf.TextBox
-	if tsrErr == nil && len(cells) > 0 {
-		if rot.Angle != 0 {
-			for i := range cells {
-				cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1 = util.MapRotatedRectToOriginal(
-					cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1, rot.Angle, rot.OrigW, rot.OrigH)
-			}
+// detectTableCells scopes the inference permit and the "TSR" span to the single
+// detectCells call, so both end before table post-processing on normal return,
+// error and panic alike, with LIFO closing the span before releasing the permit.
+func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssembler) ([]pdf.TSRCell, error, error) {
+	if err := doctype.AcquireInference(ctx); err != nil {
+		return nil, nil, err
+	}
+	defer doctype.ReleaseInference()
+	var finishModelCall func()
+	defer func() {
+		if finishModelCall != nil {
+			finishModelCall()
 		}
-		firstCellTop := 1e9
-		for _, c := range cells {
-			if c.Y0 >= 0 && c.Y0 < firstCellTop {
-				firstCellTop = c.Y0
-			}
-		}
-		if firstCellTop == 1e9 {
-			firstCellTop = cells[0].Y0
-		}
-		tableBoxes := make([]pdf.TextBox, 0, len(match.BoxIdx))
-		for _, idx := range match.BoxIdx {
-			b := boxes[idx]
-			if b.Bottom*scale-cropOffY < firstCellTop {
-				continue
-			}
-			tableBoxes = append(tableBoxes, b)
-		}
-		tableBoxes = dedupTableBoxes(tableBoxes)
-		boxInCrop = make([]pdf.TextBox, 0, len(tableBoxes))
-		for _, b := range tableBoxes {
-			cropBox := BoxToCropSpace(b, scale, cropOffX, cropOffY)
-			cropBox.IsOCR = b.IsOCR
-			boxInCrop = append(boxInCrop, cropBox)
+	}()
+	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
+		finishModelCall = tracker("TSR")
+	}
+	cells, err := a.detectCells(ctx, croppedImg)
+	return cells, err, nil
+}
+
+func buildTableBoxInCrop(cells []pdf.TSRCell, boxes []pdf.TextBox, match pdf.TableMatch, scale, cropOffX, cropOffY float64, rot doctype.TableRotation, tsrErr error) []pdf.TextBox {
+	if tsrErr != nil || len(cells) == 0 {
+		return nil
+	}
+	if rot.Angle != 0 {
+		for i := range cells {
+			cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1 = util.MapRotatedRectToOriginal(
+				cells[i].X0, cells[i].Y0, cells[i].X1, cells[i].Y1, rot.Angle, rot.OrigW, rot.OrigH)
 		}
 	}
+	firstCellTop := 1e9
+	for _, c := range cells {
+		if c.Y0 >= 0 && c.Y0 < firstCellTop {
+			firstCellTop = c.Y0
+		}
+	}
+	if firstCellTop == 1e9 {
+		firstCellTop = cells[0].Y0
+	}
+	tableBoxes := make([]pdf.TextBox, 0, len(match.BoxIdx))
+	for _, idx := range match.BoxIdx {
+		b := boxes[idx]
+		if b.Bottom*scale-cropOffY < firstCellTop {
+			continue
+		}
+		tableBoxes = append(tableBoxes, b)
+	}
+	tableBoxes = dedupTableBoxes(tableBoxes)
+	boxInCrop := make([]pdf.TextBox, 0, len(tableBoxes))
+	for _, b := range tableBoxes {
+		cropBox := BoxToCropSpace(b, scale, cropOffX, cropOffY)
+		cropBox.IsOCR = b.IsOCR
+		boxInCrop = append(boxInCrop, cropBox)
+	}
+	return boxInCrop
+}
 
+func tableBoxPositions(boxes []pdf.TextBox, match pdf.TableMatch, pageNum int) []pdf.Position {
 	var positions []pdf.Position
 	for _, idx := range match.BoxIdx {
 		b := boxes[idx]
@@ -116,7 +145,10 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 			Left:        b.X0, Right: b.X1, Top: b.Top, Bottom: b.Bottom,
 		})
 	}
+	return positions
+}
 
+func buildTableGrid(cells []pdf.TSRCell, boxInCrop []pdf.TextBox, croppedImg image.Image, rot doctype.TableRotation, a tableAssembler) ([][]pdf.TSRCell, int) {
 	var grid [][]pdf.TSRCell
 	if len(cells) > 0 && len(boxInCrop) > 0 && !a.rendersOwnHTML() {
 		annotGrid := a.groupCells(cells)
@@ -140,17 +172,7 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	if len(grid) > 0 {
 		headerRows = leadingHeaderRows(HeaderSetWithBlockType(grid, boxInCrop))
 	}
-	item := pdf.TableItem{
-		Cells: cells, Grid: grid, Positions: positions,
-		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
-		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
-		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
-		HeaderRows: headerRows,
-		Page:       pageNum,
-	}
-	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
-	a.attachSpanInfo(&item)
-	return item
+	return grid, headerRows
 }
 
 // reportAssembleFailure logs one page-local table inference failure with the

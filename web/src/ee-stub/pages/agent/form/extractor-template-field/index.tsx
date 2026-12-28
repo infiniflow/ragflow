@@ -26,6 +26,8 @@ export const ExtractorTemplateField: (props: {
   enabled: boolean;
 }) => null = () => null;
 
+export const ExtractorExtraFields = () => null;
+
 export const useExtractorTemplateExclusive: (
   control: Control<any>,
 ) => boolean = () => false;
