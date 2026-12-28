@@ -242,7 +242,7 @@ func (h *FileHandler) UploadFile(c *gin.Context) {
 				totalSize += header.Size
 			}
 		}
-		if !billingEnforceStorage(c, userID, totalSize) {
+		if !billingEnforceStorage(c, activeRequestTenantID(c, userID), totalSize) {
 			return
 		}
 		parentID := c.PostForm("parent_id")

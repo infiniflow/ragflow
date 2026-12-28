@@ -27,6 +27,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"time"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -1809,6 +1810,28 @@ const decisionProbeChoiceID = "verification_choice"
 // so a deployment that answers verification answers the real thing too. Only the
 // instructions are synthetic, and deliberately so: no calibration depends on
 // them, which keeps the request cheap and independent of the judge's phrasing.
+// decisionUsageForContext builds an attributed usage for direct Decide calls
+// that bypass the model factory (no factory/model info, hence no usage template
+// to inherit identity from). Attribution comes from the active context instead.
+// Callers issuing multiple Decide calls should invoke this per call so the
+// async usage collector never sees a shared, mutated pointer.
+func decisionUsageForContext(ctx context.Context, modelName string, apiConfig *modelModule.APIConfig) *common.ModelUsage {
+	userID := permission.UserIDFromContext(ctx)
+	apiKey := ""
+	if apiConfig != nil && apiConfig.ApiKey != nil {
+		apiKey = *apiConfig.ApiKey
+	}
+	return &common.ModelUsage{
+		UserID:    userID,
+		TenantID:  permission.TenantIDFromContext(ctx),
+		UserEmail: userEmailForUsage(ctx, userID),
+		APIKey:    apiKey,
+		ModelName: modelName,
+		Type:      "decision",
+		StartAt:   time.Now(),
+	}
+}
+
 func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, modelName string, apiConfig *modelModule.APIConfig) error {
 	request := &modelModule.DecideRequest{
 		State: map[string]string{"passage": ""},
@@ -1816,7 +1839,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			decisionProbeQuestionID: modelModule.Noul{Instructions: "Is this passage relevant to the query?"},
 		},
 	}
-	response, err := driver.Decide(ctx, &modelName, request, apiConfig, nil)
+	response, err := driver.Decide(ctx, &modelName, request, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig))
 	if err != nil {
 		return err
 	}
@@ -1844,7 +1867,7 @@ func verifyDecisionModel(ctx context.Context, driver modelModule.ModelDriver, mo
 			},
 		},
 	}
-	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, nil); err != nil {
+	if _, err := driver.Decide(ctx, &modelName, choiceRequest, apiConfig, decisionUsageForContext(ctx, modelName, apiConfig)); err != nil {
 		common.Info("decision model verified for noul only; choice questions are unavailable, so memory consolidation triage stays off",
 			zap.String("model", modelName), zap.Error(err))
 		return nil

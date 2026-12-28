@@ -55,6 +55,32 @@ func TestRetrieval_StubsErrorWhenServiceMissing(t *testing.T) {
 	}
 }
 
+func TestRetrievalIgnoresRetiredSettings(t *testing.T) {
+	previous := GetRetrievalService()
+	svc := &capturingRetrievalService{}
+	SetRetrievalService(svc)
+	t.Cleanup(func() { SetRetrievalService(previous) })
+
+	built, err := BuildByName("retrieval", map[string]any{
+		"kb_ids": []any{"kb-1"}, "use_kg": true, "toc_enhance": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{
+		`{"query":"hello"}`,
+		`{"query":"hello","use_kg":true,"toc_enhance":true}`,
+	} {
+		out, err := built.(*RetrievalTool).InvokableRun(t.Context(), args)
+		if err != nil || !strings.Contains(out, "answer") {
+			t.Fatalf("retrieval = %s, %v; want ordinary chunks", out, err)
+		}
+		if svc.req.Query != "hello" || len(svc.req.DatasetIDs) != 1 || svc.req.DatasetIDs[0] != "kb-1" {
+			t.Fatalf("unexpected retrieval request: %+v", svc.req)
+		}
+	}
+}
+
 func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	ctx := t.Context()
 	t.Parallel()
@@ -85,7 +111,7 @@ func TestRetrieval_InfoMatchesPythonMeta(t *testing.T) {
 	if !strings.Contains(string(raw), `"query"`) {
 		t.Errorf("schema JSON does not contain 'query' key: %s", raw)
 	}
-	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight"} {
+	for _, nodeConfig := range []string{"dataset_ids", "kb_ids", "top_n", "top_k", "similarity_threshold", "keywords_similarity_weight", "use_kg", "toc_enhance"} {
 		if strings.Contains(string(raw), `"`+nodeConfig+`"`) {
 			t.Errorf("schema JSON exposes Canvas node config %q to the model: %s", nodeConfig, raw)
 		}
@@ -656,6 +682,33 @@ func TestRetrieval_RecordsFrontendReferencePayload(t *testing.T) {
 	docAgg, _ := docAggs[0].(map[string]any)
 	if docAgg["doc_id"] != "doc-1" || docAgg["doc_name"] != "paper.pdf" || docAgg["count"] != 1 {
 		t.Fatalf("reference doc_agg = %#v, want doc metadata", docAgg)
+	}
+}
+
+// TestRetrieval_NamesTheDocumentOfEachChunk: contracts can hold the same clause
+// with different terms, and only the document name tells the passages apart.
+func TestRetrieval_NamesTheDocumentOfEachChunk(t *testing.T) {
+	prev := GetRetrievalService()
+	SetRetrievalService(staticRetrievalService{chunks: []RetrievalChunk{
+		{ID: "ck-1", Content: "The notice period is 30 days.", DocumentID: "doc-1", DocumentName: "acme-contract.pdf"},
+		{ID: "ck-2", Content: "The notice period is 90 days.", DocumentID: "doc-2", DocumentName: "Globex\r\ncontract  2025.pdf"},
+		{ID: "ck-3", Content: "The notice period is 60 days.", DocumentID: "doc-3"},
+	}})
+	t.Cleanup(func() { SetRetrievalService(prev) })
+
+	out, err := NewRetrievalTool().InvokableRun(t.Context(), `{"query":"notice period","dataset_ids":["kb-1"]}`)
+	if err != nil {
+		t.Fatalf("InvokableRun: %v", err)
+	}
+	var result retrievalResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("unmarshal result: %v", err)
+	}
+	want := "[ID:ck-1] Title: acme-contract.pdf\nThe notice period is 30 days.\n" +
+		"[ID:ck-2] Title: Globex contract  2025.pdf\nThe notice period is 90 days.\n" +
+		"[ID:ck-3] The notice period is 60 days.\n"
+	if result.FormalizedContent != want {
+		t.Errorf("formalized_content:\n%s\nwant:\n%s", result.FormalizedContent, want)
 	}
 }
 

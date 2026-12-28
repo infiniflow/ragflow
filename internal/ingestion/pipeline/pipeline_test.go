@@ -715,3 +715,51 @@ func TestSharedParserUsesSmallestImageWindow(t *testing.T) {
 		t.Fatal("input overrides modified")
 	}
 }
+
+func TestValidatePipelineDSL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		dsl  map[string]any
+		want string
+	}{
+		{name: "empty", dsl: map[string]any{}},
+		{
+			name: "one extractor by name and legacy id",
+			dsl: map[string]any{"components": map[string]any{
+				"Extractor:summary": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+				"Chunker:0":         map[string]any{"obj": map[string]any{"component_name": "TokenChunker"}},
+			}},
+		},
+		{
+			name: "two extractors via component_name",
+			dsl: map[string]any{"components": map[string]any{
+				"a": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+				"b": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+			}},
+			want: "found 2",
+		},
+		{
+			name: "envelope two extractors via legacy id prefix",
+			dsl: map[string]any{"dsl": map[string]any{
+				"components": map[string]any{
+					"Extractor:kw":   map[string]any{"obj": map[string]any{"name": "Legacy"}},
+					"Extractor:ques": map[string]any{"obj": map[string]any{"name": "Legacy"}},
+				},
+			}},
+			want: "found 2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidatePipelineDSL(tc.dsl)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

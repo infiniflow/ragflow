@@ -415,8 +415,8 @@ func (c *TokenizerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 		ck.ChunkOrderInt = intPtr(i)
 		// The Tokenizer owns the *_tks fields: drop inherited ones so they
 		// never outlive the terms they were built from.
-		delete(ck.Extra, "question_tks")
-		delete(ck.Extra, "important_tks")
+		delete(ck.Fields, "question_tks")
+		delete(ck.Fields, "important_tks")
 		ck.Questions = cleanTerms(ck.Questions, strings.TrimSpace)
 		ck.Keywords = cleanTerms(ck.Keywords, sanitizeKeywordTerm)
 	}
@@ -568,7 +568,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			emptyAfterTrim++
 			trunc = txt
 		}
-		if chunkID, ok := ck.GetExtraString("id"); ok && embdID != "" && store != nil {
+		if chunkID := ck.ID; chunkID != "" && embdID != "" && store != nil {
 			if cached, hit := chunkcache.Get(ctx, store, chunkcache.Key("emb", embdID, chunkID, trunc)); hit {
 				var vec []float64
 				if err := json.Unmarshal([]byte(cached), &vec); err == nil && len(vec) > 0 {
@@ -672,10 +672,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	embedCounter.Finish()
 
 	titleWeight := c.param.FilenameEmbdWeight
-	input, err := json.Marshal(enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight})
-	if err != nil {
-		return nil, 0, fmt.Errorf("tokenizer: encode chunk embedding input: %w", err)
-	}
+	input := enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight}
 	for i, re := range resolved {
 		if re == nil {
 			continue
@@ -690,16 +687,8 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		} else if len(re.content) > 0 {
 			merged = re.content
 		}
-		if err := chunks[i].SetExtraValue(common.VectorColumnName(len(merged)), merged); err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: vector marshal: %w", err)
-		}
-		extra, err := enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra["extra"], input)
-		if err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: merge chunk embedding input: %w", err)
-		}
-		if err := chunks[i].SetExtraValue("extra", extra); err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: store chunk embedding input: %w", err)
-		}
+		chunks[i].SetField(common.VectorColumnName(len(merged)), merged)
+		chunks[i].Extra = enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra, input)
 		// Backfill the per-chunk cache only for freshly embedded content; cache
 		// hits are left untouched. The key intentionally omits title weighting:
 		// the content vector is title-weight independent, so identical chunk
@@ -708,7 +697,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		// that alters the embedded input forces a fresh embed rather than serving
 		// a stale vector.
 		if !re.isHit {
-			if chunkID, ok := chunks[i].GetExtraString("id"); ok && embdID != "" && store != nil {
+			if chunkID := chunks[i].ID; chunkID != "" && embdID != "" && store != nil {
 				if b, merr := json.Marshal(re.content); merr == nil {
 					chunkcache.Set(ctx, store, chunkcache.Key("emb", embdID, chunkID, re.trunc), string(b))
 				}
@@ -950,7 +939,7 @@ func cleanTerms(terms []string, clean func(string) string) []string {
 // exportTerms is the single exit of the extracted terms: it writes them under
 // their index field names, replacing whatever the chunk carried, and clears the
 // pipeline-internal fields so only the index form leaves the Tokenizer.
-func exportTerms(ck *schema.ChunkDoc) error {
+func exportTerms(ck *schema.ChunkDoc) {
 	for _, f := range []struct {
 		terms *[]string
 		key   string
@@ -958,15 +947,12 @@ func exportTerms(ck *schema.ChunkDoc) error {
 		{&ck.Questions, "question_kwd"},
 		{&ck.Keywords, "important_kwd"},
 	} {
-		delete(ck.Extra, f.key)
+		delete(ck.Fields, f.key)
 		if len(*f.terms) > 0 {
-			if err := ck.SetExtraValue(f.key, *f.terms); err != nil {
-				return fmt.Errorf("%s marshal: %w", f.key, err)
-			}
+			ck.SetField(f.key, *f.terms)
 		}
 		*f.terms = nil
 	}
-	return nil
 }
 
 // tokenizeChunks annotates each chunk with title_tks, content_ltks,
@@ -999,18 +985,14 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 			if err != nil {
 				return fmt.Errorf("tokenizer: question tokenize: %w", err)
 			}
-			if err = ck.SetExtraValue("question_tks", qt); err != nil {
-				return fmt.Errorf("tokenizer: question tokens marshal: %w", err)
-			}
+			ck.SetField("question_tks", qt)
 		}
 		if kw := strings.Join(ck.Keywords, ","); kw != "" {
 			it, err := tok.Tokenize(kw)
 			if err != nil {
 				return fmt.Errorf("tokenizer: keyword tokenize: %w", err)
 			}
-			if err = ck.SetExtraValue("important_tks", it); err != nil {
-				return fmt.Errorf("tokenizer: keyword tokens marshal: %w", err)
-			}
+			ck.SetField("important_tks", it)
 		}
 		// Keep Go: skip whitespace-only summaries so they don't shadow
 		// the real Text. truthy check treats
@@ -1033,7 +1015,11 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 			}
 			ck.ContentSmLtks = smt
 		} else if t := schema.ContextualText(*ck); strings.TrimSpace(t) != "" {
-			tt, err := tok.Tokenize(t)
+			bodyTok := tok
+			if lang, ok := ck.StringField(schema.BodyLanguageKey); ok {
+				bodyTok = tokenizer.New(lang)
+			}
+			tt, err := bodyTok.Tokenize(t)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text tokenize: %w", err)
 			}
@@ -1041,7 +1027,7 @@ func tokenizeChunks(chunks []schema.ChunkDoc, titleStem string, language string)
 				tt = t
 			}
 			ck.ContentLtks = tt
-			smt, err := tok.FineGrainedTokenize(tt)
+			smt, err := bodyTok.FineGrainedTokenize(tt)
 			if err != nil {
 				return fmt.Errorf("tokenizer: text fine-grain: %w", err)
 			}
@@ -1073,11 +1059,11 @@ func concatFields(ck schema.ChunkDoc, fields []string) string {
 		case "summary":
 			b.WriteString(ck.Summary)
 		default:
-			if s, ok := ck.GetExtraString(f); ok {
+			if s, ok := ck.StringField(f); ok {
 				b.WriteString(s)
 				continue
 			}
-			if values, ok := ck.GetExtraStringSlice(f); ok {
+			if values, ok := ck.StringsField(f); ok {
 				b.WriteString(strings.Join(values, "\n"))
 			}
 		}
@@ -1106,9 +1092,7 @@ func exportAndClearTokenizerChunks(chunks []schema.ChunkDoc, searchMethods, fiel
 		}
 		// Questions and keywords may be embedding inputs. Check before exportTerms moves them.
 		wantVector := needEmbedding && requiresEmbeddingVector(*ck, fields)
-		if err := exportTerms(ck); err != nil {
-			return nil, fmt.Errorf("tokenizer: chunk[%d] terms: %w", i, err)
-		}
+		exportTerms(ck)
 		rows[i] = ck.ToMap()
 		if wantVector && !hasEmbeddingVector(rows[i]) {
 			return nil, fmt.Errorf("tokenizer: chunk[%d] missing embedding vector", i)

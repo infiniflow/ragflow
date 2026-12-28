@@ -34,8 +34,8 @@ import (
 // parseWithTCADP submits binary data to the TCADP cloud reconstruction service
 // and returns the structured parse result.
 //
-// Shared by all three TCADP-using parser families (PDF, spreadsheet,
-// presentation). Each family wraps this with its own thin function that
+// Shared by the TCADP-using parser families (PDF and presentation). Each
+// family wraps this with its own thin function that
 // supplies its parameters (env-fallbacks, fileType, table/format config)
 // so the TCADP API contract lives in one place.
 

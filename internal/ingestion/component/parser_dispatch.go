@@ -67,11 +67,7 @@ func resolveParserFamily(fileType utility.FileType) string {
 // configuredParserMethod returns the parse_method a template pinned for the
 // file family, or "" when it did not set one.
 func configuredParserMethod(setups map[string]schema.ParserSetup, fileType utility.FileType) string {
-	setup, ok := setups[resolveParserFamily(fileType)]
-	if !ok {
-		return ""
-	}
-	method, _ := setup["parse_method"].(string)
+	method, _ := setups[resolveParserFamily(fileType)]["parse_method"].(string)
 	return strings.TrimSpace(method)
 }
 
@@ -135,12 +131,7 @@ func dispatchParseWithPageObserver(ctx context.Context, p parser.ParseResultProd
 		return parser.ParseResult{}
 	}
 
-	var parseMethod string
-	if setup, ok := setups[resolveParserFamily(fileType)]; ok {
-		if s, ok := setup["parse_method"].(string); ok {
-			parseMethod = s
-		}
-	}
+	parseMethod := configuredParserMethod(setups, fileType)
 
 	configureParserFromSetups(p, fileType, setups)
 	finishPageProgress := attachPDFPageProgress(ctx, p, window)

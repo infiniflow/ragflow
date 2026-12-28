@@ -19,13 +19,8 @@ package tool
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"math"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -49,13 +44,15 @@ const gainflowMaxResults = 10
 
 const gainflowDefaultTopN = 5
 
-const gainflowPromptMaxTokens = 200000
-
-// Reject responses larger than 4 MiB to bound memory use.
-const gainflowMaxResponseBytes = 4 << 20
-
 // "any" means no recency limit and is not sent.
 var gainflowFreshnessValues = []string{"any", "day", "week", "month", "year"}
+
+var gainflowStatusErrors = map[int]string{
+	http.StatusBadRequest:      "request rejected (400); check the query",
+	http.StatusUnauthorized:    "authentication failed (401); update the node's api_key",
+	http.StatusPaymentRequired: "out of credits (402); add credits to the Gainflow account",
+	http.StatusTooManyRequests: "rate limited (429); retry later",
+}
 
 // gainflowArgs is the JSON shape the model sends into InvokableRun.
 // max_results is decoded loosely: a missing, blank or non-numeric value means
@@ -115,27 +112,10 @@ var _ ReferenceBuilder = (*GainflowTool)(nil)
 var _ ComponentInputResolver = (*GainflowTool)(nil)
 
 func newGainflowTool(h *HTTPHelper, apiKey string, defaults gainflowDefaults) *GainflowTool {
-	if h == nil {
-		h = newGainflowHTTPHelper()
-	}
-	if defaults.Freshness == "" {
-		defaults.Freshness = "any"
-	}
-	if defaults.TopN <= 0 {
-		defaults.TopN = gainflowDefaultTopN
-	}
-	return &GainflowTool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
-}
-
-// newGainflowHTTPHelper returns the default helper with redirects disabled, so
-// a redirect cannot replay the query and the key to whatever host the Location
-// names.
-func newGainflowHTTPHelper() *HTTPHelper {
-	helper := NewHTTPHelper()
-	helper.client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return helper
+	h, apiKey, defaults.Freshness, defaults.TopN = initSearchToolBase(
+		h, true, apiKey, defaults.Freshness, "any", defaults.TopN, gainflowDefaultTopN,
+	)
+	return &GainflowTool{helper: h, apiKey: apiKey, defaults: defaults}
 }
 
 // ResolveComponentInputs applies the standalone Canvas node's Query selection.
@@ -165,7 +145,7 @@ func (g *GainflowTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 	if g.apiKey == "" {
 		return gainflowErrJSON(fmt.Errorf("gainflow: api_key is required")), nil
 	}
-	freshness, err := gainflowFreshnessArg(args.Freshness, g.defaults.Freshness)
+	freshness, err := parseSearchEnumArg("gainflow", "freshness", args.Freshness, gainflowFreshnessValues, g.defaults.Freshness)
 	if err != nil {
 		return gainflowErrJSON(err), nil
 	}
@@ -173,7 +153,7 @@ func (g *GainflowTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 		freshness = ""
 	}
 
-	count := gainflowMaxResultsArg(args.MaxResults, g.defaults.TopN)
+	count := parseClampedIntArg(args.MaxResults, g.defaults.TopN, 1, gainflowMaxResults, true)
 	body, err := json.Marshal(gainflowRequestBody{
 		Query:     common.TruncateRunes(query, 500), // the API rejects queries over 500 characters
 		Limit:     count,
@@ -190,19 +170,16 @@ func (g *GainflowTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 		},
 	)
 	if err != nil {
-		return gainflowErrJSON(gainflowTransportError(err)), nil
+		return gainflowErrJSON(formatSearchTransportError("gainflow", err)), nil
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return gainflowErrJSON(gainflowStatusError(resp.StatusCode)), nil
+		return gainflowErrJSON(formatSearchStatusError("gainflow", resp.StatusCode, gainflowStatusErrors, "%s: request failed (HTTP %d); retry later")), nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, gainflowMaxResponseBytes+1))
+	raw, err := readBoundedBody(resp.Body, searchMaxResponseBytes, "gainflow", "could not read the search response; retry")
 	if err != nil {
-		return gainflowErrJSON(fmt.Errorf("gainflow: could not read the search response; retry")), nil
-	}
-	if len(raw) > gainflowMaxResponseBytes {
-		return gainflowErrJSON(fmt.Errorf("gainflow: response body exceeds %d bytes", gainflowMaxResponseBytes)), nil
+		return gainflowErrJSON(err), nil
 	}
 	results, err := decodeGainflowResults(raw)
 	if err != nil {
@@ -227,137 +204,25 @@ func decodeGainflowResults(raw []byte) ([]gainflowResult, error) {
 	return decoded.Data.Results, nil
 }
 
-// gainflowStatusError maps a non-2xx status to a fixed message that names the
-// next step. The response body is not echoed.
-func gainflowStatusError(status int) error {
-	switch status {
-	case http.StatusBadRequest:
-		return fmt.Errorf("gainflow: request rejected (400); check the query")
-	case http.StatusUnauthorized:
-		return fmt.Errorf("gainflow: authentication failed (401); update the node's api_key")
-	case http.StatusPaymentRequired:
-		return fmt.Errorf("gainflow: out of credits (402); add credits to the Gainflow account")
-	case http.StatusTooManyRequests:
-		return fmt.Errorf("gainflow: rate limited (429); retry later")
-	}
-	return fmt.Errorf("gainflow: request failed (HTTP %d); retry later", status)
-}
-
-// gainflowTransportError maps a failed HTTP round trip to a fixed message,
-// because the underlying error names the endpoint.
-func gainflowTransportError(err error) error {
-	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("gainflow: search canceled")
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("gainflow: search timed out; retry")
-	}
-	return fmt.Errorf("gainflow: search request failed; verify network access, then retry")
-}
-
-// Normalize case and whitespace; blank values use fallback.
-func gainflowFreshnessArg(value, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(gainflowFreshnessValues, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("gainflow: freshness must be one of %v", gainflowFreshnessValues)
-}
-
-// gainflowMaxResultsArg returns the model's result count if it gave a usable
-// one, else the node's Top N, clamped to [1, gainflowMaxResults].
-func gainflowMaxResultsArg(value any, topN int) int {
-	n := float64(topN)
-	switch v := value.(type) {
-	case float64:
-		n = v
-	case string:
-		if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && !math.IsNaN(parsed) {
-			n = parsed
-		}
-	}
-	// Clamp before narrowing so values beyond the int range cannot wrap.
-	return int(min(max(n, 1), gainflowMaxResults))
-}
-
 // ComponentSpec returns the GainflowSearch Canvas surface.
 func (g *GainflowTool) ComponentSpec() ComponentSpec {
-	return ComponentSpec{
-		Inputs: map[string]string{
-			"query":     "The search keywords to execute with Gainflow.",
-			"freshness": `Recent time window: "day", "week", "month", "year" or "any".`,
-		},
-		Outputs: map[string]string{
-			"formalized_content": "Rendered Gainflow references for downstream prompts.",
-			"json":               "Raw Gainflow search result list.",
-		},
-		InputForm: map[string]any{
-			searchQueryFormKey(g.defaults.Query): map[string]any{"name": "Query", "type": "line"},
-			"freshness": map[string]any{
-				"name":    "Freshness",
-				"type":    "options",
-				"value":   "any",
-				"options": gainflowFreshnessValues,
-			},
-		},
-	}
+	return buildSearchToolComponentSpec(searchSpecConfig{
+		Provider:      "Gainflow",
+		QueryFormKey:  searchQueryFormKey(g.defaults.Query),
+		FilterKey:     "freshness",
+		FilterLabel:   "Freshness",
+		FilterDesc:    `Recent time window: "day", "week", "month", "year" or "any".`,
+		FilterOptions: gainflowFreshnessValues,
+		JSONDesc:      "Raw Gainflow search result list.",
+	})
 }
 
 func (g *GainflowTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildGainflowReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"snippet"}, []string{"url"})
 }
 
 func (g *GainflowTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildGainflowReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderSearchReferences(chunks, gainflowPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildGainflowReferences turns each usable result into the chunk/docAgg shape
-// the citation path expects. A result with no snippet is dropped rather than
-// stored as a blank chunk.
-func buildGainflowReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := searchReferenceText(result["title"])
-		resultURL := searchReferenceText(result["url"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
+	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"url"}, searchPromptMaxTokens)
 }
 
 func gainflowJSON(env gainflowEnvelope) string {

@@ -51,7 +51,9 @@ func MaterializeParentChunks(datasetID string, chunks []map[string]any) []map[st
 	ordered := chunksOrdered(chunks)
 
 	for _, chunk := range chunks {
-		mom := parentText(chunk)
+		mom := schema.ParentText(chunk)
+		content, _ := chunk[schema.ParentContentKey].(string)
+		delete(chunk, schema.ParentContentKey)
 		delete(chunk, "mom")
 		delete(chunk, "mom_with_weight")
 		imageIdentity, _ := chunk[schema.ParentImageIdentityKey].(string)
@@ -90,10 +92,16 @@ func MaterializeParentChunks(datasetID string, chunks []map[string]any) []map[st
 			byID[parentID] = parent
 			parents = append(parents, parent)
 		}
+		if strings.TrimSpace(content) != "" {
+			parent["content_with_weight"] = content
+		}
 		// Only one child carries the references, and it may arrive after its siblings.
 		if imageRefs != nil || (!exists && imageIdentity != "") {
 			refs := entity.DecodeChunkImageRefs(map[string]any{entity.ChunkImageRefsKey: imageRefs})
-			entity.SetChunkImageRefs(parent, refs)
+			if refs == nil {
+				refs = []entity.ChunkImageRef{}
+			}
+			parent["extra"] = map[string]any{entity.ChunkImageRefsKey: refs}
 		}
 	}
 	return parents
@@ -110,13 +118,4 @@ func chunksOrdered(chunks []map[string]any) bool {
 		}
 	}
 	return false
-}
-
-func parentText(chunk map[string]any) string {
-	for _, field := range []string{"mom", "mom_with_weight"} {
-		if value, ok := chunk[field].(string); ok && strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

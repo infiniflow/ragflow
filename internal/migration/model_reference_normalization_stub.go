@@ -18,7 +18,22 @@
 
 package migration
 
-import "gorm.io/gorm"
+import (
+	"gorm.io/gorm"
+
+	"ragflow/internal/entity"
+)
+
+func resolveModelReferenceForMigration(
+	_ *gorm.DB,
+	_ string,
+	lookup *modelReferenceLookup,
+	value, backup, resourceTenantID string,
+	expectedType entity.ModelType,
+	stats *modelReferenceMigrationStats,
+) (string, bool, error) {
+	return lookup.resolve(value, backup, resourceTenantID, expectedType, stats)
+}
 
 func prepareDatasetModels(*gorm.DB) error { return nil }
 

@@ -299,6 +299,16 @@ func (p *Parser) parseDeepDocCommand() (*Command, error) {
 		return p.parseDeepDocAddCommand()
 	case TokenDelete:
 		return p.parseDeepDocDeleteCommands()
+	case TokenRemove:
+		return p.parseDeepDocRemoveWorker()
+	case TokenLoad:
+		return p.parseDeepDocLoadModel()
+	case TokenUnload:
+		return p.parseDeepDocUnloadModel()
+	case TokenStart:
+		return p.parseDeepDocStartService()
+	case TokenStop:
+		return p.parseDeepDocStopService()
 	default:
 		return nil, fmt.Errorf("unknown command: %s", p.curToken.Value)
 	}

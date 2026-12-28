@@ -431,6 +431,7 @@ export interface IAgentVersionMetadata {
   id: string;
   name: string;
   alias: string;
+  disabled?: boolean;
 }
 
 export interface IAgentVersionCatalogItem {
