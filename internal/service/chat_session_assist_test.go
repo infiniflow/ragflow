@@ -172,10 +172,10 @@ func TestChatPredictionHistory(t *testing.T) {
 	if len(got) != 6 || got[0].Content != "first" || got[5].Content != "answer last" {
 		t.Fatalf("wrong history order: %+v", got)
 	}
-	for _, meta := range []string{"", "{}", `{"turn_id":"previous"}`, `{"turn_id":"previous","turn_dataset_ids":null}`, `{"turn_id":"previous","turn_dataset_ids":[1]}`} {
+	for _, meta := range []string{"", "{}", `{"turn_id":"previous"}`, `{"turn_id":"previous","turn_dataset_ids":null}`, `{"turn_id":"previous","turn_dataset_ids":[1]}`, `{"turn_dataset_ids":[null]}`, `{"turn_dataset_ids":[" "]}`} {
 		copyRows := append([]entity.ConversationMessage(nil), rows...)
 		copyRows[2].Metadata = meta
-		if got := chatPredictionMessages(ctx, copyRows); len(got) != 2 {
+		if got := chatPredictionMessages(ctx, copyRows); len(got) != 0 {
 			t.Errorf("included history with unknown scope %q", meta)
 		}
 	}
@@ -205,6 +205,27 @@ func TestChatPredictionHistory(t *testing.T) {
 	rows[1].MessageID = new("different")
 	if len(chatPredictionMessages(ctx, rows)) != 0 {
 		t.Fatal("joined unrelated turns")
+	}
+}
+
+func TestChatTitleRejectsReplacedQuestion(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
+	if _, err := s.ChatCompletions(ctx, "chat", "session", nil, "replacement", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
+		t.Fatal(err)
+	}
+	chatTitleTasks.Wait()
+	var turn entity.ChatTurn
+	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
+		t.Fatal(err)
+	}
+	configureChatAssistantModel(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("sent a replacement question to the title model")
+	})
+	// Simulate a delayed task with the original turn ID but a reused message ID and position.
+	turn.ID = "old-turn"
+	session := &entity.ChatSession{ID: "session", DialogID: "chat", Source: entity.ChatSessionSourceNormal, UserID: new("user"), Name: new("New session")}
+	if _, err := s.generateChatSessionTitle(ctx, session, &turn); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -349,11 +370,25 @@ func TestPredictionRechecksSavedDatasetScope(t *testing.T) {
 				t.Fatalf("missing authorized pair: %v", err)
 			}
 			setScope(entity.JSONSlice{})
-			if err := dao.DB.Delete(&kb).Error; err != nil {
-				t.Fatal(err)
+			chatTitleTasks.Wait()
+			configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				if err := dao.DB.Delete(&kb).Error; err != nil {
+					t.Error(err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"Explain the private answer"},"finish_reason":"stop"}]}`)
+			})
+			if got, err := s.ChatPrediction(ctx, "chat", "session", turn.ID); err != nil || got != "" {
+				t.Fatalf("dataset revoked during prediction: got %q, %v", got, err)
 			}
 			if len(chatPredictionMessages(ctx, rows)) != 0 {
 				t.Fatal("revoked dataset still enters prediction history")
+			}
+			// A new answer can repeat an older reply even after the chat drops its dataset.
+			newer := append([]entity.ConversationMessage(nil), rows...)
+			newer[0].Metadata = `{"turn_id":"newer","turn_dataset_ids":[]}`
+			if len(chatPredictionMessages(ctx, append(newer, rows...))) != 0 {
+				t.Fatal("predicted from a later reply after losing access to its history")
 			}
 		})
 	}

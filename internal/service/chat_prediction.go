@@ -58,7 +58,7 @@ Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if
 	}
 
 	latest, err := dao.RecentChatText(ctx, dao.DB, turn, 2)
-	if err != nil || !currentPredictionTurn(latest, turn) {
+	if err != nil || !currentPredictionTurn(latest, turn) || !canUsePredictionHistory(ctx, rows) {
 		return "", err
 	}
 	return suggestion, nil
@@ -70,10 +70,7 @@ func currentPredictionTurn(rows []entity.ConversationMessage, turn *entity.ChatT
 		return false
 	}
 	for _, row := range rows[:2] {
-		var meta struct {
-			TurnID string `json:"turn_id"`
-		}
-		if json.Unmarshal([]byte(row.Metadata), &meta) != nil || meta.TurnID != turn.ID {
+		if !chatMessageMatchesTurn(row.Metadata, turn.ID) {
 			return false
 		}
 	}
@@ -96,12 +93,38 @@ var chatApprovalDraft = regexp.MustCompile(
 	`(?i)(?:^|[，。,.!！ ])(?:我(?:确认|確認|批准|同意)|已?(?:确认|確認|批准|同意)(?:$|[，。,.!！ 并並]|执行|執行|继续|繼續))|` +
 		`\b(?:I (?:confirm|approve|agree)|go ahead)\b|^(?:approved|confirmed|yes|ok(?:ay)?|sure|send it|do it|proceed)(?:$|[,.!])`)
 
-func invalidDatasetID(value any) bool {
-	id, ok := value.(string)
-	return !ok || strings.TrimSpace(id) == ""
+// Later answers can repeat earlier ones. Check the whole window, even when
+// the prompt budget would cut off the original exchange.
+func canUsePredictionHistory(ctx context.Context, rows []entity.ConversationMessage) bool {
+	var ids entity.JSONSlice
+	seen := make(map[string]bool)
+	for _, row := range rows {
+		if row.Position == 0 || row.Role == nil || *row.Role != "assistant" {
+			continue // The leading assistant prologue has no dataset scope.
+		}
+		var scope struct {
+			Datasets []string `json:"turn_dataset_ids"`
+		}
+		if json.Unmarshal([]byte(row.Metadata), &scope) != nil || scope.Datasets == nil {
+			return false
+		}
+		for _, id := range scope.Datasets {
+			if strings.TrimSpace(id) == "" {
+				return false
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	return validateChatDatasetAccess(ctx, ids) == nil
 }
 
 func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessage) []models.Message {
+	if !canUsePredictionHistory(ctx, rows) {
+		return nil
+	}
 	var history []models.Message
 	remaining := 6000
 	for i := 0; i+1 < len(rows); i += 2 {
@@ -112,12 +135,6 @@ func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessa
 		}
 		question := strings.TrimSpace(*q.Content)
 		if question == "" || compliance.ValidateQuestion(ctx, question) != nil {
-			break
-		}
-		var scope struct {
-			Datasets entity.JSONSlice `json:"turn_dataset_ids"`
-		}
-		if json.Unmarshal([]byte(a.Metadata), &scope) != nil || scope.Datasets == nil || slices.ContainsFunc(scope.Datasets, invalidDatasetID) || validateChatDatasetAccess(ctx, scope.Datasets) != nil {
 			break
 		}
 		answer, err := compliance.FilterOutput(ctx, chatVisibleText(*a.Content))

@@ -102,10 +102,10 @@ func (s *ChatSessionService) generateChatSessionTitle(ctx context.Context, sessi
 	var row struct{ Content, Metadata string }
 	err := dao.DB.WithContext(ctx).Model(&entity.ConversationMessage{}).Select("content", "metadata").
 		Where("conversation_id = ? AND position = ? AND role = ? AND message_id = ? AND content_type = ?", session.ID, turn.Position, "user", turn.MessageID, "text").Scan(&row).Error
-	if err != nil {
+	if err != nil || !chatMessageMatchesTurn(row.Metadata, turn.ID) {
 		return "", err
 	}
-	question := strings.TrimSpace(row.Content)
+	question := trimChatPreview(row.Content)
 	prefix, ok := chatTitlePrefix(ctx, session, question, row.Metadata)
 	if !ok || question == "" || compliance.ValidateQuestion(ctx, question) != nil {
 		return "", nil

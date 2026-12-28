@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -65,6 +66,14 @@ func savedChatPrediction(ctx context.Context, chat *entity.Chat, session *entity
 		return "", err
 	}
 	return runChatSessionTask(ctx, &turn, func(ctx context.Context) (string, error) { return predictChatMessage(ctx, &turn) })
+}
+
+// A deleted turn can be replaced at the same position with the same message ID.
+func chatMessageMatchesTurn(metadata, turnID string) bool {
+	var meta struct {
+		TurnID string `json:"turn_id"`
+	}
+	return turnID != "" && json.Unmarshal([]byte(metadata), &meta) == nil && meta.TurnID == turnID
 }
 
 func runChatSessionTask(ctx context.Context, turn *entity.ChatTurn, run func(context.Context) (string, error)) (string, error) {
