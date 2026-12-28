@@ -47,6 +47,20 @@ func assertJSONTexts(t *testing.T, res ParseResult, want ...string) {
 	}
 }
 
+type jsonTextCase struct {
+	name, file, data string
+	want             []string
+}
+
+func runJSONTextCases(t *testing.T, cases []jsonTextCase) {
+	p := NewJSONParser()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
+		})
+	}
+}
+
 func TestJSONParser_SplitsArrayAndLines(t *testing.T) {
 	p := NewJSONParser()
 	res := p.ParseWithResult(context.Background(), "a.json", []byte(`[{"q":"a"},{"q":"b"}]`))
@@ -82,11 +96,7 @@ func TestJSONParser_LongJSONLRecord(t *testing.T) {
 // readable. Decoded into a float64 and re-encoded with json.Marshal, an id
 // above 2^53 changed digits and "a < b" became "a \u003c b".
 func TestJSONParser_KeepsValuesAsWritten(t *testing.T) {
-	p := NewJSONParser()
-	cases := []struct {
-		name, file, data string
-		want             []string
-	}{
+	runJSONTextCases(t, []jsonTextCase{
 		{
 			name: "object",
 			file: "a.json",
@@ -105,23 +115,14 @@ func TestJSONParser_KeepsValuesAsWritten(t *testing.T) {
 			data: "{\"id\": 12345678901234567890}\n{\"html\": \"<b>x</b>\"}\n",
 			want: []string{`{"id":12345678901234567890}`, `{"html":"<b>x</b>"}`},
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
-		})
-	}
+	})
 }
 
 // Object members keep the order the file wrote them in. Decoded into a Go map
 // and re-encoded, every object came out sorted by key: "name" after
 // "dependencies" in a package.json, "answer" before "question" in a record.
 func TestJSONParser_KeepsObjectKeyOrder(t *testing.T) {
-	p := NewJSONParser()
-	cases := []struct {
-		name, file, data string
-		want             []string
-	}{
+	runJSONTextCases(t, []jsonTextCase{
 		{
 			name: "object file",
 			file: "package.json",
@@ -140,12 +141,7 @@ func TestJSONParser_KeepsObjectKeyOrder(t *testing.T) {
 			data: "{\"age\": 30, \"name\": \"alice\"}\n{\"id\": 1, \"name\": \"bob\", \"id\": 2}\n[1, 2\n{\"q\": \"x\", \"a\": \"y\"}\n{\"cut\": 1",
 			want: []string{`{"age":30,"name":"alice"}`, `{"id":2,"name":"bob"}`, `{"q":"x","a":"y"}`},
 		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assertJSONTexts(t, p.ParseWithResult(context.Background(), tc.file, []byte(tc.data)), tc.want...)
-		})
-	}
+	})
 }
 
 // Files saved by Windows editors and Excel start with a UTF-8 BOM. The shape
