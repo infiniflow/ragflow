@@ -908,12 +908,7 @@ func renderAnySearchReferences(queries []anySearchRenderQuery, maxTokens int) st
 		}
 		headerRendered := false
 		for _, chunk := range query.Chunks {
-			block := strings.Join([]string{
-				"\nID: " + searchReferenceText(chunk["id"]),
-				"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
-				"├── URL: " + searchReferenceText(chunk["url"]),
-				"└── Content:\n" + searchReferenceText(chunk["content"]),
-			}, "\n")
+			block := formatSearchReferenceBlock(chunk, searchReferenceText(chunk["content"]))
 			if !headerRendered {
 				block = header + block
 			}

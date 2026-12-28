@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { installResizeObserverStub } from '../__tests__/form-test-mocks';
+import { installResizeObserverStub } from '../form-test-mocks';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
@@ -111,8 +111,14 @@ describe('SerpWiz node and tool forms', () => {
       />,
     );
     expect(mockNodeForm.getValues('top_n')).toBe(4);
-    expect(withSerpWizTopNDefault({ api_key: 'k' }).top_n).toBe(10);
-    expect(withSerpWizTopNDefault({ api_key: 'k', top_n: 3 }).top_n).toBe(3);
+    expect(withSerpWizTopNDefault({ api_key: 'k' })).toEqual({
+      api_key: 'k',
+      top_n: 10,
+    });
+    expect(withSerpWizTopNDefault({ api_key: 'k', top_n: 3 })).toEqual({
+      api_key: 'k',
+      top_n: 3,
+    });
 
     mockPersistedToolValues = { api_key: 'k', time_period: 'last_week' };
     mountForm(<SerpWizToolForm />);

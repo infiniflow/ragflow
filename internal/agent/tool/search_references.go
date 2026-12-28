@@ -24,6 +24,15 @@ import (
 	"ragflow/internal/tokenizer"
 )
 
+func formatSearchReferenceBlock(chunk map[string]any, content string) string {
+	return strings.Join([]string{
+		"\nID: " + searchReferenceText(chunk["id"]),
+		"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
+		"├── URL: " + searchReferenceText(chunk["url"]),
+		"└── Content:\n" + content,
+	}, "\n")
+}
+
 // renderSearchReferences formats reference chunks for a prompt and stops once
 // the content passes 97% of maxTokens. A maxTokens of 0 or less means no limit.
 func renderSearchReferences(chunks []map[string]any, maxTokens int) string {
@@ -32,12 +41,7 @@ func renderSearchReferences(chunks []map[string]any, maxTokens int) string {
 	for _, chunk := range chunks {
 		content := searchReferenceText(chunk["content"])
 		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + searchReferenceText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
-			"├── URL: " + searchReferenceText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
+		blocks = append(blocks, formatSearchReferenceBlock(chunk, content))
 		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
 			break
 		}

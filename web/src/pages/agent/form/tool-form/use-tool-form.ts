@@ -16,7 +16,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMemo } from 'react';
-import { useForm } from 'react-hook-form';
+import { type DefaultValues, useForm } from 'react-hook-form';
 import { type ZodRawShape, z } from 'zod';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { useValues } from './use-values';
@@ -39,7 +39,7 @@ export function useStandardToolForm<T extends ZodRawShape>({
   const FormSchema = useMemo(() => z.object(partialSchema), [partialSchema]);
 
   const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues: values,
+    defaultValues: values as DefaultValues<z.infer<typeof FormSchema>>,
     resolver: zodResolver(FormSchema),
     mode: validateOnChange ? 'onChange' : undefined,
   });

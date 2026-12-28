@@ -285,7 +285,7 @@ func (d *DatacircleTool) BuildComponentOutputs(envelope map[string]any) map[stri
 	}
 	chunks, _ := buildDatacircleReferences(envelope)
 	return map[string]any{
-		"formalized_content": renderSofyaReferences(chunks, datacirclePromptMaxTokens),
+		"formalized_content": renderSearchReferences(chunks, datacirclePromptMaxTokens),
 		"json":               results,
 	}
 }

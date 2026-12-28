@@ -28,8 +28,6 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-
-	"ragflow/internal/tokenizer"
 )
 
 const specstreamToolName = "specstream_search"
@@ -249,87 +247,11 @@ func (s *SpecStreamTool) ComponentSpec() ComponentSpec {
 }
 
 func (s *SpecStreamTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildSpecStreamReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"content", "snippet"}, []string{"url", "link"})
 }
 
 func (s *SpecStreamTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildSpecStreamReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderSpecStreamReferences(chunks, specstreamPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-func buildSpecStreamReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := searchReferenceText(result["content"])
-		if content == "" {
-			content = searchReferenceText(result["snippet"])
-		}
-		content = truncateSpecStreamRunes(strings.Join(strings.Fields(content), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := searchReferenceText(result["title"])
-		resultURL := searchReferenceText(result["url"])
-		if resultURL == "" {
-			resultURL = searchReferenceText(result["link"])
-		}
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
-}
-
-func renderSpecStreamReferences(chunks []map[string]any, maxTokens int) string {
-	usedTokens := 0
-	blocks := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		content := searchReferenceText(chunk["content"])
-		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + searchReferenceText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
-			"├── URL: " + searchReferenceText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
-		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
-			break
-		}
-	}
-	return strings.Join(blocks, "\n")
-}
-
-func truncateSpecStreamRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
-		return value
-	}
-	return string([]rune(value)[:limit])
+	return buildSearchComponentOutputs(envelope, []string{"content", "snippet"}, []string{"url", "link"}, specstreamPromptMaxTokens)
 }
 
 func specstreamJSON(env specstreamEnvelope) string {

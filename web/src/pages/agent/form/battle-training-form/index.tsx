@@ -15,20 +15,14 @@
  */
 
 import { FormContainer } from '@/components/form-container';
+import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { TopNFormField } from '@/components/top-n-item';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form';
+import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { useTranslate } from '@/hooks/common-hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { memo, useMemo } from 'react';
-import { useForm, useFormContext } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import {
   BattleTrainingOperation,
@@ -62,7 +56,6 @@ export const BattleTrainingFormPartialSchema = {
 
 export function BattleTrainingWidgets() {
   const { t } = useTranslate('flow');
-  const form = useFormContext();
 
   const operationOptions = useMemo(
     () =>
@@ -81,21 +74,13 @@ export function BattleTrainingWidgets() {
         tooltip={t('battleTrainingOperationTip')}
         options={operationOptions}
       />
-      <FormField
-        control={form.control}
-        name={'bot_name'}
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel tooltip={t('battleTrainingBotNameTip')}>
-              {t('battleTrainingBotName')}
-            </FormLabel>
-            <FormControl>
-              <Input {...field} placeholder="bot-name" />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
-      />
+      <RAGFlowFormItem
+        name="bot_name"
+        label={t('battleTrainingBotName')}
+        tooltip={t('battleTrainingBotNameTip')}
+      >
+        <Input placeholder="bot-name" />
+      </RAGFlowFormItem>
       <TopNFormField max={100}></TopNFormField>
     </>
   );

@@ -14,24 +14,26 @@
  *  limitations under the License.
  */
 
-// Shared Jest mocks for agent form tests. Import this module before importing
-// the form under test so i18n and QueryVariable are mocked cleanly without
-// duplicating mock declarations across form test suites.
+// Shared Jest mocks for agent form tests. Lives outside __tests__/ so Jest's
+// default testMatch does not discover it as a test suite. Import this module
+// before importing the form under test.
+const mockIdentityTranslate = (key: string) => key;
+
+// The real selector pulls in the app router, which needs browser globals
+// jsdom lacks (`Request is not defined`). Query binding is not under test.
+jest.mock('./components/query-variable', () => ({
+  QueryVariable: () => null,
+}));
 jest.mock('@/hooks/common-hooks', () => ({
-  useTranslate: () => ({ t: (key: string) => key }),
+  useTranslate: () => ({ t: mockIdentityTranslate }),
 }));
 jest.mock('i18next', () => ({
   ...jest.requireActual('i18next'),
-  t: (key: string) => key,
+  t: mockIdentityTranslate,
 }));
 jest.mock('react-i18next', () => ({
   ...jest.requireActual('react-i18next'),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
-// The real selector pulls in the app router, which needs browser globals
-// jsdom lacks (`Request is not defined`). Query binding is not under test.
-jest.mock('../components/query-variable', () => ({
-  QueryVariable: () => null,
+  useTranslation: () => ({ t: mockIdentityTranslate }),
 }));
 
 export function installResizeObserverStub() {

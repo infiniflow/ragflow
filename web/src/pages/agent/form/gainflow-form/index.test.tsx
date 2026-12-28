@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { installResizeObserverStub } from '../__tests__/form-test-mocks';
+import { installResizeObserverStub } from '../form-test-mocks';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';

@@ -28,9 +28,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 
-	"ragflow/internal/common"
 	"ragflow/internal/service/youcom"
-	"ragflow/internal/tokenizer"
 )
 
 const youComToolName = "youcom_search"
@@ -240,76 +238,11 @@ func (t *YouComTool) ComponentSpec() ComponentSpec {
 }
 
 func (t *YouComTool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildYouComReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"content"}, []string{"url"})
 }
 
 func (t *YouComTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildYouComReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderYouComReferences(chunks, youComPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildYouComReferences turns each usable result into the chunk/docAgg shape
-// the citation path expects. A result with no text is dropped rather than
-// stored as a blank chunk.
-func buildYouComReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["content"])), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := searchReferenceText(result["title"])
-		resultURL := searchReferenceText(result["url"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
-}
-
-func renderYouComReferences(chunks []map[string]any, maxTokens int) string {
-	usedTokens := 0
-	blocks := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		content := searchReferenceText(chunk["content"])
-		usedTokens += tokenizer.NumTokensFromString(content)
-		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + searchReferenceText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
-			"├── URL: " + searchReferenceText(chunk["url"]),
-			"└── Content:\n" + content,
-		}, "\n"))
-		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
-			break
-		}
-	}
-	return strings.Join(blocks, "\n")
+	return buildSearchComponentOutputs(envelope, []string{"content"}, []string{"url"}, youComPromptMaxTokens)
 }
 
 func youComJSON(env youComEnvelope) string {
