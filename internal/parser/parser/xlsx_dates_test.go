@@ -35,6 +35,10 @@ func TestXLSXParserLocalizedDateAndTime(t *testing.T) {
 		want           string
 	}{
 		{"date", "", 31, 45658, false, "2025-01-01"},
+		{"date before midnight", "", 31, 45658.999999, false, "2025-01-01"},
+		{"1904 date before midnight", "ko", 35, 44196.999999, true, "2025-01-01"},
+		{"Heisei before midnight", "ja", 57, 43585.999999, false, "H31.4.30"},
+		{"clock rounds to midnight", "zh-CN", 35, 45658.999999, false, "00:00:00"},
 		{"time", "", 33, 0.5, false, "12:00:00"},
 		{"last afternoon", "", 56, 2958465.5, false, "9999-12-31 12:00:00"},
 		{"last second", "", 56, 2958465.99998843, false, "9999-12-31 23:59:59"},

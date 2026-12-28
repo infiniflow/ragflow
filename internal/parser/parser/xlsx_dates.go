@@ -22,6 +22,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"strconv"
 	"strings"
@@ -31,7 +32,10 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-type xlsxDateFormat func(time.Time) string
+type xlsxDateFormat struct {
+	date  func(time.Time) string
+	clock string
+}
 
 type xlsxDateFormats struct {
 	byStyle  map[int]xlsxDateFormat
@@ -41,18 +45,18 @@ type xlsxDateFormats struct {
 }
 
 func xlsxDateLayout(layout string) xlsxDateFormat {
-	return func(dt time.Time) string { return dt.Format(layout) }
+	return xlsxDateFormat{date: func(dt time.Time) string { return dt.Format(layout) }}
 }
 
 // The document language is optional and independent of the server's locale.
-// A nil formatter means that the ID alone cannot distinguish date from time.
+// A zero format means that the ID alone cannot distinguish date from time.
 func regionalDateFormat(id int, language string) xlsxDateFormat {
 	const minutes = "15:04"
 	switch id {
 	case 32:
-		return xlsxDateLayout(minutes)
+		return xlsxDateFormat{clock: minutes}
 	case 33:
-		return xlsxDateLayout(time.TimeOnly)
+		return xlsxDateFormat{clock: time.TimeOnly}
 	}
 	lang, tag, _ := strings.Cut(language, "-")
 	region, _, _ := strings.Cut(tag, "-")
@@ -60,9 +64,9 @@ func regionalDateFormat(id int, language string) xlsxDateFormat {
 	case "ja":
 		switch id {
 		case 27, 36, 50, 57:
-			return japaneseEraDate(false)
+			return xlsxDateFormat{date: japaneseEraDate(false)}
 		case 28, 29, 51, 54, 58:
-			return japaneseEraDate(true)
+			return xlsxDateFormat{date: japaneseEraDate(true)}
 		case 34, 52, 55:
 			return xlsxDateLayout("2006年1月")
 		case 35, 53, 56:
@@ -78,21 +82,21 @@ func regionalDateFormat(id int, language string) xlsxDateFormat {
 	case "zh":
 		switch id {
 		case 34, 55:
-			return xlsxDateLayout(minutes)
+			return xlsxDateFormat{clock: minutes}
 		case 35, 56:
-			return xlsxDateLayout(time.TimeOnly)
+			return xlsxDateFormat{clock: time.TimeOnly}
 		}
 		switch region {
 		case "hant", "tw":
 			switch id {
 			case 27, 36, 50, 57:
-				return rocDate(false)
+				return xlsxDateFormat{date: rocDate(false)}
 			case 28, 29, 51, 54, 58:
-				return rocDate(true)
+				return xlsxDateFormat{date: rocDate(true)}
 			case 52:
-				return xlsxDateLayout(minutes)
+				return xlsxDateFormat{clock: minutes}
 			case 53:
-				return xlsxDateLayout(time.TimeOnly)
+				return xlsxDateFormat{clock: time.TimeOnly}
 			}
 		case "hans", "cn":
 			switch id {
@@ -105,14 +109,14 @@ func regionalDateFormat(id int, language string) xlsxDateFormat {
 	}
 	switch id {
 	case 34, 35, 52, 53, 55, 56:
-		return nil
+		return xlsxDateFormat{}
 	}
 	return xlsxDateLayout(time.DateOnly)
 }
 
 // Japanese era changes can fall in the middle of a year. These are the
 // eras in the Excel date range, newest first.
-func japaneseEraDate(long bool) xlsxDateFormat {
+func japaneseEraDate(long bool) func(time.Time) string {
 	return func(dt time.Time) string {
 		y, m, d := dt.Date()
 		date := y*10000 + int(m)*100 + d
@@ -138,7 +142,7 @@ func japaneseEraDate(long bool) xlsxDateFormat {
 	}
 }
 
-func rocDate(long bool) xlsxDateFormat {
+func rocDate(long bool) func(time.Time) string {
 	return func(dt time.Time) string {
 		y, m, d := dt.Date()
 		if y < 1912 {
@@ -415,17 +419,24 @@ func (d xlsxDateFormats) formatSerial(value string, format xlsxDateFormat) strin
 	if err != nil || !(serial >= 0 && serial < limit) {
 		return value
 	}
+	// Excelize can round a fractional second into the next calendar day.
+	if format.date != nil {
+		serial = math.Trunc(serial)
+	}
 	dt, err := excelize.ExcelDateToTime(serial, d.date1904)
 	if err != nil {
 		return value
+	}
+	if format.date != nil {
+		return format.date(dt)
 	}
 	dt = dt.Round(time.Second)
 	if dt.Year() > 9999 {
 		// Excelize can round an in-range fraction up to the next midnight.
 		dt = time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC)
 	}
-	if format != nil {
-		return format(dt)
+	if format.clock != "" {
+		return dt.Format(format.clock)
 	}
 	switch {
 	case serial < 1:
