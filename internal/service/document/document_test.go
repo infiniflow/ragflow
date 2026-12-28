@@ -381,6 +381,7 @@ func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.Searc
 	e.search = req
 	return &types.SearchResult{Chunks: []map[string]interface{}{
 		{"id": "source-1"},
+		{"id": "retired-toc", "toc_kwd": "toc"},
 		{"id": "tree-1", "compile_kwd": "tree"},
 		// structure stamps its inferred kind verbatim; both are final products.
 		{"id": "struct-1", "compile_kwd": "hypergraph"},
@@ -388,7 +389,7 @@ func (e *sourceAvailabilityDocEngine) Search(_ context.Context, req *types.Searc
 		{"id": "wiki-1", "compile_kwd": "wiki_page"},
 		{"id": "map-1", "compile_kwd": []interface{}{"wiki_map_active"}},
 		{"id": "nav-1", "compile_kwd": "dataset_nav"},
-	}, Total: 7}, nil
+	}, Total: 8}, nil
 }
 
 func (e *sourceAvailabilityDocEngine) UpdateChunks(_ context.Context, condition map[string]interface{}, newValue map[string]interface{}, _, _ string) error {
