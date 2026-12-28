@@ -262,6 +262,37 @@ func TestCanvasStateWritesNullOutputBuckets(t *testing.T) {
 	}
 }
 
+func TestCanvasStateNestedWritePreservesSourceAndSnapshot(t *testing.T) {
+	t.Parallel()
+	s := NewCanvasState("run", "session")
+	s.SetVar("Source", "order", map[string]any{
+		"id":       "A1",
+		"shipping": map[string]any{"city": "Paris", "zip": "75001"},
+	})
+	order, err := s.GetVar("Source@order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetVar("Draft", "order", order)
+	before := s.Snapshot()
+
+	s.SetVar("Draft", "order.shipping.city", "Lyon")
+
+	for ref, want := range map[string]string{
+		"Source@order.shipping.city": "Paris",
+		"Draft@order.shipping.city":  "Lyon",
+		"Draft@order.shipping.zip":   "75001",
+		"Draft@order.id":             "A1",
+	} {
+		if got, err := s.GetVar(ref); err != nil || got != want {
+			t.Errorf("GetVar(%q) = %v, %v, want %q", ref, got, err, want)
+		}
+	}
+	if got := ValueAtPath(before["Draft"], "order.shipping.city"); got != "Paris" {
+		t.Errorf("previous draft city = %v, want Paris", got)
+	}
+}
+
 func TestCanvasStateCheckpointPreservesCurrentUserMarker(t *testing.T) {
 	t.Parallel()
 	src := NewCanvasState("run-checkpoint", "task-checkpoint")

@@ -65,25 +65,15 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	boxInCrop := buildTableBoxInCrop(cells, boxes, match, scale, cropOffX, cropOffY, rot, tsrErr)
 	positions := tableBoxPositions(boxes, match, pageNum)
 	grid, headerRows := buildTableGrid(cells, boxInCrop, croppedImg, rot, a)
-	item := pdf.TableItem{
-		Cells: cells, Grid: grid, Positions: positions,
-		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
-		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
-		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
-		HeaderRows: headerRows,
-		Page:       pageNum,
-	}
+	item := buildTableItem(cells, grid, positions, scale, cropOffX, cropOffY, match, headerRows, pageNum)
 	writeTableAnnotations(boxes, match.BoxIdx, cells, scale, cropOffX, cropOffY, a.groupCells)
 	a.attachSpanInfo(&item)
 	return item
 }
 
-// detectTableCells scopes the inference permit and the "TSR" span to the single
-// detectCells call, so both end before table post-processing on normal return,
-// error and panic alike, with LIFO closing the span before releasing the permit.
-func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssembler) ([]pdf.TSRCell, error, error) {
+func withInferencePermit(ctx context.Context, fn func()) error {
 	if err := doctype.AcquireInference(ctx); err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer doctype.ReleaseInference()
 	var finishModelCall func()
@@ -95,8 +85,19 @@ func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssemb
 	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
 		finishModelCall = tracker("TSR")
 	}
-	cells, err := a.detectCells(ctx, croppedImg)
-	return cells, err, nil
+	fn()
+	return nil
+}
+
+func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssembler) ([]pdf.TSRCell, error, error) {
+	var cells []pdf.TSRCell
+	var detectErr error
+	if permitErr := withInferencePermit(ctx, func() {
+		cells, detectErr = a.detectCells(ctx, croppedImg)
+	}); permitErr != nil {
+		return nil, nil, permitErr
+	}
+	return cells, detectErr, nil
 }
 
 func buildTableBoxInCrop(cells []pdf.TSRCell, boxes []pdf.TextBox, match pdf.TableMatch, scale, cropOffX, cropOffY float64, rot doctype.TableRotation, tsrErr error) []pdf.TextBox {
@@ -136,9 +137,26 @@ func buildTableBoxInCrop(cells []pdf.TSRCell, boxes []pdf.TextBox, match pdf.Tab
 	return boxInCrop
 }
 
+// buildTableItem constructs the common TableItem geometry shared by the
+// native TSR/VH builder and the generation-based OTSL builder.
+func buildTableItem(cells []pdf.TSRCell, grid [][]pdf.TSRCell, positions []pdf.Position,
+	scale, cropOffX, cropOffY float64, match pdf.TableMatch, headerRows, page int) pdf.TableItem {
+	return pdf.TableItem{
+		Cells: cells, Grid: grid, Positions: positions,
+		Scale: scale, CropOffX: cropOffX, CropOffY: cropOffY,
+		RegionLeft: match.Region.X0 / scale, RegionRight: match.Region.X1 / scale,
+		RegionTop: match.Region.Y0 / scale, RegionBottom: match.Region.Y1 / scale,
+		HeaderRows: headerRows,
+		Page:       page,
+	}
+}
+
 func tableBoxPositions(boxes []pdf.TextBox, match pdf.TableMatch, pageNum int) []pdf.Position {
 	var positions []pdf.Position
 	for _, idx := range match.BoxIdx {
+		if idx < 0 || idx >= len(boxes) {
+			continue
+		}
 		b := boxes[idx]
 		positions = append(positions, pdf.Position{
 			PageNumbers: []int{pageNum},

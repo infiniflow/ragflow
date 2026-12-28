@@ -142,7 +142,7 @@ func TestDecodeChunkInputsMatchesWireAndOwnsMutableFields(t *testing.T) {
 		ID:        "id",
 		Questions: []string{"one"},
 		Positions: json.RawMessage("[[1,2]]"),
-		Extra:     map[string]json.RawMessage{"custom": json.RawMessage(`"old"`)},
+		Fields:    map[string]any{"custom": "old"},
 	}
 	for _, payload := range []map[string]any{
 		{"chunks": []ChunkDoc{source}, "name": "file"},
@@ -169,7 +169,7 @@ func TestDecodeChunkInputsMatchesWireAndOwnsMutableFields(t *testing.T) {
 		}
 		if len(got.Chunks) > 0 && len(got.Chunks[0].Questions) > 0 {
 			got.Chunks[0].Questions[0] = "changed"
-			got.Chunks[0].Extra["custom"][1] = 'X'
+			got.Chunks[0].Fields["custom"] = "changed"
 			got.Chunks[0].Positions[2] = '9'
 		}
 		after, err := json.Marshal(payload)
