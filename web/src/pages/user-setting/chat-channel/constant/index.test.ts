@@ -37,6 +37,9 @@ describe('WeCom RAG mode', () => {
       ),
     );
     expect(wecom).toMatchObject({
+      tooltip: expect.stringContaining(
+        'a bound knowledge layer use Agentic RAG',
+      ),
       defaultValue: 'default',
       options: [{ value: 'default' }, { value: 'naive' }, { value: 'agentic' }],
     });

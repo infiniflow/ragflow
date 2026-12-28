@@ -94,6 +94,15 @@ func TestChatChannelRESTExecution(t *testing.T) {
 				if got, present := body["reasoning"]; got != tc.wantReasoning || present != (tc.wantReasoning != nil) {
 					t.Errorf("reasoning = %v (present=%v), want %v", got, present, tc.wantReasoning)
 				}
+				if tc.channel == "wecom" && tc.mode == "naive" && !agent {
+					level := resolveReasoningLevel(body, map[string]any{"reasoning": reasoningLevelAgentic})
+					if got := selectAgenticEngine(level, true, false); got != "" {
+						t.Errorf("Naive WeCom chat without a knowledge layer selected %q", got)
+					}
+					if got := selectAgenticEngine(level, true, true); got != engineAgenticRAG {
+						t.Errorf("Naive WeCom chat with a bound knowledge layer selected %q", got)
+					}
+				}
 				cc, _ := body["channel_context"].(map[string]any)
 				if cc["channel_id"] != "channel" || cc["chat_id"] != "external" || body["stream"] != true {
 					t.Errorf("body=%v", body)

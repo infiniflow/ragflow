@@ -208,7 +208,7 @@ func TestChatChannelServiceUpdateChatChannelSuccess(t *testing.T) {
 		TenantID: "tenant-1",
 		Name:     "bot-a",
 		Channel:  "wecom",
-		Config:   entity.JSONMap{"token": "old"},
+		Config:   entity.JSONMap{"token": "old", "rag_mode": "agentic"},
 		ChatID:   &chatID,
 		Status:   1,
 	})
@@ -233,6 +233,16 @@ func TestChatChannelServiceUpdateChatChannelSuccess(t *testing.T) {
 	}
 	if updated.Config["token"] != "new" {
 		t.Fatalf("expected updated config, got %+v", updated.Config)
+	}
+	if updated.Config["rag_mode"] != "agentic" {
+		t.Fatalf("legacy edit lost the WeCom RAG mode: %+v", updated.Config)
+	}
+
+	reset, code, err := NewChatChannelService().UpdateChatChannel(ctx, "cc-1", map[string]interface{}{
+		"config": map[string]interface{}{"token": "new", "rag_mode": "default"},
+	})
+	if err != nil || code != common.CodeSuccess || reset.Config["rag_mode"] != "default" {
+		t.Fatalf("explicit reset to assistant default failed: channel=%v code=%v err=%v", reset, code, err)
 	}
 }
 
