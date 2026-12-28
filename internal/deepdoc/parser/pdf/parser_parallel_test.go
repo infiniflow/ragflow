@@ -126,7 +126,7 @@ func makeMultiPageEngine(numPages int) *MockEngine {
 	return &MockEngine{NumPages: numPages, Chars: chars, RenderW: 100, RenderH: 100}
 }
 
-func TestParser_RunPageWorkers_DeterministicOrder(t *testing.T) {
+func TestParseWithPageClient_DeterministicOrder(t *testing.T) {
 	eng := makeTaggedPageEngine(8)
 	p := NewParser(pdf.DefaultParserConfig())
 	res, err := p.ParseWithPageClient(t.Context(), eng, localTestPageParser(p))
@@ -181,7 +181,7 @@ func TestSetPageWorkerPoolSizeHonorsRequestedSize(t *testing.T) {
 	}
 }
 
-func TestParser_RunPageWorkers_PoolSize4_DeterministicOrder(t *testing.T) {
+func TestParseWithPageClient_PoolSize4_DeterministicOrder(t *testing.T) {
 	eng := makeTaggedPageEngine(8)
 	setPoolSize(t, 4)
 	p := NewParser(pdf.DefaultParserConfig())
@@ -192,12 +192,11 @@ func TestParser_RunPageWorkers_PoolSize4_DeterministicOrder(t *testing.T) {
 	assertPageOrder(t, res.Sections, 8)
 }
 
-// TestParser_RunPageWorkers_StableAcrossPoolSizes verifies that the output
-// produced with pool size 1 and pool size N is structurally equivalent:
-// same page numbers, same box count per page, same image fingerprint, same
-// TableItem count. Page concurrency is governed by the process-wide worker
-// pool, not a per-Parser knob.
-func TestParser_RunPageWorkers_StableAcrossPoolSizes(t *testing.T) {
+// TestParseWithPageClient_StableAcrossPoolSizes verifies that the assembled
+// PageHeight map is equivalent for pool sizes 1, 2 and 4 with every page
+// positive. Page concurrency is governed by the process-wide worker pool,
+// not a per-Parser knob.
+func TestParseWithPageClient_StableAcrossPoolSizes(t *testing.T) {
 	eng := makeMultiPageEngine(4)
 	var first map[int]float64
 	for _, par := range []int{1, 2, 4} {
@@ -332,9 +331,9 @@ func TestParser_ProcessPage_UnifiedPath(t *testing.T) {
 	})
 }
 
-// TestParser_RunPageWorkers_CancellationHonored verifies that an already-
+// TestParseWithPageClient_CancellationHonored verifies that an already-
 // cancelled context produces empty results without panicking.
-func TestParser_RunPageWorkers_CancellationHonored(t *testing.T) {
+func TestParseWithPageClient_CancellationHonored(t *testing.T) {
 	eng := makeMultiPageEngine(4)
 	setPoolSize(t, 2)
 	p := NewParser(pdf.DefaultParserConfig())

@@ -38,7 +38,9 @@ const retrievalToolName = "search_my_dateset"
 
 const retrievalToolDescription = "This tool can be utilized for relevant content searching in the datasets."
 
-// retrievalArgs holds the query and the retrieval options supplied by Canvas.
+// retrievalArgs is the JSON schema the model sends into InvokableRun. We
+// accept both `query` (canonical) and `dataset_ids` etc. to
+// match the Python ToolMeta field set.
 type retrievalArgs struct {
 	Query                    string         `json:"query" doc:"The keywords to search the dataset. The keywords should be the most important words/terms (including synonyms) from the original request." required:"true"`
 	DatasetIDs               []string       `json:"dataset_ids,omitempty" schema:"-"`
@@ -85,7 +87,10 @@ type chunkPayload struct {
 	Highlight  string  `json:"highlight,omitempty"`
 }
 
-// RetrievalTool validates requests and dispatches them to the registered RetrievalService.
+// RetrievalTool is the Retrieval tool. It validates the input and
+// dispatches to the registered RetrievalService via
+// SetRetrievalService. When no service is registered, the call
+// surfaces ErrRetrievalServiceMissing.
 type RetrievalTool struct {
 	defaults retrievalArgs
 	name     string
@@ -461,11 +466,17 @@ func resolveRetrievalValue(value any, state *runtime.CanvasState) (any, error) {
 }
 
 // renderChunks concatenates the retrieved chunks into a human-
-// readable content string, prefixing each chunk with its `[ID:...]` header.
+// readable content string, prefixing each chunk with its `[ID:...]` header
+// and, when it is known, the name of its document.
 func renderChunks(chunks []RetrievalChunk, query string) string {
 	var sb strings.Builder
+	lineBreaks := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 	for _, c := range chunks {
-		fmt.Fprintf(&sb, "[ID:%s] %s\n", c.ID, c.Content+c.ImageEvidence)
+		fmt.Fprintf(&sb, "[ID:%s] ", c.ID)
+		if c.DocumentName != "" {
+			fmt.Fprintf(&sb, "Title: %s\n", lineBreaks.Replace(c.DocumentName))
+		}
+		fmt.Fprintf(&sb, "%s\n", c.Content+c.ImageEvidence)
 	}
 	return sb.String()
 }

@@ -177,6 +177,7 @@ var grepChunksSelectFields = []string{
 	"kb_id",
 	"page_num_int",
 	"chunk_order_int",
+	"toc_kwd",
 }
 
 // grepChunksSortFields is the reading-order sort used by grep_chunks and

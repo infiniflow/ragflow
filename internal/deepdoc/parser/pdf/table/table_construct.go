@@ -47,10 +47,6 @@ func StripCaptionFromCells(cells []pdf.TSRCell) {
 	// This pass is intentionally conservative — only clears clearly-non-data text.
 }
 
-// gridToStreamCells flattens a cross-page merged, Y-shifted, X-aligned
-// grid back into the row-major cell stream that the EE V/H renderer consumes,
-// dropping fully-empty phantom / edge columns first. Used only by the
-// RenderVH dispatch below (never by the OSS constructTableCore path).
 func gridToStreamCells(grid [][]pdf.TSRCell) []pdf.TSRCell {
 	if len(grid) == 0 {
 		return nil
@@ -108,8 +104,11 @@ func columnIsEmpty(grid [][]pdf.TSRCell, j int) bool {
 // RenderVH block are EE-only: no OSS-built TableItem sets RenderVH.
 func ConstructTable(cells []pdf.TSRCell, boxes []pdf.TextBox, caption string, item *pdf.TableItem) string {
 	if item != nil && item.RenderVH {
-		if item.GridUnified {
-			return ConstructTableVH(gridToStreamCells(item.Grid), nil, caption)
+		if item.RenderFromGrid {
+			if len(item.VHPageSpans) > 0 {
+				return ConstructTableVHPagedFromCells(item.Cells, item.VHPageSpans, caption)
+			}
+			return ConstructTableVH(item.Cells, nil, caption)
 		}
 		if len(item.VHPageSpans) > 0 {
 			return ConstructTableVHPaged(item.Cells, boxes, item.VHPageSpans, caption)

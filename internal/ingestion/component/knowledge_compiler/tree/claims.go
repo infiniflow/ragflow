@@ -274,7 +274,7 @@ func ExtractClaimsForChunks(ctx context.Context, deps common.Deps, llmID string,
 			return nil
 		})
 	}
-	if err := runBatches(ctx, jobs); err != nil {
+	if err := common.RunBatches(ctx, deps.BatchSubmitter, jobs); err != nil {
 		return nil
 	}
 

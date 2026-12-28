@@ -43,14 +43,19 @@ func useMockDocAnalyzer(t *testing.T) {
 	})
 }
 
+func readDoc1PDF(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "benchmark", "test_docs", "Doc1.pdf"))
+	if err != nil {
+		t.Fatalf("ReadFile(Doc1.pdf): %v", err)
+	}
+	return data
+}
+
 func TestPDFParser_ParseWithResult_CGOFixture(t *testing.T) {
 	useMockDocAnalyzer(t)
 
-	path := filepath.Join("..", "..", "..", "test", "benchmark", "test_docs", "Doc1.pdf")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", path, err)
-	}
+	data := readDoc1PDF(t)
 	pdf := NewPDFParser()
 	ctx := t.Context()
 	res := pdf.ParseWithResult(ctx, "Doc1.pdf", data)
@@ -74,11 +79,7 @@ func TestPDFParser_ParseWithResult_CGOFixture(t *testing.T) {
 func TestPDFParser_ParseWithResult_CGOFixturePlainText(t *testing.T) {
 	useMockDocAnalyzer(t)
 
-	path := filepath.Join("..", "..", "..", "test", "benchmark", "test_docs", "Doc1.pdf")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", path, err)
-	}
+	data := readDoc1PDF(t)
 	pdf := NewPDFParser()
 	pdf.ConfigureFromSetup(map[string]any{"parse_method": "plain_text"})
 	ctx := t.Context()

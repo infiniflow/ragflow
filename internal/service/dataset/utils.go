@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 )
 
 // pipelineVersionOutdated reports whether a dataset pinned pipeline version is
@@ -110,7 +111,7 @@ func datasetListItemToMap(latestByCanvas map[string]string, kb *entity.Knowledge
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              jsonMapValue(kb.ParserConfig),
+		"parser_config":              jsonMapValue(pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig)),
 		"pagerank":                   kb.Pagerank,
 		"embedding_model":            kb.EmbdID,
 		"nickname":                   kb.Nickname,
@@ -151,7 +152,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		"similarity_threshold":       kb.SimilarityThreshold,
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
-		"parser_config":              kb.ParserConfig,
+		"parser_config":              pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig),
 		"pagerank":                   kb.Pagerank,
 		"create_time":                kb.CreateTime,
 		// The dataset header shows "Updated <date> · v<version>"; the version is

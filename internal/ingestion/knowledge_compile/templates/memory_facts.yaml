@@ -92,8 +92,9 @@ config:
   # must not resolve "March 29" to the year the job ran.
   guideline:
     rules_for_time: >-
-      The conversation happened on {observation_time}. Resolve relative or year-less
-      dates against that day when possible; if no year is known, keep the month/day
+      The batch observation time is {observation_time}. Resolve relative or year-less
+      dates against each timed turn's Conversation time. Use the batch observation
+      time for untimed turns when possible. If no year is known, keep the month/day
       in text and omit occurred_start/occurred_end. Never emit year 0000,
       unsupported dates, or today's date.
   global_rules: |

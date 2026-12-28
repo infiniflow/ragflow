@@ -33,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/audio"
@@ -60,6 +61,7 @@ type MessageComponent struct {
 	voice        string
 	lang         string
 	memoryIDs    []string
+	memorySave   bool
 	userID       string
 }
 
@@ -73,8 +75,8 @@ type MessageComponent struct {
 //     (true → "gtts", string → that engine name)
 //   - "voice"         (string) — TTS voice hint
 //   - "lang"          (string) — TTS language tag
-//   - "memory_ids"    ([]string | []any) — list of memory
-//     stores to persist into when memory_save=true
+//   - "memory_ids"    ([]string | []any) — stores to persist into
+//   - "memory_save"   (bool) — whether to persist to those stores (defaults to true)
 //
 // At least one of text/content must produce a non-empty string;
 // otherwise the node emits an empty content (it is the canvas
@@ -97,6 +99,7 @@ func NewMessageComponent(params map[string]any) (Component, error) {
 		voice:        voice,
 		lang:         lang,
 		memoryIDs:    memIDs,
+		memorySave:   messageMemorySave(params["memory_save"], true),
 		userID:       userID,
 	}, nil
 }
@@ -164,9 +167,8 @@ func (m *MessageComponent) Name() string { return m.name }
 //   - auto_play: when m.autoPlay is non-empty, dispatches the
 //     resolved content through the registered audio.Synthesizer
 //     and surfaces base64 audio under outputs["audio"]
-//   - memory_save: when true, calls the registered MemorySaver
-//     with the resolved content (errors are surfaced but not fatal
-//     so a missing memory service does not break the message)
+//   - memory_save: with memory IDs and saving enabled, calls the
+//     registered MemorySaver with the resolved content
 //
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
@@ -324,14 +326,12 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// surface under outputs["memory_error"] so the message still
 	// flows.
 	//
-	// The effective memory IDs come from inputs (runtime override)
-	// or fall back to the DSL-declared m.memoryIDs, saving whenever
-	// memory_ids is non-empty.
+	// Runtime inputs can override the DSL memory IDs and save toggle.
 	memIDs := extractMemoryIDs(inputs)
 	if len(memIDs) == 0 {
 		memIDs = m.memoryIDs
 	}
-	if len(memIDs) > 0 {
+	if len(memIDs) > 0 && messageMemorySave(inputs["memory_save"], m.memorySave) {
 		userID := m.userID
 		// If userID is a canvas variable reference (e.g. "{cpn@user_id}"),
 		// resolve it against the current state.
@@ -615,6 +615,18 @@ func extractMemoryIDs(inputs map[string]any) []string {
 	return extractMemoryIDsFromAny(inputs["memory_ids"])
 }
 
+func messageMemorySave(value any, fallback bool) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
 // extractMemoryIDsFromAny normalises a memory_ids value from any
 // source (DSL params or runtime inputs). Accepts []string and
 // []any[string].
@@ -690,8 +702,8 @@ func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
 		"text":          "Template string with {{...}} references; resolved against the canvas state.",
 		"stream":        "When true, the resolved content is delivered as an SSE stream.",
-		"memory_save":   "When true, persist the message via the registered MemorySaver (default stub returns ErrMemoryServiceMissing).",
-		"memory_ids":    "List of memory-store IDs to persist into (used when memory_save=true).",
+		"memory_save":   "Whether to save to memory_ids. A runtime value overrides the node setting, which defaults to true.",
+		"memory_ids":    "List of memory-store IDs to persist into when saving is enabled.",
 		"output_format": "'html' | 'markdown' | 'plain' rendering; file formats (markdown/md, html, docx, xlsx, pdf) additionally export the content as a downloadable attachment.",
 		"auto_play":     "When truthy, dispatch the resolved text through the audio.Synthesizer.",
 		"voice":         "TTS voice hint (engine-specific).",

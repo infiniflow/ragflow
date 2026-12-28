@@ -82,9 +82,10 @@ func lockDocumentParse(docID string) func() {
 }
 
 // cleanupDocumentTask settles and conditionally deletes the document's task
-// before purging its run-scoped cache state. If the task starts running between
-// settlement and deletion, the conditional delete fails and no cache state is
-// removed for the new run.
+// before purging its run-scoped media cache state. Reusable parser/chunk caches
+// are not purged so a reparse after cancellation can reuse completed work. If
+// the task starts running between settlement and deletion, the conditional
+// delete fails and no cache state is removed for the new run.
 func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, terminalMessage string) error {
 	task, err := s.ingestionTaskSvc.PrepareDocumentTaskForCleanup(ctx, docID, terminalMessage)
 	if err != nil {
@@ -102,6 +103,10 @@ func (s *DocumentService) cleanupDocumentTask(ctx context.Context, docID, termin
 		return nil
 	}
 
+	return s.purgeRemovedTask(ctx, docID, task)
+}
+
+func (s *DocumentService) purgeRemovedTask(ctx context.Context, docID string, task *entity.IngestionTask) error {
 	purgeTaskState := s.purgeTaskState
 	if purgeTaskState == nil {
 		purgeTaskState = ingestionpipeline.PurgeTaskState
@@ -851,6 +856,7 @@ func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, data
 	}, func(rows []map[string]any) error {
 		batchCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)
 		defer cancel()
+		var previewKeys []string
 		for _, row := range rows {
 			if enginetypes.IsNavigationRow(row) || strings.TrimSpace(documentStoreString(row["compile_kwd"])) != "" {
 				continue
@@ -859,11 +865,13 @@ func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, data
 				ids = append(ids, id)
 			}
 			refs = append(refs, entity.ChunkImageOwners(row)...)
-			key, ok := chunkImageStorageKey(datasetID, row)
-			if store != nil && ok && store.ObjExist(batchCtx, datasetID, key) {
-				if err := store.Remove(batchCtx, datasetID, key); err != nil {
-					return err
-				}
+			if key, ok := chunkImageStorageKey(datasetID, row); ok {
+				previewKeys = append(previewKeys, key)
+			}
+		}
+		if store != nil && len(previewKeys) > 0 {
+			if err := storage.RemoveMany(batchCtx, store, datasetID, previewKeys); err != nil {
+				return err
 			}
 		}
 		return batchCtx.Err()
@@ -872,12 +880,10 @@ func (s *DocumentService) cleanSourceImages(ctx context.Context, indexName, data
 }
 
 func chunkImageStorageKey(bucket string, chunk map[string]any) (string, bool) {
-	if id := common.FirstEngineString(chunk["img_id"]); id != "" {
-		return chunkversion.ImageObjectName(bucket, id), true
-	}
-	id := common.FirstEngineString(chunk["id"])
+	id := common.FirstEngineString(chunk["img_id"])
 	if id == "" {
-		id = common.FirstEngineString(chunk["_id"])
+		return "", false
 	}
-	return id, id != ""
+	key := chunkversion.ImageObjectName(bucket, id)
+	return key, key != ""
 }
