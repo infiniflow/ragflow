@@ -459,14 +459,6 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		nextTaskID = ""
-		// Lock the binding before the task row. Unbind deletes the
-		// connector2kb row first and then cancels the binding's active
-		// sync_logs rows, and createScheduledTask below locks the binding, so
-		// locking the task row first would let the two transactions wait on
-		// each other and deadlock.
-		if err := lockTaskBinding(ctx, tx, taskID); err != nil {
-			return err
-		}
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -536,33 +528,6 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 	return attempts, failed, nextTaskID, err
 }
 
-// lockTaskBinding takes the connector2kb row lock of taskID's binding before
-// the caller locks the sync_logs row, matching the unbind lock order
-// (connector2kb, then sync_logs). The task is read without a lock only to find
-// its binding; the caller re-reads it under its row lock afterwards. A missing
-// task or binding locks nothing.
-func lockTaskBinding(ctx context.Context, tx *gorm.DB, taskID string) error {
-	var task entity.SyncLogs
-	if err := tx.WithContext(ctx).Select("connector_id", "kb_id").Where("id = ?", taskID).Take(&task).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		return err
-	}
-	query := tx.WithContext(ctx)
-	if tx.Dialector.Name() != "sqlite" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	var binding entity.Connector2Kb
-	err := query.Select("id").
-		Where("connector_id = ? AND kb_id = ?", task.ConnectorID, task.KbID).
-		Take(&binding).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	return nil
-}
-
 // scheduleNextPeriodicRoundAfterFailure creates the next scheduled round for a
 // periodic sync/prune binding whose round just exhausted its retries, so a
 // temporary source outage does not stop periodic sync for good (#22675).
@@ -577,7 +542,7 @@ func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, tas
 	if tx.Dialector.Name() != "sqlite" {
 		lock = lock.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	if err := lock.Select("id", "status", "config", "refresh_freq", "prune_freq").
+	if err := lock.Select("id", "status", "source", "config", "refresh_freq", "prune_freq").
 		Where("id = ?", task.ConnectorID).Take(&connector).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", nil
@@ -593,7 +558,7 @@ func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, tas
 			return "", nil
 		}
 	case TaskTypePrune:
-		if connector.PruneFreq <= 0 || !utility.ConfigBool(connector.Config, "sync_deleted_files") {
+		if connector.PruneFreq <= 0 || !SyncDeletedFilesEnabled(connector.Source, connector.Config) {
 			return "", nil
 		}
 	default:
@@ -624,7 +589,7 @@ func scheduleNextPeriodicRoundAfterFailure(ctx context.Context, tx *gorm.DB, tas
 		pollRangeStart = &start
 	}
 	fromBeginning := task.FromBeginning != nil && strings.TrimSpace(*task.FromBeginning) == "1"
-	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.TotalDocsIndexed)
+	nextTaskID, err := createScheduledTask(ctx, tx, task.ConnectorID, task.KbID, task.TaskType, fromBeginning, pollRangeStart, task.PollScope, task.FetchRetrySet, task.TotalDocsIndexed)
 	if err != nil {
 		return "", err
 	}

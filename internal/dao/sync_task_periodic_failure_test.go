@@ -267,12 +267,12 @@ func TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns(t *testing.T) {
 	}
 }
 
-// TestTransientFailureLocksBindingBeforeTaskRow checks that failure handling
-// locks the connector2kb binding before it locks the sync_logs task row, the
-// same order unbind uses (delete connector2kb, then cancel sync_logs). The
-// unlocked lookup that only resolves the task's binding is not a lock and is
-// ignored.
-func TestTransientFailureLocksBindingBeforeTaskRow(t *testing.T) {
+// TestTransientFailureLocksTaskRowBeforeBinding checks that failure handling
+// locks the sync_logs task row before it locks the connector2kb binding in
+// createScheduledTask. Unbind cancels the binding's active sync_logs rows
+// before it deletes the connector2kb row, so both paths take these locks in
+// the same order.
+func TestTransientFailureLocksTaskRowBeforeBinding(t *testing.T) {
 	db := setupSyncTaskTestDB(t)
 	seedPeriodicFailureFixture(t, db, periodicFailureOpts{taskType: TaskTypeSync, refreshFreq: 30})
 
@@ -284,9 +284,6 @@ func TestTransientFailureLocksBindingBeforeTaskRow(t *testing.T) {
 	}
 	if err := db.Callback().Query().After("gorm:query").Register("test:record_query_order", record); err != nil {
 		t.Fatalf("register query callback: %v", err)
-	}
-	if err := db.Callback().Update().After("gorm:update").Register("test:record_update_order", record); err != nil {
-		t.Fatalf("register update callback: %v", err)
 	}
 
 	exhaustRetries(t, db)
@@ -304,7 +301,62 @@ func TestTransientFailureLocksBindingBeforeTaskRow(t *testing.T) {
 	if bindingLock < 0 || taskLock < 0 {
 		t.Fatalf("statements = %v, want a connector2kb read and the task row lock", statements)
 	}
-	if bindingLock > taskLock {
-		t.Fatalf("statements = %v, want connector2kb locked before the sync_logs task row", statements)
+	if taskLock > bindingLock {
+		t.Fatalf("statements = %v, want the sync_logs task row locked before connector2kb", statements)
+	}
+}
+
+// TestUnbindCancelsTasksBeforeDeletingBinding checks the unbind statement
+// order: active sync_logs rows are canceled before the connector2kb row is
+// deleted, matching the task-then-binding lock order of failure handling.
+func TestUnbindCancelsTasksBeforeDeletingBinding(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	seedPeriodicFailureFixture(t, db, periodicFailureOpts{taskType: TaskTypeSync, refreshFreq: 30})
+
+	var statements []string
+	record := func(tx *gorm.DB) {
+		if sql := tx.Statement.SQL.String(); sql != "" {
+			statements = append(statements, sql)
+		}
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:record_update_order", record); err != nil {
+		t.Fatalf("register update callback: %v", err)
+	}
+	if err := db.Callback().Delete().After("gorm:delete").Register("test:record_delete_order", record); err != nil {
+		t.Fatalf("register delete callback: %v", err)
+	}
+
+	if err := NewConnectorDAO().UnlinkDatasetConnector(context.Background(), db, "kb-1", "conn-1"); err != nil {
+		t.Fatalf("UnlinkDatasetConnector: %v", err)
+	}
+
+	cancelAt, deleteAt := -1, -1
+	for i, sql := range statements {
+		if cancelAt < 0 && strings.HasPrefix(sql, "UPDATE `sync_logs`") {
+			cancelAt = i
+		}
+		if deleteAt < 0 && strings.HasPrefix(sql, "DELETE FROM `connector2kb`") {
+			deleteAt = i
+		}
+	}
+	if cancelAt < 0 || deleteAt < 0 {
+		t.Fatalf("statements = %v, want a sync_logs cancel and a connector2kb delete", statements)
+	}
+	if cancelAt > deleteAt {
+		t.Fatalf("statements = %v, want sync_logs canceled before connector2kb is deleted", statements)
+	}
+	var task entity.SyncLogs
+	if err := db.Where("id = ?", "task-1").First(&task).Error; err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	if task.Status != SyncStatusCancel {
+		t.Fatalf("task status = %s, want cancel after unbind", task.Status)
+	}
+	var bindings int64
+	if err := db.Model(&entity.Connector2Kb{}).Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Count(&bindings).Error; err != nil {
+		t.Fatalf("count bindings: %v", err)
+	}
+	if bindings != 0 {
+		t.Fatalf("bindings = %d, want 0 after unbind", bindings)
 	}
 }

@@ -181,11 +181,15 @@ func (dao *ConnectorDAO) CancelConnectorTasks(ctx context.Context, db *gorm.DB, 
 }
 
 func unlinkDatasetConnectorTx(ctx context.Context, tx *gorm.DB, kbID, connectorID string) error {
-	if err := tx.WithContext(ctx).Where("kb_id = ? AND connector_id = ?", kbID, connectorID).
-		Delete(&entity.Connector2Kb{}).Error; err != nil {
+	// Cancel the binding's active sync_logs rows before deleting the
+	// connector2kb row. Failure handling and completion lock the task row
+	// before createScheduledTask locks the binding, so deleting the binding
+	// first would let unbind and those paths wait on each other and deadlock.
+	if err := cancelConnectorBindingTasks(ctx, tx, kbID, connectorID); err != nil {
 		return err
 	}
-	return cancelConnectorBindingTasks(ctx, tx, kbID, connectorID)
+	return tx.WithContext(ctx).Where("kb_id = ? AND connector_id = ?", kbID, connectorID).
+		Delete(&entity.Connector2Kb{}).Error
 }
 
 func cancelConnectorBindingTasks(ctx context.Context, tx *gorm.DB, kbID, connectorID string) error {
