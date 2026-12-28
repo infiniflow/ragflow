@@ -90,6 +90,64 @@ func TestUnlimitedOCRPDFInstance(t *testing.T) {
 	}
 }
 
+func TestUnlimitedOCRPDFEndpointPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref, token, setup, env, want string
+	}{
+		{"engine uses setup", "", "", "/setup", "/env", "/setup"},
+		{"engine uses environment", "", "", "", "/env", "/env"},
+		{"tenant credential uses environment", "", "key-b", "/setup", "/env", "/env"},
+		{"tenant credential requires trusted URL", "", "key-b", "/setup", "", ""},
+		{"explicit instance uses its own URL", "model-b", "key-b", "/setup", "/env", "/instance"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _, _ := tenantPDFParserFixture(t, "Unlimited-OCR-2")
+			if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-a").Update("status", "disabled").Error; err != nil {
+				t.Fatal(err)
+			}
+			requests := make(chan pdfParserRequest, 4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- pdfParserRequest{Path: r.URL.Path, Authorization: r.Header.Get("Authorization")}
+				http.Error(w, "route observed", http.StatusBadRequest)
+			}))
+			t.Cleanup(server.Close)
+			url := func(path string) string {
+				if path == "" {
+					return ""
+				}
+				return server.URL + path
+			}
+			t.Setenv(common.EnvUnlimitedOCRServerURL, url(tc.env))
+			t.Setenv(common.EnvUnlimitedOCRAPIServer, "")
+			key := fmt.Sprintf(`{"unlimited_ocr_apiserver":%q,"unlimited_ocr_api_key":%q}`, url("/instance"), tc.token)
+			if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-b").Updates(map[string]any{"extra": "{}", "api_key": key}).Error; err != nil {
+				t.Fatal(err)
+			}
+			setup := schema.ParserSetup{keyParseMethod: "unlimited-ocr-2", "unlimited_ocr_server_url": url(tc.setup)}
+			if tc.ref != "" {
+				setup[keyLayoutRecognizer] = tc.ref
+			}
+			_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", makeTestPDF(1), "tenant-1", setup)
+			if tc.want == "" {
+				if !handled || err == nil || !strings.Contains(err.Error(), "tenant credential requires a server URL") || len(requests) != 0 {
+					t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
+				}
+				return
+			}
+			if !handled || len(requests) != 1 {
+				t.Fatalf("handled=%v, requests=%d, err=%v", handled, len(requests), err)
+			}
+			wantAuth := ""
+			if tc.token != "" {
+				wantAuth = "Bearer " + tc.token
+			}
+			if got := <-requests; got.Path != tc.want+"/file_parse" || got.Authorization != wantAuth {
+				t.Errorf("got %s with %q, want %s/file_parse with %q", got.Path, got.Authorization, tc.want, wantAuth)
+			}
+		})
+	}
+}
+
 func TestUnlimitedOCRPDFRejectsInvalidSelection(t *testing.T) {
 	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("invalid selection reached fallback endpoint")

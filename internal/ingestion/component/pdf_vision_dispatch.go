@@ -337,17 +337,18 @@ func defaultIsUnlimitedOCRLayoutModelID(ctx context.Context, db *gorm.DB, tenant
 	return err == nil && isUnlimitedOCRDriver(resolved.driver)
 }
 
-// Only use the instance's own endpoint for an explicit model selection.
-func unlimitedOCRInstanceURL(config *modelModule.APIConfig) string {
+func unlimitedOCRInstanceURL(config *modelModule.APIConfig, explicit bool) string {
 	if config.BaseURL != nil {
 		if url := strings.TrimRight(strings.TrimSpace(*config.BaseURL), "/"); url != "" {
 			return url
 		}
 	}
-	for _, key := range []string{"unlimited_ocr_server_url", "unlimited_ocr_apiserver"} {
-		if url := strings.TrimRight(modelModule.ProviderJSONConfigValueFromAPIConfig(config, key), "/"); url != "" {
-			return url
-		}
+	if url := strings.TrimRight(modelModule.ProviderJSONConfigValueFromAPIConfig(config, "unlimited_ocr_server_url"), "/"); url != "" {
+		return url
+	}
+	// The instance alias must not redirect engine-only uploads away from setup or the environment.
+	if explicit {
+		return strings.TrimRight(modelModule.ProviderJSONConfigValueFromAPIConfig(config, "unlimited_ocr_apiserver"), "/")
 	}
 	return ""
 }
@@ -431,7 +432,7 @@ func dispatchUnlimitedOCR2PDF(
 				}
 				if apiConfig != nil {
 					resolvedAPIConfig = apiConfig
-					if configuredURL := unlimitedOCRInstanceURL(apiConfig); configuredURL != "" {
+					if configuredURL := unlimitedOCRInstanceURL(apiConfig, modelRef != ""); configuredURL != "" {
 						baseURL = configuredURL
 					} else if modelRef != "" {
 						return nil, fmt.Errorf("parser: selected Unlimited-OCR-2 instance requires a server URL")
