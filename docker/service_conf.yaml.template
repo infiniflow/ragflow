@@ -179,6 +179,12 @@ user_default_llm:
 #   stale_timeout: 30
 # GaussDB metadata DB is configured through GAUSSDB_METADATA_* environment
 # variables and is intentionally not rendered into service_conf.yaml.
+# Named stores a dataset can select with storage_profile. The default remains
+# general.storage_engine. Changing a dataset profile does not migrate objects.
+# storage_profiles:
+#   local:
+#     engine: fs
+#     root: /data/ragflow-local
 # s3:
 #   access_key: 'access_key'
 #   secret_key: 'secret_key'

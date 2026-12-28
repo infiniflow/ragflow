@@ -246,6 +246,9 @@ type CreateDatasetRequest struct {
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`
+	// StorageProfile selects a named object store from storage_profiles.
+	// Empty uses the default storage engine. Changing it does not migrate objects.
+	StorageProfile *string `json:"storage_profile,omitempty"`
 }
 
 // DatasetConnectorRequest represents a connector link request.
@@ -281,6 +284,8 @@ type UpdateDatasetRequest struct {
 	// ParseType indicates pipeline selection mode: 1 = BuiltIn (parser_id),
 	// 2 = Pipeline (pipeline_id). nil means unspecified.
 	ParseType *int `json:"parse_type,omitempty"`
+	// StorageProfile selects a named object store from storage_profiles.
+	StorageProfile *string `json:"storage_profile,omitempty"`
 
 	// ParserConfigProvided reports whether the raw request body contained a
 	// "parser_config" key. An explicitly provided parser_config ({} or null) is a

@@ -326,6 +326,15 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 	}
 	parserConfig = service.ApplyComponentScopedParserConfig(parserConfig, llmID)
 
+	storageProfile := ""
+	if req.StorageProfile != nil {
+		normalized, profileErr := normalizeStorageProfile(*req.StorageProfile)
+		if profileErr != nil {
+			return nil, common.CodeDataError, profileErr
+		}
+		storageProfile = normalized
+	}
+
 	kb := &entity.Knowledgebase{
 		ID:                kbID,
 		PipelineVersionID: pipelineVersionID,
@@ -340,6 +349,7 @@ func (d *DatasetService) CreateDataset(ctx context.Context, req *service.CreateD
 		Language:          language,
 		EmbdID:            embdID,
 		TenantEmbdID:      stringPtrIfNotEmpty(tenantEmbdID),
+		StorageProfile:    storageProfile,
 		Status:            &status,
 	}
 

@@ -32,6 +32,7 @@ const (
 	StorageOSS      StorageType = 5
 	StorageOpenDAL  StorageType = 6
 	StorageGCS      StorageType = 7
+	StorageFS       StorageType = 8
 )
 
 func (s StorageType) String() string {
@@ -50,6 +51,8 @@ func (s StorageType) String() string {
 		return "OPENDAL"
 	case StorageGCS:
 		return "GCS"
+	case StorageFS:
+		return "FS"
 	default:
 		return "UNKNOWN"
 	}

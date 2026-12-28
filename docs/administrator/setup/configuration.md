@@ -227,6 +227,19 @@ When using an external storage backend, you can remove the `minio` service from 
 
 For other S3-compatible backends (AWS S3, Alibaba Cloud OSS, Azure Blob, Google Cloud Storage), see the commented examples in [service_conf.yaml.template](https://github.com/infiniflow/ragflow/blob/main/docker/service_conf.yaml.template).
 
+### Dataset storage profiles
+
+`general.storage_engine` remains the default object store for every dataset and for file-manager buckets. Optional `storage_profiles` add named backends. A dataset selects one profile with `storage_profile` on create or update. Empty keeps the default. Changing the profile after documents exist is rejected because objects are not migrated.
+
+```yaml
+storage_profiles:
+  local:
+    engine: fs
+    root: /data/ragflow-local
+```
+
+Supported profile engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store.
+
 ### `kvrocks`
 
 - `host`: The Kvrocks address used by the Go services. Defaults to `kvrocks:6379` in the Compose deployment.

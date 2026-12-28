@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/server"
+	"ragflow/internal/server/config"
 	"sync"
 	"time"
 )
@@ -48,13 +49,15 @@ func GetStorageFactory() *Factory {
 func Init(ctx context.Context) error {
 	factory := GetStorageFactory()
 
-	globalConfig := server.GetConfig()
 	// Initialize storage based on type
 	if err := factory.initStorage(ctx); err != nil {
 		return err
 	}
+	if err := factory.wrapStorageProfiles(ctx); err != nil {
+		return err
+	}
 
-	common.Info(fmt.Sprintf("Storage initialized: %s", globalConfig.StorageEngineType()))
+	common.Info(fmt.Sprintf("Storage initialized: %s", factory.GetStorage().Type()))
 
 	return nil
 }
@@ -78,8 +81,69 @@ func (f *Factory) initStorage(ctx context.Context) error {
 		return f.initOSS(ctx)
 	case "gcs":
 		return f.initGCS(ctx)
+	case "fs":
+		return f.initFS()
 	default:
 		return fmt.Errorf("unsupported storage type: %s", globalConfig.StorageEngineType())
+	}
+}
+
+func (f *Factory) initFS() error {
+	storage, err := NewFSStorage(server.GetConfig().GetFSConfig().Root)
+	if err != nil {
+		return fmt.Errorf("failed to create filesystem storage: %w", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storage = storage
+	return nil
+}
+
+func (f *Factory) wrapStorageProfiles(ctx context.Context) error {
+	profiles := server.GetConfig().GetStorageProfiles()
+	if len(profiles) == 0 {
+		return nil
+	}
+	backends := make(map[string]Storage, len(profiles))
+	for name, profile := range profiles {
+		impl, err := newProfileStorage(ctx, profile)
+		if err != nil {
+			return fmt.Errorf("storage profile %s: %w", name, err)
+		}
+		backends[name] = impl
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.storage = NewRoutingStorage(f.storage, backends, lookupDatasetStorageProfile)
+	return nil
+}
+
+func newProfileStorage(ctx context.Context, profile config.StorageProfileConfig) (Storage, error) {
+	switch profile.Engine {
+	case "fs":
+		return NewFSStorage(profile.Root)
+	case "minio":
+		return NewMinioStorage(config.MinioConfig{
+			Host:       profile.Host,
+			User:       profile.User,
+			Password:   profile.Password,
+			Bucket:     profile.Bucket,
+			PrefixPath: profile.PrefixPath,
+			Secure:     profile.Secure,
+			Verify:     profile.Verify,
+			Region:     profile.Region,
+		})
+	case "s3":
+		return NewS3Storage(ctx, config.S3Config{
+			AccessKey:   profile.AccessKey,
+			SecretKey:   profile.SecretKey,
+			Region:      profile.Region,
+			EndpointURL: profile.Endpoint,
+			Bucket:      profile.Bucket,
+			PrefixPath:  profile.PrefixPath,
+		})
+	default:
+		return nil, fmt.Errorf("unsupported engine %q", profile.Engine)
 	}
 }
 

@@ -36,6 +36,15 @@ func TestDatasetUpdateAllowsPipelineVersionID(t *testing.T) {
 
 // Adversarial: the whitelist must still reject genuinely unknown fields, proving
 // the fix is a targeted allow-list addition and not a blanket "allow everything".
+func TestDatasetAllowsStorageProfile(t *testing.T) {
+	if !createDatasetAllowedFields["storage_profile"] {
+		t.Fatalf("createDatasetAllowedFields must include storage_profile")
+	}
+	if !updateDatasetAllowedFields["storage_profile"] {
+		t.Fatalf("updateDatasetAllowedFields must include storage_profile")
+	}
+}
+
 func TestDatasetAllowedFieldsRejectUnknownField(t *testing.T) {
 	if createDatasetAllowedFields["__bogus_field__"] {
 		t.Fatalf("createDatasetAllowedFields must not accept unknown fields")

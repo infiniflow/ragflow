@@ -153,6 +153,7 @@ func datasetToMap(ctx context.Context, kb *entity.Knowledgebase) map[string]inte
 		"keywords_similarity_weight": 1 - kb.VectorSimilarityWeight,
 		"parser_id":                  datasetParserIDForResponse(kb.ParserID),
 		"parser_config":              pipelinepkg.NormalizeBuiltinParserConfig(kb.ParserID, kb.PipelineID, kb.ParserConfig),
+		"storage_profile":            kb.StorageProfile,
 		"pagerank":                   kb.Pagerank,
 		"create_time":                kb.CreateTime,
 		// The dataset header shows "Updated <date> · v<version>"; the version is

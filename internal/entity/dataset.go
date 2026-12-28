@@ -126,6 +126,7 @@ type Knowledgebase struct {
 	PipelineID             *string    `gorm:"column:pipeline_id;size:32;index" json:"pipeline_id,omitempty"`
 	PipelineVersionID      *string    `gorm:"column:pipeline_version_id;size:32;index" json:"pipeline_version_id,omitempty"`
 	ParserConfig           JSONMap    `gorm:"column:parser_config;type:json" json:"parser_config"`
+	StorageProfile         string     `gorm:"column:storage_profile;size:64;not null;default:''" json:"storage_profile"`
 	Pagerank               int64      `gorm:"column:pagerank;default:0" json:"pagerank"`
 	GraphragTaskID         *string    `gorm:"column:graphrag_task_id;size:32;index" json:"graphrag_task_id,omitempty"`
 	GraphragTaskFinishAt   *time.Time `gorm:"column:graphrag_task_finish_at" json:"graphrag_task_finish_at,omitempty"`

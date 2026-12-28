@@ -32,6 +32,7 @@ import (
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
+	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -114,6 +115,16 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 			return nil, common.CodeDataError, err
 		}
 		simpleUpdates["language"] = language
+	}
+	if req.StorageProfile != nil {
+		profile, profileErr := normalizeStorageProfile(*req.StorageProfile)
+		if profileErr != nil {
+			return nil, common.CodeDataError, profileErr
+		}
+		if profile != kb.StorageProfile && kb.DocNum > 0 {
+			return nil, common.CodeDataError, errors.New("storage_profile cannot change after documents exist")
+		}
+		simpleUpdates["storage_profile"] = profile
 	}
 	if req.Permission != nil {
 		permission := strings.TrimSpace(*req.Permission)
@@ -685,6 +696,9 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, txCode, err
 	}
 	publishDatasetSyncerTasks(scheduledTaskIDs)
+	if req.StorageProfile != nil {
+		storage.InvalidateDatasetStorageProfile(datasetID)
+	}
 
 	if pagerankUpdate != nil {
 		if err = d.updateDatasetPagerankChunks(ctx, *pagerankUpdate); err != nil {

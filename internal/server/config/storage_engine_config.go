@@ -31,6 +31,7 @@ type StorageConfig struct {
 	S3    S3Config    `mapstructure:"s3"`
 	OSS   OSSConfig   `mapstructure:"oss"`
 	GCS   GCSConfig   `mapstructure:"gcs"`
+	FS    FSConfig    `mapstructure:"fs"`
 }
 
 func (c *Config) ParseStorageEngineConfig(v *viper.Viper) error {
@@ -57,11 +58,37 @@ func (c *Config) ParseStorageEngineConfig(v *viper.Viper) error {
 		c.parseOSSConfig(v)
 	case "gcs":
 		c.parseGCSConfig(v)
+	case "fs":
+		c.parseFSConfig(v)
+		if c.storageEngine.FS.Root == "" {
+			return fmt.Errorf("fs.root is required when general.storage_engine is fs")
+		}
 	default:
 		return fmt.Errorf("invalid storage type: %s", storageEngine)
 	}
 
-	return nil
+	return c.parseStorageProfiles(v)
+}
+
+// FSConfig holds a local filesystem object store.
+type FSConfig struct {
+	Root string `mapstructure:"root"`
+}
+
+func (c *Config) parseFSConfig(v *viper.Viper) {
+	c.storageEngine.FS.Root = ""
+	if !v.IsSet("fs") {
+		return
+	}
+	sub := v.Sub("fs")
+	if sub == nil {
+		return
+	}
+	c.storageEngine.FS.Root = strings.TrimSpace(sub.GetString("root"))
+}
+
+func (c *Config) GetFSConfig() FSConfig {
+	return c.storageEngine.FS
 }
 
 // MinioConfig holds MinIO storage configuration

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"time"
 
 	"ragflow/internal/common"
@@ -32,7 +33,7 @@ import (
 
 // IsNotFound reports whether an object or bucket is missing from storage.
 func IsNotFound(err error) bool {
-	if errors.Is(err, ErrMemoryNotFound) || errors.Is(err, gcs.ErrObjectNotExist) || IsBucketNotFound(err) || isS3NotFound(err) {
+	if errors.Is(err, ErrMemoryNotFound) || errors.Is(err, gcs.ErrObjectNotExist) || IsBucketNotFound(err) || isS3NotFound(err) || os.IsNotExist(err) {
 		return true
 	}
 	var minioErr minio.ErrorResponse
