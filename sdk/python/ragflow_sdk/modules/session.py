@@ -173,7 +173,12 @@ class Session(Base):
         res = self.patch(f"/chats/{self.chat_id}/sessions/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
-            raise Exception(res.get("message"))
+            raise Exception(res.get("message"))  # noqa: TRY002
+        # The service trims and truncates the name, so keep the persisted value
+        # from the response instead of the one passed in.
+        data = res.get("data")
+        if isinstance(data, dict):
+            self._update_from_dict(self.rag, data)
 
 
 class Message(Base):
