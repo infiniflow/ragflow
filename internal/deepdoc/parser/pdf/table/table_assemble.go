@@ -71,12 +71,9 @@ func assembleTable(ctx context.Context, scale float64, croppedImg image.Image, m
 	return item
 }
 
-// detectTableCells scopes the inference permit and the "TSR" span to the single
-// detectCells call, so both end before table post-processing on normal return,
-// error and panic alike, with LIFO closing the span before releasing the permit.
-func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssembler) ([]pdf.TSRCell, error, error) {
+func withInferencePermit(ctx context.Context, fn func()) error {
 	if err := doctype.AcquireInference(ctx); err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer doctype.ReleaseInference()
 	var finishModelCall func()
@@ -88,8 +85,19 @@ func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssemb
 	if tracker := doctype.ModelCallTrackerFrom(ctx); tracker != nil {
 		finishModelCall = tracker("TSR")
 	}
-	cells, err := a.detectCells(ctx, croppedImg)
-	return cells, err, nil
+	fn()
+	return nil
+}
+
+func detectTableCells(ctx context.Context, croppedImg image.Image, a tableAssembler) ([]pdf.TSRCell, error, error) {
+	var cells []pdf.TSRCell
+	var detectErr error
+	if permitErr := withInferencePermit(ctx, func() {
+		cells, detectErr = a.detectCells(ctx, croppedImg)
+	}); permitErr != nil {
+		return nil, nil, permitErr
+	}
+	return cells, detectErr, nil
 }
 
 func buildTableBoxInCrop(cells []pdf.TSRCell, boxes []pdf.TextBox, match pdf.TableMatch, scale, cropOffX, cropOffY float64, rot doctype.TableRotation, tsrErr error) []pdf.TextBox {
