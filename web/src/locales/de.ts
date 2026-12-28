@@ -4545,6 +4545,20 @@ Beispiel: Virtual Hosted Style`,
       searchApiTimePeriodYear: 'Letztes Jahr',
       searchApiApiKeyTip:
         'Erforderlich. Erstellen Sie einen API-Schlüssel auf searchapi.io.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'Durchsucht Google mit der SerpWiz Search API. Jedes Ergebnis enthält Titel, URL, Beschreibung und, sofern bekannt, ein Veröffentlichungsdatum. Erfordert einen API-Schlüssel.',
+      serpWizTimePeriod: 'Zeitraum',
+      serpWizTimePeriodTip:
+        'Schränkt Ergebnisse nach dem Veröffentlichungszeitpunkt ein.',
+      serpWizTimePeriodAny: 'Beliebig',
+      serpWizTimePeriodHour: 'Letzte Stunde',
+      serpWizTimePeriodDay: 'Letzte 24 Stunden',
+      serpWizTimePeriodWeek: 'Letzte Woche',
+      serpWizTimePeriodMonth: 'Letzter Monat',
+      serpWizTimePeriodYear: 'Letztes Jahr',
+      serpWizApiKeyTip:
+        'Erforderlich. Erstellen Sie einen API-Schlüssel auf serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'Eine Websuche-Komponente auf Basis der Exa Search API. Jedes Ergebnis enthält Titel, URL, Highlights (die am besten zur Anfrage passenden Passagen) und, sofern bekannt, ein Veröffentlichungsdatum. Erfordert einen API-Schlüssel.',
@@ -5141,6 +5155,9 @@ Mit diesem Trennzeichen wird der Eingabetext in mehrere Teile zerlegt. Jeder Tei
           'Geben Sie dieser Version einen einprägsamen Alias, damit Sie sie später schnell wiederfinden.',
         outdated:
           'Die konfigurierte Pipeline-Version ist nicht die neueste und wird nicht automatisch aktualisiert.',
+        multipleExtractorsPublishHint:
+          'Veröffentlichen nicht möglich: Eine Pipeline unterstützt höchstens 1 Extractor-Komponente. Bitte behalten Sie nur 1 Extractor-Knoten.',
+        multipleExtractorsVersionHint: 'Mehrere Extractors, nicht verfügbar',
         delete: 'Version löschen',
         deleteConfirmTitle: 'Diese Version löschen?',
         deleteConfirmContent:
