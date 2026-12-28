@@ -42,19 +42,12 @@ func TestConfluenceConnectorSyncPagesCommentsAndAttachments(t *testing.T) {
 		"index_recursively": true,
 		"batch_size":        10,
 	})
-	session, err := connector.OpenSync(context.Background(), SyncRequest{
+	session := openConfluenceTestSync(t, connector, SyncRequest{
 		FromBeginning: true,
 		WindowEnd:     confluenceTestTime(t, "2026-01-03T00:00:00Z"),
 	})
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	defer func() { _ = session.Close() }()
 
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch() error = %v", err)
-	}
+	batch := nextConfluenceTestBatch(t, session)
 	if len(batch.Documents) != 2 {
 		t.Fatalf("len(documents) = %d, want 2", len(batch.Documents))
 	}
@@ -103,8 +96,7 @@ func TestConfluenceConnectorSyncPagesCommentsAndAttachments(t *testing.T) {
 		t.Fatalf("checkpoint = %#v", batch.Checkpoint)
 	}
 
-	_, err = session.NextBatch(context.Background())
-	if !errors.Is(err, io.EOF) {
+	if _, err := session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("second NextBatch() error = %v, want EOF", err)
 	}
 }
@@ -114,30 +106,18 @@ func TestConfluenceConnectorResume(t *testing.T) {
 	defer server.Close()
 
 	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 1})
-	session, err := connector.OpenSync(context.Background(), SyncRequest{
+	session := openConfluenceTestSync(t, connector, SyncRequest{
 		FromBeginning: true,
 		WindowEnd:     confluenceTestTime(t, "2026-01-03T00:00:00Z"),
 	})
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	first, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("first NextBatch() error = %v", err)
-	}
+	first := nextConfluenceTestBatch(t, session)
 
-	resumed, err := connector.OpenSync(context.Background(), SyncRequest{
+	resumed := openConfluenceTestSync(t, connector, SyncRequest{
 		FromBeginning: true,
 		WindowEnd:     confluenceTestTime(t, "2026-01-03T00:00:00Z"),
 		Resume:        first.Checkpoint,
 	})
-	if err != nil {
-		t.Fatalf("resumed OpenSync() error = %v", err)
-	}
-	batch, err := resumed.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("resumed NextBatch() error = %v", err)
-	}
+	batch := nextConfluenceTestBatch(t, resumed)
 	if len(batch.Documents) != 1 || batch.Documents[0].Extension != ".txt" || batch.Documents[0].SourceID == first.Documents[0].SourceID {
 		t.Fatalf("resumed batch = %#v first = %#v", batch.Documents, first.Documents)
 	}
@@ -605,6 +585,28 @@ func TestConfluenceLocationAcceptsInstanceZoneSettings(t *testing.T) {
 	}
 }
 
+// openConfluenceTestSync opens a Confluence sync session and closes it when the
+// test ends.
+func openConfluenceTestSync(t *testing.T, connector *ConfluenceConnector, request SyncRequest) SyncSession {
+	t.Helper()
+	session, err := connector.OpenSync(context.Background(), request)
+	if err != nil {
+		t.Fatalf("OpenSync() error = %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+// nextConfluenceTestBatch returns the next batch of a Confluence sync session.
+func nextConfluenceTestBatch(t *testing.T, session SyncSession) SyncBatch {
+	t.Helper()
+	batch, err := session.NextBatch(context.Background())
+	if err != nil {
+		t.Fatalf("NextBatch() error = %v", err)
+	}
+	return batch
+}
+
 // TestConfluenceSyncQueriesWindowInReportedTimeZone is the regression test for
 // #22260. The instance reports a zone ahead of UTC and the space holds more
 // pages outside the window than one search may page through. Interpreting the
@@ -628,20 +630,13 @@ func TestConfluenceSyncQueriesWindowInReportedTimeZone(t *testing.T) {
 	}
 	pages = append(pages, confluenceWindowPage{id: "2000", title: "InWindow", when: windowStart.Add(2 * time.Minute)})
 
-	server, counters := newConfluenceWindowFixtureServer(t, "Asia/Kolkata", zone, pages)
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{zoneName: "Asia/Kolkata", zone: zone, pages: pages})
 	defer server.Close()
 
 	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 1})
-	session, err := connector.OpenSync(context.Background(), SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	defer func() { _ = session.Close() }()
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
 
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch() error = %v, want the in-window page", err)
-	}
+	batch := nextConfluenceTestBatch(t, session)
 	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
 		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
 	}
@@ -668,20 +663,13 @@ func TestConfluenceSyncPadsBoundsWhenZoneIsUnknown(t *testing.T) {
 		{id: "2", title: "BeforeWindowB", when: windowStart.Add(-30 * time.Minute)},
 		{id: "3", title: "InWindow", when: windowStart.Add(2 * time.Minute)},
 	}
-	server, counters := newConfluenceWindowFixtureServer(t, "", time.UTC, pages)
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{zone: time.UTC, pages: pages})
 	defer server.Close()
 
 	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 10})
-	session, err := connector.OpenSync(context.Background(), SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
-	if err != nil {
-		t.Fatalf("OpenSync() error = %v", err)
-	}
-	defer func() { _ = session.Close() }()
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
 
-	batch, err := session.NextBatch(context.Background())
-	if err != nil {
-		t.Fatalf("NextBatch() error = %v", err)
-	}
+	batch := nextConfluenceTestBatch(t, session)
 	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
 		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
 	}
@@ -690,6 +678,156 @@ func TestConfluenceSyncPadsBoundsWhenZoneIsUnknown(t *testing.T) {
 	}
 	if counters.commentSearches != 1 {
 		t.Fatalf("comment searches = %d, want 1: out-of-window candidates must not be built", counters.commentSearches)
+	}
+}
+
+// TestConfluenceSyncPagesThroughPaddedCandidates covers the padded fallback on a
+// space where more candidates sit before the window than one search's default
+// page ceiling covers. The padding still admits them, so the search budget is
+// sized in candidates and the sync reaches the in-window page instead of failing
+// on every retry from the same waterline.
+func TestConfluenceSyncPagesThroughPaddedCandidates(t *testing.T) {
+	windowStart := mustTime(t, "2026-01-04T10:00:00Z")
+	windowEnd := mustTime(t, "2026-01-04T10:05:00Z")
+
+	pages := make([]confluenceWindowPage, 0, maxConfluenceSearchPages+2)
+	for i := 0; i <= maxConfluenceSearchPages; i++ {
+		pages = append(pages, confluenceWindowPage{
+			id:    fmt.Sprintf("%d", 3000+i),
+			title: fmt.Sprintf("Padded%d", i),
+			when:  windowStart.Add(-90 * time.Minute).Add(time.Duration(i) * time.Second),
+		})
+	}
+	pages = append(pages, confluenceWindowPage{id: "4000", title: "InWindow", when: windowStart.Add(2 * time.Minute)})
+
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{zone: time.UTC, pages: pages})
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 1})
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+
+	batch := nextConfluenceTestBatch(t, session)
+	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
+		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-01-03 10:00'`) {
+		t.Fatalf("page CQL = %q, want the padded lower bound", counters.pageCQL)
+	}
+	if counters.pageSearches != len(pages) {
+		t.Fatalf("page searches = %d, want %d: every padded candidate is paged before the in-window page", counters.pageSearches, len(pages))
+	}
+}
+
+// TestConfluenceSyncCoversRepeatedHourWindow covers a window that crosses a
+// fall-back transition. Both bounds fall inside the repeated hour, where an
+// offset-less literal names two instants and the second occurrence's wall clock
+// is earlier than the first: formatted as-is the bounds reverse and the server
+// returns nothing. Both are widened past the transition so the whole window is
+// covered, and inConfluenceWindow still keeps only the intended rows.
+func TestConfluenceSyncCoversRepeatedHourWindow(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load America/New_York: %v", err)
+	}
+	windowStart := mustTime(t, "2026-11-01T05:50:00Z")
+	windowEnd := mustTime(t, "2026-11-01T06:10:00Z")
+	pages := []confluenceWindowPage{
+		{id: "1", title: "BeforeWindow", when: mustTime(t, "2026-11-01T05:30:00Z")},
+		{id: "2", title: "FirstOccurrence", when: mustTime(t, "2026-11-01T05:55:00Z")},
+		{id: "3", title: "SecondOccurrence", when: mustTime(t, "2026-11-01T06:05:00Z")},
+	}
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{zoneName: "America/New_York", zone: zone, pages: pages})
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 10})
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+
+	batch := nextConfluenceTestBatch(t, session)
+	got := make([]string, 0, len(batch.Documents))
+	for _, doc := range batch.Documents {
+		got = append(got, strings.TrimPrefix(doc.SourceID, server.URL+"/wiki/display/SPACE/"))
+	}
+	if strings.Join(got, ",") != "FirstOccurrence,SecondOccurrence" {
+		t.Fatalf("documents = %v, want both pages inside the window", got)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-11-01 00:50'`) {
+		t.Fatalf("page CQL = %q, want the lower bound widened past the repeated hour", counters.pageCQL)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified < '2026-11-01 02:11'`) {
+		t.Fatalf("page CQL = %q, want the upper bound widened past the repeated hour", counters.pageCQL)
+	}
+}
+
+// TestConfluenceSyncCoversWindowInsideRepeatedHour covers a window that sits
+// inside the second occurrence of a repeated hour. Both bounds are ambiguous, so
+// a server resolving the overlap to the earlier offset would return the first
+// occurrence and drop the requested rows; the widened bounds contain both
+// occurrences and inConfluenceWindow keeps the intended rows.
+func TestConfluenceSyncCoversWindowInsideRepeatedHour(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("load America/New_York: %v", err)
+	}
+	windowStart := mustTime(t, "2026-11-01T06:05:00Z")
+	windowEnd := mustTime(t, "2026-11-01T06:10:00Z")
+	pages := []confluenceWindowPage{
+		{id: "1", title: "FirstOccurrenceOnly", when: mustTime(t, "2026-11-01T05:07:00Z")},
+		{id: "2", title: "InsideRepeatedHour", when: mustTime(t, "2026-11-01T06:07:00Z")},
+	}
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{zoneName: "America/New_York", zone: zone, pages: pages})
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 10})
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+
+	batch := nextConfluenceTestBatch(t, session)
+	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InsideRepeatedHour" {
+		t.Fatalf("documents = %#v, want only the page inside the second occurrence", batch.Documents)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-11-01 00:05'`) {
+		t.Fatalf("page CQL = %q, want the lower bound widened past the repeated hour", counters.pageCQL)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified < '2026-11-01 02:11'`) {
+		t.Fatalf("page CQL = %q, want the upper bound widened past the repeated hour", counters.pageCQL)
+	}
+}
+
+// TestConfluenceSyncPadsBoundsWhenAccountZoneLookupFails pins the zone contract:
+// CQL literals are read in the search account's zone, so when the account
+// response fails the instance default is not a substitute, because the account
+// may carry a zone of its own. The sync keeps the padded bounds, which contain
+// the window whatever that zone is.
+func TestConfluenceSyncPadsBoundsWhenAccountZoneLookupFails(t *testing.T) {
+	zone, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatalf("load America/Los_Angeles: %v", err)
+	}
+	windowStart := mustTime(t, "2026-01-04T10:00:00Z")
+	windowEnd := mustTime(t, "2026-01-04T10:05:00Z")
+	pages := []confluenceWindowPage{
+		{id: "1", title: "BeforeWindow", when: windowStart.Add(-2 * time.Hour)},
+		{id: "2", title: "InWindow", when: windowStart.Add(2 * time.Minute)},
+	}
+	server, counters := newConfluenceWindowFixtureServer(t, &confluenceWindowFixture{
+		zoneName:         "America/Los_Angeles",
+		zone:             zone,
+		pages:            pages,
+		accountZoneFails: true,
+	})
+	defer server.Close()
+
+	connector := newTestConfluenceConnector(t, server.URL, map[string]any{"batch_size": 10})
+	session := openConfluenceTestSync(t, connector, SyncRequest{WindowStart: &windowStart, WindowEnd: windowEnd})
+
+	batch := nextConfluenceTestBatch(t, session)
+	if len(batch.Documents) != 1 || batch.Documents[0].SourceID != server.URL+"/wiki/display/SPACE/InWindow" {
+		t.Fatalf("documents = %#v, want only the in-window page", batch.Documents)
+	}
+	if !strings.Contains(counters.pageCQL, `lastmodified >= '2026-01-03 10:00'`) {
+		t.Fatalf("page CQL = %q, want the padded lower bound, not the instance default", counters.pageCQL)
+	}
+	if strings.Contains(counters.pageCQL, `'2026-01-03 02:00'`) {
+		t.Fatalf("page CQL = %q, want no bound formatted in the instance default after a failed account lookup", counters.pageCQL)
 	}
 }
 
@@ -708,92 +846,128 @@ type confluenceWindowCounters struct {
 	pageCQL            string
 }
 
-// newConfluenceWindowFixtureServer serves a search that reads the offset-less
-// CQL lastmodified literals in zone, the way Confluence reads them, and returns
-// only the pages inside the bounds. An empty zoneName makes both settings
-// endpoints fail, standing in for an instance that cannot report its zone.
-func newConfluenceWindowFixtureServer(t *testing.T, zoneName string, zone *time.Location, pages []confluenceWindowPage) (*httptest.Server, *confluenceWindowCounters) {
+// confluenceWindowFixture serves a search that reads the offset-less CQL
+// lastmodified literals in zone, the way Confluence reads them, and returns only
+// the pages inside the bounds.
+type confluenceWindowFixture struct {
+	t        *testing.T
+	zoneName string
+	zone     *time.Location
+	pages    []confluenceWindowPage
+	counters *confluenceWindowCounters
+	// accountZoneFails makes the account endpoint fail while the instance keeps
+	// reporting zoneName as its default: the case where the account may have a
+	// zone of its own that the sync cannot read. An empty zoneName makes both
+	// endpoints fail, standing in for an instance that reports no zone.
+	accountZoneFails bool
+}
+
+// newConfluenceWindowFixtureServer serves the fixture and returns the server and
+// the counters it records.
+func newConfluenceWindowFixtureServer(t *testing.T, fixture *confluenceWindowFixture) (*httptest.Server, *confluenceWindowCounters) {
 	t.Helper()
 	withConnectorLoopbackTestHook(t)
-	counters := &confluenceWindowCounters{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !confluenceHasBasicAuth(r, "user@example.com", "token") {
-			http.Error(w, "bad auth", http.StatusUnauthorized)
+	fixture.t = t
+	fixture.counters = &confluenceWindowCounters{}
+	server := httptest.NewServer(http.HandlerFunc(fixture.serve))
+	return server, fixture.counters
+}
+
+func (f *confluenceWindowFixture) serve(w http.ResponseWriter, r *http.Request) {
+	if !confluenceHasBasicAuth(r, "user@example.com", "token") {
+		http.Error(w, "bad auth", http.StatusUnauthorized)
+		return
+	}
+	switch r.URL.Path {
+	case "/wiki/api/v2/spaces":
+		writeConfluenceJSON(f.t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
+	case "/wiki/rest/api/user/current":
+		if f.accountZoneFails {
+			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		switch r.URL.Path {
-		case "/wiki/api/v2/spaces":
-			writeConfluenceJSON(t, w, map[string]any{"results": []map[string]any{{"key": "SPACE", "name": "Engineering"}}})
-		case "/wiki/rest/api/user/current", "/wiki/rest/api/settings/systemInfo":
-			if zoneName == "" {
-				http.Error(w, "not found", http.StatusNotFound)
-				return
-			}
-			field := "timeZone"
-			if r.URL.Path == "/wiki/rest/api/settings/systemInfo" {
-				field = "defaultTimeZone"
-			}
-			writeConfluenceJSON(t, w, map[string]any{field: zoneName})
-		case "/wiki/rest/api/content/search":
-			cql := r.URL.Query().Get("cql")
-			switch {
-			case strings.Contains(cql, "type=page"):
-				counters.pageSearches++
-				if counters.pageCQL == "" {
-					counters.pageCQL = cql
-				}
-				lower, hasLower := confluenceCQLBoundInZone(t, cql, "lastmodified >= '", zone)
-				upper, hasUpper := confluenceCQLBoundInZone(t, cql, "lastmodified < '", zone)
-				matched := make([]confluenceWindowPage, 0, len(pages))
-				for _, page := range pages {
-					if hasLower && page.when.Before(lower) {
-						continue
-					}
-					if hasUpper && !page.when.Before(upper) {
-						continue
-					}
-					matched = append(matched, page)
-				}
-				start := confluenceQueryInt(r, "start")
-				limit := confluenceQueryInt(r, "limit")
-				if limit <= 0 {
-					limit = 25
-				}
-				end := start + limit
-				if end > len(matched) {
-					end = len(matched)
-				}
-				results := make([]map[string]any, 0, len(matched))
-				if start < len(matched) {
-					for _, page := range matched[start:end] {
-						results = append(results, confluenceWindowPageJSON(page))
-					}
-				}
-				links := map[string]any{}
-				if end < len(matched) {
-					values := url.Values{}
-					values.Set("cql", cql)
-					values.Set("limit", fmt.Sprint(limit))
-					values.Set("start", fmt.Sprint(end))
-					links["next"] = "/wiki/rest/api/content/search?" + values.Encode()
-				}
-				writeConfluenceJSON(t, w, map[string]any{"results": results, "_links": links})
-			case strings.Contains(cql, "type=attachment"):
-				counters.attachmentSearches++
-				writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
-			case strings.Contains(cql, "type=comment"):
-				counters.commentSearches++
-				writeConfluenceJSON(t, w, map[string]any{"results": []any{}})
-			default:
-				t.Errorf("unexpected CQL: %q", cql)
-				http.Error(w, "unexpected cql", http.StatusInternalServerError)
-			}
-		default:
-			t.Errorf("unexpected request %s", r.URL.String())
-			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		f.writeZone(w, "timeZone", f.zoneName)
+	case "/wiki/rest/api/settings/systemInfo":
+		f.writeZone(w, "defaultTimeZone", f.zoneName)
+	case "/wiki/rest/api/content/search":
+		f.serveSearch(w, r)
+	default:
+		f.t.Errorf("unexpected request %s", r.URL.String())
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}
+}
+
+func (f *confluenceWindowFixture) writeZone(w http.ResponseWriter, field, name string) {
+	if name == "" {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeConfluenceJSON(f.t, w, map[string]any{field: name})
+}
+
+func (f *confluenceWindowFixture) serveSearch(w http.ResponseWriter, r *http.Request) {
+	cql := r.URL.Query().Get("cql")
+	switch {
+	case strings.Contains(cql, "type=page"):
+		f.counters.pageSearches++
+		if f.counters.pageCQL == "" {
+			f.counters.pageCQL = cql
 		}
-	}))
-	return server, counters
+		f.writePageResults(w, r, cql)
+	case strings.Contains(cql, "type=attachment"):
+		f.counters.attachmentSearches++
+		writeConfluenceJSON(f.t, w, map[string]any{"results": []any{}})
+	case strings.Contains(cql, "type=comment"):
+		f.counters.commentSearches++
+		writeConfluenceJSON(f.t, w, map[string]any{"results": []any{}})
+	default:
+		f.t.Errorf("unexpected CQL: %q", cql)
+		http.Error(w, "unexpected cql", http.StatusInternalServerError)
+	}
+}
+
+func (f *confluenceWindowFixture) writePageResults(w http.ResponseWriter, r *http.Request, cql string) {
+	matched := f.matchedPages(cql)
+	start := confluenceQueryInt(r, "start")
+	limit := confluenceQueryInt(r, "limit")
+	if limit <= 0 {
+		limit = 25
+	}
+	end := start + limit
+	if end > len(matched) {
+		end = len(matched)
+	}
+	results := make([]map[string]any, 0, len(matched))
+	if start < len(matched) {
+		for _, page := range matched[start:end] {
+			results = append(results, confluenceWindowPageJSON(page))
+		}
+	}
+	links := map[string]any{}
+	if end < len(matched) {
+		values := url.Values{}
+		values.Set("cql", cql)
+		values.Set("limit", fmt.Sprint(limit))
+		values.Set("start", fmt.Sprint(end))
+		links["next"] = "/wiki/rest/api/content/search?" + values.Encode()
+	}
+	writeConfluenceJSON(f.t, w, map[string]any{"results": results, "_links": links})
+}
+
+func (f *confluenceWindowFixture) matchedPages(cql string) []confluenceWindowPage {
+	lower, hasLower := confluenceCQLBoundInZone(f.t, cql, "lastmodified >= '", f.zone)
+	upper, hasUpper := confluenceCQLBoundInZone(f.t, cql, "lastmodified < '", f.zone)
+	matched := make([]confluenceWindowPage, 0, len(f.pages))
+	for _, page := range f.pages {
+		if hasLower && page.when.Before(lower) {
+			continue
+		}
+		if hasUpper && !page.when.Before(upper) {
+			continue
+		}
+		matched = append(matched, page)
+	}
+	return matched
 }
 
 func confluenceWindowPageJSON(page confluenceWindowPage) map[string]any {
