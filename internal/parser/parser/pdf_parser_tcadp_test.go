@@ -164,7 +164,7 @@ func TestPDFParser_ParseWithResult_TCADPRequiresAPIServer(t *testing.T) {
 // [page, 0, 0, 0, 0]). The shared ingestion pipeline
 // (processChunkPositions -> addPDFPositions, a passthrough) derives
 // top_int=[0], position_int=[[page,0,0,0,0]] and page_num_int=[page] from
-// this field. Elements without a page number (e.g. spreadsheet TCADP)
+// this field. Elements without a page number
 // must NOT receive a positions field.
 func TestTCADPAnyToItems_PropagatesPageNumber(t *testing.T) {
 	cases := []struct {

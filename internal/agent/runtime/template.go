@@ -72,18 +72,20 @@ func ExtractRefs(s string) []string {
 // [a b] and a whole-number float64 such as 1234567 as 1.234567e+06, and the
 // result is sent to LLM prompts and SQL statements.
 func ResolveTemplate(s string, state *CanvasState) (string, error) {
-	return resolveTemplate(s, state, stringifyDisplayValue)
+	return ResolveTemplateFunc(s, state, stringifyDisplayValue)
 }
 
 // ResolveTemplateOperand resolves s like ResolveTemplate but writes non-string
 // values with fmt's %v. The DataOperations filter and Switch use it for
 // comparison operands, which are matched against values formatted the same
-// way, so their comparison behavior does not depend on the JSON rendering.
+// way.
 func ResolveTemplateOperand(s string, state *CanvasState) (string, error) {
-	return resolveTemplate(s, state, func(v any) string { return fmt.Sprintf("%v", v) })
+	return ResolveTemplateFunc(s, state, func(v any) string { return fmt.Sprintf("%v", v) })
 }
 
-func resolveTemplate(s string, state *CanvasState, render func(any) string) (string, error) {
+// ResolveTemplateFunc resolves s like ResolveTemplate but writes every value
+// with render.
+func ResolveTemplateFunc(s string, state *CanvasState, render func(any) string) (string, error) {
 	if !VarRefPattern.MatchString(s) {
 		return s, nil
 	}

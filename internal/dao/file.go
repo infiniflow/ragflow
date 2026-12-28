@@ -220,17 +220,44 @@ func (dao *FileDAO) GetSubtreeIDs(ctx context.Context, db *gorm.DB, tenantID, pf
 	return ids, nil
 }
 
-// GetRootFolder gets or creates root folder for tenant
-func (dao *FileDAO) GetRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
+// FindRootFolder looks up a tenant's root folder without creating one.
+// It queries the indexed (tenant_id, name) pair with name = '/' first so
+// callers holding row locks avoid scanning every file in the tenant, and falls
+// back to the legacy parent_id = id scan only when no '/' root exists (for
+// example, a root renamed before rename guards were introduced).
+func (dao *FileDAO) FindRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
 	var file entity.File
-	err := db.WithContext(ctx).Where("tenant_id = ? AND parent_id = id", tenantID).First(&file).Error
+	err := db.WithContext(ctx).
+		Where("tenant_id = ? AND name = ? AND parent_id = id", tenantID, "/").
+		Take(&file).Error
 	if err == nil {
 		return &file, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	err = db.WithContext(ctx).
+		Where("tenant_id = ? AND parent_id = id", tenantID).
+		Take(&file).Error
+	if err != nil {
+		return nil, err
+	}
+	return &file, nil
+}
+
+// GetRootFolder gets or creates root folder for tenant
+func (dao *FileDAO) GetRootFolder(ctx context.Context, db *gorm.DB, tenantID string) (*entity.File, error) {
+	existing, err := dao.FindRootFolder(ctx, db, tenantID)
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
 
 	// Create root folder if not exists
 	fileID := common.GenerateToken()
-	file = entity.File{
+	file := entity.File{
 		ID:        fileID,
 		ParentID:  fileID,
 		UserID:    tenantID,

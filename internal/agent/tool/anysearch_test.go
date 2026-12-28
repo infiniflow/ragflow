@@ -1320,7 +1320,7 @@ func TestAnySearch_LongURLAndStructuredResultFidelity(t *testing.T) {
 	}
 	result := env.Queries[0].Results[0]
 	if result["url"] != longURL {
-		t.Fatalf("URL was changed: got %d bytes, want %d", len(anySearchText(result["url"])), len(longURL))
+		t.Fatalf("URL was changed: got %d bytes, want %d", len(searchReferenceText(result["url"])), len(longURL))
 	}
 	data, ok := result["data"].(map[string]any)
 	if !ok || data["details"] != largeValue {

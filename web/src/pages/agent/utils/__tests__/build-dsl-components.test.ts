@@ -134,6 +134,111 @@ describe('buildDslComponentsByGraph DataOperations params', () => {
   });
 });
 
+describe('buildDslComponentsByGraph Categorize inferred metadata', () => {
+  const buildCategorizeParams = (
+    form: Record<string, unknown>,
+    edges: Array<Record<string, unknown>> = [],
+  ) => {
+    const node = {
+      id: 'Categorize:TestId',
+      type: 'categorizeNode',
+      position: { x: 0, y: 0 },
+      data: {
+        label: Operator.Categorize,
+        name: 'Categorize',
+        form,
+      },
+    } as any;
+    const components = buildDslComponentsByGraph(
+      [node],
+      edges as any,
+      {},
+    ) as any;
+    return components['Categorize:TestId'].obj.params;
+  };
+
+  it('syncs inferred categories and default with edited items and keeps fallback out', () => {
+    const params = buildCategorizeParams(
+      {
+        items: [
+          { name: 'A renamed', uuid: 'u-a', examples: [] },
+          { name: 'B added', uuid: 'u-b', examples: [] },
+          { name: 'Other renamed', uuid: 'u-other', examples: [] },
+        ],
+        categories: ['A'],
+        default_category: 'Other',
+        __normalize_meta: {
+          categoriesInferred: true,
+          fallbackUuids: ['u-other'],
+          defaultUuid: 'u-other',
+        },
+      },
+      [
+        {
+          source: 'Categorize:TestId',
+          sourceHandle: 'u-a',
+          target: 'a',
+        },
+        {
+          source: 'Categorize:TestId',
+          sourceHandle: 'u-other',
+          target: 'b',
+        },
+      ],
+    );
+
+    expect(params.categories).toEqual(['A renamed', 'B added']);
+    expect(params.default_category).toEqual('Other renamed');
+    expect(params.__normalize_meta).toEqual({
+      categoriesInferred: true,
+      fallbackUuids: ['u-other'],
+      defaultUuid: 'u-other',
+    });
+    expect(params.category_description['A renamed'].to).toEqual(['a']);
+    expect(params.category_description['Other renamed'].to).toEqual(['b']);
+  });
+
+  it('drops an inferred default when its item is removed and preserves explicit categories', () => {
+    const params = buildCategorizeParams({
+      items: [{ name: 'A', uuid: 'u-a', examples: [] }],
+      categories: ['A', 'Explicit extra'],
+      default_category: 'Other',
+      __normalize_meta: {
+        categoriesInferred: false,
+        fallbackUuids: ['u-other'],
+        defaultUuid: 'u-other',
+      },
+    });
+
+    expect(params.categories).toEqual(['A', 'Explicit extra']);
+    expect(params.default_category).toBeUndefined();
+    expect(params.__normalize_meta).toEqual({
+      categoriesInferred: false,
+      fallbackUuids: ['u-other'],
+      defaultUuid: 'u-other',
+    });
+  });
+
+  it('ignores malformed marker fields without throwing', () => {
+    const params = buildCategorizeParams({
+      items: [
+        { name: 'A', uuid: 'u-a', examples: [] },
+        { name: 'B', uuid: 'u-b', examples: [] },
+      ],
+      categories: ['A', 'B'],
+      default_category: 'A',
+      __normalize_meta: {
+        categoriesInferred: true,
+        fallbackUuids: 'not-an-array',
+        defaultUuid: 42,
+      },
+    });
+
+    expect(params.categories).toEqual(['A', 'B']);
+    expect(params.default_category).toEqual('A');
+  });
+});
+
 describe('buildDslComponentsByGraph Begin webhook params', () => {
   const buildBeginNode = (security: Record<string, unknown>) =>
     ({

@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"ragflow/internal/common"
+	"ragflow/internal/migration/progress"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -160,26 +161,26 @@ func BackfillDSLVersionBindings(ctx context.Context, db *gorm.DB) error {
 			ID         string  `gorm:"column:id"`
 			PipelineID *string `gorm:"column:pipeline_id"`
 		}
-		result := db.WithContext(ctx).Table(table).
+		query := db.WithContext(ctx).Table(table).
 			Where("pipeline_id IS NOT NULL AND pipeline_id <> ''").
-			Select("id, pipeline_id").
-			FindInBatches(&rows, 256, func(batchDB *gorm.DB, _ int) error {
-				return batchDB.Transaction(func(tx *gorm.DB) error {
-					for _, row := range rows {
-						if row.PipelineID == nil {
-							continue
-						}
-						res := resolveCanvas(*row.PipelineID)
-						if res.skip {
-							continue
-						}
-						if err := tx.Table(table).Where("id = ?", row.ID).Update("pipeline_version_id", res.versionID).Error; err != nil {
-							return fmt.Errorf("backfill update %s %s: %w", table, row.ID, err)
-						}
+			Select("id, pipeline_id")
+		result := progress.FindInBatches(query, table, &rows, 256, func(batchDB *gorm.DB, _ int) error {
+			return batchDB.Transaction(func(tx *gorm.DB) error {
+				for _, row := range rows {
+					if row.PipelineID == nil {
+						continue
 					}
-					return nil
-				})
+					res := resolveCanvas(*row.PipelineID)
+					if res.skip {
+						continue
+					}
+					if err := tx.Table(table).Where("id = ?", row.ID).Update("pipeline_version_id", res.versionID).Error; err != nil {
+						return fmt.Errorf("backfill update %s %s: %w", table, row.ID, err)
+					}
+				}
+				return nil
 			})
+		})
 		if result.Error != nil {
 			return fmt.Errorf("backfill %s: %w", table, result.Error)
 		}

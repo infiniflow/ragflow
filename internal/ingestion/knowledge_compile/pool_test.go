@@ -17,8 +17,11 @@
 package knowledge_compile
 
 import (
+	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestKCCompileConcurrencyOverride locks the KC_COMPILE_CONCURRENCY env
@@ -56,5 +59,26 @@ func TestKCCompileConcurrencyOverride(t *testing.T) {
 				t.Fatalf("kcCompileConcurrencyOverride() = %d, want %d (env=%q)", got, c.want, c.set)
 			}
 		})
+	}
+}
+
+func TestRunCompilerJobsDoesNotCancelSiblingsOnTransientError(t *testing.T) {
+	var ran atomic.Int32
+	jobs := make([]CompilerJob, 0, 40)
+	jobs = append(jobs, func() error {
+		return errors.New("API request failed with status 429")
+	})
+	for i := 0; i < 39; i++ {
+		jobs = append(jobs, func() error {
+			time.Sleep(5 * time.Millisecond)
+			ran.Add(1)
+			return nil
+		})
+	}
+	if err := runCompilerJobs(t.Context(), jobs); err == nil {
+		t.Fatal("runCompilerJobs returned nil for a failing job")
+	}
+	if got := ran.Load(); got != 39 {
+		t.Fatalf("sibling jobs completed = %d, want 39 (transient error must not cancel queued work)", got)
 	}
 }

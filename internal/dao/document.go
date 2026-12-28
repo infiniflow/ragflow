@@ -18,6 +18,7 @@ package dao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/dao/transaction"
@@ -715,9 +716,17 @@ func (dao *DocumentDAO) GetParsingStatusByKBID(ctx context.Context, db *gorm.DB,
 // NameExistsInKB reports whether a document with the given name already
 // exists in the dataset, comparing names case-insensitively.
 func (dao *DocumentDAO) NameExistsInKB(ctx context.Context, db *gorm.DB, kbID, name string) (bool, error) {
-	var count int64
+	var hit int
 	err := db.WithContext(ctx).Model(&entity.Document{}).
-		Where("LOWER(name) = LOWER(?) AND kb_id = ?", name, kbID).
-		Count(&count).Error
-	return count > 0, err
+		Select("1").
+		Where("kb_id = ? AND LOWER(name) = LOWER(?)", kbID, name).
+		Limit(1).
+		Take(&hit).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
