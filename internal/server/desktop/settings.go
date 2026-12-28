@@ -171,6 +171,9 @@ func ValidateDataDir(path string) (string, error) {
 		return "", errors.New("choose a dedicated directory rather than the home directory")
 	}
 
+	if err := checkDataDirVolumeMounted(clean); err != nil {
+		return "", err
+	}
 	if info, err := os.Stat(clean); err == nil {
 		if !info.IsDir() {
 			return "", fmt.Errorf("%s is a file, not a directory", clean)

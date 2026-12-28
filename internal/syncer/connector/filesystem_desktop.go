@@ -21,6 +21,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -33,6 +34,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/dao/localsource"
 	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 )
@@ -49,14 +51,24 @@ const (
 	filesystemSourceTypePrefixSlash  = SourceFilesystem + "/"
 )
 
+// ErrSourceFileChangedDuringRead is returned by the verified locator reader
+// when a file changed (or was replaced at its path) while its bytes were being
+// read. Returning the error instead of the bytes prevents indexing a torn mix
+// of two revisions.
+var ErrSourceFileChangedDuringRead = errors.New("source file changed while being read")
+
 // FilesystemConnector indexes one directory in place.
 type FilesystemConnector struct {
-	root          string
-	rootIdentity  string
-	recursive     bool
-	ignore        []string
-	sizeThreshold int64
-	maxDocument   int64
+	root             string
+	rootIdentity     string
+	connectorID      string
+	recursive        bool
+	ignore           []string
+	ignoreMatcher    *FilesystemIgnore
+	allowHidden      bool
+	respectGitignore bool
+	sizeThreshold    int64
+	maxDocument      int64
 }
 
 // NewFilesystemConnector builds the connector from a configuration map. The
@@ -71,9 +83,6 @@ func NewFilesystemConnector(config map[string]any) (*FilesystemConnector, error)
 	if err != nil {
 		return nil, fmt.Errorf("resolve root folder %q: %w", root, err)
 	}
-	// WalkDir does not descend into a symlinked root, and a root symlink would
-	// also let the root identity and containers disagree about the path. Store
-	// and scan the target directory instead.
 	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
 		abs = resolved
 	}
@@ -86,14 +95,31 @@ func NewFilesystemConnector(config map[string]any) (*FilesystemConnector, error)
 		maxDocument = filesystemDefaultMaxDocumentSize
 	}
 	rootIdentity, _ := config["root_identity"].(string)
+	connectorID, _ := config["connector_id"].(string)
+	ignore := FilesystemIgnoreList(config)
+	allowHidden := configBoolDefault(config["allow_hidden"], false)
+	respectGitignore := configBoolDefault(config["respect_gitignore"], true)
 	return &FilesystemConnector{
-		root:          abs,
-		rootIdentity:  strings.TrimSpace(rootIdentity),
-		recursive:     configBoolDefault(config["recursive"], true),
-		ignore:        configStringList(config["ignore"]),
-		sizeThreshold: sizeThreshold,
-		maxDocument:   maxDocument,
+		root:             abs,
+		rootIdentity:     strings.TrimSpace(rootIdentity),
+		connectorID:      strings.TrimSpace(connectorID),
+		recursive:        configBoolDefault(config["recursive"], true),
+		ignore:           ignore,
+		ignoreMatcher:    CompileFilesystemIgnore(ignore, respectGitignore, allowHidden, abs),
+		allowHidden:      allowHidden,
+		respectGitignore: respectGitignore,
+		sizeThreshold:    sizeThreshold,
+		maxDocument:      maxDocument,
 	}, nil
+}
+
+// FilesystemIgnoreList resolves the configured ignore patterns with defaults.
+func FilesystemIgnoreList(config map[string]any) []string {
+	ignore := configStringList(config["ignore"])
+	if len(ignore) == 0 {
+		return DefaultFilesystemIgnore()
+	}
+	return ignore
 }
 
 // Validate checks that the root exists, is a directory, and is readable.
@@ -108,9 +134,6 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 	if !info.IsDir() {
 		return fmt.Errorf("root folder %s is not a directory", c.root)
 	}
-	// Validation runs on an unsaved form that has no stored identity yet, so
-	// here only the path's current volume must be identifiable. Runtime scans
-	// use checkVolume and compare the stored identity.
 	if RootIdentity(c.root) == "" {
 		return fmt.Errorf("cannot identify the volume holding %s", c.root)
 	}
@@ -123,15 +146,14 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 }
 
 // checkVolume refuses to work against a different disk mounted at the indexed
-// path: the inode keys stored for the old volume would all miss, and the scan
-// would look like "everything was deleted and replaced".
+// path.
 func (c *FilesystemConnector) checkVolume() error {
 	current := RootIdentity(c.root)
 	if current == "" {
 		return fmt.Errorf("cannot identify the volume holding %s; the source cannot be scanned safely", c.root)
 	}
 	if c.rootIdentity == "" {
-		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder before scanning", c.root)
+		return fmt.Errorf("the source %s has no recorded volume identity; rebuild the folder source before scanning", c.root)
 	}
 	if c.rootIdentity != current {
 		return fmt.Errorf("the volume at %s changed since this source was indexed (was %s, now %s); rebuild the source before scanning", c.root, c.rootIdentity, current)
@@ -155,38 +177,62 @@ func (c *FilesystemConnector) OpenSync(ctx context.Context, request SyncRequest)
 	if err := c.checkVolume(); err != nil {
 		return nil, err
 	}
-	entries, err := c.scan(ctx)
+	if request.ConnectorID != "" {
+		c.connectorID = request.ConnectorID
+	}
+	entries, err := c.scan(ctx, request.ConnectorID)
 	if err != nil {
 		return nil, err
+	}
+	recordFilesystemSnapshot(request.ConnectorID, c.root, entries)
+
+	// Emit only admitted files; skipped entries (binary, video, oversized,
+	// cloud placeholders) are tracked in the skip ledger instead of entering
+	// SyncRunner batches and failing there repeatedly.
+	emitted := make([]filesystemEntry, 0, len(entries))
+	var totalBytes int64
+	for _, entry := range entries {
+		if !entry.isEmitted() {
+			continue
+		}
+		emitted = append(emitted, entry)
+		totalBytes += entry.size
 	}
 	start := 0
 	if request.Resume != nil {
 		cursor := request.Resume.Cursor
-		start = sort.Search(len(entries), func(i int) bool { return entries[i].rel > cursor })
+		start = sort.Search(len(emitted), func(i int) bool { return emitted[i].rel > cursor })
 	}
 	return &filesystemSyncSession{
 		connector:  c,
-		entries:    entries,
+		emitted:    emitted,
 		index:      start,
+		totalBytes: totalBytes,
 		importMode: request.ImportMode,
 	}, nil
 }
 
-// OpenPrune opens a session that streams every source ID currently on disk.
-// A scan that cannot read a directory fails instead of returning a short
-// snapshot, so a prune never deletes documents because a volume was missing.
+// OpenPrune opens a session that streams every non-ignored SourceID currently
+// on disk — including files currently skipped by admission (oversized, binary,
+// video, cloud placeholder) so a file still on disk never has its previously
+// indexed document pruned. A directory read error fails the scan instead of
+// returning a short snapshot.
 func (c *FilesystemConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
 	if err := c.checkVolume(); err != nil {
 		return nil, err
 	}
-	entries, err := c.scan(ctx)
+	if request.ConnectorID != "" {
+		c.connectorID = request.ConnectorID
+	}
+	entries, err := c.scan(ctx, request.ConnectorID)
 	if err != nil {
 		return nil, err
 	}
+	recordFilesystemSnapshot(request.ConnectorID, c.root, entries)
 	return &filesystemPruneSession{entries: entries}, nil
 }
 
-// Fetch reads one file for a copy import.
+// Fetch reads one file for a copy import, with torn-read verification.
 func (c *FilesystemConnector) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
 	var payload filesystemFetchReference
 	if err := decodeFetchReference(ref.Key, &payload); err != nil {
@@ -200,7 +246,12 @@ func (c *FilesystemConnector) Fetch(ctx context.Context, ref FetchReference) ([]
 	if info.Size() > c.sizeThreshold {
 		return nil, fmt.Errorf("%s exceeds size threshold of %d", clean, c.sizeThreshold)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, c.sizeThreshold+1))
+	absPath, err := c.absolutePath(payload.Path)
+	if err != nil {
+		return nil, err
+	}
+	vr := newVerifiedFileReader(file, absPath, info)
+	data, err := io.ReadAll(io.LimitReader(vr, c.sizeThreshold+1))
 	if err != nil {
 		return nil, err
 	}
@@ -210,15 +261,18 @@ func (c *FilesystemConnector) Fetch(ctx context.Context, ref FetchReference) ([]
 	return data, nil
 }
 
-// filesystemFetchReference is the JSON payload a FetchReference carries.
 type filesystemFetchReference struct {
 	Path string `json:"path"`
 }
 
-// scan snapshots the tree. It never reads file contents: identity, size and
-// mtime are enough for the runner to decide what changed.
-func (c *FilesystemConnector) scan(ctx context.Context) ([]filesystemEntry, error) {
+// scan snapshots the tree with gitignore-aware pruning and computes content
+// hashes through the Carry cache (double-condition cached: no dirty event for
+// the file/its ancestors AND identical size/mtime/identity fingerprint).
+func (c *FilesystemConnector) scan(ctx context.Context, connectorID string) ([]filesystemEntry, error) {
 	entries := make([]filesystemEntry, 0, 256)
+	seenRels := make(map[string]bool, 256)
+	var skips []localsource.SkipEntry
+
 	err := filepath.WalkDir(c.root, func(absolute string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			// An unreadable directory must fail the scan: treating it as empty
@@ -236,21 +290,19 @@ func (c *FilesystemConnector) scan(ctx context.Context) ([]filesystemEntry, erro
 			return fmt.Errorf("resolve relative path for %s: %w", absolute, err)
 		}
 		rel = filepath.ToSlash(rel)
-		if !c.recursive && strings.Contains(rel, "/") {
+		if !c.recursive {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if c.ignored(rel, entry.Name()) {
+		if ignored, _ := c.ignoreMatcher.Ignored(rel, entry.Name(), entry.IsDir()); ignored {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			// Following symlinks can escape the root and duplicate subtrees;
-			// the default is not to follow them.
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -261,63 +313,87 @@ func (c *FilesystemConnector) scan(ctx context.Context) ([]filesystemEntry, erro
 		}
 		info, err := entry.Info()
 		if err != nil {
+			// A file deleted between enumeration and stat is skipped without
+			// failing the whole run (prune still sees a complete dir walk).
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
 			return fmt.Errorf("stat %s: %w", absolute, err)
 		}
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		entries = append(entries, filesystemEntry{
+		seenRels[rel] = true
+
+		e := filesystemEntry{
 			rel:      rel,
 			size:     info.Size(),
 			modified: info.ModTime(),
 			identity: filesystemIdentity(info, rel),
 			revision: filesystemRevision(info),
-		})
+		}
+		if filesystemIsDataless(info) {
+			e.skipCode = localsource.ReasonCloudPlaceholder
+			e.skipReason = "cloud placeholder (iCloud) not downloaded locally; download it to index its content"
+		} else {
+			c.classifyFilesystemAdmission(rel, &e)
+			if e.skipCode == "" {
+				digest, ok := carryStore.digestFor(c.root, rel, absolute, info)
+				if !ok {
+					// Changed mid-hash or unreadable right now: skip emitting this
+					// round without marking it permanently unsupported; its old
+					// document (if any) is retained because rel is in seenRels.
+					e.transientSkip = true
+				} else {
+					e.contentHash = digest
+				}
+			}
+		}
+		if e.skipCode != "" {
+			skips = append(skips, localsource.SkipEntry{
+				ConnectorID: connectorID,
+				Rel:         rel,
+				ReasonCode:  e.skipCode,
+				Reason:      e.skipReason,
+				Revision:    e.revision,
+				Size:        e.size,
+			})
+		}
+		entries = append(entries, e)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	pruneCarryRoot(c.root, seenRels)
+
+	if connectorID != "" && dao.DB != nil {
+		if changed, err := localsource.SyncScanSkips(ctx, dao.DB, connectorID, skips, seenRels); err != nil {
+			common.Warn("local source: persist skip ledger failed: " + err.Error())
+		} else if changed > 0 {
+			common.Info(fmt.Sprintf("local source: %d files skipped (%d new or changed) in %s", len(skips), changed, c.root))
+		}
+	}
 	return entries, nil
 }
 
-// ignored reports whether a path is excluded by the configured patterns.
 func (c *FilesystemConnector) ignored(rel, name string) bool {
+	if c.ignoreMatcher != nil {
+		ignored, _ := c.ignoreMatcher.Ignored(rel, name, false)
+		return ignored
+	}
 	return filesystemPathIgnored(c.ignore, rel, name)
 }
 
-// FilesystemPathIgnored reports whether a path is excluded by a filesystem
-// source's ignore patterns. It is the same matcher scan uses, exported so the
-// desktop watcher skips the same subtrees instead of watching ignored trees.
 func FilesystemPathIgnored(ignore []string, rel, name string) bool {
 	return filesystemPathIgnored(ignore, rel, name)
 }
 
-func filesystemPathIgnored(ignore []string, rel, name string) bool {
-	for _, pattern := range ignore {
-		if pattern == name {
-			return true
-		}
-		if matched, err := path.Match(pattern, name); err == nil && matched {
-			return true
-		}
-		if matched, err := path.Match(pattern, rel); err == nil && matched {
-			return true
-		}
-	}
-	return false
-}
-
-// FilesystemWatchOptions returns the traversal options stored in a filesystem
-// connector config, parsed with the same defaults the scanner uses.
 func FilesystemWatchOptions(config map[string]any) (bool, []string) {
-	return configBoolDefault(config["recursive"], true), configStringList(config["ignore"])
+	return configBoolDefault(config["recursive"], true), FilesystemIgnoreList(config)
 }
 
-// cleanLocator validates a source locator without rewriting it: leading or
-// trailing spaces are part of the file name. Only an actually empty value is
-// missing; "." and ".." and absolute or volume-qualified paths are invalid.
 func (c *FilesystemConnector) cleanLocator(locator string) (string, error) {
 	if locator == "" {
 		return "", fmt.Errorf("invalid source locator %q", locator)
@@ -338,9 +414,6 @@ func (c *FilesystemConnector) cleanLocator(locator string) (string, error) {
 	return clean, nil
 }
 
-// absolutePath joins a source locator onto the root and refuses anything that
-// escapes it lexically. The locator comes from the database, which a user can
-// edit, so it is validated rather than trusted.
 func (c *FilesystemConnector) absolutePath(locator string) (string, error) {
 	clean, err := c.cleanLocator(locator)
 	if err != nil {
@@ -349,10 +422,6 @@ func (c *FilesystemConnector) absolutePath(locator string) (string, error) {
 	return filepath.Join(c.root, filepath.FromSlash(clean)), nil
 }
 
-// openWithinRoot opens one locator under the root. os.Root refuses symbolic
-// links and junctions that escape the directory at open time on every
-// platform, which the lexical check alone cannot do when a component is
-// replaced by a link after a scan.
 func (c *FilesystemConnector) openWithinRoot(locator string) (*os.File, os.FileInfo, string, error) {
 	clean, err := c.cleanLocator(locator)
 	if err != nil {
@@ -379,38 +448,60 @@ func (c *FilesystemConnector) openWithinRoot(locator string) (*os.File, os.FileI
 	return file, info, clean, nil
 }
 
-// filesystemEntry is one regular file in the snapshot.
 type filesystemEntry struct {
-	rel      string
-	size     int64
-	modified time.Time
-	identity string
-	revision string
+	rel           string
+	size          int64
+	modified      time.Time
+	identity      string
+	revision      string
+	contentHash   string
+	skipCode      string
+	skipReason    string
+	transientSkip bool
+	extOverride   string
+	displayName   string
 }
 
-// filesystemSyncSession streams the snapshot in batches.
+func (e filesystemEntry) isEmitted() bool {
+	return e.skipCode == "" && !e.transientSkip
+}
+
 type filesystemSyncSession struct {
 	connector  *FilesystemConnector
-	entries    []filesystemEntry
+	emitted    []filesystemEntry
 	index      int
+	totalBytes int64
 	importMode string
 }
 
-// NextBatch emits one batch and the checkpoint that resumes after it.
+// ProgressTotals reports the item and byte denominators of the files this
+// session will actually emit, for byte-weighted progress/ETA tracking.
+func (s *filesystemSyncSession) ProgressTotals() (items int, bytes int64) {
+	return len(s.emitted) - s.index, s.remainingBytes()
+}
+
+func (s *filesystemSyncSession) remainingBytes() int64 {
+	var sum int64
+	for _, e := range s.emitted[s.index:] {
+		sum += e.size
+	}
+	return sum
+}
+
 func (s *filesystemSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return SyncBatch{}, err
 	}
-	if s.index >= len(s.entries) {
+	if s.index >= len(s.emitted) {
 		return SyncBatch{}, io.EOF
 	}
 	end := s.index + filesystemDefaultBatchSize
-	if end > len(s.entries) {
-		end = len(s.entries)
+	if end > len(s.emitted) {
+		end = len(s.emitted)
 	}
 	batch := SyncBatch{Documents: make([]SourceDocument, 0, end-s.index)}
 	var last filesystemEntry
-	for _, entry := range s.entries[s.index:end] {
+	for _, entry := range s.emitted[s.index:end] {
 		batch.Documents = append(batch.Documents, s.document(entry))
 		last = entry
 	}
@@ -419,29 +510,35 @@ func (s *filesystemSyncSession) NextBatch(ctx context.Context) (SyncBatch, error
 	return batch, nil
 }
 
-// Close releases nothing: a batch holds plain values.
 func (s *filesystemSyncSession) Close() error { return nil }
 
-// Fetch reads one file for a copy import.
 func (s *filesystemSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
 	return s.connector.Fetch(ctx, ref)
 }
 
 func (s *filesystemSyncSession) document(entry filesystemEntry) SourceDocument {
 	name := path.Base(entry.rel)
+	ext := strings.ToLower(path.Ext(name))
+	if entry.extOverride != "" {
+		ext = entry.extOverride
+	}
 	document := SourceDocument{
 		SourceID: entry.identity,
-		// The display name is the file's own name: the directory is carried by
-		// Locator and shown as its own column. Rendering "a / b/report.md" as a
-		// file name is what confuses users.
+		// The display name is the file's own name; directories live in Locator
+		// and DisplayName carries the exact original name when Extension was
+		// normalized for parser routing (e.g. .yaml -> .txt).
 		SemanticIdentifier: name,
-		Extension:          strings.ToLower(path.Ext(name)),
+		DisplayName:        entry.displayName,
+		Extension:          ext,
 		Locator:            entry.rel,
 		SizeBytes:          entry.size,
 		UpdatedAt:          entry.modified,
-		Fingerprint:        entry.revision,
+		// Fingerprint is the real content hash (not mtime:size), so touching a
+		// file without changing bytes never triggers a re-parse, and content_hash
+		// keeps its meaning per the zero-copy design.
+		Fingerprint: entry.contentHash,
 	}
-	if document.Extension == "" {
+	if document.Extension == "" || document.Extension == "." {
 		document.Extension = ".txt"
 	}
 	if s.importMode != "reference" {
@@ -453,13 +550,11 @@ func (s *filesystemSyncSession) document(entry filesystemEntry) SourceDocument {
 	return document
 }
 
-// filesystemPruneSession streams every source ID in the snapshot.
 type filesystemPruneSession struct {
 	entries []filesystemEntry
 	index   int
 }
 
-// NextBatch emits one prune batch.
 func (s *filesystemPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return PruneBatch{}, err
@@ -479,17 +574,12 @@ func (s *filesystemPruneSession) NextBatch(ctx context.Context) (PruneBatch, err
 	return batch, nil
 }
 
-// Close releases nothing.
 func (s *filesystemPruneSession) Close() error { return nil }
 
-// filesystemReader resolves documents of this source family back to disk. It is
-// registered with the blob layer so parsing, previewing and downloading a
-// zero-copy document all read the file in place.
 type filesystemReader struct{}
 
-// OpenLocator opens the file a document locator points at.
 func (filesystemReader) OpenLocator(ctx context.Context, sourceType, locator string) (io.ReadCloser, int64, error) {
-	connector, err := loadFilesystemConnector(ctx, sourceType)
+	connector, err := loadFilesystemConnectorCached(ctx, sourceType)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -504,11 +594,14 @@ func (filesystemReader) OpenLocator(ctx context.Context, sourceType, locator str
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("%s is %d bytes, which exceeds the %d-byte limit for this source", clean, info.Size(), connector.maxDocument)
 	}
-	return file, info.Size(), nil
+	absPath, err := connector.absolutePath(clean)
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, err
+	}
+	return newVerifiedFileReader(file, absPath, info), info.Size(), nil
 }
 
-// loadFilesystemConnector rebuilds a connector from its stored configuration.
-// sourceType is "<source>/<connectorID>".
 func loadFilesystemConnector(ctx context.Context, sourceType string) (*FilesystemConnector, error) {
 	if !strings.HasPrefix(strings.ToLower(sourceType), filesystemSourceTypePrefixSlash) {
 		return nil, fmt.Errorf("source %q is not a local folder", sourceType)
@@ -522,16 +615,13 @@ func loadFilesystemConnector(ctx context.Context, sourceType string) (*Filesyste
 	if err != nil {
 		return nil, err
 	}
-	// The connector column is the single source of the volume identity;
-	// config is user-editable form data and carries no duplicate copy.
 	config["root_identity"] = record.RootIdentity
+	config["connector_id"] = connectorID
 	return NewFilesystemConnector(config)
 }
 
-// mustJSON renders a fetch reference for the session to read back.
 func mustJSON(value any) string { return utility.MustJSON(value) }
 
-// decodeFetchReference unmarshals a fetch reference key.
 func decodeFetchReference(key string, target any) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("fetch reference is empty")
@@ -539,8 +629,6 @@ func decodeFetchReference(key string, target any) error {
 	return json.Unmarshal([]byte(key), target)
 }
 
-// configStringList reads a string list from either a JSON array or a
-// comma-separated string, which is how the desktop form submits patterns.
 func configStringList(value any) []string {
 	switch typed := value.(type) {
 	case nil:

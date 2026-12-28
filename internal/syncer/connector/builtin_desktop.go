@@ -18,7 +18,14 @@
 
 package connector
 
-import "ragflow/internal/storage"
+import (
+	"context"
+
+	"ragflow/internal/common"
+	"ragflow/internal/dao"
+	"ragflow/internal/entity"
+	"ragflow/internal/storage"
+)
 
 // registerDesktopBuiltIns adds the sources only the desktop build can serve.
 //
@@ -27,6 +34,38 @@ import "ragflow/internal/storage"
 // of a deployed cluster. Keeping it here means the deployed binary does not
 // link the implementation at all.
 func registerDesktopBuiltIns(registry *Registry) {
-	registerBuiltIn(registry, SourceFilesystem, NewFilesystemConnector)
+	registry.RegisterConfigFactory(SourceFilesystem, func(config map[string]any) (Connector, error) {
+		c, err := NewFilesystemConnector(config)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	})
+	registry.Register(SourceFilesystem, func(ctx context.Context, taskContext dao.SyncTaskContext) (Connector, error) {
+		config, err := common.DecryptConnectorCredentials(taskContext.Connector.Config)
+		if err != nil {
+			return nil, err
+		}
+		// Volume identity lives in connector.root_identity column, not in the
+		// Config JSON map. Inject it explicitly (with a DB fallback if the task
+		// query did not populate the column on the struct) so checkVolume always
+		// has the recorded identity for scan and prune.
+		rootIdentity := taskContext.Connector.RootIdentity
+		if rootIdentity == "" && dao.DB != nil && taskContext.Connector.ID != "" {
+			var stored string
+			if err := dao.DB.WithContext(ctx).Model(&entity.Connector{}).
+				Where("id = ?", taskContext.Connector.ID).
+				Pluck("root_identity", &stored).Error; err == nil {
+				rootIdentity = stored
+			}
+		}
+		config["root_identity"] = rootIdentity
+		config["connector_id"] = taskContext.Connector.ID
+		c, err := NewFilesystemConnector(config)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	})
 	storage.Register(SourceFilesystem, filesystemReader{})
 }

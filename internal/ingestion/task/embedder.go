@@ -164,7 +164,7 @@ func (e *embedder) Encode(ctx context.Context, texts []string) ([]componentpkg.E
 	var lastErr error
 	for _, limit := range overLimitLadder(limiter.Limit(maxTokens)) {
 		candidate, own := trimAll(texts, limiter.Counter(), limit)
-		embeds, usage, err := e.embedWithFailover(ctx, candidate)
+		embeds, usage, err := embedBatchWithLimitAdmission(ctx, e.quotaKey(), candidate, e.embedWithFailover)
 		if err == nil {
 			e.recordUsage(cal, calKey, own, usage)
 			return distributeTokenCount(embeds, usage, own), nil
@@ -272,7 +272,9 @@ func (e *embedder) embedWithRetry(ctx context.Context, texts []string) ([]models
 			return nil, 0, cerr
 		}
 		usage := &common.ModelUsage{StartAt: time.Now()}
+		releaseAdmission := acquireEmbedAdmission(ctx, quota)
 		embeds, err = e.model.Embed(ctx, req, config, usage)
+		releaseAdmission(err)
 		if err == nil {
 			return embeds, usage.InputTokens, nil
 		}
@@ -460,7 +462,7 @@ func (e *embedder) encodeIsolating(ctx context.Context, texts []string, limiter 
 			trimmed := counter.TrimToLimit(text, limit)
 			own := counter.Count(trimmed)
 			candidate := []string{trimmed}
-			embeds, usage, err := e.embedWithFailover(ctx, candidate)
+			embeds, usage, err := embedBatchWithLimitAdmission(ctx, e.quotaKey(), candidate, e.embedWithFailover)
 			if err == nil {
 				e.recordUsage(cal, calKey, []int{own}, usage)
 				out[i] = distributeTokenCount(embeds, usage, []int{own})[0]
