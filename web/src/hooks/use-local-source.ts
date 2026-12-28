@@ -99,6 +99,7 @@ export interface LocalSourcePreview {
   ignore: string[];
   removed_indexed_count?: number;
   removed_indexed_examples?: string[];
+  removal_estimate_unavailable?: boolean;
 }
 
 export interface LocalFolderAttachOptions {
@@ -233,7 +234,11 @@ export const previewLocalFolderSource = async (body: {
     preview: LocalSourcePreview;
     removed_indexed_count?: number;
     removed_indexed_examples?: string[];
+    removal_estimate_unavailable?: boolean;
   }>(post(api.previewLocalFolderSource, body));
+  if (data.removal_estimate_unavailable) {
+    return { ...data.preview, removal_estimate_unavailable: true };
+  }
   if (data.removed_indexed_count !== undefined) {
     return {
       ...data.preview,

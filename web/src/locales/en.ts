@@ -576,6 +576,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
         scanTriggered: 'Scan started',
         shrinkPreviewHint:
           'New rules remove {{count}} indexed docs (disk files untouched)',
+        removalEstimateUnavailable:
+          'Removal estimate unavailable right now; rules were not saved',
         shrinkConfirmBody:
           'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
         shrinkConfirmOk: 'Remove & save',

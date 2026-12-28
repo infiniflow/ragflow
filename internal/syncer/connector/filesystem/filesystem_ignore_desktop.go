@@ -19,6 +19,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"path"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,23 @@ func isFSIgnoreRuleFile(name string) bool {
 // maxFSIgnoreFileBytes caps one .gitignore / .ragflowignore read (1 MiB is far
 // beyond any real ignore file and prevents memory exhaustion).
 const maxFSIgnoreFileBytes = 1 << 20
+
+// completeIgnoreLinesWithinLimit returns data truncated to maxBytes, dropping
+// any trailing line that lacks its terminating newline when the byte limit was
+// cut (data longer than maxBytes). Complete rules within the limit are kept and
+// a partial rule is never compiled. When data already fits (len <= maxBytes) it
+// is returned unchanged (the file was fully read).
+func completeIgnoreLinesWithinLimit(data []byte, maxBytes int64) []byte {
+	if int64(len(data)) <= maxBytes {
+		return data
+	}
+	cut := data[:maxBytes]
+	lastNL := bytes.LastIndexByte(cut, '\n')
+	if lastNL < 0 {
+		return cut[:0]
+	}
+	return cut[:lastNL+1]
+}
 
 type fsIgnoreRule struct {
 	base     string // relative directory of the ignore file ("" for root/config)

@@ -318,10 +318,18 @@ func (h *LocalSourceHandler) Preview(c *gin.Context) {
 		if existingConn, _, loadErr := loadDatasetLocalSource(ctx, req.DatasetID); loadErr == nil {
 			if oldCfg, decErr := common.DecryptConnectorCredentials(existingConn.Config); decErr == nil {
 				if oldRoot, _ := oldCfg["root"].(string); oldRoot == root {
-					removed, examples, total, _ := estimateRuleRemoval(ctx, req.DatasetID, existingConn.ID, root, ignore, recursive, respectGitignore, req.AllowHidden)
-					resp["removed_indexed_count"] = removed
-					resp["removed_indexed_examples"] = examples
-					resp["total_indexed"] = total
+					removed, examples, total, estErr := estimateRuleRemoval(ctx, req.DatasetID, existingConn.ID, root, ignore, recursive, respectGitignore, req.AllowHidden)
+					if estErr != nil {
+						// Omit estimate counts (never present failure as zero removals)
+						// and flag unavailability explicitly for callers/UI.
+						resp["removal_estimate_unavailable"] = true
+						preview.Warnings = append(preview.Warnings, "Removal estimate unavailable: "+estErr.Error())
+						resp["preview"] = preview
+					} else {
+						resp["removed_indexed_count"] = removed
+						resp["removed_indexed_examples"] = examples
+						resp["total_indexed"] = total
+					}
 				}
 			}
 		}
@@ -385,7 +393,12 @@ func (h *LocalSourceHandler) Update(c *gin.Context) {
 	oldRoot, _ := config["root"].(string)
 	if !req.ConfirmRemove {
 		removed, examples, total, estErr := estimateRuleRemoval(ctx, datasetID, connector.ID, oldRoot, effectiveIgnore, effectiveRecursive, respectGitignore, allowHidden)
-		if estErr == nil && removed > 0 && (removed >= 10 || removed*5 > total) {
+		if estErr != nil {
+			// Never fall through to saving rules when removal estimation failed.
+			common.RespondError(c, common.CodeServerError, "could not estimate removal impact of this rule change: "+estErr.Error())
+			return
+		}
+		if removed > 0 && (removed >= 10 || removed*5 > total) {
 			common.Respond(c, http.StatusOK, common.CodeDataError, gin.H{
 				"confirm_required":         true,
 				"removed_indexed_count":    removed,
@@ -881,16 +894,42 @@ func estimateRuleRemoval(ctx context.Context, datasetID, connectorID, root strin
 	if len(ignore) == 0 {
 		ignore = fsconnector.DefaultFilesystemIgnore()
 	}
+	if err = localsource.EnsureSchema(ctx, dao.DB); err != nil {
+		return 0, nil, 0, err
+	}
 	m := fsconnector.CompileFilesystemIgnore(ignore, respectGitignore, allowHidden, root)
-	var locs []string
-	if err = dao.DB.WithContext(ctx).Model(&entity.Document{}).
-		Where("kb_id = ? AND source_type = ? AND source_locator IS NOT NULL", datasetID, localSourceTypePrefix+connectorID).
-		Pluck("source_locator", &locs).Error; err != nil {
+
+	// Copy-mode documents carry no source_locator; their root-relative path is
+	// recorded in the FileState journal. Reference-mode documents use
+	// source_locator (and fall back to FileState.Rel when blank).
+	var fsRows []localsource.FileState
+	if err = dao.DB.WithContext(ctx).Where("connector_id = ?", connectorID).
+		Order("updated_at asc").Find(&fsRows).Error; err != nil {
+		return 0, nil, 0, err
+	}
+	relByDoc := make(map[string]string, len(fsRows))
+	for _, row := range fsRows {
+		if row.DocID != "" && strings.TrimSpace(row.Rel) != "" {
+			relByDoc[row.DocID] = row.Rel
+		}
+	}
+
+	var docs []entity.Document
+	if err = dao.DB.WithContext(ctx).Select("id", "source_locator").
+		Where("kb_id = ? AND source_type = ?", datasetID, localSourceTypePrefix+connectorID).
+		Find(&docs).Error; err != nil {
 		return 0, nil, 0, err
 	}
 	examples = []string{}
-	for _, loc := range locs {
-		rel := filepath.ToSlash(strings.TrimSpace(loc))
+	for _, doc := range docs {
+		loc := ""
+		if doc.SourceLocator != nil {
+			loc = strings.TrimSpace(*doc.SourceLocator)
+		}
+		if loc == "" {
+			loc = strings.TrimSpace(relByDoc[doc.ID])
+		}
+		rel := filepath.ToSlash(loc)
 		if rel == "" || rel == "." {
 			continue
 		}

@@ -100,6 +100,12 @@ function LocalSourcePanelView({ datasetId }: { datasetId: string }) {
   );
 }
 
+type RulesRequestBody = {
+  ignore?: string[];
+  scan_interval_minutes?: number;
+  confirm_remove?: boolean;
+};
+
 interface PanelBodyProps {
   source: LocalSourceInfo;
   datasetId: string;
@@ -119,6 +125,7 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
   );
   const [rebuildPath, setRebuildPath] = useState(source.root || '');
   const [shrinkPrompt, setShrinkPrompt] = useState<{
+    body: RulesRequestBody;
     removed: number;
     total: number;
     examples: string[];
@@ -148,20 +155,22 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (body: {
-      ignore?: string[];
-      scan_interval_minutes?: number;
-      confirm_remove?: boolean;
-    }) => updateLocalFolderSource(datasetId, body),
+    mutationFn: (body: RulesRequestBody) =>
+      updateLocalFolderSource(datasetId, body),
     onSuccess: async () => {
       setEditing(false);
       setShrinkPrompt(null);
       await invalidate();
     },
-    onError: (err: any) => {
+    onError: (err: any, variables: RulesRequestBody) => {
       const data = err?.info?.data;
       if (data?.confirm_required) {
+        // Snapshot the exact request body that triggered this warning.
         setShrinkPrompt({
+          body: {
+            ignore: variables.ignore ?? [],
+            scan_interval_minutes: variables.scan_interval_minutes ?? 5,
+          },
           removed: Number(data.removed_indexed_count) || 0,
           total: Number(data.total_indexed) || 0,
           examples: Array.isArray(data.removed_indexed_examples)
@@ -207,15 +216,22 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
     setShrinkPrompt(null);
     updateMutation.mutate(buildRulesBody());
   };
+
   const handleConfirmShrink = () => {
-    updateMutation.mutate({ ...buildRulesBody(), confirm_remove: true });
+    if (!shrinkPrompt) return;
+    // Submit the exact request snapshot the warning was computed for.
+    updateMutation.mutate({ ...shrinkPrompt.body, confirm_remove: true });
   };
   const handleCancelShrink = () => setShrinkPrompt(null);
   const handleRemove = () => removeMutation.mutate();
-  const handleIgnoreInput = (e: React.ChangeEvent<HTMLInputElement>) =>
+  const handleIgnoreInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setShrinkPrompt(null);
     setIgnoreInput(e.target.value);
-  const handleIntervalInput = (e: React.ChangeEvent<HTMLInputElement>) =>
+  };
+  const handleIntervalInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setShrinkPrompt(null);
     setIntervalInput(e.target.value);
+  };
   const handleRebuildPathInput = (e: React.ChangeEvent<HTMLInputElement>) =>
     setRebuildPath(e.target.value);
 
@@ -331,6 +347,11 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
                   })}
                 </span>
               ) : null}
+            </div>
+          )}
+          {editPreview?.removal_estimate_unavailable && (
+            <div className="text-xs text-state-warning">
+              {t('knowledgeList.localSource.removalEstimateUnavailable')}
             </div>
           )}
           {shrinkPrompt && (

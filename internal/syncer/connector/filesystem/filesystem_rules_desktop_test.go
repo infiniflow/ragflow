@@ -190,3 +190,50 @@ func TestDataDirSelfExclusionInScanAndPreview(t *testing.T) {
 		t.Fatalf("preview with data-dir inside root got count=%d err=%v (metadata.db must be excluded even with allow_hidden)", pv.FileCount, err)
 	}
 }
+
+func TestCompleteIgnoreLinesWithinLimitDropsPartialLine(t *testing.T) {
+	// Cut mid-rule: second line "*.partial" is cut after "*.par".
+	data := []byte("*.log\n*.par")
+	got := string(completeIgnoreLinesWithinLimit(data, 10))
+	if got != "*.log\n" {
+		t.Fatalf("cutoff kept partial rule or lost complete rule: %q", got)
+	}
+	// Data that fits unchanged:
+	fits := []byte("*.log\n*.tmp")
+	if string(completeIgnoreLinesWithinLimit(fits, 64)) != string(fits) {
+		t.Fatal("data within limit must be returned unchanged")
+	}
+	// Single long line with no newline before cutoff -> nothing kept.
+	if len(completeIgnoreLinesWithinLimit([]byte("abcdefghij"), 5)) != 0 {
+		t.Fatal("cutoff without any complete newline-terminated line must return empty")
+	}
+}
+
+func TestBoundedIgnoreFileDropsOversizedPartialRule(t *testing.T) {
+	root := t.TempDir()
+	// Complete rule first, then comment lines stopping <100 bytes below limit,
+	// then a 120+ char rule name that is guaranteed to cross the byte cutoff.
+	body := []byte("*.log\n")
+	for len(body) <= int(maxFSIgnoreFileBytes)-100 {
+		body = append(body, "# pad pad\n"...)
+	}
+	partialName := "exact-" + strings.Repeat("p", 120) + "-end.txt"
+	body = append(body, partialName+"\n"...)
+	if int64(len(body)) <= maxFSIgnoreFileBytes {
+		t.Fatalf("test file did not exceed limit: %d", len(body))
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := readIgnoreFileBounded(filepath.Join(root, ".gitignore"), maxFSIgnoreFileBytes)
+	if !ok || int64(len(data)) > maxFSIgnoreFileBytes || len(data) == 0 || data[len(data)-1] != '\n' {
+		t.Fatalf("bounded read must return complete newline-terminated lines within limit: ok=%v len=%d", ok, len(data))
+	}
+	m := CompileFilesystemIgnore([]string{}, true, false, root)
+	if ig, _ := m.Ignored("keep.log", "keep.log", false); !ig {
+		t.Fatal("complete rule before cutoff was not applied")
+	}
+	if ig, _ := m.Ignored(partialName, partialName, false); ig {
+		t.Fatal("partial fixed-name rule past byte limit was compiled")
+	}
+}

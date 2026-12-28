@@ -27,8 +27,8 @@ import (
 // readIgnoreFileBounded opens an ignore file without following symlinks
 // (O_NOFOLLOW) and without blocking on FIFOs (O_NONBLOCK), then rejects any
 // non-regular file (character devices like /dev/zero, FIFOs, sockets) via the
-// open fd's fstat before reading at most maxBytes bytes. Race-free on symlink
-// swaps between check and open.
+// open fd's fstat. Reads at most maxBytes+1 bytes and drops an incomplete final
+// line on cutoff so a partial rule is never compiled. Race-free on symlink swaps.
 func readIgnoreFileBounded(path string, maxBytes int64) ([]byte, bool) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -44,9 +44,9 @@ func readIgnoreFileBounded(path string, maxBytes int64) ([]byte, bool) {
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, false
 	}
-	return data, true
+	return completeIgnoreLinesWithinLimit(data, maxBytes), true
 }

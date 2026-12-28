@@ -24,7 +24,8 @@ import (
 )
 
 // readIgnoreFileBounded rejects symlinks/reparse links and non-regular files
-// via Lstat and the opened file's Stat, and caps reads at maxBytes bytes.
+// via Lstat and Stat, reads at most maxBytes+1 bytes and drops an incomplete
+// final line on cutoff so a partial rule is never compiled.
 func readIgnoreFileBounded(path string, maxBytes int64) ([]byte, bool) {
 	lst, err := os.Lstat(path)
 	if err != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
@@ -39,9 +40,9 @@ func readIgnoreFileBounded(path string, maxBytes int64) ([]byte, bool) {
 	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 		return nil, false
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, false
 	}
-	return data, true
+	return completeIgnoreLinesWithinLimit(data, maxBytes), true
 }

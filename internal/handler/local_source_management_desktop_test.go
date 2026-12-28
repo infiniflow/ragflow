@@ -29,9 +29,12 @@ import (
 	"path/filepath"
 	"ragflow/internal/dao/localsource"
 	fsconnector "ragflow/internal/syncer/connector/filesystem"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
@@ -224,7 +227,9 @@ func TestRebuildReleasesEmbeddingModelPin(t *testing.T) {
 		t.Fatalf("pin not updated on Rebuild: got %q want new-model", newPin)
 	}
 	var doc entity.Document
-	db.First(&doc, "id = ?", "doc-1")
+	if err := db.First(&doc, "id = ?", "doc-1").Error; err != nil {
+		t.Fatalf("doc-1 must still exist after Rebuild: %v", err)
+	}
 	if doc.ContentHash != nil && *doc.ContentHash != "" {
 		t.Fatalf("content_hash not cleared for re-embed on model change: %v", *doc.ContentHash)
 	}
@@ -326,17 +331,141 @@ func TestCreateRejectsInternalDataDirRootAndScanExcludesIt(t *testing.T) {
 	fsconnector.SetFilesystemInternalDataDir(dataDir)
 	t.Cleanup(func() { fsconnector.SetFilesystemInternalDataDir("") })
 
-	seedLocalSource(t, db, "kb-other", "conn-other", t.TempDir())
-	// Create with root == dataDir must be refused.
+	// Seed an accessible dataset kb-new owned by the request identity (user-1),
+	// then unbind it (no connector2kb link) so dataset/permission checks pass and
+	// the data-directory guard itself is what rejects the request.
+	otherRoot := filepath.Join(parent, "other")
+	os.MkdirAll(otherRoot, 0o755)
+	seedLocalSource(t, db, "kb-new", "conn-unbound", otherRoot)
+	if err := db.Where("kb_id = ?", "kb-new").Delete(&entity.Connector2Kb{}).Error; err != nil {
+		t.Fatal(err)
+	}
 	c, w := localSourceJSONContext(t, http.MethodPost, "/api/v1/datasets/kb-new/local-source",
 		fmt.Sprintf(`{"path":%q}`, dataDir), "kb-new")
 	h := &LocalSourceHandler{}
 	h.Create(c)
 	var res struct {
-		Code int `json:"code"`
+		Code    int    `json:"code"`
+		Message string `json:"message"`
 	}
 	json.Unmarshal(w.Body.Bytes(), &res)
-	if res.Code == 0 {
-		t.Fatalf("Create accepted the internal data directory as a source: %s", w.Body.String())
+	const wantMsg = "the RAGFlow data directory itself cannot be attached as a folder source"
+	if res.Code == 0 || !strings.Contains(res.Message, wantMsg) {
+		t.Fatalf("expected specific data-dir guard message %q, got code=%d msg=%q body=%s", wantMsg, res.Code, res.Message, w.Body.String())
 	}
+}
+
+func TestEstimateRemovalCoversCopyModeFileStateAndGate(t *testing.T) {
+	db := setupLocalSourceHandlerDB(t)
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "copydir"), 0o755)
+	os.WriteFile(filepath.Join(root, "keep.md"), []byte("k"), 0o644)
+	seedLocalSource(t, db, "kb-1", "conn-1", root)
+	if err := db.Model(&entity.Connector2Kb{}).Where("connector_id = ?", "conn-1").Update("import_mode", entity.ImportModeCopy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := localsource.EnsureSchema(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	// Copy-mode docs: source_locator is NULL; path comes from FileState.Rel.
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("copy-doc-%d", i)
+		rel := fmt.Sprintf("copydir/f%d.md", i)
+		if err := db.Create(&entity.Document{
+			ID: id, KbID: "kb-1", UserID: "u", ParserID: "naive", ParserConfig: entity.JSONMap{},
+			SourceType: "filesystem/conn-1", SourceLocator: nil, Type: "md", CreatedBy: "u", Suffix: "md",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&localsource.FileState{
+			DocID: id, ConnectorID: "conn-1", SourceID: "src-" + id, Rel: rel,
+			State: localsource.StateClean, UpdatedAt: time.Now(),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, examples, total, err := estimateRuleRemoval(context.Background(), "kb-1", "conn-1", root, []string{"copydir/"}, true, true, false)
+	if err != nil || removed != 3 || total != 4 || len(examples) != 3 {
+		t.Fatalf("copy-mode estimate = removed=%d total=%d ex=%v err=%v, want removed=3 total=4", removed, total, examples, err)
+	}
+
+	// Update must count those copy-mode exclusions and block unconfirmed save.
+	c, w := localSourceJSONContext(t, http.MethodPut, "/api/v1/datasets/kb-1/local-source", `{"ignore":["copydir/"]}`)
+	h := &LocalSourceHandler{}
+	h.Update(c)
+	var blocked struct {
+		Code int `json:"code"`
+		Data struct {
+			ConfirmRequired     bool `json:"confirm_required"`
+			RemovedIndexedCount int  `json:"removed_indexed_count"`
+		} `json:"data"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &blocked)
+	if blocked.Code == 0 || !blocked.Data.ConfirmRequired || blocked.Data.RemovedIndexedCount != 3 {
+		t.Fatalf("copy-mode shrink gate not enforced: %s", w.Body.String())
+	}
+}
+
+func TestRemovalEstimateFailureIsNotZeroRemovals(t *testing.T) {
+	db := setupLocalSourceHandlerDB(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "a.md"), []byte("a"), 0o644)
+	seedLocalSource(t, db, "kb-1", "conn-1", root)
+	cfgBefore, err := common.DecryptConnectorCredentials(loadConnConfigForTest(t, db, "conn-1").Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Break only the document table (connector/connector2kb still readable) so
+	// removal estimation fails while loadDatasetLocalSource and PreviewScan work.
+	if err := db.Exec("ALTER TABLE document RENAME TO document_broken").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unconfirmed Update must be rejected and config left unchanged.
+	h := &LocalSourceHandler{}
+	c, w := localSourceJSONContext(t, http.MethodPut, "/api/v1/datasets/kb-1/local-source", `{"ignore":["*.md"]}`)
+	h.Update(c)
+	var upResp struct {
+		Code int `json:"code"`
+	}
+	json.Unmarshal(w.Body.Bytes(), &upResp)
+	if upResp.Code == 0 {
+		t.Fatalf("Update saved rules despite failed removal estimate: %s", w.Body.String())
+	}
+	cfgAfter, _ := common.DecryptConnectorCredentials(loadConnConfigForTest(t, db, "conn-1").Config)
+	if fmt.Sprint(cfgBefore["ignore"]) != fmt.Sprint(cfgAfter["ignore"]) {
+		t.Fatalf("connector ignore rules changed on failed estimate: before=%v after=%v", cfgBefore["ignore"], cfgAfter["ignore"])
+	}
+
+	// 2. Preview must omit removed_indexed_count and flag estimate unavailable.
+	pvBody, _ := json.Marshal(map[string]any{"path": root, "dataset_id": "kb-1", "ignore": []string{"*.md"}})
+	cp, wp := localSourceJSONContext(t, http.MethodPost, "/api/v1/system/local-source/preview", string(pvBody))
+	h.Preview(cp)
+	var raw struct {
+		Code int            `json:"code"`
+		Data map[string]any `json:"data"`
+	}
+	json.Unmarshal(wp.Body.Bytes(), &raw)
+	if raw.Code != 0 {
+		t.Fatalf("Preview failed entirely instead of reporting unavailable estimate: %s", wp.Body.String())
+	}
+	if raw.Data["removal_estimate_unavailable"] != true {
+		t.Fatalf("Preview missing removal_estimate_unavailable=true: %s", wp.Body.String())
+	}
+	if _, present := raw.Data["removed_indexed_count"]; present {
+		t.Fatalf("Preview published removed_indexed_count on failed estimate: %s", wp.Body.String())
+	}
+}
+
+func loadConnConfigForTest(t *testing.T, db *gorm.DB, id string) *entity.Connector {
+	t.Helper()
+	var c entity.Connector
+	if err := db.First(&c, "id = ?", id).Error; err != nil {
+		t.Fatal(err)
+	}
+	return &c
 }

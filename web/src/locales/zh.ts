@@ -531,6 +531,7 @@ export default {
         scanTriggered: '已开始扫描',
         shrinkPreviewHint:
           '新规则将移除 {{count}} 个已索引文档（磁盘文件不动）',
+        removalEstimateUnavailable: '暂时无法估算将移除的已索引文档数',
         shrinkConfirmBody:
           '此修改会移除 {{total}} 个已索引文档中的 {{removed}} 个（磁盘文件不会被删除）。确认继续？',
         shrinkConfirmOk: '确认移除并保存',
