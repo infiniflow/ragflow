@@ -32,7 +32,7 @@ import (
 
 // chunkHasVector reports whether a compiled chunk carries any q_<dim>_vec embedding.
 func chunkHasVector(c schema.ChunkDoc) bool {
-	for k := range c.Extra {
+	for k := range c.Fields {
 		if appcommon.IsVectorColumn(k) {
 			return true
 		}
@@ -124,7 +124,7 @@ func runVariantChunksWithInputs(t *testing.T, variant string, extra, inputsExtra
 	// the compile_kwd discriminator), mirroring the old out["products"] surface.
 	compiled := make([]schema.ChunkDoc, 0, len(docs))
 	for _, d := range docs {
-		if _, has := d.GetExtraString("compile_kwd"); has {
+		if _, has := d.StringField("compile_kwd"); has {
 			compiled = append(compiled, d)
 		}
 	}
@@ -167,8 +167,8 @@ func TestGolden_Structure_ProductCount(t *testing.T) {
 
 	// Schema invariants: every product carries the schema fields and a vector.
 	for _, p := range prods {
-		id, _ := p.GetExtraString("id")
-		docID, _ := p.GetExtraString("doc_id")
+		id := p.ID
+		docID, _ := p.StringField("doc_id")
 		if id == "" || docID == "" || p.Text == "" {
 			t.Fatalf("structure: product missing schema fields: %+v", p)
 		}
@@ -182,7 +182,7 @@ func TestGolden_Structure_ProductCount(t *testing.T) {
 	graphCount, nodeCount, edgeCount := 0, 0, 0
 	for _, p := range prods {
 		// type_kwd discriminates the structure graph rows.
-		kind, _ := p.GetExtraString("type_kwd")
+		kind, _ := p.StringField("type_kwd")
 		switch kind {
 		case "graph":
 			graphCount++
@@ -213,8 +213,8 @@ func TestGolden_Wiki_ProductCount(t *testing.T) {
 	prods := runVariantChunks(t, "wiki", nil)
 
 	for _, p := range prods {
-		id, _ := p.GetExtraString("id")
-		docID, _ := p.GetExtraString("doc_id")
+		id := p.ID
+		docID, _ := p.StringField("doc_id")
 		if id == "" || docID == "" || p.Text == "" {
 			t.Fatalf("wiki: product missing schema fields: %+v", p)
 		}
@@ -226,7 +226,7 @@ func TestGolden_Wiki_ProductCount(t *testing.T) {
 	foundPage := false
 	for _, p := range prods {
 		// compile_kwd=wiki_page is the page/section discriminator.
-		if kwd, _ := p.GetExtraString("type_kwd"); kwd == "wiki_page" {
+		if kwd, _ := p.StringField("type_kwd"); kwd == "wiki_page" {
 			foundPage = true
 		}
 	}

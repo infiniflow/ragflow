@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 )
 
 type memoryDeleteTestEngine struct {
@@ -89,6 +90,9 @@ func TestDeleteMemoryDropsPerMemoryStoreOnInfinity(t *testing.T) {
 			StorageType: "table",
 		}).Error; err != nil {
 			t.Fatalf("seed memory: %v", err)
+		}
+		if err := testsupport.PrepareEnterprisePermissionFixture(db, tenantID, userID); err != nil {
+			t.Fatalf("prepare enterprise permission fixture: %v", err)
 		}
 		svc := &MemoryService{
 			memoryDAO: dao.NewMemoryDAO(),

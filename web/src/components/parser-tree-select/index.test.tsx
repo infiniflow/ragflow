@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { ParserTreeSelect } from './index';
 import { filterTreeNodes } from '../tree-select-utils';
 
@@ -270,5 +270,31 @@ describe('ParserTreeSelect', () => {
       <ParserTreeSelect value="pipeline:pipe-1:v1" onChange={jest.fn()} />,
     );
     expect(mockTreeProps.className ?? '').not.toContain('border-destructive');
+  });
+
+  it('marks disabled versions as non-selectable leaves with a reason label', () => {
+    mockCatalog = [
+      {
+        id: 'pipe-1',
+        name: 'My Flow',
+        versions: [
+          { id: 'v1', name: 'v1 title', alias: '', disabled: true },
+          { id: 'v2', name: 'v2 title', alias: '' },
+        ],
+      },
+    ];
+    render(
+      <ParserTreeSelect value="pipeline:pipe-1:v1" onChange={jest.fn()} />,
+    );
+    const [disabledLeaf, validLeaf] = mockTreeProps.data[0].children;
+
+    expect(disabledLeaf.disabled).toBe(true);
+    expect(disabledLeaf.id).toBe('pipeline:pipe-1:v1');
+    render(disabledLeaf.label);
+    expect(
+      screen.getByText('flow.version.multipleExtractorsVersionHint'),
+    ).toBeTruthy();
+
+    expect(validLeaf.disabled).toBeFalsy();
   });
 });

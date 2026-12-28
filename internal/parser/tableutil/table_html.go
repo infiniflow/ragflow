@@ -33,11 +33,22 @@ import (
 )
 
 // ParseTableHTML extracts a structured TableData from table markup. It mirrors
-// the legacy chunker behaviour (html_rows.go tableRowsWithHeader): each <tr>
-// becomes one row, each direct <td>/<th> one cell, a row carrying a <th> cell
-// is a header row, <br> becomes a newline, inert elements
+// the legacy chunker extraction: each <tr> becomes one row, each direct
+// <td>/<th> one cell, <br> becomes a newline, inert elements
 // (script/style/noscript/template) are skipped, and a nested table's text is
 // folded into the enclosing cell (the nested <tr> does NOT become a row).
+//
+// A <th> without a row/rowgroup scope (or with scope="col") marks a column
+// header row; <th scope="row"> and <th scope="rowgroup"> label data rows and
+// do not. When no column header was found, the first row is used as the header
+// unless that first row itself carries a row-scoped <th>; in that case
+// TableData.RowScopedFirstRow is set so downstream table stitching cannot
+// mistake the row for a repeated column header.
+//
+// Limitation: a rowgroup label is kept with its own data row, but is not
+// propagated into later parts when a table is split across chunks. Detecting
+// row-group boundaries in TableData and carrying the label forward requires
+// splitter support and is tracked separately.
 //
 // Unlike the legacy extractor, ParseTableHTML now honours colspan/rowspan:
 // a merged cell keeps its text on the origin slot (ColSpan/RowSpan > 1) and
@@ -56,12 +67,17 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	}
 	var rows [][]CellInput
 	var headerFlags []bool
+	// rowScopedFlags[i] reports whether rows[i] contains a row/rowgroup-scoped
+	// <th>. Only the first entry decides the first-row fallback; <tfoot> rows
+	// keep their own scope flags and append after the body.
+	var rowScopedFlags []bool
 	var caption string
 	// A <tfoot> shows below the body wherever the markup puts it, and HTML 4
 	// required it before <tbody>, so its rows are collected apart and placed
 	// last; read in source order, a "Total" row came before the data it sums.
 	var footRows [][]CellInput
 	var footFlags []bool
+	var footRowScopedFlags []bool
 	inFoot := false
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -80,7 +96,8 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			}
 			rows = append(rows, footRows...)
 			headerFlags = append(headerFlags, footFlags...)
-			footRows, footFlags = nil, nil
+			rowScopedFlags = append(rowScopedFlags, footRowScopedFlags...)
+			footRows, footFlags, footRowScopedFlags = nil, nil, nil
 			return
 		}
 		if isHTMLElement(n, "tfoot") && !inFoot {
@@ -92,27 +109,16 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 			return
 		}
 		if isHTMLElement(n, "tr") {
-			var cells []CellInput
-			anyTh := false
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				if isHTMLElement(c, "td") || isHTMLElement(c, "th") {
-					if isHTMLElement(c, "th") {
-						anyTh = true
-					}
-					cells = append(cells, CellInput{
-						Text:    cellText(c),
-						ColSpan: attrInt(c, "colspan", maxColSpan),
-						RowSpan: attrInt(c, "rowspan", maxRowSpan),
-					})
-				}
-			}
+			cells, hasColumnHeader, rowHasScopedHeader := scanTableRow(n)
 			if inFoot {
 				footRows = append(footRows, cells)
-				footFlags = append(footFlags, anyTh)
+				footFlags = append(footFlags, hasColumnHeader)
+				footRowScopedFlags = append(footRowScopedFlags, rowHasScopedHeader)
 				return
 			}
 			rows = append(rows, cells)
-			headerFlags = append(headerFlags, anyTh)
+			headerFlags = append(headerFlags, hasColumnHeader)
+			rowScopedFlags = append(rowScopedFlags, rowHasScopedHeader)
 			// Do not recurse into the row's cells: a nested <table> inside a
 			// cell is folded into that cell's text by cellText, not parsed as
 			// a separate row.
@@ -125,7 +131,49 @@ func ParseTableHTML(s string) (*entity.TableData, error) {
 	walk(doc)
 	rows = append(rows, footRows...)
 	headerFlags = append(headerFlags, footFlags...)
-	return buildTableData(rows, headerFlags, caption)
+	rowScopedFlags = append(rowScopedFlags, footRowScopedFlags...)
+	return buildParsedTable(rows, headerFlags, rowScopedFlags, caption)
+}
+
+// buildParsedTable finalizes a parsed HTML table. The first-row fallback is
+// suppressed only when the first row itself carries a row/rowgroup-scoped
+// <th>; RowScopedFirstRow is set only when that scoped row lands outside the
+// header block, so a mixed row/column scoped first row is still a column
+// header that stitching may trim when it repeats.
+func buildParsedTable(rows [][]CellInput, headerFlags, rowScopedFlags []bool, caption string) (*entity.TableData, error) {
+	rowScopedFirstRow := len(rowScopedFlags) > 0 && rowScopedFlags[0]
+	td, err := buildTableData(rows, headerFlags, caption, !rowScopedFirstRow)
+	if err != nil {
+		return nil, err
+	}
+	if rowScopedFirstRow && td.HeaderRows == 0 {
+		td.RowScopedFirstRow = true
+	}
+	return td, nil
+}
+
+// scanTableRow extracts one <tr>'s direct cells and classifies the row: a
+// non-row-scoped <th> marks a column header, while a row/rowgroup-scoped <th>
+// labels the row's data.
+func scanTableRow(n *html.Node) (cells []CellInput, hasColumnHeader, hasRowScopedHeader bool) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if !isHTMLElement(c, "td") && !isHTMLElement(c, "th") {
+			continue
+		}
+		if isHTMLElement(c, "th") {
+			if isScopedRowHeader(c) {
+				hasRowScopedHeader = true
+			} else {
+				hasColumnHeader = true
+			}
+		}
+		cells = append(cells, CellInput{
+			Text:    cellText(c),
+			ColSpan: attrInt(c, "colspan", maxColSpan),
+			RowSpan: attrInt(c, "rowspan", maxRowSpan),
+		})
+	}
+	return cells, hasColumnHeader, hasRowScopedHeader
 }
 
 // ErrTableTooLarge is returned when the expanded grid would exceed the
@@ -148,7 +196,7 @@ const maxGridCoverageWrites = 4 * maxGridCells
 // attribute parser and to keep a hostile or malformed span from driving a
 // multi-gigabyte allocation inside buildGrid's width pre-pass.
 func BuildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
-	return buildTableData(rows, headerFlags, caption)
+	return buildTableData(rows, headerFlags, caption, true)
 }
 
 // BuildUnexpandedTableData returns a fallback TableData that keeps every
@@ -166,7 +214,7 @@ func BuildUnexpandedTableData(rows [][]CellInput, headerFlags []bool, caption st
 	}
 	return &entity.TableData{
 		Grid:       grid,
-		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		HeaderRows: tableHeaderCount(len(rows), headerFlags, true),
 		Caption:    caption,
 	}
 }
@@ -196,18 +244,23 @@ func PadTableDataWidth(td *entity.TableData, width int) bool {
 	return true
 }
 
-func tableHeaderCount(rowCount int, headerFlags []bool) int {
+// tableHeaderCount counts the leading consecutive column-header run. When no
+// column header is found, fallbackToFirstRow promotes the first row unless the
+// caller suppressed the fallback for a row-scoped first row.
+func tableHeaderCount(rowCount int, headerFlags []bool, fallbackToFirstRow bool) int {
 	headerCount := 0
 	for headerCount < len(headerFlags) && headerFlags[headerCount] {
 		headerCount++
 	}
-	if rowCount > 0 && headerCount == 0 {
+	if fallbackToFirstRow && rowCount > 0 && headerCount == 0 {
 		headerCount = 1
 	}
 	return headerCount
 }
 
-func buildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*entity.TableData, error) {
+// buildTableData assembles TableData; fallbackToFirstRow controls whether a
+// table without a declared column header promotes its first row.
+func buildTableData(rows [][]CellInput, headerFlags []bool, caption string, fallbackToFirstRow bool) (*entity.TableData, error) {
 	for r := range rows {
 		for i := range rows[r] {
 			rows[r][i].ColSpan = clampSpan(rows[r][i].ColSpan, maxColSpan)
@@ -220,7 +273,7 @@ func buildTableData(rows [][]CellInput, headerFlags []bool, caption string) (*en
 	}
 	return &entity.TableData{
 		Grid:       grid,
-		HeaderRows: tableHeaderCount(len(rows), headerFlags),
+		HeaderRows: tableHeaderCount(len(rows), headerFlags, fallbackToFirstRow),
 		Caption:    caption,
 	}, nil
 }
@@ -516,6 +569,19 @@ const (
 	maxColSpan = 1000
 	maxRowSpan = 65534
 )
+
+// isScopedRowHeader reports whether a th labels a row or row group.
+func isScopedRowHeader(n *html.Node) bool {
+	for _, attr := range n.Attr {
+		if attr.Key == "scope" {
+			switch strings.ToLower(strings.TrimSpace(attr.Val)) {
+			case "row", "rowgroup":
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // attrInt reads a non-negative integer HTML attribute, clamping 0, negative,
 // non-numeric, and above-max values (to 1 and max respectively) so a

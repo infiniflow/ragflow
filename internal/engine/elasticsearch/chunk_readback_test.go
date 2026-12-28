@@ -24,5 +24,5 @@ import (
 )
 
 func TestInsertChunks_WritesIngestionShape(t *testing.T) {
-	esostest.CheckInsertChunksWritesIngestionShape(t, newTestEngine, http.Header{"X-Elastic-Product": {"Elasticsearch"}})
+	esostest.CheckInsertChunksWritesIngestionShape(t, newTestEngine, http.Header{"X-Elastic-Product": {"Elasticsearch"}}, convertESResponse)
 }

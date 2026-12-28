@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -165,7 +164,7 @@ func (p *PerplexityTool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 		return perplexityErrJSON(fmt.Errorf("perplexity: api_key contains control characters")), nil
 	}
 
-	recency, err := perplexityEnumArg("search_recency_filter", args.SearchRecencyFilter, perplexityRecencyValues, p.defaults.SearchRecencyFilter)
+	recency, err := parseSearchEnumArg("perplexity", "search_recency_filter", args.SearchRecencyFilter, perplexityRecencyValues, p.defaults.SearchRecencyFilter)
 	if err != nil {
 		return perplexityErrJSON(err), nil
 	}
@@ -263,17 +262,6 @@ func perplexityKeyIsWellFormed(key string) bool {
 }
 
 // Normalize case and whitespace; blank values use fallback.
-func perplexityEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(allowed, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("perplexity: %s must be one of %v", name, allowed)
-}
-
 // perplexityMaxResultsArg returns the model's result count if it gave a usable
 // one, else the node's Top N, clamped to [1, 20].
 func perplexityMaxResultsArg(value any, topN int) int {

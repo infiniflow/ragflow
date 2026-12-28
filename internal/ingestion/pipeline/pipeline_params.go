@@ -146,6 +146,7 @@ func extractJSONTags(v any) map[string]struct{} {
 // NormalizeParserConfigSetups cleans stored Parser setups before applying overrides.
 func NormalizeParserConfigSetups(parserConfig map[string]any) map[string]any {
 	result := maps.Clone(parserConfig)
+	delete(result, "toc_extraction")
 	for id, raw := range parserConfig {
 		if params, ok := raw.(map[string]any); ok && common.IsParserComponentID(id) {
 			result[id] = schema.NormalizeParserSetups(params)
@@ -250,6 +251,9 @@ func cleanComponentParamsWithLogging(schemas []ComponentParamsSchema, rawConfig 
 
 	result := make(map[string]interface{}, len(rawConfig))
 	for key, val := range rawConfig {
+		if key == "toc_extraction" {
+			continue
+		}
 		if !common.IsComponentKey(key) {
 			if warn {
 				common.Warn("cleanComponentParams: dropping legacy flat field",
