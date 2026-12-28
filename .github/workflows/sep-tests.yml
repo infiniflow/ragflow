@@ -121,6 +121,11 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - name: Run Lefthook on changed files
         run: |
           set -euo pipefail
@@ -210,16 +215,14 @@ jobs:
           echo "has_native_deepdoc_changes=${has_native_deepdoc}" >> $GITHUB_OUTPUT
           echo "Go: ${has_go}, Web: ${has_web}, Native DeepDoc: ${has_native_deepdoc}"
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: false
-
       - name: Check database migration
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SKIP_DATABASE_MIGRATION_CHECK: ${{ contains(github.event.pull_request.labels.*.name, 'skip-database-migration-check') }}
         run: |
-          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+          if [[ "$SKIP_DATABASE_MIGRATION_CHECK" == "true" ]]; then
+            echo "Skipping database migration check (skip-database-migration-check label)"
+          elif [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
             go run ./tools/migrationcheck "$BASE_COMMIT"
           else
             go run ./tools/migrationcheck

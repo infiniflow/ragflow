@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"sync"
 
+	"ragflow/internal/entity"
+
 	"gorm.io/gorm"
 )
 
@@ -32,14 +34,16 @@ import (
 // Chunk type (with document_id, docnm_kwd, position, etc.) lives in
 // internal/entity and is wired in by the retrieval adapters.
 type RetrievalChunk struct {
-	ID           string
-	Content      string
-	DocumentID   string
-	DocumentName string
-	DatasetID    string
-	ImageID      string
-	URL          string
-	Positions    any
+	ID            string
+	Content       string
+	DocumentID    string
+	DocumentName  string
+	DatasetID     string
+	ImageID       string
+	ImageRefs     []entity.ChunkImageRef
+	ImageEvidence string
+	URL           string
+	Positions     any
 	// ChunkIndex is the chunk's 0-based reading-order index within its document
 	// (ES `chunk_order_int`). Deep-read tools sort chunks by it so the model reads
 	// a document sequentially rather than in arbitrary match order.
@@ -73,7 +77,6 @@ type RetrievalRequest struct {
 	RerankCandidatesCount    int
 	TopK                     int
 	KeywordsSimilarityWeight *float64
-	UseKG                    bool
 	SimilarityThreshold      *float64
 	AllowDenseFallback       *bool
 	RerankID                 string
@@ -129,11 +132,6 @@ type MemoryRetrievalService interface {
 	Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error)
 }
 
-// KGRetrievalService is the GraphRAG retrieval surface.
-type KGRetrievalService interface {
-	Search(ctx context.Context, db *gorm.DB, req RetrievalRequest) ([]RetrievalChunk, error)
-}
-
 // GrepService is the regex-search surface used by grep_chunks. It is separate
 // from RetrievalService because regex matching over chunk content is a distinct
 // retrieval mode.
@@ -184,11 +182,6 @@ var ErrRetrievalServiceMissing = errors.New(
 
 // ErrMemoryRetrievalServiceMissing is returned when no MemoryRetrievalService is registered.
 var ErrMemoryRetrievalServiceMissing = errors.New("memory retrieval service not registered")
-
-// ErrKGRetrievalServiceMissing is returned when no KGRetrievalService is registered.
-var ErrKGRetrievalServiceMissing = errors.New(
-	"GraphRAG (kg) retrieval service not yet wired",
-)
 
 // ErrGrepServiceMissing is returned when no GrepService has been registered.
 var ErrGrepServiceMissing = errors.New(
@@ -259,27 +252,6 @@ func GetMemoryRetrievalService() MemoryRetrievalService {
 }
 
 var (
-	kgRetrievalServiceMu   sync.RWMutex
-	kgRetrievalServiceImpl KGRetrievalService = stubKGRetrievalService{}
-)
-
-func SetKGRetrievalService(svc KGRetrievalService) {
-	kgRetrievalServiceMu.Lock()
-	defer kgRetrievalServiceMu.Unlock()
-	if svc == nil {
-		kgRetrievalServiceImpl = stubKGRetrievalService{}
-		return
-	}
-	kgRetrievalServiceImpl = svc
-}
-
-func GetKGRetrievalService() KGRetrievalService {
-	kgRetrievalServiceMu.RLock()
-	defer kgRetrievalServiceMu.RUnlock()
-	return kgRetrievalServiceImpl
-}
-
-var (
 	grepServiceMu   sync.RWMutex
 	grepServiceImpl GrepService = stubGrepService{}
 )
@@ -331,12 +303,6 @@ type stubMemoryRetrievalService struct{}
 
 func (stubMemoryRetrievalService) Search(_ context.Context, _ *gorm.DB, _ RetrievalRequest) ([]RetrievalChunk, error) {
 	return nil, ErrMemoryRetrievalServiceMissing
-}
-
-type stubKGRetrievalService struct{}
-
-func (stubKGRetrievalService) Search(_ context.Context, _ *gorm.DB, _ RetrievalRequest) ([]RetrievalChunk, error) {
-	return nil, ErrKGRetrievalServiceMissing
 }
 
 type stubGrepService struct{}

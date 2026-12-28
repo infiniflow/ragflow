@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build !ee
 
 package service
@@ -81,7 +97,7 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 	if err := dao.DB.Create(&entity.Memory{
 		ID: "mem-paired", Name: "Paired model memory", TenantID: "owner-1", MemoryType: dao.MemoryTypeRaw,
 		StorageType: "table", EmbdID: "resolved-embd", LLMID: "resolved-llm",
-		TenantEmbdID: ptrString("resolved-embd"), TenantLLMID: ptrString("resolved-llm"),
+		TenantEmbdID: sptr("resolved-embd"), TenantLLMID: sptr("resolved-llm"),
 		Permissions: string(entity.TenantPermissionTeam), MemorySize: MemorySizeLimit,
 	}).Error; err != nil {
 		t.Fatalf("seed memory: %v", err)
@@ -91,6 +107,28 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("seed user tenant: %v", err)
 	}
+	if err := dao.DB.Create(&entity.TenantModelProvider{ID: "provider-paired", UserID: "owner-1", ProviderName: "OpenAI", TenantID: "owner-1"}).Error; err != nil {
+		t.Fatalf("seed provider: %v", err)
+	}
+	if err := dao.DB.Create(&entity.TenantModelInstance{ID: "instance-paired", InstanceName: "default", ProviderID: "provider-paired", APIKey: "test-key", Status: "active"}).Error; err != nil {
+		t.Fatalf("seed instance: %v", err)
+	}
+	for _, row := range []struct {
+		id        string
+		modelName string
+		modelType entity.ModelType
+	}{
+		{id: "resolved-llm", modelName: "gpt-4o", modelType: entity.ModelTypeChat},
+		{id: "resolved-embd", modelName: "text-embedding", modelType: entity.ModelTypeEmbedding},
+	} {
+		if err := dao.DB.Create(&entity.TenantModel{
+			ID: row.id, ModelName: row.modelName, ProviderID: "provider-paired", InstanceID: "instance-paired",
+			ModelType: int(row.modelType), Status: "active",
+		}).Error; err != nil {
+			t.Fatalf("seed model %s: %v", row.id, err)
+		}
+	}
+
 	ctx := serviceTestContext(t, "owner-1", "owner-1", "owner-1")
 
 	compositeLLM := "gpt-4o@default@OpenAI"
@@ -116,5 +154,3 @@ func TestUpdateMemoryRoundTripPairedIDsStayResolved(t *testing.T) {
 		t.Fatalf("embd_id=%q tenant_embd_id=%v, want both %q", updated.EmbdID, updated.TenantEmbdID, resolvedEmbd)
 	}
 }
-
-func ptrString(s string) *string { return &s }

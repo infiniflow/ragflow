@@ -25,7 +25,7 @@ import (
 
 type ChatChannelDAO struct{}
 
-func NewChatChannel() *ChatChannelDAO {
+func NewChatChannelDAO() *ChatChannelDAO {
 	return &ChatChannelDAO{}
 }
 

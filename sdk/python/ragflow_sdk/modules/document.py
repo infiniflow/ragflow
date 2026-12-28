@@ -22,6 +22,15 @@ from .chunk import Chunk
 logger = logging.getLogger(__name__)
 
 
+class _DocumentMetadata(Base):
+    def __init__(self, fields):
+        # Metadata is user data only. Even "rag" is a field, not the SDK client.
+        self.__dict__.update(fields)
+
+    def to_json(self):
+        return vars(self).copy()
+
+
 class Document(Base):
     class ParserConfig(Base):
         def __init__(self, rag, res_dict):
@@ -42,6 +51,7 @@ class Document(Base):
         self.chunk_count = 0
         self.progress = 0.0
         self.progress_msg = ""
+        self.latest_ingestion_event = None
         self.process_begin_at = None
         self.process_duration = 0.0
         self.ingestion_status = ""
@@ -53,15 +63,23 @@ class Document(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _update_from_dict(self, rag, res_dict):
+        fields = res_dict.get("meta_fields")
+        if isinstance(fields, dict):
+            res_dict = {**res_dict, "meta_fields": _DocumentMetadata(fields)}
+        super()._update_from_dict(rag, res_dict)
+
     def update(self, update_message: dict):
-        if "meta_fields" in update_message:
-            if not isinstance(update_message["meta_fields"], dict):
-                raise Exception("meta_fields must be a dictionary")
+        if "meta_fields" in update_message and not isinstance(update_message["meta_fields"], dict):
+            raise Exception("meta_fields must be a dictionary")  # noqa: TRY002
         res = self.patch(f"/datasets/{self.dataset_id}/documents/{self.id}", update_message)
         res = res.json()
         if res.get("code") != 0:
-            raise Exception(res["message"])
+            raise Exception(res["message"])  # noqa: TRY002
 
+        # The server omits missing or unavailable events. A cached event may
+        # belong to a previous run even when ingestion_status is unchanged.
+        self.latest_ingestion_event = None
         self._update_from_dict(self.rag, res.get("data", {}))
         return self
 
@@ -75,7 +93,7 @@ class Document(Base):
         try:
             response = res.json()
             if isinstance(response, dict) and "code" in response and response["code"] != 0:
-                raise Exception(response.get("message"))
+                raise Exception(response.get("message"))  # noqa: TRY002
         except ValueError:
             pass
         logger.debug("Document.download returning non-attachment content dataset_id=%s document_id=%s", self.dataset_id, self.id)
@@ -91,9 +109,15 @@ class Document(Base):
                 chunk = Chunk(self.rag, data)
                 chunks.append(chunk)
             return chunks
-        raise Exception(res.get("message"))
+        raise Exception(res.get("message"))  # noqa: TRY002
 
-    def add_chunk(self, content: str, important_keywords: list[str] = [], questions: list[str] = [], image_base64: str | None = None, *, tag_kwd: list[str] = []):
+    def add_chunk(self, content: str, important_keywords: list[str] | None = None, questions: list[str] | None = None, image_base64: str | None = None, *, tag_kwd: list[str] | None = None):
+        if tag_kwd is None:
+            tag_kwd = []
+        if questions is None:
+            questions = []
+        if important_keywords is None:
+            important_keywords = []
         body = {"content": content, "important_keywords": important_keywords, "tag_kwd": tag_kwd, "questions": questions}
         if image_base64 is not None:
             body["image_base64"] = image_base64
@@ -101,10 +125,10 @@ class Document(Base):
         res = res.json()
         if res.get("code") == 0:
             return Chunk(self.rag, res["data"].get("chunk"))
-        raise Exception(res.get("message"))
+        raise Exception(res.get("message"))  # noqa: TRY002
 
     def delete_chunks(self, ids: list[str] | None = None, delete_all: bool = False):
         res = self.rm(f"/datasets/{self.dataset_id}/documents/{self.id}/chunks", {"chunk_ids": ids, "delete_all": delete_all})
         res = res.json()
         if res.get("code") != 0:
-            raise Exception(res.get("message"))
+            raise Exception(res.get("message"))  # noqa: TRY002

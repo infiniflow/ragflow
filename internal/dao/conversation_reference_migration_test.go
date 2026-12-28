@@ -63,7 +63,11 @@ func TestMigrateConversationReferences(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := createHistory(t.Context(), db, tables[1], "session", raw); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < conversationHistoryBatchSize+3; i++ {
@@ -132,7 +136,11 @@ func TestConversationReferenceCleanupForMigratedDatabase(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, "conversation", "session")
-			if err := createHistory(t.Context(), db, conversationMessageTable, "session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Table(conversationReferenceTable).Create(map[string]interface{}{
@@ -170,7 +178,11 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "api_4_conversation", "unmatched")
 	insertConversation(t, db, "conversation", "surviving")
-	if err := createHistory(t.Context(), db, conversationMessageTable, "surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`)); err != nil {
+	historyMessages, err := entity.ParseConversationHistory("surviving", json.RawMessage(`[{"role":"user"},{"role":"assistant"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
 		t.Fatal(err)
 	}
 	missingPosition := 9
@@ -215,20 +227,36 @@ func TestConversationReferenceCleanupSkipsUnmatchedReferences(t *testing.T) {
 	}
 }
 
-func TestMigrateConversationReferencesFailurePreservesVersion(t *testing.T) {
+func TestMigrateConversationReferencesSkipsMalformedPayloads(t *testing.T) {
 	db := setupConversationReferenceMigrationDB(t)
 	insertConversation(t, db, "conversation", "session")
-	if err := db.Table(conversationReferenceTable).Create(map[string]interface{}{
-		"conversation_id": "session", "position": 0, "reference": "invalid JSON",
-	}).Error; err != nil {
+	historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant"},{"role":"user"},{"role":"assistant"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertConversationMessages(t.Context(), db, conversationMessageTable, historyMessages); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO conversation_reference (conversation_id, position, reference)
+		VALUES ('session', 0, ?), ('session', 1, ?)`, `{"score":NaN}`, `{"chunks":["second"]}`).Error; err != nil {
 		t.Fatal(err)
 	}
 	writeDatabaseVersion(t, db, dslVersionTargetVersion)
-	if err := migrateConversationHistory(t.Context(), db); err == nil {
-		t.Fatal("invalid reference accepted")
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var answers []entity.ConversationMessage
+	if err := db.Where("role = ?", "assistant").Order("position").Find(&answers).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 2 || len(answers[0].Reference) != 0 || string(answers[1].Reference) != `{"chunks":["second"]}` {
+		t.Fatalf("unexpected migrated references: %+v", answers)
+	}
+	if db.Migrator().HasTable(conversationReferenceTable) {
+		t.Fatal("malformed reference prevented source table cleanup")
 	}
 	if got := databaseVersion(t, db); got != dslVersionTargetVersion {
-		t.Fatalf("advanced version after failure: %s", got)
+		t.Fatalf("migration version = %s, want %s", got, dslVersionTargetVersion)
 	}
 }
 
@@ -240,11 +268,19 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 		t.Run(tables[0], func(t *testing.T) {
 			db := setupConversationReferenceMigrationDB(t)
 			insertConversation(t, db, tables[0], "session")
-			if err := createHistory(t.Context(), db, tables[1], "session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`)); err != nil {
+			historyMessages, err := entity.ParseConversationHistory("session", json.RawMessage(`[{"role":"user"},{"role":"assistant","reference":[{"old":"inline chunks"}]},{"role":"assistant"}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := InsertConversationMessages(t.Context(), db, tables[1], historyMessages); err != nil {
 				t.Fatal(err)
 			}
 			// Existing flattened rows stored references in their metadata column.
 			if err := db.Table(tables[1]).Where("conversation_id = ?", "session").Update("metadata", `{"reference":{"chunks":[]},"attachment":"file"}`).Error; err != nil {
+				t.Fatal(err)
+			}
+			malformed := `{"reference":{"score":NaN}}`
+			if err := db.Table(tables[1]).Where("conversation_id = ? AND position = ?", "session", 0).Update("metadata", malformed).Error; err != nil {
 				t.Fatal(err)
 			}
 			if err := db.Table(tables[2]).Create(map[string]interface{}{
@@ -260,6 +296,12 @@ func TestMigrateConversationReferenceMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, message := range messages {
+				if i == 0 {
+					if message.Metadata != malformed || len(message.Reference) != 0 {
+						t.Fatalf("migration modified malformed metadata: %+v", message)
+					}
+					continue
+				}
 				if message.Metadata != `{"attachment":"file"}` {
 					t.Fatalf("metadata still contains reference: %s", message.Metadata)
 				}
@@ -292,7 +334,7 @@ func TestMessageReferencePersistenceAndProjection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, options := range []ConversationHistoryOptions{
+			for _, options := range []entity.ConversationHistoryOptions{
 				{},
 				{IncludeUsage: true, IncludeElapsedMs: true},
 				{IncludeReference: true},

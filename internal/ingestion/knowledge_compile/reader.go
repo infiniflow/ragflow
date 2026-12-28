@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -34,8 +35,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Reader finds the compiled products needed for incremental dedup without
-// loading the whole KB into memory (§11.6 step 1, §11.7 incremental re-dedup).
+// Reader finds the compiled products needed for incremental dedup and re-dedup
+// without loading the whole KB into memory.
 //
 // The dedup between an incoming per-document product and the already-merged
 // rows lives in external storage (DocEngine): the consumer only keeps the
@@ -90,7 +91,7 @@ func enabledDocumentIDs(ctx context.Context, db *gorm.DB, datasetID string) ([]s
 }
 
 // engineReader loads the per-document compiled products through the injected
-// DocEngine (§11.6 step 1, §11.7 incremental re-dedup). The engine is wired by
+// DocEngine. The engine is wired by
 // the server assembly point (see WithDocEngine); the engine abstraction owns
 // the storage schema, so this reader is not backend-specific. A reader without
 // an engine fails fast instead of silently reporting "no products".
@@ -100,6 +101,17 @@ type engineReader struct {
 	// WithStorage; a zero-value reader has a nil db and enabledDocumentIDs
 	// reports "status unavailable" (the previous engine-only behavior).
 	db *gorm.DB
+}
+
+// NewEngineReader returns a Reader backed by the document engine, where the
+// compiled rows live.
+//
+// Callers that inspect what a dataset already holds need the same
+// reconstruction the ingestion consumer uses. Reading the engine themselves
+// would mean a second copy of the column-to-Meta mapping, and the two would
+// drift.
+func NewEngineReader(eng engine.DocEngine) Reader {
+	return engineReader{eng: eng}
 }
 
 // compiledSelectFields are the columns needed to reconstruct a Product. Every
@@ -112,6 +124,13 @@ var compiledSelectFields = []string{
 	"source_chunk_ids", "source_doc_ids",
 	"name_kwd", "entity_type_kwd", "from_entity_kwd", "to_entity_kwd",
 	"slug_kwd",
+	// attr round-trips an entity's declared datatype attributes (the ontology
+	// template's `kind: datatype` properties) so the dataset-level fold can
+	// carry them onto the merged row. Without the column the fold sees no
+	// attributes at all — the doc rows keep them and the dataset rows, which is
+	// what the instance views read by default, lose every value.
+	"attr",
+	"contract",
 	"create_timestamp_flt", "create_time",
 	"compilation_template_kind_kwd", "compilation_template_ids",
 	// The product kind discriminator for structure/tree: the component stores it
@@ -123,6 +142,9 @@ var compiledSelectFields = []string{
 	// (relation type lives in the content_with_weight payload, matching
 	// there is NO relation_type_kwd column.)
 	"mention_count_int",
+	// compilation_template_version_int round-trips the published model version
+	// that extracted the row, so the dataset-level merged row can name it.
+	"compilation_template_version_int",
 }
 
 // wikiSelectFields are the additional columns a wiki page carries (beyond
@@ -540,6 +562,15 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 		}
 		meta["entity_type"] = v
 	}
+	if attrs := chunkJSONObject(c["attr"]); len(attrs) > 0 {
+		meta["attr"] = attrs
+	}
+	// The contract survives the doc→dataset round-trip for the same reason the
+	// attributes do: the folded dataset row is the instance, and a reader at
+	// dataset scope must see the same six fields as the doc row.
+	if action := common.ParseActionContract(c["contract"]); !action.IsEmpty() {
+		meta["contract"] = action
+	}
 	if v, ok := c["from_entity_kwd"].(string); ok && v != "" {
 		meta["from"] = v
 		meta["kind"] = "relation"
@@ -555,6 +586,11 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	}
 	if v, ok := kccommon.MetaInt(c, "mention_count_int"); ok {
 		meta["mention_count"] = v
+	}
+	// The model version survives the doc→dataset round-trip, so a dataset row
+	// can say which published version extracted it.
+	if v, ok := kccommon.MetaInt(c, "compilation_template_version_int"); ok && v > 0 {
+		meta["compilation_template_version"] = v
 	}
 	if v, ok := c["slug_kwd"].(string); ok && v != "" {
 		// slug_kwd is the full "<page_type>/<slug>" form ( writer
@@ -597,7 +633,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	// root/summary), and the dataset-nav dispatch (B2) keys off Meta["kind"] to
 	// pick the root/graph summary. Prefer these over the generic entity default.
 	// Use asString (not a bare type assertion): the engine may return a
-	// list-wrapped keyword column (review Major).
+	// list-wrapped keyword column.
 	if v := asString(c["type_kwd"]); v != "" {
 		meta["kind"] = v
 	} else if v := asString(c["knowledge_graph_kwd"]); v != "" {
@@ -662,6 +698,28 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 		Meta:       meta,
 		Merged:     merged,
 	}, true
+}
+
+// chunkJSONObject reads an object-valued json column off a row. Both engines
+// hand `attr` back as a decoded map, but a string is accepted too (an older row,
+// or an engine that returns the column's JSON text), so the round-trip cannot
+// depend on which shape a deployment produces.
+func chunkJSONObject(value interface{}) map[string]any {
+	switch v := value.(type) {
+	case map[string]any:
+		return v
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(v), &m); err != nil {
+			return nil
+		}
+		return m
+	default:
+		return nil
+	}
 }
 
 // SearchSimilar runs a dense KNN over the existing merged rows (available_int=1,

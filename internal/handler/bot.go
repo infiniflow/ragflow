@@ -1,5 +1,3 @@
-//go:build !desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build !desktop
 
 package handler
 
@@ -63,6 +63,7 @@ func NewBotHandler(svc *service.BotService) *BotHandler {
 // Returns the public metadata of a chatbot dialog (title, avatar,
 // prologue, web search flag, llm_id).
 func (h *BotHandler) ChatbotInfo(c *gin.Context) {
+	markPublicExecution(c)
 	dialogID := c.Param("dialog_id")
 	if dialogID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`dialog_id` is required.")
@@ -92,6 +93,7 @@ func (h *BotHandler) ChatbotInfo(c *gin.Context) {
 // Returns the public metadata of an agentbot canvas (title, avatar,
 // inputs, prologue, mode).
 func (h *BotHandler) AgentbotInputs(c *gin.Context) {
+	markPublicExecution(c)
 	agentID := c.Param("agent_id")
 	if agentID == "" {
 		common.RespondError(c, common.CodeArgumentError, "`agent_id` is required.")
@@ -127,8 +129,9 @@ func (h *BotHandler) AgentbotInputs(c *gin.Context) {
 // including node_* telemetry used by the "Thinking" log panel).
 //
 // The server write deadline is cleared before the first frame so an agent run
-// longer than http.Server.WriteTimeout is not cut off mid-stream (issue #21649).
+// longer than http.Server.WriteTimeout is not cut off mid-stream.
 func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_agentbot_completion")
 	defer common.FinishOperationLog(c)
 
@@ -193,8 +196,9 @@ func (h *BotHandler) AgentbotCompletion(c *gin.Context) {
 //
 // Like AgentbotCompletion it clears the server write deadline first: the
 // http.Server.WriteTimeout covers the whole response, so a slow answer would be
-// truncated without it (issue #21649).
+// truncated without it.
 func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
+	markPublicExecution(c)
 	common.StartOperationLog(c, "request_chatbot_completion")
 	defer common.FinishOperationLog(c)
 	common.SetOperationResource(c, "chat_id", c.Param("dialog_id"))
@@ -251,6 +255,7 @@ func (h *BotHandler) ChatbotCompletion(c *gin.Context) {
 // "Thinking" button hits this endpoint because the share flow authenticates
 // with a beta APIToken (no session JWT).
 func (h *BotHandler) GetAgentbotLogs(c *gin.Context) {
+	markPublicExecution(c)
 	agentIDStr := c.Param("agent_id")
 	if agentIDStr == "" {
 		common.RespondError(c, common.CodeArgumentError, "agent_id is required")

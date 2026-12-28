@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -1792,5 +1808,27 @@ func TestCanonicalTableCapsMergedTitleWidth(t *testing.T) {
 	}, []mergeRange{{sr: 1, sc: 1, er: 3, ec: 16384}}, "Sheet1")
 	if len(td.Grid[0]) > 1000 || td.Grid[0][0].Text != "Title" || td.Grid[0][0].RowSpan != 3 {
 		t.Fatalf("merged title lost geometry or exceeded HTML span limit: %+v", td.Grid[0])
+	}
+}
+
+func TestCanonicalTableFallbackSkipsHeaderPadding(t *testing.T) {
+	row := make([]tableutil.CellInput, 1002)
+	for i := range row {
+		row[i] = tableutil.CellInput{Text: "x", ColSpan: 1000}
+	}
+	td := buildCanonicalTableData([][]tableutil.CellInput{row}, nil, "Sheet1", 2000)
+	if len(td.Grid) != 1 || len(td.Grid[0]) != 1002 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("fallback grid = rows %d, cells %d, first %+v; want unpadded source row", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
+	}
+}
+
+func TestCanonicalTableSkipsPaddingBeyondBudget(t *testing.T) {
+	rows := make([][]tableutil.CellInput, 1001)
+	for i := range rows {
+		rows[i] = []tableutil.CellInput{{Text: "x"}}
+	}
+	td := buildCanonicalTableData(rows, nil, "Sheet1", 1000)
+	if len(td.Grid) != 1001 || len(td.Grid[0]) != 1 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("over-budget padding must fall back unpadded: rows=%d row0=%d first=%+v", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
 	}
 }

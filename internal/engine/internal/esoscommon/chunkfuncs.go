@@ -1,9 +1,29 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package esoscommon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +34,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
+	"ragflow/internal/entity"
 	"ragflow/internal/tokenizer"
 
 	"go.uber.org/zap"
@@ -188,6 +209,21 @@ func CopyFields(m map[string]interface{}) map[string]interface{} {
 		result[k] = v
 	}
 	return result
+}
+
+// CopyChunkFields keeps extra as JSON text so the first producer (e.g. CAD
+// or PDF) cannot give this shared field a conflicting dynamic mapping.
+func CopyChunkFields(fields map[string]any) (map[string]any, error) {
+	doc := CopyFields(fields)
+	switch extra := doc["extra"].(type) {
+	case map[string]any, entity.JSONMap:
+		raw, err := json.Marshal(extra)
+		if err != nil {
+			return nil, fmt.Errorf("encode chunk extra: %w", err)
+		}
+		doc["extra"] = string(raw)
+	}
+	return doc, nil
 }
 
 func FormatOrderedTagFeas(v any) (json.RawMessage, bool) {
@@ -395,66 +431,149 @@ func GetMemoryMessageMapping(vectorSize int, vf VectorFieldSpec) map[string]inte
 			"knn": true,
 		}
 	}
+	properties := MemoryMessageBaseProperties()
+	properties[vectorField] = MemoryMessageVectorProperty(vectorSize, vf)
+	for name, property := range MemoryMessageExtraProperties() {
+		properties[name] = property
+	}
 	return map[string]interface{}{
 		"settings": settings,
 		"mappings": map[string]interface{}{
-			"properties": map[string]interface{}{
-				"id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"doc_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"kb_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"memory_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"user_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"agent_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"session_id": map[string]interface{}{
-					"type": "keyword",
-				},
-				"message_id": map[string]interface{}{
-					"type": "long",
-				},
-				"source_id": map[string]interface{}{
-					"type": "long",
-				},
-				"message_type_kwd": map[string]interface{}{
-					"type": "keyword",
-				},
-				"status_int": map[string]interface{}{
-					"type": "integer",
-				},
-				"content_ltks": map[string]interface{}{
-					"type":     "text",
-					"analyzer": "whitespace",
-				},
-				"tokenized_content_ltks": map[string]interface{}{
-					"type":     "text",
-					"analyzer": "whitespace",
-				},
-				"valid_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				"invalid_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				"forget_at": map[string]interface{}{
-					"type":   "date",
-					"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
-				},
-				vectorField: MemoryMessageVectorProperty(vectorSize, vf),
-			},
+			"properties": properties,
 		},
+	}
+}
+
+// MemoryMessageBaseProperties is the conversation envelope every memory row
+// carries, independent of the vector width. It is separate from the mapping
+// factory so an index that already exists can be told which of these columns it
+// is missing: a memory index created before a column joined the envelope
+// otherwise never gains it, and the first write leaves the type to dynamic
+// mapping (a date string with a space becomes text, which then cannot be turned
+// into a date in place). The vector field and MemoryMessageExtraProperties are
+// added by the callers that own them.
+func MemoryMessageBaseProperties() map[string]interface{} {
+	return map[string]interface{}{
+		"id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"doc_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"kb_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"memory_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"user_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"agent_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"session_id": map[string]interface{}{
+			"type": "keyword",
+		},
+		"message_id": map[string]interface{}{
+			"type": "long",
+		},
+		"source_id": map[string]interface{}{
+			"type": "long",
+		},
+		"message_type_kwd": map[string]interface{}{
+			"type": "keyword",
+		},
+		"status_int": map[string]interface{}{
+			"type": "integer",
+		},
+		"content_ltks": map[string]interface{}{
+			"type":     "text",
+			"analyzer": "whitespace",
+		},
+		"tokenized_content_ltks": map[string]interface{}{
+			"type":     "text",
+			"analyzer": "whitespace",
+		},
+		"valid_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+		"invalid_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+		// When the conversation said the row, as opposed to valid_at, which is
+		// when the statement happened.
+		"mentioned_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+
+		"forget_at": map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		},
+	}
+}
+
+// MemoryMessageExtraProperties are the scheme-neutral storage fields a memory
+// row carries beyond the conversation envelope. Every memory pipeline and the
+// consolidation pass that merges its rows share them:
+//
+//	consolidated_at  when the consolidation pass processed the row.
+//	fact_type_kwd    world | experience | observation, written once by the
+//	                 writer instead of being re-derived from meta.
+//	meta             JSON state of the row (observation id/key/evidence and
+//	                 whatever a future pipeline needs). It is never filtered
+//	                 server-side, so it never needs a column of its own.
+//
+// fact_type_kwd is a column because it is the first axis of the consolidation
+// merge partition: with it, a pass can ask the engine for one partition instead
+// of reading every row and filtering in Go. The partition's second axis (the
+// statement/procedure shape) rides on message_type, which is a column too.
+//
+// They are declared once here so the index mapping and the incremental mapping
+// update of an existing memory index cannot drift apart.
+func MemoryMessageExtraProperties() map[string]interface{} {
+	dateField := func() map[string]interface{} {
+		return map[string]interface{}{
+			"type":   "date",
+			"format": "yyyy-MM-dd HH:mm:ss||strict_date_optional_time||epoch_millis",
+		}
+	}
+	return map[string]interface{}{
+		"meta": map[string]interface{}{
+			"type":  "keyword",
+			"index": false,
+		},
+		"fact_type_kwd": map[string]interface{}{
+			"type": "keyword",
+		},
+		"consolidated_at": dateField(),
+		// consolidation_failed_at marks a row the pass could not merge, so a
+		// retry skips it and an operator can find it. One column carries the mark
+		// because existence is the whole signal: counting uses `exists` and the
+		// reset clears by `must_not exists`, so no numeric companion is kept.
+		"consolidation_failed_at": dateField(),
+		// Numeric companions of valid_at / invalid_at. They exist so an as-of or
+		// window query is a range on a number, which every engine can push down;
+		// the display strings need a date parser on one engine and nothing on
+		// another. A row that never expires carries the far-future sentinel.
+		"valid_at_flt":   map[string]interface{}{"type": "double"},
+		"invalid_at_flt": map[string]interface{}{"type": "double"},
+		// The event's own window, kept apart from valid_at/invalid_at: those
+		// answer "is this still the current state", these answer "when did it
+		// happen" (an ended event is still a true statement about the past). They
+		// are declared here rather than in the envelope so an existing memory
+		// index gains them through the incremental mapping update, not only a
+		// freshly created one.
+		"occurred_start": dateField(),
+		"occurred_end":   dateField(),
+		// Numeric companions of the occurrence window, for the same reason: a
+		// "what happened between X and Y" question is a range pushdown.
+		"occurred_start_flt": map[string]interface{}{"type": "double"},
+		"occurred_end_flt":   map[string]interface{}{"type": "double"},
 	}
 }
 
@@ -561,6 +680,80 @@ func MapMemoryMessageESConditionFields(condition map[string]interface{}) map[str
 	return mapped
 }
 
+// MapMemoryMessageESExclusions maps the logical field names inside a must_not
+// value onto the memory message index's stored names. The value is either one
+// condition map or the list form, whose elements are negated independently; the
+// exists operand names a field, so it is mapped as well.
+func MapMemoryMessageESExclusions(value interface{}) interface{} {
+	switch exclusions := value.(type) {
+	case map[string]interface{}:
+		mapped := make(map[string]interface{}, len(exclusions))
+		for k, operand := range exclusions {
+			if field, ok := operand.(string); ok && k == "exists" {
+				mapped[k] = MapMemoryMessageESField(field, false)
+				continue
+			}
+			mapped[MapMemoryMessageESField(k, false)] = operand
+		}
+		return mapped
+	case []interface{}:
+		mapped := make([]interface{}, len(exclusions))
+		for i, item := range exclusions {
+			mapped[i] = MapMemoryMessageESExclusions(item)
+		}
+		return mapped
+	case []map[string]interface{}:
+		mapped := make([]interface{}, len(exclusions))
+		for i, item := range exclusions {
+			mapped[i] = MapMemoryMessageESExclusions(item)
+		}
+		return mapped
+	}
+	return value
+}
+
+// NumericRangeClause turns {"field": {"gte": x, "lt": y}} into the range clause
+// both document engines accept. Only the comparison operators are rendered, so a
+// filter carrying anything else cannot silently turn into a match-all. Callers
+// pass the already-mapped storage field name.
+func NumericRangeClause(field string, value interface{}) (map[string]interface{}, bool) {
+	bounds, ok := value.(map[string]interface{})
+	if !ok || len(bounds) == 0 {
+		return nil, false
+	}
+	body := make(map[string]interface{}, len(bounds))
+	for op, raw := range bounds {
+		switch op {
+		case "gte", "gt", "lte", "lt":
+			if number, ok := RangeBoundNumber(raw); ok {
+				body[op] = number
+			}
+		}
+	}
+	if len(body) == 0 {
+		return nil, false
+	}
+	return map[string]interface{}{"range": map[string]interface{}{field: body}}, true
+}
+
+// RangeBoundNumber reads one comparison bound. Integers arrive as float64 from
+// JSON, but service callers pass Go ints too.
+func RangeBoundNumber(value interface{}) (float64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int32:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	}
+	return 0, false
+}
+
 func MapMemoryMessageESField(field string, useTokenizedContent bool) string {
 	name := field
 	boost := ""
@@ -572,6 +765,8 @@ func MapMemoryMessageESField(field string, useTokenizedContent bool) string {
 	switch name {
 	case "message_type":
 		name = "message_type_kwd"
+	case "fact_type":
+		name = "fact_type_kwd"
 	case "status":
 		name = "status_int"
 	case "content":
@@ -611,8 +806,7 @@ func MapMemoryMessageESUpdateFields(newValue map[string]interface{}) map[string]
 			doc[MapMemoryMessageESField(k, false)] = v
 		}
 	}
-	// Mirror Python memory/utils/es_conn.py update: writing content
-	// refreshes tokenized_content_ltks before write.
+	// Writing content must refresh tokenized_content_ltks before the update.
 	if content, ok := newValue["content"].(string); ok {
 		doc["tokenized_content_ltks"] = TokenizeMemoryMessageContent(content)
 	}
@@ -625,6 +819,8 @@ func MapMemoryMessageToESDoc(message map[string]interface{}) map[string]interfac
 		switch k {
 		case "message_type":
 			doc["message_type_kwd"] = v
+		case "fact_type":
+			doc["fact_type_kwd"] = v
 		case "status":
 			doc["status_int"] = MemoryMessageStatusInt(v)
 		case "content":
@@ -709,17 +905,45 @@ func SkillVectorProperty(vectorSize int, vf VectorFieldSpec) map[string]interfac
 	return MemoryMessageVectorProperty(vectorSize, vf)
 }
 
+// DecodeChunkResponse preserves the JSON digits of memory IDs until the
+// source fields can be normalized as integers.
+func DecodeChunkResponse(r io.Reader, dst any, indices []string) error {
+	decoder := json.NewDecoder(r)
+	for _, index := range indices {
+		if strings.HasPrefix(index, "memory_") {
+			decoder.UseNumber()
+			break
+		}
+	}
+	return decoder.Decode(dst)
+}
+
 func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	for _, chunk := range chunks {
 		for key, val := range chunk {
+			if key == "message_id" || key == "source_id" {
+				if number, ok := val.(json.Number); ok {
+					if id, err := number.Int64(); err == nil {
+						chunk[key] = id
+						continue
+					}
+				}
+			}
+			val = memoryChunkJSONValue(val)
 			if memoryMessageVectorFieldRE.MatchString(key) {
 				chunk["content_embed"] = val
 				delete(chunk, key)
+			} else {
+				chunk[key] = val
 			}
 		}
 		if val, ok := chunk["message_type_kwd"]; ok {
 			chunk["message_type"] = val
 			delete(chunk, "message_type_kwd")
+		}
+		if val, ok := chunk["fact_type_kwd"]; ok {
+			chunk["fact_type"] = val
+			delete(chunk, "fact_type_kwd")
 		}
 		if val, ok := chunk["status_int"]; ok {
 			chunk["status"] = MemoryMessageStatusBool(val)
@@ -732,6 +956,26 @@ func NormalizeMemoryMessageChunks(chunks []map[string]interface{}) {
 	}
 }
 
+// memoryChunkJSONValue keeps the usual float64 representation for non-ID
+// numbers, including vector components and numeric validity companions.
+func memoryChunkJSONValue(value any) any {
+	switch val := value.(type) {
+	case json.Number:
+		if number, err := val.Float64(); err == nil {
+			return number
+		}
+	case []interface{}:
+		for i, item := range val {
+			val[i] = memoryChunkJSONValue(item)
+		}
+	case map[string]interface{}:
+		for key, item := range val {
+			val[key] = memoryChunkJSONValue(item)
+		}
+	}
+	return value
+}
+
 func ParseMemoryMessageVectorSize(field string) (int, bool) {
 	if !memoryMessageVectorFieldRE.MatchString(field) {
 		return 0, false
@@ -741,6 +985,35 @@ func ParseMemoryMessageVectorSize(field string) (int, bool) {
 		return 0, false
 	}
 	return dim, true
+}
+
+// MapMemoryMentionedAtSort uses the sortable subfield in older memory indices
+// that dynamically mapped mentioned_at as text. The date mapping in new
+// indices already has doc values on the field itself.
+func MapMemoryMentionedAtSort(ctx context.Context, index string, sortFields []map[string]interface{}, properties func(context.Context, string) (map[string]interface{}, error)) error {
+	for _, field := range sortFields {
+		sortOrder, ok := field["mentioned_at"]
+		if !ok {
+			continue
+		}
+		mapping, err := properties(ctx, index)
+		if err != nil {
+			return err
+		}
+		mentionedAt, _ := mapping["mentioned_at"].(map[string]interface{})
+		if mentionedAt["type"] != "text" {
+			return nil
+		}
+		fields, _ := mentionedAt["fields"].(map[string]interface{})
+		keyword, _ := fields["keyword"].(map[string]interface{})
+		if keyword["type"] != "keyword" {
+			return fmt.Errorf("memory index %s maps mentioned_at as text without a keyword subfield", index)
+		}
+		delete(field, "mentioned_at")
+		field["mentioned_at.keyword"] = sortOrder
+		return nil
+	}
+	return nil
 }
 
 func ParseOrderByExpr(orderBy *types.OrderByExpr) []map[string]interface{} {
@@ -931,8 +1204,12 @@ func ToFloat64(v interface{}) (float64, bool) {
 func TokenizeMemoryMessageContent(content string) string {
 	tokenized, err := tokenizer.Tokenize(content)
 	if err != nil {
-		common.Warn("memory message tokenize failed, storing raw content", zap.Error(err))
-		return content
+		// The field is searched with whitespace analysis and the query side is
+		// lower-cased before it reaches the engine, so the fallback has to be
+		// lower-cased too: storing the raw sentence silently made every
+		// capitalised token unmatchable.
+		common.Warn("memory message tokenize failed, storing lower-cased content", zap.Error(err))
+		return strings.ToLower(strings.Join(strings.Fields(content), " "))
 	}
 	fine, err := tokenizer.FineGrainedTokenize(tokenized)
 	if err != nil {
@@ -940,4 +1217,39 @@ func TokenizeMemoryMessageContent(content string) string {
 		return tokenized
 	}
 	return fine
+}
+
+// RefreshChunkIndex makes earlier no-refresh bulk writes visible before
+// recovery searches or deletes their owners.
+func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string) error {
+	if index == "" {
+		return fmt.Errorf("missing chunk index")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/"+url.PathEscape(index)+"/_refresh", nil)
+	if err != nil {
+		return err
+	}
+	res, err := perform(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var result struct {
+		Shards *struct {
+			Failed int `json:"failed"`
+		} `json:"_shards"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
+		return fmt.Errorf("refresh chunk index %s: %w", index, err)
+	}
+	if res.StatusCode == http.StatusNotFound && result.Error.Type == "index_not_found_exception" {
+		return nil
+	}
+	if res.StatusCode != http.StatusOK || result.Shards == nil || result.Shards.Failed != 0 {
+		return fmt.Errorf("incomplete refresh of chunk index %s (HTTP %d)", index, res.StatusCode)
+	}
+	return nil
 }

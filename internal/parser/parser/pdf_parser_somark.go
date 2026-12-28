@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -17,6 +33,7 @@ import (
 	pdfreader "github.com/ledongthuc/pdf"
 
 	"ragflow/internal/common"
+	"ragflow/internal/deepdoc/parser/pdf/safereader"
 	"ragflow/internal/parser/media"
 	"ragflow/internal/utility"
 )
@@ -178,8 +195,8 @@ const (
 // "keep polling until the deadline". An empty status lands here too.
 //
 // PENDING and QUEUEING (double E) are kept as defensive aliases even though
-// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is what
-// the implementation merged in #21710 reports, and QUEUEING is a plausible
+// the documented set is WAITING/QUEUING/CONVERTING/PROCESSING: PENDING is
+// reported by some server/client deployments, and QUEUEING is a plausible
 // spelling from a proxy that rewrites the payload. Treating either as unknown
 // would turn a live task into an immediate protocol error; the deadline still
 // bounds how long an alias can keep the loop running.
@@ -477,7 +494,7 @@ func soMarkPagePixelSize(raw any) (float64, float64) {
 // soMarkPagePointSizes reads the visible [width, height] of each page in PDF points.
 // A nil result or a zero entry means positions for that page are omitted.
 func soMarkPagePointSizes(data []byte) [][2]float64 {
-	r, err := pdfreader.NewReader(bytes.NewReader(data), int64(len(data)))
+	r, err := safereader.New(data)
 	if err != nil {
 		return nil
 	}

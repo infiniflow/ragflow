@@ -28,6 +28,7 @@ import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import serplyLogo from '@/assets/serply.png';
 import specstreamLogo from '@/assets/svg/specstream.svg';
+import taplineLogo from '@/assets/svg/tapline.svg';
 import tavilyLogo from '@/assets/svg/tavily.svg';
 import youcomLogo from '@/assets/svg/youcom.svg';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
@@ -115,6 +116,11 @@ const webSearchProviderCatalog = [
     name: 'SpecStream',
     logo: specstreamLogo,
     value: WebSearchProvider.SpecStream,
+  },
+  {
+    name: 'Tapline',
+    logo: taplineLogo,
+    value: WebSearchProvider.Tapline,
   },
   {
     name: 'Tavily',
@@ -237,6 +243,12 @@ const providerKeyConfig = {
     tip: 'specstreamApiKeyTip',
     placeholder: 'specstreamApiKeyMessage',
     helpUrl: 'https://specstream.ai/search-api',
+  },
+  [WebSearchProvider.Tapline]: {
+    name: 'prompt_config.tapline_api_key',
+    tip: 'taplineApiKeyTip',
+    placeholder: 'taplineApiKeyMessage',
+    helpUrl: 'https://tapline.sh',
   },
   [WebSearchProvider.Tavily]: {
     name: 'prompt_config.tavily_api_key',

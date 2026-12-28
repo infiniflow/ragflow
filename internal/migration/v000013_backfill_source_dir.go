@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+
+	"ragflow/internal/migration/progress"
 )
 
 func init() {
@@ -27,6 +29,10 @@ func backfillSourceDir(ctx context.Context, db *gorm.DB) error {
 	if !db.WithContext(ctx).Migrator().HasTable("document") {
 		return nil
 	}
+	base := db.WithContext(ctx).Table("document").
+		Where("source_locator IS NOT NULL AND source_locator <> '' AND (source_dir IS NULL OR source_dir = '')")
+	tracker := progress.TrackRows(base, "document")
+	defer tracker.Close()
 	const batchSize = 500
 	// Keyset over the primary key: a root document is backfilled to source_dir
 	// '' which still matches the WHERE clause (it is the correct value for the
@@ -38,9 +44,7 @@ func backfillSourceDir(ctx context.Context, db *gorm.DB) error {
 			ID      string
 			Locator string
 		}
-		query := db.WithContext(ctx).Table("document").
-			Select("id, source_locator AS locator").
-			Where("source_locator IS NOT NULL AND source_locator <> '' AND (source_dir IS NULL OR source_dir = '')")
+		query := base.Session(&gorm.Session{}).Select("id, source_locator AS locator")
 		if lastID != "" {
 			query = query.Where("id > ?", lastID)
 		}
@@ -56,12 +60,11 @@ func backfillSourceDir(ctx context.Context, db *gorm.DB) error {
 			if index := strings.LastIndex(row.Locator, "/"); index > 0 {
 				dir = row.Locator[:index]
 			}
-			if err := db.WithContext(ctx).Table("document").
-				Where("id = ?", row.ID).
-				Update("source_dir", dir).Error; err != nil {
+			if err := db.WithContext(ctx).Table("document").Where("id = ?", row.ID).Update("source_dir", dir).Error; err != nil {
 				return fmt.Errorf("backfill document %s: %w", row.ID, err)
 			}
 			lastID = row.ID
 		}
+		tracker.Add(int64(len(rows)))
 	}
 }

@@ -559,7 +559,7 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 		return s
 	}
 
-	// Try to parse as int first (Python ast.literal_eval preserves int vs float)
+	// Try to parse as int first to preserve int vs float distinction
 	if parsed, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return parsed
 	}
@@ -571,8 +571,8 @@ func coerceScalar(value interface{}, flt map[string]interface{}) interface{} {
 	return s
 }
 
-// coerceRangeValue handles range comparison values.
-// Mirrors Python: tries int first, then float, then string.
+// coerceRangeValue handles range comparison values by trying int first, then
+// float, then falling back to string.
 func coerceRangeValue(value interface{}, flt map[string]interface{}) interface{} {
 	if value == nil {
 		return nil
@@ -712,11 +712,9 @@ func isNumericZero(value interface{}) bool {
 	}
 }
 
-// isEmptyValue mirrors Python's `not value` truthiness for the small
-// set of types we receive in filter dicts. nil, empty strings, and
-// zero-length slices/maps are all considered "empty" — calling
-// fmt.Sprintf("%v", ...) on an empty slice or map produces "[]" or
-// "map[]", neither of which is the empty string, so a stringly-typed
+// isEmptyValue treats nil, empty strings, and zero-length slices/maps as
+// empty — calling fmt.Sprintf("%v", ...) on an empty slice or map produces
+// "[]" or "map[]", neither of which is the empty string, so a stringly-typed
 // guard would miss them.
 func isEmptyValue(value interface{}) bool {
 	if value == nil {

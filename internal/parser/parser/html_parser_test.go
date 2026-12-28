@@ -1,9 +1,28 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"ragflow/internal/parser/tableutil"
 )
 
 func TestHTMLParser_ConfigureFromSetup(t *testing.T) {
@@ -211,5 +230,13 @@ func TestHTMLParser_BodyTextAndInlineElementsFormOneItem(t *testing.T) {
 	want := []string{"Hello world, how are you?\nRun make now", "A paragraph", "tail end"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("items = %q, want %q", got, want)
+	}
+}
+
+func TestHTMLParser_OversizedTableReturnsError(t *testing.T) {
+	doc := "<html><body><table><tr>" + strings.Repeat(`<td colspan="1000">x</td>`, 1002) + "</tr></table></body></html>"
+	res := NewHTMLParser().ParseWithResult(context.Background(), "huge.html", []byte(doc))
+	if !errors.Is(res.Err, tableutil.ErrTableTooLarge) {
+		t.Fatalf("ParseWithResult error = %v, want ErrTableTooLarge", res.Err)
 	}
 }

@@ -1,5 +1,22 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import {
   buildOperatorNode,
+  buildPipelineOperatorNodes,
   getOperatorType,
   mergePipelineOperatorForm,
   transformApiConfigToForm,
@@ -401,6 +418,117 @@ describe('mergePipelineOperatorForm', () => {
   });
 });
 
+describe('memory pipeline graph', () => {
+  const memoryDsl = {
+    components: {
+      'MemoryMessage:memory_notes': {
+        obj: { component_name: 'MemoryMessage', params: {} },
+        upstream: [],
+        downstream: ['Compiler:memory_notes'],
+      },
+      'Compiler:memory_notes': {
+        obj: {
+          component_name: 'Compiler',
+          params: { builtin_compiler_id: 'memory_notes' },
+        },
+        upstream: ['MemoryMessage:memory_notes'],
+        downstream: [],
+      },
+    },
+    graph: {
+      nodes: [
+        {
+          id: 'MemoryMessage:memory_notes',
+          data: {
+            label: 'MemoryMessage',
+            name: 'MemoryMessage:memory_notes',
+          },
+          position: { x: 0, y: 0 },
+          type: 'ragNode',
+        },
+        {
+          id: 'Compiler:memory_notes',
+          data: { label: 'Compiler', name: 'Compiler:memory_notes' },
+          position: { x: 200, y: 0 },
+          type: 'compilationNode',
+        },
+      ],
+      edges: [
+        {
+          id: 'e1',
+          source: 'MemoryMessage:memory_notes',
+          sourceHandle: 'start',
+          target: 'Compiler:memory_notes',
+          targetHandle: 'end',
+        },
+      ],
+    },
+  } as any;
+
+  it('starts from the memory entry instead of File and keeps the compiler selection', () => {
+    const nodes = buildPipelineOperatorNodes(memoryDsl);
+
+    // The entry node carries no operator form, so only the Compiler is a tab.
+    expect(nodes.map((node) => node.data.operatorId)).toEqual([
+      'Compiler:memory_notes',
+    ]);
+    // The params live in dsl.components and must reach the operator form, or the
+    // compiler field opens empty.
+    expect(nodes[0].data.form.builtin_compiler_id).toBe('memory_notes');
+  });
+
+  it('keeps the File-pipeline behaviour when the root is File', () => {
+    const fileDsl = {
+      components: {
+        File: {
+          obj: { component_name: 'File', params: {} },
+          upstream: [],
+          downstream: ['Compiler:general'],
+        },
+        'Compiler:general': {
+          obj: {
+            component_name: 'Compiler',
+            params: { builtin_compiler_id: 'memory_facts' },
+          },
+          upstream: ['File'],
+          downstream: [],
+        },
+      },
+      graph: {
+        nodes: [
+          {
+            id: 'File',
+            data: { label: 'File', name: 'File' },
+            position: { x: 0, y: 0 },
+            type: 'beginNode',
+          },
+          {
+            id: 'Compiler:general',
+            data: { label: 'Compiler', name: 'Compiler:general' },
+            position: { x: 200, y: 0 },
+            type: 'compilationNode',
+          },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            source: 'File',
+            sourceHandle: 'start',
+            target: 'Compiler:general',
+            targetHandle: 'end',
+          },
+        ],
+      },
+    } as any;
+
+    const nodes = buildPipelineOperatorNodes(fileDsl);
+    expect(nodes.map((node) => node.data.operatorId)).toEqual([
+      'Compiler:general',
+    ]);
+    expect(nodes[0].data.form.builtin_compiler_id).toBe('memory_facts');
+  });
+});
+
 describe('TableChunker operator bridge', () => {
   it('defaults rows_per_chunk to 1 and round-trips custom values', () => {
     expect(getOperatorType('TableChunker:FastFoxesJump')).toBe('TableChunker');
@@ -418,5 +546,151 @@ describe('TableChunker operator bridge', () => {
       ...form,
     });
     expect(api).toEqual({ rows_per_chunk: 5 });
+  });
+});
+
+describe('TokenChunker media windows', () => {
+  it('inherits template windows and delimiters on partial overrides', () => {
+    const node = buildOperatorNode(
+      {
+        id: 'TokenChunker:test',
+        data: {
+          form: {
+            table_context_size: 128,
+            image_context_size: 32,
+            delimiters: [{ value: '##' }],
+          },
+        },
+      } as any,
+      { 'TokenChunker:test': { image_context_size: 0 } },
+    );
+    expect(node.data.form).toMatchObject({
+      table_context_size: 128,
+      image_context_size: 0,
+      delimiters: [{ value: '##' }],
+    });
+  });
+  it('loads a single saved context window only when each field is absent', () => {
+    expect(
+      mergePipelineOperatorForm('TokenChunker', undefined, {
+        image_table_context_window: 24,
+        image_context_size: 0,
+      }),
+    ).toMatchObject({ table_context_size: 24, image_context_size: 0 });
+  });
+  it.each([
+    [128, 32],
+    [0, 32],
+    [128, 0],
+  ])('keeps independent values %i/%i', (table, image) => {
+    const form = transformApiConfigToForm('TokenChunker', {
+      image_table_context_window: 90,
+      table_context_size: table,
+      image_context_size: image,
+    });
+    expect(form).not.toHaveProperty('image_table_context_window');
+    expect(transformFormConfigToApi('TokenChunker', form)).toMatchObject({
+      table_context_size: table,
+      image_context_size: image,
+    });
+  });
+});
+
+describe('buildOperatorNode and mergePipelineOperatorForm parser setup preservation', () => {
+  const audioNode = {
+    id: 'Parser:SongsFillAir',
+    data: {
+      label: 'Parser',
+      form: {
+        setups: [{ fileFormat: 'audio', vlm: { llm_id: '' } }],
+      },
+    },
+  } as any;
+
+  const tableNode = {
+    id: 'Parser:HipSignsRhyme',
+    data: {
+      label: 'Parser',
+      form: {
+        setups: [
+          {
+            fileFormat: 'spreadsheet',
+            parse_method: 'DeepDOC',
+            column_mode: 'auto',
+          },
+          { fileFormat: 'text&code' },
+        ],
+      },
+    },
+  } as any;
+
+  it('keeps template setups when parser_config is non-empty but lacks the Parser operator', () => {
+    const node = buildOperatorNode(audioNode, {
+      'Extractor:AutoExtractDefault': { keywords: { top_n: 5 } },
+      raptor: { use_raptor: false },
+    });
+    const setups = (node.data as Record<string, any>).form.setups;
+    expect(setups.map((s: any) => s.fileFormat)).toEqual(['audio']);
+  });
+
+  it('keeps missing template families when Parser overrides are sparse without resurrecting cleared fields', () => {
+    const node = buildOperatorNode(tableNode, {
+      'Parser:HipSignsRhyme': {
+        spreadsheet: { parse_method: 'DeepDOC', column_mode: 'manual' },
+      },
+    });
+    const setups = (node.data as Record<string, any>).form.setups;
+    expect(setups.map((s: any) => s.fileFormat)).toEqual([
+      'spreadsheet',
+      'text&code',
+    ]);
+    expect(setups[0]).toEqual({
+      fileFormat: 'spreadsheet',
+      parse_method: 'DeepDOC',
+      column_mode: 'manual',
+    });
+  });
+
+  it('falls back to baseline setups only when values.setups is empty and honors explicit edits/removals', () => {
+    const nodeForm = {
+      enable_vision_enhancement: false,
+      vlm: { llm_id: '' },
+      setups: [
+        {
+          fileFormat: 'pdf',
+          parse_method: 'MinerU',
+          mineru_lang: 'English',
+        },
+        { fileFormat: 'text&code' },
+      ],
+    };
+
+    const withoutSetups = mergePipelineOperatorForm(
+      'Parser:HipSignsRhyme',
+      nodeForm,
+      {
+        enable_vision_enhancement: true,
+      },
+    );
+    expect(withoutSetups.setups.map((s: any) => s.fileFormat)).toEqual([
+      'pdf',
+      'text&code',
+    ]);
+
+    const afterRemovingAndEditing = mergePipelineOperatorForm(
+      'Parser:HipSignsRhyme',
+      nodeForm,
+      {
+        setups: [{ fileFormat: 'pdf', parse_method: 'DeepDOC' }],
+      },
+    );
+    expect(
+      afterRemovingAndEditing.setups.map((s: any) => s.fileFormat),
+    ).toEqual(['pdf']);
+    expect(afterRemovingAndEditing.setups[0]).toEqual({
+      fileFormat: 'pdf',
+      parse_method: 'DeepDOC',
+    });
+    expect(afterRemovingAndEditing.setups[0]).not.toHaveProperty('mineru_lang');
   });
 });

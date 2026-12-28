@@ -344,6 +344,29 @@ func TestSearchChunkHybridLeavesTopKRecallUnfiltered(t *testing.T) {
 	}
 }
 
+func TestSearchMemoryPreservesLongMessageIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":1},"hits":[{"_id":"mem-1_1700000000000000002","_index":"memory_tenant","_source":{"message_id":1700000000000000002,"source_id":1700000000000000001,"message_type_kwd":"memory_facts","valid_at_flt":1767600000,"q_2_vec":[0.1,0.2]}}]}}`))
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	result, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"memory_tenant"},
+		Filter:     map[string]interface{}{"memory_id": []string{"mem-1"}},
+		Limit:      1,
+	})
+	if err != nil || len(result.Chunks) != 1 {
+		t.Fatalf("search = %+v, err=%v", result, err)
+	}
+	chunk := result.Chunks[0]
+	assertEqual(t, chunk["message_id"], int64(1700000000000000002))
+	assertEqual(t, chunk["source_id"], int64(1700000000000000001))
+	assertEqual(t, chunk["valid_at_flt"], float64(1767600000))
+	assertEqual(t, chunk["content_embed"], []interface{}{0.1, 0.2})
+}
+
 func TestSearchMemoryHybridAppliesVectorMinScore(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -1182,4 +1205,42 @@ func TestOpenSearchGetFieldsMarshalsRankFeatures(t *testing.T) {
 	}
 	assertEqual(t, parsed["ml"], float64(3))
 	assertEqual(t, parsed["kb"], float64(1))
+}
+
+// TestMemoryIndexPushesNumericRangeCompanions pins the as-of / window pushdown
+// on the memory index: the numeric companions must render as a range clause, and
+// the absent-column arm must render as an existence check. A dropped map value
+// would silently widen the query to every row of the memory.
+func TestMemoryIndexPushesNumericRangeCompanions(t *testing.T) {
+	query := buildBoolQueryFromConditionRaw(map[string]interface{}{
+		"or": []interface{}{
+			map[string]interface{}{"valid_at_flt": map[string]interface{}{"lte": float64(100), "gt": 0}},
+			map[string]interface{}{"must_not": map[string]interface{}{"exists": "valid_at_flt"}},
+		},
+	}, nil, false, true)
+
+	outer, _ := query["bool"].(map[string]interface{})["filter"].([]interface{})
+	if len(outer) != 1 {
+		t.Fatalf("filter clauses = %#v", query)
+	}
+	should, _ := outer[0].(map[string]interface{})["bool"].(map[string]interface{})["should"].([]interface{})
+	if len(should) != 2 {
+		t.Fatalf("or arms = %#v", outer[0])
+	}
+	rangeFilters, _ := should[0].(map[string]interface{})["bool"].(map[string]interface{})["filter"].([]interface{})
+	if len(rangeFilters) != 1 {
+		t.Fatalf("range arm = %#v", should[0])
+	}
+	bounds, ok := rangeFilters[0].(map[string]interface{})["range"].(map[string]interface{})["valid_at_flt"].(map[string]interface{})
+	if !ok || bounds["lte"] != float64(100) || bounds["gt"] != float64(0) {
+		t.Fatalf("range arm = %#v", should[0])
+	}
+	mustNot, ok := should[1].(map[string]interface{})["bool"].(map[string]interface{})["must_not"].([]interface{})
+	if !ok || len(mustNot) != 1 {
+		t.Fatalf("absent-column arm = %#v", should[1])
+	}
+	exists, _ := mustNot[0].(map[string]interface{})["exists"].(map[string]interface{})
+	if exists["field"] != "valid_at_flt" {
+		t.Fatalf("absent-column arm checks %#v", exists)
+	}
 }

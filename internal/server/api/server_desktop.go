@@ -1,5 +1,3 @@
-//go:build desktop
-
 //
 //  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
@@ -15,6 +13,8 @@
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
 //
+
+//go:build desktop
 
 package api
 
@@ -189,7 +189,9 @@ func Run(ctx context.Context, serverName string, arguments *bootstrap.ServerArgs
 		pipelineHandler,
 		compilationTemplateHandler,
 		compilationTemplateGroupHandler,
-		datasetArtifactHandler)
+		nil,
+		datasetArtifactHandler,
+		nil)
 
 	// Create Gin engine
 	ginEngine := gin.New()

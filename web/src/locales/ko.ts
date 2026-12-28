@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 export default {
   translation: {
     common: {
@@ -370,6 +386,12 @@ export default {
         '대화 내용을 분석하여 핵심 정보를 추출하고, 구조화된 메모리 요약을 생성합니다.',
       embeddingModelTooltip:
         '텍스트를 수치 벡터로 변환하여 의미 유사도 검색 및 메모리 검색에 활용합니다.',
+      decisionModel: '판단 모델',
+      decisionModelTooltip:
+        '선택 사항. 대화 모델이 아니라 판단 모델입니다. 레이블 확률로 답하므로 병합 전 행을 선별하고 회수 결과를 재정렬합니다. 비워 두면 선별 없이 병합하고 융합된 회수 순서를 유지합니다.',
+      rerankModel: '재정렬 모델',
+      rerankModelTooltip:
+        '선택적 대체 수단. 판단 모델이 없을 때만 회수 결과 정렬에 사용됩니다. 둘 다 설정하면 더 정확한 판단 모델이 우선합니다.',
       embeddingModelError: '메모리 유형은 필수이며 "raw"는 삭제할 수 없습니다.',
       memoryTypeTooltip: `Raw: 사용자와 에이전트 간의 원본 대화 내용 (기본 필수)\nSemantic: 사용자와 세계에 대한 일반 지식 및 사실\nEpisodic: 특정 이벤트와 경험의 타임스탬프 기록\nProcedural: 학습된 스킬, 습관 및 자동화된 절차`,
       raw: 'raw',
@@ -1360,9 +1382,6 @@ export default {
       howUseId: '채팅 ID 사용 방법?',
       description: '어시스턴트 설명',
       descriptionPlaceholder: '저는 채팅 어시스턴트입니다.',
-      useKnowledgeGraph: '지식 그래프 사용',
-      useKnowledgeGraphTip:
-        '멀티홉 질의응답을 위한 검색 시, 지정된 데이터셋의 지식 그래프를 사용할 수 있습니다. 이 옵션을 활성화하면 엔티티, 관계 및 커뮤니티 리포트 chunk 전체에 걸쳐 반복 검색이 수행되어 검색 시간이 크게 증가합니다.',
       keyword: '키워드 분석',
       keywordTip: `LLM을 사용하여 사용자 질문을 분석하고, 관련성 계산 시 강조될 키워드를 추출합니다. 긴 쿼리에 효과적이지만 응답 시간이 증가합니다.`,
       languageTip:

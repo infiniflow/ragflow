@@ -40,8 +40,8 @@ func TestCommonArguments(t *testing.T) {
 		}
 		// kingpin allocates a fresh pointer for every flag registration, so
 		// compare the pointed-to values instead of struct identity.
-		gotVals := []any{*got.LogLevel, *got.ConfigPath, *got.DeepdocDevice, *got.EnablePProf, got.InitSuperUser}
-		wantVals := []any{*want.LogLevel, *want.ConfigPath, *want.DeepdocDevice, *want.EnablePProf, want.InitSuperUser}
+		gotVals := []any{*got.LogLevel, *got.ConfigPath, *got.EnablePProf, got.InitSuperUser}
+		wantVals := []any{*want.LogLevel, *want.ConfigPath, *want.EnablePProf, want.InitSuperUser}
 		if !reflect.DeepEqual(gotVals, wantVals) {
 			t.Fatalf("%v: got values %+v, want %+v (structs: %+v vs %+v)", argv, gotVals, wantVals, got, want)
 		}
@@ -195,5 +195,38 @@ func TestNotCheckDatabaseFlag(t *testing.T) {
 	args, err := parseArgsFrom([]string{"server", "--not-check-database"})
 	if err != nil || !args.AllowNewerDatabase || *args.HelpFlag || args.Mode != nil {
 		t.Fatalf("--not-check-database startup arguments = %+v, err = %v", args, err)
+	}
+}
+
+func TestMigrationControlFlags(t *testing.T) {
+	args, err := parseArgsFrom([]string{
+		"server", "--migrate", "--migrate-until", "17",
+		"--migration-param", "17:login_days=30",
+		"--migration-param", "17:source=operator",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args.MigrationStopAfter != 17 || args.MigrationRerun != 0 {
+		t.Fatalf("migration bounds = until %d, rerun %d", args.MigrationStopAfter, args.MigrationRerun)
+	}
+	want := map[int]map[string]string{17: {"login_days": "30", "source": "operator"}}
+	if !reflect.DeepEqual(args.MigrationParameters, want) {
+		t.Fatalf("migration parameters = %#v, want %#v", args.MigrationParameters, want)
+	}
+
+	args, err = parseArgsFrom([]string{"server", "--migrate", "--migrate-rerun", "17"})
+	if err != nil || args.MigrationRerun != 17 {
+		t.Fatalf("rerun arguments = %+v, err = %v", args, err)
+	}
+	for _, argv := range [][]string{
+		{"server", "--api", "--migrate-until", "17"},
+		{"server", "--migrate", "--migrate-until", "17", "--migrate-rerun", "17"},
+		{"server", "--migrate", "--migration-param", "17:login_days=30", "--migration-param", "17:login_days=60"},
+		{"server", "--migrate", "--migration-param", "bad"},
+	} {
+		if _, err := parseArgsFrom(argv); err == nil {
+			t.Errorf("accepted invalid migration arguments %v", argv)
+		}
 	}
 }

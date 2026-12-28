@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package knowledge_compile
 
@@ -32,6 +33,8 @@ import (
 	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/ingestion/llmcache"
+
 	"ragflow/internal/service/nav"
 
 	"go.uber.org/zap"
@@ -46,7 +49,7 @@ import (
 // that never happened.
 var errEngineNotConfigured = errors.New("knowledge_compile: doc engine is not configured; wire ingestion.Deps.Engine at the server assembly point")
 
-// Consumer is the dataset-level post-processing worker (§11.5). Multiple
+// Consumer is the dataset-level post-processing worker. Multiple
 // instances compete on the MySQL scheduling rows; each KB is processed by at
 // most one instance at a time via the per-KB claim (so the same KB is handled
 // by a single worker that serializes the batch). The MySQL row — not the
@@ -71,12 +74,18 @@ type Consumer struct {
 	pollInterval   time.Duration
 	sweepInterval  time.Duration
 	mergeThreshold float64 // KNN similarity threshold for "existing merged row is a duplicate"
+	// maxClaimAttempts bounds automatic retries of a failed dataset batch;
+	// claimRetryBackoff is the first retry delay (doubled per attempt, capped).
+	maxClaimAttempts  int
+	claimRetryBackoff time.Duration
 
 	mu    sync.Mutex
 	tombs map[string]map[string]uint64 // dataset -> docID -> delete marker (tombstone)
 
 	// rebuildPause suppresses local claims while this consumer rebuilds a dataset.
 	rebuildPause map[string]bool
+	// wikiGCLast throttles DocEngine Wiki MAP history pruning per dataset.
+	wikiGCLast map[string]time.Time
 
 	// db is the injected MySQL handle (wired by WithStorage). It backs the doc
 	// enumeration used by RebuildDataset and the dataset compile log. A consumer
@@ -111,18 +120,20 @@ type rewriteScheduler interface {
 // rather than silently processing an empty dataset.
 func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 	c := &Consumer{
-		scheduler:      scheduler,
-		reader:         engineReader{},
-		writer:         engineWriter{},
-		factory:        defaultDeduperFactory,
-		contributions:  newWikiContributionStore(nil),
-		ttl:            2 * time.Minute,
-		heartbeat:      20 * time.Second,
-		pollInterval:   2 * time.Second,
-		sweepInterval:  30 * time.Second,
-		mergeThreshold: 0.85,
-		tombs:          map[string]map[string]uint64{},
-		rebuildPause:   map[string]bool{},
+		scheduler:         scheduler,
+		reader:            engineReader{},
+		writer:            engineWriter{},
+		factory:           defaultDeduperFactory,
+		contributions:     newWikiContributionStore(nil),
+		ttl:               2 * time.Minute,
+		heartbeat:         20 * time.Second,
+		pollInterval:      2 * time.Second,
+		sweepInterval:     30 * time.Second,
+		mergeThreshold:    0.85,
+		maxClaimAttempts:  defaultClaimMaxAttempts,
+		claimRetryBackoff: defaultClaimRetryBackoff,
+		tombs:             map[string]map[string]uint64{},
+		rebuildPause:      map[string]bool{},
 	}
 	// docLister reads the injected db at call time (see defaultDocLister), so it
 	// reflects whatever WithStorage configured after construction.
@@ -139,6 +150,11 @@ func NewConsumer(scheduler Claimer, opts ...Option) *Consumer {
 // engine + db via WithStorage. The production ingestor must build it that way;
 // an unconfigured consumer fails fast on storage access, so this flag lets the
 // assembly point assert wiring before any batch is processed.
+const (
+	defaultClaimMaxAttempts  = 3
+	defaultClaimRetryBackoff = 30 * time.Second
+)
+
 func (c *Consumer) IsStorageConfigured() bool {
 	return c.storageConfigured
 }
@@ -158,7 +174,7 @@ func (c *Consumer) StorageDB() *gorm.DB {
 	return c.db
 }
 
-// Run is one owned worker loop (Option E §11.5/§11.7): it wakes on NATS notify
+// Run is one owned worker loop: it wakes on NATS notify
 // and otherwise polls the scheduling table for a claimable KB, then claims the
 // closed batch, processes it, and acks. It returns when ctx is cancelled.
 func (c *Consumer) Run(ctx context.Context) {
@@ -187,7 +203,7 @@ func (c *Consumer) Run(ctx context.Context) {
 			c.tryClaimAndProcess(ctx)
 		case <-sweep.C:
 			// Crash recovery: TryClaim reclaims expired inflight leases
-			// (§11.5) before claiming any ready batch.
+			// before claiming any ready batch.
 			c.tryClaimAndProcess(ctx)
 		}
 	}
@@ -294,15 +310,34 @@ func (c *Consumer) processClaim(ctx context.Context, cr ClaimResult) {
 		if errors.Is(batchErr, errClaimSuperseded) {
 			return
 		}
-		common.Error("knowledge_compile: batch processing failed, leaving batch for retry",
-			batchErr,
-			zap.String("dataset_id", datasetID),
-			zap.Int("entries", len(cr.Entries)))
-		if err := c.scheduler.SetError(ctx, datasetID, cr.Token, batchErr.Error()); err != nil {
-			common.Warn("knowledge_compile: failed to record error_msg",
-				zap.String("dataset_id", datasetID), zap.Error(err))
+		attempt, terminal, failErr := c.scheduler.FailClaim(ctx, datasetID, cr.Token, batchErr.Error(), c.maxClaimAttempts, c.claimRetryBackoff)
+		if failErr != nil && !errors.Is(failErr, ErrClaimTokenMismatch) {
+			common.Warn("knowledge_compile: failed to release claim",
+				zap.String("dataset_id", datasetID), zap.Error(failErr))
+			if err := c.scheduler.SetError(ctx, datasetID, cr.Token, batchErr.Error()); err != nil {
+				common.Warn("knowledge_compile: failed to record error_msg",
+					zap.String("dataset_id", datasetID), zap.Error(err))
+			}
 		}
-		if err := c.finishDatasetCompileLog(ctx, cr.Token, logTaskTypes, common.FAILED, batchErr.Error(), -1); err != nil {
+		message := batchErr.Error()
+		if terminal {
+			common.Error("knowledge_compile: batch processing failed permanently after retry budget",
+				batchErr,
+				zap.String("dataset_id", datasetID),
+				zap.Int("attempt", attempt),
+				zap.Int("max_attempts", c.maxClaimAttempts),
+				zap.Int("entries", len(cr.Entries)))
+			message = fmt.Sprintf("Knowledge compilation failed after %d attempts: %s", attempt, batchErr.Error())
+		} else {
+			common.Error("knowledge_compile: batch processing failed, requeued for retry",
+				batchErr,
+				zap.String("dataset_id", datasetID),
+				zap.Int("attempt", attempt),
+				zap.Int("max_attempts", c.maxClaimAttempts),
+				zap.Int("entries", len(cr.Entries)))
+			message = fmt.Sprintf("Knowledge compilation attempt %d/%d failed; retry scheduled: %s", attempt, c.maxClaimAttempts, batchErr.Error())
+		}
+		if err := c.finishDatasetCompileLog(ctx, cr.Token, logTaskTypes, common.FAILED, message, -1); err != nil {
 			common.Warn("knowledge_compile: failed to finalize dataset ingestion log",
 				zap.String("dataset_id", datasetID), zap.Error(err))
 		}
@@ -567,8 +602,8 @@ func (c *Consumer) recoverDocVariantsBatch(ctx context.Context, tenant, kb strin
 // those never enter the wiki Dedup/KNN/WriteMerged path, and within the wiki
 // variant keeps strictly page-kind products (Meta.kind == "page"). Sections are
 // a doc-level concern and must never enter the dataset-level page bucket, and
-// the deduper must not carry an implicit section-filter contract. This is the
-// per-variant product selection (review issue 2): a completed wiki-only doc whose
+// the deduper must not carry an implicit section-filter contract. This enforces
+// per-variant product selection: a completed wiki-only doc whose
 // event carried tree/structure products on a prior run must not feed stale
 // tree/structure rows into the wiki merge.
 func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product {
@@ -596,6 +631,17 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// flush records a single dataset version once the batch is done.
 	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
 	defer flushArtifactVersion()
+	cacheBefore := llmcache.Snapshot()
+	defer func() {
+		delta := llmcache.Snapshot().Sub(cacheBefore)
+		if delta.Hits+delta.Misses+delta.Writes+delta.WriteErrors+delta.LookupErrors > 0 {
+			common.Info("knowledge_compile: LLM cache stats",
+				zap.String("dataset_id", kb),
+				zap.Int64("hits", delta.Hits), zap.Int64("misses", delta.Misses),
+				zap.Int64("writes", delta.Writes), zap.Int64("write_errors", delta.WriteErrors),
+				zap.Int64("lookup_errors", delta.LookupErrors), zap.Int64("evictions", delta.Evictions))
+		}
+	}()
 	if len(taskTypes) == 0 {
 		taskTypes = taskTypesForEntries(entries)
 	}
@@ -722,6 +768,27 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		c.mu.Unlock()
 		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "Knowledge contributions are unchanged; no dataset pages require updating")
 		return nil
+	}
+
+	// A legacy dataset may know a document's page identities only through the
+	// current merged rows. Preserve the recovered baseline under the claim's
+	// write lock before deleting or rewriting those rows. A failed batch can
+	// then diff the same page identities on retry; commitWikiContributions
+	// replaces or removes these baselines after successful processing.
+	if len(wikiDiff.recoveredPrevious) > 0 {
+		if err := c.withWriteLock(ctx, kb, token, func() error {
+			if store, ok := c.contributions.(wikiContributionBatchStore); ok {
+				return store.PutMany(ctx, tenant, kb, wikiDiff.recoveredPrevious)
+			}
+			for _, previous := range wikiDiff.recoveredPrevious {
+				if err := c.contributions.Put(ctx, tenant, kb, previous); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("persist recovered Wiki contributions: %w", err)
+		}
 	}
 
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
@@ -1160,8 +1227,11 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	mergedFinal := make([]kccommon.Product, 0, len(newMerged)+len(unmatched))
 	mergedFinal = append(mergedFinal, newMerged...)
 	mergedFinal = append(mergedFinal, unmatched...)
-	mergedFinal, staleTopicIDs := mergeTopicProducts(tenant, kb, mergedFinal)
-	mergedFinal = refreshWikiProductVectors(ctx, tenant, mergedFinal)
+	mergedFinal, staleTopicIDs, mergeErr := mergeTopicProducts(tenant, kb, mergedFinal)
+	if mergeErr != nil {
+		return mergeErr
+	}
+	mergedFinal = refreshWikiProductVectors(ctx, c.db, tenant, mergedFinal)
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.90, "writing_products", fmt.Sprintf("Writing %d merged products", len(mergedFinal)))
 	if err := c.withWriteLock(ctx, kb, token, func() error {
 		if err := c.writer.WriteMerged(ctx, tenant, kb, mergedFinal); err != nil {
@@ -1221,7 +1291,44 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		zap.Int("deleted_docs", len(deleted)),
 		zap.Int("merged_rows_written", len(mergedFinal)))
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", fmt.Sprintf("Knowledge compilation completed: %d merged products", len(mergedFinal)))
+	c.maybePruneWikiMapState(ctx, tenant, kb)
 	return nil
+}
+
+const defaultWikiMapRetentionDays = 90
+
+func (c *Consumer) maybePruneWikiMapState(ctx context.Context, tenant, kb string) {
+	if c == nil || c.docEngine == nil || tenant == "" || kb == "" {
+		return
+	}
+	days := common.GetEnvInt(common.EnvWikiMapRetentionDays, defaultWikiMapRetentionDays)
+	if days <= 0 {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if c.wikiGCLast == nil {
+		c.wikiGCLast = map[string]time.Time{}
+	}
+	if last, ok := c.wikiGCLast[kb]; ok && now.Sub(last) < 24*time.Hour {
+		c.mu.Unlock()
+		return
+	}
+	c.wikiGCLast[kb] = now
+	c.mu.Unlock()
+	store := &wikiMapVersionStore{engine: c.docEngine, db: c.db}
+	pruneCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	deleted, err := store.PruneWikiMapState(pruneCtx, tenant, kb, time.Duration(days)*24*time.Hour)
+	if err != nil {
+		common.Warn("knowledge_compile: prune Wiki MAP state failed",
+			zap.String("tenant_id", tenant), zap.String("dataset_id", kb), zap.Error(err))
+		return
+	}
+	if deleted > 0 {
+		common.Info("knowledge_compile: pruned stale Wiki MAP versions",
+			zap.String("tenant_id", tenant), zap.String("dataset_id", kb), zap.Int("deleted", deleted))
+	}
 }
 
 func completedDocsWithoutNavInput(completed []BacklogEntry, inputs []nav.UpsertDocInput) []string {
@@ -1291,12 +1398,14 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 	}
 
 	merged := make([]kccommon.Product, 0, len(order))
+	truncated := make([]bool, 0, len(order))
 	rewriteIndexes := make([]int, 0, len(order))
 	for _, key := range order {
 		group := groups[key]
 		topic := selectMergedWikiTopicPath(group)
 		var current kccommon.Product
 		exists := false
+		groupTruncated := false
 		for _, candidate := range group {
 			candidate.Merged = true
 			candidate.DocID = kb
@@ -1305,11 +1414,13 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 				exists = true
 				continue
 			}
+			var mergedTruncated bool
 			if strings.EqualFold(strings.TrimSpace(kccommon.MetaString(current.Meta, "page_type")), "topic") {
-				current = mergeTopicPage(current, candidate)
+				current, mergedTruncated = mergeTopicPage(current, candidate)
 			} else {
-				current = wikiEntityMerge(current, candidate)
+				current, mergedTruncated = wikiEntityMerge(current, candidate)
 			}
+			groupTruncated = groupTruncated || mergedTruncated
 		}
 		if current.ID != "" {
 			current.Meta = copyMeta(current.Meta)
@@ -1317,12 +1428,13 @@ func (c *Consumer) mergeWikiProductsBySlug(ctx context.Context, tenant, kb strin
 			current.Merged = true
 			current.DocID = kb
 			merged = append(merged, current)
+			truncated = append(truncated, groupTruncated)
 			if len(group) > 1 {
 				rewriteIndexes = append(rewriteIndexes, len(merged)-1)
 			}
 		}
 	}
-	if err := rewriteMergedWikiPages(ctx, tenant, merged, rewriteIndexes); err != nil {
+	if err := c.rewriteMergedWikiPages(ctx, tenant, kb, merged, rewriteIndexes, truncated); err != nil {
 		return nil, err
 	}
 	return merged, nil
@@ -1339,22 +1451,116 @@ the editing process.`
 // rewriteMergedWikiPages lets the LLM compose the final dataset-level page
 // after deterministic slug grouping has selected the evidence that belongs to
 // that page. The calls are independent and use the shared compiler pool.
-func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon.Product, indexes []int) error {
+// wikiTemplateModelRefs resolves the chat/embedding model ids configured by the
+// compilation template that produced these pages, falling back to the process
+// defaults when the template or its model fields are unavailable.
+func wikiTemplateModelRefs(ctx context.Context, db *gorm.DB, products []kccommon.Product, indexes []int) (string, string) {
+	if db == nil {
+		return "", ""
+	}
+	var llmID, embeddingModel string
+	visit := func(page kccommon.Product) bool {
+		ids := append([]string{page.TemplateID}, kccommon.MetaStringSlice(page.Meta, "compilation_template_ids")...)
+		for _, templateID := range ids {
+			templateID = strings.TrimSpace(templateID)
+			if templateID == "" {
+				continue
+			}
+			tmpl, err := dao.NewCompilationTemplateDAO().GetByID(ctx, db, templateID)
+			if err != nil || tmpl == nil {
+				continue
+			}
+			if llmID == "" {
+				if v, ok := tmpl.Config["llm_id"].(string); ok {
+					llmID = strings.TrimSpace(v)
+				}
+			}
+			if embeddingModel == "" {
+				if v, ok := tmpl.Config["embedding_model"].(string); ok {
+					embeddingModel = strings.TrimSpace(v)
+				}
+			}
+			if llmID != "" && embeddingModel != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if len(indexes) > 0 {
+		for _, idx := range indexes {
+			if idx >= 0 && idx < len(products) && visit(products[idx]) {
+				break
+			}
+		}
+	} else {
+		for _, page := range products {
+			if visit(page) {
+				break
+			}
+		}
+	}
+	return llmID, embeddingModel
+}
+
+func (c *Consumer) rewriteMergedWikiPages(ctx context.Context, tenant, datasetID string, pages []kccommon.Product, indexes []int, truncated []bool) error {
 	if len(indexes) == 0 {
 		return nil
 	}
-	deps, err := kccommon.ResolveDeps(ctx, tenant, defaultLLMID, defaultEmbedding)
-	if err != nil {
-		return fmt.Errorf("resolve Wiki page rewrite dependencies: %w", err)
+	pageTruncated := func(idx int) bool {
+		return idx >= 0 && idx < len(truncated) && truncated[idx]
 	}
-	if deps.Chat == nil {
-		return fmt.Errorf("Wiki page rewrite chat model is unavailable")
+	anyTruncated := false
+	for _, idx := range indexes {
+		if pageTruncated(idx) {
+			anyTruncated = true
+			break
+		}
+	}
+	llmID, embeddingModel := wikiTemplateModelRefs(ctx, c.db, pages, indexes)
+	if llmID == "" {
+		llmID = defaultLLMID
+	}
+	if embeddingModel == "" {
+		embeddingModel = defaultEmbedding
+	}
+	deps, err := kccommon.ResolveDeps(ctx, tenant, llmID, embeddingModel)
+	if err != nil || deps.Chat == nil {
+		if anyTruncated {
+			return errWikiMarkdownTruncated
+		}
+		common.Warn("knowledge_compile: Wiki page rewrite unavailable; keeping deterministic evidence merge",
+			zap.String("tenant_id", tenant), zap.Error(err))
+		return nil
+	}
+	contextLen := deps.ModelContextLen
+	if contextLen <= 0 {
+		contextLen = kccommon.DefaultLLMContextLength
+	}
+	outputReserve := deps.ModelMaxOutput
+	if outputReserve <= 0 {
+		outputReserve = 2048
+		if maxReserve := contextLen / 4; maxReserve < outputReserve {
+			outputReserve = maxReserve
+		}
+	}
+	inputBudget := contextLen - outputReserve - 64
+	if inputBudget < 256 {
+		if anyTruncated {
+			return errWikiMarkdownTruncated
+		}
+		common.Warn("knowledge_compile: Wiki page rewrite input budget unavailable; keeping deterministic evidence merge",
+			zap.String("tenant_id", tenant), zap.Int("context_window", contextLen), zap.Int("output_reserve", outputReserve))
+		return nil
 	}
 	jobs := make([]CompilerJob, 0, len(indexes))
 	for _, idx := range indexes {
 		idx := idx
 		jobs = append(jobs, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			page := pages[idx]
+			slug := kccommon.MetaString(page.Meta, "slug")
 			prompt := fmt.Sprintf("PAGE TYPE: %s\nTITLE: %s\nTOPIC: %s\nENTITIES: %s\nSUMMARY: %s\n\nEVIDENCE MARKDOWN:\n%s",
 				kccommon.MetaString(page.Meta, "page_type"),
 				kccommon.MetaString(page.Meta, "title"),
@@ -1362,21 +1568,50 @@ func rewriteMergedWikiPages(ctx context.Context, tenant string, pages []kccommon
 				strings.Join(kccommon.MetaStringSlice(page.Meta, "entity_names"), ", "),
 				kccommon.MetaString(page.Meta, "summary"),
 				page.Content)
-			response, err := deps.Chat.Chat(ctx, kccommon.ChatRequest{
-				LLMID:        defaultLLMID,
+			if kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt) > inputBudget {
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
+				common.Warn("knowledge_compile: Wiki page rewrite prompt exceeds model budget; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug),
+					zap.Int("estimated_tokens", kccommon.EstimateTokens(wikiPageRewriteSystemPrompt+"\n"+prompt)),
+					zap.Int("input_budget", inputBudget))
+				return nil
+			}
+			req := kccommon.ChatRequest{
+				LLMID:        llmID,
 				SystemPrompt: wikiPageRewriteSystemPrompt,
 				UserPrompt:   prompt,
 				Temperature:  floatPtr(0.1),
-			})
+			}
+			response, err := deps.Chat.Chat(ctx, req)
 			if err != nil {
-				return fmt.Errorf("rewrite Wiki page %q: %w", kccommon.MetaString(page.Meta, "slug"), err)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
+				common.Warn("knowledge_compile: Wiki page rewrite failed; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug), zap.Error(err))
+				return nil
 			}
 			if response == nil {
-				return fmt.Errorf("rewrite Wiki page %q returned no response", kccommon.MetaString(page.Meta, "slug"))
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
+				common.Warn("knowledge_compile: Wiki page rewrite returned no response; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug))
+				return nil
 			}
 			content := kccommon.DeduplicateMarkdownBlocks(response.Content)
 			if content == "" {
-				return fmt.Errorf("rewrite Wiki page %q returned empty content", kccommon.MetaString(page.Meta, "slug"))
+				if pageTruncated(idx) {
+					return errWikiMarkdownTruncated
+				}
+				common.Warn("knowledge_compile: Wiki page rewrite returned empty content; keeping deterministic evidence merge",
+					zap.String("tenant_id", tenant), zap.String("slug", slug))
+				return nil
 			}
 			pages[idx].Content = content
 			return nil
@@ -1498,11 +1733,18 @@ func buildTopicPagesByKey(pages []kccommon.Product, excludedIDs map[string]struc
 	return out
 }
 
-func refreshWikiProductVectors(ctx context.Context, tenant string, products []kccommon.Product) []kccommon.Product {
+func refreshWikiProductVectors(ctx context.Context, db *gorm.DB, tenant string, products []kccommon.Product) []kccommon.Product {
 	if len(products) == 0 {
 		return products
 	}
-	deps, err := kccommon.ResolveDeps(ctx, tenant, defaultLLMID, defaultEmbedding)
+	llmID, embeddingModel := wikiTemplateModelRefs(ctx, db, products, nil)
+	if llmID == "" {
+		llmID = defaultLLMID
+	}
+	if embeddingModel == "" {
+		embeddingModel = defaultEmbedding
+	}
+	deps, err := kccommon.ResolveDeps(ctx, tenant, llmID, embeddingModel)
 	if err != nil || deps.Embed == nil {
 		return products
 	}
@@ -1683,15 +1925,70 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 	common.Info("knowledge_compile: mergeStructureDataset entry",
 		zap.String("kb_id", kb),
 		zap.Int("products", len(products)))
-	// Bucket by (template, lower(name), compile kind) for entities and
-	// (template, lower(from), lower(type), lower(to), compile kind) for relations —
-	// relations have no "name" and must not be silently dropped (review issue 3),
-	// and the relation type + compile kind keep distinct structure kinds and
-	// distinct relation types from collapsing into one dataset row.
-	type ekey struct{ template, name, ckwd string }
-	type rkey struct{ template, from, typ, to, ckwd string }
+	// Bucket by (template, lower(name), class, compile kind) for entities and
+	// (template, lower(from), from class, relation type, lower(to), to class,
+	// compile kind) for relations — relations have no "name" and must not be
+	// silently dropped, and the relation type + compile kind
+	// keep distinct structure kinds and distinct relation types from collapsing
+	// into one dataset row.
+	//
+	// The classes are part of the key. A dataset row carries one
+	// entity_type_kwd / from_type_kwd / to_type_kwd, so folding two classes that
+	// share a name into one row would make the class filter answer with one of
+	// them and lose the other (ontology2.md §3.2). Endpoint classes are keyed for
+	// the same reason on relations: a polymorphic property is drawn and counted
+	// as one edge per domain→range combination, and that distinction cannot
+	// survive being folded into a single row.
+	type ekey struct{ template, name, typ, ckwd string }
+	type rkey struct{ template, from, ftyp, rtyp, to, ttyp, ckwd string }
 	entByKey := make(map[ekey]*StructureBucket, 16)
 	relByKey := make(map[rkey]*StructureBucket, 16)
+	// First bucket seen for one (template, lower(name), compile kind). The
+	// relation pass below uses it to print endpoints in the casing a row actually
+	// stored, and a name may now have several buckets (one per class).
+	entByName := make(map[string]*StructureBucket, 16)
+	// Pass 1: the classes this batch knows each name by. An entity whose class is
+	// the model's fallback ("other" / empty) is a missing answer rather than a
+	// class, so it is resolved onto the name's only class when there is exactly
+	// one — the same instance seen with and without a class must not become two
+	// dataset rows. With two or more classes there is nothing to resolve onto and
+	// the fallback stays unclassified.
+	productTypes := make(map[string]string, 16)
+	productTypesAmbiguous := make(map[string]bool, 4)
+	for _, p := range products {
+		if p.Variant != kccommon.VariantStructure && p.Variant != kccommon.VariantMindmap {
+			continue
+		}
+		nameKey := normalizedStructureEntityName(kccommon.MetaString(p.Meta, "name"))
+		if nameKey == "" {
+			continue
+		}
+		typ := strings.TrimSpace(kccommon.MetaString(p.Meta, "entity_type"))
+		if structureEntityTypeKey(typ) == "" {
+			typ = strings.TrimSpace(kccommon.MetaString(p.Meta, "type"))
+		}
+		if structureEntityTypeKey(typ) == "" {
+			continue
+		}
+		if prev, seen := productTypes[nameKey]; seen && structureEntityTypeKey(prev) != structureEntityTypeKey(typ) {
+			productTypesAmbiguous[nameKey] = true
+			continue
+		}
+		productTypes[nameKey] = typ
+	}
+	// resolveProductClass returns the class to key a name+fallback pair under:
+	// the fallback itself when the name has no single class (or several), otherwise
+	// that class. The result is used for both the identity key and the stored
+	// column, so a key and the class it stands for can never disagree.
+	resolveProductClass := func(nameKey, class string) string {
+		if nameKey == "" || structureEntityTypeKey(class) != "" || productTypesAmbiguous[nameKey] {
+			return class
+		}
+		if resolved := productTypes[nameKey]; resolved != "" {
+			return resolved
+		}
+		return class
+	}
 	// The authoritative (dataset_structure_merger._do_build) merges EVERY
 	// structure-kind doc row unconditionally — dataset scope is driven by the
 	// task type (structure_graph/timeline/structure_mindmap), NOT by a template
@@ -1727,10 +2024,33 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 			if relType == "" {
 				relType = "related"
 			}
-			k := rkey{template: template, from: normalizedStructureEntityName(from), typ: structureRelationType(relType), to: normalizedStructureEntityName(to), ckwd: ckwd}
+			fromName := normalizedStructureEntityName(from)
+			toName := normalizedStructureEntityName(to)
+			fromType := resolveProductClass(fromName, strings.TrimSpace(kccommon.MetaString(p.Meta, "from_type")))
+			toType := resolveProductClass(toName, strings.TrimSpace(kccommon.MetaString(p.Meta, "to_type")))
+			k := rkey{
+				template: template,
+				from:     fromName,
+				ftyp:     structureEntityTypeKey(fromType),
+				rtyp:     structureRelationType(relType),
+				to:       toName,
+				ttyp:     structureEntityTypeKey(toType),
+				ckwd:     ckwd,
+			}
 			b := relByKey[k]
 			if b == nil {
-				b = &StructureBucket{Name: from + " -> " + to, Type: "relation", FromEntity: from, ToEntity: to, CompileKwd: ckwd, TemplateID: p.TemplateID, TemplateKind: p.Kind, RelationType: relType}
+				b = &StructureBucket{
+					Name: from + " -> " + to, Type: "relation",
+					FromEntity: from, ToEntity: to,
+					// Endpoint classes come from the doc-level stamp; the
+					// dataset-level pass below re-resolves them from the merged
+					// entity buckets when it can. They are what the class-level
+					// ontology graph is drawn and counted from, so a relation
+					// row without them cannot be placed on it.
+					FromType: fromType, ToType: toType,
+					CompileKwd: ckwd, TemplateID: p.TemplateID, TemplateKind: p.Kind,
+					RelationType: relType,
+				}
 				relByKey[k] = b
 			}
 			appendBucket(b, p)
@@ -1738,31 +2058,68 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 		}
 		// entity bucket
 		name := kccommon.MetaString(p.Meta, "name")
-		typ := kccommon.MetaString(p.Meta, "entity_type")
-		if typ == "" {
-			typ = kccommon.MetaString(p.Meta, "type")
+		typ := strings.TrimSpace(kccommon.MetaString(p.Meta, "entity_type"))
+		if structureEntityTypeKey(typ) == "" {
+			typ = strings.TrimSpace(kccommon.MetaString(p.Meta, "type"))
 		}
 		if name == "" {
 			continue
 		}
-		k := ekey{template: template, name: normalizedStructureEntityName(name), ckwd: ckwd}
+		nameKey := normalizedStructureEntityName(name)
+		typ = resolveProductClass(nameKey, typ)
+		k := ekey{template: template, name: nameKey, typ: structureEntityTypeKey(typ), ckwd: ckwd}
 		b := entByKey[k]
 		if b == nil {
 			b = &StructureBucket{Name: name, Type: typ, CompileKwd: ckwd, TemplateID: p.TemplateID, TemplateKind: p.Kind}
 			entByKey[k] = b
+			if _, seen := entByName[template+"\x00"+k.name+"\x00"+ckwd]; !seen {
+				entByName[template+"\x00"+k.name+"\x00"+ckwd] = b
+			}
 		} else {
 			b.Type = preferredStructureEntityType(b.Type, typ)
 		}
 		appendBucket(b, p)
 	}
 	for key, bucket := range relByKey {
-		if entity := entByKey[ekey{template: key.template, name: key.from, ckwd: key.ckwd}]; entity != nil {
+		if entity := entByName[key.template+"\x00"+key.from+"\x00"+key.ckwd]; entity != nil {
 			bucket.FromEntity = entity.Name
 		}
-		if entity := entByKey[ekey{template: key.template, name: key.to, ckwd: key.ckwd}]; entity != nil {
+		if entity := entByName[key.template+"\x00"+key.to+"\x00"+key.ckwd]; entity != nil {
 			bucket.ToEntity = entity.Name
 		}
 		bucket.Name = bucket.FromEntity + " -> " + bucket.ToEntity
+	}
+	// Fill in each relation bucket's endpoint classes from the dataset-level
+	// entity buckets when the doc-level stamp left them empty. Filling only the
+	// blanks is what keeps this safe: the classes are part of the bucket's
+	// identity, so overwriting a non-empty one with another name-mate's class
+	// would rename a key that the row id is derived from. A name that several
+	// classes share cannot be resolved without guessing at all, so it is skipped.
+	datasetEntityTypes := make(map[string]string, len(entByKey))
+	ambiguous := make(map[string]bool, 4)
+	for _, b := range entByKey {
+		name := normalizedStructureEntityName(b.Name)
+		typ := strings.TrimSpace(b.Type)
+		if name == "" || typ == "" {
+			continue
+		}
+		if prev, seen := datasetEntityTypes[name]; seen && !strings.EqualFold(prev, typ) {
+			ambiguous[name] = true
+			continue
+		}
+		datasetEntityTypes[name] = typ
+	}
+	for _, b := range relByKey {
+		if from := normalizedStructureEntityName(b.FromEntity); strings.TrimSpace(b.FromType) == "" && !ambiguous[from] {
+			if t, ok := datasetEntityTypes[from]; ok {
+				b.FromType = t
+			}
+		}
+		if to := normalizedStructureEntityName(b.ToEntity); strings.TrimSpace(b.ToType) == "" && !ambiguous[to] {
+			if t, ok := datasetEntityTypes[to]; ok {
+				b.ToType = t
+			}
+		}
 	}
 	buckets := make([]StructureBucket, 0, len(entByKey)+len(relByKey))
 	for _, b := range entByKey {
@@ -1770,6 +2127,16 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 	}
 	for _, b := range relByKey {
 		buckets = append(buckets, *b)
+	}
+	// A bucket whose rows stated no description still needs searchable text, and
+	// the entity name — or a relation's endpoints and property — is what a reader
+	// would search for. It is filled ONCE per bucket: folding it per row is what
+	// used to repeat the same name as many times as the bucket had rows, so a
+	// dataset row read "korean war\nkorean war\nkorean war\n…".
+	for i := range buckets {
+		if strings.TrimSpace(buckets[i].Description) == "" {
+			buckets[i].Description = structureBucketFallbackDescription(buckets[i])
+		}
 	}
 	common.Info("knowledge_compile: mergeStructureDataset buckets",
 		zap.String("kb_id", kb),
@@ -1790,6 +2157,28 @@ func (c *Consumer) mergeStructureDataset(ctx context.Context, tenant, kb string,
 
 func normalizedStructureEntityName(name string) string {
 	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
+// structureEntityTypeKey normalises an entity or endpoint class for identity
+// keys. The class is part of the identity, not just a display label: folding
+// "apple" the fruit and "apple" the company into one row would leave that row
+// with a single entity_type_kwd, so a class filter would answer with one set and
+// silently drop the other (ontology2.md §3.2, 同名不同义). Case is folded so
+// "Person" and "person" stay the same class.
+//
+// "" and the model's "other" fallback both collapse to the empty key: they mean
+// "no class was assigned", which is a missing answer rather than a class of its
+// own. Keying them apart would give every unclassified instance a second row next
+// to its classified one. mindmap/mind_map are one class spelled two ways.
+func structureEntityTypeKey(typ string) string {
+	typ = strings.ToLower(strings.Join(strings.Fields(typ), " "))
+	if typ == "" || typ == "other" {
+		return ""
+	}
+	if typ == "mindmap" {
+		return "mind_map"
+	}
+	return typ
 }
 
 func preferredStructureEntityType(existing, incoming string) string {
@@ -1817,9 +2206,10 @@ func structureTemplateIdentity(templateID, templateKind string) string {
 }
 
 // appendBucket folds a structure product into a bucket: concatenates its
-// description, unions its source doc/chunk ids, and folds its vector into a true
-// element-wise running mean (review issue 13). VecCount tracks how many vectors
-// have been folded so the mean is order-independent.
+// description, unions its declared attributes, unions its source doc/chunk ids,
+// and folds its vector into a true element-wise running mean.
+// VecCount tracks how many vectors have been folded so the mean is
+// order-independent.
 func appendBucket(b *StructureBucket, p kccommon.Product) {
 	// The product's Content is the doc row's full content_with_weight JSON
 	// (e.g. {"category":"Person","description":"…","name":"…","type":"entity"}),
@@ -1828,34 +2218,39 @@ func appendBucket(b *StructureBucket, p kccommon.Product) {
 	// _struct_merge_graph_entities, which folds the entity description, not the
 	// whole payload). Fall back to Content only when it is not a JSON object.
 	desc := structureProductDescription(p.Content)
-	if desc == "" {
-		// Match dataset merger fallback: mindmap entities only carry
-		// name/type, while their dataset row still needs searchable text.
-		// Relations likewise use the endpoint names and relation type when the
-		// source payload has no description.
-		from := kccommon.MetaString(p.Meta, "from")
-		to := kccommon.MetaString(p.Meta, "to")
-		if kind := kccommon.MetaString(p.Meta, "kind"); kind == "relation" || (from != "" && to != "") {
-			relType := kccommon.MetaString(p.Meta, "relation_type")
-			if relType == "" {
-				relType = kccommon.MetaString(p.Meta, "type")
-			}
-			if relType == "" {
-				relType = "related"
-			}
-			desc = strings.TrimSpace(strings.Join([]string{from, relType, to}, " "))
-		} else {
-			desc = strings.TrimSpace(kccommon.MetaString(p.Meta, "name"))
-		}
-	}
+	// Rows that state no description fold NOTHING: the searchable fallback is a
+	// bucket-level value filled once after the merge (see
+	// structureBucketFallbackDescription). Folding it per row is what used to
+	// repeat the same name once per contributing document.
 	if desc != "" {
 		if b.Description != "" {
 			b.Description += "\n"
 		}
 		b.Description += desc
 	}
+	// The declared datatype attributes fold like the descriptions do: the
+	// dataset row is the instance, so it has to carry the values its documents
+	// stated. Only the DECLARED attributes reach `attr` (the projection filters
+	// them), so this cannot smuggle model-invented keys into a filterable column.
+	b.Attr = mergeBucketAttrs(b.Attr, chunkJSONObject(p.Meta["attr"]))
+	// A folded action keeps its contract: the dataset row IS the instance, so a
+	// reader at dataset scope must see the same six fields the doc row carried.
+	// Each contributing doc proposes values, and the same quote-only rule decides
+	// which proposal wins.
+	if raw, ok := p.Meta["contract"]; ok {
+		if action, isContract := raw.(common.ActionContract); isContract {
+			b.Contract = b.Contract.MergeExtracted(action)
+		}
+	}
 	b.SourceDocIDs = common.AppendUnique(b.SourceDocIDs, []string{p.DocID})
 	b.SourceChunkIDs = common.AppendUnique(b.SourceChunkIDs, kccommon.MetaStringSlice(p.Meta, "source_chunk_ids"))
+	// A bucket can fold rows compiled by different model versions (a publish
+	// does not recompile the corpus). The highest one is reported, because that
+	// is the version the bucket's latest rows come from — and the only honest
+	// answer when they disagree is the newest, not the first seen.
+	if v, ok := kccommon.MetaInt(p.Meta, "compilation_template_version"); ok && int(v) > b.TemplateVersion {
+		b.TemplateVersion = int(v)
+	}
 	// mention_count_int: sum the per-entity mention counts (
 	// _struct_merge_graph_entities sums mention_count across the merged entities).
 	// Each entity product carries mention_count ≥ 1 (structure compile.go L231);
@@ -1878,6 +2273,90 @@ func appendBucket(b *StructureBucket, p kccommon.Product) {
 				b.Vector[i] += (p.Vector[i] - b.Vector[i]) / float32(b.VecCount)
 			}
 		}
+	}
+}
+
+// structureBucketFallbackDescription is the text a bucket gets when none of its
+// rows stated a description: mindmap entities carry only name/type, and their
+// dataset row still has to be searchable. A relation uses its endpoints and
+// property, an entity its name.
+func structureBucketFallbackDescription(b StructureBucket) string {
+	if b.FromEntity != "" || b.ToEntity != "" {
+		relType := strings.TrimSpace(b.RelationType)
+		if relType == "" {
+			relType = "related"
+		}
+		return strings.TrimSpace(strings.Join([]string{b.FromEntity, relType, b.ToEntity}, " "))
+	}
+	return strings.TrimSpace(b.Name)
+}
+
+// mergeBucketAttrs folds one source of declared datatype attributes into a
+// bucket's set, keyed by attribute name.
+func mergeBucketAttrs(into, extra map[string]any) map[string]any {
+	if len(extra) == 0 {
+		return into
+	}
+	if into == nil {
+		into = make(map[string]any, len(extra))
+	}
+	for key, value := range extra {
+		if value == nil {
+			continue
+		}
+		existing, taken := into[key]
+		if !taken {
+			into[key] = value
+			continue
+		}
+		into[key] = foldBucketAttrValue(existing, value)
+	}
+	return into
+}
+
+// foldBucketAttrValue combines the values two rows state for one attribute.
+//
+// Two lists union their items, order-preserving and without duplicates: each
+// item is its own assertion, and the corpus states them all for the one
+// instance, so keeping only the first row's list would drop the rest. Anything
+// else keeps the value already held — first source wins, the rule every other
+// folded field follows, and the only honest choice for a scalar the documents
+// disagree about (the class panel flags the disagreement rather than picking).
+func foldBucketAttrValue(existing, incoming any) any {
+	first, firstIsList := bucketAttrList(existing)
+	second, secondIsList := bucketAttrList(incoming)
+	if !firstIsList || !secondIsList {
+		return existing
+	}
+	seen := make(map[string]bool, len(first)+len(second))
+	out := make([]any, 0, len(first)+len(second))
+	for _, list := range [][]any{first, second} {
+		for _, item := range list {
+			key := fmt.Sprint(item)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// bucketAttrList reports an attribute value as a list of items, accepting both
+// the []any a JSON payload decodes to and the []string a Go caller may hold.
+func bucketAttrList(value any) ([]any, bool) {
+	switch v := value.(type) {
+	case []any:
+		return v, true
+	case []string:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			out = append(out, item)
+		}
+		return out, true
+	default:
+		return nil, false
 	}
 }
 

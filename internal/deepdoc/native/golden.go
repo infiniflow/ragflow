@@ -55,9 +55,8 @@ const (
 	CmpTolScore = 0.05
 )
 
-// LoadGoldenBoxes reads a golden JSON file produced by the Python reference
-// scripts (ref_dla.py / ref_tsr.py / ref_det.py). DLA/TSR goldens use the Go
-// DocAnalyzer wire shape: {"bboxes": [[x0,y0,x1,y1,score,class], ...]}.
+// LoadGoldenBoxes reads a golden JSON file for DLA/TSR comparisons. Goldens
+// use the Go DocAnalyzer wire shape: {"bboxes": [[x0,y0,x1,y1,score,class], ...]}.
 func LoadGoldenBoxes(tb testing.TB, path string) [][]float64 {
 	tb.Helper()
 	raw, err := os.ReadFile(path)

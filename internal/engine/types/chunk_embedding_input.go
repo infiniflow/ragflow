@@ -33,8 +33,9 @@ type ChunkEmbeddingInput struct {
 }
 
 // MergeChunkEmbeddingInput sets the embedding input while preserving other
-// members of the chunk's extra field.
-func MergeChunkEmbeddingInput(value any, input json.RawMessage) (map[string]json.RawMessage, error) {
+// members and the existing string or map representation of the chunk's extra field.
+func MergeChunkEmbeddingInput(value any, input json.RawMessage) (any, error) {
+	preserveString := chunkExtraIsJSONString(value)
 	extra, err := decodeChunkExtra(value)
 	if err != nil {
 		return nil, err
@@ -43,7 +44,29 @@ func MergeChunkEmbeddingInput(value any, input json.RawMessage) (map[string]json
 		extra = make(map[string]json.RawMessage, 1)
 	}
 	extra[chunkEmbeddingInputKey] = input
+	if preserveString {
+		encoded, err := json.Marshal(extra)
+		if err != nil {
+			return nil, err
+		}
+		return string(encoded), nil
+	}
 	return extra, nil
+}
+
+func chunkExtraIsJSONString(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return true
+	case json.RawMessage:
+		var text string
+		return json.Unmarshal(v, &text) == nil
+	case []byte:
+		var text string
+		return json.Unmarshal(v, &text) == nil
+	default:
+		return false
+	}
 }
 
 // ReadChunkEmbeddingInput reads the input stored under the chunk's extra field.

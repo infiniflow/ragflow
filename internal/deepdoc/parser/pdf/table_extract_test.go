@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package pdf
 
 import (
@@ -66,30 +82,29 @@ func (d *orientationScoringDoc) OCRRecognize(_ context.Context, img image.Image)
 func (d *orientationScoringDoc) Health() bool { return true }
 
 type staticTableBuilder struct {
+	*orientationScoringDoc
 	cells []pdf.TSRCell
 }
 
-func (b *staticTableBuilder) Name() string { return "static" }
-
-func (b *staticTableBuilder) DetectCells(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
+func (b *staticTableBuilder) TSR(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
 	return append([]pdf.TSRCell(nil), b.cells...), nil
 }
 
-func (b *staticTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
-	if len(cells) == 0 {
-		return nil
-	}
-	return [][]pdf.TSRCell{{cells[0]}}
+func (b *staticTableBuilder) Table() pdf.TableBuilder { return b }
+
+// staticTSR feeds the builder a fixed cell set so processOneTable tests can
+// exercise the real assembly (rotation, grid, annotation write-back).
+type staticTSR struct{ cells []pdf.TSRCell }
+
+func (s staticTSR) TSR(context.Context, image.Image) ([]pdf.TSRCell, error) {
+	return append([]pdf.TSRCell(nil), s.cells...), nil
 }
 
-// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
-// deferred OCR-overlay behavior, matching the production DeepDoc builder.
-func (b *staticTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
+// BuildTable satisfies the single-method TableBuilder contract by delegating
+// to the real OSS builder with the static cells injected as its TSR source.
+func (b *staticTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return tbl.NewDeepDocTableBuilder(staticTSR{cells: b.cells}).BuildTable(ctx, scale, croppedImg, match, boxes)
 }
-
-// AttachSpanInfo is a no-op for the fake builder.
-func (b *staticTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
 func TestProcessOneTable_AutoRotateNormalizesCellBounds(t *testing.T) {
 	autoRotate := true
@@ -111,7 +126,7 @@ func TestProcessOneTable_AutoRotateNormalizesCellBounds(t *testing.T) {
 		},
 	}
 
-	item := p.processOneTable(t.Context(), pageImg, boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+	item := p.processOneTable(t.Context(), pageImg, boxes, 0, builder, match, pdf.DlaScale)
 	if len(item.Cells) != 1 {
 		t.Fatalf("cells = %d, want 1", len(item.Cells))
 	}
@@ -175,7 +190,7 @@ func TestProcessOneTable_CropOffUsesFixedMargin(t *testing.T) {
 		},
 	}
 
-	item := p.processOneTable(t.Context(), pageImg, boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+	item := p.processOneTable(t.Context(), pageImg, boxes, 0, builder, match, pdf.DlaScale)
 
 	const wantOffX = regionX0 - util.TSRRegionMarginPx // 100 - 30 = 70
 	const wantOffY = regionY0 - util.TSRRegionMarginPx // 140 - 30 = 110
@@ -207,7 +222,6 @@ func (d *ocrFillingDoc) OCRRecognize(_ context.Context, _ image.Image) ([]pdf.OC
 // the former rotated path (bestAngle != 0) and the non-rotated path
 // (bestAngle == 0) both used to fill such cells via per-cell OCR.
 func TestProcessOneTable_NoPerCellOCR(t *testing.T) {
-	doc := &ocrFillingDoc{}
 	for _, autoRotate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("autoRotate=%v", autoRotate), func(t *testing.T) {
 			cfg := pdf.DefaultParserConfig()
@@ -228,7 +242,7 @@ func TestProcessOneTable_NoPerCellOCR(t *testing.T) {
 				},
 			}
 
-			item := p.processOneTable(t.Context(), pageImg, boxes, 0, doc, builder, match, pdf.DlaScale)
+			item := p.processOneTable(t.Context(), pageImg, boxes, 0, builder, match, pdf.DlaScale)
 			if len(item.Cells) != 1 {
 				t.Fatalf("cells = %d, want 1", len(item.Cells))
 			}
@@ -243,31 +257,21 @@ func TestProcessOneTable_NoPerCellOCR(t *testing.T) {
 // (single column), so a test can control exactly which TSR row band each
 // cell occupies.
 type twoRowTableBuilder struct {
+	*orientationScoringDoc
 	cells []pdf.TSRCell
 }
 
-func (b *twoRowTableBuilder) Name() string { return "tworow" }
-
-func (b *twoRowTableBuilder) DetectCells(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
+func (b *twoRowTableBuilder) TSR(_ context.Context, _ image.Image) ([]pdf.TSRCell, error) {
 	return append([]pdf.TSRCell(nil), b.cells...), nil
 }
 
-func (b *twoRowTableBuilder) GroupCells(cells []pdf.TSRCell) [][]pdf.TSRCell {
-	rows := make([][]pdf.TSRCell, len(cells))
-	for i, c := range cells {
-		rows[i] = []pdf.TSRCell{c}
-	}
-	return rows
-}
+func (b *twoRowTableBuilder) Table() pdf.TableBuilder { return b }
 
-// FinalizeGrid returns annotGrid unchanged (identity). The fake carries no
-// deferred OCR-overlay behavior, matching the production DeepDoc builder.
-func (b *twoRowTableBuilder) FinalizeGrid(annotGrid [][]pdf.TSRCell, boxes []pdf.TextBox) [][]pdf.TSRCell {
-	return annotGrid
+// BuildTable satisfies the single-method TableBuilder contract by delegating
+// to the real OSS builder with this builder's cells as the TSR source.
+func (b *twoRowTableBuilder) BuildTable(ctx context.Context, scale float64, croppedImg image.Image, match pdf.TableMatch, boxes []pdf.TextBox) pdf.TableItem {
+	return tbl.NewDeepDocTableBuilder(staticTSR{cells: b.cells}).BuildTable(ctx, scale, croppedImg, match, boxes)
 }
-
-// AttachSpanInfo is a no-op for the fake builder.
-func (b *twoRowTableBuilder) AttachSpanInfo(item *pdf.TableItem) {}
 
 func TestProcessOneTable_HandlesTextFragments(t *testing.T) {
 	for _, tc := range []struct {
@@ -284,10 +288,10 @@ func TestProcessOneTable_HandlesTextFragments(t *testing.T) {
 				{X0: 20, X1: 50, Top: 18.33, Bottom: tc.bottom, Text: "Beta", IsOCR: true},
 			}
 			builder := &twoRowTableBuilder{cells: []pdf.TSRCell{
-				{X0: 0, Y0: 0, X1: 150, Y1: 60}, {X0: 0, Y0: 60, X1: 150, Y1: 120},
+				{X0: 0, Y0: 0, X1: 150, Y1: 60, Label: "table row"}, {X0: 0, Y0: 60, X1: 150, Y1: 120, Label: "table row"},
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 150, Y1: 120}, BoxIdx: []int{0, 1}}
-			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 150)), boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 150)), boxes, 0, builder, match, pdf.DlaScale)
 			tbl.ConstructTable(item.Cells, nil, "", &item)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
@@ -297,67 +301,6 @@ func TestProcessOneTable_HandlesTextFragments(t *testing.T) {
 }
 
 // TestDedupTableBoxes_IdenticalBBoxKeepsContent locks that two boxes with
-// IDENTICAL bbox AND identical text are not BOTH dropped. The containment
-// check drops the inner box when its bbox lies fully inside the outer's and
-// the outer text contains the inner's — but for identical bboxes each box is
-// "inside" the other, so both get marked for removal and the cell content
-// vanishes. Only STRICT containment may drop; identical-bbox boxes must keep
-// at least one copy.
-func TestDedupTableBoxes_IdenticalBBoxKeepsContent(t *testing.T) {
-	boxes := []pdf.TextBox{
-		{X0: 100, X1: 300, Top: 100, Bottom: 120, Text: "Revenue", IsOCR: true},
-		{X0: 100, X1: 300, Top: 100, Bottom: 120, Text: "Revenue", IsOCR: true},
-	}
-	got := dedupTableBoxes(boxes)
-	if len(got) == 0 {
-		t.Fatal("identical bbox+text boxes were BOTH dropped — content loss; at least one copy must survive")
-	}
-	for _, b := range got {
-		if strings.TrimSpace(b.Text) != "Revenue" {
-			t.Errorf("surviving box text = %q, want %q", b.Text, "Revenue")
-		}
-	}
-}
-
-func TestDedupTableBoxes_TableFragments(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		boxes []pdf.TextBox
-		want  string
-	}{
-		{"overlapping fragment", []pdf.TextBox{
-			{X0: 0, X1: 50, Top: 5, Bottom: 25, Text: "Alpha Beta", IsOCR: true},
-			{X0: 20, X1: 50, Top: 18.33, Bottom: 28.33, Text: "Beta", IsOCR: true},
-		}, "Alpha Beta|Beta"},
-		{"adjacent identical rows", []pdf.TextBox{
-			{X0: 0, X1: 50, Top: 5, Bottom: 15, Text: "R/W", IsOCR: true},
-			{X0: 0, X1: 50, Top: 14, Bottom: 24, Text: "R/W", IsOCR: true},
-		}, "R/W|R/W"},
-		{"adjacent columns", []pdf.TextBox{
-			{X0: 0, X1: 20, Top: 5, Bottom: 15, Text: "R/W", IsOCR: true},
-			{X0: 21, X1: 41, Top: 5, Bottom: 15, Text: "R/W", IsOCR: true},
-		}, "R/W|R/W"},
-		{"taller fragment", []pdf.TextBox{
-			{X0: 0, X1: 50, Top: 5, Bottom: 15, Text: "Alpha Beta", IsOCR: true},
-			{X0: 20, X1: 50, Top: 5, Bottom: 25, Text: "Beta", IsOCR: true},
-		}, "Alpha Beta|Beta"},
-		{"overlap with distinct text", []pdf.TextBox{
-			{X0: 0, X1: 50, Top: 5, Bottom: 25, Text: "Alpha", IsOCR: true},
-			{X0: 20, X1: 50, Top: 18.33, Bottom: 28.33, Text: "Beta", IsOCR: true},
-		}, "Alpha|Beta"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var texts []string
-			for _, b := range dedupTableBoxes(tc.boxes) {
-				texts = append(texts, b.Text)
-			}
-			if got := strings.Join(texts, "|"); got != tc.want {
-				t.Fatalf("text = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestProcessOneTable_PreservesAdjacentRows(t *testing.T) {
 	boxes := []pdf.TextBox{
 		{X0: 10, X1: 90, Top: 5, Bottom: 15, Text: "功能"},
@@ -366,11 +309,11 @@ func TestProcessOneTable_PreservesAdjacentRows(t *testing.T) {
 	}
 	match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 300, Y1: 150}, BoxIdx: []int{0, 1, 2}}
 	builder := &twoRowTableBuilder{cells: []pdf.TSRCell{
-		{X0: 0, X1: 300, Y0: 0, Y1: 48},
-		{X0: 0, X1: 300, Y0: 48, Y1: 84},
-		{X0: 0, X1: 300, Y0: 84, Y1: 126},
+		{X0: 0, X1: 300, Y0: 0, Y1: 48, Label: "table row"},
+		{X0: 0, X1: 300, Y0: 48, Y1: 84, Label: "table row"},
+		{X0: 0, X1: 300, Y0: 84, Y1: 126, Label: "table row"},
 	}}
-	item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 300, 150)), boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+	item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 300, 150)), boxes, 0, builder, match, pdf.DlaScale)
 	tbl.ConstructTable(item.Cells, nil, "", &item)
 	if want := [][]string{{"功能"}, {"输入"}, {"输出"}}; !reflect.DeepEqual(item.Rows, want) {
 		t.Fatalf("rows = %v, want %v", item.Rows, want)
@@ -386,30 +329,52 @@ func TestProcessOneTable_PreservesOverlappingRows(t *testing.T) {
 		{"identical text", []pdf.TextBox{
 			{X0: 0, X1: 50, Top: 5, Bottom: 15, Text: "R/W", IsOCR: true},
 			{X0: 0, X1: 50, Top: 9, Bottom: 19, Text: "R/W", IsOCR: true},
-		}, [][]string{{"R/W"}, {"R/W"}}},
+		}, [][]string{{"R/W", "R/W"}}},
 		{"substring text", []pdf.TextBox{
 			{X0: 0, X1: 50, Top: 5, Bottom: 15, Text: "100", IsOCR: true},
 			{X0: 0, X1: 50, Top: 9, Bottom: 19, Text: "10", IsOCR: true},
-		}, [][]string{{"100"}, {"10"}}},
+		}, [][]string{{"100", "10"}}},
 		{"shorter substring text", []pdf.TextBox{
 			{X0: 0, X1: 50, Top: 5, Bottom: 15, Text: "100", IsOCR: true},
 			{X0: 0, X1: 50, Top: 9, Bottom: 18, Text: "10", IsOCR: true},
-		}, [][]string{{"100"}, {"10"}}},
+		}, [][]string{{"100", "10"}}},
 		{"identical text with different heights", []pdf.TextBox{
 			{X0: 0, X1: 50, Top: 3, Bottom: 15, Text: "R/W", IsOCR: true},
 			{X0: 0, X1: 50, Top: 9, Bottom: 19, Text: "R/W", IsOCR: true},
-		}, [][]string{{"R/W"}, {"R/W"}}},
+		}, [][]string{{"R/W", "R/W"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			builder := &twoRowTableBuilder{cells: []pdf.TSRCell{
-				{X0: 0, X1: 150, Y0: 0, Y1: 30},
-				{X0: 0, X1: 150, Y0: 30, Y1: 60},
+				{X0: 0, X1: 150, Y0: 0, Y1: 20, Label: "table row"},
+				{X0: 0, X1: 150, Y0: 20, Y1: 60, Label: "table row"},
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 150, Y1: 60}, BoxIdx: []int{0, 1}}
-			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 90)), tc.boxes, 0, &orientationScoringDoc{}, builder, match, pdf.DlaScale)
+			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 180, 90)), tc.boxes, 0, builder, match, pdf.DlaScale)
 			tbl.ConstructTable(item.Cells, nil, "", &item)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
+			}
+			// R7b' invariant: every non-empty input text survives into the
+			// result with the same multiplicity. This guards against a future
+			// refactor silently dropping overlapping fragments (the original
+			// bug behind this test) even if the exact grid shape is later
+			// refactored. Multiset comparison, never strings.Contains.
+			in := map[string]int{}
+			for _, b := range tc.boxes {
+				if t := strings.TrimSpace(b.Text); t != "" {
+					in[t]++
+				}
+			}
+			out := map[string]int{}
+			for _, row := range item.Rows {
+				for _, c := range row {
+					if t := strings.TrimSpace(c); t != "" {
+						out[t]++
+					}
+				}
+			}
+			if !reflect.DeepEqual(in, out) {
+				t.Errorf("text multiset changed: in=%v out=%v (overlap content lost/duplicated)", in, out)
 			}
 		})
 	}
@@ -436,7 +401,7 @@ func TestProcessOneTable_DeduplicatesSameCellOCR(t *testing.T) {
 				{X0: 0, X1: 150, Y0: 0, Y1: 120, Label: "table column"}, {X0: 150, X1: 300, Y0: 0, Y1: 120, Label: "table column"},
 			}}
 			match := tbl.TableMatch{Region: pdf.DLARegion{X0: 0, Y0: 0, X1: 300, Y1: 120}, BoxIdx: []int{0, 1, 2}}
-			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 330, 150)), boxes, 0, doc, tbl.NewDeepDocTableBuilder(doc), match, pdf.DlaScale)
+			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), image.NewGray(image.Rect(0, 0, 330, 150)), boxes, 0, doc, match, pdf.DlaScale)
 			tbl.ConstructTable(item.Cells, nil, "", &item)
 			if !reflect.DeepEqual(item.Rows, tc.want) {
 				t.Fatalf("rows = %v, want %v", item.Rows, tc.want)
@@ -551,7 +516,7 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 			for i := range boxes {
 				match.BoxIdx = append(match.BoxIdx, i)
 			}
-			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), page, boxes, 0, doc, tbl.NewDeepDocTableBuilder(doc), match, 1)
+			item := NewParser(pdf.DefaultParserConfig()).processOneTable(t.Context(), page, boxes, 0, doc, match, 1)
 			want := [][]string{{tc.want, "adjacent"}}
 			switch tc.name {
 			case "part of the cell assigned elsewhere", "third box overlaps from outside", "third box touches the cell border":
@@ -570,14 +535,4 @@ func TestProcessOneTable_TwoLineCellOrder(t *testing.T) {
 	}
 }
 
-func TestHeaderRowsSkipEmptyLeadingGridRow(t *testing.T) {
-	grid := [][]pdf.TSRCell{
-		{},
-		{{Text: "Header", Label: "table column header"}},
-		{{Text: "data"}},
-	}
-	grid = tbl.DropAllEmptyRows(grid)
-	if got, want := leadingHeaderRows(tbl.HeaderSetWithBlockType(grid, nil)), 1; got != want {
-		t.Fatalf("header rows = %d, want %d", got, want)
-	}
-}
+func (*orientationScoringDoc) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }

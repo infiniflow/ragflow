@@ -122,8 +122,7 @@ func (s *SkillIndexerService) indexSkill(ctx context.Context, tenantID, spaceID 
 	now := time.Now()
 	timestamp := now.UnixMilli()
 
-	// Get embedding dimension by calling embedding API with test text
-	// This follows Python's approach: get dimension from actual embedding result
+	// Probe the embedding API with test text to determine the actual vector dimension.
 	dimension, err := s.getEmbeddingDimension(ctx, tenantID, embdID)
 	if err != nil {
 		return fmt.Errorf("failed to get embedding dimension: %w", err)
@@ -249,8 +248,7 @@ func (s *SkillIndexerService) batchIndexSkills(ctx context.Context, tenantID, sp
 		vectorTexts[i] = BuildVectorText(skill.Name, skill.Description, skill.Tags, skill.Content, fieldConfig)
 	}
 
-	// Get embedding dimension FIRST by calling embedding API with test text
-	// This follows Python's approach: must get dimension before creating table
+	// Determine the embedding dimension from a probe call before creating the table.
 	dimension, err := s.getEmbeddingDimension(ctx, tenantID, embdID)
 	if err != nil {
 		return fmt.Errorf("failed to get embedding dimension: %w", err)
@@ -1023,7 +1021,7 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 			return s.modelFactory.NewEmbeddingModel(permission.WithTenantID(ctx, tenantID), embdID)
 		}, nil,
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
-			// Use batch encode API (consistent with Python's encode(texts: list))
+			// Encode all texts in a single batch API call.
 			resp, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: texts}, nil, nil)
 			if invErr != nil {
 				common.Error(fmt.Sprintf("Failed to encode texts: %v", invErr), invErr)
@@ -1045,9 +1043,9 @@ func (s *SkillIndexerService) generateEmbeddings(ctx context.Context, texts []st
 	return response, nil
 }
 
-// getEmbeddingDimension gets the embedding dimension by calling the embedding API with test text
-// This follows Python's approach: use actual embedding result to determine dimension
-// If embedding API fails, returns error (cannot create table without knowing dimension)
+// getEmbeddingDimension probes the embedding API with test text to determine
+// the actual vector dimension. Returns an error on failure because the table
+// cannot be created without knowing the dimension.
 func (s *SkillIndexerService) getEmbeddingDimension(ctx context.Context, tenantID, embdID string) (int, error) {
 	if s.modelFactory == nil {
 		return 0, fmt.Errorf("model provider not set")

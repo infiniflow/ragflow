@@ -25,6 +25,7 @@ import {
   IUserInfo,
 } from '@/interfaces/database/user-setting';
 import { ISetLangfuseConfigRequestBody } from '@/interfaces/request/system';
+import { isDocumentParser } from '@/hooks/use-parser-options';
 import { DEFAULT_LANGUAGE_CODE, supportedLanguages } from '@/locales/config';
 import kbService from '@/services/knowledge-service';
 import userService, {
@@ -167,20 +168,25 @@ export const useSelectParserList = (): Array<{
   const parserList = useMemo(() => {
     // Prefer the dynamic pipeline catalog from the API.
     // GET /api/v1/pipelines?type=builtin responds with
-    // { code, data: { canvas: [{ id, title, description, filename }], total } }.
+    // { code, data: { canvas: [{ id, title, description, filename, kind }], total } }.
+    // The catalog also carries the memory pipelines (kind: 'memory'), which are
+    // canvases rather than parsing methods: this list is a parser picker, so it
+    // keeps the parsing family only.
     const pipelineList: Array<{
       id: string;
       title: string;
       description?: string;
       filename?: string;
+      kind?: string;
     }> = pipelineListData?.data?.canvas ?? [];
-    if (pipelineList.length > 0) {
+    const parsers = pipelineList.filter(isDocumentParser);
+    if (parsers.length > 0) {
       const labelFromAPI = (parserId: string, title: string) => {
         const key = `knowledgeConfiguration.parserLabel.${parserId}`;
         const translated = t(key);
         return translated !== key ? translated : title;
       };
-      return pipelineList.map((item) => ({
+      return parsers.map((item) => ({
         value: item.id,
         label: labelFromAPI(item.id, item.title),
       }));

@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { DataSourceLogExtraColumns } from '@/ee/pages/user-setting/data-source/log-columns';
 import FileStatusBadge from '@/components/file-status-badge';
 import { RAGFlowAvatar } from '@/components/ragflow-avatar';
@@ -27,7 +43,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'update_date',
       header: t('setting.timeStarted'),
-      meta: { headerClassName: 'w-44' },
+      meta: { headerCellClassName: 'w-44' },
       cell: ({ row }) => (
         <div className="flex items-center gap-2 text-text-primary">
           {row.original.update_date
@@ -39,7 +55,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'status',
       header: t('knowledgeDetails.status'),
-      meta: { headerClassName: 'w-28' },
+      meta: { headerCellClassName: 'w-28' },
       cell: ({ row }) => (
         <FileStatusBadge
           status={row.original.status as RunningStatus}
@@ -54,7 +70,7 @@ export const getDataSourceLogsTableColumns = ({
     columns.push({
       id: 'connector_name',
       header: t('knowledgeDetails.datasourceLogs'),
-      meta: { headerClassName: 'w-40' },
+      meta: { headerCellClassName: 'w-40' },
       cell: ({ row }) => (
         <div className="text-text-primary truncate">
           {getSourceName?.(row.original.connector_id) ||
@@ -69,7 +85,7 @@ export const getDataSourceLogsTableColumns = ({
     columns.push({
       accessorKey: 'kb_name',
       header: t('knowledgeDetails.dataset'),
-      meta: { headerClassName: 'w-1/4' },
+      meta: { headerCellClassName: 'w-1/4' },
       cell: ({ row }) => (
         <div
           className="flex items-center gap-2 text-text-primary cursor-pointer"
@@ -90,7 +106,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'task_type',
       header: 'Task Type',
-      meta: { headerClassName: 'w-28' },
+      meta: { headerCellClassName: 'w-28' },
       cell: ({ row }) => row.original.task_type || 'sync',
     },
     {

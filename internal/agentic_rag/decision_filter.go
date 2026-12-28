@@ -253,7 +253,7 @@ func queryFrom(ctx context.Context) string {
 // multi-hop step. A passage can be a necessary link — relevant to "who was
 // Sarah Polk's mother", useless for "what is my future wife's name" — and a
 // judge asked only the final question drops it. That is the measured failure:
-// the gate lost 30% of the labelled evidence (§13) while the accuracy did not
+// the gate lost 30% of the labelled evidence while the accuracy did not
 // move, i.e. it was discarding links it could not recognise.
 type intentContextKey struct{}
 

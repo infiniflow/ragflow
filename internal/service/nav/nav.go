@@ -18,8 +18,7 @@
 // dependency-light leaf package so that both the agent tool layer
 // (internal/agent/tool) and the concrete implementation
 // (internal/service/nlp) can depend on it without creating an import cycle —
-// mirroring how RetrievalService lives in the agent tool package. See
-// tasks/agentic_search_port_plan.md.
+// mirroring how RetrievalService lives in the agent tool package.
 package nav
 
 import (
@@ -27,9 +26,9 @@ import (
 	"sync"
 )
 
-// NavNode mirrors Python's _nav_item (dataset_api_service.py). The JSON field
+// NavNode represents one item in a dataset navigation tree. The JSON field
 // names are snake_case to match the frontend DatasetNavNode contract and the
-// Python GET /navigation payload exactly.
+// GET /navigation payload.
 type NavNode struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -90,20 +89,19 @@ type UpsertDocInput struct {
 	Embedd      []float32 // optional precomputed embedding
 }
 
-// NavMergeLLM summarizes or merges nav text via an LLM. It mirrors the Python
-// dataset_nav._llm_merge/_llm_create_summary calls. Keeping it a small interface
-// (rather than depending on the agent chat layer) lets the nlp package wire the
-// production chat invoker without an import cycle; nil disables LLM behavior and
-// the implementation falls back to deterministic naming.
+// NavMergeLLM summarizes or merges nav text via an LLM. Keeping it a small
+// interface (rather than depending on the agent chat layer) lets the nlp
+// package wire the production chat invoker without an import cycle; nil
+// disables LLM behavior and the implementation falls back to deterministic
+// naming.
 type NavMergeLLM interface {
 	// Merge fuses a new document summary into a cluster's description
-	// (temperature 0.1, mirroring Python _llm_merge). texts is
-	// [existing description, new document summary]; on failure it must return the
-	// existing description (an error also keeps it), so a model hiccup never
-	// blanks a stored description.
+	// (temperature 0.1). texts is [existing description, new document summary];
+	// on failure it must return the existing description (an error also keeps
+	// it), so a model hiccup never blanks a stored description.
 	Merge(ctx context.Context, tenantID string, texts []string) (string, error)
-	// CreateSummary returns a short cluster name + summary for a source text
-	// (mirroring Python _llm_create_summary). Return name="" to fall back.
+	// CreateSummary returns a short cluster name + summary for a source text.
+	// Return name="" to fall back.
 	CreateSummary(ctx context.Context, tenantID string, text string) (name, summary string, err error)
 }
 
@@ -148,11 +146,9 @@ type NavService interface {
 	// SummariesByDocIDs returns the nav_doc description — the document's overall
 	// summary, as stored in the row's payload — keyed by doc_id for the given
 	// documents, falling back to the row's readable label when the payload
-	// carries no description. It mirrors Python
-	// dataset_api_service._nav_doc_summaries and backs the chunk_agg
-	// navigation-tree router's document labels, which callers render to the model
-	// as the document's <summary>. A doc without a nav_doc row is absent from the
-	// result.
+	// carries no description. It backs the chunk_agg navigation-tree router's
+	// document labels, which callers render to the model as the document's
+	// <summary>. A doc without a nav_doc row is absent from the result.
 	SummariesByDocIDs(ctx context.Context, tenantID, kbID string, docIDs []string) map[string]string
 }
 
