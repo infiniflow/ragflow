@@ -79,3 +79,92 @@ func TestHandleStreamingResponseTruncatedStream(t *testing.T) {
 		t.Fatalf("expected truncation error, got %v", err)
 	}
 }
+
+func TestHandleNonStreamingResponseGatewayCompatibility(t *testing.T) {
+	t.Run("ignores benign false or empty error placeholders when choices exist", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"id":"1","error":false,"choices":[{"message":{"role":"assistant","content":"ok"}}]}`,
+			`{"id":"2","error":"","choices":[{"message":{"role":"assistant","content":"ok"}}]}`,
+			`{"id":"3","error":{},"choices":[{"message":{"role":"assistant","content":"ok"}}]}`,
+		} {
+			resp, err := HandleNonStreamingResponse(t.Context(), []byte(payload), nil, nil, OpenAIParserConfig)
+			if err != nil {
+				t.Fatalf("payload %s returned unexpected error: %v", payload, err)
+			}
+			if resp.Answer == nil || *resp.Answer != "ok" {
+				t.Fatalf("payload %s Answer=%v, want ok", payload, resp.Answer)
+			}
+		}
+	})
+
+	t.Run("accepts reasoning-only response with null content", func(t *testing.T) {
+		payload := `{"id":"r1","choices":[{"message":{"role":"assistant","content":null,"reasoning":"step by step"}}]}`
+		resp, err := HandleNonStreamingResponse(t.Context(), []byte(payload), nil, nil, OpenAIParserConfig)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if resp.Answer == nil || *resp.Answer != "" {
+			t.Fatalf("Answer=%v, want empty non-nil string", resp.Answer)
+		}
+		if resp.ReasonContent == nil || *resp.ReasonContent != "step by step" {
+			t.Fatalf("ReasonContent=%v, want 'step by step'", resp.ReasonContent)
+		}
+	})
+
+	t.Run("surfaces HTTP-200 success=false relay error envelope", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"success":false,"message":"token quota exhausted"}`,
+			`{"success":false,"error":false,"message":"token quota exhausted"}`,
+			`{"success":false,"error":"","message":"token quota exhausted"}`,
+		} {
+			_, err := HandleNonStreamingResponse(t.Context(), []byte(payload), nil, nil, OpenAIParserConfig)
+			if err == nil || !strings.Contains(err.Error(), "upstream error: token quota exhausted") {
+				t.Fatalf("payload %s: expected upstream quota error, got %v", payload, err)
+			}
+		}
+	})
+}
+
+func TestHandleStreamingResponseGatewayErrorCompatibility(t *testing.T) {
+	t.Run("ignores error:false in valid SSE chunk", func(t *testing.T) {
+		sse := "data: {\"error\":false,\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n"
+		var got strings.Builder
+		err := HandleStreamingResponse(
+			io.NopCloser(bytes.NewBufferString(sse)),
+			nil,
+			nil,
+			OpenAIParserConfig,
+			func(content *string, _ *string) error {
+				if content != nil && *content != "[DONE]" {
+					got.WriteString(*content)
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("HandleStreamingResponse: %v", err)
+		}
+		if got.String() != "hi" {
+			t.Fatalf("content=%q, want hi", got.String())
+		}
+	})
+
+	t.Run("surfaces mid-stream success:false error event", func(t *testing.T) {
+		for _, sse := range []string{
+			"data: {\"success\":false,\"message\":\"upstream channel overloaded\"}\n\n",
+			"data: {\"success\":false,\"error\":\"\",\"message\":\"upstream channel overloaded\"}\n\ndata: [DONE]\n",
+			"data: {\"success\":false,\"error\":false,\"message\":\"upstream channel overloaded\"}\n\ndata: [DONE]\n",
+		} {
+			err := HandleStreamingResponse(
+				io.NopCloser(bytes.NewBufferString(sse)),
+				nil,
+				nil,
+				OpenAIParserConfig,
+				func(*string, *string) error { return nil },
+			)
+			if err == nil || !strings.Contains(err.Error(), "upstream channel overloaded") {
+				t.Fatalf("expected upstream stream error, got %v", err)
+			}
+		}
+	})
+}

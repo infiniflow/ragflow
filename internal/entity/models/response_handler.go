@@ -22,9 +22,74 @@ import (
 	"fmt"
 	"io"
 	"ragflow/internal/common"
+	"strings"
 
 	"go.uber.org/zap"
 )
+
+// extractUpstreamError extracts a real upstream error from an OpenAI-compatible
+// JSON payload while ignoring benign placeholders such as `"error": null`,
+// `"error": false`, `"error": ""`, or `"error": {}` serialized alongside valid
+// choices. It also recognizes HTTP-200 relay error envelopes of the shape
+// `{"success": false, "message": "..."}` when `choices` is absent.
+func extractUpstreamError(payload map[string]any) (string, bool) {
+	if success, ok := payload["success"].(bool); ok && !success {
+		for _, key := range []string{"message", "msg", "error_msg", "detail"} {
+			if msg, ok := payload[key].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg), true
+			}
+		}
+		if errMap, ok := payload["error"].(map[string]any); ok {
+			for _, key := range []string{"message", "msg", "detail"} {
+				if msg, ok := errMap[key].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg), true
+				}
+			}
+		}
+		if errStr, ok := payload["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			return strings.TrimSpace(errStr), true
+		}
+		return "request rejected with success=false", true
+	}
+
+	choices, hasChoices := payload["choices"].([]any)
+	hasNonEmptyChoices := hasChoices && len(choices) > 0
+
+	if apiErr, ok := payload["error"]; ok && apiErr != nil {
+		switch errVal := apiErr.(type) {
+		case bool:
+			if !errVal {
+				return "", false
+			}
+			for _, key := range []string{"message", "msg", "detail"} {
+				if msg, ok := payload[key].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg), true
+				}
+			}
+			return "provider returned error=true", true
+		case string:
+			trimmed := strings.TrimSpace(errVal)
+			if trimmed == "" {
+				return "", false
+			}
+			return trimmed, true
+		case map[string]any:
+			if len(errVal) == 0 && hasNonEmptyChoices {
+				return "", false
+			}
+			for _, key := range []string{"message", "msg", "detail"} {
+				if msg, ok := errVal[key].(string); ok && strings.TrimSpace(msg) != "" {
+					return strings.TrimSpace(msg), true
+				}
+			}
+			return fmt.Sprintf("%v", errVal), true
+		default:
+			return fmt.Sprintf("%v", errVal), true
+		}
+	}
+
+	return "", false
+}
 
 // HandleNonStreamingResponse processes a complete non-streaming chat
 // response using the ParserConfig's ResponseParser to extract usage.
@@ -35,8 +100,8 @@ func HandleNonStreamingResponse(ctx context.Context, body []byte, modelUsage *co
 	}
 
 	// Check for upstream error.
-	if apiErr, ok := result["error"]; ok && apiErr != nil {
-		return nil, fmt.Errorf("upstream error: %v", apiErr)
+	if errMsg, hasErr := extractUpstreamError(result); hasErr {
+		return nil, fmt.Errorf("upstream error: %s", errMsg)
 	}
 
 	// Extract usage via the protocol-specific parser.
@@ -94,8 +159,8 @@ func HandleStreamingResponse(body io.Reader, modelUsage *common.ModelUsage, chat
 			streamModel = m
 		}
 
-		if apiErr, ok := event["error"]; ok && apiErr != nil {
-			return fmt.Errorf("upstream stream error: %v", apiErr)
+		if errMsg, hasErr := extractUpstreamError(event); hasErr {
+			return fmt.Errorf("upstream stream error: %s", errMsg)
 		}
 
 		// Some providers emit a terminal event that carries only a root-level
@@ -201,6 +266,10 @@ func extractContentAndChoices(result map[string]any) (*string, *string, []map[st
 		content = &empty
 	} else if rc, ok := messageMap["reasoning_content"].(string); ok && rc != "" {
 		// content may be nil when the response only carries reasoning_content.
+		empty := ""
+		content = &empty
+	} else if rc, ok := messageMap["reasoning"].(string); ok && rc != "" {
+		// Some gateways emit reasoning under "reasoning" with null content.
 		empty := ""
 		content = &empty
 	}
