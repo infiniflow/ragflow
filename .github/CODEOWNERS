@@ -9,48 +9,48 @@
 # Root documentation and build/CI files.
 /*.md @Yannnnnnny
 /LICENSE @Yannnnnnny
-/Dockerfile* @myf-bee
-/*.sh @myf-bee
-/.dockerignore @myf-bee
-/codecov.yml @myf-bee
-/lefthook.yml @myf-bee
+/Dockerfile* @yuzhichang
+/*.sh @yuzhichang
+/.dockerignore @yuzhichang
+/codecov.yml @yuzhichang
+/lefthook.yml @yuzhichang
 
 # Top-level directories.
 /.agents/ @Yannnnnnny
-/.github/ @myf-bee
-/bin/ @myf-bee
+/.github/ @yuzhichang
+/bin/ @yuzhichang
 /cmd/ @buua436
-/conf/ @6ba3i
-/deps/ @myf-bee
-/docker/ @myf-bee
+/conf/ @yuzhichang
+/deps/ @yuzhichang
+/docker/ @yuzhichang
 /docs/ @Yannnnnnny
 /example/ @buua436
-/scripts/ @myf-bee
-/sdk/ @6ba3i
+/scripts/ @yuzhichang
+/sdk/ @yuzhichang
 /test/ @wangq8
-/tools/ @myf-bee
+/tools/ @yuzhichang
 /web/ @cike8899
 
 # Legacy Python trees pending deletion.
-/api/ @6ba3i
+/api/ @yuzhichang
 /rag/ @Lynn-Inf
-/agent/ @6ba3i
-/common/ @6ba3i
+/agent/ @yuzhichang
+/common/ @yuzhichang
 /deepdoc/ @yuzhichang
-/admin/ @6ba3i
-/helm/ @6ba3i
-/memory/ @6ba3i
-/mcp/ @6ba3i
-/tests/ @6ba3i
+/admin/ @yuzhichang
+/helm/ @yuzhichang
+/memory/ @yuzhichang
+/mcp/ @yuzhichang
+/tests/ @yuzhichang
 
 # internal/ overrides; omitted subfolders inherit /internal/.
-/internal/ @6ba3i
+/internal/ @yuzhichang
 /internal/admin/ @buua436
 /internal/agent/ @buua436
 /internal/agent/audio/ @buua436
-/internal/agent/canvas/ @6ba3i
+/internal/agent/canvas/ @yuzhichang
 /internal/agent/chat/ @qinling0210
-/internal/agent/component/ @6ba3i
+/internal/agent/component/ @yuzhichang
 /internal/agent/dsl/ @yuzhichang
 /internal/agent/retrievalbridge/ @buua436
 /internal/agent/runtime/ @yuzhichang
