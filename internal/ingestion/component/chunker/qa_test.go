@@ -602,6 +602,8 @@ func TestQAChunkerPDFCompleteRecordBeforeAnswer(t *testing.T) {
 		{"Q: Greeting,\"Hello, world\"", "Greeting", "Hello, world"},
 		{"Q: Status?,Are you sure?", "Status?", "Are you sure?"},
 		{"Q: Status,A: Are you sure?", "Status", "Are you sure?"},
+		{"Q: Count, 42.", "Count", "42."},
+		{"Q: Status, Ready.", "Status", "Ready."},
 	} {
 		for _, refs := range []bool{false, true} {
 			items := []schema.ChunkDoc{
@@ -624,6 +626,7 @@ func TestQAChunkerPDFCommaInQuestion(t *testing.T) {
 	for _, question := range []string{
 		"Q: What, exactly?", "问题：哪种,为什么？", "Question: Red, green, or blue?",
 		"Q: Compare red, green.", "Q: Is it safe? If so, why?", "Q: Compare red, green",
+		"Q: Ready?, what next",
 	} {
 		items := []schema.ChunkDoc{{Text: question}, {Text: "A: One, two."}}
 		for _, refs := range []bool{false, true} {
@@ -635,15 +638,36 @@ func TestQAChunkerPDFCommaInQuestion(t *testing.T) {
 	}
 }
 
+func TestQAChunkerPDFWrappedCommaProse(t *testing.T) {
+	for _, tc := range []struct{ question, answer string }{
+		{"Q: How does it work?", "A: First, retrieve the documents.\nThen, generate the answer."},
+		{"Q: Ready?, what next", "A: Start it."},
+		{"Q: First, what happens?\r\nThen, what follows?", "A: One, two."},
+	} {
+		for _, refs := range []bool{false, true} {
+			items := []schema.ChunkDoc{{Text: tc.question}, {Text: tc.answer}}
+			got := extractQAJSON(items, "pdf", refs)
+			if len(got) != 1 || got[0].Question != tc.question || got[0].Answer != tc.answer || got[0].answerSource != 1 {
+				t.Errorf("refs=%t: %+v produced %+v", refs, tc, got)
+			}
+		}
+	}
+}
+
 func TestQAChunkerPDFAnswerBlockWithCSVRows(t *testing.T) {
 	for _, refs := range []bool{false, true} {
-		for _, text := range []string{"A: one,first\ntwo,second", "A: one,\"first, value\"\r\ntwo,second"} {
+		for _, text := range []string{
+			"A: one,first\ntwo,second", "A: one,\"first, value\"\r\ntwo,second",
+			"A: one, first\ntwo, second", "A: one, first.\ntwo, second.",
+			"Answer: Status,\"All clear\"", "A: Status,\"All clear,\nno warnings\"",
+		} {
 			block := schema.ChunkDoc{Text: text, Positions: json.RawMessage("[[2,1,2,3,4]]")}
 			items := []schema.ChunkDoc{{Text: "Q: Unanswered?"}, block, {Text: "Q: Next?"}, {Text: "A: Done."}}
 			pairs := extractQAJSON(items, "pdf", refs)
 			want := extractQAText(text)
-			if len(pairs) != 3 || len(want) != 2 || pairs[2].answerSource != 3 {
-				t.Fatalf("refs=%t: lost CSV or following pair: %+v", refs, pairs)
+			if len(want) == 0 || len(pairs) != len(want)+1 || pairs[len(want)].answerSource != 3 {
+				t.Errorf("refs=%t: lost CSV or following pair: %+v", refs, pairs)
+				continue
 			}
 			for i, row := range want {
 				got := pairs[i]

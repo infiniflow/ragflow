@@ -500,32 +500,57 @@ func hasQALabel(item schema.ChunkDoc, question bool) bool {
 	if isQuestion != question {
 		return false
 	}
-	if first, second, comma := strings.Cut(text, ","); comma {
-		// A block on either side may already contain complete CSV rows.
-		// Count logical records, not lines inside a quoted field.
-		records := extractQAText(text)
-		value := strings.TrimSpace(second)
-		if len(records) > 1 || rmQAPrefixRe.MatchString(value) {
-			return false
+	left, right, comma := strings.Cut(text[len(prefix):], ",")
+	if !comma {
+		return true
+	}
+	value := strings.TrimSpace(right)
+	if rmQAPrefixRe.MatchString(value) {
+		return false
+	}
+	// Use the same CSV reader as fallback extraction so quoted commas and
+	// newlines remain part of one field, even on the answer side.
+	records := extractQAText(text)
+	if len(records) == 0 || value == "" {
+		return true
+	}
+	if strings.HasPrefix(value, "\"") {
+		return false
+	}
+	if len(records) > 1 {
+		return wrappedQAProse(text)
+	}
+	if !question {
+		return true
+	}
+	// Prefer a complete key/value row unless the comma introduces a
+	// continuation ("Ready?, what next" or "Compare red, green").
+	next, _ := utf8.DecodeRuneInString(value)
+	if unicode.Is(unicode.Han, next) {
+		return strings.HasSuffix(value, "？")
+	}
+	return right != value && unicode.IsLower(next) &&
+		(strings.ContainsAny(left, " \n?？") || strings.HasSuffix(value, "?"))
+}
+
+// Wrapped instructions such as "First, retrieve the documents." and
+// "Then, generate the answer." also parse as two-column CSV. Require
+// evidence of a sentence on every line before overriding those records.
+func wrappedQAProse(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
 		}
-		if question && len(records) == 1 && value != "" {
-			if strings.HasPrefix(value, "\"") {
-				return false
-			}
-			// A single unquoted comma is ambiguous. Keep compact CSV and
-			// key/value rows, but allow a prose continuation after a pause
-			// ("Compare red, green.") even for imperative questions.
-			left := strings.TrimSpace(first[len(prefix):])
-			next, _ := utf8.DecodeRuneInString(value)
-			continuation := second != value && strings.ContainsAny(left, " \n") && unicode.IsLower(next)
-			return left != "" && !endsQASentence(left) && (endsQASentence(value) || continuation)
+		_, right, ok := strings.Cut(line, ",")
+		value := strings.TrimSpace(right)
+		next, _ := utf8.DecodeRuneInString(value)
+		if !ok || right == value || !unicode.IsLower(next) || !strings.Contains(value, " ") ||
+			strings.TrimRight(value, ".!?。！？") == value {
+			return false
 		}
 	}
 	return true
-}
-
-func endsQASentence(text string) bool {
-	return strings.TrimRight(text, ".!?。！？") != text
 }
 
 // Some parsers emit all images after the text. Use PDF reading order only
