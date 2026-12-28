@@ -20,10 +20,8 @@ package native
 
 // tsr.go — Table Structure Recognition recognizer.
 //
-// Ports the PP-Det style path in deepdoc/vision/recognizer.py (base
-// Recognizer.preprocess/postprocess, "scale_factor" branch off) plus the
-// column/row alignment in deepdoc/vision/table_structure_recognizer.py and the
-// wire mapping in deepdoc/server/adapters/tsr_adapter.py.
+// Implements preprocessing, inference, postprocessing, column/row alignment,
+// and wire mapping for the PP-Det table-structure model.
 
 import (
 	"context"
@@ -55,8 +53,8 @@ type TSRBox struct {
 }
 
 // TSRResult is the aligned set of structural elements for one table region.
-// W/H are the source image dimensions, used to clamp boxes into bounds (mirrors
-// tsr_adapter.py, which clamps every coordinate to [0, width]/[0, height]).
+// W/H are the source image dimensions, used by ClampBoxes to clamp every
+// coordinate to [0, width] x [0, height].
 type TSRResult struct {
 	Boxes []TSRBox
 	W, H  int
@@ -86,9 +84,7 @@ func RunTSR(ctx context.Context, modelDir string, img *Image) (TSRResult, error)
 }
 
 // tsrBlob assembles the CHW float blob (/255) the TSR model consumes from an
-// already-resized BGR raster (tsrInputSize*tsrInputSize*3, row-major). Only
-// the resize source differs (Go bilinearResize vs cv2 in the production
-// Python reference).
+// already-resized BGR raster (tsrInputSize*tsrInputSize*3, row-major).
 func tsrBlob(resized []byte) []float32 {
 	blob := make([]float32, 3*tsrInputSize*tsrInputSize)
 	for y := 0; y < tsrInputSize; y++ {
@@ -102,7 +98,7 @@ func tsrBlob(resized []byte) []float32 {
 	return blob
 }
 
-// tsrScaleFactor builds the [W/640, H/640] mapping (mirrors ref_tsr.py sf).
+// tsrScaleFactor builds the [W/640, H/640] coordinate scale factor.
 func tsrScaleFactor(img *Image) [2]float32 {
 	return [2]float32{float32(img.W) / tsrInputSize, float32(img.H) / tsrInputSize}
 }
@@ -133,8 +129,7 @@ func tsrPostprocess(out []float32, sf [2]float32) TSRResult {
 			continue
 		}
 		// Model emits [x, y, w, h] (center-based) in the 640-input space.
-		// Scale back to original pixels, then convert to xyxy (mirrors
-		// recognizer.py postprocess: multiply by scale_factor, then xywh2xyxy).
+		// Scale back to original pixels, then convert from xywh to xyxy.
 		cx := out[0*tsrCandidates+a] * sf[0]
 		cy := out[1*tsrCandidates+a] * sf[1]
 		hw := out[2*tsrCandidates+a] * sf[0] * 0.5
@@ -288,11 +283,11 @@ var tsrClassMap = map[string]int{
 }
 
 // ClampBoxes returns a copy of the boxes with every coordinate clamped into
-// the source image bounds [0, W] x [0, H] (mirrors tsr_adapter.py). The
-// in-process DocAnalyzer backend consumes these boxes directly instead of
-// serialising through Wire(), so the clamp must live on the result itself.
-// The receiver's boxes are never mutated: Wire() and the analyzer share one
-// result and both need the raw postprocess values intact.
+// the source image bounds [0, W] x [0, H]. The in-process DocAnalyzer backend
+// consumes these boxes directly instead of serialising through Wire(), so the
+// clamp must live on the result itself. The receiver's boxes are never
+// mutated: Wire() and the analyzer share one result and both need the raw
+// postprocess values intact.
 func (r TSRResult) ClampBoxes() []TSRBox {
 	w, h := float32(r.W), float32(r.H)
 	out := make([]TSRBox, len(r.Boxes))

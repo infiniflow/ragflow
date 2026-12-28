@@ -26,8 +26,7 @@
 //     event whose data is the URL the client POSTs JSON-RPC requests to;
 //     responses are pushed back on the same SSE stream.
 //
-// The full Python implementation lives in common/mcp_tool_call_conn.py; this
-// is a reduced port focused on tools/list discovery.
+// This client focuses on session negotiation and tools/list discovery.
 package mcpclient
 
 import (
@@ -46,7 +45,7 @@ import (
 	"time"
 )
 
-// Transport identifiers. Mirrors common.constants.MCPServerType.
+// Transport identifiers for supported MCP server connection types.
 const (
 	TransportSSE            = "sse"
 	TransportStreamableHTTP = "streamable-http"
@@ -87,9 +86,8 @@ type FetchOptions struct {
 }
 
 // FetchTools opens a connection to the MCP server described by opts and
-// returns the tools advertised by tools/list. URL safety / DNS pinning is
-// performed here so callers get the same SSRF guarantees the Python path
-// has via pin_dns_global + assert_url_is_safe.
+// returns the tools advertised by tools/list. URL safety and DNS pinning are
+// performed here to enforce SSRF protection on remote server connections.
 func FetchTools(ctx context.Context, opts FetchOptions) ([]Tool, error) {
 	if opts.URL == "" {
 		return nil, errors.New("invalid url")
@@ -128,7 +126,7 @@ func FetchTools(ctx context.Context, opts FetchOptions) ([]Tool, error) {
 	}
 }
 
-// renderHeaders applies Python string.Template.safe_substitute semantics to
+// renderHeaders applies safe template substitution ($name, ${name}, $$) to
 // header keys and values. Empty keys (after substitution) are dropped.
 func renderHeaders(raw map[string]string, vars map[string]string) (map[string]string, error) {
 	rendered := map[string]string{}
@@ -143,7 +141,7 @@ func renderHeaders(raw map[string]string, vars map[string]string) (map[string]st
 	return rendered, nil
 }
 
-// substituteTemplate mirrors Python's string.Template.safe_substitute for the
+// substituteTemplate performs non-recursive template substitution for the
 // identifier forms used by MCP configurations: $name, ${name}, and $$. Values
 // are written directly into the result, so a placeholder in a value is not
 // expanded recursively. Unknown or malformed placeholders are preserved.
@@ -860,8 +858,8 @@ func formatMCPError(method string, e *jsonRPCError) error {
 	return fmt.Errorf("MCP %s failed (%d): %s", method, e.Code, e.Message)
 }
 
-// mapMCPConnectionError surfaces the same wording the Python session uses
-// when a low-level connection fails (authentication / network).
+// mapMCPConnectionError wraps low-level connection failures (timeout,
+// authentication, or network errors) with actionable guidance.
 func mapMCPConnectionError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("timeout connecting to MCP server: %w", err)

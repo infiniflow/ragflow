@@ -358,7 +358,7 @@ func TestChatChannelServiceDeleteChatChannel(t *testing.T) {
 		t.Fatalf("unexpected delete result: deleted=%v code=%v err=%v", deleted, code, err)
 	}
 
-	if _, err = dao.NewChatChannel().GetByID(ctx, dao.DB, "cc-1"); err == nil {
+	if _, err = dao.NewChatChannelDAO().GetByID(ctx, dao.DB, "cc-1"); err == nil {
 		t.Fatal("expected deleted record to be gone")
 	}
 }

@@ -278,7 +278,7 @@ func TestRunPreservesUserImageAttachments(t *testing.T) {
 		MaxIterations: 2,
 		OnDelta:       func(string, string) {},
 	})
-	if err != nil || answer == "" || !seenImage {
-		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer, err, seenImage)
+	if err != nil || answer.Answer == "" || !seenImage {
+		t.Fatalf("Run: answer=%q err=%v seenImage=%v", answer.Answer, err, seenImage)
 	}
 }

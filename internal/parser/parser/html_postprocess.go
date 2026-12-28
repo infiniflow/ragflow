@@ -24,8 +24,7 @@ import (
 
 // stripHTMLHeaderFooter removes <header>/<footer> elements and nodes
 // with role="banner"/role="contentinfo" from the HTML byte stream,
-// then re-serializes. Mirrors Python rag/flow/parser/utils.py:70-74
-// remove_header_footer_html_blob (BeautifulSoup decompose).
+// then re-serializes the document.
 func stripHTMLHeaderFooter(data []byte) ([]byte, error) {
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {

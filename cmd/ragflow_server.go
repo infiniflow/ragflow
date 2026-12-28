@@ -25,6 +25,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -58,7 +60,7 @@ import (
 )
 
 func isStandaloneDeepDocServer(serverType common.ServerType) bool {
-	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU || serverType == common.ServerTypeDeepDocAscend
+	return serverType == common.ServerTypeDeepDocCPU || serverType == common.ServerTypeDeepDocGPU
 }
 
 // parseArgsFrom parses argv (argv[0] is the program name, mirroring os.Args)
@@ -74,15 +76,19 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	args.UI = app.Flag("ui", "Serve the bundled web UI on a loopback port (desktop build only)").Bool()
 	args.UIReadyFile = app.Flag("ui-ready-file", "Where to publish the UI URL for the window shell (desktop build only)").String()
 	desktop.RegisterSettingsFlag(app, args)
-	args.DeepdocDevice = app.Flag("deepdoc-device", "DeepDoc inference device").String()
 	args.EnablePProf = app.Flag("profile", "Enable pprof profiling").Bool()
 	var logLevelSet, portSet bool
 	args.LogLevel = app.Flag("log-level", "Log level").IsSetByUser(&logLevelSet).String()
 	args.Port = app.Flag("port", "HTTP port (API by default, admin with --admin)").IsSetByUser(&portSet).Int()
 	allowNewerDatabase := app.Flag("not-check-database", "Start against a newer metadata database").Hidden().Bool()
+	var migrateUntilSet, migrateRerunSet bool
+	migrateUntil := app.Flag("migrate-until", "Stop after applying this database migration version").IsSetByUser(&migrateUntilSet).Int()
+	migrateRerun := app.Flag("migrate-rerun", "Rerun one already applied database migration version and exit").IsSetByUser(&migrateRerunSet).Int()
+	migrationParams := app.Flag("migration-param", "Migration-specific parameter in VERSION:NAME=VALUE form; repeatable").Strings()
 	validateFlags := registerEEFlags(app, args)
 
 	modes := []string{"admin", "api", "ingestor", "syncer", "chatter", "migrate"}
+	modes = append(modes, editionServerModes()...)
 	modeFlags := make([]*bool, len(modes))
 	for i, mode := range modes {
 		modeFlags[i] = app.Flag(mode, fmt.Sprintf("Enable %s mode", mode)).Bool()
@@ -115,6 +121,23 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 		return nil, err
 	}
 	args.AllowNewerDatabase = *allowNewerDatabase
+	if migrateUntilSet {
+		if *migrateUntil <= 0 {
+			return nil, fmt.Errorf("invalid --migrate-until %d: version must be positive", *migrateUntil)
+		}
+		args.MigrationStopAfter = *migrateUntil
+	}
+	if migrateRerunSet {
+		if *migrateRerun <= 0 {
+			return nil, fmt.Errorf("invalid --migrate-rerun %d: version must be positive", *migrateRerun)
+		}
+		args.MigrationRerun = *migrateRerun
+	}
+	parameters, err := parseMigrationParameters(*migrationParams)
+	if err != nil {
+		return nil, err
+	}
+	args.MigrationParameters = parameters
 	if help || version {
 		return args, nil
 	}
@@ -127,6 +150,13 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 			return nil, fmt.Errorf("only one mode flag may be specified: --%s and --%s", *args.Mode, modes[i])
 		}
 		args.Mode = &modes[i]
+	}
+	hasMigrationOptions := args.MigrationStopAfter > 0 || args.MigrationRerun > 0 || len(args.MigrationParameters) > 0
+	if hasMigrationOptions && (args.Mode == nil || *args.Mode != "migrate") {
+		return nil, errors.New("migration options require --migrate")
+	}
+	if args.MigrationStopAfter > 0 && args.MigrationRerun > 0 {
+		return nil, errors.New("--migrate-until and --migrate-rerun cannot be used together")
 	}
 
 	args.InitSuperUser = args.InitSuperUser || (args.Mode != nil && *args.Mode == "admin")
@@ -154,6 +184,34 @@ func parseArgsFrom(argv []string) (*bootstrap.ServerArgs, error) {
 	return args, nil
 }
 
+func parseMigrationParameters(values []string) (map[int]map[string]string, error) {
+	parameters := make(map[int]map[string]string)
+	for _, value := range values {
+		versionText, assignment, found := strings.Cut(strings.TrimSpace(value), ":")
+		if !found {
+			return nil, fmt.Errorf("invalid --migration-param %q: expected VERSION:NAME=VALUE", value)
+		}
+		version, err := strconv.Atoi(versionText)
+		if err != nil || version <= 0 {
+			return nil, fmt.Errorf("invalid migration version in --migration-param %q", value)
+		}
+		name, parameterValue, found := strings.Cut(assignment, "=")
+		name = strings.TrimSpace(name)
+		parameterValue = strings.TrimSpace(parameterValue)
+		if !found || name == "" || parameterValue == "" {
+			return nil, fmt.Errorf("invalid --migration-param %q: expected VERSION:NAME=VALUE", value)
+		}
+		if parameters[version] == nil {
+			parameters[version] = make(map[string]string)
+		}
+		if _, exists := parameters[version][name]; exists {
+			return nil, fmt.Errorf("duplicate migration parameter %q for version %d", name, version)
+		}
+		parameters[version][name] = parameterValue
+	}
+	return parameters, nil
+}
+
 func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintf(os.Stderr, "Usage: %s [OPTIONS]\n\n", os.Args[0])
 	fmt.Fprintln(os.Stderr, "RAGFlow Server - runs admin, API, ingestor, syncer and chatter in one process by default.")
@@ -167,6 +225,9 @@ func printHelp(_ *bootstrap.ServerArgs) {
 	fmt.Fprintln(os.Stderr, "  --syncer           \tRun only the file syncer")
 	fmt.Fprintln(os.Stderr, "  --chatter          \tRun only the chat-channel service")
 	fmt.Fprintln(os.Stderr, "  --migrate          \tRun database migrations and exit")
+	fmt.Fprintln(os.Stderr, "  --migrate-until VERSION\tStop after this migration version")
+	fmt.Fprintln(os.Stderr, "  --migrate-rerun VERSION\tRerun one previously applied migration")
+	fmt.Fprintln(os.Stderr, "  --migration-param VERSION:NAME=VALUE\tSet a migration-specific parameter")
 	fmt.Fprintln(os.Stderr, "Run --migrate before starting individual services.")
 	fmt.Fprintln(os.Stderr)
 	fmt.Fprintln(os.Stderr, "  -f, --config string\tPath to configuration file")
@@ -370,17 +431,26 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		return err
 	}
 	requireMigration := serverType == common.ServerTypeStandalone || serverType == common.ServerTypeMigrate
-	if needsMigration {
+	migrationOptions := migration.Options{
+		StopAfter:  arguments.MigrationStopAfter,
+		Rerun:      arguments.MigrationRerun,
+		Parameters: arguments.MigrationParameters,
+	}
+	requestedMigrationRun := arguments.MigrationStopAfter > 0 || arguments.MigrationRerun > 0 || len(arguments.MigrationParameters) > 0
+	if needsMigration || (serverType == common.ServerTypeMigrate && requestedMigrationRun) {
 		if !requireMigration {
 			return errors.New("database migration required. Run ragflow_server --migrate before starting")
 		}
-		err = migration.Migrate(ctx, dao.DB)
+		err = migration.MigrateWithOptions(ctx, dao.DB, migrationOptions)
 		if err != nil {
 			return err
 		}
 		common.Info("Database migrations completed")
 	}
 	if serverType == common.ServerTypeMigrate {
+		if !needsMigration {
+			common.Info("Database is already up to date")
+		}
 		return nil
 	}
 	if err = models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
@@ -470,7 +540,7 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 		defer closeTokenizer()
 		bootstrap.SetIngestLog(serverName)
 		defer common.SyncIngestLog()
-		services = bootstrap.NewAgentServices()
+		services = bootstrap.NewAgentServices(globalConfig.GetMemoryConfig())
 	}
 	// Stop and join service work before closing any process-wide resource.
 	defer cancel()
@@ -488,6 +558,9 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 	case common.ServerTypeChatter:
 		return runChatterServer(ctx, serverType, arguments)
 	default:
+		if handled, err := runEditionMode(ctx, cancel, serverName, serverType, arguments); handled {
+			return err
+		}
 		return fmt.Errorf("unsupported server mode %q", *arguments.Mode)
 	}
 }
@@ -495,8 +568,11 @@ func runServer(ctx context.Context, _ context.CancelFunc, arguments *bootstrap.S
 func standaloneRun(ctx context.Context, cancel context.CancelFunc, arguments *bootstrap.ServerArgs, services *bootstrap.AgentServices) error {
 	runCtx, failCause := context.WithCancelCause(ctx)
 	fail := func(err error) {
-		cancel()
+		// Record the cause before cancelling the parent: cancelling the parent
+		// first would propagate context.Canceled into runCtx and swallow the
+		// real startup error, making the sidecar exit 0 silently.
 		failCause(err)
+		cancel()
 	}
 	defer fail(nil)
 

@@ -577,7 +577,7 @@ func isBareTenantModelID(s string) bool {
 // provider segments. The split is right-anchored — provider is the last
 // segment, instance the second-to-last, and everything left of them is the
 // model name, which may itself contain '@' (e.g. LM Studio quant-suffixed
-// ids). Mirrors Python's split_model_name (rsplit("@", 2)).
+// ids).
 //
 //	"model@provider"          -> ("model", "default", "provider")
 //	"model@instance@provider" -> ("model", "instance", "provider")

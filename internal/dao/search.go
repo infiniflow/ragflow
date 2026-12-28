@@ -180,15 +180,13 @@ func (dao *SearchDAO) Create(ctx context.Context, db *gorm.DB, search *entity.Se
 	return db.WithContext(ctx).Create(search).Error
 }
 
-// DeleteByID deletes a search by ID (hard delete), matching Python
-// SearchService.delete_by_id. A soft delete only hid the row from the permission
-// layer and left it in MySQL.
+// DeleteByID hard-deletes a search by ID. A soft delete would only hide the
+// row from the permission layer and leave it in MySQL.
 func (dao *SearchDAO) DeleteByID(ctx context.Context, db *gorm.DB, id string) error {
 	return db.WithContext(ctx).Unscoped().Where("id = ?", id).Delete(&entity.Search{}).Error
 }
 
-// UpdateByID updates search by ID
-// Reference: Python common_service.py::update_by_id
+// UpdateByID updates search by ID.
 func (dao *SearchDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
 	return db.WithContext(ctx).Model(&entity.Search{}).Where("id = ?", id).Updates(updates).Error
 }

@@ -426,3 +426,26 @@ func TestRouterSetupRegistersDocumentImageRoutesWithBetaAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryRetrieveRoutes(t *testing.T) {
+	originalLogger := common.Logger
+	common.Logger = zap.NewNop()
+	t.Cleanup(func() { common.Logger = originalLogger })
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	(&Router{authHandler: handler.NewAuthHandler()}).Setup(engine)
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{http.MethodPost, "/api/v1/memories/m/retrieve", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/memories/m/facts", http.StatusNotFound},
+		{http.MethodPost, "/api/v1/internal/memories/m/retrieve", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+	}
+}

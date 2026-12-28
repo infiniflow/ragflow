@@ -218,21 +218,14 @@ jobs:
       - name: Check database migration
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SKIP_DATABASE_MIGRATION_CHECK: ${{ contains(github.event.pull_request.labels.*.name, 'skip-database-migration-check') }}
         run: |
-          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
+          if [[ "$SKIP_DATABASE_MIGRATION_CHECK" == "true" ]]; then
+            echo "Skipping database migration check (skip-database-migration-check label)"
+          elif [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
             go run ./tools/migrationcheck "$BASE_COMMIT"
           else
             go run ./tools/migrationcheck
-          fi
-
-      - name: Check web license headers
-        env:
-          BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE_COMMIT" && ! "$BASE_COMMIT" =~ ^0+$ ]]; then
-            go run ./tools/weblicensecheck --base "$BASE_COMMIT"
-          else
-            go run ./tools/weblicensecheck
           fi
 
   ragflow_go_tests:

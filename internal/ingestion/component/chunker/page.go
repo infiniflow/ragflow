@@ -28,7 +28,6 @@ package chunker
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -118,18 +117,13 @@ func hasSlideNumberItems(items []schema.ChunkDoc) bool {
 }
 
 func slideNumberOf(doc schema.ChunkDoc) (int, bool) {
-	if len(doc.Extra) > 0 {
-		if raw, exists := doc.Extra["slide_number"]; exists && len(raw) > 0 {
-			var n float64
-			if err := json.Unmarshal(raw, &n); err == nil && int(n) > 0 {
-				return int(n), true
-			}
-			var s string
-			if err := json.Unmarshal(raw, &s); err == nil {
-				if parsed, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && parsed > 0 {
-					return parsed, true
-				}
-			}
+	if index := nonNegativeIndex(doc.Fields["slide_number"]); index != nil && *index > 0 {
+		return *index, true
+	}
+	if s, ok := doc.Fields["slide_number"].(string); ok {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err == nil && n > 0 {
+			return n, true
 		}
 	}
 	return 0, false

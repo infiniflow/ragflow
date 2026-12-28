@@ -17,6 +17,8 @@
 package tool
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -66,6 +68,10 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "AnySearchSearch", wantToolName: "anysearch_search"},
 		{name: "CodeExec", wantToolName: "execute_code"},
 		{name: "Datacircle", wantToolName: "datacircle"},
+		{name: "ExaSearch", wantToolName: "exa_search"},
+		{name: "exa_search", wantToolName: "exa_search"},
+		{name: "GainflowSearch", wantToolName: "gainflow_search"},
+		{name: "gainflow_search", wantToolName: "gainflow_search"},
 		{name: "GoogleScholar", wantToolName: "google_scholar_search"},
 		{name: "KeenableSearch", wantToolName: "keenable_search"},
 		{name: "OctenSearch", wantToolName: "octen_search"},
@@ -78,6 +84,8 @@ func TestBuildByName_CanvasComponentNames(t *testing.T) {
 		{name: "Search1APICrawl", wantToolName: "search1api_crawl"},
 		{name: "Search1APISearch", wantToolName: "search1api_search"},
 		{name: "SearchApiSearch", wantToolName: "searchapi_search"},
+		{name: "SerpWizSearch", wantToolName: "serpwiz_search"},
+		{name: "serpwiz_search", wantToolName: "serpwiz_search"},
 		{name: "SofyaSearch", wantToolName: "sofya_search"},
 		{name: "SpecStreamExtract", wantToolName: "specstream_extract"},
 		{name: "SpecStreamSearch", wantToolName: "specstream_search"},
@@ -370,46 +378,169 @@ func TestBuildByName_TinyFishSearchReadsCanvasParams(t *testing.T) {
 	}
 }
 
+func TestBuildByName_ExaReadsCanvasParams(t *testing.T) {
+	tools, err := BuildAll([]string{"ExaSearch"}, map[string]map[string]any{
+		"exasearch": {
+			"api_key":         "stored-key",
+			"search_type":     " Lite ",
+			"include_domains": []any{"ragflow.io", " github.com/infiniflow "},
+			"exclude_domains": []any{"example.com"},
+			"top_n":           float64(4),
+			"outputs":         map[string]any{"json": map[string]any{}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	exaTool, ok := tools[0].(*ExaTool)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want *ExaTool", tools[0])
+	}
+	want := exaDefaults{
+		SearchType:     "lite",
+		IncludeDomains: []string{"ragflow.io", "github.com/infiniflow"},
+		ExcludeDomains: []string{"example.com"},
+		TopN:           4,
+	}
+	if exaTool.apiKey != "stored-key" || !reflect.DeepEqual(exaTool.defaults, want) {
+		t.Fatalf("defaults = %#v, apiKey = %q", exaTool.defaults, exaTool.apiKey)
+	}
+
+	// Blank values fall back to the defaults.
+	built, err := BuildByName("exa", map[string]any{"search_type": "", "include_domains": []any{}, "exclude_domains": []string{}})
+	if err != nil {
+		t.Fatalf("BuildByName(exa, blanks): %v", err)
+	}
+	blankWant := exaDefaults{SearchType: "auto", TopN: 10}
+	if got := built.(*ExaTool).defaults; !reflect.DeepEqual(got, blankWant) {
+		t.Fatalf("blank defaults = %#v, want %#v", got, blankWant)
+	}
+
+	tooMany := make([]any, exaMaxDomainFilters+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("d%d.example.com", i)
+	}
+	for _, params := range []map[string]any{
+		{"api_key": 1},
+		{"query": 1},
+		{"search_type": "deep"},
+		{"search_type": 1},
+		{"include_domains": 1},
+		{"include_domains": []any{1}},
+		{"include_domains": "ragflow.io"},
+		{"include_domains": []any{"ragflow.io", " "}},
+		{"include_domains": []any{"ragflow.io", "bad domain.com"}},
+		{"exclude_domains": tooMany},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+		{"top_n": 2.5},
+	} {
+		if _, err := BuildByName("exa", params); err == nil {
+			t.Errorf("BuildByName(exa, %v) succeeded, want an error", params)
+		}
+	}
+}
+
+func buildCanvasToolForTest[T any](t *testing.T, canvasName, paramKey string, params map[string]any) T {
+	t.Helper()
+	tools, err := BuildAll([]string{canvasName}, map[string]map[string]any{paramKey: params})
+	if err != nil {
+		t.Fatalf("BuildAll(%q): %v", canvasName, err)
+	}
+	got, ok := tools[0].(T)
+	if !ok {
+		t.Fatalf("tools[0] = %T, want %T", tools[0], got)
+	}
+	return got
+}
+
+func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
+	gainflowTool := buildCanvasToolForTest[*GainflowTool](t, "GainflowSearch", "gainflowsearch", map[string]any{
+		"api_key":   "stored-key",
+		"freshness": " Week ",
+		"top_n":     float64(8),
+		"query":     "begin@terms",
+		"outputs":   map[string]any{"json": map[string]any{}},
+	})
+	want := gainflowDefaults{Freshness: "week", TopN: 8, Query: "begin@terms"}
+	if gainflowTool.apiKey != "stored-key" || gainflowTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", gainflowTool.defaults, gainflowTool.apiKey)
+	}
+
+	assertBuildByNameRejects(t, "gainflow", []map[string]any{
+		{"api_key": 1},
+		{"query": 5},
+		{"freshness": "decade"},
+		{"freshness": 7},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+		{"top_n": "5"},
+	})
+}
+
+func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
+	serpWizTool := buildCanvasToolForTest[*SerpWizTool](t, "SerpWizSearch", "serpwizsearch", map[string]any{
+		"api_key":     "stored-key",
+		"time_period": " Last_Week ",
+		"country":     " de ",
+		"language":    " de ",
+		"top_n":       float64(8),
+		"query":       "begin@terms",
+		"outputs":     map[string]any{"json": map[string]any{}},
+	})
+	want := serpWizDefaults{TimePeriod: "last_week", Country: "de", Language: "de", TopN: 8, Query: "begin@terms"}
+	if serpWizTool.apiKey != "stored-key" || serpWizTool.defaults != want {
+		t.Fatalf("defaults = %#v, apiKey = %q", serpWizTool.defaults, serpWizTool.apiKey)
+	}
+
+	assertBuildByNameRejects(t, "serpwiz", []map[string]any{
+		{"api_key": 1},
+		{"query": 5},
+		{"time_period": "last_decade"},
+		{"time_period": 7},
+		{"country": 1},
+		{"language": 1},
+		{"top_n": float64(0)},
+		{"top_n": float64(11)},
+		{"top_n": "5"},
+	})
+}
+
+// allRegisteredToolNames lists every canonical key in registry for full-registry tests.
+var allRegisteredToolNames = []string{
+	"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
+	"duckduckgo", "email", "exa", "execute_sql", "exesql", "gainflow", "github", "google",
+	"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
+	"querit", "querit_contents", "querit_search",
+	"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "serpwiz", "sofya", "specstream", "specstream_extract",
+	"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
+	"yahoo_finance", "youcom",
+}
+
+func defaultRegistryTestParams(keenableKey string) map[string]map[string]any {
+	sqlParams := map[string]any{
+		"db_type":     "mysql",
+		"host":        "127.0.0.1",
+		"port":        3306,
+		"database":    "demo",
+		"username":    "u",
+		"password":    "p",
+		"max_records": 10,
+	}
+	return map[string]map[string]any{
+		"execute_sql": sqlParams,
+		"exesql":      sqlParams,
+		"keenable":    {"api_key": keenableKey},
+	}
+}
+
 func TestBuildAll_AllRegisteredTools(t *testing.T) {
-	// Every key in registry.
-	names := []string{
-		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
-		"duckduckgo", "email", "exesql", "execute_sql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
-		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
-		"yahoo_finance", "youcom",
-	}
-	params := map[string]map[string]any{
-		"execute_sql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"exesql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"keenable": {
-			"api_key": "key-test",
-		},
-	}
-	tools, err := BuildAll(names, params)
+	tools, err := BuildAll(allRegisteredToolNames, defaultRegistryTestParams("key-test"))
 	if err != nil {
 		t.Fatalf("BuildAll(all registered): %v", err)
 	}
-	if len(tools) != len(names) {
-		t.Fatalf("len(tools) = %d, want %d", len(tools), len(names))
+	if len(tools) != len(allRegisteredToolNames) {
+		t.Fatalf("len(tools) = %d, want %d", len(tools), len(allRegisteredToolNames))
 	}
 }
 
@@ -464,40 +595,8 @@ func TestBuildAll_ExeSQLRequiresNodeParams(t *testing.T) {
 func TestToolRegistry_SchemasAreComplete(t *testing.T) {
 	t.Parallel()
 
-	// Every entry the registry advertises.
-	names := []string{
-		"akshare", "anysearch_discover", "anysearch_extract", "anysearch_search", "arxiv", "bgpt", "code_exec", "crawler", "datacircle", "deepl",
-		"duckduckgo", "email", "execute_sql", "exesql", "github", "google",
-		"google_scholar", "google_scholar_search", "jin10", "keenable", "octen", "onecli", "perplexity", "pubmed", "qweather",
-		"querit", "querit_contents", "querit_search",
-		"retrieval", "search_my_dataset", "search_my_dateset", "search1api", "search1api_crawl", "searchapi", "searxng", "sofya", "specstream", "specstream_extract",
-		"tavily", "tavily_extract", "tinyfish", "tushare", "web_crawler", "wencai", "wikipedia", "wikipedia_search",
-		"yahoo_finance", "youcom",
-	}
-	params := map[string]map[string]any{
-		"execute_sql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"exesql": {
-			"db_type":     "mysql",
-			"host":        "127.0.0.1",
-			"port":        3306,
-			"database":    "demo",
-			"username":    "u",
-			"password":    "p",
-			"max_records": 10,
-		},
-		"keenable": {
-			"api_key": "key-xyz",
-		},
-	}
-	tools, err := BuildAll(names, params)
+	names := allRegisteredToolNames
+	tools, err := BuildAll(names, defaultRegistryTestParams("key-xyz"))
 	if err != nil {
 		t.Fatalf("BuildAll(%d names): %v", len(names), err)
 	}

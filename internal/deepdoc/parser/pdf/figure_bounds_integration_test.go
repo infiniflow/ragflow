@@ -39,7 +39,7 @@ func TestAN0590FigureBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := pdf.DefaultParserConfig()
-	result, err := NewParser(cfg).Parse(t.Context(), data, analyzer)
+	result, err := NewParser(cfg).ParsePageService(t.Context(), data, testLocalParser(analyzer))
 	if err != nil {
 		t.Fatal(err)
 	}

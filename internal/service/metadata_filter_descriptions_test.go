@@ -125,7 +125,7 @@ func TestGenMetaFilter_OnlyOfferedKeysDescribed(t *testing.T) {
 		"author": "Who wrote it.",
 	})
 	if !strings.Contains(prompt, `{"phase":"Project phase."}`) {
-		t.Fatalf("prompt lacks the offered key's description:\n%s", prompt)
+		t.Fatalf("prompt lacks the offered key's Description:\n%s", prompt)
 	}
 	if strings.Contains(prompt, "Who wrote it.") {
 		t.Fatalf("prompt describes a key that is not offered:\n%s", prompt)

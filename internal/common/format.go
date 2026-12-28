@@ -131,8 +131,7 @@ func FormatBytes(bytes int64) string {
 }
 
 // FormatMinimumShouldMatchPercent converts a fractional minimum_should_match
-// value to a percentage string using half-up rounding, mirroring Python's
-// common.float_utils.format_minimum_should_match_percent.
+// value to a percentage string using half-up rounding.
 func FormatMinimumShouldMatchPercent(fraction float64) string {
 	// Add a tiny epsilon so values whose true product ends in .5 but are
 	// represented slightly below it (e.g. 0.285*100 == 28.499...) still
@@ -204,12 +203,11 @@ func ParentChunkID(datasetID, docID, mom, imageIdentity string) string {
 	return fmt.Sprintf("%016x", hasher.Sum64())
 }
 
-// ChunkID generates a deterministic chunk identifier matching Python's:
+// ChunkID generates a deterministic chunk identifier from the xxHash64 digest
+// of (text + docID), formatted as 16 lowercase hex characters.
 //
-//	xxhash.xxh64((content_with_weight + str(doc_id)).encode("utf-8", "surrogatepass")).hexdigest()
-//
-// The concatenation inside the hash is text+docID (matching Python); the
-// parameter order is (docID, text) so the scope/identity argument comes first.
+// The concatenation inside the hash is text+docID, while the parameter order is
+// (docID, text) so the scope/identity argument comes first.
 // This is the single shared implementation used by the ingestion pipeline (for
 // image object keys and index document ids) and by the API (for directly
 // created chunks), so the two paths always produce the same id from the same

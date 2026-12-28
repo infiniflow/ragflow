@@ -23,8 +23,7 @@
 // Capabilities:
 //   - output_format rendering (html / Markdown / plain) via render.go
 //   - auto_play → TTS engine dispatch via internal/agent/audio
-//   - download extraction from inputs (the {doc_id, filename,
-//     mime_type} walk from Python's _extract_downloads)
+//   - download extraction from inputs ({doc_id, filename, mime_type} entries)
 //   - memory_save persistence via the registered MemorySaver
 //     (default stub returns ErrMemoryServiceMissing until a real
 //     implementation is wired at boot)
@@ -34,6 +33,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"ragflow/internal/agent/audio"
@@ -61,6 +61,7 @@ type MessageComponent struct {
 	voice        string
 	lang         string
 	memoryIDs    []string
+	memorySave   bool
 	userID       string
 }
 
@@ -74,8 +75,8 @@ type MessageComponent struct {
 //     (true → "gtts", string → that engine name)
 //   - "voice"         (string) — TTS voice hint
 //   - "lang"          (string) — TTS language tag
-//   - "memory_ids"    ([]string | []any) — list of memory
-//     stores to persist into when memory_save=true
+//   - "memory_ids"    ([]string | []any) — stores to persist into
+//   - "memory_save"   (bool) — whether to persist to those stores (defaults to true)
 //
 // At least one of text/content must produce a non-empty string;
 // otherwise the node emits an empty content (it is the canvas
@@ -98,6 +99,7 @@ func NewMessageComponent(params map[string]any) (Component, error) {
 		voice:        voice,
 		lang:         lang,
 		memoryIDs:    memIDs,
+		memorySave:   messageMemorySave(params["memory_save"], true),
 		userID:       userID,
 	}, nil
 }
@@ -165,9 +167,8 @@ func (m *MessageComponent) Name() string { return m.name }
 //   - auto_play: when m.autoPlay is non-empty, dispatches the
 //     resolved content through the registered audio.Synthesizer
 //     and surfaces base64 audio under outputs["audio"]
-//   - memory_save: when true, calls the registered MemorySaver
-//     with the resolved content (errors are surfaced but not fatal
-//     so a missing memory service does not break the message)
+//   - memory_save: with memory IDs and saving enabled, calls the
+//     registered MemorySaver with the resolved content
 //
 // inputs["text"] takes precedence over the per-instance text so the
 // same node can be reused with different templates at run time when
@@ -202,8 +203,7 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 
 	// A direct Agent→Message edge stores a lazy DeferredStream in the Agent
 	// output. Message is the owner of that stream: opening it here preserves
-	// Python's partial(async_generator) execution order and makes this node the
-	// only visible SSE producer.
+	// execution order and makes this node the only visible SSE producer.
 	resolved, streamed, streamErr := m.resolveDeferredTemplate(ctx, text, state)
 	if streamErr != nil {
 		return nil, streamErr
@@ -252,9 +252,9 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 		runtime.EmitCanvasMessage(ctx, presented)
 	}
 
-	// Python's Message output schema always contains downloads, including an
-	// empty list. Keeping the key is also important for the full terminal
-	// output recorded in Canvas history between conversation turns.
+	// Always include `downloads` (even when empty) in the output schema so
+	// the full terminal output recorded in Canvas history remains consistent
+	// across conversation turns.
 	out := map[string]any{
 		"content":   rendered,
 		"downloads": downloads,
@@ -262,13 +262,11 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	safeResolved := compliance.FilterText(ctx, resolved)
 	safeRendered := compliance.FilterText(ctx, rendered)
 
-	// File export (the "Download file type" selector). Python's
-	// _convert_content receives the resolved, un-rendered content and
-	// converts it via pypandoc/pandas; each format writer owns its own
-	// markdown handling. Exporting the format-rendered string instead
-	// would double-process the body (html export would ship the escaped
-	// text as literal content). Failures are logged, never fatal —
-	// mirroring Python's try/except around the conversion.
+	// File export (the "Download file type" selector): pass the resolved,
+	// un-rendered content to exportMessageAttachment so each format writer owns
+	// its own markdown handling. Exporting the format-rendered string instead
+	// would double-process the body (html export would ship the escaped text as
+	// literal content). Failures are logged, never fatal.
 	if exportFmt := messageExportFormat(string(format)); exportFmt != "" && resolved != "" {
 		attachment, exportErr := exportMessageAttachment(ctx, exportFmt, safeResolved)
 		if exportErr != nil {
@@ -328,19 +326,15 @@ func (m *MessageComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map[s
 	// surface under outputs["memory_error"] so the message still
 	// flows.
 	//
-	// The effective memory IDs come from inputs (runtime override)
-	// or fall back to the DSL-declared m.memoryIDs. This matches
-	// the Python Message component, which saves whenever
-	// memory_ids is non-empty.
+	// Runtime inputs can override the DSL memory IDs and save toggle.
 	memIDs := extractMemoryIDs(inputs)
 	if len(memIDs) == 0 {
 		memIDs = m.memoryIDs
 	}
-	if len(memIDs) > 0 {
+	if len(memIDs) > 0 && messageMemorySave(inputs["memory_save"], m.memorySave) {
 		userID := m.userID
 		// If userID is a canvas variable reference (e.g. "{cpn@user_id}"),
-		// resolve it against the current state. Mirrors Python's
-		// agent/component/message.py:569-571.
+		// resolve it against the current state.
 		if userID != "" && runtime.VarRefPattern.MatchString(userID) {
 			userID = runtime.ResolveTemplateForDisplay(userID, state)
 		}
@@ -621,6 +615,18 @@ func extractMemoryIDs(inputs map[string]any) []string {
 	return extractMemoryIDsFromAny(inputs["memory_ids"])
 }
 
+func messageMemorySave(value any, fallback bool) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
 // extractMemoryIDsFromAny normalises a memory_ids value from any
 // source (DSL params or runtime inputs). Accepts []string and
 // []any[string].
@@ -666,8 +672,8 @@ func stringFromStateSys(state *runtime.CanvasState, key string) string {
 }
 
 // Stream resolves the message and emits the content chunk. The outer
-// Agent SSE handler owns the final [DONE] frame, matching Python's
-// agent_api.py rather than leaking a component-local done marker.
+// Agent SSE handler owns the final [DONE] frame rather than leaking a
+// component-local done marker.
 func (m *MessageComponent) Stream(ctx context.Context, db *gorm.DB, inputs map[string]any) (<-chan map[string]any, error) {
 	ch := make(chan map[string]any, 16)
 	go func() {
@@ -696,8 +702,8 @@ func (m *MessageComponent) Inputs() map[string]string {
 	return map[string]string{
 		"text":          "Template string with {{...}} references; resolved against the canvas state.",
 		"stream":        "When true, the resolved content is delivered as an SSE stream.",
-		"memory_save":   "When true, persist the message via the registered MemorySaver (default stub returns ErrMemoryServiceMissing).",
-		"memory_ids":    "List of memory-store IDs to persist into (used when memory_save=true).",
+		"memory_save":   "Whether to save to memory_ids. A runtime value overrides the node setting, which defaults to true.",
+		"memory_ids":    "List of memory-store IDs to persist into when saving is enabled.",
 		"output_format": "'html' | 'markdown' | 'plain' rendering; file formats (markdown/md, html, docx, xlsx, pdf) additionally export the content as a downloadable attachment.",
 		"auto_play":     "When truthy, dispatch the resolved text through the audio.Synthesizer.",
 		"voice":         "TTS voice hint (engine-specific).",

@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,6 +36,21 @@ import (
 
 const memoryFactTraceHeader = "X-RAGFlow-Fact-Trace"
 const invalidRawAgentChars = "raw_agent_chars must be a non-negative integer"
+
+var errInvalidRawAgentChars = errors.New(invalidRawAgentChars)
+
+type optionalMemoryRawAgentChars struct {
+	value *int
+}
+
+func (limit *optionalMemoryRawAgentChars) UnmarshalJSON(data []byte) error {
+	var value *int
+	if err := json.Unmarshal(data, &value); err != nil || value == nil || *value < 0 {
+		return errInvalidRawAgentChars
+	}
+	limit.value = value
+	return nil
+}
 
 // MemoryHandler handles Memory-related HTTP requests
 // Responsible for processing all Memory-related HTTP requests
@@ -94,7 +108,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	if !billingEnforceApps(c, user.ID) {
+	if !billingEnforceApps(c, activeRequestTenantID(c, user.ID)) {
 		return
 	}
 
@@ -634,7 +648,7 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 
 	turns := make([]service.MemoryTurn, 0, len(reqBody.Messages))
 	for index, turn := range reqBody.Messages {
-		turnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
+		turnAt, originalTurnAt, err := service.NormalizeConversationAt(turn.ConversationAt)
 		if err != nil {
 			common.RespondError(c, common.CodeArgumentError, fmt.Sprintf("messages[%d]: %s", index, err.Error()))
 			return
@@ -644,9 +658,10 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 			return
 		}
 		turns = append(turns, service.MemoryTurn{
-			UserInput:     turn.UserInput,
-			AgentResponse: turn.AgentResponse,
-			CreatedAt:     turnAt,
+			UserInput:              turn.UserInput,
+			AgentResponse:          turn.AgentResponse,
+			CreatedAt:              turnAt,
+			OriginalConversationAt: originalTurnAt,
 		})
 	}
 	if len(turns) == 0 && (strings.TrimSpace(reqBody.UserInput) == "" || strings.TrimSpace(reqBody.AgentResponse) == "") {
@@ -654,30 +669,29 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		return
 	}
 
-	conversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
+	conversationAt, originalConversationAt, err := service.NormalizeConversationAt(reqBody.ConversationAt)
 	if err != nil {
 		common.RespondError(c, common.CodeArgumentError, err.Error())
 		return
 	}
 
 	msg := service.MemoryMessage{
-		UserID:        effectiveUserID,
-		AgentID:       reqBody.AgentID,
-		SessionID:     reqBody.SessionID,
-		UserInput:     reqBody.UserInput,
-		AgentResponse: reqBody.AgentResponse,
-		CreatedAt:     conversationAt,
-		Turns:         turns,
-	}
-	// A batch is anchored to its newest turn so relative dates in the last
-	// exchange resolve against the session's own clock.
-	for _, turn := range turns {
-		if turn.CreatedAt > msg.CreatedAt {
-			msg.CreatedAt = turn.CreatedAt
-		}
+		UserID:                 effectiveUserID,
+		AgentID:                reqBody.AgentID,
+		SessionID:              reqBody.SessionID,
+		UserInput:              reqBody.UserInput,
+		AgentResponse:          reqBody.AgentResponse,
+		CreatedAt:              conversationAt,
+		OriginalConversationAt: originalConversationAt,
+		Turns:                  turns,
 	}
 
 	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
+	var limitErr *service.MemoryIngestLimitError
+	if errors.As(err, &limitErr) {
+		common.RespondError(c, common.CodeArgumentError, limitErr.Error())
+		return
+	}
 	if err != nil || !ok {
 		common.RespondError(c, common.CodeServerError, "Some messages failed to add. Detail:"+message)
 		return
@@ -868,19 +882,12 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 
 	query := c.Query("query")
 
-	similarityThreshold, err := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
-	if err != nil || math.IsNaN(similarityThreshold) || math.IsInf(similarityThreshold, 0) || similarityThreshold < 0 || similarityThreshold > 1 {
-		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
+	similarityThreshold, keywordsSimilarityWeight, ok := parseMemoryRetrievalWeights(c)
+	if !ok {
 		return
 	}
-	keywordsSimilarityWeight, err := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
-	if err != nil || math.IsNaN(keywordsSimilarityWeight) || math.IsInf(keywordsSimilarityWeight, 0) || keywordsSimilarityWeight < 0 || keywordsSimilarityWeight > 1 {
-		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
-		return
-	}
-	topN, _ := strconv.Atoi(c.DefaultQuery("top_n", "5"))
-	if topN <= 0 || topN > 100 {
-		common.RespondError(c, common.CodeArgumentError, "top_n must be between 1 and 100")
+	topN, ok := parseMemoryPageLimit(c, "top_n", 5)
+	if !ok {
 		return
 	}
 
@@ -921,102 +928,6 @@ func (h *MemoryHandler) SearchMessage(c *gin.Context) {
 	common.RespondSuccessList(c, res, "success")
 }
 
-// ListMemoryFacts handles GET /api/v1/memories/:memory_id/facts.
-//
-// Fact searches may include transcript passages or whole sessions.
-//   - message_type (optional): restrict to specific fact types
-//   - raw_agent_chars: maximum characters per raw reply (omitted or 0 keeps full text)
-//   - query (optional): when empty the facts are listed newest-first
-//   - as_of: facts that were true at that instant
-//   - valid_at_from / valid_at_to: facts whose validity started in the window
-func (h *MemoryHandler) ListMemoryFacts(c *gin.Context) {
-	memoryID := strings.TrimSpace(c.Param("memory_id"))
-	if memoryID == "" {
-		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
-		return
-	}
-	filterDict, params, ok := parseListMemoryFactsParams(c)
-	if !ok {
-		return
-	}
-
-	res, code, err := h.memoryService.SearchFacts(c.Request.Context(), memoryID, filterDict, params)
-	if err != nil {
-		common.RespondError(c, code, err.Error())
-		return
-	}
-	common.RespondSuccessList(c, res, "success")
-}
-
-// parseListMemoryFactsParams validates and builds the filter and search parameter
-// maps for GET /api/v1/memories/:memory_id/facts.
-func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[string]interface{}, bool) {
-	similarityThreshold, err := strconv.ParseFloat(c.DefaultQuery("similarity_threshold", "0.2"), 64)
-	if err != nil || math.IsNaN(similarityThreshold) || math.IsInf(similarityThreshold, 0) || similarityThreshold < 0 || similarityThreshold > 1 {
-		common.RespondError(c, common.CodeArgumentError, "similarity_threshold must be a finite number between 0 and 1")
-		return nil, nil, false
-	}
-	keywordsSimilarityWeight, err := strconv.ParseFloat(c.DefaultQuery("keywords_similarity_weight", "0.7"), 64)
-	if err != nil || math.IsNaN(keywordsSimilarityWeight) || math.IsInf(keywordsSimilarityWeight, 0) || keywordsSimilarityWeight < 0 || keywordsSimilarityWeight > 1 {
-		common.RespondError(c, common.CodeArgumentError, "keywords_similarity_weight must be a finite number between 0 and 1")
-		return nil, nil, false
-	}
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	if limit <= 0 || limit > 100 {
-		common.RespondError(c, common.CodeArgumentError, "limit must be between 1 and 100")
-		return nil, nil, false
-	}
-	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
-	if offset < 0 {
-		common.RespondError(c, common.CodeArgumentError, "offset must be greater than or equal to 0")
-		return nil, nil, false
-	}
-
-	filterDict := map[string]interface{}{
-		"agent_id":   c.DefaultQuery("agent_id", ""),
-		"session_id": c.DefaultQuery("session_id", ""),
-		"user_id":    c.DefaultQuery("user_id", ""),
-	}
-	if messageTypes := splitQueryValues(c, "message_type"); len(messageTypes) > 0 {
-		filterDict["message_type"] = messageTypes
-	}
-	params := map[string]interface{}{
-		"query":                      c.Query("query"),
-		"similarity_threshold":       similarityThreshold,
-		"keywords_similarity_weight": keywordsSimilarityWeight,
-		"top_n":                      limit,
-		"offset":                     offset,
-	}
-	// The parameters a caller can reason about. Experiment controls (arms,
-	// boosts, fusion, pool, the channel quotas, the context cut-offs, the
-	// superseded-row policy) are not part of this endpoint: they live on
-	// POST /internal/memories/{memory_id}/retrieve as one `overrides` object.
-	// Naming one here is an error rather than a silent no-op — a dropped knob is
-	// how an experiment ends up reporting "no effect" for a setting it never set.
-	for _, key := range []string{"as_of", "valid_at_from", "valid_at_to", "query_date"} {
-		if value := strings.TrimSpace(c.Query(key)); value != "" {
-			params[key] = value
-		}
-	}
-	if override := memoryExperimentQueryOverride(c); override != "" {
-		common.RespondError(c, common.CodeArgumentError,
-			override+" is an experiment override: use POST /api/v1/internal/memories/{memory_id}/retrieve with an overrides object")
-		return nil, nil, false
-	}
-	if value, present := c.GetQuery("raw_agent_chars"); present {
-		limit, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || limit < 0 {
-			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
-			return nil, nil, false
-		}
-		params["raw_agent_chars"] = limit
-	}
-	if traceID := c.GetHeader(memoryFactTraceHeader); traceID != "" {
-		params["fact_trace_id"] = traceID
-	}
-	return filterDict, params, true
-}
-
 // AnswerMemory handles POST /api/v1/memories/:memory_id/answer.
 //
 // It answers one question from one memory: the same four-arm recall a fact
@@ -1028,8 +939,12 @@ func parseListMemoryFactsParams(c *gin.Context) (map[string]interface{}, map[str
 // Request Body (JSON):
 //   - question (required): the question to answer
 //   - top_n (optional): rows considered, default 8, max 100
-//   - max_tokens (optional): context budget, default 4096
+//   - max_tokens (optional): context token budget, default 4096, minimum positive value 8
 //   - raw_agent_chars (optional): maximum characters per raw reply, default 500, 0 disables compression
+//   - include_source_snippets (optional): include source excerpts for recalled facts
+//   - agent_id, session_id, user_id (optional): scope the recalled rows
+//   - as_of, valid_at_from, valid_at_to (optional): filter rows by their validity
+//   - types (optional): restrict recall to the listed message types
 //   - query_date (optional): anchor for relative dates instead of today
 //   - llm_id (optional): answer with this chat model instead of the memory's
 //   - arms (optional): restrict recall, e.g. "semantic,bm25,graph,temporal"
@@ -1039,27 +954,26 @@ func (h *MemoryHandler) AnswerMemory(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "memory_id is required")
 		return
 	}
-	var reqBody service.AnswerMemoryRequest
+	var reqBody struct {
+		service.AnswerMemoryRequest
+		RawAgentChars optionalMemoryRawAgentChars `json:"raw_agent_chars"`
+	}
 	if err := c.ShouldBindJSON(&reqBody); err != nil {
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &typeErr) && typeErr.Field == "raw_agent_chars" {
+		if errors.Is(err, errInvalidRawAgentChars) {
 			common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
 			return
 		}
 		common.RespondError(c, common.CodeArgumentError, "body arguments is required: "+err.Error())
 		return
 	}
-	if reqBody.RawAgentChars != nil && *reqBody.RawAgentChars < 0 {
-		common.Respond(c, http.StatusBadRequest, common.CodeArgumentError, nil, invalidRawAgentChars)
-		return
-	}
+	reqBody.AnswerMemoryRequest.RawAgentChars = reqBody.RawAgentChars.value
 	reqBody.FactTraceID = c.GetHeader(memoryFactTraceHeader)
-	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody)
+	result, err := h.memoryService.AnswerMemory(c.Request.Context(), memoryID, &reqBody.AnswerMemoryRequest)
 	if err != nil {
 		if respondPermissionErrorIf(c, err, true) {
 			return
 		}
-		if strings.Contains(err.Error(), "not found") {
+		if isMemoryServiceNotFound(err) {
 			common.RespondError(c, common.CodeNotFound, err.Error())
 			return
 		}
@@ -1087,9 +1001,8 @@ func (h *MemoryHandler) GetMessages(c *gin.Context) {
 
 	agentID := c.DefaultQuery("agent_id", "")
 	sessionID := c.DefaultQuery("session_id", "")
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	if limit <= 0 || limit > 100 {
-		common.RespondError(c, common.CodeArgumentError, "limit must be between 1 and 100")
+	limit, ok := parseMemoryPageLimit(c, "limit", 10)
+	if !ok {
 		return
 	}
 	if len(memoryIDs) == 0 {

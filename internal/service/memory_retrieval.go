@@ -29,24 +29,19 @@ package service
 
 import (
 	"context"
-	"ragflow/internal/engine"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/server/config"
 )
 
 const (
-	// memoryArmCandidateCap bounds one arm. The pool has to be deep enough that a
-	// row from an earlier session can still reach the page: at 40 a single
-	// session's newest rows filled the whole arm and rows the question actually
-	// matched were never seen by the fusion (measured on BEAM: 49 of 60 retrieved
-	// rows came from the last session). 120 per arm is 480 fused candidates, from
-	// which the page and the reranker pool are cut.
-	memoryArmCandidateCap = 120
 	// memoryGraphEntityLimit is how many entity rows the graph arm may start
 	// from. Entity matching is lexical and noisy, so a few seeds are enough.
 	memoryGraphEntityLimit = 5
@@ -193,12 +188,6 @@ func orderSupersededLast(rows []*memoryFusionScore) []*memoryFusionScore {
 	return append(current, superseded...)
 }
 
-// memoryFusionDepth is how many fused rows survive truncation.
-//
-// It is deeper than the page on purpose: the pool is what the date balance can
-// cut from and what a reranker can reorder. Without a reranker the old code used
-// offset+topN, which made balanceMemoryPageByDate a no-op on the default
-// configuration because it never saw a pool deeper than the page.
 // memoryValidityPushdownSupported reports whether the backing engine stores
 // the numeric timestamp companions the as-of / window pushdown filters on.
 func memoryValidityPushdownSupported(docEngine engine.DocEngine) bool {
@@ -213,6 +202,35 @@ func memoryValidityPushdownSupported(docEngine engine.DocEngine) bool {
 	}
 }
 
+// memoryScopeWithRelativeWindow adds a Temporal-only prefilter without
+// changing the shared scope or its explicit validity clauses.
+func memoryScopeWithRelativeWindow(scope map[string]interface{}, window memoryRelativeWindow) map[string]interface{} {
+	keepStartSentinel := memoryLocalSentinelDiffers() && window.contains(map[string]interface{}{"valid_at": memoryOpenEndText})
+	arms := memoryNumericTimeArms("valid_at_flt", map[string]interface{}{
+		"gte": float64(window.Start.Unix()),
+		"lt":  float64(window.End.Unix()),
+	}, true, "valid_at", keepStartSentinel)
+	out := maps.Clone(scope)
+	clauses := append([]map[string]any(nil), enginetypes.FilterClauses(scope["and"])...)
+	out["and"] = append(clauses, map[string]interface{}{"or": arms})
+	return out
+}
+
+// filterMemoryRowsByValidity applies the caller's explicit validity predicate to
+// rows returned by a supplemental channel before quota allocation and assembly.
+func filterMemoryRowsByValidity(rows []map[string]interface{}, validity memoryValidityFilter) []map[string]interface{} {
+	if !validity.active() {
+		return rows
+	}
+	kept := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
+		if validity.matches(row) {
+			kept = append(kept, row)
+		}
+	}
+	return kept
+}
+
 // memoryFetchLimitForValidity bounds the pre-filter over-fetch: the engine is
 // asked for enough rows to cover the page after the Go post-filter drops rows,
 // without the fixed 100-row ceiling that made any page past 100 unreachable.
@@ -224,31 +242,61 @@ func memoryFetchLimitForValidity(offset, topN int) int {
 	return want
 }
 
-func memoryFusionDepth(offset, topN int, reranked bool) int {
-	depth := offset + topN
+func (s *MemoryService) memoryArmLimit(topN int) int {
+	capLimit := s.effectiveRetrievalConfig().ArmCandidateCap
+	want := topN * memoryArmLimitFactor
+	if want < memoryMinArmCandidateLimit {
+		want = memoryMinArmCandidateLimit
+	}
+	if want > capLimit {
+		return capLimit
+	}
+	return want
+}
+
+func memoryHeadDepth(topN int, reranked bool, cfg config.MemoryRetrievalConfig) int {
+	if topN <= 0 {
+		return 0
+	}
 	factor := memoryNoRerankDepthFactor
+	capLimit := cfg.FusionPoolCap
 	if reranked {
 		factor = memoryRerankDepthFactor
+		capLimit = cfg.RerankPoolCap
 	}
-	if deeper := offset + topN*factor; deeper > depth {
-		depth = deeper
+	depth := topN * factor
+	if depth < topN {
+		depth = topN
 	}
-	if depth > memoryRerankPoolCap {
-		depth = memoryRerankPoolCap
+	if depth > capLimit {
+		depth = capLimit
 	}
 	return depth
 }
 
-func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
+func memoryRowAllowedByTypes(row map[string]interface{}, allowedTypes map[string]struct{}) bool {
+	if len(allowedTypes) == 0 {
+		return true
+	}
+	_, ok := allowedTypes[memoryStringParam(row["message_type"])]
+	return ok
+}
+
+func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, topN, offset int, params map[string]interface{}) ([]map[string]interface{}, common.ErrorCode, error) {
 	if len(memories) == 0 || memories[0] == nil {
 		return []map[string]interface{}{}, common.CodeSuccess, nil
 	}
-	trace := startMemoryFactTrace(params, topN, offset)
+	trace := startMemoryFactTrace(s.config.TraceDir, params, topN, offset)
 	defer trace.write()
+	cfg := s.effectiveRetrievalConfig()
 	keywordsWeight := memoryFloatParam(params["keywords_similarity_weight"], 0.7)
 	threshold := memoryFloatParam(params["similarity_threshold"], 0.2)
-	limit := memoryArmCandidateCap
+	limit := s.memoryArmLimit(topN)
 	enabled := memoryArmSelection(params)
+	var relativeWindow memoryRelativeWindow
+	if enabled[memoryArmTemporal] {
+		relativeWindow = memoryQuestionRelativeWindow(question, memoryStringParam(params["query_date"]), validity)
+	}
 	// The temporal arm is not a relevance arm: it returns the newest rows in the
 	// window without reading the question, so on a static "what is the value of
 	// X" question it votes for whichever session happened last. Measured on
@@ -257,7 +305,7 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// caller's filter actually names a time window; an explicit `arms=...` still
 	// wins, which is what the ablation runs and the integration tests rely on.
 	if enabled[memoryArmTemporal] && !memoryArmExplicitlyRequested(params, memoryArmTemporal) {
-		if _, hasWindow := memoryQuestionWindow(question, validity); !hasWindow {
+		if _, hasWindow := memoryQuestionWindow(question, validity); !hasWindow && !relativeWindow.active() {
 			delete(enabled, memoryArmTemporal)
 		}
 	}
@@ -279,24 +327,20 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	// semantic + bm25: one search each, no fusion at the engine. An embedding
 	// provider that cannot answer the question costs the dense arm only; the
 	// bm25 arm still searches, and vice versa.
-	var semanticDenseExpr *enginetypes.MatchDenseExpr
 	if enabled[memoryArmSemantic] {
 		attempted++
 		if denseExpr, err := s.memoryMessageDenseExpr(ctx, question, memories[0], limit, threshold); err != nil {
 			noteArmError(err)
+		} else if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit, nil); err != nil {
+			noteArmError(err)
 		} else {
-			semanticDenseExpr = denseExpr
-			if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{denseExpr}, limit, nil); err != nil {
-				noteArmError(err)
-			} else {
-				succeeded++
-				arms = append(arms, memoryArmResult{Name: memoryArmSemantic.String(), Weight: 1, Rows: rows})
-			}
+			succeeded++
+			arms = append(arms, memoryArmResult{Name: memoryArmSemantic.String(), Weight: 1, Rows: rows})
 		}
 	}
 	if enabled[memoryArmBm25] {
 		attempted++
-		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{memoryMessageTextExpr(question, threshold)}, limit, nil); err != nil {
+		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, []interface{}{memoryMessageTextExpr(question, threshold, limit)}, limit, nil); err != nil {
 			noteArmError(err)
 		} else {
 			succeeded++
@@ -323,9 +367,22 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		// valid_at made every arm return "the newest rows that matched", which
 		// the fusion then read as the ranking (see searchMemoryArm).
 		orderBy := (&enginetypes.OrderByExpr{}).Desc("valid_at")
-		if rows, err := s.searchMemoryArm(ctx, memories, conditionDict, nil, limit, orderBy); err != nil {
+		temporalScope := conditionDict
+		if relativeWindow.active() && memoryValidityPushdownSupported(s.docEngine) {
+			temporalScope = memoryScopeWithRelativeWindow(conditionDict, relativeWindow)
+		}
+		if rows, err := s.searchMemoryArm(ctx, memories, temporalScope, nil, limit, orderBy); err != nil {
 			noteArmError(err)
 		} else {
+			if relativeWindow.active() {
+				windowRows := rows[:0]
+				for _, row := range rows {
+					if relativeWindow.contains(row) && (!validity.active() || validity.matches(row)) {
+						windowRows = append(windowRows, row)
+					}
+				}
+				rows = windowRows
+			}
 			succeeded++
 			arms = append(arms, memoryArmResult{Name: memoryArmTemporal.String(), Weight: memoryTemporalArmWeight, Rows: rows})
 		}
@@ -339,36 +396,30 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		return nil, common.CodeServerError, firstErr
 	}
 
-	// The pool handed to the reranker is deeper than the page: a reranker that
-	// only sees the rows RRF already chose for the page cannot change the page.
-	//
-	// The depth is also what the date balance can cut from. Without a reranker
-	// the pool used to equal the page, and balanceMemoryPageByDate returned early
-	// on "no deeper than the page", so the balance never ran on the default
-	// configuration. Both paths therefore fetch past the page; the arms already
-	// cap at memoryArmCandidateCap, so this only moves the truncation point.
-	// The depth has to include the offset: with depth computed for page one only,
-	// everything after the fixed head was sliced away and any page past it came
-	// back empty.
-	depth := memoryFusionDepth(offset, topN, memoryRerankEnabled(memories[0]))
-
-	// Keep the fused tail for later offsets, but rerank only the same bounded
-	// head on every request for a given page size.
-	fused := fuseMemoryArms(arms, memoryRRFDefaultK, memoryRerankPoolCap, trace)
+	// Fix the reranked and shaped head to page-one depth so changing offset
+	// always slices the same bounded sequence, while keeping the fused tail for
+	// deeper pages.
+	reranked := memoryRerankEnabled(memories[0])
+	headDepth := memoryHeadDepth(topN, reranked, cfg)
+	headCap := cfg.FusionPoolCap
+	if reranked {
+		headCap = cfg.RerankPoolCap
+	}
+	fused := fuseMemoryArms(arms, memoryRRFDefaultK, cfg.FusionPoolCap, trace)
 	trace.fused("rrf", fused)
-	head := memoryFusionPool(fused, depth)
-	candidates := make([]*memoryFusionScore, 0, len(head))
-	tail := make([]*memoryFusionScore, 0, len(fused)-len(head))
-	for i, entry := range fused {
+	eligible := make([]*memoryFusionScore, 0, len(fused))
+	for _, entry := range fused {
+		if !memoryRowAllowedByTypes(entry.Row, allowedTypes) {
+			continue
+		}
 		if validity.active() && !validity.matches(entry.Row) {
 			continue
 		}
-		if i < len(head) {
-			candidates = append(candidates, entry)
-		} else {
-			tail = append(tail, entry)
-		}
+		eligible = append(eligible, entry)
 	}
+	head := memoryFusionPool(eligible, headDepth, headCap)
+	candidates := append([]*memoryFusionScore(nil), head...)
+	tail := append([]*memoryFusionScore(nil), eligible[len(head):]...)
 	trace.fused("validity", candidates)
 	candidates = s.rerankMemoryRows(ctx, memories[0], question, candidates)
 	// The boosts correct the probability a row already has: recency, a closed
@@ -383,10 +434,9 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 		candidates = orderSupersededLast(candidates)
 		trace.fused("superseded_last", candidates)
 	}
-	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, validity, question, semanticDenseExpr, threshold, 0, params)
-	prefix.capAutoBudget(topN, 0, len(candidates))
+	prefix := s.fetchMemoryPrefixChannels(ctx, memories, conditionDict, allowedTypes, validity, question, threshold, params)
 	// Deduct prefix channel slots before shaping the candidate page so prepending
-	// rule, transcript, entity, or topic rows never slices tail date buckets or
+	// explicit transcript, entity, or topic rows never slices tail date buckets or
 	// observations off the end of the returned page.
 	factLimit := topN - prefix.count()
 	if factLimit < 0 {
@@ -450,78 +500,54 @@ func (s *MemoryService) searchFactsWithArms(ctx context.Context, memories []*ent
 	page = dedupMemoryPage(page, trace)
 	trace.pageBackfills(beforeDedup, page, offset, topN)
 	trace.fused("after_dedup", page)
-	messages := make([]map[string]interface{}, 0, topN)
-	for index, entry := range page {
-		if index < offset {
-			continue
+	var window []*memoryFusionScore
+	if offset < len(page) {
+		end := offset + topN
+		if end > len(page) {
+			end = len(page)
 		}
+		window = page[offset:end]
+	}
+	// Fetch raw session-lead excerpts only for overview rows that survived
+	// conflict clearing and actually fall inside the returned page window.
+	if prefix.overview && len(prefix.sequence) > 0 && len(window) > 0 {
+		outlineSet := make(map[*memoryFusionScore]struct{}, len(prefix.sequence))
+		for _, outline := range prefix.sequence {
+			outlineSet[outline] = struct{}{}
+		}
+		visibleOutlines := make([]*memoryFusionScore, 0, len(window))
+		for _, entry := range window {
+			if _, ok := outlineSet[entry]; ok {
+				visibleOutlines = append(visibleOutlines, entry)
+			}
+		}
+		if len(visibleOutlines) > 0 {
+			leads := filterMemoryRowsByValidity(s.searchMemorySessionLeads(ctx, memories, conditionDict, visibleOutlines), validity)
+			if len(leads) > 0 {
+				attachSessionLeadExcerpts(visibleOutlines, leads, memorySessionLeadExcerptChars)
+			}
+		}
+	}
+	messages := make([]map[string]interface{}, 0, len(window))
+	for _, entry := range window {
 		messages = append(messages, projectMemoryRow(entry))
-		if len(messages) >= topN {
-			break
-		}
 	}
 	trace.finalizeFusionDecisions(messages)
 	trace.rows("returned", messages)
 	return common.ConvertFloatsToPyFormat(messages).([]map[string]interface{}), common.CodeSuccess, nil
 }
 
-// memoryPrefixChannels holds non-fact rows (explicitly requested topic/entity
-// channels and verbatim transcript passages) placed ahead of the ranked facts.
+// memoryPrefixChannels holds non-fact rows explicitly requested via internal
+// overrides (topic/overview, entity, and transcript channels) ahead of facts.
 type memoryPrefixChannels struct {
-	transcript       []*memoryFusionScore
-	entities         []*memoryFusionScore
-	sequence         []*memoryFusionScore
-	transcriptRaw    []map[string]interface{}
-	explicitRaw      bool
-	explicitEntities bool
-	explicitTopics   bool
+	transcript []*memoryFusionScore
+	entities   []*memoryFusionScore
+	sequence   []*memoryFusionScore
+	overview   bool
 }
 
 func (p *memoryPrefixChannels) count() int {
 	return len(p.sequence) + len(p.entities) + len(p.transcript)
-}
-
-// capAutoBudget keeps auto-selected prefix channels from crowding out fact
-// candidates when topN is small (for example AnswerMemory's default top_n=8),
-// while leaving caller-supplied quotas intact.
-func (p *memoryPrefixChannels) capAutoBudget(topN, offset, candidateCount int) {
-	if offset != 0 || topN <= 0 || candidateCount <= 0 {
-		return
-	}
-	autoCeiling := topN - min(candidateCount, topN-topN/2)
-	explicitCount := 0
-	if p.explicitTopics {
-		explicitCount += len(p.sequence)
-	}
-	if p.explicitEntities {
-		explicitCount += len(p.entities)
-	}
-	if p.explicitRaw {
-		explicitCount += len(p.transcript)
-	}
-	autoBudget := autoCeiling - explicitCount
-	if autoBudget < 0 {
-		autoBudget = 0
-	}
-	if !p.explicitTopics {
-		if len(p.sequence) > autoBudget {
-			p.sequence = p.sequence[:autoBudget]
-		}
-		autoBudget -= len(p.sequence)
-	}
-	if !p.explicitEntities {
-		if len(p.entities) > autoBudget {
-			p.entities = p.entities[:autoBudget]
-		}
-		autoBudget -= len(p.entities)
-	}
-	if !p.explicitRaw && len(p.transcript) > autoBudget {
-		if autoBudget <= 0 {
-			p.transcript = nil
-			return
-		}
-		p.transcript = wrapMemoryChannelRows(interleaveRowsBySession(p.transcriptRaw, autoBudget))
-	}
 }
 
 func wrapMemoryChannelRows(rows []map[string]interface{}) []*memoryFusionScore {
@@ -535,83 +561,97 @@ func wrapMemoryChannelRows(rows []map[string]interface{}) []*memoryFusionScore {
 	return wrapped
 }
 
-// fetchMemoryPrefixChannels reads the channel rows that relevance arms cannot
-// reliably rank onto a fact page (standing user rules, transcript, entity names,
-// and ordered aspects).
-func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, validity memoryValidityFilter, question string, denseExpr *enginetypes.MatchDenseExpr, threshold float64, offset int, params map[string]interface{}) memoryPrefixChannels {
+// fetchMemoryPrefixChannels reads explicitly requested supplemental channels.
+// When no quota is > 0 it issues no queries. Topic, overview, and transcript
+// requests share one bounded ordered read of memory_topics.
+func (s *MemoryService) fetchMemoryPrefixChannels(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, allowedTypes map[string]struct{}, validity memoryValidityFilter, question string, threshold float64, params map[string]interface{}) memoryPrefixChannels {
 	var prefix memoryPrefixChannels
 
-	rawQuota := memoryRawQuotaFor(params, offset)
-	_, prefix.explicitRaw = params["raw_quota"]
-	if rawQuota > 0 && offset == 0 {
-		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, question, threshold, rawQuota); err != nil {
+	allowTopics := len(allowedTypes) == 0 || allowedTypesContains(allowedTypes, memoryTopicsMessageType)
+	allowTranscript := len(allowedTypes) == 0 || allowedTypesContains(allowedTypes, memoryTranscriptMessageType)
+	allowEntities := len(allowedTypes) == 0 || allowedTypesContains(allowedTypes, memoryEntityMessageType)
+
+	rawQuota := memoryRawQuotaParam(params)
+	if !allowTranscript {
+		rawQuota = 0
+	}
+	entityQuota := memoryEntityQuotaParam(params)
+	if !allowEntities {
+		entityQuota = 0
+	}
+	topicQuota := memoryTopicQuotaParam(params)
+	if !allowTopics {
+		topicQuota = 0
+	}
+	overviewQuota := memoryOverviewQuotaParam(params)
+	if !allowTopics {
+		overviewQuota = 0
+	}
+	if topicQuota > 0 && overviewQuota > 0 {
+		overviewQuota = 0
+	}
+
+	var topics []map[string]interface{}
+	if rawQuota > 0 || topicQuota > 0 || overviewQuota > 0 {
+		var topicLimit int
+		switch {
+		case overviewQuota > 0:
+			topicLimit = (memorySessionTopicMaxRows + 1) * memoryTopicScanSessions
+		case topicQuota > 0:
+			topicLimit = memorySessionTopicMaxRows * memoryTopicScanSessions
+		default:
+			topicLimit = memorySessionTopicMaxRows * memoryTranscriptSessionCap
+		}
+		if rows, err := s.searchMemoryTopics(ctx, memories, conditionDict, topicLimit); err != nil {
+			common.Warn("memory: ordered topics unavailable: " + err.Error())
+		} else {
+			topics = rows
+		}
+	}
+
+	if rawQuota > 0 && len(topics) > 0 {
+		sessions := memorySessionsFromTopics(topics, memoryTranscriptSessionCap)
+		if raw, err := s.searchMemoryRaw(ctx, memories, conditionDict, sessions, question, threshold, rawQuota); err != nil {
 			common.Warn("memory: verbatim transcript unavailable: " + err.Error())
-		} else if len(raw) > 0 {
+		} else {
+			raw = filterMemoryRowsByValidity(raw, validity)
 			if len(raw) > rawQuota {
 				raw = interleaveRowsBySession(raw, rawQuota)
 			}
-			prefix.transcriptRaw = raw
 			prefix.transcript = wrapMemoryChannelRows(raw)
 		}
 	}
 
-	if _, explicit := params["entity_quota"]; explicit && offset == 0 {
-		prefix.explicitEntities = true
-		entityQuota := memoryEntityQuotaParam(params)
-		if entityQuota > 0 {
-			if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
-				common.Warn("memory: entity channel unavailable: " + err.Error())
-			} else {
-				prefix.entities = wrapMemoryChannelRows(entities)
-			}
+	if entityQuota > 0 {
+		if entities, err := s.searchMemoryEntities(ctx, memories, conditionDict, question, threshold, entityQuota); err != nil {
+			common.Warn("memory: entity channel unavailable: " + err.Error())
+		} else {
+			prefix.entities = wrapMemoryChannelRows(filterMemoryRowsByValidity(entities, validity))
 		}
 	}
 
-	if offset == 0 {
-		if _, explicit := params["topic_quota"]; explicit {
-			prefix.explicitTopics = true
-			quota := memoryTopicQuotaParam(params)
-			if quota > 0 {
-				scanSessions := memoryTopicScanSessions
-				if quota > scanSessions {
-					scanSessions = quota
-				}
-				if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, memorySessionTopicMaxRows*scanSessions); err != nil {
-					common.Warn("memory: ordered topics unavailable: " + err.Error())
-				} else {
-					prefix.sequence = memoryTopicPage(topics, quota)
-				}
-			}
-		} else {
-			scanSessions := memoryTopicScanSessions
-			if topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, (memorySessionTopicMaxRows+1)*scanSessions); err != nil {
-				common.Warn("memory: ordered topics unavailable: " + err.Error())
-			} else {
-				prefix.sequence = memoryTopicOutlines(topics, memoryTopicPageSessions)
-				if len(prefix.sequence) > 0 {
-					leads := s.searchMemorySessionLeads(ctx, memories, conditionDict, prefix.sequence)
-					if len(leads) > 0 {
-						attachSessionLeadExcerpts(prefix.sequence, leads, memorySessionLeadExcerptChars)
-					}
-				}
-			}
-		}
+	if topicQuota > 0 && len(topics) > 0 {
+		prefix.sequence = memoryTopicPage(filterMemoryRowsByValidity(topics, validity), topicQuota)
+	} else if overviewQuota > 0 && len(topics) > 0 {
+		prefix.sequence = memoryTopicOutlines(filterMemoryRowsByValidity(topics, validity), overviewQuota)
+		prefix.overview = len(prefix.sequence) > 0
 	}
 	return prefix
 }
 
-// memoryTranscriptQuota is the generic share of an ordinary page given to
-// verbatim transcript passages. It is a source budget, not a query-intent rule.
-const memoryTranscriptQuota = 6
+func allowedTypesContains(allowedTypes map[string]struct{}, name string) bool {
+	_, ok := allowedTypes[name]
+	return ok
+}
 
-func memoryRawQuotaFor(params map[string]interface{}, offset int) int {
-	if _, explicit := params["raw_quota"]; explicit {
-		return memoryRawQuotaParam(params)
+// memoryOverviewQuotaParam reads `overview_quota`: how many session overview
+// rows (headline + ordered topics + lazy raw lead excerpt) to prepend. 0 keeps
+// the overview channel off.
+func memoryOverviewQuotaParam(params map[string]interface{}) int {
+	if value, ok := memoryGuardParam(params, "overview_quota"); ok && value > 0 {
+		return int(value)
 	}
-	if offset != 0 {
-		return 0
-	}
-	return memoryTranscriptQuota
+	return 0
 }
 
 // memoryEntityQuotaParam reads `entity_quota`: how many of the page's rows the
@@ -639,7 +679,7 @@ func (s *MemoryService) searchMemoryEntities(ctx context.Context, memories []*en
 	scope["message_type"] = []string{memoryEntityMessageType}
 	var matchExprs []interface{}
 	if strings.TrimSpace(question) != "" {
-		matchExprs = []interface{}{memoryMessageTextExpr(question, threshold)}
+		matchExprs = []interface{}{memoryMessageTextExpr(question, threshold, limit)}
 	}
 	return s.searchMemoryArm(ctx, memories, scope, matchExprs, limit, nil)
 }
@@ -654,13 +694,10 @@ func memoryRawQuotaParam(params map[string]interface{}) int {
 	return 0
 }
 
-// memorySessions lists the memory's sessions in the order its topic sequence
-// stores them: one topic row per session is enough to name it, and the sequence
-// is written at ingest so it exists before any transcript chunk is read.
-func (s *MemoryService) memorySessions(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, limit int) []string {
-	topics, err := s.searchMemoryTopics(ctx, memories, conditionDict, memorySessionTopicMaxRows*limit)
-	if err != nil {
-		common.Warn("memory: cannot read the session list: " + err.Error())
+// memorySessionsFromTopics extracts distinct sessions in topic-sequence order
+// without issuing an extra index query.
+func memorySessionsFromTopics(topics []map[string]interface{}, limit int) []string {
+	if limit <= 0 || len(topics) == 0 {
 		return nil
 	}
 	sessions := make([]string, 0, limit)
@@ -757,23 +794,17 @@ func interleaveRowsBySession(rows []map[string]interface{}, limit int) []map[str
 	return page
 }
 
-func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
-	scope := make(map[string]interface{}, len(conditionDict)+1)
-	for key, value := range conditionDict {
-		scope[key] = value
-	}
-	// One read per session, because chunks are stored oldest first: a single
-	// read spends its whole limit on the earliest session (measured: twelve
-	// chunks came back as six from session 1 and six from session 2, with the
-	// last session missing entirely). The sessions come from the stored topic
-	// sequence, and a memory without one falls back to a single read.
-	sessions := s.memorySessions(ctx, memories, conditionDict, memoryTranscriptSessionCap)
+func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.Memory, conditionDict map[string]interface{}, sessions []string, question string, threshold float64, limit int) ([]map[string]interface{}, error) {
 	if len(sessions) == 0 {
 		// A memory ingested before chunks existed has only the whole-session row,
 		// which is a hundred and sixty thousand characters: paging several of
 		// those would spend the entire context on one question. It gets no
 		// passages and keeps the facts page it has always had.
 		return nil, nil
+	}
+	scope := make(map[string]interface{}, len(conditionDict)+1)
+	for key, value := range conditionDict {
+		scope[key] = value
 	}
 	perSession := limit / len(sessions)
 	if perSession < 1 {
@@ -788,7 +819,7 @@ func (s *MemoryService) searchMemoryRaw(ctx context.Context, memories []*entity.
 		// summary of the session's work is not there.
 		var matchExprs []interface{}
 		if strings.TrimSpace(question) != "" {
-			matchExprs = []interface{}{memoryMessageTextExpr(question, threshold)}
+			matchExprs = []interface{}{memoryMessageTextExpr(question, threshold, perSession)}
 		}
 		rows, err := s.searchMemoryArm(ctx, memories, narrowed, matchExprs, perSession, nil)
 		if err != nil {
@@ -838,16 +869,13 @@ func (s *MemoryService) searchMemoryTopics(ctx context.Context, memories []*enti
 		if leftAt != rightAt {
 			return leftAt < rightAt
 		}
-		return memoryFloatParam(rows[i]["message_id"], 0) < memoryFloatParam(rows[j]["message_id"], 0)
+		return memoryInt64Param(rows[i]["message_id"]) < memoryInt64Param(rows[j]["message_id"])
 	})
 	return rows, nil
 }
 
-// memoryTopicPageSessions bounds how many sessions one auto-selected topic read covers.
-const memoryTopicPageSessions = 8
-
 // memoryTopicScanSessions bounds how many sessions searchMemoryTopics inspects so
-// long histories can still be strided from earliest to latest.
+// explicit topic/overview reads can still stride from earliest to latest.
 const memoryTopicScanSessions = 32
 
 // memorySessionLeadExcerptChars bounds how much of a session's raw lead is
@@ -1108,7 +1136,7 @@ func (s *MemoryService) memoryGraphArm(ctx context.Context, memories []*entity.M
 	entityScope := memoryEntitySeedScope(conditionDict)
 	// The seeds are ranked by how well the entity name matches the question, so
 	// no recency sort here either.
-	entityRows, err := s.searchMemoryArm(ctx, memories, entityScope, []interface{}{memoryMessageTextExpr(question, 0)}, memoryGraphEntityLimit, nil)
+	entityRows, err := s.searchMemoryArm(ctx, memories, entityScope, []interface{}{memoryMessageTextExpr(question, 0, memoryGraphEntityLimit)}, memoryGraphEntityLimit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1119,10 +1147,13 @@ func (s *MemoryService) memoryGraphArm(ctx context.Context, memories []*entity.M
 	// noisy, and a second-hop fact reached through an entity nobody asked about
 	// costs a slot the real answer needed. When no seed matches, every seed is
 	// used: a missed name must not empty the arm.
-	if keys := memoryQuestionEntityKeys(question); len(keys) > 0 {
+	keys := memoryQuestionEntityKeys(question)
+	normalizedQuestion := entityKeyNormalized(question)
+	if len(keys) > 0 || normalizedQuestion != "" {
+		wanted := memoryNormalizedEntityKeySet(keys)
 		named := make([]map[string]interface{}, 0, len(entityRows))
 		for _, row := range entityRows {
-			if memoryQuestionNamesEntity(row, keys) {
+			if memoryQuestionMatchesEntity(row, normalizedQuestion, wanted) {
 				named = append(named, row)
 			}
 		}

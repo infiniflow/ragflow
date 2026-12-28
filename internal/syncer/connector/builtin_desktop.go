@@ -18,7 +18,7 @@
 
 package connector
 
-import "ragflow/internal/blobs"
+import "ragflow/internal/storage"
 
 // registerDesktopBuiltIns adds the sources only the desktop build can serve.
 //
@@ -28,5 +28,5 @@ import "ragflow/internal/blobs"
 // link the implementation at all.
 func registerDesktopBuiltIns(registry *Registry) {
 	registerBuiltIn(registry, SourceFilesystem, NewFilesystemConnector)
-	blobs.Register(SourceFilesystem, filesystemReader{})
+	storage.Register(SourceFilesystem, filesystemReader{})
 }

@@ -128,7 +128,6 @@ export interface IMemoryAppDetailProps {
     summary: boolean;
     llm_setting: IllmSettingProps & IllmSettingEnableProps;
     top_k: number;
-    use_kg: boolean;
     vector_similarity_weight: number;
     web_memory: boolean;
     chat_settingcross_languages: string[];

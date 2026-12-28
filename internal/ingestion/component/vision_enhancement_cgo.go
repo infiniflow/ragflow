@@ -116,6 +116,14 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if c.engine == nil {
 		return nil, nil
 	}
+	if raster, err := deepdocpdf.CropLargePage(c.engine, positions, false); err != nil {
+		return nil, err
+	} else if raster != nil {
+		if renderCtx.Err() != nil {
+			return nil, renderCtx.Err()
+		}
+		return &visionImage{Raster: raster}, nil
+	}
 	pages := pdfCropPages(c.engine, positions)
 	if len(pages) == 0 {
 		return nil, nil
@@ -134,7 +142,7 @@ func (c *visionPDFCropper) Crop(ctx context.Context, item map[string]any) (*visi
 	if len(single) == 0 {
 		return nil, nil
 	}
-	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, maxPDFCropPixels)
+	raster := util.CropSectionPositionsRasterLimited(positions, single, deepdoctype.DlaScale, deepdocpdf.MaxCropPixels)
 	if raster == nil {
 		return nil, nil
 	}
