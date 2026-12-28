@@ -567,6 +567,10 @@ func (e *Engine) doUpdateByQuery(ctx context.Context, indices []string, body io.
 }
 
 func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.Reader) (map[string]interface{}, error) {
+	return e.doDeleteByQueryWithRefresh(ctx, indices, body, true)
+}
+
+func (e *Engine) doDeleteByQueryWithRefresh(ctx context.Context, indices []string, body io.Reader, refresh bool) (map[string]interface{}, error) {
 	path := "/" + strings.Join(indices, ",") + "/_delete_by_query"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -576,7 +580,11 @@ func (e *Engine) doDeleteByQuery(ctx context.Context, indices []string, body io.
 	q := req.URL.Query()
 	q.Set("slices", "5")
 	q.Set("conflicts", "proceed")
-	q.Set("refresh", "true")
+	if refresh {
+		q.Set("refresh", "true")
+	} else {
+		q.Set("refresh", "false")
+	}
 	req.URL.RawQuery = q.Encode()
 
 	resp, err := e.client.Perform(req)

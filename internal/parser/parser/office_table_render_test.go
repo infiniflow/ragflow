@@ -1810,3 +1810,25 @@ func TestCanonicalTableCapsMergedTitleWidth(t *testing.T) {
 		t.Fatalf("merged title lost geometry or exceeded HTML span limit: %+v", td.Grid[0])
 	}
 }
+
+func TestCanonicalTableFallbackSkipsHeaderPadding(t *testing.T) {
+	row := make([]tableutil.CellInput, 1002)
+	for i := range row {
+		row[i] = tableutil.CellInput{Text: "x", ColSpan: 1000}
+	}
+	td := buildCanonicalTableData([][]tableutil.CellInput{row}, nil, "Sheet1", 2000)
+	if len(td.Grid) != 1 || len(td.Grid[0]) != 1002 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("fallback grid = rows %d, cells %d, first %+v; want unpadded source row", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
+	}
+}
+
+func TestCanonicalTableSkipsPaddingBeyondBudget(t *testing.T) {
+	rows := make([][]tableutil.CellInput, 1001)
+	for i := range rows {
+		rows[i] = []tableutil.CellInput{{Text: "x"}}
+	}
+	td := buildCanonicalTableData(rows, nil, "Sheet1", 1000)
+	if len(td.Grid) != 1001 || len(td.Grid[0]) != 1 || td.Grid[0][0].Text != "x" {
+		t.Fatalf("over-budget padding must fall back unpadded: rows=%d row0=%d first=%+v", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
+	}
+}

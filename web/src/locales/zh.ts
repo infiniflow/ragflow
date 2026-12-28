@@ -1401,8 +1401,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         scrollToBottom: '回到底部',
         generating: '正在生成',
         timeline: '问题时间线',
-        timelineSearchPlaceholder: '搜索问题...',
-        timelineNoMatch: '未找到匹配问题',
+        timelineSearchPlaceholder: '搜索问题和回答...',
+        timelineNoMatch: '未找到匹配的问题或回答',
         editMessage: '编辑并重发',
         editMessageHint: 'Enter 发送 · Esc 取消',
         jumpToTop: '回到顶部',
@@ -1531,6 +1531,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specstreamApiKeyTip:
         '选择 SpecStream 后，将使用 SpecStream 的网络搜索结果补充知识库检索。',
       specstreamApiKeyMessage: '请输入 SpecStream API Key',
+      taplineApiKeyTip:
+        '选择 Tapline 后，将使用 Tapline 的 Brave 网络搜索结果补充知识库检索。',
+      taplineApiKeyMessage: '请输入 Tapline API Key',
       youcomApiKeyTip:
         '可选。You.com 在限速端点上无需 API Key 即可使用；填写 Key 可解除限速。',
       youcomApiKeyMessage: '可选 —— 留空则使用免费额度',
@@ -3914,6 +3917,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        '使用 SerpWiz Search API 进行 Google 网页搜索。每条结果包含标题、URL、描述以及（如已知）发布日期。需要配置 API Key。',
+      serpWizTimePeriod: '时间范围',
+      serpWizTimePeriodTip: '按发布时间筛选搜索结果。',
+      serpWizTimePeriodAny: '不限',
+      serpWizTimePeriodHour: '过去一小时',
+      serpWizTimePeriodDay: '过去一天',
+      serpWizTimePeriodWeek: '过去一周',
+      serpWizTimePeriodMonth: '过去一月',
+      serpWizTimePeriodYear: '过去一年',
+      serpWizApiKeyTip: '必填。请在 serpwiz.com 申请 API Key。',
       exaSearch: 'Exa',
       exaSearchDescription:
         '基于 Exa Search API 的网页搜索组件。每条结果包含标题、URL、高亮片段（与查询最相关的段落），以及（如已知）发布日期。需要配置 API Key。',
