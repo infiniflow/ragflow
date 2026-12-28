@@ -799,6 +799,13 @@ func (e *Engine) deleteChunks(ctx context.Context, condition map[string]interfac
 
 // SearchResponse OpenSearch search response
 type SearchResponse struct {
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Total      int `json:"total"`
+		Successful int `json:"successful"`
+		Skipped    int `json:"skipped"`
+		Failed     int `json:"failed"`
+	} `json:"_shards"`
 	Hits struct {
 		Total struct {
 			Value int64 `json:"value"`
@@ -1460,6 +1467,22 @@ func (e *Engine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequ
 // used for deterministic ordering of regexp results. Numeric fields sort
 // numerically, string fields lexicographically.
 
+// searchResponseIncomplete reports a response that cannot represent the whole
+// result: OpenSearch answers a partial search with HTTP 200 when a shard fails
+// or the request times out. Rollback snapshots enumerate existing chunk IDs
+// through Search, so mistaking such a page for a complete one could classify a
+// pre-existing ID as new and delete it. The Elasticsearch scroll path applies
+// the same guard. OpenSearch's successful count includes skipped shards.
+func searchResponseIncomplete(resp SearchResponse) error {
+	if resp.TimedOut || resp.Shards.Failed > 0 || resp.Shards.Successful < resp.Shards.Total {
+		return fmt.Errorf(
+			"search incomplete: timed_out=%t failed_shards=%d successful_shards=%d skipped_shards=%d total_shards=%d",
+			resp.TimedOut, resp.Shards.Failed, resp.Shards.Successful, resp.Shards.Skipped, resp.Shards.Total,
+		)
+	}
+	return nil
+}
+
 // searchOneIndex sends an ordinary search with a fresh request body. A valid
 // missing-index response is empty; other request and response failures propagate.
 func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload []byte) ([]map[string]interface{}, int64, error) {
@@ -1473,6 +1496,9 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 			return nil, 0, nil
 		}
 		return nil, 0, fmt.Errorf("search failed: %w", err)
+	}
+	if err := searchResponseIncomplete(esResp); err != nil {
+		return nil, 0, err
 	}
 
 	return convertESResponse(&esResp, ""), esResp.Hits.Total.Value, nil
@@ -1686,6 +1712,9 @@ func (e *Engine) executeSearchRequest(
 	var esResp SearchResponse
 	if err := e.decodeSearch(ctx, req.IndexNames, &buf, nil, &esResp); err != nil {
 		return SearchResponse{}, fmt.Errorf("search failed: %w", err)
+	}
+	if err := searchResponseIncomplete(esResp); err != nil {
+		return SearchResponse{}, err
 	}
 	return esResp, nil
 }

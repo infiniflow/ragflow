@@ -45,6 +45,13 @@ const (
 type scrollResponse struct {
 	SearchResponse
 	ScrollID string `json:"_scroll_id"`
+	TimedOut bool   `json:"timed_out"`
+	Shards   struct {
+		Total      int `json:"total"`
+		Successful int `json:"successful"`
+		Skipped    int `json:"skipped"`
+		Failed     int `json:"failed"`
+	} `json:"_shards"`
 }
 
 // scrollPage is one response of a scroll walk, already shimmed to the row shape
@@ -127,7 +134,13 @@ func scrollPaginate(
 	for {
 		page, err := fetch(ctx, scrollID)
 		if err != nil {
-			closeOnExit(ctx, closeScroll, scrollID)
+			// A rejected first page still carries the cursor the response
+			// opened. Clear that cursor, not the empty ID from before the call.
+			cleanupID := scrollID
+			if page.scrollID != "" {
+				cleanupID = page.scrollID
+			}
+			closeOnExit(ctx, closeScroll, cleanupID)
 			return err
 		}
 		if page.scrollID != "" {
@@ -219,6 +232,21 @@ func decodeScrollPage(body io.Reader) (scrollPage, error) {
 	var resp scrollResponse
 	if err := json.NewDecoder(body).Decode(&resp); err != nil {
 		return scrollPage{}, fmt.Errorf("elasticsearch scroll decode: %w", err)
+	}
+	// Elasticsearch answers a scroll search with HTTP 200 even when a shard
+	// failed or the search timed out, and returns only the shards that
+	// answered. WalkRows callers fold the pages into a result set, so a missing
+	// page would silently turn into lost rows for them. (For a rollback
+	// snapshot, a lost row is a pre-existing chunk misclassified as new and
+	// deleted.) Reject the page instead of returning a partial walk.
+	// Elasticsearch's successful count already includes skipped shards
+	// (successfulOps is seeded with the skipped count), so adding them again
+	// would accept a response where a shard is unaccounted for.
+	if resp.TimedOut || resp.Shards.Failed > 0 || resp.Shards.Successful < resp.Shards.Total {
+		return scrollPage{scrollID: resp.ScrollID}, fmt.Errorf(
+			"elasticsearch scroll incomplete: timed_out=%t failed_shards=%d successful_shards=%d skipped_shards=%d total_shards=%d",
+			resp.TimedOut, resp.Shards.Failed, resp.Shards.Successful, resp.Shards.Skipped, resp.Shards.Total,
+		)
 	}
 	page := scrollPage{scrollID: resp.ScrollID, rows: make([]map[string]interface{}, 0, len(resp.Hits.Hits))}
 	for _, hit := range resp.Hits.Hits {
