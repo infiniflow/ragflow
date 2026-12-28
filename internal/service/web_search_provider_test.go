@@ -1583,30 +1583,33 @@ func TestRetrieveOctenWebSearchReadsEnvelope(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, wantErr string
 		status              int
+		prefix              bool // the shared decoder appends the JSON error
 	}{
-		{name: "missing data", body: `{"code": 0, "msg": "success"}`},
-		{name: "null data", body: `{"code": 0, "data": null}`},
+		{name: "missing data", body: `{"code": 0, "msg": "success"}`, wantErr: badEnvelope},
+		{name: "null data", body: `{"code": 0, "data": null}`, wantErr: badEnvelope},
 		{name: "missing results", body: `{"code": 0, "data": {"query": "ragflow"}}`},
 		{name: "invalid key", status: http.StatusUnauthorized, body: `{"code": 401, "msg": "upstream-text"}`, wantErr: "octen: HTTP status 401"},
 		{name: "rate limited", status: http.StatusTooManyRequests, body: `{"code": 429, "msg": "upstream-text"}`, wantErr: "octen: HTTP status 429"},
 		{name: "failure code", body: `{"code": 4031, "msg": "upstream-text", "data": {"results": []}}`, wantErr: "octen: search failed (code 4031)"},
+		{name: "failure code with string data", body: `{"code": 4031, "data": "upstream-text"}`, wantErr: "octen: search failed (code 4031)"},
 		{name: "null response", body: `null`, wantErr: badEnvelope},
 		{name: "invalid JSON", body: `{"code": 0, "data": upstream-text}`, wantErr: badEnvelope},
 		{name: "missing code", body: `{"data": {"results": []}}`, wantErr: badEnvelope},
-		{name: "overflowing code", body: `{"code": 98765432109876543210987}`, wantErr: badEnvelope},
+		{name: "overflowing code", body: `{"code": 98765432109876543210987, "data": {"results": []}}`, wantErr: badEnvelope},
 		{name: "string data", body: `{"code": 0, "data": "upstream-text"}`, wantErr: badEnvelope},
 		{name: "null results", body: `{"code": 0, "data": {"results": null}}`, wantErr: badResults},
-		{name: "string results", body: `{"code": 0, "data": {"results": "upstream-text"}}`, wantErr: badResults},
+		{name: "string results", body: `{"code": 0, "data": {"results": "upstream-text"}}`, wantErr: badResults, prefix: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server, _ := startWebSearchStub(t, cmp.Or(tc.status, http.StatusOK), tc.body)
 			payload, err := retrieveOctenWebSearch(t.Context(), server.Client(), server.URL, "octen-test", "ragflow")
 			if tc.wantErr != "" {
-				if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
-					t.Fatalf("error = %v, want prefix %q", err, tc.wantErr)
+				got := fmt.Sprint(err)
+				if got != tc.wantErr && !(tc.prefix && strings.HasPrefix(got, tc.wantErr)) {
+					t.Fatalf("error = %q, want %q (prefix: %t)", got, tc.wantErr, tc.prefix)
 				}
-				if strings.Contains(err.Error(), "upstream-text") || strings.Contains(err.Error(), "98765432109876543210987") {
-					t.Fatalf("error %q contains upstream text", err)
+				if strings.Contains(got, "upstream-text") || strings.Contains(got, "98765432109876543210987") {
+					t.Fatalf("error %q contains upstream text", got)
 				}
 				return
 			}

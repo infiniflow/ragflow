@@ -1001,16 +1001,21 @@ func retrieveOctenWebSearch(
 // non-zero code, and only that code reaches the error, never the message text.
 func decodeOctenWebSearchResults(responseBody []byte) ([]octenWebSearchResult, error) {
 	var response struct {
-		Code *int                       `json:"code"`
-		Data map[string]json.RawMessage `json:"data"`
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
+	errEnvelope := errors.New("octen: response must be an object with an integer code and a data object")
 	if err := json.Unmarshal(responseBody, &response); err != nil || response.Code == nil {
-		return nil, fmt.Errorf("octen: response must be an object with an integer code and a data object")
+		return nil, errEnvelope
 	}
 	if *response.Code != 0 {
 		return nil, fmt.Errorf("octen: search failed (code %d)", *response.Code)
 	}
-	return decodeWebSearchResultsField[octenWebSearchResult](response.Data, "octen", "results")
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(response.Data, &data); err != nil || data == nil {
+		return nil, errEnvelope
+	}
+	return decodeWebSearchResultsField[octenWebSearchResult](data, "octen", "results")
 }
 
 // --- Parallel ---------------------------------------------------------------
