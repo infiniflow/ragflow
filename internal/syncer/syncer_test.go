@@ -2896,3 +2896,42 @@ func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
 		t.Fatalf("fresh window: %+v, err = %v", state, err)
 	}
 }
+
+func TestOutlookReceiptOnlyCheckpointMigration(t *testing.T) {
+	ctx := t.Context()
+	store := newMemorySyncCheckpointStore()
+	runner := SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 1}, checkpoints: store}
+	task := dao.SyncTaskContext{Task: entity.SyncLogs{ID: "task"}, Connector: entity.Connector{ID: "mail", Source: "outlook", ConfigRevision: 2}, Knowledgebase: entity.Knowledgebase{ID: "kb"}}
+	start := time.Now().UTC().Truncate(time.Second)
+	end := start.Add(time.Hour)
+	const anchor = `"user_id":"user-1","page_url":"https://graph.example.test/page","source_id":"m2"`
+	old := syncerconnector.SyncCheckpointState{
+		Version: 1, TaskID: "task", ConnectorID: "mail", KBID: "kb", ConfigRevision: 1,
+		WindowStart: &start, WindowEnd: end, NextCommitSeq: 4, Added: 3, RestartCount: 1,
+		Checkpoint: &syncerconnector.SyncCheckpoint{Cursor: "{" + anchor + "}"},
+	}
+	for _, revision := range []int64{1, 2} {
+		old.ConfigRevision = revision
+		if err := store.SaveSyncCheckpoint(ctx, "task", old); err != nil {
+			t.Fatal(err)
+		}
+		got, err := runner.prepareCheckpoint(ctx, task, nil, end.Add(time.Hour))
+		if err != nil || got.Checkpoint != nil || got.Added != 0 || got.NextCommitSeq != 1 || got.ConfigRevision != 2 || got.RestartCount != 1 {
+			t.Fatalf("migration: %+v, err = %v", got, err)
+		}
+		saved, err := store.LoadSyncCheckpoint(ctx, "task")
+		if err != nil || saved == nil || saved.Checkpoint != nil || saved.WindowStart == nil || !saved.WindowStart.Equal(start) || !saved.WindowEnd.Equal(end) || saved.RestartCount != 1 {
+			t.Fatalf("saved window: %+v, err = %v", saved, err)
+		}
+	}
+	old.ConfigRevision = 1
+	for _, cursor := range []string{`{"window_version":1,` + anchor + "}", `{"window_version":2,` + anchor + "}", "{}", "invalid"} {
+		old.Checkpoint.Cursor = cursor
+		if err := store.SaveSyncCheckpoint(ctx, "task", old); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runner.prepareCheckpoint(ctx, task, nil, end); err == nil {
+			t.Fatalf("cursor %q bypassed exhausted restart limit", cursor)
+		}
+	}
+}

@@ -438,7 +438,10 @@ func (s *outlookSyncSession) nextDocumentPage(ctx context.Context) ([]outlookBuf
 		if !ok {
 			continue
 		}
-		if !s.inWindow(doc.UpdatedAt) {
+		// An edit after the window can move the committed anchor out of
+		// scope. Keep it for ID matching only; filterResumedDocuments
+		// removes it and the committed prefix before returning the batch.
+		if !s.inWindow(doc.UpdatedAt) && doc.SourceID != s.resumeSourceID {
 			continue
 		}
 		pageOffset++
@@ -487,6 +490,20 @@ func (s *outlookSyncSession) inWindow(updatedAt time.Time) bool {
 		return false
 	}
 	return true
+}
+
+// IsReceiptOnlyOutlookCheckpoint identifies cursors saved before Outlook
+// included edits. Only an unversioned page anchor qualifies for migration.
+func IsReceiptOnlyOutlookCheckpoint(cp *SyncCheckpoint) bool {
+	if cp == nil {
+		return false
+	}
+	var cursor struct {
+		outlookSyncCursor
+		Version json.RawMessage `json:"window_version"`
+	}
+	return json.Unmarshal([]byte(cp.Cursor), &cursor) == nil && cursor.Version == nil &&
+		cursor.UserID != "" && cursor.PageURL != "" && firstNonEmpty(cursor.SourceID, cp.SourceID) != ""
 }
 
 func (s *outlookSyncSession) applyResume(checkpoint *SyncCheckpoint) error {

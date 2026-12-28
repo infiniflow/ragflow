@@ -501,3 +501,37 @@ type roundTripFunc func(req *http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
+
+func TestOutlookResumeAfterAnchorEditedPastWindow(t *testing.T) {
+	connector := newFixtureOutlookConnector()
+	connector.OutlookConnector.batchSize = 2
+	start := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+	req := SyncRequest{WindowStart: &start, WindowEnd: start.Add(24 * time.Hour)}
+	anchor := outlookTestMessage("m2", "Old", "2026-01-01T03:00:00Z")
+	anchor.LastModifiedDateTime = "2026-01-03T12:00:00Z"
+	connector.OutlookConnector.getDeltaPage = func(context.Context, string) (outlookDeltaPage, error) {
+		return outlookDeltaPage{Value: []outlookMessage{
+			outlookTestMessage("m1", "Before", "2026-01-03T10:00:00Z"),
+			anchor,
+			outlookTestMessage("m3", "After", "2026-01-03T14:00:00Z"),
+		}}, nil
+	}
+	first, err := connector.OpenSync(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := first.NextBatch(t.Context())
+	if err != nil || batch.Checkpoint == nil || batch.Checkpoint.SourceID != "m2" {
+		t.Fatalf("checkpoint = %+v, err = %v", batch.Checkpoint, err)
+	}
+	anchor.LastModifiedDateTime = "2026-01-05T12:00:00Z"
+	req.Resume = batch.Checkpoint
+	resumed, err := connector.OpenSync(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := resumed.NextBatch(t.Context())
+	if err != nil || len(next.Documents) != 1 || next.Documents[0].SourceID != "m3" {
+		t.Fatalf("resume = %+v, err = %v", next.Documents, err)
+	}
+}
