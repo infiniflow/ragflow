@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"testing"
+
+	"ragflow/internal/common"
 )
 
 func TestRoutingStorageSendsProfileBucketsToLocalDisk(t *testing.T) {
@@ -52,5 +54,26 @@ func TestRoutingStoragePropagatesLookupError(t *testing.T) {
 	})
 	if err := router.Put(context.Background(), "kb", "a.txt", []byte("x")); err == nil {
 		t.Fatal("expected lookup error to fail the write")
+	}
+}
+
+func TestRoutingStorageContextPlacementIsScoped(t *testing.T) {
+	ctx := context.Background()
+	primary, grouped := NewMemoryStorage(), NewMemoryStorage()
+	router := NewRoutingStorage(primary, map[string]Storage{"local": grouped}, func(context.Context, string) (string, error) {
+		return "", nil
+	})
+	cleanup := common.WithDatasetPlacement(ctx, "kb", "local")
+	if err := router.Put(cleanup, "kb", "old.txt", []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Put(ctx, "kb", "new.txt", []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grouped.Get(ctx, "kb", "old.txt"); err != nil {
+		t.Fatalf("cleanup placement was ignored: %v", err)
+	}
+	if _, err := primary.Get(ctx, "kb", "new.txt"); err != nil {
+		t.Fatalf("live request followed the cleanup placement: %v", err)
 	}
 }

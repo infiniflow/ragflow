@@ -27,7 +27,6 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
@@ -401,14 +400,13 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// that is reported as not having happened while the rows are gone.
 	cleanupCtx := context.WithoutCancel(ctx)
 	for _, removal := range prepared {
-		if engineErr := s.deleteDocEngineData(cleanupCtx, removal); engineErr != nil {
+		scopedCtx := common.WithDatasetPlacement(cleanupCtx, removal.doc.KbID, removal.kb.StorageProfile)
+		if engineErr := s.deleteDocEngineData(scopedCtx, removal); engineErr != nil {
 			common.Warn("document removal: the row is gone but the engine cleanup failed, leaving unreachable chunks",
 				zap.String("documentID", removal.doc.ID), zap.String("kbID", removal.doc.KbID), zap.Error(engineErr))
 		}
-		cleanupPreviewArtifacts(cleanupCtx, removal.doc)
-		storage.PinDatasetStorageProfile(removal.doc.KbID, removal.kb.StorageProfile)
-		s.cleanupDocumentFiles(cleanupCtx, removal.doc.KbID, removal.fileIDs)
-		storage.UnpinDatasetStorageProfile(removal.doc.KbID)
+		cleanupPreviewArtifacts(scopedCtx, removal.doc)
+		s.cleanupDocumentFiles(scopedCtx, removal.doc.KbID, removal.fileIDs)
 	}
 
 	return len(prepared), nil
@@ -575,7 +573,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 
 	// Past this point the document is gone, so every step is best effort and none
 	// of them reports an error. A dead client must not skip the cleanup either.
-	cleanupCtx := context.WithoutCancel(ctx)
+	cleanupCtx := common.WithDatasetPlacement(context.WithoutCancel(ctx), doc.KbID, kb.StorageProfile)
 	if scoped {
 		// A parse can finish after the first scan. Its task is now settled,
 		// but its chunks still exist and can identify the remaining images.
@@ -615,9 +613,7 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	// removing the file rows and blobs no mapping references any more. A failure
 	// here leaves an unreferenced file behind, which is recoverable. EE keeps the
 	// blob for restore via keepFileBlobForDocumentRestore.
-	storage.PinDatasetStorageProfile(doc.KbID, kb.StorageProfile)
 	s.cleanupDocumentFiles(cleanupCtx, doc.KbID, fileIDs)
-	storage.UnpinDatasetStorageProfile(doc.KbID)
 
 	return nil
 }
@@ -687,7 +683,7 @@ func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID stri
 		return txErr
 	}
 
-	cleanupCtx := context.WithoutCancel(ctx)
+	cleanupCtx := common.WithDatasetPlacement(context.WithoutCancel(ctx), doc.KbID, kb.StorageProfile)
 	// Same as the full removal: the row is gone, so a refused engine write leaves
 	// unreachable chunks rather than an error the retry could act on.
 	if engineErr := s.deleteDocEngineData(cleanupCtx, removal); engineErr != nil {
@@ -795,10 +791,7 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal prepa
 		return nil
 	}
 	docID, tenantID, kbID := removal.doc.ID, removal.kb.TenantID, removal.doc.KbID
-	storage.PinDatasetStorageProfile(kbID, removal.kb.StorageProfile)
-	engine.PinDatasetResourceGroup(kbID, removal.kb.StorageProfile)
-	defer storage.UnpinDatasetStorageProfile(kbID)
-	defer engine.UnpinDatasetResourceGroup(kbID)
+	ctx = common.WithDatasetPlacement(ctx, kbID, removal.kb.StorageProfile)
 	indexName := service.IndexName(tenantID)
 	defer s.reclaimDocumentImages(ctx, indexName, kbID, docID, removal.images)
 	deleteCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)

@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 
 	"gorm.io/gorm"
@@ -44,13 +44,6 @@ type RoutingEngine struct {
 	knownGroups map[string]struct{}
 	lookup      DatasetGroupLookup
 	batchLookup DatasetGroupBatchLookup
-	pinMu       sync.Mutex
-	pins        map[string]datasetPin
-}
-
-type datasetPin struct {
-	group string
-	refs  int
 }
 
 // NewRoutingEngine wraps primary with optional named group engines.
@@ -61,7 +54,7 @@ func NewRoutingEngine(primary DocEngine, groups map[string]DocEngine, lookup Dat
 		copied[name] = impl
 		known[name] = struct{}{}
 	}
-	return &RoutingEngine{primary: primary, groups: copied, knownGroups: known, lookup: lookup, pins: map[string]datasetPin{}}
+	return &RoutingEngine{primary: primary, groups: copied, knownGroups: known, lookup: lookup}
 }
 
 // SetKnownGroups records every configured group name, including storage-only
@@ -113,11 +106,8 @@ func (r *RoutingEngine) groupName(ctx context.Context, datasetID string) (string
 	if datasetID == "" {
 		return "", nil
 	}
-	r.pinMu.Lock()
-	pin, pinned := r.pins[datasetID]
-	r.pinMu.Unlock()
-	if pinned {
-		return pin.group, nil
+	if group, ok := common.DatasetPlacement(ctx, datasetID); ok {
+		return group, nil
 	}
 	if r.lookup == nil {
 		return "", nil
@@ -127,37 +117,6 @@ func (r *RoutingEngine) groupName(ctx context.Context, datasetID string) (string
 		return "", err
 	}
 	return strings.TrimSpace(name), nil
-}
-
-// InvalidateDataset is retained for update callers. Lookups are no longer cached.
-func (r *RoutingEngine) InvalidateDataset(datasetID string) {
-	_ = datasetID
-}
-
-func (r *RoutingEngine) PinDataset(datasetID, group string) {
-	datasetID = strings.TrimSpace(datasetID)
-	r.pinMu.Lock()
-	defer r.pinMu.Unlock()
-	pin := r.pins[datasetID]
-	pin.group = strings.TrimSpace(group)
-	pin.refs++
-	r.pins[datasetID] = pin
-}
-
-func (r *RoutingEngine) UnpinDataset(datasetID string) {
-	datasetID = strings.TrimSpace(datasetID)
-	r.pinMu.Lock()
-	defer r.pinMu.Unlock()
-	pin, ok := r.pins[datasetID]
-	if !ok {
-		return
-	}
-	pin.refs--
-	if pin.refs <= 0 {
-		delete(r.pins, datasetID)
-		return
-	}
-	r.pins[datasetID] = pin
 }
 
 func (r *RoutingEngine) allEngines() []DocEngine {
@@ -173,6 +132,34 @@ func (r *RoutingEngine) enginesForDatasets(ctx context.Context, datasetIDs []str
 	if len(datasetIDs) == 0 {
 		return r.allEngines(), nil
 	}
+	routes, err := r.datasetRoutes(ctx, datasetIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DocEngine, 0, len(routes))
+	for _, route := range routes {
+		out = append(out, route.engine)
+	}
+	return out, nil
+}
+
+// datasetRoute is one engine and the requested datasets it holds.
+type datasetRoute struct {
+	engine DocEngine
+	kbIDs  []string
+}
+
+// datasetRoutes resolves every dataset placement once and groups the datasets
+// by the engine that holds them. Without datasets every engine is addressed.
+func (r *RoutingEngine) datasetRoutes(ctx context.Context, datasetIDs []string) ([]datasetRoute, error) {
+	if len(datasetIDs) == 0 {
+		engines := r.allEngines()
+		routes := make([]datasetRoute, 0, len(engines))
+		for _, impl := range engines {
+			routes = append(routes, datasetRoute{engine: impl, kbIDs: datasetIDs})
+		}
+		return routes, nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -180,20 +167,22 @@ func (r *RoutingEngine) enginesForDatasets(ctx context.Context, datasetIDs []str
 	if err != nil {
 		return nil, err
 	}
-	seen := map[DocEngine]struct{}{}
-	var out []DocEngine
+	index := map[DocEngine]int{}
+	var routes []datasetRoute
 	for _, id := range datasetIDs {
-		impl, err := r.engineForGroup(names[id])
+		impl, err := r.engineForGroup(names[strings.TrimSpace(id)])
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := seen[impl]; ok {
-			continue
+		i, ok := index[impl]
+		if !ok {
+			i = len(routes)
+			index[impl] = i
+			routes = append(routes, datasetRoute{engine: impl})
 		}
-		seen[impl] = struct{}{}
-		out = append(out, impl)
+		routes[i].kbIDs = append(routes[i].kbIDs, id)
 	}
-	return out, nil
+	return routes, nil
 }
 
 func (r *RoutingEngine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
@@ -453,23 +442,12 @@ func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMet
 		return nil, fmt.Errorf("metadata search request is required")
 	}
 	kbIDs := metadataFilterKBIDs(req.Filter)
-	engines, err := r.enginesForDatasets(ctx, kbIDs)
+	routes, err := r.datasetRoutes(ctx, kbIDs)
 	if err != nil {
 		return nil, err
 	}
-	if len(engines) == 1 {
-		scoped := *req
-		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], kbIDs)
-			if filterErr != nil {
-				return nil, filterErr
-			}
-			if len(filtered) == 0 {
-				return &types.SearchMetadataResult{}, nil
-			}
-			scoped.Filter = cloneFilterWithKBIDs(req.Filter, filtered)
-		}
-		return engines[0].SearchMetadata(ctx, &scoped)
+	if len(routes) == 1 {
+		return routes[0].engine.SearchMetadata(ctx, req)
 	}
 	merged := &types.SearchMetadataResult{}
 	fetch := *req
@@ -481,19 +459,12 @@ func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMet
 		}
 	}
 	seen := map[string]struct{}{}
-	for _, impl := range engines {
+	for _, route := range routes {
 		scoped := fetch
 		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
-			if filterErr != nil {
-				return nil, filterErr
-			}
-			if len(filtered) == 0 {
-				continue
-			}
-			scoped.Filter = cloneFilterWithKBIDs(req.Filter, filtered)
+			scoped.Filter = cloneFilterWithKBIDs(req.Filter, route.kbIDs)
 		}
-		part, err := impl.SearchMetadata(ctx, &scoped)
+		part, err := route.engine.SearchMetadata(ctx, &scoped)
 		if err != nil {
 			return nil, err
 		}
@@ -580,35 +551,17 @@ func (r *RoutingEngine) SupportsPageRank() bool {
 }
 
 func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB, kbIDs []string, conditions []map[string]interface{}, logic string) []string {
-	engines, err := r.enginesForDatasets(ctx, kbIDs)
+	routes, err := r.datasetRoutes(ctx, kbIDs)
 	if err != nil {
 		return nil
 	}
-	if len(engines) == 1 {
-		ids := kbIDs
-		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], kbIDs)
-			if filterErr != nil {
-				return nil
-			}
-			if len(filtered) == 0 {
-				return []string{}
-			}
-			ids = filtered
-		}
-		return engines[0].FilterDocIdsByMetaPushdown(ctx, sqlDB, ids, conditions, logic)
+	if len(routes) == 1 {
+		return routes[0].engine.FilterDocIdsByMetaPushdown(ctx, sqlDB, kbIDs, conditions, logic)
 	}
 	var out []string
 	seen := map[string]struct{}{}
-	for _, impl := range engines {
-		filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
-		if filterErr != nil {
-			return nil
-		}
-		if len(kbIDs) > 0 && len(filtered) == 0 {
-			continue
-		}
-		part := impl.FilterDocIdsByMetaPushdown(ctx, sqlDB, filtered, conditions, logic)
+	for _, route := range routes {
+		part := route.engine.FilterDocIdsByMetaPushdown(ctx, sqlDB, route.kbIDs, conditions, logic)
 		if part == nil {
 			return nil
 		}
@@ -634,11 +587,8 @@ func (r *RoutingEngine) groupNames(ctx context.Context, datasetIDs []string) (ma
 		if _, seen := out[id]; seen {
 			continue
 		}
-		r.pinMu.Lock()
-		pin, pinned := r.pins[id]
-		r.pinMu.Unlock()
-		if pinned {
-			out[id] = pin.group
+		if group, ok := common.DatasetPlacement(ctx, id); ok {
+			out[id] = group
 			continue
 		}
 		missing = append(missing, id)
@@ -663,27 +613,6 @@ func (r *RoutingEngine) groupNames(ctx context.Context, datasetIDs []string) (ma
 			return nil, err
 		}
 		out[id] = name
-	}
-	return out, nil
-}
-
-func filterKbIDsForEngine(ctx context.Context, r *RoutingEngine, impl DocEngine, kbIDs []string) ([]string, error) {
-	if len(kbIDs) == 0 {
-		return kbIDs, nil
-	}
-	names, err := r.groupNames(ctx, kbIDs)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, id := range kbIDs {
-		resolved, resolveErr := r.engineForGroup(names[id])
-		if resolveErr != nil {
-			return nil, resolveErr
-		}
-		if resolved == impl {
-			out = append(out, id)
-		}
 	}
 	return out, nil
 }
@@ -776,39 +705,11 @@ func sliceChunks(chunks []map[string]interface{}, offset, limit int) []map[strin
 	return chunks
 }
 
-var (
-	routingEngineMu sync.Mutex
-	routingEngine   *RoutingEngine
-)
-
-func setRoutingEngine(engine *RoutingEngine) {
-	routingEngineMu.Lock()
-	defer routingEngineMu.Unlock()
-	routingEngine = engine
-}
-
-// InvalidateDatasetResourceGroup is kept for update callers. Lookups are no
-// longer cached, so the next operation reads the current group.
-func InvalidateDatasetResourceGroup(datasetID string) {
-	_ = datasetID
-}
-
-// PinDatasetResourceGroup pins cleanup to the group captured before delete.
-func PinDatasetResourceGroup(datasetID, group string) {
-	routingEngineMu.Lock()
-	engine := routingEngine
-	routingEngineMu.Unlock()
-	if engine != nil {
-		engine.PinDataset(datasetID, group)
+// ForDataset returns the engine that holds datasetID. Callers use it for
+// tenant-wide operations that only need the dataset's own engine.
+func ForDataset(ctx context.Context, docEngine DocEngine, datasetID string) (DocEngine, error) {
+	if routing, ok := docEngine.(*RoutingEngine); ok {
+		return routing.engineForDataset(ctx, datasetID)
 	}
-}
-
-// UnpinDatasetResourceGroup releases a cleanup pin.
-func UnpinDatasetResourceGroup(datasetID string) {
-	routingEngineMu.Lock()
-	engine := routingEngine
-	routingEngineMu.Unlock()
-	if engine != nil {
-		engine.UnpinDataset(datasetID)
-	}
+	return docEngine, nil
 }

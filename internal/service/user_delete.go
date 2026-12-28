@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -63,6 +64,7 @@ type userDeletionData struct {
 	fileIDs       []string
 	docTenants    map[string]string
 	datasetNames  map[string]string
+	cleanupRoutes map[string]string
 }
 
 func namedID(name, id string) string {
@@ -97,12 +99,18 @@ func (s UserDeletionService) DeleteTx(ctx context.Context, db *gorm.DB, user *en
 		Username:       user.Email,
 		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", user.Email)},
 	}
-	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := data.reloadDeletionSnapshot(ctx, tx); err != nil {
-			return err
+	for attempt := 1; ; attempt++ {
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := data.reloadDeletionSnapshot(ctx, tx); err != nil {
+				return err
+			}
+			return data.deleteDatabaseRows(ctx, tx, user.ID, result)
+		})
+		if !errors.Is(err, errDeletionLockSetChanged) || attempt == deletionLockAttempts {
+			break
 		}
-		return data.deleteDatabaseRows(ctx, tx, user.ID, result)
-	}); err != nil {
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("failed to delete user data: %w", err)
 	}
 	result.DeletedDetails = append(result.DeletedDetails, "Delete done!")
@@ -271,16 +279,7 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	for _, id := range data.datasetIDs {
 		datasetIDs[id] = struct{}{}
 	}
-	for _, dataset := range data.datasets {
-		storage.PinDatasetStorageProfile(dataset.ID, dataset.StorageProfile)
-		engine.PinDatasetResourceGroup(dataset.ID, dataset.StorageProfile)
-	}
-	defer func() {
-		for _, dataset := range data.datasets {
-			storage.UnpinDatasetStorageProfile(dataset.ID)
-			engine.UnpinDatasetResourceGroup(dataset.ID)
-		}
-	}()
+	ctx = common.WithDatasetPlacements(ctx, data.cleanupRoutes)
 	for _, document := range data.documents {
 		if document.Location == nil || *document.Location == "" {
 			continue
@@ -401,14 +400,18 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 				}
 			}
 		}
-		metadataExists, err := docEngine.MetadataStoreExists(ctx, tenantID)
+		metadataEngine, err := engine.ForDataset(ctx, docEngine, kbID)
+		if err != nil {
+			return fmt.Errorf("resolve document metadata for dataset %s: %w", kbID, err)
+		}
+		metadataExists, err := metadataEngine.MetadataStoreExists(ctx, tenantID)
 		if err != nil {
 			return fmt.Errorf("check document metadata for dataset %s: %w", kbID, err)
 		}
 		if metadataExists {
 			for start := 0; start < len(docIDs); start += 1000 {
 				end := min(start+1000, len(docIDs))
-				if _, err := docEngine.DeleteMetadata(ctx, map[string]interface{}{"id": docIDs[start:end]}, tenantID); err != nil {
+				if _, err := metadataEngine.DeleteMetadata(ctx, map[string]interface{}{"id": docIDs[start:end]}, tenantID); err != nil {
 					return fmt.Errorf("remove document metadata for dataset %s: %w", kbID, err)
 				}
 			}
@@ -437,24 +440,43 @@ func memoryIDs(memories []entity.Memory) []string {
 	return ids
 }
 
+const deletionLockAttempts = 3
+
+// errDeletionLockSetChanged reports a document whose dataset was not locked
+// before the document rows were.
+var errDeletionLockSetChanged = errors.New("user documents changed datasets during deletion")
+
 func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *gorm.DB) error {
-	lockIDs := append([]string{}, data.datasetIDs...)
-	surviving := map[string]struct{}{}
 	deleting := make(map[string]struct{}, len(data.datasetIDs))
+	locked := make(map[string]struct{}, len(data.datasetIDs))
+	lockIDs := make([]string, 0, len(data.datasetIDs))
+	addLock := func(id string) {
+		if _, seen := locked[id]; seen {
+			return
+		}
+		locked[id] = struct{}{}
+		lockIDs = append(lockIDs, id)
+	}
 	for _, id := range data.datasetIDs {
 		deleting[id] = struct{}{}
+		addLock(id)
 	}
 	for _, document := range data.documents {
-		if _, gone := deleting[document.KbID]; gone {
-			continue
+		addLock(document.KbID)
+	}
+	if data.userID != "" {
+		var current []string
+		if err := tx.WithContext(ctx).Model(&entity.Document{}).
+			Where("created_by = ?", data.userID).
+			Distinct().Pluck("kb_id", &current).Error; err != nil {
+			return fmt.Errorf("list document datasets for deletion: %w", err)
 		}
-		if _, seen := surviving[document.KbID]; seen {
-			continue
+		for _, id := range current {
+			addLock(id)
 		}
-		surviving[document.KbID] = struct{}{}
-		lockIDs = append(lockIDs, document.KbID)
 	}
 	sort.Strings(lockIDs)
+	data.cleanupRoutes = make(map[string]string, len(lockIDs))
 	if len(lockIDs) > 0 {
 		var datasets []entity.Knowledgebase
 		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -470,6 +492,7 @@ func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *go
 		}
 		for _, dataset := range datasets {
 			data.datasetNames[dataset.ID] = dataset.Name
+			data.cleanupRoutes[dataset.ID] = dataset.StorageProfile
 			if _, gone := deleting[dataset.ID]; gone {
 				lockedDeleting = append(lockedDeleting, dataset)
 			}
@@ -495,6 +518,9 @@ func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *go
 	data.documents = documents
 	data.documentIDs = data.documentIDs[:0]
 	for _, document := range documents {
+		if _, ok := locked[document.KbID]; !ok {
+			return errDeletionLockSetChanged
+		}
 		data.documentIDs = append(data.documentIDs, document.ID)
 	}
 	return data.refreshDocTenants(ctx, tx)

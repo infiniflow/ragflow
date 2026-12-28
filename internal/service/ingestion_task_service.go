@@ -1864,7 +1864,7 @@ func (*IngestionTaskService) settleImageUploads(ctx context.Context, db *gorm.DB
 			return err
 		}
 		eng, index := engine.Get(), IndexName(tenantID)
-		if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+		if err := chunkversion.RefreshImageOwners(ctx, eng, index, task.DatasetID); err != nil {
 			return err
 		}
 		return chunkversion.ReclaimImageRefs(ctx, eng, index, task.DatasetID, task.DocumentID, refs)

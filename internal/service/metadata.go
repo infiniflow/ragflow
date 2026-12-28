@@ -82,19 +82,24 @@ func BuildMetadataIndexName(tenantID string) string {
 // EnsureMetadataStore creates the metadata index/table for a tenant if it
 // does not already exist. This is the create-on-first-write logic that
 // belongs in the service layer; the engine layer should assume the store
-// already exists when performing insert/update operations.
-func (s *MetadataService) EnsureMetadataStore(ctx context.Context, tenantID string) error {
+// already exists when performing insert/update operations. Only the engine
+// that holds datasetID is checked, so an unrelated cluster cannot block it.
+func (s *MetadataService) EnsureMetadataStore(ctx context.Context, tenantID, datasetID string) error {
 	if s.docEngine == nil {
 		return fmt.Errorf("doc engine is not initialized")
 	}
-	exists, err := s.docEngine.MetadataStoreExists(ctx, tenantID)
+	docEngine, err := engine.ForDataset(ctx, s.docEngine, datasetID)
+	if err != nil {
+		return fmt.Errorf("failed to resolve metadata store: %w", err)
+	}
+	exists, err := docEngine.MetadataStoreExists(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("failed to check metadata store existence: %w", err)
 	}
 	if exists {
 		return nil
 	}
-	if err := s.docEngine.CreateMetadataStore(ctx, tenantID); err != nil {
+	if err := docEngine.CreateMetadataStore(ctx, tenantID); err != nil {
 		return fmt.Errorf("failed to create metadata store: %w", err)
 	}
 	return nil

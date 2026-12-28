@@ -26,14 +26,12 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	permissionresponse "ragflow/internal/permission/response"
 	"ragflow/internal/service"
-	"ragflow/internal/storage"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -707,10 +705,6 @@ func (d *DatasetService) UpdateDataset(ctx context.Context, datasetID string, re
 		return nil, txCode, err
 	}
 	publishDatasetSyncerTasks(scheduledTaskIDs)
-	if req.StorageProfile != nil || req.ResourceGroup != nil {
-		storage.InvalidateDatasetStorageProfile(datasetID)
-		engine.InvalidateDatasetResourceGroup(datasetID)
-	}
 
 	if pagerankUpdate != nil {
 		if err = d.updateDatasetPagerankChunks(ctx, *pagerankUpdate); err != nil {

@@ -666,7 +666,7 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 	defer cancel()
 	started := time.Now()
 	if run := component.ImageUploadRunFromContext(ctx); run != nil && run.Enabled {
-		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName); err != nil {
+		if err := chunkversion.RefreshImageOwners(cleanupCtx, s.deps.Engine, s.indexWriter.baseName, s.taskCtx.Doc.KbID); err != nil {
 			return err
 		}
 	}

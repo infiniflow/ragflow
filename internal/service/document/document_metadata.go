@@ -136,7 +136,7 @@ func (s *DocumentService) SetDocumentMetadata(ctx context.Context, docID string,
 
 	// Ensure the metadata store exists before writing (service-layer
 	// create-on-first-write logic; the engine layer assumes it exists).
-	if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID); err != nil {
+	if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID, doc.KbID); err != nil {
 		s.discardMetadataIntents(ctx, intents)
 		return fmt.Errorf("failed to ensure metadata store: %w", err)
 	}
@@ -796,7 +796,7 @@ func (s *DocumentService) writeDocumentMetadataSnapshot(ctx context.Context, doc
 		}
 		return doc.KbID, nil
 	}
-	if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID); err != nil {
+	if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID, doc.KbID); err != nil {
 		return "", fmt.Errorf("failed to ensure metadata store: %w", err)
 	}
 	if err := s.writeDocumentMetadataStore(ctx, doc, tenantID, meta); err != nil {
@@ -851,7 +851,7 @@ func (s *DocumentService) patchDocumentMetadata(ctx context.Context, docID strin
 		}
 	}
 	if len(after) > 0 {
-		if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID); err != nil {
+		if err := s.metadataSvc.EnsureMetadataStore(ctx, tenantID, doc.KbID); err != nil {
 			return "", fmt.Errorf("failed to ensure metadata store: %w", err)
 		}
 	}

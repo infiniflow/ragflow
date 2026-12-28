@@ -73,13 +73,8 @@ func collectImages(ctx context.Context, eng engine.DocEngine, index, datasetID, 
 
 // RefreshImageOwners is only needed after an interrupted batch. Engines
 // without deferred indexing already expose the rows to the cleanup query.
-func RefreshImageOwners(ctx context.Context, eng engine.DocEngine, index string) error {
-	if bulk, ok := eng.(interface {
-		RefreshChunkIndex(context.Context, string) error
-	}); ok {
-		return bulk.RefreshChunkIndex(ctx, index)
-	}
-	return nil
+func RefreshImageOwners(ctx context.Context, eng engine.DocEngine, index, datasetID string) error {
+	return engine.RefreshDatasetChunkIndex(ctx, eng, index, datasetID)
 }
 
 // ReclaimImageRefs checks live owners before deleting objects. A nil error
@@ -88,7 +83,11 @@ func ReclaimImageRefs(ctx context.Context, eng engine.DocEngine, index, datasetI
 	if len(candidates) == 0 {
 		return nil
 	}
-	return (imageCleanup{Index: index, DatasetID: datasetID, DocID: docID, Images: candidates}).reclaim(ctx, eng, kvrocks.Get())
+	job := imageCleanup{Index: index, DatasetID: datasetID, DocID: docID, Images: candidates}
+	if group, ok := common.DatasetPlacement(ctx, datasetID); ok {
+		job.Placement = &group
+	}
+	return job.reclaim(ctx, eng, kvrocks.Get())
 }
 
 const pendingImages = "chunk-image-cleanup"
@@ -96,6 +95,7 @@ const pendingImages = "chunk-image-cleanup"
 type imageCleanup struct {
 	Index, DatasetID, DocID string
 	Images                  []entity.ImageRefOwner
+	Placement               *string `json:",omitempty"`
 }
 
 // Once the index rows are gone, only a failed cleanup needs a durable record.
@@ -154,6 +154,9 @@ func (job *imageCleanup) remove(ctx context.Context, eng engine.DocEngine) error
 	impl := storage.GetStorageFactory().GetStorage()
 	if impl == nil || eng == nil {
 		return errors.New("image cleanup requires the index and storage")
+	}
+	if job.Placement != nil {
+		ctx = common.WithDatasetPlacement(ctx, job.DatasetID, *job.Placement)
 	}
 	chunks := make(map[string]struct{})
 	for _, candidate := range job.Images {

@@ -52,6 +52,5 @@ func wrapResourceGroupEngines(_ context.Context, primary DocEngine, engineType s
 	}
 	routing.SetKnownGroups(names)
 	routing.SetBatchLookup(lookupDatasetResourceGroups)
-	setRoutingEngine(routing)
 	return routing, nil
 }

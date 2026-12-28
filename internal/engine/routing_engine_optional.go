@@ -88,6 +88,20 @@ func (r *RoutingEngine) DeleteChunksNoRefresh(ctx context.Context, condition map
 	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
 }
 
+// RefreshDatasetChunkIndex refreshes index only on the engine that holds
+// datasetID. Engines without deferred indexing need no refresh.
+func RefreshDatasetChunkIndex(ctx context.Context, docEngine DocEngine, index, datasetID string) error {
+	impl, err := ForDataset(ctx, docEngine, datasetID)
+	if err != nil {
+		return err
+	}
+	refresher, ok := impl.(chunkIndexRefresher)
+	if !ok {
+		return nil
+	}
+	return refresher.RefreshChunkIndex(ctx, index)
+}
+
 func (r *RoutingEngine) RefreshChunkIndex(ctx context.Context, index string) error {
 	var first error
 	for _, impl := range r.allEngines() {

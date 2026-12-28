@@ -42,6 +42,5 @@ func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType
 	}
 	routing.SetKnownGroups(names)
 	routing.SetBatchLookup(lookupDatasetResourceGroups)
-	setRoutingEngine(routing)
 	return routing, nil
 }

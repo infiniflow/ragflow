@@ -20,8 +20,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
+
+	"ragflow/internal/common"
 )
 
 // BucketProfileLookup returns the storage profile name for a bucket.
@@ -34,13 +35,6 @@ type RoutingStorage struct {
 	primary  Storage
 	profiles map[string]Storage
 	lookup   BucketProfileLookup
-	pinMu    sync.Mutex
-	pins     map[string]bucketPin
-}
-
-type bucketPin struct {
-	profile string
-	refs    int
 }
 
 // NewRoutingStorage wraps primary with optional named profile backends.
@@ -49,7 +43,7 @@ func NewRoutingStorage(primary Storage, profiles map[string]Storage, lookup Buck
 	for name, impl := range profiles {
 		copied[name] = impl
 	}
-	return &RoutingStorage{primary: primary, profiles: copied, lookup: lookup, pins: map[string]bucketPin{}}
+	return &RoutingStorage{primary: primary, profiles: copied, lookup: lookup}
 }
 
 func (r *RoutingStorage) Type() string {
@@ -197,79 +191,21 @@ func (r *RoutingStorage) Close() error {
 	return first
 }
 
-// PinBucket keeps cleanup on the backend that owned the dataset before its row
-// was deleted. The pin lasts until UnpinBucket.
-func (r *RoutingStorage) PinBucket(bucket, profile string) {
-	bucket = strings.TrimSpace(bucket)
-	r.pinMu.Lock()
-	defer r.pinMu.Unlock()
-	pin := r.pins[bucket]
-	pin.profile = strings.TrimSpace(profile)
-	pin.refs++
-	r.pins[bucket] = pin
-}
-
-// UnpinBucket drops one cleanup pin. The route stays pinned until every owner
-// has released it.
-func (r *RoutingStorage) UnpinBucket(bucket string) {
-	bucket = strings.TrimSpace(bucket)
-	r.pinMu.Lock()
-	defer r.pinMu.Unlock()
-	pin, ok := r.pins[bucket]
-	if !ok {
-		return
-	}
-	pin.refs--
-	if pin.refs <= 0 {
-		delete(r.pins, bucket)
-		return
-	}
-	r.pins[bucket] = pin
-}
-
-// InvalidateBucket is retained for callers that previously cleared a cache.
-// Routing now resolves the profile on every operation.
-func (r *RoutingStorage) InvalidateBucket(bucket string) {
-	_ = bucket
-}
-
 func (r *RoutingStorage) pick(ctx context.Context, bucket string) (Storage, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	name := ""
-	r.pinMu.Lock()
-	pin, pinned := r.pins[strings.TrimSpace(bucket)]
-	r.pinMu.Unlock()
-	if pinned {
-		name = pin.profile
-	} else if r.lookup != nil {
-		resolved, err := r.lookup(ctx, bucket)
-		if err != nil {
-			return nil, err
-		}
-		name = strings.TrimSpace(resolved)
+	if name, ok := common.DatasetPlacement(ctx, bucket); ok {
+		return r.backendForProfile(name)
 	}
-	if name == "" {
+	if r.lookup == nil {
 		return r.primary, nil
 	}
-	if impl, ok := r.profiles[name]; ok && impl != nil {
-		return impl, nil
+	name, err := r.lookup(ctx, bucket)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("storage profile %q is not available", name)
-}
-
-// CurrentRoutingStorage returns the routing backend when profiles are active.
-func CurrentRoutingStorage() *RoutingStorage {
-	impl := GetStorageFactory().GetStorage()
-	routing, _ := impl.(*RoutingStorage)
-	return routing
-}
-
-// InvalidateDatasetStorageProfile is kept for update callers. Lookups are no
-// longer cached, so the next operation reads the current profile.
-func InvalidateDatasetStorageProfile(datasetID string) {
-	_ = datasetID
+	return r.backendForProfile(name)
 }
 
 // StorageForProfile returns the backend that owns profile. Uploads keep this
@@ -295,18 +231,4 @@ func (r *RoutingStorage) backendForProfile(profile string) (Storage, error) {
 		return impl, nil
 	}
 	return nil, fmt.Errorf("storage profile %q is not available", name)
-}
-
-// PinDatasetStorageProfile pins cleanup to the profile captured before delete.
-func PinDatasetStorageProfile(datasetID, profile string) {
-	if routing := CurrentRoutingStorage(); routing != nil {
-		routing.PinBucket(datasetID, profile)
-	}
-}
-
-// UnpinDatasetStorageProfile releases a cleanup pin.
-func UnpinDatasetStorageProfile(datasetID string) {
-	if routing := CurrentRoutingStorage(); routing != nil {
-		routing.UnpinBucket(datasetID)
-	}
 }

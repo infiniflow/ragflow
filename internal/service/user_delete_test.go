@@ -413,3 +413,42 @@ func TestDeleteExternalDataCommentMatchesPostCommitOrder(t *testing.T) {
 		t.Fatal("comment must state that the DB row is committed before external cleanup")
 	}
 }
+
+type placementStorage struct {
+	deletionStorage
+	placement string
+	scoped    bool
+}
+
+func (s *placementStorage) Remove(ctx context.Context, bucket, name string, opts ...string) error {
+	s.placement, s.scoped = common.DatasetPlacement(ctx, bucket)
+	return s.deletionStorage.Remove(ctx, bucket, name, opts...)
+}
+
+func TestDeleteUserKeepsSurvivingDatasetPlacement(t *testing.T) {
+	db := setupUserDeletionDB(t)
+	for _, query := range []string{
+		"INSERT INTO user (id, email, nickname, is_active, is_authenticated, is_anonymous) VALUES ('user-1', 'user@example.com', 'User', '0', '1', '0')",
+		"INSERT INTO knowledgebase (id, tenant_id, name, embd_id, permission, created_by, parser_id, doc_num, storage_profile) VALUES ('dataset', 'team', 'Dataset', 'embd', 'team', 'user-2', 'general', 1, 'archive')",
+		"INSERT INTO document (id, kb_id, parser_id, parser_config, type, created_by, suffix, location) VALUES ('doc', 'dataset', 'general', '{}', 'pdf', 'user-1', 'pdf', 'doc.pdf')",
+	} {
+		if err := db.Exec(query).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &placementStorage{}
+	service := UserDeletionService{engine: &deletionEngine{}, storage: store}
+	snapshot, _, err := service.DeleteTx(t.Context(), dao.DB, &entity.User{ID: "user-1", Email: "user@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.datasets) != 0 {
+		t.Fatalf("surviving dataset was deleted: %v", snapshot.datasets)
+	}
+	if warnings := service.CleanupUserExternal(t.Context(), snapshot); len(warnings) != 0 {
+		t.Fatalf("CleanupUserExternal warnings: %v", warnings)
+	}
+	if !store.scoped || store.placement != "archive" {
+		t.Fatalf("cleanup placement = %q (scoped %v), want archive", store.placement, store.scoped)
+	}
+}

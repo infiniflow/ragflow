@@ -44,7 +44,7 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	if req == nil {
 		return nil
 	}
-	engines, err := r.enginesForDatasets(ctx, req.KbIDs)
+	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {
 		return err
 	}
@@ -59,21 +59,13 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 		}
 		return err
 	}
-	for _, impl := range engines {
+	for _, route := range routes {
 		if stopped {
 			return nil
 		}
+		impl := route.engine
 		scoped := *req
-		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, req.KbIDs)
-			if filterErr != nil {
-				return filterErr
-			}
-			scoped.KbIDs = filtered
-			if len(scoped.KbIDs) == 0 {
-				continue
-			}
-		}
+		scoped.KbIDs = route.kbIDs
 		var walkErr error
 		if walker, ok := impl.(types.RowWalker); ok {
 			walkErr = walker.Walk(ctx, &scoped, wrapped)
@@ -91,7 +83,7 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 }
 
 func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
-	engines, err := r.enginesForDatasets(ctx, kbIDs)
+	routes, err := r.datasetRoutes(ctx, kbIDs)
 	if err != nil {
 		return err
 	}
@@ -106,21 +98,11 @@ func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs
 		}
 		return err
 	}
-	for _, impl := range engines {
+	for _, route := range routes {
 		if stopped {
 			return nil
 		}
-		scoped := kbIDs
-		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
-			if filterErr != nil {
-				return filterErr
-			}
-			scoped = filtered
-			if len(scoped) == 0 {
-				continue
-			}
-		}
+		impl, scoped := route.engine, route.kbIDs
 		var walkErr error
 		if walker, ok := impl.(types.MetadataRowWalker); ok {
 			walkErr = walker.WalkMetadata(ctx, tenantID, scoped, wrapped)
@@ -186,45 +168,25 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 	if req == nil {
 		return nil, fmt.Errorf("regexp search request is required")
 	}
-	engines, err := r.enginesForDatasets(ctx, req.KbIDs)
+	routes, err := r.datasetRoutes(ctx, req.KbIDs)
 	if err != nil {
 		return nil, err
 	}
-	if len(engines) == 1 {
-		searcher, ok := engines[0].(regexpSearcher)
+	if len(routes) == 1 {
+		searcher, ok := routes[0].engine.(regexpSearcher)
 		if !ok {
 			return nil, fmt.Errorf("document engine does not support regexp search")
 		}
-		scoped := *req
-		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], req.KbIDs)
-			if filterErr != nil {
-				return nil, filterErr
-			}
-			if len(filtered) == 0 {
-				return &types.SearchResult{}, nil
-			}
-			scoped.KbIDs = filtered
-		}
-		return searcher.SearchByRegexp(ctx, &scoped)
+		return searcher.SearchByRegexp(ctx, req)
 	}
 	merged := &types.SearchResult{}
-	for _, impl := range engines {
-		searcher, ok := impl.(regexpSearcher)
+	for _, route := range routes {
+		searcher, ok := route.engine.(regexpSearcher)
 		if !ok {
 			return nil, fmt.Errorf("document engine does not support regexp search")
 		}
 		scoped := *req
-		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, req.KbIDs)
-			if filterErr != nil {
-				return nil, filterErr
-			}
-			scoped.KbIDs = filtered
-			if len(scoped.KbIDs) == 0 {
-				continue
-			}
-		}
+		scoped.KbIDs = route.kbIDs
 		part, err := searcher.SearchByRegexp(ctx, &scoped)
 		if err != nil {
 			return nil, err

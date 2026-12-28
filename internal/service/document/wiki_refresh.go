@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine"
 	enginetypes "ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/ingestion/knowledge_compile"
@@ -170,7 +171,7 @@ func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, dat
 		return nil
 	}
 	noRefresh, hasNoRefresh := s.docEngine.(noRefreshChunkDeleter)
-	refresher, hasRefresher := s.docEngine.(chunkIndexRefresher)
+	_, hasRefresher := s.docEngine.(chunkIndexRefresher)
 	multiBatch := len(ids) > sourceChunkAvailabilityBatchSize
 	unflushed := false
 	refreshUnflushed := func() error {
@@ -179,7 +180,7 @@ func (s *DocumentService) deleteSourceChunks(ctx context.Context, indexName, dat
 		}
 		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBatchTimeout)
 		defer cancel()
-		return refresher.RefreshChunkIndex(refreshCtx, indexName)
+		return engine.RefreshDatasetChunkIndex(refreshCtx, s.docEngine, indexName, datasetID)
 	}
 	for start := 0; start < len(ids); start += sourceChunkAvailabilityBatchSize {
 		end := min(start+sourceChunkAvailabilityBatchSize, len(ids))

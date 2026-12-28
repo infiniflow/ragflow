@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"ragflow/internal/common"
 	"ragflow/internal/engine/types"
 
 	"gorm.io/gorm"
@@ -221,5 +222,92 @@ func TestRoutingEnginePingUsesPrimaryOnly(t *testing.T) {
 	}
 	if primary.pings != 1 || grouped.pings != 0 {
 		t.Fatalf("pings primary=%d group=%d", primary.pings, grouped.pings)
+	}
+}
+
+type refreshEngine struct {
+	stubDocEngine
+	refreshes int
+	err       error
+}
+
+func (s *refreshEngine) RefreshChunkIndex(context.Context, string) error {
+	s.refreshes++
+	return s.err
+}
+
+func (s *refreshEngine) MetadataStoreExists(context.Context, string) (bool, error) {
+	return s.err == nil, s.err
+}
+
+func TestRefreshDatasetChunkIndexUsesOnlyDatasetEngine(t *testing.T) {
+	primary := &refreshEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &refreshEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, err: fmt.Errorf("offline")}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+	if err := RefreshDatasetChunkIndex(context.Background(), routing, "ragflow_t", "kb-user"); err != nil {
+		t.Fatal(err)
+	}
+	if primary.refreshes != 1 || grouped.refreshes != 0 {
+		t.Fatalf("refreshes primary=%d group=%d", primary.refreshes, grouped.refreshes)
+	}
+	impl, err := ForDataset(context.Background(), routing, "kb-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := impl.MetadataStoreExists(context.Background(), "t"); err != nil || !ok {
+		t.Fatalf("dataset metadata store = %v, %v", ok, err)
+	}
+	if err := RefreshDatasetChunkIndex(context.Background(), routing, "ragflow_t", "kb-ictihat"); err == nil {
+		t.Fatal("expected the dataset engine's refresh error")
+	}
+}
+
+func TestRoutingEngineContextPlacementIsScoped(t *testing.T) {
+	primary := &stubDocEngine{name: "primary"}
+	grouped := &stubDocEngine{name: "ictihat"}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(context.Context, string) (string, error) {
+		return "", nil
+	})
+	cleanup := common.WithDatasetPlacement(context.Background(), "kb-1", "ictihat")
+	if err := routing.CreateChunkStore(cleanup, "ragflow_t", "kb-1", 8, "naive", "English"); err != nil {
+		t.Fatal(err)
+	}
+	if err := routing.CreateChunkStore(context.Background(), "ragflow_t", "kb-1", 8, "naive", "English"); err != nil {
+		t.Fatal(err)
+	}
+	if len(grouped.created) != 1 || len(primary.created) != 1 {
+		t.Fatalf("created primary=%v group=%v", primary.created, grouped.created)
+	}
+	result, err := routing.Search(cleanup, &types.SearchRequest{KbIDs: []string{"kb-1"}, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 1 || result.Chunks[0]["engine"] != "ictihat" {
+		t.Fatalf("search = %+v", result.Chunks)
+	}
+}
+
+func TestRoutingEngineResolvesPlacementsOnce(t *testing.T) {
+	primary := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, nil)
+	lookups := 0
+	routing.SetBatchLookup(func(context.Context, []string) (map[string]string, error) {
+		lookups++
+		return map[string]string{"kb-ictihat": "ictihat"}, nil
+	})
+	if _, err := routing.SearchByRegexp(context.Background(), &types.RegexpSearchRequest{KbIDs: []string{"kb-user", "kb-ictihat"}}); err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 {
+		t.Fatalf("lookups = %d, want 1", lookups)
+	}
+	if len(primary.kbIDs) != 1 || primary.kbIDs[0] != "kb-user" || len(grouped.kbIDs) != 1 || grouped.kbIDs[0] != "kb-ictihat" {
+		t.Fatalf("scoped kbIDs primary=%v group=%v", primary.kbIDs, grouped.kbIDs)
 	}
 }

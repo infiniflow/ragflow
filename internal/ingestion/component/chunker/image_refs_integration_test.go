@@ -91,7 +91,7 @@ func TestMarkdownImageReferencesLifecycle(t *testing.T) {
 	settle := func(ctx context.Context) error {
 		return run.Settle(ctx, func(images []entity.ImageRefOwner) error {
 			pending = len(images)
-			if err := chunkversion.RefreshImageOwners(ctx, eng, index); err != nil {
+			if err := chunkversion.RefreshImageOwners(ctx, eng, index, kb); err != nil {
 				return err
 			}
 			return chunkversion.ReclaimImageRefs(ctx, eng, index, kb, doc, images)

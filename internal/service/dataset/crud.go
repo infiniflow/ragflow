@@ -845,10 +845,7 @@ func (d *DatasetService) CleanupDatasetExternal(ctx context.Context, plan Datase
 	// full 5-minute window, matching the post-commit pattern in document/chunk.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
-	storage.PinDatasetStorageProfile(plan.KBID, plan.StorageProfile)
-	defer storage.UnpinDatasetStorageProfile(plan.KBID)
-	engine.PinDatasetResourceGroup(plan.KBID, plan.StorageProfile)
-	defer engine.UnpinDatasetResourceGroup(plan.KBID)
+	cleanupCtx = common.WithDatasetPlacement(cleanupCtx, plan.KBID, plan.StorageProfile)
 	for _, location := range plan.DocLocations {
 		exists, err := storageImpl.ObjectExists(cleanupCtx, plan.KBID, location)
 		if err != nil {
