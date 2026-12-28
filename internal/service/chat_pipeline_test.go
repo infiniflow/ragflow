@@ -2046,6 +2046,8 @@ func TestAsyncChatEmptyResponseQuoteDisabled(t *testing.T) {
 	chat.KBIDs = entity.JSONSlice{"kb-1"}
 	chat.PromptConfig["system"] = "Answer using {knowledge}"
 	chat.PromptConfig["empty_response"] = "Nothing found."
+	chat.PromptConfig["use_kg"] = true
+	chat.PromptConfig["toc_enhance"] = true
 	ctx := serviceTestContext(t, "user-1", "tenant-1")
 	results, err := NewChatPipelineService().AsyncChat(ctx, chat,
 		[]map[string]interface{}{{"role": "user", "content": "Question"}}, true,

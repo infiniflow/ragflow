@@ -14,39 +14,16 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { TopNFormField } from '@/components/top-n-item';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  useFormField,
-} from '@/components/ui/form';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
-import {
-  type ComponentPropsWithoutRef,
-  type ComponentRef,
-  forwardRef,
-  memo,
-  useMemo,
-} from 'react';
-import { useForm, useFormContext } from 'react-hook-form';
+import { memo, useMemo } from 'react';
 import { z } from 'zod';
 import { GainflowFreshness, initialGainflowSearchValues } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
-import { FormWrapper } from '../components/form-wrapper';
-import { Output } from '../components/output';
-import { QueryVariable } from '../components/query-variable';
+import { SelectFormField } from '../components/labeled-select';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 const GainflowFreshnessLabelKeys: Record<GainflowFreshness, string> = {
   [GainflowFreshness.Any]: 'gainflowFreshnessAny',
@@ -55,14 +32,6 @@ const GainflowFreshnessLabelKeys: Record<GainflowFreshness, string> = {
   [GainflowFreshness.Month]: 'gainflowFreshnessMonth',
   [GainflowFreshness.Year]: 'gainflowFreshnessYear',
 };
-
-const LabeledSelect = forwardRef<
-  ComponentRef<typeof SelectWithSearch>,
-  ComponentPropsWithoutRef<typeof SelectWithSearch>
->(function LabeledSelect(props, ref) {
-  const { formItemId } = useFormField();
-  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
-});
 
 export function useGainflowFormPartialSchema() {
   const { t } = useTranslate('flow');
@@ -89,7 +58,6 @@ export function withGainflowTopNDefault<T extends Record<string, any>>(
 
 export function GainflowWidgets() {
   const { t } = useTranslate('flow');
-  const form = useFormContext();
 
   const freshnessOptions = useMemo(
     () =>
@@ -103,60 +71,29 @@ export function GainflowWidgets() {
   return (
     <>
       <ApiKeyField placeholder={t('gainflowApiKeyTip')} required></ApiKeyField>
-      <FormField
-        control={form.control}
-        name={'freshness'}
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel tooltip={t('gainflowFreshnessTip')}>
-              {t('gainflowFreshness')}
-            </FormLabel>
-            <FormControl>
-              <LabeledSelect {...field} options={freshnessOptions} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
+      <SelectFormField
+        name="freshness"
+        label={t('gainflowFreshness')}
+        tooltip={t('gainflowFreshnessTip')}
+        options={freshnessOptions}
       />
       <TopNFormField max={10}></TopNFormField>
     </>
   );
 }
 
-const GainflowOutputList = buildOutputList(initialGainflowSearchValues.outputs);
-
 function GainflowForm({ node }: INextOperatorForm) {
-  const formValues = useFormValues(initialGainflowSearchValues, node);
-  const defaultValues = useMemo(
-    () => withGainflowTopNDefault(formValues),
-    [formValues],
-  );
   const partialSchema = useGainflowFormPartialSchema();
-  const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...partialSchema }),
-    [partialSchema],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: 'onChange',
-  });
-
-  useWatchFormChange(node?.id, form);
 
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <GainflowWidgets></GainflowWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={GainflowOutputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={initialGainflowSearchValues}
+      partialSchema={partialSchema}
+      validateOnChange
+    >
+      <GainflowWidgets></GainflowWidgets>
+    </StandardSearchNodeForm>
   );
 }
 

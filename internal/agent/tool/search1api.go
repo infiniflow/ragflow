@@ -169,7 +169,7 @@ func (s *Search1APITool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 		return search1APIErrJSON(fmt.Errorf("search1api: api_key is required")), nil
 	}
 
-	channel, err := search1APIEnumArg("channel", args.Channel, search1APIChannels, s.defaults.Channel)
+	channel, err := validateSearchEnumArg("search1api", "channel", args.Channel, search1APIChannels, s.defaults.Channel, true)
 	if err != nil {
 		return search1APIErrJSON(err), nil
 	}
@@ -177,7 +177,7 @@ func (s *Search1APITool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 	if err != nil {
 		return search1APIErrJSON(err), nil
 	}
-	timeRange, err := search1APIEnumArg("time_range", args.TimeRange, search1APITimeRanges, "any")
+	timeRange, err := validateSearchEnumArg("search1api", "time_range", args.TimeRange, search1APITimeRanges, "any", true)
 	if err != nil {
 		return search1APIErrJSON(err), nil
 	}
@@ -248,20 +248,6 @@ func search1APIChannelServices(channel string) []string {
 		return search1APINewsServices
 	}
 	return search1APIGeneralServices
-}
-
-// search1APIEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// Search1API as-is.
-func search1APIEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(allowed, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("search1api: %s %q is not supported, it should be one of %v", name, value, allowed)
 }
 
 // search1APIMaxResultsArg returns the model's result count if it gave a
