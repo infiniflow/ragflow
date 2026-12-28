@@ -422,10 +422,7 @@ func TestPaddleOCRPollResultURL(t *testing.T) {
 		{"flat URL fallback", `{"data":{"state":"done","resultJsonUrl":"flat"}}`, "flat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
+			server := newStaticBodyServer(t, tc.body)
 			got, err := driver.pollPaddleOCRJob(t.Context(), nil, server.URL, "job-1")
 			if err != nil || got != tc.want {
 				t.Fatalf("pollPaddleOCRJob = %q, %v, want %q", got, err, tc.want)
