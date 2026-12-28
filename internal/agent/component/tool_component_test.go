@@ -18,6 +18,7 @@ package component
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	einotool "github.com/cloudwego/eino/components/tool"
 	"gorm.io/gorm"
 
@@ -544,6 +546,86 @@ func TestToolBackedComponentGitHubIntegration(t *testing.T) {
 	chunks := state.GetRetrievalChunks()
 	if len(chunks) != 1 || chunks[0]["document_name"] != "ragflow" {
 		t.Fatalf("recorded references = %#v", chunks)
+	}
+}
+
+// A query result reaches the canvas through JSON. Its numbers have to be shown
+// as the database returned them, not as float64 values such as 1.234567e+06.
+func TestToolBackedComponentExeSQLKeepsNumbersAndNulls(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT \\* FROM orders").WillReturnRows(
+		sqlmock.NewRows([]string{"id", "amount", "account", "note"}).
+			AddRow(int64(1234567), 2500000.5, int64(9007199254740993), nil).
+			AddRow(int64(7), 0.25, int64(8), "a|b"))
+	conn, err := agenttool.NewExeSQLConnParams(map[string]any{
+		"db_type": "mysql", "host": "1.1.1.1", "database": "shop", "username": "u", "password": "p",
+	})
+	if err != nil {
+		t.Fatalf("NewExeSQLConnParams: %v", err)
+	}
+	exesql := agenttool.NewExeSQLTool(conn).WithExeSQLDialer(func(_, _ string) (*sql.DB, error) { return db, nil })
+	component := &ToolBackedComponent{name: componentNameExeSQL, tool: exesql, spec: exesql.ComponentSpec()}
+
+	outputs, err := component.Invoke(t.Context(), nil, map[string]any{"sql": "SELECT * FROM orders"})
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	want := strings.Join([]string{
+		"| id | amount | account | note |",
+		"| --- | --- | --- | --- |",
+		"| 1234567 | 2500000.5 | 9007199254740993 |  |",
+		"| 7 | 0.25 | 8 | a\\|b |",
+	}, "\n")
+	if got := outputs["formalized_content"]; got != want {
+		t.Errorf("formalized_content =\n%s\nwant\n%s", got, want)
+	}
+	raw, err := json.Marshal(outputs["json"])
+	if err != nil {
+		t.Fatalf("marshal json output: %v", err)
+	}
+	if !strings.Contains(string(raw), `"account":9007199254740993`) || !strings.Contains(string(raw), `"note":null`) {
+		t.Errorf("json output = %s", raw)
+	}
+}
+
+// The json output holds Go numbers, so templates can calculate with them and a
+// zero is false. An unsigned BIGINT above int64 keeps its digits.
+func TestToolBackedComponentExeSQLNumbersInLaterNodes(t *testing.T) {
+	exesql := agenttool.NewExeSQLTool(agenttool.ExeSQLConnParams{})
+	outputs := exesql.BuildComponentOutputs(parseToolEnvelopeLossless(`{"rows":[{"qty":3,"amount":0.25,"zero":0,
+		"account":9007199254740993,"uid":11099848653006015581,"tiny":1e-12,"huge":100000000000000000000}]}`))
+
+	row := outputs["json"].([]any)[0].([]any)[0].(map[string]any)
+	want := map[string]any{
+		"qty": 3.0, "amount": 0.25, "zero": 0.0, "account": int64(9007199254740993),
+		"uid": json.Number("11099848653006015581"), "tiny": 1e-12, "huge": 1e20,
+	}
+	if !reflect.DeepEqual(row, want) {
+		t.Errorf("row = %#v, want %#v", row, want)
+	}
+	if isTruthy(row["zero"]) || !isTruthy(row["tiny"]) || !isTruthy(row["uid"]) {
+		t.Errorf("isTruthy: zero = %v, tiny = %v, uid = %v", isTruthy(row["zero"]), isTruthy(row["tiny"]), isTruthy(row["uid"]))
+	}
+
+	state := runtime.NewCanvasState("r1", "t1")
+	state.SetVar("sql_0", "json", outputs["json"])
+	for expression, want := range map[string]string{
+		"{{ r.qty * 2 }}":     "6.0",
+		"{{ r.amount * 2 }}":  "0.5",
+		"{{ r.account + 1 }}": "9007199254740994",
+		"{{ r.uid }}":         "11099848653006015581",
+		"{% if r.zero %}yes{% else %}no{% endif %}": "no",
+	} {
+		got, err := runtime.ResolveTemplateJinja("{% for r in sql_0.json[0] %}"+expression+"{% endfor %}", state)
+		if err != nil {
+			t.Errorf("%s: %v", expression, err)
+		} else if got != want {
+			t.Errorf("%s = %q, want %q", expression, got, want)
+		}
 	}
 }
 
