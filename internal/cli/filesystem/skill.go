@@ -1530,9 +1530,13 @@ func ValidateSkillDirectory(skillPath string, versionOverride string, nameOverri
 	var skillMdFile *SkillFile
 	for _, f := range validFiles {
 		normalized := strings.ToLower(f.Path)
-		if normalized == "skill.md" || strings.HasSuffix(normalized, "/skill.md") {
+		if normalized == "skill.md" {
 			skillMdFile = f
 			break
+		}
+		// Keep the first nested manifest only as a fallback for wrapped skills.
+		if skillMdFile == nil && strings.HasSuffix(normalized, "/skill.md") {
+			skillMdFile = f
 		}
 	}
 

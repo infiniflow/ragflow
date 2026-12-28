@@ -102,3 +102,26 @@ func TestResolveSkillFilePathNormalizesWindowsSeparators(t *testing.T) {
 		t.Fatalf("resolveSkillFilePath = %q, want %q", got, want)
 	}
 }
+
+func TestStageSkillBundlePrefersRootManifest(t *testing.T) {
+	bundle := &source.SkillBundle{
+		Name: "demo",
+		Files: map[string][]byte{
+			"SKILL.md":          []byte("---\nname: demo\ndescription: root\n---\n"),
+			"Examples/skill.md": []byte("---\nname: example\ndescription: nested\n---\n"),
+		},
+	}
+	tmp, dir, err := stageSkillBundle(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmp)
+
+	result, files, err := ValidateSkillDirectory(dir, "", bundle.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Valid || result.Description != "root" || len(files) != 2 {
+		t.Fatalf("expected root metadata and both files, got %+v with %d files", result, len(files))
+	}
+}
