@@ -93,6 +93,8 @@ func TestNormalizePDFPages(t *testing.T) {
 	}{
 		{"not a slice", "1-100"},
 		{"from>to", f64([2]float64{5, 3})},
+		{"nonpositive typed start", [][]int{{0, 5}}},
+		{"wrong typed arity", [][]int{{1}}},
 		{"from<1", f64([2]float64{0, 5})},
 		{"from<1 negative", f64([2]float64{-3, 5})},
 		{"mixed valid and invalid", f64([2]float64{1, 10}, [2]float64{9, 2}, [2]float64{20, 30})},
@@ -126,12 +128,7 @@ func TestNormalizePDFPages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("first pass: %v", err)
 		}
-		// Convert [][]int to []any of []any for the second pass.
-		raw2 := make([]any, 0, len(once))
-		for _, r := range once {
-			raw2 = append(raw2, []any{r[0], r[1]})
-		}
-		twice, err := NormalizePDFPages(raw2)
+		twice, err := NormalizePDFPages(once)
 		if err != nil {
 			t.Fatalf("second pass: %v", err)
 		}

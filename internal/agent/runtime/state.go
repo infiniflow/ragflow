@@ -945,14 +945,23 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	if chunkValues == nil {
 		chunkValues = make([]any, 0, len(chunks))
 	}
-	seenChunkIDs := make(map[string]int, len(chunkValues)+len(chunks))
+	// Normally both indices identify the same row. A pre-existing snapshot
+	// may contain duplicates: image references belong to the first match,
+	// while AgenticSearch updates the last match for its stored excerpts.
+	type positions struct{ first, last int }
+	seenChunkIDs := make(map[string]positions, len(chunkValues)+len(chunks))
 	for i, value := range chunkValues {
 		chunk, ok := value.(map[string]any)
 		if !ok {
 			continue
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			seenChunkIDs[id] = i
+			pos, found := seenChunkIDs[id]
+			if !found {
+				pos.first = i
+			}
+			pos.last = i
+			seenChunkIDs[id] = pos
 		}
 	}
 	// Excerpts can contain newlines or be prefixes of one another. Keep
@@ -965,29 +974,24 @@ func (s *CanvasState) setRetrievalReferences(chunks, docAggs []map[string]any, e
 	for _, chunk := range chunks {
 		if excerpts != nil {
 			id, _ := chunk["chunk_id"].(string)
-			if i, found := seenChunkIDs[id]; !found {
+			if pos, found := seenChunkIDs[id]; !found {
 				parts := make([]any, 0, len(excerpts[id]))
 				for _, excerpt := range excerpts[id] {
 					parts = append(parts, excerpt)
 				}
 				published[id] = parts
 			} else if parts, owned := published[id].([]any); owned {
-				existing := chunkValues[i].(map[string]any)
-				chunkValues[i], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
+				existing := chunkValues[pos.last].(map[string]any)
+				chunkValues[pos.last], published[id] = mergeSearchExcerpts(existing, parts, excerpts[id])
 			}
 		}
 		if id, ok := retrievalReferenceID(chunk); ok {
-			if _, exists := seenChunkIDs[id]; exists {
-				for i, value := range chunkValues {
-					existing, ok := value.(map[string]any)
-					if ok && retrievalReferenceIDEquals(existing, id) {
-						chunkValues[i] = mergeRetrievalImageReferences(existing, chunk)
-						break
-					}
-				}
+			if pos, exists := seenChunkIDs[id]; exists {
+				existing := chunkValues[pos.first].(map[string]any)
+				chunkValues[pos.first] = mergeRetrievalImageReferences(existing, chunk)
 				continue
 			}
-			seenChunkIDs[id] = len(chunkValues)
+			seenChunkIDs[id] = positions{first: len(chunkValues), last: len(chunkValues)}
 		}
 		chunkValues = append(chunkValues, chunk)
 	}
@@ -1042,11 +1046,6 @@ func mergeSearchExcerpts(existing map[string]any, parts []any, excerpts []string
 	updated := maps.Clone(existing)
 	updated["content"], updated["content_with_weight"] = text, text
 	return updated, parts
-}
-
-func retrievalReferenceIDEquals(chunk map[string]any, id string) bool {
-	got, ok := retrievalReferenceID(chunk)
-	return ok && got == id
 }
 
 func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
