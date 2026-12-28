@@ -94,7 +94,7 @@ To use Xiaomi-OCR-0, add a **XiaomiOCR** instance under **Model providers** with
 
 ##### Table Parsing
 
-Select **DeepDOC** or **TCADP Parser** from the **Parser** list to extract table content and structure. Vision models are configured through the shared **Enable vision enhancement** setting above.
+Spreadsheet files use RAGFlow's built-in structured parser. Vision models are configured through the shared **Enable vision enhancement** setting above.
 
 ##### Image Parsing
 

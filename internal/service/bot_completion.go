@@ -324,6 +324,17 @@ func (s *BotService) ChatbotCompletion(
 		return nil, code, normalizedErr
 	}
 
+	ctx = permission.NewBotExecutionContext(ctx)
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: dialogID})
+	if err != nil {
+		code := common.CodeServerError
+		var coded *common.CodedError
+		if errors.As(err, &coded) {
+			code = coded.Code
+		}
+		return nil, code, err
+	}
+
 	// 2. Resolve or create the session row.
 	if req.SessionID == "" {
 		// Seed a new session. An empty question is the opening handshake:
@@ -376,7 +387,7 @@ func (s *BotService) ChatbotCompletion(
 		}
 	}
 
-	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID, dao.ConversationHistoryOptions{NoHistory: true})
+	session, err := s.chatDAO.GetBySessionIDAndChatID(ctx, dao.DB, req.SessionID, dialogID, entity.ConversationHistoryOptions{NoHistory: true})
 	if err != nil {
 		if dao.IsNotFoundErr(err) {
 			return nil, common.CodeDataError, errors.New("session not found")

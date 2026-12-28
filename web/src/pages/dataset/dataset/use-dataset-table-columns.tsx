@@ -14,12 +14,9 @@
  *  limitations under the License.
  */
 
+import { createSelectionColumn } from '@/components/data-table-selection-column';
 import { FileIcon } from '@/components/icon-font';
 import { Button } from '@/components/ui/button';
-import {
-  SelectAllCheckbox,
-  SelectRowCheckbox,
-} from '@/components/ui/selection-checkbox';
 import {
   Tooltip,
   TooltipContent,
@@ -75,45 +72,7 @@ export function useDatasetTableColumns({
 
   const columns: ColumnDef<IDocumentInfo>[] = useMemo(
     () => [
-      {
-        id: 'select',
-        header: ({ table }) => {
-          const canSelectAnyRow = table
-            .getRowModel()
-            .rows.some((row) => row.getCanSelect());
-          const isAllSelected = table.getIsAllPageRowsSelected();
-          const isSomeSelected = table.getIsSomePageRowsSelected();
-          return (
-            <SelectAllCheckbox
-              visible={isAllSelected || isSomeSelected}
-              checked={isAllSelected || (isSomeSelected && 'indeterminate')}
-              onCheckedChange={() =>
-                table.toggleAllPageRowsSelected(
-                  !isAllSelected && !isSomeSelected,
-                )
-              }
-              aria-label="Select all"
-              disabled={!canSelectAnyRow}
-            />
-          );
-        },
-        cell: ({ row, table }) => {
-          const isSelectionActive =
-            table.getIsAllPageRowsSelected() ||
-            table.getIsSomePageRowsSelected();
-          return (
-            <SelectRowCheckbox
-              selectionActive={isSelectionActive}
-              checked={row.getIsSelected()}
-              onCheckedChange={(value) => row.toggleSelected(!!value)}
-              aria-label="Select row"
-              disabled={!row.getCanSelect()}
-            />
-          );
-        },
-        enableSorting: false,
-        enableHiding: false,
-      },
+      createSelectionColumn<IDocumentInfo>(),
       {
         accessorKey: 'name',
         header: ({ column }) => {

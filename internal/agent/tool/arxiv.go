@@ -47,6 +47,8 @@ const arxivPromptMaxTokens = 200000
 
 const arxivMaxResponseBytes = 4 << 20
 
+const arxivMaxErrorBytes = 16 << 10
+
 var arxivDataImagePattern = regexp.MustCompile(`!?\[[a-z]+\]\(data:image/png;base64,[ 0-9A-Za-z/_=+\-]+\)`)
 
 var arxivNewlinePattern = regexp.MustCompile(`\n+`)
@@ -171,6 +173,24 @@ func buildArxivURL(query string, topN int, sortBy string) string {
 	return "https://export.arxiv.org/api/query?" + q.Encode()
 }
 
+// arXiv API User's Manual §3.4: an error feed contains one entry whose
+// ID points to /api/errors. A paper can also have the title "Error".
+func (feed arxivAtom) errorSummary() string {
+	if len(feed.Entries) != 1 {
+		return ""
+	}
+	entry := feed.Entries[0]
+	id, _, _ := strings.Cut(strings.TrimSpace(entry.ID), "#")
+	if id != "http://arxiv.org/api/errors" && id != "https://arxiv.org/api/errors" {
+		return ""
+	}
+	summary := normalizeArxivWhitespace(entry.Summary)
+	if summary == "" {
+		return "query failed"
+	}
+	return common.TruncateRunes(summary, 256)
+}
+
 // parseArxivAtom decodes the upstream Atom XML and returns the model-
 // facing results. Exposed at package scope for unit testing with canned
 // XML.
@@ -178,6 +198,9 @@ func parseArxivAtom(body []byte) ([]arxivResult, error) {
 	var feed arxivAtom
 	if err := xml.NewDecoder(bytes.NewReader(body)).Decode(&feed); err != nil {
 		return nil, fmt.Errorf("arxiv: decode atom: %w", err)
+	}
+	if detail := feed.errorSummary(); detail != "" {
+		return nil, fmt.Errorf("arxiv: %s", detail)
 	}
 	results := make([]arxivResult, 0, len(feed.Entries))
 	for _, e := range feed.Entries {
@@ -265,8 +288,15 @@ func (a *ArxivTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return arxivErrJSON(fmt.Errorf("arxiv: upstream returned %d", resp.StatusCode)),
-			fmt.Errorf("arxiv: upstream returned %d", resp.StatusCode)
+		err := fmt.Errorf("arxiv: upstream returned %d", resp.StatusCode)
+		var feed arxivAtom
+		if resp.StatusCode == http.StatusBadRequest &&
+			xml.NewDecoder(io.LimitReader(resp.Body, arxivMaxErrorBytes)).Decode(&feed) == nil {
+			if detail := feed.errorSummary(); detail != "" {
+				err = fmt.Errorf("%w: %s", err, detail)
+			}
+		}
+		return arxivErrJSON(err), err
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, arxivMaxResponseBytes+1))

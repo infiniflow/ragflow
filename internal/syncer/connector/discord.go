@@ -263,7 +263,7 @@ func (c *DiscordConnector) ValidateConnectorSetting(ctx context.Context, request
 	if err := c.Validate(ctx); err != nil {
 		return err
 	}
-	targets, err := c.listTargets(ctx)
+	targets, _, err := c.listTargets(ctx)
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,9 @@ func (c *DiscordConnector) ValidateConnectorSetting(ctx context.Context, request
 
 // OpenSync opens one sync session over the configured channels and threads.
 func (c *DiscordConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
-	targets, err := c.listTargets(ctx)
+	// A partial listing only means fewer targets to read here; sync indexes what
+	// it can see and deletes nothing.
+	targets, _, err := c.listTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -360,18 +362,27 @@ func encodeDiscordCursor(fingerprint, target, message string) string {
 
 // OpenPrune opens one complete slim snapshot session.
 func (c *DiscordConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
-	targets, err := c.listTargets(ctx)
+	// A prune snapshot decides what gets deleted: a channel or thread kind the
+	// listing could not read would look absent, and its documents would be
+	// deleted as stale. Refuse the snapshot instead of pruning on a partial one.
+	targets, complete, err := c.listTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &discordPruneSession{
-		connector: c,
-		iter:      newDiscordMessageIterator(c, targets, c.startDate, time.Time{}, "", ""),
-	}, nil
+	if !complete {
+		return nil, fmt.Errorf("discord target listing is incomplete: a channel, thread listing or active-thread listing was not readable, so a prune snapshot would delete documents that still exist")
+	}
+	iter := newDiscordMessageIterator(c, targets, c.startDate, time.Time{}, "", "")
+	iter.requireComplete = true
+	return &discordPruneSession{connector: c, iter: iter}, nil
 }
 
 // listTargets enumerates guild text channels and their threads.
-func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, error) {
+// listTargets enumerates guild text channels and their threads. complete is
+// false when any listing was skipped because Discord answered 403, which sync
+// tolerates and prune must not.
+func (c *DiscordConnector) listTargets(ctx context.Context) (targets []discordTarget, complete bool, err error) {
+	complete = true
 	guildIDs := make([]string, 0, len(c.serverIDs))
 	if len(c.serverIDs) > 0 {
 		for guildID := range c.serverIDs {
@@ -380,7 +391,7 @@ func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, er
 	} else {
 		guilds, err := c.listGuilds(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, guild := range guilds {
 			guildIDs = append(guildIDs, guild.ID)
@@ -388,14 +399,14 @@ func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, er
 	}
 	sort.Strings(guildIDs)
 
-	var targets []discordTarget
 	for _, guildID := range guildIDs {
 		var channels []discordChannel
 		if status, err := c.getJSON(ctx, http.MethodGet, "/guilds/"+url.PathEscape(guildID)+"/channels", nil, &channels); err != nil {
 			if status == http.StatusForbidden {
+				complete = false
 				continue
 			}
-			return nil, err
+			return nil, false, err
 		}
 
 		selected := map[string]discordChannel{}
@@ -417,9 +428,10 @@ func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, er
 				threads, status, err := c.listArchivedThreads(ctx, ch.ID, kind)
 				if err != nil {
 					if status == http.StatusForbidden {
+						complete = false
 						continue
 					}
-					return nil, err
+					return nil, false, err
 				}
 				for _, thread := range threads {
 					targets = append(targets, discordTarget{channelID: thread.ID, name: thread.Name, isThread: true})
@@ -430,9 +442,10 @@ func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, er
 		activeThreads, status, err := c.listActiveThreads(ctx, guildID)
 		if err != nil {
 			if status == http.StatusForbidden {
+				complete = false
 				continue
 			}
-			return nil, err
+			return nil, false, err
 		}
 		for _, thread := range activeThreads {
 			if _, ok := selected[thread.ParentID]; ok {
@@ -440,7 +453,7 @@ func (c *DiscordConnector) listTargets(ctx context.Context) ([]discordTarget, er
 			}
 		}
 	}
-	return targets, nil
+	return targets, complete, nil
 }
 
 // listGuilds returns all guilds the bot can see.
@@ -593,6 +606,11 @@ type discordMessageIterator struct {
 	page        []discordMessage
 	before      string
 	targetDone  bool
+
+	// requireComplete makes a 403 on a message read an error instead of a skip.
+	// A sync only loses messages it would not have indexed anyway; a prune
+	// snapshot that skips them would delete the documents they back.
+	requireComplete bool
 }
 
 func newDiscordMessageIterator(c *DiscordConnector, targets []discordTarget, lowerBound, upperBound time.Time, resumeTarget, resumeBefore string) *discordMessageIterator {
@@ -630,6 +648,9 @@ func (it *discordMessageIterator) next(ctx context.Context) (discordMessageWithT
 			var messages []discordMessage
 			if status, err := it.connector.getJSON(ctx, http.MethodGet, "/channels/"+url.PathEscape(target.channelID)+"/messages", query, &messages); err != nil {
 				if status == http.StatusForbidden {
+					if it.requireComplete {
+						return discordMessageWithTarget{}, fmt.Errorf("discord messages of %s are not readable (403), so the prune snapshot would be incomplete", target.channelID)
+					}
 					it.advanceTarget()
 					continue
 				}

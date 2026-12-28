@@ -951,7 +951,6 @@ export function useFetchDocumentStructureGraphById(
         )
       : DocumentStructureKeys.graph(datasetId, documentId),
     enabled,
-    initialData: null,
     gcTime: 0,
     placeholderData: keepPreviousData,
     queryFn: async () => {

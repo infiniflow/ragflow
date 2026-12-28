@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/agent/component"
 	"ragflow/internal/agent/runtime"
 	agentsandbox "ragflow/internal/agent/sandbox"
+	"ragflow/internal/agent/templates"
 	agenttool "ragflow/internal/agent/tool"
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
@@ -388,11 +389,10 @@ var ErrAgentStorageError = errors.New("agent storage error")
 // AgentService agent service
 type AgentService struct {
 	canvasDAO                   *dao.UserCanvasDAO
-	canvasTemplateDAO           *dao.CanvasTemplateDAO
 	userDAO                     *dao.UserDAO
 	userTenantDAO               *dao.UserTenantDAO
 	versionDAO                  *dao.UserCanvasVersionDAO
-	api4ConversationDAO         *dao.API4ConversationDAO
+	api4ConversationDAO         *APIConversationHistoryStore
 	compilationTemplateGroupDAO *dao.CompilationTemplateGroupDAO
 	compilationTemplateDAO      *dao.CompilationTemplateDAO
 
@@ -519,11 +519,10 @@ func NewAgentServiceWithOptions(
 	}
 	return &AgentService{
 		canvasDAO:                   dao.NewUserCanvasDAO(),
-		canvasTemplateDAO:           dao.NewCanvasTemplateDAO(),
 		userDAO:                     dao.NewUserDAO(),
 		userTenantDAO:               dao.NewUserTenantDAO(),
 		versionDAO:                  dao.NewUserCanvasVersionDAO(),
-		api4ConversationDAO:         dao.NewAPI4ConversationDAO(),
+		api4ConversationDAO:         NewAPIConversationHistoryStore(),
 		compilationTemplateGroupDAO: dao.NewCompilationTemplateGroupDAO(),
 		compilationTemplateDAO:      dao.NewCompilationTemplateDAO(),
 		runner:                      canvas.NewRunner(),
@@ -535,9 +534,9 @@ func NewAgentServiceWithOptions(
 	}
 }
 
-// ListTemplates returns every canvas template from the template store.
+// ListTemplates returns the embedded agent template catalogue.
 func (s *AgentService) ListTemplates(ctx context.Context) ([]*entity.CanvasTemplate, error) {
-	return s.canvasTemplateDAO.GetAll(ctx, dao.DB)
+	return templates.List()
 }
 
 // AgentItem is one entry in the list response.
@@ -1583,7 +1582,7 @@ func (s *AgentService) DeleteAgent(ctx context.Context, canvasID string) error {
 		if err := s.canvasDAO.DeleteTx(ctx, tx, canvasID); err != nil {
 			return fmt.Errorf("delete agent %s: %w", canvasID, err)
 		}
-		return nil
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
 	})
 }
 
@@ -1904,6 +1903,10 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		} else if err := checkAgentSessionRunPermission(ctx, existingSession); err != nil {
 			return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 		}
+	}
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+	if err != nil {
+		return nil, err
 	}
 	messageID := common.GenerateToken()
 	questionSaved := false

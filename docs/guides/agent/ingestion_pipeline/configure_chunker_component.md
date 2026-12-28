@@ -21,7 +21,7 @@ Choose **Image strategy** on the chunker that produces the final chunks. The set
 - **Standard** (default) uses the chunker's usual handling of images and previews.
 - **Image references** uses the chunker's usual text splitting rules, then places each figure at its original position in the resulting text. Image captions do not count toward the chunk size. For example, if a single chunk contains a description, two diagrams and a conclusion, retrieving the conclusion also returns both diagrams in reading order. Text overlap does not duplicate images. An image without a reliable owner, such as one between ambiguous Q&A pairs, can remain separate.
 
-For XLSX files, choose the built-in **Table** template. In **Parser**, select **DeepDOC** for **Spreadsheet**. Then open **Table Chunker** and set **Image strategy** to **Image references**.
+For XLSX files, choose the built-in **Table** template. The Parser uses the built-in structured spreadsheet parser. Then open **Table Chunker** and set **Image strategy** to **Image references**.
 
 **Table Chunker** uses the worksheet and original data row to match each picture to a chunk. Pictures appear below the table. Pictures anchored to a header or a row without data stay separate. Switching strategies preserves row grouping and the **Include header and caption in each chunk** setting.
 

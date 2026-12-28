@@ -21,13 +21,17 @@ jest.mock('@/constants/build-target', () => ({
 import { IntegrationChildren, NavItems, NavItemKey } from './navigation';
 
 describe('desktop navigation', () => {
-  it('keeps Studio but hides Library and Team', () => {
+  it('hides Studio, Library and Team', () => {
     const keys = NavItems.map((item) => item.key);
-    expect(keys).toContain(NavItemKey.Studio);
+    expect(keys).not.toContain(NavItemKey.Studio);
     expect(keys).not.toContain(NavItemKey.Library);
     expect(keys).not.toContain(NavItemKey.Team);
     expect(keys).toEqual(
-      expect.arrayContaining([NavItemKey.Home, NavItemKey.Context]),
+      expect.arrayContaining([
+        NavItemKey.Home,
+        NavItemKey.Context,
+        NavItemKey.Application,
+      ]),
     );
   });
 

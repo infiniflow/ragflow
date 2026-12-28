@@ -311,3 +311,21 @@ func TestOCRCropsFailedRetryMarksPage(t *testing.T) {
 		t.Fatalf("missing retry failure: %v", issue.err)
 	}
 }
+
+func (*nonBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+func (*recordingBatchAnalyzer) Table() pdf.TableBuilder { return pdf.NoopTableBuilder{} }
+
+// TestInferOCRRecognizeBatchEmptyCropsShortCircuits pins that an empty crop
+// slice must not invoke the analyzer's batch path.
+func TestInferOCRRecognizeBatchEmptyCropsShortCircuits(t *testing.T) {
+	a := &recordingBatchAnalyzer{healthy: true}
+	p := &Parser{}
+	got, err := p.inferOCRRecognizeBatch(context.Background(), a, nil)
+	if err != nil || got != nil {
+		t.Fatalf("inferOCRRecognizeBatch(nil) = %+v, %v, want nil, nil", got, err)
+	}
+	if a.callCount != 0 {
+		t.Fatalf("batch OCRRecognizeBatch callCount = %d, want 0", a.callCount)
+	}
+}
