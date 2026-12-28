@@ -17,7 +17,6 @@
 package golden
 
 import (
-	"encoding/json"
 	"testing"
 
 	"ragflow/internal/ingestion/component/schema"
@@ -61,24 +60,20 @@ func TestChunksToAny(t *testing.T) {
 }
 
 func TestAnalyzeTreeProducts_TreeShape(t *testing.T) {
-	vector := json.RawMessage(`[0.1,0.2,0.3]`)
+	vector := []float64{0.1, 0.2, 0.3}
 	chunks := []schema.ChunkDoc{
-		{Text: "root summary", Extra: mustExtras(t, map[string]any{
-			"id": "r1", "doc_id": "d1", "compile_kwd": "tree",
+		{Text: "root summary", ID: "r1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "root", "raptor_layer_int": float64(-1), "q_3_vec": vector,
-		})},
-		{Text: "leaf A", Extra: mustExtras(t, map[string]any{
-			"id": "a1", "doc_id": "d1", "compile_kwd": "tree",
+		}},
+		{Text: "leaf A", ID: "a1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "summary", "raptor_layer_int": float64(0), "parent_kwd": "r1", "q_3_vec": vector,
-		})},
-		{Text: "leaf B", Extra: mustExtras(t, map[string]any{
-			"id": "b1", "doc_id": "d1", "compile_kwd": "tree",
+		}},
+		{Text: "leaf B", ID: "b1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "summary", "raptor_layer_int": float64(0), "parent_kwd": "r1", "q_3_vec": vector,
-		})},
-		{Text: "mid A", Extra: mustExtras(t, map[string]any{
-			"id": "m1", "doc_id": "d1", "compile_kwd": "tree",
+		}},
+		{Text: "mid A", ID: "m1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "summary", "raptor_layer_int": float64(1), "parent_kwd": "r1", "q_3_vec": vector,
-		})},
+		}},
 	}
 	m := AnalyzeTreeProducts(chunks)
 	if m.RootCount != 1 {
@@ -100,14 +95,12 @@ func TestAnalyzeTreeProducts_TreeShape(t *testing.T) {
 
 func TestAnalyzeTreeProducts_DetectsDanglingParent(t *testing.T) {
 	chunks := []schema.ChunkDoc{
-		{Text: "root", Extra: mustExtras(t, map[string]any{
-			"id": "r1", "doc_id": "d1", "compile_kwd": "tree",
+		{Text: "root", ID: "r1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "root",
-		})},
-		{Text: "orphan", Extra: mustExtras(t, map[string]any{
-			"id": "o1", "doc_id": "d1", "compile_kwd": "tree",
+		}},
+		{Text: "orphan", ID: "o1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "summary", "raptor_layer_int": float64(0), "parent_kwd": "missing-parent",
-		})},
+		}},
 	}
 	m := AnalyzeTreeProducts(chunks)
 	if m.AllParented {
@@ -147,17 +140,15 @@ func TestCoverageFraction_PartialCoverage(t *testing.T) {
 // references 2 valid + 1 unknown ID over an nChunks=2 corpus must still report
 // coverage 1.0, not 1.5.
 func TestAnalyzeTreeProducts_IgnoresUnknownSourceIDs(t *testing.T) {
-	vector := json.RawMessage(`[0.1,0.2,0.3]`)
+	vector := []float64{0.1, 0.2, 0.3}
 	chunks := []schema.ChunkDoc{
-		{Text: "root", Extra: mustExtras(t, map[string]any{
-			"id": "r1", "doc_id": "d1", "compile_kwd": "tree",
+		{Text: "root", ID: "r1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "root", "raptor_layer_int": float64(-1), "q_3_vec": vector,
-		})},
-		{Text: "leaf", Extra: mustExtras(t, map[string]any{
-			"id": "a1", "doc_id": "d1", "compile_kwd": "tree",
+		}},
+		{Text: "leaf", ID: "a1", Fields: map[string]any{"doc_id": "d1", "compile_kwd": "tree",
 			"raptor_kwd": "summary", "raptor_layer_int": float64(0), "parent_kwd": "r1", "q_3_vec": vector,
 			"source_chunk_ids": []string{"chunk-01", "chunk-02", "leaked-unknown-id"},
-		})},
+		}},
 	}
 	m := AnalyzeTreeProducts(chunks, "chunk-01", "chunk-02")
 	if m.CoveredSources != 2 {
@@ -169,27 +160,11 @@ func TestAnalyzeTreeProducts_IgnoresUnknownSourceIDs(t *testing.T) {
 }
 
 func TestExtraFloat_Roundtrip(t *testing.T) {
-	doc := schema.ChunkDoc{Extra: mustExtras(t, map[string]any{"raptor_layer_int": float64(3)})}
+	doc := schema.ChunkDoc{Fields: map[string]any{"raptor_layer_int": float64(3)}}
 	if v, ok := extraFloat(doc, "raptor_layer_int"); !ok || v != 3 {
 		t.Errorf("extraFloat = %v/%v, want 3/true", v, ok)
 	}
 	if _, ok := extraFloat(doc, "missing"); ok {
 		t.Error("extraFloat(missing) = ok, want false")
 	}
-}
-
-// mustExtras builds a schema.Extra json.RawMessage map from a plain map. The
-// test fixtures only need a stable shape; this keeps the golden_test
-// independent from the production ChunkDoc constructor details.
-func mustExtras(t *testing.T, in map[string]any) map[string]json.RawMessage {
-	t.Helper()
-	out := make(map[string]json.RawMessage, len(in))
-	for k, v := range in {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatalf("marshal %s: %v", k, err)
-		}
-		out[k] = b
-	}
-	return out
 }

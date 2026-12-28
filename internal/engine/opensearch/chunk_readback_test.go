@@ -23,5 +23,5 @@ import (
 )
 
 func TestInsertChunks_WritesIngestionShape(t *testing.T) {
-	esostest.CheckInsertChunksWritesIngestionShape(t, newTestEngine, nil)
+	esostest.CheckInsertChunksWritesIngestionShape(t, newTestEngine, nil, convertESResponse)
 }
