@@ -37,39 +37,49 @@ function resolveMinify(value: string | undefined): MinifyValue {
   return 'terser';
 }
 
-async function isDesktopBackendRunning(): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 250);
-  try {
-    const response = await fetch('http://127.0.0.1:9380/api/v1/capabilities', {
-      signal: controller.signal,
-    });
-    if (!response.ok) return false;
-    const payload = (await response.json()) as {
-      data?: { desktop?: boolean };
-    };
-    return Boolean(payload?.data?.desktop);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
+async function isDesktopBackendRunning(apiTarget: string): Promise<boolean> {
+  // Retry briefly: the desktop sidecar may be starting up alongside `npm run
+  // dev`. Without a short retry window, a sidecar that begins listening even
+  // 500ms after Vite starts would lock this session into server routes and
+  // server-only navigation for its entire lifetime. Explicit VITE_TARGET=desktop
+  // or `npm run dev:desktop` (mode === 'desktop') remains the zero-delay option.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 300);
+    try {
+      const response = await fetch(
+        `${apiTarget.replace(/\/$/, '')}/api/v1/capabilities`,
+        { signal: controller.signal },
+      );
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          data?: { desktop?: boolean };
+        };
+        return Boolean(payload?.data?.desktop);
+      }
+    } catch {
+      // Backend not listening yet; retry after a short pause.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (attempt < 7) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
+  return false;
 }
 
 async function resolveDesktopTarget(
   mode: string,
   command: string,
   env: Record<string, string>,
+  apiTarget: string,
 ): Promise<boolean> {
   const explicit = process.env.VITE_TARGET || env.VITE_TARGET || '';
   if (explicit === 'desktop') return true;
   if (explicit === 'server') return false;
   if (mode === 'desktop') return true;
-  // In `vite` dev the target follows the running backend, so `npm run dev`
-  // against bin/ragflow-desktop gets the desktop route table instead of the
-  // server login/admin routes. Explicit VITE_TARGET or `npm run dev:desktop`
-  // also works when the backend is started later.
-  if (command === 'serve') return isDesktopBackendRunning();
+  if (command === 'serve') return isDesktopBackendRunning(apiTarget);
   return false;
 }
 
@@ -77,7 +87,16 @@ async function resolveDesktopTarget(
 export default defineConfig(async ({ mode, command }) => {
   // Load env from .env file (also loads .env.local, .env.[mode], .env.[mode].local)
   const env = loadEnv(mode, process.cwd(), '');
-  const desktopTarget = await resolveDesktopTarget(mode, command, env);
+  // VITE_API_URL lets dev point at a desktop sidecar on a non-default HTTP
+  // port (e.g. when 9380 is already taken by a server instance).
+  const apiTarget =
+    process.env.VITE_API_URL || env.VITE_API_URL || 'http://127.0.0.1:9380/';
+  const desktopTarget = await resolveDesktopTarget(
+    mode,
+    command,
+    env,
+    apiTarget,
+  );
 
   // The frontend serves only the Go backend.
   const proxy = {
@@ -87,12 +106,12 @@ export default defineConfig(async ({ mode, command }) => {
       ws: true,
     },
     '/api': {
-      target: 'http://127.0.0.1:9380/',
+      target: apiTarget,
       changeOrigin: true,
       ws: true,
     },
     '/v1': {
-      target: 'http://127.0.0.1:9380/',
+      target: apiTarget,
       changeOrigin: true,
       ws: true,
     },
