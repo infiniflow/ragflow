@@ -1519,8 +1519,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         scrollToBottom: 'Scroll to bottom',
         generating: 'Generating',
         timeline: 'Timeline',
-        timelineSearchPlaceholder: 'Search questions...',
-        timelineNoMatch: 'No matching questions',
+        timelineSearchPlaceholder: 'Search questions and answers...',
+        timelineNoMatch: 'No matching questions or answers',
         editMessage: 'Edit and resend',
         editMessageHint: 'Enter to send · Esc to cancel',
         jumpToTop: 'Jump to top',
@@ -1657,6 +1657,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       specstreamApiKeyTip:
         'When SpecStream is selected, its web search results supplement dataset retrieval.',
       specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
+      taplineApiKeyTip:
+        'When Tapline is selected, its Brave web search results supplement dataset retrieval.',
+      taplineApiKeyMessage: 'Please enter your Tapline API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
@@ -4398,6 +4401,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',
+      serpWizTimePeriod: 'Time period',
+      serpWizTimePeriodTip: 'Restrict results by publication time.',
+      serpWizTimePeriodAny: 'Any time',
+      serpWizTimePeriodHour: 'Past hour',
+      serpWizTimePeriodDay: 'Past 24 hours',
+      serpWizTimePeriodWeek: 'Past week',
+      serpWizTimePeriodMonth: 'Past month',
+      serpWizTimePeriodYear: 'Past year',
+      serpWizApiKeyTip: 'Required. Create an API key at serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
@@ -4983,6 +4998,9 @@ This delimiter is used to split the input text into several text pieces echo of 
           'Give this version a memorable alias so you can find it quickly later.',
         outdated:
           'The configured pipeline version is not the latest and will not be updated automatically.',
+        multipleExtractorsPublishHint:
+          'Cannot publish: a pipeline supports at most 1 Extractor component. Please keep only 1 Extractor node.',
+        multipleExtractorsVersionHint: 'Multiple Extractors, unavailable',
         delete: 'Delete version',
         deleteConfirmTitle: 'Delete this version?',
         deleteConfirmContent:

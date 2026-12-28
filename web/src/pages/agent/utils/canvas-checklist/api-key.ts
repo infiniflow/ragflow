@@ -20,6 +20,7 @@ import { isGainflowOperator } from '../gainflow-tool-name';
 import { isOctenOperator } from '../octen-tool-name';
 import { isOneCLIOperator } from '../onecli-tool-name';
 import { isPerplexityOperator } from '../perplexity-tool-name';
+import { isSerpWizOperator } from '../serpwiz-tool-name';
 import { isTinyFishOperator } from '../tinyfish-tool-name';
 
 // Tools whose API key is required by the service, on the canvas and inside an
@@ -43,6 +44,7 @@ export function isApiKeyRequiredOperator(value: unknown): boolean {
     isExaOperator(value) ||
     isGainflowOperator(value) ||
     isOctenOperator(value) ||
+    isSerpWizOperator(value) ||
     isTinyFishOperator(value) ||
     isOneCLIOperator(value)
   );

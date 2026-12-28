@@ -689,12 +689,6 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 		if isChunkRuntimeField(k) {
 			continue
 		}
-		if k == "extra" && v != nil {
-			v = types.StripChunkEmbeddingInput(v)
-			if v == nil {
-				continue
-			}
-		}
 		result[k] = v
 	}
 	// The body has two spellings, and a row can carry both with different values
@@ -708,6 +702,7 @@ func (s *ChunkService) Get(ctx context.Context, req *service.GetChunkRequest) (*
 	if _, ok := result["content_with_weight"]; ok {
 		delete(result, "content")
 	}
+	types.StripChunkEmbeddingInput(result)
 	entity.ProjectChunkImageRefs(result)
 	return &service.GetChunkResponse{Chunk: result}, nil
 }
@@ -1506,20 +1501,8 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// Build update dict
 	d := make(map[string]interface{})
 
-	// Content - use new value or existing. A new value must not smuggle in an
-	// image reference the platform cannot serve (remote URL or data URI): the
-	// upload path below is the only way an image enters a chunk.
-	if req.Content != nil {
-		if err := validateEditedContent(chunkStoredContent(existing), *req.Content); err != nil {
-			return err
-		}
-		if err := validateChunkContentLength(*req.Content); err != nil {
-			return err
-		}
-		d["content_with_weight"] = *req.Content
-		reanchorChunkImages(existing, d)
-	} else {
-		d["content_with_weight"] = chunkStoredContent(existing)
+	if err := applyChunkContentEdit(existing, d, req.Content); err != nil {
+		return err
 	}
 
 	// Blank terms are dropped here so a list that is blank-only counts as an
@@ -1691,6 +1674,22 @@ func (s *ChunkService) UpdateChunk(ctx context.Context, req *service.UpdateChunk
 	// removed-document cleanup.
 
 	return nil
+}
+
+func applyChunkContentEdit(existing, update map[string]any, content *string) error {
+	stored := chunkStoredContent(existing)
+	if content == nil {
+		update["content_with_weight"] = stored
+		return nil
+	}
+	if err := validateEditedContent(stored, *content); err != nil {
+		return err
+	}
+	if err := validateChunkContentLength(*content); err != nil {
+		return err
+	}
+	update["content_with_weight"] = *content
+	return reanchorChunkImages(existing, update)
 }
 
 // chunkStringSlice normalizes a list field into the []string shape the engine
