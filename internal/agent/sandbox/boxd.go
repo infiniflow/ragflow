@@ -74,6 +74,10 @@ const (
 	boxdDefaultMaxArtifacts  = 20
 	boxdDefaultArtifactBytes = 10 << 20
 	boxdMaxArtifactDepth     = 16
+	// boxdMaxArtifactTotal bounds the bytes one execution can return in all
+	// its artifacts. They are held in memory as base64, so about a third more.
+	// A larger max_artifact_bytes raises it, so one file of that size still fits.
+	boxdMaxArtifactTotal = 50 << 20
 	// boxdMaxListing bounds the artifact listing a run can produce.
 	boxdMaxListing = 1 << 20
 	// boxdGiBPerVCPU is the memory of every boxd size: 1x4, 2x8, 4x16, 8x32.
@@ -135,6 +139,7 @@ type BoxdProvider struct {
 	maxOutputBytes   int
 	maxArtifacts     int
 	maxArtifactBytes int
+	maxArtifactTotal int
 
 	startTimeout  time.Duration
 	startPoll     time.Duration
@@ -203,6 +208,7 @@ func newBoxdProviderFromConfig(cfg map[string]any) *BoxdProvider {
 		maxOutputBytes:   configInt(cfg, "max_output_bytes", boxdDefaultMaxOutput),
 		maxArtifacts:     configInt(cfg, "max_artifacts", boxdDefaultMaxArtifacts),
 		maxArtifactBytes: configInt(cfg, "max_artifact_bytes", boxdDefaultArtifactBytes),
+		maxArtifactTotal: max(boxdMaxArtifactTotal, configInt(cfg, "max_artifact_bytes", boxdDefaultArtifactBytes)),
 		startTimeout:     boxdStartTimeout,
 		startPoll:        boxdStartPoll,
 		execGrace:        boxdExecGrace,
@@ -712,6 +718,7 @@ func (p *BoxdProvider) collectArtifacts(ctx context.Context, machineID, dir stri
 		return nil, err
 	}
 	artifacts := make([]map[string]any, 0)
+	remaining := p.maxArtifactTotal
 	for _, entry := range entries {
 		if strings.Count(entry.path, "/") > boxdMaxArtifactDepth {
 			return nil, fmt.Errorf("boxd: artifact directory nesting exceeds %d levels: %s", boxdMaxArtifactDepth, entry.path)
@@ -733,10 +740,15 @@ func (p *BoxdProvider) collectArtifacts(ctx context.Context, machineID, dir stri
 		if _, ok := allowedArtifactExts[ext]; !ok {
 			return nil, fmt.Errorf("boxd: unsupported artifact type: %s", entry.path)
 		}
-		content, err := p.download(ctx, machineID, path.Join(dir, entry.path), p.maxArtifactBytes)
+		if entry.size > int64(remaining) {
+			return nil, fmt.Errorf("boxd: artifacts exceed %d bytes in total: %s", p.maxArtifactTotal, entry.path)
+		}
+		// The file can have grown since the listing, so the download is bounded too.
+		content, err := p.download(ctx, machineID, path.Join(dir, entry.path), min(p.maxArtifactBytes, remaining))
 		if err != nil {
 			return nil, boxdCallError("read artifact "+entry.path, err)
 		}
+		remaining -= len(content)
 		mimeType := mime.TypeByExtension(ext)
 		if mimeType == "" {
 			mimeType = "application/octet-stream"

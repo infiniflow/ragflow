@@ -150,9 +150,12 @@ func TestBoxdLive(t *testing.T) {
 
 		start = time.Now()
 		res, err = p.ExecuteCode(ctx, inst, "import urllib.error, urllib.request\ndef main():\n    try:\n        urllib.request.urlopen('https://example.com', timeout=5)\n        return 'reached'\n    except urllib.error.HTTPError as e:\n        return 'reached: HTTP %d' % e.code\n    except Exception as e:\n        return 'blocked: ' + type(e).__name__\n", "python", 30, nil)
+		if err != nil {
+			t.Fatalf("egress probe: %v", err)
+		}
 		// An HTTP answer of any status means the machine got out.
-		if probe := string(mustJSON(res.Metadata["structured_result"])); err != nil || !strings.Contains(probe, "blocked") || strings.Contains(probe, "reached") {
-			t.Fatalf("egress: %v %#v", err, res)
+		if probe := string(mustJSON(res.Metadata["structured_result"])); !strings.Contains(probe, "blocked") || strings.Contains(probe, "reached") {
+			t.Fatalf("egress: %#v", res)
 		}
 		step("outbound network closed: "+string(mustJSON(res.Metadata["structured_result"])), start)
 

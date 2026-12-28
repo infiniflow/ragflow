@@ -827,6 +827,31 @@ func TestBoxdArtifacts(t *testing.T) {
 		})
 	}
 
+	t.Run("total size", func(t *testing.T) {
+		files := map[string]string{"a.csv": strings.Repeat("a", 600), "b.csv": strings.Repeat("b", 400), "c.csv": "c", "d.csv": strings.Repeat("d", 401)}
+		const two = "f\t600\ta.csv\x00f\t400\tb.csv\x00"
+		for _, tc := range []struct{ name, listing, want string }{
+			{"exact fit", two, ""},
+			{"listed", two + "f\t1\tc.csv\x00", "artifacts exceed 1000 bytes in total: c.csv"},
+			{"grown since the listing", "f\t600\ta.csv\x00f\t1\td.csv\x00", "over the 400 byte limit"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p, _, inst := setup(t, nil, tc.listing, files)
+				p.maxArtifactTotal = 1000
+				_, err := p.ExecuteCode(context.Background(), inst, "x", "python", 5, nil)
+				if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+			})
+		}
+		// One file of the configured size always fits.
+		for size, want := range map[int]int{boxdDefaultArtifactBytes: boxdMaxArtifactTotal, 100 << 20: 100 << 20} {
+			if got := newBoxdProviderFromConfig(map[string]any{"max_artifact_bytes": size}).maxArtifactTotal; got != want {
+				t.Fatalf("max_artifact_bytes %d: total = %d, want %d", size, got, want)
+			}
+		}
+	})
+
 	t.Run("truncated download", func(t *testing.T) {
 		p, f, inst := setup(t, nil, "f\t4\ta.csv\x00", map[string]string{"a.csv": "1234"})
 		f.totalSizeLie = 8

@@ -474,6 +474,6 @@ func boxdSchema() map[string]any {
 		"base_url":           fieldWith("string", false, "API Endpoint", "placeholder", "https://boxd.sh:9443", "description", "Override the boxd API endpoint. Leave empty for boxd.sh."),
 		"max_output_bytes":   limits("integer", false, "Max Output Bytes", 1048576, 1024, 10485760, "Maximum combined stdout and stderr size."),
 		"max_artifacts":      limits("integer", false, "Max Artifacts", 20, 0, 100, "Maximum number of files collected from the sandbox artifacts directory."),
-		"max_artifact_bytes": limits("integer", false, "Max Artifact Bytes", 10485760, 1024, 104857600, "Maximum size of a single artifact file in bytes."),
+		"max_artifact_bytes": limits("integer", false, "Max Artifact Bytes", 10485760, 1024, 104857600, "Maximum size of a single artifact file in bytes. All artifacts of one execution are limited to 50 MiB, or to this value when it is higher."),
 	}
 }

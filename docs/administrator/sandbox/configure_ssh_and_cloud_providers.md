@@ -311,6 +311,8 @@ Create an API key in the [boxd console](https://app.boxd.sh?ref=ragflow) under *
 | **Max Artifacts** | No | `20` | Number of returned files. |
 | **Max Artifact Bytes** | No | `10485760` | Per returned file. |
 
+The artifacts of one execution are limited to 50 MiB in total, or to **Max Artifact Bytes** when that is higher. An execution that produces more fails.
+
 The settings can also come from the `BOXD_API_KEY`, `BOXD_BASE_URL`, `BOXD_REGION`, `BOXD_ORG`, `BOXD_TIMEOUT`, and `BOXD_ALLOW_INTERNET` environment variables when `SANDBOX_PROVIDER_TYPE=boxd` and no sandbox provider is saved in **Admin**. A provider saved in **Admin** takes precedence, so on an existing deployment select and save **boxd** there instead. Keep internet access disabled unless executed code requires it. A new machine takes a few seconds to start, so each execution has that much more latency than with a warm pool.
 
 ## Verify code execution
