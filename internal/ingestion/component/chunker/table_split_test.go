@@ -51,6 +51,17 @@ func parseSplitTable(t *testing.T, markup string) *entity.TableData {
 	return table
 }
 
+// rowScopedTableRows builds table markup whose data rows start with row-scoped
+// <th> labels, appending any extra rows provided by the caller.
+func rowScopedTableRows(extraRows ...string) string {
+	rows := []string{
+		`<tr><th scope="row">North</th><td>10</td></tr>`,
+		`<tr><th scope="row">South</th><td>20</td></tr>`,
+	}
+	rows = append(rows, extraRows...)
+	return "<table>\n\t\t" + strings.Join(rows, "\n\t\t") + "\n\t</table>"
+}
+
 // assertDataRowsOnce checks every expected data row survives exactly once
 // across split parts, skipping the repeated header rows in each part.
 func assertDataRowsOnce(t *testing.T, parts []entity.TableData, skipRows int, wantRows ...string) {
@@ -491,10 +502,7 @@ func TestSplitLargeHTMLTableKeepsScopedRowHeadersWithTheirData(t *testing.T) {
 
 // TestSplitLargeHTMLTableWithOnlyRowHeaders verifies that no data row is repeated.
 func TestSplitLargeHTMLTableWithOnlyRowHeaders(t *testing.T) {
-	table := parseSplitTable(t, `<table>
-		<tr><th scope="row">North</th><td>10</td></tr>
-		<tr><th scope="row">South</th><td>20</td></tr>
-	</table>`)
+	table := parseSplitTable(t, rowScopedTableRows())
 	parts, ranges, headerRows := splitLargeTable(table, 45, charTokens, "")
 	if headerRows != 0 || len(parts) != 2 {
 		t.Fatalf("got %d parts and %d header rows, want 2 parts and 0 header rows", len(parts), headerRows)
@@ -534,11 +542,7 @@ func TestSplitLargeHTMLTableRowgroupLabelIsDataRow(t *testing.T) {
 // column header, so the one-row fallback must not turn the first data row into
 // a repeated header when the table is split.
 func TestSplitLargeHTMLTableAllRowScopedHeadersAreData(t *testing.T) {
-	table := parseSplitTable(t, `<table>
-		<tr><th scope="row">North</th><td>10</td></tr>
-		<tr><th scope="row">South</th><td>20</td></tr>
-		<tr><th scope="row">East</th><td>30</td></tr>
-	</table>`)
+	table := parseSplitTable(t, rowScopedTableRows(`<tr><th scope="row">East</th><td>30</td></tr>`))
 	if table.HeaderRows != 0 {
 		t.Fatalf("HeaderRows = %d, want 0: a row-scoped th labels its row, not a column", table.HeaderRows)
 	}
