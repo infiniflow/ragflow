@@ -193,8 +193,10 @@ func detectedCharset(data []byte) string {
 }
 
 // nonLatinCharsets maps chardet's names for the Cyrillic, Greek, Arabic and
-// Hebrew charsets to decoder labels. Greek and Hebrew always use the Windows
-// code page: the ISO charset has the same letters, except for the Greek "Ά".
+// Hebrew charsets to decoder labels. chardet gives the ISO name to every Greek
+// or Hebrew file without bytes 0x80-0x9F, so that name stands for the Windows
+// code page too. Both have the same letters, except for the Greek "Ά" (see
+// isISOGreek), and Windows has "₪" where ISO-8859-8 has "¤".
 var nonLatinCharsets = map[string]string{
 	"windows-1251": "windows-1251",
 	"KOI8-R":       "koi8-r",
@@ -230,6 +232,23 @@ func looksLatin(text string) bool {
 	return accented <= max(mixed, 1)
 }
 
+// isISOGreek reports whether Greek data is ISO-8859-7 rather than Windows-1253.
+// "Ά" is 0xB6 in the first and 0xA2 in the second. In the other charset these
+// bytes are "¶" and "’", which hardly ever stand right before a lowercase
+// letter, as "Ά" does in "Άρθρο".
+func isISOGreek(data []byte) bool {
+	count := func(alpha byte) int {
+		n := 0
+		for i := 1; i < len(data); i++ {
+			if data[i-1] == alpha && data[i] >= 0xDC { // lowercase starts at 0xDC
+				n++
+			}
+		}
+		return n
+	}
+	return count(0xB6) > count(0xA2)
+}
+
 // detectNonLatinCharsets lists the nonLatinCharsets chardet finds in data, best
 // first. Their confidence is not compared with charsetDetectConfidence: most
 // Cyrillic and Greek files score far below it.
@@ -247,6 +266,9 @@ func detectNonLatinCharsets(data []byte) []string {
 	var labels []string
 	for _, res := range results {
 		if label, ok := nonLatinCharsets[res.Charset]; ok {
+			if res.Charset == "ISO-8859-7" && isISOGreek(data) {
+				labels = append(labels, "iso-8859-7")
+			}
 			labels = append(labels, label)
 		}
 	}
