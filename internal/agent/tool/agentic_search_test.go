@@ -405,6 +405,15 @@ func TestNarrowByKeywords_CJKDelimiters(t *testing.T) {
 	}
 }
 
+func TestNarrowByKeywords_TrailingNewlineKeepsBigrams(t *testing.T) {
+	chunks := []RetrievalChunk{{ID: "pair", Content: "An alpha beta release."}}
+	for _, keywords := range []string{"alpha beta gamma", "alpha beta gamma\n"} {
+		if got, _ := narrowByKeywords(chunks, keywords); len(got) != 1 {
+			t.Errorf("keywords %q: got %v, want pair", keywords, got)
+		}
+	}
+}
+
 // TestNarrowByKeywords_DropsKeywordless asserts chunks without keywords are
 // dropped and deduped by narrowed content hash.
 func TestNarrowByKeywords_DropsKeywordless(t *testing.T) {

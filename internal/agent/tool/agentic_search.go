@@ -270,7 +270,8 @@ func isKeywordDelimiter(r rune) bool {
 
 // splitKeywords keeps delimiter-separated terms intact and uses bigrams for free text.
 func splitKeywords(keywords string) []string {
-	if strings.TrimSpace(keywords) == "" {
+	keywords = strings.TrimSpace(keywords)
+	if keywords == "" {
 		return nil
 	}
 	kwds := make([]string, 0, 8)
