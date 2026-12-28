@@ -45,7 +45,7 @@ func TestConfluenceSyncScopeChanged(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := confluenceSyncScopeChanged(base, tc.next); got != tc.want {
+			if got := dao.ConfluenceSyncScopeChanged(base, tc.next); got != tc.want {
 				t.Fatalf("confluenceSyncScopeChanged = %v, want %v", got, tc.want)
 			}
 		})
@@ -208,5 +208,112 @@ func TestUpdateConnectorRetryAfterScopeChangeSchedulingFailureStartsFullSync(t *
 	}
 	if _, ok := stored.Config[dao.PendingConfluenceFullBackfillKey]; ok {
 		t.Fatalf("stored config = %v, want the pending marker cleared after the full scan was scheduled", stored.Config)
+	}
+}
+
+func TestCreateConnectorStripsServerOwnedBackfillKeys(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}); err != nil {
+		t.Fatalf("migrate connector: %v", err)
+	}
+
+	created, err := NewConnectorService().CreateConnector(serviceTestContext(t, "user-1", "user-1"), &CreateConnectorRequest{
+		Name:   "confluence-1",
+		Source: "confluence",
+		Config: entity.JSONMap{
+			"wiki_base":                          "https://wiki.example.com",
+			"index_mode":                         "page",
+			"page_id":                            "A",
+			dao.PendingConfluenceFullBackfillKey: true,
+			dao.PendingConfluenceFullBackfillSatisfiedKey: []string{"kb-1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateConnector error: %v", err)
+	}
+	if _, ok := created.Config[dao.PendingConfluenceFullBackfillKey]; ok {
+		t.Fatalf("created config = %v, want server-owned pending key stripped", created.Config)
+	}
+	if _, ok := created.Config[dao.PendingConfluenceFullBackfillSatisfiedKey]; ok {
+		t.Fatalf("created config = %v, want server-owned satisfied key stripped", created.Config)
+	}
+
+	var stored entity.Connector
+	if err := db.First(&stored, "id = ?", created.ID).Error; err != nil {
+		t.Fatalf("load stored connector: %v", err)
+	}
+	if _, ok := stored.Config[dao.PendingConfluenceFullBackfillKey]; ok {
+		t.Fatalf("stored config = %v, want server-owned pending key stripped", stored.Config)
+	}
+	if _, ok := stored.Config[dao.PendingConfluenceFullBackfillSatisfiedKey]; ok {
+		t.Fatalf("stored config = %v, want server-owned satisfied key stripped", stored.Config)
+	}
+}
+
+func TestUpdateConnectorPromotedResumedTaskDeletesCheckpoint(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}); err != nil {
+		t.Fatalf("migrate connector tables: %v", err)
+	}
+	if err := db.Create(&entity.Connector{
+		ID: "conn-1", TenantID: "user-1", Name: "conn-1", Source: "confluence", InputType: "poll",
+		Config: entity.ConnectorConfig{"wiki_base": "https://wiki.example.com", "index_mode": "page", "page_id": "A"},
+		Status: string(entity.TaskStatusSchedule), TimeoutSecs: 60,
+	}).Error; err != nil {
+		t.Fatalf("insert connector: %v", err)
+	}
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "user-1", Name: "kb-1", CreatedBy: "user-1", EmbdID: "embd"}).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	if err := db.Create(&entity.Connector2Kb{ID: "conn-1-kb-1", ConnectorID: "conn-1", KbID: "kb-1", AutoParse: "1"}).Error; err != nil {
+		t.Fatalf("insert connector2kb: %v", err)
+	}
+	// Seed a resumed failed incremental task that is currently queued.
+	fb0 := "0"
+	start := time.Now().Add(-2 * time.Hour)
+	if err := db.Create(&entity.SyncLogs{
+		ID:             "resumed-inc-1",
+		ConnectorID:    "conn-1",
+		KbID:           "kb-1",
+		TaskType:       "sync",
+		Status:         string(entity.TaskStatusSchedule),
+		FromBeginning:  &fb0,
+		PollRangeStart: entity.NewFlexibleTime(&start),
+	}).Error; err != nil {
+		t.Fatalf("insert resumed task: %v", err)
+	}
+
+	publisher := &fakeSyncerTaskPublisher{}
+	previousPublisher := getSyncerTaskPublisher
+	getSyncerTaskPublisher = func() (syncTaskPublisher, bool) { return publisher, true }
+	t.Cleanup(func() { getSyncerTaskPublisher = previousPublisher })
+
+	deleter := &fakeSyncCheckpointLoader{}
+	previousDeleter := getSyncCheckpointDeleter
+	getSyncCheckpointDeleter = func() (syncCheckpointDeleter, bool) { return deleter, true }
+	t.Cleanup(func() { getSyncCheckpointDeleter = previousDeleter })
+
+	_, _, err := NewConnectorService().UpdateConnector(serviceTestContext(t, "user-1", "user-1"), "conn-1", &UpdateConnectorRequest{
+		Config: entity.JSONMap{"wiki_base": "https://wiki.example.com", "index_mode": "page", "page_id": "B"},
+		Status: string(entity.TaskStatusSchedule),
+	})
+	if err != nil {
+		t.Fatalf("UpdateConnector error: %v", err)
+	}
+
+	var task entity.SyncLogs
+	if err := db.First(&task, "id = ?", "resumed-inc-1").Error; err != nil {
+		t.Fatalf("reload resumed task: %v", err)
+	}
+	if task.FromBeginning == nil || *task.FromBeginning != "1" {
+		t.Fatalf("from_beginning = %v, want 1", task.FromBeginning)
+	}
+	if task.PollRangeStart != nil && !task.PollRangeStart.Time().IsZero() {
+		t.Fatalf("poll_range_start = %v, want nil", task.PollRangeStart)
+	}
+	if len(deleter.deletedIDs) != 1 || deleter.deletedIDs[0] != "resumed-inc-1" {
+		t.Fatalf("deleted checkpoint IDs = %v, want [resumed-inc-1]", deleter.deletedIDs)
 	}
 }

@@ -2896,3 +2896,80 @@ func TestSharePointUnscopedCheckpointStartsFresh(t *testing.T) {
 		t.Fatalf("fresh window: %+v, err = %v", state, err)
 	}
 }
+
+type recordingSyncConnector struct {
+	connectormock.Connector
+	lastRequest syncerconnector.SyncRequest
+}
+
+func (c *recordingSyncConnector) OpenSync(ctx context.Context, request syncerconnector.SyncRequest) (syncerconnector.SyncSession, error) {
+	c.lastRequest = request
+	return c.Connector.OpenSync(ctx, request)
+}
+
+func TestPrepareCheckpointInvalidatesIncrementalCheckpointWhenPromotedToFullScan(t *testing.T) {
+	ctx := t.Context()
+	store := newMemorySyncCheckpointStore()
+	runner := &SyncRunner{config: SyncRunnerConfig{MaxAnchorRestartCount: 2}, checkpoints: store}
+
+	// Saved checkpoint from a failed incremental task that was later resumed
+	// and promoted to from_beginning=1 after a scope change.
+	oldStart := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	oldEnd := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	oldState := syncerconnector.SyncCheckpointState{
+		Version:        1,
+		TaskID:         "resumed-inc-task",
+		ConnectorID:    "conn-1",
+		KBID:           "kb-1",
+		ConfigRevision: 1,
+		WindowStart:    &oldStart,
+		WindowEnd:      oldEnd,
+		NextCommitSeq:  5,
+		RestartCount:   2,
+		Added:          4,
+		Checkpoint:     &syncerconnector.SyncCheckpoint{SourceID: "page-1", Cursor: "cursor-1"},
+	}
+	if err := store.SaveSyncCheckpoint(ctx, "resumed-inc-task", oldState); err != nil {
+		t.Fatalf("save old checkpoint: %v", err)
+	}
+
+	fb1 := "1"
+	taskContext := dao.SyncTaskContext{
+		Task:          entity.SyncLogs{ID: "resumed-inc-task", FromBeginning: &fb1},
+		Connector:     entity.Connector{ID: "conn-1", Source: "confluence", ConfigRevision: 2},
+		Knowledgebase: entity.Knowledgebase{ID: "kb-1"},
+	}
+	newEnd := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC)
+
+	state, err := runner.prepareCheckpoint(ctx, taskContext, nil, newEnd)
+	if err != nil {
+		t.Fatalf("prepareCheckpoint error: %v", err)
+	}
+	if state.WindowStart != nil {
+		t.Fatalf("WindowStart = %v, want nil for promoted full scan", state.WindowStart)
+	}
+	if !state.WindowEnd.Equal(newEnd) {
+		t.Fatalf("WindowEnd = %v, want %v", state.WindowEnd, newEnd)
+	}
+	if state.Checkpoint != nil || state.RestartCount != 0 || state.Added != 0 || state.NextCommitSeq != 1 || state.ConfigRevision != 2 {
+		t.Fatalf("unexpected fresh checkpoint state: %+v", state)
+	}
+
+	persisted, err := store.LoadSyncCheckpoint(ctx, "resumed-inc-task")
+	if err != nil {
+		t.Fatalf("LoadSyncCheckpoint error: %v", err)
+	}
+	if persisted == nil || persisted.WindowStart != nil || persisted.Checkpoint != nil {
+		t.Fatalf("persisted checkpoint = %+v, want invalidated full-scan checkpoint", persisted)
+	}
+
+	rec := &recordingSyncConnector{}
+	session, err := runner.openSyncSession(ctx, taskContext, "confluence/conn-1", map[string]string{}, &state, rec)
+	if err != nil {
+		t.Fatalf("openSyncSession error: %v", err)
+	}
+	_ = session.Close()
+	if !rec.lastRequest.FromBeginning || rec.lastRequest.WindowStart != nil || rec.lastRequest.Resume != nil {
+		t.Fatalf("OpenSync request = %+v, want full scan without incremental window or resume cursor", rec.lastRequest)
+	}
+}

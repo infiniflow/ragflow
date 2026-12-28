@@ -245,7 +245,7 @@ func (dao *ConnectorDAO) linkDatasetConnectorTx(ctx context.Context, tx *gorm.DB
 	}
 	identity := identities[kbID]
 	var taskIDs []string
-	taskID, err := scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypeSync, true, identity)
+	taskID, _, _, err := scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypeSync, true, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func (dao *ConnectorDAO) linkDatasetConnectorTx(ctx context.Context, tx *gorm.DB
 		taskIDs = append(taskIDs, taskID)
 	}
 	if SyncDeletedFilesEnabled(fullConnector.Source, fullConnector.Config) {
-		taskID, err = scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypePrune, false, identity)
+		taskID, _, _, err = scheduleConnectorTask(ctx, tx, &fullConnector, kbID, connectorTaskTypePrune, false, identity)
 		if err != nil {
 			return nil, err
 		}
@@ -334,6 +334,9 @@ func (dao *ConnectorDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string,
 		for key, value := range updates {
 			values[key] = value
 		}
+		if nextConfig, ok := connectorConfigMap(values["config"]); ok {
+			values["config"] = prepareConnectorConfigUpdate(connector, nextConfig)
+		}
 		values["config_revision"] = connector.ConfigRevision + 1
 		return tx.Model(&entity.Connector{}).Where("id = ?", id).Updates(values).Error
 	})
@@ -372,6 +375,14 @@ func (dao *ConnectorDAO) CancelRunningOrScheduledLogs(ctx context.Context, db *g
 
 // ScheduleConnectorTasks schedules sync and optional prune tasks for a connector.
 func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
+	taskIDs, _, err := dao.scheduleConnectorTasks(ctx, db, connectorID, false)
+	return taskIDs, err
+}
+
+// ScheduleConnectorTasksWithPromoted schedules sync and optional prune tasks
+// for a connector and also returns any queued sync task IDs that were promoted
+// from incremental to full scan so the caller can invalidate stale checkpoints.
+func (dao *ConnectorDAO) ScheduleConnectorTasksWithPromoted(ctx context.Context, db *gorm.DB, connectorID string) ([]string, []string, error) {
 	return dao.scheduleConnectorTasks(ctx, db, connectorID, false)
 }
 
@@ -379,70 +390,33 @@ func (dao *ConnectorDAO) ScheduleConnectorTasks(ctx context.Context, db *gorm.DB
 // full scans, ignoring the waterline of earlier successful syncs. It is used
 // when an edit changed what the connector scans.
 func (dao *ConnectorDAO) ScheduleConnectorTasksFromBeginning(ctx context.Context, db *gorm.DB, connectorID string) ([]string, error) {
-	return dao.scheduleConnectorTasks(ctx, db, connectorID, true)
+	taskIDs, _, err := dao.scheduleConnectorTasks(ctx, db, connectorID, true)
+	return taskIDs, err
 }
 
-func (dao *ConnectorDAO) scheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string, fromBeginning bool) ([]string, error) {
+func (dao *ConnectorDAO) scheduleConnectorTasks(ctx context.Context, db *gorm.DB, connectorID string, fromBeginning bool) ([]string, []string, error) {
 	var taskIDs []string
+	var promotedTaskIDs []string
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var connector entity.Connector
 		if err := tx.WithContext(ctx).Where("id = ?", connectorID).First(&connector).Error; err != nil {
 			return err
 		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, fromBeginning)
+		scheduledRevision := connector.ConfigRevision
+		ids, promoted, satisfiedKBIDs, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, fromBeginning)
 		if err != nil {
 			return err
 		}
 		taskIDs = ids
+		promotedTaskIDs = promoted
 		if err := tx.WithContext(ctx).Model(&entity.Connector{}).
 			Where("id = ?", connectorID).
 			Update("status", string(entity.TaskStatusSchedule)).Error; err != nil {
 			return err
 		}
-		var mappings []entity.Connector2Kb
-		if err := tx.WithContext(ctx).Where("connector_id = ?", connectorID).Find(&mappings).Error; err != nil {
-			return err
-		}
-		return clearPendingConfluenceFullBackfill(ctx, tx, &connector, mappings)
+		return updatePendingConfluenceFullBackfill(ctx, tx, connector.ID, scheduledRevision, satisfiedKBIDs)
 	})
-	return taskIDs, err
-}
-
-// PendingConfluenceFullBackfillKey marks, inside a Confluence connector's
-// config, that a scope change still needs a full scan. It is written together
-// with the new scope and removed only once a full scan is scheduled for every
-// linked dataset, so a retry after a cancellation or scheduling failure still
-// scans the new scope from the beginning.
-const PendingConfluenceFullBackfillKey = "pending_full_backfill"
-
-// clearPendingConfluenceFullBackfill removes the pending marker when every
-// linked dataset has a scheduled sync that starts from the beginning. A
-// dataset whose task is still running, or whose scheduled task is incremental,
-// keeps the marker.
-func clearPendingConfluenceFullBackfill(ctx context.Context, tx *gorm.DB, connector *entity.Connector, mappings []entity.Connector2Kb) error {
-	if connector.Source != confluenceConnectorSource || !connectorConfigBool(connector.Config, PendingConfluenceFullBackfillKey) {
-		return nil
-	}
-	for _, mapping := range mappings {
-		var full int64
-		if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
-			Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ? AND from_beginning = ?",
-				connector.ID, mapping.KbID, connectorTaskTypeSync, string(entity.TaskStatusSchedule), "1").
-			Count(&full).Error; err != nil {
-			return err
-		}
-		if full == 0 {
-			return nil
-		}
-	}
-	config := make(entity.ConnectorConfig, len(connector.Config))
-	for key, value := range connector.Config {
-		config[key] = value
-	}
-	delete(config, PendingConfluenceFullBackfillKey)
-	return tx.WithContext(ctx).Model(&entity.Connector{}).
-		Where("id = ?", connector.ID).
-		Update("config", config).Error
+	return taskIDs, promotedTaskIDs, err
 }
 
 // ScheduleLocalSourceTasks is ScheduleConnectorTasks for background watcher
@@ -467,7 +441,7 @@ func (dao *ConnectorDAO) ScheduleLocalSourceTasks(ctx context.Context, db *gorm.
 			// A scan is already running; it schedules its successor when done.
 			return nil
 		}
-		ids, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, false)
+		ids, _, _, err := dao.scheduleConnectorTasksTx(ctx, tx, &connector, false)
 		if err != nil {
 			return err
 		}
@@ -487,11 +461,13 @@ func localSourceScheduleStatus(status string) bool {
 		status == string(entity.TaskStatusRunning)
 }
 
-func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector, fromBeginning bool) ([]string, error) {
+func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.DB, connector *entity.Connector, fromBeginning bool) ([]string, []string, []string, error) {
 	taskIDs := []string{}
+	promotedTaskIDs := []string{}
+	satisfiedKBIDs := []string{}
 	var mappings []entity.Connector2Kb
 	if err := tx.WithContext(ctx).Where("connector_id = ?", connector.ID).Find(&mappings).Error; err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	kbIDs := make([]string, 0, len(mappings))
 	for _, mapping := range mappings {
@@ -499,28 +475,34 @@ func (dao *ConnectorDAO) scheduleConnectorTasksTx(ctx context.Context, tx *gorm.
 	}
 	identities, err := loadSyncLogIdentities(ctx, tx, connector.ID, kbIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	for _, mapping := range mappings {
 		identity := identities[mapping.KbID]
-		taskID, err := scheduleConnectorTask(ctx, tx, connector, mapping.KbID, connectorTaskTypeSync, fromBeginning, identity)
+		taskID, promoted, fullScheduled, err := scheduleConnectorTask(ctx, tx, connector, mapping.KbID, connectorTaskTypeSync, fromBeginning, identity)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		if taskID != "" {
 			taskIDs = append(taskIDs, taskID)
 		}
+		if promoted && taskID != "" {
+			promotedTaskIDs = append(promotedTaskIDs, taskID)
+		}
+		if fullScheduled {
+			satisfiedKBIDs = append(satisfiedKBIDs, mapping.KbID)
+		}
 		if SyncDeletedFilesEnabled(connector.Source, connector.Config) {
-			taskID, err = scheduleConnectorTask(ctx, tx, connector, mapping.KbID, connectorTaskTypePrune, false, identity)
+			taskID, _, _, err = scheduleConnectorTask(ctx, tx, connector, mapping.KbID, connectorTaskTypePrune, false, identity)
 			if err != nil {
-				return nil, err
+				return nil, nil, nil, err
 			}
 			if taskID != "" {
 				taskIDs = append(taskIDs, taskID)
 			}
 		}
 	}
-	return taskIDs, nil
+	return taskIDs, promotedTaskIDs, satisfiedKBIDs, nil
 }
 
 // Connector2KBExists reports whether the connector is bound to the knowledge base.
@@ -725,44 +707,57 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 	}, identity)
 }
 
-func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.Connector, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
+func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.Connector, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, bool, bool, error) {
 	connectorID := connector.ID
-	if taskType == connectorTaskTypeSync && connector.Source == confluenceConnectorSource &&
-		connectorConfigBool(connector.Config, PendingConfluenceFullBackfillKey) {
-		// A scope change was saved but its full scan has not been scheduled
-		// yet (for example cancellation or scheduling failed afterwards).
-		// Any later scheduling must still start from the beginning.
+	if taskType == connectorTaskTypeSync && confluencePendingBackfillForKB(connector, kbID) {
+		// A scope change was saved but this dataset has not had its full scan
+		// scheduled yet. Force a full scan until it is scheduled.
 		reindex = true
 	}
-	var scheduled entity.SyncLogs
-	err := tx.WithContext(ctx).
-		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
-		Order("update_time DESC").
-		First(&scheduled).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
-	}
-	if err == nil {
+	const maxPromotionAttempts = 2
+	for attempt := 0; attempt < maxPromotionAttempts; attempt++ {
+		var scheduled entity.SyncLogs
+		err := tx.WithContext(ctx).
+			Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
+			Order("update_time DESC").
+			First(&scheduled).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", false, false, err
+		}
+		if err != nil {
+			break
+		}
 		if reindex && taskType == connectorTaskTypeSync && (scheduled.FromBeginning == nil || strings.TrimSpace(*scheduled.FromBeginning) != "1") {
 			// A full scan is required but the queued task is incremental.
 			// Widen it instead of reporting the full scan as scheduled.
-			if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+			result := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 				Where("id = ? AND status = ?", scheduled.ID, string(entity.TaskStatusSchedule)).
-				Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil}).Error; err != nil {
-				return "", err
+				Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil})
+			if result.Error != nil {
+				return "", false, false, result.Error
 			}
+			if result.RowsAffected == 0 {
+				// A worker claimed or settled the row after the lookup; retry
+				// to observe the current state rather than reporting success.
+				if attempt+1 < maxPromotionAttempts {
+					continue
+				}
+				return "", false, false, fmt.Errorf("scheduled sync task %s changed state before full-scan promotion", scheduled.ID)
+			}
+			return scheduled.ID, true, true, nil
 		}
-		return scheduled.ID, nil
+		isFull := taskType == connectorTaskTypeSync && scheduled.FromBeginning != nil && strings.TrimSpace(*scheduled.FromBeginning) == "1"
+		return scheduled.ID, false, isFull, nil
 	}
 
 	var running int64
 	if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusRunning)).
 		Count(&running).Error; err != nil {
-		return "", err
+		return "", false, false, err
 	}
 	if running > 0 {
-		return "", nil
+		return "", false, false, nil
 	}
 
 	var pollRangeStart *time.Time
@@ -774,7 +769,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 			Order("update_time DESC").
 			First(&latest).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", err
+			return "", false, false, err
 		}
 		if err == nil {
 			totalDocsIndexed = latest.TotalDocsIndexed
@@ -794,7 +789,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 				// still unscanned, so the older waterline must not be reused.
 				pending, err := unfinishedFullSyncAfter(ctx, tx, connectorID, kbID, &latest)
 				if err != nil {
-					return "", err
+					return "", false, false, err
 				}
 				if pending {
 					reindex = true
@@ -810,7 +805,7 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 	}
 	now := time.Now().Local()
 	taskID := common.GenerateToken()
-	return taskID, createSyncLog(ctx, tx, &entity.SyncLogs{
+	if err := createSyncLog(ctx, tx, &entity.SyncLogs{
 		ID:               taskID,
 		ConnectorID:      connectorID,
 		KbID:             kbID,
@@ -823,7 +818,10 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 		ErrorMsg:         "",
 		FetchRetrySet:    fetchRetrySet,
 		TotalDocsIndexed: totalDocsIndexed,
-	}, identity)
+	}, identity); err != nil {
+		return "", false, false, err
+	}
+	return taskID, false, taskType == connectorTaskTypeSync && reindex, nil
 }
 
 // SyncDeletedFilesEnabled reports whether a source deletes documents that left

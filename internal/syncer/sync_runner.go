@@ -506,6 +506,11 @@ func (r *SyncRunner) prepareCheckpoint(ctx context.Context, taskContext dao.Sync
 	if state != nil && taskContext.Connector.Source == "sharepoint" && state.Checkpoint != nil && strings.HasPrefix(state.Checkpoint.Cursor, "sharepoint_drive_") {
 		state = nil
 	}
+	// A queued incremental task promoted to a full scan cannot reuse an
+	// incremental checkpoint whose WindowStart restricts the scan window.
+	if state != nil && service.IsFromBeginning(taskContext.Task.FromBeginning) && state.WindowStart != nil {
+		state = nil
+	}
 	if state != nil && !state.WindowEnd.IsZero() && state.TaskID == taskContext.Task.ID && state.ConnectorID == taskContext.Connector.ID && state.KBID == taskContext.Knowledgebase.ID {
 		if state.ConfigRevision != taskContext.Connector.ConfigRevision {
 			if state.RestartCount >= r.config.MaxAnchorRestartCount {
