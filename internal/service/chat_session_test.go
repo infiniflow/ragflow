@@ -431,6 +431,27 @@ func TestChatCompletionsPersistsAnswerDetailsForHistory(t *testing.T) {
 				pipeline := &fakePipeline{resultChan: makeResultChan(
 					AsyncChatResult{Answer: "new answer", Prompt: "intermediate prompt", ElapsedMs: 1}, final,
 				)}
+				db := setupServiceTestDB(t)
+				pushServiceDB(t, db)
+				if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+					t.Fatal(err)
+				}
+				for _, chat := range store.dialogs {
+					chat.Status = strPtr("1")
+					if chat.LLMSetting == nil {
+						chat.LLMSetting = entity.JSONMap{}
+					}
+					if chat.PromptConfig == nil {
+						chat.PromptConfig = entity.JSONMap{}
+					}
+					if chat.KBIDs == nil {
+						chat.KBIDs = entity.JSONSlice{}
+					}
+					if err := db.Create(chat).Error; err != nil {
+						t.Fatal(err)
+					}
+					_ = serviceTestContext(t, "user-1", chat.TenantID)
+				}
 				svc := &ChatSessionService{chatSessionDAO: store, permissionChecker: store, pipeline: pipeline}
 				streamChan := make(chan string, 8)
 				if _, err := svc.ChatCompletions(permission.WithIdentity(t.Context(), "user-1", permission.TenantIDFromContext(t.Context())), "chat-1", "session-1", nil, "new question", nil, "", nil, nil, mode.legacy, mode.stream, streamChan); err != nil {
@@ -1209,6 +1230,27 @@ func TestChatCompletions_AppendOnly(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1338,6 +1380,27 @@ func TestChatCompletionsPassesRequestUserIDToPipeline(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1418,6 +1481,27 @@ func TestChatCompletionsStreamFinalCarriesDecoratedReference(t *testing.T) {
 		),
 	}
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -1516,6 +1600,27 @@ func TestChatCompletionsModelIDOverrideUsesModelResolver(t *testing.T) {
 	resolver := &fakeChatModelConfigResolver{}
 	modelID := "3d2d824e7e5d11f1a845455b140cef90"
 
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Chat{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range store.dialogs {
+		chat.Status = strPtr("1")
+		if chat.LLMSetting == nil {
+			chat.LLMSetting = entity.JSONMap{}
+		}
+		if chat.PromptConfig == nil {
+			chat.PromptConfig = entity.JSONMap{}
+		}
+		if chat.KBIDs == nil {
+			chat.KBIDs = entity.JSONSlice{}
+		}
+		if err := db.Create(chat).Error; err != nil {
+			t.Fatal(err)
+		}
+		_ = serviceTestContext(t, "user-1", chat.TenantID)
+	}
 	svc := &ChatSessionService{
 		chatSessionDAO:    store,
 		permissionChecker: store,
@@ -2042,7 +2147,7 @@ func TestChatCompletions_CancelledNonStreamDoesNotPersistBlankTurn(t *testing.T)
 	)
 
 	messages := parseMessages(store.sessions["session-1"].Message)
-	if len(messages) != 2 || messages[1]["role"] != "user" {
+	if len(messages) != 1 || messages[0]["content"] != "hello" {
 		t.Fatalf("unexpected messages after cancellation: %v", messages)
 	}
 }

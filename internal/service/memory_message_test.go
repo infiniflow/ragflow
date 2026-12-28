@@ -199,6 +199,7 @@ func setupMemoryMessageTestDB(t *testing.T) {
 		&entity.TenantModel{},
 		&entity.Task{},
 		&entity.MemoryTask{},
+		&entity.MemoryConsolidation{},
 	); err != nil {
 		t.Fatalf("failed to migrate memory test tables: %v", err)
 	}
@@ -755,6 +756,10 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 	if !strings.Contains(detail, "message store is not initialized") {
 		t.Fatalf("saveAgentMessage as owner detail = %q, want message-store failure after memory lookup", detail)
 	}
+	var work entity.MemoryTask
+	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStateFailed || work.AttemptCount != 0 {
+		t.Fatalf("failed raw write %+v %v", work, err)
+	}
 }
 
 func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
@@ -827,10 +832,11 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 	if req.OrderBy == nil || len(req.OrderBy.Fields) != 1 || req.OrderBy.Fields[0].Field != "valid_at" || req.OrderBy.Fields[0].Type != enginetypes.SortDesc {
 		t.Fatalf("unexpected order by: %+v", req.OrderBy)
 	}
-	// The recent feed carries what a user or the agent said, plus the forgotten
-	// exclusion. Topic rows and transcript chunks are derived: the transcript
-	// re-renders turns the raw row already holds, so leaving it in listed the
-	// same conversation twice (test/api/memory_messages_api_test.go caught it).
+	if req.Filter["status"] != 1 {
+		t.Fatalf("status filter = %v, want 1", req.Filter["status"])
+	}
+	// The recent feed carries only active, non-forgotten non-derived rows:
+	// entity, link, topic, and transcript rows stay excluded.
 	exclusions, ok := req.Filter["must_not"].([]interface{})
 	if !ok || len(exclusions) != 2 {
 		t.Fatalf("must_not = %#v, want two exclusions", req.Filter["must_not"])
@@ -843,9 +849,9 @@ func TestGetMessagesFiltersAccessibleMemoryAndBuildsRecentSearch(t *testing.T) {
 		t.Fatalf("second exclusion = %#v", exclusions[1])
 	}
 	if types, ok := derived["message_type"].([]string); !ok || !reflect.DeepEqual(types, []string{
-		memoryTopicsMessageType, memoryTranscriptMessageType,
+		memoryEntityMessageType, memoryLinkMessageType, memoryTopicsMessageType, memoryTranscriptMessageType,
 	}) {
-		t.Fatalf("second exclusion = %#v, want the topic and transcript types", derived)
+		t.Fatalf("second exclusion = %#v, want the derived row types", derived)
 	}
 }
 
@@ -1109,16 +1115,19 @@ func ids(extracts []map[string]interface{}) []string {
 // off the recall path: asking for topic rows must not run four-arm fusion, while
 // asking for facts must.
 func TestMemoryDerivedTypeRequested(t *testing.T) {
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{memoryTopicsMessageType}}) {
+	if !memoryDerivedTypeRequested([]string{memoryTopicsMessageType}) {
 		t.Fatal("topics is a derived type and must bypass recall")
 	}
-	if !memoryDerivedTypeRequested(map[string]interface{}{"message_type": []interface{}{memoryTranscriptMessageType}}) {
-		t.Fatal("transcript is a derived type and must bypass recall")
+	if !memoryDerivedTypeRequested([]string{"memory_facts", memoryTranscriptMessageType}) {
+		t.Fatal("mixed facts + transcript must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{"message_type": []string{"memory_facts"}}) {
-		t.Fatal("facts must still use the recall arms")
+	if !memoryDerivedTypeRequested([]string{memoryEntityMessageType}) || !memoryDerivedTypeRequested([]string{memoryLinkMessageType}) {
+		t.Fatal("entity and link must bypass recall")
 	}
-	if memoryDerivedTypeRequested(map[string]interface{}{}) {
+	if memoryDerivedTypeRequested([]string{"memory_facts", "raw"}) {
+		t.Fatal("facts + raw must still use the recall arms")
+	}
+	if memoryDerivedTypeRequested(nil) {
 		t.Fatal("no requested type is not a derived request")
 	}
 }

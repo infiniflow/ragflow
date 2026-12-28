@@ -57,17 +57,6 @@ type builtinIngestionTarget struct {
 	extractorNode string
 }
 
-func (t builtinIngestionTarget) hasFamily(family string) bool {
-	switch family {
-	case "pdf":
-		return t.pdf
-	case "spreadsheet":
-		return t.spreadsheet
-	default:
-		return false
-	}
-}
-
 // acceptsChunkParams reports whether the chunker accepts delimiter, overlap,
 // context and parent/child parameters.
 func (t builtinIngestionTarget) acceptsChunkParams() bool {
@@ -494,10 +483,9 @@ func applyNodeWrites(config map[string]any, writes nodeWrites) (bool, error) {
 // convertIngestionParser moves the flat PDF-parser settings onto the row's
 // Parser node. An unsupported engine stops migration before the source is lost.
 func convertIngestionParser(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	if raw, ok := config["layout_recognize"]; ok {
-		if err := convertIngestionLayoutRecognize(raw, config, target, writes, row); err != nil {
-			return err
-		}
+	pdfMethod, err := convertIngestionLayoutRecognize(config, target, writes, row)
+	if err != nil {
+		return err
 	}
 	for _, key := range []string{"mineru_parse_method", "mineru_lang"} {
 		if raw, exists := config[key]; exists && raw != nil {
@@ -505,7 +493,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 			if !ok {
 				return fmt.Errorf("%s must be a string, got %T", key, raw)
 			}
-			if target.hasFamily("pdf") {
+			if target.pdf {
 				writes.setSetup(target.parserNode, "pdf", key, value)
 			} else {
 				row.retire(key, "the targeted pipeline has no PDF file family")
@@ -514,7 +502,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	}
 	for _, key := range []string{"mineru_formula_enable", "mineru_table_enable"} {
 		if raw, exists := config[key]; exists && raw != nil {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire(key, "the targeted pipeline has no PDF file family")
 				continue
 			}
@@ -528,7 +516,7 @@ func convertIngestionParser(config map[string]any, target builtinIngestionTarget
 	if err := convertIngestionParserPages(config, target, writes, row); err != nil {
 		return err
 	}
-	if err := convertIngestionTCADPOptions(config, target, writes, row); err != nil {
+	if err := convertIngestionTCADPOptions(config, target, writes, row, pdfMethod); err != nil {
 		return err
 	}
 	if err := convertIngestionTableColumns(config, target, writes, row); err != nil {
@@ -560,62 +548,45 @@ func ingestionPDFParseMethod(raw string) (string, bool) {
 	if !parserpkg.IsPDFParseMethod(method) {
 		return "", false
 	}
-	switch method {
-	case "tcadp parser":
-		method = "tcadp"
-	case "plaintext", "plain text":
+	if method == "plaintext" || method == "plain text" {
 		method = "plain_text"
 	}
 	return method, true
 }
 
-// Resolve the flat engine choice without overriding an existing selector.
-func convertIngestionLayoutRecognize(raw any, config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	// An existing selector owns the engine choice as a whole: filling its
-	// sibling could change which dispatcher wins, even if the old value stays.
-	if node, ok := config[target.parserNode].(map[string]any); ok {
-		if setup, ok := node["pdf"].(map[string]any); ok {
-			_, hasMethod := setup["parse_method"]
-			_, hasModel := setup["layout_recognizer"]
-			if hasMethod || hasModel {
-				// A PDF selector does not own the spreadsheet family's engine.
-				if value, ok := raw.(string); ok && target.hasFamily("spreadsheet") {
-					if method, known := ingestionPDFParseMethod(value); known && method == "tcadp" {
-						writes.setSetup(target.parserNode, "spreadsheet", "parse_method", method)
-						return nil
-					}
-				}
-				return nil
-			}
-		}
+// convertIngestionLayoutRecognize returns the effective PDF method for engine-specific options.
+func convertIngestionLayoutRecognize(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) (string, error) {
+	node, _ := config[target.parserNode].(map[string]any)
+	pdf, _ := node["pdf"].(map[string]any)
+	if raw, exists := pdf["parse_method"]; exists {
+		value, _ := raw.(string)
+		method, _ := ingestionPDFParseMethod(value)
+		return method, nil
 	}
-	switch value := raw.(type) {
+	// An explicit model excludes the flat selector and is not a method name.
+	if _, exists := pdf["layout_recognizer"]; exists {
+		return "", nil
+	}
+
+	var method string
+	switch value := config["layout_recognize"].(type) {
 	case nil:
-		// A null engine means "unset": nothing to derive, nothing lost.
-		return nil
+		return "", nil
 	case bool:
 		// The dataset UI stored the DeepDOC toggle as a boolean.
-		method := "plain_text"
+		method = "plain_text"
 		if value {
 			method = "deepdoc"
 		}
-		if !target.hasFamily("pdf") {
-			row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-			return nil
-		}
-		writes.setSetup(target.parserNode, "pdf", "parse_method", method)
-		return nil
 	case string:
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" {
-			// layout_recognize requires a non-empty string when provided, so an
-			// empty string is malformed rather than unset.
-			return fmt.Errorf("layout_recognize must not be empty")
+			return "", fmt.Errorf("layout_recognize must not be empty")
 		}
 		if ingestionLayoutModelReference(trimmed) {
-			if !target.hasFamily("pdf") {
+			if !target.pdf {
 				row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
-				return nil
+				return "", nil
 			}
 			switch ingestionModelReferenceEngine(trimmed) {
 			case "paddleocr":
@@ -624,45 +595,35 @@ func convertIngestionLayoutRecognize(raw any, config map[string]any, target buil
 				// and instance segments are not dispatch selectors there. Store the
 				// engine name that branch reads instead of failing the migration.
 				writes.setSetup(target.parserNode, "pdf", "parse_method", "paddleocr")
-				return nil
+				return "paddleocr", nil
 			case "mistral ocr":
 				if !models.IsMistralOCRModelReference(trimmed) {
-					return fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
+					return "", fmt.Errorf("layout_recognize %q is not a Mistral OCR model reference", trimmed)
 				}
 			case "somark", "opendataloader":
 				// These OCR selectors cannot be resolved by the Go ingestion
 				// dispatcher. Preserve them by stopping rather than sending them to
 				// generic VLM chat.
-				return fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
+				return "", fmt.Errorf("layout_recognize %q has no supported Go model-reference dispatch", trimmed)
 			}
 			// Keep supported OCR and VLM model references whole.
 			writes.setSetup(target.parserNode, "pdf", "layout_recognizer", trimmed)
-			return nil
+			return "", nil
 		}
-		method, known := ingestionPDFParseMethod(trimmed)
+		var known bool
+		method, known = ingestionPDFParseMethod(trimmed)
 		if !known {
-			return fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
+			return "", fmt.Errorf("layout_recognize %q is not a supported Go parse method", trimmed)
 		}
-		if target.pdf {
-			pdfMethod := method
-			// The existing PDF dispatcher recognizes the full TCADP spelling.
-			if method == "tcadp" {
-				pdfMethod = "tcadp parser"
-			}
-			writes.setSetup(target.parserNode, "pdf", "parse_method", pdfMethod)
-		}
-		if method == "tcadp" && target.hasFamily("spreadsheet") {
-			// Python applied one layout_recognizer to every file type, and
-			// Go's TCADP engine serves the spreadsheet family too.
-			writes.setSetup(target.parserNode, "spreadsheet", "parse_method", "tcadp")
-		}
-		if !target.hasFamily("pdf") && !(method == "tcadp" && target.hasFamily("spreadsheet")) {
-			row.retire("layout_recognize", "the targeted pipeline has no file family this engine serves")
-		}
-		return nil
 	default:
-		return fmt.Errorf("layout_recognize must be a string or a boolean, got %T", raw)
+		return "", fmt.Errorf("layout_recognize must be a string or a boolean, got %T", value)
 	}
+	if !target.pdf {
+		row.retire("layout_recognize", "the targeted pipeline has no PDF file family")
+		return "", nil
+	}
+	writes.setSetup(target.parserNode, "pdf", "parse_method", method)
+	return method, nil
 }
 
 // convertIngestionParserPages moves the flat page range onto the PDF family. An
@@ -673,7 +634,7 @@ func convertIngestionParserPages(config map[string]any, target builtinIngestionT
 	if !ok {
 		return nil
 	}
-	if !target.hasFamily("pdf") {
+	if !target.pdf {
 		row.retire("pages", "the targeted pipeline has no PDF file family")
 		return nil
 	}
@@ -694,79 +655,29 @@ func convertIngestionParserPages(config map[string]any, target builtinIngestionT
 	return nil
 }
 
-// convertIngestionTCADPOptions moves the TCADP response options onto every
-// family whose effective engine is TCADP. Both keys are read from the family
-// setup a parser configures itself with
-// (internal/parser/parser/{csv,xls,xlsx,ppt,pptx}_parser.go and
-// pdf_parser_common.go), so they follow the engine rather than the file type.
-func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow) error {
-	keys := []string{"table_result_type", "markdown_image_response_type"}
-	present := make(map[string]string, len(keys))
-	for _, key := range keys {
-		raw, ok := config[key]
-		if !ok || raw == nil {
+// convertIngestionTCADPOptions moves the TCADP response options onto the PDF
+// family when its effective engine is TCADP. Spreadsheet parsing is local and
+// does not consume these options.
+func convertIngestionTCADPOptions(config map[string]any, target builtinIngestionTarget, writes nodeWrites, row ingestionConfigRow, pdfMethod string) error {
+	for _, key := range []string{"table_result_type", "markdown_image_response_type"} {
+		raw := config[key]
+		if raw == nil {
 			continue
 		}
 		text, ok := raw.(string)
 		if !ok {
 			return fmt.Errorf("%s must be a string, got %T", key, raw)
 		}
-		if text != "" {
-			present[key] = text
-		}
-	}
-	if len(present) == 0 {
-		return nil
-	}
-	families := make([]string, 0, 2)
-	for _, family := range []string{"pdf", "spreadsheet"} {
-		if !target.hasFamily(family) {
+		if text == "" {
 			continue
 		}
-		if ingestionEffectiveFamilyEngine(config, writes, target.parserNode, family) == "tcadp" {
-			families = append(families, family)
+		if !target.pdf || pdfMethod != "tcadp parser" {
+			row.retire(key, "the targeted pipeline does not parse PDF with TCADP")
+			continue
 		}
-	}
-	if len(families) == 0 {
-		for key := range present {
-			row.retire(key, "no file family of the targeted pipeline parses with TCADP")
-		}
-		return nil
-	}
-	for key, text := range present {
-		for _, family := range families {
-			writes.setSetup(target.parserNode, family, key, text)
-		}
+		writes.setSetup(target.parserNode, "pdf", key, text)
 	}
 	return nil
-}
-
-// ingestionEffectiveFamilyEngine resolves the engine a family will actually run
-// with, mirroring the runtime precedence: an explicit param on the row wins over
-// the value this migration derives.
-func ingestionEffectiveFamilyEngine(config map[string]any, writes nodeWrites, parserNode, family string) string {
-	if node, ok := config[parserNode].(map[string]any); ok {
-		if setup, ok := node[family].(map[string]any); ok {
-			if existing, ok := setup["parse_method"].(string); ok && existing != "" {
-				if canonical, known := ingestionPDFParseMethod(existing); known {
-					return canonical
-				}
-				return strings.ToLower(existing)
-			}
-			if model, ok := setup["layout_recognizer"].(string); ok && model != "" {
-				return strings.ToLower(model)
-			}
-		}
-	}
-	if setup, ok := writes[parserNode][family].(map[string]any); ok {
-		if derived, ok := setup["parse_method"].(string); ok && derived != "" {
-			if method, known := ingestionPDFParseMethod(derived); known {
-				return method
-			}
-			return strings.ToLower(derived)
-		}
-	}
-	return ""
 }
 
 // convertIngestionTableColumns moves the table column role settings onto the
@@ -782,7 +693,7 @@ func convertIngestionTableColumns(config map[string]any, target builtinIngestion
 	if !hasMode && !hasRoles && !hasNames {
 		return nil
 	}
-	if !target.hasFamily("spreadsheet") {
+	if !target.spreadsheet {
 		row.retire(modeKey, "the targeted pipeline has no spreadsheet file family")
 		return nil
 	}
@@ -912,8 +823,7 @@ func convertIngestionChunkTokenNum(config map[string]any, target builtinIngestio
 	}
 	switch target.chunker {
 	case "GeneralChunker":
-		// 0 is legal here and means "no split window", the same thing Python
-		// set for spreadsheet and TCADP files at parse time.
+		// 0 is legal here and means "no split window".
 		if size < 0 {
 			row.retire("chunk_token_num", fmt.Sprintf("%d is negative", size))
 			return

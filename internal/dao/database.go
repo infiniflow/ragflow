@@ -164,7 +164,9 @@ func (m namedIndexMigrator) MigrateColumn(dst interface{}, field *schema.Field, 
 		if !known {
 			return fmt.Errorf("cannot inspect nullability of %s.%s", stmt.Table, field.DBName)
 		}
-		if kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
+		// GORM may relax a stored NOT NULL constraint when the model is nullable.
+		// Keep the constraint on columns covered by this policy.
+		if !nullable || kind == "integer" || mysqlFollowStoredNullability[stmt.Table+"."+field.DBName] ||
 			mysqlFollowStoredNullabilityEE[stmt.Table+"."+field.DBName] {
 			fieldCopy.NotNull = !nullable
 		}
@@ -542,6 +544,9 @@ func mysqlColumnPolicy(table, column string) (kind, defaultValue string) {
 		return "char1", ""
 	case "user_tenant.status":
 		return "membership_status", ""
+	case "user_tenant.invited_by":
+		// migrateInvitedByNullable owns this change to the stored constraint.
+		return "category", ""
 	// user is_authenticated / is_active / is_anonymous: same default
 	// reconciliation for the single-char flag columns.
 	case "user.is_authenticated":
@@ -1099,6 +1104,10 @@ func MigrateLegacy(ctx context.Context, db *gorm.DB) error {
 			}
 		}
 	}
+	if err = EnsureFileTenantNameIndex(ctx, db); err != nil {
+		return err
+	}
+	EnsureDocumentLowerNameIndex(ctx, db)
 	// Older databases may still need this column after legacy schema convergence.
 	if err = migrateIngestionTaskPipelineLogID(ctx, db); err != nil {
 		return err
@@ -1112,6 +1121,57 @@ func ensureLastLoginTenantColumn(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	return migrator.AddColumn(&entity.User{}, "LastLoginTenant")
+}
+
+const (
+	documentLowerNameIndexName = "idx_document_kb_lower_name"
+	fileTenantNameIndexName    = "idx_file_tenant_name"
+)
+
+// EnsureFileTenantNameIndex creates the composite (tenant_id, name) index on
+// file so root-folder lookups avoid scanning every file in a tenant.
+func EnsureFileTenantNameIndex(ctx context.Context, db *gorm.DB) error {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.File{}) ||
+		!migrator.HasColumn(&entity.File{}, "tenant_id") ||
+		!migrator.HasColumn(&entity.File{}, "name") ||
+		migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+		return nil
+	}
+	if err := db.WithContext(ctx).Exec("CREATE INDEX " + fileTenantNameIndexName + " ON file (tenant_id, name)").Error; err != nil {
+		if !migrator.HasIndex(&entity.File{}, fileTenantNameIndexName) {
+			return fmt.Errorf("create file tenant/name index: %w", err)
+		}
+	}
+	return nil
+}
+
+// EnsureDocumentLowerNameIndex creates a functional index on
+// (kb_id, LOWER(name)) so NameExistsInKB stays on an index instead of scanning
+// every document in a dataset. Older database servers that do not support
+// functional key parts degrade with a warning rather than failing startup.
+func EnsureDocumentLowerNameIndex(ctx context.Context, db *gorm.DB) {
+	migrator := db.WithContext(ctx).Migrator()
+	if !migrator.HasTable(&entity.Document{}) ||
+		!migrator.HasColumn(&entity.Document{}, "kb_id") ||
+		!migrator.HasColumn(&entity.Document{}, "name") ||
+		migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		return
+	}
+	ddl := documentLowerNameIndexDDL(db.Dialector.Name())
+	if err := db.WithContext(ctx).Exec(ddl).Error; err != nil && !migrator.HasIndex(&entity.Document{}, documentLowerNameIndexName) {
+		common.Warn("Failed to create functional document name index; NameExistsInKB will fall back to kb_id index",
+			zap.String("index", documentLowerNameIndexName),
+			zap.String("dialect", db.Dialector.Name()),
+			zap.Error(err))
+	}
+}
+
+func documentLowerNameIndexDDL(dialect string) string {
+	if dialect == "mysql" {
+		return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, (LOWER(name)))"
+	}
+	return "CREATE INDEX " + documentLowerNameIndexName + " ON document (kb_id, LOWER(name))"
 }
 
 // GetDB get database instance

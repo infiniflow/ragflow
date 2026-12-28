@@ -92,6 +92,50 @@ export const AgentOperatorList = [
   Operator.Agent,
 ];
 
+export const SearchToolOperators = [
+  Operator.TavilySearch,
+  Operator.TavilyExtract,
+  Operator.QueritContents,
+  Operator.QueritSearch,
+  Operator.Google,
+  Operator.DuckDuckGo,
+  Operator.Wikipedia,
+  Operator.SearXNG,
+  Operator.KeenableSearch,
+  Operator.YouComSearch,
+  Operator.SofyaSearch,
+  Operator.Search1APISearch,
+  Operator.Search1APICrawl,
+  Operator.SearchApiSearch,
+  Operator.TinyFishSearch,
+  Operator.OctenSearch,
+  Operator.ExaSearch,
+  Operator.GainflowSearch,
+  Operator.BattleTraining,
+  Operator.SpecStreamSearch,
+  Operator.SpecStreamExtract,
+  Operator.AnySearchSearch,
+  Operator.AnySearchDiscover,
+  Operator.AnySearchExtract,
+  Operator.Datacircle,
+  Operator.YahooFinance,
+  Operator.PubMed,
+  Operator.BGPT,
+  Operator.GoogleScholar,
+  Operator.ArXiv,
+  Operator.WenCai,
+];
+
+export const CanvasToolOperators = [
+  ...SearchToolOperators.filter((x) => x !== Operator.AnySearchDiscover),
+  Operator.PerplexitySearch,
+  Operator.ExeSQL,
+  Operator.Email,
+  Operator.GitHub,
+  Operator.Invoke,
+  Operator.DocGenerator,
+];
+
 export const DataOperationsOperatorOptions = [
   ComparisonOperator.Equal,
   ComparisonOperator.NotEqual,
@@ -446,6 +490,24 @@ export const initialOctenSearchValues = {
       value: [],
       type: 'Array<Object>',
     },
+  },
+};
+
+export enum BattleTrainingOperation {
+  Ladder = 'ladder',
+  Bot = 'bot',
+  Matches = 'matches',
+  Live = 'live',
+}
+
+export const initialBattleTrainingValues = {
+  query: AgentGlobals.SysQuery,
+  operation: BattleTrainingOperation.Ladder,
+  bot_name: '',
+  top_n: 20,
+  outputs: {
+    formalized_content: { value: '', type: 'string' },
+    json: { value: {}, type: 'object' },
   },
 };
 
@@ -1168,6 +1230,7 @@ export const RestrictedUpstreamMap = {
   [Operator.OctenSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.ExaSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.GainflowSearch]: [Operator.Begin, Operator.Retrieval],
+  [Operator.BattleTraining]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamSearch]: [Operator.Begin, Operator.Retrieval],
   [Operator.SpecStreamExtract]: [Operator.Begin],
   [Operator.AnySearchSearch]: [Operator.Begin, Operator.Retrieval],
@@ -1239,6 +1302,7 @@ export const NodeMap = {
   [Operator.OctenSearch]: 'ragNode',
   [Operator.ExaSearch]: 'ragNode',
   [Operator.GainflowSearch]: 'ragNode',
+  [Operator.BattleTraining]: 'ragNode',
   [Operator.SpecStreamSearch]: 'ragNode',
   [Operator.SpecStreamExtract]: 'ragNode',
   [Operator.AnySearchSearch]: 'ragNode',

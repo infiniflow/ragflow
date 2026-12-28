@@ -20,8 +20,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
@@ -44,6 +47,7 @@ type wikiMapVersionStore struct {
 	// resolveLanguage returns the dataset language a missing Infinity chunk
 	// table is created with; nil reads it from the dataset row via db.
 	resolveLanguage func(ctx context.Context, datasetID string) (string, error)
+	writeMu         sync.Mutex
 }
 
 func (s *wikiMapVersionStore) GetWikiMapActiveState(ctx context.Context, tenantID, datasetID, key string) ([]byte, error) {
@@ -78,6 +82,8 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	if state.Key == "" || state.TenantID == "" || state.DatasetID == "" || state.DocumentID == "" {
 		return fmt.Errorf("save Wiki MAP active state: key and scope are required")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if err := s.ensureInfinityChunkStore(ctx, state.TenantID, state.DatasetID); err != nil {
 		return err
 	}
@@ -94,6 +100,99 @@ func (s *wikiMapVersionStore) PutWikiMapActiveState(ctx context.Context, state k
 	}
 	_, err := s.engine.InsertChunks(ctx, []map[string]interface{}{row}, fmt.Sprintf("ragflow_%s", state.TenantID), state.DatasetID, "")
 	return err
+}
+
+// PruneWikiMapState removes MAP extract versions older than retention that are
+// not referenced by any active MAP snapshot of the dataset. Active snapshots
+// are current compile state and stay until they are replaced.
+func (s *wikiMapVersionStore) PruneWikiMapState(ctx context.Context, tenantID, datasetID string, retention time.Duration) (int, error) {
+	if s == nil || s.engine == nil {
+		return 0, fmt.Errorf("wiki MAP version DocStore is not initialized")
+	}
+	if retention <= 0 || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(datasetID) == "" {
+		return 0, nil
+	}
+	indexName := fmt.Sprintf("ragflow_%s", tenantID)
+	activeKeys := make(map[string]struct{})
+	activeResult, err := s.engine.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{datasetID},
+		Limit:        5000,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd", "content_with_weight"},
+		Filter: map[string]interface{}{
+			"type_kwd":      wikiMapActiveCompileKWD,
+			"available_int": 0,
+		},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("prune wiki MAP state: load active state: %w", err)
+	}
+	if activeResult != nil {
+		for _, row := range activeResult.Chunks {
+			if types.CompilationRowType(row) != wikiMapActiveCompileKWD {
+				continue
+			}
+			payload := mapStoreString(row["content_with_weight"])
+			if payload == "" {
+				continue
+			}
+			var snapshot struct {
+				Chunks map[string]struct {
+					Key string `json:"key"`
+				} `json:"chunks"`
+			}
+			if err := json.Unmarshal([]byte(payload), &snapshot); err != nil {
+				continue
+			}
+			for _, chunk := range snapshot.Chunks {
+				if chunk.Key != "" {
+					activeKeys[chunk.Key] = struct{}{}
+				}
+			}
+		}
+	}
+	cutoff := float64(time.Now().Add(-retention).Unix())
+	oldResult, err := s.engine.Search(ctx, &types.SearchRequest{
+		IndexNames:   []string{indexName},
+		KbIDs:        []string{datasetID},
+		Limit:        2000,
+		SelectFields: []string{"id", "compile_kwd", "type_kwd", "create_timestamp_flt"},
+		Filter: map[string]interface{}{
+			"type_kwd":      wikiMapExtractCompileKWD,
+			"available_int": 0,
+			"create_timestamp_flt": map[string]interface{}{
+				"gt": 0.0,
+				"lt": cutoff,
+			},
+		},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("prune wiki MAP state: load old versions: %w", err)
+	}
+	if oldResult == nil || len(oldResult.Chunks) == 0 {
+		return 0, nil
+	}
+	ids := make([]string, 0, len(oldResult.Chunks))
+	for _, row := range oldResult.Chunks {
+		if types.CompilationRowType(row) != wikiMapExtractCompileKWD {
+			continue
+		}
+		id := mapStoreString(row["id"])
+		if id == "" {
+			continue
+		}
+		if _, active := activeKeys[id]; active {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if _, err := s.engine.DeleteChunks(ctx, map[string]interface{}{"id": ids, "kb_id": datasetID}, indexName, datasetID); err != nil {
+		return 0, fmt.Errorf("prune wiki MAP state: delete versions: %w", err)
+	}
+	return len(ids), nil
 }
 
 // NewWikiMapVersionStoreWithVectorSizeResolver creates a Wiki MAP store that
@@ -221,6 +320,8 @@ func (s *wikiMapVersionStore) PutWikiMapVersions(ctx context.Context, versions [
 	if s == nil || s.engine == nil {
 		return fmt.Errorf("wiki MAP version DocStore is not initialized")
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	byScope := make(map[string][]kccommon.WikiMapVersion)
 	for _, version := range versions {
 		if version.Key == "" || version.DatasetID == "" || version.TenantID == "" {
@@ -266,17 +367,18 @@ func wikiMapVersionRow(version kccommon.WikiMapVersion) map[string]interface{} {
 		"id": version.Key,
 		// Keep immutable MAP history in a separate document namespace so source
 		// document deletion cannot remove a reusable chunk/hash version.
-		"doc_id":              wikiMapCacheDocID(version.DocumentID),
-		"kb_id":               version.DatasetID,
-		"compile_kwd":         "wiki",
-		"type_kwd":            wikiMapExtractCompileKWD,
-		"scope_kwd":           "doc",
-		"source_chunk_ids":    []string{version.ChunkID},
-		"source_doc_ids":      []string{version.DocumentID},
-		"chunk_hash_kwd":      version.ContentHash,
-		"input_hash_kwd":      wikiMapInputFingerprint(version),
-		"content_with_weight": string(version.Payload),
-		"available_int":       0,
+		"doc_id":               wikiMapCacheDocID(version.DocumentID),
+		"kb_id":                version.DatasetID,
+		"compile_kwd":          "wiki",
+		"type_kwd":             wikiMapExtractCompileKWD,
+		"scope_kwd":            "doc",
+		"source_chunk_ids":     []string{version.ChunkID},
+		"source_doc_ids":       []string{version.DocumentID},
+		"chunk_hash_kwd":       version.ContentHash,
+		"input_hash_kwd":       wikiMapInputFingerprint(version),
+		"content_with_weight":  string(version.Payload),
+		"create_timestamp_flt": float64(time.Now().Unix()),
+		"available_int":        0,
 	}
 }
 

@@ -32,6 +32,7 @@ import SearchApiForm from './searchapi-form';
 import OctenForm from './octen-form';
 import ExaForm from './exa-form';
 import GainflowForm from './gainflow-form';
+import BattleTrainingForm from './battle-training-form';
 import SpecStreamForm from './specstream-form';
 import TinyFishSearchForm from './tinyfish-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
@@ -83,6 +84,7 @@ export const ToolFormConfigMap = {
   [Operator.OctenSearch]: OctenForm,
   [Operator.ExaSearch]: ExaForm,
   [Operator.GainflowSearch]: GainflowForm,
+  [Operator.BattleTraining]: BattleTrainingForm,
   [Operator.SpecStreamSearch]: SpecStreamForm,
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,

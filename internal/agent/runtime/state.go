@@ -1139,9 +1139,9 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 	case ref == "index":
 		return s.Globals["__index__"], nil
 	case strings.HasPrefix(ref, "sys."):
-		return dotTraverse(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
+		return ValueAtPath(s.Sys, strings.TrimPrefix(ref, "sys.")), nil
 	case strings.HasPrefix(ref, "env."):
-		return dotTraverse(s.Env, strings.TrimPrefix(ref, "env.")), nil
+		return ValueAtPath(s.Env, strings.TrimPrefix(ref, "env.")), nil
 	case strings.Contains(ref, "@"):
 		idx := strings.Index(ref, "@")
 		cpnID, tail := ref[:idx], ref[idx+1:]
@@ -1149,7 +1149,7 @@ func getVarLocked(s *CanvasState, ref string) (any, error) {
 		if !ok {
 			return nil, nil
 		}
-		return dotTraverse(outputs, tail), nil
+		return ValueAtPath(outputs, tail), nil
 	default:
 		return nil, fmt.Errorf("agent: invalid variable reference %q", ref)
 	}
@@ -1178,7 +1178,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 	}
 }
 
-// dotTraverse walks a dot-path inside a generic Go value. The path is split
+// ValueAtPath walks a dot-path inside a generic Go value. The path is split
 // on "." and dispatched by intermediate type in order:
 //
 //  1. nil  → return nil
@@ -1188,7 +1188,7 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 //  5. else → return nil
 //
 // The empty path returns the root value as-is.
-func dotTraverse(root any, path string) any {
+func ValueAtPath(root any, path string) any {
 	if path == "" {
 		return root
 	}
