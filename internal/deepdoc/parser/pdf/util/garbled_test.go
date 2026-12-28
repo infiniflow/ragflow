@@ -162,7 +162,7 @@ func TestLatin1InCJKRun(t *testing.T) {
 		}
 	})
 	t.Run("CJK-adjacent math signs — not detected", func(t *testing.T) {
-		// ° ± × ÷ are legal in CJK prose next to figures and are excluded.
+		// ° ± × ÷ are not letters, so they never trigger detection.
 		for _, s := range []string{
 			"温度 25°C 今天",
 			"面积 3×4 米",
@@ -172,6 +172,21 @@ func TestLatin1InCJKRun(t *testing.T) {
 		} {
 			if Latin1InCJKRun(s) {
 				t.Errorf("legitimate sign flagged: %q", s)
+			}
+		}
+	})
+	t.Run("legitimate CJK separators — not detected", func(t *testing.T) {
+		// The interpunct (间隔号), NBSP and soft hyphen are legitimate between
+		// two CJK characters and must not route clean pages to OCR.
+		for _, s := range []string{
+			"迈克尔·乔丹",
+			"让·保罗",
+			"北京·上海",
+			"中文 排版",
+			"中文­排版",
+		} {
+			if Latin1InCJKRun(s) {
+				t.Errorf("legitimate separator flagged: %q", s)
 			}
 		}
 	})

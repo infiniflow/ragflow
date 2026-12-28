@@ -311,9 +311,9 @@ func IsCJKLike(r rune) bool {
 // Chromium/Skia-exported PDFs come out with the most common Han characters
 // replaced by accented Latin letters (ç, Ø, ä) — see issue #22469. A
 // legitimate CJK text never places an accented Latin letter inside a Han
-// run: mixed-script content keeps Latin runs intact ("中文 café 学习") and
-// mathematical signs adjacent to CJK are covered by the exclusion set below
-// ("25°C", "3×4", "5÷2", "±1"). The upstream fix (pdf_oxide#1473) has not
+// run: mixed-script content keeps Latin runs intact ("中文 café 学习"), and
+// legitimate Latin-1 separators/spaces/signs between CJK characters are not
+// letters and never trigger detection ("迈克尔·乔丹", "25°C", "3×4", "±1"). The upstream fix (pdf_oxide#1473) has not
 // shipped yet; this detector is the mitigation that routes such pages to
 // OCR instead of indexing corrupted text, and stays afterwards as a
 // sentinel against regressions.
@@ -324,11 +324,9 @@ func Latin1InCJKRun(text string) bool {
 	runes := []rune(text)
 	for i := 1; i < len(runes)-1; i++ {
 		r := runes[i]
-		if r < 0xA0 || r > 0xFF {
-			continue
-		}
-		switch r {
-		case 0xB0, 0xB1, 0xD7, 0xF7: // ° ± × ÷ — legal in CJK prose next to figures
+		if r < 0xA0 || r > 0xFF || !unicode.IsLetter(r) {
+			// Only corrupted letters count; separators, spaces and signs
+			// (· NBSP soft hyphen ° ± × ÷) are legitimate in CJK prose.
 			continue
 		}
 		if IsCJKLike(runes[i-1]) && IsCJKLike(runes[i+1]) {
