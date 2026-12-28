@@ -56,7 +56,7 @@ func setupSyncTaskTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 
-	if err := db.AutoMigrate(&entity.SyncLogs{}, &entity.Connector{}, &entity.User{}, &entity.Knowledgebase{}); err != nil {
+	if err := db.AutoMigrate(&entity.SyncLogs{}, &entity.Connector{}, &entity.Connector2Kb{}, &entity.User{}, &entity.Knowledgebase{}); err != nil {
 		t.Fatalf("failed to migrate SyncLogs: %v", err)
 	}
 	return db

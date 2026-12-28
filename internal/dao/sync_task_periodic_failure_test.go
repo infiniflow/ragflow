@@ -1,7 +1,24 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package dao
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,5 +221,90 @@ func TestTransientFailureBelowBudgetDoesNotScheduleNextRound(t *testing.T) {
 	}
 	if rounds := scheduledRounds(t, db, TaskTypeSync); len(rounds) != 1 {
 		t.Fatalf("scheduled rounds = %d, want only the retried round", len(rounds))
+	}
+}
+
+// TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns covers the handoff
+// race: after the successor is committed, a sibling task of the same connector
+// can claim and mark the connector RUNNING before the worker looks the
+// successor up. The successor must still be found so its timer is armed.
+func TestScheduledSuccessorStaysDiscoverableWhileConnectorRuns(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	seedPeriodicFailureFixture(t, db, periodicFailureOpts{taskType: TaskTypeSync, refreshFreq: 30})
+	_, nextTaskID := exhaustRetries(t, db)
+	if nextTaskID == "" {
+		t.Fatal("next task is empty, want a scheduled round")
+	}
+	dao := NewSyncTaskDAO(db)
+
+	// A sibling dataset's claim marks the shared connector RUNNING.
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", SyncStatusRunning).Error; err != nil {
+		t.Fatalf("mark connector running: %v", err)
+	}
+	task, err := dao.GetScheduledTask(context.Background(), nextTaskID)
+	if err != nil {
+		t.Fatalf("GetScheduledTask(next) with running connector = %v, want the successor to stay schedulable", err)
+	}
+	if task.ID != nextTaskID || task.ConnectorRefreshFreq != 30 {
+		t.Fatalf("scheduled successor = %+v, want %s with refresh_freq 30 so the periodic delay is kept", task, nextTaskID)
+	}
+
+	// Pause and removal checks still apply.
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", SyncStatusCancel).Error; err != nil {
+		t.Fatalf("pause connector: %v", err)
+	}
+	if _, err := dao.GetScheduledTask(context.Background(), nextTaskID); err == nil {
+		t.Fatal("GetScheduledTask(next) on a paused connector = nil error, want not found")
+	}
+	if err := db.Model(&entity.Connector{}).Where("id = ?", "conn-1").Update("status", SyncStatusRunning).Error; err != nil {
+		t.Fatalf("restore connector: %v", err)
+	}
+	if err := db.Where("connector_id = ? AND kb_id = ?", "conn-1", "kb-1").Delete(&entity.Connector2Kb{}).Error; err != nil {
+		t.Fatalf("remove binding: %v", err)
+	}
+	if _, err := dao.GetScheduledTask(context.Background(), nextTaskID); err == nil {
+		t.Fatal("GetScheduledTask(next) after unbind = nil error, want not found")
+	}
+}
+
+// TestTransientFailureLocksBindingBeforeTaskRow checks that failure handling
+// locks the connector2kb binding before it locks the sync_logs task row, the
+// same order unbind uses (delete connector2kb, then cancel sync_logs). The
+// unlocked lookup that only resolves the task's binding is not a lock and is
+// ignored.
+func TestTransientFailureLocksBindingBeforeTaskRow(t *testing.T) {
+	db := setupSyncTaskTestDB(t)
+	seedPeriodicFailureFixture(t, db, periodicFailureOpts{taskType: TaskTypeSync, refreshFreq: 30})
+
+	var statements []string
+	record := func(tx *gorm.DB) {
+		if sql := tx.Statement.SQL.String(); sql != "" {
+			statements = append(statements, sql)
+		}
+	}
+	if err := db.Callback().Query().After("gorm:query").Register("test:record_query_order", record); err != nil {
+		t.Fatalf("register query callback: %v", err)
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:record_update_order", record); err != nil {
+		t.Fatalf("register update callback: %v", err)
+	}
+
+	exhaustRetries(t, db)
+
+	bindingLock, taskLock := -1, -1
+	for i, sql := range statements {
+		if bindingLock < 0 && strings.Contains(sql, "FROM `connector2kb`") {
+			bindingLock = i
+		}
+		// The task row lock is the SELECT of the running task by id and status.
+		if taskLock < 0 && strings.Contains(sql, "FROM `sync_logs`") && strings.Contains(sql, "status = ?") && strings.HasPrefix(sql, "SELECT *") {
+			taskLock = i
+		}
+	}
+	if bindingLock < 0 || taskLock < 0 {
+		t.Fatalf("statements = %v, want a connector2kb read and the task row lock", statements)
+	}
+	if bindingLock > taskLock {
+		t.Fatalf("statements = %v, want connector2kb locked before the sync_logs task row", statements)
 	}
 }

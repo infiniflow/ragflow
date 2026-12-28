@@ -182,7 +182,13 @@ func (d *SyncTaskDAO) GetScheduledTask(ctx context.Context, taskID string) (Sche
 		Joins("JOIN connector ON sync_logs.connector_id = connector.id").
 		Joins("JOIN connector2kb ON sync_logs.connector_id = connector2kb.connector_id AND sync_logs.kb_id = connector2kb.kb_id").
 		Joins("JOIN knowledgebase ON sync_logs.kb_id = knowledgebase.id").
-		Where("sync_logs.id = ? AND sync_logs.status = ? AND connector.status = ? AND sync_logs.task_type IN ?", taskID, SyncStatusSchedule, SyncStatusSchedule, []string{TaskTypeSync, TaskTypePrune}).
+		// The connector status is deliberately not required to be SCHEDULE. A
+		// sibling task of the same connector can claim and mark the connector
+		// RUNNING between the successor commit and this handoff lookup; the
+		// successor row is still scheduled and must still get its timer. Only a
+		// paused (CANCEL) connector, a removed binding or a removed dataset
+		// makes the successor ineligible.
+		Where("sync_logs.id = ? AND sync_logs.status = ? AND connector.status <> ? AND sync_logs.task_type IN ?", taskID, SyncStatusSchedule, SyncStatusCancel, []string{TaskTypeSync, TaskTypePrune}).
 		First(&row).Error; err != nil {
 		return ScheduledSyncTask{}, err
 	}
@@ -438,6 +444,14 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 	var nextTaskID string
 	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		nextTaskID = ""
+		// Lock the binding before the task row. Unbind deletes the
+		// connector2kb row first and then cancels the binding's active
+		// sync_logs rows, and createScheduledTask below locks the binding, so
+		// locking the task row first would let the two transactions wait on
+		// each other and deadlock.
+		if err := lockTaskBinding(ctx, tx, taskID); err != nil {
+			return err
+		}
 		var task entity.SyncLogs
 		query := tx.WithContext(ctx)
 		if tx.Dialector.Name() != "sqlite" {
@@ -505,6 +519,33 @@ func (d *SyncTaskDAO) HandleTransientFailure(ctx context.Context, taskID, connec
 		return err
 	})
 	return attempts, failed, nextTaskID, err
+}
+
+// lockTaskBinding takes the connector2kb row lock of taskID's binding before
+// the caller locks the sync_logs row, matching the unbind lock order
+// (connector2kb, then sync_logs). The task is read without a lock only to find
+// its binding; the caller re-reads it under its row lock afterwards. A missing
+// task or binding locks nothing.
+func lockTaskBinding(ctx context.Context, tx *gorm.DB, taskID string) error {
+	var task entity.SyncLogs
+	if err := tx.WithContext(ctx).Select("connector_id", "kb_id").Where("id = ?", taskID).Take(&task).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	query := tx.WithContext(ctx)
+	if tx.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var binding entity.Connector2Kb
+	err := query.Select("id").
+		Where("connector_id = ? AND kb_id = ?", task.ConnectorID, task.KbID).
+		Take(&binding).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return nil
 }
 
 // scheduleNextPeriodicRoundAfterFailure creates the next scheduled round for a
