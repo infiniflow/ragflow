@@ -187,7 +187,7 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	targetLevel := resolveGroupTargetLevel(levels, p, ctx.mostLevel)
 	secIDs := buildSectionIDs(levels, targetLevel)
 
-	groups := groupRecords(records, secIDs, p)
+	groups := groupRecords(records, levels, secIDs, p)
 	common.Debug("chunker stage",
 		zap.String("component", "Chunker"),
 		zap.String("variant", "group"),
@@ -220,28 +220,56 @@ func chunkFromRecords(parentCtx context.Context, db *gorm.DB, upstream schema.Ch
 	return out, nil
 }
 
-// groupRecords mirrors `GroupTitleChunker.build_chunks`: merges
-// adjacent text records while staying inside the same logical section
-// (matching last_sid) and token-budget constraints.
-func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]lineRecord {
+// groupRecords merges adjacent text records while staying inside the same
+// logical section (matching lastSID) and token-budget constraints.
+//
+// When a non-text media record (table/image) interrupts a section:
+//   - If the buffered pre-media group holds only headings and the same section
+//     continues with non-closing text after the media run, those headings are
+//     deferred onto the post-media continuation instead of emitting an empty
+//     heading-only stub chunk.
+//   - If the pre-media group already holds body text, it is emitted as usual
+//     and the still-open ancestor headings (without source positions) are
+//     carried onto the post-media continuation of the same section so text
+//     after a table or figure never loses its governing headings.
+func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChunkerParam) [][]lineRecord {
 	if len(records) == 0 {
 		return nil
 	}
 	var recordGroups [][]lineRecord
 	var currentGroup []lineRecord
+	var deferredHeadings []lineRecord
+	var carried []lineRecord
+	var carriedLevels []int
 	tkCnt := 0
 	lastSID := -2
+	currentHeadingOnly := false
+	currentDeepestHeading := 0
+	interruptedByMedia := false
+	interruptedSID := -2
 
 	for i, rec := range records {
 		secID := secIDs[i]
+		lvl := bodyLevel
+		if i < len(levels) {
+			lvl = levels[i]
+		}
 		if !rec.isText() {
 			if len(currentGroup) > 0 {
-				recordGroups = append(recordGroups, append([]lineRecord(nil), currentGroup...))
+				if currentHeadingOnly && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading) {
+					deferredHeadings = append(deferredHeadings, currentGroup...)
+				} else {
+					recordGroups = append(recordGroups, append([]lineRecord(nil), currentGroup...))
+				}
+				interruptedByMedia = true
+				interruptedSID = lastSID
 			}
 			recordGroups = append(recordGroups, []lineRecord{rec})
 			currentGroup = currentGroup[:0]
 			tkCnt = 0
 			lastSID = -2
+			currentHeadingOnly = false
+			currentDeepestHeading = 0
 			continue
 		}
 		text := trim(rec.text)
@@ -249,6 +277,35 @@ func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]
 			continue
 		}
 		tokenCount := tokenizer.NumTokensFromString(text)
+		isHeading := lvl > 0 && lvl < bodyLevel
+
+		if len(currentGroup) == 0 && interruptedByMedia {
+			if secID == interruptedSID {
+				if len(deferredHeadings) > 0 {
+					currentGroup = append(currentGroup, deferredHeadings...)
+					for _, h := range deferredHeadings {
+						tkCnt += tokenizer.NumTokensFromString(trim(h.text))
+					}
+					deferredHeadings = deferredHeadings[:0]
+					lastSID = secID
+				} else if len(carried) > 0 {
+					prefix := openHeadingsAbove(carried, carriedLevels, lvl)
+					if len(prefix) > 0 {
+						currentGroup = append(currentGroup, prefix...)
+						for _, h := range prefix {
+							tkCnt += tokenizer.NumTokensFromString(trim(h.text))
+						}
+						lastSID = secID
+					}
+				}
+			} else if len(deferredHeadings) > 0 {
+				recordGroups = append(recordGroups, append([]lineRecord(nil), deferredHeadings...))
+				deferredHeadings = deferredHeadings[:0]
+			}
+			interruptedByMedia = false
+			interruptedSID = -2
+		}
+
 		// group_chunker.build_chunks: `cap = self.param.chunk_token_cap or 0`,
 		// then `merge_ceiling_ok = cap <= 0 or tk_cnt < cap`. A non-positive cap
 		// therefore disables the ceiling instead of falling back to some default.
@@ -260,19 +317,81 @@ func groupRecords(records []lineRecord, secIDs []int, p *titleChunkerParam) [][]
 		if shouldMerge {
 			currentGroup = append(currentGroup, rec)
 			tkCnt += tokenCount
+			if !isHeading {
+				currentHeadingOnly = false
+			} else if lvl > currentDeepestHeading {
+				currentDeepestHeading = lvl
+			}
 		} else {
 			if len(currentGroup) > 0 {
 				recordGroups = append(recordGroups, append([]lineRecord(nil), currentGroup...))
 			}
 			currentGroup = []lineRecord{rec}
 			tkCnt = tokenCount
+			currentHeadingOnly = isHeading
+			if isHeading {
+				currentDeepestHeading = lvl
+			} else {
+				currentDeepestHeading = 0
+			}
+		}
+		if isHeading {
+			carried, carriedLevels = pushOpenHeading(carried, carriedLevels, rec, lvl)
 		}
 		lastSID = secID
+	}
+	if len(deferredHeadings) > 0 {
+		recordGroups = append(recordGroups, deferredHeadings)
 	}
 	if len(currentGroup) > 0 {
 		recordGroups = append(recordGroups, currentGroup)
 	}
 	return recordGroups
+}
+
+func pushOpenHeading(recs []lineRecord, lvls []int, rec lineRecord, lvl int) ([]lineRecord, []int) {
+	n := len(lvls)
+	for n > 0 && lvls[n-1] >= lvl {
+		n--
+	}
+	ctxRec := rec
+	ctxRec.pdfPositions = nil
+	ctxRec.positions = nil
+	return append(recs[:n], ctxRec), append(lvls[:n], lvl)
+}
+
+func openHeadingsAbove(recs []lineRecord, lvls []int, lvl int) []lineRecord {
+	n := 0
+	for n < len(lvls) && lvls[n] < lvl {
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	return append([]lineRecord(nil), recs[:n]...)
+}
+
+// hasFollowingSameSectionContinuation reports whether the first non-empty text
+// record after a media run stays in the same section without closing the
+// deepest heading currently buffered before the media.
+func hasFollowingSameSectionContinuation(records []lineRecord, levels []int, secIDs []int, mediaIdx, sectionID, deepestHeading int) bool {
+	for j := mediaIdx + 1; j < len(records); j++ {
+		if !records[j].isText() {
+			continue
+		}
+		if trim(records[j].text) == "" {
+			continue
+		}
+		if secIDs[j] != sectionID {
+			return false
+		}
+		nextLvl := bodyLevel
+		if j < len(levels) {
+			nextLvl = levels[j]
+		}
+		return nextLvl > deepestHeading
+	}
+	return false
 }
 
 // joinGroupText mirrors `"".join(record["text"] + "\n" for

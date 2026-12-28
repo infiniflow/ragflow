@@ -521,3 +521,144 @@ func TestNewManualChunker_KeepsSupportedParamsAroundPinnedOnes(t *testing.T) {
 		t.Errorf("Method = %q, want group (still pinned even with other params set)", c.param.TitleChunkerParam.Method)
 	}
 }
+
+func TestManualAndGroupChunker_MediaPreservesHeadingContextAndAvoidsHeadingStub(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	wantTable := renderedChunkText(t, tbl)
+
+	cases := []struct {
+		name  string
+		items []map[string]any
+		want  []string
+	}{
+		{
+			name: "heading directly before table folds onto post-table continuation",
+			items: []map[string]any{
+				plainItem("# 3.1 部署步骤"),
+				tbl,
+				plainItem("完成服务配置后请先检查环境变量与监听端口设置，确认数据库连接参数与缓存策略符合预期后再启动主进程并验证接口响应。"),
+				plainItem("# 3.2 下一步"),
+				plainItem("完成验证后归档记录。"),
+			},
+			want: []string{
+				wantTable,
+				"# 3.1 部署步骤\n完成服务配置后请先检查环境变量与监听端口设置，确认数据库连接参数与缓存策略符合预期后再启动主进程并验证接口响应。\n",
+				"# 3.2 下一步\n完成验证后归档记录。\n",
+			},
+		},
+		{
+			name: "heading with pre-table intro carries open headings onto post-table continuation",
+			items: []map[string]any{
+				plainItem("# 第3章 服务配置"),
+				plainItem("## 3.1 参数说明"),
+				plainItem("详细参数见下表："),
+				tbl,
+				plainItem("修改上述配置后需重新加载服务生效。"),
+			},
+			want: []string{
+				"# 第3章 服务配置\n## 3.1 参数说明\n详细参数见下表：\n",
+				wantTable,
+				"# 第3章 服务配置\n## 3.1 参数说明\n修改上述配置后需重新加载服务生效。\n",
+			},
+		},
+		{
+			name: "heading before table with no same-section continuation is retained",
+			items: []map[string]any{
+				plainItem("# 3.1 参数表"),
+				tbl,
+				plainItem("# 3.2 结论"),
+				plainItem("结论说明。"),
+			},
+			want: []string{
+				"# 3.1 参数表\n",
+				wantTable,
+				"# 3.2 结论\n结论说明。\n",
+			},
+		},
+		{
+			name: "sibling subheading after table does not steal previous subheading",
+			items: []map[string]any{
+				plainItem("# 第1章"),
+				plainItem("## 1.1 指标表"),
+				tbl,
+				plainItem("## 1.2 说明"),
+				plainItem("补充说明。"),
+			},
+			want: []string{
+				"# 第1章\n## 1.1 指标表\n",
+				wantTable,
+				"# 第1章\n## 1.2 说明\n补充说明。\n",
+			},
+		},
+		{
+			name: "consecutive tables keep deferred heading for trailing continuation",
+			items: []map[string]any{
+				plainItem("# 4.1 对比数据"),
+				tbl,
+				tbl,
+				plainItem("上述两表展示了完整对照结果。"),
+			},
+			want: []string{
+				wantTable,
+				wantTable,
+				"# 4.1 对比数据\n上述两表展示了完整对照结果。\n",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, variant := range []string{"manual", "group"} {
+			t.Run(tc.name+"/"+variant, func(t *testing.T) {
+				var comp runtime.Component
+				var err error
+				params := map[string]any{"levels": levels, "hierarchy": 1}
+				if variant == "manual" {
+					comp, err = NewManualChunker(params)
+				} else {
+					comp, err = NewGroupTitleChunker(params)
+				}
+				if err != nil {
+					t.Fatalf("construct %s: %v", variant, err)
+				}
+				out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.docx", tc.items...))
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				got := manualChunkTexts(out)
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("%s chunks =\n got: %#v\nwant: %#v", variant, got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestManualChunker_CarriedHeadingDropsSourcePositions(t *testing.T) {
+	levels := [][]string{{`^# `}}
+	tbl := tableItem(t, titleTestTableHTML, map[string]any{
+		"_pdf_positions": [][]float64{{1, 10, 200, 50, 90}},
+	})
+	comp := mustManual(t, map[string]any{"levels": levels, "hierarchy": 1})
+	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
+		posItem("# 1. Overview", 1, 10, 200, 10, 20),
+		posItem("Intro before table.", 1, 10, 200, 25, 40),
+		tbl,
+		posItem("Body after table on page two.", 2, 10, 200, 10, 30),
+	))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
+	}
+	postText, _ := chunks[2]["text"].(string)
+	if postText != "# 1. Overview\nBody after table on page two.\n" {
+		t.Fatalf("post-table text = %q, want carried heading", postText)
+	}
+	pos, ok := chunks[2]["_pdf_positions"].([][]any)
+	if !ok || len(pos) != 1 || pos[0][0] != float64(2) {
+		t.Fatalf("carried heading leaked page-1 positions into page-2 chunk: %#v", chunks[2]["_pdf_positions"])
+	}
+}
