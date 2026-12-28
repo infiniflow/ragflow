@@ -4983,6 +4983,9 @@ This delimiter is used to split the input text into several text pieces echo of 
           'Give this version a memorable alias so you can find it quickly later.',
         outdated:
           'The configured pipeline version is not the latest and will not be updated automatically.',
+        multipleExtractorsPublishHint:
+          'Cannot publish: a pipeline supports at most 1 Extractor component. Please keep only 1 Extractor node.',
+        multipleExtractorsVersionHint: 'Multiple Extractors, unavailable',
         delete: 'Delete version',
         deleteConfirmTitle: 'Delete this version?',
         deleteConfirmContent:

@@ -168,6 +168,35 @@ func ValidatePipeline(cnv *canvas.Canvas) error {
 	return nil
 }
 
+// ValidatePipelineDSL enforces ingestion pipeline constraints on a persisted
+// DSL map (inner canvas DSL or {"dsl": ...} envelope) without decoding params
+// or compiling a runnable pipeline. Accepts the same component identity rules
+// as ValidatePipeline so publish-time and run-time checks cannot diverge.
+func ValidatePipelineDSL(dsl map[string]any) error {
+	if env, ok := dsl["dsl"].(map[string]any); ok && len(env) > 0 {
+		dsl = env
+	}
+	components, _ := dsl["components"].(map[string]any)
+	extractorCount := 0
+	for id, raw := range components {
+		comp, _ := raw.(map[string]any)
+		name := ""
+		if obj, ok := comp["obj"].(map[string]any); ok {
+			name, _ = obj["component_name"].(string)
+		}
+		if name == "" {
+			name, _ = comp["name"].(string)
+		}
+		if common.IsExtractorComponent(id, name) {
+			extractorCount++
+		}
+	}
+	if extractorCount > 1 {
+		return fmt.Errorf("pipeline validation error: at most 1 Extractor component is allowed, found %d", extractorCount)
+	}
+	return nil
+}
+
 // WithComponentFactory installs an instance-scoped factory override for this
 // pipeline. It is used during canvas compilation so one pipeline run can
 // construct task-specific component instances without mutating the process-wide
