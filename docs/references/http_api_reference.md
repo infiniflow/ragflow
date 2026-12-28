@@ -1238,8 +1238,9 @@ curl --request PATCH \
      --data '
      {
           "name": "manual.txt",
-          "chunk_method": "manual",
-          "parser_config": {"chunk_token_num": 128}
+          "parser_config": {
+               "GeneralChunker:SixApplesFall": {"chunk_token_size": 128}
+          }
      }'
 
 ```
@@ -1266,11 +1267,7 @@ curl --request PATCH \
   - `"one"`: One
   - `"email"`: Email
 - `"parser_config"`: (*Body parameter*), `object`
-  The configuration settings for the dataset parser. The attributes in this JSON object vary with the selected `"chunk_method"`:
-  - If `"chunk_method"` is `"naive"`, the `"parser_config"` object contains the following attributes:
-    - `"chunk_token_num"`: Defaults to `256`.
-    - `"layout_recognize"`: Defaults to `"DeepDOC"`.
-    - `"delimiter"`: Defaults to `"\n"`.
+  The parser settings of the document. As for a dataset, RAGFlow stores them per ingestion-pipeline component: use the component-scoped keys (keys containing `:`) that the document's `"parser_config"` shows in [List documents](#list-documents), such as `"GeneralChunker:SixApplesFall"`, each with an object of that component's settings. Legacy flat keys such as `"chunk_token_num"`, `"layout_recognize"` or `"delimiter"` are dropped without an error, and change nothing.
 - `"enabled"`: (*Body parameter*), `integer`
   Whether the document should be **available** in the Dataset.
   - `1` → （available）
