@@ -1,9 +1,26 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { type SelectWithSearchFlagOptionType } from '@/components/originui/select-with-search';
 import { KnowledgeGraphView } from '@/components/structure-graph/knowledge-graph-view';
 import {
   findEntityDisplayNameByKeyword,
   getEntityDisplayName,
 } from '@/components/structure-graph/adapters';
+import { OntologySummary } from '@/components/structure-graph/ontology-model-graph/ontology-summary';
 import { RepresentationRenderer } from '@/components/structure-graph/representation-renderer';
 import {
   useGenerateStatus,
@@ -121,6 +138,14 @@ export function DatasetStructureView({
   return (
     <CompilationViewLayout {...viewProps}>
       <div className="flex-1 min-h-0 flex flex-col">
+        {kind === ViewMode.Ontology && (
+          // The ontology's numbers are page-level information, so they are laid
+          // out here rather than floated over the canvas. Shrunk-to-content: the
+          // canvas row below is `flex-1`, so nothing here may grow.
+          <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
+            <OntologySummary graph={template?.ontology} />
+          </div>
+        )}
         {kind === ViewMode.Graph ? (
           <KnowledgeGraphView
             template={template}
@@ -140,6 +165,10 @@ export function DatasetStructureView({
               highlightNodeId={selectedEntityName || null}
               totalEntities={data?.total_entities}
               returnedEntities={data?.returned_entities}
+              // The ontology ABox reads the index directly, so it needs the scope
+              // the page is already showing.
+              datasetId={knowledgeBaseId}
+              templateId={template?.template_id}
             />
           </>
         )}

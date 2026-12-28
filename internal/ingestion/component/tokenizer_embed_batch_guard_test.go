@@ -55,7 +55,7 @@ func TestEmbedChunksNeverSendsEmptyInput(t *testing.T) {
 	tc.param.Fields = []string{"text"}
 	chunks := []schema.ChunkDoc{chunkWithID("c1", "text that cannot be trimmed to nothing")}
 
-	if _, _, err := tc.embedChunks(context.Background(), "tenant", "kb", "doc.md", chunks, newMemCacheStore()); err != nil {
+	if _, _, err := tc.embedChunks(context.Background(), "tenant", "kb", false, "doc.md", chunks, newMemCacheStore()); err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
 	// The chunk has text, so a content call must have happened (the title call
@@ -92,7 +92,7 @@ func TestEmbedChunksKeepsVectorRequirementWhenTrimIsEmpty(t *testing.T) {
 	tc.param.Fields = []string{"text"}
 	chunks := []schema.ChunkDoc{chunkWithID("c1", "text the pipeline produced")}
 
-	out, _, err := tc.embedChunks(context.Background(), "tenant", "kb", "doc.md", chunks, newMemCacheStore())
+	out, _, err := tc.embedChunks(context.Background(), "tenant", "kb", false, "doc.md", chunks, newMemCacheStore())
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestEmbedChunksMixedBatchKeepsResolvableChunks(t *testing.T) {
 		chunkWithID("c2", "<table><tr><td></td></tr></table>"), // empty table: legitimately skipped
 	}
 
-	out, _, err := tc.embedChunks(context.Background(), "tenant", "kb", "doc.md", chunks, newMemCacheStore())
+	out, _, err := tc.embedChunks(context.Background(), "tenant", "kb", false, "doc.md", chunks, newMemCacheStore())
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestEmbedChunksSkipsEveryChunkWhenFieldsResolveToNothing(t *testing.T) {
 		chunkWithID("c2", "more content"),
 	}
 
-	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.md", chunks, newMemCacheStore())
+	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.md", chunks, newMemCacheStore())
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}

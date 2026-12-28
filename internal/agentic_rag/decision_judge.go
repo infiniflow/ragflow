@@ -31,7 +31,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
 	"ragflow/internal/permission"
-	"ragflow/internal/utility"
 )
 
 // The decision backend asks the selected provider to judge passage relevance.
@@ -63,7 +62,7 @@ var decisionRelevanceTemplates = []string{
 // multi-hop run: a passage can be a necessary link — on Sarah Polk's mother,
 // useless for "what is my future wife's name" — and a judge asked only the
 // final question drops it. That is the measured failure of the previous arm: it
-// lost 30% of the labelled evidence with no change in accuracy (§13), i.e. it
+// lost 30% of the labelled evidence with no change in accuracy, i.e. it
 // was discarding links it could not recognise.
 //
 // Both are in the text on purpose. The intent alone would let a narrow or
@@ -171,6 +170,7 @@ func decisionBackendFromEnv() *decisionBackend {
 // Each backend also gets its own breaker, which is what keeps one broken
 // instance from silencing the gate for every other tenant.
 func newDecisionBackend(url, key, model string) *decisionBackend {
+	apiKeyRef := key
 	return &decisionBackend{
 		url:      url,
 		key:      key,
@@ -180,7 +180,7 @@ func newDecisionBackend(url, key, model string) *decisionBackend {
 		// This configuration supplies the complete endpoint, including any
 		// custom path, rather than the provider's base URL.
 		driver:    models.NewSystemOneModel(map[string]string{"default": url}, models.URLSuffix{Decision: "/"}),
-		apiConfig: &models.APIConfig{ApiKey: new(key)},
+		apiConfig: &models.APIConfig{ApiKey: &apiKeyRef},
 		breaker:   newDecisionBreaker(),
 	}
 }
@@ -238,7 +238,7 @@ func (b *decisionBackend) split(text string) []string {
 	// The cap applies here too: this segment is what gets sent, and a passage
 	// taller than the cap must not reach the endpoint whole just because it
 	// arrived through the sub-segment path.
-	return []string{utility.TruncateRunes(text, b.maxChars)}
+	return []string{common.TruncateRunes(text, b.maxChars)}
 }
 
 // splitWhole mirrors decisionhead.SplitWhole's contract — one segment, the text the
@@ -315,7 +315,7 @@ func (b *decisionBackend) judgeBatches(ctx context.Context, question string, seg
 		texts := make([]string, 0, end-start)
 		for i := start; i < end; i++ {
 			text := out[i].Segment
-			text = utility.TruncateRunes(text, b.maxChars)
+			text = common.TruncateRunes(text, b.maxChars)
 			texts = append(texts, text)
 		}
 		sent := time.Now()
@@ -516,7 +516,7 @@ func (b *decisionBackend) ask(ctx context.Context, question, intent, passage str
 // back, never enough to flood a log line.
 func firstRunes(s string, n int) string {
 	trimmed := strings.TrimSpace(s)
-	if truncated := utility.TruncateRunes(trimmed, n); truncated != trimmed {
+	if truncated := common.TruncateRunes(trimmed, n); truncated != trimmed {
 		return truncated + "..."
 	}
 	return trimmed

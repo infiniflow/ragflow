@@ -62,7 +62,7 @@
 //	  `{0,n}` (the shipped templates use it, and RE2 reads the braces
 //	  literally), and a matched line that is too long to be a heading
 //	  stays body text so include_heading_content cannot copy a body
-//	  paragraph into every chunk below it (#21585).
+//	  paragraph into every chunk below it.
 //
 //	- GROUP-TITLE and HIERARCHY-TITLE are separate Go files
 //	  (`group.go`, `hierarchy.go`); they share the resolve_levels
@@ -88,11 +88,14 @@ import (
 )
 
 type titleChunkerParam struct {
+	chunkerImageParam
 	schema.TitleChunkerParam
 }
 
 // Update applies title/manual heading settings and independent media windows.
 func (p *titleChunkerParam) Update(conf map[string]any) error {
+	p.updateImageOptions(conf)
+
 	if conf == nil {
 		return nil
 	}
@@ -167,7 +170,7 @@ func defaultsTitle() titleChunkerParam {
 
 // selectLevelGroup returns the regex-list family (rawLevels) with the
 // highest heading hit count across the input lines. When allowInlineClauses is
-// true, a long Chinese "一、" clause still counts as a heading hit (#22119).
+// true, a long Chinese "一、" clause still counts as a heading hit.
 func selectLevelGroup(lines []string, rawLevels [][]string, allowInlineClauses bool) []string {
 	if len(rawLevels) == 0 {
 		return nil
@@ -203,7 +206,7 @@ func selectLevelGroup(lines []string, rawLevels [][]string, allowInlineClauses b
 // matchRegexLevel returns the 1-indexed heading level matched by the regex
 // family; "" or no-match returns 0 (BODY). When allowInlineClauses is true, a
 // long Chinese clause stays a heading: its body is inline and heading content
-// is not prepended to descendant chunks (#22119).
+// is not prepended to descendant chunks.
 func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	stripped := trim(text)
 	if stripped == "" || notBullet(stripped) {
@@ -211,7 +214,7 @@ func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	}
 	// A numbered body paragraph that is too long to be a heading stays body
 	// text. The exception is an inline Chinese clause when heading content is
-	// disabled, so long paragraphs are not repeated in every chunk (#21585).
+	// disabled, so long paragraphs are not repeated in every chunk.
 	// De Morgan form avoids staticcheck QF1001.
 	if headingTooLong(stripped) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
 		return 0
@@ -225,8 +228,8 @@ func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	return 0
 }
 
-// inlineChineseClause matches a Chinese enumeration marker such as the one
-// that introduces a clause whose body starts on the same line (#22119).
+// inlineChineseClause matches a Chinese enumeration marker that introduces a
+// clause whose body starts on the same line.
 var inlineChineseClause = regexp.MustCompile(`^[零一二三四五六七八九十百]+、`)
 
 // notBulletPatterns flags a line that looks like a numbered/bulleted list
@@ -264,8 +267,8 @@ var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六�
 // headingTooLong reports whether a line is too long to be a heading. A numbered
 // body paragraph that happens to start like a heading — "(1)社区口腔健康教育：
 // 是在社区范围内…" of ~300 runes — is not a heading: with
-// include_heading_content its text would be prepended to every chunk below it
-// (#21585). Only notTitle's length test applies here. Its punctuation test is
+// include_heading_content its text would be prepended to every chunk below it.
+// Only notTitle's length test applies here. Its punctuation test is
 // skipped because numbering families legitimately match headings carrying a
 // comma or colon ("Chapter 3: Methods, Results and Evaluation"), and an
 // explicit Markdown ATX marker is structural at any length.
@@ -664,13 +667,14 @@ type lineRecord struct {
 	imgID         *string
 	image         string
 	mediaRef      *entity.MediaRef
+	extra         map[string]json.RawMessage
 	layout        string
 	pdfPositions  json.RawMessage
 	positions     json.RawMessage
 	preserveOrder bool
 	sheet         string
 	sheetIndex    *int
-	parentMeta    map[string]any
+	figures       []schema.ChunkFigure
 	contextAbove  string
 	contextBelow  string
 }

@@ -37,6 +37,9 @@ type User struct {
 	LoginChannel    *string    `gorm:"column:login_channel;index" json:"login_channel,omitempty"`
 	Status          *string    `gorm:"column:status;size:1;default:1;index" json:"status"`
 	IsSuperuser     *bool      `gorm:"column:is_superuser;index" json:"is_superuser,omitempty"`
+	// LoginTenantID is the tenant resolved for a successful login. It is not
+	// persisted; handlers reuse it to sign the token for the same tenant.
+	LoginTenantID *string `gorm:"-" json:"-"`
 	BaseModel
 }
 

@@ -1,10 +1,29 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Operator } from '@/constants/agent';
 import { cloneDeepWith, get, isPlainObject } from 'lodash';
 import { embeddedToolName, isPerplexityOperator } from './perplexity-tool-name';
+import { isExaOperator, isExaToolRecord } from './exa-tool-name';
+import { isGainflowOperator, isGainflowToolRecord } from './gainflow-tool-name';
 import { isOctenOperator } from './octen-tool-name';
 import { isOneCLIOperator, isOneCLIToolRecord } from './onecli-tool-name';
 import {
   agentToolFunctionName,
+  goAgentToolNames,
   isTinyFishOperator,
   isTinyFishToolRecord,
 } from './tinyfish-tool-name';
@@ -99,6 +118,8 @@ function isNodeLabelApiKeyOperator(value: unknown) {
     isSearch1APIOperator(value) ||
     isSearchApiOperator(value) ||
     isTinyFishOperator(value) ||
+    isExaOperator(value) ||
+    isGainflowOperator(value) ||
     isOctenOperator(value) ||
     isSpecStreamOperator(value) ||
     isAnySearchOperator(value) ||
@@ -140,6 +161,8 @@ type ToolParamsSecretOwner = {
 };
 
 const toolParamsSecretOwners: ToolParamsSecretOwner[] = [
+  { isOperator: isExaOperator, isToolRecord: isExaToolRecord },
+  { isOperator: isGainflowOperator, isToolRecord: isGainflowToolRecord },
   { isOperator: isTinyFishOperator, isToolRecord: isTinyFishToolRecord },
   // For OneCLI `api_key` holds the agent session's token.
   { isOperator: isOneCLIOperator, isToolRecord: isOneCLIToolRecord },
@@ -184,17 +207,14 @@ function clearToolParamsSecrets(
     if (!isPlainObject(entry) || !get(entry, 'api_key')) {
       continue;
     }
-    // An entry may name its own component; the Agent then builds the tool
-    // listed under this key from it, as BuildByName does for a function name.
-    // Otherwise the key or the tool it belongs to decides. BuildByName reads
-    // only `component_name` from these params, so `name` or `tool_name` on an
-    // entry must not change which tool the entry is taken for.
-    const entryComponent =
+    // Like BuildByName, only registered components override the tool name.
+    // An imported entry can say "Agent" even when its key selects Exa.
+    const component =
       typeof entry.component_name === 'string'
-        ? entry.component_name.trim()
+        ? normalizedToolKey(entry.component_name)
         : '';
-    const buildsOwnedTool = entryComponent
-      ? isToolRecord({ component_name: entryComponent, function_name: key })
+    const buildsOwnedTool = goAgentToolNames.has(component)
+      ? isOperator(component)
       : isOperator(key) || ownedNames.has(normalizedToolKey(key));
     if (buildsOwnedTool) {
       sanitized[key] = { ...entry, api_key: '' };
@@ -214,6 +234,18 @@ export function clearSensitiveFields<T>(obj: T): T {
       return;
     }
 
+    // A sub-Agent can have both a model key and nested tool credentials.
+    if (
+      typeof value.component_name === 'string' &&
+      value.component_name.trim().toLowerCase() === 'agent' &&
+      value.params?.api_key
+    ) {
+      return clearSensitiveFields({
+        ...value,
+        params: { ...value.params, api_key: '' },
+      });
+    }
+
     if (
       (apiKeyOperators.includes(value.component_name) ||
         isQueritOperator(value.component_name) ||
@@ -223,6 +255,8 @@ export function clearSensitiveFields<T>(obj: T): T {
         isTinyFishToolRecord(value) ||
         isOneCLIToolRecord(value) ||
         isSearchApiOperator(embeddedToolName(value)) ||
+        isExaToolRecord(value) ||
+        isGainflowToolRecord(value) ||
         isOctenOperator(embeddedToolName(value)) ||
         isSpecStreamOperator(embeddedToolName(value))) &&
       get(value, 'params.api_key')

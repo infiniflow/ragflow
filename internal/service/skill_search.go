@@ -840,8 +840,7 @@ func BuildVectorText(name, description string, tags []string, content string, fi
 	return strings.Join(parts, "\n\n")
 }
 
-// analyzeQuery analyzes the search query and extracts keywords
-// Similar to Python's FulltextQueryer.question method
+// analyzeQuery analyzes the search query and extracts keywords.
 func (s *SkillSearchService) analyzeQuery(query string) (matchText string, keywords []string) {
 	if query == "" {
 		return "", nil
@@ -853,8 +852,7 @@ func (s *SkillSearchService) analyzeQuery(query string) (matchText string, keywo
 	// Extract keywords by tokenizing
 	keywords = s.tokenize(cleaned)
 
-	// Build match text for ES query_string
-	// Similar to Python's query building logic
+	// Build match text for ES query_string.
 	matchText = s.buildMatchText(cleaned, keywords)
 
 	return matchText, keywords
@@ -865,8 +863,7 @@ func (s *SkillSearchService) cleanQueryText(text string) string {
 	// Convert to lowercase
 	text = strings.ToLower(text)
 
-	// Replace special characters with spaces
-	// Similar to Python: re.sub(r"[ :|\r\n\t,，。？?/`!！&^%%()\[\]{}<>]+", " ", text)
+	// Replace punctuation and whitespace separators with spaces.
 	specialChars := []string{
 		":", "|", "\r", "\n", "\t", ",", "，", "。", "？", "?", "/", "`",
 		"!", "！", "&", "^", "%", "(", ")", "[", "]", "{", "}", "<", ">",
@@ -922,15 +919,13 @@ func (s *SkillSearchService) tokenize(text string) []string {
 	return keywords
 }
 
-// buildMatchText builds the match text for ES query_string
-// Similar to Python's FulltextQueryer.question output
+// buildMatchText builds the match text for ES query_string.
 func (s *SkillSearchService) buildMatchText(originalText string, keywords []string) string {
 	if len(keywords) == 0 {
 		return originalText
 	}
 
-	// Build boosted query for keywords
-	// Similar to Python: "(keyword1^weight1 keyword2^weight2 ...)"
+	// Build boosted query of the form "(keyword1^weight1 keyword2^weight2 ...)".
 	var parts []string
 
 	// Add the original text with high boost

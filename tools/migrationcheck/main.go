@@ -1,6 +1,23 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -45,6 +62,52 @@ func main() {
 			}
 		}
 	}
+	// Only exact renames of colliding IDs may repair an already-invalid history.
+	repaired := make(map[string]bool)
+	baseNames := make(map[string]map[string]bool)
+	for file := range baseFiles {
+		version := versionName.FindStringSubmatch(path.Base(file))[1]
+		if baseNames[version] == nil {
+			baseNames[version] = make(map[string]bool)
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(path.Base(file), ".go"), "_ee_stub"), "_ee")
+		baseNames[version][name] = true
+	}
+	if len(os.Args) == 2 {
+		renames, renameErr := exec.Command("git", "diff", "--name-status", "--find-renames=100%", os.Args[1], "--", migrationDir).Output()
+		if renameErr != nil {
+			fmt.Fprintln(os.Stderr, renameErr)
+			os.Exit(1)
+		}
+		for _, line := range strings.Split(string(renames), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 || fields[0] != "R100" || !baseFiles[fields[1]] {
+				continue
+			}
+			version := versionName.FindStringSubmatch(path.Base(fields[1]))[1]
+			if len(baseNames[version]) < 2 {
+				continue
+			}
+			before, err := exec.Command("git", "show", os.Args[1]+":"+fields[1]).Output()
+			after, readErr := os.ReadFile(fields[2])
+			if err == nil && readErr == nil && bytes.Equal(before, after) {
+				repaired[fields[1]] = true
+			}
+		}
+	}
+	// Retire only the exact OSS no-op registrations mistakenly shipped in #23757.
+	// Their recorded IDs remain untouched; EE table creation uses a fresh ID.
+	for file, blob := range map[string]string{
+		migrationDir + "v000021_dataset_availability.go": "b8daa962a740bd7699a6c8141b26c5da5526a9e4",
+		migrationDir + "v000022_dataset_user_expiry.go":  "7918afd99658def4554efad79192a631aafe6863",
+	} {
+		if _, err := os.Stat(file); os.IsNotExist(err) && baseFiles[file] {
+			output, err := exec.Command("git", "rev-parse", os.Args[1]+":"+file).Output()
+			if err == nil && strings.TrimSpace(string(output)) == blob {
+				repaired[file] = true
+			}
+		}
+	}
 	failed := false
 	fail := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
@@ -55,7 +118,7 @@ func main() {
 		// Adding a migration raises the version the runner records, and an
 		// assertion that pinned the old number has to move with it. The version
 		// checks below skip _test.go for the same reason.
-		if baseFiles[file] && !strings.HasSuffix(file, "_test.go") {
+		if baseFiles[file] && !repaired[file] && !strings.HasSuffix(file, "_test.go") {
 			fail("%s: add a new migration version to change a published migration", file)
 		}
 	}
@@ -139,15 +202,17 @@ func main() {
 		}
 		version := match[1]
 		versions[version] = append(versions[version], file)
-		// The OSS PR can reserve the latest ID before the EE implementation lands.
+		// Complete an existing latest-version pair in either synchronization order.
 		completesBasePair := version == baseMax && expectedTag == "//go:build ee" &&
-			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"]
+			baseFiles[strings.TrimSuffix(file, "_ee.go")+"_ee_stub.go"] ||
+			version == baseMax && expectedTag == "//go:build !ee" &&
+				baseFiles[strings.TrimSuffix(file, "_ee_stub.go")+"_ee.go"]
 		if !baseFiles[file] && version <= baseMax && !completesBasePair {
 			fail("%s: new migration version must be greater than %s", file, baseMax)
 		}
 	}
 	for file := range baseFiles {
-		if _, err := os.Stat(file); os.IsNotExist(err) {
+		if _, err := os.Stat(file); os.IsNotExist(err) && !repaired[file] {
 			fail("%s: published migration files must remain in the history", file)
 		}
 	}

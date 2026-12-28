@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"ragflow/internal/common"
 	"regexp"
 	"sort"
 	"strconv"
@@ -52,10 +53,9 @@ var bigQueryProjectIDRE = regexp.MustCompile(bigQueryProjectIDPattern)
 
 // BigQueryConnector imports rows from Google BigQuery tables or custom queries.
 //
-// It mirrors the Python BigQueryConnector: selected content columns form the
-// document body, metadata columns are copied into document metadata, an
-// optional id column gives stable document ids, and an optional timestamp
-// column drives cursor-based incremental sync and pruning.
+// Selected content columns form the document body, metadata columns are copied
+// into document metadata, an optional id column gives stable document ids, and
+// an optional timestamp column drives cursor-based incremental sync and pruning.
 type BigQueryConnector struct {
 	projectID          string
 	datasetID          string
@@ -229,7 +229,7 @@ func (i *gcpBigQueryRowIterator) SetPageSize(size int) {
 	i.it.PageInfo().MaxSize = size
 }
 
-// NewBigQueryConnector creates a BigQuery connector from Python-compatible config.
+// NewBigQueryConnector creates a BigQuery connector from connector config.
 func NewBigQueryConnector(config map[string]any) (*BigQueryConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	rawCredential := credentials["service_account_json"]
@@ -717,8 +717,10 @@ func (c *BigQueryConnector) rowToSourceDocument(row map[string]any, schema []big
 			semanticID = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(bigQueryValueString(value), "\n", " "), "\r", " "))
 			if semanticID == "" {
 				semanticID = "bigquery_record"
-			} else if len(semanticID) > 100 {
-				semanticID = semanticID[:100]
+			} else {
+				// Cap by runes: a byte cut can split a multi-byte character
+				// and leave an invalid UTF-8 document name.
+				semanticID = common.TruncateRunes(semanticID, 100)
 			}
 		}
 	}
@@ -899,8 +901,8 @@ func sanitizeBigQueryQuery(raw string) string {
 	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 }
 
-// serializeBigQueryCursor mirrors Python's cursor serialization used for
-// connector config persistence. Only temporal values need a marker wrapper.
+// serializeBigQueryCursor wraps temporal and decimal cursor values with type
+// markers for connector config persistence; primitive values pass through as-is.
 func serializeBigQueryCursor(value any) any {
 	switch typed := value.(type) {
 	case time.Time:

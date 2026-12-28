@@ -1,20 +1,20 @@
-//go:build desktop
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
-//
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-//
+//go:build desktop
 
 package connector
 
@@ -31,10 +31,9 @@ import (
 	"strings"
 	"time"
 
-	"ragflow/internal/blobs"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
-	"ragflow/internal/localfs"
+	"ragflow/internal/storage"
 	"ragflow/internal/utility"
 )
 
@@ -112,7 +111,7 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 	// Validation runs on an unsaved form that has no stored identity yet, so
 	// here only the path's current volume must be identifiable. Runtime scans
 	// use checkVolume and compare the stored identity.
-	if localfs.RootIdentity(c.root) == "" {
+	if RootIdentity(c.root) == "" {
 		return fmt.Errorf("cannot identify the volume holding %s", c.root)
 	}
 	entries, err := os.ReadDir(c.root)
@@ -127,7 +126,7 @@ func (c *FilesystemConnector) Validate(ctx context.Context) error {
 // path: the inode keys stored for the old volume would all miss, and the scan
 // would look like "everything was deleted and replaced".
 func (c *FilesystemConnector) checkVolume() error {
-	current := localfs.RootIdentity(c.root)
+	current := RootIdentity(c.root)
 	if current == "" {
 		return fmt.Errorf("cannot identify the volume holding %s; the source cannot be scanned safely", c.root)
 	}
@@ -570,4 +569,4 @@ func configStringList(value any) []string {
 	}
 }
 
-var _ blobs.Resolver = filesystemReader{}
+var _ storage.Resolver = filesystemReader{}

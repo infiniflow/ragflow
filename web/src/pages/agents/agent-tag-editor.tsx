@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -105,19 +121,20 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
           <DialogDescription>{t('flow.editTagsDescription')}</DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-wrap gap-1 min-h-8">
+        <div className="flex flex-wrap gap-1 min-h-8 min-w-0">
           {tags.map((tag) => (
             <Badge
               key={tag}
               variant="secondary"
-              className="text-xs font-normal gap-1"
+              className="text-xs font-normal gap-1 max-w-full min-w-0"
+              title={tag}
             >
-              {tag}
+              <span className="truncate">{tag}</span>
               <button
                 type="button"
                 onClick={() => removeTag(tag)}
                 aria-label={t('flow.removeTagAriaLabel', { tag })}
-                className="hover:text-state-error"
+                className="hover:text-state-error shrink-0"
               >
                 <X className="size-3" />
               </button>
@@ -138,19 +155,19 @@ export function AgentTagEditor({ agent, open, onOpenChange }: IProps) {
             <div className="text-xs text-text-secondary">
               {t('flow.tagSuggestionsLabel')}
             </div>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1 min-w-0">
               {suggestions.map((tag) => (
                 <button
                   key={tag}
                   type="button"
                   onClick={() => addTag(tag)}
-                  className="text-xs"
+                  className="text-xs max-w-full min-w-0"
                 >
                   <Badge
                     variant="outline"
-                    className="text-xs font-normal cursor-pointer hover:bg-accent"
+                    className="text-xs font-normal cursor-pointer hover:bg-accent max-w-full min-w-0"
                   >
-                    + {tag}
+                    <span className="truncate">+ {tag}</span>
                   </Badge>
                 </button>
               ))}
