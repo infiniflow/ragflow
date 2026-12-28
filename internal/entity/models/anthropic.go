@@ -172,7 +172,8 @@ const anthropicCatalogMaxTokensCap = 21333
 // anthropicMaxTokens returns the max_tokens of a request, which the Messages
 // API requires. A caller's MaxTokens is sent as it is. Otherwise the model's
 // max_output from the Anthropic catalog is used, up to
-// anthropicCatalogMaxTokensCap. The thinking of a model counts towards
+// anthropicCatalogMaxTokensCap, or up to anthropicClaudeFallbackMaxTokens for a
+// model before Claude 4.5 (see claudeAcceptsWindowOverflow). The thinking of a model counts towards
 // max_tokens, so a model that thinks first can spend a small limit on thinking
 // alone and return no text.
 func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig) int {
@@ -184,7 +185,11 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig) int {
 			model := pm.FindModel(provider, modelName)
 			if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
 				(model.ContextLength == nil || *model.MaxOutput < *model.ContextLength) {
-				return min(*model.MaxOutput, anthropicCatalogMaxTokensCap)
+				limit := min(*model.MaxOutput, anthropicCatalogMaxTokensCap)
+				if !claudeAcceptsWindowOverflow(modelName) {
+					limit = min(limit, anthropicClaudeFallbackMaxTokens)
+				}
+				return limit
 			}
 		}
 	}
@@ -192,6 +197,18 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig) int {
 		return anthropicClaudeFallbackMaxTokens
 	}
 	return anthropicFallbackMaxTokens
+}
+
+// claudeAcceptsWindowOverflow reports whether the model accepts a request whose
+// prompt plus max_tokens exceeds its context window. Claude 4.5 and later do,
+// and stop with stop_reason "model_context_window_exceeded" when the window is
+// full. Earlier models reject such a request with HTTP 400. The chat pipeline
+// fits the prompt into 95% of the window and lowers only a max_tokens that the
+// caller set, so an earlier model keeps a default that fits the rest:
+// anthropicClaudeFallbackMaxTokens.
+func claudeAcceptsWindowOverflow(modelName string) bool {
+	major, minor, ok := claudeVersion(strings.ToLower(modelName))
+	return ok && (major > 4 || (major == 4 && minor >= 5))
 }
 
 func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, chatModelConfig *ChatConfig) error {
