@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -212,7 +213,7 @@ func requestMetaFilter(ctx context.Context, chatModel *modelModule.ChatModel, sy
 		}
 	}
 
-	common.Info("Generated metadata filter", zap.Any("conditions", result.Conditions), zap.String("logic", result.Logic))
+	common.Debug("Generated metadata filter", zap.Any("conditions", result.Conditions), zap.String("logic", result.Logic))
 
 	return &result, nil
 }
@@ -696,8 +697,9 @@ type MetaDataLoader func(ctx context.Context) (metaData common.MetaData, univers
 //
 //   - nil -- no narrowing: the filter produced no conditions, the datasets have
 //     no metadata schema, or the generated conditions could not be evaluated;
-//     callers keep their own document scope. A loader error also returns nil
-//     together with the error.
+//     callers keep their own document scope. A failed read of the metadata or
+//     of its schema also returns nil together with the error, so a caller can
+//     stop instead of searching without the filter.
 //   - []string{NoMatchDocIDSentinel} -- manual conditions that match no
 //     document.
 //   - any other slice -- the documents the filter selected.
@@ -712,8 +714,8 @@ func ApplyMetaDataFilterWithLoader(
 	manualValueResolver ...ManualValueResolver,
 ) ([]string, error) {
 	meta := &lazyMetaData{ctx: ctx, load: load}
-	filtered := applyMetaDataFilterWithLoader(ctx, metaDataFilter, question, chatRef, baseDocIDs, kbIDs, meta, manualValueResolver...)
-	return filtered, meta.err
+	filtered, err := applyMetaDataFilterWithLoader(ctx, metaDataFilter, question, chatRef, baseDocIDs, kbIDs, meta, manualValueResolver...)
+	return filtered, errors.Join(err, meta.err)
 }
 
 // lazyMetaData answers the flattened-metadata read at most once per filter call,
@@ -757,6 +759,16 @@ func metaFilterConditionMaps(conditions []MetaFilterCondition) []map[string]inte
 	return condMaps
 }
 
+// metaFilterConditionShapes lists conditions as "key op" for the logs. The
+// values are left out, because a generated value is text from the question.
+func metaFilterConditionShapes(conditions []MetaFilterCondition) []string {
+	shapes := make([]string, len(conditions))
+	for i, c := range conditions {
+		shapes[i] = c.Key + " " + c.Op
+	}
+	return shapes
+}
+
 // semiAutoSelection reads the keys a semi_auto filter selects and the operator
 // each one is pinned to, if any.
 func semiAutoSelection(metaDataFilter map[string]interface{}) ([]string, map[string]string) {
@@ -781,15 +793,16 @@ func semiAutoSelection(metaDataFilter map[string]interface{}) ([]string, map[str
 
 // applyGeneratedMetaFilter is the one path of auto and semi_auto: resolve the
 // schema, narrow it for semi_auto, generate conditions from it, validate them
-// against it and push them down with its types. Every outcome that cannot
-// narrow the search returns nil, so the caller keeps its own scope, and is
-// logged with its reason. The stored metadata is never loaded.
-func applyGeneratedMetaFilter(ctx context.Context, method string, metaDataFilter map[string]interface{}, question string, chatRef *ChatModelRef, baseDocIDs, kbIDs []string) []string {
+// against it and push them down with its types. A schema that cannot be read is
+// an error, because nothing is known about the filter then. Every other outcome
+// that cannot narrow the search returns nil, so the caller keeps its own scope,
+// and is logged with its reason. The stored metadata is never loaded.
+func applyGeneratedMetaFilter(ctx context.Context, method string, metaDataFilter map[string]interface{}, question string, chatRef *ChatModelRef, baseDocIDs, kbIDs []string) ([]string, error) {
 	schema, err := NewMetadataService().metaFilterSchema(ctx, kbIDs)
 	if err != nil {
-		common.Warn("metadata filter: the metadata schema could not be read; the search is not narrowed",
+		common.Warn("metadata filter: the metadata schema could not be read",
 			zap.String("method", method), zap.Strings("kb_ids", kbIDs), zap.Error(err))
-		return nil
+		return nil, err
 	}
 	if method == "semi_auto" {
 		selectedKeys, constraints := semiAutoSelection(metaDataFilter)
@@ -803,27 +816,27 @@ func applyGeneratedMetaFilter(ctx context.Context, method string, metaDataFilter
 	if len(schema) == 0 {
 		common.Info("metadata filter: no usable metadata field is declared, recorded or selected for the datasets; the search is not narrowed and no model is called",
 			zap.String("method", method), zap.Strings("kb_ids", kbIDs))
-		return nil
+		return nil, nil
 	}
 
 	filters, err := genMetaFilter(ctx, chatRef, schema, question)
 	if err != nil {
 		common.Warn("metadata filter: generation failed; the search is not narrowed", zap.Error(err))
-		return nil
+		return nil, nil
 	}
 	if len(filters.Conditions) == 0 {
-		return nil
+		return nil, nil
 	}
 	conditions, logic, err := validateGeneratedMetaFilter(schema, filters)
 	if err != nil {
 		common.Warn("metadata filter: the generated conditions do not fit the metadata schema; the search is not narrowed", zap.Error(err))
-		return nil
+		return nil, nil
 	}
 	fieldTypes := schema.fieldTypes()
 	conditions, err = normalizeMetaFilterConditions(conditions, fieldTypes)
 	if err != nil {
 		common.Warn("metadata filter: invalid generated conditions; the search is not narrowed", zap.Error(err))
-		return nil
+		return nil, nil
 	}
 
 	// Every offered key has a type, so the push-down gate never refuses a
@@ -833,17 +846,19 @@ func applyGeneratedMetaFilter(ctx context.Context, method string, metaDataFilter
 	docIDs, ok := metadataPushdownService().FilterDocIDsByMetaPushdownWithTypes(ctx, kbIDs, metaFilterConditionMaps(conditions), logic, fieldTypes)
 	if !ok {
 		common.Warn("metadata filter: the metadata index could not answer the generated conditions; the search is not narrowed",
-			zap.Any("conditions", conditions), zap.Strings("kb_ids", kbIDs))
-		return nil
+			zap.Strings("conditions", metaFilterConditionShapes(conditions)), zap.String("logic", logic), zap.Strings("kb_ids", kbIDs))
+		return nil, nil
 	}
 	docIDs = constrainDocIDs(baseDocIDs, docIDs)
 	if len(docIDs) == 0 {
 		// A generated filter is applied as a hard scope, and an empty result
 		// cannot tell "outside this scope" from a wrong or invented value, so it
 		// leaves the caller's scope unnarrowed rather than matching nothing.
-		return nil
+		common.Info("metadata filter: the generated conditions match no document in the search scope; the search is not narrowed",
+			zap.Strings("conditions", metaFilterConditionShapes(conditions)), zap.String("logic", logic), zap.Strings("kb_ids", kbIDs))
+		return nil, nil
 	}
-	return docIDs
+	return docIDs, nil
 }
 
 // applyMetaDataFilterWithLoader is the filter itself; meta answers the store read
@@ -857,9 +872,9 @@ func applyMetaDataFilterWithLoader(
 	kbIDs []string,
 	meta *lazyMetaData,
 	manualValueResolver ...ManualValueResolver,
-) []string {
+) ([]string, error) {
 	if metaDataFilter == nil {
-		return baseDocIDs
+		return baseDocIDs, nil
 	}
 
 	method, _ := metaDataFilter["method"].(string)
@@ -867,9 +882,9 @@ func applyMetaDataFilterWithLoader(
 	case "auto", "semi_auto":
 		return applyGeneratedMetaFilter(ctx, method, metaDataFilter, question, chatRef, baseDocIDs, kbIDs)
 	case "manual":
-		return applyManualMetaFilter(ctx, metaDataFilter, baseDocIDs, kbIDs, meta, manualValueResolver...)
+		return applyManualMetaFilter(ctx, metaDataFilter, baseDocIDs, kbIDs, meta, manualValueResolver...), nil
 	}
-	return baseDocIDs
+	return baseDocIDs, nil
 }
 
 // applyManualMetaFilter evaluates the conditions the user wrote: push-down

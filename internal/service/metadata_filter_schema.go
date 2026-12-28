@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -216,6 +217,8 @@ func (schema metaFilterSchema) narrow(selected []string, constraints map[string]
 // to the field's domain, and a number must be a number. Enum values are
 // rewritten to their declared spelling. Any invalid condition rejects the whole
 // filter, because dropping one condition can widen an "and" or narrow an "or".
+// The errors are logged, so they name the key and never the value, which is text
+// from the question.
 func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterResult) ([]MetaFilterCondition, string, error) {
 	logic := strings.ToLower(strings.TrimSpace(filters.Logic))
 	switch logic {
@@ -248,9 +251,11 @@ func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterRes
 			}
 			condition.Value = value
 		case field.Type == common.MetadataTypeNumber:
-			if err := checkNumberMetaFilterValue(op, condition.Value); err != nil {
+			value, err := numberMetaFilterValue(op, condition.Value)
+			if err != nil {
 				return nil, "", fmt.Errorf("condition %d on %q: %w", i+1, condition.Key, err)
 			}
+			condition.Value = value
 		}
 		out = append(out, condition)
 	}
@@ -258,37 +263,58 @@ func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterRes
 }
 
 // metaFilterValueMembers lists the members of a set value, or the single value
-// of any other operator, as trimmed strings.
-func metaFilterValueMembers(op string, value interface{}) []string {
+// of any other operator. Nothing is dropped: the caller checks every member.
+func metaFilterValueMembers(op string, value interface{}) []interface{} {
 	if op == "in" || op == "not in" {
-		return metaFilterValues(value)
+		switch v := value.(type) {
+		case []interface{}:
+			return v
+		case string:
+			parts := metaFilterValues(v)
+			members := make([]interface{}, len(parts))
+			for i, part := range parts {
+				members[i] = part
+			}
+			return members
+		}
 	}
-	if value == nil {
-		return nil
-	}
-	if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
-		return []string{text}
-	}
-	return nil
+	return []interface{}{value}
 }
 
-// enumMetaFilterValue maps the generated value onto the enum, matching case
-// insensitively and answering with the declared spelling.
-func enumMetaFilterValue(enum []string, op string, value interface{}) (interface{}, error) {
+// metaFilterMemberText is the trimmed text of a scalar JSON value. A blank
+// string, null, an array or an object has none.
+func metaFilterMemberText(member interface{}) (string, bool) {
+	switch v := member.(type) {
+	case string:
+		text := strings.TrimSpace(v)
+		return text, text != ""
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	case bool:
+		return strconv.FormatBool(v), true
+	}
+	return "", false
+}
+
+// resolveMetaFilterValue checks every member of a generated value with resolve
+// and returns the value rebuilt from the results. One invalid member rejects the
+// value, because dropping it would change what the condition selects.
+func resolveMetaFilterValue(op string, value interface{}, resolve func(member interface{}, text string) (interface{}, error)) (interface{}, error) {
 	members := metaFilterValueMembers(op, value)
 	if len(members) == 0 {
 		return nil, fmt.Errorf("operator %q requires a value", op)
 	}
-	resolved := make([]interface{}, 0, len(members))
-	for _, member := range members {
-		index := slices.Index(enum, member)
-		if index < 0 {
-			index = slices.IndexFunc(enum, func(allowed string) bool { return strings.EqualFold(allowed, member) })
+	resolved := make([]interface{}, len(members))
+	for i, member := range members {
+		text, ok := metaFilterMemberText(member)
+		if !ok {
+			return nil, fmt.Errorf("operator %q requires non-empty scalar values", op)
 		}
-		if index < 0 {
-			return nil, fmt.Errorf("value %q is not in the field's enum", member)
+		out, err := resolve(member, text)
+		if err != nil {
+			return nil, err
 		}
-		resolved = append(resolved, enum[index])
+		resolved[i] = out
 	}
 	if op == "in" || op == "not in" {
 		return resolved, nil
@@ -296,15 +322,32 @@ func enumMetaFilterValue(enum []string, op string, value interface{}) (interface
 	return resolved[0], nil
 }
 
-func checkNumberMetaFilterValue(op string, value interface{}) error {
-	members := metaFilterValueMembers(op, value)
-	if len(members) == 0 {
-		return fmt.Errorf("operator %q requires a value", op)
-	}
-	for _, member := range members {
-		if _, err := strconv.ParseFloat(member, 64); err != nil {
-			return fmt.Errorf("value %q is not a number", member)
+// enumMetaFilterValue maps the generated value onto the enum, matching case
+// insensitively and answering with the declared spelling.
+func enumMetaFilterValue(enum []string, op string, value interface{}) (interface{}, error) {
+	return resolveMetaFilterValue(op, value, func(_ interface{}, text string) (interface{}, error) {
+		index := slices.Index(enum, text)
+		if index < 0 {
+			index = slices.IndexFunc(enum, func(allowed string) bool { return strings.EqualFold(allowed, text) })
 		}
-	}
-	return nil
+		if index < 0 {
+			return nil, fmt.Errorf("a value is not in the field's enum")
+		}
+		return enum[index], nil
+	})
+}
+
+// numberMetaFilterValue accepts numbers and numeric strings, and keeps each one
+// in the form the model gave it.
+func numberMetaFilterValue(op string, value interface{}) (interface{}, error) {
+	return resolveMetaFilterValue(op, value, func(member interface{}, text string) (interface{}, error) {
+		number, err := strconv.ParseFloat(text, 64)
+		if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
+			return nil, fmt.Errorf("a value is not a number")
+		}
+		if _, isString := member.(string); isString {
+			return text, nil
+		}
+		return member, nil
+	})
 }

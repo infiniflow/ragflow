@@ -28,6 +28,8 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 )
 
@@ -212,7 +214,20 @@ func TestValidateGeneratedMetaFilter(t *testing.T) {
 		{name: "date bound on a time field", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "published", Op: "≥", Value: "2025-07-01"}}}, wantErr: "not allowed"},
 		{name: "operator other than the pinned one", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year_pin", Op: "=", Value: "2020"}}}, wantErr: "not allowed"},
 		{name: "text operator on an enum", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "contains", Value: "fin"}}}, wantErr: "not allowed"},
-		{name: "value outside the enum", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"final", "archived"}}}}, wantErr: `"archived" is not in the field's enum`},
+		{name: "value outside the enum", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"final", "archived"}}}}, wantErr: "not in the field's enum"},
+		{name: "enum set with a member of another type", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "in", Value: []interface{}{"Draft", 123.0}}}}, wantErr: "not in the field's enum"},
+		{name: "enum set with a null member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "not in", Value: []interface{}{"Draft", nil}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "enum value that is an object", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "status", Op: "=", Value: map[string]interface{}{"value": "final"}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "empty set", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{}}}}, wantErr: "requires a value"},
+		{name: "number set with a boolean", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{"1", false}}}}, wantErr: "not a number"},
+		{name: "number set with a null member", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{1.0, nil}}}}, wantErr: "requires non-empty scalar values"},
+		{name: "number that is not finite", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "<", Value: "inf"}}}, wantErr: "not a number"},
+		{
+			name:      "numbers and numeric strings in a set",
+			filters:   MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{2020.0, " 2021 ", 20250101.0}}, {Key: "year", Op: "not in", Value: "2022, 2023"}}},
+			want:      []MetaFilterCondition{{Key: "year", Op: "in", Value: []interface{}{2020.0, "2021", 20250101.0}}, {Key: "year", Op: "not in", Value: []interface{}{"2022", "2023"}}},
+			wantLogic: "and",
+		},
 		{name: "number that is not a number", filters: MetaFilterResult{Conditions: []MetaFilterCondition{{Key: "year", Op: ">", Value: "last year"}}}, wantErr: "not a number"},
 		{name: "unknown logic", filters: MetaFilterResult{Logic: "xor", Conditions: []MetaFilterCondition{{Key: "author", Op: "contains", Value: "Li"}}}, wantErr: "unknown logic"},
 	} {
@@ -407,6 +422,8 @@ func TestApplyMetaDataFilter_GeneratedConditionOutcomes(t *testing.T) {
 		{name: "empty on an enum field", answer: `{"conditions": [{"key": "status", "op": "empty", "value": ""}]}`, pushed: []string{"doc-1"}, want: []string{"doc-1"}, wantPushes: 2},
 		{name: "operator invalid for the type", answer: `{"conditions": [{"key": "year", "op": "contains", "value": "20"}]}`, pushed: []string{"doc-1"}},
 		{name: "date bound on a time field", answer: `{"conditions": [{"key": "published", "op": "≥", "value": "2025-07-01"}]}`, pushed: []string{"doc-1"}},
+		{name: "enum set with an invalid member", answer: `{"conditions": [{"key": "status", "op": "in", "value": ["draft", 123]}]}`, pushed: []string{"doc-1"}},
+		{name: "number set with an invalid member", answer: `{"conditions": [{"key": "year", "op": "in", "value": ["1", false]}]}`, pushed: []string{"doc-1"}},
 		{name: "value outside the enum", answer: `{"conditions": [{"key": "status", "op": "=", "value": "archived"}]}`, pushed: []string{"doc-1"}},
 		{name: "key that was not offered", answer: `{"conditions": [{"key": "color", "op": "≠", "value": "blue"}]}`, pushed: []string{"doc-1"}},
 		{name: "invalid value shape", answer: `{"conditions": [{"key": "author", "op": "contains", "value": "  "}]}`, pushed: []string{"doc-1"}},
@@ -431,6 +448,74 @@ func TestApplyMetaDataFilter_GeneratedConditionOutcomes(t *testing.T) {
 			}
 			if loader.calls != 0 {
 				t.Fatalf("store reads = %d, want none", loader.calls)
+			}
+		})
+	}
+}
+
+// TestApplyMetaDataFilter_SchemaReadFailureIsAnError pins that a failed schema
+// read reaches the caller, which decides whether to search without the filter.
+func TestApplyMetaDataFilter_SchemaReadFailureIsAnError(t *testing.T) {
+	for _, table := range []string{"knowledgebase", "dataset_metadata_field"} {
+		t.Run(table, func(t *testing.T) {
+			db := setupServiceTestDB(t)
+			pushServiceDB(t, db)
+			insertTestKBWithDeclaredMetadata(t, "kb-1", "tenant-a", map[string]interface{}{"key": "author", "type": "string"})
+			if err := db.Migrator().DropTable(table); err != nil {
+				t.Fatalf("drop %s: %v", table, err)
+			}
+			chatModel, driver := newCapturingFilterModel(t)
+			loader := &countingMetaDataLoader{}
+			got, err := ApplyMetaDataFilterWithLoader(t.Context(), map[string]interface{}{"method": "auto"}, loader.load, "q", &ChatModelRef{Model: chatModel}, []string{"doc-1"}, []string{"kb-1"})
+			if err == nil || got != nil {
+				t.Fatalf("got %v, %v, want nil and an error", got, err)
+			}
+			if driver.calls != 0 || loader.calls != 0 {
+				t.Fatalf("LLM calls = %d, store reads = %d, want none", driver.calls, loader.calls)
+			}
+		})
+	}
+}
+
+// TestApplyMetaDataFilter_LogsTheReasonWithoutValues pins that an outcome that
+// does not narrow the search is logged, and that the value taken from the
+// question stays out of the log above debug level.
+func TestApplyMetaDataFilter_LogsTheReasonWithoutValues(t *testing.T) {
+	pushServiceDB(t, setupServiceTestDB(t))
+	insertTestKBWithDeclaredMetadata(t, "kb-1", "tenant-a",
+		map[string]interface{}{"key": "author", "type": "string"},
+		map[string]interface{}{"key": "year", "type": "number"},
+		map[string]interface{}{"key": "status", "type": "string", "enum": []interface{}{"draft"}})
+	for _, tc := range []struct {
+		name, answer string
+		pushed       []string
+		want         string
+	}{
+		{"push-down not viable", `{"conditions": [{"key": "author", "op": "=", "value": "SECRET"}]}`, nil, "could not answer"},
+		{"no document matches", `{"conditions": [{"key": "author", "op": "=", "value": "SECRET"}]}`, []string{}, "match no document"},
+		{"value outside the enum", `{"conditions": [{"key": "status", "op": "=", "value": "SECRET"}]}`, nil, "do not fit"},
+		{"not a number", `{"conditions": [{"key": "year", "op": "=", "value": "SECRET"}]}`, nil, "do not fit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			previous := common.Logger
+			common.Logger = zap.New(core)
+			t.Cleanup(func() { common.Logger = previous })
+			usePushdownEngine(t, tc.pushed)
+			chatModel, driver := newCapturingFilterModel(t)
+			driver.answer = tc.answer
+			if _, err := ApplyMetaDataFilterWithLoader(t.Context(), map[string]interface{}{"method": "auto"}, nil, "q", &ChatModelRef{Model: chatModel}, nil, []string{"kb-1"}); err != nil {
+				t.Fatalf("ApplyMetaDataFilterWithLoader: %v", err)
+			}
+			found := false
+			for _, entry := range logs.All() {
+				found = found || strings.Contains(entry.Message, tc.want)
+				if text := fmt.Sprint(entry.Message, entry.ContextMap()); strings.Contains(text, "SECRET") {
+					t.Errorf("log carries the value: %s", text)
+				}
+			}
+			if !found {
+				t.Fatalf("no log mentions %q: %v", tc.want, logs.All())
 			}
 		})
 	}
