@@ -132,16 +132,10 @@ export function NextMessageInput({
 }: NextMessageInputProps) {
   const { t } = useTranslation();
   const busy = sendLoading && !allowQueue;
-  const hasDraft = Boolean(value.trim());
-  const canQueueDraft =
-    allowQueue &&
-    hasDraft &&
-    !disabled &&
-    !sendDisabled &&
-    !isUploading &&
-    !busy;
+  const canInteract = !disabled && !isUploading && !busy;
+  const canSubmit = canInteract && !sendDisabled && Boolean(value.trim());
   const showStopButton =
-    sendLoading && Boolean(stopOutputMessage) && !canQueueDraft;
+    sendLoading && Boolean(stopOutputMessage) && !(allowQueue && canSubmit);
   const [files, setFiles] = React.useState<File[]>([]);
   const [audioInputValue, setAudioInputValue] = React.useState<string | null>(
     null,
@@ -270,24 +264,15 @@ export function NextMessageInput({
 
   const submit = React.useCallback(
     (immediate = false) => {
-      // Mirror the send button's disabled condition so pressing Enter with an
-      // empty message does nothing — previously it cleared the uploaded file
-      // list without sending anything.
-      if (disabled || sendDisabled || isUploading || busy || !value.trim())
-        return;
+      if (!canSubmit) return;
       pressEnter(immediate);
       setFiles([]);
     },
-    [disabled, sendDisabled, isUploading, busy, value, pressEnter],
+    [canSubmit, pressEnter],
   );
 
   const suggestion =
-    !value &&
-    !disabled &&
-    !isUploading &&
-    !sendLoading &&
-    !files.length &&
-    onAcceptSuggestion
+    canInteract && !sendLoading && !value && !files.length && onAcceptSuggestion
       ? promptSuggestion
       : undefined;
   const acceptSuggestion = () => {
@@ -296,10 +281,7 @@ export function NextMessageInput({
   };
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    if (!value && !sendLoading) {
-      handleSuggestionKey(e, suggestion, acceptSuggestion, onDismissSuggestion);
-      if (e.defaultPrevented) return;
-    }
+    handleSuggestionKey(e, suggestion, acceptSuggestion, onDismissSuggestion);
     if (e.key === 'Escape' && sendLoading && stopOutputMessage) {
       e.preventDefault();
       stopOutputMessage();
@@ -308,7 +290,7 @@ export function NextMessageInput({
     if (e.key !== 'Enter') return;
     const immediate = e.metaKey || e.ctrlKey;
     if (e.shiftKey) {
-      if (immediate && onSendQueued && !disabled && !busy && !isUploading) {
+      if (immediate && onSendQueued && canInteract) {
         e.preventDefault();
         if (!e.repeat) onSendQueued();
       }
@@ -403,7 +385,7 @@ export function NextMessageInput({
                 <FileUploadTrigger asChild>
                   <DropdownMenuItem
                     justifyBetween={false}
-                    disabled={disabled || isUploading || busy}
+                    disabled={!canInteract}
                     data-testid="chat-detail-attach"
                     className="items-center justify-start gap-2 px-3 py-2"
                   >
@@ -525,9 +507,7 @@ export function NextMessageInput({
               size="icon-lg"
               className="rounded-full transition-transform duration-150 active:scale-95"
               loading={busy}
-              disabled={
-                disabled || sendDisabled || isUploading || busy || !hasDraft
-              }
+              disabled={!canSubmit}
               data-testid="chat-detail-send"
             >
               {!busy && <ArrowUp className="size-5" />}

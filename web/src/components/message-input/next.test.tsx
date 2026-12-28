@@ -127,6 +127,12 @@ describe('NextMessageInput', () => {
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(mockOnPressEnter).not.toHaveBeenCalled();
   });
+  it('leaves a pending or hidden suggestion alone on Escape', () => {
+    const dismiss = jest.fn();
+    renderInput({ value: '', onDismissSuggestion: dismiss });
+    fireEvent.keyDown(screen.getByTestId('chat-textarea'), { key: 'Escape' });
+    expect(dismiss).not.toHaveBeenCalled();
+  });
   it('targets the queued head without submitting the draft or its IME input', () => {
     const onSendQueued = jest.fn();
     renderInput({ sendLoading: true, allowQueue: true, onSendQueued });

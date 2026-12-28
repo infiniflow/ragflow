@@ -22,12 +22,12 @@ export function handleSuggestionKey(
   accept: () => void,
   dismiss?: () => void,
 ) {
-  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+  if (!suggestion || event.nativeEvent.isComposing || event.keyCode === 229)
+    return;
   if (event.key === 'Escape' && dismiss) {
-    if (suggestion) event.preventDefault();
+    event.preventDefault();
     dismiss();
   } else if (
-    suggestion &&
     !event.shiftKey &&
     !event.ctrlKey &&
     !event.altKey &&

@@ -69,6 +69,18 @@ export const useGetSharedChatSearchParams = () => {
   };
 };
 
+function sharedTurnId(
+  last: Message | undefined,
+  from: SharedFrom,
+  done: boolean,
+) {
+  return done &&
+    from !== SharedFrom.Agent &&
+    last?.role === MessageType.Assistant
+    ? last.turn_id
+    : undefined;
+}
+
 export const useSendSharedMessage = () => {
   const {
     from,
@@ -95,15 +107,11 @@ export const useSendSharedMessage = () => {
   const sessionId: string | undefined = get(last, 'session_id');
   const draft = useChatPrediction({
     setValue,
-    chatId: conversationId ?? undefined,
+    chatId: conversationId,
     sessionId,
     shared: true,
-    lastTurnId:
-      from !== SharedFrom.Agent && last?.role === MessageType.Assistant && done
-        ? last.turn_id
-        : undefined,
-    blocked: hasError || !done,
-    hidden: Boolean(value),
+    lastTurnId: sharedTurnId(last, from, done),
+    disabled: hasError || Boolean(value),
   });
 
   const sendMessage = useCallback(
@@ -193,24 +201,22 @@ export const useSendSharedMessage = () => {
     }: NextMessageInputOnPressEnterParameter) => {
       if (trim(value) === '' || !done) return;
       const id = uuid();
-      if (done) {
-        setValue('');
-        addNewestQuestion({
-          content: value,
-          doc_ids: [],
+      setValue('');
+      addNewestQuestion({
+        content: value,
+        doc_ids: [],
+        id,
+        role: MessageType.User,
+      });
+      handleSendMessage(
+        {
+          content: value.trim(),
           id,
           role: MessageType.User,
-        });
-        handleSendMessage(
-          {
-            content: value.trim(),
-            id,
-            role: MessageType.User,
-          },
-          enableThinking,
-          enableInternet,
-        );
-      }
+        },
+        enableThinking,
+        enableInternet,
+      );
     },
     [addNewestQuestion, done, handleSendMessage, setValue, value],
   );

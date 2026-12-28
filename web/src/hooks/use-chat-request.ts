@@ -549,10 +549,7 @@ export function useRefreshChatTitle() {
       const queryKey = ChatSessionKeys.list(chatId);
       for (const delay of [2000, 11000]) {
         window.setTimeout(() => {
-          void queryClient.invalidateQueries(
-            { queryKey },
-            { cancelRefetch: false },
-          );
+          void queryClient.invalidateQueries({ queryKey });
         }, delay);
       }
     },

@@ -492,6 +492,30 @@ async function drainQueue(id: string, key?: string) {
   }
 }
 
+async function settleChatTurn(
+  item: QueuedMessage,
+  turn: TurnStream,
+  completed?: ChatTurn,
+) {
+  const { sessionId: id, chatId, refreshTitle, userId } = item;
+  if (session(id)?.ownerId !== userId || !owns(id)) return;
+  if (completed?.turn_id) {
+    if (session(id).messages.at(-1)?.turn_id === completed.turn_id)
+      store().patchSession(id, { prediction: { turnId: completed.turn_id } });
+    if (completed.title_pending) refreshTitle(chatId);
+  }
+  if (turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
+}
+
+function canRestoreHistory(receipt: ChatTurn, turnId?: string) {
+  return (
+    receipt.creation === 'deleted' ||
+    (receipt.creation === 'created' &&
+      receipt.released &&
+      (!turnId || receipt.turn_id === turnId))
+  );
+}
+
 async function reconcile(
   item: QueuedMessage,
   controller: AbortController,
@@ -503,37 +527,26 @@ async function reconcile(
     () => ({ creation: 'unknown' }) as ChatTurn,
   );
   if (!active()) return;
-  if (
-    receipt.creation === 'deleted' ||
-    (receipt.creation === 'created' &&
-      receipt.released &&
-      (!turnId || receipt.turn_id === turnId))
-  ) {
+  if (canRestoreHistory(receipt, turnId)) {
     const messages = await fetchSessionHistory(chatId, id).catch(
       () => undefined,
     );
     if (messages && active()) {
+      const created = receipt.creation === 'created';
       const idAliases =
-        receipt.creation === 'created' && receipt.id
-          ? { [receipt.id]: clientMessageId }
-          : undefined;
+        created && receipt.id ? { [receipt.id]: clientMessageId } : undefined;
       store().patchSession(id, {
         messages: mergeLocalFiles(
           buildMessageListWithUuid(messages) as IMessage[],
-          session(id)?.messages ?? [],
+          session(id).messages,
           idAliases,
         ),
         paused: true,
         priority: undefined,
-        dispatchBlocked: receipt.creation === 'created' && !receipt.saved,
+        dispatchBlocked: created && !receipt.saved,
       });
-      if (
-        receipt.creation === 'created' &&
-        receipt.phase === 'completed' &&
-        receipt.saved
-      )
-        return receipt;
-      return;
+      if (!created || !receipt.saved) return;
+      return receipt.phase === 'completed' ? receipt : undefined;
     }
   }
   if (!active()) return;
@@ -661,19 +674,16 @@ export async function runChatCompletionStream({
   } finally {
     flush();
     try {
-      if (active() && deleted) {
-        const entry = session(id);
-        store().patchSession(id, {
-          paused: true,
-          priority: undefined,
-          messages: entry.messages.slice(0, -2),
-        });
-      } else if (active() && rejected) {
+      if (active() && (deleted || rejected)) {
         const entry = session(id);
         store().patchSession(id, {
           paused: true,
           messages: entry.messages.slice(0, -2),
-          queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
+          ...(deleted
+            ? { priority: undefined }
+            : {
+                queue: [{ ...item, state: rejection }, ...(entry.queue ?? [])],
+              }),
         });
       } else if (active() && (duplicate || turn.incomplete || !turn.finished)) {
         completed = await reconcile(item, controller, turn.turnId);
@@ -683,17 +693,8 @@ export async function runChatCompletionStream({
       store().endStream(id, controller);
     }
   }
-  const settled =
-    settledHere &&
-    session(id)?.ownerId === item.userId &&
-    owns(id) &&
-    !controller.signal.aborted;
-  if (settled && completed?.turn_id) {
-    if (session(id).messages.at(-1)?.turn_id === completed.turn_id)
-      store().patchSession(id, { prediction: { turnId: completed.turn_id } });
-    if (completed.title_pending) item.refreshTitle(item.chatId);
-  }
-  if (settled && turn.canAdvance) await resumeAfterTurn(id, turn.turnId);
+  if (settledHere && !controller.signal.aborted)
+    await settleChatTurn(item, turn, completed);
   return {
     ok:
       deleted ||

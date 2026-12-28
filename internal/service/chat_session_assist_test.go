@@ -22,14 +22,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/server/config"
 )
 
 func configureChatAssistantModel(t *testing.T, handler http.HandlerFunc) {
@@ -41,16 +46,19 @@ func configureChatAssistantModel(t *testing.T, handler http.HandlerFunc) {
 	if err := db.AutoMigrate(&entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []any{
+	records := []any{
 		&entity.TenantModelProvider{ID: "provider", UserID: "user", TenantID: "user", ProviderName: "OpenAI-API-Compatible"},
 		&entity.TenantModelInstance{ID: "instance", InstanceName: "test", ProviderID: "provider", APIKey: "test-key", Status: "active", Extra: `{"base_url":"` + provider.URL + `"}`},
-		&entity.TenantModel{ID: "title-model", ModelName: "title-model", ProviderID: "provider", InstanceID: "instance", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"},
-	} {
+	}
+	for _, id := range []string{"tenant-default", "model", "override"} {
+		records = append(records, &entity.TenantModel{ID: id, ModelName: id, ProviderID: "provider", InstanceID: "instance", ModelType: int(entity.ModelTypeChat), Status: "active", Extra: "{}"})
+	}
+	for _, record := range records {
 		if err := db.Create(record).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Model(&entity.UserTenant{}).Where("tenant_id = ?", "user").Update("llm_id", "title-model").Error; err != nil {
+	if err := db.Model(&entity.UserTenant{}).Where("tenant_id = ?", "user").Update("llm_id", "tenant-default").Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -64,15 +72,26 @@ func waitForChatTitle(t *testing.T, id, want string) {
 	}
 }
 
-func TestNativeChatAutomaticTitleAndPrediction(t *testing.T) {
-	q := strings.Repeat("站", 631)
-	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "draft"})
-	var calls atomic.Int32
+func saveAssistantTurn(t *testing.T, s *ChatSessionService, ctx context.Context, question, model string) entity.ChatTurn {
+	t.Helper()
+	if _, err := s.ChatCompletions(ctx, "chat", "session", nil, question, nil, model, nil, nil, false, true, make(chan string, 16)); err != nil {
+		t.Fatal(err)
+	}
+	chatTitleTasks.Wait()
+	var turn entity.ChatTurn
+	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
+		t.Fatal(err)
+	}
+	return turn
+}
+
+func configureOverrideModel(t *testing.T, q string, calls *atomic.Int32) {
+	t.Helper()
 	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		body := string(raw)
-		if strings.Contains(body, "private") || strings.Contains(body, "Hello") || !strings.Contains(body, q) {
+		if !strings.Contains(body, `"model":"override"`) || strings.Contains(body, "private") || strings.Contains(body, "Hello") || !strings.Contains(body, q) {
 			t.Error("unexpected model history")
 		}
 		answer := "翻译成葡萄牙语。"
@@ -98,25 +117,24 @@ func TestNativeChatAutomaticTitleAndPrediction(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"`+answer+`"},"finish_reason":"stop"}]}`)
 	})
+}
+
+func TestNativeChatAutomaticTitleAndPrediction(t *testing.T) {
+	q := strings.Repeat("站", 631)
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "draft"})
+	var calls atomic.Int32
+	configureOverrideModel(t, q, &calls)
 	if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", "session").Update("name", strings.Repeat("站", 30)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ChatCompletions(ctx, "chat", "session", nil, q, nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
-		t.Fatal(err)
-	}
-	var turn entity.ChatTurn
-	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
-		t.Fatal(err)
-	}
+	turn := saveAssistantTurn(t, s, ctx, q, "override")
 	waitForChatTitle(t, "session", "电站维修报告")
+	if receipt, err := s.ChatCompletions(ctx, "chat", "session", nil, q, nil, "override", nil, nil, false, true, make(chan string, 16)); err != nil || receipt["duplicate"] != true {
+		t.Fatalf("replay: %v, %v", receipt, err)
+	}
+	chatTitleTasks.Wait()
 	if calls.Load() != 1 {
 		t.Fatal("expected a single automatic title request")
-	}
-	if _, err := s.ChatPrediction(permission.WithIdentity(ctx, "other", "user"), "chat", "session", turn.ID); err == nil {
-		t.Fatal("non-owner")
-	}
-	if _, err := s.ChatPrediction(ctx, "chat", "session", "wrong"); err == nil {
-		t.Fatal("wrong turn")
 	}
 	if err := dao.DB.Model(&entity.ConversationMessage{}).Where("conversation_id = ? AND role = ?", "session", "assistant").Update("prompt", "private").Error; err != nil {
 		t.Fatal(err)
@@ -125,11 +143,59 @@ func TestNativeChatAutomaticTitleAndPrediction(t *testing.T) {
 	if err != nil || prediction != "翻译成葡萄牙语。" {
 		t.Fatalf("draft %q, %v", prediction, err)
 	}
+	if err := dao.DB.Where("id = ?", "override").Delete(&entity.TenantModel{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.ChatPrediction(ctx, "chat", "session", turn.ID); err != nil || p != "" || calls.Load() != 2 {
+		t.Fatalf("unavailable turn model fell back: %q, %v, %d calls", p, err, calls.Load())
+	}
+
+}
+
+func TestChatPredictionAccess(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "draft"})
+	turn := saveAssistantTurn(t, s, ctx, "test", "")
+	configureChatAssistantModel(t, func(http.ResponseWriter, *http.Request) { t.Error("unauthorized prediction reached model") })
+	if _, err := s.ChatPrediction(permission.WithIdentity(ctx, "other", "user"), "chat", "session", turn.ID); err == nil {
+		t.Fatal("non-owner")
+	}
+	if _, err := s.ChatPrediction(ctx, "chat", "session", "wrong"); err == nil {
+		t.Fatal("wrong turn")
+	}
 	if err := dao.DB.Model(&entity.ChatTurn{}).Where("id = ?", turn.ID).Update("phase", turnInterrupted).Error; err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := s.ChatPrediction(ctx, "chat", "session", turn.ID); p != "" || calls.Load() != 2 {
-		t.Fatal("interrupted turn triggered model", calls.Load())
+	if p, err := s.ChatPrediction(ctx, "chat", "session", turn.ID); err != errTurnHidden || p != "" {
+		t.Fatalf("interrupted turn: %q, %v", p, err)
+	}
+}
+
+func TestChatPredictionDeduplication(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Answer"})
+	turn := saveAssistantTurn(t, s, ctx, "Question", "")
+	redis := miniredis.RunT(t)
+	port, _ := strconv.Atoi(redis.Port())
+	kv, err := kvrocks.Dial(ctx, config.KvrocksConfig{Host: redis.Host(), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kv.GetClient().Close()
+	var calls atomic.Int32
+	configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"Explain more"},"finish_reason":"stop"}]}`)
+	})
+	for i, want := range []string{"", "Explain more", ""} {
+		if got, err := predictChatMessage(ctx, &turn, kv); err != nil || got != want {
+			t.Fatalf("attempt %d: got %q, %v, want %q", i+1, got, err, want)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("duplicate prediction reached the provider: %d calls", calls.Load())
 	}
 }
 
@@ -141,8 +207,7 @@ func TestChatPredictionOutput(t *testing.T) {
 	}
 }
 
-func TestChatPredictionHistory(t *testing.T) {
-	ctx := t.Context()
+func predictionHistoryRows() []entity.ConversationMessage {
 	var rows []entity.ConversationMessage
 	for _, id := range []string{"last", "previous", "first"} {
 		rows = append(rows, entity.ConversationMessage{Position: 1, ConversationMessageFields: entity.ConversationMessageFields{
@@ -151,6 +216,12 @@ func TestChatPredictionHistory(t *testing.T) {
 			Metadata: `{"turn_id":"` + id + `"}`, Role: new("user"), MessageID: new(id), ContentType: "text", Content: new(id),
 		}})
 	}
+	return rows
+}
+
+func TestChatPredictionHistory(t *testing.T) {
+	ctx := t.Context()
+	rows := predictionHistoryRows()
 	for _, tc := range []struct {
 		index  int
 		prompt string
@@ -183,11 +254,15 @@ func TestChatPredictionHistory(t *testing.T) {
 	if got := chatPredictionMessages(ctx, rows); len(got) != 2 {
 		t.Fatal("included incomplete history")
 	}
-	rows[2].Status = new("completed")
+}
+
+func TestChatPredictionHistoryBudget(t *testing.T) {
+	ctx := t.Context()
+	rows := predictionHistoryRows()
 	for i := range rows {
 		rows[i].Content = new(strings.Repeat("电", 3000))
 	}
-	got = chatPredictionMessages(ctx, rows)
+	got := chatPredictionMessages(ctx, rows)
 	if len(got) != 2 || got[0].Content != *rows[1].Content || got[1].Content != *rows[0].Content {
 		t.Fatal("history budget exceeded")
 	}
@@ -210,14 +285,7 @@ func TestChatPredictionHistory(t *testing.T) {
 
 func TestChatTitleRejectsReplacedQuestion(t *testing.T) {
 	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
-	if _, err := s.ChatCompletions(ctx, "chat", "session", nil, "replacement", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
-		t.Fatal(err)
-	}
-	chatTitleTasks.Wait()
-	var turn entity.ChatTurn
-	if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
-		t.Fatal(err)
-	}
+	turn := saveAssistantTurn(t, s, ctx, "replacement", "")
 	configureChatAssistantModel(t, func(http.ResponseWriter, *http.Request) {
 		t.Error("sent a replacement question to the title model")
 	})
@@ -235,6 +303,7 @@ func TestChatTitleWhileGenerating(t *testing.T) {
 		{"delete", "question", "question"},
 		{"upload", "report.pdf", "Generated"},
 		{"custom", "Custom", "Custom"},
+		{"missing", "question", "question"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
@@ -254,7 +323,12 @@ func TestChatTitleWhileGenerating(t *testing.T) {
 			if err := dao.DB.Model(&entity.ChatSession{}).Where("id = ?", "session").Update("name", tc.initial).Error; err != nil {
 				t.Fatal(err)
 			}
-			msg := map[string]any{"role": "user", "content": "question", "id": "question-id"}
+			if tc.action == "missing" {
+				if err := dao.DB.Model(&entity.Chat{}).Where("id = ?", "chat").Update("llm_id", "missing").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			msg := map[string]any{"role": "user", "content": "question", "id": "question-id", "turn_model_ref": "tenant-default"}
 			if tc.action == "upload" || tc.action == "custom" {
 				msg["files"] = []any{map[string]any{"name": "report.pdf"}}
 			}
@@ -346,31 +420,14 @@ func TestPredictionRechecksSavedDatasetScope(t *testing.T) {
 	for _, version := range []int{0, 1} {
 		t.Run([]string{"plain", "native"}[version], func(t *testing.T) {
 			s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Private answer"})
-			kb := entity.Knowledgebase{ID: "original", TenantID: "user", UserID: "user", CreatedBy: "user", Name: "contracts", Status: sptr("1"), ParserConfig: entity.JSONMap{}}
-			if err := dao.DB.Create(&kb).Error; err != nil {
-				t.Fatal(err)
-			}
-			setScope := func(ids entity.JSONSlice) {
-				t.Helper()
-				if err := dao.DB.Model(&entity.Chat{}).Where("id = ?", "chat").Update("kb_ids", ids).Error; err != nil {
-					t.Fatal(err)
-				}
-			}
-			setScope(entity.JSONSlice{kb.ID})
+			kb, setScope := setupChatDatasetScope(t)
 			ctx = WithTurnOptions(ctx, TurnOptions{Version: version, ClientMessageID: "m1"})
-			if _, err := s.ChatCompletions(ctx, "chat", "session", nil, "test", nil, "", nil, nil, false, true, make(chan string, 16)); err != nil {
-				t.Fatal(err)
-			}
-			var turn entity.ChatTurn
-			if err := dao.DB.Where("session_id = ?", "session").Take(&turn).Error; err != nil {
-				t.Fatal(err)
-			}
+			turn := saveAssistantTurn(t, s, ctx, "test", "")
 			rows, err := dao.RecentChatText(ctx, dao.DB, &turn, 2)
 			if err != nil || len(chatPredictionMessages(ctx, rows)) != 2 {
 				t.Fatalf("missing authorized pair: %v", err)
 			}
 			setScope(entity.JSONSlice{})
-			chatTitleTasks.Wait()
 			configureChatAssistantModel(t, func(w http.ResponseWriter, _ *http.Request) {
 				if err := dao.DB.Delete(&kb).Error; err != nil {
 					t.Error(err)
@@ -398,7 +455,7 @@ func TestChatSessionTaskTenant(t *testing.T) {
 	for _, active := range []string{"", "owner", "other"} {
 		ctx := permission.WithIdentity(t.Context(), "user", active)
 		turn := &entity.ChatTurn{TenantID: "owner"}
-		got, err := runChatSessionTask(ctx, turn, func(ctx context.Context) (string, error) {
+		got, err := runChatSessionTask(ctx, turn, chatTitleSlots, func(ctx context.Context) (string, error) {
 			return permission.TenantIDFromContext(ctx), nil
 		})
 		want := turn.TenantID
@@ -418,5 +475,20 @@ func TestChatTitlePreviewWhitespace(t *testing.T) {
 		if _, ok := chatTitlePrefix(t.Context(), session, space+name+space+"more", ""); !ok {
 			t.Errorf("preview ending in %q treated as a manual rename", space)
 		}
+	}
+}
+
+func TestChatTitleCapacity(t *testing.T) {
+	for range cap(chatPredictionSlots) {
+		chatPredictionSlots <- struct{}{}
+		defer func() { <-chatPredictionSlots }()
+	}
+	turn := &entity.ChatTurn{TenantID: "owner"}
+	run := func(context.Context) (string, error) { return "ok", nil }
+	if got, err := runChatSessionTask(t.Context(), turn, chatPredictionSlots, run); err != nil || got != "" {
+		t.Fatal("expected saturated prediction slots", got, err)
+	}
+	if got, err := runChatSessionTask(t.Context(), turn, chatTitleSlots, run); err != nil || got != "ok" {
+		t.Fatal("predictions blocked title", got, err)
 	}
 }

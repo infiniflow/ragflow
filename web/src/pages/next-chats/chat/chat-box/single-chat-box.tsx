@@ -131,15 +131,17 @@ export function SingleChatBox({ conversation }: IProps) {
     setValue,
     chatId: currentDialog.id,
     sessionId: conversationId,
-    hidden: Boolean(value || isUploading || hasAttachments),
     lastTurnId: messages.at(-1)?.turn_id,
-    blocked: Boolean(
-      conversation.id !== conversationId ||
-      !canSend ||
-      restoring ||
-      sendLoading ||
+    disabled: [
+      value,
+      isUploading,
+      hasAttachments,
+      conversation.id !== conversationId,
+      !canSend,
+      restoring,
+      sendLoading,
       hasQueue,
-    ),
+    ].some(Boolean),
   });
 
   const [highlightedTarget, setHighlightedTarget] = useState<{

@@ -19,34 +19,89 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"gorm.io/gorm"
 
 	"ragflow/internal/common"
 	"ragflow/internal/compliance"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/permission"
 )
 
-func predictChatMessage(ctx context.Context, turn *entity.ChatTurn) (string, error) {
+// ChatPrediction uses only server-side history of a saved turn owned by the caller.
+func (s *ChatSessionService) ChatPrediction(ctx context.Context, chatID, sessionID, turnID string) (string, error) {
+	if !ValidTurnID(turnID) {
+		return "", errTurnHidden
+	}
+	chat, session, err := s.authorizeTurn(ctx, chatID, sessionID)
+	userID := permission.UserIDFromContext(ctx)
+	if err != nil || session.UserID == nil || *session.UserID != userID || chat.TenantID == "" || validateChatDatasetAccess(ctx, chat.KBIDs) != nil {
+		return "", errTurnHidden
+	}
+	return savedChatPrediction(ctx, chat, session, turnID)
+}
+
+func savedChatPrediction(ctx context.Context, chat *entity.Chat, session *entity.ChatSession, turnID string) (string, error) {
+	userID := permission.UserIDFromContext(ctx)
+	var turn entity.ChatTurn
+	err := dao.DB.WithContext(ctx).
+		Select("id", "message_id", "position", "session_id", "tenant_id").
+		Where("id = ? AND session_id = ? AND tenant_id = ? AND user_id = ?", turnID, session.ID, chat.TenantID, userID).
+		Where("phase = ? AND saved = ? AND active_session IS NULL", turnCompleted, true).Take(&turn).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", errTurnHidden
+	}
+	if err != nil {
+		return "", err
+	}
+	return runChatSessionTask(ctx, &turn, chatPredictionSlots, func(ctx context.Context) (string, error) { return predictChatMessage(ctx, &turn, kvrocks.Get()) })
+}
+
+// Ask for a draft in the same conversation, without persisting the sampling request.
+const chatPredictionPrompt = `Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, worded the way they write to you: a short, direct request of at most 20 words. Prefer a concrete next step that follows from your last reply.
+Use the language of the user's last request, even if the reply switched languages. If the user already specified a next step, prefer it. Keep the user's goal and exact target identifier when relevant. Never substitute an example, nearby record or citation number from the reply. If a lookup failed, suggest a specific new search angle for that same target, such as another source or a numbering convention. Avoid repeating the original request. Do not invent missing facts or grant approval.
+Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.`
+
+func predictChatMessage(ctx context.Context, turn *entity.ChatTurn, kv *kvrocks.Client) (string, error) {
 	rows, err := dao.RecentChatText(ctx, dao.DB, turn, 6)
-	if err != nil || !currentPredictionTurn(rows, turn) {
+	modelRef := predictionModelRef(rows, turn)
+	if err != nil || modelRef == "" {
 		return "", err
 	}
 	messages := chatPredictionMessages(ctx, rows)
 	if len(messages) == 0 {
 		return "", nil
 	}
-	// Ask for a draft in the same conversation, without persisting the sampling request.
-	const prompt = `Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, worded the way they write to you: a short, direct request of at most 20 words. Prefer a concrete next step that follows from your last reply.
-Use the language of the user's last request, even if the reply switched languages. If the user already specified a next step, prefer it. Keep the user's goal and exact target identifier when relevant. Never substitute an example, nearby record or citation number from the reply. If a lookup failed, suggest a specific new search angle for that same target, such as another source or a numbering convention. Avoid repeating the original request. Do not invent missing facts or grant approval.
-Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.`
-	messages = append(messages, models.Message{Role: "user", Content: prompt})
-	text := generateChatSessionText(ctx, turn, "prediction", messages)
+	messages = append(messages, models.Message{Role: "user", Content: chatPredictionPrompt})
+	// Only predictions can be requested repeatedly for the same saved turn.
+	key := "chat:prediction:" + turn.SessionID + ":" + turn.ID
+	var token string
+	if kv != nil {
+		token = common.GenerateToken()
+		ok, err := kv.SetNX(ctx, key, token, time.Minute)
+		if err != nil {
+			common.Warn("chat prediction deduplication failed")
+		}
+		if !ok {
+			return "", nil
+		}
+	}
+	text := generateChatSessionText(ctx, modelRef, "prediction", messages)
 	if text == "" {
+		if kv != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, _ = kv.DeleteIfEqual(cleanup, key, token)
+		}
 		return "", nil
 	}
 	suggestion := normalizeChatPrediction(text, *rows[1].Content)
@@ -58,28 +113,28 @@ Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if
 	}
 
 	latest, err := dao.RecentChatText(ctx, dao.DB, turn, 2)
-	if err != nil || !currentPredictionTurn(latest, turn) || !canUsePredictionHistory(ctx, rows) {
+	if err != nil || predictionModelRef(latest, turn) != modelRef || !canUsePredictionHistory(ctx, rows) {
 		return "", err
 	}
 	return suggestion, nil
 }
 
-func currentPredictionTurn(rows []entity.ConversationMessage, turn *entity.ChatTurn) bool {
-	if len(rows) < 2 || !latestChatAnswer(rows, turn.MessageID) || rows[0].Position != turn.Position+1 || rows[1].Position != turn.Position ||
-		rows[1].Role == nil || *rows[1].Role != "user" || rows[1].MessageID == nil || *rows[1].MessageID != turn.MessageID {
-		return false
+func predictionModelRef(rows []entity.ConversationMessage, turn *entity.ChatTurn) string {
+	if len(rows) < 2 || !predictionPair(rows[0], rows[1]) || rows[1].Position != turn.Position || *rows[1].MessageID != turn.MessageID {
+		return ""
 	}
-	for _, row := range rows[:2] {
-		if !chatMessageMatchesTurn(row.Metadata, turn.ID) {
-			return false
-		}
+	answerID, _ := chatMessageTurn(rows[0].Metadata)
+	questionID, modelRef := chatMessageTurn(rows[1].Metadata)
+	if answerID != turn.ID || questionID != turn.ID {
+		return ""
 	}
-	return true
+	return modelRef
 }
 
-func latestChatAnswer(rows []entity.ConversationMessage, id string) bool {
-	return len(rows) > 0 && rows[0].MessageID != nil && *rows[0].MessageID == id &&
-		rows[0].Role != nil && *rows[0].Role == "assistant" && rows[0].Status != nil && *rows[0].Status == "completed"
+func predictionPair(a, q entity.ConversationMessage) bool {
+	return q.MessageID != nil && a.MessageID != nil && *a.MessageID == *q.MessageID && a.Position == q.Position+1 &&
+		q.Role != nil && *q.Role == "user" && a.Role != nil && *a.Role == "assistant" && a.Status != nil && *a.Status == "completed" &&
+		q.ContentType == "text" && a.ContentType == "text" && q.Content != nil && a.Content != nil
 }
 
 // Explicit approval gates override the model, even when the next task is clear.
@@ -129,8 +184,7 @@ func chatPredictionMessages(ctx context.Context, rows []entity.ConversationMessa
 	remaining := 6000
 	for i := 0; i+1 < len(rows); i += 2 {
 		a, q := rows[i], rows[i+1]
-		if q.MessageID == nil || !latestChatAnswer(rows[i:], *q.MessageID) || q.Role == nil || *q.Role != "user" || a.Position != q.Position+1 ||
-			q.ContentType != "text" || a.ContentType != "text" || q.Content == nil || a.Content == nil {
+		if !predictionPair(a, q) {
 			break
 		}
 		question := strings.TrimSpace(*q.Content)

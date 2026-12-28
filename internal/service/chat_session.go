@@ -1364,6 +1364,7 @@ func (s *ChatSessionService) ChatCompletions(
 		}
 		question["created_at"] = float64(time.Now().UnixNano()) / 1e9
 		question["turn_id"], question["status"] = turn.ID, turnStarting
+		question["turn_model_ref"] = dialog.LLMID
 		writer.turn = turn
 		writer.session = session
 		if s.control != nil {

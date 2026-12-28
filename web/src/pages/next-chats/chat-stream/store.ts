@@ -144,6 +144,15 @@ function evictIdleSessions(
   return next;
 }
 
+function predictionForMessages(
+  prediction: ChatStreamSession['prediction'],
+  messages: IMessage[],
+) {
+  return prediction?.turnId === messages.at(-1)?.turn_id
+    ? prediction
+    : undefined;
+}
+
 export const useChatStreamStore = create<ChatStreamState>()(
   devtools(
     (set, get) => ({
@@ -233,10 +242,10 @@ export const useChatStreamStore = create<ChatStreamState>()(
                   ...state.sessions,
                   [conversationId]: {
                     ...(previous ?? createSession('')),
-                    prediction:
-                      previous?.prediction?.turnId === messages.at(-1)?.turn_id
-                        ? previous?.prediction
-                        : undefined,
+                    prediction: predictionForMessages(
+                      previous?.prediction,
+                      messages,
+                    ),
                     messages: mergeLocalFiles(
                       messages,
                       previous?.messages ?? [],
@@ -439,15 +448,19 @@ export const useChatStreamStore = create<ChatStreamState>()(
           (state) => {
             const previous = state.sessions[conversationId];
             if (!previous) return state;
+            const messages = previous.messages.filter(
+              (x) => x.id !== messageId,
+            );
             return {
               sessions: {
                 ...state.sessions,
                 [conversationId]: {
                   ...previous,
-                  messages: previous.messages.filter((x) => x.id !== messageId),
-                  ...(removed?.some(
-                    (item) => item.turn_id === previous.prediction?.turnId,
-                  ) && { prediction: undefined }),
+                  messages,
+                  prediction: predictionForMessages(
+                    previous.prediction,
+                    messages,
+                  ),
                   // Close the session right here instead of waiting for the
                   // reader's endStream, so the abort's trailing flush can't
                   // write the deleted answer back into the list.

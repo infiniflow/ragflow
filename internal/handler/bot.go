@@ -196,13 +196,8 @@ func (h *BotHandler) ChatbotPrediction(c *gin.Context) {
 		common.RespondError(c, common.CodeUnauthorized, "Turn unavailable")
 		return
 	}
-	turnID := c.Param("turn_id")
-	text, err := h.botService.ChatbotPrediction(c.Request.Context(), c.Param("dialog_id"), c.Param("session_id"), turnID)
-	if err != nil {
-		common.RespondError(c, common.CodeDataError, "Turn unavailable")
-		return
-	}
-	common.RespondSuccess(c, gin.H{"turn_id": turnID, "text": text}, "")
+	text, err := h.botService.ChatbotPrediction(c.Request.Context(), c.Param("dialog_id"), c.Param("session_id"), c.Param("turn_id"))
+	respondChatPrediction(c, text, err)
 }
 
 // ChatbotCompletion POST /api/v1/chatbots/<dialog_id>/completions

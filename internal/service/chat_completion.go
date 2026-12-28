@@ -93,11 +93,11 @@ func chatVersion(chat *entity.Chat, defaultRef string) string {
 func modelMessage(msg map[string]any) map[string]any {
 	message := make(map[string]any, len(msg))
 	for key, value := range msg {
-		switch key {
+		switch strings.ToLower(key) {
 		case "prompt", "usage", "elapsed_ms", "reference", "turn_id", "turn_view", "has_turn_view", "turn_view_version",
 			"attempt_id", "client_message_id", "operation_id", "capabilities", "interaction", "phase", "status", "error_code",
 			"content_display", "metadata", "mode_fallback", "replay", "turn_replay", "saved", "released", "config_version", "active_turn_id",
-			"generation", "owner", "operations", "seq", "block_id", "delta_kind", "queue_enabled", "think_event", "creation", "turn_dataset_ids":
+			"generation", "owner", "operations", "seq", "block_id", "delta_kind", "queue_enabled", "think_event", "creation", "turn_dataset_ids", "turn_model_ref":
 			continue
 		}
 		message[key] = value
@@ -190,9 +190,14 @@ func turnReceipt(turn *entity.ChatTurn) map[string]any {
 	if turn.Phase == "deleted" {
 		return map[string]any{"creation": "deleted"}
 	}
-	return map[string]any{"creation": "created", "id": turn.MessageID, "session_id": turn.SessionID, "turn_id": turn.ID,
+	data := map[string]any{"creation": "created", "id": turn.MessageID, "session_id": turn.SessionID, "turn_id": turn.ID,
 		"attempt_id": turn.AttemptID, "phase": turn.Phase, "last_seq": turn.LastSeq, "saved": turn.Saved,
 		"released": turn.ActiveSession == nil, "error_code": turn.ErrorCode, "turn_view_version": 1}
+	// A lost terminal frame may have hidden the first turn’s refresh hint.
+	if needsChatTitle(turn) {
+		data["title_pending"] = true
+	}
+	return data
 }
 
 func (w *completionWriter) receipt(turn *entity.ChatTurn) (map[string]any, error) {

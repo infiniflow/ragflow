@@ -23,29 +23,24 @@ import {
 } from '../chat-stream/store';
 
 interface PredictionOptions {
-  chatId?: string;
+  chatId?: string | null;
   sessionId?: string;
   lastTurnId?: string;
   shared?: boolean;
-  blocked: boolean;
-  hidden: boolean;
+  disabled: boolean;
   setValue: (value: string) => void;
 }
 
 type Prediction = NonNullable<ChatStreamSession['prediction']>;
 const store = useChatStreamStore.getState;
 
-export function useChatPrediction({
+function usePredictionState({
   chatId,
   sessionId,
   lastTurnId,
-  shared = false,
-  blocked,
-  hidden,
-  setValue,
+  shared,
 }: PredictionOptions) {
-  const visible = useDocumentVisibility() === 'visible';
-  const sharedTurnId = (shared && lastTurnId) || undefined;
+  const sharedTurnId = shared ? lastTurnId || undefined : undefined;
   const [local, setLocal] = useState<Prediction>();
   if (local?.turnId !== sharedTurnId)
     setLocal(sharedTurnId ? { turnId: sharedTurnId } : undefined);
@@ -70,8 +65,14 @@ export function useChatPrediction({
     },
     [sessionId, shared],
   );
-  const ready =
-    !blocked && !hidden && visible && prediction?.turnId === lastTurnId;
+  return { prediction, replace };
+}
+
+export function useChatPrediction(options: PredictionOptions) {
+  const { chatId, sessionId, lastTurnId, shared, disabled, setValue } = options;
+  const visible = useDocumentVisibility() === 'visible';
+  const { prediction, replace } = usePredictionState(options);
+  const ready = !disabled && visible && prediction?.turnId === lastTurnId;
   useEffect(() => {
     if (
       !ready ||
@@ -84,17 +85,13 @@ export function useChatPrediction({
     const timer = window.setTimeout(async () => {
       const pending = replace(prediction);
       if (!pending) return;
-      try {
-        const text = await requestChatTurnText(
-          chatId,
-          sessionId,
-          prediction.turnId,
-          shared ? 'chatbotPrediction' : 'prediction',
-        );
-        if (text) replace(pending, text);
-      } catch {
-        // A missing draft must never interrupt the conversation.
-      }
+      const text = await requestChatTurnText(
+        chatId,
+        sessionId,
+        prediction.turnId,
+        shared ? 'chatbotPrediction' : 'prediction',
+      ).catch(() => undefined);
+      if (text) replace(pending, text);
     }, 300);
     return () => window.clearTimeout(timer);
   }, [ready, chatId, sessionId, prediction, shared, replace]);

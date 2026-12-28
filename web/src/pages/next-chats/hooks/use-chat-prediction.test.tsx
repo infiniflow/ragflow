@@ -27,8 +27,7 @@ const initialProps = {
   chatId: 'chat',
   sessionId: 'session',
   lastTurnId: 'id',
-  blocked: false,
-  hidden: false,
+  disabled: false,
   setValue: jest.fn(),
 };
 
@@ -61,7 +60,7 @@ describe('Chat prediction', () => {
     for (const accept of [true, false, true]) {
       expect(result.current.promptSuggestion).toBe('Add a table');
       if (accept) act(() => result.current.onAcceptSuggestion());
-      rerender({ ...initialProps, hidden: true });
+      rerender({ ...initialProps, disabled: true });
       expect(result.current.promptSuggestion).toBeUndefined();
       rerender(initialProps);
       expect(result.current.promptSuggestion).toBe('Add a table');
@@ -139,20 +138,17 @@ describe('Chat prediction', () => {
     expect(store().sessions.session).toBe(original);
   });
 
-  it.each(['blocked', 'hidden'] as const)(
-    'defers the request while %s',
-    async (flag) => {
-      mockPredict.mockResolvedValue('Add a table');
-      const { result, rerender } = renderHook(useChatPrediction, {
-        initialProps: { ...initialProps, [flag]: true },
-      });
-      await settle();
-      expect(mockPredict).not.toHaveBeenCalled();
-      rerender(initialProps);
-      await settle();
-      expect(result.current.promptSuggestion).toBe('Add a table');
-    },
-  );
+  it('defers the request while disabled', async () => {
+    mockPredict.mockResolvedValue('Add a table');
+    const { result, rerender } = renderHook(useChatPrediction, {
+      initialProps: { ...initialProps, disabled: true },
+    });
+    await settle();
+    expect(mockPredict).not.toHaveBeenCalled();
+    rerender(initialProps);
+    await settle();
+    expect(result.current.promptSuggestion).toBe('Add a table');
+  });
 
   it('cancels the delay if the user dismisses before a suggestion arrives', async () => {
     const { result } = renderHook(useChatPrediction, { initialProps });

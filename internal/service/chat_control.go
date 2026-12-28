@@ -206,10 +206,6 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 		return map[string]any{"creation": "unknown"}, errors.New("turn storage unavailable")
 	}
 	data := turnReceipt(&turn)
-	// A lost terminal frame may have hidden the first turn's title refresh hint.
-	if needsChatTitle(&turn) {
-		data["title_pending"] = true
-	}
 	if turnID == "" || turn.Phase == "deleted" {
 		return data, nil
 	}
@@ -237,6 +233,10 @@ func (s *ChatSessionService) ChatTurn(ctx context.Context, chatID, sessionID, tu
 		}
 		data["operations"] = receipts
 	}
+	return s.controlChatTurn(ctx, turn, action, data)
+}
+
+func (s *ChatSessionService) controlChatTurn(ctx context.Context, turn entity.ChatTurn, action TurnAction, data map[string]any) (map[string]any, error) {
 	data["capabilities"] = turnCapabilities{}
 	if turn.Phase == "recovering" {
 		if action.Kind != "" {
