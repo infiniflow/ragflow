@@ -72,7 +72,7 @@ const EMPTY_POSITIONS: number[][] = [];
 
 function Chunk() {
   const [filterChunkIds, setFilterChunkIds] = useState<string[]>([]);
-  const [selectedChunkIds, setSelectedChunkIds] = useState<string[]>([]);
+  const [checkedChunkIds, setCheckedChunkIds] = useState<string[]>([]);
   // The artifact tree publishes its claims / evidence content upward; the page
   // renders it as a resizable column between the tree and the chunk list, and
   // shows only two columns while nothing is open.
@@ -91,6 +91,11 @@ function Chunk() {
     handleSetAvailable,
     dataUpdatedAt,
   } = useFetchNextChunkList(true, { chunkIds: filterChunkIds });
+  // A search can hide checked chunks, and bulk actions must not touch those.
+  const selectedChunkIds = useMemo(
+    () => checkedChunkIds.filter((id) => data.some((x) => x.chunk_id === id)),
+    [checkedChunkIds, data],
+  );
   const { handleChunkCardClick, selectedChunkId } = useHandleChunkCardClick();
 
   const { t } = useTranslation();
@@ -126,7 +131,7 @@ function Chunk() {
   }, [setSidebarCollapsed]);
 
   const clearSelectedChunkIds = useCallback(() => {
-    setSelectedChunkIds([]);
+    setCheckedChunkIds([]);
   }, []);
 
   // Stable identities: the artifact tree republishes its panel content whenever
@@ -144,14 +149,14 @@ function Chunk() {
 
   const selectAllChunk = useCallback(
     (checked: boolean) => {
-      setSelectedChunkIds(checked ? data.map((x) => x.chunk_id) : []);
+      setCheckedChunkIds(checked ? data.map((x) => x.chunk_id) : []);
     },
     [data],
   );
 
   const handleSingleCheckboxClick = useCallback(
     (chunkId: string, checked: boolean) => {
-      setSelectedChunkIds((previousIds) => {
+      setCheckedChunkIds((previousIds) => {
         const idx = previousIds.findIndex((x) => x === chunkId);
         const nextIds = [...previousIds];
         if (checked && idx === -1) {
@@ -199,7 +204,7 @@ function Chunk() {
       if (!canEditDocument) return;
       const resCode: number = await removeChunk([chunkId], documentId);
       if (resCode === 0) {
-        setSelectedChunkIds((previousIds) =>
+        setCheckedChunkIds((previousIds) =>
           previousIds.filter((id) => id !== chunkId),
         );
         if (selectedChunkId === chunkId) {
