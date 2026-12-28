@@ -947,6 +947,9 @@ func TestAnthropicMaxTokensDefault(t *testing.T) {
 		{"Claude 4 without a minor version is before 4.5", "claude-opus-4-20250514", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
 		{"before Claude 4.5, the caller's limit is still sent unchanged", "claude-3-7-sonnet-20250219", &ChatConfig{MaxTokens: &explicit}, explicit},
 		{"a Claude model the catalog does not list", "claude-haiku-5-6", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
+		{"a Claude name without a version", "claude-haiku-latest", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
+		{"a Claude preview name", "claude-mythos-preview", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
+		{"a Claude name after a vendor prefix", "anthropic/claude-haiku-latest", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
 		{"another model behind a compatible endpoint", "MiniMax-M2", &ChatConfig{}, anthropicFallbackMaxTokens},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

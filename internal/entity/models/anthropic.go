@@ -193,10 +193,18 @@ func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig) int {
 			}
 		}
 	}
-	if _, _, ok := claudeVersion(strings.ToLower(modelName)); ok {
+	if isClaudeName(modelName) {
 		return anthropicClaudeFallbackMaxTokens
 	}
 	return anthropicFallbackMaxTokens
+}
+
+// isClaudeName reports whether modelName names a Claude model, with a version
+// or without one, such as claude-haiku-5-5, claude-haiku-latest or
+// anthropic/claude-mythos-preview.
+func isClaudeName(modelName string) bool {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	return strings.HasPrefix(name[strings.LastIndex(name, "/")+1:], "claude")
 }
 
 // claudeAcceptsWindowOverflow reports whether the model accepts a request whose
