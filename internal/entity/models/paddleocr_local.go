@@ -26,10 +26,18 @@ import (
 	"image/draw"
 	"image/png"
 	"net/http"
+	"time"
 
 	"ragflow/internal/common"
 
 	"go.uber.org/zap"
+)
+
+// Verification runs synchronously in a request handler against a user-supplied
+// URL, so the probe gets a much smaller budget than a document parse.
+const (
+	paddleOCRVerifyTimeout          = 60 * time.Second
+	paddleOCRVerifyMaxResponseBytes = 4 << 20
 )
 
 type PaddleOCRLocalModel struct {
@@ -177,7 +185,10 @@ func (p *PaddleOCRLocalModel) newOCRRequest(ctx context.Context, content []byte,
 // which OCRFile rightly rejects for real documents; verification accepts it as
 // long as the response is a well-formed, error-free PaddleX result.
 func (p *PaddleOCRLocalModel) VerifyOCRConnection(ctx context.Context, apiConfig *APIConfig) error {
-	ctx, cancel := context.WithTimeout(ctx, longOpCallTimeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, paddleOCRVerifyTimeout)
 	defer cancel()
 
 	req, err := p.newOCRRequest(ctx, paddleOCRProbePNG(), nil, apiConfig)
@@ -186,7 +197,8 @@ func (p *PaddleOCRLocalModel) VerifyOCRConnection(ctx context.Context, apiConfig
 	}
 	url := req.URL.String()
 
-	respBody, err := submitPaddleOCR(p.baseModel.httpClient, req)
+	common.Info("paddleocr local verify: sending", zap.String("driver", p.Name()), zap.String("url", url))
+	respBody, err := submitPaddleOCRWithLimit(p.baseModel.httpClient, req, paddleOCRVerifyMaxResponseBytes)
 	if err != nil {
 		common.Error("paddleocr local verify: request failed", err,
 			zap.String("driver", p.Name()), zap.String("url", url))
@@ -198,6 +210,7 @@ func (p *PaddleOCRLocalModel) VerifyOCRConnection(ctx context.Context, apiConfig
 			zap.Int("body_bytes", len(respBody)))
 		return fmt.Errorf("local PaddleOCR result: %w", err)
 	}
+	common.Info("paddleocr local verify: ok", zap.String("driver", p.Name()), zap.String("url", url), zap.Int("status", http.StatusOK))
 	return nil
 }
 
@@ -249,7 +262,7 @@ func (p *PaddleOCRLocalModel) Balance(ctx context.Context, apiConfig *APIConfig)
 }
 
 func (p *PaddleOCRLocalModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
-	return fmt.Errorf("%s: no such method: CheckConnection", p.Name())
+	return p.VerifyOCRConnection(ctx, apiConfig)
 }
 
 func (p *PaddleOCRLocalModel) ListTasks(ctx context.Context, apiConfig *APIConfig) ([]ListTaskStatus, error) {
