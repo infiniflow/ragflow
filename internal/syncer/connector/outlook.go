@@ -472,7 +472,7 @@ func (s *outlookSyncSession) startURL(userID string) string {
 		return deltaLink
 	}
 	query := url.Values{
-		"$select": {"id,subject,body,receivedDateTime,from,toRecipients,ccRecipients,hasAttachments,conversationId,webLink"},
+		"$select": {"id,subject,body,receivedDateTime,lastModifiedDateTime,from,toRecipients,ccRecipients,hasAttachments,conversationId,webLink"},
 	}
 	return outlookGraphBase + "/users/" + url.PathEscape(userID) + "/mailFolders/" + url.PathEscape(s.connector.folder) + "/messages/delta?" + query.Encode()
 }
@@ -669,17 +669,18 @@ type outlookDeltaPage struct {
 }
 
 type outlookMessage struct {
-	ID               string               `json:"id"`
-	Subject          string               `json:"subject"`
-	Body             outlookMessageBody   `json:"body"`
-	ReceivedDateTime string               `json:"receivedDateTime"`
-	From             outlookRecipientSlot `json:"from"`
-	ToRecipients     []outlookRecipient   `json:"toRecipients"`
-	CcRecipients     []outlookRecipient   `json:"ccRecipients"`
-	HasAttachments   bool                 `json:"hasAttachments"`
-	ConversationID   string               `json:"conversationId"`
-	WebLink          string               `json:"webLink"`
-	Removed          map[string]any       `json:"@removed"`
+	ID                   string               `json:"id"`
+	Subject              string               `json:"subject"`
+	Body                 outlookMessageBody   `json:"body"`
+	LastModifiedDateTime string               `json:"lastModifiedDateTime"`
+	ReceivedDateTime     string               `json:"receivedDateTime"`
+	From                 outlookRecipientSlot `json:"from"`
+	ToRecipients         []outlookRecipient   `json:"toRecipients"`
+	CcRecipients         []outlookRecipient   `json:"ccRecipients"`
+	HasAttachments       bool                 `json:"hasAttachments"`
+	ConversationID       string               `json:"conversationId"`
+	WebLink              string               `json:"webLink"`
+	Removed              map[string]any       `json:"@removed"`
 }
 
 func (m outlookMessage) toSourceDocument(userID, folder string) (SourceDocument, bool) {
@@ -692,7 +693,12 @@ func (m outlookMessage) toSourceDocument(userID, folder string) (SourceDocument,
 	if bodyType == "html" {
 		bodyText = stripOutlookHTML(bodyText)
 	}
+	// An edit can fall in this sync window long after delivery. Keep the
+	// receipt time when Graph omits the modification time or it predates delivery.
 	updatedAt := parseOutlookTime(m.ReceivedDateTime)
+	if modified := parseOutlookTime(m.LastModifiedDateTime); modified.After(updatedAt) {
+		updatedAt = modified
+	}
 	if updatedAt.IsZero() {
 		updatedAt = time.Now().UTC()
 	}

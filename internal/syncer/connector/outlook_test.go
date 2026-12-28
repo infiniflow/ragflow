@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -75,6 +76,81 @@ func TestOutlookConnectorOpenSync(t *testing.T) {
 	}
 	if _, err = session.NextBatch(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("NextBatch EOF = %v", err)
+	}
+}
+
+func TestOutlookDeltaSelectsMessageTimes(t *testing.T) {
+	session := outlookSyncSession{connector: newFixtureOutlookConnector().OutlookConnector}
+	req, err := http.NewRequest(http.MethodGet, session.startURL("user-1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := "," + req.URL.Query().Get("$select") + ","
+	if !strings.Contains(fields, ",lastModifiedDateTime,") || !strings.Contains(fields, ",receivedDateTime,") {
+		t.Fatalf("missing message timestamp in $select: %s", fields)
+	}
+}
+
+func TestOutlookConnectorModificationWindow(t *testing.T) {
+	start := mustTime(t, "2026-01-02T00:00:00Z")
+	end := mustTime(t, "2026-01-04T00:00:00Z")
+	const received = "2026-01-03T12:00:00Z"
+	const old = "2026-01-01T00:00:00Z"
+	const edited = "2026-01-03T13:00:00.1234567Z"
+
+	for _, tc := range []struct {
+		name, received, modified, want string
+	}{
+		{"edited after delivery", old, edited, edited},
+		{"edit after window", received, "2026-01-04T00:00:01Z", ""},
+		{"unchanged old mail", old, old, ""},
+		{"delivery after modification", received, old, received},
+		{"no modification time", received, "", received},
+		{"invalid modification time", received, "invalid", received},
+		{"no receipt time", "", edited, edited},
+		{"edit at window end", old, "2026-01-04T00:00:00Z", "2026-01-04T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := newFixtureOutlookConnector()
+			connector.getDeltaPage = nil
+			connector.httpClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				message := map[string]string{"id": "m1", "subject": "Updated itinerary"}
+				if tc.received != "" {
+					message["receivedDateTime"] = tc.received
+				}
+				if tc.modified != "" {
+					message["lastModifiedDateTime"] = tc.modified
+				}
+				data, err := json.Marshal(message)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := `{"value":[` + string(data) + `]}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			session, err := connector.OpenSync(t.Context(), SyncRequest{WindowStart: &start, WindowEnd: end})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			batch, err := session.NextBatch(t.Context())
+			if tc.want == "" {
+				if !errors.Is(err, io.EOF) || len(batch.Documents) != 0 {
+					t.Fatalf("got %d documents, err = %v, want EOF", len(batch.Documents), err)
+				}
+				return
+			}
+			if err != nil || len(batch.Documents) != 1 {
+				t.Fatalf("got %d documents, err = %v, want one message", len(batch.Documents), err)
+			}
+			doc := batch.Documents[0]
+			if doc.SourceID != "m1" || !doc.UpdatedAt.Equal(mustTime(t, tc.want)) {
+				t.Fatalf("got %s at %v, want m1 at %s", doc.SourceID, doc.UpdatedAt, tc.want)
+			}
+			if cp := batch.Checkpoint; cp == nil || cp.SourceID != doc.SourceID || cp.UpdatedAt == nil || !cp.UpdatedAt.Equal(doc.UpdatedAt) {
+				t.Fatalf("checkpoint = %+v, want same message and time", cp)
+			}
+		})
 	}
 }
 
