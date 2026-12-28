@@ -24,6 +24,7 @@ import (
 	"mime/multipart"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"ragflow/internal/cli/utils"
 	"ragflow/internal/common"
@@ -1739,12 +1740,17 @@ func isMacJunkPath(path string) bool {
 // shouldIgnore checks if path should be ignored
 func shouldIgnore(filePath string, patterns []string) bool {
 	normalizedPath := strings.ToLower(filePath)
+	base := path.Base(normalizedPath)
 	for _, pattern := range patterns {
 		trimmedPattern := strings.TrimSpace(pattern)
 		if trimmedPattern == "" || strings.HasPrefix(trimmedPattern, "#") {
 			continue
 		}
-		if matchPattern(normalizedPath, strings.ToLower(trimmedPattern)) {
+		target := normalizedPath
+		if !strings.Contains(trimmedPattern, "/") {
+			target = base
+		}
+		if matchPattern(target, strings.ToLower(trimmedPattern)) {
 			return true
 		}
 	}
@@ -1985,16 +1991,8 @@ func (u *SkillUploader) UploadSkill(ctx stdctx.Context, skillPath string, versio
 
 	// 6. Upload all files
 	fmt.Printf("Uploading %d files...\n", len(files))
-	for _, file := range files {
-		sanitized := sanitizeRelPath(file.Path)
-		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
-			continue
-		}
-
-		err = u.uploadFile(ctx, file, versionFolderID)
-		if err != nil {
-			return fmt.Errorf("failed to upload file %s: %w", file.Path, err)
-		}
+	if err := u.uploadFiles(ctx, files, versionFolderID); err != nil {
+		return err
 	}
 
 	fmt.Printf("✓ Successfully uploaded skill '%s' version %s\n", skillName, version)
@@ -2116,6 +2114,39 @@ func (u *SkillUploader) createFolder(ctx stdctx.Context, parentID, name string) 
 	return result.Data.ID, nil
 }
 
+func (u *SkillUploader) uploadFiles(ctx stdctx.Context, files []*SkillFile, versionFolderID string) error {
+	// Multipart parsers strip directories from filenames. Create each folder
+	// once under the version and send the leaf name to its actual parent.
+	folders := map[string]string{"": versionFolderID}
+	for _, file := range files {
+		sanitized := sanitizeRelPath(file.Path)
+		if sanitized == "" || isMacJunkPath(sanitized) || shouldIgnore(sanitized, defaultIgnorePatterns) {
+			continue
+		}
+
+		parent := ""
+		parts := strings.Split(sanitized, "/")
+		for _, name := range parts[:len(parts)-1] {
+			dir := path.Join(parent, name)
+			if _, ok := folders[dir]; !ok {
+				id, err := u.createFolder(ctx, folders[parent], name)
+				if err != nil {
+					return fmt.Errorf("failed to create skill directory %s: %w", dir, err)
+				}
+				if id == "" {
+					return fmt.Errorf("missing folder ID for skill directory %s", dir)
+				}
+				folders[dir] = id
+			}
+			parent = dir
+		}
+		if err := u.uploadFile(ctx, file, folders[parent]); err != nil {
+			return fmt.Errorf("failed to upload file %s: %w", file.Path, err)
+		}
+	}
+	return nil
+}
+
 // uploadFile uploads a single file using multipart form
 func (u *SkillUploader) uploadFile(ctx stdctx.Context, file *SkillFile, parentID string) error {
 	var buf bytes.Buffer
@@ -2125,7 +2156,7 @@ func (u *SkillUploader) uploadFile(ctx stdctx.Context, file *SkillFile, parentID
 		writer.WriteField("parent_id", parentID)
 	}
 
-	part, err := writer.CreateFormFile("file", file.Path)
+	part, err := writer.CreateFormFile("file", path.Base(file.Path))
 	if err != nil {
 		return err
 	}

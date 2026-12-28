@@ -18,8 +18,14 @@ package filesystem
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"ragflow/internal/cli/filesystem/skill_hub/source"
@@ -123,5 +129,70 @@ func TestStageSkillBundlePrefersRootManifest(t *testing.T) {
 	}
 	if !result.Valid || result.Description != "root" || len(files) != 2 {
 		t.Fatalf("expected root metadata and both files, got %+v with %d files", result, len(files))
+	}
+}
+
+type skillTreeClient struct {
+	folders map[string]string
+	files   map[string]string
+}
+
+func (c *skillTreeClient) Request(method, endpoint, auth string, headers map[string]string, body map[string]interface{}) (*HTTPResponse, error) {
+	if method != "POST" || endpoint != "/files" || body["type"] != "folder" {
+		return nil, fmt.Errorf("unexpected request %s %s", method, endpoint)
+	}
+	parent := body["parent_id"].(string)
+	name := body["name"].(string)
+	id := fmt.Sprint(len(c.folders))
+	c.folders[id] = path.Join(c.folders[parent], name)
+	data, err := json.Marshal(map[string]any{"code": 0, "data": map[string]string{"id": id, "name": name}})
+	return &HTTPResponse{StatusCode: 200, Body: data}, err
+}
+
+func (c *skillTreeClient) UploadMultipart(endpoint, contentType string, body io.Reader) error {
+	req, err := http.NewRequest(http.MethodPost, endpoint, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", contentType)
+	file, header, err := req.FormFile("file")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	parent := req.FormValue("parent_id")
+	c.files[path.Join(c.folders[parent], header.Filename)] = string(data)
+	return nil
+}
+
+func TestSkillUploadPreservesBundlePaths(t *testing.T) {
+	client := &skillTreeClient{folders: map[string]string{"version": "1.0.0"}, files: map[string]string{}}
+	files := []*SkillFile{
+		{Path: "SKILL.md", Content: []byte("root")},
+		{Path: "scripts/run.sh", Content: []byte("script")},
+		{Path: "scripts/lib/utils.sh", Content: []byte("helper")},
+		{Path: "examples/run.sh", Content: []byte("example")},
+	}
+	if err := NewSkillUploader(client, nil).uploadFiles(context.Background(), files, "version"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"1.0.0/SKILL.md": "root", "1.0.0/scripts/run.sh": "script",
+		"1.0.0/scripts/lib/utils.sh": "helper", "1.0.0/examples/run.sh": "example",
+	}
+	if !reflect.DeepEqual(client.files, want) || len(client.folders) != 4 {
+		t.Fatalf("uploaded %v into folders %v, want %v", client.files, client.folders, want)
+	}
+}
+
+func TestSkillIgnoresNestedHousekeepingFiles(t *testing.T) {
+	for _, file := range []string{"logs/build.log", "examples/desktop.ini", "scripts/lib/debug.tmp"} {
+		if !shouldIgnore(file, defaultIgnorePatterns) {
+			t.Errorf("did not ignore %s", file)
+		}
 	}
 }
