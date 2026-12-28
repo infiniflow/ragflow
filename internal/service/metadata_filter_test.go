@@ -39,25 +39,6 @@ func applyMetaDataFilterForTest(t *testing.T, ctx context.Context, filter map[st
 	return got
 }
 
-func TestRenderMetaFilterTemplate(t *testing.T) {
-	t.Chdir(t.TempDir())
-	prompt, err := renderMetaFilterTemplate("meta_filter", "2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents", "", "")
-	if err != nil {
-		t.Fatalf("renderMetaFilterTemplate: %v", err)
-	}
-	for _, want := range []string{"2026-10-13", `{"author":["Alice"]}`, "Find Alice's documents"} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("rendered prompt missing %q", want)
-		}
-	}
-	if strings.Contains(prompt, "{{") || strings.Contains(prompt, "{%") {
-		t.Error("rendered prompt contains unresolved template syntax")
-	}
-	if strings.Contains(prompt, "- Operator constraints:") {
-		t.Error("rendered prompt contains operator constraints when none were provided")
-	}
-}
-
 func TestApplyMetaFilter_Equals(t *testing.T) {
 	metas := common.MetaData{
 		"author": {"Zhang San": {"doc1", "doc2"}, "Li Si": {"doc3"}},
@@ -688,67 +669,13 @@ func TestCompareValuesDirectly(t *testing.T) {
 	}
 }
 
-// Filter outcomes must stay distinguishable: "the metadata could not narrow the
-// search" (nil) is not the same as "no document matches" (["-999"]), because
-// the returned slice is applied as a hard document scope.
+// Manual filter outcomes must stay distinguishable from "the metadata could not
+// narrow the search" (nil): the returned slice is applied as a hard document
+// scope, and the user asked for these exact conditions. The generated side is
+// pinned by TestApplyMetaDataFilter_GeneratedConditionOutcomes.
 func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 	base := []string{"doc-1", "doc-2"}
 	metas := common.MetaData{"author": {"Zhang San": {"doc-1"}, "Li Si": {"doc-3"}}}
-
-	// The generator answering with no conditions is the common case: the
-	// question names no metadata. That does not mean "no such document".
-	for _, method := range []string{"auto", "semi_auto"} {
-		t.Run(method+" without generated conditions returns no scope", func(t *testing.T) {
-			chatModel, driver := newCapturingFilterModel(t)
-			filter := map[string]interface{}{"method": method}
-			if method == "semi_auto" {
-				filter["semi_auto"] = []interface{}{"author"}
-			}
-
-			got := applyMetaDataFilterForTest(t, t.Context(), filter, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
-
-			if driver.calls != 1 {
-				t.Fatalf("model calls: got %d, want 1", driver.calls)
-			}
-			if got != nil {
-				t.Fatalf("got %v, want nil so the caller keeps its own document scope", got)
-			}
-		})
-	}
-
-	// A generated filter is applied as a hard scope, and an empty result cannot
-	// tell "outside this scope" from a wrong or invented value, so it leaves
-	// the caller's scope unnarrowed rather than matching nothing.
-	for _, tc := range []struct {
-		name   string
-		answer string
-		want   []string
-	}{
-		{
-			name:   "generated conditions selecting only documents outside the scope return no scope",
-			answer: `{"conditions": [{"key": "author", "op": "=", "value": "Li Si"}], "logic": "and"}`,
-		},
-		{
-			name:   "generated conditions selecting nothing return no scope",
-			answer: `{"conditions": [{"key": "author", "op": "=", "value": "Wang Wu"}], "logic": "and"}`,
-		},
-		{
-			name:   "generated conditions selecting documents in the scope return them",
-			answer: `{"conditions": [{"key": "author", "op": "=", "value": "Zhang San"}], "logic": "and"}`,
-			want:   []string{"doc-1"},
-		},
-	} {
-		t.Run("auto "+tc.name, func(t *testing.T) {
-			chatModel, driver := newCapturingFilterModel(t)
-			driver.answer = tc.answer
-
-			got := applyMetaDataFilterForTest(t, t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil)
-
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("got %v, want %v", got, tc.want)
-			}
-		})
-	}
 
 	t.Run("manual conditions matching nothing return the sentinel", func(t *testing.T) {
 		filter := map[string]interface{}{
@@ -805,19 +732,12 @@ func TestApplyMetaDataFilter_SeparatesNoNarrowingFromNoMatch(t *testing.T) {
 	})
 }
 
-// Conditions the normaliser rejects mean different things depending on who
-// wrote them: the generator failing to name a usable condition is "the model
-// could not narrow the search" (nil, caller keeps its scope), while the same
-// shapes typed by the user are their explicit request (hard no-match sentinel).
-func TestApplyMetaDataFilter_InvalidConditionOutcomeFollowsSource(t *testing.T) {
+// Conditions the normaliser rejects, typed by the user, are their explicit
+// request: a hard no-match sentinel. The generated side leaves the scope alone;
+// see TestApplyMetaDataFilter_GeneratedConditionOutcomes.
+func TestApplyMetaDataFilter_InvalidManualConditionIsNoMatch(t *testing.T) {
 	base := []string{"doc-1"}
 	metas := common.MetaData{"author": {"Zhang San": {"doc-1"}}}
-
-	chatModel, driver := newCapturingFilterModel(t)
-	driver.answer = `{"conditions": [{"key": "author", "op": "contains", "value": "  "}], "logic": "and"}`
-	if got := applyMetaDataFilterForTest(t, t.Context(), map[string]interface{}{"method": "auto"}, metas, "who wrote it?", &ChatModelRef{Model: chatModel}, base, nil); got != nil {
-		t.Fatalf("generated invalid condition = %v, want nil so the caller keeps its scope", got)
-	}
 
 	manual := map[string]interface{}{
 		"method": "manual",
@@ -830,7 +750,7 @@ func TestApplyMetaDataFilter_InvalidConditionOutcomeFollowsSource(t *testing.T) 
 	}
 }
 
-// capturingFilterDriver records the system prompt gen_meta_filter sends and
+// capturingFilterDriver records the system prompt the filter generator sends and
 // answers with answer, or an empty filter when it is unset, so a test can
 // assert what the model was shown and choose what it generates.
 type capturingFilterDriver struct {
@@ -998,27 +918,6 @@ func TestApplyMetaDataFilter_LoaderUniverseFeedsEmpty(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"doc-2", "doc-3"}; !slices.Equal(got, want) {
 		t.Fatalf("author is empty = %v, want %v", got, want)
-	}
-	if loader.calls != 1 {
-		t.Fatalf("store reads = %d, want 1", loader.calls)
-	}
-}
-
-// TestApplyMetaDataFilter_AutoAlwaysLoads pins that the LLM-driven methods keep
-// reading the store: the generator decides the conditions from the values, so
-// there is nothing to defer.
-func TestApplyMetaDataFilter_AutoAlwaysLoads(t *testing.T) {
-	chatModel, driver := newCapturingFilterModel(t)
-	driver.answer = `{"conditions": [{"key": "author", "op": "=", "value": "Alice"}], "logic": "and"}`
-	loader := &countingMetaDataLoader{meta: common.MetaData{"author": {"Alice": {"doc-1"}}}}
-
-	got, err := ApplyMetaDataFilterWithLoader(t.Context(), map[string]interface{}{"method": "auto"}, loader.load,
-		"who wrote it?", &ChatModelRef{Model: chatModel}, []string{"doc-1"}, []string{"kb-1"})
-	if err != nil {
-		t.Fatalf("ApplyMetaDataFilterWithLoader: %v", err)
-	}
-	if len(got) != 1 || got[0] != "doc-1" {
-		t.Fatalf("got %v, want [doc-1]", got)
 	}
 	if loader.calls != 1 {
 		t.Fatalf("store reads = %d, want 1", loader.calls)

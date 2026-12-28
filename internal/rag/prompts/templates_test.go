@@ -32,7 +32,6 @@ func TestEmbeddedLoaderCanonicalTemplates(t *testing.T) {
 		"cross_languages_sys_prompt",
 		"cross_languages_user_prompt",
 		"meta_filter",
-		"meta_filter_schema_only",
 		"related_question",
 		"vision_llm_describe_prompt",
 		"vision_llm_figure_describe_prompt",

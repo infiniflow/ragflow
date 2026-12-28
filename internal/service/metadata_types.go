@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -111,20 +112,19 @@ func dominantMetadataType(counts map[string]int) string {
 	return best
 }
 
-// declaredMetadataTypes merges the metadata types the given datasets declare in
-// their parser config, walking the requested order. Unknown datasets are
-// skipped and fields without a usable declaration are omitted.
-func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []string) (map[string]string, error) {
-	declared := make(map[string]string)
+// declaredMetadataFieldsByKB reads the fields each dataset declares in its
+// parser config, in one batched read: this runs on retrieval hot paths, where a
+// per-dataset GetByID would be an N+1. found lists the datasets that exist, in
+// the requested order, so the same request resolves the same way; an unknown
+// dataset is skipped.
+func (s *MetadataService) declaredMetadataFieldsByKB(ctx context.Context, kbIDs []string) ([]string, map[string][]common.MetadataFieldDef, error) {
+	declared := make(map[string][]common.MetadataFieldDef)
 	if s == nil || s.kbDAO == nil || dao.DB == nil || len(kbIDs) == 0 {
-		return declared, nil
+		return nil, declared, nil
 	}
-	// One batched read for the whole request: this runs on retrieval hot paths,
-	// where a per-dataset GetByID would be an N+1. The metadata scan groups the
-	// same IDs by tenant through the same DAO, so the rows are already needed.
 	kbs, err := s.kbDAO.GetByIDs(ctx, dao.DB, kbIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byID := make(map[string]*entity.Knowledgebase, len(kbs))
 	for _, kb := range kbs {
@@ -132,56 +132,70 @@ func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []str
 			byID[kb.ID] = kb
 		}
 	}
-	// Walk the requested order, not the query's row order, so the same request
-	// resolves the same way.
+	found := make([]string, 0, len(byID))
 	for _, kbID := range kbIDs {
 		kb, ok := byID[kbID]
 		if !ok {
 			continue
 		}
-		for key, fieldType := range common.DeclaredMetadataTypes(kb.ParserConfig) {
-			mergeDeclaredMetadataType(declared, key, fieldType)
+		if _, seen := declared[kbID]; seen {
+			continue
 		}
+		found = append(found, kbID)
+		declared[kbID] = common.DeclaredMetadataFieldsFromParserConfig(kb.ParserConfig)
 	}
-	return declared, nil
+	return found, declared, nil
 }
 
-// GetMetadataFieldTypes returns the type of every metadata field the datasets
-// declare or already recorded, without reading the stored values. A key neither
-// source knows is left out, and the caller treats it as unknown. A list declared
-// or recorded by either source wins, because that is what decides membership vs
-// substring. The set spans all requested datasets.
-func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []string) (map[string]MetadataFieldType, error) {
-	if len(kbIDs) == 0 {
-		return map[string]MetadataFieldType{}, nil
+// recordedMetadataFields reads the registry rows of the given datasets, the
+// types their metadata fields were recorded with on the first write.
+func (s *MetadataService) recordedMetadataFields(ctx context.Context, kbIDs []string) ([]entity.DatasetMetadataField, error) {
+	if s == nil || s.metadataFieldDAO == nil || dao.DB == nil || len(kbIDs) == 0 {
+		return nil, nil
 	}
+	return s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
+}
 
-	declared, err := s.declaredMetadataTypes(ctx, kbIDs)
+// declaredMetadataTypes merges the metadata types the given datasets declare in
+// their parser config, walking the requested order. Unknown datasets are
+// skipped and fields without a usable declaration are omitted.
+func (s *MetadataService) declaredMetadataTypes(ctx context.Context, kbIDs []string) (map[string]string, error) {
+	found, declared, err := s.declaredMetadataFieldsByKB(ctx, kbIDs)
 	if err != nil {
 		return nil, err
 	}
+	return mergeDeclaredMetadataTypes(found, declared), nil
+}
 
-	// Only declarations and existing rows are read: a declared field becomes a row
-	// on its first write, so the registry already covers the fields the datasets
-	// have, and the stored values do not have to be scanned. A key neither source
-	// knows is left out, which the caller reads as "unknown" and offers every
-	// operator for.
-	result := map[string]MetadataFieldType{}
-	if s.metadataFieldDAO != nil {
-		rows, err := s.metadataFieldDAO.ListByKBs(ctx, dao.DB, kbIDs, nil)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			entry := result[row.Key]
-			if entry.Type == common.MetadataTypeList {
+// mergeDeclaredMetadataTypes folds the declarations of the found datasets into
+// one type per key, in the order the datasets were requested.
+func mergeDeclaredMetadataTypes(found []string, declared map[string][]common.MetadataFieldDef) map[string]string {
+	merged := make(map[string]string)
+	for _, kbID := range found {
+		for _, field := range declared[kbID] {
+			fieldType := strings.ToLower(strings.TrimSpace(field.Type))
+			if !common.IsMetadataValueType(fieldType) {
 				continue
 			}
-			entry.Type = row.Type
-			result[row.Key] = entry
+			mergeDeclaredMetadataType(merged, field.Key, fieldType)
 		}
 	}
+	return merged
+}
 
+// mergeMetadataFieldTypes combines the recorded rows with the merged
+// declarations. A list declared or recorded by either source wins, because
+// that is what decides membership vs substring.
+func mergeMetadataFieldTypes(rows []entity.DatasetMetadataField, declared map[string]string) map[string]MetadataFieldType {
+	result := map[string]MetadataFieldType{}
+	for _, row := range rows {
+		entry := result[row.Key]
+		if entry.Type == common.MetadataTypeList {
+			continue
+		}
+		entry.Type = row.Type
+		result[row.Key] = entry
+	}
 	for key, fieldType := range declared {
 		// A declared scalar loses to a list an older row still holds, because
 		// that is what decides membership vs substring.
@@ -191,7 +205,31 @@ func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []str
 		}
 		result[key] = entry
 	}
-	return result, nil
+	return result
+}
+
+// GetMetadataFieldTypes returns the type of every metadata field the datasets
+// declare or already recorded, without reading the stored values. A key neither
+// source knows is left out, and the caller treats it as unknown. A list declared
+// or recorded by either source wins, because that is what decides membership vs
+// substring. The set spans all requested datasets.
+//
+// Only declarations and existing rows are read: a declared field becomes a row
+// on its first write, so the registry already covers the fields the datasets
+// have, and the stored values do not have to be scanned.
+func (s *MetadataService) GetMetadataFieldTypes(ctx context.Context, kbIDs []string) (map[string]MetadataFieldType, error) {
+	if len(kbIDs) == 0 {
+		return map[string]MetadataFieldType{}, nil
+	}
+	declared, err := s.declaredMetadataTypes(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.recordedMetadataFields(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
+	return mergeMetadataFieldTypes(rows, declared), nil
 }
 
 // GetMetadataFieldTypeNames is the filter-facing view of GetMetadataFieldTypes.

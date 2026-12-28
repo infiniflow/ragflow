@@ -20,102 +20,291 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 
 	"ragflow/internal/common"
-	modelModule "ragflow/internal/entity/models"
+	"ragflow/internal/entity"
 )
 
-// metaFilterFieldSchema is what the schema-only prompt says about one field.
-type metaFilterFieldSchema struct {
-	Type        string   `json:"type,omitempty"`
+// metaFilterField is what the filter generator is told about one metadata
+// field. The same entry validates what the model answers, so the prompt and the
+// check cannot disagree.
+type metaFilterField struct {
+	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
+	// Operators are the only operators a generated condition on the field may use.
+	Operators []string `json:"operators"`
 }
 
-// declaredMetaFilterSchema folds the fields the datasets declare into one entry
-// per key. A list type absorbs a scalar one, as it does when the conditions are
-// validated, and the first non-empty description wins.
-//
-// The enum is the union of the declared ones, but only while every declaration
-// of the key has one: a dataset that declares the key without an enum accepts
-// any value, so the union would wrongly present itself as complete. Values keep
-// their declared spelling, whitespace included, because "=" and "≠" do not trim.
-func declaredMetaFilterSchema(fields []common.MetadataFieldDef) map[string]metaFilterFieldSchema {
-	types := make(map[string]string, len(fields))
-	enums := make(map[string][]string)
-	open := make(map[string]bool)
-	for _, field := range fields {
-		if fieldType := strings.ToLower(strings.TrimSpace(field.Type)); fieldType != "" {
-			mergeDeclaredMetadataType(types, field.Key, fieldType)
+// metaFilterSchema maps a metadata key to what the generator may do with it.
+type metaFilterSchema map[string]metaFilterField
+
+// metaFilterEnumLimit caps how many enum values one field may offer. A longer
+// list is not cut, because a cut list is no longer the complete domain the
+// prompt says it is: the field is offered as free text instead.
+const metaFilterEnumLimit = 100
+
+// Operators per field shape. A time field offers only the presence operators:
+// the metadata contract does not yet record the precision of a stored time
+// ("2025", "2025-07" or "2025-07-01"), so a generated date bound cannot be
+// compared with the stored values reliably.
+var (
+	metaFilterPresenceOperators = []string{"empty", "not empty"}
+	metaFilterEnumOperators     = []string{"=", "≠", "in", "not in", "empty", "not empty"}
+	metaFilterNumberOperators   = []string{"=", "≠", ">", "<", "≥", "≤", "in", "not in", "empty", "not empty"}
+	metaFilterListOperators     = []string{"contains", "not contains", "=", "≠", "in", "not in", "empty", "not empty"}
+	metaFilterStringOperators   = []string{"contains", "not contains", "start with", "end with", "=", "≠", "in", "not in", "empty", "not empty"}
+)
+
+func metaFilterOperators(fieldType string, closed bool) []string {
+	switch {
+	case fieldType == common.MetadataTypeTime:
+		return metaFilterPresenceOperators
+	case closed:
+		return metaFilterEnumOperators
+	case fieldType == common.MetadataTypeNumber:
+		return metaFilterNumberOperators
+	case fieldType == common.MetadataTypeList:
+		return metaFilterListOperators
+	default:
+		return metaFilterStringOperators
+	}
+}
+
+// metaFilterSchema resolves the filter schema of the datasets from what they
+// declare and record, never from the stored values: one batched dataset read
+// and one registry read.
+func (s *MetadataService) metaFilterSchema(ctx context.Context, kbIDs []string) (metaFilterSchema, error) {
+	found, declared, err := s.declaredMetadataFieldsByKB(ctx, kbIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the dataset metadata declarations: %w", err)
+	}
+	rows, err := s.recordedMetadataFields(ctx, kbIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the dataset metadata field types: %w", err)
+	}
+	return buildMetaFilterSchema(found, declared, rows), nil
+}
+
+// metaFilterEnum collects the enum of one key across datasets.
+type metaFilterEnum struct {
+	values []string
+	open   bool
+}
+
+func (e *metaFilterEnum) add(values []string) {
+	added := false
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
 		}
-		hasValue := false
-		for _, value := range field.Enum {
-			if strings.TrimSpace(value) == "" {
+		added = true
+		if !slices.Contains(e.values, value) {
+			e.values = append(e.values, value)
+		}
+	}
+	if !added {
+		e.open = true
+	}
+}
+
+// buildMetaFilterSchema folds the declarations and registry rows of the found
+// datasets into one entry per key.
+//
+//   - A key is offered when a found dataset declares it or records a type for it.
+//   - The type is the one GetMetadataFieldTypes resolves; a key declared
+//     without a type is a string field, the default every reader applies.
+//   - The first non-empty description wins, capped like every prompt field.
+//   - The enum is trimmed and de-duplicated, and it is the union of the declared
+//     ones only while every dataset that knows the key declares one: a dataset
+//     that declares the key without an enum, or only records it, accepts any
+//     value, so the union would wrongly present itself as complete. Only string
+//     and list fields carry an enum.
+func buildMetaFilterSchema(found []string, declared map[string][]common.MetadataFieldDef, rows []entity.DatasetMetadataField) metaFilterSchema {
+	types := mergeMetadataFieldTypes(rows, mergeDeclaredMetadataTypes(found, declared))
+
+	recorded := make(map[string][]string, len(found))
+	for _, row := range rows {
+		recorded[row.KBID] = append(recorded[row.KBID], row.Key)
+	}
+
+	enums := make(map[string]*metaFilterEnum)
+	enumOf := func(key string) *metaFilterEnum {
+		if enums[key] == nil {
+			enums[key] = &metaFilterEnum{}
+		}
+		return enums[key]
+	}
+	descriptions := make(map[string]string)
+	for _, kbID := range found {
+		declaredHere := make(map[string]bool)
+		for _, field := range declared[kbID] {
+			key := strings.TrimSpace(field.Key)
+			if key == "" {
 				continue
 			}
-			hasValue = true
-			if !slices.Contains(enums[field.Key], value) {
-				enums[field.Key] = append(enums[field.Key], value)
+			declaredHere[key] = true
+			if description := strings.TrimSpace(field.Description); description != "" && descriptions[key] == "" {
+				descriptions[key] = description
 			}
+			enumOf(key).add(field.Enum)
 		}
-		if !hasValue {
-			open[field.Key] = true
+		for _, key := range recorded[kbID] {
+			if !declaredHere[key] {
+				enumOf(key).open = true
+			}
 		}
 	}
 
-	descriptions := metaKeyDescriptions(fields)
-	schema := make(map[string]metaFilterFieldSchema, len(fields))
-	for _, field := range fields {
-		entry := metaFilterFieldSchema{
-			Type:        types[field.Key],
-			Description: capMetaFilterDescription(descriptions[field.Key]),
+	schema := make(metaFilterSchema, len(enums))
+	for key, enum := range enums {
+		fieldType := types[key].Type
+		if fieldType == "" {
+			fieldType = common.MetadataTypeString
 		}
-		if !open[field.Key] {
-			entry.Enum = enums[field.Key]
+		field := metaFilterField{Type: fieldType, Description: capMetaFilterDescription(descriptions[key])}
+		closed := !enum.open && len(enum.values) > 0 && len(enum.values) <= metaFilterEnumLimit
+		if closed && (fieldType == common.MetadataTypeString || fieldType == common.MetadataTypeList) {
+			field.Enum = enum.values
 		}
-		schema[field.Key] = entry
+		field.Operators = metaFilterOperators(fieldType, len(field.Enum) > 0)
+		schema[key] = field
 	}
 	return schema
 }
 
-// genMetaFilterFromSchema generates filter conditions from the declared schema
-// alone, so the prompt grows with the number of fields and not with the
-// documents. constraints optionally maps a key to the operator it must use.
-func genMetaFilterFromSchema(ctx context.Context, chatRef *ChatModelRef, schema map[string]metaFilterFieldSchema, question string, constraints map[string]string) (*MetaFilterResult, error) {
-	schemaJSON, err := marshalMetaFilterPromptJSON(schema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode metadata schema: %w", err)
+// fieldTypes is the {key: type} view normalization and push-down take, so a
+// generated condition is evaluated with the types the model was shown.
+func (schema metaFilterSchema) fieldTypes() map[string]string {
+	out := make(map[string]string, len(schema))
+	for key, field := range schema {
+		out[key] = field.Type
 	}
-	constraintsJSON := ""
-	if len(constraints) > 0 {
-		if constraintsJSON, err = marshalMetaFilterPromptJSON(constraints); err != nil {
-			return nil, fmt.Errorf("failed to encode operator constraints: %w", err)
+	return out
+}
+
+// narrow keeps the selected keys of a semi_auto filter, in the shape the user
+// chose. A constraint pins the key to one operator; a key the datasets do not
+// know, or whose constraint its type cannot take, is dropped and reported.
+func (schema metaFilterSchema) narrow(selected []string, constraints map[string]string) (metaFilterSchema, []string) {
+	out := make(metaFilterSchema, len(selected))
+	var dropped []string
+	for _, key := range selected {
+		field, ok := schema[key]
+		if !ok {
+			dropped = append(dropped, key)
+			continue
 		}
+		if op := common.NormalizeOperator(strings.TrimSpace(constraints[key])); op != "" {
+			if !slices.Contains(field.Operators, op) {
+				dropped = append(dropped, key)
+				continue
+			}
+			field.Operators = []string{op}
+		}
+		out[key] = field
 	}
-	systemPrompt, err := renderMetaFilterTemplate("meta_filter_schema_only", time.Now().Format("2006-01-02"), schemaJSON, question, constraintsJSON, "")
-	if err != nil {
-		return nil, err
+	return out, dropped
+}
+
+// validateGeneratedMetaFilter checks the generated conditions against the
+// schema the model was shown, before anything is evaluated: the key must be
+// offered, the operator must be one the field allows, an enum value must belong
+// to the field's domain, and a number must be a number. Enum values are
+// rewritten to their declared spelling. Any invalid condition rejects the whole
+// filter, because dropping one condition can widen an "and" or narrow an "or".
+func validateGeneratedMetaFilter(schema metaFilterSchema, filters *MetaFilterResult) ([]MetaFilterCondition, string, error) {
+	logic := strings.ToLower(strings.TrimSpace(filters.Logic))
+	switch logic {
+	case "":
+		logic = "and"
+	case "and", "or":
+	default:
+		return nil, "", fmt.Errorf("unknown logic %q", filters.Logic)
 	}
 
-	var filters *MetaFilterResult
-	err = chatRef.Invoke(ctx, func(ctx context.Context, chatModel *modelModule.ChatModel) error {
-		result, gerr := requestMetaFilter(ctx, chatModel, systemPrompt)
-		filters = result
-		return gerr
-	})
-	if err != nil {
-		return nil, err
-	}
+	out := make([]MetaFilterCondition, 0, len(filters.Conditions))
+	for i, condition := range filters.Conditions {
+		field, ok := schema[condition.Key]
+		if !ok {
+			return nil, "", fmt.Errorf("condition %d: metadata key %q was not offered", i+1, condition.Key)
+		}
+		op := common.NormalizeOperator(strings.TrimSpace(condition.Op))
+		if !slices.Contains(field.Operators, op) {
+			return nil, "", fmt.Errorf("condition %d: operator %q is not allowed on %s field %q", i+1, condition.Op, field.Type, condition.Key)
+		}
+		condition.Op = op
 
-	// A key outside the schema was never offered. Evaluating it could only match
-	// nothing or, for a negative operator on a key of unknown type, force the
-	// full store read this mode avoids.
-	for _, condition := range filters.Conditions {
-		if _, ok := schema[condition.Key]; !ok {
-			return nil, fmt.Errorf("generated condition uses undeclared metadata key %q", condition.Key)
+		switch {
+		case op == "empty" || op == "not empty":
+			condition.Value = nil
+		case len(field.Enum) > 0:
+			value, err := enumMetaFilterValue(field.Enum, op, condition.Value)
+			if err != nil {
+				return nil, "", fmt.Errorf("condition %d on %q: %w", i+1, condition.Key, err)
+			}
+			condition.Value = value
+		case field.Type == common.MetadataTypeNumber:
+			if err := checkNumberMetaFilterValue(op, condition.Value); err != nil {
+				return nil, "", fmt.Errorf("condition %d on %q: %w", i+1, condition.Key, err)
+			}
+		}
+		out = append(out, condition)
+	}
+	return out, logic, nil
+}
+
+// metaFilterValueMembers lists the members of a set value, or the single value
+// of any other operator, as trimmed strings.
+func metaFilterValueMembers(op string, value interface{}) []string {
+	if op == "in" || op == "not in" {
+		return metaFilterValues(value)
+	}
+	if value == nil {
+		return nil
+	}
+	if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
+		return []string{text}
+	}
+	return nil
+}
+
+// enumMetaFilterValue maps the generated value onto the enum, matching case
+// insensitively and answering with the declared spelling.
+func enumMetaFilterValue(enum []string, op string, value interface{}) (interface{}, error) {
+	members := metaFilterValueMembers(op, value)
+	if len(members) == 0 {
+		return nil, fmt.Errorf("operator %q requires a value", op)
+	}
+	resolved := make([]interface{}, 0, len(members))
+	for _, member := range members {
+		index := slices.Index(enum, member)
+		if index < 0 {
+			index = slices.IndexFunc(enum, func(allowed string) bool { return strings.EqualFold(allowed, member) })
+		}
+		if index < 0 {
+			return nil, fmt.Errorf("value %q is not in the field's enum", member)
+		}
+		resolved = append(resolved, enum[index])
+	}
+	if op == "in" || op == "not in" {
+		return resolved, nil
+	}
+	return resolved[0], nil
+}
+
+func checkNumberMetaFilterValue(op string, value interface{}) error {
+	members := metaFilterValueMembers(op, value)
+	if len(members) == 0 {
+		return fmt.Errorf("operator %q requires a value", op)
+	}
+	for _, member := range members {
+		if _, err := strconv.ParseFloat(member, 64); err != nil {
+			return fmt.Errorf("value %q is not a number", member)
 		}
 	}
-	return filters, nil
+	return nil
 }

@@ -307,21 +307,18 @@ func (s *MetadataService) MetadataForDocIDs(ctx context.Context, kbIDs, docIDs [
 // fields each dataset DECLARES in its parser_config — the {key, type, description, enum}
 // definitions the metadata config API writes for extraction.
 //
-// One row read per dataset and no index scan, so it is cheap enough to run per
+// One batched dataset read and no index scan, so it is cheap enough to run per
 // metadata_search call. An unknown dataset is skipped rather than failing the read, and a
 // dataset that declares nothing contributes nothing: the caller always has the metadata
 // index as its other half.
 func (s *MetadataService) DeclaredMetadataFields(ctx context.Context, kbIDs []string) ([]common.MetadataFieldDef, error) {
-	if len(kbIDs) == 0 {
-		return nil, nil
+	found, declared, err := s.declaredMetadataFieldsByKB(ctx, kbIDs)
+	if err != nil {
+		return nil, err
 	}
 	var out []common.MetadataFieldDef
-	for _, kbID := range kbIDs {
-		kb, err := s.kbDAO.GetByID(ctx, dao.DB, kbID)
-		if err != nil || kb == nil {
-			continue
-		}
-		out = append(out, common.DeclaredMetadataFieldsFromParserConfig(kb.ParserConfig)...)
+	for _, kbID := range found {
+		out = append(out, declared[kbID]...)
 	}
 	return out, nil
 }
