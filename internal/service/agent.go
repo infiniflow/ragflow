@@ -1453,6 +1453,15 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 			return fmt.Errorf("update agent %s: %w", canvasID, err)
 		}
 	}
+	if release {
+		targetDSL := canvasInstance.DSL
+		if updatedDSL, ok := updates["dsl"].(entity.JSONMap); ok {
+			targetDSL = updatedDSL
+		}
+		if err := pipeline.ValidatePipelineDSL(targetDSL); err != nil {
+			return fmt.Errorf("publish agent %s: %w", canvasID, err)
+		}
+	}
 
 	// Build the version options up front so the canvas row update and the
 	// version save can share one transaction below.
@@ -1635,6 +1644,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, canvasID string, req *P
 	}
 
 	if err := pipeline.ValidateCanvasOptions(dsl, false); err != nil {
+		return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
+	}
+	if err := pipeline.ValidatePipelineDSL(dsl); err != nil {
 		return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
 	}
 	if err := validateAgentChatModels(ctx, canvasInstance.EffectiveTenantID(), dsl); err != nil {

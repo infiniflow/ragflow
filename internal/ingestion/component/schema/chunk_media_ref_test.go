@@ -43,8 +43,8 @@ func TestChunkDocMediaRefRoundTrip(t *testing.T) {
 	if doc.MediaRef == nil || doc.MediaRef.SHA256 != ref.SHA256 {
 		t.Fatalf("media_ref lost in decode: %+v", doc.MediaRef)
 	}
-	if _, ok := doc.Extra["media_ref"]; ok {
-		t.Fatal("media_ref leaked into Extra")
+	if _, ok := doc.Fields["media_ref"]; ok {
+		t.Fatal("media_ref leaked into Fields")
 	}
 	got := entity.MediaRefFromAny(doc.ToMap()["media_ref"])
 	if got == nil || got.SHA256 != ref.SHA256 || got.Format != "html" || got.Kind != entity.MediaKindKV || got.Scope != "run-1" {

@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
 )
@@ -824,5 +825,79 @@ func TestDeriveFieldsFromDSL_KeywordOnlyEditKeepsManualTag(t *testing.T) {
 	}
 	if _, exists := d["tag_feas"]; exists {
 		t.Errorf("tagger overwrote manual tag_feas on a keyword-only edit: %#v", d["tag_feas"])
+	}
+}
+
+func TestEditChunkExtra(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		image, embed bool
+	}{
+		{"text", false, true},
+		{"image", true, true},
+		{"no vector", false, false},
+		{"image without vector", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, kb := editDerivedEntity()
+			extra := types.MergeChunkEmbeddingInput(map[string]any{"source": "keep", "layout": "sheet"}, types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}})
+			existing := map[string]any{"content_with_weight": "old", "extra": extra}
+			if tc.image {
+				if err := entity.SetChunkImageRefs(existing, []entity.ChunkImageRef{{ImageID: "kb-1-x", TextOffset: 1}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d := map[string]any{}
+			content := "edited"
+			if err := applyChunkContentEdit(existing, d, &content); err != nil {
+				t.Fatal(err)
+			}
+			svc := editDerivedSvc(t, editDerivedDSL(t), nil, func(m map[string]any) {
+				if tc.embed {
+					in, _ := m["extra"].(map[string]any)
+					m["extra"] = types.MergeChunkEmbeddingInput(in, types.ChunkEmbeddingInput{Title: "fresh", Fields: []string{"text"}})
+					m["q_1_vec"] = []float64{1}
+				}
+			}, nil)
+			if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", d, existing); err != nil {
+				t.Fatal(err)
+			}
+			checkChunkExtraEdit(t, existing, d, tc.image, tc.embed)
+		})
+	}
+}
+
+func checkChunkExtraEdit(t *testing.T, existing, d map[string]any, image, embed bool) {
+	t.Helper()
+	got, _ := d["extra"].(map[string]any)
+	if got["source"] != "keep" || got["layout"] != "sheet" {
+		t.Fatalf("lost metadata: %v", got)
+	}
+	input, err := types.ReadChunkEmbeddingInput(got)
+	if err != nil || (input != nil) != embed || input != nil && input.Title != "fresh" {
+		t.Fatalf("embedding input = %v, err = %v", input, err)
+	}
+	if image {
+		refs := entity.StoredChunkImageRefs(d)
+		before := entity.StoredChunkImageRefs(existing)
+		if len(before) != 1 || len(refs) != 1 || refs[0].TextOffset != 6 || before[0].TextOffset != 1 {
+			t.Fatalf("updated refs = %v", refs)
+		}
+	}
+	if old, err := types.ReadChunkEmbeddingInput(existing["extra"].(map[string]any)); err != nil || old == nil || old.Title != "old" {
+		t.Fatal("original input changed")
+	}
+}
+
+func TestEditChunkExtraClearsLastSetting(t *testing.T) {
+	doc, kb := editDerivedEntity()
+	existing := map[string]any{"content_with_weight": "old", "extra": types.MergeChunkEmbeddingInput(nil, types.ChunkEmbeddingInput{Title: "old", Fields: []string{"text"}})}
+	update := map[string]any{"content_with_weight": "edited"}
+	svc := editDerivedSvc(t, editDerivedDSL(t), nil, nil, nil)
+	if err := svc.deriveFieldsFromDSL(t.Context(), doc, kb, "English", update, existing); err != nil {
+		t.Fatal(err)
+	}
+	if extra, ok := update["extra"].(map[string]any); !ok || extra == nil || len(extra) != 0 {
+		t.Fatalf("expected explicit empty extra, got %#v", update)
 	}
 }

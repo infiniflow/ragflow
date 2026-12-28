@@ -168,8 +168,8 @@ func buildOneChunkFromItems(items, chunks []schema.ChunkDoc, pdfCandidate bool) 
 			Sheet:        it.Sheet,
 			SheetIndex:   it.SheetIndex,
 		}
-		if omitted := it.Extra["media_omitted"]; omitted != nil {
-			out.Extra = map[string]json.RawMessage{"media_omitted": omitted}
+		if omitted := it.Fields["media_omitted"]; omitted != nil {
+			out.Fields = map[string]any{"media_omitted": omitted}
 		}
 		return out, "", true
 	}
