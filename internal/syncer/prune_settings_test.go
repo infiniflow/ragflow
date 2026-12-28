@@ -30,18 +30,20 @@ import (
 func TestQueuedPruneUsesCurrentConnectorSettings(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		source string
 		config entity.ConnectorConfig
 		want   int64
 	}{
-		{"disabled", entity.ConnectorConfig{"sync_deleted_files": false}, 0},
-		{"omitted", entity.ConnectorConfig{}, 0},
-		{"enabled", entity.ConnectorConfig{"sync_deleted_files": true}, 1},
-		{"legacy enabled", entity.ConnectorConfig{"sync_deleted_files": "1"}, 1},
+		{"disabled", "webdav", entity.ConnectorConfig{"sync_deleted_files": false}, 0},
+		{"omitted", "webdav", entity.ConnectorConfig{}, 0},
+		{"enabled", "webdav", entity.ConnectorConfig{"sync_deleted_files": true}, 1},
+		{"legacy enabled", "webdav", entity.ConnectorConfig{"sync_deleted_files": "1"}, 1},
+		{"filesystem omitted", "filesystem", entity.ConnectorConfig{}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupSyncerDB(t)
 			insertTaskContext(t, db, "conn", "kb", "sync", dao.TaskTypeSync)
-			if err := db.Model(&entity.Connector{}).Where("id = ?", "conn").Update("source", "webdav").Error; err != nil {
+			if err := db.Model(&entity.Connector{}).Where("id = ?", "conn").Update("source", tc.source).Error; err != nil {
 				t.Fatal(err)
 			}
 			// Schedule with deletion enabled, then change just the connector settings.
@@ -59,7 +61,7 @@ func TestQueuedPruneUsesCurrentConnectorSettings(t *testing.T) {
 
 			var opened int64
 			registry := connector.NewRegistry()
-			registry.Register("webdav", func(context.Context, dao.SyncTaskContext) (connector.Connector, error) {
+			registry.Register(tc.source, func(context.Context, dao.SyncTaskContext) (connector.Connector, error) {
 				opened++
 				return &connectormock.Connector{}, nil // Empty inventory: the indexed file is stale.
 			})
