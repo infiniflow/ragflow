@@ -1505,7 +1505,9 @@ Chat.list_sessions(
     desc: bool = True,
     id: str = None,
     name: str = None,
-    user_id: str = None
+    user_id: str = None,
+    *,
+    include_history: bool = True
 ) -> list[Session]
 ```
 
@@ -1543,6 +1545,10 @@ The name of the chat session to retrieve. Defaults to `None`.
 ##### user_id: `str`
 
 The optional user-defined ID to filter sessions by. Defaults to `None`.
+
+##### include_history: `bool`
+
+Set `include_history=False` to list session metadata without loading the conversation history. Each returned session has an empty `messages` list. Defaults to `True`.
 
 #### Returns
 
