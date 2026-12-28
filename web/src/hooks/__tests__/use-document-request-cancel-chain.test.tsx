@@ -163,6 +163,16 @@ async function renderLoadedCancelChain() {
   return rendered;
 }
 
+async function runAndAwait(
+  result: { current: ReturnType<typeof useCancelChain> },
+  documentIds: string[],
+  run: number,
+) {
+  await act(async () => {
+    await result.current.run.runDocumentByIds({ documentIds, run });
+  });
+}
+
 describe('document cancel chain (list polling + stop-loss retry)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -275,12 +285,7 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
 
     const { result } = await renderLoadedCancelChain();
 
-    await act(async () => {
-      await result.current.run.runDocumentByIds({
-        documentIds: ['doc-new'],
-        run: 1,
-      });
-    });
+    await runAndAwait(result, ['doc-new'], 1);
 
     await waitFor(() => expect(result.current.list.documents).toHaveLength(2));
     expect(
@@ -355,24 +360,16 @@ describe('document cancel chain (list polling + stop-loss retry)', () => {
 
     const { result } = await renderLoadedCancelChain();
 
-    // Arm a user cancel tracker, let it become overdue, then accept a restart
-    // while the cached row still holds STOPPING. Clearing the stop-loss tracker
-    // prevents the cache write from immediately firing a stale run=2 retry.
-    await act(async () => {
-      await result.current.run.runDocumentByIds({
-        documentIds: [docId],
-        run: 2,
-      });
-    });
-    await advanceSeconds(35);
+    // Arm a user cancel tracker and move the clock past the stop-loss window
+    // without advancing polling timers, so the overdue cancel is still
+    // unretried when the restart is accepted. Clearing the stale tracker must
+    // keep the subsequent observation from firing a run=2 retry.
+    await runAndAwait(result, [docId], 2);
+    jest.setSystemTime(Date.now() + 35_000);
     const ingestCallsBeforeRestart = mockIngest.mock.calls.length;
 
-    await act(async () => {
-      await result.current.run.runDocumentByIds({
-        documentIds: [docId],
-        run: 1,
-      });
-    });
+    await runAndAwait(result, [docId], 1);
+    await advanceSeconds(2);
 
     expect(result.current.list.documents[0].ingestion_status).toBe(
       IngestionTaskStatus.STOPPING,

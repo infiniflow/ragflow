@@ -75,6 +75,7 @@ import {
   getCancelRequestInterval,
   markCancelRequested,
   observeStoppingDocuments,
+  snapshotCancelGenerations,
 } from './cancel-stop-loss';
 import { sendDocumentIngest } from './document-ingest-in-flight';
 import {
@@ -583,16 +584,18 @@ export const useRunDocument = () => {
           queryKey: DocumentKeys.all(),
         });
       }
+      const cancelGenerations =
+        run === 1 ? snapshotCancelGenerations(documentIds) : undefined;
       const ret = await kbService.documentIngest(
         buildDocumentIngestPayload({ documentIds, run, option }),
       );
       const code = get(ret, 'data.code');
       if (code === 0) {
         if (run === 1) {
-          // Clear any leftover cancel stop-loss trackers before updating cache
-          // so an overdue cancel marker from an earlier run cannot fire run=2
-          // against the accepted restart.
-          clearCancelRequested(documentIds);
+          // Clear leftover cancel stop-loss trackers captured before this start
+          // began so an overdue cancel marker cannot fire run=2 against the
+          // accepted restart, while preserving any cancel issued in flight.
+          clearCancelRequested(documentIds, cancelGenerations);
           // Move started documents to CREATED (rendered as QUEUED) only after
           // the server confirms cleanup + enqueue succeeded, so a failed or
           // still-cleaning request never flashes a bogus queued state that the
