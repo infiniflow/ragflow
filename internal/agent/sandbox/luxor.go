@@ -425,8 +425,9 @@ func validateLuxorOutputSize(r *luxorsdk.Result, maxBytes int) error {
 	return nil
 }
 
+// luxorWorkspacePath is relative so the guest resolves it under the image's own working directory.
 func luxorWorkspacePath(sessionID string) string {
-	return path.Join("/home/tenki", "ragflow-codeexec-"+sessionID)
+	return "ragflow-codeexec-" + sessionID
 }
 
 func (p *LuxorProvider) collectArtifacts(ctx context.Context, sess *luxorsdk.Session, currentDir string, depth int) ([]map[string]any, error) {

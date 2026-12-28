@@ -289,6 +289,13 @@ func TestLuxorProvider_ResourceValidation(t *testing.T) {
 	}
 }
 
+func TestLuxorProvider_WorkspacePathIsRelative(t *testing.T) {
+	t.Parallel()
+	if got, want := luxorWorkspacePath("s1"), "ragflow-codeexec-s1"; got != want {
+		t.Errorf("luxorWorkspacePath() = %q, want %q so that every image resolves it under its own home", got, want)
+	}
+}
+
 func TestLuxorProvider_CreateInstance_UnsupportedLanguage(t *testing.T) {
 	t.Parallel()
 	p := newLuxorProviderFromEnv()
