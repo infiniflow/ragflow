@@ -150,6 +150,7 @@ export enum Operator {
   ExaSearch = 'ExaSearch',
   GainflowSearch = 'GainflowSearch',
   BattleTraining = 'BattleTraining',
+  Famulor = 'Famulor',
   SpecStreamSearch = 'SpecStreamSearch',
   SpecStreamExtract = 'SpecStreamExtract',
   AnySearchSearch = 'AnySearchSearch',

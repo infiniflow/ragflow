@@ -57,6 +57,7 @@ export const goAgentToolNames: ReadonlySet<string> = new Set([
   'exa_search',
   'exasearch',
   'execute_sql',
+  'famulor',
   'exesql',
   'gainflow',
   'gainflow_search',

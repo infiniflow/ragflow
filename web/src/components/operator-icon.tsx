@@ -23,6 +23,7 @@ import serpwizLogo from '@/assets/svg/serpwiz.svg';
 import exaLogo from '@/assets/exa.png';
 import gainflowLogo from '@/assets/svg/gainflow.svg';
 import battleTrainingLogo from '@/assets/svg/battle-training.svg';
+import famulorLogo from '@/assets/svg/famulor.svg';
 import octenLogo from '@/assets/svg/octen.svg';
 import specstreamLogo from '@/assets/svg/specstream.svg';
 import onecliLogo from '@/assets/svg/onecli.svg';
@@ -99,6 +100,7 @@ export const SVGIconMap = {
   [Operator.ExaSearch]: 'exa',
   [Operator.GainflowSearch]: 'gainflow',
   [Operator.BattleTraining]: 'battle-training',
+  [Operator.Famulor]: 'famulor',
   [Operator.SpecStreamSearch]: 'specstream',
   [Operator.SpecStreamExtract]: 'specstream',
   [Operator.AnySearchSearch]: 'anysearch',
@@ -135,6 +137,7 @@ export const LogoIconMap: Partial<Record<Operator, string>> = {
   [Operator.SerpWizSearch]: serpwizLogo,
   [Operator.ExaSearch]: exaLogo,
   [Operator.BattleTraining]: battleTrainingLogo,
+  [Operator.Famulor]: famulorLogo,
   [Operator.GainflowSearch]: gainflowLogo,
   [Operator.OctenSearch]: octenLogo,
   [Operator.TinyFishSearch]: tinyfishLogo,

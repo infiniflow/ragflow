@@ -39,7 +39,7 @@ const Menus = [
   },
   {
     label: t('flow.communication'),
-    list: [Operator.Email],
+    list: [Operator.Email, Operator.Famulor],
   },
   // {
   //   label: 'Productivity',

@@ -56,6 +56,7 @@ var registry = map[string]Factory{
 	"email":                      buildEmailTool,
 	"exa":                        buildExaTool,
 	"execute_sql":                buildExeSQLTool,
+	"famulor":                    buildFamulorTool,
 	"exesql":                     buildExeSQLTool,
 	"gainflow":                   buildGainflowTool,
 	"github":                     buildGitHubTool,
@@ -1191,6 +1192,47 @@ func buildOneCLITool(params map[string]any) (einotool.BaseTool, error) {
 		}
 	}
 	return NewOneCLITool(token, apiURL), nil
+}
+
+// buildFamulorTool reads the Famulor node's settings. The API key is stored
+// as api_key, the field every Canvas tool uses for its secret, so the shared
+// masking and export-clearing paths cover it. Write operations stay off
+// unless allow_write_actions is turned on.
+func buildFamulorTool(params map[string]any) (einotool.BaseTool, error) {
+	apiKey := ""
+	defaults := famulorDefaults{}
+	if value, ok := params["api_key"]; ok && value != nil {
+		var valid bool
+		apiKey, valid = value.(string)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires string node-level param api_key", "famulor")
+		}
+	}
+	if value, ok := params["operation"]; ok && value != nil {
+		operation, valid := value.(string)
+		normalized := strings.ToLower(strings.TrimSpace(operation))
+		if !valid || (normalized != "" && !slices.Contains(famulorOperationNames, normalized)) {
+			return nil, fmt.Errorf("agent tool: tool %q has unsupported operation %v", "famulor", value)
+		}
+		defaults.Operation = normalized
+	}
+	for _, key := range []string{"top_n", "limit"} {
+		if value, ok := params[key]; ok && value != nil {
+			limit, valid := strictInt(value)
+			if !valid || limit <= 0 || limit > famulorMaxLimit {
+				return nil, fmt.Errorf("agent tool: tool %q requires integer node-level param %s within [1, %d]", "famulor", key, famulorMaxLimit)
+			}
+			defaults.Limit = limit
+		}
+	}
+	if value, ok := params["allow_write_actions"]; ok && value != nil {
+		flag, valid := value.(bool)
+		if !valid {
+			return nil, fmt.Errorf("agent tool: tool %q requires boolean node-level param allow_write_actions", "famulor")
+		}
+		defaults.AllowWriteActions = flag
+	}
+	return newFamulorTool(nil, apiKey, defaults), nil
 }
 
 func buildOctenTool(params map[string]any) (einotool.BaseTool, error) {

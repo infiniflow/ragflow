@@ -1280,6 +1280,37 @@ describe('collectCanvasIssues: required tool API key', () => {
     },
   );
 
+  it('flags embedded Famulor tools when api_key is blank', () => {
+    for (const alias of ['Famulor', 'famulor', ' famulor ']) {
+      const issues = collect({
+        nodes: [
+          makeNode('Agent:a1', 'Agent', {
+            llm_id: 'model-1',
+            tools: [
+              {
+                component_name: alias,
+                id: 'tool-fam',
+                name: 'Famulor',
+                params: { api_key: '', top_n: 20 },
+              },
+            ],
+          }),
+          makeNode('Tool:t1', 'Tool'),
+        ],
+        edges: [makeEdge('Agent:a1', 'Tool:t1', 'tool')],
+      });
+      expect(issues).toContainEqual(
+        expect.objectContaining({
+          nodeId: 'Tool:t1',
+          toolId: 'tool-fam',
+          nodeName: 'Agent:a1 / Famulor',
+          type: CanvasIssueType.MissingRequired,
+          messageKey: 'flow.apiKeyMissing',
+        }),
+      );
+    }
+  });
+
   it('flags embedded SerpWiz aliases when api_key is blank', () => {
     for (const alias of [
       'SerpWizSearch',

@@ -3828,6 +3828,28 @@ export default {
       oneCLIApiUrl: 'OneCLI API URL',
       oneCLIApiUrlTip:
         '使用 OneCLI Cloud 時請留空。若是自行架設的 OneCLI，請輸入其 API 位址。',
+      famulor: 'Famulor',
+      famulorDescription:
+        'Famulor 語音 AI（AgentOS: One AI agent. Every channel.）。透過 Famulor Platform API v1 讀取助理、通話及通話逐字稿、外撥活動、潛在客戶、電話號碼、知識庫和餘額。寫入操作（包括發起外撥）僅在開啟「允許寫入操作」時執行。',
+      famulorOperation: '操作',
+      famulorOperationTip:
+        '要執行的 Famulor 操作。list_operations 會列出所有支援的操作及其參數，不會呼叫 API。',
+      famulorId: 'ID',
+      famulorIdTip: 'get 類操作的資源 ID，或活動潛在客戶操作的活動 ID。',
+      famulorLeadId: '潛在客戶 ID',
+      famulorLeadIdTip:
+        'get_campaign_lead 和 update_campaign_lead 使用的活動潛在客戶 ID。',
+      famulorAssistantId: '助理 ID',
+      famulorAssistantIdTip:
+        '助理 ID，create_call 必填，也可用於篩選 list_calls 和 list_phone_numbers。',
+      famulorToNumber: '目標號碼',
+      famulorToNumberTip: 'create_call 的目標電話號碼，E.164 格式，例如 +4930123456。',
+      famulorSearch: '搜尋',
+      famulorSearchTip:
+        '用於 list_calls、list_leads、list_voices 和 list_history 的全文搜尋。',
+      famulorAllowWriteActions: '允許寫入操作',
+      famulorAllowWriteActionsTip:
+        '預設關閉。開啟後可執行 create_lead、add_campaign_leads、update_campaign_lead 和 create_call。create_call 會發起真實的外撥電話。',
       anySearchExtractUrl: 'URL',
       anySearchExtractUrlTip:
         '要讀取之頁面的完整 HTTP 或 HTTPS URL。作為智能體工具時，由智能體提供 URL。',

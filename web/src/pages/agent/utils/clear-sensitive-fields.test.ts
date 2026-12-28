@@ -670,6 +670,41 @@ describe('clearSensitiveFields', () => {
     expect(original.node.data.form.api_key).toBe('sw-node');
   });
 
+  it('clears Famulor credentials across canvas nodes, tools, and tool_params without mutating input', () => {
+    const original = {
+      node: {
+        data: {
+          label: 'Famulor',
+          form: { api_key: 'fam_node', top_n: 20 },
+        },
+      },
+      tools: [
+        'famulor',
+        {
+          component_name: 'Famulor',
+          function_name: 'voice_lookup',
+          params: { api_key: 'fam_tool', top_n: 20 },
+        },
+      ],
+      tool_params: {
+        famulor: { api_key: 'fam_param', top_n: 20 },
+        voice_lookup: { api_key: 'fam_alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '', top_n: 20 });
+    expect((result.tools[1] as any).params).toEqual({
+      api_key: '',
+      top_n: 20,
+    });
+    expect(result.tool_params).toEqual({
+      famulor: { api_key: '', top_n: 20 },
+      voice_lookup: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('fam_node');
+  });
+
   it('keeps the key of a tool that only mentions Exa in its domains', () => {
     const dsl = {
       tools: [
