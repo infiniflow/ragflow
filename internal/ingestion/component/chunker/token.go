@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/agent/runtime"
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/schema"
@@ -196,16 +198,13 @@ func cropTitleChunkMaps(chunks []map[string]any, crop func([]schema.ChunkDoc) []
 		// builder. Mark them for the shared crop helper without extending
 		// ID trust to General/Token chunks decoded from upstream input.
 		if docs[i].ID != "" {
-			if docs[i].Extra == nil {
-				docs[i].Extra = make(map[string]json.RawMessage)
-			}
-			docs[i].Extra[titleMediaContextIDKey] = json.RawMessage("true")
+			docs[i].SetField(titleMediaContextIDKey, true)
 		}
 	}
 	cropped := crop(docs)
 	for i := range cropped {
 		clearStructuralLayout(&cropped[i])
-		delete(cropped[i].Extra, titleMediaContextIDKey)
+		delete(cropped[i].Fields, titleMediaContextIDKey)
 	}
 	return schema.ChunkDocsToMaps(cropped)
 }
@@ -516,9 +515,9 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 		if strings.TrimSpace(removeTag(schema.ContextualText(m))) == "" && !hasMediaPayload(m) {
 			continue
 		}
-		if m.Extra != nil {
-			delete(m.Extra, entity.DOCXCellContextKey)
-			delete(m.Extra, entity.SlideVisionContextKey)
+		if m.Fields != nil {
+			delete(m.Fields, entity.DOCXCellContextKey)
+			delete(m.Fields, entity.SlideVisionContextKey)
 		}
 		materialized = append(materialized, materializeMediaContext(m))
 	}
@@ -653,11 +652,19 @@ func mergeChunkMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) bool {
 	return true
 }
 
+func valuesConflict[T comparable](a, b *T) bool {
+	return a != nil && b != nil && *a != *b
+}
+
+func chunkMergeBlocked(prev, next schema.ChunkDoc, threshold float64) bool {
+	return float64(intValue(prev.TKNums)) > threshold || chunkExtraConflicts(prev, next)
+}
+
 func metadataConflicts(dst, src schema.ChunkDoc) bool {
 	// Conflicting scalar metadata needs separate chunks to remain representable.
-	if (dst.PageNumber != nil && src.PageNumber != nil && *dst.PageNumber != *src.PageNumber) ||
-		(dst.SheetIndex != nil && src.SheetIndex != nil && *dst.SheetIndex != *src.SheetIndex) ||
-		(dst.MediaRef != nil && src.MediaRef != nil && *dst.MediaRef != *src.MediaRef) {
+	if chunkExtraConflicts(dst, src) || valuesConflict(dst.PageNumber, src.PageNumber) ||
+		valuesConflict(dst.SheetIndex, src.SheetIndex) ||
+		valuesConflict(dst.MediaRef, src.MediaRef) {
 		return true
 	}
 	for _, pair := range [][2]string{
@@ -668,8 +675,8 @@ func metadataConflicts(dst, src schema.ChunkDoc) bool {
 			return true
 		}
 	}
-	for key, value := range src.Extra {
-		if existing, ok := dst.Extra[key]; ok && string(existing) != string(value) {
+	for key, value := range src.Fields {
+		if existing, ok := dst.Fields[key]; ok && !reflect.DeepEqual(existing, value) {
 			return true
 		}
 	}
@@ -794,7 +801,8 @@ func buildChunkDoc(it schema.ChunkDoc, ckType, text, ctxAbove, ctxBelow string) 
 		PageNumber:   it.PageNumber,
 		Sheet:        it.Sheet,
 		SheetIndex:   it.SheetIndex,
-		Extra:        cloneExtra(it.Extra),
+		Extra:        common.DeepCopyMap(it.Extra),
+		Fields:       common.DeepCopyMap(it.Fields),
 	}
 	// buildChunkDoc rewrites every unit to its content type, so the parser's
 	// block-kind assertion no longer applies to the emitted chunk.
@@ -1017,7 +1025,7 @@ func mergeUnitsWithSources(units []schema.ChunkDoc, target int, overlapPct float
 		prev := &merged[prevIdx]
 		// UNDER_CAP: a projected join that would exceed target starts a fresh
 		// chunk. The scaled threshold reserves room for the overlap prefix.
-		startNew := float64(intValue(prev.TKNums)) > threshold || intValue(prev.TKNums)+tk > target
+		startNew := intValue(prev.TKNums)+tk > target || chunkMergeBlocked(*prev, ck, threshold)
 		if !startNew {
 			// The hard cap must hold on the ACTUAL joined text: joinSep (e.g.
 			// "\n" on the JSON path) can add tokens beyond the running sum, so
@@ -1091,6 +1099,7 @@ func mergeUnitsWithSources(units []schema.ChunkDoc, target int, overlapPct float
 			continue
 		}
 		// Merge into the previous chunk, maintaining the running token sum.
+		inheritChunkExtra(prev, ck)
 		prevVisLen := 0
 		if tracked {
 			prevVisLen = len(visibleSourceText(prev.Text))
@@ -1568,18 +1577,8 @@ func cloneChunkDoc(in schema.ChunkDoc) schema.ChunkDoc {
 	if in.Positions != nil {
 		out.Positions = append(json.RawMessage(nil), in.Positions...)
 	}
-	out.Extra = cloneExtra(in.Extra)
-	return out
-}
-
-func cloneExtra(in map[string]json.RawMessage) map[string]json.RawMessage {
-	if in == nil {
-		return nil
-	}
-	out := make(map[string]json.RawMessage, len(in))
-	for key, value := range in {
-		out[key] = append(json.RawMessage(nil), value...)
-	}
+	out.Extra = common.DeepCopyMap(in.Extra)
+	out.Fields = common.DeepCopyMap(in.Fields)
 	return out
 }
 

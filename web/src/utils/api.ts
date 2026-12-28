@@ -379,6 +379,9 @@ const apiEndpoints = {
     `${restAPIv1}/datasets/${datasetId}/local-source`,
   scanLocalFolderSource: (datasetId: string) =>
     `${restAPIv1}/datasets/${datasetId}/local-source/scan`,
+  rebuildLocalFolderSource: (datasetId: string) =>
+    `${restAPIv1}/datasets/${datasetId}/local-source/rebuild`,
+  previewLocalFolderSource: `${restAPIv1}/system/local-source/preview`,
 
   // file manager
   listFile: `${restAPIv1}/files`,

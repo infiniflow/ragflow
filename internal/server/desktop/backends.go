@@ -63,24 +63,24 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 	if err != nil {
 		return nil, fmt.Errorf("resolve the data directory: %w", err)
 	}
-	// Say which directory this run owns and why: when the UI changed it, the
-	// next start is the only place the change becomes visible.
-	// A saved directory can disappear between runs (an external disk that is
-	// not mounted). Falling back keeps the app usable — and says why — instead
-	// of refusing to start with no window in which to fix the setting.
+	// Never silently fall back to ~/.ragflow when a saved working directory is
+	// unavailable (e.g. an unplugged external drive): starting on an empty
+	// directory makes users think their knowledge bases were lost. Fail loudly
+	// and publish the error to the window shell instead.
+	if err := checkDataDirVolumeMounted(dataDir); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
-		fallback, fallbackErr := defaultDesktopDataDirPath()
-		if fallbackErr != nil || fallback == dataDir {
-			return nil, fmt.Errorf("create the data directory %s: %w", dataDir, err)
-		}
-		fmt.Fprintf(os.Stderr, "Working directory %s is unusable (%v); falling back to %s\n", dataDir, err, fallback)
-		dataDir = fallback
-		if err := os.MkdirAll(dataDir, 0o755); err != nil {
-			return nil, fmt.Errorf("create the data directory %s: %w", dataDir, err)
-		}
-		source = "the default (fallback)"
+		return nil, fmt.Errorf("create the data directory %s (from %s): %w; mount the volume or fix %s", dataDir, source, err, settingsFileHint())
 	}
 	fmt.Fprintf(os.Stderr, "Desktop data directory: %s (from %s)\n", dataDir, source)
+
+	// One active writer per data directory: prevents a second desktop window or
+	// CLI process from opening the same SQLite/Badger/JetStream/Infinity stores.
+	dirLock, err := desktop.LockDataDir(dataDir)
+	if err != nil {
+		return nil, err
+	}
 
 	// A desktop installation keeps its configuration next to its data unless
 	// -f points elsewhere.
@@ -92,18 +92,16 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 	}
 
 	if arguments.Mode != nil && *arguments.Mode == "migrate" {
-		if err := os.MkdirAll(dataDir, 0o755); err != nil {
-			return nil, fmt.Errorf("create desktop data directory: %w", err)
-		}
 		bootstrap.SetDesktopEndpoints(bootstrap.DesktopEndpoints{
 			DataDir:      dataDir,
 			SettingsFile: settingsFile,
 		})
-		return func() {}, nil
+		return func() { _ = dirLock.Close() }, nil
 	}
 
 	runtime, err := desktop.Start(ctx, dataDir)
 	if err != nil {
+		_ = dirLock.Close()
 		return nil, fmt.Errorf("start the backends in %s: %w", dataDir, err)
 	}
 
@@ -124,6 +122,7 @@ func StartDesktopBackends(ctx context.Context, arguments *bootstrap.ServerArgs) 
 		if closeErr := runtime.Close(); closeErr != nil {
 			fmt.Fprintf(os.Stderr, "Failed to stop the desktop backends: %v\n", closeErr)
 		}
+		_ = dirLock.Close()
 	}, nil
 }
 

@@ -171,3 +171,56 @@ func TestMigrateResumesFromLastRecordedStep(t *testing.T) {
 		t.Fatalf("unexpected migration history: %+v", versions)
 	}
 }
+
+func TestMigrateStopsAfterRequestedVersion(t *testing.T) {
+	db := openMigrationTestDB(t)
+	var ran []int
+	ordered := []migrationStep{
+		{id: 1, summary: "First", apply: func(context.Context, *gorm.DB) error { ran = append(ran, 1); return nil }},
+		{id: 2, summary: "Second", apply: func(context.Context, *gorm.DB) error { ran = append(ran, 2); return nil }},
+		{id: 3, summary: "Third", apply: func(context.Context, *gorm.DB) error { ran = append(ran, 3); return nil }},
+	}
+	if err := migrateWithOptions(t.Context(), db, func(context.Context, *gorm.DB) error { return nil }, ordered, Options{StopAfter: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) != 2 || ran[0] != 1 || ran[1] != 2 {
+		t.Fatalf("ran migration versions %v, want [1 2]", ran)
+	}
+	if latest, initialized, err := readVersion(t.Context(), db); err != nil || !initialized || latest != 2 {
+		t.Fatalf("latest version = %d, initialized = %v, err = %v, want 2", latest, initialized, err)
+	}
+}
+
+func TestMigrateCannotStopBeforeAppliedVersion(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordVersion(db, 2, "already applied"); err != nil {
+		t.Fatal(err)
+	}
+	ordered := []migrationStep{{id: 1, summary: "first"}, {id: 2, summary: "second"}}
+	if err := migrateWithOptions(t.Context(), db, func(context.Context, *gorm.DB) error { return nil }, ordered, Options{StopAfter: 1}); err == nil {
+		t.Fatal("expected an error when stopping before an already applied version")
+	}
+}
+
+func TestMigrateRerunsAppliedVersionWithoutRecordingItAgain(t *testing.T) {
+	db := openMigrationTestDB(t)
+	if err := db.Migrator().CreateTable(&entity.DatabaseVersion{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordVersion(db, 15, "already applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateWithOptions(t.Context(), db, Options{Rerun: 15}); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&entity.DatabaseVersion{}).Where("id = ?", 15).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("migration version 15 recorded %d times, want once", count)
+	}
+}

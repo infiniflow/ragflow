@@ -116,12 +116,12 @@ func detachFigures(items []schema.ChunkDoc, pdf bool) []schema.ChunkDoc {
 			idx := order[j]
 			source := &items[idx]
 			fig := schema.ChunkFigure{Source: source, Index: idx}
-			parent, _ := source.GetExtraString("parent_table_id")
+			parent, _ := source.StringField("parent_table_id")
 			if i > 0 {
 				prev := &items[order[i-1]]
-				table, _ := prev.GetExtraString("source_table_id")
+				table, _ := prev.StringField("source_table_id")
 				if parent != "" && table == parent && itemDocType(*prev) == "table" || parent == "" && sameBodyPage(*prev, *source) {
-					if offset := nonNegativeIndex(source.Extra["text_offset"]); offset != nil {
+					if offset := nonNegativeIndex(source.Fields["text_offset"]); offset != nil {
 						fig.Offset = *offset
 						fig.Leading = *offset == 0
 						prev.Figures = append(prev.Figures, fig)
@@ -296,7 +296,7 @@ func prepareParents(ctx context.Context, docs []schema.ChunkDoc) {
 		} else {
 			child.Figures = nil
 		}
-		_ = child.SetExtraValue(schema.ParentImageIdentityKey, identity)
+		child.SetField(schema.ParentImageIdentityKey, identity)
 		owner := common.ParentChunkID(kbID, docID, child.Mom, identity)
 		child.ID = common.ChunkID(docID, owner+"\x00"+strconv.Itoa(index)+"\x00"+child.Text)
 		index++
@@ -349,7 +349,9 @@ func uploadFigures(ctx context.Context, rows []map[string]any, kbID, docID strin
 	if mom != "" {
 		row[schema.ParentImageRefsKey] = refs
 	} else {
-		entity.SetChunkImageRefs(row, refs)
+		if err := entity.SetChunkImageRefs(row, refs); err != nil {
+			return nil, err
+		}
 	}
 	return assignFigureText(rows, body, figures, refs, docID, ownerID), nil
 }
@@ -375,7 +377,7 @@ func assignFigureText(rows []map[string]any, body string, figures []schema.Chunk
 			ref := refs[index]
 			index++
 			text := strings.TrimSpace(removeTag(f.Source.Text))
-			if hasBody && f.Source.Extra["vlm_caption"] != nil && text != "" {
+			if hasBody && f.Source.Fields["vlm_caption"] != nil && text != "" {
 				if ref.Caption != "" && !strings.Contains(text, ref.Caption) {
 					text = ref.Caption + "\n" + text
 				}
@@ -406,13 +408,13 @@ func assignFigureText(rows []map[string]any, body string, figures []schema.Chunk
 }
 
 func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
-	caption, _ := item.GetExtraString("figure_caption")
+	caption, _ := item.StringField("figure_caption")
 	if caption == "" {
-		caption, _ = item.GetExtraString("alt")
+		caption, _ = item.StringField("alt")
 	}
 	if caption == "" {
-		if item.Extra["vlm_caption"] != nil {
-			caption, _ = item.GetExtraString("vlm_caption")
+		if item.Fields["vlm_caption"] != nil {
+			caption, _ = item.StringField("vlm_caption")
 		} else {
 			caption = item.Text
 		}
@@ -422,12 +424,12 @@ func figureRef(item schema.ChunkDoc) entity.ChunkImageRef {
 		positions = parser.PDFPositionRowsFromJSON(item.Positions)
 	}
 	ref := entity.ChunkImageRef{Page: imagePage(item), Positions: positions, Caption: strings.TrimSpace(removeTag(caption))}
-	if parent, _ := item.GetExtraString("parent_table_id"); parent != "" {
-		ref.RowIndex = nonNegativeIndex(item.Extra["row_index"])
-		ref.ColumnIndex = nonNegativeIndex(item.Extra["column_index"])
+	if parent, _ := item.StringField("parent_table_id"); parent != "" {
+		ref.RowIndex = nonNegativeIndex(item.Fields["row_index"])
+		ref.ColumnIndex = nonNegativeIndex(item.Fields["column_index"])
 	} else if item.SheetIndex != nil {
-		ref.RowIndex = nonNegativeIndex(item.Extra["row_start"])
-		ref.ColumnIndex = nonNegativeIndex(item.Extra["col_start"])
+		ref.RowIndex = nonNegativeIndex(item.Fields["row_start"])
+		ref.ColumnIndex = nonNegativeIndex(item.Fields["col_start"])
 	}
 	return ref
 }
@@ -446,10 +448,16 @@ func imagePage(unit schema.ChunkDoc) int {
 	return 0
 }
 
-func nonNegativeIndex(raw []byte) *int {
-	index, err := strconv.Atoi(string(raw))
-	if err != nil || index < 0 {
-		return nil
+func nonNegativeIndex(value any) *int {
+	switch v := value.(type) {
+	case int:
+		if v >= 0 {
+			return &v
+		}
+	case float64:
+		if i := int(v); i >= 0 && float64(i) == v {
+			return &i
+		}
 	}
-	return &index
+	return nil
 }

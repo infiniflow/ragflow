@@ -20,17 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-
-	"ragflow/internal/common"
 )
 
 const searchAPIToolName = "searchapi_search"
@@ -48,12 +43,12 @@ const searchAPIMaxResults = 10
 
 const searchAPIDefaultTopN = 10
 
-const searchAPIPromptMaxTokens = 200000
+var searchAPITimePeriodValues = googleSearchTimePeriodValues
 
-// Reject responses larger than 4 MiB to bound memory use.
-const searchAPIMaxResponseBytes = 4 << 20
-
-var searchAPITimePeriodValues = []string{"any", "last_hour", "last_day", "last_week", "last_month", "last_year"}
+var searchAPIStatusErrors = map[int]string{
+	http.StatusUnauthorized:    "authentication failed (401); update the node's api_key",
+	http.StatusTooManyRequests: "upstream returned 429 (rate limited or out of credits, retry later)",
+}
 
 // searchAPIArgs is the JSON shape the model sends into InvokableRun.
 // max_results is decoded loosely: a missing, blank or non-numeric value means
@@ -108,16 +103,10 @@ func NewSearchAPIToolWith(h *HTTPHelper, apiKey string) *SearchAPITool {
 }
 
 func newSearchAPITool(h *HTTPHelper, apiKey string, defaults searchAPIDefaults) *SearchAPITool {
-	if h == nil {
-		h = NewHTTPHelper()
-	}
-	if defaults.TimePeriod == "" {
-		defaults.TimePeriod = "any"
-	}
-	if defaults.TopN <= 0 {
-		defaults.TopN = searchAPIDefaultTopN
-	}
-	return &SearchAPITool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
+	h, apiKey, defaults.TimePeriod, defaults.TopN = initSearchToolBase(
+		h, false, apiKey, defaults.TimePeriod, "any", defaults.TopN, searchAPIDefaultTopN,
+	)
+	return &SearchAPITool{helper: h, apiKey: apiKey, defaults: defaults}
 }
 
 // Info returns the tool's metadata for the chat model.
@@ -144,11 +133,11 @@ func (s *SearchAPITool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		return searchAPIErrJSON(fmt.Errorf("searchapi: api_key is required")), nil
 	}
 
-	timePeriod, err := searchAPIEnumArg("time_period", args.TimePeriod, searchAPITimePeriodValues, s.defaults.TimePeriod)
+	timePeriod, err := parseSearchEnumArg("searchapi", "time_period", args.TimePeriod, searchAPITimePeriodValues, s.defaults.TimePeriod)
 	if err != nil {
 		return searchAPIErrJSON(err), nil
 	}
-	maxResults := searchAPIMaxResultsArg(args.MaxResults, s.defaults.TopN)
+	maxResults := parseClampedIntArg(args.MaxResults, s.defaults.TopN, 1, searchAPIMaxResults, false)
 
 	params := url.Values{}
 	params.Set("engine", "google")
@@ -176,15 +165,12 @@ func (s *SearchAPITool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return searchAPIErrJSON(searchAPIStatusError(resp.StatusCode)), nil
+		return searchAPIErrJSON(formatSearchStatusError("searchapi", resp.StatusCode, searchAPIStatusErrors, "%s: upstream returned %d")), nil
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, searchAPIMaxResponseBytes+1))
+	raw, err := readBoundedBody(resp.Body, searchMaxResponseBytes, "searchapi", "")
 	if err != nil {
-		return searchAPIErrJSON(fmt.Errorf("searchapi: read response: %w", err)), nil
-	}
-	if len(raw) > searchAPIMaxResponseBytes {
-		return searchAPIErrJSON(fmt.Errorf("searchapi: response body exceeds %d bytes", searchAPIMaxResponseBytes)), nil
+		return searchAPIErrJSON(err), nil
 	}
 	var decoded searchAPIResponse
 	if err := json.Unmarshal(raw, &decoded); err != nil {
@@ -200,120 +186,24 @@ func (s *SearchAPITool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 	return searchAPIJSON(searchAPIEnvelope{Results: results}), nil
 }
 
-// searchAPIStatusError maps a non-2xx status to a fixed message. The response
-// body is not echoed, matching PerplexityTool.
-func searchAPIStatusError(status int) error {
-	switch status {
-	case http.StatusUnauthorized:
-		return fmt.Errorf("searchapi: authentication failed (401); update the node's api_key")
-	case http.StatusTooManyRequests:
-		return fmt.Errorf("searchapi: upstream returned 429 (rate limited or out of credits, retry later)")
-	}
-	return fmt.Errorf("searchapi: upstream returned %d", status)
-}
-
-// Normalize case and whitespace; blank values use fallback.
-func searchAPIEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	if slices.Contains(allowed, v) {
-		return v, nil
-	}
-	return "", fmt.Errorf("searchapi: %s must be one of %v", name, allowed)
-}
-
-// searchAPIMaxResultsArg returns the model's result count if it gave a usable
-// one, else the node's Top N, clamped to [1, searchAPIMaxResults].
-func searchAPIMaxResultsArg(value any, topN int) int {
-	n := topN
-	switch v := value.(type) {
-	case float64:
-		n = int(v)
-	case string:
-		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			n = parsed
-		}
-	}
-	return min(max(n, 1), searchAPIMaxResults)
-}
-
 // ComponentSpec returns the SearchApiSearch Canvas surface.
 func (s *SearchAPITool) ComponentSpec() ComponentSpec {
-	return ComponentSpec{
-		Inputs: map[string]string{
-			"query":       "The search keywords to execute with SearchApi.",
-			"time_period": `Recency limit: "last_hour", "last_day", "last_week", "last_month", "last_year" or "any".`,
-		},
-		Outputs: map[string]string{
-			"formalized_content": "Rendered SearchApi references for downstream prompts.",
-			"json":               "Raw SearchApi organic result list.",
-		},
-		InputForm: map[string]any{
-			"query": map[string]any{"name": "Query", "type": "line"},
-			"time_period": map[string]any{
-				"name":    "Time period",
-				"type":    "options",
-				"value":   "any",
-				"options": searchAPITimePeriodValues,
-			},
-		},
-	}
+	return buildSearchToolComponentSpec(searchSpecConfig{
+		Provider:      "SearchApi",
+		FilterKey:     "time_period",
+		FilterLabel:   "Time period",
+		FilterDesc:    `Recency limit: "last_hour", "last_day", "last_week", "last_month", "last_year" or "any".`,
+		FilterOptions: searchAPITimePeriodValues,
+		JSONDesc:      "Raw SearchApi organic result list.",
+	})
 }
 
 func (s *SearchAPITool) BuildReferences(_ context.Context, envelope map[string]any) ([]map[string]any, []map[string]any) {
-	return buildSearchAPIReferences(envelope)
+	return buildSearchReferenceChunks(envelope, []string{"snippet"}, []string{"link"})
 }
 
 func (s *SearchAPITool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	results := envelopeSlice(envelope, "results")
-	chunks, _ := buildSearchAPIReferences(envelope)
-	return map[string]any{
-		"formalized_content": renderSearchReferences(chunks, searchAPIPromptMaxTokens),
-		"json":               results,
-	}
-}
-
-// buildSearchAPIReferences turns each usable result into the chunk/docAgg
-// shape the citation path expects. A result with no snippet is dropped rather
-// than stored as a blank chunk.
-func buildSearchAPIReferences(envelope map[string]any) ([]map[string]any, []map[string]any) {
-	results := envelopeSlice(envelope, "results")
-	chunks := make([]map[string]any, 0, len(results))
-	docAggs := make([]map[string]any, 0, len(results))
-	for _, item := range results {
-		result, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["snippet"])), " "), 10000)
-		if content == "" {
-			continue
-		}
-		title := searchReferenceText(result["title"])
-		resultURL := searchReferenceText(result["link"])
-		documentID, displayID := referenceIDs(resultURL, content)
-		chunks = append(chunks, map[string]any{
-			"id":            displayID,
-			"chunk_id":      documentID,
-			"content":       content,
-			"doc_id":        documentID,
-			"document_id":   documentID,
-			"docnm_kwd":     title,
-			"document_name": title,
-			"similarity":    1,
-			"score":         1,
-			"url":           resultURL,
-		})
-		docAggs = append(docAggs, map[string]any{
-			"doc_name": title,
-			"doc_id":   documentID,
-			"count":    1,
-			"url":      resultURL,
-		})
-	}
-	return chunks, docAggs
+	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"link"}, searchPromptMaxTokens)
 }
 
 func searchAPIJSON(env searchAPIEnvelope) string {
