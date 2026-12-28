@@ -217,6 +217,9 @@ class Session(Base):
         res = res.json()
         if res.get("code") != 0:
             raise Exception(res.get("message"))  # noqa: TRY002
+        name = (res.get("data") or {}).get("name")
+        if name is not None:
+            self.name = name
 
 
 class Message(Base):
