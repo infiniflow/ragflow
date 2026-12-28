@@ -115,3 +115,29 @@ func TestDocxOutline_JSONRoundtrip(t *testing.T) {
 		t.Errorf("roundtrip got %+v, want %+v", got, o)
 	}
 }
+
+func TestDOCXParserEmitsFileOutline(t *testing.T) {
+	prev := docxExtract
+	t.Cleanup(func() { docxExtract = prev })
+	docxExtract = func(_ []byte, _ string) (string, string, string, error, error) {
+		return `{"sections":[{"title":"","elements":[
+			{"type":"heading","level":0,"content":[{"type":"text","text":"封面"}]},
+			{"type":"heading","level":1,"content":[{"type":"text","text":"第一章 总则"}]},
+			{"type":"paragraph","content":[{"type":"text","text":"正文内容"}]},
+			{"type":"heading","level":2,"content":[{"type":"text","text":"1.1 说明"}]}
+		]}]}`, "", "", nil, nil
+	}
+
+	res := NewDOCXParser().ParseWithResult(t.Context(), "manual.docx", []byte("stub"))
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	want := []map[string]any{
+		{"title": "封面", "level": 0},
+		{"title": "第一章 总则", "level": 0},
+		{"title": "1.1 说明", "level": 1},
+	}
+	if !reflect.DeepEqual(res.File["outline"], want) {
+		t.Fatalf("File[outline] = %#v, want %#v", res.File["outline"], want)
+	}
+}

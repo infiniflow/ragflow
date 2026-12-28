@@ -76,6 +76,7 @@ import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
@@ -212,11 +213,11 @@ func matchRegexLevel(text string, group []string, allowInlineClauses bool) int {
 	if stripped == "" || notBullet(stripped) {
 		return 0
 	}
-	// A numbered body paragraph that is too long to be a heading stays body
-	// text. The exception is an inline Chinese clause when heading content is
-	// disabled, so long paragraphs are not repeated in every chunk.
-	// De Morgan form avoids staticcheck QF1001.
-	if headingTooLong(stripped) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
+	// A numbered body paragraph that is too long or carries body sentence
+	// punctuation stays body text. The exception is an inline Chinese clause
+	// when heading content is disabled, so long paragraphs are not repeated in
+	// every chunk. De Morgan form avoids staticcheck QF1001.
+	if (headingTooLong(stripped) || hasBodySentencePunct(stripped)) && (!allowInlineClauses || !inlineChineseClause.MatchString(stripped)) {
 		return 0
 	}
 	for lvl, pattern := range group {
@@ -256,7 +257,53 @@ func notBullet(s string) bool {
 // notHeadingCandidate reports whether a line matched by a level pattern must
 // still not be promoted to a heading.
 func notHeadingCandidate(s string) bool {
-	return notBullet(s) || headingTooLong(s)
+	return notBullet(s) || headingTooLong(s) || hasBodySentencePunct(s)
+}
+
+// isLongMixedHanLine reports whether s contains Han characters and at least 32
+// non-whitespace runes. Mixed CJK/ASCII prose often contains spaces around
+// acronyms or numbers, which bypasses the space-free rune guard while still
+// having far fewer than 12 whitespace-delimited fields.
+func isLongMixedHanLine(s string) bool {
+	hasHan := false
+	nonSpace := 0
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		nonSpace++
+		if unicode.Is(unicode.Han, r) {
+			hasHan = true
+		}
+	}
+	return hasHan && nonSpace >= 32
+}
+
+// hasBodySentencePunct reports whether a regex-matched candidate reads as a
+// declarative or multi-sentence body line rather than a heading. Chinese
+// periods and semicolons mark prose sentences; question and exclamation marks
+// are allowed at the end of a short heading and rejected when further sentence
+// text follows them.
+func hasBodySentencePunct(s string) bool {
+	if strings.HasPrefix(s, "#") || notTitleException.MatchString(s) {
+		return false
+	}
+	rest := strings.TrimSpace(numberedMarkerRe.ReplaceAllString(s, ""))
+	if strings.ContainsAny(rest, "。；") {
+		return true
+	}
+	runes := []rune(rest)
+	for i, r := range runes {
+		if r != '！' && r != '？' && r != '!' && r != '?' {
+			continue
+		}
+		for j := i + 1; j < len(runes); j++ {
+			if !unicode.IsSpace(runes[j]) && !strings.ContainsRune(`"'”’）)]】》」』`, runes[j]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // numberedMarkerRe matches a numbering prefix followed by whitespace: "(1) ",
@@ -284,9 +331,14 @@ func headingTooLong(s string) bool {
 	}
 	// The marker delimiter is often the only space on a numbered CJK paragraph,
 	// which hid it from the rune cap above. Measure the text after the marker;
-	// a multi-word heading keeps its spaces and stays a heading.
+	// a pure multi-word Latin heading keeps its spaces and stays a heading,
+	// while a long mixed CJK/ASCII paragraph with spaces around acronyms is
+	// still rejected.
 	rest := numberedMarkerRe.ReplaceAllString(s, "")
-	return !strings.Contains(rest, " ") && !strings.Contains(rest, "\u3000") && utf8.RuneCountInString(rest) >= 32
+	if !strings.Contains(rest, " ") && !strings.Contains(rest, "\u3000") && utf8.RuneCountInString(rest) >= 32 {
+		return true
+	}
+	return isLongMixedHanLine(rest)
 }
 
 // notTitlePatterns holds the matchers that decide whether a line is body
@@ -543,6 +595,9 @@ type outlineEntry struct {
 // Unicode character, not a byte). The right-hand bigram set is capped at
 // min(len(left), len(right)-1) runes.
 func outlineSimilarity(left, right string) float64 {
+	if trimmedLeft := strings.TrimSpace(left); trimmedLeft != "" && trimmedLeft == strings.TrimSpace(right) {
+		return 1
+	}
 	lr := []rune(left)
 	rr := []rune(right)
 	leftPairs := make(map[string]struct{}, max(0, len(lr)-1))
@@ -586,7 +641,23 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 	if len(outline) == 0 || len(records) == 0 {
 		return nil, 0, false
 	}
-	if float64(len(outline))/float64(len(records)) <= 0.03 {
+	hasStructuredHeadings := false
+	for _, rec := range records {
+		if rec.isText() && isHeadingLayout(rec.layout) {
+			hasStructuredHeadings = true
+			break
+		}
+	}
+	distinctLevels := make(map[int]struct{}, len(outline))
+	for _, o := range outline {
+		distinctLevels[o.level] = struct{}{}
+	}
+	// A parser that emits explicit heading layout markers alongside a
+	// multi-level document outline (such as DOCX Word Heading styles) carries
+	// authoritative hierarchy even on long documents where headings represent
+	// fewer than 3% of paragraphs.
+	structuredMultiLevel := hasStructuredHeadings && len(distinctLevels) >= 2
+	if float64(len(outline))/float64(len(records)) <= 0.03 && !structuredMultiLevel {
 		return nil, 0, false
 	}
 	maxLevel := 0
@@ -596,8 +667,13 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 		}
 	}
 	levels = make([]int, len(records))
+	matchedCount := 0
 	for i, rec := range records {
 		if !rec.isText() {
+			levels[i] = bodyLevel
+			continue
+		}
+		if hasStructuredHeadings && !isHeadingLayout(rec.layout) {
 			levels[i] = bodyLevel
 			continue
 		}
@@ -612,7 +688,11 @@ func resolveOutlineLevels(records []lineRecord, outline []outlineEntry) (levels 
 			levels[i] = bodyLevel
 		} else {
 			levels[i] = matched
+			matchedCount++
 		}
+	}
+	if structuredMultiLevel && matchedCount == 0 {
+		return nil, 0, false
 	}
 	return levels, max(1, maxLevel), true
 }

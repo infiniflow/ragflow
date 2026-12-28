@@ -100,6 +100,9 @@ func (p *DOCXParser) ParseWithResult(ctx context.Context, filename string, data 
 	// word/document.xml re-parse that the Go parser used before the field
 	// existed.
 	irJSON, _ = p.wordOptions.prepareIR(irJSON, data)
+	if outlines := extractDOCXOutlines(irJSON); len(outlines) > 0 {
+		fileMeta["outline"] = docxOutlinesToFileMeta(outlines)
+	}
 	sections := buildDOCXJSONSectionsCore(irJSON, sink, docxSectionOptions{
 		includeHeaderFooter: !p.RemoveHeaderFooter,
 		removeTOC:           p.RemoveTOC,

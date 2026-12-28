@@ -245,3 +245,108 @@ func TestResolveTitleLevels_InlineChineseClauses(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveTitleLevels_MixedCJKAndASCIIParagraphStaysBody(t *testing.T) {
+	bookLevels := [][]string{{
+		`第[0-9]+章`,
+		`第[0-9]+节`,
+		`[0-9]{1,2}[\. 、]`,
+		`[0-9]{1,2}\.[0-9]{1,2}($|[^a-zA-Z/%~.-])`,
+		`[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2}`,
+	}}
+	p := &titleChunkerParam{}
+	p.Update(map[string]any{
+		"levels":                  bookLevels,
+		"hierarchy":               5,
+		"include_heading_content": true,
+	})
+
+	mixedLong := "7. 总结并记录结果。说明服务版本、运行模式、HTTP、JSON、REST、gRPC 响应状态和异常字段，保留调用日志。"
+	mixedNoPeriodLong := "7. 检查系统配置参数并同步记录 HTTP、JSON、REST、gRPC 接口返回指标与日志完整性结果清单"
+	shortSentence := "1. 确认本地环境与依赖服务已启动。"
+	shortSemicolon := "2. 检查配置文件；记录异常日志"
+	multiSentence := "3. 为什么请求超时？请检查网络设置。"
+	shortMixedHeading := "1. RAGFlow API 接口说明"
+	questionHeading := "2. 什么是 RAGFlow？"
+
+	records := []lineRecord{
+		{text: shortMixedHeading, docType: "text"},
+		{text: questionHeading, docType: "text"},
+		{text: mixedLong, docType: "text"},
+		{text: mixedNoPeriodLong, docType: "text"},
+		{text: shortSentence, docType: "text"},
+		{text: shortSemicolon, docType: "text"},
+		{text: multiSentence, docType: "text"},
+	}
+
+	levels := resolveTitleLevels(records, p)
+	if levels[0] == bodyLevel {
+		t.Errorf("short mixed CJK/ASCII heading %q should stay a heading", shortMixedHeading)
+	}
+	if levels[1] == bodyLevel {
+		t.Errorf("short question heading %q should stay a heading", questionHeading)
+	}
+	for _, idx := range []int{2, 3, 4, 5, 6} {
+		if levels[idx] != bodyLevel {
+			t.Errorf("body line %d (%q) got level %d, want bodyLevel", idx, records[idx].text, levels[idx])
+		}
+	}
+}
+
+func TestResolveOutlineLevels_DOCXStructuredHeadingsSurviveLongDocument(t *testing.T) {
+	outline := []outlineEntry{
+		{title: "第一章 总则", level: 0},
+		{title: "1.1 适用范围", level: 1},
+		{title: "第二章 流程", level: 0},
+		{title: "2.1 处理步骤", level: 1},
+	}
+	records := make([]lineRecord, 0, 220)
+	records = append(records,
+		lineRecord{text: "第一章 总则", docType: "text", layout: "heading"},
+		lineRecord{text: "1.1 适用范围", docType: "text", layout: "heading"},
+		lineRecord{text: "第一章 总则", docType: "text"}, // body line matching heading text must not be promoted
+	)
+	for i := 0; i < 100; i++ {
+		records = append(records, lineRecord{text: "1. 普通编号正文条目内容说明。", docType: "text"})
+	}
+	records = append(records,
+		lineRecord{text: "第二章 流程", docType: "text", layout: "heading"},
+		lineRecord{text: "2.1 处理步骤", docType: "text", layout: "heading"},
+	)
+	for i := 0; i < 100; i++ {
+		records = append(records, lineRecord{text: "普通正文段落内容。", docType: "text"})
+	}
+
+	levels, mostLevel, ok := resolveOutlineLevels(records, outline)
+	if !ok {
+		t.Fatal("expected multi-level structured DOCX outline to be accepted on a long document")
+	}
+	if mostLevel != 1 {
+		t.Errorf("mostLevel = %d, want 1", mostLevel)
+	}
+	if levels[0] != 1 || levels[1] != 2 {
+		t.Errorf("leading heading levels = [%d, %d], want [1, 2]", levels[0], levels[1])
+	}
+	if levels[2] != bodyLevel {
+		t.Errorf("plain body line matching heading text got level %d, want bodyLevel", levels[2])
+	}
+	if levels[3] != bodyLevel {
+		t.Errorf("numbered body line got level %d, want bodyLevel", levels[3])
+	}
+	if levels[103] != 1 || levels[104] != 2 {
+		t.Errorf("second chapter heading levels = [%d, %d], want [1, 2]", levels[103], levels[104])
+	}
+
+	// A lone cover heading on a long document must still fall back to regex detection.
+	singleLevelOutline := []outlineEntry{{title: "文档封面标题", level: 0}}
+	singleRecords := append([]lineRecord{{text: "文档封面标题", docType: "text", layout: "heading"}}, records[3:]...)
+	if _, _, ok := resolveOutlineLevels(singleRecords, singleLevelOutline); ok {
+		t.Error("single-level sparse heading must still respect the 3% sparsity guard")
+	}
+}
+
+func TestOutlineSimilarity_SingleRuneExactMatch(t *testing.T) {
+	if got := outlineSimilarity("序", "序"); got != 1 {
+		t.Errorf("outlineSimilarity(single rune exact) = %v, want 1", got)
+	}
+}
