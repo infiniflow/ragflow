@@ -165,25 +165,6 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
-  it('uses only the selected Octen key', () => {
-    const promptConfig = {
-      web_search_provider: WebSearchProvider.Octen,
-      octen_api_key: 'octen-test',
-      tavily_api_key: 'tvly-test',
-    } as PromptConfig;
-
-    expect(getWebSearchApiKey(promptConfig)).toBe('octen-test');
-  });
-
-  it('does not fall back to Tavily when Octen is selected without a key', () => {
-    const promptConfig = {
-      web_search_provider: WebSearchProvider.Octen,
-      tavily_api_key: 'tvly-test',
-    } as PromptConfig;
-
-    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
-  });
-
   it('uses only the selected SearchApi key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SearchApi,
@@ -346,10 +327,10 @@ describe('You.com key selection', () => {
   });
 });
 
-// Brave, Exa, Firecrawl, Linkup and Parallel all authenticate with a key and
-// have no keyless path, so none of them may show up as "usable" without one.
+// Brave, Exa, Firecrawl, Linkup, Octen and Parallel all authenticate with a key
+// and have no keyless path, so none of them may show up as "usable" without one.
 // Exa has a free tier of 1,000 requests/month, but it is not keyless.
-describe('keyed providers added in 2026-09', () => {
+describe('providers that require a key', () => {
   const cases = [
     {
       provider: WebSearchProvider.Brave,
@@ -370,6 +351,11 @@ describe('keyed providers added in 2026-09', () => {
       provider: WebSearchProvider.Linkup,
       keyName: 'linkup_api_key',
       key: 'linkup-test',
+    },
+    {
+      provider: WebSearchProvider.Octen,
+      keyName: 'octen_api_key',
+      key: 'octen-test',
     },
     {
       provider: WebSearchProvider.Parallel,
