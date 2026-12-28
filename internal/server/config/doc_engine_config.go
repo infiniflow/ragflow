@@ -120,13 +120,12 @@ type VastbaseConfig struct {
 }
 
 // ParseDocEngineConfig reads every document-engine section from the
-// service configuration into the doc engine settings.
+// service configuration into the doc engine settings, except os.index_settings,
+// which ParseOpenSearchIndexSettings loads once the engine is known.
 func (c *Config) ParseDocEngineConfig(v *viper.Viper) error {
 	c.parseInfinityConfig(v)
 	c.parseElasticsearchConfig(v)
-	if err := c.parseOpenSearchConfig(v); err != nil {
-		return err
-	}
+	c.parseOpenSearchConfig(v)
 	c.parseOceanBaseConfig(v, "oceanbase", &c.docEngine.OceanBase)
 	c.parseOceanBaseConfig(v, "seekdb", &c.docEngine.SeekDB)
 	c.parseSereneDBConfig(v)
@@ -395,7 +394,7 @@ func (e ElasticsearchConfig) ExportConfigs() map[string]interface{} {
 	return esConfigs
 }
 
-func (c *Config) parseOpenSearchConfig(v *viper.Viper) error {
+func (c *Config) parseOpenSearchConfig(v *viper.Viper) {
 	c.docEngine.OpenSearch.Hosts = "http://localhost:1201"
 	c.docEngine.OpenSearch.Username = "admin"
 	c.docEngine.OpenSearch.Password = "infini_rag_flow_OS_01"
@@ -426,13 +425,6 @@ func (c *Config) parseOpenSearchConfig(v *viper.Viper) error {
 	if v.IsSet("os.client_key_path") {
 		c.docEngine.OpenSearch.ClientKeyPath = v.GetString("os.client_key_path")
 	}
-
-	indexSettings, err := parseOpenSearchIndexSettings(v)
-	if err != nil {
-		return err
-	}
-	c.docEngine.OpenSearch.IndexSettings = indexSettings
-	return nil
 }
 
 func (c *Config) GetOpenSearchConfig() OpenSearchConfig {

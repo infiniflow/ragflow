@@ -35,7 +35,11 @@ func parseOpenSearchYAML(t *testing.T, content string) (OpenSearchConfig, error)
 		t.Fatalf("read config: %v", err)
 	}
 	c := &Config{}
-	err := c.ParseDocEngineConfig(v)
+	c.general.DocEngine = "opensearch"
+	if err := c.ParseDocEngineConfig(v); err != nil {
+		t.Fatalf("parse doc engine config: %v", err)
+	}
+	err := c.ParseOpenSearchIndexSettings(v)
 	return c.GetOpenSearchConfig(), err
 }
 

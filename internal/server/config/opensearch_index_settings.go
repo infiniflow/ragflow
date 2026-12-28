@@ -71,6 +71,21 @@ func (s *OpenSearchIndexSettingsByType) fields() []openSearchIndexSetting {
 	return fields
 }
 
+// ParseOpenSearchIndexSettings loads os.index_settings when OpenSearch is the
+// document engine. Call it after GetEnvironments, because DOC_ENGINE can select
+// the engine: an invalid value must not stop a server that uses another one.
+func (c *Config) ParseOpenSearchIndexSettings(v *viper.Viper) error {
+	if c.DocEngineType() != "opensearch" {
+		return nil
+	}
+	settings, err := parseOpenSearchIndexSettings(v)
+	if err != nil {
+		return err
+	}
+	c.docEngine.OpenSearch.IndexSettings = settings
+	return nil
+}
+
 // parseOpenSearchIndexSettings reads os.index_settings. viper's typed getters
 // coerce "2", 1.5 and true to integers, so the raw values are checked instead.
 func parseOpenSearchIndexSettings(v *viper.Viper) (OpenSearchIndexSettingsByType, error) {

@@ -68,7 +68,7 @@ OpenSearch is supported as an alternative to Elasticsearch. RAGFlow requires Ope
 
 ### Configure shards and replicas
 
-By default, `chunk` and `doc_meta` indices use two primary shards, `skill` and `memory` indices use one, and no index has replicas. To change this, set `number_of_shards` (1 or more) and `number_of_replicas` (0 or more) per index type under `os.index_settings` in **conf/service_conf.yaml**, or in **docker/service_conf.yaml.template** for Docker deployments. Every index type and field is optional. An omitted one keeps its default, and nothing is shared between index types. RAGFlow refuses to start if a value is not an integer, is out of range, or belongs to an unknown key.
+By default, `chunk` and `doc_meta` indices use two primary shards, `skill` and `memory` indices use one, and no index has replicas. To change this, set `number_of_shards` (1 or more) and `number_of_replicas` (0 or more) per index type under `os.index_settings` in **conf/service_conf.yaml**, or in **docker/service_conf.yaml.template** for Docker deployments. Every index type and field is optional. An omitted one keeps its default, and nothing is shared between index types. When OpenSearch is the document engine, RAGFlow refuses to start if a value is not an integer, is out of range, or belongs to an unknown key. Other document engines ignore this section.
 
 Single node: a replica cannot be allocated on the same node as its primary, so keep zero replicas. This example only reduces the chunk shard count:
 
@@ -103,6 +103,6 @@ These settings apply only to indices created after RAGFlow restarts. Existing in
 
 At startup, each RAGFlow process writes the `ragflow_mapping` and `ragflow_doc_meta_mapping` index templates with its own settings, and the last process to start wins. Indices that OpenSearch creates automatically on first write take their counts from these templates. If several RAGFlow processes share a cluster, give them all the same `os.index_settings`, and restart them all when you change it.
 
-During a rolling restart, a process that has not restarted yet still creates indices with the old settings. A later restart does not change those indices. To avoid this, stop all RAGFlow processes and then start them again, or pause dataset creation and uploads until every process has restarted. Otherwise, check the shard and replica counts of every index created during the rollout, for example with `GET _cat/indices?v&h=index,pri,rep,creation.date.string`.
+During a rolling restart, a process that has not restarted yet still creates indices with the old settings. A later restart does not change those indices. To avoid this, stop all RAGFlow processes and then start them again. It is not enough to pause dataset creation and uploads, because memory messages and skill indexing also create indices. If you cannot stop all processes at the same time, check the shard and replica counts of every index created during the rollout, for example with `GET _cat/indices?v&h=index,pri,rep,creation.date.string`.
 
 The two templates are written one after the other. If startup fails between them, only the chunk template has the new counts. Fix the error and restart RAGFlow to write both again, then check the counts of any index created in the meantime.

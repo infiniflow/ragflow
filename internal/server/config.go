@@ -156,6 +156,11 @@ func Init(configPath string) error {
 		return fmt.Errorf("get environments error: %w", err)
 	}
 
+	err = globalConfig.ParseOpenSearchIndexSettings(v)
+	if err != nil {
+		return fmt.Errorf("parse OpenSearch index settings error: %w", err)
+	}
+
 	err = globalConfig.ParseStorageEngineConfig(v)
 	if err != nil {
 		return fmt.Errorf("parse storage engine config error: %w", err)
