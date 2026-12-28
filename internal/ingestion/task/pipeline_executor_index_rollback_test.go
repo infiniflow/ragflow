@@ -48,6 +48,7 @@ type rollbackTestEngine struct {
 	deleteFailures int
 	deletes        int
 	refreshCalls   int
+	searchRequests []*types.SearchRequest
 }
 
 func newRollbackTestEngine() *rollbackTestEngine {
@@ -62,6 +63,7 @@ func (e *rollbackTestEngine) RefreshChunkIndex(context.Context, string) error {
 }
 
 func (e *rollbackTestEngine) Search(_ context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
+	e.searchRequests = append(e.searchRequests, req)
 	matched := make([]map[string]any, 0)
 	for _, row := range e.rows {
 		if !rollbackFilterMatches(row, req.Filter) {
@@ -400,6 +402,31 @@ func TestPipelineExecutorIndexWriteFailureRollsBackEarlierBatchOnly(t *testing.T
 	}
 	if len(rollbackPendingKeys(t, kv)) != 0 {
 		t.Fatal("completed rollback left a pending cleanup record")
+	}
+}
+
+func TestPipelineExecutorPriorChunkSnapshotPinsStableOrder(t *testing.T) {
+	eng := newRollbackTestEngine()
+	kv := rollbackTestKV(t)
+	rollbackSeedChunk(eng, "old content")
+
+	exec := rollbackTestExecutor(t, eng, kv)
+	if _, err := exec.processOutput(t.Context(), rollbackTestOutput("old content"), time.Now()); err != nil {
+		t.Fatalf("processOutput: %v", err)
+	}
+	var snapshot *types.SearchRequest
+	for _, req := range eng.searchRequests {
+		if len(req.SelectFields) == 1 && req.SelectFields[0] == "id" {
+			snapshot = req
+			break
+		}
+	}
+	if snapshot == nil {
+		t.Fatal("processOutput did not request the prior chunk ID snapshot")
+	}
+	if snapshot.OrderBy == nil || len(snapshot.OrderBy.Fields) != 1 ||
+		snapshot.OrderBy.Fields[0].Field != "id" || snapshot.OrderBy.Fields[0].Type != types.SortAsc {
+		t.Fatalf("snapshot OrderBy = %#v, want a single ascending id sort so OpenSearch's offset/search_after handoff keeps one order", snapshot.OrderBy)
 	}
 }
 

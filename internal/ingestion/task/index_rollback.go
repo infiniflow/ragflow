@@ -148,12 +148,18 @@ func (s *PipelineExecutor) documentChunkIDs(ctx context.Context) (map[string]str
 	if s == nil || s.deps == nil || s.deps.Engine == nil {
 		return ids, nil
 	}
+	// Pin one sort order for the whole enumeration: OpenSearch serves offset
+	// pages in its default order and switches to search_after with an id sort
+	// past max_result_window. Without an explicit order a row can be seen twice
+	// and another missed across that handoff, and this snapshot authorizes
+	// deletion. Elasticsearch scroll and Infinity walks ignore OrderBy.
 	err := engine.WalkRows(ctx, s.deps.Engine, &enginetypes.SearchRequest{
 		IndexNames:         []string{s.indexWriter.baseName},
 		KbIDs:              []string{s.taskCtx.Doc.KbID},
 		IncludeUnavailable: true,
 		SelectFields:       []string{"id"},
 		Filter:             map[string]any{"doc_id": []string{s.taskCtx.Doc.ID}},
+		OrderBy:            (&enginetypes.OrderByExpr{}).Asc("id"),
 	}, func(rows []map[string]any) error {
 		for _, row := range rows {
 			if id := common.FirstEngineString(row["id"]); id != "" {
