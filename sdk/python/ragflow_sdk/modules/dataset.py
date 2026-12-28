@@ -25,6 +25,7 @@ class DataSet(Base):
             super().__init__(rag, res_dict)
 
     def __init__(self, rag, res_dict):
+        res_dict = dict(res_dict)
         self.id = ""
         self.name = ""
         self.avatar = ""
@@ -39,7 +40,9 @@ class DataSet(Base):
         self.language = None
         self.parser_config = None
         self.pagerank = 0
-        res_dict = {k: v for k, v in res_dict.items() if k in self.__dict__}
+        for k in list(res_dict.keys()):
+            if k not in self.__dict__:
+                res_dict.pop(k)
         super().__init__(rag, res_dict)
 
     @property
