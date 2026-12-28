@@ -36,6 +36,12 @@ func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType
 		}
 	}
 	routing := NewRoutingEngine(primary, map[string]DocEngine{}, lookupDatasetResourceGroup)
+	names := make([]string, 0, len(cfg.GetResourceGroups()))
+	for name := range cfg.GetResourceGroups() {
+		names = append(names, name)
+	}
+	routing.SetKnownGroups(names)
+	routing.SetBatchLookup(lookupDatasetResourceGroups)
 	setRoutingEngine(routing)
 	return routing, nil
 }

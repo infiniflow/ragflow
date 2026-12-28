@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -43,14 +44,28 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	if req == nil {
 		return nil
 	}
-	engines, err := r.enginesForDatasets(req.KbIDs)
+	engines, err := r.enginesForDatasets(ctx, req.KbIDs)
 	if err != nil {
 		return err
 	}
+	stopped := false
+	wrapped := func(page []map[string]interface{}) error {
+		if stopped {
+			return types.ErrStopWalk
+		}
+		err := visit(page)
+		if errors.Is(err, types.ErrStopWalk) {
+			stopped = true
+		}
+		return err
+	}
 	for _, impl := range engines {
+		if stopped {
+			return nil
+		}
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(r, impl, req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, req.KbIDs)
 			if filterErr != nil {
 				return filterErr
 			}
@@ -59,28 +74,45 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 				continue
 			}
 		}
+		var walkErr error
 		if walker, ok := impl.(types.RowWalker); ok {
-			if err := walker.Walk(ctx, &scoped, visit); err != nil {
-				return err
-			}
-			continue
+			walkErr = walker.Walk(ctx, &scoped, wrapped)
+		} else {
+			walkErr = WalkRows(ctx, impl, &scoped, wrapped)
 		}
-		if err := WalkRows(ctx, impl, &scoped, visit); err != nil {
-			return err
+		if errors.Is(walkErr, types.ErrStopWalk) || stopped {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
 		}
 	}
 	return nil
 }
 
 func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
-	engines, err := r.enginesForDatasets(kbIDs)
+	engines, err := r.enginesForDatasets(ctx, kbIDs)
 	if err != nil {
 		return err
 	}
+	stopped := false
+	wrapped := func(rows []map[string]interface{}) error {
+		if stopped {
+			return types.ErrStopWalk
+		}
+		err := visit(rows)
+		if errors.Is(err, types.ErrStopWalk) {
+			stopped = true
+		}
+		return err
+	}
 	for _, impl := range engines {
+		if stopped {
+			return nil
+		}
 		scoped := kbIDs
 		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(r, impl, kbIDs)
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
 			if filterErr != nil {
 				return filterErr
 			}
@@ -89,14 +121,17 @@ func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs
 				continue
 			}
 		}
+		var walkErr error
 		if walker, ok := impl.(types.MetadataRowWalker); ok {
-			if err := walker.WalkMetadata(ctx, tenantID, scoped, visit); err != nil {
-				return err
-			}
-			continue
+			walkErr = walker.WalkMetadata(ctx, tenantID, scoped, wrapped)
+		} else {
+			walkErr = walkMetadataBySearch(ctx, impl, tenantID, scoped, wrapped)
 		}
-		if err := walkMetadataBySearch(ctx, impl, tenantID, scoped, visit); err != nil {
-			return err
+		if errors.Is(walkErr, types.ErrStopWalk) || stopped {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
 		}
 	}
 	return nil
@@ -151,7 +186,7 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 	if req == nil {
 		return nil, fmt.Errorf("regexp search request is required")
 	}
-	engines, err := r.enginesForDatasets(req.KbIDs)
+	engines, err := r.enginesForDatasets(ctx, req.KbIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +197,7 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		}
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(r, engines[0], req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], req.KbIDs)
 			if filterErr != nil {
 				return nil, filterErr
 			}
@@ -181,7 +216,7 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		}
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(r, impl, req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, req.KbIDs)
 			if filterErr != nil {
 				return nil, filterErr
 			}

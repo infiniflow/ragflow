@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/engine/types"
@@ -34,28 +35,72 @@ import (
 // uses that group. An unused or temporarily unreachable group must not block
 // process startup or the primary health probe.
 type lazyElasticsearchEngine struct {
-	mu   sync.Mutex
-	name string
-	cfg  config.ElasticsearchConfig
-	impl DocEngine
+	mu       sync.Mutex
+	name     string
+	cfg      config.ElasticsearchConfig
+	impl     DocEngine
+	inflight chan struct{}
+	lastErr  error
+	lastFail time.Time
 }
+
+const lazyEngineFailBackoff = 5 * time.Second
+const lazyEngineInitTimeout = 20 * time.Second
 
 func newLazyElasticsearchEngine(name string, cfg config.ElasticsearchConfig) *lazyElasticsearchEngine {
 	return &lazyElasticsearchEngine{name: name, cfg: cfg}
 }
 
 func (e *lazyElasticsearchEngine) get(ctx context.Context) (DocEngine, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.impl != nil {
-		return e.impl, nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	impl, err := elasticsearch.NewEngine(ctx, e.cfg)
-	if err != nil {
-		return nil, fmt.Errorf("resource_groups.%s.elasticsearch: %w", e.name, err)
+	for {
+		e.mu.Lock()
+		if e.impl != nil {
+			impl := e.impl
+			e.mu.Unlock()
+			return impl, nil
+		}
+		if e.lastErr != nil && time.Since(e.lastFail) < lazyEngineFailBackoff {
+			err := e.lastErr
+			e.mu.Unlock()
+			return nil, err
+		}
+		if e.inflight != nil {
+			wait := e.inflight
+			e.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-wait:
+				continue
+			}
+		}
+		e.inflight = make(chan struct{})
+		e.mu.Unlock()
+
+		initCtx, cancel := context.WithTimeout(ctx, lazyEngineInitTimeout)
+		impl, err := elasticsearch.NewEngine(initCtx, e.cfg)
+		cancel()
+
+		e.mu.Lock()
+		if err != nil {
+			e.lastErr = fmt.Errorf("resource_groups.%s.elasticsearch: %w", e.name, err)
+			e.lastFail = time.Now()
+			close(e.inflight)
+			e.inflight = nil
+			fail := e.lastErr
+			e.mu.Unlock()
+			return nil, fail
+		}
+		e.impl = impl
+		e.lastErr = nil
+		close(e.inflight)
+		e.inflight = nil
+		e.mu.Unlock()
+		return impl, nil
 	}
-	e.impl = impl
-	return impl, nil
 }
 
 func (e *lazyElasticsearchEngine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
@@ -336,4 +381,62 @@ func (e *lazyElasticsearchEngine) WalkMetadata(ctx context.Context, tenantID str
 		return walker.WalkMetadata(ctx, tenantID, kbIDs, visit)
 	}
 	return walkMetadataBySearch(ctx, impl, tenantID, kbIDs, visit)
+}
+
+func (e *lazyElasticsearchEngine) AdjustChunkPagerank(ctx context.Context, indexName, chunkID, kbID string, delta, minWeight, maxWeight float64) error {
+	impl, err := e.get(ctx)
+	if err != nil {
+		return err
+	}
+	adjuster, ok := impl.(chunkPagerankAdjuster)
+	if !ok {
+		return fmt.Errorf("document engine does not support pagerank adjust")
+	}
+	return adjuster.AdjustChunkPagerank(ctx, indexName, chunkID, kbID, delta, minWeight, maxWeight)
+}
+
+func (e *lazyElasticsearchEngine) InsertChunksNoRefresh(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
+	impl, err := e.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if bulk, ok := impl.(insertChunksNoRefresh); ok {
+		return bulk.InsertChunksNoRefresh(ctx, chunks, baseName, datasetID, language)
+	}
+	return impl.InsertChunks(ctx, chunks, baseName, datasetID, language)
+}
+
+func (e *lazyElasticsearchEngine) DeleteChunksNoRefresh(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
+	impl, err := e.get(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if bulk, ok := impl.(deleteChunksNoRefresh); ok {
+		return bulk.DeleteChunksNoRefresh(ctx, condition, baseName, datasetID)
+	}
+	return impl.DeleteChunks(ctx, condition, baseName, datasetID)
+}
+
+func (e *lazyElasticsearchEngine) RefreshChunkIndex(ctx context.Context, index string) error {
+	impl, err := e.get(ctx)
+	if err != nil {
+		return err
+	}
+	refresher, ok := impl.(chunkIndexRefresher)
+	if !ok {
+		return nil
+	}
+	return refresher.RefreshChunkIndex(ctx, index)
+}
+
+func (e *lazyElasticsearchEngine) GroupChunks(ctx context.Context, req types.ChunkGroupRequest, visit types.ChunkGroupVisitor) error {
+	impl, err := e.get(ctx)
+	if err != nil {
+		return err
+	}
+	grouper, ok := impl.(ChunkGrouper)
+	if !ok {
+		return types.ErrChunkGroupingUnsupported
+	}
+	return grouper.GroupChunks(ctx, req, visit)
 }

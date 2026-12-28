@@ -59,3 +59,34 @@ func lookupDatasetResourceGroup(ctx context.Context, datasetID string) (string, 
 	}
 	return name, nil
 }
+
+func lookupDatasetResourceGroups(ctx context.Context, datasetIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(datasetIDs))
+	if dao.DB == nil || len(datasetIDs) == 0 {
+		return out, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var rows []entity.Knowledgebase
+	if err := dao.DB.WithContext(ctx).
+		Model(&entity.Knowledgebase{}).
+		Select("id", "storage_profile").
+		Where("id IN ?", datasetIDs).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	cfg := server.GetConfig()
+	for _, row := range rows {
+		name := strings.TrimSpace(row.StorageProfile)
+		if name == "" {
+			out[row.ID] = ""
+			continue
+		}
+		if cfg == nil || !cfg.HasResourceGroup(name) {
+			return nil, fmt.Errorf("unknown resource_group %q", name)
+		}
+		out[row.ID] = name
+	}
+	return out, nil
+}

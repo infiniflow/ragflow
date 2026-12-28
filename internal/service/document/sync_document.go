@@ -169,10 +169,7 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	if err := snapshotDatasetProfile(ctx, kb); err != nil {
 		return service.DocumentUpsertResult{}, err
 	}
-	storageImpl, storageErr := storageForUpload(kb)
-	if storageErr != nil {
-		return service.DocumentUpsertResult{}, storageErr
-	}
+	var storageImpl storage.Storage
 	// return normalized filename
 	filename := syncDocumentFilename(input.SourceDocument.SemanticIdentifier, input.SourceDocument.Extension, input.SourceDocument.SourceID)
 	displayName := filename
@@ -219,9 +216,12 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 		}
 	}
 
-	// storageImpl was bound to the snapshotted profile before this write.
-	if !w.reference && storageImpl == nil {
-		return service.DocumentUpsertResult{}, fmt.Errorf("storage not initialized")
+	if !w.reference {
+		var storageErr error
+		storageImpl, storageErr = storageForUpload(kb)
+		if storageErr != nil {
+			return service.DocumentUpsertResult{}, storageErr
+		}
 	}
 
 	// Serialize publication and all dependent side effects, including the

@@ -18,11 +18,13 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -142,7 +144,7 @@ func (s *FSStorage) ObjectExists(ctx context.Context, bucket, fnm string) (bool,
 	if err == nil {
 		return true, nil
 	}
-	if os.IsNotExist(err) {
+	if isMissingPath(err) {
 		return false, nil
 	}
 	return false, err
@@ -303,12 +305,12 @@ func (s *FSStorage) objectPath(bucket, fnm string) (string, error) {
 		return "", fmt.Errorf("fs storage: key is required")
 	}
 	cleaned := filepath.Clean(filepath.FromSlash(key))
-	if cleaned == "." || strings.HasPrefix(cleaned, "..") || filepath.IsAbs(cleaned) {
+	if cleaned == "." || filepath.IsAbs(cleaned) || pathHasDotDotSegment(cleaned) {
 		return "", fmt.Errorf("fs storage: invalid key")
 	}
 	full := filepath.Join(dir, cleaned)
 	rel, err := filepath.Rel(dir, full)
-	if err != nil || strings.HasPrefix(rel, "..") {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("fs storage: invalid key")
 	}
 	if err := s.rejectEscapingSymlink(full); err != nil {
@@ -320,7 +322,7 @@ func (s *FSStorage) objectPath(bucket, fnm string) (string, error) {
 func (s *FSStorage) rejectEscapingSymlink(path string) error {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if isMissingPath(err) {
 			ancestor, ancestorErr := nearestExistingAncestor(path)
 			if ancestorErr != nil {
 				return ancestorErr
@@ -332,6 +334,26 @@ func (s *FSStorage) rejectEscapingSymlink(path string) error {
 	return s.ensureInsideRoot(resolved)
 }
 
+func pathHasDotDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, string(filepath.Separator)) {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isMissingPath(err error) bool {
+	if err == nil {
+		return false
+	}
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) && (os.IsNotExist(pathErr) || errors.Is(pathErr.Err, syscall.ENOTDIR))
+}
+
 func nearestExistingAncestor(path string) (string, error) {
 	current := path
 	for {
@@ -339,7 +361,7 @@ func nearestExistingAncestor(path string) (string, error) {
 		if err == nil {
 			return resolved, nil
 		}
-		if !os.IsNotExist(err) {
+		if !isMissingPath(err) {
 			return "", err
 		}
 		parent := filepath.Dir(current)

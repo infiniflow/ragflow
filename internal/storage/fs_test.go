@@ -101,3 +101,37 @@ func TestFSStorageRejectsMissingParentThroughEscapingSymlink(t *testing.T) {
 		t.Fatal("object was written outside the storage root")
 	}
 }
+
+func TestFSStorageAcceptsDotDotPrefixedFilename(t *testing.T) {
+	store, err := NewFSStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(context.Background(), "kb1", "..notes.txt", []byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(context.Background(), "kb1", "..notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "ok" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestFSStorageObjectExistsTreatsFileChildAsMissing(t *testing.T) {
+	store, err := NewFSStorage(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(context.Background(), "kb1", "x", []byte("file")); err != nil {
+		t.Fatal(err)
+	}
+	exists, err := store.ObjectExists(context.Background(), "kb1", "x/y")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatal("expected x/y to be missing")
+	}
+}

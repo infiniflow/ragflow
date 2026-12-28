@@ -344,6 +344,7 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 	if docEngine == nil {
 		return nil
 	}
+	var tenantCleanupErr error
 	if data.ownedTenantID != "" {
 		ownedDatasetIDs := make([]string, 0)
 		for _, dataset := range data.datasets {
@@ -351,7 +352,6 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 				ownedDatasetIDs = append(ownedDatasetIDs, dataset.ID)
 			}
 		}
-		var tenantCleanupErr error
 		if err := dropUserChunkStore(ctx, docEngine, IndexName(data.ownedTenantID), ownedDatasetIDs); err != nil {
 			tenantCleanupErr = fmt.Errorf("remove tenant chunks: %w", err)
 		}
@@ -360,9 +360,6 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 		}
 		if err := docEngine.DropMetadataStore(ctx, data.ownedTenantID); err != nil && tenantCleanupErr == nil {
 			tenantCleanupErr = fmt.Errorf("remove tenant metadata: %w", err)
-		}
-		if tenantCleanupErr != nil {
-			return tenantCleanupErr
 		}
 	}
 	for _, dataset := range data.datasets {
@@ -417,7 +414,7 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 			}
 		}
 	}
-	return nil
+	return tenantCleanupErr
 }
 
 func dropUserChunkStore(ctx context.Context, docEngine engine.DocEngine, indexName string, ids []string) error {

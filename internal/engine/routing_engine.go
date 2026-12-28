@@ -33,14 +33,19 @@ import (
 // A lookup error must fail the operation instead of selecting the default engine.
 type DatasetGroupLookup func(ctx context.Context, datasetID string) (string, error)
 
+// DatasetGroupBatchLookup resolves several dataset placements in one query.
+type DatasetGroupBatchLookup func(ctx context.Context, datasetIDs []string) (map[string]string, error)
+
 // RoutingEngine sends dataset-scoped document operations to a named group
 // engine, or to the default engine when the dataset has no group.
 type RoutingEngine struct {
-	primary DocEngine
-	groups  map[string]DocEngine
-	lookup  DatasetGroupLookup
-	pinMu   sync.Mutex
-	pins    map[string]datasetPin
+	primary     DocEngine
+	groups      map[string]DocEngine
+	knownGroups map[string]struct{}
+	lookup      DatasetGroupLookup
+	batchLookup DatasetGroupBatchLookup
+	pinMu       sync.Mutex
+	pins        map[string]datasetPin
 }
 
 type datasetPin struct {
@@ -51,25 +56,56 @@ type datasetPin struct {
 // NewRoutingEngine wraps primary with optional named group engines.
 func NewRoutingEngine(primary DocEngine, groups map[string]DocEngine, lookup DatasetGroupLookup) *RoutingEngine {
 	copied := make(map[string]DocEngine, len(groups))
+	known := make(map[string]struct{}, len(groups))
 	for name, impl := range groups {
 		copied[name] = impl
+		known[name] = struct{}{}
 	}
-	return &RoutingEngine{primary: primary, groups: copied, lookup: lookup, pins: map[string]datasetPin{}}
+	return &RoutingEngine{primary: primary, groups: copied, knownGroups: known, lookup: lookup, pins: map[string]datasetPin{}}
 }
 
-func (r *RoutingEngine) engineForDataset(datasetID string) (DocEngine, error) {
-	name, err := r.groupName(context.Background(), datasetID)
+// SetKnownGroups records every configured group name, including storage-only
+// groups that keep the default document engine.
+func (r *RoutingEngine) SetKnownGroups(names []string) {
+	known := make(map[string]struct{}, len(names)+len(r.groups))
+	for name := range r.groups {
+		known[name] = struct{}{}
+	}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name != "" {
+			known[name] = struct{}{}
+		}
+	}
+	r.knownGroups = known
+}
+
+// SetBatchLookup installs a multi-dataset placement query.
+func (r *RoutingEngine) SetBatchLookup(lookup DatasetGroupBatchLookup) {
+	r.batchLookup = lookup
+}
+
+func (r *RoutingEngine) engineForDataset(ctx context.Context, datasetID string) (DocEngine, error) {
+	name, err := r.groupName(ctx, datasetID)
 	if err != nil {
 		return nil, err
 	}
+	return r.engineForGroup(name)
+}
+
+func (r *RoutingEngine) engineForGroup(name string) (DocEngine, error) {
+	name = strings.TrimSpace(name)
 	if name == "" {
 		return r.primary, nil
 	}
 	if impl, ok := r.groups[name]; ok && impl != nil {
 		return impl, nil
 	}
-	// Storage-only groups keep the default document engine.
-	return r.primary, nil
+	if _, ok := r.knownGroups[name]; ok {
+		// Storage-only groups keep the default document engine.
+		return r.primary, nil
+	}
+	return nil, fmt.Errorf("resource group %q is not available", name)
 }
 
 func (r *RoutingEngine) groupName(ctx context.Context, datasetID string) (string, error) {
@@ -133,14 +169,21 @@ func (r *RoutingEngine) allEngines() []DocEngine {
 	return out
 }
 
-func (r *RoutingEngine) enginesForDatasets(datasetIDs []string) ([]DocEngine, error) {
+func (r *RoutingEngine) enginesForDatasets(ctx context.Context, datasetIDs []string) ([]DocEngine, error) {
 	if len(datasetIDs) == 0 {
 		return r.allEngines(), nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	names, err := r.groupNames(ctx, datasetIDs)
+	if err != nil {
+		return nil, err
 	}
 	seen := map[DocEngine]struct{}{}
 	var out []DocEngine
 	for _, id := range datasetIDs {
-		impl, err := r.engineForDataset(id)
+		impl, err := r.engineForGroup(names[id])
 		if err != nil {
 			return nil, err
 		}
@@ -154,7 +197,7 @@ func (r *RoutingEngine) enginesForDatasets(datasetIDs []string) ([]DocEngine, er
 }
 
 func (r *RoutingEngine) CreateChunkStore(ctx context.Context, baseName, datasetID string, vectorSize int, parserID, language string) error {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return err
 	}
@@ -162,7 +205,7 @@ func (r *RoutingEngine) CreateChunkStore(ctx context.Context, baseName, datasetI
 }
 
 func (r *RoutingEngine) InsertChunks(ctx context.Context, chunks []map[string]interface{}, baseName string, datasetID string, language string) ([]string, error) {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +213,7 @@ func (r *RoutingEngine) InsertChunks(ctx context.Context, chunks []map[string]in
 }
 
 func (r *RoutingEngine) UpdateChunks(ctx context.Context, condition map[string]interface{}, newValue map[string]interface{}, baseName string, datasetID string) error {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return err
 	}
@@ -178,7 +221,7 @@ func (r *RoutingEngine) UpdateChunks(ctx context.Context, condition map[string]i
 }
 
 func (r *RoutingEngine) DeleteChunks(ctx context.Context, condition map[string]interface{}, baseName string, datasetID string) (int64, error) {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return 0, err
 	}
@@ -186,12 +229,12 @@ func (r *RoutingEngine) DeleteChunks(ctx context.Context, condition map[string]i
 }
 
 func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*types.SearchResult, error) {
-	engines, err := r.enginesForDatasets(nil)
+	engines, err := r.enginesForDatasets(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	if req != nil {
-		engines, err = r.enginesForDatasets(req.KbIDs)
+		engines, err = r.enginesForDatasets(ctx, req.KbIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -225,7 +268,7 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 }
 
 func (r *RoutingEngine) GetChunk(ctx context.Context, baseName, chunkID string, datasetIDs []string) (interface{}, error) {
-	engines, err := r.enginesForDatasets(datasetIDs)
+	engines, err := r.enginesForDatasets(ctx, datasetIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +298,7 @@ func (r *RoutingEngine) DropChunkStore(ctx context.Context, baseName, datasetID 
 		}
 		return first
 	}
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return err
 	}
@@ -263,7 +306,7 @@ func (r *RoutingEngine) DropChunkStore(ctx context.Context, baseName, datasetID 
 }
 
 func (r *RoutingEngine) ChunkStoreExists(ctx context.Context, baseName, datasetID string) (bool, error) {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return false, err
 	}
@@ -288,7 +331,7 @@ func (r *RoutingEngine) InsertMetadata(ctx context.Context, metadata []map[strin
 	order := []DocEngine{}
 	for _, doc := range metadata {
 		kbID, _ := doc["kb_id"].(string)
-		impl, err := r.engineForDataset(kbID)
+		impl, err := r.engineForDataset(ctx, kbID)
 		if err != nil {
 			return nil, err
 		}
@@ -309,7 +352,7 @@ func (r *RoutingEngine) InsertMetadata(ctx context.Context, metadata []map[strin
 }
 
 func (r *RoutingEngine) UpdateMetadata(ctx context.Context, docID string, datasetID string, metaFields map[string]interface{}, tenantID string) error {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return err
 	}
@@ -318,7 +361,7 @@ func (r *RoutingEngine) UpdateMetadata(ctx context.Context, docID string, datase
 
 func (r *RoutingEngine) DeleteMetadata(ctx context.Context, condition map[string]interface{}, tenantID string) (int64, error) {
 	if kbID := kbIDFromCondition(condition); kbID != "" {
-		impl, err := r.engineForDataset(kbID)
+		impl, err := r.engineForDataset(ctx, kbID)
 		if err != nil {
 			return 0, err
 		}
@@ -336,7 +379,7 @@ func (r *RoutingEngine) DeleteMetadata(ctx context.Context, condition map[string
 }
 
 func (r *RoutingEngine) DeleteMetadataKeys(ctx context.Context, docID string, datasetID string, keys []string, tenantID string) error {
-	impl, err := r.engineForDataset(datasetID)
+	impl, err := r.engineForDataset(ctx, datasetID)
 	if err != nil {
 		return err
 	}
@@ -354,22 +397,79 @@ func (r *RoutingEngine) DropMetadataStore(ctx context.Context, tenantID string) 
 }
 
 func (r *RoutingEngine) MetadataStoreExists(ctx context.Context, tenantID string) (bool, error) {
-	for _, impl := range r.allEngines() {
+	engines := r.allEngines()
+	if len(engines) == 0 {
+		return false, nil
+	}
+	for _, impl := range engines {
 		ok, err := impl.MetadataStoreExists(ctx, tenantID)
 		if err != nil {
 			return false, err
 		}
-		if ok {
-			return true, nil
+		if !ok {
+			return false, nil
 		}
 	}
-	return false, nil
+	return true, nil
+}
+
+func cloneFilterWithKBIDs(filter map[string]interface{}, kbIDs []string) map[string]interface{} {
+	cloned := make(map[string]interface{}, len(filter)+1)
+	for key, value := range filter {
+		cloned[key] = value
+	}
+	cloned["kb_id"] = kbIDs
+	return cloned
+}
+
+func metadataFilterKBIDs(filter map[string]interface{}) []string {
+	if filter == nil {
+		return nil
+	}
+	switch value := filter["kb_id"].(type) {
+	case string:
+		if strings.TrimSpace(value) == "" {
+			return nil
+		}
+		return []string{value}
+	case []string:
+		return value
+	case []interface{}:
+		out := make([]string, 0, len(value))
+		for _, item := range value {
+			id, _ := item.(string)
+			if strings.TrimSpace(id) != "" {
+				out = append(out, id)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
-	engines := r.allEngines()
+	if req == nil {
+		return nil, fmt.Errorf("metadata search request is required")
+	}
+	kbIDs := metadataFilterKBIDs(req.Filter)
+	engines, err := r.enginesForDatasets(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
 	if len(engines) == 1 {
-		return engines[0].SearchMetadata(ctx, req)
+		scoped := *req
+		if len(kbIDs) > 0 {
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], kbIDs)
+			if filterErr != nil {
+				return nil, filterErr
+			}
+			if len(filtered) == 0 {
+				return &types.SearchMetadataResult{}, nil
+			}
+			scoped.Filter = cloneFilterWithKBIDs(req.Filter, filtered)
+		}
+		return engines[0].SearchMetadata(ctx, &scoped)
 	}
 	merged := &types.SearchMetadataResult{}
 	fetch := *req
@@ -382,7 +482,18 @@ func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMet
 	}
 	seen := map[string]struct{}{}
 	for _, impl := range engines {
-		part, err := impl.SearchMetadata(ctx, &fetch)
+		scoped := fetch
+		if len(kbIDs) > 0 {
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
+			if filterErr != nil {
+				return nil, filterErr
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			scoped.Filter = cloneFilterWithKBIDs(req.Filter, filtered)
+		}
+		part, err := impl.SearchMetadata(ctx, &scoped)
 		if err != nil {
 			return nil, err
 		}
@@ -469,14 +580,14 @@ func (r *RoutingEngine) SupportsPageRank() bool {
 }
 
 func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *gorm.DB, kbIDs []string, conditions []map[string]interface{}, logic string) []string {
-	engines, err := r.enginesForDatasets(kbIDs)
+	engines, err := r.enginesForDatasets(ctx, kbIDs)
 	if err != nil {
 		return nil
 	}
 	if len(engines) == 1 {
 		ids := kbIDs
 		if len(kbIDs) > 0 {
-			filtered, filterErr := filterKbIDsForEngine(r, engines[0], kbIDs)
+			filtered, filterErr := filterKbIDsForEngine(ctx, r, engines[0], kbIDs)
 			if filterErr != nil {
 				return nil
 			}
@@ -490,7 +601,7 @@ func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *g
 	var out []string
 	seen := map[string]struct{}{}
 	for _, impl := range engines {
-		filtered, filterErr := filterKbIDsForEngine(r, impl, kbIDs)
+		filtered, filterErr := filterKbIDsForEngine(ctx, r, impl, kbIDs)
 		if filterErr != nil {
 			return nil
 		}
@@ -512,15 +623,63 @@ func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *g
 	return out
 }
 
-func filterKbIDsForEngine(r *RoutingEngine, impl DocEngine, kbIDs []string) ([]string, error) {
+func (r *RoutingEngine) groupNames(ctx context.Context, datasetIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(datasetIDs))
+	var missing []string
+	for _, id := range datasetIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, seen := out[id]; seen {
+			continue
+		}
+		r.pinMu.Lock()
+		pin, pinned := r.pins[id]
+		r.pinMu.Unlock()
+		if pinned {
+			out[id] = pin.group
+			continue
+		}
+		missing = append(missing, id)
+		out[id] = ""
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	if r.batchLookup != nil {
+		resolved, err := r.batchLookup(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range missing {
+			out[id] = strings.TrimSpace(resolved[id])
+		}
+		return out, nil
+	}
+	for _, id := range missing {
+		name, err := r.groupName(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, nil
+}
+
+func filterKbIDsForEngine(ctx context.Context, r *RoutingEngine, impl DocEngine, kbIDs []string) ([]string, error) {
 	if len(kbIDs) == 0 {
 		return kbIDs, nil
 	}
+	names, err := r.groupNames(ctx, kbIDs)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
 	for _, id := range kbIDs {
-		resolved, err := r.engineForDataset(id)
-		if err != nil {
-			return nil, err
+		resolved, resolveErr := r.engineForGroup(names[id])
+		if resolveErr != nil {
+			return nil, resolveErr
 		}
 		if resolved == impl {
 			out = append(out, id)

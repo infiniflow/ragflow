@@ -27,6 +27,7 @@ import (
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
+	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/knowledge_compile"
 	"ragflow/internal/permission"
@@ -405,7 +406,9 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 				zap.String("documentID", removal.doc.ID), zap.String("kbID", removal.doc.KbID), zap.Error(engineErr))
 		}
 		cleanupPreviewArtifacts(cleanupCtx, removal.doc)
+		storage.PinDatasetStorageProfile(removal.doc.KbID, removal.kb.StorageProfile)
 		s.cleanupDocumentFiles(cleanupCtx, removal.doc.KbID, removal.fileIDs)
+		storage.UnpinDatasetStorageProfile(removal.doc.KbID)
 	}
 
 	return len(prepared), nil
@@ -612,7 +615,9 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	// removing the file rows and blobs no mapping references any more. A failure
 	// here leaves an unreferenced file behind, which is recoverable. EE keeps the
 	// blob for restore via keepFileBlobForDocumentRestore.
+	storage.PinDatasetStorageProfile(doc.KbID, kb.StorageProfile)
 	s.cleanupDocumentFiles(cleanupCtx, doc.KbID, fileIDs)
+	storage.UnpinDatasetStorageProfile(doc.KbID)
 
 	return nil
 }
@@ -790,6 +795,10 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal prepa
 		return nil
 	}
 	docID, tenantID, kbID := removal.doc.ID, removal.kb.TenantID, removal.doc.KbID
+	storage.PinDatasetStorageProfile(kbID, removal.kb.StorageProfile)
+	engine.PinDatasetResourceGroup(kbID, removal.kb.StorageProfile)
+	defer storage.UnpinDatasetStorageProfile(kbID)
+	defer engine.UnpinDatasetResourceGroup(kbID)
 	indexName := service.IndexName(tenantID)
 	defer s.reclaimDocumentImages(ctx, indexName, kbID, docID, removal.images)
 	deleteCtx, cancel := context.WithTimeout(ctx, cleanupBatchTimeout)

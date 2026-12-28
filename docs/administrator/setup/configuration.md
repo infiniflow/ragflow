@@ -254,9 +254,11 @@ resource_groups:
 
 Mount `/data/ragflow-local` as a persistent volume. A path that exists only inside the container is lost when the container is recreated.
 
+The Compose service name depends on the file in use. `docker/docker-compose.yml` starts `ragflow-cpu`. `docker/docker-compose-macos.yml` and `docker/docker-compose-base.yml` use `ragflow`. Put the mount on the application service for that file.
+
 ```yaml
 services:
-  ragflow:
+  ragflow-cpu:
     volumes:
       - ./ragflow-local:/data/ragflow-local
 ```

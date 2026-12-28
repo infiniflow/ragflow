@@ -107,7 +107,8 @@ func (f *Factory) wrapStorageProfiles(ctx context.Context) error {
 	for name, profile := range profiles {
 		impl, err := newProfileStorage(ctx, profile)
 		if err != nil {
-			return fmt.Errorf("storage profile %s: %w", name, err)
+			common.Warn(fmt.Sprintf("storage profile %s is unavailable: %v", name, err))
+			continue
 		}
 		backends[name] = impl
 	}
