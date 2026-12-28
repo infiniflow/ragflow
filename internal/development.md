@@ -244,11 +244,11 @@ The image contains Go DeepDoc weights, tokenizer assets, and the BPE table. Deep
 > **Note**: The ONNX Runtime native version is pinned in two places that must
 > stay in sync. Bumping one and not the other fails the build with
 > `Error: ONNX Runtime version is inconsistent`:
-> - `internal/common/environments.go` — `DeepDocORTVersion`
+> - `internal/common/model_assets.go` — `DeepDocORTVersion`
 > - `Dockerfile` — `ARG ORT_VERSION`
 >
 > `build.sh` and `tools/scripts/download_dev_deps.py` derive the ORT version at
-> build/download time from `DeepDocORTVersion` in `environments.go` (the Go const
+> build/download time from `DeepDocORTVersion` in `model_assets.go` (the Go const
 > is the single source of truth), so the downloader has no separate `ORT_VERSION`
 > pin to edit. To upgrade ORT, edit the two entries above to the same version,
 > then run the check.
@@ -329,7 +329,7 @@ Launching `./bin/ragflow_server` from the repo root therefore needs no
 `MODEL_DIR` / `DEEPDOC_MODEL_DIR` export; from any other CWD — or an image with
 a different WORKDIR — set `MODEL_DIR` explicitly.
 
-`common.DeepDocModelFiles` (`internal/common/environments.go`) is the
+`common.DeepDocModelFiles` (`internal/common/model_assets.go`) is the
 authoritative list — `HasModelFiles()` refuses to serve when any file in it is
 missing from the model directory.
 

@@ -768,6 +768,9 @@ var (
 	slackUserMentionRe     = regexp.MustCompile(`<@(.*?)>`)
 	slackChannelMentionRe  = regexp.MustCompile(`<#(.*?)\|(.*?)>`)
 	slackSpecialCatchallRe = regexp.MustCompile(`<!([^|]+)\|([^>]+)>`)
+	// Slack escapes only these three characters in text objects.
+	slackEntityReplacer = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
+	slackEntityEscaper  = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
 
 // indexClean normalizes Slack markdown links and mentions into readable text.
@@ -779,7 +782,8 @@ func (c *SlackConnector) indexClean(ctx context.Context, text string) (string, e
 	cleaned = slackReplaceChannelsBasic(cleaned)
 	cleaned = slackReplaceSpecialMentions(cleaned)
 	cleaned = slackReplaceSpecialCatchall(cleaned)
-	return cleaned, nil
+	// Decode after mention processing so escaped literal mention syntax stays text.
+	return slackEntityReplacer.Replace(cleaned), nil
 }
 
 func (c *SlackConnector) replaceUserIDsWithNames(ctx context.Context, text string) (string, error) {
@@ -794,7 +798,9 @@ func (c *SlackConnector) replaceUserIDsWithNames(ctx context.Context, text strin
 			return "", err
 		}
 		if name != "" {
-			text = strings.ReplaceAll(text, match[0], "@"+name)
+			// Display names are plain fields, not encoded message text.
+			// Protect them from the final message-text decoding pass.
+			text = strings.ReplaceAll(text, match[0], "@"+slackEntityEscaper.Replace(name))
 		}
 	}
 	return text, nil

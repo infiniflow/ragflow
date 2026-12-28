@@ -104,4 +104,30 @@ describe('BulkOperateBar', () => {
     fireEvent.click(parseButton);
     expect(handleParse).toHaveBeenCalledTimes(1);
   });
+
+  it('forwards disabled and title to action buttons', () => {
+    const handleRun = jest.fn();
+
+    render(
+      <BulkOperateBar
+        count={2}
+        list={[
+          {
+            id: 'run',
+            label: 'Run',
+            icon: ParseIcon,
+            onClick: handleRun,
+            disabled: true,
+            title: 'Request in progress',
+          },
+        ]}
+      />,
+    );
+
+    const runButton = screen.getByRole('menuitem', { name: /Run/ });
+    expect(runButton).toBeDisabled();
+    expect(runButton).toHaveAttribute('title', 'Request in progress');
+    fireEvent.click(runButton);
+    expect(handleRun).not.toHaveBeenCalled();
+  });
 });

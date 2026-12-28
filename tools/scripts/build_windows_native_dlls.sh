@@ -113,8 +113,8 @@ OFFICE_OXIDE_VERSION="$(go_module_version github.com/yfedoseev/office_oxide/go "
 [ -n "$OFFICE_OXIDE_VERSION" ] || die "office_oxide version not found in go.mod"
 PDF_OXIDE_VERSION="$(go_module_version github.com/yfedoseev/pdf_oxide/go "$repo_root")"
 [ -n "$PDF_OXIDE_VERSION" ] || die "pdf_oxide version not found in go.mod"
-ORT_VERSION="$(sed -n 's/^const DeepDocORTVersion = "\([^"]*\)".*/\1/p' "$repo_root/internal/common/environments.go")"
-[ -n "$ORT_VERSION" ] || die "DeepDocORTVersion not found in internal/common/environments.go"
+ORT_VERSION="$(sed -n 's/^const DeepDocORTVersion = "\([^"]*\)".*/\1/p' "$repo_root/internal/common/model_assets.go")"
+[ -n "$ORT_VERSION" ] || die "DeepDocORTVersion not found in internal/common/model_assets.go"
 # The release tag carries the patch suffix (the Windows archive is the same
 # minimal build as the other platforms); download_dev_deps.py owns that string.
 ORT_TAG="$(sed -n 's/^ORT_RELEASE_TAG = "\([^"]*\)".*/\1/p' "$repo_root/tools/scripts/download_dev_deps.py")"

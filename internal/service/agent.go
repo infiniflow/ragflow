@@ -1453,6 +1453,15 @@ func (s *AgentService) UpdateAgent(ctx context.Context, canvasID string, patch m
 			return fmt.Errorf("update agent %s: %w", canvasID, err)
 		}
 	}
+	if release {
+		targetDSL := canvasInstance.DSL
+		if updatedDSL, ok := updates["dsl"].(entity.JSONMap); ok {
+			targetDSL = updatedDSL
+		}
+		if err := pipeline.ValidatePipelineDSL(targetDSL); err != nil {
+			return fmt.Errorf("publish agent %s: %w", canvasID, err)
+		}
+	}
 
 	// Build the version options up front so the canvas row update and the
 	// version save can share one transaction below.
@@ -1582,7 +1591,7 @@ func (s *AgentService) DeleteAgent(ctx context.Context, canvasID string) error {
 		if err := s.canvasDAO.DeleteTx(ctx, tx, canvasID); err != nil {
 			return fmt.Errorf("delete agent %s: %w", canvasID, err)
 		}
-		return nil
+		return permission.DeleteBotExecutionAccess(ctx, tx, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
 	})
 }
 
@@ -1635,6 +1644,9 @@ func (s *AgentService) PublishAgent(ctx context.Context, canvasID string, req *P
 	}
 
 	if err := pipeline.ValidateCanvasOptions(dsl, false); err != nil {
+		return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
+	}
+	if err := pipeline.ValidatePipelineDSL(dsl); err != nil {
 		return nil, fmt.Errorf("publish agent %s: %w", canvasID, err)
 	}
 	if err := validateAgentChatModels(ctx, canvasInstance.EffectiveTenantID(), dsl); err != nil {
@@ -1903,6 +1915,10 @@ func (s *AgentService) RunAgent(ctx context.Context, canvasID, sessionID, versio
 		} else if err := checkAgentSessionRunPermission(ctx, existingSession); err != nil {
 			return nil, fmt.Errorf("RunAgent: session %q not found: %w", sessionID, err)
 		}
+	}
+	ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindCanvas, ID: canvasID})
+	if err != nil {
+		return nil, err
 	}
 	messageID := common.GenerateToken()
 	questionSaved := false

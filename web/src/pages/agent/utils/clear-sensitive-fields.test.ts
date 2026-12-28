@@ -582,6 +582,7 @@ describe('clearSensitiveFields', () => {
     ['exa', { component_name: ' ', name: 'agent' }],
     ['gainflow', { tool_name: 'Agent' }],
     ['gainflow', { component_name: ' ', name: 'agent' }],
+    ['serpwiz', { tool_name: 'Agent' }],
     ['onecli', { tool_name: 'Agent' }],
     ['tinyfish', { tool_name: 'Agent' }],
   ])('clears the %s key when the record is named by %j', (tool, names) => {
@@ -602,7 +603,7 @@ describe('clearSensitiveFields', () => {
     expect(dsl.tools[0].params.api_key).toBe('secret');
   });
 
-  it.each(['exa', 'gainflow', 'tinyfish'])(
+  it.each(['exa', 'gainflow', 'serpwiz', 'tinyfish'])(
     'clears the %s key and the keys nested below it',
     (tool) => {
       const dsl = {
@@ -703,6 +704,38 @@ describe('clearSensitiveFields', () => {
     expect(
       clearSensitiveFields(tools).map((tool) => tool.params.api_key),
     ).toEqual(['', '', 'other']);
+  });
+
+  it('clears SerpWiz credentials across canvas nodes, tools, and tool_params without mutating input', () => {
+    const original = {
+      node: {
+        data: {
+          label: 'SerpWizSearch',
+          form: { api_key: 'sw-node', top_n: 10 },
+        },
+      },
+      tools: [
+        'serpwiz',
+        {
+          component_name: 'SerpWizSearch',
+          function_name: 'google_alt',
+          params: { api_key: 'sw-tool', top_n: 5 },
+        },
+      ],
+      tool_params: {
+        serpwiz: { api_key: 'sw-param', top_n: 5 },
+        google_alt: { api_key: 'sw-alias' },
+      },
+    };
+
+    const result = clearSensitiveFields(original);
+    expect(result.node.data.form).toEqual({ api_key: '', top_n: 10 });
+    expect((result.tools[1] as any).params).toEqual({ api_key: '', top_n: 5 });
+    expect(result.tool_params).toEqual({
+      serpwiz: { api_key: '', top_n: 5 },
+      google_alt: { api_key: '' },
+    });
+    expect(original.node.data.form.api_key).toBe('sw-node');
   });
 
   it('keeps the key of a tool that only mentions Exa in its domains', () => {

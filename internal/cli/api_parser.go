@@ -1804,14 +1804,14 @@ func (p *Parser) parseAPIDropAgent() (*Command, error) {
 func (p *Parser) parseAPIDropAPIKey() (*Command, error) {
 	p.nextToken() // consume KEY
 
-	apiKey, err := p.parseQuotedString()
+	keyID, err := p.parseQuotedString()
 	if err != nil {
 		return nil, err
 	}
 	p.nextToken()
 
 	cmd := NewCommand("api_delete_api_key")
-	cmd.Params["api_key"] = apiKey
+	cmd.Params["key_id"] = keyID
 
 	// Semicolon is optional
 	if p.curToken.Type == TokenSemicolon {

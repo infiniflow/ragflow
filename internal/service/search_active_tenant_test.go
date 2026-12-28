@@ -48,7 +48,7 @@ func TestPrepareCompletionKeepsActiveTenantIdentity(t *testing.T) {
 		t.Fatalf("create search: %v", err)
 	}
 
-	plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-1", &SearchCompletionsRequest{Question: "question"})
+	_, plan, code, err := NewSearchService().PrepareCompletion(ctx, "search-1", &SearchCompletionsRequest{Question: "question"})
 	if err != nil {
 		t.Fatalf("PrepareCompletion() error = %v", err)
 	}

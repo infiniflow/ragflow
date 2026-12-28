@@ -347,6 +347,13 @@ func (s *ChatPipelineService) AsyncChat(
 	if role, _ := lastMsg["role"].(string); role != "user" {
 		return nil, fmt.Errorf("the last content of this conversation is not from user")
 	}
+	if chat.ID != "" {
+		var err error
+		ctx, err = permission.AdmitBotExecution(ctx, dao.DB, permission.ResourceRef{Kind: permission.ResourceKindChat, ID: chat.ID})
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := validateChatDatasetAccess(ctx, chat.KBIDs); err != nil {
 		return nil, err
 	}
@@ -436,7 +443,7 @@ func (s *ChatPipelineService) AsyncChat(
 	userID := permission.UserIDFromContext(ctx)
 	if selectedEngine == engineCodex {
 		var fallback *chatModeFallback
-		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs)
+		selectedEngine, fallback = s.selectProEngine(ctx, userID, chat, hasKBs, ontology != nil)
 		if report, _ := ctx.Value(reportChatModeFallbackKey{}).(func(*chatModeFallback)); fallback != nil && report != nil {
 			report(fallback)
 		}
@@ -3120,24 +3127,18 @@ func (s *ChatPipelineService) kbPrompt(kbinfos map[string]interface{}, maxTokens
 	return result
 }
 
-// formatPrompt substitutes {key} placeholders in a prompt string.
+// formatPrompt substitutes {key} placeholders in the template in a single pass.
 func (s *ChatPipelineService) formatPrompt(template string, kwargs map[string]interface{}) string {
-	result := template
+	replacements := make([]string, 0, 2*(len(kwargs)+2))
 	for key, value := range kwargs {
 		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			strVal := fmt.Sprintf("%v", value)
-			result = strings.ReplaceAll(result, placeholder, strVal)
+		if strings.Contains(template, placeholder) {
+			replacements = append(replacements, placeholder, fmt.Sprintf("%v", value))
 		}
 	}
-	// Replace any remaining {unknown} placeholders with empty string.
-	for _, key := range []string{"knowledge", "quote"} {
-		placeholder := "{" + key + "}"
-		if strings.Contains(result, placeholder) {
-			result = strings.ReplaceAll(result, placeholder, " ")
-		}
-	}
-	return result
+	// Explicit values take priority over these defaults.
+	replacements = append(replacements, "{knowledge}", " ", "{quote}", " ")
+	return strings.NewReplacer(replacements...).Replace(template)
 }
 
 // messageFitIn trims messages to fit within a token budget.

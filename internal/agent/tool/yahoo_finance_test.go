@@ -551,15 +551,7 @@ func TestYahooFinanceInfoExposesPythonCompatibleParams(t *testing.T) {
 	if info.Name != "yahoo_finance" || info.Desc != yahooFinanceToolDescription {
 		t.Fatalf("Info = name %q, desc %q", info.Name, info.Desc)
 	}
-	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
-	raw, err := json.Marshal(jsonSchema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	schemaText := string(raw)
+	schemaText := string(marshalToolSchemaJSON(t, info))
 	for _, expected := range []string{
 		`"stock_code"`,
 		`"required":["stock_code"]`,

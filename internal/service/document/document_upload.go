@@ -26,6 +26,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 	"ragflow/internal/service"
 	"ragflow/internal/service/datasetversion"
@@ -63,7 +64,7 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// Resolve (and create if needed) the dataset's file-manager folder up front.
 	// Without the File / file2document linkage the document list (which inner-joins
 	// file2document + file) would never surface the uploaded files.
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, []string{err.Error()}
 	}
@@ -274,7 +275,7 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 		return nil, common.CodeServerError, err
 	}
 
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -303,6 +304,18 @@ func (s *DocumentService) UploadEmptyDocument(ctx context.Context, kb *entity.Kn
 		return nil, common.CodeServerError, err
 	}
 	return docToRawMap(doc), common.CodeSuccess, nil
+}
+
+// uploadTenantID scopes a dataset's file-manager tree to the dataset tenant,
+// not the uploading member, so files uploaded by a team member live in the
+// same tenant-owned tree as the dataset.
+func uploadTenantID(kb *entity.Knowledgebase, userID string) string {
+	if kb != nil {
+		if tenantID := strings.TrimSpace(kb.TenantID); tenantID != "" {
+			return tenantID
+		}
+	}
+	return userID
 }
 
 // ensureKBFolder resolves (creating as needed) the per-dataset file-manager
@@ -477,7 +490,7 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	// version, allocated at the end of the request (see InsertDocument).
 	ctx = datasetversion.WithStateSink(ctx)
 
-	kbFolder, err := s.ensureKBFolder(ctx, kb, userID)
+	kbFolder, err := s.ensureKBFolder(ctx, kb, uploadTenantID(kb, userID))
 	if err != nil {
 		return nil, common.CodeServerError, err
 	}
@@ -646,7 +659,7 @@ func docToRawMap(doc *entity.Document) map[string]interface{} {
 		"id":               doc.ID,
 		"kb_id":            doc.KbID,
 		"parser_id":        doc.ParserID,
-		"parser_config":    map[string]interface{}(doc.ParserConfig),
+		"parser_config":    map[string]interface{}(pipelinepkg.NormalizeBuiltinParserConfig(doc.ParserID, doc.PipelineID, doc.ParserConfig)),
 		"created_by":       doc.CreatedBy,
 		"type":             doc.Type,
 		"source_type":      doc.SourceType,

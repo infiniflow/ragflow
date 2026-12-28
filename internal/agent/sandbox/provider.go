@@ -60,6 +60,10 @@ const (
 	// ProviderKosa8 runs each execution in a disposable kosa8 microVM
 	// sandbox through the kosa8 REST API (hosted or self-hosted).
 	ProviderKosa8 ProviderType = "kosa8"
+
+	// ProviderAgent37 runs each execution in a disposable Agent37
+	// instance through the Agent37 REST API.
+	ProviderAgent37 ProviderType = "agent37"
 )
 
 // ExecutionResult carries streams, exit status, and provider metadata.

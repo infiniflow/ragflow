@@ -67,10 +67,6 @@ func (s *Service) CheckResources(ctx context.Context, tenantID string, delta Res
 	return nil
 }
 
-// SyncLoginTokenRateLimit applies the tenant plan to a freshly issued login
-// token.
-func (s *Service) SyncLoginTokenRateLimit(ctx context.Context, tenantID, accessToken string) {}
-
 // SyncAPITokenAccess applies the tenant plan and per-token rate limits to a
 // freshly issued set of API tokens.
 func (s *Service) SyncAPITokenAccess(ctx context.Context, tenantID string, tokens ...string) {}

@@ -446,7 +446,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.DELETE("/:memory_id", r.memoryHandler.DeleteMemory)
 				memory.GET("", r.memoryHandler.ListMemories)
 				memory.GET("/:memory_id/config", r.memoryHandler.GetMemoryConfig)
-				memory.GET("/:memory_id/facts", r.memoryHandler.ListMemoryFacts)
 				memory.POST("/:memory_id/answer", r.memoryHandler.AnswerMemory)
 				memory.GET("/:memory_id/status", r.memoryHandler.GetMemoryStatus)
 				memory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
@@ -454,14 +453,6 @@ func (r *Router) Setup(engine *gin.Engine) {
 				memory.POST("/:memory_id/consolidate", r.memoryHandler.TriggerMemoryConsolidation)
 				memory.POST("/:memory_id/consolidation/reset", r.memoryHandler.ResetMemoryConsolidation)
 				memory.GET("/:memory_id", r.memoryHandler.GetMemoryMessages)
-			}
-
-			// Internal memory routes: the ablation knobs, kept off the public
-			// contract. They exist so an offline experiment can hold one variable
-			// still; their values are not stable API.
-			internalMemory := v1.Group("/internal/memories", ToggleMemory())
-			{
-				internalMemory.POST("/:memory_id/retrieve", r.memoryHandler.RetrieveMemoryFacts)
 			}
 
 			// Message routes

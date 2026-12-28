@@ -771,8 +771,7 @@ func installVersionedTemplateResolvers(t *testing.T, versions map[string]int) {
 	t.Cleanup(func() { common.SetTemplateResolver(testTemplateResolver) })
 }
 
-// numberValue reads an integer column out of a chunk map. Extra values round
-// trip through JSON, so the same write comes back as float64 here.
+// numberValue reads an integer column out of a chunk map. Checkpoints decode numeric values as float64.
 func numberValue(t *testing.T, v any) int64 {
 	t.Helper()
 	switch x := v.(type) {
@@ -876,7 +875,7 @@ func TestKnowledgeCompiler_Wiki_HistoricalDedupDropsDuplicates(t *testing.T) {
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -934,7 +933,7 @@ func TestKnowledgeCompiler_Wiki_UpdateReplacesPageContent(t *testing.T) {
 
 	installVariantTemplateResolver(t, "wiki")
 	c, err := NewKnowledgeCompilerComponent("Compiler", map[string]any{
-		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1", "plan": true,
+		"compilation_template_id": "tpl-wiki", "llm_id": "llm1", "embedding_model": "emb1",
 	})
 	if err != nil {
 		t.Fatalf("NewKnowledgeCompilerComponent: %v", err)
@@ -1464,48 +1463,50 @@ func TestKnowledgeCompilerUsesDatasetEmbeddingModelFromContext(t *testing.T) {
 	}
 }
 
-func TestOverlayTemplateConfigPlanPrecedence(t *testing.T) {
-	boolPtr := func(value bool) *bool { return &value }
-
+func TestOverlayTemplateConfigWikiPlanFromMode(t *testing.T) {
 	cases := []struct {
 		name    string
-		initial *bool
 		cfg     map[string]any
 		want    bool
+		wantErr bool
 	}{
 		{
-			name: "unset_uses_template_plan",
-			cfg:  map[string]any{"plan": true},
+			name: "template_mode_topic_maps_to_plan",
+			cfg:  map[string]any{"mode": "topic"},
 			want: true,
 		},
 		{
-			name: "no_plan_disables_plan",
-			cfg:  map[string]any{"no_plan": true, "plan": true},
+			name: "template_mode_entity_maps_to_no_plan",
+			cfg:  map[string]any{"mode": "entity"},
 			want: false,
 		},
 		{
-			name:    "explicit_dsl_false_overrides_template",
-			initial: boolPtr(false),
-			cfg:     map[string]any{"plan": true},
-			want:    false,
+			name: "empty_mode_means_no_plan",
+			cfg:  map[string]any{},
+			want: false,
 		},
 		{
-			name:    "explicit_dsl_true_overrides_no_plan",
-			initial: boolPtr(true),
-			cfg:     map[string]any{"no_plan": true},
-			want:    true,
+			name:    "invalid_template_mode_errors",
+			cfg:     map[string]any{"mode": "graph"},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			param := common.Param{Plan: tc.initial}
-			overlayTemplateConfig(&param, tc.cfg)
-			if param.Plan == nil {
-				t.Fatal("Plan = nil after template config")
+			param := common.Param{}
+			err := overlayTemplateConfig(&param, tc.cfg)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
 			}
-			if *param.Plan != tc.want {
-				t.Errorf("Plan = %t, want %t", *param.Plan, tc.want)
+			if err != nil {
+				t.Fatalf("overlayTemplateConfig: %v", err)
+			}
+			if param.Plan != tc.want {
+				t.Fatalf("Plan = %v, want %v", param.Plan, tc.want)
 			}
 		})
 	}
@@ -1561,29 +1562,26 @@ func TestProductsToChunkDocs_WikiPageAndSectionRoles(t *testing.T) {
 		Content: "Section body", ParentID: "page-id",
 		Meta: map[string]any{"kind": "section", "slug": "overview", "page_slug": "entity/alpha", "section_level": 1, "source_chunk_ids": []string{"c1"}},
 	}
-	docs, err := productsToChunkDocs([]common.Product{page, section}, "")
-	if err != nil {
-		t.Fatalf("productsToChunkDocs: %v", err)
-	}
+	docs := productsToChunkDocs([]common.Product{page, section}, "")
 	var pageKWD, sectionKWD string
 	var sectionParent, pageBody, sectionBody string
 	for _, d := range docs {
 		row := d.ToMap()
 		indexdoc.RenameTextToContentWithWeight(row)
-		if compiled, _ := d.GetExtraString("compile_kwd"); compiled != "wiki" {
+		if compiled, _ := d.StringField("compile_kwd"); compiled != "wiki" {
 			t.Fatalf("compile_kwd = %q, want wiki", compiled)
 		}
 		for _, field := range []string{"compilation_template_kind_kwd", "page_type_kwd"} {
-			if _, exists := d.Extra[field]; exists {
+			if _, exists := d.Fields[field]; exists {
 				t.Fatalf("retired field %s was written", field)
 			}
 		}
 		// type_kwd distinguishes pages from sections within compile_kwd=wiki.
-		kind, _ := d.GetExtraString("type_kwd")
+		kind, _ := d.StringField("type_kwd")
 		if kind == "wiki_page" {
 			pageKWD = kind
 			pageBody, _ = row["content_with_weight"].(string)
-			if summary, _ := d.GetExtraString("summary_with_weight"); summary != "Body" {
+			if summary, _ := d.StringField("summary_with_weight"); summary != "Body" {
 				t.Errorf("page summary_with_weight = %q, want Body", summary)
 			}
 			// Python's page row has only title_tks; the Infinity writer folds
@@ -1594,19 +1592,19 @@ func TestProductsToChunkDocs_WikiPageAndSectionRoles(t *testing.T) {
 		}
 		if kind == "wiki_section" {
 			sectionKWD = kind
-			sectionParent, _ = d.GetExtraString("parent_kwd")
+			sectionParent, _ = d.StringField("parent_kwd")
 			sectionBody, _ = row["content_with_weight"].(string)
 		}
 		if _, ok := row["md_with_weight"]; ok {
 			t.Error("Wiki rows must not duplicate the body in md_with_weight")
 		}
 		// No Go-only field: Infinity rejects an unknown column.
-		for k := range d.Extra {
+		for k := range d.Fields {
 			if strings.HasPrefix(k, "kc_") {
 				t.Errorf("compiled row carries the non-schema field %q", k)
 			}
 		}
-		if _, ok := d.GetExtraString("tenant_id"); ok {
+		if _, ok := d.StringField("tenant_id"); ok {
 			t.Errorf("compiled row must not carry tenant_id (not a chunk column)")
 		}
 	}
@@ -1673,12 +1671,10 @@ func TestApplyStructureGraphColumnsWritesHypergraphRows(t *testing.T) {
 	}
 	for _, tc := range cases {
 		doc := &schema.ChunkDoc{}
-		if err := applyVariantColumns(doc, common.Product{
+		applyVariantColumns(doc, common.Product{
 			Variant: common.VariantStructure,
 			Meta:    tc.meta,
-		}, variantTokenizer()); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
+		}, variantTokenizer())
 		out := doc.ToMap()
 		for key, want := range tc.want {
 			if got := out[key]; fmt.Sprint(got) != fmt.Sprint(want) {
@@ -1695,20 +1691,16 @@ func TestApplyStructureGraphColumnsWritesHypergraphRows(t *testing.T) {
 
 // hyperedge_ids is the membership relation (E(n) in the paper). It has to survive
 // as a list: a single value would make a shared hypernode look like it belongs to
-// exactly one block. A string list arrives as []string (decodeExtraValue tries the
-// string-slice shape before the generic one), which is the shape the engines'
-// filter layer takes for a list-valued column.
+// exactly one block. The engines accept []string for list-valued columns.
 func TestHyperedgeIDsAreWrittenAsAList(t *testing.T) {
 	doc := &schema.ChunkDoc{}
-	if err := applyVariantColumns(doc, common.Product{
+	applyVariantColumns(doc, common.Product{
 		Variant: common.VariantStructure,
 		Meta: map[string]any{
 			"kind": "hypernode", "node_role": "value",
 			"hyperedge_ids": []string{"e1", "e2", "e3"},
 		},
-	}, variantTokenizer()); err != nil {
-		t.Fatal(err)
-	}
+	}, variantTokenizer())
 	ids, ok := doc.ToMap()["hyperedge_ids"].([]string)
 	if !ok {
 		t.Fatalf("hyperedge_ids = %#v, want a string list", doc.ToMap()["hyperedge_ids"])
@@ -1722,15 +1714,13 @@ func TestHyperedgeIDsAreWrittenAsAList(t *testing.T) {
 // separate, and a leaked key would make an entity filter match a hypernode.
 func TestEntityRowsDoNotCarryHypergraphColumns(t *testing.T) {
 	doc := &schema.ChunkDoc{}
-	if err := applyVariantColumns(doc, common.Product{
+	applyVariantColumns(doc, common.Product{
 		Variant: common.VariantStructure,
 		Meta: map[string]any{
 			"kind": "entity", "name": "Ada Lovelace", "entity_type": "person",
 			"node_role": "key", "hyperedge_ids": []string{"e1"},
 		},
-	}, variantTokenizer()); err != nil {
-		t.Fatal(err)
-	}
+	}, variantTokenizer())
 	out := doc.ToMap()
 	for _, key := range []string{"node_role_kwd", "hyperedge_ids", "path_kwd"} {
 		if _, ok := out[key]; ok {

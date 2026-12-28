@@ -20,12 +20,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
 	"ragflow/internal/engine/internal/esoscommon"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/entity"
+	"ragflow/internal/utility"
 )
 
 func TestIsASCIILetter(t *testing.T) {
@@ -86,19 +88,18 @@ func TestCopyFields(t *testing.T) {
 }
 
 func TestChunkExtraTextEncoding(t *testing.T) {
-	const encoded = `{"image_refs":[],"producer":"pdf"}`
 	row := map[string]any{"extra": map[string]any{"producer": "pdf", "image_refs": []any{}}}
-	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}, {"extra": encoded}} {
+	for _, input := range []map[string]any{row, {"extra": entity.JSONMap{"producer": "pdf", "image_refs": []any{}}}} {
 		doc, err := esoscommon.CopyChunkFields(input)
-		if err != nil || doc["extra"] != encoded {
+		if err != nil || doc["extra"] != `{"image_refs":[],"producer":"pdf"}` {
 			t.Fatalf("extra = %#v, err = %v", doc["extra"], err)
 		}
 	}
 	if _, ok := row["extra"].(map[string]any); !ok {
 		t.Fatal("encoding mutated the original chunk")
 	}
-	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": map[string]any{"bad": make(chan int)}}); err == nil {
-		t.Fatal("unencodable extra must fail the write")
+	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": []any{}}); err == nil {
+		t.Fatal("non-object extra must fail the write")
 	}
 }
 
@@ -473,4 +474,103 @@ func TestRefreshChunkIndex(t *testing.T) {
 		}
 	}
 
+}
+
+func TestChunkSourceDecodesStoredExtraOnlyOnRead(t *testing.T) {
+	const object = `{"handle":18446744073709551615}`
+	quoted, _ := json.Marshal(object)
+	for _, value := range []any{json.RawMessage(object), object, string(quoted)} {
+		data, _ := json.Marshal(map[string]any{"extra": value, "score": 1})
+		var row esoscommon.ChunkSource
+		if err := json.Unmarshal(data, &row); err != nil {
+			t.Fatal(err)
+		}
+		extra, ok := row["extra"].(map[string]any)
+		if !ok || extra["handle"] != json.Number("18446744073709551615") || row["score"] != float64(1) {
+			t.Fatal(row)
+		}
+	}
+	for _, value := range []string{`{"extra":"{bad"}`, `{"extra":[]}`} {
+		var row esoscommon.ChunkSource
+		if err := json.Unmarshal([]byte(value), &row); err == nil {
+			t.Fatalf("accepted %s", value)
+		}
+	}
+	if _, err := esoscommon.CopyChunkFields(map[string]any{"extra": object}); err == nil {
+		t.Fatal("accepted text on write")
+	}
+}
+
+func TestUpdateByQueryResults(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		ok     bool
+	}{
+		{200, `{"updated":0,"failures":[]}`, true},
+		{200, `{"updated":1,"timed_out":true}`, false},
+		{200, `{"updated":1,"version_conflicts":2}`, false},
+		{200, `{"updated":1,"failures":[{"cause":{"reason":"bad mapping"}}]}`, false},
+		{200, `{}`, false},
+		{200, `{"updated":`, false},
+		{503, `{"updated":1}`, false},
+	} {
+		err := esoscommon.UpdateChunksByQuery(t.Context(), func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodPost || r.URL.Path != "/ragflow_test/_update_by_query" {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+			}
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		}, "ragflow_test", map[string]any{"term": map[string]any{"doc_id": "a"}}, map[string]any{"available_int": 1})
+		if (err == nil) != tc.ok {
+			t.Errorf("response %d %s: %v", tc.status, tc.body, err)
+		}
+	}
+}
+
+func TestChunkExtraSingleUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{map[string]any{"handle": uint64(1<<64 - 1)}, `{"handle":18446744073709551615}`},
+		{map[string]any{}, "{}"},
+		{nil, "{}"},
+	} {
+		fields, err := esoscommon.CopyChunkFields(map[string]any{"extra": tc.value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := esoscommon.ChunkUpdate(fields, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var update struct {
+			Doc map[string]any `json:"doc"`
+		}
+		if err := json.Unmarshal(body, &update); err != nil || update.Doc["extra"] != tc.want {
+			t.Fatalf("update=%s err=%v", body, err)
+		}
+	}
+}
+
+func TestChunkExtraMappings(t *testing.T) {
+	for _, file := range []string{"mapping.json", "os_mapping.json"} {
+		path, err := utility.FindConfFileInProject(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(*path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Mappings struct{ Properties map[string]map[string]any }
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		if extra := config.Mappings.Properties["extra"]; extra["type"] != "text" || extra["index"] != false {
+			t.Errorf("%s: expected unindexed text, got %v", file, extra)
+		}
+	}
 }

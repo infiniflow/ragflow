@@ -37,32 +37,20 @@ const (
 	// MemoryConsolidationFailed means the last pass failed and will be retried
 	// by the durable memory task, not by this row.
 	MemoryConsolidationFailed MemoryConsolidationStatus = "failed"
-	// MemoryConsolidationWaiting means a pass was requested while extraction
-	// still had work queued for this memory. A pass started then would read a
-	// half-written row set, fold the rows it found and immediately be owed
-	// another one: on a memory waiting for its last extraction task that is not
-	// a slow pass but an endless one, re-queued every reconcile cycle, and it
-	// starves the extraction it is waiting for because both run on the same
-	// workers. A waiting row is therefore skipped by the reconciler and promoted
-	// to pending by the extraction that finishes the row set.
+	// MemoryConsolidationWaiting is awakened by the last extraction, or
+	// recovered by the scanner if an earlier worker missed the handoff.
 	MemoryConsolidationWaiting MemoryConsolidationStatus = "waiting"
-	// MemoryConsolidationExhausted means the pass failed often enough that a
-	// timer no longer schedules it. Only new extraction (Promote) or an explicit
-	// retry moves it again; without this the row retries forever, which is how a
-	// single poisoned memory keeps a queue busy for hours.
+	// MemoryConsolidationExhausted requires new input or a manual retry.
 	MemoryConsolidationExhausted MemoryConsolidationStatus = "exhausted"
 )
 
-// MemoryConsolidation is the per-memory consolidation state. The durable task
-// row (memory_task, kind=consolidate) owns scheduling, leases and retries;
-// this row owns what the UI reports: the last successful pass and the pending
-// or failed state between passes.
+// MemoryConsolidation records outstanding work and the last pass outcome.
+// The durable task owns execution leases, retry times and attempt counts.
 type MemoryConsolidation struct {
 	MemoryID string                    `gorm:"column:memory_id;primaryKey;size:32" json:"memory_id"`
 	Status   MemoryConsolidationStatus `gorm:"column:status;size:16;not null;default:'idle';index" json:"status"`
-	// OwnerTaskID is the durable task holding the running pass. It lets a stale
-	// pass be taken over after a crash: the task row's lease, not this row, says
-	// whether the pass is still alive.
+	// OwnerTaskID identifies the consolidation task across retries. In
+	// waiting it identifies the extraction that most recently added facts.
 	OwnerTaskID    string     `gorm:"column:owner_task_id;size:32;not null;default:''" json:"owner_task_id"`
 	ConsolidatedAt *time.Time `gorm:"column:consolidated_at;default:null" json:"consolidated_at,omitempty"`
 	AttemptCount   int        `gorm:"column:attempt_count;not null;default:0" json:"attempt_count"`

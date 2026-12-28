@@ -40,6 +40,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service"
 )
 
@@ -206,7 +207,27 @@ func webhookCtx(method, path, body, contentType string) (*gin.Context, *httptest
 	return c, w
 }
 
-func newWebhookTestAgentHandler(loader canvasLoader) *AgentHandler {
+func newWebhookTestAgentHandler(t *testing.T, loader canvasLoader) *AgentHandler {
+	t.Helper()
+	db := setupHandlerAgentsTestDB(t)
+	original := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = original })
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "u-1", "u-1"); err != nil {
+		t.Fatalf("prepare webhook permission fixture: %v", err)
+	}
+	var cv *entity.UserCanvas
+	switch fake := loader.(type) {
+	case *fakeCanvasLoader:
+		cv = fake.canvas
+	case *webhookWorkflowLoader:
+		cv = fake.canvas
+	}
+	if cv != nil {
+		if err := db.Create(cv).Error; err != nil {
+			t.Fatalf("create webhook canvas: %v", err)
+		}
+	}
 	return &AgentHandler{
 		loader: loader,
 		webhookCredentials: &fakeAgentWebhookCredentialManager{
@@ -230,7 +251,8 @@ func TestPublicWebhookRunsAsCredentialIdentityWithoutUserToken(t *testing.T) {
 		credential: entity.AgentWebhookCredential{UserID: "webhook-caller", TenantID: tenantID},
 		token:      "external-capability",
 	}
-	h := &AgentHandler{loader: loader, webhookCredentials: credentials}
+	h := newWebhookTestAgentHandler(t, loader)
+	h.webhookCredentials = credentials
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 	c.Delete("user")
 	c.Request.URL.RawQuery = "credential=external-capability&value=visible"
@@ -272,7 +294,8 @@ func TestPublicWebhookRejectsMissingOrInvalidCredential(t *testing.T) {
 		t.Run("token="+token, func(t *testing.T) {
 			loader := &fakeCanvasLoader{canvas: makeWebhookCanvas("c1", "canvas-owner", "Webhook", nil)}
 			credentials := &fakeAgentWebhookCredentialManager{token: "valid-capability"}
-			h := &AgentHandler{loader: loader, webhookCredentials: credentials}
+			h := newWebhookTestAgentHandler(t, loader)
+			h.webhookCredentials = credentials
 			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 			c.Delete("user")
 			c.Request.Header.Set("Authorization", "Bearer user-api-key")
@@ -351,7 +374,7 @@ func TestWebhookHeaderSchemaAcceptsMixedCase(t *testing.T) {
 				}},
 			})
 			loader := &fakeCanvasLoader{canvas: cv}
-			h := newWebhookTestAgentHandler(loader)
+			h := newWebhookTestAgentHandler(t, loader)
 			h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 			c, w := webhookCtx("POST", path, `{}`, "application/json")
 			c.Request.Header.Set("X-Request-ID", "request-123")
@@ -370,7 +393,7 @@ func TestWebhookRunsAsCredentialCaller(t *testing.T) {
 				"execution_mode": executionMode,
 			})
 			loader := &fakeCanvasLoader{canvas: cv, runStarted: make(chan string, 1)}
-			h := newWebhookTestAgentHandler(loader)
+			h := newWebhookTestAgentHandler(t, loader)
 			h.webhookCredentials = &fakeAgentWebhookCredentialManager{
 				credential: entity.AgentWebhookCredential{UserID: "webhook-caller", TenantID: "canvas-owner"},
 				token:      "test-capability",
@@ -405,7 +428,7 @@ func TestWebhookRunsAsCredentialCaller(t *testing.T) {
 // envelope when LoadCanvasByID returns ErrUserCanvasNotFound. This is
 // the deliberate divergence from mapAgentError (which would surface 103).
 func TestWebhook_RejectsUnknownCanvas(t *testing.T) {
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{err: dao.ErrUserCanvasNotFound})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{err: dao.ErrUserCanvasNotFound})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -427,7 +450,7 @@ func TestWebhook_RejectsUnknownCanvas(t *testing.T) {
 func TestWebhook_DataFlowRejected(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
 	cv.CanvasCategory = "dataflow_canvas"
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -445,7 +468,7 @@ func TestWebhook_DataFlowRejected(t *testing.T) {
 // mode="Webhook".
 func TestWebhook_RejectsMissingWebhookConfig(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Manual", nil) // wrong mode
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -471,7 +494,7 @@ func TestWebhook_AcceptsLowercaseMode(t *testing.T) {
 				"execution_mode": "Immediately",
 			})
 			loader := &fakeCanvasLoader{canvas: cv}
-			h := newWebhookTestAgentHandler(loader)
+			h := newWebhookTestAgentHandler(t, loader)
 			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"order_id":"A-1001"}`, "application/json")
 
 			h.Webhook(c)
@@ -502,7 +525,7 @@ func TestWebhook_MalformedJSONIsTheCallersError(t *testing.T) {
 		}},
 	})
 	loader := &fakeCanvasLoader{canvas: cv}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	// Truncated JSON: the field is there, the document is not valid.
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"order_id": `, "application/json")
 
@@ -531,7 +554,7 @@ func TestWebhook_RejectsDisallowedMethod(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 		"methods": []any{"POST"},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("GET", "/api/v1/agents/c1/webhook", ``, "")
 
 	h.Webhook(c)
@@ -564,7 +587,7 @@ func TestWebhook_TokenAuthPasses(t *testing.T) {
 		},
 	})
 	loader := &fakeCanvasLoader{canvas: cv}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 	c.Request.Header.Set("X-Webhook-Token", "s3cret")
 
@@ -586,7 +609,7 @@ func TestWebhook_TokenAuthFails(t *testing.T) {
 			},
 		},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 	c.Request.Header.Set("X-Webhook-Token", "wrong")
 
@@ -608,7 +631,7 @@ func TestWebhook_BodySizeLimit(t *testing.T) {
 			"max_body_size": "1kb",
 		},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook",
 		strings.Repeat("a", 2048), "text/plain")
 
@@ -627,7 +650,7 @@ func TestWebhook_BodySizeLimitTooLarge(t *testing.T) {
 			"max_body_size": "11mb",
 		},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -655,7 +678,7 @@ func TestWebhook_BasicAuthPasses(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 	c.Request.SetBasicAuth("alice", "wonderland")
 
@@ -676,7 +699,7 @@ func TestWebhook_BasicAuthFails(t *testing.T) {
 			},
 		},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 	c.Request.SetBasicAuth("alice", "wrong")
 
@@ -704,7 +727,7 @@ func TestWebhook_SchemaExtractionRequired(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook?other=v", ``, "")
 
 	h.Webhook(c)
@@ -732,7 +755,7 @@ func TestWebhook_SchemaExtractionTypeMismatch(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"n":"abc"}`, "application/json")
 
 	h.Webhook(c)
@@ -766,7 +789,7 @@ func TestWebhook_ImmediatelyReturnsConfiguredStatus(t *testing.T) {
 			{Type: "done", Data: ""},
 		},
 	}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -794,7 +817,7 @@ func TestWebhook_DefaultModeAggregatesContent(t *testing.T) {
 			{Type: "done", Data: ""},
 		},
 	}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -857,7 +880,7 @@ func TestWebhook_DefaultModePropagatesTerminalEvents(t *testing.T) {
 			cv := makeWebhookCanvas("c1", "u-1", "Webhook", map[string]any{
 				"execution_mode": "Streaming",
 			})
-			h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, events: []canvas.RunEvent{tt.event}})
+			h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv, events: []canvas.RunEvent{tt.event}})
 			var trace []canvas.RunEvent
 			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 				trace = append(trace, ev)
@@ -906,7 +929,7 @@ func TestWebhook_DefaultModeRedactsStartError(t *testing.T) {
 		"execution_mode": "Streaming",
 	})
 	startErr := errors.Join(errors.New("dial mysql password=secret"), service.ErrAgentStorageError)
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, runErr: startErr})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv, runErr: startErr})
 	var trace []canvas.RunEvent
 	h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 		trace = append(trace, ev)
@@ -962,7 +985,7 @@ func TestRunWebhookDetachedAppendsFinishedTrace(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
-			h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, events: tt.events, runErr: tt.runErr})
+			h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv, events: tt.events, runErr: tt.runErr})
 			var trace []canvas.RunEvent
 			h.webhookTraceAppender = func(_ context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 				trace = append(trace, ev)
@@ -994,7 +1017,7 @@ func TestRunWebhookDetachedRecordsTimeoutTrace(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
 			tt.loader.canvas = cv
-			h := newWebhookTestAgentHandler(tt.loader)
+			h := newWebhookTestAgentHandler(t, tt.loader)
 			var trace []canvas.RunEvent
 			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 				if err := ctx.Err(); err != nil {
@@ -1021,7 +1044,7 @@ func TestRunWebhookDetachedRecordsTimeoutTrace(t *testing.T) {
 
 func TestRunWebhookSyncRecordsCancelledTrace(t *testing.T) {
 	cv := makeWebhookCanvas("c1", "u-1", "Webhook", nil)
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv, waitForCancellation: true})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv, waitForCancellation: true})
 	var trace []canvas.RunEvent
 	h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 		if err := ctx.Err(); err != nil {
@@ -1075,7 +1098,7 @@ func TestWebhookBufferedTerminalEventAfterCancellationUsesCleanupContext(t *test
 					Data: `{"message":"Agent run was cancelled."}`,
 				}},
 			}
-			h := newWebhookTestAgentHandler(loader)
+			h := newWebhookTestAgentHandler(t, loader)
 			var trace []canvas.RunEvent
 			h.webhookTraceAppender = func(ctx context.Context, _ string, _ time.Time, ev canvas.RunEvent) {
 				if err := ctx.Err(); err != nil {
@@ -1128,7 +1151,7 @@ func TestWebhook_InvalidResponseStatusRange(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 500},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{}`, "application/json")
 
 	h.Webhook(c)
@@ -1211,7 +1234,7 @@ func assertWebhookRejectsBodyReadError(t *testing.T, request webhookReadErrorCas
 		},
 	})
 	loader := &fakeCanvasLoader{canvas: cv}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", path, "", request.contentType)
 	// Exercise the stream limit, not the Content-Length pre-check.
 	c.Request.ContentLength = -1
@@ -1321,7 +1344,7 @@ func TestWebhook_MultipartReturns501(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook",
 		"--boundary\r\nContent-Disposition: form-data; name=\"k\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nv\r\n--boundary--\r\n",
 		"multipart/form-data; boundary=boundary")
@@ -1348,7 +1371,7 @@ func TestWebhook_ContentTypeMismatchReturns102(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	// text/plain where the config demands application/json.
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", "raw body", "text/plain")
 
@@ -1377,7 +1400,7 @@ func TestWebhook_ContentTypesEmptyAllowsAnything(t *testing.T) {
 		"response":       map[string]any{"status": 200},
 	})
 	loader := &fakeCanvasLoader{canvas: cv}
-	h := newWebhookTestAgentHandler(loader)
+	h := newWebhookTestAgentHandler(t, loader)
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"k":"v"}`, "text/plain")
 
 	h.Webhook(c)
@@ -1400,7 +1423,7 @@ func TestWebhook_ContentTypeMissingHeaderRejected(t *testing.T) {
 		"execution_mode": "Immediately",
 		"response":       map[string]any{"status": 200},
 	})
-	h := newWebhookTestAgentHandler(&fakeCanvasLoader{canvas: cv})
+	h := newWebhookTestAgentHandler(t, &fakeCanvasLoader{canvas: cv})
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook", `{"k":"v"}`, "")
 	// ↑ "" content-type means the header is absent. gin will not
 	// produce a default Content-Type on a POST so this is a clean
@@ -1454,7 +1477,7 @@ func TestWebhookSavedDSLRepresentations(t *testing.T) {
 						delete(comps, "begin")
 					}
 					loader := &fakeCanvasLoader{canvas: cv}
-					h := newWebhookTestAgentHandler(loader)
+					h := newWebhookTestAgentHandler(t, loader)
 					c, w := webhookCtx("POST", "/api/v1/agents/c1"+endpoint, "{}", "application/json")
 					token := "fixture-token"
 					if scenario == "invalid token" {

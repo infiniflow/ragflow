@@ -81,7 +81,7 @@ func TestWebhookHeaderReachesDownstreamMessage(t *testing.T) {
 				"obj":      map[string]any{"component_name": "Message", "params": map[string]any{"content": "{{begin@headers." + field + "}}"}},
 				"upstream": []string{"begin"},
 			}
-			h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+			h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 			h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 			c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
 			c.Request.Header.Set(field, "request-123")
@@ -155,7 +155,7 @@ func TestWebhookOutOfRangeExponentSurvivesIteration(t *testing.T) {
 		map[string]any{"id": "begin", "type": "beginNode", "position": map[string]any{"x": 0, "y": 0}, "data": map[string]any{"label": "Begin", "name": "Begin"}},
 		map[string]any{"id": "fmt", "type": "stringTransformNode", "parentId": "iterate", "position": map[string]any{"x": 0, "y": 0}, "data": map[string]any{"label": "Fmt", "name": "Fmt"}},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
 		`{"amount":1e400,"items":["a","b"]}`, "application/json")
@@ -202,7 +202,7 @@ func TestWebhookRequestSectionReachesDownstreamMessage(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{"order_id":"A-1001","amount":12.5}`, "application/json")
 
@@ -248,7 +248,7 @@ func TestWebhookRepeatedFormFieldIsIndexableDownstream(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
 		"order_id=A-1001&tag=urgent&tag=erp", "application/x-www-form-urlencoded")
@@ -293,7 +293,7 @@ func TestWebhookRepeatedFormFieldIsIndexableInRawRequest(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
 		"order_id=A-1001&tag=urgent&tag=erp", "application/x-www-form-urlencoded")
@@ -334,7 +334,7 @@ func TestWebhookNumericFormFieldKeepsItsDigits(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test",
 		"order_id=1234567890123456789", "application/x-www-form-urlencoded")
@@ -376,7 +376,7 @@ func TestWebhookBodyReachesDownstreamMessage(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{"device_id":"CNC-07","alert_code":"E-1042"}`, "application/json")
 
@@ -414,7 +414,7 @@ func TestWebhookQueryReachesDownstreamMessage(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{}`, "application/json")
 	c.Request.URL.RawQuery = "source=erp"
@@ -455,7 +455,7 @@ func TestWebhookUnknownTemplateFieldIsAnErrorNotSilence(t *testing.T) {
 		}},
 		"upstream": []string{"begin"},
 	}
-	h := newWebhookTestAgentHandler(&webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
+	h := newWebhookTestAgentHandler(t, &webhookWorkflowLoader{&fakeCanvasLoader{canvas: cv}})
 	h.webhookTraceAppender = func(context.Context, string, time.Time, canvas.RunEvent) {}
 	c, w := webhookCtx("POST", "/api/v1/agents/c1/webhook/test", `{"device_id":"CNC-07"}`, "application/json")
 
