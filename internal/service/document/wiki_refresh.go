@@ -115,7 +115,7 @@ func (s *DocumentService) updateDocumentChunkAvailability(ctx context.Context, t
 // availability follows the document status: source chunks (no compile_kwd) and
 // final compiled products (a compile_kwd mapping to a non-wiki variant). Skipped:
 // the wiki variant (wiki_page / wiki_section), whose per-document rows are
-// staging for the dataset-level merge, and unknown-kwd rows such as the
+// staging for the dataset-level merge, retired PageIndex TOC chunks, and unknown-kwd rows such as the
 // wiki_map_active state row or the legacy, KB-scoped wiki_page_graph blob.
 func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, indexName, datasetID, documentID string) ([]string, error) {
 	ids := make([]string, 0)
@@ -126,7 +126,7 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 			KbIDs:        []string{datasetID},
 			Offset:       offset,
 			Limit:        sourceChunkAvailabilityBatchSize,
-			SelectFields: []string{"id", "compile_kwd", "type_kwd"},
+			SelectFields: []string{"id", "compile_kwd", "type_kwd", "toc_kwd"},
 			Filter:       map[string]any{"doc_id": []string{documentID}},
 		})
 		cancel()
@@ -137,7 +137,7 @@ func (s *DocumentService) loadAvailabilityToggleChunkIDs(ctx context.Context, in
 			break
 		}
 		for _, row := range result.Chunks {
-			if enginetypes.IsNavigationRow(row) {
+			if enginetypes.IsNavigationRow(row) || enginetypes.IsRetiredPageIndexRow(row) {
 				continue
 			}
 			if kwd := strings.TrimSpace(documentStoreString(row["compile_kwd"])); kwd != "" {

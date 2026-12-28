@@ -196,6 +196,11 @@ func IsNavigationRow(row map[string]any) bool {
 	return role == "nav_doc" || role == "nav_cluster" || compilationString(row["compile_kwd"]) == "dataset_nav"
 }
 
+// IsRetiredPageIndexRow identifies the TOC chunk written by Python PageIndex.
+func IsRetiredPageIndexRow(row map[string]any) bool {
+	return compilationString(row["toc_kwd"]) == "toc"
+}
+
 func compilationValues(value any) []string {
 	switch value := value.(type) {
 	case string:
