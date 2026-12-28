@@ -17,12 +17,14 @@
 import { Button } from '@/components/ui/button';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { useVisibleIntegrationChildren } from '@/ee/hooks/use-visible-integration-children';
+import { useIsDesktopRuntime } from '@/hooks/use-is-desktop';
 import { cn } from '@/lib/utils';
 import { LucideChevronDown } from 'lucide-react';
-import { useCallback, useState, type PropsWithChildren } from 'react';
+import { useCallback, useMemo, useState, type PropsWithChildren } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
 import {
+  filterIntegrationChildrenForDesktop,
   IntegrationChildren,
   IntegrationsNavItem,
   matchesPath,
@@ -223,8 +225,12 @@ export function CollapsibleNavGroup({
 }
 
 export function IntegrationsNavGroup() {
-  const integrationChildren =
-    useVisibleIntegrationChildren(IntegrationChildren);
+  const isDesktop = useIsDesktopRuntime();
+  const sourceChildren = useMemo(
+    () => filterIntegrationChildrenForDesktop(IntegrationChildren, isDesktop),
+    [isDesktop],
+  );
+  const integrationChildren = useVisibleIntegrationChildren(sourceChildren);
 
   return (
     <CollapsibleNavGroup
