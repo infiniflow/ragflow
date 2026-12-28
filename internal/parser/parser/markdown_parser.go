@@ -45,6 +45,11 @@ func WithInlineImages(ctx context.Context) context.Context {
 	return context.WithValue(ctx, inlineImagesKey{}, true)
 }
 
+// InlineImagesEnabled reports whether ctx requested inline image preservation.
+func InlineImagesEnabled(ctx context.Context) bool {
+	return ctx.Value(inlineImagesKey{}) == true
+}
+
 // dataURIPrefix is the MIME prefix for data URI images.
 const dataURIPrefix = "data:image/"
 

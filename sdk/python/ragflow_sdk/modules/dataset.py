@@ -44,6 +44,12 @@ class DataSet(Base):
                 res_dict.pop(k)
         super().__init__(rag, res_dict)
 
+    def _update_from_dict(self, rag, res_dict):
+        super()._update_from_dict(rag, res_dict)
+        # Base wraps nested dicts in a plain Base, which create_dataset() rejects.
+        if isinstance(res_dict.get("parser_config"), dict):
+            self.parser_config = self.ParserConfig(rag, res_dict["parser_config"])
+
     @property
     def parse_type(self) -> int:
         """1 when parsed by a builtin parser, 2 when parsed by an ingestion pipeline."""

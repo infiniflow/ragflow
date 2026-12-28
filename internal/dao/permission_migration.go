@@ -43,19 +43,19 @@ func migratePermissions(ctx context.Context, db *gorm.DB) error {
 	if shouldSkipMigration(version, permissionMigrationTargetVersion) {
 		return nil
 	}
-	if err := migrateLegacyTenantInvitationStatuses(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Migrate tenant invitation statuses", migrateLegacyTenantInvitationStatuses); err != nil {
 		return err
 	}
-	if err := migrateInvitedByNullable(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Make invited_by nullable", migrateInvitedByNullable); err != nil {
 		return err
 	}
-	if err := migrateTenantModelProviderUserID(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Backfill model provider user IDs", migrateTenantModelProviderUserID); err != nil {
 		return err
 	}
-	if err := migrateAPITokenUserID(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Backfill API token user IDs", migrateAPITokenUserID); err != nil {
 		return err
 	}
-	if err := migrateUserCanvasTenantID(ctx, db); err != nil {
+	if err := runMigrationStep(ctx, db, "Backfill canvas tenant IDs", migrateUserCanvasTenantID); err != nil {
 		return err
 	}
 	if err := setDatabaseMigrationVersion(ctx, db, permissionMigrationTargetVersion); err != nil {
@@ -173,10 +173,11 @@ func remapUserTenantReferences(ctx context.Context, tx *gorm.DB, oldID, newID st
 	}
 	for _, reference := range references {
 		migrator := tx.WithContext(ctx).Migrator()
-		if !migrator.HasTable(reference.table) || !migrator.HasColumn(reference.table, reference.column) {
+		table := tx.WithContext(ctx).Table(reference.table)
+		if !migrator.HasTable(reference.table) || !table.Migrator().HasColumn(&struct{}{}, reference.column) {
 			continue
 		}
-		if err := tx.WithContext(ctx).Table(reference.table).
+		if err := table.
 			Where(reference.column+" = ?", oldID).
 			Update(reference.column, newID).Error; err != nil {
 			return fmt.Errorf("remap %s.%s from membership %s to %s: %w", reference.table, reference.column, oldID, newID, err)

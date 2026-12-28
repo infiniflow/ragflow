@@ -90,6 +90,8 @@ Use a separate **AnySearch** component when the workflow should always search be
 3. In the Agent's user prompt, insert AnySearch's `formalized_content` output using the variable selector and ask the Agent to answer from those sources.
 4. In **Message**, insert the Agent's `content` output. Save the draft, click **Run**, and ask a question such as `Where can I find RAGFlow documentation?` Check the AnySearch output before assessing the answer.
 
+Set the optional **Format** field in the component's debug form, or pass `format` as a named workflow input. Use `json` or `markdown` to choose the result text format. The response envelope stays JSON. In Agent tool calls, set `format` on the query or on each item in `queries`.
+
 AnySearch provides two Canvas outputs:
 
 | Output | Use |

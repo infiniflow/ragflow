@@ -45,7 +45,7 @@
 //  3. Build the raw_message envelope.
 //  4. Insert the UI Task and durable MemoryTask rows atomically.
 //  5. Call embed_and_save on the memory + [raw_message].
-//  6. Publish a task-id wake-up for the async extractor.
+//  6. Activate the task and publish a task-id wake-up for the async extractor.
 //  7. Return not-found + failed lists.
 package service
 
@@ -84,23 +84,27 @@ type MemoryMessage struct {
 	SessionID     string
 	UserInput     string
 	AgentResponse string
-	// CreatedAt is when the turn was written, in memoryTimeLayout. Extraction
-	// resolves relative dates against it; empty means the time is unknown and the
-	// extractor must not invent one.
-	CreatedAt string
+	// CreatedAt is the server-local time. OriginalConversationAt preserves a
+	// supplied RFC3339 timestamp for extraction.
+	CreatedAt              string
+	OriginalConversationAt string
 	// Turns carries a whole session in one task: every turn with its own time, so
 	// extraction sees the session the way hindsight's retain batch does instead of
 	// one isolated exchange at a time. When empty the single UserInput/AgentResponse
 	// pair above is the batch of one.
 	Turns []MemoryTurn
+	// anchorAt keeps the exact reference time for a live write or a task
+	// carrying a server-local timestamp without an offset.
+	anchorAt time.Time
 }
 
 // MemoryTurn is one exchange inside a batched session submission. Its CreatedAt
 // is the turn's own clock, which is what the extractor anchors relative dates to.
 type MemoryTurn struct {
-	UserInput     string
-	AgentResponse string
-	CreatedAt     string
+	UserInput              string
+	AgentResponse          string
+	CreatedAt              string
+	OriginalConversationAt string
 }
 
 // turns returns the message as a list of turns, so callers that predate batching
@@ -112,20 +116,48 @@ func (m MemoryMessage) turns() []MemoryTurn {
 	if m.UserInput == "" && m.AgentResponse == "" {
 		return nil
 	}
-	return []MemoryTurn{{UserInput: m.UserInput, AgentResponse: m.AgentResponse, CreatedAt: m.CreatedAt}}
+	return []MemoryTurn{{
+		UserInput: m.UserInput, AgentResponse: m.AgentResponse,
+		CreatedAt: m.CreatedAt, OriginalConversationAt: m.OriginalConversationAt,
+	}}
 }
 
-// lastTurnAt is the batch's clock: the newest turn time it carries. Extraction
-// falls back to it when a fact does not say when it happened.
-func (m MemoryMessage) lastTurnAt() string {
-	last := m.CreatedAt
-	for _, turn := range m.Turns {
-		if turn.CreatedAt > last {
-			last = turn.CreatedAt
+type memoryConversationClock struct {
+	at       time.Time
+	original string
+	valid    bool
+}
+
+func parseMemoryConversationClock(local, original string) memoryConversationClock {
+	if original != "" {
+		if at, err := time.Parse(time.RFC3339Nano, original); err == nil && isValidMemoryTime(at) && isValidMemoryTime(at.In(time.Local)) {
+			return memoryConversationClock{at: at, original: original, valid: true}
 		}
 	}
-	return last
+	at, err := time.ParseInLocation(memoryTimeLayout, local, time.Local)
+	return memoryConversationClock{at: at, valid: err == nil && isValidMemoryTime(at)}
 }
+
+// lastTurnAt compares actual instants, which can sort differently from their
+// original wall-clock times. A batch without timed turns uses the request time.
+func (m MemoryMessage) lastTurnAt() memoryConversationClock {
+	var last memoryConversationClock
+	for _, turn := range m.Turns {
+		clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt)
+		if clock.valid && (!last.valid || clock.at.After(last.at)) {
+			last = clock
+		}
+	}
+	if last.valid {
+		return last
+	}
+	if m.OriginalConversationAt == "" && !m.anchorAt.IsZero() {
+		return memoryConversationClock{at: m.anchorAt, valid: true}
+	}
+	return parseMemoryConversationClock(m.CreatedAt, m.OriginalConversationAt)
+}
+
+const memoryConversationTimePrefix = "Conversation time: "
 
 // renderTranscript renders every turn with its own timestamp, the same shape a
 // single turn gets. A turn without a time keeps its text and says nothing about
@@ -134,7 +166,7 @@ func renderTranscript(turns []MemoryTurn) string {
 	lines := make([]string, 0, len(turns)*3)
 	for _, turn := range turns {
 		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
-			lines = append(lines, "Conversation time: "+when)
+			lines = append(lines, memoryConversationTimePrefix+when)
 		}
 		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
 	}
@@ -146,45 +178,42 @@ const (
 	// Like observation and topic it is a derived row type: not a configurable
 	// pipeline, never a consolidation source, never evidence for a fact search.
 	memoryTranscriptMessageType = "memory_transcript"
-	// memoryTranscriptChunkChars is the size a transcript chunk is cut at.
-	// hindsight's retain chunker uses the same 3000 characters, and the size is
-	// what decides whether a page can hold the conversation: a whole session is
-	// 160k+ characters, a chunk is one screen.
-	memoryTranscriptChunkChars = 3000
 )
 
 // splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks,
 // at line boundaries. A chunk that ends mid-turn costs the reader the turn's
 // referent; only a single line longer than a whole chunk is cut inside itself,
 // and then on a rune boundary so a multi-byte character is never split.
-func splitTranscriptChunks(content string) []string {
+func splitTranscriptChunks(content string, budget int) []string {
 	content = strings.TrimSpace(content)
-	if content == "" {
+	if content == "" || budget <= 0 {
 		return nil
 	}
-	if len(content) <= memoryTranscriptChunkChars {
+	if utf8.RuneCountInString(content) <= budget {
 		return []string{content}
 	}
-	chunks := make([]string, 0, len(content)/memoryTranscriptChunkChars+1)
+	var chunks []string
 	var builder strings.Builder
+	var chunkRunes int
 	for _, line := range strings.Split(content, "\n") {
-		if builder.Len() > 0 && builder.Len()+len(line)+1 > memoryTranscriptChunkChars {
+		lineRunes := utf8.RuneCountInString(line)
+		if chunkRunes > 0 && lineRunes >= budget-chunkRunes {
 			chunks = append(chunks, builder.String())
 			builder.Reset()
+			chunkRunes = 0
 		}
-		for len(line) > memoryTranscriptChunkChars {
-			head := line[:memoryTranscriptChunkChars]
-			// Trim to a rune boundary before cutting the chunk.
-			for len(head) > 0 && !utf8.ValidString(head) {
-				head = head[:len(head)-1]
-			}
-			chunks = append(chunks, head)
-			line = line[len(head):]
+		for lineRunes > budget {
+			cut := memoryRunePrefixEnd(line, budget)
+			chunks = append(chunks, line[:cut])
+			line = line[cut:]
+			lineRunes -= budget
 		}
-		if builder.Len() > 0 {
+		if chunkRunes > 0 {
 			builder.WriteString("\n")
+			chunkRunes++
 		}
 		builder.WriteString(line)
+		chunkRunes += lineRunes
 	}
 	if builder.Len() > 0 {
 		chunks = append(chunks, builder.String())
@@ -201,10 +230,10 @@ func splitTranscriptChunks(content string) []string {
 // transcript rows on the page lifted summarization from 0.666 to 0.831, and
 // chunk-sized rows are what makes that affordable rather than a one-off.
 func buildTranscriptMessages(
-	ctx context.Context, kv *kvrocks.Client, memoryID string, msg MemoryMessage,
+	ctx context.Context, kv *kvrocks.Client, sourceID int64, memoryID string, msg MemoryMessage, windowChars int,
 ) []map[string]any {
 	content := renderTranscript(msg.turns())
-	chunks := splitTranscriptChunks(content)
+	chunks := splitTranscriptChunks(content, windowChars)
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -216,20 +245,14 @@ func buildTranscriptMessages(
 	// 1.5-3k characters: four of nineteen sessions had no transcript row at all,
 	// and they were exactly the ones a question about the early conversation
 	// needed.
-	anchor := msg.lastTurnAt()
-	now := memoryNow()
-	if anchor != "" {
-		if parsed, parseErr := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); parseErr == nil && isValidMemoryTime(parsed) {
-			now = parsed
-		}
-	}
+	now := memoryReferenceTime(msg)
 	validAt := now.Format(memoryTimeLayout)
 	messages := make([]map[string]any, 0, len(chunks))
 	for _, chunk := range chunks {
 		messages = append(messages, map[string]any{
 			"message_id":     generateRawMessageID(ctx, kv),
 			"message_type":   memoryTranscriptMessageType,
-			"source_id":      0,
+			"source_id":      sourceID,
 			"memory_id":      memoryID,
 			"user_id":        msg.UserID,
 			"agent_id":       msg.AgentID,
@@ -283,11 +306,6 @@ type MemoryMessageService struct {
 	// package-level state and has no init-order race. A nil client falls back
 	// to wall-clock ids.
 	kvrocksClient *kvrocks.Client
-	// mqEngine backs the publish path. It is injected at construction
-	// (inherited from the owning MemoryService) rather than read from the
-	// process-wide engine.GetMessageQueueEngine() global, so the memory
-	// module's publish path carries no package-level global dependency.
-	mqEngine engine.MessageQueue
 	// memoryConfigFn resolves a memory's config (owner tenant, etc.) for the
 	// reconciler. Injected (defaults to s.memories.getMemoryConfig) so the
 	// reconciler can cache per-pass lookups and stay testable without a live
@@ -351,6 +369,7 @@ func NewMemoryMessageService(memories *MemoryService) *MemoryMessageService {
 		},
 	}
 	svc.consolidationChat = svc.chatForConsolidation
+	svc.mergeChat = svc.chatForConsolidationVerify
 	svc.saveMessages = svc.embedAndSaveMessages
 	return svc
 }
@@ -375,7 +394,15 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 	if s == nil || s.memories == nil {
 		return nil, errors.New("memory: nil MemoryMessageService or memory dependency")
 	}
+	if !msg.lastTurnAt().valid {
+		msg.anchorAt = memoryNow()
+	}
 
+	ingest := s.memories.effectiveIngestConfig()
+	save := s.saveMessages
+	if save == nil {
+		save = s.embedAndSaveMessages
+	}
 	res := &QueueSaveResult{}
 	for _, memoryID := range memoryIDs {
 		// (1) Look up the memory (no access control — trusted internal queue processing).
@@ -406,25 +433,18 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 			continue
 		}
 
-		if transcripts := buildTranscriptMessages(ctx, s.kvrocksClient, memoryID, msg); len(transcripts) > 0 {
-			// Best-effort: a chunk store failure degrades the transcript channel,
-			// never the ingestion the extraction depends on.
-			if err := s.embedAndSaveMessages(ctx, mem, transcripts); err != nil {
-				common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+		if err := s.prepareMemorySource(ctx, memoryTask, func(writeCtx context.Context) error {
+			if ingest.WriteTranscript && mem.Memory.MemoryType != dao.MemoryTypeRaw {
+				transcripts := buildTranscriptMessages(writeCtx, s.kvrocksClient, rawMessageID, memoryID, msg, ingest.WindowChars)
+				if len(transcripts) > 0 {
+					if err := save(writeCtx, mem, transcripts); err != nil {
+						common.Warn(fmt.Sprintf("memory: store transcript chunks for %s failed: %v", memoryID, err))
+					}
+				}
 			}
-		}
-		if err := s.embedAndSave(ctx, mem, rawMessage); err != nil {
-			failure := fmt.Errorf("store raw memory message: %w", err)
-			failed, failErr := s.memoryTaskDAO.MarkUnclaimedFailed(ctx, s.memories.db, task.ID, failure.Error())
-			if failErr != nil {
-				failure = errors.Join(failure, fmt.Errorf("mark memory task failed: %w", failErr))
-			} else if !failed {
-				failure = errors.Join(failure, errors.New("memory task was claimed before raw message storage completed"))
-			}
-			res.Failed = append(res.Failed, MemoryFailure{
-				MemoryID: memoryID,
-				FailMsg:  failure.Error(),
-			})
+			return save(writeCtx, mem, []map[string]any{rawMessage})
+		}); err != nil {
+			res.Failed = append(res.Failed, MemoryFailure{MemoryID: memoryID, FailMsg: err.Error()})
 			continue
 		}
 
@@ -435,19 +455,11 @@ func (s *MemoryMessageService) queueSaveToMemoryTask(ctx context.Context, memory
 	return res, nil
 }
 
-// resolveMemoryTenant returns the owning tenant for a memory, caching the
-// outcome (including a missing-memory fallback) across a single reconcile pass
-// via the supplied map. A lookup failure never strands the wake-up: a missing
-// or unresolvable memory resolves to an empty tenant, which the caller routes
-// to the default lane, and the failure is cached for the pass so lingering
-// task rows for the same memory do not re-query the store or repeat the warning
-// on every task of every pass. Because the underlying DAO wraps a not-found
-// result into the same error as a genuine store failure, a lookup error is
-// intentionally not surfaced as a reconcile error — it is a benign fallback to
-// the default lane, not an anomaly the caller must act on.
-func (s *MemoryMessageService) resolveMemoryTenant(ctx context.Context, memoryID string, cache map[string]string) (string, error) {
+// resolveMemoryTenant caches both tenant IDs and the default-lane fallback
+// for one scan. A failed lookup must not strand an already runnable task.
+func (s *MemoryMessageService) resolveMemoryTenant(ctx context.Context, memoryID string, cache map[string]string) string {
 	if tenantID, ok := cache[memoryID]; ok {
-		return tenantID, nil
+		return tenantID
 	}
 	tenantID := ""
 	if mem, memErr := s.memoryConfigFn(ctx, memoryID); memErr != nil {
@@ -456,7 +468,7 @@ func (s *MemoryMessageService) resolveMemoryTenant(ctx context.Context, memoryID
 		tenantID = mem.TenantID
 	}
 	cache[memoryID] = tenantID
-	return tenantID, nil
+	return tenantID
 }
 
 // ReconcileMemoryTasks publishes wake-ups for due, unleased durable memory
@@ -466,11 +478,8 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 	if s == nil {
 		return errors.New("memory: nil MemoryMessageService")
 	}
-	if s.memories == nil {
+	if s.memories == nil || s.memoryTaskDAO == nil {
 		return errors.New("memory: nil memory service dependency")
-	}
-	if s.memoryTaskDAO == nil {
-		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
 	}
 	if s.taskPublisher == nil {
 		return errors.New("memory task publisher is not initialized")
@@ -488,12 +497,16 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return errors.Join(reconcileErr, ctxErr)
 		}
-		// resolveMemoryTenant never returns a non-nil error: a missing or
-		// unresolvable memory is an expected fallback to the default lane, not
-		// an anomaly. The previous `if err != nil { continue }` was dead code
-		// (it could never fire) and, worse, would have stranded the wake-up
-		// had the seam ever errored — so it is removed outright.
-		tenantID, _ := s.resolveMemoryTenant(ctx, task.MemoryID, tenantByMemory)
+		if task.State == entity.MemoryTaskStatePreparing {
+			ready, err := s.recoverMemorySource(ctx, task, tenantByMemory)
+			if err != nil {
+				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: check source for %s: %w", task.TaskID, err))
+			}
+			if !ready {
+				continue
+			}
+		}
+		tenantID := s.resolveMemoryTenant(ctx, task.MemoryID, tenantByMemory)
 		if err = publishMemoryTaskWakeup(ctx, s.taskPublisher, s.tierResolver, tenantID, task.TaskID); err != nil {
 			reconcileErr = errors.Join(reconcileErr, err)
 		}
@@ -501,22 +514,12 @@ func (s *MemoryMessageService) ReconcileMemoryTasks(ctx context.Context, limit i
 	return reconcileErr
 }
 
-// memoryConsolidationStaleAfter is how long a pending or failed consolidation
-// state may sit untouched before the reconciler queues a pass for it. It is long
-// enough that a healthy queue never causes a duplicate task and short enough that
-// a lost wake-up is noticed within one reconcile cycle.
+// Only stale states without a durable task need compensation. Lost
+// notifications for existing tasks are handled by the faster task scan.
 const memoryConsolidationStaleAfter = 5 * time.Minute
 
 const (
-	// memoryConsolidationMaxAttempts is how many failed passes a row is worth
-	// before the timer stops scheduling it. The count is cleared by a success
-	// and by a promotion from extraction, so it measures one streak, not the
-	// memory's whole life.
-	memoryConsolidationMaxAttempts = 6
-	// memoryConsolidationRetryBase is the first retry delay after a failure; it
-	// doubles per attempt up to memoryConsolidationRetryMax. Without it a
-	// failing row is retried every reconcile cycle forever, which is how one
-	// poisoned memory kept a worker pool busy for hours.
+	// Back off legacy orphan states. Active tasks use memoryTaskRetryDelay.
 	memoryConsolidationRetryBase = 30 * time.Second
 	memoryConsolidationRetryMax  = 30 * time.Minute
 	// memoryConsolidationQueuePerPass bounds how many passes one reconcile
@@ -548,11 +551,8 @@ func consolidationRetryDelay(attempts int) time.Duration {
 // no durable task is active. It is the counterpart of ReconcileMemoryTasks: that
 // one republishes due task wake-ups, this one notices rows that never got a task.
 func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context, limit int) error {
-	if s == nil || s.memories == nil || s.memories.db == nil {
+	if s == nil || s.memories == nil || s.memories.db == nil || s.memoryTaskDAO == nil {
 		return errors.New("memory: nil memory service dependency")
-	}
-	if s.memoryTaskDAO == nil {
-		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
 	}
 	now := memoryNow()
 	stale, err := dao.NewMemoryConsolidationDAO().ListStale(ctx, s.memories.db, now.Add(-memoryConsolidationStaleAfter), limit)
@@ -562,122 +562,31 @@ func (s *MemoryMessageService) ReconcileMemoryConsolidations(ctx context.Context
 	if len(stale) == 0 {
 		return nil
 	}
-	queued := 0
+	queued, attempts := 0, 0
 	var reconcileErr error
 	for _, state := range stale {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return errors.Join(reconcileErr, ctxErr)
 		}
-		if state == nil || strings.TrimSpace(state.MemoryID) == "" {
-			continue
-		}
-		active, err := s.memoryTaskDAO.FindActiveByMemory(ctx, s.memories.db, state.MemoryID, entity.MemoryTaskKindConsolidate)
-		if err != nil {
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: look up active consolidation task for %s: %w", state.MemoryID, err))
-			continue
-		}
-		if active != nil {
-			// A live task owns the pass (or will, once it is claimed): the running
-			// state below it is not stale, it is in progress.
-			continue
-		}
-		// Extraction is the producer and consolidation the consumer: a pass
-		// queued while another window is still being written reads a row set
-		// that is about to change, folds what it finds, and is owed another
-		// pass for as long as the extraction lasts. On a memory waiting for its
-		// last window that is not a slow pass but an endless one, and it takes
-		// the workers the extraction needs. Park it as waiting; the extraction
-		// that stores the last window promotes it.
-		extracting, err := s.memoryTaskDAO.HasOtherActiveByMemory(ctx, s.memories.db, state.MemoryID, entity.MemoryTaskKindExtract, "")
-		if err != nil {
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: look up extraction of %s: %w", state.MemoryID, err))
-			continue
-		}
-		if extracting {
-			if state.Status != entity.MemoryConsolidationWaiting {
-				if markErr := dao.NewMemoryConsolidationDAO().MarkWaiting(ctx, s.memories.db, state.MemoryID, now); markErr != nil {
-					reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: park consolidation of %s: %w", state.MemoryID, markErr))
-				}
-			}
-			continue
-		}
-		// A row that keeps failing is a bug or a broken memory, not a schedule
-		// the timer should keep honouring: retire it and leave the reason on it.
-		if state.AttemptCount >= memoryConsolidationMaxAttempts {
-			if markErr := dao.NewMemoryConsolidationDAO().MarkExhausted(ctx, s.memories.db, state.MemoryID,
-				fmt.Sprintf("retired after %d failed passes; last error: %s", state.AttemptCount, state.LastError), now); markErr != nil {
-				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: retire consolidation of %s: %w", state.MemoryID, markErr))
-			} else {
-				common.Warn(fmt.Sprintf("memory: consolidation of %s retired after %d failed passes", state.MemoryID, state.AttemptCount))
-			}
-			continue
-		}
-		// Exponential backoff: the row's own update marks the last attempt.
-		if state.UpdateTime != nil {
-			// update_time is the row's write clock in millis, the same field
-			// ListStale ages the row by; update_date is not maintained by every
-			// writer, so it is not a reliable schedule.
-			if due := time.UnixMilli(*state.UpdateTime).Add(consolidationRetryDelay(state.AttemptCount)); now.Before(due) {
-				continue
-			}
-		}
-		if queued >= memoryConsolidationQueuePerPass {
+		if attempts >= memoryConsolidationQueuePerPass {
 			break
 		}
-		// A running state with no task behind it is the crash footprint: its
-		// owner completed or vanished, so nothing will ever write idle back. It is
-		// recoverable exactly like a pending row, and the takeover in MarkRunning
-		// is what clears the dead owner.
-		if state.Status == entity.MemoryConsolidationRunning {
-			common.Warn(fmt.Sprintf("memory: consolidation state of %s is running with no live task (owner %q); re-queueing the pass",
-				state.MemoryID, state.OwnerTaskID))
-		}
-		mem, err := s.memories.getMemoryConfig(ctx, state.MemoryID)
-		if err != nil {
-			// A memory that no longer exists leaves an orphan state row behind
-			// (the state table has no foreign key). Re-queueing it can never
-			// succeed, and the reconciler would retry it every five minutes for
-			// as long as the row lives, so the row is dropped instead.
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				if delErr := dao.NewMemoryConsolidationDAO().Delete(ctx, s.memories.db, state.MemoryID); delErr != nil {
-					reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: drop orphan consolidation state %s: %w", state.MemoryID, delErr))
-				} else {
-					common.Info(fmt.Sprintf("memory: dropped consolidation state of deleted memory %s", state.MemoryID))
-				}
-				continue
-			}
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: load config of %s: %w", state.MemoryID, err))
+		if state == nil || state.MemoryID == "" {
 			continue
 		}
-		s.requestMemoryConsolidation(ctx, mem)
-		queued++
+		created, err := s.recoverConsolidation(ctx, state.MemoryID, consolidationRecovery)
+		if err != nil {
+			attempts++
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("memory: recover consolidation %s: %w", state.MemoryID, err))
+		} else if created {
+			attempts++
+			queued++
+		}
 	}
 	if queued > 0 {
 		common.Info(fmt.Sprintf("memory: reconciliation queued %d consolidation pass(es) out of %d stale state(s)", queued, len(stale)))
 	}
 	return reconcileErr
-}
-
-// requestConsolidationAfterExtraction decides whether this store finished the
-// row set, and either queues the pass (last window) or parks it (more windows
-// still extracting).
-func (s *MemoryMessageService) requestConsolidationAfterExtraction(ctx context.Context, mem *CreateMemoryResponse, task *entity.MemoryTask) {
-	if mem == nil || task == nil {
-		return
-	}
-	pending, err := s.memoryTaskDAO.HasOtherActiveByMemory(ctx, s.memories.db, task.MemoryID, entity.MemoryTaskKindExtract, task.TaskID)
-	if err != nil {
-		common.Warn(fmt.Sprintf("memory: look up remaining extraction for %s failed, queueing the pass: %v", task.MemoryID, err))
-		s.requestMemoryConsolidation(ctx, mem)
-		return
-	}
-	if pending {
-		if err := dao.NewMemoryConsolidationDAO().MarkWaiting(ctx, s.memories.db, task.MemoryID, memoryNow()); err != nil {
-			common.Warn(fmt.Sprintf("memory: park consolidation of %s failed: %v", task.MemoryID, err))
-		}
-		return
-	}
-	s.requestMemoryConsolidation(ctx, mem)
 }
 
 // generateRawMessageID returns the Redis auto-increment id used by the Python
@@ -715,12 +624,7 @@ func buildRawMessage(
 	// when it happened keeps its own time so imported history lands in the right
 	// window; only a live turn falls back to the moment it was written. A batch
 	// is anchored to its newest turn.
-	now := memoryNow()
-	if anchor := msg.lastTurnAt(); anchor != "" {
-		if parsed, err := time.ParseInLocation(memoryTimeLayout, anchor, time.Local); err == nil && isValidMemoryTime(parsed) {
-			now = parsed
-		}
-	}
+	now := memoryReferenceTime(msg)
 	validAt := now.Format(memoryTimeLayout)
 	return map[string]any{
 		"message_id":   rawMessageID,
@@ -745,13 +649,17 @@ func buildRawMessage(
 	}
 }
 
+// memorySourcePreparationKey identifies extraction tasks created under the
+// preparing protocol. Older pending tasks can predate their raw document.
+const memorySourcePreparationKey = "source_preparation"
+
 // buildMemoryTaskRecords constructs the UI projection and authoritative
 // execution record that are inserted atomically before publishing a wake-up.
 func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessage) (*entity.Task, *entity.MemoryTask) {
 	taskID := newUUIDString()
 	progressMsg := ""
 	digest := fmt.Sprintf("%d", rawMessageID)
-	beginAt := time.Now()
+	beginAt := memoryNow()
 	task := &entity.Task{
 		ID:          taskID,
 		DocID:       memoryID,
@@ -761,17 +669,27 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 		BeginAt:     &beginAt,
 		Digest:      &digest,
 	}
+	clock := msg.lastTurnAt()
+	if !clock.valid {
+		clock.at = memoryNow()
+	}
 	input := entity.JSONMap{
-		"user_id":        msg.UserID,
-		"agent_id":       msg.AgentID,
-		"session_id":     msg.SessionID,
-		"user_input":     msg.UserInput,
-		"agent_response": msg.AgentResponse,
+		memorySourcePreparationKey: true,
+		"user_id":                  msg.UserID,
+		"agent_id":                 msg.AgentID,
+		"session_id":               msg.SessionID,
+		"user_input":               msg.UserInput,
+		"agent_response":           msg.AgentResponse,
 		// The extraction worker resolves relative dates against this value.
 		// A turn that says when it happened must carry that time through,
 		// otherwise an imported 2024 turn is extracted against today's clock
 		// and every "March 29" comes back as the current year.
-		"conversation_at": memoryReferenceTime(msg).Format(memoryTimeLayout),
+		"conversation_at": clock.at.In(time.Local).Format(memoryTimeLayout),
+	}
+	if clock.original != "" {
+		input["original_conversation_at"] = clock.original
+	} else {
+		input["conversation_at_unix"] = clock.at.Unix()
 	}
 	// A session batch travels with the task: the worker extracts the turns as one
 	// conversation, which is what lets a later turn refine an earlier one instead
@@ -783,27 +701,30 @@ func buildMemoryTaskRecords(rawMessageID int64, memoryID string, msg MemoryMessa
 	if turns := msg.turns(); len(turns) > 0 {
 		encoded := make([]map[string]any, 0, len(turns))
 		for _, turn := range turns {
-			encoded = append(encoded, map[string]any{
+			turnInput := map[string]any{
 				"user_input":      turn.UserInput,
 				"agent_response":  turn.AgentResponse,
 				"conversation_at": turn.CreatedAt,
-			})
+			}
+			if turn.OriginalConversationAt != "" {
+				turnInput["original_conversation_at"] = turn.OriginalConversationAt
+			}
+			encoded = append(encoded, turnInput)
 		}
 		input["turns"] = encoded
 	}
+	expires := beginAt.Add(memoryTaskLeaseTTL)
 	memoryTask := &entity.MemoryTask{
-		TaskID:    taskID,
-		MemoryID:  memoryID,
-		SourceID:  rawMessageID,
-		Input:     input,
-		State:     entity.MemoryTaskStatePending,
-		LastError: "",
+		TaskID:         taskID,
+		MemoryID:       memoryID,
+		SourceID:       rawMessageID,
+		Input:          input,
+		State:          entity.MemoryTaskStatePreparing,
+		LeaseOwner:     newUUIDString(),
+		LeaseExpiresAt: &expires,
+		LastError:      "",
 	}
 	return task, memoryTask
-}
-
-func (s *MemoryMessageService) embedAndSave(ctx context.Context, mem *CreateMemoryResponse, rawMessage map[string]any) error {
-	return s.embedAndSaveMessages(ctx, mem, []map[string]any{rawMessage})
 }
 
 // embedAndSaveMessages embeds every message's content with the memory's
@@ -842,6 +763,9 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 			return NewModelFactory().NewEmbeddingModel(permission.WithTenantID(ctx, mem.TenantID), mem.EmbdID)
 		}, nil,
 		func(ctx context.Context, embeddingModel *models.EmbeddingModel) error {
+			if err := memoryTaskContextError(ctx); err != nil {
+				return err
+			}
 			// Embed inside the model's window: memory contents are caller-supplied and
 			// unbounded, and the provider answers 400/20015 instead of truncating them.
 			embeds, invErr := embeddingModel.Embed(ctx, models.EmbedRequest{Texts: contents}, &models.EmbeddingConfig{Dimension: 0}, nil)
@@ -876,12 +800,18 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 	// Always run the create path: on an existing store it reconciles the vector
 	// column and the observation columns, which is how a memory created before
 	// observation consolidation gains them.
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.memories.docEngine.CreateChunkStore(ctx, indexName, mem.ID, vectorDim, "", ""); err != nil {
 		return nil, fmt.Errorf("create message index: %w", err)
 	}
 	docs := make([]map[string]interface{}, len(messages))
 	for i, message := range messages {
 		docs[i] = mapStringAny(message)
+	}
+	if err := memoryTaskContextError(ctx); err != nil {
+		return nil, err
 	}
 	if _, err := s.memories.docEngine.InsertChunks(ctx, docs, indexName, mem.ID, ""); err != nil {
 		return nil, fmt.Errorf("insert message into memory: %w", err)
@@ -898,9 +828,6 @@ func (s *MemoryMessageService) embedAndSaveMessagesWithVectors(ctx context.Conte
 func (s *MemoryMessageService) insertMemoryTask(ctx context.Context, task *entity.Task, memoryTask *entity.MemoryTask) error {
 	if s == nil {
 		return errors.New("nil MemoryMessageService")
-	}
-	if s.memoryTaskDAO == nil {
-		s.memoryTaskDAO = dao.NewMemoryTaskDAO()
 	}
 	return s.memoryTaskDAO.CreateWithTask(ctx, s.memories.db, task, memoryTask)
 }

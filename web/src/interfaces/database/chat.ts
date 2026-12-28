@@ -98,6 +98,7 @@ export interface PromptConfig {
   searchapi_api_key?: string;
   serply_api_key?: string;
   specstream_api_key?: string;
+  tapline_api_key?: string;
   tavily_api_key?: string;
   youcom_api_key?: string;
   web_search_provider?: WebSearchProvider;
@@ -378,6 +379,7 @@ export interface Docagg {
 // }
 
 export interface IToken {
+  key_id: string;
   create_date: string;
   create_time: number;
   tenant_id: string;

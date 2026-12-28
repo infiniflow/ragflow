@@ -148,6 +148,7 @@ export enum Operator {
   OctenSearch = 'OctenSearch',
   ExaSearch = 'ExaSearch',
   GainflowSearch = 'GainflowSearch',
+  BattleTraining = 'BattleTraining',
   SpecStreamSearch = 'SpecStreamSearch',
   SpecStreamExtract = 'SpecStreamExtract',
   AnySearchSearch = 'AnySearchSearch',

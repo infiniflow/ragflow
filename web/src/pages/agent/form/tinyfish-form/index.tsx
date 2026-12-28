@@ -47,6 +47,7 @@ import { useFormValues } from '../../hooks/use-form-values';
 import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
 import { buildOutputList } from '../../utils/build-output-list';
+import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
 import { FormWrapper } from '../components/form-wrapper';
 import { Output } from '../components/output';
@@ -134,10 +135,7 @@ export function TinyFishSearchWidgets() {
 export function withTinyFishTopNDefault<T extends Record<string, any>>(
   values: T,
 ): T {
-  if (values?.top_n !== undefined && values?.top_n !== null) {
-    return values;
-  }
-  return { ...values, top_n: initialTinyFishSearchValues.top_n };
+  return withTopNDefault(values, initialTinyFishSearchValues.top_n);
 }
 
 const TinyFishSearchOutputList = buildOutputList(
