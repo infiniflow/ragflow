@@ -82,6 +82,7 @@ const PROVIDER_ICONS: Record<string, React.ElementType> = {
   tenki: LucideCloudLightning,
   ucloud_agent_sandbox: LucideCloud,
   kosa8: LucideCloudLightning,
+  platinum: LucideCloudLightning,
 };
 
 const SandboxKeys = {
