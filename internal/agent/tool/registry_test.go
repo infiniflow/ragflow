@@ -441,29 +441,33 @@ func TestBuildByName_ExaReadsCanvasParams(t *testing.T) {
 	}
 }
 
-func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
-	tools, err := BuildAll([]string{"GainflowSearch"}, map[string]map[string]any{
-		"gainflowsearch": {
-			"api_key":   "stored-key",
-			"freshness": " Week ",
-			"top_n":     float64(8),
-			"query":     "begin@terms",
-			"outputs":   map[string]any{"json": map[string]any{}},
-		},
-	})
+func buildCanvasToolForTest[T any](t *testing.T, canvasName, paramKey string, params map[string]any) T {
+	t.Helper()
+	tools, err := BuildAll([]string{canvasName}, map[string]map[string]any{paramKey: params})
 	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
+		t.Fatalf("BuildAll(%q): %v", canvasName, err)
 	}
-	gainflowTool, ok := tools[0].(*GainflowTool)
+	got, ok := tools[0].(T)
 	if !ok {
-		t.Fatalf("tools[0] = %T, want *GainflowTool", tools[0])
+		t.Fatalf("tools[0] = %T, want %T", tools[0], got)
 	}
+	return got
+}
+
+func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
+	gainflowTool := buildCanvasToolForTest[*GainflowTool](t, "GainflowSearch", "gainflowsearch", map[string]any{
+		"api_key":   "stored-key",
+		"freshness": " Week ",
+		"top_n":     float64(8),
+		"query":     "begin@terms",
+		"outputs":   map[string]any{"json": map[string]any{}},
+	})
 	want := gainflowDefaults{Freshness: "week", TopN: 8, Query: "begin@terms"}
 	if gainflowTool.apiKey != "stored-key" || gainflowTool.defaults != want {
 		t.Fatalf("defaults = %#v, apiKey = %q", gainflowTool.defaults, gainflowTool.apiKey)
 	}
 
-	for _, params := range []map[string]any{
+	assertBuildByNameRejects(t, "gainflow", []map[string]any{
 		{"api_key": 1},
 		{"query": 5},
 		{"freshness": "decade"},
@@ -471,32 +475,19 @@ func TestBuildByName_GainflowReadsCanvasParams(t *testing.T) {
 		{"top_n": float64(0)},
 		{"top_n": float64(11)},
 		{"top_n": "5"},
-	} {
-		if _, err := BuildByName("gainflow", params); err == nil {
-			t.Errorf("BuildByName(gainflow, %v) succeeded, want an error", params)
-		}
-	}
+	})
 }
 
 func TestBuildByName_SerpWizReadsCanvasParams(t *testing.T) {
-	tools, err := BuildAll([]string{"SerpWizSearch"}, map[string]map[string]any{
-		"serpwizsearch": {
-			"api_key":     "stored-key",
-			"time_period": " Last_Week ",
-			"country":     " de ",
-			"language":    " de ",
-			"top_n":       float64(8),
-			"query":       "begin@terms",
-			"outputs":     map[string]any{"json": map[string]any{}},
-		},
+	serpWizTool := buildCanvasToolForTest[*SerpWizTool](t, "SerpWizSearch", "serpwizsearch", map[string]any{
+		"api_key":     "stored-key",
+		"time_period": " Last_Week ",
+		"country":     " de ",
+		"language":    " de ",
+		"top_n":       float64(8),
+		"query":       "begin@terms",
+		"outputs":     map[string]any{"json": map[string]any{}},
 	})
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	serpWizTool, ok := tools[0].(*SerpWizTool)
-	if !ok {
-		t.Fatalf("tools[0] = %T, want *SerpWizTool", tools[0])
-	}
 	want := serpWizDefaults{TimePeriod: "last_week", Country: "de", Language: "de", TopN: 8, Query: "begin@terms"}
 	if serpWizTool.apiKey != "stored-key" || serpWizTool.defaults != want {
 		t.Fatalf("defaults = %#v, apiKey = %q", serpWizTool.defaults, serpWizTool.apiKey)

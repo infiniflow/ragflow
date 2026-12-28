@@ -14,29 +14,19 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { TopNFormField } from '@/components/top-n-item';
-import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { memo, useMemo } from 'react';
-import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import {
   BattleTrainingOperation,
   initialBattleTrainingValues,
 } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
-import { withTopNDefault } from '../../utils/top-n-default';
-import { FormWrapper } from '../components/form-wrapper';
 import { SelectFormField } from '../components/labeled-select';
-import { Output } from '../components/output';
-import { QueryVariable } from '../components/query-variable';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 const BattleTrainingOperationLabelKeys: Record<
   BattleTrainingOperation,
@@ -86,40 +76,16 @@ export function BattleTrainingWidgets() {
   );
 }
 
-const BattleTrainingOutputList = buildOutputList(
-  initialBattleTrainingValues.outputs,
-);
-
 function BattleTrainingForm({ node }: INextOperatorForm) {
-  const defaultValues = withTopNDefault(
-    useFormValues(initialBattleTrainingValues, node),
-    initialBattleTrainingValues.top_n,
-  );
-  const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...BattleTrainingFormPartialSchema }),
-    [],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: 'onChange',
-  });
-
-  useWatchFormChange(node?.id, form);
-
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <BattleTrainingWidgets></BattleTrainingWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={BattleTrainingOutputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={initialBattleTrainingValues}
+      partialSchema={BattleTrainingFormPartialSchema}
+      validateOnChange
+    >
+      <BattleTrainingWidgets></BattleTrainingWidgets>
+    </StandardSearchNodeForm>
   );
 }
 

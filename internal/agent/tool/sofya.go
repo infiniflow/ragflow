@@ -149,11 +149,11 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		return sofyaErrJSON(fmt.Errorf("sofya: api_key is required")), nil
 	}
 
-	topic, err := sofyaEnumArg("topic", args.Topic, sofyaTopics, "general")
+	topic, err := validateSearchEnumArg("sofya", "topic", args.Topic, sofyaTopics, "general", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
-	freshness, err := sofyaEnumArg("freshness", args.Freshness, sofyaFreshnessValues, "any")
+	freshness, err := validateSearchEnumArg("sofya", "freshness", args.Freshness, sofyaFreshnessValues, "any", true)
 	if err != nil {
 		return sofyaErrJSON(err), nil
 	}
@@ -199,22 +199,6 @@ func (s *SofyaTool) InvokableRun(ctx context.Context, argsJSON string, _ ...tool
 		results = results[:maxResults]
 	}
 	return sofyaJSON(sofyaEnvelope{Results: results}), nil
-}
-
-// sofyaEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// Sofya as-is.
-func sofyaEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, a := range allowed {
-		if v == a {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("sofya: %s %q is not supported, it should be one of %v", name, value, allowed)
 }
 
 // sofyaMaxResultsArg returns the model's result count if it gave a usable

@@ -18,34 +18,26 @@ import { FormContainer } from '@/components/form-container';
 import { TopNFormField } from '@/components/top-n-item';
 import { Form } from '@/components/ui/form';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { useMemo } from 'react';
-import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { SearchApiTimePeriod } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
 import { GoogleCountryOptions, GoogleLanguageOptions } from '../../options';
-import { buildOutputList } from '../../utils/build-output-list';
-import { withTopNDefault } from '../../utils/top-n-default';
 import { useStandardToolForm } from '../tool-form/use-tool-form';
 import { ApiKeyField } from './api-key-field';
 import { FormWrapper } from './form-wrapper';
 import { SelectFormField } from './labeled-select';
-import { Output } from './output';
-import { QueryVariable } from './query-variable';
+import {
+  type StandardSearchInitialValues,
+  StandardSearchNodeForm,
+} from './standard-search-node-form';
 
 export type GoogleSearchProviderFormConfig = {
   apiKeyTipKey: string;
   timePeriodLabelKey: string;
   timePeriodTipKey: string;
   timePeriodOptionKeys: Record<SearchApiTimePeriod, string>;
-  initialValues: {
-    top_n: number;
-    outputs: Record<string, any>;
-    [key: string]: any;
-  };
+  initialValues: StandardSearchInitialValues;
   requireApiKey?: boolean;
 };
 
@@ -112,43 +104,19 @@ export function GoogleSearchProviderNodeForm({
   node,
   config,
 }: INextOperatorForm & { config: GoogleSearchProviderFormConfig }) {
-  const formValues = useFormValues(config.initialValues, node);
-  const defaultValues = useMemo(
-    () => withTopNDefault(formValues, config.initialValues.top_n),
-    [config.initialValues.top_n, formValues],
-  );
   const partialSchema = useGoogleSearchProviderPartialSchema(
     config.requireApiKey,
   );
-  const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...partialSchema }),
-    [partialSchema],
-  );
-  const outputList = useMemo(
-    () => buildOutputList(config.initialValues.outputs),
-    [config.initialValues.outputs],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: config.requireApiKey ? 'onChange' : undefined,
-  });
-
-  useWatchFormChange(node?.id, form);
 
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <GoogleSearchProviderWidgets config={config} />
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={outputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={config.initialValues}
+      partialSchema={partialSchema}
+      validateOnChange={config.requireApiKey}
+    >
+      <GoogleSearchProviderWidgets config={config} />
+    </StandardSearchNodeForm>
   );
 }
 

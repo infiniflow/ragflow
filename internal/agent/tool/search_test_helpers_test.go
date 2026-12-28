@@ -57,11 +57,8 @@ func decodeSearchJSONEnvelope(t *testing.T, raw string) searchJSONEnvelope {
 	return env
 }
 
-func assertSearchToolSchema(t *testing.T, info *schema.ToolInfo, wantName string, wantProps, wantRequired []string) map[string]decodedToolSchemaProp {
+func marshalToolSchemaJSON(t *testing.T, info *schema.ToolInfo) []byte {
 	t.Helper()
-	if info.Name != wantName {
-		t.Errorf("Name = %q, want %q", info.Name, wantName)
-	}
 	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
 	if err != nil {
 		t.Fatalf("ToJSONSchema: %v", err)
@@ -70,6 +67,15 @@ func assertSearchToolSchema(t *testing.T, info *schema.ToolInfo, wantName string
 	if err != nil {
 		t.Fatalf("marshal schema: %v", err)
 	}
+	return raw
+}
+
+func assertSearchToolSchema(t *testing.T, info *schema.ToolInfo, wantName string, wantProps, wantRequired []string) map[string]decodedToolSchemaProp {
+	t.Helper()
+	if info.Name != wantName {
+		t.Errorf("Name = %q, want %q", info.Name, wantName)
+	}
+	raw := marshalToolSchemaJSON(t, info)
 	var parsed struct {
 		Properties map[string]decodedToolSchemaProp `json:"properties"`
 		Required   []string                         `json:"required"`

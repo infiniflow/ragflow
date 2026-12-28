@@ -105,9 +105,11 @@ func formatSearchTransportError(provider string, err error) error {
 	}
 }
 
-// parseSearchEnumArg normalizes case and whitespace, returning fallback when
-// blank and an error when outside allowed.
-func parseSearchEnumArg(provider, name, value string, allowed []string, fallback string) (string, error) {
+// validateSearchEnumArg normalizes case and whitespace, returning fallback when
+// blank and an error when outside allowed. When quotedContract is true, the
+// error preserves the "<provider>: <name> <val> is not supported, it should be
+// one of <allowed>" format used by Search1API/Sofya/You.com.
+func validateSearchEnumArg(provider, name, value string, allowed []string, fallback string, quotedContract bool) (string, error) {
 	v := strings.ToLower(strings.TrimSpace(value))
 	if v == "" {
 		return fallback, nil
@@ -115,7 +117,14 @@ func parseSearchEnumArg(provider, name, value string, allowed []string, fallback
 	if slices.Contains(allowed, v) {
 		return v, nil
 	}
+	if quotedContract {
+		return "", fmt.Errorf("%s: %s %q is not supported, it should be one of %v", provider, name, value, allowed)
+	}
 	return "", fmt.Errorf("%s: %s must be one of %v", provider, name, allowed)
+}
+
+func parseSearchEnumArg(provider, name, value string, allowed []string, fallback string) (string, error) {
+	return validateSearchEnumArg(provider, name, value, allowed, fallback, false)
 }
 
 // parseClampedIntArg parses an optional numeric argument loosely and clamps it

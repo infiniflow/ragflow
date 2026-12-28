@@ -14,25 +14,16 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
 import { TopNFormField } from '@/components/top-n-item';
-import { Form } from '@/components/ui/form';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { memo, useMemo } from 'react';
-import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { GainflowFreshness, initialGainflowSearchValues } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
-import { FormWrapper } from '../components/form-wrapper';
 import { SelectFormField } from '../components/labeled-select';
-import { Output } from '../components/output';
-import { QueryVariable } from '../components/query-variable';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 const GainflowFreshnessLabelKeys: Record<GainflowFreshness, string> = {
   [GainflowFreshness.Any]: 'gainflowFreshnessAny',
@@ -91,40 +82,18 @@ export function GainflowWidgets() {
   );
 }
 
-const GainflowOutputList = buildOutputList(initialGainflowSearchValues.outputs);
-
 function GainflowForm({ node }: INextOperatorForm) {
-  const formValues = useFormValues(initialGainflowSearchValues, node);
-  const defaultValues = useMemo(
-    () => withGainflowTopNDefault(formValues),
-    [formValues],
-  );
   const partialSchema = useGainflowFormPartialSchema();
-  const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...partialSchema }),
-    [partialSchema],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: 'onChange',
-  });
-
-  useWatchFormChange(node?.id, form);
 
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <GainflowWidgets></GainflowWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={GainflowOutputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={initialGainflowSearchValues}
+      partialSchema={partialSchema}
+      validateOnChange
+    >
+      <GainflowWidgets></GainflowWidgets>
+    </StandardSearchNodeForm>
   );
 }
 

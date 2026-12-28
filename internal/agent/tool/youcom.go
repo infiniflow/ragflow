@@ -127,7 +127,7 @@ func (t *YouComTool) InvokableRun(ctx context.Context, argsJSON string, _ ...too
 		return youComJSON(youComEnvelope{Results: []map[string]any{}}), nil
 	}
 
-	freshness, err := youComEnumArg("freshness", args.Freshness, youComFreshnessValues, t.defaults.Freshness)
+	freshness, err := validateSearchEnumArg("youcom", "freshness", args.Freshness, youComFreshnessValues, t.defaults.Freshness, true)
 	if err != nil {
 		return youComErrJSON(err), nil
 	}
@@ -181,22 +181,6 @@ func (t *YouComTool) fetch(ctx context.Context, endpoint string, headers map[str
 		return nil, fmt.Errorf("response body exceeds %d bytes", youComMaxResponseBytes)
 	}
 	return body, nil
-}
-
-// youComEnumArg normalizes a model-supplied enum value. Blank means the
-// default; anything else must be a known value, because it is forwarded to
-// You.com as-is.
-func youComEnumArg(name, value string, allowed []string, fallback string) (string, error) {
-	v := strings.ToLower(strings.TrimSpace(value))
-	if v == "" {
-		return fallback, nil
-	}
-	for _, a := range allowed {
-		if v == a {
-			return v, nil
-		}
-	}
-	return "", fmt.Errorf("youcom: %s %q is not supported, it should be one of %v", name, value, allowed)
 }
 
 // youComMaxResultsArg returns the model's result count if it gave a usable one,

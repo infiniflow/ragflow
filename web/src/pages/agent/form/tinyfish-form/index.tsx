@@ -14,30 +14,21 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
 import { TopNFormField } from '@/components/top-n-item';
-import { Form } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
 import { memo, useMemo } from 'react';
-import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import {
   TinyFishDomainType,
   initialTinyFishSearchValues,
 } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
-import { FormWrapper } from '../components/form-wrapper';
 import { SelectFormField } from '../components/labeled-select';
-import { Output } from '../components/output';
-import { QueryVariable } from '../components/query-variable';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 const TinyFishDomainTypeLabelKeys: Record<TinyFishDomainType, string> = {
   [TinyFishDomainType.Web]: 'tinyFishDomainTypeWeb',
@@ -52,11 +43,6 @@ export const TinyFishSearchFormPartialSchema = {
   language: z.string().optional(),
   top_n: z.coerce.number(),
 };
-
-const FormSchema = z.object({
-  query: z.string(),
-  ...TinyFishSearchFormPartialSchema,
-});
 
 export function TinyFishSearchWidgets() {
   const { t } = useTranslate('flow');
@@ -106,36 +92,15 @@ export function withTinyFishTopNDefault<T extends Record<string, any>>(
   return withTopNDefault(values, initialTinyFishSearchValues.top_n);
 }
 
-const TinyFishSearchOutputList = buildOutputList(
-  initialTinyFishSearchValues.outputs,
-);
-
 function TinyFishSearchForm({ node }: INextOperatorForm) {
-  const formValues = useFormValues(initialTinyFishSearchValues, node);
-  const defaultValues = useMemo(
-    () => withTinyFishTopNDefault(formValues),
-    [formValues],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-  });
-
-  useWatchFormChange(node?.id, form);
-
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <TinyFishSearchWidgets></TinyFishSearchWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={TinyFishSearchOutputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={initialTinyFishSearchValues}
+      partialSchema={TinyFishSearchFormPartialSchema}
+    >
+      <TinyFishSearchWidgets></TinyFishSearchWidgets>
+    </StandardSearchNodeForm>
   );
 }
 
