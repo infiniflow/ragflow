@@ -139,6 +139,11 @@ func (c *SitemapConnector) Validate(ctx context.Context) error {
 // the outage would never be picked up after it recovers.
 var errUnreadableEmptyListing = errors.New("sitemap lists no URLs, but part of it could not be read (nested sitemap failed, was skipped or is malformed)")
 
+// errNoMatchingURLs is returned for a sitemap that lists URLs of which none
+// passes the filters: syncing it would index nothing, and pruning it would
+// delete every indexed document.
+var errNoMatchingURLs = errors.New("sitemap contains no URLs matching the filter")
+
 func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error) {
 	if c == nil {
 		return nil, fmt.Errorf("sitemap connector is nil")
@@ -160,7 +165,7 @@ func (c *SitemapConnector) validate(ctx context.Context) ([]sitemapEntry, error)
 		return nil, errUnreadableEmptyListing
 	}
 	if len(entries) > 0 && !c.anyURLMatches(entries) {
-		return nil, fmt.Errorf("sitemap contains no URLs matching the filter")
+		return nil, errNoMatchingURLs
 	}
 	return entries, nil
 }
@@ -175,7 +180,7 @@ func (c *SitemapConnector) ValidateConnectorSetting(ctx context.Context, request
 		return err
 	}
 	if !c.anyURLMatches(entries) {
-		return fmt.Errorf("sitemap contains no URLs matching the filter")
+		return errNoMatchingURLs
 	}
 	return nil
 }
@@ -253,6 +258,13 @@ func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// Validate checks this too, but it lists the sitemap on its own: a response
+	// that differs between the two requests, or a filter edited in between, must
+	// not turn into a snapshot that retains nothing. A sitemap that lists no URL
+	// at all is still a valid snapshot, since the site may have removed its last page.
+	if len(entries) > 0 && !c.anyURLMatches(entries) {
+		return nil, errNoMatchingURLs
+	}
 
 	documents := make([]SlimDocument, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
@@ -294,8 +306,8 @@ func (c *SitemapConnector) OpenPrune(ctx context.Context, request PruneRequest) 
 //
 // Every sitemap URL is fetched at most once (a sitemapindex that references
 // itself or an ancestor is skipped) and the walk stops after maxSitemapFetches
-// sitemap documents, so one connector configuration cannot trigger unbounded
-// egress. A sitemapindex reached again at a shallower depth than before is
+// attempts, failed ones included, so one connector configuration cannot trigger
+// unbounded egress. A sitemapindex reached again at a shallower depth than before is
 // expanded again from its parsed copy, so that the depth limit applies to the
 // shortest path to a sitemap rather than to whichever reference came first.
 //
@@ -318,116 +330,158 @@ func (c *SitemapConnector) listEntries(ctx context.Context, complete bool) ([]si
 // document was malformed). A degraded listing that is empty must not be
 // mistaken for a site that really lists no pages.
 func (c *SitemapConnector) listEntriesDetailed(ctx context.Context, complete bool) ([]sitemapEntry, bool, error) {
-	var (
-		degraded bool
-		entries  []sitemapEntry
-		seen     = make(map[string]struct{})
-		// visited maps each sitemap URL to the shallowest depth it was
-		// reached at; documents keeps the ones that were fetched and parsed.
-		visited   = make(map[string]int)
-		documents = make(map[string]*sitemapDocument)
-		// unreached holds nested sitemaps that a limit stopped the walk from
-		// fetching. One may still be reached through another reference, at a
-		// shallower depth, later in the walk; the rest are a gap in the listing.
-		unreached = make(map[string]struct{})
-		fetched   int
-	)
-	var walk func(sitemapURL string, depth int) error
-	walk = func(sitemapURL string, depth int) error {
-		if depth > maxSitemapDepth {
-			common.Warn("sitemap: max depth reached, stopping", zap.String("url", sitemapURL))
-			unreached[sitemapURL] = struct{}{}
-			return nil
-		}
-		document, parsed := documents[sitemapURL]
-		prevDepth, seenBefore := visited[sitemapURL]
-		if seenBefore && (!parsed || !document.isIndex || prevDepth <= depth) {
+	w := &sitemapWalk{
+		connector: c,
+		ctx:       ctx,
+		complete:  complete,
+		seen:      make(map[string]struct{}),
+		visited:   make(map[string]int),
+		documents: make(map[string]*sitemapDocument),
+		unreached: make(map[string]struct{}),
+	}
+	if err := w.walk(c.sitemapURL, 0); err != nil {
+		return nil, false, err
+	}
+	if err := w.checkUnreached(); err != nil {
+		return nil, false, err
+	}
+	return w.entries, w.degraded, nil
+}
+
+// sitemapWalk is the state of one listEntriesDetailed call.
+type sitemapWalk struct {
+	connector *SitemapConnector
+	ctx       context.Context
+	complete  bool
+
+	degraded bool
+	entries  []sitemapEntry
+	seen     map[string]struct{}
+	// visited maps each sitemap URL to the shallowest depth it was reached at;
+	// documents keeps the ones that were fetched and parsed.
+	visited   map[string]int
+	documents map[string]*sitemapDocument
+	// unreached holds nested sitemaps that a limit stopped the walk from
+	// fetching. One may still be reached through another reference, at a
+	// shallower depth, later in the walk; the rest are a gap in the listing.
+	unreached map[string]struct{}
+	// fetched counts sitemap fetches started, failed ones included, so that a
+	// sitemap index full of broken children cannot exceed maxSitemapFetches.
+	fetched int
+}
+
+// walk visits one sitemap at the given depth and everything it references.
+func (w *sitemapWalk) walk(sitemapURL string, depth int) error {
+	if depth > maxSitemapDepth {
+		common.Warn("sitemap: max depth reached, stopping", zap.String("url", sitemapURL))
+		w.unreached[sitemapURL] = struct{}{}
+		return nil
+	}
+	document, parsed := w.documents[sitemapURL]
+	prevDepth, seenBefore := w.visited[sitemapURL]
+	if seenBefore {
+		if !parsed || !document.isIndex || prevDepth <= depth {
 			// Already expanded at this depth or shallower, or it failed the
 			// first time and is not retried.
 			common.Warn("sitemap: nested sitemap already visited, skipping", zap.String("url", sitemapURL))
 			return nil
 		}
-		if !seenBefore {
-			if fetched >= maxSitemapFetches {
-				common.Warn("sitemap: maximum number of sitemap fetches reached, stopping",
-					zap.String("url", sitemapURL), zap.Int("max", maxSitemapFetches))
-				unreached[sitemapURL] = struct{}{}
-				return nil
-			}
-			visited[sitemapURL] = depth
-			if err := validateSitemapURL(sitemapURL); err != nil {
-				if depth == 0 {
-					return err
-				}
-				if complete {
-					return fmt.Errorf("invalid nested sitemap URL %q: %w", sitemapURL, err)
-				}
-				common.Warn("sitemap: skipping invalid nested sitemap URL",
-					zap.String("url", sitemapURL), zap.Error(err))
-				degraded = true
-				return nil
-			}
-			body, _, err := c.fetch(ctx, sitemapURL)
-			if err != nil {
-				if depth == 0 || complete {
-					return fmt.Errorf("failed to fetch sitemap %s: %w", sitemapURL, err)
-				}
-				common.Warn("sitemap: failed to fetch nested sitemap",
-					zap.String("url", sitemapURL), zap.Error(err))
-				degraded = true
-				return nil
-			}
-			fetched++
+		w.visited[sitemapURL] = depth
+		return w.expand(document, depth)
+	}
+	if w.fetched >= maxSitemapFetches {
+		common.Warn("sitemap: maximum number of sitemap fetches reached, stopping",
+			zap.String("url", sitemapURL), zap.Int("max", maxSitemapFetches))
+		w.unreached[sitemapURL] = struct{}{}
+		return nil
+	}
+	w.visited[sitemapURL] = depth
+	document, err := w.load(sitemapURL, depth)
+	if err != nil || document == nil {
+		return err
+	}
+	return w.expand(document, depth)
+}
 
-			document, err = parseSitemapXML(body, complete)
-			if err != nil {
-				return fmt.Errorf("failed to parse sitemap XML from %s: %w", sitemapURL, err)
-			}
-			documents[sitemapURL] = document
-			if document.blankLocs > 0 || document.lenient {
-				degraded = true
-			}
-			if complete && document.blankLocs > 0 {
-				return fmt.Errorf("sitemap %s has %d entries without a <loc>", sitemapURL, document.blankLocs)
-			}
-		} else {
-			visited[sitemapURL] = depth
+// load fetches and parses one sitemap. The root, and every sitemap of a complete
+// listing, must load: a failure is an error. In a best-effort listing a failing
+// nested sitemap is logged and skipped (nil document, nil error) and the listing
+// is marked degraded.
+func (w *sitemapWalk) load(sitemapURL string, depth int) (*sitemapDocument, error) {
+	if err := validateSitemapURL(sitemapURL); err != nil {
+		if depth == 0 {
+			return nil, err
 		}
-		if document.isIndex {
-			for _, child := range document.sitemaps {
-				if err := walk(child, depth+1); err != nil {
-					return err
-				}
-			}
-			return nil
+		if w.complete {
+			return nil, fmt.Errorf("invalid nested sitemap URL %q: %w", sitemapURL, err)
 		}
-		for _, entry := range document.entries {
-			if _, exists := seen[entry.loc]; exists {
-				continue
+		common.Warn("sitemap: skipping invalid nested sitemap URL",
+			zap.String("url", sitemapURL), zap.Error(err))
+		w.degraded = true
+		return nil, nil
+	}
+	w.fetched++
+	body, _, err := w.connector.fetch(w.ctx, sitemapURL)
+	if err != nil {
+		if depth == 0 || w.complete {
+			return nil, fmt.Errorf("failed to fetch sitemap %s: %w", sitemapURL, err)
+		}
+		common.Warn("sitemap: failed to fetch nested sitemap",
+			zap.String("url", sitemapURL), zap.Error(err))
+		w.degraded = true
+		return nil, nil
+	}
+	document, err := parseSitemapXML(body, w.complete)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse sitemap XML from %s: %w", sitemapURL, err)
+	}
+	w.documents[sitemapURL] = document
+	if document.blankLocs > 0 || document.lenient {
+		w.degraded = true
+	}
+	if w.complete && document.blankLocs > 0 {
+		return nil, fmt.Errorf("sitemap %s has %d entries without a <loc>", sitemapURL, document.blankLocs)
+	}
+	return document, nil
+}
+
+// expand walks the children of a sitemap index, or collects the entries of a
+// urlset, deduplicated by location.
+func (w *sitemapWalk) expand(document *sitemapDocument, depth int) error {
+	if document.isIndex {
+		for _, child := range document.sitemaps {
+			if err := w.walk(child, depth+1); err != nil {
+				return err
 			}
-			seen[entry.loc] = struct{}{}
-			entries = append(entries, entry)
 		}
 		return nil
 	}
-	if err := walk(c.sitemapURL, 0); err != nil {
-		return nil, false, err
-	}
-	if fetched == 0 {
-		return nil, false, fmt.Errorf("failed to fetch sitemap %s", c.sitemapURL)
-	}
-	// A limit only leaves a gap in the listing for a sitemap that no other
-	// reference reached: a cycle back to the root, or a sitemap that a shorter
-	// path visited later, is not one.
-	for sitemapURL := range unreached {
-		if _, done := visited[sitemapURL]; !done {
-			if complete {
-				return nil, false, fmt.Errorf("sitemap listing is incomplete: %s was not fetched because the depth or fetch limit was reached", sitemapURL)
-			}
-			degraded = true
+	for _, entry := range document.entries {
+		if _, exists := w.seen[entry.loc]; exists {
+			continue
 		}
+		w.seen[entry.loc] = struct{}{}
+		w.entries = append(w.entries, entry)
 	}
-	return entries, degraded, nil
+	return nil
+}
+
+// checkUnreached handles the sitemaps a limit kept the walk from fetching. A
+// limit only leaves a gap in the listing for a sitemap that no other reference
+// reached: a cycle back to the root, or a sitemap that a shorter path visited
+// later, is not one. A gap is an error for a complete listing and marks a
+// best-effort one as degraded.
+func (w *sitemapWalk) checkUnreached() error {
+	for sitemapURL := range w.unreached {
+		if _, done := w.visited[sitemapURL]; done {
+			continue
+		}
+		if w.complete {
+			return fmt.Errorf("sitemap listing is incomplete: %s was not fetched because the depth or fetch limit was reached", sitemapURL)
+		}
+		w.degraded = true
+	}
+	return nil
 }
 
 // urlMatches reports whether a URL passes the optional url_filter regex and
@@ -883,16 +937,11 @@ func decodeSitemapDocument(data []byte, strict bool) (*sitemapDocument, error) {
 func checkStrictSitemapStructure(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = true
-	var (
-		depth     int
-		seenRoot  bool
-		rootName  string
-		childName string
-	)
+	var shape sitemapShape
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF {
-			if !seenRoot {
+			if !shape.seenRoot {
 				return fmt.Errorf("no root element")
 			}
 			return nil
@@ -900,44 +949,69 @@ func checkStrictSitemapStructure(data []byte) error {
 		if err != nil {
 			return err
 		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			local := t.Name.Local
-			switch {
-			case depth == 0:
-				if seenRoot {
-					return fmt.Errorf("unexpected content after the root element")
-				}
-				switch strings.ToLower(local) {
-				case "urlset":
-					childName = "url"
-				case "sitemapindex":
-					childName = "sitemap"
-				default:
-					return fmt.Errorf("unexpected root element <%s>", local)
-				}
-				seenRoot = true
-				rootName = local
-			case depth == 1:
-				if local != childName {
-					return fmt.Errorf("unexpected <%s> element in <%s>", local, rootName)
-				}
-			case strings.EqualFold(local, "url") || strings.EqualFold(local, "sitemap"):
-				return fmt.Errorf("unexpected nested <%s> element inside <%s>", local, childName)
-			}
-			depth++
-		case xml.EndElement:
-			depth--
-		case xml.CharData:
-			if depth <= 1 && len(bytes.TrimSpace(t)) > 0 {
-				return fmt.Errorf("unexpected text outside the sitemap entries")
-			}
-		case xml.Directive:
-			if seenRoot {
-				return fmt.Errorf("unexpected directive after the root element")
-			}
+		if err := shape.accept(token); err != nil {
+			return err
 		}
 	}
+}
+
+// sitemapShape tracks where checkStrictSitemapStructure is in the document.
+type sitemapShape struct {
+	depth     int
+	seenRoot  bool
+	rootName  string
+	childName string // the only element allowed directly under the root
+}
+
+func (s *sitemapShape) accept(token xml.Token) error {
+	switch t := token.(type) {
+	case xml.StartElement:
+		err := s.start(t.Name.Local)
+		s.depth++
+		return err
+	case xml.EndElement:
+		s.depth--
+	case xml.CharData:
+		if s.depth <= 1 && len(bytes.TrimSpace(t)) > 0 {
+			return fmt.Errorf("unexpected text outside the sitemap entries")
+		}
+	case xml.Directive:
+		if s.seenRoot {
+			return fmt.Errorf("unexpected directive after the root element")
+		}
+	}
+	return nil
+}
+
+func (s *sitemapShape) start(local string) error {
+	switch {
+	case s.depth == 0:
+		return s.startRoot(local)
+	case s.depth == 1:
+		if local != s.childName {
+			return fmt.Errorf("unexpected <%s> element in <%s>", local, s.rootName)
+		}
+	case strings.EqualFold(local, "url") || strings.EqualFold(local, "sitemap"):
+		return fmt.Errorf("unexpected nested <%s> element inside <%s>", local, s.childName)
+	}
+	return nil
+}
+
+func (s *sitemapShape) startRoot(local string) error {
+	if s.seenRoot {
+		return fmt.Errorf("unexpected content after the root element")
+	}
+	switch strings.ToLower(local) {
+	case "urlset":
+		s.childName = "url"
+	case "sitemapindex":
+		s.childName = "sitemap"
+	default:
+		return fmt.Errorf("unexpected root element <%s>", local)
+	}
+	s.seenRoot = true
+	s.rootName = local
+	return nil
 }
 
 // parseSitemapLastmod parses W3C Datetime values used by <lastmod> and reports

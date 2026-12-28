@@ -1246,6 +1246,83 @@ func TestSitemapConnectorValidateRejectsSitemapWithoutMatchingURLs(t *testing.T)
 	}
 }
 
+// TaskCoordinator runs Validate and then OpenPrune, and each lists the sitemap
+// on its own. When the second listing differs from the first (or the filter was
+// edited in between), a sitemap that lists pages but none the filter accepts
+// must be refused by OpenPrune itself: an empty snapshot deletes every indexed
+// document. A sitemap that lists no page at all is still a valid snapshot.
+func TestSitemapConnectorOpenPruneRejectsSitemapWithoutMatchingURLs(t *testing.T) {
+	const ns = ` xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	pages := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+		`<urlset` + ns + `><url><loc>https://example.com/blog/a</loc></url></urlset>`}}
+	empty := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml", `<urlset` + ns + `></urlset>`}}
+	for name, tc := range map[string]struct {
+		fixture  sitemapFixture
+		config   map[string]any
+		wantErr  bool
+		wantDocs int
+	}{
+		"pages, none match the filter": {pages, map[string]any{"url_filter": "/docs/"}, true, 0},
+		"pages, all excluded":          {pages, map[string]any{"url_exclude_filter": "/blog/"}, true, 0},
+		"pages, some match":            {pages, map[string]any{"url_filter": "/blog/"}, false, 1},
+		"pages, no filter":             {pages, map[string]any{}, false, 1},
+		"no pages with a filter":       {empty, map[string]any{"url_filter": "/docs/"}, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			connector := newSitemapTestConnector(t, tc.config, tc.fixture)
+			session, err := connector.OpenPrune(t.Context(), PruneRequest{})
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "no URLs matching the filter") {
+					t.Fatalf("OpenPrune error = %v, want the no-matching-URL error", err)
+				}
+				if session != nil {
+					t.Fatalf("OpenPrune returned a snapshot together with an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("OpenPrune failed: %v", err)
+			}
+			batch, err := session.NextBatch(t.Context())
+			if err != nil && !errors.Is(err, io.EOF) {
+				t.Fatalf("NextBatch failed: %v", err)
+			}
+			if len(batch.Documents) != tc.wantDocs {
+				t.Fatalf("snapshot documents = %d, want %d", len(batch.Documents), tc.wantDocs)
+			}
+		})
+	}
+}
+
+// A nested sitemap that fails to fetch still costs a request, so an index of
+// many broken children must stop at maxSitemapFetches like one of working ones,
+// and the unattempted rest must make the empty listing count as unreadable.
+func TestSitemapConnectorListEntriesCountsFailedFetchesTowardLimit(t *testing.T) {
+	var children strings.Builder
+	for i := 0; i < maxSitemapFetches+50; i++ {
+		fmt.Fprintf(&children, "<sitemap><loc>https://example.com/down-%d.xml</loc></sitemap>", i)
+	}
+	fixture := sitemapFixture{"https://example.com/sitemap.xml": {"application/xml",
+		`<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + children.String() + `</sitemapindex>`}}
+	attempts := 0
+	connector := newSitemapTestConnector(t, map[string]any{}, fixture)
+	connector.fetch = func(ctx context.Context, rawURL string) ([]byte, string, error) {
+		attempts++
+		return fixture.fetch(ctx, rawURL)
+	}
+
+	entries, degraded, err := connector.listEntriesDetailed(t.Context(), false)
+	if err != nil {
+		t.Fatalf("listEntriesDetailed failed: %v", err)
+	}
+	if attempts != maxSitemapFetches {
+		t.Fatalf("fetch attempts = %d, want %d", attempts, maxSitemapFetches)
+	}
+	if len(entries) != 0 || !degraded {
+		t.Fatalf("entries = %d, degraded = %v, want an empty degraded listing", len(entries), degraded)
+	}
+}
+
 // OpenSync lists the sitemap on its own after Validate, so a child that fails
 // only for that second listing must not complete the sync with nothing: the
 // runner would advance the window and unchanged pages would never be indexed
