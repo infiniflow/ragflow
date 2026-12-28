@@ -3639,6 +3639,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         editAliasDescription:
           '为该版本设置一个便于识别的别名，方便后续快速查找。',
         outdated: '当前配置的数据管道版本不是最新版本，也不会自动更新。',
+        multipleExtractorsPublishHint:
+          '无法发布：数据管道最多只允许 1 个 Extractor 组件，请仅保留 1 个 Extractor 节点后再发布。',
+        multipleExtractorsVersionHint: '包含多个 Extractor，不可选',
         delete: '删除版本',
         deleteConfirmTitle: '删除该版本？',
         deleteConfirmContent:
@@ -3915,6 +3918,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        '使用 SerpWiz Search API 进行 Google 网页搜索。每条结果包含标题、URL、描述以及（如已知）发布日期。需要配置 API Key。',
+      serpWizTimePeriod: '时间范围',
+      serpWizTimePeriodTip: '按发布时间筛选搜索结果。',
+      serpWizTimePeriodAny: '不限',
+      serpWizTimePeriodHour: '过去一小时',
+      serpWizTimePeriodDay: '过去一天',
+      serpWizTimePeriodWeek: '过去一周',
+      serpWizTimePeriodMonth: '过去一月',
+      serpWizTimePeriodYear: '过去一年',
+      serpWizApiKeyTip: '必填。请在 serpwiz.com 申请 API Key。',
       exaSearch: 'Exa',
       exaSearchDescription:
         '基于 Exa Search API 的网页搜索组件。每条结果包含标题、URL、高亮片段（与查询最相关的段落），以及（如已知）发布日期。需要配置 API Key。',

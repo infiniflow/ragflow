@@ -51,6 +51,7 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 	chunk := map[string]interface{}{
 		"doc_id":               "doc-1",
 		"id":                   chunkID,
+		"extra":                map[string]any{"source": "manual"},
 		"kb_id":                "producer-kb-1",
 		"docnm_kwd":            "sample.md",
 		"content_with_weight":  "hello world",
@@ -74,6 +75,7 @@ func TestInsertChunks_ReadBackSuffixedFields(t *testing.T) {
 		t.Fatalf("GetChunk returned %T, want map[string]interface{}", got)
 	}
 
+	esostest.AssertStoredField(t, stored, "extra", map[string]any{"source": "manual"})
 	esostest.AssertStoredField(t, stored, "docnm_kwd", "sample.md")
 	esostest.AssertStoredField(t, stored, "content_with_weight", "hello world")
 	esostest.AssertStoredField(t, stored, "create_timestamp_flt", float64(123.0))
