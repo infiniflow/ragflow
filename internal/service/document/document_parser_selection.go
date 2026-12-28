@@ -111,20 +111,20 @@ func configDeclaredFamily(config entity.JSONMap, family string) (declared, found
 // component. The registry resolves legacy aliases ("naive" -> "general"), so a
 // dataset row storing a historical parser_id is judged by the template it
 // actually runs.
-func templateDeclaredFamily(ctx context.Context, parserID, family string) (declared, found bool) {
-	dslJSON, err := service.LoadPipelineDSL(ctx, false, parserID, nil, nil)
-	if err != nil {
+func templateDeclaredFamily(parserID, family string) (declared, found bool) {
+	registry, err := pipelinepkg.DefaultRegistry()
+	if err != nil || registry == nil {
 		return false, false
 	}
-	defaults, err := pipelinepkg.ComponentParamsDefaults(dslJSON)
-	if err != nil {
+	schemas, ok := registry.DatasetComponentSchemas(parserID)
+	if !ok {
 		return false, false
 	}
-	for cpnID, params := range defaults {
-		if !common.IsParserComponentID(cpnID) {
+	for _, s := range schemas {
+		if !common.IsParserComponent(s.CpnID, s.ComponentName) {
 			continue
 		}
-		return parserParamsDeclaresFamily(params, family), true
+		return parserParamsDeclaresFamily(s.ParamsDefaults, family), true
 	}
 	return false, false
 }
@@ -132,22 +132,22 @@ func templateDeclaredFamily(ctx context.Context, parserID, family string) (decla
 // selectionGovernsFamily reports whether the dataset's selection declares a
 // file family.
 //
-// The saved config carries the declaration the web gap validation reads, so it
-// decides whenever it has a Parser entry. A legacy flat config has none, and a
-// builtin selection is then judged by the template its parser_id actually runs;
-// a canvas has no template to consult. Callers only ask about a family the
-// pipeline vocabulary can name; an unreadable declaration answers true, keeping
-// the choice that cannot be judged.
-func selectionGovernsFamily(ctx context.Context, sel *service.ParserSelection, config entity.JSONMap, family string) bool {
-	if declared, found := configDeclaredFamily(config, family); found {
-		return declared
+// An explicit family on the saved Parser entry is always honored. For built-in
+// selections whose saved Parser entry is absent or sparse after an upgrade,
+// the embedded template is consulted so built-in families are never hidden.
+// Custom canvases have no built-in template and keep their saved declaration
+// (or answer true when unreadable).
+func selectionGovernsFamily(sel *service.ParserSelection, config entity.JSONMap, family string) bool {
+	declared, found := configDeclaredFamily(config, family)
+	if found && declared {
+		return true
 	}
 	if sel != nil && sel.IsBuiltIn() {
-		if declared, found := templateDeclaredFamily(ctx, sel.ParserID, family); found {
-			return declared
+		if tplDeclared, tplFound := templateDeclaredFamily(sel.ParserID, family); tplFound {
+			return tplDeclared
 		}
 	}
-	return true
+	return !found
 }
 
 // parserSelectionColumns maps a resolved parser selection onto the document
@@ -184,7 +184,19 @@ func parserSelectionColumns(sel *service.ParserSelection) (string, *string) {
 func resolveDocumentParser(ctx context.Context, kb *entity.Knowledgebase, filename string, filetype utility.FileType, base entity.JSONMap) (*service.ParserSelection, entity.JSONMap) {
 	selection := service.CurrentSelection(kb.ParserID, kb.PipelineID)
 	family := componentpkg.ParserFileFamily(utility.GetFileExtension(filename))
-	if family != "" && selectionGovernsFamily(ctx, selection, kb.ParserConfig, family) {
+	if family != "" && selectionGovernsFamily(selection, kb.ParserConfig, family) {
+		if selection.IsBuiltIn() && len(base) > 0 {
+			if declared, found := configDeclaredFamily(base, family); !found || !declared {
+				normalized := pipelinepkg.NormalizeBuiltinParserConfig(selection.ParserID, nil, base)
+				// Preserve upload-time flat table column overrides (read by indexdoc.resolveTableColumnConfig).
+				for _, key := range []string{"table_column_mode", "table_column_roles", "table_column_names"} {
+					if v, ok := base[key]; ok {
+						normalized[key] = common.DeepCopyValue(v)
+					}
+				}
+				return selection, normalized
+			}
+		}
 		return selection, base
 	}
 

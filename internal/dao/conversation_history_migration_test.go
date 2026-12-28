@@ -22,8 +22,11 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/testutil"
 )
@@ -239,6 +242,74 @@ func TestMigrateConversationHistoryIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMigrateConversationHistoryBatchesConversations(t *testing.T) {
+	db := setupConversationHistoryMigrationDB(t, true)
+	small := `[{"role":"user"},{"role":"assistant"}]`
+	insertLegacyConversation(t, db, "conversation", "a", small, `[{"chunks":["a"]}]`)
+	insertLegacyConversation(t, db, "conversation", "b", small, `[{"chunks":["b"]}]`)
+	large := `[{"role":"user","content":"` + strings.Repeat("x", conversationHistoryInsertBatchBytes) + `"}]`
+	insertLegacyConversation(t, db, "conversation", "c", large, `[]`)
+	insertLegacyConversation(t, db, "conversation", "d", small, `[{"chunks":["d"]}]`)
+	var writes []int64
+	if err := db.Callback().Create().After("gorm:create").Register("test:count_history_inserts", func(tx *gorm.DB) {
+		if tx.Statement.Table == conversationMessageTable {
+			writes = append(writes, tx.RowsAffected)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 3 || writes[0] != 4 || writes[1] != 1 || writes[2] != 2 {
+		t.Fatalf("message insert sizes = %v, want [4 1 2]", writes)
+	}
+	if got := countHistoryRows(t, db, conversationMessageTable); got != 7 {
+		t.Fatalf("migrated %d messages, want 7", got)
+	}
+}
+
+func TestMigrateConversationHistorySkipsMalformedPayloads(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	previous := common.Logger
+	common.Logger = zap.New(core)
+	t.Cleanup(func() { common.Logger = previous })
+
+	db := setupConversationHistoryMigrationDB(t, true)
+	message := `[{"role":"user","content":"question"},{"role":"assistant","content":"answer"}]`
+	insertLegacyConversation(t, db, "conversation", "c0", message, `[{"score":NaN}]`)
+	insertLegacyConversation(t, db, "conversation", "c1", `[null]`, `[]`)
+	insertLegacyConversation(t, db, "conversation", "c2", message, `{"unexpected":{}}`)
+	insertLegacyConversation(t, db, "conversation", "c3", message, `[{"chunks":["valid"]}]`)
+
+	if err := migrateConversationHistory(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var rows []entity.ConversationMessage
+	if err := db.Order("conversation_id, position").Find(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count := len(rows); count != 6 {
+		t.Fatalf("migrated %d messages, want 6", count)
+	}
+	if rows[1].ConversationID != "c0" || rows[3].ConversationID != "c2" ||
+		derefString(rows[1].Content) != "answer" || len(rows[1].Reference) != 0 || len(rows[3].Reference) != 0 ||
+		rows[5].ConversationID != "c3" || string(rows[5].Reference) != `{"chunks":["valid"]}` {
+		t.Fatalf("unexpected migrated history: %+v", rows)
+	}
+	if got := databaseVersion(t, db); got != conversationHistoryTargetVersion {
+		t.Fatalf("migration version = %s, want %s", got, conversationHistoryTargetVersion)
+	}
+	warnings := logs.All()
+	if len(warnings) != 1 {
+		t.Fatalf("expected one summary warning, got %+v", warnings)
+	}
+	fields := warnings[0].ContextMap()
+	if fields["table"] != "conversation" || fields["message_payloads"] != int64(1) || fields["reference_payloads"] != int64(2) {
+		t.Fatalf("unexpected warning summary: %+v", fields)
+	}
+}
+
 func TestMigrateConversationHistoryRetriesFailedBatch(t *testing.T) {
 	db := setupConversationHistoryMigrationDB(t, true)
 	writeDatabaseVersion(t, db, modelMigrationTargetVersion)
@@ -247,10 +318,14 @@ func TestMigrateConversationHistoryRetriesFailedBatch(t *testing.T) {
 	for i := range conversationHistoryBatchSize + 1 {
 		insertLegacyConversation(t, db, "conversation", fmt.Sprintf("c%03d", i), message, reference)
 	}
-	insertLegacyConversation(t, db, "conversation", "invalid", message, "[")
+	insertLegacyConversation(t, db, "conversation", "z-blocked", message, reference)
+	if err := db.Exec(`CREATE TRIGGER reject_history_insert BEFORE INSERT ON conversation_message
+		WHEN NEW.conversation_id = 'z-blocked' BEGIN SELECT RAISE(ABORT, 'blocked history insert'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
 
-	if err := migrateConversationHistory(t.Context(), db); err == nil || !strings.Contains(err.Error(), "invalid reference payload") {
-		t.Fatalf("expected malformed reference to fail the migration, got %v", err)
+	if err := migrateConversationHistory(t.Context(), db); err == nil || !strings.Contains(err.Error(), "blocked history insert") {
+		t.Fatalf("expected database write to fail the migration, got %v", err)
 	}
 	if got := countHistoryRows(t, db, conversationMessageTable); got != 2*conversationHistoryBatchSize {
 		t.Fatalf("expected only the first batch to commit, got %d messages", got)
@@ -258,7 +333,7 @@ func TestMigrateConversationHistoryRetriesFailedBatch(t *testing.T) {
 	if got := databaseVersion(t, db); got != modelMigrationTargetVersion {
 		t.Fatalf("advanced migration version after failure: %s", got)
 	}
-	if err := db.Exec("UPDATE conversation SET reference = ? WHERE id = ?", reference, "invalid").Error; err != nil {
+	if err := db.Exec("DROP TRIGGER reject_history_insert").Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := migrateConversationHistory(t.Context(), db); err != nil {

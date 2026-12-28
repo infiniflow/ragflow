@@ -28,6 +28,24 @@ shipped versions as immutable. Make each step safe to retry because a
 database can commit a schema change before the runner records the version.
 A multi-statement data change should use a transaction where supported.
 
+## Rules for large data migrations
+
+- Design for tables with millions of rows. Select only the columns the
+  migration needs, read in bounded batches, and paginate by a stable indexed
+  key where possible. Keep memory use bounded by the batch size.
+- Report progress during long-running steps. Use `progress.FindInBatches`
+  for GORM reads or `progress.TrackRows` for custom loops. Advance the
+  processed count after each batch completes. The migration runner logs
+  progress every 30 seconds, including the table and processed and total row
+  counts when available.
+- Return database write errors so the migration stops and can be retried.
+- Log routine row skips at debug level. Examples include rows that are already
+  migrated, require no changes, or fall outside the migration's scope. Use
+  aggregate counts in progress or completion logs to keep runs over millions
+  of rows readable.
+
+## Examples
+
 The files prefixed `sample_` show common changes. They compile with the
 `migration_examples` build tag and leave the production version unchanged.
 To adapt one, copy it to a versioned filename, remove the example build tag,

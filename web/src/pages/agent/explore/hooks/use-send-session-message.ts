@@ -30,6 +30,7 @@ import { useParams } from 'react-router';
 import { BeginId } from '../../constant';
 import { useExploreUrlParams } from './use-explore-url-params';
 
+const SessionNameLimit = 30;
 const EmptyBeginInputs: BeginQuery[] = [];
 
 export const useSendSessionMessage = (session?: IAgentLogResponse) => {
@@ -128,7 +129,7 @@ export const useSendSessionMessage = (session?: IAgentLogResponse) => {
           const sessionName = value?.trim() || 'New Session';
           const result = await createAgentSession({
             id: canvasId,
-            name: sessionName,
+            name: Array.from(sessionName).slice(0, SessionNameLimit).join(''),
           });
 
           exploreSessionId = result.id;

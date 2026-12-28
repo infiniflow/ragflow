@@ -23,13 +23,16 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
+	"ragflow/internal/migration/progress"
 )
 
 func migrateLegacy(ctx context.Context, db *gorm.DB) error {
 	if err := dao.MigrateLegacy(ctx, db); err != nil {
 		return err
 	}
-	if err := seedSystemSettings(ctx, db); err != nil {
+	if err := progress.RunStep(ctx, "Seed system settings", func() error {
+		return seedSystemSettings(ctx, db)
+	}); err != nil {
 		return fmt.Errorf("failed to seed system settings: %w", err)
 	}
 	return nil

@@ -634,6 +634,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		{provider: "search1api", apiKeyName: "search1api_api_key", apiKey: "search1api-test"},
 		{provider: "searchapi", apiKeyName: "searchapi_api_key", apiKey: "searchapi-test"},
 		{provider: "specstream", apiKeyName: "specstream_api_key", apiKey: "specstream-test"},
+		{provider: "tapline", apiKeyName: "tapline_api_key", apiKey: "tapline-test"},
 		{provider: "keirolabs", apiKeyName: "keirolabs_api_key", apiKey: "keirolabs-test"},
 	}
 
@@ -1419,6 +1420,112 @@ func TestDecodeSpecStreamWebSearchResultsAcceptsMissingSources(t *testing.T) {
 	}
 	if len(results) != 0 {
 		t.Fatalf("results = %#v, want empty", results)
+	}
+}
+
+// startWebSearchStub serves one fixed provider response and records the last
+// request it received.
+func startWebSearchStub(t *testing.T, status int, body string) (*httptest.Server, *http.Request) {
+	t.Helper()
+	received := &http.Request{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*received = *r
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	return server, received
+}
+
+func TestRetrieveTaplineWebSearchSendsAPIKeyHeaderAndUsesDescriptions(t *testing.T) {
+	server, received := startWebSearchStub(t, http.StatusOK, `{
+		"results": [
+			{"title": "Empty description", "url": "https://example.com/empty", "description": " \t\n", "type": "search_result"},
+			{"title": "RAGFlow", "url": "https://example.com/ragflow", "description": "An open-source RAG engine.", "type": "search_result", "source": {"name": "RAGFlow"}}
+		],
+		"news": [],
+		"pagination": {"next_cursor": "cursor-2"}
+	}`)
+
+	payload, err := retrieveTaplineWebSearch(t.Context(), server.Client(), server.URL, "tapline-test", "What is RAGFlow?")
+	if err != nil {
+		t.Fatalf("retrieve Tapline web search: %v", err)
+	}
+	assertWebSearchChunk(t, payload, "tapline-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+
+	wantQuery := url.Values{"query": {"What is RAGFlow?"}}.Encode()
+	if received.Method != http.MethodGet || received.URL.RawQuery != wantQuery {
+		t.Errorf("request = %s ?%s, want GET ?%s", received.Method, received.URL.RawQuery, wantQuery)
+	}
+	for header, want := range map[string]string{"X-Api-Key": "tapline-test", "User-Agent": "ragflow-web-search"} {
+		if got := received.Header.Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+}
+
+func TestRetrieveTaplineWebSearchAcceptsMissingResults(t *testing.T) {
+	server, _ := startWebSearchStub(t, http.StatusOK, `{"news": [], "pagination": {"next_cursor": null}}`)
+
+	payload, err := retrieveTaplineWebSearch(t.Context(), server.Client(), server.URL, "tapline-test", "ragflow")
+	if err != nil {
+		t.Fatalf("retrieve Tapline web search: %v", err)
+	}
+	if chunks := payload["chunks"].([]map[string]interface{}); len(chunks) != 0 {
+		t.Fatalf("chunks = %#v, want none", chunks)
+	}
+}
+
+func TestRetrieveTaplineWebSearchRejectsBadResponses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		wantErr string
+	}{
+		"error status":   {http.StatusUnauthorized, `{"detail": "Invalid API key."}`, "tapline: HTTP status 401"},
+		"null response":  {http.StatusOK, `null`, "tapline: response must be an object"},
+		"null results":   {http.StatusOK, `{"results":null}`, "tapline: response field results must be an array"},
+		"object results": {http.StatusOK, `{"results":{}}`, "tapline: response field results must be an array"},
+		"string results": {http.StatusOK, `{"results":"nope"}`, "tapline: response field results must be an array"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, _ := startWebSearchStub(t, tc.status, tc.body)
+			_, err := retrieveTaplineWebSearch(t.Context(), server.Client(), server.URL, "tapline-test", "ragflow")
+			if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v, want prefix %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTaplineWebSearchClientDoesNotFollowRedirects(t *testing.T) {
+	target, received := startWebSearchStub(t, http.StatusOK, `{"results": []}`)
+	redirecting := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
+	t.Cleanup(redirecting.Close)
+
+	_, err := retrieveTaplineWebSearch(t.Context(), taplineWebSearchHTTPClient, redirecting.URL, "tapline-test", "ragflow")
+	if err == nil || err.Error() != "tapline: HTTP status 302" {
+		t.Fatalf("error = %v, want tapline: HTTP status 302", err)
+	}
+	if received.Method != "" {
+		t.Fatalf("redirect target received X-API-Key %q", received.Header.Get("X-API-Key"))
+	}
+}
+
+func TestRetrieveTaplineWebSearchHidesQueryInTransportErrors(t *testing.T) {
+	server, _ := startWebSearchStub(t, http.StatusOK, `{}`)
+	server.Close()
+
+	_, err := retrieveTaplineWebSearch(t.Context(), taplineWebSearchHTTPClient, server.URL, "tapline-test", "private question")
+	if err == nil || err.Error() != "tapline: request failed" {
+		t.Fatalf("error = %v, want tapline: request failed", err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = retrieveTaplineWebSearch(canceled, taplineWebSearchHTTPClient, server.URL, "tapline-test", "private question")
+	if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "private") {
+		t.Fatalf("error = %v, want a bare context.Canceled", err)
 	}
 }
 

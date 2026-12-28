@@ -74,7 +74,6 @@ Enterprise-only code lives in the downstream enterprise repository, never here: 
 - The frontend follows the same naming split: OSS no-op modules live under `web/src/ee-stub/`, shared imports stay `@/ee/...`, and directory-level aliases resolve them to the stubs. The enterprise repository keeps real implementations under `web/src/ee/`.
 - Both trees must build: this one with `bash build.sh --go`, the enterprise one with `RAGFLOW_GO_TAGS=ee bash build.sh --go`.
 - New tests are Go tests run through `bash build.sh --test`, never pytest. Integration and system tests must exercise the real implementation — no mocks or stubs of the code under test.
-- Every CE PR title must contain the word `CE` (e.g. `fix(ingestion): ... [CE]`) so the community-side change is identifiable and can be paired with its EE counterpart.
 - Validate every CE/EE PR pair with `go run ./tools/try_merge_ee <ee-pr> <ce-pr> <ce-worktree>` from the enterprise checkout before submission or update. Use `--skip-build`, `--skip-path-coverage`, or `--skip-stub-check` only when the corresponding checks are intentionally unavailable, and record every skipped check with the validation result.
 
 ### Desktop vs. server split

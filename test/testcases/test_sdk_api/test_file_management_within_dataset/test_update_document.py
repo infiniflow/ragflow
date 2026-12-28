@@ -82,6 +82,25 @@ class TestDocumentsUpdated:
 
 
 @pytest.mark.p2
+@pytest.mark.parametrize("fields", [{"rag": "hybrid"}, {"rag": 0}, {"rag": ["dense", "sparse"]}, {}], ids=["string", "zero", "list", "empty"])
+def test_document_preserves_rag_metadata_on_update(fields):
+    rag = Mock()
+    document = Document(rag, {"dataset_id": "dataset-1", "id": "document-1", "meta_fields": fields})
+    updated = {"author": "Ada", "rag": "updated"}
+    rag.patch.return_value.json.return_value = {"code": 0, "data": {"meta_fields": updated}}
+
+    exported = document.meta_fields.to_json()
+    assert exported == fields
+    assert document.to_json()["meta_fields"] == fields
+    assert "rag" not in document.to_json()
+
+    document.update({"meta_fields": exported})
+    rag.patch.assert_called_once_with("/datasets/dataset-1/documents/document-1", {"meta_fields": fields})
+    assert document.meta_fields.author == "Ada"
+    assert document.meta_fields.to_json() == updated
+
+
+@pytest.mark.p2
 def test_meta_fields_rejects_non_dictionary_without_backend():
     rag = Mock()
     document = Document(rag, {"dataset_id": "dataset-1", "id": "document-1"})
