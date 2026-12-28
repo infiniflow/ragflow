@@ -81,6 +81,13 @@ func TestSplitByDelim_BalancedEnclosures(t *testing.T) {
 			},
 		},
 		{
+			name: "directional single quotes adjacent to Han characters remain closed",
+			text: "提示‘甲；乙’然后继续。",
+			want: []string{
+				"提示‘甲；乙’然后继续。",
+			},
+		},
+		{
 			name: "ascii apostrophes do not suppress splits",
 			text: "It's ready; user's config loaded! Done.",
 			want: []string{

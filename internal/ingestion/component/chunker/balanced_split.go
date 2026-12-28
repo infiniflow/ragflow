@@ -25,6 +25,18 @@ import (
 
 const enclosureSlotCount = 9
 
+// isApostropheWordLetter reports whether r can flank a word-internal curly
+// apostrophe (U+2019, e.g. "It’s"). CJK scripts write directional single quotes
+// directly against characters without spaces, so Han/Kana/Hangul characters
+// flanking U+2019 remain quotation boundaries rather than apostrophes.
+func isApostropheWordLetter(r rune) bool {
+	return unicode.IsLetter(r) &&
+		!unicode.Is(unicode.Han, r) &&
+		!unicode.Is(unicode.Hiragana, r) &&
+		!unicode.Is(unicode.Katakana, r) &&
+		!unicode.Is(unicode.Hangul, r)
+}
+
 func openerSlot(r rune) int {
 	switch r {
 	case '(':
@@ -123,9 +135,9 @@ func closedEnclosureSpans(text string) [][2]int {
 			stack = append(stack, openEntry{slot: slot, pos: i})
 		} else if slot := closerSlot(r); slot >= 0 {
 			isWordApostrophe := false
-			if r == '’' && unicode.IsLetter(prevRune) && i+size < len(text) {
+			if r == '’' && isApostropheWordLetter(prevRune) && i+size < len(text) {
 				nextRune, _ := utf8.DecodeRuneInString(text[i+size:])
-				isWordApostrophe = unicode.IsLetter(nextRune)
+				isWordApostrophe = isApostropheWordLetter(nextRune)
 			}
 			if !isWordApostrophe && len(bySlot[slot]) > 0 {
 				j := bySlot[slot][len(bySlot[slot])-1]
