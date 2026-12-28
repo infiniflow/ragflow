@@ -682,7 +682,7 @@ export const ChatChannelFormFields: Record<ChatChannelKey, FormFieldConfig[]> =
         label: 'Chat RAG mode',
         name: 'config.rag_mode',
         tooltip:
-          'Chats with a bound knowledge layer use Agentic RAG even when you select Naive RAG.',
+          'A bound knowledge layer overrides Naive RAG and uses Agentic RAG. Without a knowledge base or knowledge layer, Agentic RAG falls back to regular chat.',
         type: FormFieldType.Select,
         defaultValue: 'default',
         options: [

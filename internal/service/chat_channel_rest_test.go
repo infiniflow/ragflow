@@ -103,6 +103,12 @@ func TestChatChannelRESTExecution(t *testing.T) {
 						t.Errorf("Naive WeCom chat with a bound knowledge layer selected %q", got)
 					}
 				}
+				if tc.channel == "wecom" && tc.mode == "agentic" && !agent {
+					level := resolveReasoningLevel(body, nil)
+					if got := selectAgenticEngine(level, false, false); got != "" {
+						t.Errorf("Agentic WeCom chat without a knowledge base or layer selected %q", got)
+					}
+				}
 				cc, _ := body["channel_context"].(map[string]any)
 				if cc["channel_id"] != "channel" || cc["chat_id"] != "external" || body["stream"] != true {
 					t.Errorf("body=%v", body)

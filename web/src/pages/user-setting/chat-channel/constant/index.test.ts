@@ -37,12 +37,11 @@ describe('WeCom RAG mode', () => {
       ),
     );
     expect(wecom).toMatchObject({
-      tooltip: expect.stringContaining(
-        'a bound knowledge layer use Agentic RAG',
-      ),
+      tooltip: expect.stringContaining('knowledge layer overrides Naive RAG'),
       defaultValue: 'default',
       options: [{ value: 'default' }, { value: 'naive' }, { value: 'agentic' }],
     });
+    expect(wecom?.tooltip).toContain('Agentic RAG falls back to regular chat');
     expect(telegram).toBeUndefined();
   });
 
