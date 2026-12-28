@@ -23,8 +23,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -39,7 +42,6 @@ import (
 	"ragflow/internal/service"
 	"ragflow/internal/service/document"
 	"ragflow/internal/syncer"
-	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // localSourceTypePrefix names the documents a local folder source produces.
@@ -68,6 +70,9 @@ type createLocalSourceRequest struct {
 	ScanIntervalMinutes int      `json:"scan_interval_minutes"`
 	AllowHidden         bool     `json:"allow_hidden"`
 	RespectGitignore    *bool    `json:"respect_gitignore"`
+	// DatasetID is optional on Preview so an existing source's preview can
+	// estimate how many already-indexed documents the rules would remove.
+	DatasetID string `json:"dataset_id"`
 }
 
 type updateLocalSourceRequest struct {
@@ -75,6 +80,7 @@ type updateLocalSourceRequest struct {
 	Ignore              []string `json:"ignore"`
 	ScanIntervalMinutes *int     `json:"scan_interval_minutes"`
 	AutoParse           *bool    `json:"auto_parse"`
+	ConfirmRemove       bool     `json:"confirm_remove"`
 }
 
 type rebuildLocalSourceRequest struct {
@@ -110,6 +116,10 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
+	if fsconnector.FilesystemPathIsDataDir(root) {
+		common.RespondError(c, common.CodeDataError, "the RAGFlow data directory itself cannot be attached as a folder source")
+		return
+	}
 	if err := checkDatasetWriteAccess(ctx, datasetID); err != nil {
 		code, message := permissionResponse(err)
 		common.RespondError(c, code, message)
@@ -142,7 +152,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 			return
 		}
 	}
-	if err := ensureNoOverlappingRoot(ctx, kb.TenantID, kb.UserID, root); err != nil {
+	if err := ensureNoOverlappingRootExcept(ctx, kb.TenantID, kb.UserID, root, ""); err != nil {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
@@ -153,7 +163,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 	}
 	ignore := req.Ignore
 	if len(ignore) == 0 {
-		ignore = syncerconnector.DefaultFilesystemIgnore()
+		ignore = fsconnector.DefaultFilesystemIgnore()
 	}
 	interval := req.ScanIntervalMinutes
 	if interval <= 0 {
@@ -179,7 +189,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 	if user != nil && user.ID != "" {
 		ownerID = user.ID
 	}
-	rootIdentity := syncerconnector.RootIdentity(root)
+	rootIdentity := fsconnector.RootIdentity(root)
 	if rootIdentity == "" {
 		common.RespondError(c, common.CodeDataError, "cannot identify the volume holding "+root+"; only local drives and UNC shares are supported")
 		return
@@ -228,7 +238,7 @@ func (h *LocalSourceHandler) Create(c *gin.Context) {
 	service.PublishSyncerTasks(taskIDs)
 	// Hand the new root to the desktop watcher now: otherwise changes made in the
 	// first minutes (before the periodic re-check) are not seen at all.
-	syncerconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
+	fsconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
 	service.NotifyLocalSourceChanged()
 
 	common.RespondSuccess(c, gin.H{
@@ -270,17 +280,21 @@ func (h *LocalSourceHandler) Preview(c *gin.Context) {
 		common.RespondError(c, common.CodeArgumentError, "import_mode must be copy or reference")
 		return
 	}
+	if fsconnector.FilesystemPathIsDataDir(root) {
+		common.RespondError(c, common.CodeDataError, "the RAGFlow data directory itself cannot be previewed as a folder source")
+		return
+	}
 	ignore := req.Ignore
 	if len(ignore) == 0 {
-		ignore = syncerconnector.DefaultFilesystemIgnore()
+		ignore = fsconnector.DefaultFilesystemIgnore()
 	}
 	respectGitignore := true
 	if req.RespectGitignore != nil {
 		respectGitignore = *req.RespectGitignore
 	}
-	conn, err := syncerconnector.NewFilesystemConnector(map[string]any{
+	conn, err := fsconnector.NewFilesystemConnector(map[string]any{
 		"root":               root,
-		"root_identity":      syncerconnector.RootIdentity(root),
+		"root_identity":      fsconnector.RootIdentity(root),
 		"recursive":          recursive,
 		"ignore":             ignore,
 		"respect_gitignore":  respectGitignore,
@@ -296,10 +310,23 @@ func (h *LocalSourceHandler) Preview(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	common.RespondSuccess(c, gin.H{
+	resp := gin.H{
 		"preview":     preview,
 		"import_mode": importMode,
-	}, "")
+	}
+	if req.DatasetID != "" {
+		if existingConn, _, loadErr := loadDatasetLocalSource(ctx, req.DatasetID); loadErr == nil {
+			if oldCfg, decErr := common.DecryptConnectorCredentials(existingConn.Config); decErr == nil {
+				if oldRoot, _ := oldCfg["root"].(string); oldRoot == root {
+					removed, examples, total, _ := estimateRuleRemoval(ctx, req.DatasetID, existingConn.ID, root, ignore, recursive, respectGitignore, req.AllowHidden)
+					resp["removed_indexed_count"] = removed
+					resp["removed_indexed_examples"] = examples
+					resp["total_indexed"] = total
+				}
+			}
+		}
+	}
+	common.RespondSuccess(c, resp, "")
 }
 
 // Update changes ignore rules, recursion, scan interval or auto_parse on an
@@ -338,7 +365,7 @@ func (h *LocalSourceHandler) Update(c *gin.Context) {
 	if req.Ignore != nil {
 		ignore := req.Ignore
 		if len(ignore) == 0 {
-			ignore = syncerconnector.DefaultFilesystemIgnore()
+			ignore = fsconnector.DefaultFilesystemIgnore()
 		}
 		config["ignore"] = ignore
 	}
@@ -351,6 +378,24 @@ func (h *LocalSourceHandler) Update(c *gin.Context) {
 		updates["prune_freq"] = int64(*req.ScanIntervalMinutes)
 	}
 	updates["config"] = entity.ConnectorConfig(config)
+
+	// Shrink guard: a rule change that would unindex many already-indexed
+	// documents requires explicit confirmation. Files on disk stay untouched.
+	effectiveRecursive, effectiveIgnore, respectGitignore, allowHidden := fsconnector.SourceRules(config)
+	oldRoot, _ := config["root"].(string)
+	if !req.ConfirmRemove {
+		removed, examples, total, estErr := estimateRuleRemoval(ctx, datasetID, connector.ID, oldRoot, effectiveIgnore, effectiveRecursive, respectGitignore, allowHidden)
+		if estErr == nil && removed > 0 && (removed >= 10 || removed*5 > total) {
+			common.Respond(c, http.StatusOK, common.CodeDataError, gin.H{
+				"confirm_required":         true,
+				"removed_indexed_count":    removed,
+				"removed_indexed_examples": examples,
+				"total_indexed":            total,
+			}, fmt.Sprintf("this rule change would remove %d of %d indexed documents from the dataset (files on disk stay untouched); confirm to proceed", removed, total))
+			return
+		}
+	}
+
 	if err := dao.NewConnectorDAO().UpdateByID(ctx, dao.DB, connector.ID, updates); err != nil {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
@@ -367,7 +412,7 @@ func (h *LocalSourceHandler) Update(c *gin.Context) {
 			return
 		}
 	}
-	syncerconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
+	fsconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
 	service.NotifyLocalSourceChanged()
 	common.RespondSuccess(c, gin.H{"connector_id": connector.ID}, "")
 }
@@ -411,6 +456,10 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, "folder is not accessible: "+err.Error())
 		return
 	}
+	if fsconnector.FilesystemPathIsDataDir(root) {
+		common.RespondError(c, common.CodeDataError, "the RAGFlow data directory itself cannot be attached as a folder source")
+		return
+	}
 	ownerUser := connector.UserID
 	if ownerUser == "" {
 		ownerUser = connector.TenantID
@@ -419,7 +468,7 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		common.RespondError(c, common.CodeDataError, err.Error())
 		return
 	}
-	rootIdentity := syncerconnector.RootIdentity(root)
+	rootIdentity := fsconnector.RootIdentity(root)
 	if rootIdentity == "" {
 		common.RespondError(c, common.CodeDataError, "cannot identify the volume holding "+root)
 		return
@@ -434,12 +483,39 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		common.RespondError(c, common.CodeServerError, err.Error())
 		return
 	}
-	// Drop old source-linked states tied to the previous volume/path mapping so
-	// the next full scan re-binds documents cleanly by locator and content hash.
-	if err := dao.DB.WithContext(ctx).Exec(
-		"DELETE FROM desktop_local_source_files WHERE connector_id = ?", connector.ID,
-	).Error; err != nil {
-		common.Warn("local source: clear journal rows on rebuild failed: " + err.Error())
+	// Reset journal states (and, if the embedding model changed, re-pin to the
+	// new model and clear content_hash on existing rows so the user-confirmed
+	// rebuild actually re-embeds them instead of failing on the old model pin).
+	storedEmbd, metaErr := localsource.GetMeta(ctx, dao.DB, "embd:"+connector.ID)
+	if metaErr != nil {
+		common.RespondError(c, common.CodeServerError, metaErr.Error())
+		return
+	}
+	var kb entity.Knowledgebase
+	if err := dao.DB.WithContext(ctx).Select("embd_id").First(&kb, "id = ?", datasetID).Error; err != nil {
+		common.RespondError(c, common.CodeServerError, "load dataset embedding model: "+err.Error())
+		return
+	}
+	embdChanged := kb.EmbdID != "" && storedEmbd != kb.EmbdID
+	sourceType := localSourceTypePrefix + connector.ID
+	if err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("connector_id = ?", connector.ID).Delete(&localsource.FileState{}).Error; err != nil {
+			return err
+		}
+		if embdChanged {
+			if err := localsource.SetMetaInTx(ctx, tx, "embd:"+connector.ID, kb.EmbdID); err != nil {
+				return err
+			}
+			if err := tx.Model(&entity.Document{}).
+				Where("kb_id = ? AND source_type = ?", datasetID, sourceType).
+				Update("content_hash", "").Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		common.RespondError(c, common.CodeServerError, "reset local source state: "+err.Error())
+		return
 	}
 	taskIDs, err := dao.NewConnectorDAO().ScheduleLocalSourceTasks(ctx, dao.DB, connector.ID)
 	if err != nil {
@@ -447,7 +523,7 @@ func (h *LocalSourceHandler) Rebuild(c *gin.Context) {
 		return
 	}
 	service.PublishSyncerTasks(taskIDs)
-	syncerconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
+	fsconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
 	service.NotifyLocalSourceChanged()
 	common.RespondSuccess(c, gin.H{
 		"connector_id": connector.ID,
@@ -480,7 +556,7 @@ func (h *LocalSourceHandler) Get(c *gin.Context) {
 		return
 	}
 	root, _ := config["root"].(string)
-	recursive, ignore := syncerconnector.FilesystemWatchOptions(config)
+	recursive, ignore, _, _ := fsconnector.SourceRules(config)
 	pathExists := false
 	if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
 		pathExists = true
@@ -489,21 +565,24 @@ func (h *LocalSourceHandler) Get(c *gin.Context) {
 	if err != nil {
 		common.Warn("local source: read skip summary failed: " + err.Error())
 	}
+	watchDegraded, watchReason := syncer.LocalSourceWatchDegradedStatus(connector.ID)
 	common.RespondSuccess(c, gin.H{
-		"connector_id":          connector.ID,
-		"root":                  root,
-		"root_identity":         connector.RootIdentity,
-		"import_mode":           mode,
-		"status":                connector.Status,
-		"source_state":          connector.SourceState,
-		"scan_interval_minutes": connector.RefreshFreq,
-		"recursive":             recursive,
-		"ignore":                ignore,
-		"path_exists":           pathExists,
-		"skipped_total":         skippedTotal,
-		"skipped_by_reason":     skippedByReason,
-		"skipped_examples":      skippedExamples,
-		"progress":              syncer.SnapshotLocalSourceProgress(connector.ID),
+		"connector_id":            connector.ID,
+		"root":                    root,
+		"root_identity":           connector.RootIdentity,
+		"import_mode":             mode,
+		"status":                  connector.Status,
+		"source_state":            connector.SourceState,
+		"scan_interval_minutes":   connector.RefreshFreq,
+		"recursive":               recursive,
+		"ignore":                  ignore,
+		"path_exists":             pathExists,
+		"skipped_total":           skippedTotal,
+		"skipped_by_reason":       skippedByReason,
+		"skipped_examples":        skippedExamples,
+		"watcher_degraded":        watchDegraded,
+		"watcher_degraded_reason": watchReason,
+		"progress":                syncer.SnapshotLocalSourceProgress(connector.ID),
 	}, "")
 }
 
@@ -602,7 +681,7 @@ func (h *LocalSourceHandler) Delete(c *gin.Context) {
 	if err := localsource.DeleteForConnector(ctx, dao.DB, connector.ID); err != nil {
 		common.Warn("local source: clean local state rows failed: " + err.Error())
 	}
-	syncerconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
+	fsconnector.InvalidateFilesystemConnectorCache("filesystem/" + connector.ID)
 	service.NotifyLocalSourceChanged()
 	common.RespondSuccess(c, gin.H{"connector_id": connector.ID}, "")
 }
@@ -642,7 +721,7 @@ func checkLocalSourceVolume(ctx context.Context, connector *entity.Connector) er
 	}
 	root, _ := config["root"].(string)
 	stored := connector.RootIdentity
-	current := syncerconnector.RootIdentity(root)
+	current := fsconnector.RootIdentity(root)
 	if stored == "" {
 		return fmt.Errorf("the source %s has no recorded volume identity; remove and re-add the folder", root)
 	}
@@ -718,10 +797,6 @@ func normalizeLocalSourceRoot(raw string) (string, error) {
 // ensureNoOverlappingRoot refuses a folder that overlaps one another dataset
 // already indexes: the same file would otherwise appear in two trees and be
 // parsed twice.
-func ensureNoOverlappingRoot(ctx context.Context, tenantID, userID, root string) error {
-	return ensureNoOverlappingRootExcept(ctx, tenantID, userID, root, "")
-}
-
 func ensureNoOverlappingRootExcept(ctx context.Context, tenantID, userID, root, excludeConnectorID string) error {
 	rows, err := dao.NewConnectorDAO().ListByTenantIDAndUserID(ctx, dao.DB, tenantID, userID)
 	if err != nil {
@@ -797,4 +872,54 @@ func permissionResponse(err error) (common.ErrorCode, string) {
 		return code, normalized.Error()
 	}
 	return common.CodeServerError, err.Error()
+}
+
+// estimateRuleRemoval counts how many already-indexed documents under root
+// would cease to match the source rules (ignore patterns, non-recursive flag).
+// It never touches files on disk and never writes to the database.
+func estimateRuleRemoval(ctx context.Context, datasetID, connectorID, root string, ignore []string, recursive, respectGitignore, allowHidden bool) (removed int, examples []string, total int, err error) {
+	if len(ignore) == 0 {
+		ignore = fsconnector.DefaultFilesystemIgnore()
+	}
+	m := fsconnector.CompileFilesystemIgnore(ignore, respectGitignore, allowHidden, root)
+	var locs []string
+	if err = dao.DB.WithContext(ctx).Model(&entity.Document{}).
+		Where("kb_id = ? AND source_type = ? AND source_locator IS NOT NULL", datasetID, localSourceTypePrefix+connectorID).
+		Pluck("source_locator", &locs).Error; err != nil {
+		return 0, nil, 0, err
+	}
+	examples = []string{}
+	for _, loc := range locs {
+		rel := filepath.ToSlash(strings.TrimSpace(loc))
+		if rel == "" || rel == "." {
+			continue
+		}
+		total++
+		// Mirror walk pruning: a directory ignore rule (e.g. "sub/") prunes the
+		// whole subtree at its parent directory, so check ancestor dirs with
+		// isDir=true as well as the file entry itself.
+		excluded := !recursive && strings.Contains(rel, "/")
+		if !excluded {
+			for i := 0; i < len(rel); i++ {
+				if rel[i] != '/' {
+					continue
+				}
+				dirRel := rel[:i]
+				if ignored, _ := m.Ignored(dirRel, path.Base(dirRel), true); ignored {
+					excluded = true
+					break
+				}
+			}
+		}
+		if !excluded {
+			excluded, _ = m.Ignored(rel, path.Base(rel), false)
+		}
+		if excluded {
+			removed++
+			if len(examples) < 5 {
+				examples = append(examples, rel)
+			}
+		}
+	}
+	return removed, examples, total, nil
 }

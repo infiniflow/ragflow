@@ -14,10 +14,20 @@
 //  limitations under the License.
 //
 
-//go:build desktop && !darwin
+//go:build desktop && darwin
 
-package connector
+package filesystem
 
-import "os"
+import (
+	"os"
 
-func filesystemIsDataless(info os.FileInfo) bool { return false }
+	"golang.org/x/sys/unix"
+)
+
+// filesystemIsDataless detects macOS cloud (iCloud Drive) placeholder files.
+// Reading one triggers an on-demand download of potentially gigabytes from the
+// cloud; the scanner skips hashing/reading them and never treats them as gone.
+func filesystemIsDataless(info os.FileInfo) bool {
+	st, ok := info.Sys().(*unix.Stat_t)
+	return ok && st.Flags&unix.SF_DATALESS != 0
+}

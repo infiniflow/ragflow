@@ -20,15 +20,19 @@ package desktop
 
 import (
 	"context"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/dao/localsource"
+	"ragflow/internal/server/bootstrap"
 )
 
 // EnsureLocalSourceTables creates the desktop local-source journal/skip/meta
 // tables in SQLite and runs unfinished-replacement recovery once per DB handle.
-// Server builds use the no-op stub in stub.go so no extra tables or schema
-// versions are added to a server database.
+// It also registers the engine's own data directory as a scan exclusion so a
+// folder source rooted above data-dir never indexes our own databases/blobs.
+// Server builds use the no-op stub in stub.go.
 func EnsureLocalSourceTables(ctx context.Context) error {
+	fsconnector.SetFilesystemInternalDataDir(bootstrap.GetDesktopEndpoints().DataDir)
 	return localsource.EnsureSchema(ctx, dao.DB)
 }

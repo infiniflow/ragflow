@@ -14,22 +14,10 @@
 //  limitations under the License.
 //
 
-//go:build desktop && linux
+//go:build !desktop
 
-package connector
+package service
 
-import (
-	"fmt"
-	"syscall"
-)
+import syncerconnector "ragflow/internal/syncer/connector"
 
-// rootIdentity reads the filesystem id of the volume holding path. Both halves
-// of the kernel fsid take part: a reformatted volume may reuse one of them, and
-// the pair is what statfs promises to keep stable for the life of the mount.
-func rootIdentity(path string) string {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(path, &stat); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("v1:%d:%d", stat.Fsid.X__val[0], stat.Fsid.X__val[1])
-}
+func registerLocalSourceConnectorBuiltIn(*syncerconnector.Registry) {}

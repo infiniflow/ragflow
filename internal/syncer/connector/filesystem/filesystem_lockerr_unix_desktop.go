@@ -14,10 +14,18 @@
 //  limitations under the License.
 //
 
-//go:build !desktop
+//go:build desktop && !windows
 
-package connector
+package filesystem
 
-// rootIdentity is empty outside the desktop build: the deployed build has no
-// local folder sources, so there is no volume to identify.
-func rootIdentity(string) string { return "" }
+import (
+	"errors"
+	"syscall"
+)
+
+// isTransientSourceFileLockErr classifies Unix busy/try-again errors as
+// transient so a single busy file is skipped for this round instead of
+// aborting the whole directory walk.
+func isTransientSourceFileLockErr(err error) bool {
+	return errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EAGAIN)
+}

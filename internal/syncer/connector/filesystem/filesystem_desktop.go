@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"context"
@@ -28,6 +28,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	syncerconnector "ragflow/internal/syncer/connector"
 	"sort"
 	"strings"
 	"time"
@@ -59,16 +60,13 @@ var ErrSourceFileChangedDuringRead = errors.New("source file changed while being
 
 // FilesystemConnector indexes one directory in place.
 type FilesystemConnector struct {
-	root             string
-	rootIdentity     string
-	connectorID      string
-	recursive        bool
-	ignore           []string
-	ignoreMatcher    *FilesystemIgnore
-	allowHidden      bool
-	respectGitignore bool
-	sizeThreshold    int64
-	maxDocument      int64
+	root          string
+	rootIdentity  string
+	recursive     bool
+	ignore        []string
+	ignoreMatcher *FilesystemIgnore
+	sizeThreshold int64
+	maxDocument   int64
 }
 
 // NewFilesystemConnector builds the connector from a configuration map. The
@@ -95,21 +93,15 @@ func NewFilesystemConnector(config map[string]any) (*FilesystemConnector, error)
 		maxDocument = filesystemDefaultMaxDocumentSize
 	}
 	rootIdentity, _ := config["root_identity"].(string)
-	connectorID, _ := config["connector_id"].(string)
-	ignore := FilesystemIgnoreList(config)
-	allowHidden := configBoolDefault(config["allow_hidden"], false)
-	respectGitignore := configBoolDefault(config["respect_gitignore"], true)
+	recursive, ignore, respectGitignore, allowHidden := SourceRules(config)
 	return &FilesystemConnector{
-		root:             abs,
-		rootIdentity:     strings.TrimSpace(rootIdentity),
-		connectorID:      strings.TrimSpace(connectorID),
-		recursive:        configBoolDefault(config["recursive"], true),
-		ignore:           ignore,
-		ignoreMatcher:    CompileFilesystemIgnore(ignore, respectGitignore, allowHidden, abs),
-		allowHidden:      allowHidden,
-		respectGitignore: respectGitignore,
-		sizeThreshold:    sizeThreshold,
-		maxDocument:      maxDocument,
+		root:          abs,
+		rootIdentity:  strings.TrimSpace(rootIdentity),
+		recursive:     recursive,
+		ignore:        ignore,
+		ignoreMatcher: CompileFilesystemIgnore(ignore, respectGitignore, allowHidden, abs),
+		sizeThreshold: sizeThreshold,
+		maxDocument:   maxDocument,
 	}, nil
 }
 
@@ -173,12 +165,9 @@ func (c *FilesystemConnector) ValidateConnectorSetting(ctx context.Context, requ
 }
 
 // OpenSync opens one sync session over a stable snapshot of the tree.
-func (c *FilesystemConnector) OpenSync(ctx context.Context, request SyncRequest) (SyncSession, error) {
+func (c *FilesystemConnector) OpenSync(ctx context.Context, request syncerconnector.SyncRequest) (syncerconnector.SyncSession, error) {
 	if err := c.checkVolume(); err != nil {
 		return nil, err
-	}
-	if request.ConnectorID != "" {
-		c.connectorID = request.ConnectorID
 	}
 	entries, err := c.scan(ctx, request.ConnectorID)
 	if err != nil {
@@ -217,12 +206,9 @@ func (c *FilesystemConnector) OpenSync(ctx context.Context, request SyncRequest)
 // video, cloud placeholder) so a file still on disk never has its previously
 // indexed document pruned. A directory read error fails the scan instead of
 // returning a short snapshot.
-func (c *FilesystemConnector) OpenPrune(ctx context.Context, request PruneRequest) (PruneSession, error) {
+func (c *FilesystemConnector) OpenPrune(ctx context.Context, request syncerconnector.PruneRequest) (syncerconnector.PruneSession, error) {
 	if err := c.checkVolume(); err != nil {
 		return nil, err
-	}
-	if request.ConnectorID != "" {
-		c.connectorID = request.ConnectorID
 	}
 	entries, err := c.scan(ctx, request.ConnectorID)
 	if err != nil {
@@ -233,7 +219,7 @@ func (c *FilesystemConnector) OpenPrune(ctx context.Context, request PruneReques
 }
 
 // Fetch reads one file for a copy import, with torn-read verification.
-func (c *FilesystemConnector) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+func (c *FilesystemConnector) Fetch(ctx context.Context, ref syncerconnector.FetchReference) ([]byte, error) {
 	var payload filesystemFetchReference
 	if err := decodeFetchReference(ref.Key, &payload); err != nil {
 		return nil, err
@@ -290,7 +276,14 @@ func (c *FilesystemConnector) scan(ctx context.Context, connectorID string) ([]f
 			return fmt.Errorf("resolve relative path for %s: %w", absolute, err)
 		}
 		rel = filepath.ToSlash(rel)
-		if !c.recursive {
+		if !c.recursive && entry.IsDir() {
+			// Non-recursive sources still index regular files directly under
+			// the root; only subdirectories are not descended into.
+			return fs.SkipDir
+		}
+		if isInternalDataDirRel(c.root, rel) {
+			// Never scan or hash our own data directory even when nested under
+			// a source root (prevents self-indexing metadata.db and blobs).
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -314,8 +307,18 @@ func (c *FilesystemConnector) scan(ctx context.Context, connectorID string) ([]f
 		info, err := entry.Info()
 		if err != nil {
 			// A file deleted between enumeration and stat is skipped without
-			// failing the whole run (prune still sees a complete dir walk).
+			// failing the whole run. A momentarily locked file (e.g. Windows
+			// sharing violation) also skips this round WITHOUT aborting the
+			// walk; keep it in entries/seenRels so prune still retains its
+			// previously indexed document.
 			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if isTransientSourceFileLockErr(err) {
+				seenRels[rel] = true
+				entries = append(entries, filesystemEntry{
+					rel: rel, identity: "path:" + rel, transientSkip: true,
+				})
 				return nil
 			}
 			return fmt.Errorf("stat %s: %w", absolute, err)
@@ -334,7 +337,7 @@ func (c *FilesystemConnector) scan(ctx context.Context, connectorID string) ([]f
 		}
 		if filesystemIsDataless(info) {
 			e.skipCode = localsource.ReasonCloudPlaceholder
-			e.skipReason = "cloud placeholder (iCloud) not downloaded locally; download it to index its content"
+			e.skipReason = "cloud placeholder not downloaded locally; download it to index its content"
 		} else {
 			c.classifyFilesystemAdmission(rel, &e)
 			if e.skipCode == "" {
@@ -376,22 +379,6 @@ func (c *FilesystemConnector) scan(ctx context.Context, connectorID string) ([]f
 		}
 	}
 	return entries, nil
-}
-
-func (c *FilesystemConnector) ignored(rel, name string) bool {
-	if c.ignoreMatcher != nil {
-		ignored, _ := c.ignoreMatcher.Ignored(rel, name, false)
-		return ignored
-	}
-	return filesystemPathIgnored(c.ignore, rel, name)
-}
-
-func FilesystemPathIgnored(ignore []string, rel, name string) bool {
-	return filesystemPathIgnored(ignore, rel, name)
-}
-
-func FilesystemWatchOptions(config map[string]any) (bool, []string) {
-	return configBoolDefault(config["recursive"], true), FilesystemIgnoreList(config)
 }
 
 func (c *FilesystemConnector) cleanLocator(locator string) (string, error) {
@@ -488,41 +475,41 @@ func (s *filesystemSyncSession) remainingBytes() int64 {
 	return sum
 }
 
-func (s *filesystemSyncSession) NextBatch(ctx context.Context) (SyncBatch, error) {
+func (s *filesystemSyncSession) NextBatch(ctx context.Context) (syncerconnector.SyncBatch, error) {
 	if err := ctx.Err(); err != nil {
-		return SyncBatch{}, err
+		return syncerconnector.SyncBatch{}, err
 	}
 	if s.index >= len(s.emitted) {
-		return SyncBatch{}, io.EOF
+		return syncerconnector.SyncBatch{}, io.EOF
 	}
 	end := s.index + filesystemDefaultBatchSize
 	if end > len(s.emitted) {
 		end = len(s.emitted)
 	}
-	batch := SyncBatch{Documents: make([]SourceDocument, 0, end-s.index)}
+	batch := syncerconnector.SyncBatch{Documents: make([]syncerconnector.SourceDocument, 0, end-s.index)}
 	var last filesystemEntry
 	for _, entry := range s.emitted[s.index:end] {
 		batch.Documents = append(batch.Documents, s.document(entry))
 		last = entry
 	}
 	s.index = end
-	batch.Checkpoint = &SyncCheckpoint{Cursor: last.rel, SourceID: last.rel}
+	batch.Checkpoint = &syncerconnector.SyncCheckpoint{Cursor: last.rel, SourceID: last.rel}
 	return batch, nil
 }
 
 func (s *filesystemSyncSession) Close() error { return nil }
 
-func (s *filesystemSyncSession) Fetch(ctx context.Context, ref FetchReference) ([]byte, error) {
+func (s *filesystemSyncSession) Fetch(ctx context.Context, ref syncerconnector.FetchReference) ([]byte, error) {
 	return s.connector.Fetch(ctx, ref)
 }
 
-func (s *filesystemSyncSession) document(entry filesystemEntry) SourceDocument {
+func (s *filesystemSyncSession) document(entry filesystemEntry) syncerconnector.SourceDocument {
 	name := path.Base(entry.rel)
 	ext := strings.ToLower(path.Ext(name))
 	if entry.extOverride != "" {
 		ext = entry.extOverride
 	}
-	document := SourceDocument{
+	document := syncerconnector.SourceDocument{
 		SourceID: entry.identity,
 		// The display name is the file's own name; directories live in Locator
 		// and DisplayName carries the exact original name when Extension was
@@ -542,7 +529,7 @@ func (s *filesystemSyncSession) document(entry filesystemEntry) SourceDocument {
 		document.Extension = ".txt"
 	}
 	if s.importMode != "reference" {
-		document.FetchRef = &FetchReference{
+		document.FetchRef = &syncerconnector.FetchReference{
 			Key:      mustJSON(filesystemFetchReference{Path: entry.rel}),
 			SizeHint: entry.size,
 		}
@@ -555,20 +542,20 @@ type filesystemPruneSession struct {
 	index   int
 }
 
-func (s *filesystemPruneSession) NextBatch(ctx context.Context) (PruneBatch, error) {
+func (s *filesystemPruneSession) NextBatch(ctx context.Context) (syncerconnector.PruneBatch, error) {
 	if err := ctx.Err(); err != nil {
-		return PruneBatch{}, err
+		return syncerconnector.PruneBatch{}, err
 	}
 	if s.index >= len(s.entries) {
-		return PruneBatch{}, io.EOF
+		return syncerconnector.PruneBatch{}, io.EOF
 	}
 	end := s.index + filesystemDefaultBatchSize
 	if end > len(s.entries) {
 		end = len(s.entries)
 	}
-	batch := PruneBatch{Documents: make([]SlimDocument, 0, end-s.index)}
+	batch := syncerconnector.PruneBatch{Documents: make([]syncerconnector.SlimDocument, 0, end-s.index)}
 	for _, entry := range s.entries[s.index:end] {
-		batch.Documents = append(batch.Documents, SlimDocument{SourceID: entry.identity})
+		batch.Documents = append(batch.Documents, syncerconnector.SlimDocument{SourceID: entry.identity})
 	}
 	s.index = end
 	return batch, nil
@@ -616,7 +603,6 @@ func loadFilesystemConnector(ctx context.Context, sourceType string) (*Filesyste
 		return nil, err
 	}
 	config["root_identity"] = record.RootIdentity
-	config["connector_id"] = connectorID
 	return NewFilesystemConnector(config)
 }
 

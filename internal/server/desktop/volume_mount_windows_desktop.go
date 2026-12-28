@@ -18,6 +18,15 @@
 
 package desktop
 
+import "os"
+
 // isMountPoint is only consulted for POSIX mount-point disambiguation; Windows
-// volume roots are handled directly via filepath.VolumeName.
+// volume roots are handled directly via volumeRootMounted.
 func isMountPoint(string) bool { return false }
+
+// volumeRootMounted reports whether a non-C drive root or UNC share root is
+// reachable on disk (unmounted drive letters or disconnected shares fail Stat).
+func volumeRootMounted(root string) bool {
+	info, err := os.Stat(root)
+	return err == nil && info.IsDir()
+}

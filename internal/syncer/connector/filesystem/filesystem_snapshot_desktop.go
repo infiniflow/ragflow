@@ -16,16 +16,14 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import "sync"
 
 // FilesystemSnapshotView is an immutable per-connector snapshot of the latest
-// scan, published so the sync identity policy and preview/status endpoints can
-// map SourceIDs and locators to content hashes and known skip reasons.
+// scan, published so the sync identity policy can map SourceIDs and locators to
+// content hashes and check path presence on disk.
 type FilesystemSnapshotView struct {
-	Root        string
-	Entries     []FilesystemSnapshotItem
 	ByRel       map[string]FilesystemSnapshotItem
 	BySourceID  map[string]FilesystemSnapshotItem
 	PresentRels map[string]bool // all non-ignored regular files on disk (emitted or skipped)
@@ -33,27 +31,19 @@ type FilesystemSnapshotView struct {
 
 type FilesystemSnapshotItem struct {
 	Rel         string
-	SourceID    string
 	ContentHash string
-	Size        int64
-	SkipCode    string
 }
 
 var snapshotRegistry sync.Map // key: connectorID or "root:"+root -> *FilesystemSnapshotView
 
-func recordFilesystemSnapshot(connectorID, root string, entries []filesystemEntry) *FilesystemSnapshotView {
+func recordFilesystemSnapshot(connectorID, root string, entries []filesystemEntry) {
 	view := &FilesystemSnapshotView{
-		Root:        root,
-		Entries:     make([]FilesystemSnapshotItem, 0, len(entries)),
 		ByRel:       make(map[string]FilesystemSnapshotItem, len(entries)),
 		BySourceID:  make(map[string]FilesystemSnapshotItem, len(entries)),
 		PresentRels: make(map[string]bool, len(entries)),
 	}
 	for _, e := range entries {
-		item := FilesystemSnapshotItem{
-			Rel: e.rel, SourceID: e.identity, ContentHash: e.contentHash, Size: e.size, SkipCode: e.skipCode,
-		}
-		view.Entries = append(view.Entries, item)
+		item := FilesystemSnapshotItem{Rel: e.rel, ContentHash: e.contentHash}
 		view.ByRel[e.rel] = item
 		if e.identity != "" {
 			view.BySourceID[e.identity] = item
@@ -66,7 +56,6 @@ func recordFilesystemSnapshot(connectorID, root string, entries []filesystemEntr
 	if root != "" {
 		snapshotRegistry.Store("root:"+root, view)
 	}
-	return view
 }
 
 // GetFilesystemSnapshot returns the latest scan snapshot for a connector (or

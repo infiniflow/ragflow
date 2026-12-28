@@ -529,6 +529,15 @@ export default {
           '本地文件夹关联失败，已自动删除刚创建的空数据集：{{reason}}',
         rebuildTriggered: '已开始重建扫描',
         scanTriggered: '已开始扫描',
+        shrinkPreviewHint:
+          '新规则将移除 {{count}} 个已索引文档（磁盘文件不动）',
+        shrinkConfirmBody:
+          '此修改会移除 {{total}} 个已索引文档中的 {{removed}} 个（磁盘文件不会被删除）。确认继续？',
+        shrinkConfirmOk: '确认移除并保存',
+        shrinkCancel: '取消',
+        watcherDegradedTitle: '实时文件监听部分降级',
+        watcherDegradedBody:
+          '部分目录无法挂接实时监听，仍在通过定时兜底扫描收敛。',
       },
     },
     knowledgeDetails: {

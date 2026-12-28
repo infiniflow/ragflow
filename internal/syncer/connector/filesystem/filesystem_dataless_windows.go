@@ -16,23 +16,19 @@
 
 //go:build desktop && windows
 
-package connector
+package filesystem
 
 import (
-	"fmt"
 	"os"
+	"syscall"
 )
 
-// filesystemIdentity falls back to the relative path on Windows: os.FileInfo
-// carries no file index there, and opening every file again just to read one
-// would make the scan an order of magnitude more expensive. The consequence is
-// documented in the source settings: a rename is seen as a delete plus an add
-// and re-parses that file.
-func filesystemIdentity(_ os.FileInfo, rel string) string {
-	return "path:" + rel
-}
-
-// filesystemRevision is the cheap change token: nanosecond mtime plus size.
-func filesystemRevision(info os.FileInfo) string {
-	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+// filesystemIsDataless skips OneDrive / cloud-provider placeholder files
+// (OFFLINE, RECALL_ON_OPEN or RECALL_ON_DATA_ACCESS attributes) without
+// opening them, so indexing never triggers mass cloud downloads.
+func filesystemIsDataless(info os.FileInfo) bool {
+	if data, ok := info.Sys().(*syscall.Win32FileAttributeData); ok && data != nil {
+		return isWindowsCloudPlaceholderAttrs(data.FileAttributes)
+	}
+	return false
 }

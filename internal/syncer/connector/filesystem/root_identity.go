@@ -14,7 +14,9 @@
 //  limitations under the License.
 //
 
-package connector
+//go:build desktop
+
+package filesystem
 
 // RootIdentity returns a stable identity for the volume that holds path, or an
 // empty string when the platform cannot report one.

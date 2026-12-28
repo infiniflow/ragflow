@@ -14,11 +14,19 @@
 //  limitations under the License.
 //
 
-//go:build !desktop
+//go:build desktop && windows
 
-package connector
+package filesystem
 
-// registerDesktopBuiltIns is a no-op outside the desktop build: a deployed
-// cluster has no host that owns the indexed path, so the local folder source is
-// not offered at all rather than offered and broken.
-func registerDesktopBuiltIns(*Registry) {}
+import (
+	"errors"
+	"syscall"
+)
+
+// isTransientSourceFileLockErr classifies Windows sharing/lock violations
+// (ERROR_SHARING_VIOLATION=32, ERROR_LOCK_VIOLATION=33) as transient. Blanket
+// ACCESS_DENIED is deliberately NOT treated as a lock so genuinely unreadable
+// ACL files do not masquerade as temporarily locked.
+func isTransientSourceFileLockErr(err error) bool {
+	return errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33))
+}

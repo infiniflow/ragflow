@@ -16,13 +16,14 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"context"
 	"io"
 	"os"
 	"path/filepath"
+	syncerconnector "ragflow/internal/syncer/connector"
 	"strings"
 	"testing"
 
@@ -50,18 +51,18 @@ func newFilesystemTestRoot(t *testing.T) string {
 	return root
 }
 
-func snapshotDocuments(t *testing.T, root string, importMode string) map[string]SourceDocument {
+func snapshotDocuments(t *testing.T, root string, importMode string) map[string]syncerconnector.SourceDocument {
 	t.Helper()
 	connector, err := NewFilesystemConnector(map[string]any{"root": root, "root_identity": RootIdentity(root)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := connector.OpenSync(context.Background(), SyncRequest{ImportMode: importMode})
+	session, err := connector.OpenSync(context.Background(), syncerconnector.SyncRequest{ImportMode: importMode})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = session.Close() }()
-	documents := map[string]SourceDocument{}
+	documents := map[string]syncerconnector.SourceDocument{}
 	for {
 		batch, err := session.NextBatch(context.Background())
 		if err == io.EOF {
@@ -167,7 +168,7 @@ func TestFilesystemConnectorPruneFailsOnUnreadableDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connector.OpenPrune(context.Background(), PruneRequest{}); err == nil {
+	if _, err := connector.OpenPrune(context.Background(), syncerconnector.PruneRequest{}); err == nil {
 		t.Fatal("prune should fail when a directory cannot be read")
 	}
 }
@@ -238,7 +239,7 @@ func TestFilesystemConnectorCanonicalizesSymlinkRoot(t *testing.T) {
 	if connector.root != canonical {
 		t.Fatalf("connector root = %q, want canonical %q", connector.root, canonical)
 	}
-	session, err := connector.OpenSync(context.Background(), SyncRequest{ImportMode: "reference"})
+	session, err := connector.OpenSync(context.Background(), syncerconnector.SyncRequest{ImportMode: "reference"})
 	if err != nil {
 		t.Fatalf("open sync: %v", err)
 	}
@@ -278,10 +279,10 @@ func TestFilesystemConnectorRejectsSymlinkEscape(t *testing.T) {
 	if _, _, _, err := connector.openWithinRoot("escape.txt"); err == nil {
 		t.Fatal("openWithinRoot followed a symlink out of the root")
 	}
-	if _, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: "escape.txt"})}); err == nil {
+	if _, err := connector.Fetch(context.Background(), syncerconnector.FetchReference{Key: mustJSON(filesystemFetchReference{Path: "escape.txt"})}); err == nil {
 		t.Fatal("Fetch followed a symlink out of the root")
 	}
-	if data, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: "ok.txt"})}); err != nil || string(data) != "ok" {
+	if data, err := connector.Fetch(context.Background(), syncerconnector.FetchReference{Key: mustJSON(filesystemFetchReference{Path: "ok.txt"})}); err != nil || string(data) != "ok" {
 		t.Fatalf("ordinary file fetch = %q, %v", data, err)
 	}
 }
@@ -312,7 +313,7 @@ func TestFilesystemConnectorPreservesWhitespaceLocator(t *testing.T) {
 	if absolute != filepath.Join(resolvedRoot, " report.md") {
 		t.Fatalf("absolutePath = %q, want %q", absolute, spaced)
 	}
-	data, err := connector.Fetch(context.Background(), FetchReference{Key: mustJSON(filesystemFetchReference{Path: " report.md"})})
+	data, err := connector.Fetch(context.Background(), syncerconnector.FetchReference{Key: mustJSON(filesystemFetchReference{Path: " report.md"})})
 	if err != nil {
 		t.Fatalf("fetch spaced file: %v", err)
 	}
@@ -339,14 +340,14 @@ func TestFilesystemConnectorRequiresRecordedVolumeIdentity(t *testing.T) {
 	if err := unsaved.Validate(context.Background()); err != nil {
 		t.Fatalf("validate unsaved config: %v", err)
 	}
-	if _, err := unsaved.OpenSync(context.Background(), SyncRequest{ImportMode: "reference"}); err == nil || !strings.Contains(err.Error(), "volume identity") {
+	if _, err := unsaved.OpenSync(context.Background(), syncerconnector.SyncRequest{ImportMode: "reference"}); err == nil || !strings.Contains(err.Error(), "volume identity") {
 		t.Fatalf("OpenSync without recorded identity = %v, want volume identity error", err)
 	}
 }
 
 // The watcher uses the same option parsing and ignore matcher as the scanner.
 func TestFilesystemWatchOptionsAndIgnoreMatcher(t *testing.T) {
-	recursive, ignore := FilesystemWatchOptions(map[string]any{
+	recursive, ignore, _, _ := SourceRules(map[string]any{
 		"recursive": false,
 		"ignore":    ".git, *.tmp",
 	})
@@ -356,16 +357,17 @@ func TestFilesystemWatchOptionsAndIgnoreMatcher(t *testing.T) {
 	if len(ignore) != 2 || ignore[0] != ".git" || ignore[1] != "*.tmp" {
 		t.Fatalf("ignore = %v", ignore)
 	}
-	if defaultRecursive, _ := FilesystemWatchOptions(map[string]any{}); !defaultRecursive {
+	if defaultRecursive, _, _, _ := SourceRules(map[string]any{}); !defaultRecursive {
 		t.Fatal("missing recursive must default to true")
 	}
-	if !FilesystemPathIgnored(ignore, "node_modules/.git", ".git") {
+	m := CompileFilesystemIgnore(ignore, false, false, "")
+	if ig, _ := m.Ignored("node_modules/.git", ".git", true); !ig {
 		t.Fatal("ignored directory name was not matched")
 	}
-	if !FilesystemPathIgnored(ignore, "scratch.tmp", "scratch.tmp") {
+	if ig, _ := m.Ignored("scratch.tmp", "scratch.tmp", false); !ig {
 		t.Fatal("ignored glob was not matched")
 	}
-	if FilesystemPathIgnored(ignore, "2024/report.md", "report.md") {
+	if ig, _ := m.Ignored("2024/report.md", "report.md", false); ig {
 		t.Fatal("ordinary path matched an ignore pattern")
 	}
 }

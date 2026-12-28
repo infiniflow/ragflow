@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"context"
@@ -111,7 +111,11 @@ func (c *FilesystemConnector) PreviewScan(ctx context.Context) (FilesystemPrevie
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
-		if !c.recursive {
+		if !c.recursive && entry.IsDir() {
+			// Keep root-level files in non-recursive previews, matching scan.
+			return fs.SkipDir
+		}
+		if isInternalDataDirRel(c.root, relSlash) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -225,7 +229,7 @@ func (c *FilesystemConnector) PreviewScan(ctx context.Context) (FilesystemPrevie
 		out.Warnings = append(out.Warnings, "Preview stopped early on a very large or slow tree; counts are a lower bound.")
 	}
 	if n := out.SkippedByReason[localsource.ReasonCloudPlaceholder]; n > 0 {
-		out.Warnings = append(out.Warnings, "iCloud cloud placeholder files are skipped so indexing never triggers mass downloads. Download them locally first to index them.")
+		out.Warnings = append(out.Warnings, "Cloud placeholder files (e.g. iCloud or OneDrive on-demand files) are skipped so indexing never triggers mass downloads. Download them locally first to index them.")
 	}
 	if n := out.SkippedByReason[localsource.ReasonVideo]; n > 0 {
 		out.Warnings = append(out.Warnings, "Video files have no parser and are excluded before indexing.")

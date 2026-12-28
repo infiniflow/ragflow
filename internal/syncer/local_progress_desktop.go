@@ -70,7 +70,6 @@ type etaEstimator struct {
 
 type inFlightFile struct {
 	name      string
-	size      int64
 	startedAt time.Time
 }
 
@@ -102,16 +101,14 @@ func (e *etaEstimator) useBytes() (done, total int64) {
 	return e.doneItems, e.totalItems
 }
 
-func (e *etaEstimator) fileStart(key, name string, size int64, now time.Time) {
-	e.inFlight[key] = inFlightFile{name: name, size: size, startedAt: now}
+func (e *etaEstimator) fileStart(key, name string, now time.Time) {
+	e.inFlight[key] = inFlightFile{name: name, startedAt: now}
 }
 
 // fileDone records a finished unit of work regardless of whether it succeeded,
 // was skipped or failed (drained work reaches the denominator).
 func (e *etaEstimator) fileDone(key string, size int64, action string, isErr bool, now time.Time) {
-	if _, present := e.inFlight[key]; present {
-		delete(e.inFlight, key)
-	}
+	delete(e.inFlight, key)
 	if size < 0 {
 		size = 0
 	}
@@ -277,7 +274,6 @@ type localProgressTracker struct {
 	mu     sync.Mutex
 	est    *etaEstimator
 	errMsg string
-	runSeq int64
 }
 
 type localProgressState struct {
@@ -309,15 +305,10 @@ func (s *localProgressState) trackerFor(connectorID string, create bool) *localP
 	return tr
 }
 
-func localProgressSessionBegin(taskContext dao.SyncTaskContext, session syncerconnector.SyncSession) {
+func beginLocalProgressPhase(taskContext dao.SyncTaskContext, phase string, totalItems, totalBytes int64) {
 	tr := localProgressStore.trackerFor(taskContext.Connector.ID, true)
-	var totalItems, totalBytes int64
-	if totals, ok := session.(interface{ ProgressTotals() (int, int64) }); ok {
-		items, bytes := totals.ProgressTotals()
-		totalItems, totalBytes = int64(items), bytes
-	}
 	tr.mu.Lock()
-	tr.est.beginPhase("sync", time.Now(), totalItems, totalBytes)
+	tr.est.beginPhase(phase, time.Now(), totalItems, totalBytes)
 	tr.errMsg = ""
 	tr.mu.Unlock()
 	localProgressStore.mu.Lock()
@@ -325,15 +316,18 @@ func localProgressSessionBegin(taskContext dao.SyncTaskContext, session syncerco
 	localProgressStore.mu.Unlock()
 }
 
+func localProgressSessionBegin(taskContext dao.SyncTaskContext, session syncerconnector.SyncSession) {
+	var totalItems, totalBytes int64
+	if totals, ok := session.(interface{ ProgressTotals() (int, int64) }); ok {
+		items, bytes := totals.ProgressTotals()
+		totalItems, totalBytes = int64(items), bytes
+	}
+	beginLocalProgressPhase(taskContext, "sync", totalItems, totalBytes)
+}
+
 func localProgressTaskStart(taskContext dao.SyncTaskContext) {
 	if taskContext.Task.TaskType == dao.TaskTypePrune {
-		tr := localProgressStore.trackerFor(taskContext.Connector.ID, true)
-		tr.mu.Lock()
-		tr.est.beginPhase("prune", time.Now(), 0, 0)
-		tr.mu.Unlock()
-		localProgressStore.mu.Lock()
-		localProgressStore.byTask[taskContext.Task.ID] = tr
-		localProgressStore.mu.Unlock()
+		beginLocalProgressPhase(taskContext, "prune", 0, 0)
 	}
 }
 
@@ -370,7 +364,7 @@ func localProgressFileStart(taskContext dao.SyncTaskContext, sd syncerconnector.
 		loc = sd.SemanticIdentifier
 	}
 	tr.mu.Lock()
-	tr.est.fileStart(sd.SourceID, loc, sd.SizeBytes, time.Now())
+	tr.est.fileStart(sd.SourceID, loc, time.Now())
 	tr.mu.Unlock()
 }
 
@@ -390,10 +384,6 @@ func localProgressFileDone(taskContext dao.SyncTaskContext, sd syncerconnector.S
 
 // SnapshotLocalSourceProgress returns the current progress snapshot for a source.
 func SnapshotLocalSourceProgress(connectorID string) LocalSourceProgressSnapshot {
-	return snapshotLocalProgress(connectorID)
-}
-
-func snapshotLocalProgress(connectorID string) LocalSourceProgressSnapshot {
 	tr := localProgressStore.trackerFor(connectorID, false)
 	if tr == nil {
 		return LocalSourceProgressSnapshot{Phase: "idle", ETAStatus: EtaUnknown, WaitingOn: []string{}}

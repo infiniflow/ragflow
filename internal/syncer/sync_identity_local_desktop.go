@@ -21,6 +21,7 @@ package syncer
 import (
 	"context"
 	"fmt"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ import (
 // connector keeps the default context, and the server build compiles
 // sync_identity_local_default.go (a no-op).
 func prepareLocalSyncIdentity(ctx context.Context, taskContext dao.SyncTaskContext, _ syncerconnector.Connector) (context.Context, error) {
-	if taskContext.Connector.Source != syncerconnector.SourceFilesystem || dao.DB == nil {
+	if taskContext.Connector.Source != fsconnector.SourceFilesystem || dao.DB == nil {
 		return ctx, nil
 	}
 	p, err := newLocalFilesystemPolicy(ctx, taskContext)
@@ -174,7 +175,7 @@ func (p *localFilesystemPolicy) resolveCandidateLocked(sourceID string) string {
 		}
 	}
 
-	snap := syncerconnector.GetFilesystemSnapshot(p.connectorID, p.root)
+	snap := fsconnector.GetFilesystemSnapshot(p.connectorID, p.root)
 	var locator, contentHash string
 	if snap != nil {
 		if item, ok := snap.BySourceID[sourceID]; ok {
@@ -191,10 +192,24 @@ func (p *localFilesystemPolicy) resolveCandidateLocked(sourceID string) string {
 		locator = strings.TrimPrefix(sourceID, "path:")
 	}
 
+	// A candidate that still owns a different live SourceID in this scan must
+	// not be stolen by content/locator matching for another path; its owning
+	// entry resolves it by step 1 and merging them would drop a live file's doc.
+	ownedElsewhere := func(id string) bool {
+		candSrc, known := p.sourceIDByDoc[id]
+		if !known || candSrc == "" || candSrc == sourceID || snap == nil {
+			return false
+		}
+		if item, ok := snap.BySourceID[candSrc]; ok {
+			return item.Rel != locator
+		}
+		return false
+	}
+
 	// 2. FileState binding by sourceID or rel (covers docs whose path was moved
 	// in an earlier interrupted run).
 	if fsrow, ok := p.fsBySourceID[sourceID]; ok && fsrow.DocID != "" {
-		if _, exists := p.byID[fsrow.DocID]; exists && !p.claimed[fsrow.DocID] {
+		if _, exists := p.byID[fsrow.DocID]; exists && !p.claimed[fsrow.DocID] && !ownedElsewhere(fsrow.DocID) {
 			return fsrow.DocID
 		}
 	}
@@ -203,7 +218,7 @@ func (p *localFilesystemPolicy) resolveCandidateLocked(sourceID string) string {
 	// but the path is the same file from the user's point of view).
 	if locator != "" {
 		for _, id := range p.byLocator[locator] {
-			if !p.claimed[id] && p.locatorByDoc[id] == locator {
+			if !p.claimed[id] && p.locatorByDoc[id] == locator && !ownedElsewhere(id) {
 				return id
 			}
 		}
@@ -213,7 +228,7 @@ func (p *localFilesystemPolicy) resolveCandidateLocked(sourceID string) string {
 	// same content hash and its old locator is no longer present in the tree.
 	if contentHash != "" && snap != nil {
 		for _, id := range p.byContent[contentHash] {
-			if p.claimed[id] {
+			if p.claimed[id] || ownedElsewhere(id) {
 				continue
 			}
 			oldLoc := p.locatorByDoc[id]
@@ -239,7 +254,19 @@ func (p *localFilesystemPolicy) Resolve(ctx context.Context, sourceID string) (s
 	newID := service.Hash128(p.kbID + ":" + p.connectorID + ":" + sourceID)
 	existingID := p.resolveCandidateLocked(sourceID)
 	if existingID == "" {
-		return service.ResolvedDocumentID{DocID: newID, LegacyID: legacyID, NewID: newID}, nil
+		// Fallback must never hand out a DocID already claimed by another
+		// source in this batch, nor an ID belonging to another live document.
+		fallbackID := newID
+		for i := 0; i < 64; i++ {
+			_, exists := p.byID[fallbackID]
+			belongsElsewhere := exists && p.sourceIDByDoc[fallbackID] != sourceID
+			if !p.claimed[fallbackID] && !belongsElsewhere {
+				break
+			}
+			fallbackID = service.Hash128(fallbackID + "\x00" + sourceID)
+		}
+		p.claimed[fallbackID] = true
+		return service.ResolvedDocumentID{DocID: fallbackID, LegacyID: legacyID, NewID: newID}, nil
 	}
 	p.claimed[existingID] = true
 	doc := p.byID[existingID]
@@ -266,7 +293,7 @@ func (p *localFilesystemPolicy) CanSkipUnchanged(sd syncerconnector.SourceDocume
 }
 
 func (p *localFilesystemPolicy) relFor(sourceID, docID string) string {
-	if snap := syncerconnector.GetFilesystemSnapshot(p.connectorID, p.root); snap != nil {
+	if snap := fsconnector.GetFilesystemSnapshot(p.connectorID, p.root); snap != nil {
 		if item, ok := snap.BySourceID[sourceID]; ok {
 			return item.Rel
 		}
@@ -285,7 +312,7 @@ func (p *localFilesystemPolicy) GuardPublication(ctx context.Context, tx *gorm.D
 	p.sourceIDByDoc[docID] = sourceID
 	p.claimed[docID] = true
 	contentHash := ""
-	if snap := syncerconnector.GetFilesystemSnapshot(p.connectorID, p.root); snap != nil {
+	if snap := fsconnector.GetFilesystemSnapshot(p.connectorID, p.root); snap != nil {
 		if item, ok := snap.ByRel[locator]; ok {
 			contentHash = item.ContentHash
 		}
@@ -355,7 +382,13 @@ func (p *localFilesystemPolicy) GuardCompletion(ctx context.Context, tx *gorm.DB
 func (p *localFilesystemPolicy) Retain(ctx context.Context, sourceID string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.resolveCandidateLocked(sourceID), nil
+	docID := p.resolveCandidateLocked(sourceID)
+	if docID != "" {
+		// Claim it so two renamed files with identical content cannot both
+		// retain the same old document while the second old document is pruned.
+		p.claimed[docID] = true
+	}
+	return docID, nil
 }
 
 // Prune removes only source documents absent from the complete on-disk

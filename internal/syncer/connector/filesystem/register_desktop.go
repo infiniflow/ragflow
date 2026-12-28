@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"context"
@@ -25,23 +25,23 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/storage"
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
-// registerDesktopBuiltIns adds the sources only the desktop build can serve.
-//
-// The local folder source requires the parse worker to run on the host that
-// owns the path, which is true of the desktop build by construction and false
-// of a deployed cluster. Keeping it here means the deployed binary does not
-// link the implementation at all.
-func registerDesktopBuiltIns(registry *Registry) {
-	registry.RegisterConfigFactory(SourceFilesystem, func(config map[string]any) (Connector, error) {
-		c, err := NewFilesystemConnector(config)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+func init() {
+	// Register the zero-copy byte resolver once when the desktop filesystem
+	// package is linked. sync.Map Store is idempotent for this source key.
+	storage.Register(SourceFilesystem, filesystemReader{})
+}
+
+// Register adds the local folder connector to a connector registry. The local
+// folder source only exists in the desktop build: it requires the parse worker
+// to run on the host that owns the directory path.
+func Register(registry *syncerconnector.Registry) {
+	registry.RegisterConfigFactory(SourceFilesystem, func(config map[string]any) (syncerconnector.Connector, error) {
+		return NewFilesystemConnector(config)
 	})
-	registry.Register(SourceFilesystem, func(ctx context.Context, taskContext dao.SyncTaskContext) (Connector, error) {
+	registry.Register(SourceFilesystem, func(ctx context.Context, taskContext dao.SyncTaskContext) (syncerconnector.Connector, error) {
 		config, err := common.DecryptConnectorCredentials(taskContext.Connector.Config)
 		if err != nil {
 			return nil, err
@@ -60,12 +60,6 @@ func registerDesktopBuiltIns(registry *Registry) {
 			}
 		}
 		config["root_identity"] = rootIdentity
-		config["connector_id"] = taskContext.Connector.ID
-		c, err := NewFilesystemConnector(config)
-		if err != nil {
-			return nil, err
-		}
-		return c, nil
+		return NewFilesystemConnector(config)
 	})
-	storage.Register(SourceFilesystem, filesystemReader{})
 }

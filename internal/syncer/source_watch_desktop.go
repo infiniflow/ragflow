@@ -20,8 +20,11 @@ package syncer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +36,6 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/service"
-	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 const (
@@ -83,9 +85,13 @@ func runLocalSourceWatcher(ctx context.Context) {
 	audit := time.NewTicker(localSourceWatchAuditTick)
 	defer audit.Stop()
 
-	events, errorsCh := state.channels(watcher)
+	var events <-chan fsnotify.Event
+	var errorsCh <-chan error
+	if watcher != nil {
+		events, errorsCh = watcher.Events, watcher.Errors
+	}
 	for {
-		var due <-chan struct{} = state.due()
+		due := state.dueCh
 		select {
 		case <-ctx.Done():
 			return
@@ -94,7 +100,7 @@ func runLocalSourceWatcher(ctx context.Context) {
 		case <-audit.C:
 			state.reconcile(ctx, watcher)
 		case <-state.kick:
-			syncerconnector.InvalidateFilesystemConnectorCache("")
+			fsconnector.InvalidateFilesystemConnectorCache("")
 			state.reconcile(ctx, watcher)
 		case err, ok := <-errorsCh:
 			if !ok {
@@ -118,20 +124,13 @@ func runLocalSourceWatcher(ctx context.Context) {
 	}
 }
 
-func (s *localSourceWatcherState) channels(watcher *fsnotify.Watcher) (<-chan fsnotify.Event, <-chan error) {
-	if watcher == nil {
-		return nil, nil
-	}
-	return watcher.Events, watcher.Errors
-}
-
 type localSourceWatcherState struct {
 	mu           sync.Mutex
 	sources      map[string]localSourceRecord // connector ID -> source settings
 	pending      map[string]time.Time         // connector ID -> next due time
 	firstPending map[string]time.Time         // connector ID -> first dirty time (for maxHold)
 	timers       map[string]*time.Timer       // connector ID -> debounce timer
-	matchers     map[string]*syncerconnector.FilesystemIgnore
+	matchers     map[string]*fsconnector.FilesystemIgnore
 	dueCh        chan struct{}
 	kick         chan struct{}
 }
@@ -142,42 +141,36 @@ func newLocalSourceWatcherState() *localSourceWatcherState {
 		pending:      map[string]time.Time{},
 		firstPending: map[string]time.Time{},
 		timers:       map[string]*time.Timer{},
-		matchers:     map[string]*syncerconnector.FilesystemIgnore{},
+		matchers:     map[string]*fsconnector.FilesystemIgnore{},
 		dueCh:        make(chan struct{}, 1),
 		kick:         make(chan struct{}, 1),
 	}
 }
 
-func (s *localSourceWatcherState) due() <-chan struct{} { return s.dueCh }
-
-func (s *localSourceWatcherState) matcherFor(record localSourceRecord) *syncerconnector.FilesystemIgnore {
+func (s *localSourceWatcherState) matcherFor(record localSourceRecord) *fsconnector.FilesystemIgnore {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.matchers[record.id]; ok {
 		return m
 	}
-	m := syncerconnector.CompileFilesystemIgnore(record.ignore, true, false, record.root)
+	m := fsconnector.CompileFilesystemIgnore(record.ignore, record.respectGitignore, record.allowHidden, record.root)
 	s.matchers[record.id] = m
 	return m
 }
 
 // reconcile performs startup catch-up and full watch-set reconciliation (Add
 // and Remove diffs against currently armed watches).
-func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnotify.Watcher) {
-	connectors, err := localSourceConnectors(ctx)
-	if err != nil {
-		common.Warn("local source watcher: list sources failed", zap.Error(err))
-		return
-	}
-
+func (s *localSourceWatcherState) syncSourceRecords(connectors []localSourceRecord) {
 	s.mu.Lock()
-	seen := map[string]struct{}{}
+	defer s.mu.Unlock()
+	seen := make(map[string]struct{}, len(connectors))
 	for _, record := range connectors {
 		seen[record.id] = struct{}{}
 		s.sources[record.id] = record
 	}
 	for id := range s.sources {
 		if _, ok := seen[id]; !ok {
+			localSourceWatchDegraded.Delete(id)
 			delete(s.sources, id)
 			delete(s.matchers, id)
 			if t, ok := s.timers[id]; ok {
@@ -188,28 +181,42 @@ func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnoti
 			delete(s.firstPending, id)
 		}
 	}
-	s.mu.Unlock()
+}
+
+func refreshLocalSourceAvailability(ctx context.Context, record localSourceRecord) bool {
+	if info, statErr := os.Stat(record.root); statErr != nil || !info.IsDir() {
+		if record.state != "unreachable" {
+			setLocalSourceState(ctx, record.id, "unreachable")
+		}
+		return false
+	}
+	if record.rootIdentity != "" {
+		current := fsconnector.RootIdentity(record.root)
+		if current == "" || current != record.rootIdentity {
+			if record.state != "replaced" {
+				setLocalSourceState(ctx, record.id, "replaced")
+			}
+			return false
+		}
+	}
+	if record.state != "" {
+		setLocalSourceState(ctx, record.id, "")
+	}
+	return true
+}
+
+func (s *localSourceWatcherState) reconcile(ctx context.Context, watcher *fsnotify.Watcher) {
+	connectors, err := localSourceConnectors(ctx)
+	if err != nil {
+		common.Warn("local source watcher: list sources failed", zap.Error(err))
+		return
+	}
+	s.syncSourceRecords(connectors)
 
 	desiredDirs := map[string]struct{}{}
 	for _, record := range connectors {
-		info, statErr := os.Stat(record.root)
-		if statErr != nil || !info.IsDir() {
-			if record.state != "unreachable" {
-				setLocalSourceState(ctx, record.id, "unreachable")
-			}
+		if !refreshLocalSourceAvailability(ctx, record) {
 			continue
-		}
-		if record.rootIdentity != "" {
-			current := syncerconnector.RootIdentity(record.root)
-			if current == "" || current != record.rootIdentity {
-				if record.state != "replaced" {
-					setLocalSourceState(ctx, record.id, "replaced")
-				}
-				continue
-			}
-		}
-		if record.state != "" {
-			setLocalSourceState(ctx, record.id, "")
 		}
 		if watcher != nil {
 			m := s.matcherFor(record)
@@ -242,47 +249,29 @@ func (s *localSourceWatcherState) refreshAvailability(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	seen := map[string]struct{}{}
+	s.syncSourceRecords(connectors)
 	for _, record := range connectors {
-		seen[record.id] = struct{}{}
-		s.sources[record.id] = record
+		refreshLocalSourceAvailability(ctx, record)
 	}
-	for id := range s.sources {
-		if _, ok := seen[id]; !ok {
-			delete(s.sources, id)
-			delete(s.matchers, id)
-			if t, ok := s.timers[id]; ok {
-				t.Stop()
-				delete(s.timers, id)
-			}
-			delete(s.pending, id)
-			delete(s.firstPending, id)
-		}
-	}
-	s.mu.Unlock()
+}
 
-	for _, record := range connectors {
-		info, statErr := os.Stat(record.root)
-		if statErr != nil || !info.IsDir() {
-			if record.state != "unreachable" {
-				setLocalSourceState(ctx, record.id, "unreachable")
-			}
-			continue
-		}
-		if record.rootIdentity != "" {
-			current := syncerconnector.RootIdentity(record.root)
-			if current == "" || current != record.rootIdentity {
-				if record.state != "replaced" {
-					setLocalSourceState(ctx, record.id, "replaced")
-				}
-				continue
-			}
-		}
-		if record.state != "" {
-			setLocalSourceState(ctx, record.id, "")
+func pathWithinRoot(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+var localSourceWatchDegraded sync.Map // connector ID -> human-readable reason
+
+// LocalSourceWatchDegradedStatus reports whether live filesystem watching for
+// this connector currently has failures (and is falling back to periodic
+// scans), together with the reason for display in the UI.
+func LocalSourceWatchDegradedStatus(connectorID string) (bool, string) {
+	if v, ok := localSourceWatchDegraded.Load(connectorID); ok {
+		if s, ok := v.(string); ok && s != "" {
+			return true, s
 		}
 	}
+	return false, ""
 }
 
 func diffSourceWatches(watcher *fsnotify.Watcher, sources []localSourceRecord, desired map[string]struct{}) {
@@ -293,7 +282,7 @@ func diffSourceWatches(watcher *fsnotify.Watcher, sources []localSourceRecord, d
 	// Never touch watches outside the roots this watcher manages.
 	managed := func(p string) bool {
 		for _, rec := range sources {
-			if rel, err := filepath.Rel(rec.root, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if pathWithinRoot(rec.root, p) {
 				return true
 			}
 		}
@@ -309,11 +298,36 @@ func diffSourceWatches(watcher *fsnotify.Watcher, sources []localSourceRecord, d
 		}
 	}
 	addFailures := 0
+	failReasons := map[string]map[string]bool{}
+	recordFailure := func(p string, err error) {
+		for _, rec := range sources {
+			if pathWithinRoot(rec.root, p) {
+				if failReasons[rec.id] == nil {
+					failReasons[rec.id] = map[string]bool{}
+				}
+				failReasons[rec.id][err.Error()] = true
+			}
+		}
+	}
 	for p := range desired {
 		if _, ok := armed[p]; !ok {
 			if err := watcher.Add(p); err != nil {
 				addFailures++
+				recordFailure(p, err)
 			}
+		}
+	}
+	for _, rec := range sources {
+		if errs := failReasons[rec.id]; len(errs) > 0 {
+			msgs := make([]string, 0, len(errs))
+			for m := range errs {
+				msgs = append(msgs, m)
+			}
+			sort.Strings(msgs)
+			reason := fmt.Sprintf("live file watching failed for some directories (%s); periodic fallback scans still run", strings.Join(msgs, "; "))
+			localSourceWatchDegraded.Store(rec.id, reason)
+		} else {
+			localSourceWatchDegraded.Delete(rec.id)
 		}
 	}
 	if addFailures > 0 {
@@ -321,7 +335,7 @@ func diffSourceWatches(watcher *fsnotify.Watcher, sources []localSourceRecord, d
 	}
 }
 
-func collectSourceWatchDirs(record localSourceRecord, m *syncerconnector.FilesystemIgnore, out map[string]struct{}) {
+func collectSourceWatchDirs(record localSourceRecord, m *fsconnector.FilesystemIgnore, out map[string]struct{}) {
 	rootClean := filepath.Clean(record.root)
 	_ = filepath.WalkDir(rootClean, func(p string, entry os.DirEntry, err error) error {
 		if err != nil {
@@ -395,7 +409,7 @@ func (s *localSourceWatcherState) observeEvent(ctx context.Context, watcher *fsn
 
 		// Invalidate Carry content-hash entries right away (not after debounce)
 		// so any scan racing between event and flush cannot reuse stale hashes.
-		syncerconnector.NotifyFilesystemChanged(record.root, event.Name, isDir, false)
+		fsconnector.NotifyFilesystemChanged(record.root, event.Name, isDir, false)
 
 		// Arm watches for a newly created subdirectory subtree immediately.
 		if event.Op&fsnotify.Create != 0 && watcher != nil && record.recursive && isDir && relSlash != "." {
@@ -475,12 +489,15 @@ func (s *localSourceWatcherState) flush(ctx context.Context) {
 func (s *localSourceWatcherState) markOverflow() {
 	s.mu.Lock()
 	roots := make([]string, 0, len(s.sources))
+	ids := make([]string, 0, len(s.sources))
 	for _, rec := range s.sources {
 		roots = append(roots, rec.root)
+		ids = append(ids, rec.id)
 	}
 	s.mu.Unlock()
-	for _, root := range roots {
-		syncerconnector.NotifyFilesystemChanged(root, root, true, true)
+	for i, root := range roots {
+		fsconnector.NotifyFilesystemChanged(root, root, true, true)
+		localSourceWatchDegraded.Store(ids[i], "filesystem event queue overflowed; full rescan scheduled")
 	}
 }
 
@@ -505,63 +522,21 @@ func (s *localSourceWatcherState) scheduleAllDebounced() {
 	}
 }
 
-func (s *localSourceWatcherState) scheduleAll(ctx context.Context) {
-	s.mu.Lock()
-	ids := make([]string, 0, len(s.sources))
-	for id := range s.sources {
-		ids = append(ids, id)
-	}
-	s.mu.Unlock()
-	for _, id := range ids {
-		scheduleLocalSource(ctx, id)
-	}
-}
-
-// watchSourcePath arms the watcher for one directory subtree following the
-// source's recursive and ignore settings (kept for callers/tests; full watch
-// lifecycle uses collectSourceWatchDirs + diffSourceWatches).
-func watchSourcePath(watcher *fsnotify.Watcher, walkRoot string, record localSourceRecord) error {
-	m := syncerconnector.CompileFilesystemIgnore(record.ignore, true, false, record.root)
-	return filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info == nil || !info.IsDir() {
-			return nil
-		}
-		rel, relErr := filepath.Rel(record.root, path)
-		if relErr != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if relSlash != "." {
-			if !record.recursive {
-				return filepath.SkipDir
-			}
-			if ignored, _ := m.Ignored(relSlash, info.Name(), true); ignored {
-				return filepath.SkipDir
-			}
-		}
-		if watchErr := watcher.Add(path); watchErr != nil {
-			common.Warn("local source watcher: watch failed", zap.String("path", path), zap.Error(watchErr))
-		}
-		if relSlash == "." && !record.recursive {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-}
-
 type localSourceRecord struct {
-	id           string
-	root         string
-	state        string
-	rootIdentity string
-	recursive    bool
-	ignore       []string
-	refreshFreq  int64
+	id               string
+	root             string
+	state            string
+	rootIdentity     string
+	recursive        bool
+	ignore           []string
+	respectGitignore bool
+	allowHidden      bool
+	refreshFreq      int64
 }
 
 func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 	var rows []entity.Connector
-	if err := dao.DB.WithContext(ctx).Where("source = ?", syncerconnector.SourceFilesystem).Find(&rows).Error; err != nil {
+	if err := dao.DB.WithContext(ctx).Where("source = ?", fsconnector.SourceFilesystem).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	records := make([]localSourceRecord, 0, len(rows))
@@ -577,15 +552,17 @@ func localSourceConnectors(ctx context.Context) ([]localSourceRecord, error) {
 		if root == "" {
 			continue
 		}
-		recursive, ignore := syncerconnector.FilesystemWatchOptions(config)
+		recursive, ignore, respectGitignore, allowHidden := fsconnector.SourceRules(config)
 		records = append(records, localSourceRecord{
-			id:           row.ID,
-			root:         root,
-			state:        row.SourceState,
-			rootIdentity: row.RootIdentity,
-			recursive:    recursive,
-			ignore:       ignore,
-			refreshFreq:  row.RefreshFreq,
+			id:               row.ID,
+			root:             root,
+			state:            row.SourceState,
+			rootIdentity:     row.RootIdentity,
+			recursive:        recursive,
+			ignore:           ignore,
+			respectGitignore: respectGitignore,
+			allowHidden:      allowHidden,
+			refreshFreq:      row.RefreshFreq,
 		})
 	}
 	return records, nil

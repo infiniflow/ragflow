@@ -21,6 +21,7 @@ package syncer
 import (
 	"context"
 	"errors"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"time"
 
 	"ragflow/internal/common"
@@ -63,5 +64,5 @@ func recordLocalSyncSkip(taskContext dao.SyncTaskContext, sd syncerconnector.Sou
 }
 
 func isTransientSyncReadErr(err error) bool {
-	return errors.Is(err, syncerconnector.ErrSourceFileChangedDuringRead)
+	return errors.Is(err, fsconnector.ErrSourceFileChangedDuringRead)
 }

@@ -110,13 +110,12 @@ func embedBatchWithLimitAdmission(
 	run func(context.Context, []string) ([]models.EmbeddingData, int, error),
 ) ([]models.EmbeddingData, int, error) {
 	gate := desktopEmbedGate(quota)
-	return embedBatchLimited(ctx, gate, quota, texts, run)
+	return embedBatchLimited(ctx, gate, texts, run)
 }
 
 func embedBatchLimited(
 	ctx context.Context,
 	gate *aimgate.Gate,
-	quota providerQuotaKey,
 	texts []string,
 	run func(context.Context, []string) ([]models.EmbeddingData, int, error),
 ) ([]models.EmbeddingData, int, error) {
@@ -125,7 +124,7 @@ func embedBatchLimited(
 		usageSum := 0
 		for start := 0; start < len(texts); start += limit {
 			end := min(start+limit, len(texts))
-			part, usage, err := embedBatchLimited(ctx, gate, quota, texts[start:end], run)
+			part, usage, err := embedBatchLimited(ctx, gate, texts[start:end], run)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -144,11 +143,11 @@ func embedBatchLimited(
 	}
 
 	gate.LearnBatchLimit(len(texts))
-	left, leftUsage, lerr := embedBatchLimited(ctx, gate, quota, texts[:len(texts)/2], run)
+	left, leftUsage, lerr := embedBatchLimited(ctx, gate, texts[:len(texts)/2], run)
 	if lerr != nil {
 		return nil, 0, lerr
 	}
-	right, rightUsage, rerr := embedBatchLimited(ctx, gate, quota, texts[len(texts)/2:], run)
+	right, rightUsage, rerr := embedBatchLimited(ctx, gate, texts[len(texts)/2:], run)
 	if rerr != nil {
 		return nil, 0, rerr
 	}

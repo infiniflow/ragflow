@@ -574,6 +574,15 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
           'Could not attach the folder; the newly created dataset was removed: {{reason}}',
         rebuildTriggered: 'Rebuild scan started',
         scanTriggered: 'Scan started',
+        shrinkPreviewHint:
+          'New rules remove {{count}} indexed docs (disk files untouched)',
+        shrinkConfirmBody:
+          'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
+        shrinkConfirmOk: 'Remove & save',
+        shrinkCancel: 'Cancel',
+        watcherDegradedTitle: 'Live file watching partially degraded',
+        watcherDegradedBody:
+          'Some directories could not be watched; periodic fallback scans still keep data converging.',
       },
     },
     knowledgeDetails: {

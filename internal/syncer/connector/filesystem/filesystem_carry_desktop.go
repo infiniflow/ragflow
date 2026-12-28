@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"crypto/sha256"

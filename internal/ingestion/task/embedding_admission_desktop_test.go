@@ -52,8 +52,7 @@ func TestEmbedBatchBinarySplitsOn413AndLearnsLimit(t *testing.T) {
 	for i := range texts {
 		texts[i] = fmt.Sprintf("t%d", i)
 	}
-	quota := providerQuotaKey("test-binary-split")
-	res, usage, err := embedBatchLimited(context.Background(), gate, quota, texts, run)
+	res, usage, err := embedBatchLimited(context.Background(), gate, texts, run)
 	if err != nil {
 		t.Fatalf("embedBatchLimited failed: %v", err)
 	}
@@ -63,14 +62,14 @@ func TestEmbedBatchBinarySplitsOn413AndLearnsLimit(t *testing.T) {
 	if usage != len(texts)*10 {
 		t.Fatalf("usage = %d, want %d", usage, len(texts)*10)
 	}
-	if gate.BatchLimit() != 10 && gate.BatchLimit() == 0 {
+	if gate.BatchLimit() == 0 {
 		t.Fatalf("expected learned batch limit > 0, got %d", gate.BatchLimit())
 	}
 
 	// Second batch respects learned cap from the start (no 413 on oversized chunk).
 	callsBefore := calls
 	maxSeen = 0
-	res2, _, err := embedBatchLimited(context.Background(), gate, quota, texts[:20], run)
+	res2, _, err := embedBatchLimited(context.Background(), gate, texts[:20], run)
 	if err != nil || len(res2) != 20 {
 		t.Fatalf("second batch failed: len=%d err=%v", len(res2), err)
 	}

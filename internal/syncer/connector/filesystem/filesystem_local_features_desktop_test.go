@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"context"
@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	syncerconnector "ragflow/internal/syncer/connector"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -74,15 +75,13 @@ func TestFilesystemIgnoreGitignoreSemanticsAndHidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	docs := snapshotDocuments(t, root, "reference")
-	_ = docs
 	// Read session documents.
-	session, err := conn.OpenSync(context.Background(), SyncRequest{ImportMode: "reference"})
+	session, err := conn.OpenSync(context.Background(), syncerconnector.SyncRequest{ImportMode: "reference"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	got := map[string]SourceDocument{}
+	got := map[string]syncerconnector.SourceDocument{}
 	for {
 		b, err := session.NextBatch(context.Background())
 		if errors.Is(err, io.EOF) {
@@ -115,7 +114,7 @@ func TestFilesystemIgnoreGitignoreSemanticsAndHidden(t *testing.T) {
 	}
 }
 
-func keysOfDocs(m map[string]SourceDocument) []string {
+func keysOfDocs(m map[string]syncerconnector.SourceDocument) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -162,14 +161,14 @@ func TestFilesystemSniffSkipLedgerAndCarryCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := conn.OpenSync(context.Background(), SyncRequest{
+	session, err := conn.OpenSync(context.Background(), syncerconnector.SyncRequest{
 		ImportMode:  "reference",
 		ConnectorID: "conn-sniff",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	docs := map[string]SourceDocument{}
+	docs := map[string]syncerconnector.SourceDocument{}
 	for {
 		b, err := session.NextBatch(context.Background())
 		if errors.Is(err, io.EOF) {
@@ -200,7 +199,7 @@ func TestFilesystemSniffSkipLedgerAndCarryCache(t *testing.T) {
 
 	// OpenPrune still includes every on-disk non-ignored SourceID so existing
 	// docs for skipped files are not pruned.
-	ps, err := conn.OpenPrune(context.Background(), PruneRequest{ConnectorID: "conn-sniff"})
+	ps, err := conn.OpenPrune(context.Background(), syncerconnector.PruneRequest{ConnectorID: "conn-sniff"})
 	if err != nil {
 		t.Fatal(err)
 	}

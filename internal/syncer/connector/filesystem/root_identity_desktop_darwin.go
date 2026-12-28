@@ -16,18 +16,21 @@
 
 //go:build desktop && darwin
 
-package connector
+package filesystem
 
 import (
-	"os"
-
-	"golang.org/x/sys/unix"
+	"fmt"
+	"syscall"
 )
 
-// filesystemIsDataless detects macOS cloud (iCloud Drive) placeholder files.
-// Reading one triggers an on-demand download of potentially gigabytes from the
-// cloud; the scanner skips hashing/reading them and never treats them as gone.
-func filesystemIsDataless(info os.FileInfo) bool {
-	st, ok := info.Sys().(*unix.Stat_t)
-	return ok && st.Flags&unix.SF_DATALESS != 0
+// rootIdentity reads the filesystem id of the volume holding path. Both the
+// kernel's fsid halves take part: a reformatted volume may reuse one of them,
+// and the pair is what statfs promises to keep stable for the life of the
+// mount.
+func rootIdentity(path string) string {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("v1:%d:%d", stat.Fsid.Val[0], stat.Fsid.Val[1])
 }

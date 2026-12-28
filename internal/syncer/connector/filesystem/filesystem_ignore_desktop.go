@@ -16,10 +16,9 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -40,6 +39,10 @@ func DefaultFilesystemIgnore() []string {
 func isFSIgnoreRuleFile(name string) bool {
 	return name == ".gitignore" || name == ".ragflowignore"
 }
+
+// maxFSIgnoreFileBytes caps one .gitignore / .ragflowignore read (1 MiB is far
+// beyond any real ignore file and prevents memory exhaustion).
+const maxFSIgnoreFileBytes = 1 << 20
 
 type fsIgnoreRule struct {
 	base     string // relative directory of the ignore file ("" for root/config)
@@ -146,28 +149,18 @@ func (m *FilesystemIgnore) dirRulesForLocked(dirRel string) ([]fsIgnoreRule, []f
 	if dirRel != "" {
 		dirPath = filepath.Join(m.root, filepath.FromSlash(dirRel))
 	}
-	if data, err := os.ReadFile(filepath.Join(dirPath, ".gitignore")); err == nil {
+	// Confined, symlink-free, size-capped reads: a repository may contain a
+	// malicious `.gitignore -> /dev/zero` symlink or a huge file; neither may
+	// block or exhaust the desktop process.
+	if data, ok := readIgnoreFileBounded(filepath.Join(dirPath, ".gitignore"), maxFSIgnoreFileBytes); ok {
 		git = parseFSIgnoreLines(string(data), dirRel)
 	}
-	if data, err := os.ReadFile(filepath.Join(dirPath, ".ragflowignore")); err == nil {
+	if data, ok := readIgnoreFileBounded(filepath.Join(dirPath, ".ragflowignore"), maxFSIgnoreFileBytes); ok {
 		rf = parseFSIgnoreLines(string(data), dirRel)
 	}
 	m.dirRules[key] = git
 	m.dirRules["r:"+dirRel] = rf
 	return git, rf
-}
-
-// FilesystemIgnoreRel is a pure pattern-list check (no directory file reads),
-// used for simple pattern lists and compatibility helpers.
-func FilesystemIgnoreRel(ignore []string, rel, name string, isDir bool) bool {
-	rules := parseFSIgnoreLines(strings.Join(ignore, "\n"), "")
-	ignored := false
-	for _, r := range rules {
-		if r.matches(rel, isDir) {
-			ignored = !r.negated
-		}
-	}
-	return ignored
 }
 
 func parseFSIgnoreLines(content, base string) []fsIgnoreRule {
@@ -198,10 +191,14 @@ func parseFSIgnoreLines(content, base string) []fsIgnoreRule {
 			rule.dirOnly = true
 			line = strings.TrimRight(line, "/")
 		}
-		line = strings.TrimPrefix(line, "/")
-		if strings.Contains(line, "/") {
+		// Gitignore anchoring: a leading slash anchors to this ignore file's
+		// directory just like an internal slash. Compute before TrimPrefix so
+		// "/root-only.md" does not match nested "docs/root-only.md".
+		trimmedLead := strings.TrimPrefix(line, "/")
+		if strings.HasPrefix(line, "/") || strings.Contains(trimmedLead, "/") {
 			rule.anchored = true
 		}
+		line = trimmedLead
 		if line == "" {
 			continue
 		}
@@ -253,32 +250,44 @@ func (r fsIgnoreRule) matches(rel string, isDir bool) bool {
 }
 
 func matchFSIgnoreSegments(pats, segs []string) bool {
-	if len(pats) == 0 {
-		return len(segs) == 0
+	// Memoize (pattern position, path position) states so repeated globstars
+	// like "**/**/.../x" cannot trigger exponential re-evaluation on a
+	// non-matching path. At most len(pats) * (len(segs)+1) states are computed.
+	memo := make(map[[2]int]bool, (len(pats)+1)*(len(segs)+1))
+	return matchFSIgnoreSegmentsMemo(pats, segs, 0, 0, memo)
+}
+
+func matchFSIgnoreSegmentsMemo(pats, segs []string, pi, si int, memo map[[2]int]bool) bool {
+	key := [2]int{pi, si}
+	if v, seen := memo[key]; seen {
+		return v
 	}
-	if pats[0] == "**" {
-		if len(pats) == 1 {
-			return len(segs) > 0
+	res := matchFSIgnoreSegmentsCompute(pats, segs, pi, si, memo)
+	memo[key] = res
+	return res
+}
+
+func matchFSIgnoreSegmentsCompute(pats, segs []string, pi, si int, memo map[[2]int]bool) bool {
+	if pi == len(pats) {
+		return si == len(segs)
+	}
+	if pats[pi] == "**" {
+		if pi == len(pats)-1 {
+			return si < len(segs)
 		}
-		for k := 0; k <= len(segs); k++ {
-			if matchFSIgnoreSegments(pats[1:], segs[k:]) {
+		for k := si; k <= len(segs); k++ {
+			if matchFSIgnoreSegmentsMemo(pats, segs, pi+1, k, memo) {
 				return true
 			}
 		}
 		return false
 	}
-	if len(segs) == 0 {
+	if si == len(segs) {
 		return false
 	}
-	ok, err := path.Match(pats[0], segs[0])
+	ok, err := path.Match(pats[pi], segs[si])
 	if err != nil {
-		ok = pats[0] == segs[0]
+		ok = pats[pi] == segs[si]
 	}
-	return ok && matchFSIgnoreSegments(pats[1:], segs[1:])
-}
-
-// filesystemPathIgnored keeps the original helper signature working with the
-// gitignore-style matcher.
-func filesystemPathIgnored(ignore []string, rel, name string) bool {
-	return FilesystemIgnoreRel(ignore, rel, name, false)
+	return ok && matchFSIgnoreSegmentsMemo(pats, segs, pi+1, si+1, memo)
 }

@@ -273,7 +273,7 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
         };
 
         if !first_run {
-            show_placeholder(&app, &data_dir);
+            show_placeholder(&app);
         }
         first_run = false;
         let _ = std::fs::remove_file(&ready_file);
@@ -283,7 +283,7 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
             Ok(c) => c,
             Err(err) => {
                 mark_failed(&shared, format!("Could not start the RAGFlow engine: {err}"), &log_path);
-                show_placeholder(&app, &data_dir);
+                show_placeholder(&app);
                 wait_for_restart(&shared);
                 continue;
             }
@@ -318,10 +318,13 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
                     }
                 } else {
                     if inner.status == "starting" {
-                        if let Some(err_msg) = read_ready_error(&inner.ready_file) {
+                        let ready_val = read_ready_json(&inner.ready_file);
+                        let err_msg = ready_val.as_ref().and_then(ready_error_from_value);
+                        let ready_url = ready_val.as_ref().and_then(ready_url_from_value);
+                        if let Some(err_msg) = err_msg {
                             inner.status = "failed";
                             failure = Some(err_msg);
-                        } else if let Some(url) = read_ready_url(&inner.ready_file) {
+                        } else if let Some(url) = ready_url {
                             if let Some(window) = app.get_webview_window("main") {
                                 let script = format!("window.location.replace({url:?});");
                                 if let Err(err) = window.eval(&script) {
@@ -378,16 +381,8 @@ fn run_supervisor(shared: SharedState, app: tauri::AppHandle) {
         let _ = std::fs::remove_file(&pid_file);
 
         if let Some(msg) = failure {
-            let tail = read_log_tail(&log_path);
-            {
-                let mut inner = lock_inner(&shared);
-                inner.status = "failed";
-                inner.message = msg;
-                inner.log_tail = tail;
-                inner.log_path = log_path.clone();
-                shared.cv.notify_all();
-            }
-            show_placeholder(&app, &data_dir);
+            mark_failed(&shared, msg, &log_path);
+            show_placeholder(&app);
             wait_for_restart(&shared);
             continue;
         }
@@ -418,9 +413,12 @@ fn mark_failed(shared: &SharedState, message: String, log_path: &Path) {
     shared.cv.notify_all();
 }
 
-fn show_placeholder(app: &tauri::AppHandle, _data_dir: &Path) {
+fn show_placeholder(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let initial = lock_initial_url(app);
+        let initial = app
+            .try_state::<SharedState>()
+            .map(|state| lock_inner(&state).initial_url.clone())
+            .unwrap_or_default();
         if !initial.is_empty() {
             let script = format!("window.location.replace({initial:?});");
             let _ = window.eval(&script);
@@ -428,16 +426,12 @@ fn show_placeholder(app: &tauri::AppHandle, _data_dir: &Path) {
     }
 }
 
-fn lock_initial_url(app: &tauri::AppHandle) -> String {
-    if let Some(state) = app.try_state::<SharedState>() {
-        return lock_inner(&state).initial_url.clone();
-    }
-    String::new()
+fn read_ready_json(path: &Path) -> Option<serde_json::Value> {
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
 }
 
-fn read_ready_error(path: &Path) -> Option<String> {
-    let raw = std::fs::read(path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+fn ready_error_from_value(value: &serde_json::Value) -> Option<String> {
     let err = value.get("error")?.as_str()?.trim();
     if err.is_empty() {
         None
@@ -446,15 +440,17 @@ fn read_ready_error(path: &Path) -> Option<String> {
     }
 }
 
-fn read_ready_url(path: &Path) -> Option<String> {
-    let raw = std::fs::read(path).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+fn ready_url_from_value(value: &serde_json::Value) -> Option<String> {
     let url = value.get("url")?.as_str()?.trim();
     if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
         Some(url.to_string())
     } else {
         None
     }
+}
+
+fn read_ready_url(path: &Path) -> Option<String> {
+    ready_url_from_value(&read_ready_json(path)?)
 }
 
 fn read_log_tail(path: &Path) -> String {
@@ -633,20 +629,31 @@ fn write_settings(path: &Path, data_dir: &Path) -> Result<(), Box<dyn std::error
     let body = serde_json::json!({ "data_dir": data_dir.to_string_lossy() });
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, serde_json::to_vec_pretty(&body)?)?;
-    if let Err(err) = std::fs::rename(&temp, path) {
-        // Windows MoveFileEx without REPLACE_EXISTING refuses to overwrite an
-        // existing destination; remove and retry before reporting failure.
-        #[cfg(windows)]
-        {
-            if path.exists() {
-                std::fs::remove_file(path)?;
-                std::fs::rename(&temp, path)?;
-                return Ok(());
-            }
-        }
-        return Err(err.into());
-    }
+    rename_settings_atomic(&temp, path, 0)?;
     Ok(())
+}
+
+// Retry transient Windows locks (access denied / sharing / lock violation:
+// 5, 32, 33) from antivirus or search indexers with 10..60ms linear backoff.
+fn rename_settings_atomic(temp: &Path, path: &Path, _attempt: u64) -> std::io::Result<()> {
+    match std::fs::rename(temp, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            #[cfg(windows)]
+            {
+                let transient = matches!(err.raw_os_error(), Some(5 | 32 | 33));
+                if transient && _attempt < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (_attempt + 1)));
+                    return rename_settings_atomic(temp, path, _attempt + 1);
+                }
+                if path.exists() {
+                    std::fs::remove_file(path)?;
+                    return std::fs::rename(temp, path);
+                }
+            }
+            Err(err)
+        }
+    }
 }
 
 fn seed_settings(app: &tauri::AppHandle, path: &Path) -> Result<(), Box<dyn std::error::Error>> {

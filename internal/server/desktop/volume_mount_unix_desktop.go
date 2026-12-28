@@ -18,18 +18,36 @@
 
 package desktop
 
-import "syscall"
+import (
+	"os"
+	"runtime"
+	"syscall"
+)
 
-// isMountPoint reports whether dir is a filesystem mount point (its device ID
-// differs from its parent directory). Used on Linux to distinguish
-// /media/<user>/<vol> from a direct mount at /media/<label>.
 func isMountPoint(dir string) bool {
-	var self, parent syscall.Stat_t
-	if err := syscall.Stat(dir, &self); err != nil {
+	return deviceMountPoint(dir, statDevice)
+}
+
+func statDevice(dir string) (uint64, bool) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(dir, &st); err != nil {
+		return 0, false
+	}
+	return uint64(st.Dev), true
+}
+
+func volumeRootMounted(root string) bool {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
 		return false
 	}
-	if err := syscall.Stat(dir+"/..", &parent); err != nil {
-		return false
+	if isMountPoint(root) {
+		return true
 	}
-	return uint64(self.Dev) != uint64(parent.Dev)
+	if runtime.GOOS == "linux" {
+		if data, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+			return mountInfoListsRoot(string(data), root)
+		}
+	}
+	return false
 }

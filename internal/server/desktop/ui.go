@@ -122,7 +122,7 @@ func writeUIReadyFile(path string, ready uiReady) error {
 	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err == nil {
+	if err := renameAtomicReplace(tmp, path); err == nil {
 		return nil
 	}
 	// Windows refuses the rename when the reader has the target open; the shell

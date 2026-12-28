@@ -20,7 +20,6 @@ package desktop
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -120,9 +119,67 @@ func externalMountRoot(path string) (root string, mounted bool) {
 	if root == "" {
 		return "", true
 	}
-	info, err := os.Stat(root)
-	if err != nil {
-		return root, false
+	return root, volumeRootMounted(root)
+}
+
+func deviceMountPoint(dir string, devOf func(string) (uint64, bool)) bool {
+	self, ok := devOf(dir)
+	if !ok {
+		return false
 	}
-	return root, info.IsDir()
+	up, ok := devOf(dir + "/..")
+	if !ok {
+		return false
+	}
+	return self != up
+}
+
+// mountInfoListsRoot reports whether target appears as the mount_point field
+// (5th field, index 4) in a Linux /proc/self/mountinfo payload.
+func mountInfoListsRoot(content, target string) bool {
+	cleanTarget := filepathCleanSlash(target)
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		mp := unescapeMountPath(fields[4])
+		if mp == cleanTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func unescapeMountPath(s string) string {
+	// Kernel escapes space, tab, newline and backslash as octal sequences.
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			var v uint64
+			n, err := fmt.Sscanf(s[i+1:i+4], "%o", &v)
+			if n == 1 && err == nil && v < 256 {
+				b.WriteByte(byte(v))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func filepathCleanSlash(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = strings.TrimRight(strings.ReplaceAll(p, `\`, "/"), "/")
+	if p == "" {
+		return "/"
+	}
+	return p
 }

@@ -27,6 +27,7 @@ export const LocalSourceKeys = {
     recursive: boolean;
     import_mode: 'copy' | 'reference';
     ignore?: string[];
+    dataset_id?: string;
   }) => ['local-source', 'preview', params] as const,
 };
 
@@ -75,6 +76,8 @@ export interface LocalSourceInfo {
   recursive: boolean;
   ignore: string[];
   path_exists: boolean;
+  watcher_degraded?: boolean;
+  watcher_degraded_reason?: string;
   skipped_total: number;
   skipped_by_reason: Record<string, number>;
   skipped_examples: LocalSourceSkipExample[];
@@ -94,6 +97,8 @@ export interface LocalSourcePreview {
   truncated: boolean;
   warnings: string[];
   ignore: string[];
+  removed_indexed_count?: number;
+  removed_indexed_examples?: string[];
 }
 
 export interface LocalFolderAttachOptions {
@@ -210,6 +215,7 @@ export const updateLocalFolderSource = (
     ignore?: string[];
     scan_interval_minutes?: number;
     auto_parse?: boolean;
+    confirm_remove?: boolean;
   },
 ) =>
   ensureBusinessOk(
@@ -221,10 +227,20 @@ export const previewLocalFolderSource = async (body: {
   recursive?: boolean;
   import_mode?: 'copy' | 'reference';
   ignore?: string[];
+  dataset_id?: string;
 }): Promise<LocalSourcePreview> => {
-  const data = await ensureBusinessOk<{ preview: LocalSourcePreview }>(
-    post(api.previewLocalFolderSource, body),
-  );
+  const data = await ensureBusinessOk<{
+    preview: LocalSourcePreview;
+    removed_indexed_count?: number;
+    removed_indexed_examples?: string[];
+  }>(post(api.previewLocalFolderSource, body));
+  if (data.removed_indexed_count !== undefined) {
+    return {
+      ...data.preview,
+      removed_indexed_count: data.removed_indexed_count,
+      removed_indexed_examples: data.removed_indexed_examples,
+    };
+  }
   return data.preview;
 };
 
@@ -236,6 +252,7 @@ export const useLocalFolderSourcePreview = (params: {
   recursive?: boolean;
   import_mode?: 'copy' | 'reference';
   ignoreText?: string;
+  datasetId?: string;
 }) => {
   const rawPath = params.path?.trim() ?? '';
   const path = useDebounce(rawPath, { wait: 350 });
@@ -249,11 +266,18 @@ export const useLocalFolderSourcePreview = (params: {
     .filter(Boolean);
   const ignore = parsedIgnore.length > 0 ? parsedIgnore : undefined;
 
-  const queryParams = {
+  const queryParams: {
+    path: string;
+    recursive: boolean;
+    import_mode: 'copy' | 'reference';
+    ignore?: string[];
+    dataset_id?: string;
+  } = {
     path,
     recursive,
     import_mode: importMode,
     ...(ignore ? { ignore } : {}),
+    ...(params.datasetId ? { dataset_id: params.datasetId } : {}),
   };
 
   const query = useQuery<LocalSourcePreview>({
@@ -266,6 +290,7 @@ export const useLocalFolderSourcePreview = (params: {
         recursive,
         import_mode: importMode,
         ignore,
+        dataset_id: params.datasetId,
       }),
   });
 

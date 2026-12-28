@@ -131,7 +131,7 @@ func SaveDesktopSettings(path string, settings DesktopSettings) error {
 	if err := os.Chmod(tempName, 0o600); err != nil {
 		return fmt.Errorf("restrict %s: %w", tempName, err)
 	}
-	if err := os.Rename(tempName, path); err != nil {
+	if err := renameAtomicReplace(tempName, path); err != nil {
 		return fmt.Errorf("replace %s: %w", path, err)
 	}
 	cleanup = false

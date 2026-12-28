@@ -19,6 +19,7 @@ import message from '@/components/ui/message';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
+import { formatFileSize } from '@/utils/common-util';
 import { useDatasetEditButtonDisabled } from '@/ee/hooks/logic-hooks/use-permission';
 import {
   LocalSourceInfo,
@@ -30,6 +31,7 @@ import {
   updateLocalFolderSource,
   useCapabilities,
   useLocalFolderSource,
+  useLocalFolderSourcePreview,
 } from '@/hooks/use-local-source';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FolderSync, Loader2 } from 'lucide-react';
@@ -116,6 +118,11 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
     String(source.scan_interval_minutes || 5),
   );
   const [rebuildPath, setRebuildPath] = useState(source.root || '');
+  const [shrinkPrompt, setShrinkPrompt] = useState<{
+    removed: number;
+    total: number;
+    examples: string[];
+  } | null>(null);
 
   const invalidate = () =>
     queryClient.invalidateQueries({
@@ -141,13 +148,39 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (body: { ignore?: string[]; scan_interval_minutes?: number }) =>
-      updateLocalFolderSource(datasetId, body),
+    mutationFn: (body: {
+      ignore?: string[];
+      scan_interval_minutes?: number;
+      confirm_remove?: boolean;
+    }) => updateLocalFolderSource(datasetId, body),
     onSuccess: async () => {
       setEditing(false);
+      setShrinkPrompt(null);
       await invalidate();
     },
-    onError: (err: any) => message.error(err?.info?.message || err?.message),
+    onError: (err: any) => {
+      const data = err?.info?.data;
+      if (data?.confirm_required) {
+        setShrinkPrompt({
+          removed: Number(data.removed_indexed_count) || 0,
+          total: Number(data.total_indexed) || 0,
+          examples: Array.isArray(data.removed_indexed_examples)
+            ? data.removed_indexed_examples
+            : [],
+        });
+        return;
+      }
+      message.error(err?.info?.message || err?.message);
+    },
+  });
+
+  const editRulesDirty = ignoreInput !== (source.ignore ?? []).join(', ');
+  const { preview: editPreview } = useLocalFolderSourcePreview({
+    path: source.root,
+    enabled: editing && Boolean(source.root),
+    recursive: source.recursive,
+    ignoreText: ignoreInput,
+    datasetId,
   });
 
   const removeMutation = useMutation({
@@ -162,17 +195,22 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
     const trimmed = rebuildPath.trim();
     rebuildMutation.mutate(trimmed || undefined);
   };
-  const handleSaveRules = () => {
+  const buildRulesBody = () => {
     const ignore = ignoreInput
       .split(/[,\n]/)
       .map((s) => s.trim())
       .filter(Boolean);
     const interval = Number(intervalInput) || 5;
-    updateMutation.mutate({
-      ignore,
-      scan_interval_minutes: interval,
-    });
+    return { ignore, scan_interval_minutes: interval };
   };
+  const handleSaveRules = () => {
+    setShrinkPrompt(null);
+    updateMutation.mutate(buildRulesBody());
+  };
+  const handleConfirmShrink = () => {
+    updateMutation.mutate({ ...buildRulesBody(), confirm_remove: true });
+  };
+  const handleCancelShrink = () => setShrinkPrompt(null);
   const handleRemove = () => removeMutation.mutate();
   const handleIgnoreInput = (e: React.ChangeEvent<HTMLInputElement>) =>
     setIgnoreInput(e.target.value);
@@ -277,6 +315,66 @@ function LocalSourcePanelBody({ source, datasetId }: PanelBodyProps) {
             >
               {t('knowledgeList.localSource.saveSettings')}
             </Button>
+          </div>
+          {editPreview && (
+            <div className="text-xs text-text-secondary">
+              {t('knowledgeList.localSource.previewSummary', {
+                count: editPreview.file_count,
+                size: formatFileSize(editPreview.total_bytes),
+              })}
+              {editRulesDirty &&
+              (editPreview.removed_indexed_count ?? 0) > 0 ? (
+                <span className="text-state-warning">
+                  {' · '}
+                  {t('knowledgeList.localSource.shrinkPreviewHint', {
+                    count: editPreview.removed_indexed_count,
+                  })}
+                </span>
+              ) : null}
+            </div>
+          )}
+          {shrinkPrompt && (
+            <div className="rounded border border-state-warning p-2 text-xs space-y-1.5">
+              <div className="font-medium text-state-warning">
+                {t('knowledgeList.localSource.shrinkConfirmBody', {
+                  removed: shrinkPrompt.removed,
+                  total: shrinkPrompt.total,
+                })}
+              </div>
+              {shrinkPrompt.examples.length > 0 && (
+                <div className="text-text-secondary break-all">
+                  {shrinkPrompt.examples.slice(0, 3).join('、')}
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  disabled={updateMutation.isPending}
+                  onClick={handleConfirmShrink}
+                >
+                  {t('knowledgeList.localSource.shrinkConfirmOk')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCancelShrink}
+                >
+                  {t('knowledgeList.localSource.shrinkCancel')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {source.watcher_degraded && (
+        <div className="rounded-md bg-bg-component p-2.5 text-xs space-y-1">
+          <div className="font-medium text-state-warning">
+            {t('knowledgeList.localSource.watcherDegradedTitle')}
+          </div>
+          <div className="text-text-secondary break-words">
+            {source.watcher_degraded_reason ||
+              t('knowledgeList.localSource.watcherDegradedBody')}
           </div>
         </div>
       )}

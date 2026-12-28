@@ -16,7 +16,7 @@
 
 //go:build desktop && windows
 
-package connector
+package filesystem
 
 import (
 	"strings"

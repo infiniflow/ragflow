@@ -128,10 +128,8 @@ func recoverUnfinishedLocked(ctx context.Context, db *gorm.DB) error {
 		if len(unfinished) == 0 {
 			return nil
 		}
-		ids := make([]string, 0, len(unfinished))
 		docIDs := make([]string, 0, len(unfinished))
 		for _, row := range unfinished {
-			ids = append(ids, row.DocID)
 			docIDs = append(docIDs, row.DocID)
 		}
 		for start := 0; start < len(docIDs); start += 400 {
@@ -142,11 +140,11 @@ func recoverUnfinishedLocked(ctx context.Context, db *gorm.DB) error {
 				return err
 			}
 		}
-		return tx.Where("doc_id IN ?", ids).Delete(&FileState{}).Error
+		return tx.Where("doc_id IN ?", docIDs).Delete(&FileState{}).Error
 	})
 }
 
-// UpsertSkipInTx deletes or records a skip entry inside a caller transaction.
+// ClearSkip deletes a skip entry for (connector, rel) inside a caller transaction.
 // Used when a file that previously failed admission succeeds on publication.
 func ClearSkip(ctx context.Context, tx *gorm.DB, connectorID, rel string) error {
 	if tx == nil || connectorID == "" || rel == "" {
@@ -155,6 +153,13 @@ func ClearSkip(ctx context.Context, tx *gorm.DB, connectorID, rel string) error 
 	return tx.WithContext(ctx).
 		Where("connector_id = ? AND rel = ?", connectorID, rel).
 		Delete(&SkipEntry{}).Error
+}
+
+var skipUpsertConflict = clause.OnConflict{
+	Columns: []clause.Column{{Name: "id"}},
+	DoUpdates: clause.AssignmentColumns([]string{
+		"reason_code", "reason", "revision", "size", "updated_at",
+	}),
 }
 
 // RecordSkip upserts a single skip entry (used by runner-level skips such as a
@@ -178,12 +183,7 @@ func RecordSkip(ctx context.Context, db *gorm.DB, entry SkipEntry) (bool, error)
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		return tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "id"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"reason_code", "reason", "revision", "size", "updated_at",
-			}),
-		}).Create(&entry).Error
+		return tx.Clauses(skipUpsertConflict).Create(&entry).Error
 	})
 	return changed, err
 }
@@ -230,43 +230,13 @@ func SyncScanSkips(ctx context.Context, db *gorm.DB, connectorID string, current
 			}
 		}
 		if len(upserts) > 0 {
-			if err := tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "id"}},
-				DoUpdates: clause.AssignmentColumns([]string{
-					"reason_code", "reason", "revision", "size", "updated_at",
-				}),
-			}).CreateInBatches(&upserts, 200).Error; err != nil {
+			if err := tx.Clauses(skipUpsertConflict).CreateInBatches(&upserts, 200).Error; err != nil {
 				return err
 			}
 		}
 		return nil
 	})
 	return len(upserts), err
-}
-
-// ClearSkipsForMissing deletes skip rows of files no longer on disk (used by
-// prune when pruning is enabled and the source scan succeeded).
-func ClearSkipsForMissing(ctx context.Context, db *gorm.DB, connectorID string, seenRels map[string]bool) error {
-	if db == nil || connectorID == "" {
-		return nil
-	}
-	var existing []SkipEntry
-	if err := db.WithContext(ctx).Select("id", "rel").Where("connector_id = ?", connectorID).Find(&existing).Error; err != nil {
-		return err
-	}
-	var ids []string
-	for _, row := range existing {
-		if !seenRels[row.Rel] {
-			ids = append(ids, row.ID)
-		}
-	}
-	for start := 0; start < len(ids); start += 400 {
-		end := min(start+400, len(ids))
-		if err := db.WithContext(ctx).Where("id IN ?", ids[start:end]).Delete(&SkipEntry{}).Error; err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // SkipSummary summarizes a source's skip ledger for the status API.
@@ -305,6 +275,9 @@ func SkipSummary(ctx context.Context, db *gorm.DB, connectorID string) (int64, m
 func GetMeta(ctx context.Context, db *gorm.DB, key string) (string, error) {
 	if db == nil || key == "" {
 		return "", nil
+	}
+	if err := EnsureSchema(ctx, db); err != nil {
+		return "", err
 	}
 	var row Meta
 	err := db.WithContext(ctx).Where("key = ?", key).Take(&row).Error

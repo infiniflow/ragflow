@@ -16,7 +16,7 @@
 
 //go:build desktop
 
-package connector
+package filesystem
 
 import (
 	"fmt"
@@ -113,11 +113,8 @@ func (c *FilesystemConnector) classifyFilesystemAdmission(rel string, entry *fil
 			entry.skipReason = "binary content (no supported parser); skipped instead of being forced to .txt"
 			return
 		}
-		if ftype == utility.FileTypeOTHER || extraText {
-			// Route via text parser while DisplayName keeps the original name.
-			entry.extOverride = ".txt"
-			entry.displayName = name
-			return
-		}
+		// Route via text parser while DisplayName keeps the original name.
+		entry.extOverride = ".txt"
+		entry.displayName = name
 	}
 }

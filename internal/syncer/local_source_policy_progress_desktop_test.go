@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"strings"
 	"testing"
 	"time"
@@ -66,11 +67,11 @@ func setupLocalPolicyDB(t *testing.T) (*gorm.DB, string) {
 	return db, dsn
 }
 
-func scanConnectorDocs(t *testing.T, root, connID string) ([]syncerconnector.SourceDocument, *syncerconnector.FilesystemConnector) {
+func scanConnectorDocs(t *testing.T, root, connID string) ([]syncerconnector.SourceDocument, *fsconnector.FilesystemConnector) {
 	t.Helper()
-	conn, err := syncerconnector.NewFilesystemConnector(map[string]any{
+	conn, err := fsconnector.NewFilesystemConnector(map[string]any{
 		"root":          root,
-		"root_identity": syncerconnector.RootIdentity(root),
+		"root_identity": fsconnector.RootIdentity(root),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -371,8 +372,7 @@ func TestEtaEstimatorHonestRules(t *testing.T) {
 	if sRough.ETAStatus != EtaRough {
 		t.Fatalf("at 4%% completion expected rough ETA, got %+v", sRough)
 	}
-	// Push to >=10% with varied timing so rate changes; clamp must bound single-step change.
-	prevETA := sRough.ETASeconds
+	// Push to >=10% so ETA becomes good.
 	for i := 0; i < 70; i++ {
 		tick := t0.Add(21*time.Second + time.Duration(i+1)*100*time.Millisecond)
 		e2.fileDone("g"+string(rune('A'+i%26))+string(rune('a'+i/26)), 100, service.DocumentActionUpdated, false, tick)
@@ -380,10 +380,6 @@ func TestEtaEstimatorHonestRules(t *testing.T) {
 	sGood := e2.snapshot(t0.Add(30*time.Second), time.Second)
 	if sGood.ETAStatus != EtaGood {
 		t.Fatalf("expected good ETA above 10%% completion, got %+v", sGood)
-	}
-	if prevETA > 0 && (sGood.ETASeconds < 0.8*prevETA-1 || sGood.ETASeconds > 1.2*prevETA+1) {
-		// Multiple snapshots can refine rate if intermediate samples differ;
-		// verify direct two-sample clamp below deterministically instead.
 	}
 	// Deterministic clamp check: estimator with huge instant burst.
 	e3 := newEtaEstimator()
@@ -418,10 +414,6 @@ func TestEtaEstimatorHonestRules(t *testing.T) {
 	// waiting_on names up to 3 oldest in-flight files.
 	e5 := newEtaEstimator()
 	e5.beginPhase("sync", t0, 10, 0)
-	for i := 0; i < 5; i++ {
-		e5.fileStart(string(rune('a'+i)), string(rune('f'+'a'-97+rune(0)))+string(rune('0'+i))+".pdf", 100, t0.Add(time.Duration(i)*time.Second))
-	}
-	// Give deterministic names:
 	e5.inFlight = map[string]inFlightFile{
 		"1": {name: "first.pdf", startedAt: t0},
 		"2": {name: "second.pdf", startedAt: t0.Add(time.Second)},
@@ -431,5 +423,108 @@ func TestEtaEstimatorHonestRules(t *testing.T) {
 	sw := e5.snapshot(t0.Add(20*time.Second), time.Second)
 	if len(sw.WaitingOn) != 3 || sw.WaitingOn[0] != "first.pdf" {
 		t.Fatalf("waiting_on should list 3 oldest files, got %v", sw.WaitingOn)
+	}
+}
+
+func policyTestDoc(id, loc, hash string) entity.Document {
+	return entity.Document{
+		ID: id, KbID: "kb-1", UserID: "u", ParserID: "naive", ParserConfig: entity.JSONMap{},
+		SourceType: "filesystem/conn-1", SourceLocator: &loc, ContentHash: &hash,
+		Type: "md", CreatedBy: "u", Suffix: "md",
+	}
+}
+
+func TestRetainClaimsEachDocForIdenticalContentRenames(t *testing.T) {
+	db, _ := setupLocalPolicyDB(t)
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "c.md"), []byte("dup bytes"), 0o644)
+	os.WriteFile(filepath.Join(root, "d.md"), []byte("dup bytes"), 0o644)
+
+	ctx := context.Background()
+	docsTmp, _ := scanConnectorDocs(t, root, "conn-1")
+	if len(docsTmp) != 2 {
+		t.Fatalf("expected 2 scanned docs, got %d", len(docsTmp))
+	}
+	hash := docsTmp[0].Fingerprint
+	rows := []entity.Document{
+		policyTestDoc("docA", "a.md", hash),
+		policyTestDoc("docB", "b.md", hash),
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	tc := dao.SyncTaskContext{
+		Knowledgebase: entity.Knowledgebase{ID: "kb-1", EmbdID: "embd"},
+		Connector:     entity.Connector{ID: "conn-1", Source: "filesystem", Config: entity.ConnectorConfig{"root": root}},
+	}
+	p, err := newLocalFilesystemPolicy(ctx, tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, d := range docsTmp {
+		got, err := p.Retain(ctx, d.SourceID)
+		if err != nil || got == "" {
+			t.Fatalf("Retain(%s) returned %q err=%v", d.SourceID, got, err)
+		}
+		ids[got] = true
+	}
+	if len(ids) != 2 {
+		t.Fatalf("two renamed equal-content files retained only %d unique doc IDs (want 2)", len(ids))
+	}
+}
+
+func TestCandidateOwnedElsewhereAndFallbackNotClaimed(t *testing.T) {
+	db, _ := setupLocalPolicyDB(t)
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "owner.md"), []byte("shared bytes"), 0o644)
+	os.WriteFile(filepath.Join(root, "target.md"), []byte("shared bytes"), 0o644)
+
+	ctx := context.Background()
+	docs, _ := scanConnectorDocs(t, root, "conn-1")
+	if len(docs) != 2 {
+		t.Fatalf("scanned %d docs, want 2", len(docs))
+	}
+	hash := docs[0].Fingerprint
+	docRow := policyTestDoc("docOwner", "owner.md", hash)
+	if err := db.Create(&docRow).Error; err != nil {
+		t.Fatal(err)
+	}
+	tc := dao.SyncTaskContext{
+		Knowledgebase: entity.Knowledgebase{ID: "kb-1", EmbdID: "embd"},
+		Connector:     entity.Connector{ID: "conn-1", Source: "filesystem", Config: entity.ConnectorConfig{"root": root}},
+	}
+	p, err := newLocalFilesystemPolicy(ctx, tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ownerSrc, targetSrc string
+	for _, d := range docs {
+		if d.Locator == "owner.md" {
+			ownerSrc = d.SourceID
+		} else {
+			targetSrc = d.SourceID
+		}
+	}
+	p.mu.Lock()
+	p.sourceIDByDoc["docOwner"] = ownerSrc
+	p.mu.Unlock()
+
+	if got := p.resolveCandidateLocked(targetSrc); got != "" {
+		t.Fatalf("candidate %s should not steal docOwner which still belongs to live source %s", targetSrc, ownerSrc)
+	}
+
+	newID := service.Hash128("kb-1" + ":" + "conn-1" + ":" + targetSrc)
+	p.mu.Lock()
+	p.claimed[newID] = true
+	p.mu.Unlock()
+	res, err := p.Resolve(ctx, targetSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DocID == newID || res.DocID == "" {
+		t.Fatalf("fallback returned claimed newID %q (res=%+v)", newID, res)
 	}
 }
