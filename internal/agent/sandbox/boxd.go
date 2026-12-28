@@ -903,9 +903,8 @@ func (p *BoxdProvider) bearer(ctx context.Context) (string, error) {
 		if json.Unmarshal(raw, &answer) == nil && (answer.Message != "" || answer.Error != "") {
 			message = strings.TrimSpace(answer.Error + " " + answer.Message)
 		}
-		if len(message) > 300 {
-			message = message[:300]
-		}
+		// The body can hold any bytes. Keep the error text valid UTF-8 and cut it between characters.
+		message = common.TruncateRunes(strings.ToValidUTF8(message, ""), 300)
 		switch {
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 			return "", status.Errorf(codes.Unauthenticated, "the API key was rejected (HTTP %d): %s", resp.StatusCode, message)

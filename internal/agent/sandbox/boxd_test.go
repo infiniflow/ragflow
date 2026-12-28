@@ -31,6 +31,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/agent/sandbox/boxdpb"
 
@@ -64,11 +65,13 @@ type fakeBoxd struct {
 	destroyHangs int
 	// tokenRedirect answers the token exchange with a redirect there.
 	tokenRedirect string
-	exchanges     int
-	nextID        int
-	createState   string
-	getStates     []string
-	getErrs       []error
+	// tokenBody replaces the JSON body of a failed token exchange.
+	tokenBody   string
+	exchanges   int
+	nextID      int
+	createState string
+	getStates   []string
+	getErrs     []error
 	// createErr is answered after the machine was created.
 	createErr   error
 	destroyErrs []error
@@ -280,7 +283,7 @@ func (f *fakeBoxd) DownloadFileStream(req *boxdpb.DownloadFileRequest, stream bo
 func (f *fakeBoxd) serveToken(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.exchanges++
-	n, code, lifetime, redirect := f.exchanges, f.tokenStatus, f.tokenLifetime, f.tokenRedirect
+	n, code, lifetime, redirect, failure := f.exchanges, f.tokenStatus, f.tokenLifetime, f.tokenRedirect, f.tokenBody
 	f.mu.Unlock()
 	if redirect != "" {
 		http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
@@ -295,7 +298,10 @@ func (f *fakeBoxd) serveToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if code != 0 && code != http.StatusOK {
 		w.WriteHeader(code)
-		_, _ = w.Write([]byte(`{"error":"unauthorized","message":"invalid api key"}`))
+		if failure == "" {
+			failure = `{"error":"unauthorized","message":"invalid api key"}`
+		}
+		_, _ = w.Write([]byte(failure))
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("tok-%d", n), "expires_at": time.Now().Add(lifetime).Unix()})
@@ -913,6 +919,30 @@ func TestBoxdRejectedKey(t *testing.T) {
 	}
 	if len(f.creates) != 0 || len(f.destroyed) != 0 {
 		t.Fatalf("calls reached the API: creates %d, destroys %d", len(f.creates), len(f.destroyed))
+	}
+}
+
+// A failed token exchange quotes a non-JSON body in the error. The text must
+// stay valid UTF-8 however the body is cut or encoded.
+func TestBoxdTokenErrorBodyStaysValidUTF8(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"cut between characters", "x" + strings.Repeat("错", 400), "x" + strings.Repeat("错", 299)},
+		{"ASCII", strings.Repeat("a", 800), strings.Repeat("a", 300)},
+		{"invalid bytes", "bad \xff\xfe gateway", "bad  gateway"},
+		{"short", " 上游网关错误 ", "上游网关错误"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeBoxd(t)
+			f.tokenStatus, f.tokenBody = http.StatusBadGateway, tc.body
+			err := newTestBoxd(t, f, nil).HealthCheck(context.Background())
+			if err == nil || !utf8.ValidString(err.Error()) {
+				t.Fatalf("err is nil or not valid UTF-8: %q", err)
+			}
+			if !strings.HasSuffix(err.Error(), "HTTP 502: "+tc.want+" (Unavailable)") {
+				t.Fatalf("err = %q", err)
+			}
+		})
 	}
 }
 
