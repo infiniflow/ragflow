@@ -455,6 +455,11 @@ func jiraFixtureServer(t *testing.T) *httptest.Server {
 // wantJQL lets a test pin the lower bound the connector actually requested.
 func jiraFixtureServerWithUpdated(t *testing.T, updated, wantJQL string) *httptest.Server {
 	t.Helper()
+	return jiraFixtureServerWithIssue(t, updated, wantJQL, nil)
+}
+
+func jiraFixtureServerWithIssue(t *testing.T, updated, wantJQL string, customize func(map[string]any)) *httptest.Server {
+	t.Helper()
 	withConnectorLoopbackTestHook(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rest/api/3/project/RAG", func(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +481,11 @@ func jiraFixtureServerWithUpdated(t *testing.T, updated, wantJQL string) *httpte
 	})
 	var server *httptest.Server
 	mux.HandleFunc("/rest/api/3/issue/bulkfetch", func(w http.ResponseWriter, r *http.Request) {
-		jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{jiraFixtureIssue(server.URL, updated)}})
+		issue := jiraFixtureIssue(server.URL, updated)
+		if customize != nil {
+			customize(issue)
+		}
+		jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{issue}})
 	})
 	mux.HandleFunc("/attachment/10001", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("attachment body"))
@@ -651,40 +660,18 @@ func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
 		{"plain string", `"unchanged body"`, "unchanged body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withConnectorLoopbackTestHook(t)
 			var body any
 			if err := json.Unmarshal([]byte(tc.description), &body); err != nil {
 				t.Fatal(err)
 			}
-			mux := http.NewServeMux()
-			mux.HandleFunc("/rest/api/3/project/RAG", func(w http.ResponseWriter, r *http.Request) { jiraWriteJSON(t, w, map[string]any{"key": "RAG"}) })
-			mux.HandleFunc("/rest/api/3/search/jql", func(w http.ResponseWriter, r *http.Request) {
-				jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{{"id": "10000"}}})
-			})
-			var server *httptest.Server
-			mux.HandleFunc("/rest/api/3/issue/bulkfetch", func(w http.ResponseWriter, r *http.Request) {
-				issue := jiraFixtureIssue(server.URL, jiraFixtureUpdatedAt)
+			server := jiraFixtureServerWithIssue(t, jiraFixtureUpdatedAt, "", func(issue map[string]any) {
 				fields := issue["fields"].(map[string]any)
 				fields["description"] = body
 				fields["comment"] = map[string]any{"comments": []map[string]any{{"author": map[string]any{"displayName": "Carol"}, "created": "2026-01-03T11:00:00.000+0000", "body": body}}}
-				jiraWriteJSON(t, w, map[string]any{"issues": []map[string]any{issue}})
 			})
-			server = httptest.NewServer(mux)
 			defer server.Close()
 			connector := mustJiraResumeConnector(t, server.URL, map[string]any{"include_comments": true})
-			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer session.Close()
-			batch, err := session.NextBatch(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.Documents) != 1 {
-				t.Fatalf("documents=%d", len(batch.Documents))
-			}
-			doc := batch.Documents[0]
+			doc := syncSingleJiraDocument(t, connector)
 			if got := jiraBodyText(body); got != tc.want {
 				t.Errorf("jiraBodyText = %q, want %q", got, tc.want)
 			}
@@ -700,4 +687,22 @@ func TestJiraConnectorOpenSyncKeepsADFTextBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func syncSingleJiraDocument(t *testing.T, connector Connector) SourceDocument {
+	t.Helper()
+	ctx := t.Context()
+	session, err := connector.OpenSync(ctx, SyncRequest{FromBeginning: true})
+	if err != nil {
+		t.Fatalf("OpenSync failed: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	batch, err := session.NextBatch(ctx)
+	if err != nil {
+		t.Fatalf("NextBatch failed: %v", err)
+	}
+	if len(batch.Documents) != 1 {
+		t.Fatalf("documents=%d, want 1", len(batch.Documents))
+	}
+	return batch.Documents[0]
 }
