@@ -271,7 +271,7 @@ func compileDirtyWikiDocument(ctx context.Context, request knowledge_compile.Wik
 		compiled = append(compiled, wikiCompiledRows(output)...)
 		affectedSlugs = append(affectedSlugs, stringValues(output["wiki_affected_slugs"])...)
 		removedSlugs = append(removedSlugs, stringValues(output["wiki_removed_slugs"])...)
-		states, err := wikiActiveStates(output)
+		states, err := decodeWikiActiveStates(output[wikiActiveStatesKey])
 		if err != nil {
 			return fmt.Errorf("Wiki dirty compile document %s: %w", request.DocumentID, err)
 		}
