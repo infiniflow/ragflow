@@ -811,31 +811,87 @@ func TestGroupAndManualChunker_LeadingMediaKeptWhenRootChunkAsHeading(t *testing
 		{name: "leading table", media: tbl, docType: "table"},
 		{name: "leading image", media: img, docType: "image"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			comp := mustManual(t, map[string]any{
-				"levels":                levels,
-				"hierarchy":             1,
-				"root_chunk_as_heading": true,
+		for _, variant := range []struct {
+			name  string
+			build func() (runtime.Component, error)
+		}{
+			{
+				name: "manual",
+				build: func() (runtime.Component, error) {
+					return NewManualChunker(map[string]any{
+						"levels":                levels,
+						"hierarchy":             1,
+						"root_chunk_as_heading": true,
+					})
+				},
+			},
+			{
+				name: "group",
+				build: func() (runtime.Component, error) {
+					return NewGroupTitleChunker(map[string]any{
+						"levels":                levels,
+						"hierarchy":             1,
+						"root_chunk_as_heading": true,
+					})
+				},
+			},
+		} {
+			t.Run(tc.name+"/"+variant.name, func(t *testing.T) {
+				comp, err := variant.build()
+				if err != nil {
+					t.Fatalf("build %s chunker: %v", variant.name, err)
+				}
+				out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
+					tc.media,
+					plainItem("# Section One"),
+					plainItem("Body paragraph under section one."),
+				))
+				if err != nil {
+					t.Fatalf("Invoke: %v", err)
+				}
+				chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+				if len(chunks) != 2 {
+					t.Fatalf("got %d chunks, want leading media + section chunk: %#v", len(chunks), chunks)
+				}
+				if chunks[0]["doc_type_kwd"] != tc.docType {
+					t.Fatalf("chunk[0] doc_type_kwd = %v, want %q", chunks[0]["doc_type_kwd"], tc.docType)
+				}
+				if got := chunks[1]["text"]; got != "# Section One\nBody paragraph under section one.\n" {
+					t.Fatalf("chunk[1] text = %q, want section heading and body", got)
+				}
 			})
-			out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("guide.pdf",
-				tc.media,
-				plainItem("# Section One"),
-				plainItem("Body paragraph under section one."),
-			))
-			if err != nil {
-				t.Fatalf("Invoke: %v", err)
-			}
-			chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
-			if len(chunks) != 2 {
-				t.Fatalf("got %d chunks, want leading media + section chunk: %#v", len(chunks), chunks)
-			}
-			if chunks[0]["doc_type_kwd"] != tc.docType {
-				t.Fatalf("chunk[0] doc_type_kwd = %v, want %q", chunks[0]["doc_type_kwd"], tc.docType)
-			}
-			if got := chunks[1]["text"]; got != "# Section One\nBody paragraph under section one.\n" {
-				t.Fatalf("chunk[1] text = %q, want section heading and body", got)
-			}
-		})
+		}
+	}
+}
+
+func TestGroupChunker_DoesNotCarryHeadingAcrossSheetBoundary(t *testing.T) {
+	levels := [][]string{{`^# `, `^## `}}
+	tbl := tableItem(t, titleTestTableHTML)
+	comp, err := NewGroupTitleChunker(map[string]any{
+		"levels":    levels,
+		"hierarchy": 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, manualChunkerInput("workbook.xlsx",
+		map[string]any{"text": "# Sheet One Heading", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
+		map[string]any{"text": "Intro on first sheet.", "doc_type_kwd": "text", "sheet": "First", "sheet_index": 0},
+		tbl,
+		map[string]any{"text": "Continuation on second sheet.", "doc_type_kwd": "text", "sheet": "Second", "sheet_index": 1},
+	))
+	if err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 3 {
+		t.Fatalf("got %d chunks, want 3: %#v", len(chunks), chunks)
+	}
+	if chunks[2]["sheet"] != "Second" || chunks[2]["sheet_index"] != float64(1) {
+		t.Fatalf("continuation chunk lost sheet metadata: sheet=%v sheet_index=%v", chunks[2]["sheet"], chunks[2]["sheet_index"])
+	}
+	if got := chunks[2]["text"]; got != "Continuation on second sheet.\n" {
+		t.Fatalf("sheet-1 heading leaked onto sheet-2 chunk: %q", got)
 	}
 }
 

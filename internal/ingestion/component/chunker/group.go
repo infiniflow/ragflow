@@ -279,7 +279,7 @@ func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChun
 			if len(currentGroup) > 0 {
 				deferRootBlocked := p.RootChunkAsHeading && len(recordGroups) == 0
 				canMergeWithContinuation := tkCnt < minGroupTokens || p.ChunkTokenCap <= 0 || tkCnt < p.ChunkTokenCap
-				if currentHeadingOnly && !deferRootBlocked && canMergeWithContinuation && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading) {
+				if currentHeadingOnly && !deferRootBlocked && canMergeWithContinuation && hasFollowingSameSectionContinuation(records, levels, secIDs, i, lastSID, currentDeepestHeading, currentGroup[0]) {
 					deferredHeadings = append(deferredHeadings, currentGroup...)
 					if currentDeepestHeading > deferredDeepestHeading {
 						deferredDeepestHeading = currentDeepestHeading
@@ -307,7 +307,7 @@ func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChun
 
 		if len(currentGroup) == 0 && interruptedByMedia {
 			if secID == interruptedSID {
-				if len(deferredHeadings) > 0 {
+				if len(deferredHeadings) > 0 && sameSheetMeta(rec, deferredHeadings[0]) {
 					currentGroup = append(currentGroup, deferredHeadings...)
 					for _, h := range deferredHeadings {
 						tkCnt += tokenizer.NumTokensFromString(trim(h.text))
@@ -317,14 +317,21 @@ func groupRecords(records []lineRecord, levels []int, secIDs []int, p *titleChun
 					deferredHeadings = deferredHeadings[:0]
 					deferredDeepestHeading = 0
 					lastSID = secID
-				} else if len(carried) > 0 {
-					prefix, prefixTokens, prefixDeepest := selectCarriedHeadings(carried, lvl, p.ChunkTokenCap, p.RootChunkAsHeading)
-					if len(prefix) > 0 {
-						currentGroup = append(currentGroup, prefix...)
-						tkCnt = prefixTokens
-						currentHeadingOnly = true
-						currentDeepestHeading = prefixDeepest
-						lastSID = secID
+				} else {
+					if len(deferredHeadings) > 0 {
+						emitGroup(deferredHeadings)
+						deferredHeadings = deferredHeadings[:0]
+						deferredDeepestHeading = 0
+					}
+					if len(carried) > 0 {
+						prefix, prefixTokens, prefixDeepest := selectCarriedHeadings(carried, lvl, p.ChunkTokenCap, p.RootChunkAsHeading, rec)
+						if len(prefix) > 0 {
+							currentGroup = append(currentGroup, prefix...)
+							tkCnt = prefixTokens
+							currentHeadingOnly = true
+							currentDeepestHeading = prefixDeepest
+							lastSID = secID
+						}
 					}
 				}
 			} else if len(deferredHeadings) > 0 {
@@ -390,17 +397,36 @@ func pushOpenHeading(entries []openHeadingEntry, rec lineRecord, lvl int) []open
 	return append(entries[:n], openHeadingEntry{rec: ctxRec, level: lvl})
 }
 
-// selectCarriedHeadings picks the open ancestor headings strictly above lvl,
-// skipping entries already supplied by root_chunk_as_heading and trimming
-// shallowest ancestors when the copied prefix would meet or exceed tokenCap
-// (so copied context never forces a standalone heading-only chunk).
-func selectCarriedHeadings(entries []openHeadingEntry, lvl, tokenCap int, skipRoot bool) ([]lineRecord, int, int) {
+// sameSheetMeta reports whether two records share the same spreadsheet sheet
+// identity, so heading deferral/carry never mixes sheet metadata across sheets.
+func sameSheetMeta(a, b lineRecord) bool {
+	if a.sheet != b.sheet {
+		return false
+	}
+	if a.sheetIndex == nil && b.sheetIndex == nil {
+		return true
+	}
+	if a.sheetIndex == nil || b.sheetIndex == nil {
+		return false
+	}
+	return *a.sheetIndex == *b.sheetIndex
+}
+
+// selectCarriedHeadings picks the open ancestor headings strictly above lvl
+// within the same sheet, skipping entries already supplied by
+// root_chunk_as_heading and trimming shallowest ancestors when the copied
+// prefix would meet or exceed tokenCap (so copied context never forces a
+// standalone heading-only chunk).
+func selectCarriedHeadings(entries []openHeadingEntry, lvl, tokenCap int, skipRoot bool, target lineRecord) ([]lineRecord, int, int) {
 	var eligible []openHeadingEntry
 	for _, e := range entries {
 		if e.level >= lvl {
 			break
 		}
 		if skipRoot && e.fromRoot {
+			continue
+		}
+		if !sameSheetMeta(e.rec, target) {
 			continue
 		}
 		eligible = append(eligible, e)
@@ -436,9 +462,9 @@ func selectCarriedHeadings(entries []openHeadingEntry, lvl, tokenCap int, skipRo
 }
 
 // hasFollowingSameSectionContinuation reports whether the first non-empty text
-// record after a media run stays in the same section without closing the
-// deepest heading currently buffered before the media.
-func hasFollowingSameSectionContinuation(records []lineRecord, levels []int, secIDs []int, mediaIdx, sectionID, deepestHeading int) bool {
+// record after a media run stays in the same section and sheet without closing
+// the deepest heading currently buffered before the media.
+func hasFollowingSameSectionContinuation(records []lineRecord, levels []int, secIDs []int, mediaIdx, sectionID, deepestHeading int, sheetRef lineRecord) bool {
 	for j := mediaIdx + 1; j < len(records); j++ {
 		if !records[j].isText() {
 			continue
@@ -446,7 +472,7 @@ func hasFollowingSameSectionContinuation(records []lineRecord, levels []int, sec
 		if trim(records[j].text) == "" {
 			continue
 		}
-		if secIDs[j] != sectionID {
+		if secIDs[j] != sectionID || !sameSheetMeta(records[j], sheetRef) {
 			return false
 		}
 		nextLvl := bodyLevel
