@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"ragflow/internal/engine/types"
@@ -116,5 +117,109 @@ func TestRoutingEngineUsesDatasetGroup(t *testing.T) {
 	}
 	if len(result.Chunks) != 1 || result.Chunks[0]["engine"] != "ictihat" {
 		t.Fatalf("search = %+v", result.Chunks)
+	}
+}
+
+type stubMetaEngine struct {
+	stubDocEngine
+	pages [][]map[string]interface{}
+}
+
+func (s *stubMetaEngine) SearchMetadata(_ context.Context, req *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
+	if req.Offset >= len(s.pages) {
+		return &types.SearchMetadataResult{}, nil
+	}
+	page := s.pages[req.Offset]
+	return &types.SearchMetadataResult{MetadataRecords: page, Total: int64(len(s.pages))}, nil
+}
+
+func TestRoutingEngineWalkMetadataFallsBackWithoutNativeWalker(t *testing.T) {
+	primary := &stubMetaEngine{
+		stubDocEngine: stubDocEngine{name: "infinity"},
+		pages:         [][]map[string]interface{}{{{"id": "doc-1"}}},
+	}
+	routing := NewRoutingEngine(primary, nil, nil)
+	var got []map[string]interface{}
+	if err := routing.WalkMetadata(context.Background(), "tenant-a", []string{"kb-1"}, func(rows []map[string]interface{}) error {
+		got = append(got, rows...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0]["id"] != "doc-1" {
+		t.Fatalf("metadata walk = %+v", got)
+	}
+}
+
+type stubRegexpEngine struct {
+	stubDocEngine
+	chunks []map[string]interface{}
+	kbIDs  []string
+}
+
+func (s *stubRegexpEngine) SearchByRegexp(_ context.Context, req *types.RegexpSearchRequest) (*types.SearchResult, error) {
+	s.kbIDs = append([]string{}, req.KbIDs...)
+	return &types.SearchResult{Chunks: s.chunks, Total: int64(len(s.chunks))}, nil
+}
+
+func TestRoutingEngineRegexpLookupFailureDoesNotUnscope(t *testing.T) {
+	primary := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	routing := NewRoutingEngine(primary, nil, func(context.Context, string) (string, error) {
+		return "", fmt.Errorf("lookup failed")
+	})
+	if _, err := routing.SearchByRegexp(context.Background(), &types.RegexpSearchRequest{KbIDs: []string{"kb-1"}}); err == nil {
+		t.Fatal("expected lookup failure")
+	}
+	if primary.kbIDs != nil {
+		t.Fatalf("regexp search ran with kbIDs=%v", primary.kbIDs)
+	}
+}
+
+func TestRoutingEngineRegexpCapsMergedResults(t *testing.T) {
+	primaryChunks := make([]map[string]interface{}, 30)
+	groupChunks := make([]map[string]interface{}, 30)
+	for i := 0; i < 30; i++ {
+		primaryChunks[i] = map[string]interface{}{"id": i, "_score": 1.0}
+		groupChunks[i] = map[string]interface{}{"id": i + 30, "_score": 1.0}
+	}
+	primary := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "primary"}, chunks: primaryChunks}
+	grouped := &stubRegexpEngine{stubDocEngine: stubDocEngine{name: "ictihat"}, chunks: groupChunks}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, func(_ context.Context, datasetID string) (string, error) {
+		if datasetID == "kb-ictihat" {
+			return "ictihat", nil
+		}
+		return "", nil
+	})
+	result, err := routing.SearchByRegexp(context.Background(), &types.RegexpSearchRequest{KbIDs: []string{"kb-user", "kb-ictihat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Chunks) != 30 {
+		t.Fatalf("merged regexp hits = %d, want 30", len(result.Chunks))
+	}
+	if result.Total != 60 {
+		t.Fatalf("merged regexp total = %d, want 60", result.Total)
+	}
+}
+
+type pingEngine struct {
+	stubDocEngine
+	pings int
+}
+
+func (s *pingEngine) Ping(context.Context) error {
+	s.pings++
+	return nil
+}
+
+func TestRoutingEnginePingUsesPrimaryOnly(t *testing.T) {
+	primary := &pingEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &pingEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, nil)
+	if err := routing.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if primary.pings != 1 || grouped.pings != 0 {
+		t.Fatalf("pings primary=%d group=%d", primary.pings, grouped.pings)
 	}
 }

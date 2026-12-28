@@ -22,6 +22,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/storage"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -63,4 +64,19 @@ func assertDatasetProfileUnchanged(ctx context.Context, tx *gorm.DB, kbID, expec
 		return fmt.Errorf("resource_group changed during upload")
 	}
 	return nil
+}
+
+func storageForUpload(kb *entity.Knowledgebase) (storage.Storage, error) {
+	if kb == nil {
+		return nil, fmt.Errorf("dataset is required")
+	}
+	return storage.StorageForProfile(kb.StorageProfile)
+}
+
+func lockDatasetRow(ctx context.Context, tx *gorm.DB, kbID string) error {
+	var locked entity.Knowledgebase
+	return tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id").
+		Where("id = ?", kbID).
+		First(&locked).Error
 }

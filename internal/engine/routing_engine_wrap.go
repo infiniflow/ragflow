@@ -22,12 +22,11 @@ import (
 	"context"
 	"fmt"
 
-	"ragflow/internal/engine/elasticsearch"
 	"ragflow/internal/server"
 	"ragflow/internal/server/config"
 )
 
-func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType string) (DocEngine, error) {
+func wrapResourceGroupEngines(_ context.Context, primary DocEngine, engineType string) (DocEngine, error) {
 	cfg := server.GetConfig()
 	if cfg == nil {
 		return primary, nil
@@ -40,15 +39,11 @@ func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType
 		if engineType != string(EngineElasticsearch) {
 			return nil, fmt.Errorf("resource_groups.%s.elasticsearch requires the elasticsearch doc engine", name)
 		}
-		impl, err := elasticsearch.NewEngine(ctx, config.ElasticsearchConfig{
+		groups[name] = newLazyElasticsearchEngine(name, config.ElasticsearchConfig{
 			Hosts:    group.Elasticsearch.Hosts,
 			Username: group.Elasticsearch.Username,
 			Password: group.Elasticsearch.Password,
 		})
-		if err != nil {
-			return nil, fmt.Errorf("resource_groups.%s.elasticsearch: %w", name, err)
-		}
-		groups[name] = impl
 	}
 	routing := NewRoutingEngine(primary, groups, lookupDatasetResourceGroup)
 	setRoutingEngine(routing)

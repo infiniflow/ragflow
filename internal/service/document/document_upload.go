@@ -51,12 +51,12 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	if userID == "" {
 		return nil, []string{permission.ErrUnauthenticated.Error()}
 	}
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, []string{"storage not initialized"}
-	}
 	if err := snapshotDatasetProfile(ctx, kb); err != nil {
 		return nil, []string{err.Error()}
+	}
+	storageImpl, storageErr := storageForUpload(kb)
+	if storageErr != nil {
+		return nil, []string{storageErr.Error()}
 	}
 	uploadProfile := kb.StorageProfile
 
@@ -489,12 +489,12 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	if userID == "" {
 		return nil, common.CodeUnauthorized, permission.ErrUnauthenticated
 	}
-	storageImpl := storage.GetStorageFactory().GetStorage()
-	if storageImpl == nil {
-		return nil, common.CodeServerError, fmt.Errorf("storage not initialized")
-	}
 	if err := snapshotDatasetProfile(ctx, kb); err != nil {
 		return nil, common.CodeServerError, err
+	}
+	storageImpl, storageErr := storageForUpload(kb)
+	if storageErr != nil {
+		return nil, common.CodeServerError, storageErr
 	}
 	uploadProfile := kb.StorageProfile
 	// The settings the document is created under are recorded under the upload's

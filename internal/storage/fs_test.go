@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -39,5 +41,63 @@ func TestFSStoragePutGetAndRejectTraversal(t *testing.T) {
 	}
 	if string(kept) != "keep" {
 		t.Fatalf("staging overwrite lost report.txt.tmp: %q", kept)
+	}
+}
+
+func TestFSStorageAllowsInternalSymlinkWithRelativeRoot(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewFSStorage(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(root, "kb", "real")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "file.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "kb", "alias")
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Skip("symlink not permitted")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relRoot, err := filepath.Rel(wd, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relStore := &FSStorage{root: relRoot}
+	got, err := relStore.Get(context.Background(), "kb", "alias/file.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "ok" {
+		t.Fatalf("got %q", got)
+	}
+	_ = store
+	_ = alias
+}
+
+func TestFSStorageRejectsMissingParentThroughEscapingSymlink(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	store, err := NewFSStorage(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "kb1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "kb1", "sync")); err != nil {
+		t.Skip("symlink not permitted")
+	}
+	if err := store.Put(context.Background(), "kb1", "sync/src/.staged/tok/doc.txt", []byte("secret")); err == nil {
+		t.Fatal("expected write through escaping symlink to fail")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "src", ".staged", "tok", "doc.txt")); err == nil {
+		t.Fatal("object was written outside the storage root")
 	}
 }

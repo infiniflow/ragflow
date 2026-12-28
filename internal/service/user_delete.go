@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"ragflow/internal/common"
@@ -51,6 +52,7 @@ type UserDeletionService struct {
 }
 
 type userDeletionData struct {
+	userID        string
 	ownedTenantID string
 	datasets      []entity.Knowledgebase
 	documents     []entity.Document
@@ -159,6 +161,7 @@ func (s UserDeletionService) CleanupUserExternal(ctx context.Context, data *user
 
 func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*userDeletionData, error) {
 	db = db.WithContext(ctx)
+	data := &userDeletionData{userID: userID}
 	tenants, err := dao.NewUserTenantDAO().GetOwnerRelationsByUserIDAll(ctx, db, userID)
 	if err != nil {
 		return nil, fmt.Errorf("load owned tenant: %w", err)
@@ -166,7 +169,6 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 	if len(tenants) > 1 {
 		return nil, fmt.Errorf("user %s owns more than one tenant", userID)
 	}
-	data := &userDeletionData{}
 	if len(tenants) == 1 {
 		data.ownedTenantID = tenants[0].TenantID
 	}
@@ -349,14 +351,18 @@ func (data *userDeletionData) deleteExternalData(ctx context.Context, docEngine 
 				ownedDatasetIDs = append(ownedDatasetIDs, dataset.ID)
 			}
 		}
+		var tenantCleanupErr error
 		if err := dropUserChunkStore(ctx, docEngine, IndexName(data.ownedTenantID), ownedDatasetIDs); err != nil {
-			return fmt.Errorf("remove tenant chunks: %w", err)
+			tenantCleanupErr = fmt.Errorf("remove tenant chunks: %w", err)
 		}
-		if err := dropUserChunkStore(ctx, docEngine, MemoryIndexName(data.ownedTenantID), memoryIDs(data.memories)); err != nil {
-			return fmt.Errorf("remove memory messages: %w", err)
+		if err := dropUserChunkStore(ctx, docEngine, MemoryIndexName(data.ownedTenantID), memoryIDs(data.memories)); err != nil && tenantCleanupErr == nil {
+			tenantCleanupErr = fmt.Errorf("remove memory messages: %w", err)
 		}
-		if err := docEngine.DropMetadataStore(ctx, data.ownedTenantID); err != nil {
-			return fmt.Errorf("remove tenant metadata: %w", err)
+		if err := docEngine.DropMetadataStore(ctx, data.ownedTenantID); err != nil && tenantCleanupErr == nil {
+			tenantCleanupErr = fmt.Errorf("remove tenant metadata: %w", err)
+		}
+		if tenantCleanupErr != nil {
+			return tenantCleanupErr
 		}
 	}
 	for _, dataset := range data.datasets {
@@ -435,32 +441,109 @@ func memoryIDs(memories []entity.Memory) []string {
 }
 
 func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *gorm.DB) error {
-	if len(data.datasetIDs) == 0 {
+	lockIDs := append([]string{}, data.datasetIDs...)
+	surviving := map[string]struct{}{}
+	deleting := make(map[string]struct{}, len(data.datasetIDs))
+	for _, id := range data.datasetIDs {
+		deleting[id] = struct{}{}
+	}
+	for _, document := range data.documents {
+		if _, gone := deleting[document.KbID]; gone {
+			continue
+		}
+		if _, seen := surviving[document.KbID]; seen {
+			continue
+		}
+		surviving[document.KbID] = struct{}{}
+		lockIDs = append(lockIDs, document.KbID)
+	}
+	sort.Strings(lockIDs)
+	if len(lockIDs) > 0 {
+		var datasets []entity.Knowledgebase
+		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "tenant_id", "created_by", "name", "storage_profile").
+			Where("id IN ?", lockIDs).
+			Order("id").
+			Find(&datasets).Error; err != nil {
+			return fmt.Errorf("lock datasets for deletion: %w", err)
+		}
+		lockedDeleting := make([]entity.Knowledgebase, 0, len(data.datasetIDs))
+		if data.datasetNames == nil {
+			data.datasetNames = map[string]string{}
+		}
+		for _, dataset := range datasets {
+			data.datasetNames[dataset.ID] = dataset.Name
+			if _, gone := deleting[dataset.ID]; gone {
+				lockedDeleting = append(lockedDeleting, dataset)
+			}
+		}
+		data.datasets = lockedDeleting
+	}
+	query := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "kb_id", "name", "location", "token_num", "chunk_num")
+	switch {
+	case len(data.datasetIDs) > 0 && data.userID != "":
+		query = query.Where("kb_id IN ? OR created_by = ?", data.datasetIDs, data.userID)
+	case len(data.datasetIDs) > 0:
+		query = query.Where("kb_id IN ?", data.datasetIDs)
+	case data.userID != "":
+		query = query.Where("created_by = ?", data.userID)
+	default:
 		return nil
 	}
-	var datasets []entity.Knowledgebase
-	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-		Select("id", "tenant_id", "created_by", "name", "storage_profile").
-		Where("id IN ?", data.datasetIDs).
-		Find(&datasets).Error; err != nil {
-		return fmt.Errorf("lock datasets for deletion: %w", err)
-	}
-	data.datasets = datasets
-	data.datasetNames = make(map[string]string, len(datasets))
-	for _, dataset := range datasets {
-		data.datasetNames[dataset.ID] = dataset.Name
-	}
 	var documents []entity.Document
-	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
-		Select("id", "kb_id", "name", "location", "token_num", "chunk_num").
-		Where("kb_id IN ?", data.datasetIDs).
-		Find(&documents).Error; err != nil {
-		return fmt.Errorf("lock dataset documents for deletion: %w", err)
+	if err := query.Find(&documents).Error; err != nil {
+		return fmt.Errorf("lock documents for deletion: %w", err)
 	}
 	data.documents = documents
 	data.documentIDs = data.documentIDs[:0]
 	for _, document := range documents {
 		data.documentIDs = append(data.documentIDs, document.ID)
+	}
+	return data.refreshDocTenants(ctx, tx)
+}
+
+func (data *userDeletionData) refreshDocTenants(ctx context.Context, tx *gorm.DB) error {
+	data.docTenants = make(map[string]string)
+	if len(data.documents) == 0 {
+		return nil
+	}
+	deletingDatasets := make(map[string]struct{}, len(data.datasetIDs))
+	for _, id := range data.datasetIDs {
+		deletingDatasets[id] = struct{}{}
+	}
+	remainingDatasetIDs := make(map[string]struct{})
+	for _, document := range data.documents {
+		if _, deleting := deletingDatasets[document.KbID]; !deleting {
+			remainingDatasetIDs[document.KbID] = struct{}{}
+		}
+	}
+	if len(remainingDatasetIDs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(remainingDatasetIDs))
+	for id := range remainingDatasetIDs {
+		ids = append(ids, id)
+	}
+	if data.datasetNames == nil {
+		data.datasetNames = map[string]string{}
+	}
+	for start := 0; start < len(ids); start += 1000 {
+		end := start + 1000
+		if end > len(ids) {
+			end = len(ids)
+		}
+		var datasets []entity.Knowledgebase
+		if err := tx.WithContext(ctx).Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
+			return fmt.Errorf("load document tenants: %w", err)
+		}
+		for _, dataset := range datasets {
+			data.docTenants[dataset.ID] = dataset.TenantID
+			data.datasetNames[dataset.ID] = dataset.Name
+		}
+	}
+	if len(data.docTenants) != len(ids) {
+		return fmt.Errorf("some documents refer to missing datasets")
 	}
 	return nil
 }

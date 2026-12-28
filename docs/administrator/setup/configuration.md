@@ -240,6 +240,8 @@ resource_groups:
       user: ragflow
       password: infini_rag_flow
       bucket: ictihat
+      secure: true
+      verify: true
     elasticsearch:
       hosts: http://es-ictihat:9200
       username: elastic
@@ -259,7 +261,7 @@ services:
       - ./ragflow-local:/data/ragflow-local
 ```
 
-`storage_profiles` remains accepted as a storage-only group. Supported storage engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store. Group Elasticsearch requires the default document engine to be Elasticsearch.
+`storage_profiles` remains accepted as a storage-only group. Supported storage engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store. Group Elasticsearch requires the default document engine to be Elasticsearch. A remote MinIO group should set `secure: true` and `verify: true` so the client authenticates the endpoint.
 
 ### `kvrocks`
 

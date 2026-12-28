@@ -321,19 +321,33 @@ func (s *FSStorage) rejectEscapingSymlink(path string) error {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			parent := filepath.Dir(path)
-			resolvedParent, parentErr := filepath.EvalSymlinks(parent)
-			if parentErr != nil {
-				if os.IsNotExist(parentErr) {
-					return nil
-				}
-				return parentErr
+			ancestor, ancestorErr := nearestExistingAncestor(path)
+			if ancestorErr != nil {
+				return ancestorErr
 			}
-			return s.ensureInsideRoot(resolvedParent)
+			return s.ensureInsideRoot(ancestor)
 		}
 		return err
 	}
 	return s.ensureInsideRoot(resolved)
+}
+
+func nearestExistingAncestor(path string) (string, error) {
+	current := path
+	for {
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			return resolved, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", err
+		}
+		current = parent
+	}
 }
 
 func (s *FSStorage) ensureInsideRoot(path string) error {
@@ -341,7 +355,15 @@ func (s *FSStorage) ensureInsideRoot(path string) error {
 	if err != nil {
 		root = s.root
 	}
-	rel, err := filepath.Rel(root, path)
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return fmt.Errorf("fs storage: path escapes root")
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("fs storage: path escapes root")
+	}
+	rel, err := filepath.Rel(rootAbs, pathAbs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("fs storage: path escapes root")
 	}

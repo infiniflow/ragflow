@@ -272,6 +272,31 @@ func InvalidateDatasetStorageProfile(datasetID string) {
 	_ = datasetID
 }
 
+// StorageForProfile returns the backend that owns profile. Uploads keep this
+// handle for staging and rollback so a later route change cannot retarget them.
+func StorageForProfile(profile string) (Storage, error) {
+	impl := GetStorageFactory().GetStorage()
+	if impl == nil {
+		return nil, fmt.Errorf("storage not initialized")
+	}
+	routing, ok := impl.(*RoutingStorage)
+	if !ok {
+		return impl, nil
+	}
+	return routing.backendForProfile(profile)
+}
+
+func (r *RoutingStorage) backendForProfile(profile string) (Storage, error) {
+	name := strings.TrimSpace(profile)
+	if name == "" {
+		return r.primary, nil
+	}
+	if impl, ok := r.profiles[name]; ok && impl != nil {
+		return impl, nil
+	}
+	return nil, fmt.Errorf("storage profile %q is not available", name)
+}
+
 // PinDatasetStorageProfile pins cleanup to the profile captured before delete.
 func PinDatasetStorageProfile(datasetID, profile string) {
 	if routing := CurrentRoutingStorage(); routing != nil {

@@ -247,12 +247,13 @@ func (r *RoutingEngine) GetChunk(ctx context.Context, baseName, chunkID string, 
 
 func (r *RoutingEngine) DropChunkStore(ctx context.Context, baseName, datasetID string) error {
 	if strings.TrimSpace(datasetID) == "" {
+		var first error
 		for _, impl := range r.allEngines() {
-			if err := impl.DropChunkStore(ctx, baseName, datasetID); err != nil {
-				return err
+			if err := impl.DropChunkStore(ctx, baseName, datasetID); err != nil && first == nil {
+				first = err
 			}
 		}
-		return nil
+		return first
 	}
 	impl, err := r.engineForDataset(datasetID)
 	if err != nil {
@@ -270,12 +271,13 @@ func (r *RoutingEngine) ChunkStoreExists(ctx context.Context, baseName, datasetI
 }
 
 func (r *RoutingEngine) CreateMetadataStore(ctx context.Context, tenantID string) error {
+	var first error
 	for _, impl := range r.allEngines() {
-		if err := impl.CreateMetadataStore(ctx, tenantID); err != nil {
-			return err
+		if err := impl.CreateMetadataStore(ctx, tenantID); err != nil && first == nil {
+			first = err
 		}
 	}
-	return nil
+	return first
 }
 
 func (r *RoutingEngine) InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error) {
@@ -342,12 +344,13 @@ func (r *RoutingEngine) DeleteMetadataKeys(ctx context.Context, docID string, da
 }
 
 func (r *RoutingEngine) DropMetadataStore(ctx context.Context, tenantID string) error {
+	var first error
 	for _, impl := range r.allEngines() {
-		if err := impl.DropMetadataStore(ctx, tenantID); err != nil {
-			return err
+		if err := impl.DropMetadataStore(ctx, tenantID); err != nil && first == nil {
+			first = err
 		}
 	}
-	return nil
+	return first
 }
 
 func (r *RoutingEngine) MetadataStoreExists(ctx context.Context, tenantID string) (bool, error) {
@@ -444,12 +447,7 @@ func (r *RoutingEngine) GetScores(searchResult map[string]interface{}) map[strin
 }
 
 func (r *RoutingEngine) Ping(ctx context.Context) error {
-	for _, impl := range r.allEngines() {
-		if err := impl.Ping(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return r.primary.Ping(ctx)
 }
 
 func (r *RoutingEngine) Close() error {
@@ -478,14 +476,28 @@ func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *g
 	if len(engines) == 1 {
 		ids := kbIDs
 		if len(kbIDs) > 0 {
-			ids = filterKbIDsForEngine(r, engines[0], kbIDs)
+			filtered, filterErr := filterKbIDsForEngine(r, engines[0], kbIDs)
+			if filterErr != nil {
+				return nil
+			}
+			if len(filtered) == 0 {
+				return []string{}
+			}
+			ids = filtered
 		}
 		return engines[0].FilterDocIdsByMetaPushdown(ctx, sqlDB, ids, conditions, logic)
 	}
 	var out []string
 	seen := map[string]struct{}{}
 	for _, impl := range engines {
-		part := impl.FilterDocIdsByMetaPushdown(ctx, sqlDB, filterKbIDsForEngine(r, impl, kbIDs), conditions, logic)
+		filtered, filterErr := filterKbIDsForEngine(r, impl, kbIDs)
+		if filterErr != nil {
+			return nil
+		}
+		if len(kbIDs) > 0 && len(filtered) == 0 {
+			continue
+		}
+		part := impl.FilterDocIdsByMetaPushdown(ctx, sqlDB, filtered, conditions, logic)
 		if part == nil {
 			return nil
 		}
@@ -500,21 +512,21 @@ func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *g
 	return out
 }
 
-func filterKbIDsForEngine(r *RoutingEngine, impl DocEngine, kbIDs []string) []string {
+func filterKbIDsForEngine(r *RoutingEngine, impl DocEngine, kbIDs []string) ([]string, error) {
 	if len(kbIDs) == 0 {
-		return kbIDs
+		return kbIDs, nil
 	}
 	var out []string
 	for _, id := range kbIDs {
 		resolved, err := r.engineForDataset(id)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		if resolved == impl {
 			out = append(out, id)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func kbIDFromCondition(condition map[string]interface{}) string {

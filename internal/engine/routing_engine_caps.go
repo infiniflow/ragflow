@@ -19,8 +19,14 @@ package engine
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"ragflow/internal/engine/types"
+)
+
+const (
+	regexpSearchCap      = 30
+	metadataWalkPageSize = 1000
 )
 
 type regexpSearcher interface {
@@ -44,7 +50,11 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	for _, impl := range engines {
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			scoped.KbIDs = filterKbIDsForEngine(r, impl, req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(r, impl, req.KbIDs)
+			if filterErr != nil {
+				return filterErr
+			}
+			scoped.KbIDs = filtered
 			if len(scoped.KbIDs) == 0 {
 				continue
 			}
@@ -70,20 +80,71 @@ func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs
 	for _, impl := range engines {
 		scoped := kbIDs
 		if len(kbIDs) > 0 {
-			scoped = filterKbIDsForEngine(r, impl, kbIDs)
+			filtered, filterErr := filterKbIDsForEngine(r, impl, kbIDs)
+			if filterErr != nil {
+				return filterErr
+			}
+			scoped = filtered
 			if len(scoped) == 0 {
 				continue
 			}
 		}
-		walker, ok := impl.(types.MetadataRowWalker)
-		if !ok {
-			return fmt.Errorf("resource group engine does not support metadata walks")
+		if walker, ok := impl.(types.MetadataRowWalker); ok {
+			if err := walker.WalkMetadata(ctx, tenantID, scoped, visit); err != nil {
+				return err
+			}
+			continue
 		}
-		if err := walker.WalkMetadata(ctx, tenantID, scoped, visit); err != nil {
+		if err := walkMetadataBySearch(ctx, impl, tenantID, scoped, visit); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func walkMetadataBySearch(ctx context.Context, impl DocEngine, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
+	filter := map[string]interface{}{"kb_id": kbIDs}
+	if Type(impl) == EngineOpenGauss {
+		result, err := impl.SearchMetadata(ctx, &types.SearchMetadataRequest{
+			TenantID: tenantID,
+			Limit:    math.MaxInt,
+			Filter:   filter,
+		})
+		if err != nil {
+			return err
+		}
+		if result == nil || len(result.MetadataRecords) == 0 {
+			return nil
+		}
+		return visit(result.MetadataRecords)
+	}
+	for offset := 0; ; {
+		result, err := impl.SearchMetadata(ctx, &types.SearchMetadataRequest{
+			TenantID: tenantID,
+			Offset:   offset,
+			Limit:    metadataWalkPageSize,
+			Filter:   filter,
+		})
+		if err != nil {
+			return err
+		}
+		if result == nil || len(result.MetadataRecords) == 0 {
+			return nil
+		}
+		if err := visit(result.MetadataRecords); err != nil {
+			return err
+		}
+		offset += len(result.MetadataRecords)
+		if result.Total > 0 {
+			if int64(offset) >= result.Total {
+				return nil
+			}
+			continue
+		}
+		if len(result.MetadataRecords) < metadataWalkPageSize {
+			return nil
+		}
+	}
 }
 
 func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSearchRequest) (*types.SearchResult, error) {
@@ -101,7 +162,14 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		}
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			scoped.KbIDs = filterKbIDsForEngine(r, engines[0], req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(r, engines[0], req.KbIDs)
+			if filterErr != nil {
+				return nil, filterErr
+			}
+			if len(filtered) == 0 {
+				return &types.SearchResult{}, nil
+			}
+			scoped.KbIDs = filtered
 		}
 		return searcher.SearchByRegexp(ctx, &scoped)
 	}
@@ -113,7 +181,11 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		}
 		scoped := *req
 		if len(req.KbIDs) > 0 {
-			scoped.KbIDs = filterKbIDsForEngine(r, impl, req.KbIDs)
+			filtered, filterErr := filterKbIDsForEngine(r, impl, req.KbIDs)
+			if filterErr != nil {
+				return nil, filterErr
+			}
+			scoped.KbIDs = filtered
 			if len(scoped.KbIDs) == 0 {
 				continue
 			}
@@ -129,5 +201,8 @@ func (r *RoutingEngine) SearchByRegexp(ctx context.Context, req *types.RegexpSea
 		merged.Total += part.Total
 	}
 	sortSearchChunks(merged.Chunks, req.Sort)
+	if !req.ReturnAll && len(merged.Chunks) > regexpSearchCap {
+		merged.Chunks = merged.Chunks[:regexpSearchCap]
+	}
 	return merged, nil
 }

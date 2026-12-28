@@ -149,6 +149,9 @@ func (s *DocumentService) UpdateDocument(ctx context.Context, id string, req *Up
 // atomic against a concurrent apply, and the aggregate is clamped at zero.
 func (s *DocumentService) ApplyDocCounts(ctx context.Context, docID, kbID string, chunkNum, tokenNum int, duration float64) error {
 	return dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDatasetRow(ctx, tx, kbID); err != nil {
+			return err
+		}
 		var doc entity.Document
 		if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND kb_id = ?", docID, kbID).
@@ -367,6 +370,9 @@ func (s *DocumentService) deleteDocuments(ctx context.Context, ids []string, del
 	// the restore's own version already describes where the dataset ended up.
 	if len(prepared) > 0 {
 		txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := lockDatasetRow(ctx, tx, datasetID); err != nil {
+				return err
+			}
 			for i := range prepared {
 				fileIDs, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, prepared[i].doc, prepared[i].kb.ID, true)
 				if delErr != nil {
@@ -516,7 +522,11 @@ func (s *DocumentService) removeDocumentVersioned(ctx context.Context, docID str
 	var task *entity.IngestionTask
 	remove := func(tx *gorm.DB) error {
 		// ApplyDocCounts may have committed new totals since resolveDocAndKB.
-		// Match the document -> task lock order used when a parse starts.
+		// Lock the dataset before the document so this path cannot cycle with
+		// dataset deletion, which already takes the dataset row first.
+		if err := lockDatasetRow(ctx, tx, kb.ID); err != nil {
+			return err
+		}
 		current, lookupErr := s.documentDAO.GetByIDForUpdate(ctx, tx, docID)
 		if lookupErr != nil {
 			return lookupErr
@@ -659,6 +669,9 @@ func (s *DocumentService) removeDocumentKeepFile(ctx context.Context, docID stri
 	// engine is cleaned up behind them. File Manager removes mappings with the
 	// document; other callers retain them. Both paths keep the file and blob alive.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDatasetRow(ctx, tx, kb.ID); err != nil {
+			return err
+		}
 		if _, delErr := s.deleteDocRecordWithCountersTx(ctx, tx, doc, kb.ID, dropMappings); delErr != nil {
 			return delErr
 		}
@@ -698,6 +711,9 @@ func (s *DocumentService) InsertDocument(ctx context.Context, doc *entity.Docume
 func (s *DocumentService) insertDocumentTx(ctx context.Context, tx *gorm.DB, doc *entity.Document) error {
 	if doc.UserID == "" {
 		doc.UserID = doc.CreatedBy
+	}
+	if err := lockDatasetRow(ctx, tx, doc.KbID); err != nil {
+		return fmt.Errorf("lock dataset %s: %w", doc.KbID, err)
 	}
 	if err := tx.Create(doc).Error; err != nil {
 		return fmt.Errorf("failed to create document: %w", err)
@@ -833,6 +849,9 @@ func (s *DocumentService) deleteDocEngineData(ctx context.Context, removal prepa
 func (s *DocumentService) deleteDocRecordWithCounters(ctx context.Context, doc *entity.Document, kbID string, dropMappings bool) ([]string, error) {
 	var fileIDs []string
 	err := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if lockErr := lockDatasetRow(ctx, tx, kbID); lockErr != nil {
+			return lockErr
+		}
 		var delErr error
 		fileIDs, delErr = s.deleteDocRecordWithCountersTx(ctx, tx, doc, kbID, dropMappings)
 		return delErr
