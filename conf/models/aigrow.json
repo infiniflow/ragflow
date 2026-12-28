@@ -21,7 +21,40 @@
       }
     },
     {
+      "name": "claude-fable-5.1",
+      "context_length": 1000000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "claude-opus-5.6",
+      "context_length": 1000000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "claude-opus-5.5",
+      "context_length": 1000000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "claude-sonnet-5.6",
       "context_length": 1000000,
       "model_types": [
         "chat",
@@ -65,7 +98,40 @@
       }
     },
     {
+      "name": "gpt-6.2-astra",
+      "context_length": 1050000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gpt-6-astra",
+      "context_length": 1050000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "gpt-6.2-sol",
+      "context_length": 1050000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gpt-6.1-sol",
       "context_length": 1050000,
       "model_types": [
         "chat",
@@ -89,6 +155,28 @@
     {
       "name": "gpt-6-luna",
       "context_length": 1050000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gemini-4-argon",
+      "context_length": 1048576,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "gemini-4-carbon",
+      "context_length": 1048576,
       "model_types": [
         "chat",
         "vision"
@@ -153,6 +241,17 @@
       }
     },
     {
+      "name": "qwen4-max",
+      "context_length": 1000000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
       "name": "qwen3.8-max",
       "context_length": 1000000,
       "model_types": [
@@ -166,6 +265,28 @@
     {
       "name": "kimi-k3.1-pro",
       "context_length": 1048576,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "minimax-m4",
+      "context_length": 1000000,
+      "model_types": [
+        "chat",
+        "vision"
+      ],
+      "tools": {
+        "support": true
+      }
+    },
+    {
+      "name": "glm-5.4",
+      "context_length": 1000000,
       "model_types": [
         "chat",
         "vision"
