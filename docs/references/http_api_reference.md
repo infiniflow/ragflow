@@ -1268,6 +1268,7 @@ curl --request PATCH \
   - `"email"`: Email
 - `"parser_config"`: (*Body parameter*), `object`
   The parser settings of the document. As for a dataset, RAGFlow stores them per ingestion-pipeline component: use the component-scoped keys (keys containing `:`) that the document's `"parser_config"` shows in [List documents](#list-documents), such as `"GeneralChunker:SixApplesFall"`, each with an object of that component's settings. Legacy flat keys such as `"chunk_token_num"`, `"layout_recognize"` or `"delimiter"` are dropped without an error, and change nothing.
+  The request example is for a document on the General built-in pipeline (`"chunk_method"`: `"naive"`), whose chunker is `"GeneralChunker:SixApplesFall"`. Other pipelines have other components, such as `"OneChunker:DryDrinksVisit"` for One, and a component that the document's pipeline does not have is dropped as well.
 - `"enabled"`: (*Body parameter*), `integer`
   Whether the document should be **available** in the Dataset.
   - `1` → （available）
@@ -1317,14 +1318,15 @@ Success:
     ],
 
     "parser_config": {
-      "chunk_token_num": 512,
-      "delimiter": "\n",
-      "auto_keywords": 0,
-      "auto_questions": 0,
-      "topn_tags": 3,
-      "layout_recognize": "DeepDOC",
-      "image_context_size": 0,
-      "table_context_size": 0
+      "GeneralChunker:SixApplesFall": {
+        "children_delimiters": [],
+        "chunk_token_size": 128,
+        "delimiters": ["\n", "!", "?", ";", "。", "；", "！", "？"],
+        "image_context_size": 0,
+        "image_strategy": "standard",
+        "overlapped_percent": 0,
+        "table_context_size": 0
+      }
     },
 
     "meta_fields": {},
@@ -1334,6 +1336,8 @@ Success:
 }
 
 ```
+
+In `"parser_config"`, the example shows only the chunker. A document has one object for each component of its pipeline, such as `"Parser:…"`, `"Tokenizer:…"` and `"Extractor:…"`.
 
 Failure:
 
@@ -1503,9 +1507,15 @@ Success:
                 "location": "Test_2.txt",
                 "name": "Test_2.txt",
                 "parser_config": {
-                    "chunk_token_count": 128,
-                    "delimiter": "\n",
-                    "layout_recognize": "DeepDOC"
+                    "GeneralChunker:SixApplesFall": {
+                        "children_delimiters": [],
+                        "chunk_token_size": 512,
+                        "delimiters": ["\n", "!", "?", ";", "。", "；", "！", "？"],
+                        "image_context_size": 0,
+                        "image_strategy": "standard",
+                        "overlapped_percent": 0,
+                        "table_context_size": 0
+                    }
                 },
                 "chunk_method": "naive",
                 "process_begin_at": null,
@@ -1527,6 +1537,8 @@ Success:
     }
 }
 ```
+
+In `"parser_config"`, the example shows only the chunker. A document has one object for each component of its pipeline, such as `"Parser:…"`, `"Tokenizer:…"` and `"Extractor:…"`.
 
 Failure:
 
