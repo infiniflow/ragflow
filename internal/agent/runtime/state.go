@@ -300,13 +300,9 @@ func (s *CanvasState) ReadVars(refs []string) (map[string]any, error) {
 	return out, nil
 }
 
-// Snapshot returns a shallow copy of every cpn's outputs map. It is the
-// snapshot that StatePreHandler exposes to component bodies. Shallow is
-// fine: components only re-read primitive values from this snapshot
-// during one execution; a deeper copy would just cost allocations.
-//
-// The lock is held only for the duration of the copy; callers may pass
-// the returned map around freely.
+// Snapshot returns a shallow copy of each component's outputs for
+// StatePreHandler. Nested values are shared and should be treated as
+// read-only. SetVar copies the maps along a nested write path.
 func (s *CanvasState) Snapshot() map[string]map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1168,11 +1164,14 @@ func setVarLocked(outputs map[string]map[string]any, cpnID, param string, v any)
 			cur[p] = v
 			return
 		}
-		next, ok := cur[p].(map[string]any)
-		if !ok || next == nil {
+		next, _ := cur[p].(map[string]any)
+		if next == nil {
 			next = make(map[string]any)
-			cur[p] = next
+		} else {
+			// Other outputs and earlier snapshots may still share this map.
+			next = maps.Clone(next)
 		}
+		cur[p] = next
 		cur = next
 	}
 }
