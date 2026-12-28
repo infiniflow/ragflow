@@ -1832,3 +1832,120 @@ func TestCanonicalTableSkipsPaddingBeyondBudget(t *testing.T) {
 		t.Fatalf("over-budget padding must fall back unpadded: rows=%d row0=%d first=%+v", len(td.Grid), len(td.Grid[0]), td.Grid[0][0])
 	}
 }
+
+// TestDetectHeaderRow_StyledFullWidthMergedBannerSkipped reproduces the common
+// report layout where row 1 is a full-width merged title banner styled across
+// every merged cell (A1:F1). Because trailing merged cells carry style XML,
+// len(row) can be >= 2 while non-empty cell count is 1; detectHeaderRow must
+// skip the banner and locate the real column header below it.
+func TestDetectHeaderRow_StyledFullWidthMergedBannerSkipped(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bannerStyle := mustNewStyle(t, f, &excelize.Style{
+			Font: &excelize.Font{Bold: true},
+			Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"#D9E1F2"}},
+		})
+		hdrStyle := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+
+		mustSetCell(t, f, "Sheet1", "A1", "季度采购清单汇总表")
+		for _, col := range []rune{'B', 'C', 'D', 'E', 'F'} {
+			mustSetCell(t, f, "Sheet1", cellRef(col, 1), "")
+		}
+		mustMergeCell(t, f, "Sheet1", "A1", "F1")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "F1", bannerStyle)
+
+		headers := []string{"序号", "商品名称", "规格", "状态", "负责人", "备注"}
+		for i, h := range headers {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 2), h)
+		}
+		mustSetCellStyle(t, f, "Sheet1", "A2", "F2", hdrStyle)
+
+		for r := 3; r <= 10; r++ {
+			mustSetCell(t, f, "Sheet1", cellRef('A', r), r-2)
+			mustSetCell(t, f, "Sheet1", cellRef('B', r), "笔记本电脑")
+			mustSetCell(t, f, "Sheet1", cellRef('C', r), "14寸")
+			mustSetCell(t, f, "Sheet1", cellRef('D', r), "已入库")
+			mustSetCell(t, f, "Sheet1", cellRef('E', r), "张三")
+			mustSetCell(t, f, "Sheet1", cellRef('F', r), "无")
+		}
+	})
+
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "banner.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if got := spreadsheetHeaderText(res); got != "序号; 商品名称; 规格; 状态; 负责人; 备注" {
+		t.Fatalf("header text = %q, want real row-2 column headers (full-width merged banner must be skipped)", got)
+	}
+}
+
+// TestDetectHeaderRow_MergedSubtitleInsideMetadataBlockDoesNotBreakRecovery
+// ensures a single-value merged subtitle row inside a top-of-sheet metadata
+// preamble stays narrow so width-based header recovery reaches the real header.
+func TestDetectHeaderRow_MergedSubtitleInsideMetadataBlockDoesNotBreakRecovery(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+
+		mustSetCell(t, f, "Sheet1", "A1", "部门：")
+		mustSetCell(t, f, "Sheet1", "B1", "研发中心")
+		mustSetCellStyle(t, f, "Sheet1", "A1", "B1", bold)
+
+		// Row 2: single-value merged note spanning all 6 columns.
+		mustSetCell(t, f, "Sheet1", "A2", "填表说明：以下为月度回归测试明细")
+		mustMergeCell(t, f, "Sheet1", "A2", "F2")
+
+		// Row 3: narrow metadata row.
+		mustSetCell(t, f, "Sheet1", "A3", "日期：")
+		mustSetCell(t, f, "Sheet1", "B3", "2026-12-28")
+
+		// Row 5 (outside maxScan=4): real unstyled 6-column header.
+		mustSetCell(t, f, "Sheet1", "A4", "版本：")
+		mustSetCell(t, f, "Sheet1", "B4", "v1.0")
+		for i, h := range []string{"编号", "模块", "用例", "结果", "耗时", "负责人"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 5), h)
+		}
+		for r := 6; r <= 15; r++ {
+			for c, v := range []string{"TC1", "Parser", "XLSX", "PASS", "12ms", "Alice"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "merged-subtitle.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if got := spreadsheetHeaderText(res); got != "编号; 模块; 用例; 结果; 耗时; 负责人" {
+		t.Fatalf("header text = %q, want row-5 column headers", got)
+	}
+}
+
+// TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata ensures the
+// title-stub fallback does not stop early on a narrow unstyled metadata row
+// when the real full-width column header sits directly underneath.
+func TestDetectHeaderRow_TitleStubSkipsUnstyledNarrowMetadata(t *testing.T) {
+	data := newTestXLSX(t, func(f *excelize.File) {
+		mustSetCell(t, f, "Sheet1", "A1", "系统接口清单")
+		mustMergeCell(t, f, "Sheet1", "A1", "F1")
+		mustSetCell(t, f, "Sheet1", "A2", "维护团队")
+		mustSetCell(t, f, "Sheet1", "B2", "基础架构组")
+		for i, h := range []string{"接口ID", "名称", "方法", "路径", "负责人", "状态"} {
+			mustSetCell(t, f, "Sheet1", cellRef(rune('A'+i), 3), h)
+		}
+		for r := 4; r <= 12; r++ {
+			for c, v := range []string{"API-1", "查询", "GET", "/v1/items", "Bob", "启用"} {
+				mustSetCell(t, f, "Sheet1", cellRef(rune('A'+c), r), v)
+			}
+		}
+	})
+
+	p, _ := NewXLSXParser("")
+	res := p.ParseWithResult(t.Context(), "title-meta-header.xlsx", data)
+	if res.Err != nil {
+		t.Fatalf("ParseWithResult: %v", res.Err)
+	}
+	if got := spreadsheetHeaderText(res); got != "接口ID; 名称; 方法; 路径; 负责人; 状态" {
+		t.Fatalf("header text = %q, want row-3 full-width header", got)
+	}
+}
