@@ -97,12 +97,9 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	}
 
 	lang, _ := inputs["lang"].(string)
-	fileType := upstream.FileType
-	if strings.TrimSpace(fileType) == "" && isCSV(upstream.Name) {
-		fileType = "csv"
-	}
-	if fileType == "" && strings.HasSuffix(strings.ToLower(upstream.Name), ".pdf") {
-		fileType = "pdf"
+	fileType := strings.TrimSpace(upstream.FileType)
+	if fileType == "" {
+		fileType = inferGeneralFileType(upstream)
 	}
 	refs := c.param.prepareBody(ctx, &upstream)
 	items := schema.PickChunks(upstream.Chunks, upstream.JSONResult)
@@ -266,10 +263,6 @@ var rmQAPrefixRe = regexp.MustCompile(`(?i)^(?:(?:问题|答案|回答|问|答)[
 // "问题： Q: …" instead of "问题：…", duplicating the prefix the chunker adds.
 func rmQAPrefix(txt string) string {
 	return strings.TrimSpace(rmQAPrefixRe.ReplaceAllString(strings.TrimSpace(txt), ""))
-}
-
-func isCSV(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), ".csv")
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +454,7 @@ func labelledPDFPair(items []schema.ChunkDoc, start int) (qaPair, bool) {
 	for j := start + 1; j < len(items); j++ {
 		a := items[j]
 		if isDocumentFigure(a) {
-			if parent, _ := a.GetExtraString("parent_table_id"); parent != "" {
+			if parent, _ := a.StringField("parent_table_id"); parent != "" {
 				break
 			}
 			continue
@@ -481,8 +474,15 @@ func labelledPDFPair(items []schema.ChunkDoc, start int) (qaPair, bool) {
 
 func hasQALabel(item schema.ChunkDoc, question bool) bool {
 	text := strings.TrimSpace(item.Text)
-	if itemDocType(item) != "text" || item.TableData != nil || strings.ContainsAny(text, "\t\n") {
+	if itemDocType(item) != "text" || item.TableData != nil || strings.Contains(text, "\t") {
 		return false
+	}
+	// Parser line wraps belong to the field, but another label starts a new record.
+	_, rest, _ := strings.Cut(text, "\n")
+	for line := range strings.SplitSeq(rest, "\n") {
+		if rmQAPrefixRe.MatchString(strings.TrimSpace(line)) {
+			return false
+		}
 	}
 	prefix := rmQAPrefixRe.FindString(text)
 	if prefix == "" || len(prefix) == len(text) {
@@ -510,6 +510,22 @@ func attachLabelledFigures(doc *schema.ChunkDoc, span []schema.ChunkDoc, start i
 			continue
 		}
 		for _, fig := range item.Figures {
+			if !fig.Leading && fig.Source.Fields["text_offset"] != nil {
+				// Replace the source label and padding with the rendered prefix.
+				content := rmQAPrefix(item.Text)
+				start := strings.LastIndex(item.Text, content)
+				end := between
+				if i > 0 {
+					end = visibleLength(doc.Text)
+				}
+				if start >= 0 {
+					offset := fig.Offset - visibleLength(item.Text[:start])
+					length := visibleLength(content)
+					fig.Offset = end - length + min(length, max(0, offset))
+					doc.Figures = append(doc.Figures, fig)
+					continue
+				}
+			}
 			if i > 0 && !fig.Leading {
 				appendFigure(doc, fig)
 				continue
@@ -527,15 +543,17 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
 	pdf := strings.EqualFold(fileType, "pdf")
+	consumedAnswer := -1
 	for i := 0; i < len(items); i++ {
 		item := items[i]
-		if (references || pdf) && isDocumentFigure(item) {
+		if i == consumedAnswer || (references && isDocumentFigure(item)) {
 			continue
 		}
 		if pdf {
 			if pair, ok := labelledPDFPair(items, i); ok {
 				pairs = append(pairs, pair)
-				i = pair.answerSource
+				// Standard mode still extracts delimited records from intervening images.
+				consumedAnswer = pair.answerSource
 				continue
 			}
 		}

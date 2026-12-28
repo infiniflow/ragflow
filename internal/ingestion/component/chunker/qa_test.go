@@ -601,6 +601,13 @@ func TestQAChunkerLabelledFigureOrder(t *testing.T) {
 	for _, refs := range []bool{false, true} {
 		items := []schema.ChunkDoc{{Text: "Q: Unanswered?"}, first, question, second, answer}
 		pairs := extractQAJSON(items, "pdf", refs)
+		if !refs {
+			// Standard extraction also reads the first image's two CSV fields.
+			if len(pairs) != 2 || pairs[0].source != 1 || pairs[0].Image != first.Image {
+				t.Fatalf("missing standalone image record: %+v", pairs)
+			}
+			pairs = pairs[1:]
+		}
 		if len(pairs) != 1 || pairs[0].source != 2 || pairs[0].answerSource != 4 {
 			t.Fatalf("refs=%t: %+v", refs, pairs)
 		}
@@ -615,6 +622,85 @@ func TestQAChunkerLabelledFigureOrder(t *testing.T) {
 	for _, fig := range doc.Figures {
 		if fig.Offset != visibleLength(question.Text) || fig.Leading {
 			t.Errorf("bad anchor %+v", fig)
+		}
+	}
+}
+
+func TestQAChunkerPDFFileNameFallback(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := comp.Invoke(t.Context(), nil, map[string]any{
+		"name":      "  ",
+		"file_type": "  ",
+		"file":      map[string]any{"name": "manual.PDF"},
+		"json":      []map[string]any{{"text": "Q: How does\nit work?"}, {"text": "A: Like\nthis."}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := outputChunks(t, out)
+	if len(rows) != 1 || rows[0]["text"] != "Question: How does\nit work?\tAnswer: Like\nthis." {
+		t.Fatalf("unexpected wrapped PDF output: %+v", rows)
+	}
+}
+
+func TestQAChunkerWrappedLabels(t *testing.T) {
+	items := []schema.ChunkDoc{
+		{Text: "Question: How does\nthis work?"},
+		{Text: "Answer: First step.\nSecond step."},
+	}
+	for _, refs := range []bool{false, true} {
+		pairs := extractQAJSON(items, "pdf", refs)
+		if len(pairs) != 1 || pairs[0].Question != items[0].Text || pairs[0].Answer != items[1].Text {
+			t.Fatalf("refs=%t: wrapped fields lost: %+v", refs, pairs)
+		}
+	}
+	for _, text := range []string{"Q: first\nQ: second", "Q: first\nA: answer", "Q: first\nnext\trow"} {
+		if hasQALabel(schema.ChunkDoc{Text: text}, true) {
+			t.Errorf("combined records treated as a single question: %q", text)
+		}
+	}
+}
+
+func TestQAChunkerPDFDelimitedFigures(t *testing.T) {
+	for _, text := range []string{"diagram\tcaption", "diagram,caption"} {
+		fig := schema.ChunkDoc{DocType: "image", Image: "YWJj", Text: text, Positions: json.RawMessage("[[1,2,3,4,5]]")}
+		items := []schema.ChunkDoc{{Text: "Q: Which?"}, fig, {Text: "A: This."}, fig}
+		pairs := extractQAJSON(items, "pdf", false)
+		if len(pairs) != 3 || pairs[0].answerSource != 2 {
+			t.Fatalf("expected labelled pair and both figure records: %+v", pairs)
+		}
+		for i, pair := range pairs[1:] {
+			if pair.source != 1+2*i || pair.Question != "diagram" || pair.Answer != "caption" ||
+				pair.Image != fig.Image || string(pair.Positions) != string(fig.Positions) {
+				t.Errorf("lost figure record: %+v", pair)
+			}
+		}
+		if got := extractQAJSON(items, "pdf", true); len(got) != 1 {
+			t.Errorf("reference mode duplicated figure text: %+v", got)
+		}
+	}
+}
+
+func TestQAChunkerLabelledInlineAnchors(t *testing.T) {
+	inline := func(offset int) schema.ChunkFigure {
+		return schema.ChunkFigure{Source: &schema.ChunkDoc{Fields: map[string]any{"text_offset": offset}}, Offset: offset}
+	}
+	span := []schema.ChunkDoc{
+		{Text: "  Q: 猫在哪？", Figures: []schema.ChunkFigure{inline(6)}},
+		{DocType: "image", Image: "YWJj"},
+		{Text: "答：桌上。", Figures: []schema.ChunkFigure{inline(3)}},
+	}
+	doc := schema.ChunkDoc{Text: "Question: 猫在哪？\tAnswer: 桌上。"}
+	attachLabelledFigures(&doc, span, 7)
+	if len(doc.Figures) != 3 || doc.Figures[1].Source != &span[1] || doc.Figures[1].Index != 8 {
+		t.Fatalf("missing intermediate figure: %+v", doc.Figures)
+	}
+	for i, before := range []string{"Question: 猫", "Question: 猫在哪？", "Question: 猫在哪？\tAnswer: 桌"} {
+		if fig := doc.Figures[i]; fig.Offset != visibleLength(before) || fig.Leading {
+			t.Errorf("figure %d = %+v, want after %q", i, fig, before)
 		}
 	}
 }
