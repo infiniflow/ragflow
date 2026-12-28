@@ -70,8 +70,8 @@ Enable it if search accuracy is the priority. Leave it disabled if response spee
 
 Use **Model** below **Rerank model** to select the LLM used by Search's generated content, such as **AI summary**, **Enable related search**, and **Show query mindmap**. This is separate from the embedding model used to retrieve content and the rerank model used to order results.
 
-1. Add and verify an available LLM in **User settings > Model providers**.
-2. Open the Search's **Search settings** panel and select that model under **Model**.
+1. Add and verify an available LLM in **Integrations > Models**.
+2. Select **Configuration** in the left sidebar and choose the model under **Model**.
 3. Enable the generation features you need and click **Save**.
 4. Submit a representative query and review the generated content along with its source results.
 

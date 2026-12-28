@@ -38,8 +38,6 @@ import (
 	"math"
 	"strings"
 
-	"ragflow/internal/entity"
-
 	"gorm.io/gorm"
 )
 
@@ -90,21 +88,15 @@ func (c *ScoredSwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 	if err != nil {
 		return nil, err
 	}
-	originalModelID := p.ModelID
-	p.ModelID, p.Driver, p.APIKey, p.BaseURL, _, err = resolveTypedModelRef(ctx, db, entity.ModelTypeScoring, p.ModelID, p.Driver, p.APIKey, p.BaseURL)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(p.ModelID) == "" {
-		return nil, &ParamError{Field: "model_id", Reason: "required"}
-	}
-	caps := loadScoringCapabilities(ctx, db, originalModelID)
+	caps := loadScoringCapabilities(ctx, db, p.ModelID)
 	if c.caps != nil {
 		caps = *c.caps
 	}
-	if caps.Fields {
-		return c.invokeFields(ctx, p, caps, inputs)
-	}
+	return c.invokeWithScoringFailover(ctx, db, p, caps, inputs)
+}
+
+// invokeChoice scores the configured options against one resolved target.
+func (c *ScoredSwitchComponent) invokeChoice(ctx context.Context, p scoredSwitchParam, caps scoringCapabilities, inputs map[string]any) (map[string]any, error) {
 	format, err := normalizeRequestFormat(p.RequestFormat)
 	if err != nil {
 		return nil, err
@@ -159,12 +151,9 @@ func (c *ScoredSwitchComponent) Invoke(ctx context.Context, db *gorm.DB, inputs 
 	if err != nil {
 		return nil, err
 	}
-	body, status, err := c.posterOrDefault().Post(ctx, call)
+	body, err := c.postScoringCall(ctx, call, p.APIKey)
 	if err != nil {
-		return nil, fmt.Errorf("component: ScoredSwitch: model request failed: %w", err)
-	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("component: ScoredSwitch: %w", statusError(status, body, p.APIKey))
+		return nil, err
 	}
 	parsed, err := parseScoringPayload(body)
 	if err != nil {

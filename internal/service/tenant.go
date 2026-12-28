@@ -117,6 +117,7 @@ func NewTenantService() *TenantService {
 // TenantListItem tenant list item response
 type TenantListItem struct {
 	TenantID     string  `json:"tenant_id"`
+	TenantName   string  `json:"tenant_name"`
 	Role         string  `json:"role"`
 	Status       string  `json:"status"`
 	Nickname     string  `json:"nickname"`
@@ -148,6 +149,7 @@ func (s *TenantService) GetTenantList(ctx context.Context) ([]*TenantListItem, e
 
 		result[i] = &TenantListItem{
 			TenantID:     t.TenantID,
+			TenantName:   t.TenantName,
 			Role:         t.Role,
 			Status:       t.Status,
 			Nickname:     t.Nickname,
@@ -335,6 +337,7 @@ type AddMemberResponse struct {
 	Avatar   string `json:"avatar"`
 	Email    string `json:"email"`
 	Nickname string `json:"nickname"`
+	Status   string `json:"status"`
 }
 
 // AddMember invites a user (by email) to the tenant.
@@ -362,6 +365,13 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 	if code, err := s.checkTenantInviteEnabled(ctx, dao.DB.WithContext(ctx), tenantID); err != nil {
 		return nil, code, err
 	}
+	emailAutoJoin, handled, err := tenantEmailInviteAutoJoinEE(ctx, dao.DB.WithContext(ctx))
+	if err != nil {
+		return nil, common.CodeServerError, fmt.Errorf("load Tenant email invitation policy: %w", err)
+	}
+	if !handled {
+		emailAutoJoin = false
+	}
 
 	invitee, err := s.userDAO.GetByEmail(ctx, dao.DB, req.Email)
 	if err != nil {
@@ -372,6 +382,33 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 	}
 	var membership entity.UserTenant
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		status := entity.TenantMembershipStatusInvited
+		roleValue := ""
+		var role tenantInviteRole
+		if emailAutoJoin {
+			resolvedRole, roleErr := resolveTenantInviteRole(tx, tenantID)
+			if roleErr != nil {
+				return roleErr
+			}
+			role = resolvedRole
+			status = entity.TenantMembershipStatusJoined
+			roleValue = role.value
+		}
+		eventType, actionType := "tenant.member.invited", "invite"
+		if emailAutoJoin {
+			eventType, actionType = "tenant.member.joined", "join"
+		}
+		after := map[string]interface{}{
+			"user_id": invitee.ID, "email": invitee.Email, "role": roleValue, "invited_by": userID, "status": status,
+		}
+		if emailAutoJoin {
+			if role.roleID != nil {
+				after["role_id"] = *role.roleID
+			}
+			if role.roleName != "" {
+				after["role_name"] = role.roleName
+			}
+		}
 		var existing entity.UserTenant
 		loadErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("user_id = ? AND tenant_id = ?", invitee.ID, tenantID).Take(&existing).Error
@@ -379,13 +416,14 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 			return fmt.Errorf("load existing Tenant membership: %w", loadErr)
 		}
 		if errors.Is(loadErr, gorm.ErrRecordNotFound) {
-			status := entity.TenantMembershipStatusInvited
-			membership = entity.UserTenant{ID: common.GenerateUUID(), UserID: invitee.ID, TenantID: tenantID, InvitedBy: userID, Status: &status}
+			membership = entity.UserTenant{
+				ID: common.GenerateUUID(), UserID: invitee.ID, TenantID: tenantID,
+				Role: roleValue, InvitedBy: userID, Status: &status,
+			}
 			if err := tx.Create(&membership).Error; err != nil {
 				return fmt.Errorf("failed to create invitation: %w", err)
 			}
-			return recordTenantPermissionChange(ctx, tx, tenantID, "tenant.member.invited", "user", invitee.ID, "tenant_membership", membership.ID, "invite", 0, 0, nil,
-				map[string]interface{}{"user_id": invitee.ID, "email": invitee.Email, "role": membership.Role, "invited_by": userID, "status": status})
+			return recordTenantPermissionChange(ctx, tx, tenantID, eventType, "user", invitee.ID, "tenant_membership", membership.ID, actionType, 0, 0, nil, after)
 		}
 		oldStatus := tenantMembershipStatus(existing.Status)
 		switch oldStatus {
@@ -401,20 +439,20 @@ func (s *TenantService) AddMember(ctx context.Context, tenantID string, req *Add
 			return common.NewCodedError(common.CodeConflict, "Tenant membership has an unsupported status")
 		}
 		before := map[string]interface{}{"user_id": invitee.ID, "role": existing.Role, "status": oldStatus, "invited_by": existing.InvitedBy}
-		status := entity.TenantMembershipStatusInvited
-		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", existing.ID).Updates(map[string]interface{}{"role": "", "status": status, "invited_by": userID}).Error; err != nil {
+		if err := tx.Model(&entity.UserTenant{}).Where("id = ?", existing.ID).Updates(map[string]interface{}{"role": roleValue, "status": status, "invited_by": userID}).Error; err != nil {
 			return fmt.Errorf("reinvite Tenant member: %w", err)
 		}
-		existing.Role, existing.InvitedBy, existing.Status = "", userID, &status
+		existing.Role, existing.InvitedBy, existing.Status = roleValue, userID, &status
 		membership = existing
-		return recordTenantPermissionChange(ctx, tx, tenantID, "tenant.member.invited", "user", invitee.ID, "tenant_membership", membership.ID, "invite", 0, 0, before,
-			map[string]interface{}{"user_id": invitee.ID, "email": invitee.Email, "role": membership.Role, "invited_by": userID, "status": status})
+		return recordTenantPermissionChange(ctx, tx, tenantID, eventType, "user", invitee.ID, "tenant_membership", membership.ID, actionType, 0, 0, before, after)
 	})
 	if err != nil {
 		return nil, tenantRoleErrorCode(err), err
 	}
 
-	return tenantMemberResponse(invitee), common.CodeSuccess, nil
+	response := tenantMemberResponse(invitee)
+	response.Status = tenantMembershipStatus(membership.Status)
+	return response, common.CodeSuccess, nil
 }
 
 // RemoveMember removes a user from the tenant. The owner may remove members,

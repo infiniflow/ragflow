@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 //go:build !enterprise
 
 package permission
@@ -10,6 +26,7 @@ import (
 	"testing"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -25,7 +42,7 @@ func newCommunityDatabaseChecker(db *gorm.DB) *Checker {
 }
 
 func TestDatabaseCheckerAuthorizesDatasetFromPersistedRows(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -103,7 +120,7 @@ func TestDatabaseCheckerAuthorizesDatasetFromPersistedRows(t *testing.T) {
 }
 
 func TestDatabaseCheckerValidatesTenantRoleIDsAndLegacyMembershipRoles(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -167,7 +184,7 @@ func TestDatabaseCheckerValidatesTenantRoleIDsAndLegacyMembershipRoles(t *testin
 }
 
 func TestDatabaseCheckerRejectsPrivateDatasetForOtherTenantMember(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -208,7 +225,7 @@ func TestDatabaseCheckerRejectsPrivateDatasetForOtherTenantMember(t *testing.T) 
 }
 
 func TestDisabledDocumentRemainsReadableWithinDataset(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -286,7 +303,7 @@ func TestDisabledDocumentRemainsReadableWithinDataset(t *testing.T) {
 }
 
 func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -427,7 +444,7 @@ func TestDatasetAndDocumentQueryScopesUseResourceOwners(t *testing.T) {
 }
 
 func TestDatabaseCheckerScopesDatasetsToMembershipAndVisibility(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -513,7 +530,7 @@ func TestDatabaseCheckerScopesDatasetsToMembershipAndVisibility(t *testing.T) {
 }
 
 func TestCheckerQueryScopeFallsBackToAuthorizedIDs(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -553,7 +570,7 @@ func TestCheckerQueryScopeFallsBackToAuthorizedIDs(t *testing.T) {
 }
 
 func TestDatabaseCheckerSharedCanvasRestrictsOwnerOperations(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -626,7 +643,7 @@ func TestDatabaseCheckerSharedCanvasRestrictsOwnerOperations(t *testing.T) {
 }
 
 func TestDatabaseCheckerListsTenantCanvasCreatedByAnotherMember(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -665,7 +682,7 @@ func TestDatabaseCheckerListsTenantCanvasCreatedByAnotherMember(t *testing.T) {
 }
 
 func TestDatabaseCheckerRestrictsAgentSessionRunToCreator(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -702,7 +719,7 @@ func TestDatabaseCheckerRestrictsAgentSessionRunToCreator(t *testing.T) {
 }
 
 func TestDatabaseCheckerAuthorizesMemoryFromPersistedRows(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -765,7 +782,7 @@ func TestDatabaseCheckerAuthorizesMemoryFromPersistedRows(t *testing.T) {
 }
 
 func TestDatabaseCheckerScopesMemoriesToOwnerAndTeamMembership(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -821,7 +838,7 @@ func TestDatabaseCheckerScopesMemoriesToOwnerAndTeamMembership(t *testing.T) {
 }
 
 func TestDatabaseCheckerAuthorizesFilesThroughLinkedDatasetAccess(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -911,7 +928,7 @@ func TestDatabaseCheckerAuthorizesFilesThroughLinkedDatasetAccess(t *testing.T) 
 }
 
 func TestDatabaseSourceResolvesFileOwnerFromItsTenant(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -942,7 +959,7 @@ func TestDatabaseSourceResolvesFileOwnerFromItsTenant(t *testing.T) {
 }
 
 func TestDatabaseCheckerScopesFilesAndFoldersToOwnedFolder(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1005,7 +1022,7 @@ func TestFileResourceFallsBackToTenantOwnerWhenCreatorIsMissing(t *testing.T) {
 }
 
 func TestDatabaseCheckerKeepsChatsPrivateToTheirOwner(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1073,7 +1090,7 @@ func TestDatabaseCheckerKeepsChatsPrivateToTheirOwner(t *testing.T) {
 }
 
 func TestDatabaseCheckerScopesChatSessionsAndRestrictsMutations(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1149,7 +1166,7 @@ func TestDatabaseCheckerScopesChatSessionsAndRestrictsMutations(t *testing.T) {
 }
 
 func TestDatabaseCheckerKeepsSearchAppsPrivateToTheirCreator(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1235,7 +1252,7 @@ func TestDatabaseCheckerKeepsSearchAppsPrivateToTheirCreator(t *testing.T) {
 }
 
 func TestDatabaseCheckerAuthorizesConnectorsAndSyncTasks(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1356,7 +1373,7 @@ func TestDatabaseCheckerAuthorizesConnectorsAndSyncTasks(t *testing.T) {
 }
 
 func TestDatabaseCheckerAuthorizesMCPServersAndSkillSpaces(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -1507,7 +1524,7 @@ func TestDatabaseCheckerAuthorizesMCPServersAndSkillSpaces(t *testing.T) {
 }
 
 func TestModelInstanceUseScopeMatchesTenantMemberAccess(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+url.QueryEscape(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}

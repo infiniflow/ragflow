@@ -1,3 +1,21 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
+//go:build !desktop
+
 package handler
 
 import (
@@ -29,7 +47,11 @@ func setupChannelCompletionAPI(t *testing.T) (*gin.Engine, *AgentHandler) {
 	if err := server.Init(""); err != nil {
 		t.Fatal(err)
 	}
-	_, _, db := setupGinContextWithUserAndDB(t, http.MethodPost, "/")
+	gin.SetMode(gin.TestMode)
+	db := setupHandlerAgentsTestDB(t)
+	orig := dao.DB
+	dao.DB = db
+	t.Cleanup(func() { dao.DB = orig })
 	sqlDB, err := db.DB()
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +59,7 @@ func setupChannelCompletionAPI(t *testing.T) (*gin.Engine, *AgentHandler) {
 	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(&entity.ChatChannel{}, &entity.Tenant{}, &entity.APIToken{},
 		&entity.API4ConversationReference{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{},
-		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ConversationReference{}); err != nil {
+		&entity.Chat{}, &entity.ChatSession{}, &entity.ConversationMessage{}, &entity.ChatTurn{}, &entity.ChatTurnOperation{}, &entity.ConversationReference{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{
@@ -109,8 +131,10 @@ func TestChatChannelCompletionRESTAgentRefreshAndResume(t *testing.T) {
 	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "user-1", "member"); err != nil {
 		t.Fatal(err)
 	}
-	if err := testsupport.GrantTestResourcePermission(dao.DB, "user-1", "canvas", "workflow", "member", "read"); err != nil {
-		t.Fatal(err)
+	for _, resource := range []struct{ kind, id string }{{"dialog", "channel"}, {"canvas", "workflow"}} {
+		if err := testsupport.GrantTestResourcePermission(dao.DB, "user-1", resource.kind, resource.id, "member", "read"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := dao.DB.Model(&entity.UserCanvas{}).Where("id = ?", "workflow").Update("permission", string(entity.TenantPermissionTeam)).Error; err != nil {
 		t.Fatal(err)
@@ -195,7 +219,7 @@ func TestChatChannelCompletionRESTChatMemberKey(t *testing.T) {
 	if err := testsupport.PrepareEnterprisePermissionFixture(dao.DB, "user-1", "member"); err != nil {
 		t.Fatal(err)
 	}
-	for _, resource := range []struct{ kind, id string }{{"chat", "chat"}, {"model_instance", "instance"}} {
+	for _, resource := range []struct{ kind, id string }{{"dialog", "channel"}, {"dialog", "chat"}, {"model_instance", "instance"}} {
 		if err := testsupport.GrantTestResourcePermission(dao.DB, "user-1", resource.kind, resource.id, "member", "owner"); err != nil {
 			t.Fatal(err)
 		}

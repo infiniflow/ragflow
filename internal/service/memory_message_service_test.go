@@ -22,14 +22,17 @@
 package service
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"ragflow/internal/dao"
 	"ragflow/internal/engine"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/testutil"
+	"ragflow/internal/server/config"
 )
 
 // TestQueueSaveToMemoryTask_NilService: a nil receiver surfaces
@@ -112,7 +115,7 @@ func TestQueueSaveToMemoryTaskClassifiesMemoryLookupErrors(t *testing.T) {
 // task state exists before raw storage and records a visible terminal outcome
 // when that storage cannot start.
 func TestQueueSaveToMemoryTaskMarksDurableTaskFailedWhenRawStorageFails(t *testing.T) {
-	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Memory{}, &entity.Task{}, &entity.MemoryTask{})
+	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{})
 	cleanup := testutil.ReplaceDBForTest(t, db)
 	defer cleanup()
 
@@ -182,6 +185,30 @@ func TestBuildRawMessage_ValidAtServerLocal(t *testing.T) {
 	}
 	if want := "2026-08-20 10:05:00"; got != want {
 		t.Fatalf("valid_at = %q, want server-local wall clock %q (UTC-shifted would be %q)", got, want, "2026-08-20 02:05:00")
+	}
+}
+
+func TestBuildRawAndTranscriptMessagesIgnoreYearZeroAnchor(t *testing.T) {
+	pinMemoryNow(t, time.Date(2026, 8, 20, 10, 5, 0, 0, time.Local))
+	msg := MemoryMessage{
+		UserID:        "u1",
+		AgentID:       "a1",
+		SessionID:     "s1",
+		UserInput:     "hi",
+		AgentResponse: "hello",
+		CreatedAt:     "0000-07-16 00:00:00",
+	}
+
+	raw := buildRawMessage(42, "mem-1", msg)
+	if got := raw["valid_at"]; got != "2026-08-20 10:05:00" {
+		t.Fatalf("raw valid_at = %v, want fallback now", got)
+	}
+	transcripts := buildTranscriptMessages(t.Context(), nil, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
+	if len(transcripts) == 0 || transcripts[0]["valid_at"] != "2026-08-20 10:05:00" {
+		t.Fatalf("transcript valid_at = %v, want fallback now", transcripts)
+	}
+	if got := transcripts[0]["source_id"]; got != int64(42) {
+		t.Fatalf("transcript source_id = %v, want 42", got)
 	}
 }
 
@@ -256,8 +283,38 @@ func TestBuildMemoryTaskRecordsShape(t *testing.T) {
 	if memoryTask.TaskID != task.ID || memoryTask.MemoryID != "mem-1" || memoryTask.SourceID != 99 {
 		t.Fatalf("memory task identity = %+v, want task %s/mem-1/99", memoryTask, task.ID)
 	}
-	if memoryTask.State != "pending" || memoryTask.Input["agent_response"] != "hello" {
+	if memoryTask.State != entity.MemoryTaskStatePreparing || memoryTask.Input["agent_response"] != "hello" {
 		t.Fatalf("memory task execution data = %+v", memoryTask)
+	}
+}
+
+func TestMemoryTaskKeepsLiveClockDuringRollback(t *testing.T) {
+	location, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLocal := time.Local
+	time.Local = location
+	t.Cleanup(func() { time.Local = oldLocal })
+	now, err := time.Parse(time.RFC3339, "2026-11-01T01:35:00-05:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinMemoryNow(t, now.In(location))
+
+	msg := MemoryMessage{AgentID: "a1", SessionID: "s1", UserInput: "hello", AgentResponse: "hi"}
+	raw := buildRawMessage(42, "mem-1", msg)
+	_, task := buildMemoryTaskRecords(42, "mem-1", msg)
+	decoded, err := memoryMessageFromTaskInput(task.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := memoryReferenceTime(decoded)
+	if !clock.Equal(now) || decoded.OriginalConversationAt != "" {
+		t.Fatalf("live task clock = %v with client time %q, want %v", clock, decoded.OriginalConversationAt, now)
+	}
+	if got := renderTranscript(decoded.turns()); got != raw["content"] {
+		t.Fatalf("task transcript = %q, want stored raw content %q", got, raw["content"])
 	}
 }
 
@@ -278,5 +335,145 @@ func TestGenerateRawMessageID_Unique(t *testing.T) {
 	}
 	if a <= 0 || b <= 0 {
 		t.Errorf("expected positive ids, got a=%d b=%d", a, b)
+	}
+}
+
+// TestSplitTranscriptChunksCutsAtLineBoundaries pins the chunker the transcript
+// channel reads: every chunk fits the retrieval size, no line is lost, and a
+// multi-byte character is never cut in half.
+func TestSplitTranscriptChunksCutsAtLineBoundaries(t *testing.T) {
+	budget := config.DefaultMemoryIngestConfig().WindowChars
+	if got := splitTranscriptChunks("short transcript", budget); len(got) != 1 {
+		t.Fatalf("short content = %d chunks, want 1", len(got))
+	}
+	if got := splitTranscriptChunks("   ", budget); got != nil {
+		t.Fatalf("blank content = %#v, want none", got)
+	}
+
+	line := strings.Repeat("用户输入一", 400) // 2000 runes, 6000 bytes
+	body := strings.Join([]string{line, line, line, line}, "\n")
+	chunks := splitTranscriptChunks(body, budget)
+	if len(chunks) != 4 || chunks[0] != line {
+		t.Fatalf("long content = %d chunks, want four complete lines", len(chunks))
+	}
+	rejoined := strings.Join(chunks, "\n")
+	if strings.Join(strings.Fields(rejoined), "") != strings.Join(strings.Fields(body), "") {
+		t.Fatal("chunking lost or reordered content")
+	}
+	for index, chunk := range chunks {
+		if n := utf8.RuneCountInString(chunk); n > budget {
+			t.Fatalf("chunk %d holds %d runes, want at most %d", index, n, budget)
+		}
+		if !utf8.ValidString(chunk) {
+			t.Fatalf("chunk %d split a multi-byte character", index)
+		}
+	}
+	if got := splitTranscriptChunks("汉🙂字文", 1); len(got) != 4 || strings.Join(got, "") != "汉🙂字文" {
+		t.Fatalf("one-rune chunks = %v", got)
+	}
+}
+
+// TestBuildTranscriptMessagesStoresChunks pins the row shape: chunks carry the
+// transcript type and the session they came from, so the channel can read them
+// by type and a page can still tell which session it is looking at.
+func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
+	budget := config.DefaultMemoryIngestConfig().WindowChars
+	turns := make([]MemoryTurn, 0, 6)
+	for i := 0; i < 6; i++ {
+		turns = append(turns, MemoryTurn{
+			UserInput:     strings.Repeat("question about the budget tracker ", 40),
+			AgentResponse: strings.Repeat("answer with the concrete numbers ", 40),
+			CreatedAt:     "2024-04-05T10:00:00",
+		})
+	}
+	rows := buildTranscriptMessages(t.Context(), nil, 99, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns}, budget)
+	if len(rows) < 2 {
+		t.Fatalf("transcript rows = %d, want more than one chunk", len(rows))
+	}
+	for _, row := range rows {
+		if row["message_type"] != memoryTranscriptMessageType {
+			t.Fatalf("row type = %v", row["message_type"])
+		}
+		if row["source_id"] != int64(99) {
+			t.Fatalf("row source_id = %v, want 99", row["source_id"])
+		}
+		if row["session_id"] != "s1" {
+			t.Fatalf("row session = %v", row["session_id"])
+		}
+		if n := utf8.RuneCountInString(memoryStringParam(row["content"])); n > budget {
+			t.Fatalf("row holds %d runes, want at most %d", n, budget)
+		}
+	}
+
+	// A session that fits in one chunk still gets its row: the transcript channel
+	// reads only `memory_transcript`, so a session that wrote none was invisible
+	// to every question about it (measured on LoComo conv-26: four of nineteen
+	// sessions had no row, and they were the early ones a question needed).
+	short := buildTranscriptMessages(t.Context(), nil, 100, "mem-1", MemoryMessage{
+		SessionID: "s1",
+		Turns:     []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}},
+	}, budget)
+	if len(short) != 1 {
+		t.Fatalf("a single-chunk transcript wrote %d rows, want 1", len(short))
+	}
+	if short[0]["message_type"] != memoryTranscriptMessageType {
+		t.Fatalf("short transcript row type = %v", short[0]["message_type"])
+	}
+	if short[0]["source_id"] != int64(100) {
+		t.Fatalf("short transcript source_id = %v, want 100", short[0]["source_id"])
+	}
+}
+
+func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		memoryType int64
+		enabled    bool
+		wantChunks bool
+	}{
+		{"default", dao.MemoryTypeRaw | dao.MemoryTypeFacts, false, false},
+		{"enabled", dao.MemoryTypeRaw | dao.MemoryTypeFacts, true, true},
+		{"raw only", dao.MemoryTypeRaw, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupConsolidationTestDB(t)
+			if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").Update("memory_type", tc.memoryType).Error; err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.DefaultMemoryIngestConfig()
+			cfg.WriteTranscript = tc.enabled
+			cfg.WriteTopics = tc.enabled
+			cfg.WindowChars = 16
+			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
+			svc.taskPublisher = &recordingTaskPublisher{}
+			var saved []map[string]any
+			svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
+				saved = append(saved, messages...)
+				return nil
+			}
+			msg := MemoryMessage{AgentID: "agent-1", SessionID: "s", UserInput: strings.Repeat("字", 30), AgentResponse: "好"}
+			res, err := svc.queueSaveToMemoryTask(t.Context(), []string{"mem-1"}, msg)
+			if err != nil || len(res.Failed) > 0 || len(res.NotFound) > 0 {
+				t.Fatalf("queueSaveToMemoryTask = %+v, %v", res, err)
+			}
+			raw, chunks := 0, 0
+			for _, row := range saved {
+				switch row["message_type"] {
+				case "raw":
+					raw++
+				case memoryTranscriptMessageType:
+					chunks++
+					content := row["content"].(string)
+					if !utf8.ValidString(content) || utf8.RuneCountInString(content) > cfg.WindowChars {
+						t.Fatalf("invalid transcript chunk %q", content)
+					}
+				default:
+					t.Fatalf("unexpected row %v", row)
+				}
+			}
+			if raw != 1 || (chunks > 0) != tc.wantChunks {
+				t.Fatalf("stored %d raw rows and %d chunks", raw, chunks)
+			}
+		})
 	}
 }

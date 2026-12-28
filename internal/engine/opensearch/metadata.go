@@ -109,8 +109,8 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 			continue
 		}
 
-		// Action line: use the plain document id as _id, matching Python's
-		// es_conn.insert (readers shim hit._id back into the "id" field).
+		// Action line: use the plain document id as _id (readers shim hit._id back
+		// into the "id" field).
 		action, err := json.Marshal(map[string]interface{}{
 			"index": map[string]interface{}{
 				"_index": indexName,
@@ -166,8 +166,8 @@ func (e *Engine) InsertMetadata(ctx context.Context, metadata []map[string]inter
 
 // UpdateMetadata fully replaces the meta_fields for a document in the
 // document engine. Callers must send the complete desired meta_fields map —
-// unchanged keys are NOT preserved (unlike a merge). This mirrors Python's
-// replace_meta_fields semantics: stale keys must not survive an update.
+// unchanged keys are NOT preserved (unlike a merge), so stale keys cannot
+// survive an update.
 //
 // The metadata index must already exist; the service layer is responsible
 // for creating it before writing.
@@ -189,8 +189,8 @@ func (e *Engine) UpdateMetadata(ctx context.Context, docID string, datasetID str
 		},
 	}
 
-	// Painless script: fully replace meta_fields (mirrors Python's
-	// replace_meta_fields — stale keys must not survive the update).
+	// Painless script: fully replace meta_fields so stale keys cannot survive
+	// the update.
 	updateReq := map[string]interface{}{
 		"query":     query,
 		"conflicts": "proceed",
@@ -272,7 +272,7 @@ func (e *Engine) DeleteMetadata(ctx context.Context, condition map[string]interf
 	}
 
 	// Execute delete by query. Refresh so follow-up reads/writes do not see
-	// the stale pre-delete state (mirrors Python's refresh semantics).
+	// the stale pre-delete state.
 	result, err := e.doDeleteByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
 	if err != nil {
 		common.Error("Failed to execute delete by query", err)
@@ -647,9 +647,8 @@ func (e *Engine) buildMetadataQueryFromCondition(condition map[string]interface{
 }
 
 // metaPushdownMaxSize caps how many doc IDs the metadata push-down is
-// willing to return in one shot. Matches the Python reference
-// (DocMetadataService.filter_doc_ids_by_meta_pushdown, default limit=10000)
-// and the engine's default index.max_result_window.
+// willing to return in one shot, matching the engine's default
+// index.max_result_window.
 //
 // When the underlying query matches more than this, the push-down
 // returns nil and the caller falls back to the in-memory meta_filter,
@@ -659,7 +658,7 @@ const metaPushdownMaxSize = 10000
 
 // FilterDocIdsByMetaPushdown runs a metadata filter directly against the doc metadata index.
 //
-// Return value convention (matching Python's filter_doc_ids_by_meta_pushdown):
+// Return value convention:
 //
 //	nil        -> push-down was not viable / errored / result overflowed the
 //	              push-down cap (caller should fall back to in-memory)

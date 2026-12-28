@@ -50,8 +50,8 @@ func TestRunRejectsDatasetsWithoutCorpusSearch(t *testing.T) {
 		Tools:      []tool.BaseTool{NewThinkTool()},
 	})
 	const want = "agentic_rag: datasets configured but no corpus search tool is enabled"
-	if err == nil || err.Error() != want || answer != "" {
-		t.Fatalf("Run: answer=%q err=%v, want %q", answer, err, want)
+	if err == nil || err.Error() != want || answer.Answer != "" {
+		t.Fatalf("Run: answer=%q err=%v, want %q", answer.Answer, err, want)
 	}
 }
 
@@ -196,14 +196,16 @@ func TestRunDispatchesModelSelectedRetrievalTools(t *testing.T) {
 					}}
 					name := driver.Name()
 					counts := map[string]int{}
-					answer, err := Run(ctx, Input{
+					out, err := Run(ctx, Input{
+
 						Model:      models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{}), nil),
 						TemplateID: "smart-reasoning", TenantID: "tenant", DatasetIDs: datasetIDs, Tools: tools,
 						Messages: []*schema.Message{schema.UserMessage("Research a topic using available sources.")},
 						Stream:   stream, MaxIterations: 4, ToolCallCounts: counts, OnDelta: func(string, string) {},
 					})
-					if err != nil || answer != "Answer based on the available evidence." || modelCalls != len(selected)+1 {
-						t.Fatalf("Run: answer=%q err=%v model calls=%d", answer, err, modelCalls)
+					if err != nil || out.Answer != "Answer based on the available evidence." || modelCalls != len(selected)+1 {
+						t.Fatalf("Run: answer=%q err=%v model calls=%d", out.Answer, err, modelCalls)
+
 					}
 					wantCorpus, wantWeb := 0, 0
 					if datasets {
@@ -245,14 +247,14 @@ func TestRunRecordsTokenUsageByPhase(t *testing.T) {
 	}}
 	name := driver.Name()
 	ctx := tokenizer.WithRunUsage(t.Context())
-	answer, err := Run(ctx, Input{
+	out, err := Run(ctx, Input{
 		Model:      models.NewEinoChatModel(models.NewChatModel(driver, &name, &models.APIConfig{}), nil),
 		TemplateID: "smart-reasoning", TenantID: "tenant", Tools: []tool.BaseTool{NewThinkTool()},
 		Messages:      []*schema.Message{schema.UserMessage("Research a topic.")},
 		MaxIterations: 2, ToolCallCounts: map[string]int{}, OnDelta: func(string, string) {},
 	})
-	if err != nil || answer == "" {
-		t.Fatalf("Run: answer=%q err=%v", answer, err)
+	if err != nil || out.Answer == "" {
+		t.Fatalf("Run: answer=%q err=%v", out.Answer, err)
 	}
 
 	sink := tokenizer.GetRunUsage(ctx)

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package charset
 
 import (
@@ -177,6 +193,14 @@ func TestDecodeToUTF8_HZGB2312Hint(t *testing.T) {
 	}
 	if !utf8.Valid(out) {
 		t.Fatal("decoded HZ output must be valid UTF-8")
+	}
+}
+
+func TestDecodeToUTF8_XMLStylesheetDoesNotSetEncoding(t *testing.T) {
+	const src = `<?xml-stylesheet type="text/xsl" href="style.xsl?encoding=iso-8859-1"?><html><body>café</body></html>`
+	out, label := DecodeToUTF8([]byte(src), "application/xhtml+xml")
+	if string(out) != src || label != "utf-8" {
+		t.Errorf("got (%q, %q), want the input unchanged as utf-8", out, label)
 	}
 }
 

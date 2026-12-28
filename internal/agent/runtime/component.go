@@ -182,19 +182,10 @@ func DefaultFactory() ComponentFactory {
 // concrete registry), so lookup always reads the current state of
 // the singleton even if a test later swaps it out via SetDefaultFactory.
 //
-// This is the helper the component package's init() calls (from
-// internal/agent/component/runtime_wire.go). Production callers
-// should prefer InstallDefaultRegistryFactory over SetDefaultFactory
-// directly so the wiring stays in one place — if the resolution
-// strategy changes (e.g. switch to a per-call registry handle),
-// only this function changes.
-//
-// Note: this is EXPORTED (unlike the helper sketched in plan §4
-// Phase 0 task 3) because the call site lives in a different package
-// (internal/agent/component) and Go's visibility rules don't allow
-// access to unexported names across package boundaries. The "test
-// override layer" still owns SetDefaultFactory — tests that want to
-// stub the factory call SetDefaultFactory directly, not this helper.
+// This is called from internal/agent/component/runtime_wire.go at init time.
+// Production callers should prefer InstallDefaultRegistryFactory over
+// SetDefaultFactory so the wiring stays in one place; tests that stub the
+// factory call SetDefaultFactory directly.
 func InstallDefaultRegistryFactory() {
 	SetDefaultFactory(func(name string, params map[string]any) (Component, error) {
 		f, _, _, ok := DefaultRegistry.Lookup(name)

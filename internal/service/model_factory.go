@@ -79,6 +79,22 @@ func ModelReference(info *modelModule.ModelInfo) string {
 	return name
 }
 
+// ModelWriteRef returns the value persisted in the authoritative *_id column
+// and, during the dual-write window, the tenant_*_id column. It prefers the
+// resolved tenant_model row id (or gp- group reference) and keeps the caller's
+// raw reference for builtin/catalog models that have no saved row.
+func ModelWriteRef(raw, resolved string) string {
+	// A group reference must round-trip: resolving it would pin the row to one
+	// member and lose failover.
+	if _, group := common.ParseGroupModelRef(raw); group {
+		return raw
+	}
+	if id := strings.TrimSpace(resolved); id != "" {
+		return id
+	}
+	return raw
+}
+
 // ModelFactory resolves model references, checks access, and constructs typed
 // model instances. Provider and instance details stay inside this boundary.
 type ModelFactory struct {
@@ -178,7 +194,13 @@ func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *en
 	if _, group := common.ParseGroupModelRef(id); group {
 		return f.NewEmbeddingModel(lookupCtx, id)
 	}
-	if _, builtin := builtinEmbeddingName(ref); builtin && strings.TrimSpace(ptrStringValue(dataset.TenantEmbdID)) == "" {
+	// A builtin/catalog embedding reference has no tenant_model row. Keep
+	// resolving it by value: EmbeddingModelRef keeps any '@'-free reference in
+	// id, so without this check a bare TEI model name is looked up as a row id
+	// and fails before resolveModel can apply its builtin fallback. The
+	// authoritative EmbdID is the only source; legacy tenant_embd_id is not
+	// consulted.
+	if _, builtin := builtinEmbeddingName(ref); builtin {
 		return f.NewEmbeddingModel(lookupCtx, ref)
 	}
 
@@ -193,7 +215,12 @@ func (f *ModelFactory) NewDatasetEmbeddingModel(ctx context.Context, dataset *en
 		return nil, fmt.Errorf("%w: embedding provider lookup failed: %w", errModelConfigUnavailable, err)
 	}
 
-	modelCtx := permission.WithIdentity(ctx, userID, provider.TenantID)
+	// An ownerless provider has no tenant of its own. Keep the dataset's
+	// tenant so the access checks use the caller's membership and role.
+	modelCtx := lookupCtx
+	if provider.TenantID != "" {
+		modelCtx = permission.WithIdentity(ctx, userID, provider.TenantID)
+	}
 	if err := f.authorize(modelCtx); err != nil {
 		return nil, err
 	}
@@ -281,21 +308,31 @@ func (f *ModelFactory) NewDefaultTTSModel(ctx context.Context) (*modelModule.TTS
 	return modelModule.NewTTSModelWithInfo(target.Driver, &target.ModelName, target.APIConfig, modelInfoFromTarget(target), target.ModelID), nil
 }
 
+// IsBuiltinOCRModelRef reports whether ref names a startup-configured or
+// in-process DeepDoc OCR backend. These references have no persisted model row,
+// so callers that validate model references must resolve them by value.
+func IsBuiltinOCRModelRef(modelType entity.ModelType, ref string) bool {
+	if modelType != entity.ModelTypeOCR {
+		return false
+	}
+	modelName, instanceName, providerName := splitRightAnchoredModelName(ref)
+	return (modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow") ||
+		strings.TrimSpace(ref) == "deepdoc"
+}
+
 // ResolveInfo returns model metadata without exposing API credentials or a driver.
 func (f *ModelFactory) ResolveInfo(ctx context.Context, modelType entity.ModelType, modelRef string) (*modelModule.ModelInfo, error) {
-	if modelType == entity.ModelTypeOCR {
+	if IsBuiltinOCRModelRef(modelType, modelRef) {
 		modelName, instanceName, providerName := splitRightAnchoredModelName(modelRef)
-		if modelName == "deepdoc" && instanceName == "default" && providerName == "infiniflow" {
-			if err := f.authorize(ctx); err != nil {
-				return nil, err
-			}
-			return &modelModule.ModelInfo{
-				Name:         modelName,
-				ProviderName: providerName,
-				InstanceName: instanceName,
-				ModelTypes:   []string{entity.ModelTypeOCR.String()},
-			}, nil
+		if err := f.authorize(ctx); err != nil {
+			return nil, err
 		}
+		return &modelModule.ModelInfo{
+			Name:         strings.TrimSpace(modelName),
+			ProviderName: providerName,
+			InstanceName: instanceName,
+			ModelTypes:   []string{entity.ModelTypeOCR.String()},
+		}, nil
 	}
 	if err := f.authorize(ctx); err != nil {
 		return nil, err
@@ -653,6 +690,10 @@ func (f *ModelFactory) DefaultModelRefPreservingGroup(ctx context.Context, model
 }
 
 func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType entity.ModelType) (string, error) {
+	return f.defaultModelReferenceIn(ctx, dao.DB, modelType)
+}
+
+func (f *ModelFactory) defaultModelReferenceIn(ctx context.Context, db *gorm.DB, modelType entity.ModelType) (string, error) {
 	if modelType == 0 {
 		return "", fmt.Errorf("%w: model type is required", errModelConfigUnavailable)
 	}
@@ -661,17 +702,17 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	var membership *entity.UserTenant
 	var err error
 	if userID == "" {
-		membership, err = f.tenantOwnerMembership(ctx, tenantID)
+		membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 	} else {
-		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, dao.DB, userID, tenantID)
+		membership, err = f.userTenantDAO.FilterByUserIDAndTenantID(ctx, db, userID, tenantID)
 		if errors.Is(err, gorm.ErrRecordNotFound) && userID == tenantID {
-			membership, err = f.tenantOwnerMembership(ctx, tenantID)
+			membership, err = f.userTenantDAO.GetOwnerByTenantID(ctx, db, tenantID)
 		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("failed to get user tenant model settings: %s type %s: %w", tenantID, modelType, err)
 	}
-	refs, err := defaultModelReferences(ctx, membership)
+	refs, err := defaultModelReferences(db.WithContext(ctx), membership)
 	if err != nil {
 		return "", err
 	}
@@ -681,9 +722,9 @@ func (f *ModelFactory) defaultModelReference(ctx context.Context, modelType enti
 	return "", fmt.Errorf("no default %s model is set: %w", modelType, ErrNoDefaultModel)
 }
 
-func defaultModelReferences(ctx context.Context, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
+func defaultModelReferences(db *gorm.DB, membership *entity.UserTenant) (map[entity.ModelType]string, error) {
 	refs := userDefaultModelReferences(membership)
-	if err := applyRoleDefaultModelReferences(ctx, membership, refs); err != nil {
+	if err := applyRoleDefaultModelReferences(db, membership, refs); err != nil {
 		return nil, err
 	}
 	return refs, nil
@@ -712,25 +753,27 @@ func defaultModelRefs(membership *entity.UserTenant, modelType entity.ModelType)
 	if membership == nil {
 		return "", ""
 	}
+	// The *_id columns are authoritative (backfilled to tenant_model row ids or
+	// gp- group references); the legacy tenant_*_id columns are no longer read.
 	switch modelType {
 	case entity.ModelTypeChat:
-		return membership.LLMID, ptrStringValue(membership.TenantLLMID)
+		return membership.LLMID, ""
 	case entity.ModelTypeEmbedding:
-		return membership.EmbdID, ptrStringValue(membership.TenantEmbdID)
+		return membership.EmbdID, ""
 	case entity.ModelTypeRerank:
-		return membership.RerankID, ptrStringValue(membership.TenantRerankID)
+		return membership.RerankID, ""
 	case entity.ModelTypeSpeech2Text:
-		return membership.ASRID, ptrStringValue(membership.TenantASRID)
+		return membership.ASRID, ""
 	case entity.ModelTypeImage2Text:
-		return membership.Img2TxtID, ptrStringValue(membership.TenantImg2TxtID)
+		return membership.Img2TxtID, ""
 	case entity.ModelTypeTTS:
-		return ptrStringValue(membership.TTSID), ptrStringValue(membership.TenantTTSID)
+		return ptrStringValue(membership.TTSID), ""
 	case entity.ModelTypeOCR:
-		return ptrStringValue(membership.OCRID), ptrStringValue(membership.TenantOCRID)
+		return ptrStringValue(membership.OCRID), ""
 	case entity.ModelTypeDecision:
-		return ptrStringValue(membership.DecisionID), ptrStringValue(membership.TenantDecisionID)
+		return ptrStringValue(membership.DecisionID), ""
 	case entity.ModelTypeScoring:
-		return ptrStringValue(membership.ScoringID), ptrStringValue(membership.TenantScoringID)
+		return ptrStringValue(membership.ScoringID), ""
 	default:
 		return "", ""
 	}

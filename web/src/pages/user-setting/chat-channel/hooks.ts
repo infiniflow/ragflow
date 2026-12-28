@@ -21,7 +21,6 @@ import chatChannelService, {
   fetchChatChannelDetail,
   updateChatChannel,
 } from '@/services/chat-channel-service';
-import chatService from '@/services/next-chat-service';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { t } from 'i18next';
 import { useCallback, useMemo, useState } from 'react';
@@ -32,7 +31,6 @@ import { IChatChannel, IChatChannelBase, IChatChannelInfo } from './interface';
 export const ChatChannelKeys = {
   list: () => ['chat-channel'] as const,
   detail: (id?: string) => ['chat-channel-detail', id] as const,
-  dialogs: () => ['chat-channel-dialogs'] as const,
 };
 
 export const useListChatChannel = () => {
@@ -199,20 +197,4 @@ export const useConnectChatChannelDialog = () => {
   });
 
   return { connect: mutateAsync, connecting: isPending };
-};
-
-// Assistants (dialogs) available to connect a channel to.
-export const useChatChannelDialogList = () => {
-  const { data, isFetching } = useQuery<Array<{ id: string; name: string }>>({
-    queryKey: ChatChannelKeys.dialogs(),
-    initialData: [],
-    queryFn: async () => {
-      const { data } = await chatService.listChats(
-        { params: { page_size: 100, page: 1 }, data: {} },
-        true,
-      );
-      return data?.data?.chats ?? [];
-    },
-  });
-  return { dialogs: data, isFetching };
 };

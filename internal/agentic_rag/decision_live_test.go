@@ -22,8 +22,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"gorm.io/gorm"
+
 	"ragflow/internal/dao"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 )
 
@@ -53,6 +56,7 @@ func TestDecisionLiveAgainstConfiguredModel(t *testing.T) {
 	if err := dao.InitDB(); err != nil {
 		t.Fatalf("init db: %v", err)
 	}
+	dao.DB = dao.DB.Session(&gorm.Session{Logger: testutil.NewDBLogger()})
 
 	if err := models.InitProviderManager(filepath.Join(utility.ConfDir(), "models")); err != nil {
 		t.Fatalf("load model providers: %v", err)

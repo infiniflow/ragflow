@@ -29,6 +29,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/server"
+	"ragflow/internal/transaction"
 	"strconv"
 	"strings"
 	"time"
@@ -40,12 +41,13 @@ import (
 	"gorm.io/gorm"
 
 	"ragflow/internal/dao"
-	"ragflow/internal/service/billing"
 )
 
 // UserService user service
 type UserService struct {
-	userDAO *dao.UserDAO
+	userDAO     *dao.UserDAO
+	tenantDAO   *dao.TenantDAO
+	apiTokenDAO *dao.APITokenDAO
 }
 
 // AuthIdentity contains the identity resolved from a user token or API key.
@@ -58,7 +60,9 @@ type AuthIdentity struct {
 // NewUserService create user service
 func NewUserService() *UserService {
 	return &UserService{
-		userDAO: dao.NewUserDAO(),
+		userDAO:     dao.NewUserDAO(),
+		tenantDAO:   dao.NewTenantDAO(),
+		apiTokenDAO: dao.NewAPITokenDAO(),
 	}
 }
 
@@ -92,12 +96,6 @@ type UpdateSettingsRequest struct {
 	NewPassword *string `json:"new_password,omitempty"`
 }
 
-// ChangePasswordRequest change password request
-type ChangePasswordRequest struct {
-	Password    *string `json:"password,omitempty"`
-	NewPassword *string `json:"new_password,omitempty"`
-}
-
 // UserResponse user response
 type UserResponse struct {
 	ID        string  `json:"id"`
@@ -114,6 +112,7 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, common.CodeOperatingError, fmt.Errorf("user registration is disabled")
 	}
 
+	req.Email = common.NormalizeEmail(req.Email)
 	if !common.IsValidEmail(req.Email) {
 		return nil, common.CodeOperatingError, fmt.Errorf("invalid email address: %s", req.Email)
 	}
@@ -243,27 +242,22 @@ func (s *UserService) Register(ctx context.Context, req *RegisterRequest) (*enti
 	}
 
 	db := dao.GetDB()
-	tenantDAO := dao.NewTenantDAO()
-	if err = db.Transaction(func(tx *gorm.DB) error {
-		if err = tx.Create(user).Error; err != nil {
-			return fmt.Errorf("failed to create user: %w", err)
-		}
-		if err = tenantDAO.Create(ctx, tx, tenant); err != nil {
-			return fmt.Errorf("failed to create tenant: %w", err)
-		}
-
-		if err = tx.Create(userTenant).Error; err != nil {
-			return fmt.Errorf("failed to create user tenant relation: %w", err)
-		}
-
-		if err = tx.Create(rootFile).Error; err != nil {
-			return fmt.Errorf("failed to create root folder: %w", err)
+	registrationCode := common.CodeSuccess
+	createdUser, err := transaction.CreateUser(ctx, db, user, tenant, userTenant, rootFile, s.tenantDAO, func(tx *gorm.DB) error {
+		if err := linkExternalIdentitiesEE(tx, ctx, user, []string{req.Email}, "", "", "", ""); err != nil {
+			registrationCode = externalIdentityErrorCode(err)
+			return fmt.Errorf("link registered account to external identities: %w", err)
 		}
 		return nil
-	}); err != nil {
-		return nil, common.CodeServerError, fmt.Errorf("fail to create transaction: %w", err)
+	})
+	if err != nil {
+		if registrationCode != common.CodeSuccess {
+			return nil, registrationCode, err
+		}
+		return nil, common.CodeServerError, err
 	}
-	return user, common.CodeSuccess, nil
+
+	return createdUser, common.CodeSuccess, nil
 }
 
 // Login user login
@@ -343,19 +337,25 @@ func completePasswordLogin(ctx context.Context, user *entity.User) (*entity.User
 	}
 	user.AccessToken = &token
 	user.LastLoginTime = &now
-	if billingService := billing.Get(); billingService != nil && billingService.Enabled() {
-		billingService.SyncLoginTokenRateLimit(ctx, user.ID, token)
-	}
 	return user, common.CodeSuccess, nil
 }
 
 func validateLoginTenant(ctx context.Context, user *entity.User) (common.ErrorCode, error) {
-	if _, err := ResolveLoginTenantID(ctx, user); err != nil {
+	if user != nil {
+		if code, err := linkExternalIdentitiesForUserEE(ctx, user, []string{user.Email}); err != nil {
+			return code, err
+		}
+	}
+	tenantID, err := ResolveLoginTenantID(ctx, user)
+	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
 			return coded.Code, err
 		}
 		return common.CodeServerError, err
+	}
+	if user != nil {
+		user.LoginTenantID = &tenantID
 	}
 	return common.CodeSuccess, nil
 }
@@ -759,33 +759,6 @@ func (s *UserService) UpdateUserSettings(ctx context.Context, user *entity.User,
 	return common.CodeSuccess, nil
 }
 
-// ChangePassword changes user password
-func (s *UserService) ChangePassword(ctx context.Context, user *entity.User, req *ChangePasswordRequest) (common.ErrorCode, error) {
-	// If password is provided, verify current password
-	if req.Password != nil {
-		if user.Password == nil || !s.VerifyPassword(*user.Password, *req.Password) {
-			return common.CodeBadRequest, fmt.Errorf("current password is incorrect")
-		}
-	}
-
-	// If new password is provided, update password
-	if req.NewPassword != nil {
-		hashedPassword, err := common.GenerateWerkzeugPasswordHash(*req.NewPassword)
-		if err != nil {
-			return common.CodeServerError, fmt.Errorf("failed to hash new password: %w", err)
-		}
-		user.Password = &hashedPassword
-		invalidToken := "INVALID_" + common.GenerateToken()
-		user.AccessToken = &invalidToken
-	}
-
-	// Save updated user
-	if err := s.userDAO.Update(ctx, dao.DB, user); err != nil {
-		return common.CodeServerError, err
-	}
-	return common.CodeSuccess, nil
-}
-
 // ResolveAPIToken validates an API key and resolves its authentication identity.
 func (s *UserService) ResolveAPIToken(ctx context.Context, authorization string) (*AuthIdentity, common.ErrorCode, error) {
 	token, err := parseAuthorizationToken(authorization)
@@ -793,7 +766,7 @@ func (s *UserService) ResolveAPIToken(ctx context.Context, authorization string)
 		return nil, common.CodeUnauthorized, err
 	}
 
-	apiToken, err := dao.NewAPITokenDAO().GetByAPIToken(ctx, dao.DB, token)
+	apiToken, err := s.apiTokenDAO.GetByAPIToken(ctx, dao.DB, token)
 	if err != nil || apiToken == nil {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid API token")
 	}
@@ -808,7 +781,7 @@ func (s *UserService) ResolveBetaAPIToken(ctx context.Context, authorization str
 		return nil, common.CodeUnauthorized, err
 	}
 
-	apiTokens, err := dao.NewAPITokenDAO().GetByBeta(ctx, dao.DB, token)
+	apiTokens, err := s.apiTokenDAO.GetByBeta(ctx, dao.DB, token)
 	if err != nil || len(apiTokens) == 0 {
 		return nil, common.CodeUnauthorized, fmt.Errorf("invalid beta API token")
 	}

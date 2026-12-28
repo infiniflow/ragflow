@@ -66,12 +66,23 @@ def test_delete_chunk_payload(sdk, document, monkeypatch, payload, expected):
     delete.assert_called_once_with("/datasets/dataset/documents/document/chunks", expected)
 
 
-def test_list_chunk_query_and_response(sdk, document, monkeypatch):
-    get = Mock(return_value=response({"code": 0, "data": {"chunks": [{"id": "chunk", "content": "text"}]}}))
+@pytest.mark.parametrize(
+    "fields, expected_type",
+    [
+        ({}, ""),
+        ({"doc_type_kwd": []}, ""),
+        ({"doc_type_kwd": "image"}, "image"),
+        ({"doc_type_kwd": "text"}, "text"),
+        ({"doc_type": "table", "doc_type_kwd": "text"}, "table"),
+    ],
+)
+def test_list_chunk_query_and_response(sdk, document, monkeypatch, fields, expected_type):
+    get = Mock(return_value=response({"code": 0, "data": {"chunks": [{"id": "chunk", "content": "text", **fields}]}}))
     monkeypatch.setattr(sdk, "get", get)
     rows = document.list_chunks(page=2, page_size=3, keywords="key", id="chunk")
     get.assert_called_once_with("/datasets/dataset/documents/document/chunks", {"page": 2, "page_size": 3, "keywords": "key", "id": "chunk"})
     assert [(row.id, row.content) for row in rows] == [("chunk", "text")]
+    assert rows[0].doc_type == expected_type
 
 
 @pytest.mark.parametrize("body", [{"code": 0}, {"code": 102, "message": "invalid", "details": {"field": "tag_kwd"}}])
@@ -120,7 +131,6 @@ def test_sdk_propagates_api_error(sdk, document, monkeypatch, operation):
             "keyword": True,
             "cross_languages": ["English"],
             "metadata_condition": {"logic": "and", "conditions": []},
-            "use_kg": True,
         },
     ],
 )
@@ -141,11 +151,61 @@ def test_retrieve_payload_and_response(sdk, monkeypatch, options):
         "keyword": False,
         "cross_languages": None,
         "metadata_condition": None,
-        "use_kg": False,
         **options,
     }
     post.assert_called_once_with("/retrieval", json=expected)
     assert [(row.id, row.content, row.similarity, row.document_id, row.dataset_id) for row in rows] == [("chunk", "text", 0.75, "document", "dataset")]
+
+
+def test_list_chunks_preserves_inline_image_links(sdk, document, monkeypatch):
+    refs = [{"image_id": "img-1", "text_offset": 2, "caption": "Overview"}, {"image_id": "img-2", "text_offset": 5}]
+    chunks = [
+        {"id": "parent", "content": "A🙂 BC", "image_refs": refs},
+        {"id": "description", "source_image_id": "img-2", "mom_id": "parent"},
+        {"id": "ordinary", "image_id": "preview"},
+    ]
+    monkeypatch.setattr(sdk, "get", Mock(return_value=response({"code": 0, "data": {"chunks": chunks}})))
+
+    parent, description, ordinary = document.list_chunks()
+
+    assert parent.image_refs == refs
+    assert parent.to_json()["image_refs"] == refs
+    assert description.source_image_id == parent.image_refs[1]["image_id"]
+    assert description.mom_id == parent.id
+    assert ordinary.image_id == "preview"
+    assert {"image_refs", "source_image_id", "mom_id", "matched_image_descriptions"}.isdisjoint(ordinary.to_json())
+
+
+def test_retrieve_preserves_ranked_image_refs(sdk, monkeypatch):
+    refs = [{"image_id": "chart", "text_offset": 0, "match_rank": 2}, {"image_id": "map", "text_offset": 5, "match_rank": 1}]
+    chunks = [
+        {"id": "passage", "content": "Sales", "image_refs": refs, "matched_image_descriptions": ["Regional map", "Sales chart"]},
+        {"id": "text", "mom_id": ""},
+    ]
+    monkeypatch.setattr(sdk, "post", Mock(return_value=response({"code": 0, "data": {"chunks": chunks}})))
+
+    chunk, text = sdk.retrieve(dataset_ids=["dataset"], question="Which figure?")
+
+    assert chunk.to_json()["image_refs"] == refs
+    assert [chunk.matched_image_descriptions[ref["match_rank"] - 1] for ref in chunk.image_refs] == ["Sales chart", "Regional map"]
+    assert "mom_id" not in text.to_json()
+
+
+def test_retrieve_preserves_compiled_chunk_sources(sdk, monkeypatch):
+    chunks = [
+        {"id": "compiled", "document_id": "dataset", "compile_kwd": "graph", "source_doc_ids": ["doc-1", "doc-2"]},
+        {"id": "ordinary", "document_id": "doc-1"},
+    ]
+    monkeypatch.setattr(sdk, "post", Mock(return_value=response({"code": 0, "data": {"chunks": chunks}})))
+
+    compiled, ordinary = sdk.retrieve(dataset_ids=["dataset"], question="text")
+
+    assert compiled.document_id == "dataset"
+    assert compiled.compile_kwd == "graph"
+    assert compiled.source_doc_ids == ["doc-1", "doc-2"]
+    assert compiled.to_json()["source_doc_ids"] == ["doc-1", "doc-2"]
+    assert "compile_kwd" not in ordinary.to_json()
+    assert "source_doc_ids" not in ordinary.to_json()
 
 
 def test_missing_datasets_is_python_argument_error(sdk):

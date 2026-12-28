@@ -1,17 +1,17 @@
 //
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
 //
 
 package connector
@@ -218,12 +218,12 @@ func TestMySQLConnectorOpenSyncAllTables(t *testing.T) {
 		},
 	}, func(mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(regexp.QuoteMeta("SHOW TABLES")).WillReturnRows(
-			sqlmock.NewRows([]string{"Tables_in_mydb"}).AddRow("products").AddRow("orders"),
+			sqlmock.NewRows([]string{"Tables_in_mydb"}).AddRow("sales-data").AddRow("order"),
 		)
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM orders ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM `order` ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
 			sqlmock.NewRows([]string{"id", "name"}).AddRow(2, "Order"),
 		)
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM products ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM `sales-data` ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
 			sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "Product"),
 		)
 	})
@@ -552,7 +552,7 @@ func TestMySQLConnectorOpenSyncResumeMultiTable(t *testing.T) {
 		)
 		// Tables run sorted (orders, products), and the anchor is in the last
 		// table, so orders is skipped without being executed.
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM products ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM `products` ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
 			sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "P1").AddRow(3, "P3"),
 		)
 	})
@@ -753,10 +753,10 @@ func TestMySQLConnectorOpenSyncCheckpointQueryName(t *testing.T) {
 		)
 		// Tables run sorted (orders, products); orders holds the last document
 		// and products is empty, so the checkpoint must still point at orders.
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM orders ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM `orders` ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
 			sqlmock.NewRows([]string{"id", "name"}).AddRow(1, "A"),
 		)
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM products ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM (SELECT * FROM `products` ) AS ragflow_src ORDER BY ragflow_src.id ASC")).WillReturnRows(
 			sqlmock.NewRows([]string{"id", "name"}),
 		)
 	})

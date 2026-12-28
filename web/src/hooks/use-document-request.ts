@@ -14,8 +14,6 @@
  *  limitations under the License.
  */
 
-import { useHandleFilterSubmit } from '@/components/list-filter-bar/use-handle-filter-submit';
-
 import message from '@/components/ui/message';
 import { IngestionTaskStatus } from '@/constants/knowledge';
 import { ResponseType } from '@/interfaces/database/base';
@@ -38,6 +36,9 @@ import {
   isDocumentStopping,
 } from '@/pages/dataset/dataset/utils';
 import documentStructureService from '@/services/document-structure-service';
+import type { ISourceFolder } from '@/pages/dataset/dataset/dataset-directory-bar';
+import api from '@/utils/api';
+import request from '@/utils/request';
 import { buildDocumentIngestPayload } from '@/services/document-ingest-adapter';
 import {
   adaptDocumentFilter,
@@ -89,6 +90,7 @@ import {
 } from './route-hook';
 import { KnowledgeApiAction } from './use-knowledge-request';
 import { DocumentApiAction, DocumentKeys } from './document-query-keys';
+import { useDocumentListState } from './use-document-list-state';
 
 export { DocumentApiAction, DocumentKeys } from './document-query-keys';
 
@@ -192,15 +194,57 @@ export const useUploadDocument = () => {
   return { uploadDocument: upload, loading, data };
 };
 
-export const useFetchDocumentList = (loop = true) => {
+// The source folders directly under parentPath, so the dataset page can browse
+// a zero-copy source's structure.
+export const useFetchDocumentDirectories = (
+  datasetId?: string,
+  parentPath = '',
+) => {
+  const { data } = useQuery<{ folders: ISourceFolder[] }>({
+    queryKey: ['dataset-source-folders', datasetId, parentPath],
+    enabled: !!datasetId,
+    // A background scan adds folders without any document changing state, so
+    // the navigation bar refreshes itself the same way the list does.
+    refetchInterval: datasetId ? 10000 : false,
+    queryFn: async () => {
+      const { data } = await request.get(
+        api.listDocumentDirectories(datasetId!),
+        {
+          params: { parent_path: parentPath },
+        },
+      );
+      return data?.data ?? { folders: [] };
+    },
+  });
+
+  return { folders: data?.folders ?? [] };
+};
+
+/** Use restored preferences for the first query; debounce edits within a dataset visit. */
+export const useFetchDocumentList = (loop = true, parentPath = '') => {
   const { knowledgeId } = useGetKnowledgeSearchParams();
-  const { searchString, handleInputChange } = useHandleSearchChange();
   const { pagination, setPagination } = useGetPaginationWithRouter();
   const { id } = useParams();
+  const datasetId = knowledgeId || id || '';
+  const {
+    searchString,
+    initialSearch,
+    handleInputChange,
+    filterValue,
+    handleFilterSubmit,
+    checkValue,
+  } = useDocumentListState(datasetId);
   const queryClient = useQueryClient();
-  const debouncedSearchString = useDebounce(searchString, { wait: 500 });
-  const { filterValue, handleFilterSubmit, checkValue } =
-    useHandleFilterSubmit();
+  const search = useMemo(
+    () => ({ initialSearch, value: searchString }),
+    [initialSearch, searchString],
+  );
+  const debouncedSearch = useDebounce(search, { wait: 500 });
+  // A rapid return must not reuse the previous visit's debounced search.
+  const debouncedSearchString =
+    debouncedSearch.initialSearch === initialSearch
+      ? debouncedSearch.value
+      : initialSearch.value;
 
   const {
     data,
@@ -212,10 +256,11 @@ export const useFetchDocumentList = (loop = true) => {
     has_active_tasks?: boolean;
   }>({
     queryKey: DocumentKeys.list(
-      knowledgeId || id,
+      datasetId,
       debouncedSearchString,
       pagination,
       filterValue,
+      parentPath,
     ),
     initialData: { docs: [], total: 0, has_active_tasks: false },
     refetchInterval: (query) => {
@@ -230,6 +275,15 @@ export const useFetchDocumentList = (loop = true) => {
       }
       if (current.has_active_tasks || current.docs.some(isDocumentProcessing)) {
         return 5000;
+      }
+      // A mirrored dataset changes without any document entering a processing
+      // state (a background scan inserts rows), so poll it while it is open.
+      if (
+        current.docs.some((doc) =>
+          (doc.source_type ?? '').startsWith('filesystem'),
+        )
+      ) {
+        return 10000;
       }
       return false;
     },
@@ -262,6 +316,10 @@ export const useFetchDocumentList = (loop = true) => {
           run_status: adaptDocumentRunStatusFilter(run as string[] | undefined),
           return_empty_metadata: returnEmptyMetadata,
           metadata: filterValue.metadata as Record<string, string[]>,
+          // Always send it: an empty value means "the source root". Omitting it
+          // means "no folder filter", which returns every document of the
+          // dataset and makes the root view look flat.
+          parent_path: parentPath,
         },
       );
       if (ret.data.code === 0) {
@@ -278,14 +336,6 @@ export const useFetchDocumentList = (loop = true) => {
       };
     },
   });
-  const onInputChange: React.ChangeEventHandler<HTMLInputElement> = useCallback(
-    (e) => {
-      setPagination({ page: 1 });
-      handleInputChange(e);
-    },
-    [handleInputChange, setPagination],
-  );
-
   useEffect(() => {
     queryClient.invalidateQueries({
       queryKey: [KnowledgeApiAction.FetchKnowledgeDetail],
@@ -326,7 +376,7 @@ export const useFetchDocumentList = (loop = true) => {
     searchString,
     documents: data.docs,
     pagination: { ...pagination, total: data?.total },
-    handleInputChange: onInputChange,
+    handleInputChange,
     setPagination,
     filterValue,
     handleFilterSubmit,
@@ -377,9 +427,10 @@ export const useFetchDocumentsByIds = (
   return { documents: data.docs, loading };
 };
 
-// get document filter
+/** Distinguish loading/errors from successful empty catalogs before pruning saved filters. */
 export const useGetDocumentFilter = (): {
   filter: IDocumentInfoFilter;
+  filterLoaded: boolean;
   statusCounts: Record<string, number>;
   parsingCount: number;
   pendingCount: number;
@@ -391,8 +442,8 @@ export const useGetDocumentFilter = (): {
   const debouncedSearchString = useDebounce(searchString, { wait: 500 });
   const [open, setOpen] = useState<number>(0);
   const datasetId = knowledgeId || id;
-  const { data } = useQuery({
-    queryKey: DocumentKeys.filter(debouncedSearchString, knowledgeId),
+  const { data, isSuccess } = useQuery({
+    queryKey: DocumentKeys.filter(debouncedSearchString, datasetId),
     queryFn: async () => {
       if (!datasetId) {
         return;
@@ -411,6 +462,7 @@ export const useGetDocumentFilter = (): {
   };
   const statusCounts = data?.filter?.ingestion_status ?? {};
   return {
+    filterLoaded: isSuccess && Boolean(data?.filter),
     filter: data?.filter
       ? adaptDocumentFilter(data.filter)
       : {
@@ -899,7 +951,6 @@ export function useFetchDocumentStructureGraphById(
         )
       : DocumentStructureKeys.graph(datasetId, documentId),
     enabled,
-    initialData: null,
     gcTime: 0,
     placeholderData: keepPreviousData,
     queryFn: async () => {

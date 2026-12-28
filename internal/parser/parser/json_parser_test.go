@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package parser
 
 import (
@@ -176,6 +192,71 @@ func TestJSONParser_JSONLinesKeepOneValuePerRecord(t *testing.T) {
 			filename: "records.jsonl",
 			input:    "invalid\nstill invalid",
 			want:     []string{"invalid\nstill invalid"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := NewJSONParser().ParseWithResult(t.Context(), test.filename, []byte(test.input))
+			assertJSONTexts(t, result, test.want...)
+		})
+	}
+}
+
+// Objects written one after another over several lines, as `jq '.[]'` prints
+// them, are a stream of JSON values, not JSON Lines: reading them line by line
+// failed on every line and left one empty item.
+func TestJSONParser_PrettyPrintedStream(t *testing.T) {
+	stream := "{\n  \"name\": \"alice\",\n  \"age\": 30\n}\n{\n  \"name\": \"bob\",\n  \"age\": 41\n}\n"
+	for _, test := range []struct {
+		name, filename, input string
+		want                  []string
+	}{
+		{
+			name:     "json file",
+			filename: "people.json",
+			input:    stream,
+			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+		},
+		{
+			name:     "jsonl file",
+			filename: "people.jsonl",
+			input:    stream,
+			want:     []string{`{"age":30,"name":"alice"}`, `{"age":41,"name":"bob"}`},
+		},
+		{
+			name:     "values of any type",
+			filename: "values.json",
+			input:    "{\n  \"a\": 1\n}\n[\n  1,\n  2\n]\n\"text\"\n",
+			want:     []string{`{"a":1}`, `[1,2]`, "text"},
+		},
+		{
+			name:     "jsonl file mixing compact and pretty-printed values",
+			filename: "people.jsonl",
+			input:    "{\"name\":\"alice\"}\n{\n  \"name\": \"bob\"\n}\n",
+			want:     []string{`{"name":"alice"}`, `{"name":"bob"}`},
+		},
+		{
+			name:     "jsonl file with a malformed line keeps the other lines",
+			filename: "people.jsonl",
+			input:    "{\"name\":\"alice\"}\n{\"name\":\n{\"name\":\"carol\"}\n",
+			want:     []string{`{"name":"alice"}`, `{"name":"carol"}`},
+		},
+		{
+			name:     "several values on one line",
+			filename: "values.json",
+			input:    `{"a":1} {"a":2}`,
+			want:     []string{`{"a":1}`, `{"a":2}`},
+		},
+		{
+			name:     "several values on one line of a jsonl file",
+			filename: "values.jsonl",
+			input:    "{\"a\":1} {\"a\":2}\n{\"a\":3}\n",
+			want:     []string{`{"a":1}`, `{"a":2}`, `{"a":3}`},
+		},
+		{
+			name:     "raw text when the stream is malformed",
+			filename: "broken.json",
+			input:    "{\n  \"a\": 1\n}\n{\n  \"b\": \n}\n",
+			want:     []string{"{\n  \"a\": 1\n}\n{\n  \"b\": \n}"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

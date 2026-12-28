@@ -27,6 +27,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/server/config"
+	"ragflow/internal/testutil"
 
 	"github.com/glebarez/sqlite"
 	"github.com/lib/pq"
@@ -37,7 +38,7 @@ import (
 )
 
 func TestAutoMigrateRuntimeModelsCreatesGoRuntimeTables(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -123,7 +124,7 @@ func TestAutoMigrateRuntimeModelsCreatesEditionRuntimeTables(t *testing.T) {
 		t.Skip("edition declares no chunk-version runtime tables")
 	}
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestRepairDuplicateIngestionTasksRejectsOpenBoundPipelineLog(t *testing.T) 
 }
 
 func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -343,7 +344,7 @@ func TestRepairDuplicateIngestionTasksSupportsLegacySchemaWithoutPipelineLogID(t
 // pipeline_log_id existed must gain the column, and running the migration again
 // must be a no-op.
 func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -377,7 +378,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 	}
 
 	// Missing table is a no-op, not an error.
-	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	fresh, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open second sqlite: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestMigrateIngestionTaskPipelineLogID(t *testing.T) {
 // pre-existing rows. A NULL legacy run_count lets the unique document/run
 // index protect only newly allocated runs.
 func TestMigrateIngestionLogRunIdentity(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -588,7 +589,7 @@ func TestWrappersExposeEverythingWrappedTypeDoes(t *testing.T) {
 }
 
 func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
@@ -607,7 +608,7 @@ func TestAutoMigrateRuntimeModelsNamesFailingTable(t *testing.T) {
 }
 
 func TestAutoMigrateLeavesEnterpriseEvaluationHistoryUntouched(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package media
 
@@ -76,5 +78,16 @@ func TestDecodeBase64ImagePayloadMatchesNormalize(t *testing.T) {
 		if sha256.Sum256(data) != wantSum {
 			t.Errorf("payload %q: digest mismatch", payload)
 		}
+	}
+}
+
+// SVG sniffing must inspect a bounded prefix without copying a large payload.
+func TestSVGSniffDoesNotCopyPayload(t *testing.T) {
+	data := append([]byte(`<?xml version="1.0"?><SVG xmlns="http://www.w3.org/2000/svg">`), bytes.Repeat([]byte("X"), 1<<20)...)
+	if !isSVGImage(data) {
+		t.Fatal("SVG not recognized")
+	}
+	if allocations := testing.AllocsPerRun(10, func() { _ = isSVGImage(data) }); allocations != 0 {
+		t.Fatalf("SVG sniff allocated %v times; want no payload copy", allocations)
 	}
 }

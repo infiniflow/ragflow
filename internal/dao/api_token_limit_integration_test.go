@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"ragflow/internal/entity"
+	"ragflow/internal/testutil"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
@@ -44,7 +45,7 @@ func TestAPITokenLimitConcurrentMySQL(t *testing.T) {
 		t.Fatal("invalid MySQL DSN")
 	}
 	config.DBName = ""
-	admin, err := gorm.Open(mysql.Open(config.FormatDSN()), &gorm.Config{})
+	admin, err := gorm.Open(mysql.Open(config.FormatDSN()), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal("connect to test MySQL")
 	}
@@ -65,7 +66,7 @@ func TestAPITokenLimitConcurrentMySQL(t *testing.T) {
 	})
 	config.DBName = name
 	config.ParseTime = true
-	db, err := gorm.Open(mysql.Open(config.FormatDSN()), &gorm.Config{})
+	db, err := gorm.Open(mysql.Open(config.FormatDSN()), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal("connect to disposable database")
 	}

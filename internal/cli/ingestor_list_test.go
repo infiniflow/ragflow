@@ -12,6 +12,7 @@
 //  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 //  See the License for the specific language governing permissions and
 //  limitations under the License.
+//
 
 package cli
 
@@ -85,7 +86,7 @@ func TestListIngestors(t *testing.T) {
 				tt.setup(c)
 			}
 
-			cmd, err := NewParser("LIST INGESTORS;").Parse(c.Config.CLIMode)
+			cmd, err := NewParser("LIST INGESTOR CLIENTS;").Parse(c.Config.CLIMode)
 			if err != nil {
 				t.Fatal(err)
 			}

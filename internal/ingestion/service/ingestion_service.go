@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
 	servicepkg "ragflow/internal/service"
+	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 	documentpkg "ragflow/internal/service/document"
 	"ragflow/internal/service/ingestprogress"
@@ -114,8 +115,8 @@ type Ingestor struct {
 	// (e.g. tests that don't exercise it).
 	memorySvc *servicepkg.MemoryMessageService
 
-	// knowledgeCompile is the dataset-level post-processing consumer (§11,
-	// Option E) owned by this ingestor. It is driven by kcConcurrency owned
+	// knowledgeCompile is the dataset-level post-processing consumer owned by
+	// this ingestor. It is driven by kcConcurrency owned
 	// worker goroutines, each running the Consumer's Run loop (poll MySQL
 	// scheduling rows + NATS notify → claim closed batch → merge → ack). The
 	// MySQL knowledge_compile_docs and its queue tables are the scheduling
@@ -148,6 +149,11 @@ type Ingestor struct {
 	// reconcileMemoryTasks republishes due durable memory task wake-ups. Tests
 	// may replace it to verify lifecycle behavior without a database or broker.
 	reconcileMemoryTasks func(ctx context.Context) error
+
+	// lastConsolidationReconcile is the last time the loop also looked for
+	// consolidation states without a durable task. The loop is single-goroutine,
+	// so the field needs no lock.
+	lastConsolidationReconcile time.Time
 
 	// cancelCheck is polled periodically (pollCancelInterval) during task
 	// execution. When it returns true the task's context is cancelled, which
@@ -245,6 +251,33 @@ func NewIngestor(name string, maxConcurrency int32, tier common.Tier, deps *inge
 // ingestionDB is the relational handle injected at assembly time. The history
 // writers on the task path use it; nil means this ingestor has no database and
 // the history is not recorded.
+// attributionUserIDForTask resolves the user to attribute a background task's
+// model usage to. Tasks created from an authenticated request carry task.UserID;
+// tasks created without a login (e.g. system-triggered runs) fall back to the
+// tenant owner, matching the authorization fallback in
+// dispatchModelAuthorizationContext so usage attribution never changes who may
+// use a model. Returns "" when no user can be resolved (e.g. nil DB in tests).
+func attributionUserIDForTask(ctx context.Context, db *gorm.DB, task *entity.IngestionTask) string {
+	if db == nil || task == nil {
+		return ""
+	}
+	if task.UserID != "" {
+		return task.UserID
+	}
+	if task.DatasetID == "" {
+		return ""
+	}
+	tenantID, err := dao.GetTenantIDByKBID(ctx, db, task.DatasetID)
+	if err != nil || tenantID == "" {
+		return ""
+	}
+	owner, err := dao.NewUserTenantDAO().GetOwnerByTenantID(ctx, db, tenantID)
+	if err != nil || owner == nil {
+		return ""
+	}
+	return owner.UserID
+}
+
 func (e *Ingestor) ingestionDB() *gorm.DB {
 	if e == nil || e.deps == nil {
 		return nil
@@ -264,6 +297,11 @@ const consumeErrorBackoff = 1 * time.Second
 const (
 	defaultMemoryTaskReconcileInterval  = 10 * time.Second
 	defaultMemoryTaskReconcileBatchSize = 100
+	// consolidationReconcileEvery is how often the memory reconcile loop also
+	// looks for consolidation states that never got a durable task. A lost
+	// wake-up is rare, so the cadence is slow enough to stay a rounding error on
+	// the task reconcile it rides along with.
+	consolidationReconcileEvery = 5 * time.Minute
 )
 
 const (
@@ -399,6 +437,7 @@ func (e *Ingestor) taskReconcileLoop() {
 			if err := e.reconcileStaleTasks(e.ctx); err != nil && !errors.Is(err, context.Canceled) {
 				common.Warn(fmt.Sprintf("reconcile stranded SCHEDULED tasks: %v", err))
 			}
+			chunkversion.RetryImageCleanup(e.ctx, e.deps.Engine, e.deps.KV)
 		}
 	}
 }
@@ -458,13 +497,27 @@ func (e *Ingestor) brokerIdle() (bool, error) {
 	return pending == 0 && ackPending == 0, nil
 }
 
-// defaultReconcileMemoryTasks publishes one bounded batch of due wake-ups.
+// defaultReconcileMemoryTasks publishes one bounded batch of due wake-ups. On a
+// slower cadence it also recovers consolidation states that never got a task:
+// ReconcileMemoryTasks only republishes tasks that already exist, so a memory
+// whose state row says pending but which has no task would otherwise wait for the
+// next extraction to notice it.
 func (e *Ingestor) defaultReconcileMemoryTasks(ctx context.Context) error {
 	batchSize := e.memoryReconcileBatchSize
 	if batchSize <= 0 {
 		batchSize = defaultMemoryTaskReconcileBatchSize
 	}
-	return e.memorySvc.ReconcileMemoryTasks(ctx, batchSize)
+	err := e.memorySvc.ReconcileMemoryTasks(ctx, batchSize)
+
+	now := time.Now()
+	if !e.lastConsolidationReconcile.IsZero() && now.Sub(e.lastConsolidationReconcile) < consolidationReconcileEvery {
+		return err
+	}
+	e.lastConsolidationReconcile = now
+	if consolidateErr := e.memorySvc.ReconcileMemoryConsolidations(ctx, batchSize); consolidateErr != nil {
+		err = errors.Join(err, consolidateErr)
+	}
+	return err
 }
 
 // tierPuller is implemented by message-queue engines that can drain only the
@@ -581,22 +634,11 @@ func (e *Ingestor) SetKnowledgeCompileModelConfig(llmID, embedding string) {
 	e.kcEmbedding = embedding
 }
 
-// SetKnowledgeCompileConcurrency sets the number of parallel dataset-level
-// compile workers. Multiple datasets compile concurrently (each worker runs its
-// own Run loop that claims a KB's closed batch and merges it); the per-KB claim
-// row serializes the same dataset, preserving the §11 O(unique pairs)
-// merged-dedup invariant. Call before Start. A value <= 0 falls back to
-// runtime.NumCPU() at start time.
-func (e *Ingestor) SetKnowledgeCompileConcurrency(n int32) {
-	e.kcConcurrency = n
-}
-
 // startDatasetKnowledgeCompile provisions the dataset-level compile scheduling
 // store (MySQL scheduling tables + NATS notify subject), builds the
 // Consumer, and starts the owned compile-worker pool. The consumer is driven by
 // the ingestor's own goroutine set — kcConcurrency compileLoop workers, each
-// running the Consumer's Run loop (see §11.7 of knowledge_compile_design.md) —
-// so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
+// running the Consumer's Run loop — so its lifecycle shares the ingestor's. Best-effort: any provisioning failure
 // is logged and the pipeline continues to write available_int=0 compiled
 // chunks; they just won't be merged until a scheduler is available.
 func (e *Ingestor) startDatasetKnowledgeCompile() {
@@ -618,7 +660,7 @@ func (e *Ingestor) startDatasetKnowledgeCompile() {
 	// kcConcurrency owned workers, each running its own Run loop. Concurrency is
 	// bounded by the goroutine count itself (no extra semaphore). Different
 	// datasets compile in parallel while the same dataset is serialized by its
-	// MySQL claim row — preserving the §11 invariant that merged dedup stays
+	// MySQL claim row — preserving the invariant that merged dedup stays
 	// O(unique pairs) instead of O(N).
 	for i := int32(0); i < n; i++ {
 		e.compileWg.Add(1)
@@ -801,10 +843,13 @@ func (e *Ingestor) handleAndExecute(w *worker, handle common.TaskHandle) {
 	// Attribute the run to the user who created the task: the pipeline's model
 	// resolutions and usage records (embedder, knowledge compiler) run on this
 	// context, and without an authenticated user their usage rows carry an
-	// empty user_id and user_email. WithIdentity keeps the tenant already on
-	// the context (pipeline components re-scope it per dataset downstream).
-	if task.UserID != "" {
-		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, task.UserID, permission.TenantIDFromContext(taskCtx.Ctx))
+	// empty user_id and user_email. Tasks created without a login fall back to
+	// the tenant owner — the same fallback used by model-group authorization —
+	// so attribution never changes who may use a model. WithIdentity keeps the
+	// tenant already on the context (pipeline components re-scope it per
+	// dataset downstream).
+	if userID := attributionUserIDForTask(taskCtx.Ctx, e.ingestionDB(), task); userID != "" {
+		taskCtx.Ctx = permission.WithIdentity(taskCtx.Ctx, userID, permission.TenantIDFromContext(taskCtx.Ctx))
 	}
 	// The ingestor name and NATS subject already ride on the root context
 	// (set in NewIngestor); here we add the worker that claimed this task so the
@@ -935,12 +980,6 @@ func (e *Ingestor) workerLoop(w *worker) {
 	}
 }
 
-func (e *Ingestor) executeMemoryTask(ctx context.Context, taskCtx *taskpkg.TaskContext) {
-	hb := NewHeartbeat(taskCtx.ID(), taskCtx.Handle, e.heartbeatInterval).WithContext(ctx)
-	hb.Start()
-	e.executeMemoryTaskWithHeartbeat(ctx, taskCtx, hb)
-}
-
 // executeMemoryTaskWithHeartbeat settles a memory handle with the heartbeat
 // that the receiving worker started before admission.
 func (e *Ingestor) executeMemoryTaskWithHeartbeat(ctx context.Context, taskCtx *taskpkg.TaskContext, hb *Heartbeat) {
@@ -1010,26 +1049,29 @@ func (e *Ingestor) executeTaskWithHeartbeat(ctx context.Context, taskCtx *taskpk
 
 	// Derive a per-task cancelable context so that an external cancel
 	// signal (the task's STOPPING status) can stop only this task without
-	// affecting the whole Ingestor.
-	perTaskCtx, perTaskCancel := context.WithCancel(taskCtx.Ctx)
+	// affecting the whole Ingestor. The cancellation cause distinguishes a
+	// user stop from ingestor shutdown so downstream metering can bill the
+	// pages parsed by a user-canceled task.
+	perTaskCtx, perTaskCancel := context.WithCancelCause(taskCtx.Ctx)
 	taskCtx.Ctx = perTaskCtx
+	cancelByUser := func() { perTaskCancel(common.ErrTaskCanceledByUser) }
 	cancelDone := make(chan struct{})
 	pollExited := make(chan struct{})
 	go func() {
 		defer close(pollExited)
-		e.pollCancel(task.ID, perTaskCancel, cancelDone)
+		e.pollCancel(task.ID, cancelByUser, cancelDone)
 	}()
 	defer func() {
 		close(cancelDone)
 		<-pollExited
-		perTaskCancel()
+		perTaskCancel(nil)
 	}()
 
 	// Synchronous check: if a stop was accepted between MQ delivery and
 	// worker claim, stop before the pipeline even starts.
 	if e.cancelCheck(ctx, task.ID) {
 		common.Info(fmt.Sprintf("Task %s cancel detected before pipeline start, cancelling", task.ID))
-		perTaskCancel()
+		cancelByUser()
 	}
 
 	e.settleMessage(ctx, taskCtx, hb, func(ctx context.Context) bool {
@@ -1455,6 +1497,7 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	if err != nil {
 		return fmt.Errorf("load task context for %s: %w", ingestionTask.ID, err)
 	}
+	ctx = e.ingestionTaskSvc.EnrichIngestIdentity(ctx, e.deps.DB, ingestionTask, &docTaskCtx.Doc)
 
 	pipelineID := strings.TrimSpace(docTaskCtx.PipelineID)
 	parserID := strings.TrimSpace(docTaskCtx.Doc.ParserID)
@@ -1534,6 +1577,14 @@ func (e *Ingestor) defaultRunDocumentTask(ctx context.Context, ingestionTask *en
 	sink.Close()
 	if err != nil {
 		return err
+	}
+	if pipelineLogID != "" {
+		found, err := dao.NewPipelineOperationLogDAO().UpdateCompletedProgress(ctx, e.deps.DB, pipelineLogID, sink.progress.Percent())
+		if err != nil {
+			common.Warn(fmt.Sprintf("update completed progress for run %s: %v", pipelineLogID, err))
+		} else if !found {
+			common.Warn(fmt.Sprintf("completed progress refresh found no run %s", pipelineLogID))
+		}
 	}
 	e.stagePendingCompileEvent(ingestionTask.ID, docTaskCtx.Tenant.ID, result)
 	// The run closes the history for whoever queued it. This context is the

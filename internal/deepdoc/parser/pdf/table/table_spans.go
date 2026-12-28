@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package table
 
 import (
@@ -51,9 +67,8 @@ func gridBounds(rows [][]pdf.TSRCell) (colLeft, colRight, rowTop, rowBott []floa
 	return colLeft, colRight, rowTop, rowBott
 }
 
-// calSpans computes colspan and rowspan for spanning cells in the grid.
+// CalSpans computes colspan and rowspan for spanning cells in the grid.
 // Returns spanInfo (row,col → colspan,rowspan) and covered (cells hidden by spans).
-// Matches Python's __cal_spans (table_structure_recognizer.py:535).
 func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 	spanInfo := make(map[[2]int][2]int)
 	covered := make(map[[2]int]bool)
@@ -68,7 +83,7 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 	nCols := len(colLeft)
 	nRows := len(rowTop)
 
-	// Only cells explicitly labelled "spanning" participate (Python's SP).
+	// Only cells explicitly labelled "spanning" participate.
 	// A plain header must never become a span origin: a cross-page merge can
 	// widen a header bbox over a neighbouring column.
 	for i, row := range rows {
@@ -84,10 +99,10 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 				continue
 			}
 			// Collect every column/row whose center lies inside this cell's
-			// X/Y range — on BOTH sides of the origin, matching Python's
-			// __cal_spans (it iterates all columns j != b["cn"], not just the
-			// ones to the right). A leftward span (SP box at the right edge
-			// covering a column to its left) is therefore detected too.
+			// X/Y range — on BOTH sides of the origin (all columns k != j, not
+			// just those to the right). A leftward span (spanning box at the
+			// right edge covering a column to its left) is therefore detected
+			// too.
 			csCols := []int{j}
 			for k := 0; k < nCols; k++ {
 				if k == j {
@@ -120,8 +135,8 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 				continue
 			}
 			// The covered region is the full contiguous rectangle from the
-			// min to the max covered index (Python: colspan/rowspan =
-			// range(min, max+1)), so cs/rs are the rectangle's width/height.
+			// min to the max covered index ([min, max] inclusive), so cs/rs
+			// are the rectangle's width/height.
 			minC, maxC := j, j
 			for _, c := range csCols {
 				if c < minC {
@@ -143,8 +158,7 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 			cs, rs := maxC-minC+1, maxR-minR+1
 			spanInfo[[2]int{i, j}] = [2]int{cs, rs}
 			// Mark covered cells first, unconditionally — a covered cell
-			// is dropped from rendered output whether or not it carries
-			// text (Python sets tbl[r][c] = None for every covered cell).
+			// is dropped from rendered output whether or not it carries text.
 			for ri := minR; ri <= maxR && ri < nRows; ri++ {
 				for cj := minC; cj <= maxC && cj < nCols; cj++ {
 					if cj >= len(rows[ri]) {
@@ -155,9 +169,9 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 					}
 				}
 			}
-			// Fold covered-cell text into the span origin, matching Python's
-			// __cal_spans. Covered cells keep their bbox and text, so this is
-			// where their text reaches the rendered span cell.
+			// Fold covered-cell text into the span origin. Covered cells keep
+			// their bbox and text, so this is where their text reaches the
+			// rendered span cell.
 			var merged []string
 			seen := map[string]bool{}
 			for ri := minR; ri <= maxR && ri < nRows; ri++ {
@@ -182,10 +196,8 @@ func CalSpans(rows [][]pdf.TSRCell) (map[[2]int][2]int, map[[2]int]bool) {
 }
 
 // MarkCoveredCells tags every cell covered by a span with a "covered" label
-// so downstream consumers can drop them, matching Python's HTML output, which
-// omits covered <td> entirely (construct_table __html_table skips arr is
-// None). The parity harness reads this to reproduce Python's per-row column
-// counts (a span merges covered columns into one rendered cell).
+// so downstream consumers (HTML rendering and RowsToStrings) can omit them;
+// a span merges covered columns into one rendered cell.
 func MarkCoveredCells(rows [][]pdf.TSRCell, covered map[[2]int]bool) {
 	for pos := range covered {
 		r, c := pos[0], pos[1]

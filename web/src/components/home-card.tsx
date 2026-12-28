@@ -71,7 +71,7 @@ export function HomeCard({
       }}
       tabIndex={onClick ? 0 : undefined}
       className={cn(
-        'rounded-xl px-2.5 py-4 flex gap-2 items-start group h-full w-full',
+        'rounded-xl px-2.5 py-4 flex gap-2 items-start group h-full w-full bg-transparent hover:bg-bg-input transition-colors',
         onClick && 'hover:shadow-md cursor-pointer',
         className,
       )}

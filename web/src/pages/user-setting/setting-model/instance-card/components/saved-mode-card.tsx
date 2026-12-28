@@ -23,7 +23,6 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
-import { LLMFactory } from '@/constants/llm';
 import { useTranslate } from '@/hooks/common-hooks';
 import { ListChevronsDownUp, ListChevronsUpDown, Trash2 } from 'lucide-react';
 import {
@@ -37,7 +36,6 @@ import { useTranslation } from 'react-i18next';
 import { ModelInstanceOwnerBadge } from '@/ee/components/model-instance-owner-badge';
 import { DRAFT_INSTANCE_SENTINEL, SavedModeCardProps } from '../interface';
 import { ModelsSection } from '../models-section';
-import VerifyButton from '../verify-button';
 import { InstanceSaveButton } from './instance-save-button';
 import { cn } from '@/lib/utils';
 
@@ -55,7 +53,6 @@ export function SavedModeCard({
   formFields,
   formDefaultValues,
   formRef,
-  handleVerify,
   handleDelete,
   handleSave,
   saving,
@@ -101,11 +98,6 @@ export function SavedModeCard({
     }
   }, [renaming]);
 
-  const startRename = () => {
-    setRenameValue(editedInstanceName);
-    setRenaming(true);
-  };
-
   const commitRename = () => {
     setRenaming(false);
     const trimmed = renameValue.trim();
@@ -137,7 +129,7 @@ export function SavedModeCard({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="bg-bg-card px-5 py-3 rounded-xl"
+      className="border border-border-button px-5 py-3 rounded-xl"
     >
       <CollapsibleTrigger asChild>
         <div
@@ -273,4 +265,8 @@ export function SavedModeCard({
  * The saved instance header now renders `ModelInstanceOwnerBadge` next to the
  * instance name so shared instances show their owner. There is no overlay seam
  * for the header content; preserve this when merging from upstream.
+ *
+ * Card container also uses a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. Preserve this when merging upstream.
  */

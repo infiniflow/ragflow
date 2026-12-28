@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { Operator } from '../../constant';
 import ArXivForm from './arxiv-form';
 import BingForm from './bing-form';
@@ -13,10 +29,16 @@ import SofyaForm from './sofya-form';
 import DatacircleForm from './datacircle-form';
 import Search1APIForm from './search1api-form';
 import SearchApiForm from './searchapi-form';
+import OctenForm from './octen-form';
+import ExaForm from './exa-form';
+import GainflowForm from './gainflow-form';
+import BattleTrainingForm from './battle-training-form';
 import SpecStreamForm from './specstream-form';
+import TinyFishSearchForm from './tinyfish-form';
 import AnySearchDiscoverForm from './anysearch-discover-form';
 import AnySearchExtractForm from './anysearch-extract-form';
 import AnySearchSearchForm from './anysearch-search-form';
+import OneCLIRequestForm from './onecli-form';
 import YouComForm from './youcom-form';
 import PerplexityForm from './perplexity-form';
 import PubMedForm from './pubmed-form';
@@ -58,10 +80,16 @@ export const ToolFormConfigMap = {
   [Operator.Search1APISearch]: Search1APIForm,
   [Operator.Search1APICrawl]: ApiKeyToolForm,
   [Operator.SearchApiSearch]: SearchApiForm,
+  [Operator.TinyFishSearch]: TinyFishSearchForm,
+  [Operator.OctenSearch]: OctenForm,
+  [Operator.ExaSearch]: ExaForm,
+  [Operator.GainflowSearch]: GainflowForm,
+  [Operator.BattleTraining]: BattleTrainingForm,
   [Operator.SpecStreamSearch]: SpecStreamForm,
   [Operator.SpecStreamExtract]: ApiKeyToolForm,
   [Operator.AnySearchSearch]: AnySearchSearchForm,
   [Operator.AnySearchDiscover]: AnySearchDiscoverForm,
+  [Operator.OneCLIRequest]: OneCLIRequestForm,
   [Operator.AnySearchExtract]: AnySearchExtractForm,
   [Operator.Datacircle]: DatacircleForm,
 };

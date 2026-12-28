@@ -1,3 +1,19 @@
+/*
+ *  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 import { DynamicForm } from '@/components/dynamic-form';
 import { SettingsFormLayout } from '@/components/settings-form-layout';
 import {
@@ -63,12 +79,19 @@ export default function MemoryMessage() {
       description: data?.description || '',
       avatar: data?.avatar || '',
       memory_size: data?.memory_size,
-      memory_type: data?.memory_type,
       temperature: data?.temperature,
       system_prompt: data?.system_prompt || '',
       user_prompt: data?.user_prompt || '',
       forgetting_policy: data?.forgetting_policy || 'FIFO',
       storage_type: data?.storage_type || 'Table',
+      // The decision model does two jobs (consolidation screening and recall
+      // reranking); the reranking model is only the fallback for it. Both are
+      // optional, and an empty value is what the backend reads as "not set".
+      decision_id: data?.decision_id || '',
+      rerank_id: data?.rerank_id || '',
+      // raw is always stored server-side, so it is not part of the selection
+      // the selector edits.
+      memory_type: (data?.memory_type ?? []).filter((type) => type !== 'raw'),
       ...(showPermissionField
         ? { permissions: data?.permissions || 'me' }
         : {}),

@@ -36,7 +36,7 @@ import (
 
 // Providers, endpoints and clients are listed alphabetically by provider id
 // (anysearch, brave, exa, firecrawl, keirolabs, linkup, parallel, perplexity, querit,
-// search1api, searchapi, serply, specstream, tavily, youcom) so a new provider has exactly
+// search1api, searchapi, serply, specstream, tapline, tavily, youcom) so a new provider has exactly
 // one obvious place in each list.
 // Tavily's endpoint lives with its retrieval code in chat_pipeline.go, which is
 // why it has no entry here.
@@ -54,6 +54,7 @@ const (
 	webSearchProviderSearchAPI  = "searchapi"
 	webSearchProviderSerply     = "serply"
 	webSearchProviderSpecStream = "specstream"
+	webSearchProviderTapline    = "tapline"
 	webSearchProviderTavily     = "tavily"
 	webSearchProviderYouCom     = "youcom"
 
@@ -71,6 +72,7 @@ const (
 	searchapiWebSearchEndpoint  = "https://www.searchapi.io/api/v1/search"
 	serplyWebSearchEndpoint     = "https://api.serply.io/v1/search/"
 	specstreamWebSearchEndpoint = "https://api.specstream.ai/v1/web-search"
+	taplineWebSearchEndpoint    = "https://api.tapline.sh/v1/brave-search/search"
 	// webSearchResultCount is how many hits every provider is asked for. Six
 	// keeps the web block in a prompt the size of one corpus chunk set — the
 	// point is to give the model something to cite, not to mirror a full SERP.
@@ -85,12 +87,7 @@ const (
 )
 
 var (
-	anySearchWebSearchHTTPClient = &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	anySearchWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
 	braveWebSearchHTTPClient      = &http.Client{Timeout: 30 * time.Second}
 	exaWebSearchHTTPClient        = &http.Client{Timeout: 30 * time.Second}
 	firecrawlWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
@@ -103,6 +100,7 @@ var (
 	searchapiWebSearchHTTPClient  = &http.Client{Timeout: 30 * time.Second}
 	serplyWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
 	specstreamWebSearchHTTPClient = &http.Client{Timeout: 30 * time.Second}
+	taplineWebSearchHTTPClient    = &http.Client{Timeout: 30 * time.Second, CheckRedirect: refuseWebSearchRedirect}
 	youComWebSearchHTTPClient     = &http.Client{Timeout: 30 * time.Second}
 	// Tavily is reached from two call sites (the chat pipeline and the deep
 	// researcher) and they used different timeouts; keeping one client per
@@ -112,6 +110,125 @@ var (
 	tavilyDeepResearchHTTPClient = &http.Client{Timeout: 15 * time.Second}
 	errWebSearchResponseTooLarge = fmt.Errorf("response body exceeds %d bytes", webSearchMaxResponseBytes)
 )
+
+// refuseWebSearchRedirect stops at the redirect response: http.Client forwards
+// custom key headers such as X-API-Key to the redirect target.
+func refuseWebSearchRedirect(_ *http.Request, _ []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+type webSearchRetriever func(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error)
+
+// webSearchProviderSpec says how to reach one provider. client points at the
+// package variable so replacing that variable takes effect on the next search.
+type webSearchProviderSpec struct {
+	keyOptional bool
+	client      **http.Client
+	endpoint    string
+	retrieve    webSearchRetriever
+}
+
+// webSearchProviders is the one list of supported providers. The prompt config
+// key of each is its id followed by "_api_key".
+//
+// keyOptional marks providers usable with no key. Free tier != keyless: Exa's
+// free 1,000 requests/month still requires a key on every call, so it does not
+// get this carve-out.
+var webSearchProviders = map[string]webSearchProviderSpec{
+	// AnySearch accepts anonymous requests on the same search endpoint and
+	// sends Authorization only when a key is saved.
+	webSearchProviderAnySearch: {
+		keyOptional: true,
+		client:      &anySearchWebSearchHTTPClient,
+		endpoint:    anySearchWebSearchEndpoint,
+		retrieve:    retrieveAnySearchWebSearch,
+	},
+	webSearchProviderBrave: {
+		client:   &braveWebSearchHTTPClient,
+		endpoint: braveWebSearchEndpoint,
+		retrieve: retrieveBraveWebSearch,
+	},
+	webSearchProviderExa: {
+		client:   &exaWebSearchHTTPClient,
+		endpoint: exaWebSearchEndpoint,
+		retrieve: retrieveExaWebSearch,
+	},
+	webSearchProviderFirecrawl: {
+		client:   &firecrawlWebSearchHTTPClient,
+		endpoint: firecrawlWebSearchEndpoint,
+		retrieve: retrieveFirecrawlWebSearch,
+	},
+	webSearchProviderKeirolabs: {
+		client:   &keirolabsWebSearchHTTPClient,
+		endpoint: keirolabsWebSearchEndpoint,
+		retrieve: retrieveKeirolabsWebSearch,
+	},
+	webSearchProviderLinkup: {
+		client:   &linkupWebSearchHTTPClient,
+		endpoint: linkupWebSearchEndpoint,
+		retrieve: retrieveLinkupWebSearch,
+	},
+	webSearchProviderParallel: {
+		client:   &parallelWebSearchHTTPClient,
+		endpoint: parallelWebSearchEndpoint,
+		retrieve: retrieveParallelWebSearch,
+	},
+	webSearchProviderPerplexity: {
+		client:   &perplexityWebSearchHTTPClient,
+		endpoint: perplexityWebSearchEndpoint,
+		retrieve: retrievePerplexityWebSearch,
+	},
+	webSearchProviderQuerit: {
+		client:   &queritWebSearchHTTPClient,
+		endpoint: queritWebSearchEndpoint,
+		retrieve: retrieveQueritWebSearch,
+	},
+	webSearchProviderSearch1API: {
+		client:   &search1apiWebSearchHTTPClient,
+		endpoint: search1apiWebSearchEndpoint,
+		retrieve: retrieveSearch1APIWebSearch,
+	},
+	webSearchProviderSearchAPI: {
+		client:   &searchapiWebSearchHTTPClient,
+		endpoint: searchapiWebSearchEndpoint,
+		retrieve: retrieveSearchAPIWebSearch,
+	},
+	webSearchProviderSerply: {
+		client:   &serplyWebSearchHTTPClient,
+		endpoint: serplyWebSearchEndpoint,
+		retrieve: retrieveSerplyWebSearch,
+	},
+	webSearchProviderSpecStream: {
+		client:   &specstreamWebSearchHTTPClient,
+		endpoint: specstreamWebSearchEndpoint,
+		retrieve: retrieveSpecStreamWebSearch,
+	},
+	webSearchProviderTapline: {
+		client:   &taplineWebSearchHTTPClient,
+		endpoint: taplineWebSearchEndpoint,
+		retrieve: retrieveTaplineWebSearch,
+	},
+	// Tavily has no retrieve func: retrieveWebSearchWithTavily calls the one its
+	// caller passes in.
+	webSearchProviderTavily: {},
+	// You.com serves a dedicated keyless endpoint (a different path, same
+	// response shape, rate limited per source IP, and it rejects an X-API-Key
+	// header; see youcom.EndpointFor). A key moves to the keyed endpoint and
+	// lifts the limit.
+	webSearchProviderYouCom: {
+		keyOptional: true,
+		client:      &youComWebSearchHTTPClient,
+		retrieve: func(ctx context.Context, client *http.Client, _ string, apiKey, query string) (map[string]interface{}, error) {
+			return retrieveYouComWebSearch(ctx, client, youcom.EndpointFor(apiKey), apiKey, query)
+		},
+	},
+}
 
 type webSearchProviderConfig struct {
 	Provider string
@@ -132,58 +249,14 @@ func resolveWebSearchProvider(promptConfig map[string]interface{}) *webSearchPro
 		}
 	}
 
-	apiKeyField := ""
-	// keyOptional marks providers usable with no key.
-	// AnySearch accepts anonymous requests on the same search endpoint and
-	// sends Authorization only when a key is saved.
-	// You.com serves a dedicated keyless endpoint (a different path, same
-	// response shape, rate limited per source IP, and it rejects an X-API-Key
-	// header; see youcom.EndpointFor). A key moves to the keyed endpoint and
-	// lifts the limit.
-	//
-	// Free tier != keyless: Exa's free 1,000 requests/month still requires a key
-	// on every call, so it does not get this carve-out.
-	keyOptional := false
-	switch provider {
-	case webSearchProviderAnySearch:
-		apiKeyField = "anysearch_api_key"
-		keyOptional = true
-	case webSearchProviderBrave:
-		apiKeyField = "brave_api_key"
-	case webSearchProviderExa:
-		apiKeyField = "exa_api_key"
-	case webSearchProviderFirecrawl:
-		apiKeyField = "firecrawl_api_key"
-	case webSearchProviderKeirolabs:
-		apiKeyField = "keirolabs_api_key"
-	case webSearchProviderLinkup:
-		apiKeyField = "linkup_api_key"
-	case webSearchProviderParallel:
-		apiKeyField = "parallel_api_key"
-	case webSearchProviderPerplexity:
-		apiKeyField = "perplexity_api_key"
-	case webSearchProviderQuerit:
-		apiKeyField = "querit_api_key"
-	case webSearchProviderSearch1API:
-		apiKeyField = "search1api_api_key"
-	case webSearchProviderSearchAPI:
-		apiKeyField = "searchapi_api_key"
-	case webSearchProviderSerply:
-		apiKeyField = "serply_api_key"
-	case webSearchProviderSpecStream:
-		apiKeyField = "specstream_api_key"
-	case webSearchProviderTavily:
-		apiKeyField = "tavily_api_key"
-	case webSearchProviderYouCom:
-		apiKeyField = "youcom_api_key"
-		keyOptional = true
-	default:
+	spec, supported := webSearchProviders[provider]
+	if !supported {
 		return nil
 	}
 
-	apiKey, _ := promptConfig[apiKeyField].(string)
+	apiKey, _ := promptConfig[provider+"_api_key"].(string)
 	apiKey = strings.TrimSpace(apiKey)
-	if apiKey == "" && !keyOptional {
+	if apiKey == "" && !spec.keyOptional {
 		return nil
 	}
 	return &webSearchProviderConfig{
@@ -226,124 +299,14 @@ func retrieveWebSearchWithTavily(
 	if provider == nil {
 		return nil, fmt.Errorf("web search provider is not configured")
 	}
-	switch provider.Provider {
-	case webSearchProviderAnySearch:
-		return retrieveAnySearchWebSearch(
-			ctx,
-			anySearchWebSearchHTTPClient,
-			anySearchWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderBrave:
-		return retrieveBraveWebSearch(
-			ctx,
-			braveWebSearchHTTPClient,
-			braveWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderExa:
-		return retrieveExaWebSearch(
-			ctx,
-			exaWebSearchHTTPClient,
-			exaWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderFirecrawl:
-		return retrieveFirecrawlWebSearch(
-			ctx,
-			firecrawlWebSearchHTTPClient,
-			firecrawlWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderKeirolabs:
-		return retrieveKeirolabsWebSearch(
-			ctx,
-			keirolabsWebSearchHTTPClient,
-			keirolabsWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderLinkup:
-		return retrieveLinkupWebSearch(
-			ctx,
-			linkupWebSearchHTTPClient,
-			linkupWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderParallel:
-		return retrieveParallelWebSearch(
-			ctx,
-			parallelWebSearchHTTPClient,
-			parallelWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderPerplexity:
-		return retrievePerplexityWebSearch(
-			ctx,
-			perplexityWebSearchHTTPClient,
-			perplexityWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderQuerit:
-		return retrieveQueritWebSearch(
-			ctx,
-			queritWebSearchHTTPClient,
-			queritWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderSearch1API:
-		return retrieveSearch1APIWebSearch(
-			ctx,
-			search1apiWebSearchHTTPClient,
-			search1apiWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderSearchAPI:
-		return retrieveSearchAPIWebSearch(
-			ctx,
-			searchapiWebSearchHTTPClient,
-			searchapiWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderSerply:
-		return retrieveSerplyWebSearch(
-			ctx,
-			serplyWebSearchHTTPClient,
-			serplyWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderSpecStream:
-		return retrieveSpecStreamWebSearch(
-			ctx,
-			specstreamWebSearchHTTPClient,
-			specstreamWebSearchEndpoint,
-			provider.APIKey,
-			question,
-		)
-	case webSearchProviderTavily:
+	if provider.Provider == webSearchProviderTavily {
 		return tavilyRetrieve(ctx, provider.APIKey, question)
-	case webSearchProviderYouCom:
-		return retrieveYouComWebSearch(
-			ctx,
-			youComWebSearchHTTPClient,
-			youcom.EndpointFor(provider.APIKey),
-			provider.APIKey,
-			question,
-		)
-	default:
+	}
+	spec, supported := webSearchProviders[provider.Provider]
+	if !supported {
 		return nil, fmt.Errorf("unsupported web search provider %q", provider.Provider)
 	}
+	return spec.retrieve(ctx, *spec.client, spec.endpoint, provider.APIKey, question)
 }
 
 // webSearchHit is what every provider's response collapses into: the three
@@ -407,11 +370,81 @@ func webSearchPayload(idPrefix string, hits []webSearchHit) map[string]interface
 	}
 }
 
+// buildWebSearchPayload maps one provider's results to hits and builds the
+// retrieval payload from them.
+func buildWebSearchPayload[T any](provider string, results []T, buildHit func(T) webSearchHit) map[string]interface{} {
+	hits := make([]webSearchHit, 0, len(results))
+	for _, result := range results {
+		hits = append(hits, buildHit(result))
+	}
+	return webSearchPayload(provider, hits)
+}
+
+func decodeWebSearchEnvelope(responseBody []byte, provider string) (map[string]json.RawMessage, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(responseBody, &envelope); err != nil {
+		return nil, fmt.Errorf("%s: decode response: %w", provider, err)
+	}
+	if envelope == nil {
+		return nil, fmt.Errorf("%s: response must be an object", provider)
+	}
+	return envelope, nil
+}
+
+// decodeWebSearchResultsField reads the result list at field. A missing field
+// means no hits; null or a non-array is an error.
+func decodeWebSearchResultsField[T any](envelope map[string]json.RawMessage, provider, field string) ([]T, error) {
+	fieldValue, exists := envelope[field]
+	if !exists {
+		return []T{}, nil
+	}
+	if strings.TrimSpace(string(fieldValue)) == "null" {
+		return nil, fmt.Errorf("%s: response field %s must be an array", provider, field)
+	}
+	var results []T
+	if err := json.Unmarshal(fieldValue, &results); err != nil {
+		return nil, fmt.Errorf("%s: response field %s must be an array: %w", provider, field, err)
+	}
+	return results, nil
+}
+
+func decodeWebSearchResults[T any](responseBody []byte, provider, field string) ([]T, error) {
+	envelope, err := decodeWebSearchEnvelope(responseBody, provider)
+	if err != nil {
+		return nil, err
+	}
+	return decodeWebSearchResultsField[T](envelope, provider, field)
+}
+
 type webSearchHTTPStatusError int
 
 func (e webSearchHTTPStatusError) Error() string {
 	return fmt.Sprintf("status %d", int(e))
 }
+
+// redactWebSearchError reduces a webSearchRequest failure to a safe category or
+// code: transport errors may contain credentials or request data, and callers
+// log what they receive.
+func redactWebSearchError(provider string, err error) error {
+	var status webSearchHTTPStatusError
+	var networkError net.Error
+	switch {
+	case errors.As(err, &status):
+		return fmt.Errorf("%s: HTTP status %d", provider, int(status))
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%s: %w", provider, context.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%s: %w", provider, context.DeadlineExceeded)
+	case errors.As(err, &networkError) && networkError.Timeout():
+		return fmt.Errorf("%s: request timed out", provider)
+	case errors.Is(err, errWebSearchResponseTooLarge):
+		return fmt.Errorf("%s: %w", provider, errWebSearchResponseTooLarge)
+	default:
+		return fmt.Errorf("%s: request failed", provider)
+	}
+}
+
+type webSearchResponseObserver func(status int, headers http.Header, body []byte)
 
 // webSearchRequest performs one provider call and returns the response body.
 // Providers differ only in method, headers and body; the shared helper bounds
@@ -423,6 +456,7 @@ func webSearchRequest(
 	endpoint string,
 	headers map[string]string,
 	body io.Reader,
+	observers ...webSearchResponseObserver,
 ) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
@@ -437,7 +471,13 @@ func webSearchRequest(
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	failed := response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices
+	if failed {
+		for _, observe := range observers {
+			if observe != nil {
+				observe(response.StatusCode, response.Header, nil)
+			}
+		}
 		return nil, webSearchHTTPStatusError(response.StatusCode)
 	}
 	// Cap the body: a misbehaving or compromised provider must not be able to make
@@ -446,6 +486,15 @@ func webSearchRequest(
 	// 2000 characters each), and exceeding it is an error rather than a silent
 	// truncation that would surface later as an unparseable JSON body.
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, webSearchMaxResponseBytes+1))
+	observedBody := responseBody
+	if err != nil || len(responseBody) > webSearchMaxResponseBytes {
+		observedBody = nil
+	}
+	for _, observe := range observers {
+		if observe != nil {
+			observe(response.StatusCode, response.Header, observedBody)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
@@ -482,50 +531,44 @@ func retrieveAnySearchWebSearch(
 		"Accept":       "application/json",
 		"Content-Type": "application/json",
 	}
-	if key := strings.TrimSpace(apiKey); key != "" {
+	key := strings.TrimSpace(apiKey)
+	if key != "" {
 		headers["Authorization"] = "Bearer " + key
 	}
-	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(requestBody))
+	diagnostic := anySearchWebSearchDiagnostic{key: key, query: strings.TrimSpace(query)}
+	responseBody, err := webSearchRequest(ctx, client, http.MethodPost, endpoint, headers, bytes.NewReader(requestBody), diagnostic.observe)
 	if err != nil {
-		// Transport errors may contain credentials or request data. Only safe
-		// categories and codes reach the host's ordinary web-search logs.
+		safeErr := redactWebSearchError("anysearch", err)
 		var status webSearchHTTPStatusError
-		var networkError net.Error
-		switch {
-		case errors.As(err, &status):
-			return nil, fmt.Errorf("anysearch: HTTP status %d", int(status))
-		case errors.Is(err, context.Canceled):
-			return nil, fmt.Errorf("anysearch: %w", context.Canceled)
-		case errors.Is(err, context.DeadlineExceeded):
-			return nil, fmt.Errorf("anysearch: %w", context.DeadlineExceeded)
-		case errors.As(err, &networkError) && networkError.Timeout():
-			return nil, fmt.Errorf("anysearch: request timed out")
-		case errors.Is(err, errWebSearchResponseTooLarge):
-			return nil, fmt.Errorf("anysearch: %w", errWebSearchResponseTooLarge)
-		default:
-			return nil, fmt.Errorf("anysearch: request failed")
+		if errors.As(err, &status) {
+			return nil, diagnostic.withRequestID(safeErr)
 		}
+		return nil, safeErr
 	}
 	results, err := decodeAnySearchWebSearchResults(responseBody)
 	if err != nil {
-		return nil, err
+		return nil, diagnostic.withRequestID(err)
 	}
 	hits := make([]webSearchHit, 0, len(results))
 	for _, result := range results {
-		rawURL := strings.TrimSpace(result.URL)
-		parsed, err := url.ParseRequestURI(rawURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-			continue
+		if hit, ok := anySearchChatHit(result); ok {
+			hits = append(hits, hit)
 		}
-		content := result.Content
-		if strings.TrimSpace(content) == "" {
-			content = result.Snippet
-		}
-		hits = append(hits, webSearchHit{
-			Title: result.Title, URL: rawURL, Content: content,
-		})
 	}
 	return webSearchPayload("anysearch", hits), nil
+}
+
+func anySearchChatHit(result anySearchWebSearchResult) (webSearchHit, bool) {
+	rawURL := strings.TrimSpace(result.URL)
+	parsed, err := url.ParseRequestURI(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+		return webSearchHit{}, false
+	}
+	content := strings.TrimSpace(result.Content)
+	if content == "" {
+		content = strings.TrimSpace(result.Snippet)
+	}
+	return webSearchHit{Title: result.Title, URL: rawURL, Content: content}, content != ""
 }
 
 func decodeAnySearchWebSearchResults(responseBody []byte) ([]anySearchWebSearchResult, error) {
@@ -604,15 +647,13 @@ func retrieveBraveWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("brave", results, func(result braveWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: result.Description,
-		})
-	}
-	return webSearchPayload("brave", hits), nil
+		}
+	}), nil
 }
 
 // --- Exa --------------------------------------------------------------------
@@ -698,15 +739,13 @@ func retrieveExaWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("exa", results, func(result exaWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: exaContent(result),
-		})
-	}
-	return webSearchPayload("exa", hits), nil
+		}
+	}), nil
 }
 
 // --- Firecrawl --------------------------------------------------------------
@@ -770,15 +809,13 @@ func retrieveFirecrawlWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("firecrawl", results, func(result firecrawlWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: firecrawlContent(result),
-		})
-	}
-	return webSearchPayload("firecrawl", hits), nil
+		}
+	}), nil
 }
 
 // --- Keirolabs --------------------------------------------------------------
@@ -818,38 +855,17 @@ func retrieveKeirolabsWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("keirolabs", results, func(result keirolabsWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("keirolabs", hits), nil
+		}
+	}), nil
 }
 
 func decodeKeirolabsWebSearchResults(responseBody []byte) ([]keirolabsWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("keirolabs: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("keirolabs: response must be an object")
-	}
-
-	resultsValue, exists := envelope["results"]
-	if !exists {
-		return []keirolabsWebSearchResult{}, nil
-	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("keirolabs: response field results must be an array")
-	}
-	var results []keirolabsWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("keirolabs: response field results must be an array: %w", err)
-	}
-	return results, nil
+	return decodeWebSearchResults[keirolabsWebSearchResult](responseBody, "keirolabs", "results")
 }
 
 // --- Linkup -----------------------------------------------------------------
@@ -910,15 +926,13 @@ func retrieveLinkupWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("linkup", results, func(result linkupWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Name,
 			URL:     result.URL,
 			Content: result.Content,
-		})
-	}
-	return webSearchPayload("linkup", hits), nil
+		}
+	}), nil
 }
 
 // --- Parallel ---------------------------------------------------------------
@@ -992,15 +1006,13 @@ func retrieveParallelWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("parallel", results, func(result parallelWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: parallelContent(result),
-		})
-	}
-	return webSearchPayload("parallel", hits), nil
+		}
+	}), nil
 }
 
 // --- Perplexity -------------------------------------------------------------
@@ -1043,15 +1055,13 @@ func retrievePerplexityWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("perplexity", results, func(result perplexityWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("perplexity", hits), nil
+		}
+	}), nil
 }
 
 // perplexityWebSearchError maps a webSearchRequest failure to a fixed message
@@ -1079,30 +1089,9 @@ func perplexityWebSearchError(err error) error {
 	return fmt.Errorf("perplexity: search request failed; verify the API key and network access, then retry")
 }
 
-// Missing results is empty; null or non-array results is invalid.
 // Dates are ignored because webSearchHit has no date fields.
 func decodePerplexityWebSearchResults(responseBody []byte) ([]perplexityWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("perplexity: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("perplexity: response must be an object")
-	}
-
-	resultsValue, exists := envelope["results"]
-	if !exists {
-		return []perplexityWebSearchResult{}, nil
-	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("perplexity: response field results must be an array")
-	}
-
-	var results []perplexityWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("perplexity: response field results must be an array: %w", err)
-	}
-	return results, nil
+	return decodeWebSearchResults[perplexityWebSearchResult](responseBody, "perplexity", "results")
 }
 
 type queritWebSearchResult struct {
@@ -1140,15 +1129,13 @@ func retrieveQueritWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("querit", results, func(result queritWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("querit", hits), nil
+		}
+	}), nil
 }
 
 func decodeQueritWebSearchResults(responseBody []byte) ([]queritWebSearchResult, error) {
@@ -1221,39 +1208,17 @@ func retrieveSearch1APIWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("search1api", results, func(result search1apiWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.Link,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("search1api", hits), nil
+		}
+	}), nil
 }
 
 func decodeSearch1APIWebSearchResults(responseBody []byte) ([]search1apiWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("search1api: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("search1api: response must be an object")
-	}
-
-	resultsValue, exists := envelope["results"]
-	if !exists {
-		return []search1apiWebSearchResult{}, nil
-	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("search1api: response field results must be an array")
-	}
-
-	var results []search1apiWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("search1api: response field results must be an array: %w", err)
-	}
-	return results, nil
+	return decodeWebSearchResults[search1apiWebSearchResult](responseBody, "search1api", "results")
 }
 
 type searchapiWebSearchResult struct {
@@ -1290,42 +1255,20 @@ func retrieveSearchAPIWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("searchapi", results, func(result searchapiWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.Link,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("searchapi", hits), nil
+		}
+	}), nil
 }
 
 // decodeSearchAPIWebSearchResults reads the organic hits. The response also
 // carries knowledge graph, answer box and ads sections; only organic_results is
 // a plain list of pages with a snippet the model can quote.
 func decodeSearchAPIWebSearchResults(responseBody []byte) ([]searchapiWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("searchapi: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("searchapi: response must be an object")
-	}
-
-	resultsValue, exists := envelope["organic_results"]
-	if !exists {
-		return []searchapiWebSearchResult{}, nil
-	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("searchapi: response field organic_results must be an array")
-	}
-
-	var results []searchapiWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("searchapi: response field organic_results must be an array: %w", err)
-	}
-	return results, nil
+	return decodeWebSearchResults[searchapiWebSearchResult](responseBody, "searchapi", "organic_results")
 }
 
 type serplyWebSearchResult struct {
@@ -1361,39 +1304,17 @@ func retrieveSerplyWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("serply", results, func(result serplyWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.Link,
 			Content: result.Description,
-		})
-	}
-	return webSearchPayload("serply", hits), nil
+		}
+	}), nil
 }
 
 func decodeSerplyWebSearchResults(responseBody []byte) ([]serplyWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("serply: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("serply: response must be an object")
-	}
-
-	resultsValue, exists := envelope["results"]
-	if !exists {
-		return []serplyWebSearchResult{}, nil
-	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("serply: response field results must be an array")
-	}
-
-	var results []serplyWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("serply: response field results must be an array: %w", err)
-	}
-	return results, nil
+	return decodeWebSearchResults[serplyWebSearchResult](responseBody, "serply", "results")
 }
 
 type specstreamWebSearchResult struct {
@@ -1426,27 +1347,22 @@ func retrieveSpecStreamWebSearch(
 		return nil, err
 	}
 
-	hits := make([]webSearchHit, 0, len(results))
-	for _, result := range results {
-		hits = append(hits, webSearchHit{
+	return buildWebSearchPayload("specstream", results, func(result specstreamWebSearchResult) webSearchHit {
+		return webSearchHit{
 			Title:   result.Title,
 			URL:     result.URL,
 			Content: result.Snippet,
-		})
-	}
-	return webSearchPayload("specstream", hits), nil
+		}
+	}), nil
 }
 
 // decodeSpecStreamWebSearchResults reads the ranked sources list from the
 // SpecStream /v1/web-search response (either top-level or inside the API's
 // "data" envelope).
 func decodeSpecStreamWebSearchResults(responseBody []byte) ([]specstreamWebSearchResult, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(responseBody, &envelope); err != nil {
-		return nil, fmt.Errorf("specstream: decode response: %w", err)
-	}
-	if envelope == nil {
-		return nil, fmt.Errorf("specstream: response must be an object")
+	envelope, err := decodeWebSearchEnvelope(responseBody, "specstream")
+	if err != nil {
+		return nil, err
 	}
 
 	if _, hasSources := envelope["sources"]; !hasSources {
@@ -1459,19 +1375,48 @@ func decodeSpecStreamWebSearchResults(responseBody []byte) ([]specstreamWebSearc
 		}
 	}
 
-	resultsValue, exists := envelope["sources"]
-	if !exists {
-		return []specstreamWebSearchResult{}, nil
+	return decodeWebSearchResultsField[specstreamWebSearchResult](envelope, "specstream", "sources")
+}
+
+type taplineWebSearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
+func retrieveTaplineWebSearch(
+	ctx context.Context,
+	client *http.Client,
+	endpoint string,
+	apiKey string,
+	query string,
+) (map[string]interface{}, error) {
+	parameters := url.Values{}
+	parameters.Set("query", query)
+
+	responseBody, err := webSearchRequest(ctx, client, http.MethodGet,
+		endpoint+"?"+parameters.Encode(), map[string]string{
+			"Accept":     "application/json",
+			"X-API-Key":  apiKey,
+			"User-Agent": "ragflow-web-search",
+		}, nil)
+	if err != nil {
+		return nil, redactWebSearchError("tapline", err)
 	}
-	if strings.TrimSpace(string(resultsValue)) == "null" {
-		return nil, fmt.Errorf("specstream: response field sources must be an array")
+	// The response also carries news, videos, places and answer cards; only results
+	// is a plain list of pages with a description the model can quote.
+	results, err := decodeWebSearchResults[taplineWebSearchResult](responseBody, "tapline", "results")
+	if err != nil {
+		return nil, err
 	}
 
-	var results []specstreamWebSearchResult
-	if err := json.Unmarshal(resultsValue, &results); err != nil {
-		return nil, fmt.Errorf("specstream: response field sources must be an array: %w", err)
-	}
-	return results, nil
+	return buildWebSearchPayload("tapline", results, func(result taplineWebSearchResult) webSearchHit {
+		return webSearchHit{
+			Title:   result.Title,
+			URL:     result.URL,
+			Content: result.Description,
+		}
+	}), nil
 }
 
 // youComFetcher adapts the service's shared web-search request helper to the
@@ -1501,15 +1446,9 @@ func retrieveYouComWebSearch(
 		return nil, err
 	}
 
-	webHits := make([]webSearchHit, 0, len(hits))
-	for _, hit := range hits {
-		webHits = append(webHits, webSearchHit{
-			Title:   hit.Title,
-			URL:     hit.URL,
-			Content: hit.Content,
-		})
-	}
-	return webSearchPayload("youcom", webHits), nil
+	return buildWebSearchPayload("youcom", hits, func(hit youcom.Hit) webSearchHit {
+		return webSearchHit{Title: hit.Title, URL: hit.URL, Content: hit.Content}
+	}), nil
 }
 
 // webSearchFunc adapts the pipeline's configured provider to the agent's

@@ -38,12 +38,10 @@ RAGFlow does not directly connect to MCP servers that use `stdio`. To use a `std
 ## Add an MCP server to RAGFlow
 
 1. Log in to RAGFlow.
-2. Click your profile picture in the upper-right corner and open **User settings**.
-3. Open **MCP**.
-4. Click **Add MCP**.
-5. Configure the MCP server.
-6. Click the refresh button in **Tools available** to test the connection and discover tools.
-7. After the test succeeds and the discovered tools appear, click **Save**.
+2. Open **Integrations > MCP** and click **Add MCP**.
+3. Configure the MCP server.
+4. Refresh **Tools available** to test the connection and discover tools.
+5. Click **Save**.
 
 | Field               | Description                                                                       | Example                   |
 |---------------------|-----------------------------------------------------------------------------------|---------------------------|
@@ -110,7 +108,7 @@ To connect to self-hosted MCP endpoints on private or Docker networks, set `ALLO
 }
 ```
 
-Open **User settings → MCP** and import the file. RAGFlow discovers the server's tools during import. The example has no authorization token. If you enter the connection manually, select **Streamable HTTP** and leave **Authorization Token** empty.
+Open **Integrations → MCP** and import the file. RAGFlow discovers the server's tools during import. The example has no authorization token. If you enter the connection manually, select **Streamable HTTP** and leave **Authorization Token** empty.
 
 In an **Agent** component, add the imported tools from `parallel-search` and enable `web_search` or `web_fetch` as needed. Importing a server does not automatically make its tools the agent's default search tool.
 

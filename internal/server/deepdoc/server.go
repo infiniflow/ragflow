@@ -21,7 +21,6 @@ package deepdoc
 
 import (
 	goruntime "runtime"
-	"strings"
 
 	doctype "ragflow/internal/deepdoc/parser/type"
 )
@@ -41,19 +40,6 @@ func inferenceTotalCores() int {
 		return 1
 	}
 	return n
-}
-
-// resolveDeviceSpec picks the DeepDoc device spec from CLI and env, trimming
-// whitespace and defaulting to "cpu". A non-blank CLI value wins over env; a
-// blank CLI value falls back to env; both blank resolve to "cpu".
-func resolveDeviceSpec(cli, env string) string {
-	if spec := strings.TrimSpace(cli); spec != "" {
-		return spec
-	}
-	if spec := strings.TrimSpace(env); spec != "" {
-		return spec
-	}
-	return "cpu"
 }
 
 // deriveLocalBudget derives the in-process Run budget from the single

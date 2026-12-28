@@ -26,11 +26,8 @@
 // SelfManaged and Aliyun, so the `__RAGFLOW_RESULT__:` marker
 // extraction works uniformly across all three providers.
 //
-// See §17.6.2 of docs/develop/agent-go-port-design.md for the SDK gap note and the
-// risk register. The community SDK is acceptable for our use
-// because it (a) mirrors the official Python SDK behavior,
-// (b) is Apache-2.0, and (c) tracks upstream spec changes via
-// buf-generated stubs. Re-evaluate the risk register quarterly.
+// The community SDK is acceptable here because it is Apache-2.0 and tracks
+// upstream spec changes via buf-generated stubs.
 
 package sandbox
 

@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package indexdoc
 
 import (
@@ -820,5 +836,28 @@ func TestProcessChunksForPipeline_StripsPipelineOnlyBookkeepingFields(t *testing
 	}
 	if meta["highest_degree"] != "硕士" || meta["work_experience_years"] != 6.0 {
 		t.Fatalf("merged metadata = %#v, want highest_degree=硕士 and work_experience_years=6.0", meta)
+	}
+}
+
+func TestProcessChunksForPipeline_SlidePageNumberMapsToPageNumIntAndStripsSlideKeys(t *testing.T) {
+	chunks := []map[string]any{{
+		"text":                       "Slide 3 summary",
+		"page_number":                3,
+		"slide_number":               3,
+		"media_order":                1,
+		entity.SlideVisionContextKey: "raw context",
+	}}
+	if _, err := ProcessChunksForPipeline(chunks, "doc-ppt-1", "deck.pptx", time.Now()); err != nil {
+		t.Fatalf("ProcessChunksForPipeline: %v", err)
+	}
+	ck := chunks[0]
+	pageNums, ok := ck["page_num_int"].([]int)
+	if !ok || len(pageNums) != 1 || pageNums[0] != 3 {
+		t.Fatalf("page_num_int = %#v, want []int{3}", ck["page_num_int"])
+	}
+	for _, key := range []string{"page_number", "slide_number", "media_order", entity.SlideVisionContextKey} {
+		if _, exists := ck[key]; exists {
+			t.Errorf("bookkeeping key %q must be stripped before index", key)
+		}
 	}
 }

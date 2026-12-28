@@ -124,19 +124,6 @@ jest.mock('@/components/originui/select-with-search', () => ({
 }));
 
 jest.mock('@/components/ui/multi-select', () => ({ MultiSelect: () => null }));
-jest.mock('@/components/ui/segmented', () => ({
-  Segmented: ({ onChange }: { onChange: (value: string) => void }) => (
-    <>
-      <button type="button" onClick={() => onChange('access_key_secret')}>
-        accessKey
-      </button>
-      <button type="button" onClick={() => onChange('bedrock_api_key')}>
-        apiKey
-      </button>
-    </>
-  ),
-}));
-
 jest.mock('./models-section', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
@@ -244,7 +231,7 @@ describe('BedrockInstanceCard', () => {
     expect(screen.getByPlaceholderText('bedrockModelNameMessage')).toBeTruthy();
     expect(screen.getByPlaceholderText('maxTokensTip')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'apiKey' }));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'apiKey' }));
 
     expect(screen.queryByText('modelType')).toBeNull();
     expect(screen.queryByPlaceholderText('bedrockModelNameMessage')).toBeNull();
@@ -296,7 +283,7 @@ describe('BedrockInstanceCard', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'apiKey' }));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'apiKey' }));
     fireEvent.change(screen.getByTestId('instance-name-input'), {
       target: { value: 'api-key-instance' },
     });

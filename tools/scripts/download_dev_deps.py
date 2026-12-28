@@ -10,7 +10,7 @@
 # ///
 
 # Download the native static libraries the Go build links (pdfium / pdf_oxide /
-# office_oxide / onnxruntime) and unpack them into ~/ragflow-native-libs, so
+# office_oxide / onnxruntime / Infinity) and unpack them into ~/ragflow-native-libs, so
 # build.sh can compile the Go server without network access.
 #
 # This is the LOCAL-DEV one-stop: it also fetches the runtime resources the Go
@@ -53,11 +53,11 @@
 # runtime.
 
 import argparse
+import contextlib
 import hashlib
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -71,9 +71,9 @@ import requests
 # The native-library VERSIONS are NOT hardcoded in this script. They are derived
 # from a single source of truth so build.sh and this downloader can never drift:
 #   - office_oxide / pdf_oxide  -> go.mod (go_module_version, below)
-#   - ORT                       -> internal/common/environments.go DeepDocORTVersion
+#   - ORT                       -> internal/common/model_assets.go DeepDocORTVersion
 #                                  (deepdoc_ort_version, below)
-#   - pdfium                    -> tools/scripts/native_lib_version.sh
+#   - pdfium / Infinity         -> tools/scripts/native_lib_version.sh
 #                                  pdfium_static_version (a shared const; pdfium
 #                                  is not a Go module so go.mod does not apply)
 # ORT_VERSION / PDFIUM_VERSION are bound to those derivations right after
@@ -194,14 +194,14 @@ def go_module_version(module: str, repo_root: str) -> str:
 
 def deepdoc_ort_version(repo_root: str) -> str:
     """Read the ONNX Runtime version the in-process (Go) DeepDoc backend links
-    from internal/common/environments.go's DeepDocORTVersion const.
+    from internal/common/model_assets.go's DeepDocORTVersion const.
 
     ORT is the one native lib whose version is owned by Go source (not go.mod),
     so both build.sh and this script parse the SAME const — no second hardcoded
     copy to drift."""
-    path = os.path.join(repo_root, "internal", "common", "environments.go")
+    path = os.path.join(repo_root, "internal", "common", "model_assets.go")
     if not os.path.isfile(path):
-        raise RuntimeError(f"environments.go not found at {path}")
+        raise RuntimeError(f"model_assets.go not found at {path}")
     with open(path, encoding="utf-8") as file:
         match = re.search(r'DeepDocORTVersion\s*=\s*"([^"]+)"', file.read())
     if match is None:
@@ -217,20 +217,24 @@ def pdfium_static_version(repo_root: str) -> str:
     office_oxide / pdf_oxide it cannot be derived from go.mod; its bare numeric
     build number is the one constant exported by pdfium_static_version() and
     sourced by both this script and build.sh."""
+    return _native_lib_version(repo_root, "pdfium_static_version")
+
+
+def _native_lib_version(repo_root: str, function: str) -> str:
     script = os.path.join(repo_root, "tools", "scripts", "native_lib_version.sh")
     if not os.path.isfile(script):
         raise RuntimeError(f"native_lib_version.sh not found at {script}")
     result = subprocess.run(
-        ["bash", "-c", f"source {shlex.quote(script)} >/dev/null 2>&1; pdfium_static_version"],
+        ["bash", "-c", 'source "$1" >/dev/null 2>&1 && "$2"', "bash", script, function],
         capture_output=True,
         text=True,
         check=False,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"pdfium_static_version failed: {result.stderr.strip()}")
+        raise RuntimeError(f"{function} failed: {result.stderr.strip()}")
     version = result.stdout.strip()
     if not version:
-        raise RuntimeError("pdfium_static_version produced no output")
+        raise RuntimeError(f"{function} produced no output")
     return version
 
 
@@ -398,7 +402,7 @@ REPO_ROOT = _repo_root()
 # Bind the native-library versions to their single source of truth (see the
 # version block above). Keeping these as module-level constants means every
 # downstream URL/dir builder still references ORT_VERSION / PDFIUM_VERSION, but
-# the bare values now live in exactly one place upstream (environments.go and
+# the bare values now live in exactly one place upstream (model_assets.go and
 # native_lib_version.sh) — bumping a version needs no edit here.
 ORT_VERSION = deepdoc_ort_version(REPO_ROOT)
 PDFIUM_VERSION = pdfium_static_version(REPO_ROOT)
@@ -495,9 +499,35 @@ INFINITY_REQUIRED_FILES = (
 )
 
 
-def download_infinity_dev(tag, goos, goarch):
+@contextlib.contextmanager
+def _cache_lock(lock_path):
+    """Serialize mutations to a shared native-lib cache path on POSIX hosts."""
     import fcntl  # Linux and macOS downloader path.
 
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with open(lock_path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _swap_dir_into_place(extracted, target, work):
+    """Replace `target` with `extracted`, restoring the previous tree if rename fails."""
+    previous = None
+    if os.path.lexists(target):
+        previous = os.path.join(work, "previous")
+        os.rename(target, previous)
+    try:
+        os.rename(extracted, target)
+    except BaseException:
+        if previous is not None and os.path.lexists(previous) and not os.path.lexists(target):
+            try:
+                os.rename(previous, target)
+            except OSError as exc:
+                print(f"  WARNING: failed to restore {target} from {previous}: {exc}", file=sys.stderr)
+        raise
+
+
+def download_infinity_dev(tag, goos, goarch):
     infinity_package_arch(goos, goarch)
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", tag):
         raise RuntimeError(f"Invalid Infinity release tag {tag!r}; expected a version such as v0.7.6-dev2")
@@ -505,47 +535,44 @@ def download_infinity_dev(tag, goos, goarch):
     if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
         return target
 
-    url = f"{gh_proxy()}https://github.com/infiniflow/infinity/releases/download/{tag}"
-    with requests.get(f"{url}/SHA256SUMS", timeout=(15, 60)) as response:
-        response.raise_for_status()
-        checksums = {}
-        for line in response.text.splitlines():
-            fields = line.split()
-            if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
-                # GitHub used dots for tildes in the older download filenames.
-                name = fields[1].lstrip("*").removeprefix("./").replace("~", ".")
-                checksums[name] = fields[0]
-    name, extension = infinity_package_asset(tag, goos, goarch, checksums, infinity_package_formats(goos))
-    print(f"Downloading Infinity {tag}: {name}", flush=True)
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
-        package = os.path.join(work, name)
-        download_with_progress(f"{url}/{name}", package)
-        if _sha256_of(package) != checksums[name]:
-            raise RuntimeError(f"SHA-256 mismatch for {name}")
+    # Serialize cache misses for this release and platform to avoid duplicate downloads.
+    with _cache_lock(f"{target}.lock"):
+        if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
+            return target
 
-        payload = package
-        if extension in {"deb", "rpm"}:
-            command = ["dpkg-deb", "--fsys-tarfile", package] if extension == "deb" else ["rpm2archive", "--nocompression", "-"]
-            payload = os.path.join(work, "payload.tar")
-            with open(package, "rb") as source, open(payload, "wb") as output:
-                subprocess.run(command, stdin=source, stdout=output, check=True)
+        url = f"{gh_proxy()}https://github.com/infiniflow/infinity/releases/download/{tag}"
+        with requests.get(f"{url}/SHA256SUMS", timeout=(15, 60)) as response:
+            response.raise_for_status()
+            checksums = {}
+            for line in response.text.splitlines():
+                fields = line.split()
+                if len(fields) == 2 and re.fullmatch(r"[0-9a-f]{64}", fields[0]):
+                    # GitHub used dots for tildes in the older download filenames.
+                    name = fields[1].lstrip("*").removeprefix("./").replace("~", ".")
+                    checksums[name] = fields[0]
+        name, extension = infinity_package_asset(tag, goos, goarch, checksums, infinity_package_formats(goos))
+        print(f"Downloading Infinity {tag}: {name}", flush=True)
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
+            package = os.path.join(work, name)
+            download_with_progress(f"{url}/{name}", package)
+            if _sha256_of(package) != checksums[name]:
+                raise RuntimeError(f"SHA-256 mismatch for {name}")
 
-        extracted = os.path.join(work, "extracted")
-        extract_safe_native_tar(payload, extracted)
-        if extension in {"tar.gz", "tgz"}:
-            (top_dir,) = os.listdir(extracted)
-            extracted = os.path.join(extracted, top_dir)
-        if not native_lib_provisioned(extracted, INFINITY_REQUIRED_FILES):
-            raise RuntimeError(f"{name} is missing an Infinity library, header, or dictionaries")
-        # Serialize publication so concurrent downloads cannot replace a valid cache.
-        with open(f"{target}.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if native_lib_provisioned(target, INFINITY_REQUIRED_FILES):
-                return target
-            if os.path.lexists(target):
-                os.rename(target, os.path.join(work, "incomplete"))
-            os.rename(extracted, target)
+            payload = package
+            if extension in {"deb", "rpm"}:
+                command = ["dpkg-deb", "--fsys-tarfile", package] if extension == "deb" else ["rpm2archive", "--nocompression", "-"]
+                payload = os.path.join(work, "payload.tar")
+                with open(package, "rb") as source, open(payload, "wb") as output:
+                    subprocess.run(command, stdin=source, stdout=output, check=True)
+
+            extracted = os.path.join(work, "extracted")
+            extract_safe_native_tar(payload, extracted)
+            if extension in {"tar.gz", "tgz"}:
+                (top_dir,) = os.listdir(extracted)
+                extracted = os.path.join(extracted, top_dir)
+            if not native_lib_provisioned(extracted, INFINITY_REQUIRED_FILES):
+                raise RuntimeError(f"{name} is missing an Infinity library, header, or dictionaries")
+            _swap_dir_into_place(extracted, target, work)
     return target
 
 
@@ -653,10 +680,11 @@ def native_lib_provisioned(directory, required_files, version=None, stamp_format
     """
     if platform is not None or archive_hash is not None:
         stamp_path = os.path.join(directory, ".ragflow_platform")
-        if not os.path.isfile(stamp_path):
+        try:
+            with open(stamp_path, encoding="utf-8") as stamp_file:
+                lines = stamp_file.read().splitlines()
+        except OSError:
             return False
-        with open(stamp_path, encoding="utf-8") as stamp_file:
-            lines = stamp_file.read().splitlines()
         stamp_platform = lines[0].strip() if lines else ""
         stamp_hash = lines[1].strip() if len(lines) > 1 else ""
         if platform is not None:
@@ -704,29 +732,25 @@ def _extract_native_archive(archive_path, target, required_files, version=None, 
     if native_lib_provisioned(target, required_files, version, stamp_format, platform=platform, archive_hash=archive_hash):
         print(f"  ✓ {os.path.basename(target)} already extracted to {target}")
         return
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    staging = tempfile.mkdtemp(dir=os.path.dirname(target))
-    try:
-        extract_safe_native_tar(archive_path, staging)
-        if not native_lib_provisioned(staging, required_files, version, stamp_format):
-            raise RuntimeError(f"{archive_path} is missing required native files or version {version}")
-        if platform_token is not None or archive_hash is not None:
-            with open(os.path.join(staging, ".ragflow_platform"), "w", encoding="utf-8") as stamp_file:
-                if platform_token is not None:
-                    stamp_file.write(f"{platform_token}\n")
-                else:
-                    stamp_file.write("\n")
-                if archive_hash is not None:
-                    stamp_file.write(f"{archive_hash}\n")
-        if os.path.isdir(target):
-            shutil.rmtree(target)
-        os.replace(staging, target)
-        staging = None
-    finally:
-        # No-op after a successful replace (the dir was renamed away); cleans
-        # up the partial tree when extraction or validation failed.
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
+    with _cache_lock(f"{target}.lock"):
+        if native_lib_provisioned(target, required_files, version, stamp_format, platform=platform, archive_hash=archive_hash):
+            print(f"  ✓ {os.path.basename(target)} already extracted to {target}")
+            return
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(target)) as work:
+            staging = os.path.join(work, "extracted")
+            os.makedirs(staging)
+            extract_safe_native_tar(archive_path, staging)
+            if not native_lib_provisioned(staging, required_files, version, stamp_format):
+                raise RuntimeError(f"{archive_path} is missing required native files or version {version}")
+            if platform_token is not None or archive_hash is not None:
+                with open(os.path.join(staging, ".ragflow_platform"), "w", encoding="utf-8") as stamp_file:
+                    if platform_token is not None:
+                        stamp_file.write(f"{platform_token}\n")
+                    else:
+                        stamp_file.write("\n")
+                    if archive_hash is not None:
+                        stamp_file.write(f"{archive_hash}\n")
+            _swap_dir_into_place(staging, target, work)
     print(f"  ✓ extracted {os.path.basename(archive_path)} to {target}")
 
 
@@ -762,6 +786,30 @@ def extract_native_lib(archive_path, subdir, dir_version, required_files, stamp_
     return True
 
 
+def _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
+    if not os.path.isdir(static_lib_dir):
+        return []
+    keep_base = ort_dir_variant_base(expected_dir) or expected_dir
+    requested_variant = requested_ort_variant()
+    keep = {expected_dir}
+    if requested_variant in ("gpu", "full"):
+        keep.add(f"{keep_base}-full")
+    stale_dirs = []
+    for name in os.listdir(static_lib_dir):
+        if not name.startswith("onnxruntime-"):
+            continue
+        if name in keep:
+            continue
+        name_base = ort_dir_variant_base(name)
+        if name_base is not None and name_base == keep_base:
+            # Another supported variant of the same pinned version/platform.
+            # A suffix-less stray dir is NOT a supported variant and must be
+            # pruned: the default wildcard link glob would otherwise link it.
+            continue
+        stale_dirs.append(os.path.join(static_lib_dir, name))
+    return stale_dirs
+
+
 def prune_stale_onnxruntime(static_lib_dir, expected_dir):
     """Remove genuinely stale ONNX Runtime dirs under static_lib, but keep the
     supported variants of the pinned version+platform.
@@ -777,25 +825,7 @@ def prune_stale_onnxruntime(static_lib_dir, expected_dir):
     The `DEEPDOC_ORT_VARIANT` the build requested is derived here so the variant
     dir it depends on is explicitly in the keep set, independent of which dir
     the zip extraction populates."""
-    if not os.path.isdir(static_lib_dir):
-        return
-    keep_base = ort_dir_variant_base(expected_dir) or expected_dir
-    requested_variant = requested_ort_variant()
-    keep = {expected_dir}
-    if requested_variant in ("gpu", "full"):
-        keep.add(f"{keep_base}-full")
-    for name in os.listdir(static_lib_dir):
-        if not name.startswith("onnxruntime-"):
-            continue
-        if name in keep:
-            continue
-        name_base = ort_dir_variant_base(name)
-        if name_base is not None and name_base == keep_base:
-            # Another supported variant of the same pinned version/platform.
-            # A suffix-less stray dir is NOT a supported variant and must be
-            # pruned: the default wildcard link glob would otherwise link it.
-            continue
-        stale = os.path.join(static_lib_dir, name)
+    for stale in _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
         print(f"  Removing stale ONNX Runtime dir: {stale}")
         shutil.rmtree(stale)
 
@@ -805,7 +835,32 @@ def has_static_archives(directory):
     return any(f.endswith(".a") for _, _, files in os.walk(directory) for f in files)
 
 
-def extract_onnxruntime(static_lib_dir, archive_path, expected_dir):
+ORT_ARCHIVE_SHA_FILE = ".ragflow_archive_sha"
+
+
+def _ort_archive_sha_matches(version_dir, expected_sha):
+    """True when `version_dir` holds `.a` archives stamped with `expected_sha`."""
+    if not expected_sha or not os.path.isdir(version_dir) or not has_static_archives(version_dir):
+        return False
+    sha_path = os.path.join(version_dir, ORT_ARCHIVE_SHA_FILE)
+    if not os.path.isfile(sha_path):
+        return False
+    try:
+        with open(sha_path, encoding="utf-8") as sha_file:
+            return sha_file.read().strip() == expected_sha
+    except OSError:
+        return False
+
+
+def _ort_extracted_current(expected_path, archive_sha):
+    if not (os.path.isdir(expected_path) and has_static_archives(expected_path)):
+        return False
+    if archive_sha is None:
+        return True
+    return _ort_archive_sha_matches(expected_path, archive_sha)
+
+
+def extract_onnxruntime(static_lib_dir, archive_path, expected_dir, *, archive_sha=None):
     """Ensure the ONNX Runtime static archives for `expected_dir` sit under
     `static_lib_dir`. Returns True when that dir is available afterwards
     (extracted now or already present), False when the archive is missing.
@@ -814,36 +869,56 @@ def extract_onnxruntime(static_lib_dir, archive_path, expected_dir):
     (onnxruntime-v{version}-<target>/, see ort_extracted_dir), so a present
     `static_lib_dir` is NOT evidence that THIS version is extracted: after a
     version bump the stale dir is pruned and the new one must be extracted.
+    When `archive_sha` is supplied, an existing dir must also carry a matching
+    `.ragflow_archive_sha` stamp so a re-issued archive refreshes it atomically
+    under the cache lock instead of being deleted in advance.
     """
-    if not os.path.isfile(archive_path):
-        print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
-        return False
-    prune_stale_onnxruntime(static_lib_dir, expected_dir)
-    expected_path = os.path.join(static_lib_dir, expected_dir)
-    if os.path.isdir(expected_path) and has_static_archives(expected_path):
-        print(f"  ✓ onnxruntime/static_lib ({expected_dir}) already extracted to {expected_path}")
+    normalized = os.path.join(static_lib_dir, expected_dir)
+    # Lock-free fast path keeps read-only mounted caches working when the
+    # expected dir is already current and there are no stale dirs to prune.
+    if _ort_extracted_current(normalized, archive_sha) and not _stale_onnxruntime_dirs(static_lib_dir, expected_dir):
+        print(f"  ✓ onnxruntime/static_lib ({expected_dir}) already extracted to {normalized}")
         stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
         return True
-    os.makedirs(static_lib_dir, exist_ok=True)
-    print(f"  Extracting {os.path.basename(archive_path)} → {static_lib_dir}")
-    with zipfile.ZipFile(archive_path) as zf:
-        zf.extractall(static_lib_dir)
-        top_level = {name.split("/", 1)[0] for name in zf.namelist() if name.strip("/")}
-    # The zip's top-level dir (onnxruntime-v{version}-<target>) is not the name
-    # build.sh's glob and the stale-dir check above expect, so rename it to
-    # `expected_dir` — every consumer then shares one name convention.
-    normalized = os.path.join(static_lib_dir, expected_dir)
-    if len(top_level) == 1:
-        extracted = os.path.join(static_lib_dir, top_level.pop())
-        if os.path.isdir(extracted) and extracted != normalized:
-            if os.path.exists(normalized):
-                shutil.rmtree(normalized)
-            print(f"  Renaming {os.path.basename(extracted)} → {os.path.basename(normalized)}")
-            os.rename(extracted, normalized)
-    # Pre-create the version-stamp symlink (Fix #2) while the cache is still
-    # writable, so a read-only CI mount already has it and build.sh's stamp step
-    # is a no-op there.
-    stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
+    if not _ort_extracted_current(normalized, archive_sha) and not os.path.isfile(archive_path):
+        print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
+        return False
+    with _cache_lock(f"{static_lib_dir}.lock"):
+        prune_stale_onnxruntime(static_lib_dir, expected_dir)
+        if _ort_extracted_current(normalized, archive_sha):
+            print(f"  ✓ onnxruntime/static_lib ({expected_dir}) already extracted to {normalized}")
+            stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
+            return True
+        if not os.path.isfile(archive_path):
+            print(f"  Skipping extraction: {os.path.basename(archive_path)} not found")
+            return False
+        os.makedirs(static_lib_dir, exist_ok=True)
+        print(f"  Extracting {os.path.basename(archive_path)} → {static_lib_dir}")
+        with tempfile.TemporaryDirectory(dir=static_lib_dir) as work:
+            staging = os.path.join(work, "extracted")
+            os.makedirs(staging)
+            with zipfile.ZipFile(archive_path) as zf:
+                zf.extractall(staging)
+                top_level = {name.split("/", 1)[0] for name in zf.namelist() if name.strip("/")}
+            # The zip's top-level dir (onnxruntime-v{version}-<target>) is not the
+            # name build.sh's glob and the stale-dir check above expect, so rename
+            # it to `expected_dir` — every consumer then shares one name convention.
+            extracted = staging
+            if len(top_level) == 1:
+                candidate = os.path.join(staging, top_level.pop())
+                if os.path.isdir(candidate):
+                    extracted = candidate
+            primary = os.path.join(extracted, "lib", "libonnxruntime.a")
+            if not os.path.isfile(primary) or os.path.getsize(primary) == 0:
+                raise RuntimeError(f"{archive_path} is missing required nonempty lib/libonnxruntime.a")
+            if archive_sha is not None:
+                with open(os.path.join(extracted, ORT_ARCHIVE_SHA_FILE), "w", encoding="utf-8") as sha_file:
+                    sha_file.write(f"{archive_sha}\n")
+            _swap_dir_into_place(extracted, normalized, work)
+        # Pre-create the version-stamp symlink (Fix #2) while the cache is still
+        # writable, so a read-only CI mount already has it and build.sh's stamp step
+        # is a no-op there.
+        stamp_onnxruntime_version(static_lib_dir, expected_dir, ORT_VERSION)
     return True
 
 
@@ -866,9 +941,10 @@ def stamp_onnxruntime_version(static_lib_dir, normalized_dir, version):
     if os.path.islink(stamp_link) and os.path.realpath(stamp_link) == os.path.realpath(primary):
         return
     os.makedirs(stamp_dir, exist_ok=True)
-    if os.path.lexists(stamp_link):
-        os.unlink(stamp_link)
-    os.symlink(rel, stamp_link)
+    with tempfile.TemporaryDirectory(dir=stamp_dir) as work:
+        tmp_link = os.path.join(work, os.path.basename(stamp_link))
+        os.symlink(rel, tmp_link)
+        os.replace(tmp_link, stamp_link)
 
 
 def _fetch_ort_sidecar_sha(url):
@@ -892,21 +968,30 @@ def _download_ort_archive(archive_path, goos, goarch):
     """Download the ORT release zip, verifying it against the published
     .sha256 sidecar so a re-issued archive is always refreshed.
 
-    A (re-)download drops any previously extracted version dir, so the
-    same-named re-issued archive actually refreshes the .a files instead of
-    being masked by the extraction-time idempotence check."""
+    Returns the verified archive sha256 (or local sha256 for a newly downloaded
+    zip when no sidecar was fetched; None when reusing a local zip without a
+    sidecar) so extract_onnxruntime can atomically replace an outdated extracted
+    dir under the shared cache lock instead of deleting it in advance.
+
+    Skips downloading when the extracted shared cache dir already holds `.a`
+    archives stamped with the published sha256, avoiding redundant downloads
+    on ephemeral CI workspaces."""
     target = ort_target(goos, goarch)
     url = ort_url(ORT_VERSION, target)
     expected_sha = _fetch_ort_sidecar_sha(url + ".sha256")
+    version_dir = os.path.join(native_libs_dir(), "onnxruntime", "static_lib", ort_normalized_dir(ORT_VERSION, goos, goarch))
+    if expected_sha is not None and _ort_archive_sha_matches(version_dir, expected_sha):
+        print(f"  ✓ onnxruntime {ORT_VERSION} already provisioned at {version_dir} (sha256 {expected_sha}); skipping download")
+        return expected_sha
     if os.path.isfile(archive_path) and os.path.getsize(archive_path) > 0:
         if expected_sha is not None:
             actual = _sha256_of(archive_path)
             if actual == expected_sha:
                 print(f"  ✓ {os.path.basename(archive_path)} checksum matches released {expected_sha}; skipping download")
-                return
+                return expected_sha
             print(f"  {os.path.basename(archive_path)} checksum mismatch (local {actual} != released {expected_sha}); re-downloading")
         elif _valid_download(archive_path):
-            return
+            return None
     download_with_progress(url, archive_path)
     if expected_sha is not None:
         actual = _sha256_of(archive_path)
@@ -918,10 +1003,7 @@ def _download_ort_archive(archive_path, goos, goarch):
     if not _valid_download(archive_path):
         os.unlink(archive_path)
         raise RuntimeError(f"Invalid downloaded dependency: {os.path.basename(archive_path)}")
-    version_dir = os.path.join(native_libs_dir(), "onnxruntime", "static_lib", ort_normalized_dir(ORT_VERSION, goos, goarch))
-    if os.path.isdir(version_dir):
-        print(f"  Removing stale extracted ONNX Runtime dir: {version_dir}")
-        shutil.rmtree(version_dir)
+    return expected_sha if expected_sha is not None else _sha256_of(archive_path)
 
 
 # ── Runtime resources the local Go dev server also needs ───────────────────
@@ -1207,17 +1289,19 @@ def main():
         os.environ["GH_PROXY"] = "https://gh-proxy.com/"
 
     goos, goarch = host_platform(args.target_os, args.target_arch)
-    if args.infinity_only:
+    if not args.infinity_only:
+        print(f"Target platform: {goos}/{goarch}")
+        # Validate the ORT variant before downloading anything.
+        requested_variant = requested_ort_variant()
+    if args.infinity_only or (goos, goarch) in INFINITY_PACKAGE_ARCHES:
         try:
-            target = download_infinity_dev(args.infinity_only, goos, goarch)
+            tag = args.infinity_only or os.environ.get("RAGFLOW_INFINITY_VERSION") or _native_lib_version(REPO_ROOT, "infinity_release_tag")
+            target = download_infinity_dev(tag, goos, goarch)
         except (OSError, RuntimeError, ValueError, requests.RequestException, subprocess.CalledProcessError, tarfile.TarError) as exc:
             parser.exit(1, f"Infinity development package: {exc}\n")
         print(f"Infinity development package ready at {target}")
+    if args.infinity_only:
         return
-    print(f"Target platform: {goos}/{goarch}")
-    # Validate the variant before any download/extraction so a misconfiguration
-    # fails immediately rather than after a pointless network round-trip.
-    requested_variant = requested_ort_variant()
     ort_zip = ort_asset_name(ORT_VERSION, ort_target(goos, goarch))
     # The bundled zip always contains the minimal archive, so extraction still
     # targets the minimal dir; `variant_dir` is the one an accelerated build
@@ -1231,7 +1315,7 @@ def main():
     os.chdir(RAGFLOW_DEPS_DIR)
 
     # ONNX Runtime archive (+ checksum sidecar), then the other native archives.
-    _download_ort_archive(os.path.join(RAGFLOW_DEPS_DIR, ort_zip), goos, goarch)
+    ort_sha = _download_ort_archive(os.path.join(RAGFLOW_DEPS_DIR, ort_zip), goos, goarch)
     download_native_archives(goos, goarch)
 
     # Extract native static libraries to ~/ragflow-native-libs for the Go build.
@@ -1258,11 +1342,14 @@ def main():
             platform=platform,
         )
 
-    if not extract_onnxruntime(
-        os.path.join(native_libs_dir(), "onnxruntime", "static_lib"),
-        os.path.join(RAGFLOW_DEPS_DIR, ort_zip),
-        ort_dir,
-    ):
+    ort_archive_path = os.path.join(RAGFLOW_DEPS_DIR, ort_zip)
+    ort_static_dir = os.path.join(native_libs_dir(), "onnxruntime", "static_lib")
+    ort_ready = extract_onnxruntime(ort_static_dir, ort_archive_path, ort_dir, archive_sha=ort_sha)
+    if not ort_ready and not os.path.isfile(ort_archive_path):
+        # A concurrent prune can remove a cache hit between download skip and extraction.
+        ort_sha = _download_ort_archive(ort_archive_path, goos, goarch)
+        ort_ready = extract_onnxruntime(ort_static_dir, ort_archive_path, ort_dir, archive_sha=ort_sha)
+    if not ort_ready:
         # The archive was not downloaded or failed to extract, so no .a landed.
         # Fail loud instead of exiting 0: build.sh's ORT guard would otherwise
         # reject the build later with a less actionable message, and a missing

@@ -101,7 +101,7 @@ func TestEmbedChunksAllSkippedWithCacheStoreSkipsTitleEncode(t *testing.T) {
 		chunkWithID("c2", "   "),
 	}
 
-	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", chunks, newMemCacheStore())
+	out, consumed, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", chunks, newMemCacheStore())
 	if err != nil {
 		t.Fatalf("embedChunks: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestEmbedChunksAllSkippedWithCacheStoreSkipsTitleEncode(t *testing.T) {
 		t.Fatalf("embedding_token_consumption = %d, want 0", consumed)
 	}
 	for i, ck := range out {
-		if hasEmbeddingVector(ck) {
+		if hasEmbeddingVector(ck.ToMap()) {
 			t.Errorf("chunk[%d] unexpectedly carries a vector", i)
 		}
 	}
@@ -127,7 +127,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 	store := newMemCacheStore()
 
 	warm := []schema.ChunkDoc{chunkWithID("c1", "alpha beta")}
-	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", warm, store); err != nil {
+	if _, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", warm, store); err != nil {
 		t.Fatalf("warm-up embedChunks: %v", err)
 	}
 	callsAfterWarm := stub.calls.Load()
@@ -135,7 +135,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 		t.Fatal("warm-up embedded nothing; the cache cannot be warm")
 	}
 
-	out, _, err := comp.embedChunks(context.Background(), "tenant", "kb", "doc.pdf", warm, store)
+	out, _, err := comp.embedChunks(context.Background(), "tenant", "kb", false, "doc.pdf", warm, store)
 	if err != nil {
 		t.Fatalf("cached embedChunks: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestEmbedChunksCacheHitOnlyBatchStillAttachesVectors(t *testing.T) {
 	if len(last) != 1 || last[0] != "doc.pdf" {
 		t.Fatalf("cached pass re-embedded content: last call inputs = %v, want the title only", last)
 	}
-	if !hasEmbeddingVector(out[0]) {
+	if !hasEmbeddingVector(out[0].ToMap()) {
 		t.Error("the cache-served chunk must still carry its vector")
 	}
 }

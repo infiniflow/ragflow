@@ -14,6 +14,8 @@
 //  limitations under the License.
 //
 
+//go:build !desktop
+
 // Tests for the Phase 4.4 V2 canvas DSL decoder.
 //
 // Each test pins one branch of decodeCanvasFromDSL:

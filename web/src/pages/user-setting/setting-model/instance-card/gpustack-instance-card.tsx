@@ -637,7 +637,7 @@ export const GPUStackInstanceCard = forwardRef<
       nameValid && !!baseUrl.trim() && !!apiKey && !discovering;
     return (
       <div
-        className="rounded-lg bg-bg-card p-5 mb-5 flex flex-col gap-4"
+        className="rounded-lg border border-border-button p-5 mb-5 flex flex-col gap-4"
         data-testid="instance-card-draft"
       >
         <label className="flex flex-col gap-1.5 text-sm font-medium text-text-primary">
@@ -720,7 +720,7 @@ export const GPUStackInstanceCard = forwardRef<
 
   return (
     <div
-      className="rounded-lg bg-bg-card p-5 mb-5 flex flex-col gap-4"
+      className="rounded-lg border border-border-button p-5 mb-5 flex flex-col gap-4"
       data-testid={`instance-card-${instance.instance_name}`}
     >
       <div className="flex items-center gap-2">
@@ -881,4 +881,8 @@ export const GPUStackInstanceCard = forwardRef<
  * The saved GPUStack instance header now shows `ModelInstanceOwnerBadge` next
  * to the instance name so shared instances show their owner. Preserve this when
  * merging from upstream.
+ *
+ * Card containers also use a transparent fill + hairline border
+ * (`border border-border-button` instead of `bg-bg-card`) to match the design
+ * spec. Preserve this when merging upstream.
  */

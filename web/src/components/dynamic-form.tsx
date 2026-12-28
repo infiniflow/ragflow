@@ -49,8 +49,8 @@ import { cn } from '@/lib/utils';
 import { t } from 'i18next';
 import { Loader } from 'lucide-react';
 import { MultiSelect, MultiSelectOptionType } from './ui/multi-select';
-import { Segmented, type SegmentedProps } from './ui/segmented';
 import { Switch } from './ui/switch';
+import { Tabs, TabsList, TabsTrigger } from './ui/tabs';
 
 const getNestedValue = (obj: any, path: string) => {
   return path.split('.').reduce((current, key) => {
@@ -178,7 +178,9 @@ export interface DynamicFormRef {
 // Generate Zod validation schema based on field configurations
 export const generateSchema = (fields: FormFieldConfig[]): ZodSchema<any> => {
   const schema: Record<string, ZodSchema> = {};
-  const nestedSchemas: Record<string, Record<string, ZodSchema>> = {};
+  // Nested field names can be arbitrarily deep, so intermediate nodes are plain
+  // objects and only the leaves hold a Zod schema.
+  const nestedSchemas: Record<string, any> = {};
 
   fields.forEach((field) => {
     let fieldSchema: ZodSchema;
@@ -442,7 +444,11 @@ export const RenderField = ({
 }) => {
   if (field.render) {
     if (field.type === FormFieldType.Custom && field.hideLabel) {
-      return <div className="w-full">{field.render({})}</div>;
+      return (
+        <div className="w-full">
+          {field.render({} as ControllerRenderProps)}
+        </div>
+      );
     }
     return (
       <RAGFlowFormItem
@@ -474,15 +480,15 @@ export const RenderField = ({
           labelClassName={labelClassName || field.labelClassName}
         >
           {(fieldProps) => {
-            const finalFieldProps = field.onChange
-              ? {
-                  ...fieldProps,
-                  onChange: (value: any) => {
-                    fieldProps.onChange(value);
-                    field.onChange?.(value);
-                  },
-                }
-              : fieldProps;
+            const options = field.options ?? [];
+            const handleValueChange = (value: string) => {
+              const option = options.find(
+                (item) => String(item.value) === value,
+              );
+              const nextValue = option ? option.value : value;
+              fieldProps.onChange(nextValue);
+              field.onChange?.(nextValue);
+            };
             return (
               <div
                 className={cn(
@@ -490,14 +496,26 @@ export const RenderField = ({
                   field.disabled && 'pointer-events-none opacity-50',
                 )}
               >
-                <Segmented
-                  {...finalFieldProps}
-                  options={
-                    field.options as unknown as SegmentedProps['options']
+                <Tabs
+                  ref={fieldProps.ref}
+                  value={
+                    fieldProps.value === undefined || fieldProps.value === null
+                      ? undefined
+                      : String(fieldProps.value)
                   }
-                  className="w-full"
-                  itemClassName="flex-1 justify-center"
-                />
+                  onValueChange={handleValueChange}
+                >
+                  <TabsList className="w-full">
+                    {options.map((option) => (
+                      <TabsTrigger
+                        key={String(option.value)}
+                        value={String(option.value)}
+                      >
+                        {option.label}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
               </div>
             );
           }}
@@ -791,7 +809,7 @@ const DynamicForm = {
             options,
           );
 
-          let combinedErrors = { ...zodResult.errors };
+          let combinedErrors: Record<string, any> = { ...zodResult.errors };
 
           const fieldErrors: Record<string, { type: string; message: string }> =
             {};
@@ -833,7 +851,7 @@ const DynamicForm = {
           combinedErrors = {
             ...combinedErrors,
             ...fieldErrors,
-          } as any;
+          };
 
           for (const key in combinedErrors) {
             if (Array.isArray(combinedErrors[key])) {
@@ -863,7 +881,7 @@ const DynamicForm = {
         });
 
         const subscriptions = Object.keys(dependencyMap).map((depField) => {
-          return form.watch((values: any, { name }) => {
+          return form.watch((_values: any, { name }) => {
             if (name === depField && dependencyMap[depField]) {
               dependencyMap[depField].forEach((dependentField) => {
                 form.trigger(dependentField as any);
@@ -1117,7 +1135,5 @@ const DynamicForm = {
     );
   },
 };
-
-DynamicForm.Root.displayName = 'DynamicFormRoot';
 
 export { DynamicForm };

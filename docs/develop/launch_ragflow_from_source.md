@@ -63,7 +63,7 @@ uv run tools/scripts/download_dev_deps.py   # local-dev one-stop: native .a + cl
 
 Skip either script if you have prepared the same resources by other means.
 
-Build the Go server and CLI. The build installs the pinned `infinity-dev` package and links its Rust analyzer.
+Build the Go server and CLI. The build links the Rust analyzer from the pinned `infinity-dev` package cached by `download_dev_deps.py`.
 
 ```bash
 bash build.sh --all

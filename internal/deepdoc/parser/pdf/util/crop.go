@@ -1,3 +1,19 @@
+//
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
+//
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
+
 package util
 
 import (
@@ -17,8 +33,6 @@ import (
 // CropSectionImage crops region(s) from rendered page images based on a
 // position tag and returns a base64-encoded PNG.  Returns "" if cropping
 // is not possible (missing images, out-of-bounds, invalid tag).
-//
-// Python: pdf_parser.py:1802 RAGFlowPdfParser.crop()
 func CropSectionImage(posTag string, decodedImages map[int]image.Image, zoom float64) string {
 	return encodeCroppedImage(cropSectionImageRaster(posTag, decodedImages, zoom))
 }
@@ -138,8 +152,8 @@ func buildSectionRasterPlan(positions []pdf.Position, decodedImages map[int]imag
 			right = math.Max(left+10, right)
 		}
 		firstPage := pos.PageNumbers[0]
-		// Bottom is local to the last page, so add the heights of the pages
-		// before it (Python: sum of page heights over pns[:-1]).
+		// Bottom is local to the last page, so add the heights of all
+		// preceding pages.
 		bottomPage := pos.PageNumbers[len(pos.PageNumbers)-1]
 		accumBottom := pos.Bottom * zoom
 		for _, pageNum := range pos.PageNumbers {
@@ -264,37 +278,23 @@ func encodeCroppedImage(img image.Image) string {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
-// CropSectionByDLA crops a section using the best-overlapping DLA region,
-// mimicking Python's cropout() in deepdoc/parser/pdf_parser.py (around line
-// 1307). Unlike the original Go version (which only cropped the first page),
-// it now walks every position and every page the section spans, crops each
-// page's best DLA region (or the section bbox as a fallback), and
-// vertically concatenates the per-page crops — exactly like cropout's
-// multi-page branch (Image.new("RGB", (...), (245,245,245)) + paste loop).
+// CropSectionByDLA crops a section using the best-overlapping DLA region.
+// It walks every position and every page the section spans, crops each page's
+// best DLA region (or the section bbox as a fallback), and vertically
+// concatenates the per-page crops on a gray (245) background.
 //
-// Python equivalent (single-page branch):
+// Candidate regions are ranked by OverlapRatioA(region, bx) — i.e.
+// intersection_area / Area(region), NOT the symmetric OverlapRatioMax — so a
+// smaller figure/equation region inside a larger section box still wins by
+// region coverage.
 //
-//	louts = [layout for layout in self.page_layout[pn] if layout["type"] == ltype]
-//	ii = Recognizer.find_overlapped(b, louts, naive=True)
-//	if ii is not None:
-//	    b = louts[ii]
+// When a page has no figure/equation DLA region, cropDLAPage falls back to the
+// section's own bbox on that page. It returns "" only when the section has no
+// positions/pages at all or a referenced page image is missing — in which case
+// the caller should fall through to CropSectionImage for the whole section.
 //
-// find_overlapped ranks candidates by overlapped_area(layout, section,
-// ratio=True), i.e. intersection_area / Area(layout). We replicate that exact
-// metric with OverlapRatioA(region, bx) — NOT the symmetric OverlapRatioMax —
-// so the chosen region matches Python even when the section box is larger than
-// the candidate region.
-//
-// Fallback semantics match cropout too: when a page has no figure/equation DLA
-// region (find_overlapped returns None), cropout crops the section's own bbox
-// on that page; we do the same via cropDLAPage. We return "" (empty string)
-// only when the section has no positions/pages at all or a referenced page
-// image is missing — in which case the caller should fall through to
-// CropSectionImage for the whole section.
-//
-// Note: cropout does NOT add the 120px context bands that CropSectionImage
-// (Python crop()) inserts; matching cropout, this function returns clean
-// per-page crops with no edge bands.
+// Note: unlike CropSectionImage, this function omits the 120px context bands
+// and returns clean per-page crops with no edge bands.
 func CropSectionByDLA(sec pdf.Section, dlaRegions []pdf.DLAPageRegions, pageImages map[int]image.Image) string {
 	if len(sec.Positions) == 0 {
 		return ""
@@ -326,8 +326,7 @@ func CropSectionByDLA(sec pdf.Section, dlaRegions []pdf.DLAPageRegions, pageImag
 		img0, ok := pageImages[pn0]
 		if !ok {
 			// First page of this position is missing → skip the whole
-			// position (its page order is anchored on pn0). Python's
-			// cropout likewise skips out-of-range pages.
+			// position (its page order is anchored on pn0).
 			continue
 		}
 		// First page: crop [Top, min(Bottom, page height)] (clamped).
@@ -384,7 +383,7 @@ func cropDLAPage(img image.Image, dlaRegions []pdf.DLAPageRegions,
 		if r.Label != pdf.LayoutTypeFigure && r.Label != pdf.LayoutTypeEquation {
 			continue
 		}
-		// Match Python's find_overlapped metric: intersection_area / Area(region).
+		// Rank by fraction of candidate region covered: intersection_area / Area(region).
 		overlap := OverlapRatioA(Rect{r.X0, r.Y0, r.X1, r.Y1}, bx)
 		if overlap > bestOverlap {
 			bestOverlap = overlap
@@ -463,13 +462,8 @@ func stitchVerticalImages(imgs []image.Image, gap int) string {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
-// applyEdgeOverlay applies a semi-transparent black overlay to the image,
-// matching Python's self.crop edge-segment treatment:
-//
-//	img.convert("RGBA")
-//	overlay = Image.new("RGBA", img.size, (0,0,0,0))
-//	overlay.putalpha(128)
-//	img = Image.alpha_composite(img, overlay).convert("RGB")
+// applyEdgeOverlay applies a semi-transparent black overlay (~50% opacity,
+// alpha=128) to dim edge-context bands.
 func applyEdgeOverlay(img image.Image) *image.RGBA {
 	b := img.Bounds()
 	result := image.NewRGBA(b)
@@ -509,7 +503,7 @@ func rotateCoordCW(x, y float64, origW, origH int, angle int) (float64, float64)
 }
 
 // RotateImageCW rotates an image clockwise. Only 0/90/180/270 supported;
-// other values return nil. Matches Python PIL.Image.rotate(-angle, expand=True).
+// other values return nil.
 func RotateImageCW(img image.Image, angle int) *image.RGBA {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -537,8 +531,6 @@ func RotateImageCW(img image.Image, angle int) *image.RGBA {
 // MapRotatedPointToOriginal maps a point from rotated image coords back to
 // original coords. angle is the clockwise rotation applied. origW, origH
 // are the ORIGINAL (pre-rotation) image dimensions.
-//
-// Python: pdf_parser.py:602 _map_rotated_point()
 func MapRotatedPointToOriginal(x, y float64, angle int, origW, origH int) (float64, float64) {
 	switch angle {
 	case 0:
@@ -584,15 +576,12 @@ func MapRotatedRectToOriginal(x0, y0, x1, y1 float64, angle int, origW, origH in
 }
 
 // TSRRegionMarginPx is the fixed pixel margin added around a DLA table bbox
-// before it is sent to TSR. It matches Python's _table_transformer_job, which
-// expands the box by MARGIN = 10 PDF points and then scales by ZM
-// (10 * DlaScale = 30px at the 216-DPI render). The margin is FIXED, not
-// proportional to table size — an earlier Go port mistakenly used w*0.03 /
-// h*0.03, which diverged from Python.
+// before it is sent to TSR: 10 PDF points scaled by DlaScale (30px at the
+// 216-DPI render). The margin is fixed rather than proportional to table size.
 const TSRRegionMarginPx = 10.0 * pdf.DlaScale
 
-// CropImageRegion crops a pdf.DLARegion from an image with a fixed margin
-// (matching Python's _table_transformer_job: MARGIN=10 points scaled by ZM).
+// CropImageRegion crops a pdf.DLARegion from an image with the fixed
+// TSRRegionMarginPx margin (10 PDF points scaled by DlaScale).
 func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 	marginX := TSRRegionMarginPx
 	marginY := TSRRegionMarginPx
@@ -602,9 +591,8 @@ func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 	y0 := int(math.Max(0, r.Y0-marginY))
 	x1 := int(math.Min(maxX, r.X1+marginX))
 	y1 := int(math.Min(maxY, r.Y1+marginY))
-	// Python PIL.Image.crop() raises ValueError when right < left or
-	// bottom < top.  We return an error instead of silently falling back
-	// to the full-page image — the caller skips this table gracefully.
+	// Reject degenerate bounds instead of silently falling back to the
+	// full-page image so the caller skips this table gracefully.
 	if x0 >= x1 || y0 >= y1 {
 		return nil, fmt.Errorf("crop: invalid region x0=%d y0=%d x1=%d y1=%d (DLA raw: %.1f,%.1f,%.1f,%.1f)",
 			x0, y0, x1, y1, r.X0, r.Y0, r.X1, r.Y1)
@@ -615,24 +603,27 @@ func CropImageRegion(img image.Image, r pdf.DLARegion) (image.Image, error) {
 
 // CropMediaSectionPositions crops typed PDF positions for image/table
 // previews: exactly the position bounds, no context bands, no edge dimming.
-//
-// Python: cropout in _extract_table_figure (pdf_parser.py) — figure/table
-// previews are clean DLA-snapped crops, while only text previews go through
-// crop() with its 120pt context bands and putalpha(128) edge dimming.
-// Routing media through the text path tacks darkened neighbour content
-// above/below every figure.
+// Figure and table previews are clean DLA-snapped crops, whereas only text
+// previews go through CropSectionImage with its 120pt context bands and
+// edge dimming; routing media through the text path would tack darkened
+// neighbour content above and below every figure.
 //
 // Implementation reuses buildSectionRasterPlan and drops its top/bottom
 // context segments (isEdge): the body segments are computed identically in
 // both paths, so there is no second page-spanning loop to keep in sync.
 func CropMediaSectionPositions(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) string {
+	return encodeCroppedImage(CropMediaSectionRaster(positions, decodedImages, zoom))
+}
+
+// CropMediaSectionRaster returns a clean figure or table crop without encoding it.
+func CropMediaSectionRaster(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64) image.Image {
 	return cropMediaSectionPositionsLimited(positions, decodedImages, zoom, defaultMaxChunkCropPixels)
 }
 
-func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64, maxPixels int64) string {
+func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages map[int]image.Image, zoom float64, maxPixels int64) image.Image {
 	plan, ok := buildSectionRasterPlan(positions, decodedImages, zoom)
 	if !ok {
-		return ""
+		return nil
 	}
 	body := plan.segments[:0]
 	for _, s := range plan.segments {
@@ -657,12 +648,12 @@ func cropMediaSectionPositionsLimited(positions []pdf.Position, decodedImages ma
 		return a.x0 < b.x0
 	})
 	if len(plan.segments) == 0 {
-		return ""
+		return nil
 	}
 	if !measureSectionRasterPlan(plan, decodedImages) || rasterPlanExceedsLimit(plan, maxPixels) {
-		return ""
+		return nil
 	}
-	return encodeCroppedImage(renderSectionRaster(plan, decodedImages))
+	return renderSectionRaster(plan, decodedImages)
 }
 
 // CropSectionPositionsRasterLimited rejects a section before rendering when
@@ -679,8 +670,7 @@ func CropSectionPositionsRasterLimited(positions []pdf.Position, decodedImages m
 // (as produced by layout.SectionsToJSON and normalized to 1-based page
 // numbers by normalizePDFPageNumber) back into typed []pdf.Position. The
 // engine renders 0-based pages, so the leading 1-based page numbers are
-// shifted to 0-based — matching Python's crop(), which indexes
-// self.page_images[page_number-1].
+// shifted to 0-based (page_number - 1).
 func PositionsFromMatrix(m [][]any) []pdf.Position {
 	var out []pdf.Position
 	for _, row := range m {
@@ -739,4 +729,53 @@ func matrixFloat(raw any) (float64, bool) {
 		return float64(v), true
 	}
 	return 0, false
+}
+
+// MaxPreviewPages bounds the pages retained for a single PDF preview.
+const MaxPreviewPages = 5
+
+// LimitCropPositions keeps only valid positive-area crop boxes and caps the
+// preview to at most maxPages distinct pages so multi-page chunks never pin an
+// entire long document in PageCache or stitch an unbounded image.
+func LimitCropPositions(positions []pdf.Position, maxPages int) []pdf.Position {
+	if len(positions) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, max(0, maxPages))
+	out := make([]pdf.Position, 0, len(positions))
+	for _, pos := range positions {
+		if !(pos.Right > pos.Left && pos.Bottom > pos.Top) {
+			continue
+		}
+		validPages := make([]int, 0, len(pos.PageNumbers))
+		for _, pn := range pos.PageNumbers {
+			if pn >= 0 {
+				validPages = append(validPages, pn)
+			}
+		}
+		if len(validPages) == 0 {
+			continue
+		}
+		if maxPages <= 0 {
+			pos.PageNumbers = validPages
+			out = append(out, pos)
+			continue
+		}
+		kept := make([]int, 0, len(validPages))
+		for _, pn := range validPages {
+			if _, exists := seen[pn]; !exists {
+				if len(seen) >= maxPages {
+					continue
+				}
+				seen[pn] = struct{}{}
+			}
+			kept = append(kept, pn)
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		pos.PageNumbers = kept
+		out = append(out, pos)
+	}
+	return out
 }

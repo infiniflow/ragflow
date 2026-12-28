@@ -62,14 +62,6 @@ func NewHeartbeat(id string, handle common.TaskHandle, interval time.Duration) *
 	}
 }
 
-// WithOnError sets an optional error callback invoked when handle.InProgress fails.
-func (h *Heartbeat) WithOnError(fn func(error)) *Heartbeat {
-	if h != nil {
-		h.onError = fn
-	}
-	return h
-}
-
 // WithContext binds an external cancellation signal (e.g. ingestor shutdown) so
 // the renewal goroutine also exits when ctx is done. It must be called before
 // Start.

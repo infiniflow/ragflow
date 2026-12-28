@@ -1,27 +1,30 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
-	"ragflow/internal/common"
 	"strings"
 
+	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
@@ -44,10 +47,21 @@ func tenantPDFParserEngine(provider string) string {
 	return ""
 }
 
+var errStalePDFLayout = errors.New("parser: deleted layout model for plain text")
+
 // maybeDispatchTenantPDFParser resolves an explicit model at execution time.
 // Bare engine names retain setup/environment-based parsing. A selected tenant
 // reference never falls back to another instance, environment settings or VLM.
 func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID string, setup schema.ParserSetup) (parser.ParseResult, bool, error) {
+	method := strings.TrimSpace(getStringOr(setup, "parse_method", ""))
+	if strings.EqualFold(method, "xiaomiocr") {
+		selector := strings.TrimSpace(getStringOr(setup, "layout_recognizer", ""))
+		if selector == "" {
+			return parser.ParseResult{}, true, fmt.Errorf("parser: XiaomiOCR requires layout_recognizer")
+		}
+		res, err := dispatchSelectedOCRPDF(ctx, db, filename, binary, tenantID, selector, "XiaomiOCR", setup)
+		return res, true, err
+	}
 	selector, selected := resolvePDFVisionModelID(setup)
 	if !selected {
 		return parser.ParseResult{}, false, nil
@@ -93,6 +107,9 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		ownerUserID := owner.UserID
 		provider, err = providerDAO.GetByTenantIDAndUserIDAndProviderName(ctx, db, tenantID, ownerUserID, providerName)
 		if err == nil {
+			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		}
+		if err == nil {
 			instance, err = instanceDAO.GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
 		}
 		if err == nil {
@@ -101,6 +118,11 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 		}
 	} else {
 		model, err = modelDAO.GetByID(ctx, db, selector)
+		// Changing only parse_method can leave a deleted model ID in
+		// layout_recognizer. A live layout model can still select OCR or VLM.
+		if errors.Is(err, gorm.ErrRecordNotFound) && parser.IsPlainTextPDFMethod(method) {
+			return parser.ParseResult{}, true, errStalePDFLayout
+		}
 		if err == nil {
 			provider, err = providerDAO.GetByID(ctx, db, model.ProviderID)
 		}
@@ -109,14 +131,17 @@ func maybeDispatchTenantPDFParser(ctx context.Context, db *gorm.DB, filename str
 			if engine == "" {
 				return parser.ParseResult{}, false, nil
 			}
+			_, err = authorizeTenantModelProviderDispatch(ctx, db, tenantID, provider)
+		}
+		if err == nil {
 			instance, err = instanceDAO.GetByID(ctx, db, model.InstanceID)
 		}
 	}
 	if err != nil {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: tenant PDF model lookup: %w", err)
 	}
-	if tenantID == "" || provider.TenantID != tenantID || instance.ProviderID != provider.ID {
-		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model does not belong to this tenant/provider")
+	if err := authorizeTenantModelDispatch(ctx, db, tenantID, model, provider, instance); err != nil {
+		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model is not accessible: %w", err)
 	}
 	if model.Status != "active" || instance.Status != "active" || !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) {
 		return parser.ParseResult{}, true, fmt.Errorf("parser: selected PDF model and instance must be active OCR configuration")

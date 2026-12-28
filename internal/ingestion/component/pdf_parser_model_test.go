@@ -1,16 +1,18 @@
-// Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//  Copyright 2026 The InfiniFlow Authors. All Rights Reserved.
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//  Licensed under the Apache License, Version 2.0 (the "License");
+//  you may not use this file except in compliance with the License.
+//  You may obtain a copy of the License at
 //
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+//  Unless required by applicable law or agreed to in writing, software
+//  distributed under the License is distributed on an "AS IS" BASIS,
+//  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//  See the License for the specific language governing permissions and
+//  limitations under the License.
+//
 
 package component
 
@@ -31,11 +33,12 @@ import (
 	"ragflow/internal/entity"
 	modelModule "ragflow/internal/entity/models"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/permission/testsupport"
+	"ragflow/internal/testutil"
 	"ragflow/internal/utility"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type pdfParserRequest struct {
@@ -88,7 +91,7 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	}))
 	t.Cleanup(decoy.Close)
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: testutil.NewDBLogger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,6 +103,9 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	if err := db.AutoMigrate(&entity.UserTenant{}, &entity.TenantModelProvider{}, &entity.TenantModelInstance{}, &entity.TenantModel{}); err != nil {
 		t.Fatal(err)
+	}
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1"); err != nil {
+		t.Fatalf("prepare enterprise permission fixture: %v", err)
 	}
 	if err := db.Create(&entity.TenantModelProvider{ID: "provider", ProviderName: provider, UserID: "tenant-1", TenantID: "tenant-1"}).Error; err != nil {
 		t.Fatal(err)
@@ -123,6 +129,40 @@ func tenantPDFParserFixture(t *testing.T, provider string) (*gorm.DB, string, ch
 		}
 	}
 	return db, provider + "-model@b@" + provider, requests
+}
+
+func TestPDFPlainTextIgnoresXiaomiOCRLayoutReference(t *testing.T) {
+	db, composite, _ := tenantPDFParserFixture(t, "XiaomiOCR")
+	assertPlainText := func(t *testing.T, method, ref string) {
+		t.Helper()
+		setups := map[string]schema.ParserSetup{
+			"pdf": {"parse_method": method, "layout_recognizer": ref},
+		}
+		inputs := map[string]any{"tenant_id": "tenant-1"}
+		_, handled, err := maybeDispatchPDFVision(t.Context(), db, utility.FileTypePDF, "fixture.pdf", makeTestPDF(3), inputs, setups)
+		if handled || err != nil {
+			t.Fatalf("%s must bypass external OCR: handled=%v, err=%v", method, handled, err)
+		}
+	}
+	t.Run("composite", func(t *testing.T) { assertPlainText(t, "plain_text", composite) })
+	t.Run("active model ID", func(t *testing.T) { assertPlainText(t, "plain_text", "model-b") })
+	t.Run("inactive model ID", func(t *testing.T) {
+		if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("status", "inactive").Error; err != nil {
+			t.Fatal(err)
+		}
+		assertPlainText(t, "plain_text", "model-b")
+	})
+	t.Run("deleted instance", func(t *testing.T) {
+		if err := db.Where("instance_id = ?", "instance-b").Delete(&entity.TenantModel{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("id = ?", "instance-b").Delete(&entity.TenantModelInstance{}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, method := range []string{"plain_text", "plaintext", "Plain Text"} {
+			assertPlainText(t, method, "model-b")
+		}
+	})
 }
 
 // TestTenantPDFParserModelSelection prevents UUID and composite references from
