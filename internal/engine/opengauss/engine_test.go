@@ -25,35 +25,22 @@ import (
 	"testing"
 	"time"
 
+	"ragflow/internal/engine/tablequery"
 	"ragflow/internal/server/config"
 )
 
-func TestScopedReportShapes(t *testing.T) {
-	engine := new(Engine)
-	tables := map[string][]string{"ragflow_reports": {"east"}}
-	for _, query := range []string{
-		"SELECT id FROM (SELECT id FROM ragflow_reports) items",
-		"SELECT (SELECT 1) FROM ragflow_reports",
-		"WITH items AS (SELECT id FROM ragflow_reports) SELECT id FROM items",
-		"SELECT id FROM ragflow_other",
-		"SELECT public.lower(id) FROM ragflow_reports",
-		"SELECT pg_catalog.reverse(id) FROM ragflow_reports",
-		"SELECT other_db.pg_catalog.lower(id) FROM ragflow_reports",
-	} {
-		if _, ok := engine.ScopeChatSQL(query, tables); ok {
-			t.Errorf("accepted unsupported report shape %q", query)
-		}
+func TestExecuteTableQueryRejectsUninitialized(t *testing.T) {
+	vq, err := tablequery.Validate(tablequery.Scope{
+		TenantID:  "t1",
+		TableName: "ragflow_t1",
+		KBIDs:     []string{"11111111-1111-1111-1111-111111111111"},
+		Fields:    tablequery.FieldsFromFieldMap(map[string]interface{}{"title": "Title"}),
+	}, tablequery.Query{Select: []string{"title"}}, true)
+	if err != nil {
+		t.Fatalf("tablequery.Validate: %v", err)
 	}
-	if _, ok := engine.ScopeChatSQL("SELECT\n count(*) AS total FROM ragflow_reports WHERE id = 'A;B' /* one statement */", tables); !ok {
-		t.Fatal("simple aggregate rejected")
-	}
-	query := "SELECT count(*) FROM ragflow_reports WHERE lower(docnm_kwd) = 'notes'"
-	for pass := 1; pass <= 2; pass++ {
-		scoped, ok := engine.ScopeChatSQL(query, tables)
-		if !ok || !strings.Contains(scoped, "pg_catalog.lower(") || !strings.Contains(scoped, "pg_catalog.count(") {
-			t.Fatalf("scope pass %d: %q, accepted=%t", pass, scoped, ok)
-		}
-		query = scoped
+	if _, err := new(Engine).ExecuteTableQuery(t.Context(), vq); err == nil {
+		t.Fatal("expected error for uninitialized opengauss engine")
 	}
 }
 

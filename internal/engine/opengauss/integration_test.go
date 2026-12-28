@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"ragflow/internal/common"
+	"ragflow/internal/engine/tablequery"
 	"ragflow/internal/engine/types"
 	"ragflow/internal/server/config"
 )
@@ -128,23 +129,28 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 	})
 	t.Run("report limits and authorized rows", func(t *testing.T) {
 		ctx := t.Context()
-		rows, err := engine.RunSQL(ctx, "SELECT\n i AS \"limit\", 'a;b' AS label FROM generate_series(1,1030) i", "")
-		if err != nil || len(rows) != 1024 {
-			t.Fatalf("default outer limit: %d, %v", len(rows), err)
-		}
 		table := "ragflow_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		cleanupTestStore(t, func(ctx context.Context) error { return engine.DropChunkStore(ctx, table, "") })
-		for _, kb := range []string{"east", "west"} {
-			if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": "row"}}, table, kb, ""); err != nil {
+		const eastKB = "11111111-1111-1111-1111-111111111111"
+		const westKB = "22222222-2222-2222-2222-222222222222"
+		for _, kb := range []string{eastKB, westKB} {
+			if _, err := engine.InsertChunks(ctx, []map[string]any{{"id": "row", "doc_id": kb, "docnm_kwd": "Report"}}, table, kb, ""); err != nil {
 				t.Fatal(err)
 			}
 		}
-		query, ok := engine.ScopeChatSQL("select kb_id, count(*) as n from "+table+" group by kb_id", map[string][]string{table: {"east"}})
-		if !ok {
-			t.Fatal("authorized report rejected")
+		vq, err := tablequery.Validate(tablequery.Scope{
+			TenantID:  "tenant",
+			TableName: table,
+			KBIDs:     []string{eastKB},
+			Fields:    tablequery.FieldsFromFieldMap(map[string]interface{}{"docnm_kwd": "Document"}),
+		}, tablequery.Query{
+			Aggregates: []tablequery.Aggregate{{Fn: tablequery.AggCount, As: "n"}},
+		}, false)
+		if err != nil {
+			t.Fatalf("tablequery.Validate: %v", err)
 		}
-		rows, err = engine.RunSQL(ctx, query, "")
-		if err != nil || len(rows) != 1 || rows[0]["kb_id"] != "east" || rows[0]["n"] != int64(1) {
+		rows, err := engine.ExecuteTableQuery(ctx, vq)
+		if err != nil || len(rows) != 1 || rows[0]["n"] != int64(1) {
 			t.Fatalf("authorized count: %v, %v", rows, err)
 		}
 	})
@@ -323,7 +329,7 @@ func TestOpenGaussStorageRoundTrip(t *testing.T) {
 		ctx := t.Context()
 		table := "og_scope_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		cleanupTestStore(t, func(ctx context.Context) error { return engine.DropChunkStore(ctx, table, "") })
-		rows, err := engine.RunSQL(ctx, "SELECT current_schema() AS schema", "")
+		rows, err := engine.queryRows(ctx, "SELECT current_schema() AS schema")
 		if err != nil || len(rows) != 1 || rows[0]["schema"] != envOr("RAGFLOW_TEST_OPENGAUSS_SCHEMA", "public") {
 			t.Fatalf("schema: %v %v", rows, err)
 		}
