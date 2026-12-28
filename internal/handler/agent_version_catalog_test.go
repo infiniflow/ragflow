@@ -150,7 +150,9 @@ func TestListVersionCatalog(t *testing.T) {
 			}
 			versionQueries := 0
 			for _, query := range queries {
-				if strings.Contains(query, "user_canvas") && (strings.Contains(query, "SELECT *") || strings.Contains(query, "`dsl`") || strings.Contains(query, "`description`")) {
+				loadedUnnecessary := strings.Contains(query, "SELECT *") || strings.Contains(query, "`description`") ||
+					(category == "agent" && strings.Contains(query, "`dsl`"))
+				if strings.Contains(query, "user_canvas") && loadedUnnecessary {
 					t.Errorf("catalog loaded unnecessary fields: %s", query)
 				}
 				if strings.Contains(query, "FROM `user_canvas_version`") {
@@ -162,6 +164,81 @@ func TestListVersionCatalog(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+func TestListVersionCatalogInvalidPipelineVersions(t *testing.T) {
+	c, w, db := setupGinContextWithUserAndDB(t, "GET", "/api/v1/agents/versions?category=dataflow")
+	if err := db.AutoMigrate(&entity.Knowledgebase{}, &entity.Document{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.UserCanvas{
+		ID: "pipe-1", UserID: "user-1", Title: sptr("Legacy pipe"), CanvasCategory: "dataflow_canvas",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	multiExtractor := func() entity.JSONMap {
+		return entity.JSONMap{"components": map[string]any{
+			"Extractor:summary": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+			"Extractor:keyword": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+		}}
+	}
+	versions := []entity.UserCanvasVersion{
+		{ID: "v-valid", UserCanvasID: "pipe-1", Title: sptr("valid"), DSL: entity.JSONMap{
+			"components": map[string]any{
+				"Extractor:summary": map[string]any{"obj": map[string]any{"component_name": "Extractor"}},
+			},
+		}},
+		{ID: "v-unref-bad", UserCanvasID: "pipe-1", Title: sptr("unreferenced bad"), DSL: multiExtractor()},
+		{ID: "v-doc-bad", UserCanvasID: "pipe-1", Title: sptr("doc pinned bad"), DSL: multiExtractor()},
+		{ID: "v-kb-bad", UserCanvasID: "pipe-1", Title: sptr("kb pinned bad"), DSL: multiExtractor()},
+	}
+	if err := db.Create(&versions).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Knowledgebase{
+		ID: "kb-1", TenantID: "user-1", Name: "kb", EmbdID: "e", CreatedBy: "user-1",
+		Permission: string(entity.TenantPermissionMe), Status: sptr("1"), PipelineVersionID: sptr("v-kb-bad"),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.Document{
+		ID: "doc-1", KbID: "kb-1", ParserID: "naive", ParserConfig: entity.JSONMap{},
+		Suffix: ".txt", Status: sptr("1"), PipelineVersionID: sptr("v-doc-bad"),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	(&AgentHandler{agentService: service.NewAgentService()}).ListVersionCatalog(c)
+	var response struct {
+		Code common.ErrorCode                  `json:"code"`
+		Data []service.AgentVersionCatalogItem `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != common.CodeSuccess || len(response.Data) != 1 {
+		t.Fatalf("unexpected response: %s", w.Body.String())
+	}
+	want := []service.AgentVersionMetadata{
+		{ID: "v-valid", Name: "valid"},
+		{ID: "v-doc-bad", Name: "doc pinned bad", Disabled: true},
+		{ID: "v-kb-bad", Name: "kb pinned bad", Disabled: true},
+	}
+	// Order is create_time DESC, id ASC; all inserted in one batch may share
+	// create_time, so compare by ID set plus disabled flags instead.
+	got := response.Data[0].Versions
+	gotByID := make(map[string]service.AgentVersionMetadata, len(got))
+	for _, v := range got {
+		gotByID[v.ID] = v
+	}
+	if len(got) != len(want) || len(gotByID) != len(want) {
+		t.Fatalf("versions = %+v, want %v", got, want)
+	}
+	for _, wv := range want {
+		if gv, ok := gotByID[wv.ID]; !ok || gv != wv {
+			t.Fatalf("version %s = %+v (present=%v), want %+v", wv.ID, gv, ok, wv)
+		}
 	}
 }
 
