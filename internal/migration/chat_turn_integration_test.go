@@ -71,6 +71,9 @@ func TestChatTurnUpgrade(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if dialect == "MYSQL" {
+				assertChatTurnDefaultCollation(t, db)
+			}
 			if db.Migrator().HasColumn(&entity.API4ConversationMessage{}, "turn_view") {
 				t.Fatal("snapshot leaked to API table")
 			}
@@ -82,20 +85,50 @@ func TestChatTurnUpgrade(t *testing.T) {
 			if err := db.Create(&entity.ChatTurn{ID: "first", SessionID: "s", ActiveSession: &sessionID, ClientMessageID: "m"}).Error; err != nil {
 				t.Fatal(err)
 			}
+			if err := db.Create(&entity.ChatTurnOperation{TurnID: "first", OperationID: "Stop"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			var caseMatches int64
+			if err := db.Table("conversation_message").Where("conversation_id = ?", "SESSION").Count(&caseMatches).Error; err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			if err := db.Model(&entity.ChatTurn{}).Where("client_message_id = ?", "M").Count(&count).Error; err != nil || count != caseMatches {
+				t.Fatalf("request lookup: count = %d, want %d, err = %v", count, caseMatches, err)
+			}
+			if err := db.Model(&entity.ChatTurnOperation{}).Where("turn_id = ? AND operation_id = ?", "first", "stop").Count(&count).Error; err != nil || count != caseMatches {
+				t.Fatalf("operation lookup: count = %d, want %d, err = %v", count, caseMatches, err)
+			}
+			if err := db.Create(&entity.ChatTurn{ID: "upper", SessionID: "s", ClientMessageID: "M"}).Error; (err != nil) != (caseMatches != 0) {
+				t.Fatalf("case variant request insert: err = %v, case matches = %d", err, caseMatches)
+			}
+			if err := db.Create(&entity.ChatTurnOperation{TurnID: "first", OperationID: "stop"}).Error; (err != nil) != (caseMatches != 0) {
+				t.Fatalf("case variant operation insert: err = %v, case matches = %d", err, caseMatches)
+			}
 			if err := db.Create(&entity.ChatTurn{ID: "second", SessionID: "s", ActiveSession: &sessionID, ClientMessageID: "m2"}).Error; err == nil {
 				t.Fatal("two active turns")
 			}
 			if err := db.Create(&entity.ChatTurn{ID: "replay", SessionID: "s", ClientMessageID: "m"}).Error; err == nil {
 				t.Fatal("duplicate receipt")
 			}
-			if err := db.Create(&entity.ChatTurn{ID: "upper", SessionID: "s", ClientMessageID: "M"}).Error; err != nil {
-				t.Fatal(err)
-			}
-			for _, id := range []string{"Stop", "stop"} {
-				if err := db.Create(&entity.ChatTurnOperation{TurnID: "first", OperationID: id}).Error; err != nil {
-					t.Fatal(err)
-				}
-			}
 		})
+	}
+}
+
+func assertChatTurnDefaultCollation(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var collation string
+	if err := db.Raw("SELECT @@collation_database").Scan(&collation).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"chat_turn", "chat_turn_operation"} {
+		var actual string
+		if err := db.Raw("SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?", table).Scan(&actual).Error; err != nil || actual != collation {
+			t.Fatalf("%s collation = %q, want %q, err = %v", table, actual, collation, err)
+		}
+		var mismatches int64
+		if err := db.Raw("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLLATION_NAME <> ?", table, collation).Scan(&mismatches).Error; err != nil || mismatches != 0 {
+			t.Fatalf("%s has %d columns with a different collation, err = %v", table, mismatches, err)
+		}
 	}
 }

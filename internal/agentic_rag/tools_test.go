@@ -532,6 +532,7 @@ func TestGrepAdapter_RegexpPushdownSucceeds(t *testing.T) {
 	fe := &grepFakeEngine{
 		regexpChunks: []map[string]interface{}{
 			{"id": "c1", "content_with_weight": "alpha beta", "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1"},
+			{"id": "toc", "content_with_weight": "alpha beta", "doc_id": "d1", "docnm_kwd": "doc1", "kb_id": "kb1", "toc_kwd": []string{"toc"}},
 		},
 	}
 	adapter := NewGrepAdapter(fe)

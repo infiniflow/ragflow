@@ -18,7 +18,6 @@ package component
 
 import (
 	"context"
-	"encoding/json"
 	"ragflow/internal/agent/runtime"
 	"sync"
 	"testing"
@@ -28,16 +27,12 @@ import (
 	"ragflow/internal/ingestion/component/schema"
 )
 
-// vecOf reads a float64 vector stored by SetExtraValue back out of the chunk.
+// vecOf reads a float64 vector stored by SetField back out of the chunk.
 func vecOf(t *testing.T, doc schema.ChunkDoc, key string) []float64 {
 	t.Helper()
-	raw, ok := doc.Extra[key]
+	v, ok := doc.Fields[key].([]float64)
 	if !ok {
-		t.Fatalf("missing extra %s", key)
-	}
-	var v []float64
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatalf("unmarshal %s: %v", key, err)
+		t.Fatalf("missing vector %s", key)
 	}
 	return v
 }
@@ -121,12 +116,7 @@ func (m *memCacheStore) countEmbKeys() int {
 	return n
 }
 
-// chunkWithID builds a ChunkDoc carrying a chunk id in Extra (so the cache
-// key can be derived) plus the given body text.
-func chunkWithID(id, text string) schema.ChunkDoc {
-	doc, _ := schema.ChunkDocFromMap(map[string]any{"id": id, "text": text})
-	return doc
-}
+func chunkWithID(id, text string) schema.ChunkDoc { return schema.ChunkDoc{ID: id, Text: text} }
 
 func TestEmbedChunks_PerChunkCacheMissThenHit(t *testing.T) {
 	comp, stub := withStubEmbedder(t, 4)
@@ -267,10 +257,7 @@ func TestEmbedChunks_CacheKeyScopedByFields(t *testing.T) {
 
 	store := newMemCacheStore()
 	doc := schema.ChunkDoc{Text: "hello", Questions: []string{"q1", "q2"}}
-	doc.Extra = map[string]json.RawMessage{}
-	if err := doc.SetExtraValue("id", "chunk-1"); err != nil {
-		t.Fatalf("SetExtraValue(id): %v", err)
-	}
+	doc.ID = "chunk-1"
 	chunks := []schema.ChunkDoc{doc}
 
 	// Fields=["text"]: only the body is embedded -> cache miss, 1 call.

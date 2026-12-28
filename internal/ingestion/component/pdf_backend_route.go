@@ -44,7 +44,7 @@ type refMode uint8
 
 const (
 	refUUIDOrComposite refMode = iota // forward a resolved UUID or a composite selector
-	refUUIDOnly                       // forward only a resolved UUID
+	refUUIDOnly                       // forward only a model ID
 )
 
 type dispatchArgs struct {
@@ -185,8 +185,15 @@ type dedicatedSelection struct {
 // production. It returns the first matching backend and its modelRef.
 func selectDedicatedBackend(ctx context.Context, db *gorm.DB, tenantID string, setup schema.ParserSetup) *dedicatedSelection {
 	selector := newBackendSelector(setup)
+	explicitID := selector.explicitPaddleOCRModelID()
 	for i := range dedicatedBackends {
 		backend := &dedicatedBackends[i]
+		if explicitID != "" {
+			if backend.name != selector.methodLower() {
+				continue
+			}
+			return &dedicatedSelection{backend: backend, modelRef: explicitID}
+		}
 		matched := backend.match(selector)
 		byUUID := false
 		if !matched && (!backend.probeNeedsTenant || tenantID != "") && selector.isUUIDProbeCandidate() {

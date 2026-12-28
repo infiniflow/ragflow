@@ -48,6 +48,11 @@ describe('toolFormComponentName', () => {
     expect(toolFormComponentName(name)).toBe(Operator.GainflowSearch),
   );
 
+  it.each(['SerpWizSearch', 'serpwiz', 'serpwizsearch', ' serpwiz_search '])(
+    'maps %s to the SerpWiz operator',
+    (name) => expect(toolFormComponentName(name)).toBe(Operator.SerpWizSearch),
+  );
+
   it('leaves other tool names unchanged', () => {
     expect(toolFormComponentName('TavilySearch')).toBe('TavilySearch');
     expect(toolFormComponentName(undefined)).toBeUndefined();
