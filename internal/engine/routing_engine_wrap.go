@@ -50,9 +50,6 @@ func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType
 		}
 		groups[name] = impl
 	}
-	if len(groups) == 0 {
-		return primary, nil
-	}
 	routing := NewRoutingEngine(primary, groups, lookupDatasetResourceGroup)
 	setRoutingEngine(routing)
 	return routing, nil

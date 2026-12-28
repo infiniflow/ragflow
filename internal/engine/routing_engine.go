@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -38,7 +39,13 @@ type RoutingEngine struct {
 	primary DocEngine
 	groups  map[string]DocEngine
 	lookup  DatasetGroupLookup
-	pins    sync.Map
+	pinMu   sync.Mutex
+	pins    map[string]datasetPin
+}
+
+type datasetPin struct {
+	group string
+	refs  int
 }
 
 // NewRoutingEngine wraps primary with optional named group engines.
@@ -47,7 +54,7 @@ func NewRoutingEngine(primary DocEngine, groups map[string]DocEngine, lookup Dat
 	for name, impl := range groups {
 		copied[name] = impl
 	}
-	return &RoutingEngine{primary: primary, groups: copied, lookup: lookup}
+	return &RoutingEngine{primary: primary, groups: copied, lookup: lookup, pins: map[string]datasetPin{}}
 }
 
 func (r *RoutingEngine) engineForDataset(datasetID string) (DocEngine, error) {
@@ -70,10 +77,11 @@ func (r *RoutingEngine) groupName(ctx context.Context, datasetID string) (string
 	if datasetID == "" {
 		return "", nil
 	}
-	if pinned, ok := r.pins.Load(datasetID); ok {
-		if name, ok := pinned.(string); ok {
-			return name, nil
-		}
+	r.pinMu.Lock()
+	pin, pinned := r.pins[datasetID]
+	r.pinMu.Unlock()
+	if pinned {
+		return pin.group, nil
 	}
 	if r.lookup == nil {
 		return "", nil
@@ -91,11 +99,29 @@ func (r *RoutingEngine) InvalidateDataset(datasetID string) {
 }
 
 func (r *RoutingEngine) PinDataset(datasetID, group string) {
-	r.pins.Store(strings.TrimSpace(datasetID), strings.TrimSpace(group))
+	datasetID = strings.TrimSpace(datasetID)
+	r.pinMu.Lock()
+	defer r.pinMu.Unlock()
+	pin := r.pins[datasetID]
+	pin.group = strings.TrimSpace(group)
+	pin.refs++
+	r.pins[datasetID] = pin
 }
 
 func (r *RoutingEngine) UnpinDataset(datasetID string) {
-	r.pins.Delete(strings.TrimSpace(datasetID))
+	datasetID = strings.TrimSpace(datasetID)
+	r.pinMu.Lock()
+	defer r.pinMu.Unlock()
+	pin, ok := r.pins[datasetID]
+	if !ok {
+		return
+	}
+	pin.refs--
+	if pin.refs <= 0 {
+		delete(r.pins, datasetID)
+		return
+	}
+	r.pins[datasetID] = pin
 }
 
 func (r *RoutingEngine) allEngines() []DocEngine {
@@ -193,7 +219,7 @@ func (r *RoutingEngine) Search(ctx context.Context, req *types.SearchRequest) (*
 		merged.Chunks = append(merged.Chunks, part.Chunks...)
 		merged.Total += part.Total
 	}
-	sortChunksByScore(merged.Chunks)
+	sortSearchChunks(merged.Chunks, req.OrderBy)
 	merged.Chunks = sliceChunks(merged.Chunks, req.Offset, req.Limit)
 	return merged, nil
 }
@@ -220,6 +246,14 @@ func (r *RoutingEngine) GetChunk(ctx context.Context, baseName, chunkID string, 
 }
 
 func (r *RoutingEngine) DropChunkStore(ctx context.Context, baseName, datasetID string) error {
+	if strings.TrimSpace(datasetID) == "" {
+		for _, impl := range r.allEngines() {
+			if err := impl.DropChunkStore(ctx, baseName, datasetID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	impl, err := r.engineForDataset(datasetID)
 	if err != nil {
 		return err
@@ -364,6 +398,7 @@ func (r *RoutingEngine) SearchMetadata(ctx context.Context, req *types.SearchMet
 			merged.MetadataRecords = append(merged.MetadataRecords, record)
 		}
 	}
+	sortSearchChunks(merged.MetadataRecords, req.OrderBy)
 	merged.MetadataRecords = sliceChunks(merged.MetadataRecords, req.Offset, req.Limit)
 	return merged, nil
 }
@@ -451,6 +486,9 @@ func (r *RoutingEngine) FilterDocIdsByMetaPushdown(ctx context.Context, sqlDB *g
 	seen := map[string]struct{}{}
 	for _, impl := range engines {
 		part := impl.FilterDocIdsByMetaPushdown(ctx, sqlDB, filterKbIDsForEngine(r, impl, kbIDs), conditions, logic)
+		if part == nil {
+			return nil
+		}
 		for _, id := range part {
 			if _, ok := seen[id]; ok {
 				continue
@@ -495,6 +533,46 @@ func sortChunksByScore(chunks []map[string]interface{}) {
 	sort.SliceStable(chunks, func(i, j int) bool {
 		return chunkScore(chunks[i]) > chunkScore(chunks[j])
 	})
+}
+
+func sortSearchChunks(chunks []map[string]interface{}, order *types.OrderByExpr) {
+	if order == nil || len(order.Fields) == 0 {
+		sortChunksByScore(chunks)
+		return
+	}
+	sort.SliceStable(chunks, func(i, j int) bool {
+		for _, field := range order.Fields {
+			cmp := compareChunkField(chunks[i][field.Field], chunks[j][field.Field])
+			if cmp == 0 {
+				continue
+			}
+			if field.Type == types.SortDesc {
+				return cmp > 0
+			}
+			return cmp < 0
+		}
+		return false
+	})
+}
+
+func compareChunkField(left, right interface{}) int {
+	switch l := left.(type) {
+	case float64:
+		r, _ := right.(float64)
+		switch {
+		case l < r:
+			return -1
+		case l > r:
+			return 1
+		default:
+			return 0
+		}
+	case string:
+		r, _ := right.(string)
+		return strings.Compare(l, r)
+	default:
+		return strings.Compare(fmt.Sprint(left), fmt.Sprint(right))
+	}
 }
 
 func chunkScore(chunk map[string]interface{}) float64 {

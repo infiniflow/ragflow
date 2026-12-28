@@ -103,9 +103,6 @@ func (f *Factory) initFS() error {
 
 func (f *Factory) wrapStorageProfiles(ctx context.Context) error {
 	profiles := server.GetConfig().GetStorageProfiles()
-	if len(profiles) == 0 {
-		return nil
-	}
 	backends := make(map[string]Storage, len(profiles))
 	for name, profile := range profiles {
 		impl, err := newProfileStorage(ctx, profile)

@@ -166,6 +166,9 @@ func (s *DocumentService) Upsert(ctx context.Context, input service.DocumentUpse
 	// get base info
 	kb := &input.TaskContext.Knowledgebase
 	tenantID := input.TaskContext.Connector.TenantID
+	if err := snapshotDatasetProfile(ctx, kb); err != nil {
+		return service.DocumentUpsertResult{}, err
+	}
 	// return normalized filename
 	filename := syncDocumentFilename(input.SourceDocument.SemanticIdentifier, input.SourceDocument.Extension, input.SourceDocument.SourceID)
 	displayName := filename
@@ -380,6 +383,9 @@ func (s *DocumentService) insertSyncDocument(ctx context.Context, input service.
 	// uploaded it by hand, and a version that cannot be written must take the row
 	// with it rather than leave content no restore can reach.
 	if err = withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
+		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile); err != nil {
+			return err
+		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}
@@ -426,7 +432,11 @@ func (s *DocumentService) updateSyncDocument(ctx context.Context, input service.
 		"suffix":      suffix,
 		"source_type": input.SourceType,
 	}
+	kb := &input.TaskContext.Knowledgebase
 	if err := withSyncDocumentPublication(ctx, input, func(ctx context.Context, tx *gorm.DB) error {
+		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, kb.StorageProfile); err != nil {
+			return err
+		}
 		if err := s.documentDAO.UpdateByID(ctx, tx, doc.ID, updates); err != nil {
 			return err
 		}

@@ -16,10 +16,24 @@
 
 import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
+import { useFormField } from '@/components/ui/form';
 import { useResourceGroups } from '@/hooks/use-resource-groups';
-import { useMemo } from 'react';
+import {
+  ComponentPropsWithoutRef,
+  ComponentRef,
+  forwardRef,
+  useMemo,
+} from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
+
+const ResourceGroupSelect = forwardRef<
+  ComponentRef<typeof SelectWithSearch>,
+  ComponentPropsWithoutRef<typeof SelectWithSearch>
+>(function ResourceGroupSelect(props, ref) {
+  const { formItemId } = useFormField();
+  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
+});
 
 export function ResourceGroupFormField({
   disabled = false,
@@ -73,12 +87,12 @@ export function ResourceGroupFormField({
       }
       horizontal={horizontal}
     >
-      <SelectWithSearch
+      <ResourceGroupSelect
         options={options}
         triggerClassName="w-full"
         disabled={disabled || loading}
         testId="ds-settings-basic-resource-group-select"
-      ></SelectWithSearch>
+      />
     </RAGFlowFormItem>
   );
 }

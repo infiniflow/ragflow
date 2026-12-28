@@ -252,6 +252,13 @@ resource_groups:
 
 Mount `/data/ragflow-local` as a persistent volume. A path that exists only inside the container is lost when the container is recreated.
 
+```yaml
+services:
+  ragflow:
+    volumes:
+      - ./ragflow-local:/data/ragflow-local
+```
+
 `storage_profiles` remains accepted as a storage-only group. Supported storage engines are `fs`, `minio`, and `s3`. File-manager uploads stay on the default store. Group Elasticsearch requires the default document engine to be Elasticsearch.
 
 ### `kvrocks`

@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import userService from '@/services/user-service';
+import { getResourceGroupsRequest } from '@/services/user-service';
 import { useQuery } from '@tanstack/react-query';
 
 export interface ResourceGroupOption {
@@ -31,7 +31,7 @@ export function useResourceGroups() {
   const { data, isLoading } = useQuery<ResourceGroupOption[]>({
     queryKey: ResourceGroupKeys.list(),
     queryFn: async () => {
-      const { data = {} } = await userService.getResourceGroups();
+      const { data = {} } = await getResourceGroupsRequest();
       const groups = data?.data?.groups;
       return Array.isArray(groups) ? groups : [];
     },

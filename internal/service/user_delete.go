@@ -96,6 +96,9 @@ func (s UserDeletionService) DeleteTx(ctx context.Context, db *gorm.DB, user *en
 		DeletedDetails: []string{fmt.Sprintf("Drop user: %s", user.Email)},
 	}
 	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := data.reloadDeletionSnapshot(ctx, tx); err != nil {
+			return err
+		}
 		return data.deleteDatabaseRows(ctx, tx, user.ID, result)
 	}); err != nil {
 		return nil, nil, fmt.Errorf("failed to delete user data: %w", err)
@@ -429,6 +432,37 @@ func memoryIDs(memories []entity.Memory) []string {
 		ids = append(ids, memory.ID)
 	}
 	return ids
+}
+
+func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *gorm.DB) error {
+	if len(data.datasetIDs) == 0 {
+		return nil
+	}
+	var datasets []entity.Knowledgebase
+	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "tenant_id", "created_by", "name", "storage_profile").
+		Where("id IN ?", data.datasetIDs).
+		Find(&datasets).Error; err != nil {
+		return fmt.Errorf("lock datasets for deletion: %w", err)
+	}
+	data.datasets = datasets
+	data.datasetNames = make(map[string]string, len(datasets))
+	for _, dataset := range datasets {
+		data.datasetNames[dataset.ID] = dataset.Name
+	}
+	var documents []entity.Document
+	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "kb_id", "name", "location", "token_num", "chunk_num").
+		Where("kb_id IN ?", data.datasetIDs).
+		Find(&documents).Error; err != nil {
+		return fmt.Errorf("lock dataset documents for deletion: %w", err)
+	}
+	data.documents = documents
+	data.documentIDs = data.documentIDs[:0]
+	for _, document := range documents {
+		data.documentIDs = append(data.documentIDs, document.ID)
+	}
+	return nil
 }
 
 func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.DB, userID string, result *DeleteUserResult) error {

@@ -34,7 +34,13 @@ type RoutingStorage struct {
 	primary  Storage
 	profiles map[string]Storage
 	lookup   BucketProfileLookup
-	pins     sync.Map
+	pinMu    sync.Mutex
+	pins     map[string]bucketPin
+}
+
+type bucketPin struct {
+	profile string
+	refs    int
 }
 
 // NewRoutingStorage wraps primary with optional named profile backends.
@@ -43,7 +49,7 @@ func NewRoutingStorage(primary Storage, profiles map[string]Storage, lookup Buck
 	for name, impl := range profiles {
 		copied[name] = impl
 	}
-	return &RoutingStorage{primary: primary, profiles: copied, lookup: lookup}
+	return &RoutingStorage{primary: primary, profiles: copied, lookup: lookup, pins: map[string]bucketPin{}}
 }
 
 func (r *RoutingStorage) Type() string {
@@ -51,15 +57,7 @@ func (r *RoutingStorage) Type() string {
 }
 
 func (r *RoutingStorage) Health(ctx context.Context) bool {
-	if !r.primary.Health(ctx) {
-		return false
-	}
-	for _, impl := range r.profiles {
-		if !impl.Health(ctx) {
-			return false
-		}
-	}
-	return true
+	return r.primary.Health(ctx)
 }
 
 func (r *RoutingStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, tenantID ...string) error {
@@ -202,12 +200,31 @@ func (r *RoutingStorage) Close() error {
 // PinBucket keeps cleanup on the backend that owned the dataset before its row
 // was deleted. The pin lasts until UnpinBucket.
 func (r *RoutingStorage) PinBucket(bucket, profile string) {
-	r.pins.Store(strings.TrimSpace(bucket), strings.TrimSpace(profile))
+	bucket = strings.TrimSpace(bucket)
+	r.pinMu.Lock()
+	defer r.pinMu.Unlock()
+	pin := r.pins[bucket]
+	pin.profile = strings.TrimSpace(profile)
+	pin.refs++
+	r.pins[bucket] = pin
 }
 
-// UnpinBucket drops a cleanup pin.
+// UnpinBucket drops one cleanup pin. The route stays pinned until every owner
+// has released it.
 func (r *RoutingStorage) UnpinBucket(bucket string) {
-	r.pins.Delete(strings.TrimSpace(bucket))
+	bucket = strings.TrimSpace(bucket)
+	r.pinMu.Lock()
+	defer r.pinMu.Unlock()
+	pin, ok := r.pins[bucket]
+	if !ok {
+		return
+	}
+	pin.refs--
+	if pin.refs <= 0 {
+		delete(r.pins, bucket)
+		return
+	}
+	r.pins[bucket] = pin
 }
 
 // InvalidateBucket is retained for callers that previously cleared a cache.
@@ -221,10 +238,11 @@ func (r *RoutingStorage) pick(ctx context.Context, bucket string) (Storage, erro
 		ctx = context.Background()
 	}
 	name := ""
-	if pinned, ok := r.pins.Load(strings.TrimSpace(bucket)); ok {
-		if value, ok := pinned.(string); ok {
-			name = value
-		}
+	r.pinMu.Lock()
+	pin, pinned := r.pins[strings.TrimSpace(bucket)]
+	r.pinMu.Unlock()
+	if pinned {
+		name = pin.profile
 	} else if r.lookup != nil {
 		resolved, err := r.lookup(ctx, bucket)
 		if err != nil {

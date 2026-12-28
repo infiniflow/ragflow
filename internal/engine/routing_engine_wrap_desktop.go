@@ -35,5 +35,7 @@ func wrapResourceGroupEngines(ctx context.Context, primary DocEngine, engineType
 			return nil, fmt.Errorf("resource_groups.%s.elasticsearch is not supported in the desktop edition", name)
 		}
 	}
-	return primary, nil
+	routing := NewRoutingEngine(primary, map[string]DocEngine{}, lookupDatasetResourceGroup)
+	setRoutingEngine(routing)
+	return routing, nil
 }

@@ -71,7 +71,11 @@ func (s *FSStorage) Put(ctx context.Context, bucket, fnm string, binary []byte, 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".ragflow-put-*")
+	stagingDir := filepath.Join(s.root, ".staging", bucket)
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(stagingDir, "put-*")
 	if err != nil {
 		return err
 	}
@@ -161,9 +165,6 @@ func (s *FSStorage) ListObjects(ctx context.Context, bucket string, tenantID ...
 			return walkErr
 		}
 		if d.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".ragflow-put-") {
 			return nil
 		}
 		rel, relErr := filepath.Rel(dir, path)
@@ -258,10 +259,6 @@ func removeEmptyTree(dir string) error {
 			}
 			continue
 		}
-		if strings.HasPrefix(entry.Name(), ".ragflow-put-") {
-			_ = os.Remove(path)
-			continue
-		}
 		return fmt.Errorf("bucket directory %s is not empty", dir)
 	}
 	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
@@ -314,7 +311,41 @@ func (s *FSStorage) objectPath(bucket, fnm string) (string, error) {
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("fs storage: invalid key")
 	}
+	if err := s.rejectEscapingSymlink(full); err != nil {
+		return "", err
+	}
 	return full, nil
+}
+
+func (s *FSStorage) rejectEscapingSymlink(path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			parent := filepath.Dir(path)
+			resolvedParent, parentErr := filepath.EvalSymlinks(parent)
+			if parentErr != nil {
+				if os.IsNotExist(parentErr) {
+					return nil
+				}
+				return parentErr
+			}
+			return s.ensureInsideRoot(resolvedParent)
+		}
+		return err
+	}
+	return s.ensureInsideRoot(resolved)
+}
+
+func (s *FSStorage) ensureInsideRoot(path string) error {
+	root, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		root = s.root
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("fs storage: path escapes root")
+	}
+	return nil
 }
 
 func validateStorageSegment(value string) error {

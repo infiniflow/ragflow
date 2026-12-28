@@ -14,7 +14,10 @@
  *  limitations under the License.
  */
 
-import { useUpdateKnowledge } from '@/hooks/use-knowledge-request';
+import {
+  useFetchDatasetPipelineConfiguration,
+  useUpdateKnowledge,
+} from '@/hooks/use-knowledge-request';
 import { renderHook } from '@testing-library/react';
 import { useSaveDatasetSetting } from './hooks';
 
@@ -30,10 +33,16 @@ jest.mock('@/services/knowledge-service', () => ({
 }));
 
 const mockUseUpdateKnowledge = jest.mocked(useUpdateKnowledge);
+const mockUseFetchDatasetPipelineConfiguration = jest.mocked(
+  useFetchDatasetPipelineConfiguration,
+);
 
 describe('useSaveDatasetSetting parser_config metadata scoping', () => {
   beforeEach(() => {
     mockUseUpdateKnowledge.mockReset();
+    mockUseFetchDatasetPipelineConfiguration.mockReturnValue({
+      data: {},
+    } as never);
   });
 
   function setup() {
@@ -110,6 +119,9 @@ describe('useSaveDatasetSetting parser_config metadata scoping', () => {
 describe('useSaveDatasetSetting pipeline_version_id passthrough', () => {
   beforeEach(() => {
     mockUseUpdateKnowledge.mockReset();
+    mockUseFetchDatasetPipelineConfiguration.mockReturnValue({
+      data: {},
+    } as never);
   });
 
   function setup() {

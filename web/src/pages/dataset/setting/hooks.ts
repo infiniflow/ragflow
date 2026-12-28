@@ -101,6 +101,7 @@ export const useFetchDatasetSettingOnMount = (
 
 export const useSaveDatasetSetting = (components?: DSLComponents) => {
   const { saveKnowledgeConfiguration, loading } = useUpdateKnowledge();
+  const { data: knowledgeDetails } = useFetchDatasetPipelineConfiguration();
 
   const handleSave = useCallback(
     async (
@@ -113,6 +114,14 @@ export const useSaveDatasetSetting = (components?: DSLComponents) => {
       parserConfigDefaults?: Record<string, any>,
     ) => {
       const payload: Record<string, any> = { ...values };
+      const currentGroup = String(
+        knowledgeDetails?.resource_group ??
+          knowledgeDetails?.storage_profile ??
+          '',
+      );
+      if (String(payload.resource_group ?? '') === currentGroup) {
+        delete payload.resource_group;
+      }
 
       // Apply forward transforms to parser_config if in pipeline mode. Each node
       // (e.g. Extractor:AutoExtractDefault) already carries its own modular
@@ -139,7 +148,7 @@ export const useSaveDatasetSetting = (components?: DSLComponents) => {
       }
       return saveKnowledgeConfiguration(payload);
     },
-    [saveKnowledgeConfiguration, components],
+    [saveKnowledgeConfiguration, components, knowledgeDetails],
   );
 
   return { handleSave, loading };

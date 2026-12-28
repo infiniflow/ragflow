@@ -17,7 +17,7 @@
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, screen } from '@testing-library/react';
 import { FormProvider, useForm } from 'react-hook-form';
-import { ResourceGroupFormField } from './resource-group-form-field';
+import { ResourceGroupFormField } from './index';
 
 const mockUseResourceGroups = jest.fn();
 

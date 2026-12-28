@@ -49,7 +49,7 @@ import { useForm, useWatch } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { z } from 'zod';
 import { EmbeddingModelItem } from '../dataset/setting/common-item';
-import { ResourceGroupFormField } from '../dataset/setting/resource-group-form-field';
+import { ResourceGroupFormField } from '@/components/resource-group-form-field';
 
 const FormId = 'dataset-creating-form';
 

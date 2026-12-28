@@ -25,7 +25,7 @@ import { showPermissionField } from '@/ee/constants/feature-flags';
 import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
 import { EmbeddingModelItem } from './embedding-model-form-field';
 import { PermissionFormField } from './permission-form-field';
-import { ResourceGroupFormField } from './resource-group-form-field';
+import { ResourceGroupFormField } from '@/components/resource-group-form-field';
 
 export function GeneralForm() {
   const { t } = useTranslation();

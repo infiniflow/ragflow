@@ -588,9 +588,16 @@ type DatasetCleanupPlan struct {
 func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *entity.Knowledgebase) (DatasetCleanupPlan, error) {
 	var plan DatasetCleanupPlan
 	db = db.WithContext(ctx)
-	datasetNameID := datasetNameAndID(kb)
-
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		// Lock the dataset before its documents so the captured profile matches
+		// the rows that cleanup will remove.
+		var lockedKB entity.Knowledgebase
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "tenant_id", "name", "storage_profile").
+			Where("id = ?", kb.ID).
+			First(&lockedKB).Error; err != nil {
+			return fmt.Errorf("lock dataset %s: %w", kb.ID, err)
+		}
 		// Match the run-identity paths: lock documents before ingestion tasks.
 		// Project only the columns the external cleanup needs.
 		var documents []entity.Document
@@ -598,7 +605,7 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 			Select("id", "name", "location").Where("kb_id = ?", kb.ID).Order("id").Find(&documents).Error; err != nil {
 			return fmt.Errorf("lock documents for dataset %s: %w", kb.ID, err)
 		}
-		plan = DatasetCleanupPlan{KBID: kb.ID, TenantID: kb.TenantID, DatasetName: datasetNameID, StorageProfile: kb.StorageProfile, DocIDs: extractDocIDs(documents)}
+		plan = DatasetCleanupPlan{KBID: lockedKB.ID, TenantID: lockedKB.TenantID, DatasetName: datasetNameAndID(&lockedKB), StorageProfile: lockedKB.StorageProfile, DocIDs: extractDocIDs(documents)}
 		for _, document := range documents {
 			if document.Location == nil || *document.Location == "" {
 				continue

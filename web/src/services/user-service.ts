@@ -15,7 +15,7 @@
  */
 
 import api from '@/utils/api';
-import registerServer from '@/utils/register-server';
+import registerServer, { registerNextServer } from '@/utils/register-server';
 import request, { post } from '@/utils/request';
 
 const {
@@ -79,10 +79,6 @@ const methods = {
     url: getSystemConfig,
     method: 'get',
   },
-  getResourceGroups: {
-    url: getResourceGroups,
-    method: 'get',
-  },
   setLangfuseConfig: {
     url: setLangfuseConfig,
     method: 'put',
@@ -98,6 +94,16 @@ const methods = {
 } as const;
 
 const userService = registerServer<keyof typeof methods>(methods, request);
+
+const resourceGroupService = registerNextServer({
+  getResourceGroups: {
+    url: getResourceGroups,
+    method: 'get',
+  },
+} as const);
+
+export const getResourceGroupsRequest = () =>
+  resourceGroupService.getResourceGroups();
 
 export const listTenantUser = (tenantId: string) =>
   request.get(api.listTenantUser(tenantId));

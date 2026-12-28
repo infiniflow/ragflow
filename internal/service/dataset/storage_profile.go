@@ -35,7 +35,7 @@ func requestedResourceGroup(resourceGroup, storageProfile *string) (*string, err
 	if storageProfile != nil {
 		profile = strings.TrimSpace(*storageProfile)
 	}
-	if resourceGroup != nil && storageProfile != nil && group != profile {
+	if resourceGroup != nil && storageProfile != nil && !strings.EqualFold(group, profile) {
 		return nil, fmt.Errorf("resource_group and storage_profile must match")
 	}
 	value := group

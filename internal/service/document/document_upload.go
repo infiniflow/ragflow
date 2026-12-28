@@ -55,6 +55,10 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	if storageImpl == nil {
 		return nil, []string{"storage not initialized"}
 	}
+	if err := snapshotDatasetProfile(ctx, kb); err != nil {
+		return nil, []string{err.Error()}
+	}
+	uploadProfile := kb.StorageProfile
 
 	// The parse settings each document is created under are recorded under the
 	// upload's version, which this request allocates at the end (see
@@ -203,6 +207,9 @@ func (s *DocumentService) UploadLocalDocuments(ctx context.Context, kb *entity.K
 	// version that cannot be written takes the documents with it instead of
 	// producing content no restore can reach.
 	txErr := dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
+			return err
+		}
 		for _, p := range prepared {
 			if err := s.insertDocumentTx(ctx, tx, p.doc); err != nil {
 				return fmt.Errorf("%s: %w", p.name, err)
@@ -486,6 +493,10 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	if storageImpl == nil {
 		return nil, common.CodeServerError, fmt.Errorf("storage not initialized")
 	}
+	if err := snapshotDatasetProfile(ctx, kb); err != nil {
+		return nil, common.CodeServerError, err
+	}
+	uploadProfile := kb.StorageProfile
 	// The settings the document is created under are recorded under the upload's
 	// version, allocated at the end of the request (see InsertDocument).
 	ctx = datasetversion.WithStateSink(ctx)
@@ -547,6 +558,9 @@ func (s *DocumentService) UploadWebDocument(ctx context.Context, kb *entity.Know
 	selection, parserConfig := resolveDocumentParser(ctx, kb, filename, filetype, kb.ParserConfig)
 	doc := s.newDatasetDocument(kb, userID, filename, location, string(filetype), selection, parserConfig, "web", int64(len(blob)), blob)
 	err = dao.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := assertDatasetProfileUnchanged(ctx, tx, kb.ID, uploadProfile); err != nil {
+			return err
+		}
 		if err := s.insertDocumentTx(ctx, tx, doc); err != nil {
 			return err
 		}
