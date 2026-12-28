@@ -97,7 +97,7 @@ func TestAnthropicToolOptionalFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := make(map[string]any)
-			err := applyAnthropicChatConfig(body, &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": tc.function}}})
+			err := applyAnthropicChatConfig(body, "claude-sonnet-4-5-20250929", &ChatConfig{Tools: []any{map[string]any{"type": "function", "function": tc.function}}})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected invalid parameters to be rejected")
@@ -124,12 +124,17 @@ func TestAnthropicToolOptionalFields(t *testing.T) {
 
 func TestAnthropicChatHappyPath(t *testing.T) {
 	withSSRFBypass(t)
+	// Without a catalog, a Claude model gets the Claude fallback. Other tests
+	// may have published one, so this test hides it.
+	saved := GetProviderManager()
+	setProviderManager(nil)
+	defer setProviderManager(saved)
 	srv := newAnthropicServer(t, "/v1/messages", func(t *testing.T, body map[string]interface{}, w http.ResponseWriter) {
 		if body["model"] != "claude-sonnet-4-5-20250929" {
 			t.Errorf("model=%v", body["model"])
 		}
-		if body["max_tokens"] != float64(1024) {
-			t.Errorf("max_tokens=%v want 1024", body["max_tokens"])
+		if body["max_tokens"] != float64(anthropicClaudeFallbackMaxTokens) {
+			t.Errorf("max_tokens=%v want %d", body["max_tokens"], anthropicClaudeFallbackMaxTokens)
 		}
 		msgs, ok := body["messages"].([]interface{})
 		if !ok || len(msgs) != 1 {
@@ -909,5 +914,50 @@ func TestAnthropicChatRejectsTrailingDataAfterResponse(t *testing.T) {
 		&common.ModelUsage{},
 	); err == nil {
 		t.Fatalf("ChatWithMessages accepted malformed trailing bytes")
+	}
+}
+
+// The Messages API requires max_tokens, and a model's thinking counts towards
+// it. With the old fixed 1024, Claude Haiku 5.5 spent the whole limit on
+// thinking and returned no text (issue #22132). An unset limit now comes from
+// the Anthropic catalog, bounded for a call that has to finish in time.
+func TestAnthropicMaxTokensDefault(t *testing.T) {
+	saved := GetProviderManager()
+	defer setProviderManager(saved)
+	dir, restore := setupProviderTestDir(t, "anthropic.json")
+	defer restore()
+	if err := InitProviderManager(dir); err != nil {
+		t.Fatalf("InitProviderManager: %v", err)
+	}
+
+	explicit := 777
+	for _, tc := range []struct {
+		name   string
+		model  string
+		config *ChatConfig
+		want   int
+	}{
+		{"the caller's limit is sent unchanged", "claude-haiku-5-5", &ChatConfig{MaxTokens: &explicit}, explicit},
+		{"a catalog limit above the bound is bounded", "claude-haiku-5-5", &ChatConfig{}, anthropicCatalogMaxTokensCap},
+		{"without a config the catalog still applies", "claude-opus-4-5-20251101", nil, anthropicCatalogMaxTokensCap},
+		{"a catalog limit below the bound is kept", "claude-3-5-haiku-20241022", &ChatConfig{}, 8192},
+		{"the name is matched without case", "Claude-3-5-Haiku-20241022", &ChatConfig{}, 8192},
+		{"a Claude model the catalog does not list", "claude-haiku-5-6", &ChatConfig{}, anthropicClaudeFallbackMaxTokens},
+		{"another model behind a compatible endpoint", "MiniMax-M2", &ChatConfig{}, anthropicFallbackMaxTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := make(map[string]any)
+			if err := applyAnthropicChatConfig(body, tc.model, tc.config); err != nil {
+				t.Fatalf("applyAnthropicChatConfig: %v", err)
+			}
+			if body["max_tokens"] != tc.want {
+				t.Errorf("max_tokens=%v want %d", body["max_tokens"], tc.want)
+			}
+		})
+	}
+
+	setProviderManager(nil)
+	if got := anthropicMaxTokens("claude-haiku-5-5", nil); got != anthropicClaudeFallbackMaxTokens {
+		t.Errorf("without a catalog: max_tokens=%d want %d", got, anthropicClaudeFallbackMaxTokens)
 	}
 }

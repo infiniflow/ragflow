@@ -120,7 +120,7 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, chatModelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, chatModelConfig)); err != nil {
 		return nil, err
 	}
 
@@ -151,15 +151,53 @@ func (a *AnthropicModel) ChatWithMessages(ctx context.Context, modelName string,
 	return parseChatCompletionResponse(body, chatModelConfig, modelUsage, parseAnthropicChatResponse)
 }
 
-func applyAnthropicChatConfig(reqBody map[string]interface{}, chatModelConfig *ChatConfig) error {
-	reqBody["max_tokens"] = 1024
+// anthropicFallbackMaxTokens is sent for a model that neither the caller nor
+// the Anthropic catalog gives an output limit for, and whose name is not a
+// Claude name, such as a model behind a compatible proxy.
+const anthropicFallbackMaxTokens = 1024
+
+// anthropicClaudeFallbackMaxTokens is sent for a Claude model that the
+// Anthropic catalog does not list. Every Claude model since Claude 3 accepts at
+// least 4096 output tokens.
+const anthropicClaudeFallbackMaxTokens = 4096
+
+// anthropicCatalogMaxTokensCap bounds a limit taken from the catalog, which is
+// 64000 or 128000 for recent models. Anthropic expects a request that is not
+// streamed to finish within ten minutes, and its SDKs plan for 128000 output
+// tokens an hour, so they ask for streaming above 21333. Both call paths here
+// end at a 20-minute deadline, so this bound keeps a default reply inside both.
+// A caller that needs more sets MaxTokens, which is sent unchanged.
+const anthropicCatalogMaxTokensCap = 21333
+
+// anthropicMaxTokens returns the max_tokens of a request, which the Messages
+// API requires. A caller's MaxTokens is sent as it is. Otherwise the model's
+// max_output from the Anthropic catalog is used, up to
+// anthropicCatalogMaxTokensCap. The thinking of a model counts towards
+// max_tokens, so a model that thinks first can spend a small limit on thinking
+// alone and return no text.
+func anthropicMaxTokens(modelName string, chatModelConfig *ChatConfig) int {
+	if chatModelConfig != nil && chatModelConfig.MaxTokens != nil {
+		return *chatModelConfig.MaxTokens
+	}
+	if pm := GetProviderManager(); pm != nil {
+		if provider := pm.FindProvider("Anthropic"); provider != nil {
+			model := pm.FindModel(provider, modelName)
+			if model != nil && model.MaxOutput != nil && *model.MaxOutput > 0 &&
+				(model.ContextLength == nil || *model.MaxOutput < *model.ContextLength) {
+				return min(*model.MaxOutput, anthropicCatalogMaxTokensCap)
+			}
+		}
+	}
+	if _, _, ok := claudeVersion(strings.ToLower(modelName)); ok {
+		return anthropicClaudeFallbackMaxTokens
+	}
+	return anthropicFallbackMaxTokens
+}
+
+func applyAnthropicChatConfig(reqBody map[string]interface{}, modelName string, chatModelConfig *ChatConfig) error {
+	reqBody["max_tokens"] = anthropicMaxTokens(modelName, chatModelConfig)
 	if chatModelConfig == nil {
 		return nil
-	}
-	if chatModelConfig.MaxTokens != nil {
-		reqBody["max_tokens"] = *chatModelConfig.MaxTokens
-	} else {
-		reqBody["max_tokens"] = 1024 // default when not configured
 	}
 	if chatModelConfig.Temperature != nil {
 		reqBody["temperature"] = *chatModelConfig.Temperature
@@ -690,7 +728,7 @@ func (a *AnthropicModel) ChatStreamlyWithSender(ctx context.Context, modelName s
 	if systemPrompt != "" {
 		reqBody["system"] = systemPrompt
 	}
-	if err := applyAnthropicChatConfig(reqBody, withClaudeSamplingPolicy(modelName, modelConfig)); err != nil {
+	if err := applyAnthropicChatConfig(reqBody, modelName, withClaudeSamplingPolicy(modelName, modelConfig)); err != nil {
 		return err
 	}
 
