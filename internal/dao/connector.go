@@ -24,6 +24,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -311,11 +312,51 @@ func (dao *ConnectorDAO) scheduleConnectorTasks(ctx context.Context, db *gorm.DB
 			}
 		}
 
-		return tx.WithContext(ctx).Model(&entity.Connector{}).
+		if err := tx.WithContext(ctx).Model(&entity.Connector{}).
 			Where("id = ?", connectorID).
-			Update("status", string(entity.TaskStatusSchedule)).Error
+			Update("status", string(entity.TaskStatusSchedule)).Error; err != nil {
+			return err
+		}
+		return clearPendingConfluenceFullBackfill(ctx, tx, &connector, mappings)
 	})
 	return taskIDs, err
+}
+
+// PendingConfluenceFullBackfillKey marks, inside a Confluence connector's
+// config, that a scope change still needs a full scan. It is written together
+// with the new scope and removed only once a full scan is scheduled for every
+// linked dataset, so a retry after a cancellation or scheduling failure still
+// scans the new scope from the beginning.
+const PendingConfluenceFullBackfillKey = "pending_full_backfill"
+
+// clearPendingConfluenceFullBackfill removes the pending marker when every
+// linked dataset has a scheduled sync that starts from the beginning. A
+// dataset whose task is still running, or whose scheduled task is incremental,
+// keeps the marker.
+func clearPendingConfluenceFullBackfill(ctx context.Context, tx *gorm.DB, connector *entity.Connector, mappings []entity.Connector2Kb) error {
+	if connector.Source != confluenceConnectorSource || !connectorConfigBool(connector.Config, PendingConfluenceFullBackfillKey) {
+		return nil
+	}
+	for _, mapping := range mappings {
+		var full int64
+		if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+			Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ? AND from_beginning = ?",
+				connector.ID, mapping.KbID, connectorTaskTypeSync, string(entity.TaskStatusSchedule), "1").
+			Count(&full).Error; err != nil {
+			return err
+		}
+		if full == 0 {
+			return nil
+		}
+	}
+	config := make(entity.ConnectorConfig, len(connector.Config))
+	for key, value := range connector.Config {
+		config[key] = value
+	}
+	delete(config, PendingConfluenceFullBackfillKey)
+	return tx.WithContext(ctx).Model(&entity.Connector{}).
+		Where("id = ?", connector.ID).
+		Update("config", config).Error
 }
 
 // Connector2KBExists reports whether the connector is bound to the knowledge base.
@@ -522,6 +563,13 @@ func createRebuildSyncLog(ctx context.Context, tx *gorm.DB, connectorID, kbID, t
 
 func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.Connector, kbID, taskType string, reindex bool, identity syncLogIdentity) (string, error) {
 	connectorID := connector.ID
+	if taskType == connectorTaskTypeSync && connector.Source == confluenceConnectorSource &&
+		connectorConfigBool(connector.Config, PendingConfluenceFullBackfillKey) {
+		// A scope change was saved but its full scan has not been scheduled
+		// yet (for example cancellation or scheduling failed afterwards).
+		// Any later scheduling must still start from the beginning.
+		reindex = true
+	}
 	var scheduled entity.SyncLogs
 	err := tx.WithContext(ctx).
 		Where("connector_id = ? AND kb_id = ? AND task_type = ? AND status = ?", connectorID, kbID, taskType, string(entity.TaskStatusSchedule)).
@@ -531,6 +579,15 @@ func scheduleConnectorTask(ctx context.Context, tx *gorm.DB, connector *entity.C
 		return "", err
 	}
 	if err == nil {
+		if reindex && taskType == connectorTaskTypeSync && (scheduled.FromBeginning == nil || strings.TrimSpace(*scheduled.FromBeginning) != "1") {
+			// A full scan is required but the queued task is incremental.
+			// Widen it instead of reporting the full scan as scheduled.
+			if err := tx.WithContext(ctx).Model(&entity.SyncLogs{}).
+				Where("id = ? AND status = ?", scheduled.ID, string(entity.TaskStatusSchedule)).
+				Updates(map[string]any{"from_beginning": "1", "poll_range_start": nil}).Error; err != nil {
+				return "", err
+			}
+		}
 		return scheduled.ID, nil
 	}
 
@@ -725,4 +782,9 @@ func unfinishedFullSyncAfter(ctx context.Context, tx *gorm.DB, connectorID, kbID
 			*latestDone.CreateTime).
 		Count(&count).Error
 	return count > 0, err
+}
+
+// ConnectorConfigFlag reports a boolean connector config value.
+func ConnectorConfigFlag(config map[string]interface{}, key string) bool {
+	return connectorConfigBool(config, key)
 }

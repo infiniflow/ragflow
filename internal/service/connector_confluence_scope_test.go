@@ -17,10 +17,14 @@
 package service
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+
+	"gorm.io/gorm"
 )
 
 func TestConfluenceSyncScopeChanged(t *testing.T) {
@@ -113,5 +117,96 @@ func TestUpdateConnectorConfluenceScopeChangeStartsFullSync(t *testing.T) {
 				t.Fatalf("without scope change: from_beginning=%q poll_range_start set=%v, want incremental", got, hasStart)
 			}
 		})
+	}
+}
+
+func TestUpdateConnectorRetryAfterScopeChangeSchedulingFailureStartsFullSync(t *testing.T) {
+	db := setupServiceTestDB(t)
+	pushServiceDB(t, db)
+	if err := db.AutoMigrate(&entity.Connector{}, &entity.Connector2Kb{}, &entity.Knowledgebase{}, &entity.SyncLogs{}); err != nil {
+		t.Fatalf("migrate connector tables: %v", err)
+	}
+	if err := db.Create(&entity.Connector{
+		ID: "conn-1", TenantID: "user-1", Name: "conn-1", Source: "confluence", InputType: "poll",
+		Config: entity.ConnectorConfig{"wiki_base": "https://wiki.example.com", "index_mode": "page", "page_id": "A"},
+		Status: string(entity.TaskStatusDone), TimeoutSecs: 60,
+	}).Error; err != nil {
+		t.Fatalf("insert connector: %v", err)
+	}
+	if err := db.Create(&entity.Knowledgebase{ID: "kb-1", TenantID: "user-1", Name: "kb-1", CreatedBy: "user-1", EmbdID: "embd"}).Error; err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	if err := db.Create(&entity.Connector2Kb{ID: "conn-1-kb-1", ConnectorID: "conn-1", KbID: "kb-1", AutoParse: "1"}).Error; err != nil {
+		t.Fatalf("insert connector2kb: %v", err)
+	}
+	end := time.Now().Add(-2 * time.Hour)
+	fb := "1"
+	if err := db.Create(&entity.SyncLogs{ID: "done-1", ConnectorID: "conn-1", KbID: "kb-1", TaskType: "sync", Status: string(entity.TaskStatusDone), FromBeginning: &fb, PollRangeEnd: entity.NewFlexibleTime(&end)}).Error; err != nil {
+		t.Fatalf("insert done task: %v", err)
+	}
+
+	publisher := &fakeSyncerTaskPublisher{}
+	previousPublisher := getSyncerTaskPublisher
+	getSyncerTaskPublisher = func() (syncTaskPublisher, bool) { return publisher, true }
+	t.Cleanup(func() { getSyncerTaskPublisher = previousPublisher })
+
+	// Fail scheduling after the new scope has been saved.
+	if err := db.Callback().Create().Before("gorm:create").Register("test:fail_sync_log_insert", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sync_logs" {
+			tx.AddError(errors.New("injected scheduling failure"))
+		}
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+
+	ctx := serviceTestContext(t, "user-1", "user-1")
+	newConfig := entity.JSONMap{"wiki_base": "https://wiki.example.com", "index_mode": "page", "page_id": "B"}
+	if _, _, err := NewConnectorService().UpdateConnector(ctx, "conn-1", &UpdateConnectorRequest{Config: newConfig, Reschedule: true}); err == nil {
+		t.Fatal("UpdateConnector error = nil, want the injected scheduling failure")
+	}
+	if err := db.Callback().Create().Remove("test:fail_sync_log_insert"); err != nil {
+		t.Fatalf("remove callback: %v", err)
+	}
+
+	var stored entity.Connector
+	if err := db.Where("id = ?", "conn-1").First(&stored).Error; err != nil {
+		t.Fatalf("load connector: %v", err)
+	}
+	if stored.Config["page_id"] != "B" {
+		t.Fatalf("stored page_id = %v, want the new scope B", stored.Config["page_id"])
+	}
+	if pending, _ := stored.Config[dao.PendingConfluenceFullBackfillKey].(bool); !pending {
+		t.Fatalf("stored config = %v, want the pending full backfill marker saved with the new scope", stored.Config)
+	}
+
+	// Retrying the identical request no longer sees a scope change, but the
+	// persisted marker must still force a full scan.
+	if _, _, err := NewConnectorService().UpdateConnector(ctx, "conn-1", &UpdateConnectorRequest{
+		Config:     entity.JSONMap{"wiki_base": "https://wiki.example.com", "index_mode": "page", "page_id": "B"},
+		Reschedule: true,
+	}); err != nil {
+		t.Fatalf("retry UpdateConnector error: %v", err)
+	}
+	var tasks []entity.SyncLogs
+	if err := db.Where("connector_id = ? AND status = ? AND task_type = ?", "conn-1", string(entity.TaskStatusSchedule), "sync").Find(&tasks).Error; err != nil {
+		t.Fatalf("load scheduled tasks: %v", err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("scheduled tasks = %d, want 1", len(tasks))
+	}
+	got := ""
+	if tasks[0].FromBeginning != nil {
+		got = *tasks[0].FromBeginning
+	}
+	hasStart := tasks[0].PollRangeStart != nil && !tasks[0].PollRangeStart.Time().IsZero()
+	if got != "1" || hasStart {
+		t.Fatalf("retry after scheduling failure: from_beginning=%q poll_range_start set=%v, want full scan", got, hasStart)
+	}
+
+	if err := db.Where("id = ?", "conn-1").First(&stored).Error; err != nil {
+		t.Fatalf("reload connector: %v", err)
+	}
+	if _, ok := stored.Config[dao.PendingConfluenceFullBackfillKey]; ok {
+		t.Fatalf("stored config = %v, want the pending marker cleared after the full scan was scheduled", stored.Config)
 	}
 }

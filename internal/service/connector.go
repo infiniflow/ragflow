@@ -1125,6 +1125,25 @@ func (s *ConnectorService) UpdateConnector(ctx context.Context, connectorID stri
 			updates["config"] = entity.ConnectorConfig(req.Config)
 			if connector.Source == "confluence" {
 				scopeChanged = confluenceSyncScopeChanged(connector.Config, req.Config)
+				// Record the full-scan requirement in the same write as the new
+				// scope. A pending requirement from an earlier scope change is
+				// carried over, because the client config does not contain it.
+				pending := scopeChanged || dao.ConnectorConfigFlag(connector.Config, dao.PendingConfluenceFullBackfillKey)
+				_, clientMarker := req.Config[dao.PendingConfluenceFullBackfillKey]
+				if pending || clientMarker {
+					// The marker is internal: only a stored scope change sets it.
+					config := make(entity.ConnectorConfig, len(req.Config)+1)
+					for key, value := range req.Config {
+						if key != dao.PendingConfluenceFullBackfillKey {
+							config[key] = value
+						}
+					}
+					if pending {
+						config[dao.PendingConfluenceFullBackfillKey] = true
+						scopeChanged = true
+					}
+					updates["config"] = config
+				}
 			}
 		}
 		if req.TimeoutSecs != nil {
