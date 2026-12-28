@@ -80,9 +80,7 @@ export default function DatasetWrapper() {
                 />
               )}
 
-              <div
-                className={cn('min-h-0 min-w-0', !isCompilation && 'pt-2.5')}
-              >
+              <div className="min-h-0 min-w-0">
                 <Outlet />
               </div>
             </article>

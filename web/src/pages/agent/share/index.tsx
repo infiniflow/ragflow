@@ -237,7 +237,6 @@ const ChatContainer = () => {
                   value={value}
                   disabled={hasError || isWaiting}
                   sendDisabled={sendDisabled || isWaiting}
-                  resize="vertical"
                   conversationId={conversationId}
                   onInputChange={handleInputChange}
                   onPressEnter={handlePressEnter}

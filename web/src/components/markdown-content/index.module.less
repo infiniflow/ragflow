@@ -15,19 +15,72 @@
  */
 
 .markdownContentWrapper {
-  line-height: 1.8;
+  line-height: 1.68;
+  font-variant-numeric: tabular-nums;
   :global(img) {
     max-width: 100%;
     height: auto;
   }
+  :global(h1) {
+    margin: 1.1em 0 0.5em;
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+  }
+  :global(h2) {
+    margin: 1.1em 0 0.45em;
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+  }
+  :global(h3) {
+    margin: 0.95em 0 0.4em;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.4;
+  }
+  :global(h1:first-child),
+  :global(h2:first-child),
+  :global(h3:first-child) {
+    margin-top: 0;
+  }
+  :global(p) {
+    margin: 0 0 0.72em;
+  }
+  :global(p:last-child) {
+    margin-bottom: 0;
+  }
+  :global(code) {
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--bg-card);
+    font-size: 0.92em;
+  }
+  :global(pre) {
+    padding: 12px 14px;
+    border: 1px solid var(--border-button);
+    border-radius: 9px;
+    background: var(--bg-card);
+    overflow-x: auto;
+  }
+  :global(pre code) {
+    padding: 0;
+    background: transparent;
+  }
   :global(blockquote) {
-    padding-inline-start: 10px;
-    border-inline-start: 4px solid #ccc;
+    margin: 1em 0;
+    padding: 8px 12px;
+    border-inline-start: 3px solid var(--border-default);
+    border-radius: 0 8px 8px 0;
+    background: var(--bg-card);
+    color: var(--text-secondary);
   }
   :global(ul),
   :global(ol) {
-    margin: 0.5em 0;
-    padding-inline-start: 1.5em;
+    margin: 0.6em 0;
+    padding-inline-start: 1.4em;
   }
   :global(ul) {
     list-style-type: disc;

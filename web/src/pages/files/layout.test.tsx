@@ -73,7 +73,7 @@ describe('FilesLayout', () => {
     const { container } = renderFilesLayout();
 
     const pageFrame = container.querySelector('.page-frame');
-    expect(pageFrame).toHaveClass('pr-2.5', 'pb-2.5');
+    expect(pageFrame).toHaveClass('h-full', 'bg-bg-base');
     expect(pageFrame?.firstElementChild).toHaveClass(
       'h-full',
       'min-h-0',

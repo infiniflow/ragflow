@@ -180,7 +180,9 @@ describe('Chat layout navigation', () => {
   it('opens settings as the full right-hand view and exits through session navigation', () => {
     renderChat();
 
-    expect(screen.getByText('Chat app')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Chat app' }),
+    ).toBeInTheDocument();
     expect(screen.getByTestId('mock-single-chat-box')).toBeInTheDocument();
     const contentFrame = screen.getByTestId('chat-detail-content-frame');
 

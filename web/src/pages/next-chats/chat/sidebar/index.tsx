@@ -304,21 +304,20 @@ export function ChatSidebar({
       title={data.name}
       onBack={onBack}
       onCollapse={collapseSidebars}
-      className="w-[296px]"
       role="complementary"
       data-testid="chat-detail-sessions"
     >
-      <div className="flex min-h-0 flex-1 flex-col px-5 pb-5">
+      <div className="flex min-h-0 flex-1 flex-col px-3 pb-3">
         {canCreateSession && (
           <Button
             variant="outline"
-            size="lg"
+            size="default"
             block
-            className="mt-5"
+            className="mt-2 h-8 justify-start gap-1.5 rounded-lg px-2 text-[12px] font-medium"
             onClick={handleNewConversation}
             data-testid="chat-detail-session-new"
           >
-            <LucidePlus />
+            <LucidePlus className="size-3.5" />
             {t('chat.newConversation')}
           </Button>
         )}
@@ -326,13 +325,18 @@ export function ChatSidebar({
         <SecondarySidebarMenu
           items={menuItems}
           navigationLabel={data.name}
-          className="overflow-visible px-0 pb-0 pt-5"
+          className="overflow-visible px-0 pb-0 pt-3"
         />
 
-        <div className="flex justify-between items-center mb-4 pt-8">
-          <div className="flex items-center gap-3">
-            <span className="text-base">{t('chat.conversations')}</span>
-            <data className="text-text-secondary text-xs" value={total}>
+        <div className="flex justify-between items-center mb-2 pt-4">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-semibold tracking-wide text-text-secondary">
+              {t('chat.conversations')}
+            </span>
+            <data
+              className="text-[10.5px] tabular-nums text-text-disabled"
+              value={total}
+            >
               {total}
             </data>
           </div>
@@ -388,21 +392,25 @@ export function ChatSidebar({
           </div>
         </div>
 
-        <div className="pb-4" role="search">
+        <div className="pb-2" role="search">
           <SearchInput
             onChange={handleInputChange}
             value={searchString}
+            className="h-8 rounded-lg px-2.5 text-[12px]"
             data-testid="chat-detail-session-search"
           ></SearchInput>
         </div>
 
-        <div className="flex-1 overflow-auto" onScroll={handleScroll}>
+        <div
+          className="-mx-1 flex-1 overflow-auto px-1 scrollbar-auto"
+          onScroll={handleScroll}
+        >
           {selectionMode ? (
-            <ul className="space-y-2" role="listbox" aria-multiselectable>
+            <ul className="space-y-0.5" role="listbox" aria-multiselectable>
               {conversationList.map((x) => (
                 <li
                   key={x.id}
-                  className="flex min-w-0 items-center rounded-xl px-3 py-2 hover:bg-bg-card data-[selected=true]:bg-bg-card"
+                  className="flex min-w-0 items-center rounded-lg border border-transparent px-2 py-1.5 hover:bg-bg-card data-[selected=true]:border-border-button data-[selected=true]:bg-bg-base"
                   role="option"
                   aria-selected={selectedIds.has(x.id)}
                   data-selected={selectedIds.has(x.id)}
@@ -419,7 +427,7 @@ export function ChatSidebar({
 
                     <TruncatedText
                       as="span"
-                      className="min-w-0 truncate"
+                      className="min-w-0 truncate text-[12.5px] font-medium text-text-primary"
                       tooltip={x.name}
                       tooltipSide="right"
                     >

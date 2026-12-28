@@ -48,7 +48,7 @@ export default function MemoryLayout() {
             onMenuSelect={collapsePrimarySidebar}
           />
         )}
-        <div className="relative min-h-0 min-w-0 flex-1 pt-2.5">
+        <div className="relative min-h-0 min-w-0 flex-1">
           <PageFrame className="overflow-hidden">
             <Spotlight />
             <Outlet />

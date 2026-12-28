@@ -16,13 +16,12 @@
 
 import EmbedDialog from '@/components/embed-dialog';
 import { useShowEmbedModal } from '@/components/embed-dialog/use-show-embed-dialog';
-import { PageFrame } from '@/components/page-frame';
 import { Button } from '@/components/ui/button';
-import { CardContent } from '@/components/ui/card';
 import { SharedFrom } from '@/constants/chat';
 import { ChatEvaluationButton } from '@/ee/pages/next-chats/chat/evaluation-button';
 import { useSetModalState } from '@/hooks/common-hooks';
 import {
+  useFetchChat,
   useFetchSessionManually,
   useGetChatSearchParams,
 } from '@/hooks/use-chat-request';
@@ -60,6 +59,7 @@ export default function Chat() {
   } = useSetModalState();
 
   const { conversationId, isNew } = useGetChatSearchParams();
+  const { data: chatInfo } = useFetchChat();
   const { id } = useParams();
   const { showEmbedModal, hideEmbedModal, embedVisible, beta } =
     useShowEmbedModal();
@@ -100,9 +100,16 @@ export default function Chat() {
     };
   }, [conversationId, isNew, fetchSessionManually]);
 
+  const conversationTitle = currentConversation?.name;
+  const headerTitle = conversationTitle || t('chat.newConversation');
+  const headerMeta = conversationTitle ? (chatInfo?.name ?? '') : '';
+
   return (
     <RootLayoutContainer>
-      <section className="h-full flex flex-col" data-testid="chat-detail">
+      <section
+        className="h-full flex flex-col bg-bg-base"
+        data-testid="chat-detail"
+      >
         <article className="flex flex-1 min-h-0">
           <ChatSidebar
             handleConversationCardClick={handleConversationCardClick}
@@ -113,55 +120,64 @@ export default function Chat() {
             onShowSingleChat={handleShowSingleChat}
           ></ChatSidebar>
 
-          <section className="min-h-0 min-w-0 flex-1 pt-2.5">
-            <PageFrame>
-              {!settingsVisible && (
-                <header className="flex shrink-0 justify-end p-5">
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {!settingsVisible && (
+              <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-button px-6">
+                <div className="min-w-0">
+                  <h2 className="truncate text-[12.5px] font-semibold text-text-primary">
+                    {headerTitle}
+                  </h2>
+                  {headerMeta && (
+                    <p className="truncate text-[10.5px] text-text-disabled">
+                      {headerMeta}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
                   <ChatEvaluationButton />
                   <Button
                     variant="ghost"
+                    size="sm"
                     onClick={showEmbedModal}
                     data-testid="chat-detail-embed-open"
                   >
-                    <LucideSend />
+                    <LucideSend className="size-3.5" />
                     {t('common.embedIntoSite')}
                   </Button>
-                </header>
+                </div>
+              </header>
+            )}
+
+            <div
+              className="flex min-h-0 min-w-0 flex-1 flex-col"
+              data-testid="chat-detail-content-frame"
+            >
+              {isDebugMode ? (
+                <section
+                  className="h-full flex flex-col"
+                  data-testid="chat-detail-multimodel-root"
+                >
+                  <header className="px-6 pt-4 pb-3">
+                    <span className="text-[15px] font-semibold text-text-primary">
+                      {t('chat.multipleModels')} ({chatBoxIds.length}/3)
+                    </span>
+                  </header>
+
+                  <MultipleChatBox
+                    chatBoxIds={chatBoxIds}
+                    controller={controller}
+                    removeChatBox={removeChatBox}
+                    addChatBox={addChatBox}
+                    stopOutputMessage={stopOutputMessage}
+                    conversation={currentConversation}
+                  ></MultipleChatBox>
+                </section>
+              ) : settingsVisible ? (
+                <ChatSettings />
+              ) : (
+                <SingleChatBox conversation={currentConversation} />
               )}
-
-              <div
-                className="flex min-h-0 min-w-0 flex-1 flex-col"
-                data-testid="chat-detail-content-frame"
-              >
-                {isDebugMode ? (
-                  <section
-                    className="pt-5 pb-14 h-full flex flex-col"
-                    data-testid="chat-detail-multimodel-root"
-                  >
-                    <header className="px-10 pb-5">
-                      <span className="text-2xl">
-                        {t('chat.multipleModels')} ({chatBoxIds.length}/3)
-                      </span>
-                    </header>
-
-                    <MultipleChatBox
-                      chatBoxIds={chatBoxIds}
-                      controller={controller}
-                      removeChatBox={removeChatBox}
-                      addChatBox={addChatBox}
-                      stopOutputMessage={stopOutputMessage}
-                      conversation={currentConversation}
-                    ></MultipleChatBox>
-                  </section>
-                ) : settingsVisible ? (
-                  <ChatSettings />
-                ) : (
-                  <CardContent className="flex-1 p-0 min-h-0">
-                    <SingleChatBox conversation={currentConversation} />
-                  </CardContent>
-                )}
-              </div>
-            </PageFrame>
+            </div>
           </section>
         </article>
 

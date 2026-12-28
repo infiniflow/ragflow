@@ -292,7 +292,7 @@ describe('AppSidebar secondary sidebar expansion', () => {
   });
 });
 
-describe('AppSidebar primary sidebar border', () => {
+describe('AppSidebar primary sidebar chrome', () => {
   beforeEach(() => {
     mockPrimarySidebarCollapsed = true;
     mockDatasetSidebarCollapsed = false;
@@ -304,13 +304,17 @@ describe('AppSidebar primary sidebar border', () => {
     mockMemorySidebarCollapsed = false;
   });
 
-  it('is hidden on list pages without a secondary sidebar', () => {
+  it('renders the navigation rail on the list surface and keeps its divider on list pages', () => {
     renderAppSidebar('/agents');
 
-    expect(screen.getByRole('complementary')).not.toHaveClass('border-r');
+    expect(screen.getByRole('complementary')).toHaveClass(
+      'border-r',
+      'border-border-button',
+      'bg-bg-list',
+    );
   });
 
-  it('is shown when the agent secondary sidebar is visible', () => {
+  it('keeps the divider when a secondary sidebar is visible', () => {
     renderAppSidebar('/agent/agent-1');
 
     expect(screen.getByRole('complementary')).toHaveClass(
@@ -319,23 +323,13 @@ describe('AppSidebar primary sidebar border', () => {
     );
   });
 
-  it('is shown when the agent secondary sidebar is collapsed', () => {
-    mockAgentSidebarCollapsed = true;
-    renderAppSidebar('/agent/agent-1');
-
-    expect(screen.getByRole('complementary')).toHaveClass('border-r');
-  });
-
-  it('is shown on memory detail routes with a secondary sidebar', () => {
-    renderAppSidebar('/memory/memory-message/memory-1');
-
-    expect(screen.getByRole('complementary')).toHaveClass('border-r');
-  });
-
-  it('is hidden when the primary sidebar is expanded', () => {
+  it('keeps the divider when the primary sidebar is expanded', () => {
     mockPrimarySidebarCollapsed = false;
     renderAppSidebar('/agent/agent-1');
 
-    expect(screen.getByRole('complementary')).not.toHaveClass('border-r');
+    expect(screen.getByRole('complementary')).toHaveClass(
+      'border-r',
+      'border-border-button',
+    );
   });
 });

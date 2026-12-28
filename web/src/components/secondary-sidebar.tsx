@@ -46,8 +46,10 @@ function SecondarySidebarMenuButton({
   item: SecondarySidebarMenuItem;
 }) {
   const className = cn(
-    'relative h-10 justify-start gap-2.5 rounded-xl px-3 text-base',
-    item.active && 'bg-bg-card text-text-primary',
+    'relative h-8 justify-start gap-2 rounded-lg px-2 text-[12.5px] font-medium',
+    item.active
+      ? 'bg-accent-primary/10 text-accent-primary'
+      : 'text-text-secondary',
   );
   const content = (
     <>
@@ -96,10 +98,10 @@ export function SecondarySidebarMenu({
 }: SecondarySidebarMenuProps) {
   return (
     <nav
-      className={cn('overflow-y-auto px-5 pb-5 pt-1', className)}
+      className={cn('overflow-y-auto px-3 pb-3 pt-1', className)}
       aria-label={navigationLabel}
     >
-      <ul className="space-y-5">
+      <ul className="space-y-0.5">
         {items.map((item) => (
           <li key={item.key}>
             <SecondarySidebarMenuButton item={item} />
@@ -126,7 +128,10 @@ export function SecondarySidebar({
 }: SecondarySidebarProps) {
   return (
     <aside
-      className={cn('relative flex w-64 shrink-0 flex-col', className)}
+      className={cn(
+        'relative flex w-[254px] shrink-0 flex-col border-r border-border-button bg-bg-list',
+        className,
+      )}
       {...props}
     >
       {title !== undefined && (

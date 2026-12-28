@@ -172,7 +172,6 @@ function AgentChatBox() {
               disabled={isWaiting}
               sendDisabled={sendLoading || isWaiting}
               isUploading={loading || isWaiting}
-              resize="vertical"
               onPressEnter={handlePressEnter}
               onInputChange={handleInputChange}
               stopOutputMessage={stopOutputMessage}

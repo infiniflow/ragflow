@@ -199,14 +199,14 @@ const MessageItem = ({
           {visibleAvatar &&
             (isUser ? (
               <RAGFlowAvatar
-                className="size-10 shrink-0"
+                className="size-7 shrink-0"
                 avatar={avatar ?? '/logo.svg'}
                 isPerson
                 name={nickname}
               />
             ) : avatarDialog ? (
               <RAGFlowAvatar
-                className="size-10 shrink-0"
+                className="size-7 shrink-0"
                 avatar={avatarDialog}
                 isPerson
               />
@@ -214,7 +214,7 @@ const MessageItem = ({
               <SvgIcon
                 name={'assistant'}
                 width={'100%'}
-                className={cn('size-10 shrink-0 fill-current')}
+                className={cn('size-7 shrink-0 fill-current')}
               ></SvgIcon>
             ))}
 
@@ -232,7 +232,7 @@ const MessageItem = ({
             {isUser && isEditing ? (
               <div
                 data-testid="user-message-editor"
-                className="flex w-full max-w-[600px] flex-col gap-2 rounded-2xl border border-accent-primary/60 bg-bg-card px-3.5 py-2.5 shadow-sm"
+                className="flex w-full max-w-[600px] flex-col gap-2 rounded-[13px] border border-accent-primary/60 bg-bg-base px-3 py-2 shadow-sm"
               >
                 <Textarea
                   ref={editTextareaRef}
@@ -243,7 +243,7 @@ const MessageItem = ({
                   resize="none"
                   autoSize={{ minRows: 1, maxRows: 8 }}
                   aria-label={t('chat.turn.editMessage')}
-                  className="min-h-7 w-full !overflow-y-auto !border-transparent !bg-transparent p-0 text-sm text-text-primary !shadow-none !outline-none focus-visible:!ring-0"
+                  className="min-h-6 w-full !overflow-y-auto !border-transparent !bg-transparent p-0 text-[13px] leading-[1.6] text-text-primary !shadow-none !outline-none focus-visible:!ring-0"
                 />
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <span className="text-[11px] text-text-disabled select-none">
@@ -283,7 +283,7 @@ const MessageItem = ({
                       loading &&
                       'motion-safe:animate-chat-status-in',
                     !isAssistant &&
-                      'rounded-2xl bg-bg-card px-4 py-2.5 text-left',
+                      'rounded-[13px] rounded-tr-[4px] bg-bg-chat-user px-3 py-2 text-left',
                     !isAssistant &&
                       highlighted &&
                       'ring-1 ring-accent-primary/40 motion-safe:animate-chat-highlight-flash',
@@ -344,7 +344,13 @@ const MessageItem = ({
 
             {isAssistant
               ? (index !== 0 || item.usage) && (
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <div
+                    className={cn(
+                      'mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 transition-opacity duration-150',
+                      !isLast &&
+                        'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                    )}
+                  >
                     {index !== 0 && !loading && (
                       <AssistantGroupButton
                         messageId={item.id}
@@ -361,7 +367,13 @@ const MessageItem = ({
                   </div>
                 )
               : !isEditing && (
-                  <div className="mt-0.5 flex justify-end">
+                  <div
+                    className={cn(
+                      'mt-0.5 flex justify-end transition-opacity duration-150',
+                      !isLast &&
+                        'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                    )}
+                  >
                     <UserGroupButton
                       content={messageContent}
                       messageId={item.id}

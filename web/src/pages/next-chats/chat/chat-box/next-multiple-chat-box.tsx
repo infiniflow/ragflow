@@ -424,7 +424,6 @@ export function MultipleChatBox({
           sendDisabled={sendDisabled || isReadOnlyConversation}
           sendLoading={isAnyBoxLoading}
           value={value}
-          resize="vertical"
           onInputChange={handleInputChange}
           onPressEnter={handlePressEnter}
           conversationId={conversationId}

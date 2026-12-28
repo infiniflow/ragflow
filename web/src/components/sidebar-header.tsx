@@ -28,7 +28,7 @@ export function SidebarHeader({
 }: ComponentPropsWithoutRef<'header'>) {
   return (
     <header
-      className={cn('flex h-16 shrink-0 items-center gap-2', className)}
+      className={cn('flex h-12 shrink-0 items-center gap-2', className)}
       {...props}
     >
       {children}
@@ -50,7 +50,7 @@ export function SecondarySidebarHeader({
   const { t } = useTranslation();
 
   return (
-    <SidebarHeader className="px-5">
+    <SidebarHeader className="h-11 px-3">
       {onBack && (
         <Button
           type="button"
@@ -65,7 +65,7 @@ export function SecondarySidebarHeader({
       )}
       <TruncatedText
         as="h2"
-        className="min-w-0 flex-1 truncate text-base font-normal text-text-primary"
+        className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-text-primary"
         tooltip={title}
       >
         {title}
