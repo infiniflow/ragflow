@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { RAGFlowTooltip } from '@/components/ui/tooltip';
 import { Domain } from '@/constants/common';
+import { useShowDocsEntry } from '@/ee/hooks/use-show-docs-entry';
 import { useGitHubStars } from '@/hooks/use-github-request';
 import { useFetchSystemVersion } from '@/hooks/use-user-setting-request';
 import {
@@ -68,6 +69,7 @@ function GitHubMenuItem() {
 export function HelpMenu() {
   const { t } = useTranslation();
   const { version, fetchSystemVersion } = useFetchSystemVersion();
+  const showDocs = useShowDocsEntry();
 
   useEffect(() => {
     if (location.host !== Domain) {
@@ -103,15 +105,19 @@ export function HelpMenu() {
         sideOffset={12}
         className="w-60 p-2"
       >
-        <DropdownMenuItem className="group px-3 py-2.5" onClick={openDocs}>
-          <span className="flex items-center gap-2">
-            <LucideBookOpen />
-            {t('sidebar.docs')}
-          </span>
-          <LucideArrowUpRight className="opacity-0 transition-opacity group-hover:opacity-100 group-data-[highlighted]:opacity-100" />
-        </DropdownMenuItem>
+        {showDocs && (
+          <>
+            <DropdownMenuItem className="group px-3 py-2.5" onClick={openDocs}>
+              <span className="flex items-center gap-2">
+                <LucideBookOpen />
+                {t('sidebar.docs')}
+              </span>
+              <LucideArrowUpRight className="opacity-0 transition-opacity group-hover:opacity-100 group-data-[highlighted]:opacity-100" />
+            </DropdownMenuItem>
 
-        <DropdownMenuSeparator />
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuItem
           justifyBetween={false}
           className="px-3 py-2.5"

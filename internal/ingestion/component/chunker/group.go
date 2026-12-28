@@ -38,8 +38,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"regexp"
-
 	"sort"
 	"strings"
 
@@ -486,15 +484,8 @@ func buildChunksFromRecordGroups(groups [][]lineRecord, prefixes []string, p *ti
 	return chunks, outPrefixes
 }
 
-// posTagRemove matches parser-emitted position tags of the form
-// `@@<page>\t<left>\t<right>\t<top>\t<bottom>##`, mirroring
-// `re.sub(r"@@[\t0-9.-]+?##", "", txt)`.
-var posTagRemove = regexp.MustCompile(`@@[\t0-9.-]+?##`)
-
-// removeTag strips parser-emitted position tags from a chunk's text.
-// Mirrors deepdoc RAGFlowPdfParser.remove_tag.
 func removeTag(text string) string {
-	return posTagRemove.ReplaceAllString(text, "")
+	return schema.StripPositionTags(text)
 }
 
 // pdfPosRowLess orders two PDF coordinate 5-tuples [page,left,right,top,bottom]

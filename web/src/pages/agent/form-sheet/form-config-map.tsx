@@ -46,6 +46,8 @@ import Search1APIForm from '../form/search1api-form';
 import SearchApiForm from '../form/searchapi-form';
 import OctenForm from '../form/octen-form';
 import ExaForm from '../form/exa-form';
+import GainflowForm from '../form/gainflow-form';
+import BattleTrainingForm from '../form/battle-training-form';
 import SpecStreamExtractForm from '../form/specstream-extract-form';
 import SpecStreamForm from '../form/specstream-form';
 import TinyFishSearchForm from '../form/tinyfish-form';
@@ -136,6 +138,12 @@ export const FormConfigMap: Partial<Record<Operator, OperatorFormConfig>> = {
   },
   [Operator.ExaSearch]: {
     component: ExaForm,
+  },
+  [Operator.BattleTraining]: {
+    component: BattleTrainingForm,
+  },
+  [Operator.GainflowSearch]: {
+    component: GainflowForm,
   },
   [Operator.TinyFishSearch]: {
     component: TinyFishSearchForm,

@@ -36,6 +36,7 @@ import (
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
+	"ragflow/internal/permission/testsupport"
 )
 
 // componentCtx builds a Gin context for one of the
@@ -43,6 +44,17 @@ import (
 // supplied `body` is bound as the request body (empty for GET).
 func componentCtx(t *testing.T, method, path, body string) (*gin.Context, *httptest.ResponseRecorder) {
 	t.Helper()
+	if dao.DB == nil {
+		db := setupHandlerAgentsTestDB(t)
+		dao.DB = db
+		t.Cleanup(func() { dao.DB = nil })
+		if err := testsupport.PrepareEnterprisePermissionFixture(db, "u-1", "u-1"); err != nil {
+			t.Fatalf("prepare component permission fixture: %v", err)
+		}
+		if err := db.Create(&entity.UserCanvas{ID: "c1", UserID: "u-1", CanvasCategory: "agent_canvas"}).Error; err != nil {
+			t.Fatalf("create component canvas: %v", err)
+		}
+	}
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

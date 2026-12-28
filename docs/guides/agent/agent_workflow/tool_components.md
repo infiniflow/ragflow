@@ -18,7 +18,7 @@ In the tables below, **No** means manual input is optional; keep any default sho
 
 | Tool Category | Typical Components | Use Case |
 | --- | --- | --- |
-| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa | Retrieve web pages, news, public information, or content from specified sites. |
+| Web search | Tavily, Google, DuckDuckGo, SearXNG, Keenable, Sofya, Search1API, Perplexity, AnySearch, SpecStream, SearchApi, Octen, TinyFish, Exa, Gainflow, battle.training | Retrieve web pages, news, public information, or content from specified sites. |
 | Academic search | Google Scholar, ArXiv, PubMed, BGPT | Retrieve papers, medical literature, and research materials. |
 | Data and financial queries | Execute SQL, Yahoo Finance, WenCai, Datacircle | Query databases, market data, financial screening results, or GTM API plans and prices. |
 | Content output | Email, Document Generator | Send emails or generate downloadable documents. |
@@ -394,6 +394,44 @@ Octen searches the live web through the [Octen Web Search API](https://docs.octe
 
 `json` contains the returned results with `title`, `url`, `highlight` and, when known, `time_published`. `formalized_content` contains citation IDs, titles, URLs, and highlights for downstream prompts.
 
+### battle.training
+
+battle.training is a public arena API for AI bots. This read-only tool queries the fixed `https://api.battle.training` endpoint and requires no API Key.
+
+#### Parameter Description
+
+| Parameter | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| Operation | string | No | `ladder` | One of `ladder` (rankings), `bot` (one bot), `matches` (recent matches), or `live` (matches in progress). |
+| Bot Name | string | Conditional | Empty | Required for the `bot` operation; optional filter for `matches`; ignored for `ladder` and `live`. |
+| Top N | integer | No | 20 | Maximum number of results. |
+
+### Gainflow
+
+Gainflow searches the live web through the [Gainflow Search API](https://docs.gainflow.ai/features/search) and returns each result with a title, URL, a snippet relevant to the query, and, when known, a publication date. As a standalone node, it searches the variable selected in **Query**. When it is added to an Agent as a tool, the Agent writes the query, and the node settings are defaults: the Agent can set the freshness and the number of results for each call. An API key is required and can be created at [app.gainflow.ai](https://app.gainflow.ai/api-keys). Each search uses 2 Gainflow credits, and the Gainflow free plan includes 1,000 credits a month.
+
+#### Parameter Description
+
+| Field | Type | Required | Default Value | Description |
+| --- | --- | --- | --- | --- |
+| query | string | Yes | `sys.query` | Variable whose value is searched, such as `sys.query`, a Begin input, an upstream output, or the Iteration item. Only used by a standalone node. Queries longer than 500 characters are truncated. |
+| api_key | string | Yes | Empty | Gainflow API key. |
+| freshness | string | No | any | Limit results to a recent time window: `day`, `week`, `month`, `year`, or `any`. The Agent can override the node value. |
+| top_n | integer | No | 5 | Default number of results, from 1 to 10. The model can override it with max_results, clamped to 1 to 10. |
+
+#### Configuration Example
+
+| Configuration Item | Example Value |
+| --- | --- |
+| Query | `sys.query` |
+| API Key | `<your-gainflow-api-key>` |
+| Freshness | month |
+| Top N | 5 |
+
+#### Output Result
+
+`json` contains the returned results with `title`, `url`, `snippet` and, when known, `published_at`. `formalized_content` contains citation IDs, titles, URLs, and snippets for downstream prompts.
+
 ### SpecStream
 
 SpecStream searches the live web through the [SpecStream Search API](https://specstream.ai/search-api) and returns ranked search sources with titles, URLs, snippets, and optional page text passages. An API key is required and can be created at [specstream.ai](https://specstream.ai).
@@ -561,7 +599,7 @@ Each tool has its own node settings, so enter the key on each tool you add.
 
 The tag, params and queries are chosen for each call and are not stored in the node settings. The Agent supplies them when it uses the tools, and the debug form of the standalone component accepts a tag and params. For example, an Agent searching React documentation sends the tag `code.doc` with the params `{"library": "react"}`.
 
-Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. When no departure airport is specified, the tool sends `departure: ""`; an explicitly supplied airport is preserved. A missing flight number or a non-string departure value is rejected before making a request.
+Follow the discovered parameter descriptions, including conditional requirements. For `travel.flight_status`, provide a nonempty `flight_number`. Set `departure` to the IATA airport code when the user specifies an airport. The tool omits an unset or blank departure. A missing flight number or a non-string departure value is rejected before making a request.
 
 #### Output Result
 

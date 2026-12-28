@@ -27,11 +27,11 @@ import (
 
 // ── region matching ────────────────────────────────────────────────────
 
-// tableMatch pairs a DLA table region with the indices of boxes that overlap it.
-type TableMatch struct {
-	Region pdf.DLARegion
-	BoxIdx []int
-}
+// TableMatch pairs a DLA table region with the indices of boxes that overlap
+// it. The canonical type lives in the doctype package (so the TableBuilder
+// contract can reference it without a cycle); this alias keeps the table
+// package's existing TableMatch references unchanged.
+type TableMatch = pdf.TableMatch
 
 // ── region matching ────────────────────────────────────────────────────
 
@@ -481,42 +481,4 @@ func garbageKeepFeat(ty string, box pdf.TextBox, pageImgHeight float64) bool {
 		return IsCaptionBox(box.Text, "")
 	}
 	return false
-}
-
-// writeTableAnnotations annotates boxes at boxIdx with table cell grid
-// information (R/C/H/SP).  Cells are offset by cropOff, grouped into a grid,
-// and annotation fields are scaled back to PDF space for each box.
-func WriteTableAnnotations(boxes []pdf.TextBox, boxIdx []int, cells []pdf.TSRCell, scale, cropOffX, cropOffY float64, tb pdf.TableBuilder) {
-	tableCells := make([]pdf.TSRCell, len(cells))
-	for k := range cells {
-		tableCells[k] = CellAddOffset(cells[k], cropOffX, cropOffY)
-	}
-	tblBoxes := make([]pdf.TextBox, len(boxIdx))
-	for k, idx := range boxIdx {
-		b := boxes[idx]
-		tblBoxes[k] = pdf.TextBox{
-			X0: b.X0 * scale, X1: b.X1 * scale,
-			Top: b.Top * scale, Bottom: b.Bottom * scale,
-			LayoutType: b.LayoutType,
-			Text:       b.Text,
-		}
-	}
-	annotGrid := tb.GroupCells(tableCells)
-	AnnotateBoxesWithGridAndRows(tblBoxes, annotGrid, AnnotationRowBands(tableCells))
-	for k, idx := range boxIdx {
-		bp := &tblBoxes[k]
-		boxes[idx].HasTableAnnotations = bp.HasTableAnnotations
-		boxes[idx].R = bp.R
-		boxes[idx].RTop = bp.RTop / scale
-		boxes[idx].RBott = bp.RBott / scale
-		boxes[idx].H = bp.H
-		boxes[idx].HTop = bp.HTop / scale
-		boxes[idx].HBott = bp.HBott / scale
-		boxes[idx].HLeft = bp.HLeft / scale
-		boxes[idx].HRight = bp.HRight / scale
-		boxes[idx].C = bp.C
-		boxes[idx].CLeft = bp.CLeft / scale
-		boxes[idx].CRight = bp.CRight / scale
-		boxes[idx].SP = bp.SP
-	}
 }

@@ -18,7 +18,7 @@ PROJECT_ROOT="$SCRIPT_DIR"
 # Version-keyed native-lib resolution: each native lib sits under a
 # v<version>/ subdir of the user cache (~/ragflow-native-libs/<lib>/v<version>/),
 # so a single mounted cache holds several versions at once. The version numbers
-# come from go.mod (office_oxide / pdf_oxide), environments.go (ORT) and
+# come from go.mod (office_oxide / pdf_oxide), model_assets.go (ORT) and
 # native_lib_version.sh (pdfium) — see that file for the single source of truth.
 source "${SCRIPT_DIR}/tools/scripts/native_lib_version.sh"
 # ort_stamp.sh: pure helper that computes the relative, read-only-safe ORT
@@ -609,7 +609,7 @@ check_ort_version_consistency() {
 
     if [ "$env_go" != "$dockerfile" ]; then
         echo -e "${RED}Error: ONNX Runtime version is inconsistent — fix before building:${NC}" >&2
-        printf '  %-10s  %s\n' "$env_go" "internal/common/environments.go:DeepDocORTVersion"
+        printf '  %-10s  %s\n' "$env_go" "internal/common/model_assets.go:DeepDocORTVersion"
         printf '  %-10s  %s\n' "$dockerfile" "dockerfile:ARG ORT_VERSION"
         exit 1
     fi
@@ -649,7 +649,7 @@ check_onnxruntime_deps() {
     local ort_version
     ort_version="$(deepdoc_ort_version "${PROJECT_ROOT}")"
     if [ -z "$ort_version" ]; then
-        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/environments.go${NC}" >&2
+        echo -e "${RED}Error: cannot parse DeepDocORTVersion from internal/common/model_assets.go${NC}" >&2
         return 1
     fi
 
@@ -2200,6 +2200,13 @@ run_go_tests_tagged() {
     if [ "$#" -eq 0 ]; then
         set -- ./...
     fi
+    # The integration job publishes MinIO on the runner's Docker host.
+    # Keep requests to that local port out of the runner's HTTP proxy.
+    if [[ "$tags" == "integration" && "${RAGFLOW_MINIO_HOST:-}" =~ ^host\.docker\.internal:[0-9]+$ ]]; then
+        local no_proxy_hosts="${NO_PROXY:-${no_proxy:-}}"
+        local -x NO_PROXY="${no_proxy_hosts:+$no_proxy_hosts,}$RAGFLOW_MINIO_HOST"
+    fi
+
     GOPROXY=${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct} CGO_ENABLED=1 \
         CGO_CFLAGS="$CGO_CFLAGS" CGO_LDFLAGS="$CGO_LDFLAGS" \
         go test -tags "${tags} static${EXTRA_TAGS_SPACE}" -count=1 "$@"

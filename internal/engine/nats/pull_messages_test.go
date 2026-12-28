@@ -228,6 +228,16 @@ func TestPullMessagesReturnsPartialBatchOnDeadline(t *testing.T) {
 	}
 }
 
+func TestLaneFetchWindowSplitsRemainingDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+	defer cancel()
+
+	window := laneFetchWindow(ctx, 3)
+	if window <= 0 || window > 400*time.Millisecond {
+		t.Fatalf("lane fetch window = %s, want between 0 and 400ms", window)
+	}
+}
+
 func TestPullMessagesRejectsOutOfRangeMessageCount(t *testing.T) {
 	queue := newTaskQueue(t)
 	ctx, cancel := taskPullContext(t)

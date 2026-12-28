@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	appcommon "ragflow/internal/common"
 	"ragflow/internal/ingestion/component/knowledge_compiler/common"
 )
 
@@ -33,9 +34,30 @@ func (t wikiRefineTokenizer) NumTokens(text string) int {
 	if t.Tokenizer != nil {
 		return t.Tokenizer.NumTokens(text)
 	}
-	// The production resolver may not supply a model tokenizer. A byte bound
-	// avoids the undercount of bytes/4 for numbers, code, and non-English text.
-	return len(text)
+	return estimateTextTokens(text)
+}
+
+// estimateTextTokens approximates token counts without a model tokenizer:
+// non-ASCII runes (CJK etc.) count as one token each, ASCII bytes as four per
+// token. This avoids the ~4x overestimate of len(text) bytes on English and
+// the severe undercount of a flat bytes/4 ratio on CJK.
+func estimateTextTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	ascii, other := 0, 0
+	for _, r := range text {
+		if r < 128 {
+			ascii++
+		} else {
+			other++
+		}
+	}
+	tokens := other + (ascii+3)/4
+	if tokens == 0 {
+		tokens = 1
+	}
+	return tokens
 }
 
 func (p *wikiPipeline) wikiRefineTokenCount(text string) int {
@@ -49,6 +71,14 @@ func (p *wikiPipeline) wikiRefineTokenBudget() (input, output int) {
 	}
 	if output <= 0 {
 		output = wikiPlanDefaultOutputTokens
+		// Never reserve the whole context (or almost all of an 8K fallback
+		// window) for an unknown output cap.
+		if p.deps.ModelContextLen > 0 && output > p.deps.ModelContextLen/4 {
+			output = p.deps.ModelContextLen / 4
+		}
+		if output < 256 {
+			output = 256
+		}
 	}
 	return p.deps.ModelContextLen - output - wikiRefineSafetyTokens, output
 }
@@ -60,6 +90,46 @@ func (p *wikiPipeline) checkWikiRefineBudget(req common.ChatRequest) error {
 		return fmt.Errorf("knowledge_compiler: wiki REFINE token budget exceeded or unavailable: estimated_tokens=%d input_budget=%d context_window=%d output_reserve=%d", estimated, budget, p.deps.ModelContextLen, output)
 	}
 	return nil
+}
+
+// truncateTextToTokenBudget trims text to at most budget tokens (as measured by
+// tok, or the fallback estimate) at a rune boundary, appending a marker when
+// truncation happened.
+func truncateTextToTokenBudget(text string, budget int, tok common.Tokenizer) string {
+	if text == "" {
+		return ""
+	}
+	tokenizer := wikiRefineTokenizer{Tokenizer: tok}
+	if budget <= 0 {
+		return ""
+	}
+	if tokenizer.NumTokens(text) <= budget {
+		return text
+	}
+	const marker = "\n[…truncated]"
+	runes := []rune(text)
+	markerTokens := tokenizer.NumTokens(marker)
+	useMarker := markerTokens < budget
+	fitBudget := budget
+	if useMarker {
+		fitBudget = budget - markerTokens
+	}
+	lo, hi := 0, len(runes)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if tokenizer.NumTokens(string(runes[:mid])) <= fitBudget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	if lo == 0 {
+		return ""
+	}
+	if !useMarker {
+		return string(runes[:lo])
+	}
+	return string(runes[:lo]) + marker
 }
 
 // Keep source blocks intact, including chunk markers and separators. Each
@@ -237,49 +307,58 @@ func wikiExtractItemCount(e wikiExtract) int {
 	return len(e.Entities) + len(e.Concepts) + len(e.Claims) + len(e.Relations) + len(e.Topics)
 }
 
+// wikiExtractIdentityCount counts the entity/concept identities a plan must
+// cover. Target page budgets derive from identities, not from claims/relations
+// (which inflated the old budget and starved coverage without adding pages).
+func wikiExtractIdentityCount(e wikiExtract) int {
+	return len(e.Entities) + len(e.Concepts)
+}
+
 // allocatePlanQuotas distributes totalTarget pages across batches proportionally
-// to each batch's item count using the largest-remainder method, padding by
-// remainder in original batch order. When the number of batches exceeds the
-// target, small batches naturally receive a zero quota (their floor rounds to
-// zero and no remainder remains for them).
-//
-// Invariant: when len(batches) <= totalTarget, the returned quotas sum exactly
-// to totalTarget; when len(batches) > totalTarget they sum to totalTarget but
-// some entries are zero. In all cases no quota exceeds totalTarget, so the
-// global target is never duplicated per batch.
+// to each batch's item count using the largest-remainder method. Every batch
+// receives at least one page: zero-quota batches used to be skipped outright,
+// silently dropping every identity they carried. Callers that need to respect
+// a global page cap first merge batches with foldPlanBatchesToCap.
 func allocatePlanQuotas(batches []wikiExtract, totalTarget int) []int {
 	if len(batches) == 0 {
 		return nil
 	}
-	if len(batches) == 1 {
-		return []int{totalTarget}
+	n := len(batches)
+	if totalTarget < n {
+		totalTarget = n
 	}
-	items := make([]int, len(batches))
+	quotas := make([]int, n)
+	for i := range quotas {
+		quotas[i] = 1
+	}
+	remaining := totalTarget - n
+	if remaining <= 0 {
+		return quotas
+	}
+	items := make([]int, n)
 	total := 0
 	for i, b := range batches {
 		items[i] = wikiExtractItemCount(b)
 		total += items[i]
 	}
 	if total <= 0 {
-		total = len(batches)
+		items = make([]int, n)
+		for i := range items {
+			items[i] = 1
+		}
+		total = n
 	}
-	quotas := make([]int, len(batches))
-	remaining := totalTarget
-	for i := range batches {
-		q := items[i] * totalTarget / total
-		quotas[i] = q
-		remaining -= q
-	}
-	// Largest-remainder: hand out the leftover pages to batches with the
-	// largest fractional remainder, breaking ties by original index (stable
-	// sort preserves first-seen order).
 	type remItem struct {
 		remainder int
 		idx       int
 	}
-	rems := make([]remItem, len(batches))
+	rems := make([]remItem, n)
+	used := 0
 	for i := range batches {
-		rems[i] = remItem{remainder: items[i] * totalTarget % total, idx: i}
+		extra := items[i] * remaining / total
+		quotas[i] += extra
+		used += extra
+		rems[i] = remItem{remainder: items[i] * remaining % total, idx: i}
 	}
 	sort.SliceStable(rems, func(a, b int) bool {
 		if rems[a].remainder == rems[b].remainder {
@@ -287,17 +366,41 @@ func allocatePlanQuotas(batches []wikiExtract, totalTarget int) []int {
 		}
 		return rems[a].remainder > rems[b].remainder
 	})
-	for i := 0; i < len(rems) && remaining > 0; i++ {
+	left := remaining - used
+	for i := 0; i < n && left > 0; i++ {
 		quotas[rems[i].idx]++
-		remaining--
+		left--
 	}
 	return quotas
+}
+
+// foldPlanBatchesToCap deterministically merges contiguous batches until at
+// most cap batches remain, so the per-batch minimum quota of one still fits the
+// global page budget. Merging preserves every identity.
+func foldPlanBatchesToCap(batches []wikiExtract, capCount int) []wikiExtract {
+	if len(batches) <= capCount && capCount > 0 {
+		return batches
+	}
+	if capCount < 1 {
+		capCount = 1
+	}
+	out := make([]wikiExtract, 0, capCount)
+	n := len(batches)
+	for b := 0; b < capCount; b++ {
+		start := b * n / capCount
+		end := (b + 1) * n / capCount
+		if end <= start {
+			continue
+		}
+		out = append(out, reduceExtracts(batches[start:end]))
+	}
+	return out
 }
 
 // pageMentionCount estimates how strongly a planned page is grounded in the
 // reduced extract by counting the distinct source chunks that mention its
 // entities, concepts, or subject claims. It is used as the deterministic
-// priority when pages must be dropped to fit the global hard cap.
+// priority when pages must be folded into the global hard cap.
 func pageMentionCount(page wikiPlanPage, reduced wikiExtract) int {
 	names := map[string]bool{}
 	for _, n := range page.EntityNames {
@@ -341,15 +444,17 @@ func pageMentionCount(page wikiPlanPage, reduced wikiExtract) int {
 	return len(chunks)
 }
 
-// truncatePlanPagesByCap keeps at most maxPageCount planned pages, selecting by
-// deterministic priority (mention count descending, then priority ascending,
-// then slug), and returns the number of pages excluded by the cap. The output
-// preserves the input order (original priority/slug order after normalize) so
-// downstream slug-dedup and link normalization stay stable. It never fabricates
-// a fallback page to fill the budget.
-func truncatePlanPagesByCap(pages []wikiPlanPage, maxPageCount int, reduced wikiExtract) ([]wikiPlanPage, int) {
-	if maxPageCount < 0 {
-		maxPageCount = 0
+// foldPlanPagesByCap keeps at most maxPageCount planned pages (by deterministic
+// mention/priority/slug order) and folds every dropped page's identities and
+// related-page links into a kept page with the same topic (or the highest
+// priority kept page). No identity is silently dropped: downstream evidence
+// assembly is driven by EntityNames, so folded identities keep their claims.
+func foldPlanPagesByCap(pages []wikiPlanPage, maxPageCount int, reduced wikiExtract) ([]wikiPlanPage, int) {
+	if len(pages) == 0 {
+		return pages, 0
+	}
+	if maxPageCount < 1 {
+		maxPageCount = 1
 	}
 	if len(pages) <= maxPageCount {
 		return pages, 0
@@ -372,12 +477,167 @@ func truncatePlanPagesByCap(pages []wikiPlanPage, maxPageCount int, reduced wiki
 		}
 		return scoredPages[a].pg.Slug < scoredPages[b].pg.Slug
 	})
-	selected := scoredPages[:maxPageCount]
-	// Restore original order by index so output order is deterministic.
-	sort.SliceStable(selected, func(a, b int) bool { return selected[a].idx < selected[b].idx })
+	kept := scoredPages[:maxPageCount]
+	dropped := scoredPages[maxPageCount:]
+	sort.SliceStable(kept, func(a, b int) bool { return kept[a].idx < kept[b].idx })
 	out := make([]wikiPlanPage, 0, maxPageCount)
-	for _, s := range selected {
+	keptIdxByTopic := map[string]int{}
+	for _, s := range kept {
 		out = append(out, s.pg)
+		if topic := wikiTopicKey(s.pg.Topic); topic != "" {
+			if _, exists := keptIdxByTopic[topic]; !exists {
+				keptIdxByTopic[topic] = len(out) - 1
+			}
+		}
+	}
+	foldInto := func(droppedPage wikiPlanPage) {
+		target := 0
+		if idx, ok := keptIdxByTopic[wikiTopicKey(droppedPage.Topic)]; ok {
+			target = idx
+		}
+		out[target].EntityNames = appcommon.DeduplicateTrimmed(append(out[target].EntityNames, droppedPage.EntityNames...))
+		out[target].RelatedKB = appcommon.DeduplicateTrimmed(append(out[target].RelatedKB, droppedPage.RelatedKB...))
+	}
+	for _, s := range dropped {
+		foldInto(s.pg)
 	}
 	return out, len(pages) - maxPageCount
+}
+
+// identityChunkIndex maps a normalized identity name to every source chunk
+// that mentions it (entity/concept/claim subject/relation endpoints).
+func identityChunkIndex(reduced wikiExtract) map[string][]string {
+	out := map[string][]string{}
+	add := func(name string, chunkIDs []string) {
+		if key := normKey(name); key != "" && len(chunkIDs) > 0 {
+			out[key] = append(out[key], chunkIDs...)
+		}
+	}
+	for _, e := range reduced.Entities {
+		add(e.Name, e.SourceChunkIDs)
+	}
+	for _, c := range reduced.Concepts {
+		add(c.Term, c.SourceChunkIDs)
+	}
+	for _, c := range reduced.Claims {
+		add(c.Subject, c.SourceChunkIDs)
+	}
+	for _, r := range reduced.Relations {
+		add(r.From, r.SourceChunkIDs)
+		add(r.To, r.SourceChunkIDs)
+	}
+	return out
+}
+
+func pageChunkSetFromIndex(page wikiPlanPage, index map[string][]string) map[string]struct{} {
+	set := map[string]struct{}{}
+	for _, name := range append([]string{page.Title, page.Topic, common.WikiTopicLeaf(page.Topic)}, page.EntityNames...) {
+		if key := normKey(name); key != "" {
+			for _, id := range index[key] {
+				set[id] = struct{}{}
+			}
+		}
+	}
+	return set
+}
+
+// ensureWikiPlanCoversIdentities guarantees every entity/concept identity in
+// the reduced extract is represented by some planned page's EntityNames. It
+// first checks alias coverage, then folds a missing identity into the page
+// sharing the most source chunks with it, and finally creates a deterministic
+// page for identities no existing page can absorb.
+func ensureWikiPlanCoversIdentities(pages []wikiPlanPage, reduced wikiExtract) ([]wikiPlanPage, int) {
+	if len(reduced.Entities) == 0 && len(reduced.Concepts) == 0 {
+		return pages, 0
+	}
+	index := identityChunkIndex(reduced)
+	covered := map[string]struct{}{}
+	pageHasKey := map[string]int{}
+	for pi, page := range pages {
+		for _, name := range page.EntityNames {
+			if key := normKey(name); key != "" {
+				covered[key] = struct{}{}
+				if _, exists := pageHasKey[key]; !exists {
+					pageHasKey[key] = pi
+				}
+			}
+		}
+	}
+	pageChunks := make(map[int]map[string]struct{}, len(pages))
+	for pi, page := range pages {
+		pageChunks[pi] = pageChunkSetFromIndex(page, index)
+	}
+	backfilled := 0
+	ensureOne := func(name string, aliases []string, chunks []string, concept bool) {
+		canonical := normKey(name)
+		if canonical == "" {
+			return
+		}
+		if _, ok := covered[canonical]; ok {
+			return
+		}
+		keys := append([]string{name}, aliases...)
+		// An alias already on a page covers the identity; add the canonical
+		// name there so evidence matching finds it.
+		for _, key := range keys {
+			if pi, ok := pageHasKey[normKey(key)]; ok {
+				pages[pi].EntityNames = appcommon.DeduplicateTrimmed(append(pages[pi].EntityNames, name))
+				for _, id := range index[canonical] {
+					pageChunks[pi][id] = struct{}{}
+				}
+				covered[canonical] = struct{}{}
+				backfilled++
+				return
+			}
+		}
+		if len(chunks) > 0 && len(pages) > 0 {
+			bestPage, bestOverlap := -1, 0
+			for pi := range pages {
+				overlap := 0
+				for _, id := range chunks {
+					if _, ok := pageChunks[pi][id]; ok {
+						overlap++
+					}
+				}
+				if overlap > bestOverlap {
+					bestOverlap, bestPage = overlap, pi
+				}
+			}
+			if bestPage >= 0 {
+				pages[bestPage].EntityNames = appcommon.DeduplicateTrimmed(append(pages[bestPage].EntityNames, name))
+				for _, id := range chunks {
+					pageChunks[bestPage][id] = struct{}{}
+				}
+				pageHasKey[canonical] = bestPage
+				covered[canonical] = struct{}{}
+				backfilled++
+				return
+			}
+		}
+		var fallback []wikiPlanPage
+		if concept {
+			fallback = buildWikiFallbackPages(wikiExtract{Concepts: []wikiConcept{{Term: name, SourceChunkIDs: chunks}}})
+		} else {
+			fallback = buildWikiFallbackPages(wikiExtract{Entities: []wikiEntity{{Name: name, Aliases: aliases, SourceChunkIDs: chunks}}})
+		}
+		if len(fallback) > 0 {
+			pg := normalizeWikiPlanPage(fallback[0])
+			pg.Topic = common.GeneralWikiTopic
+			pg.Priority = len(pages) + 1
+			pages = append(pages, pg)
+			pageHasKey[canonical] = len(pages) - 1
+			pageChunks[len(pages)-1] = pageChunkSetFromIndex(pg, index)
+			covered[canonical] = struct{}{}
+			backfilled++
+		}
+	}
+	for _, entity := range reduced.Entities {
+		chunks := index[normKey(entity.Name)]
+		ensureOne(entity.Name, entity.Aliases, chunks, false)
+	}
+	for _, concept := range reduced.Concepts {
+		chunks := index[normKey(concept.Term)]
+		ensureOne(concept.Term, nil, chunks, true)
+	}
+	return pages, backfilled
 }

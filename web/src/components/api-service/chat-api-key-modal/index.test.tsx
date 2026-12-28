@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { useSystemConfig } from '@/hooks/use-system-request';
 import { useOperateApiKey } from '../hooks';
 import ChatApiKeyModal from './index';
@@ -30,7 +30,9 @@ jest.mock('@/hooks/common-hooks', () => ({
 }));
 jest.mock('@/components/copy-to-clipboard', () => ({
   __esModule: true,
-  default: () => null,
+  default: ({ text }: { text: string }) => (
+    <span data-testid="copy-to-clipboard">{text}</span>
+  ),
 }));
 
 describe('API key creation limit', () => {
@@ -39,12 +41,14 @@ describe('API key creation limit', () => {
       createToken: jest.fn(),
       removeToken: jest.fn(),
       tokenList: Array.from({ length: 16 }, (_, index) => ({
+        key_id: `key-${index}`,
         token: String(index),
         create_time: 0,
         create_date: '',
         tenant_id: 'tenant',
         beta: '',
       })),
+      createdToken: '',
       listLoading: false,
       creatingLoading: false,
     });
@@ -88,5 +92,48 @@ describe('API key creation limit', () => {
     rerender(<ChatApiKeyModal idKey="dialog_id" hideModal={jest.fn()} />);
     expect(screen.getByRole('button', { name: 'createNewKey' })).toBeDisabled();
     expect(screen.getAllByRole('row')).toHaveLength(17);
+  });
+
+  it('shows the created token for copying once and deletes rows by key_id', () => {
+    const createToken = jest.fn();
+    const removeToken = jest.fn();
+    jest.mocked(useOperateApiKey).mockReturnValue({
+      createToken,
+      removeToken,
+      tokenList: [
+        {
+          key_id: 'key-id-1',
+          token: 'ragf***2345',
+          create_time: 0,
+          create_date: '',
+          tenant_id: 'tenant',
+          beta: '',
+        },
+      ],
+      createdToken: 'ragflow-created-full-token',
+      listLoading: false,
+      creatingLoading: false,
+    });
+    jest.mocked(useSystemConfig).mockReturnValue({
+      config: undefined,
+      loading: false,
+    });
+    render(<ChatApiKeyModal idKey="dialog_id" hideModal={jest.fn()} />);
+
+    expect(
+      screen.getAllByText('ragflow-created-full-token').length,
+    ).toBeGreaterThan(0);
+    const copyButtons = screen.getAllByTestId('copy-to-clipboard');
+    expect(copyButtons).toHaveLength(1);
+    expect(copyButtons[0]).toHaveTextContent('ragflow-created-full-token');
+    expect(screen.getByText('ragf***2345')).toBeInTheDocument();
+
+    const createButton = screen.getByRole('button', { name: 'createNewKey' });
+    const deleteButton = screen
+      .getAllByRole('button')
+      .find((button) => button !== createButton && button.querySelector('svg'));
+    expect(deleteButton).toBeDefined();
+    fireEvent.click(deleteButton!);
+    expect(removeToken).toHaveBeenCalledWith('key-id-1');
   });
 });
