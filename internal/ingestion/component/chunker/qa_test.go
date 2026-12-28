@@ -597,6 +597,7 @@ func TestQAChunkerPDFCompleteRecordBeforeAnswer(t *testing.T) {
 	for _, tc := range []struct{ text, question, answer string }{
 		{"Q: Capital of France?,Paris", "Capital of France?", "Paris"},
 		{"Question: Capital, Paris", "Capital", "Paris"},
+		{"Q: Capital of France, Paris", "Capital of France", "Paris"},
 		{"问题：首都,北京", "首都", "北京"},
 		{"Q: Greeting,\"Hello, world\"", "Greeting", "Hello, world"},
 		{"Q: Status?,Are you sure?", "Status?", "Are you sure?"},
@@ -620,12 +621,36 @@ func TestQAChunkerPDFCompleteRecordBeforeAnswer(t *testing.T) {
 }
 
 func TestQAChunkerPDFCommaInQuestion(t *testing.T) {
-	for _, question := range []string{"Q: What, exactly?", "问题：哪种,为什么？", "Question: Red, green, or blue?"} {
+	for _, question := range []string{
+		"Q: What, exactly?", "问题：哪种,为什么？", "Question: Red, green, or blue?",
+		"Q: Compare red, green.", "Q: Is it safe? If so, why?", "Q: Compare red, green",
+	} {
 		items := []schema.ChunkDoc{{Text: question}, {Text: "A: One, two."}}
 		for _, refs := range []bool{false, true} {
 			pairs := extractQAJSON(items, "pdf", refs)
 			if len(pairs) != 1 || pairs[0].Question != question || pairs[0].Answer != items[1].Text {
 				t.Errorf("refs=%t, %q: %+v", refs, question, pairs)
+			}
+		}
+	}
+}
+
+func TestQAChunkerPDFAnswerBlockWithCSVRows(t *testing.T) {
+	for _, refs := range []bool{false, true} {
+		for _, text := range []string{"A: one,first\ntwo,second", "A: one,\"first, value\"\r\ntwo,second"} {
+			block := schema.ChunkDoc{Text: text, Positions: json.RawMessage("[[2,1,2,3,4]]")}
+			items := []schema.ChunkDoc{{Text: "Q: Unanswered?"}, block, {Text: "Q: Next?"}, {Text: "A: Done."}}
+			pairs := extractQAJSON(items, "pdf", refs)
+			want := extractQAText(text)
+			if len(pairs) != 3 || len(want) != 2 || pairs[2].answerSource != 3 {
+				t.Fatalf("refs=%t: lost CSV or following pair: %+v", refs, pairs)
+			}
+			for i, row := range want {
+				got := pairs[i]
+				if got.Question != row.Question || got.Answer != row.Answer || got.source != 1 ||
+					got.RowNum != row.RowNum || string(got.Positions) != string(block.Positions) {
+					t.Errorf("refs=%t row %d: %+v", refs, i, got)
+				}
 			}
 		}
 	}
@@ -653,7 +678,7 @@ func TestQAChunkerLabelledFigureOrder(t *testing.T) {
 	question.Figures = []schema.ChunkFigure{{Source: &first}}
 	answer.Figures = []schema.ChunkFigure{{Source: &second, Leading: true}}
 	doc := schema.ChunkDoc{Text: question.Text + "\t" + answer.Text}
-	attachLabelledFigures(&doc, []schema.ChunkDoc{question, answer}, 0)
+	attachLabelledFigures(&doc, []schema.ChunkDoc{question, answer}, qaPair{answerSource: 1}, nil)
 	if len(doc.Figures) != 2 || doc.Figures[0].Source != &first || doc.Figures[1].Source != &second {
 		t.Fatalf("figures = %+v", doc.Figures)
 	}
@@ -732,8 +757,10 @@ func TestQAChunkerLabelledInlineAnchors(t *testing.T) {
 		{Text: "答：桌上。", Figures: []schema.ChunkFigure{inline(3)}},
 	}
 	doc := schema.ChunkDoc{Text: "Question: 猫在哪？\tAnswer: 桌上。"}
-	attachLabelledFigures(&doc, span, 7)
-	if len(doc.Figures) != 3 || doc.Figures[1].Source != &span[1] || doc.Figures[1].Index != 8 {
+	pair := qaPair{answerSource: 2}
+	middle, _ := labelledFigureSpans(span, []qaPair{pair})
+	attachLabelledFigures(&doc, span, pair, middle[0])
+	if len(doc.Figures) != 3 || doc.Figures[1].Source != &span[1] || doc.Figures[1].Index != 1 {
 		t.Fatalf("missing intermediate figure: %+v", doc.Figures)
 	}
 	for i, before := range []string{"Question: 猫", "Question: 猫在哪？", "Question: 猫在哪？\tAnswer: 桌"} {

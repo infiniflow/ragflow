@@ -36,7 +36,10 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/entity"
@@ -108,19 +111,20 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 	if refs {
 		paired := docs
 		docs = make([]schema.ChunkDoc, 0, len(paired))
+		middle, consumed := labelledFigureSpans(items, pairs)
 		first := 0
-		for i := 0; i < len(items); i++ {
-			item := items[i]
+		for i, item := range items {
+			if consumed[i] {
+				continue
+			}
 			end := first
 			for end < len(pairs) && pairs[end].source == i {
 				end++
 			}
 			if end-first == 1 && pairs[first].answerSource > i {
-				last := pairs[first].answerSource
-				attachLabelledFigures(&paired[first], items[i:last+1], i)
+				attachLabelledFigures(&paired[first], items, pairs[first], middle[i])
 				docs = append(docs, paired[first])
 				first = end
-				i = last
 				continue
 			}
 			if isDocumentFigure(item) {
@@ -488,38 +492,92 @@ func hasQALabel(item schema.ChunkDoc, question bool) bool {
 	if prefix == "" || len(prefix) == len(text) {
 		return false
 	}
-	if first, second, comma := strings.Cut(text, ","); comma {
-		if rmQAPrefixRe.MatchString(strings.TrimSpace(second)) {
-			return false
-		}
-		// Prefer an existing CSV record over pairing it with a later answer.
-		// A comma inside a question ("What, exactly?") is punctuation when
-		// the question ends after the comma and the first field is unfinished.
-		if question {
-			endsInQuestion := strings.HasSuffix(text, "?") || strings.HasSuffix(text, "？")
-			records := extractQAText(text)
-			if len(records) > 1 || len(records) == 1 && (!endsInQuestion || strings.ContainsAny(first, "?？")) {
-				return false
-			}
-		}
-	}
+	isQuestion := false
 	switch strings.ToLower(strings.TrimRight(prefix, " :：")) {
 	case "q", "question", "user", "问题", "问":
-		return question
-	default:
-		return !question
+		isQuestion = true
 	}
+	if isQuestion != question {
+		return false
+	}
+	if first, second, comma := strings.Cut(text, ","); comma {
+		// A block on either side may already contain complete CSV rows.
+		// Count logical records, not lines inside a quoted field.
+		records := extractQAText(text)
+		value := strings.TrimSpace(second)
+		if len(records) > 1 || rmQAPrefixRe.MatchString(value) {
+			return false
+		}
+		if question && len(records) == 1 && value != "" {
+			if strings.HasPrefix(value, "\"") {
+				return false
+			}
+			// A single unquoted comma is ambiguous. Keep compact CSV and
+			// key/value rows, but allow a prose continuation after a pause
+			// ("Compare red, green.") even for imperative questions.
+			left := strings.TrimSpace(first[len(prefix):])
+			next, _ := utf8.DecodeRuneInString(value)
+			continuation := second != value && strings.ContainsAny(left, " \n") && unicode.IsLower(next)
+			return left != "" && !endsQASentence(left) && (endsQASentence(value) || continuation)
+		}
+	}
+	return true
 }
 
-// Page-aware figure placement can attach a diagram to either block or
-// leave it unattached on a page between them. Give each diagram one owner.
-func attachLabelledFigures(doc *schema.ChunkDoc, span []schema.ChunkDoc, start int) {
+func endsQASentence(text string) bool {
+	return strings.TrimRight(text, ".!?。！？") != text
+}
+
+// Some parsers emit all images after the text. Use PDF reading order only
+// to place unassigned figures, without changing which text blocks pair.
+func labelledFigureSpans(items []schema.ChunkDoc, pairs []qaPair) (map[int][]int, map[int]bool) {
+	answers := make(map[int]int)
+	consumed := make(map[int]bool)
+	for _, pair := range pairs {
+		if pair.answerSource > pair.source {
+			answers[pair.source] = pair.answerSource
+			consumed[pair.answerSource] = true
+		}
+	}
+	if len(answers) == 0 {
+		return nil, nil
+	}
+	if !slices.ContainsFunc(items, isDocumentFigure) {
+		return nil, consumed
+	}
+	middle := make(map[int][]int)
+	order := pdfReadingOrder(items)
+	prev := -1
+	for pos, index := range order {
+		if isDocumentFigure(items[index]) {
+			if parent, _ := items[index].StringField("parent_table_id"); parent == "" {
+				continue
+			}
+		}
+		// Only claim a run bounded by the exact question and its answer.
+		if prev >= 0 && pos > prev+1 {
+			question := order[prev]
+			if answer, ok := answers[question]; ok && answer == index {
+				middle[question] = order[prev+1 : pos]
+				for _, figure := range middle[question] {
+					consumed[figure] = true
+				}
+			}
+		}
+		prev = pos
+	}
+	return middle, consumed
+}
+
+func attachLabelledFigures(doc *schema.ChunkDoc, items []schema.ChunkDoc, pair qaPair, middle []int) {
 	question, _, _ := strings.Cut(doc.Text, "\t")
 	between := visibleLength(question)
-	for i, item := range span {
-		if i > 0 && i < len(span)-1 {
-			doc.Figures = append(doc.Figures, schema.ChunkFigure{Source: &span[i], Index: start + i, Offset: between})
-			continue
+	for i, source := range [...]int{pair.source, pair.answerSource} {
+		item := items[source]
+		if i == 1 {
+			for _, index := range middle {
+				doc.Figures = append(doc.Figures, schema.ChunkFigure{Source: &items[index], Index: index, Offset: between})
+			}
 		}
 		for _, fig := range item.Figures {
 			if !fig.Leading && fig.Source.Fields["text_offset"] != nil {

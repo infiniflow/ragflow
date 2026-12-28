@@ -1278,6 +1278,40 @@ func TestMarkdownDelimiterOnlyFigures(t *testing.T) {
 	}
 }
 
+func TestQAChunkerPDFLateFigures(t *testing.T) {
+	ctx := imageReferenceContext(t)
+	c := &QAChunkerComponent{}
+	c.param.imageStrategy = schema.ImageReferences
+	figure := func(caption, box string) schema.ChunkDoc {
+		return schema.ChunkDoc{DocType: "image", Text: caption, Image: "YWJj", PDFPositions: []byte(box),
+			Fields: map[string]any{"figure_caption": caption}}
+	}
+	items := []schema.ChunkDoc{
+		{Text: "Q: Compare red, green.", PDFPositions: []byte("[[1,0,50,10,20]]")},
+		{Text: "A: They differ in wavelength.", PDFPositions: []byte("[[3,0,50,10,20]]")},
+		figure("second", "[[2,0,50,50,60]]"),
+		figure("outside", "[[4,0,50,10,20]]"),
+		figure("first", "[[2,0,50,10,20]]"),
+	}
+	out, err := (&imageUploadDecorator{inner: c}).Invoke(ctx, nil, map[string]any{
+		"name": "manual.pdf", "file_type": "pdf", "lang": "english", "json": schema.ChunkDocsToMaps(items),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := outputChunks(t, out)
+	if len(rows) != 2 || rows[0]["text"] != "Question: Compare red, green.\tAnswer: They differ in wavelength." ||
+		rows[1]["doc_type_kwd"] != "image" {
+		t.Fatalf("expected a completed pair and a standalone figure: %v", rows)
+	}
+	refs := entity.StoredChunkImageRefs(rows[0])
+	between := visibleLength("Question: Compare red, green.")
+	if len(refs) != 2 || refs[0].Caption != "first" || refs[1].Caption != "second" ||
+		refs[0].TextOffset != between || refs[1].TextOffset != between {
+		t.Fatalf("unexpected PDF reference order: %+v", refs)
+	}
+}
+
 func TestQAChunkerPDFImageStrategies(t *testing.T) {
 	ctx := imageReferenceContext(t)
 	text := func(s string, page int) map[string]any {
