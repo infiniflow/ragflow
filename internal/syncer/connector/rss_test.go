@@ -295,15 +295,7 @@ func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			feed := []byte(tc.declaration + fmt.Sprintf(tc.feed, tc.title, tc.body))
-			connector.fetchFeed = func(context.Context, string) ([]byte, error) {
-				return feed, nil
-			}
-			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			doc, err := syncSingleRSSItem(t, tc.declaration+fmt.Sprintf(tc.feed, tc.title, tc.body))
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("OpenSync error = %v, want %q", err, tc.wantError)
@@ -313,11 +305,7 @@ func TestRSSConnectorReadsDeclaredXMLEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatalf("OpenSync failed: %v", err)
 			}
-			batch, err := session.NextBatch(t.Context())
-			if err != nil || len(batch.Documents) != 1 {
-				t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
-			}
-			if doc := batch.Documents[0]; doc.SourceID != expectedRSSSourceID("entry") || string(doc.Blob) != tc.want {
+			if doc.SourceID != expectedRSSSourceID("entry") || string(doc.Blob) != tc.want {
 				t.Fatalf("document ID or text incorrect: %q, %q; want %q, %q", doc.SourceID, doc.Blob, expectedRSSSourceID("entry"), tc.want)
 			}
 		})
@@ -346,22 +334,10 @@ func TestRSSConnectorPrefersItemElementsOverExtensions(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			connector.fetchFeed = func(context.Context, string) ([]byte, error) {
-				return []byte(fmt.Sprintf(feed, tc.xmlns, tc.item)), nil
-			}
-			session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+			doc, err := syncSingleRSSItem(t, fmt.Sprintf(feed, tc.xmlns, tc.item))
 			if err != nil {
 				t.Fatalf("OpenSync failed: %v", err)
 			}
-			batch, err := session.NextBatch(t.Context())
-			if err != nil || len(batch.Documents) != 1 {
-				t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
-			}
-			doc := batch.Documents[0]
 			if doc.SourceID != expectedRSSSourceID("https://example.com/2.1") {
 				t.Errorf("source id = %s", doc.SourceID)
 			}
@@ -397,6 +373,28 @@ func TestRSSConnectorValidateConnectorSetting(t *testing.T) {
 	if err := connector.ValidateConnectorSetting(t.Context(), nil); err != nil {
 		t.Fatalf("ValidateConnectorSetting failed: %v", err)
 	}
+}
+
+// syncSingleRSSItem runs a full sync of a feed with one item. It returns the
+// item's document, or the error from OpenSync.
+func syncSingleRSSItem(t *testing.T, feed string) (SourceDocument, error) {
+	t.Helper()
+	connector, err := NewRSSConnector(map[string]any{"feed_url": "https://example.com/feed.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connector.fetchFeed = func(context.Context, string) ([]byte, error) {
+		return []byte(feed), nil
+	}
+	session, err := connector.OpenSync(t.Context(), SyncRequest{FromBeginning: true})
+	if err != nil {
+		return SourceDocument{}, err
+	}
+	batch, err := session.NextBatch(t.Context())
+	if err != nil || len(batch.Documents) != 1 {
+		t.Fatalf("NextBatch = %+v, %v, want one document", batch, err)
+	}
+	return batch.Documents[0], nil
 }
 
 // staticRSSFeed returns a fixed RSS feed for tests.
