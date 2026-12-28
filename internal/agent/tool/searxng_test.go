@@ -118,22 +118,9 @@ func TestSearXNGInfoMatchesPythonModelSchema(t *testing.T) {
 	if info.Desc != searxngToolDescription {
 		t.Fatalf("Desc = %q, want Python description", info.Desc)
 	}
-	jsonSchema, err := info.ParamsOneOf.ToJSONSchema()
-	if err != nil {
-		t.Fatalf("ToJSONSchema: %v", err)
-	}
-	raw, err := json.Marshal(jsonSchema)
-	if err != nil {
-		t.Fatalf("marshal schema: %v", err)
-	}
-	schemaText := string(raw)
-	for _, key := range []string{`"query"`, `"searxng_url"`, `"required":["query"]`} {
-		if !strings.Contains(schemaText, key) {
-			t.Fatalf("schema missing %s: %s", key, schemaText)
-		}
-	}
-	if strings.Contains(schemaText, `"top_n"`) {
-		t.Fatalf("schema leaked node config top_n: %s", schemaText)
+	props := assertSearchToolSchema(t, info, "searxng_search", []string{"query", "searxng_url"}, []string{"query"})
+	if _, leaked := props["top_n"]; leaked {
+		t.Fatalf("schema leaked node config top_n: %#v", props)
 	}
 }
 

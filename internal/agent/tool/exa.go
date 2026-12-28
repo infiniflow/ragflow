@@ -145,7 +145,7 @@ func NewExaTool() *ExaTool {
 
 func newExaTool(h *HTTPHelper, apiKey string, defaults exaDefaults) *ExaTool {
 	if h == nil {
-		h = newExaHTTPHelper()
+		h = newNoRedirectHTTPHelper()
 	}
 	if defaults.SearchType == "" {
 		defaults.SearchType = exaSearchTypeAuto
@@ -154,17 +154,6 @@ func newExaTool(h *HTTPHelper, apiKey string, defaults exaDefaults) *ExaTool {
 		defaults.TopN = exaDefaultTopN
 	}
 	return &ExaTool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
-}
-
-// newExaHTTPHelper returns the default helper with redirects disabled: Go
-// forwards custom headers such as x-api-key to a redirect target, so a
-// redirect would hand the key to whatever host the Location names.
-func newExaHTTPHelper() *HTTPHelper {
-	helper := NewHTTPHelper()
-	helper.client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	return helper
 }
 
 // Info returns the tool's metadata for the chat model.

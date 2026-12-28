@@ -151,12 +151,14 @@ func TestSearchAPI_MaxResultsArg(t *testing.T) {
 		{"lots", 7},       // unparseable: node Top N
 		{float64(3), 3},   // model's value wins
 		{"4", 4},          // numeric string
+		{"3.9", 7},        // non-integer string falls back to node Top N
+		{"1e2", 7},        // scientific string falls back to node Top N
 		{float64(0), 1},   // clamped low
 		{float64(99), 10}, // clamped to the max
 	}
 	for _, tc := range cases {
-		if got := parseClampedIntArg(tc.value, 7, 1, searchAPIMaxResults); got != tc.want {
-			t.Errorf("parseClampedIntArg(%v, 7, 1, %d) = %d, want %d", tc.value, searchAPIMaxResults, got, tc.want)
+		if got := parseClampedIntArg(tc.value, 7, 1, searchAPIMaxResults, false); got != tc.want {
+			t.Errorf("parseClampedIntArg(%v, 7, 1, %d, false) = %d, want %d", tc.value, searchAPIMaxResults, got, tc.want)
 		}
 	}
 }

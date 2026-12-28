@@ -110,16 +110,10 @@ func NewSerpWizToolWith(h *HTTPHelper, apiKey string) *SerpWizTool {
 }
 
 func newSerpWizTool(h *HTTPHelper, apiKey string, defaults serpWizDefaults) *SerpWizTool {
-	if h == nil {
-		h = newNoRedirectHTTPHelper()
-	}
-	if defaults.TimePeriod == "" {
-		defaults.TimePeriod = "any"
-	}
-	if defaults.TopN <= 0 {
-		defaults.TopN = serpWizDefaultTopN
-	}
-	return &SerpWizTool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
+	h, apiKey, defaults.TimePeriod, defaults.TopN = initSearchToolBase(
+		h, true, apiKey, defaults.TimePeriod, "any", defaults.TopN, serpWizDefaultTopN,
+	)
+	return &SerpWizTool{helper: h, apiKey: apiKey, defaults: defaults}
 }
 
 func (s *SerpWizTool) ResolveComponentInputs(ctx context.Context, inputs map[string]any) (map[string]any, error) {
@@ -167,8 +161,8 @@ func (s *SerpWizTool) parseRunParams(argsJSON string) (serpWizRunParams, bool, e
 	return serpWizRunParams{
 		query:      query,
 		timePeriod: timePeriod,
-		page:       parseClampedIntArg(args.Page, 1, 1, serpWizMaxPage),
-		maxResults: parseClampedIntArg(args.MaxResults, s.defaults.TopN, 1, serpWizMaxResults),
+		page:       parseClampedIntArg(args.Page, 1, 1, serpWizMaxPage, false),
+		maxResults: parseClampedIntArg(args.MaxResults, s.defaults.TopN, 1, serpWizMaxResults, false),
 	}, false, nil
 }
 

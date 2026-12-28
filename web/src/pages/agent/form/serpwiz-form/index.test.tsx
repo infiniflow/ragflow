@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { installResizeObserverStub } from '../__tests__/form-test-mocks';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
@@ -27,24 +28,6 @@ let mockNodeForm: any;
 let mockToolForm: any;
 let mockPersistedToolValues: Record<string, any> = {};
 
-function mockTranslate(key: string) {
-  return key;
-}
-
-jest.mock('@/hooks/common-hooks', () => ({
-  useTranslate: () => ({ t: mockTranslate }),
-}));
-jest.mock('i18next', () => ({
-  ...jest.requireActual('i18next'),
-  t: mockTranslate,
-}));
-jest.mock('react-i18next', () => ({
-  ...jest.requireActual('react-i18next'),
-  useTranslation: () => ({ t: mockTranslate }),
-}));
-jest.mock('../components/query-variable', () => ({
-  QueryVariable: () => null,
-}));
 jest.mock('../../hooks/use-watch-form-change', () => ({
   useWatchFormChange: (_id: string, form: any) => {
     mockNodeForm = form;
@@ -64,13 +47,7 @@ function mountForm(ui: JSX.Element) {
 }
 
 describe('SerpWiz node and tool forms', () => {
-  beforeAll(() => {
-    global.ResizeObserver = class {
-      observe = jest.fn();
-      unobserve = jest.fn();
-      disconnect = jest.fn();
-    } as any;
-  });
+  beforeAll(installResizeObserverStub);
 
   it('wires accessible labels and marks API key required on the node form', () => {
     mountForm(

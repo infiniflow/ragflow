@@ -291,16 +291,16 @@ func buildSofyaReferences(envelope map[string]any) ([]map[string]any, []map[stri
 		if !ok {
 			continue
 		}
-		content := sofyaText(result["content"])
+		content := searchReferenceText(result["content"])
 		if content == "" {
-			content = sofyaText(result["description"])
+			content = searchReferenceText(result["description"])
 		}
 		content = common.TruncateRunes(strings.Join(strings.Fields(content), " "), 10000)
 		if content == "" {
 			continue
 		}
-		title := sofyaText(result["title"])
-		resultURL := sofyaText(result["url"])
+		title := searchReferenceText(result["title"])
+		resultURL := searchReferenceText(result["url"])
 		documentID, displayID := referenceIDs(resultURL, content)
 		chunks = append(chunks, map[string]any{
 			"id":            displayID,
@@ -328,12 +328,12 @@ func renderSofyaReferences(chunks []map[string]any, maxTokens int) string {
 	usedTokens := 0
 	blocks := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		content := sofyaText(chunk["content"])
+		content := searchReferenceText(chunk["content"])
 		usedTokens += tokenizer.NumTokensFromString(content)
 		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + sofyaText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(sofyaText(chunk["document_name"])), " "),
-			"├── URL: " + sofyaText(chunk["url"]),
+			"\nID: " + searchReferenceText(chunk["id"]),
+			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
+			"├── URL: " + searchReferenceText(chunk["url"]),
 			"└── Content:\n" + content,
 		}, "\n"))
 		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
@@ -341,16 +341,6 @@ func renderSofyaReferences(chunks []map[string]any, maxTokens int) string {
 		}
 	}
 	return strings.Join(blocks, "\n")
-}
-
-func sofyaText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 func sofyaJSON(env sofyaEnvelope) string {

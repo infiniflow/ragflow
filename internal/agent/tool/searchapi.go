@@ -43,11 +43,6 @@ const searchAPIMaxResults = 10
 
 const searchAPIDefaultTopN = 10
 
-const searchAPIPromptMaxTokens = 200000
-
-// Reject responses larger than 4 MiB to bound memory use.
-const searchAPIMaxResponseBytes = 4 << 20
-
 var searchAPITimePeriodValues = googleSearchTimePeriodValues
 
 var searchAPIStatusErrors = map[int]string{
@@ -108,16 +103,10 @@ func NewSearchAPIToolWith(h *HTTPHelper, apiKey string) *SearchAPITool {
 }
 
 func newSearchAPITool(h *HTTPHelper, apiKey string, defaults searchAPIDefaults) *SearchAPITool {
-	if h == nil {
-		h = NewHTTPHelper()
-	}
-	if defaults.TimePeriod == "" {
-		defaults.TimePeriod = "any"
-	}
-	if defaults.TopN <= 0 {
-		defaults.TopN = searchAPIDefaultTopN
-	}
-	return &SearchAPITool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
+	h, apiKey, defaults.TimePeriod, defaults.TopN = initSearchToolBase(
+		h, false, apiKey, defaults.TimePeriod, "any", defaults.TopN, searchAPIDefaultTopN,
+	)
+	return &SearchAPITool{helper: h, apiKey: apiKey, defaults: defaults}
 }
 
 // Info returns the tool's metadata for the chat model.
@@ -148,7 +137,7 @@ func (s *SearchAPITool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 	if err != nil {
 		return searchAPIErrJSON(err), nil
 	}
-	maxResults := parseClampedIntArg(args.MaxResults, s.defaults.TopN, 1, searchAPIMaxResults)
+	maxResults := parseClampedIntArg(args.MaxResults, s.defaults.TopN, 1, searchAPIMaxResults, false)
 
 	params := url.Values{}
 	params.Set("engine", "google")
@@ -179,7 +168,7 @@ func (s *SearchAPITool) InvokableRun(ctx context.Context, argsJSON string, _ ...
 		return searchAPIErrJSON(formatSearchStatusError("searchapi", resp.StatusCode, searchAPIStatusErrors, "%s: upstream returned %d")), nil
 	}
 
-	raw, err := readBoundedBody(resp.Body, searchAPIMaxResponseBytes, "searchapi", "")
+	raw, err := readBoundedBody(resp.Body, searchMaxResponseBytes, "searchapi", "")
 	if err != nil {
 		return searchAPIErrJSON(err), nil
 	}
@@ -214,7 +203,7 @@ func (s *SearchAPITool) BuildReferences(_ context.Context, envelope map[string]a
 }
 
 func (s *SearchAPITool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"link"}, searchAPIPromptMaxTokens)
+	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"link"}, searchPromptMaxTokens)
 }
 
 func searchAPIJSON(env searchAPIEnvelope) string {

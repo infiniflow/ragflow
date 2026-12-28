@@ -44,11 +44,6 @@ const gainflowMaxResults = 10
 
 const gainflowDefaultTopN = 5
 
-const gainflowPromptMaxTokens = 200000
-
-// Reject responses larger than 4 MiB to bound memory use.
-const gainflowMaxResponseBytes = 4 << 20
-
 // "any" means no recency limit and is not sent.
 var gainflowFreshnessValues = []string{"any", "day", "week", "month", "year"}
 
@@ -117,16 +112,10 @@ var _ ReferenceBuilder = (*GainflowTool)(nil)
 var _ ComponentInputResolver = (*GainflowTool)(nil)
 
 func newGainflowTool(h *HTTPHelper, apiKey string, defaults gainflowDefaults) *GainflowTool {
-	if h == nil {
-		h = newNoRedirectHTTPHelper()
-	}
-	if defaults.Freshness == "" {
-		defaults.Freshness = "any"
-	}
-	if defaults.TopN <= 0 {
-		defaults.TopN = gainflowDefaultTopN
-	}
-	return &GainflowTool{helper: h, apiKey: strings.TrimSpace(apiKey), defaults: defaults}
+	h, apiKey, defaults.Freshness, defaults.TopN = initSearchToolBase(
+		h, true, apiKey, defaults.Freshness, "any", defaults.TopN, gainflowDefaultTopN,
+	)
+	return &GainflowTool{helper: h, apiKey: apiKey, defaults: defaults}
 }
 
 // ResolveComponentInputs applies the standalone Canvas node's Query selection.
@@ -164,7 +153,7 @@ func (g *GainflowTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 		freshness = ""
 	}
 
-	count := parseClampedIntArg(args.MaxResults, g.defaults.TopN, 1, gainflowMaxResults)
+	count := parseClampedIntArg(args.MaxResults, g.defaults.TopN, 1, gainflowMaxResults, true)
 	body, err := json.Marshal(gainflowRequestBody{
 		Query:     common.TruncateRunes(query, 500), // the API rejects queries over 500 characters
 		Limit:     count,
@@ -188,7 +177,7 @@ func (g *GainflowTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return gainflowErrJSON(formatSearchStatusError("gainflow", resp.StatusCode, gainflowStatusErrors, "%s: request failed (HTTP %d); retry later")), nil
 	}
-	raw, err := readBoundedBody(resp.Body, gainflowMaxResponseBytes, "gainflow", "could not read the search response; retry")
+	raw, err := readBoundedBody(resp.Body, searchMaxResponseBytes, "gainflow", "could not read the search response; retry")
 	if err != nil {
 		return gainflowErrJSON(err), nil
 	}
@@ -233,7 +222,7 @@ func (g *GainflowTool) BuildReferences(_ context.Context, envelope map[string]an
 }
 
 func (g *GainflowTool) BuildComponentOutputs(envelope map[string]any) map[string]any {
-	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"url"}, gainflowPromptMaxTokens)
+	return buildSearchComponentOutputs(envelope, []string{"snippet"}, []string{"url"}, searchPromptMaxTokens)
 }
 
 func gainflowJSON(env gainflowEnvelope) string {

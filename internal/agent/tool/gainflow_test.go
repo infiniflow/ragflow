@@ -265,8 +265,8 @@ func TestGainflow_MaxResultsArg(t *testing.T) {
 		{"3.9", 3},          // fractional string: truncated
 	}
 	for _, tc := range cases {
-		if got := parseClampedIntArg(tc.value, 7, 1, gainflowMaxResults); got != tc.want {
-			t.Errorf("parseClampedIntArg(%v, 7, 1, %d) = %d, want %d", tc.value, gainflowMaxResults, got, tc.want)
+		if got := parseClampedIntArg(tc.value, 7, 1, gainflowMaxResults, true); got != tc.want {
+			t.Errorf("parseClampedIntArg(%v, 7, 1, %d, true) = %d, want %d", tc.value, gainflowMaxResults, got, tc.want)
 		}
 	}
 }
@@ -470,14 +470,14 @@ func TestGainflow_MalformedResponses(t *testing.T) {
 
 func TestGainflow_ResponseTooLarge(t *testing.T) {
 	t.Parallel()
-	helper, _, _ := gainflowTestServer(t, http.StatusOK, `{"data":{"results":[{"snippet":"`+strings.Repeat("x", gainflowMaxResponseBytes)+`"}]}}`)
+	helper, _, _ := gainflowTestServer(t, http.StatusOK, `{"data":{"results":[{"snippet":"`+strings.Repeat("x", searchMaxResponseBytes)+`"}]}}`)
 	tool := newGainflowTool(helper, "key", gainflowDefaults{})
 
 	out, err := tool.InvokableRun(t.Context(), `{"query":"q"}`)
 	if err != nil {
 		t.Fatalf("InvokableRun: %v", err)
 	}
-	if env := decodeGainflowEnvelope(t, out); env.Error != fmt.Sprintf("gainflow: response body exceeds %d bytes", gainflowMaxResponseBytes) {
+	if env := decodeGainflowEnvelope(t, out); env.Error != fmt.Sprintf("gainflow: response body exceeds %d bytes", searchMaxResponseBytes) {
 		t.Fatalf("_ERROR = %q", env.Error)
 	}
 }

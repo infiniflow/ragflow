@@ -700,11 +700,11 @@ func (a *AnySearchTool) search(ctx context.Context, index int, request anySearch
 			continue
 		}
 		result, truncated := anySearchModelResult(item)
-		fullContent := anySearchText(item["content"])
+		fullContent := searchReferenceText(item["content"])
 		if fullContent == "" {
-			fullContent = anySearchText(item["snippet"])
+			fullContent = searchReferenceText(item["snippet"])
 		}
-		if resultURL := anySearchText(item["url"]); isAnySearchHTTPURL(resultURL) && fullContent != "" {
+		if resultURL := searchReferenceText(item["url"]); isAnySearchHTTPURL(resultURL) && fullContent != "" {
 			documentID, displayID := referenceIDs(resultURL, strings.Join(strings.Fields(fullContent), " "))
 			referenceKeys[len(results)] = [2]string{documentID, displayID}
 		}
@@ -751,16 +751,6 @@ func anySearchModelResult(item map[string]any) (map[string]any, []string) {
 	}
 	slices.Sort(truncated)
 	return out, truncated
-}
-
-func anySearchText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 // ComponentSpec returns the AnySearchSearch Canvas surface. Only query is
@@ -825,19 +815,19 @@ func collectAnySearchReferences(envelope map[string]any) ([]anySearchRenderQuery
 		if !ok {
 			continue
 		}
-		rq := anySearchRenderQuery{Query: anySearchText(record["query"]), Tag: anySearchText(record["tag"]), Error: anySearchText(record["_ERROR"])}
+		rq := anySearchRenderQuery{Query: searchReferenceText(record["query"]), Tag: searchReferenceText(record["tag"]), Error: searchReferenceText(record["_ERROR"])}
 		for resultIndex, rawResult := range envelopeSlice(record, "results") {
 			result, ok := rawResult.(map[string]any)
 			if !ok {
 				continue
 			}
-			resultURL := anySearchText(result["url"])
+			resultURL := searchReferenceText(result["url"])
 			if !isAnySearchHTTPURL(resultURL) {
 				continue
 			}
-			content := anySearchText(result["content"])
+			content := searchReferenceText(result["content"])
 			if content == "" {
-				content = anySearchText(result["snippet"])
+				content = searchReferenceText(result["snippet"])
 			}
 			content = strings.Join(strings.Fields(content), " ")
 			if content == "" {
@@ -846,12 +836,12 @@ func collectAnySearchReferences(envelope map[string]any) ([]anySearchRenderQuery
 			documentID, displayID := referenceIDs(resultURL, content)
 			if ids, ok := record["reference_ids"].(map[string]any); ok {
 				if pair, ok := ids[strconv.Itoa(resultIndex)].([]any); ok && len(pair) == 2 {
-					if doc, display := anySearchText(pair[0]), anySearchText(pair[1]); doc != "" && display != "" {
+					if doc, display := searchReferenceText(pair[0]), searchReferenceText(pair[1]); doc != "" && display != "" {
 						documentID, displayID = doc, display
 					}
 				}
 			}
-			title := anySearchText(result["title"])
+			title := searchReferenceText(result["title"])
 			chunk := map[string]any{
 				"id":            displayID,
 				"chunk_id":      documentID,
@@ -919,10 +909,10 @@ func renderAnySearchReferences(queries []anySearchRenderQuery, maxTokens int) st
 		headerRendered := false
 		for _, chunk := range query.Chunks {
 			block := strings.Join([]string{
-				"\nID: " + anySearchText(chunk["id"]),
-				"├── Title: " + strings.Join(strings.Fields(anySearchText(chunk["document_name"])), " "),
-				"├── URL: " + anySearchText(chunk["url"]),
-				"└── Content:\n" + anySearchText(chunk["content"]),
+				"\nID: " + searchReferenceText(chunk["id"]),
+				"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
+				"├── URL: " + searchReferenceText(chunk["url"]),
+				"└── Content:\n" + searchReferenceText(chunk["content"]),
 			}, "\n")
 			if !headerRendered {
 				block = header + block

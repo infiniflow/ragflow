@@ -15,27 +15,12 @@
  */
 
 import { FormContainer } from '@/components/form-container';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { TopNFormField } from '@/components/top-n-item';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  useFormField,
-} from '@/components/ui/form';
+import { Form } from '@/components/ui/form';
 import { useTranslate } from '@/hooks/common-hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import {
-  type ComponentPropsWithoutRef,
-  type ComponentRef,
-  forwardRef,
-  memo,
-  useMemo,
-} from 'react';
-import { useForm, useFormContext } from 'react-hook-form';
+import { memo, useMemo } from 'react';
+import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { OctenTimeRange, initialOctenSearchValues } from '../../constant';
 import { useFormValues } from '../../hooks/use-form-values';
@@ -45,6 +30,7 @@ import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
 import { FormWrapper } from '../components/form-wrapper';
+import { SelectFormField } from '../components/labeled-select';
 import { Output } from '../components/output';
 import { QueryVariable } from '../components/query-variable';
 
@@ -55,14 +41,6 @@ const OctenTimeRangeLabelKeys: Record<OctenTimeRange, string> = {
   [OctenTimeRange.Month]: 'octenTimeRangeMonth',
   [OctenTimeRange.Year]: 'octenTimeRangeYear',
 };
-
-const LabeledSelect = forwardRef<
-  ComponentRef<typeof SelectWithSearch>,
-  ComponentPropsWithoutRef<typeof SelectWithSearch>
->(function LabeledSelect(props, ref) {
-  const { formItemId } = useFormField();
-  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
-});
 
 export function useOctenFormPartialSchema() {
   const { t } = useTranslate('flow');
@@ -89,7 +67,6 @@ export function withOctenTopNDefault<T extends Record<string, any>>(
 
 export function OctenWidgets() {
   const { t } = useTranslate('flow');
-  const form = useFormContext();
 
   const timeRangeOptions = useMemo(
     () =>
@@ -103,20 +80,11 @@ export function OctenWidgets() {
   return (
     <>
       <ApiKeyField placeholder={t('octenApiKeyTip')} required></ApiKeyField>
-      <FormField
-        control={form.control}
-        name={'time_range'}
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel tooltip={t('octenTimeRangeTip')}>
-              {t('octenTimeRange')}
-            </FormLabel>
-            <FormControl>
-              <LabeledSelect {...field} options={timeRangeOptions} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
+      <SelectFormField
+        name="time_range"
+        label={t('octenTimeRange')}
+        tooltip={t('octenTimeRangeTip')}
+        options={timeRangeOptions}
       />
       <TopNFormField max={20}></TopNFormField>
     </>

@@ -450,8 +450,6 @@ export enum SearchApiTimePeriod {
   LastYear = 'last_year',
 }
 
-export const SerpWizTimePeriod = SearchApiTimePeriod;
-
 function createGoogleSearchInitialValues() {
   return {
     api_key: '',

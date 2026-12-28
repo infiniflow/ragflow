@@ -14,6 +14,7 @@
  *  limitations under the License.
  */
 
+import { installResizeObserverStub } from '../__tests__/form-test-mocks';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { render, renderHook, screen } from '@testing-library/react';
 import { z } from 'zod';
@@ -24,38 +25,14 @@ import GainflowForm, {
 
 let mockForm: any;
 
-jest.mock('@/hooks/common-hooks', () => ({
-  useTranslate: () => ({ t: (key: string) => key }),
-}));
-jest.mock('i18next', () => ({
-  ...jest.requireActual('i18next'),
-  t: (key: string) => key,
-}));
-jest.mock('react-i18next', () => ({
-  ...jest.requireActual('react-i18next'),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
-// The real selector pulls in the app router, which needs browser globals
-// jsdom lacks (`Request is not defined`). Query binding is not under test.
-jest.mock('../components/query-variable', () => ({
-  QueryVariable: () => null,
-}));
 jest.mock('../../hooks/use-watch-form-change', () => ({
   useWatchFormChange: (_id: string, form: any) => {
     mockForm = form;
   },
 }));
 
-class ResizeObserverStub {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-}
-
 describe('GainflowForm', () => {
-  beforeAll(() => {
-    global.ResizeObserver = ResizeObserverStub as any;
-  });
+  beforeAll(installResizeObserverStub);
 
   it('labels the time range selector', () => {
     const node = { id: 'GainflowSearch:0', data: { form: {} } };

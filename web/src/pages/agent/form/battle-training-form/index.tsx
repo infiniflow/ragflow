@@ -15,7 +15,6 @@
  */
 
 import { FormContainer } from '@/components/form-container';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { TopNFormField } from '@/components/top-n-item';
 import {
   Form,
@@ -24,18 +23,11 @@ import {
   FormItem,
   FormLabel,
   FormMessage,
-  useFormField,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { useTranslate } from '@/hooks/common-hooks';
 import { zodResolver } from '@hookform/resolvers/zod';
-import {
-  type ComponentPropsWithoutRef,
-  type ComponentRef,
-  forwardRef,
-  memo,
-  useMemo,
-} from 'react';
+import { memo, useMemo } from 'react';
 import { useForm, useFormContext } from 'react-hook-form';
 import { z } from 'zod';
 import {
@@ -48,6 +40,7 @@ import { INextOperatorForm } from '../../interface';
 import { buildOutputList } from '../../utils/build-output-list';
 import { withTopNDefault } from '../../utils/top-n-default';
 import { FormWrapper } from '../components/form-wrapper';
+import { SelectFormField } from '../components/labeled-select';
 import { Output } from '../components/output';
 import { QueryVariable } from '../components/query-variable';
 
@@ -60,14 +53,6 @@ const BattleTrainingOperationLabelKeys: Record<
   [BattleTrainingOperation.Matches]: 'battleTrainingOperationMatches',
   [BattleTrainingOperation.Live]: 'battleTrainingOperationLive',
 };
-
-const LabeledSelect = forwardRef<
-  ComponentRef<typeof SelectWithSearch>,
-  ComponentPropsWithoutRef<typeof SelectWithSearch>
->(function LabeledSelect(props, ref) {
-  const { formItemId } = useFormField();
-  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
-});
 
 export const BattleTrainingFormPartialSchema = {
   operation: z.string().optional(),
@@ -90,20 +75,11 @@ export function BattleTrainingWidgets() {
 
   return (
     <>
-      <FormField
-        control={form.control}
-        name={'operation'}
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel tooltip={t('battleTrainingOperationTip')}>
-              {t('battleTrainingOperation')}
-            </FormLabel>
-            <FormControl>
-              <LabeledSelect {...field} options={operationOptions} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
+      <SelectFormField
+        name="operation"
+        label={t('battleTrainingOperation')}
+        tooltip={t('battleTrainingOperationTip')}
+        options={operationOptions}
       />
       <FormField
         control={form.control}

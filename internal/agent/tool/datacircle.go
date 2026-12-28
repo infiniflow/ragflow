@@ -402,7 +402,7 @@ func datacircleText(value any) string {
 	case json.Number:
 		return v.String()
 	}
-	return sofyaText(value)
+	return searchReferenceText(value)
 }
 
 // datacirclePay renders the plan's price in its own currency, "39 USD".

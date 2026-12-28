@@ -183,8 +183,8 @@ func (s *SpecStreamTool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 			if !ok {
 				continue
 			}
-			pURL := specstreamText(p["url"])
-			pText := specstreamText(p["text"])
+			pURL := searchReferenceText(p["url"])
+			pText := searchReferenceText(p["text"])
 			if pURL == "" || pText == "" {
 				continue
 			}
@@ -207,8 +207,8 @@ func (s *SpecStreamTool) InvokableRun(ctx context.Context, argsJSON string, _ ..
 		for k, v := range src {
 			copied[k] = v
 		}
-		srcURL := specstreamText(src["url"])
-		if passage := passageByURL[srcURL]; passage != "" && specstreamText(copied["content"]) == "" {
+		srcURL := searchReferenceText(src["url"])
+		if passage := passageByURL[srcURL]; passage != "" && searchReferenceText(copied["content"]) == "" {
 			copied["content"] = passage
 		}
 		results = append(results, copied)
@@ -270,18 +270,18 @@ func buildSpecStreamReferences(envelope map[string]any) ([]map[string]any, []map
 		if !ok {
 			continue
 		}
-		content := specstreamText(result["content"])
+		content := searchReferenceText(result["content"])
 		if content == "" {
-			content = specstreamText(result["snippet"])
+			content = searchReferenceText(result["snippet"])
 		}
 		content = truncateSpecStreamRunes(strings.Join(strings.Fields(content), " "), 10000)
 		if content == "" {
 			continue
 		}
-		title := specstreamText(result["title"])
-		resultURL := specstreamText(result["url"])
+		title := searchReferenceText(result["title"])
+		resultURL := searchReferenceText(result["url"])
 		if resultURL == "" {
-			resultURL = specstreamText(result["link"])
+			resultURL = searchReferenceText(result["link"])
 		}
 		documentID, displayID := referenceIDs(resultURL, content)
 		chunks = append(chunks, map[string]any{
@@ -310,12 +310,12 @@ func renderSpecStreamReferences(chunks []map[string]any, maxTokens int) string {
 	usedTokens := 0
 	blocks := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		content := specstreamText(chunk["content"])
+		content := searchReferenceText(chunk["content"])
 		usedTokens += tokenizer.NumTokensFromString(content)
 		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + specstreamText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(specstreamText(chunk["document_name"])), " "),
-			"├── URL: " + specstreamText(chunk["url"]),
+			"\nID: " + searchReferenceText(chunk["id"]),
+			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
+			"├── URL: " + searchReferenceText(chunk["url"]),
 			"└── Content:\n" + content,
 		}, "\n"))
 		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
@@ -323,16 +323,6 @@ func renderSpecStreamReferences(chunks []map[string]any, maxTokens int) string {
 		}
 	}
 	return strings.Join(blocks, "\n")
-}
-
-func specstreamText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 func truncateSpecStreamRunes(value string, limit int) string {

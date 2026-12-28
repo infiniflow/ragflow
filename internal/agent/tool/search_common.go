@@ -38,6 +38,25 @@ var googleSearchTimePeriodValues = []string{
 	"any", "last_hour", "last_day", "last_week", "last_month", "last_year",
 }
 
+// initSearchToolBase normalizes an HTTPHelper, API key, default filter value,
+// and default Top N shared across search tool constructors.
+func initSearchToolBase(h *HTTPHelper, noRedirect bool, apiKey, filter, fallbackFilter string, topN, defaultTopN int) (*HTTPHelper, string, string, int) {
+	if h == nil {
+		if noRedirect {
+			h = newNoRedirectHTTPHelper()
+		} else {
+			h = NewHTTPHelper()
+		}
+	}
+	if filter == "" {
+		filter = fallbackFilter
+	}
+	if topN <= 0 {
+		topN = defaultTopN
+	}
+	return h, strings.TrimSpace(apiKey), filter, topN
+}
+
 // newNoRedirectHTTPHelper returns an HTTPHelper that refuses redirects so an
 // upstream 3xx response cannot forward API keys or queries to another host.
 func newNoRedirectHTTPHelper() *HTTPHelper {
@@ -101,7 +120,8 @@ func parseSearchEnumArg(provider, name, value string, allowed []string, fallback
 
 // parseClampedIntArg parses an optional numeric argument loosely and clamps it
 // to [minVal, maxVal], falling back to defaultVal when missing or invalid.
-func parseClampedIntArg(value any, defaultVal, minVal, maxVal int) int {
+// When allowFloatString is false, string inputs must parse as base-10 integers.
+func parseClampedIntArg(value any, defaultVal, minVal, maxVal int, allowFloatString bool) int {
 	n := float64(defaultVal)
 	switch v := value.(type) {
 	case float64:
@@ -109,8 +129,13 @@ func parseClampedIntArg(value any, defaultVal, minVal, maxVal int) int {
 			n = v
 		}
 	case string:
-		if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && !math.IsNaN(parsed) {
-			n = parsed
+		trimmed := strings.TrimSpace(v)
+		if allowFloatString {
+			if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(parsed) {
+				n = parsed
+			}
+		} else if parsed, err := strconv.Atoi(trimmed); err == nil {
+			n = float64(parsed)
 		}
 	}
 	return int(min(max(n, float64(minVal)), float64(maxVal)))

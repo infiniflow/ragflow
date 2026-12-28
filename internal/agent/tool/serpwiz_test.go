@@ -106,9 +106,9 @@ func TestSerpWiz_ClampedIntParsingAndResultTrimming(t *testing.T) {
 		in   any
 		want int
 	}{
-		{nil, 7}, {"", 7}, {"nan", 7}, {float64(3), 3}, {"4", 4}, {float64(0), 1}, {float64(99), 10},
+		{nil, 7}, {"", 7}, {"nan", 7}, {"3.9", 7}, {float64(3), 3}, {"4", 4}, {float64(0), 1}, {float64(99), 10},
 	} {
-		if got := parseClampedIntArg(tc.in, 7, 1, serpWizMaxResults); got != tc.want {
+		if got := parseClampedIntArg(tc.in, 7, 1, serpWizMaxResults, false); got != tc.want {
 			t.Errorf("parseClampedIntArg(%v) = %d, want %d", tc.in, got, tc.want)
 		}
 	}

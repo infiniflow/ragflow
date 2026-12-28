@@ -264,12 +264,12 @@ func buildYouComReferences(envelope map[string]any) ([]map[string]any, []map[str
 		if !ok {
 			continue
 		}
-		content := common.TruncateRunes(strings.Join(strings.Fields(youComText(result["content"])), " "), 10000)
+		content := common.TruncateRunes(strings.Join(strings.Fields(searchReferenceText(result["content"])), " "), 10000)
 		if content == "" {
 			continue
 		}
-		title := youComText(result["title"])
-		resultURL := youComText(result["url"])
+		title := searchReferenceText(result["title"])
+		resultURL := searchReferenceText(result["url"])
 		documentID, displayID := referenceIDs(resultURL, content)
 		chunks = append(chunks, map[string]any{
 			"id":            displayID,
@@ -297,12 +297,12 @@ func renderYouComReferences(chunks []map[string]any, maxTokens int) string {
 	usedTokens := 0
 	blocks := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		content := youComText(chunk["content"])
+		content := searchReferenceText(chunk["content"])
 		usedTokens += tokenizer.NumTokensFromString(content)
 		blocks = append(blocks, strings.Join([]string{
-			"\nID: " + youComText(chunk["id"]),
-			"├── Title: " + strings.Join(strings.Fields(youComText(chunk["document_name"])), " "),
-			"├── URL: " + youComText(chunk["url"]),
+			"\nID: " + searchReferenceText(chunk["id"]),
+			"├── Title: " + strings.Join(strings.Fields(searchReferenceText(chunk["document_name"])), " "),
+			"├── URL: " + searchReferenceText(chunk["url"]),
 			"└── Content:\n" + content,
 		}, "\n"))
 		if maxTokens > 0 && float64(maxTokens)*0.97 < float64(usedTokens) {
@@ -310,16 +310,6 @@ func renderYouComReferences(chunks []map[string]any, maxTokens int) string {
 		}
 	}
 	return strings.Join(blocks, "\n")
-}
-
-func youComText(value any) string {
-	if value == nil {
-		return ""
-	}
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return strings.TrimSpace(fmt.Sprint(value))
 }
 
 func youComJSON(env youComEnvelope) string {
