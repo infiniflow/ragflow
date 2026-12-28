@@ -125,20 +125,23 @@ class DataSet(Base):
         create_time_to: int = 0,
     ) -> Iterator[Document]:
         """Yield matching document rows in server order, fetching one page at a time."""
+        # Capture the selection before returning the lazy iterator.
+        return self._iter_document_rows(
+            id=id,
+            ids=ids.copy() if ids is not None else None,
+            name=name,
+            keywords=keywords,
+            page_size=page_size,
+            orderby=orderby,
+            desc=desc,
+            create_time_from=create_time_from,
+            create_time_to=create_time_to,
+        )
+
+    def _iter_document_rows(self, *, page_size: int, **filters: Any) -> Iterator[Document]:
         page = 1
         while True:
-            data = self._document_page(
-                id=id,
-                ids=ids,
-                name=name,
-                keywords=keywords,
-                page=page,
-                page_size=page_size,
-                orderby=orderby,
-                desc=desc,
-                create_time_from=create_time_from,
-                create_time_to=create_time_to,
-            )
+            data = self._document_page(page=page, page_size=page_size, **filters)
             for row in data["docs"]:
                 yield Document(self.rag, row)
             # Creation time filters apply after pagination. Even an empty page may have a successor.

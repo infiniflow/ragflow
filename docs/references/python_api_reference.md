@@ -696,7 +696,7 @@ for doc in dataset.iter_documents(keywords="report", page_size=20, orderby="name
     print(doc.id, doc.name)
 ```
 
-The iterator requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. Changes to the dataset during iteration can affect which rows you see. A failed request raises an exception during iteration.
+The iterator copies the selected document IDs when you call it and requests pages as needed. The server applies `create_time_from` and `create_time_to` after paging, so a short or empty page can precede a match. The iterator uses the [row count](./http_api_reference.md#list-documents) to decide when to stop. It preserves repeated rows for documents linked to multiple files. As with offset pagination in `list_documents`, ties in the sort field or changes to the dataset between requests can cause rows to repeat or be skipped. A failed request raises an exception during iteration.
 
 ---
 

@@ -288,6 +288,20 @@ class TestDocumentListSDKTypes:
                 "create_time_to": 20,
             }
 
+    def test_iter_documents_keeps_the_original_id_selection(self):
+        rag = Mock()
+        rag.get.return_value.json.side_effect = [
+            {"code": 0, "data": {"docs": [{"id": "first"}], "total": 2}},
+            {"code": 0, "data": {"docs": [{"id": "second"}], "total": 2}},
+        ]
+        selected = ["first", "second"]
+        documents = DataSet(rag, {"id": "dataset"}).iter_documents(page_size=1, ids=selected)
+        selected.append("other")
+        assert next(documents).id == "first"
+        selected.clear()
+        assert [document.id for document in documents] == ["second"]
+        assert [request.args[1].get("ids") for request in rag.get.call_args_list] == [["first", "second"], ["first", "second"]]
+
     def test_iter_documents_propagates_later_page_failure(self):
         rag = Mock()
         rag.get.return_value.json.side_effect = [
