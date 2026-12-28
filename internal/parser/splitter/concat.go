@@ -330,6 +330,44 @@ func isContinuationCaption(c1, c2 string) bool {
 	return false
 }
 
+// trimmableLeadingHeaders returns the number of leading header rows of t1
+// that the continuation grid2 repeats and may therefore be trimmed, or 0 when
+// there is no repeated-header evidence.
+//
+// Only rows explicitly marked as headers may be trimmed from the continuation.
+// An HTML continuation whose first row is explicitly row-scoped data carries
+// RowScopedFirstRow: even when its text repeats t1's column header, that row
+// must never be treated as a repeated header and dropped. Producers without
+// row scopes (e.g. PDF) leave RowScopedFirstRow false, so repeated-header
+// trimming still applies there. The trim is also bounded by the continuation's
+// own declared header count: when t2 declares fewer headers than t1 (but at
+// least one), trimming t1's full run could delete a data row from t2, so keep
+// the rows instead.
+func trimmableLeadingHeaders(t1, t2 *entity.TableData, grid1, grid2 [][]entity.TableCell) int {
+	if t1.HeaderRows <= 0 || t2.RowScopedFirstRow {
+		return 0
+	}
+	if t2.HeaderRows > 0 && t2.HeaderRows < t1.HeaderRows {
+		return 0
+	}
+	if len(grid1) < t1.HeaderRows || len(grid2) <= t1.HeaderRows {
+		return 0
+	}
+	if !repeatsLeadingHeaders(grid1, grid2, t1.HeaderRows) {
+		return 0
+	}
+	return t1.HeaderRows
+}
+
+func repeatsLeadingHeaders(grid1, grid2 [][]entity.TableCell, rows int) bool {
+	for r := 0; r < rows; r++ {
+		if !cellsEqual(grid1[r], grid2[r]) {
+			return false
+		}
+	}
+	return true
+}
+
 func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	grid1 := t1.Table.Grid
 	grid2 := t2.Table.Grid
@@ -349,34 +387,8 @@ func stitchTables(t1, t2 parser.TableItem) (parser.TableItem, bool) {
 	}
 
 	// Continuation evidence check: require matching repeated header signature or continuation caption
-	hasContinuationEvidence := false
-	startRow := 0
-
-	// Only rows explicitly marked as headers may be trimmed from the continuation.
-	// An HTML continuation whose first row is explicitly row-scoped data carries
-	// RowScopedFirstRow: even when its text repeats t1's column header, that row
-	// must never be treated as a repeated header and dropped. Producers without
-	// row scopes (e.g. PDF) leave RowScopedFirstRow false, so repeated-header
-	// trimming still applies there.
-	// Bound the trim by the continuation's own declared header count: when t2
-	// declares fewer headers than t1 (but at least one), trimming t1's full run
-	// could delete a data row from t2, so keep the rows instead.
-	canTrimContinuationHeaders := t2.Table.HeaderRows == 0 || t2.Table.HeaderRows >= t1.Table.HeaderRows
-	if t1.Table.HeaderRows > 0 && !t2.Table.RowScopedFirstRow && canTrimContinuationHeaders &&
-		len(grid1) >= t1.Table.HeaderRows && len(grid2) > t1.Table.HeaderRows {
-		repeatsHeader := true
-		for r := 0; r < t1.Table.HeaderRows; r++ {
-			if !cellsEqual(grid1[r], grid2[r]) {
-				repeatsHeader = false
-				break
-			}
-		}
-		if repeatsHeader {
-			hasContinuationEvidence = true
-			startRow = t1.Table.HeaderRows
-		}
-	}
-
+	startRow := trimmableLeadingHeaders(t1.Table, t2.Table, grid1, grid2)
+	hasContinuationEvidence := startRow > 0
 	if !hasContinuationEvidence && isContinuationCaption(t1.Table.Caption, t2.Table.Caption) {
 		hasContinuationEvidence = true
 	}

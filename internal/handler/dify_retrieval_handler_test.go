@@ -554,6 +554,34 @@ func TestDifyRetrieval_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestDifyRetrievalIgnoresRetiredSettings(t *testing.T) {
+	h, r := setupDifyTest(t, "user1")
+	createDifyTestDocument(t, "doc1")
+	h.metadataSvc = &mockMetadataService{
+		labelQuestionFn: func(ctx context.Context, question string, kbs []*entity.Knowledgebase) map[string]float64 {
+			return map[string]float64{"tag_1": 0.8}
+		},
+	}
+	var baseline string
+	for _, body := range []string{
+		`{"knowledge_id":"kb1","query":"test"}`,
+		`{"knowledge_id":"kb1","query":"test","use_kg":true,"toc_enhance":true}`,
+	} {
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest("POST", "/api/v1/dify/retrieval", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if baseline == "" {
+			baseline = w.Body.String()
+		} else if w.Body.String() != baseline {
+			t.Fatalf("retrieval response changed with retired settings: %s", w.Body.String())
+		}
+	}
+}
+
 func strPtr(s string) *string { return &s }
 
 func TestDifyRetrieval_KBDBError(t *testing.T) {

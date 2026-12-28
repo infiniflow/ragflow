@@ -33,6 +33,13 @@ func mustParse(t *testing.T, html string) *entity.TableData {
 	return td
 }
 
+// tableWithColumnHeader wraps a column-header cell row with a row-scoped data
+// row so tests can vary only the header markup.
+func tableWithColumnHeader(headerCells string) string {
+	return `<table><tr>` + headerCells + `</tr>` +
+		`<tr><th scope="row">A</th><td>1</td></tr></table>`
+}
+
 func TestParseTableHTMLHappyPath(t *testing.T) {
 	html := `<table><tr><th>Name</th><th>Age</th></tr>` +
 		`<tr><td>Alice</td><td>30</td></tr>` +
@@ -174,14 +181,12 @@ func TestParseTableHTMLFirstRowFallbackIsScopedToFirstRow(t *testing.T) {
 		},
 		{
 			name: "scope=col marks a column header",
-			html: `<table><tr><th scope="col">Name</th><th scope="col">Value</th></tr>` +
-				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			html: tableWithColumnHeader(`<th scope="col">Name</th><th scope="col">Value</th>`),
 			want: 1,
 		},
 		{
 			name: "unscoped th marks a column header",
-			html: `<table><tr><th>Name</th><th>Value</th></tr>` +
-				`<tr><th scope="row">A</th><td>1</td></tr></table>`,
+			html: tableWithColumnHeader(`<th>Name</th><th>Value</th>`),
 			want: 1,
 		},
 	}

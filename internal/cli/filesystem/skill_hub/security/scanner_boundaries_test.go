@@ -347,13 +347,17 @@ func TestScanSkillJoinsContinuedHeredocLinesOnce(t *testing.T) {
 func TestScanSkillBoundsUnclosedSubstitutionLookup(t *testing.T) {
 	// The candidates sit inside one double-quoted word, so the walk reads them
 	// as one segment and each one is looked up separately.
-	content := "#!/bin/sh\necho \"" + strings.Repeat("$(", 16000) + "\"\n"
+	line := `echo "` + strings.Repeat("$(", 160000) + `"`
 
+	// Exercise the substitution scanner directly, with enough candidates to
+	// distinguish quadratic lookup from linear work even on a busy CI runner.
 	started := time.Now()
-	scanContent(content)
+	if hit, found := scanQuotedRmExpansion(line); found {
+		t.Fatalf("unclosed substitutions raised a quoted rm finding: %v", hit)
+	}
 	elapsed := time.Since(started)
-	if elapsed > 150*time.Millisecond {
-		t.Fatalf("scanning 16000 unclosed substitutions took %s; the closer lookup is rescanned per candidate", elapsed)
+	if elapsed > 5*time.Second {
+		t.Fatalf("scanning 160000 unclosed substitutions took %s; the closer lookup is rescanned per candidate", elapsed)
 	}
 }
 
