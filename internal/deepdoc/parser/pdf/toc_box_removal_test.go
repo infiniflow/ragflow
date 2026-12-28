@@ -78,7 +78,7 @@ func TestParseRaw_RemoveTOCDropsPageSelectedByOutline(t *testing.T) {
 	cfg := pdf.DefaultParserConfig()
 	cfg.RemoveTOC = true
 
-	result, err := NewParser(cfg).ParseRaw(t.Context(), tocDocEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), tocDocEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestParseRaw_RemoveTOCDropsPageSelectedByOutline(t *testing.T) {
 // TestParseRaw_RemoveTOCOffKeepsPage is the control: the same document keeps its
 // TOC page when the option is off.
 func TestParseRaw_RemoveTOCOffKeepsPage(t *testing.T) {
-	result, err := NewParser(pdf.DefaultParserConfig()).ParseRaw(t.Context(), tocDocEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(pdf.DefaultParserConfig()).ParseRawViaPageClient(t.Context(), tocDocEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestParseRaw_HeaderFooterRemovesHeaderAlone(t *testing.T) {
 	cfg := pdf.DefaultParserConfig()
 	cfg.RemoveHeaderFooter = true
 
-	result, err := NewParser(cfg).ParseRaw(t.Context(), combinedRemovalEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), combinedRemovalEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestParseRaw_TOCAndHeaderFooterBothApply(t *testing.T) {
 	cfg.RemoveTOC = true
 	cfg.RemoveHeaderFooter = true
 
-	result, err := NewParser(cfg).ParseRaw(t.Context(), combinedRemovalEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), combinedRemovalEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestParseRaw_PageRangeHeaderFooterUsesDocumentPageCount(t *testing.T) {
 	cfg.RemoveHeaderFooter = true
 	cfg.Pages = [][]int{{31, 41}}
 
-	result, err := NewParser(cfg).ParseRaw(t.Context(), rangeFooterEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), rangeFooterEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestParseRaw_PageRangeRemoveTOCDropsTOC(t *testing.T) {
 	cfg.RemoveTOC = true
 	cfg.Pages = [][]int{{3, 7}}
 
-	result, err := NewParser(cfg).ParseRaw(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
+	result, err := NewParser(cfg).ParseRawViaPageClient(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestParseRaw_PageRangeRemoveTOCDropsTOC(t *testing.T) {
 	outside := pdf.DefaultParserConfig()
 	outside.RemoveTOC = true
 	outside.Pages = [][]int{{8, 10}}
-	got, err := NewParser(outside).ParseRaw(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
+	got, err := NewParser(outside).ParseRawViaPageClient(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw (outside range): %v", err)
 	}
@@ -315,7 +315,7 @@ func TestParseRaw_PageRangeRemoveTOCDropsTOC(t *testing.T) {
 	// Control: the option off keeps the TOC page.
 	off := pdf.DefaultParserConfig()
 	off.Pages = [][]int{{3, 7}}
-	kept, err := NewParser(off).ParseRaw(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
+	kept, err := NewParser(off).ParseRawViaPageClient(t.Context(), rangeTOCEngine(), &MockDocAnalyzer{Healthy: true})
 	if err != nil {
 		t.Fatalf("ParseRaw (option off): %v", err)
 	}

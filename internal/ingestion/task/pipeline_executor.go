@@ -309,10 +309,7 @@ func NewPipelineExecutor(
 		if deps.KV == nil {
 			return nil
 		}
-		return errors.Join(
-			chunkcache.PurgeTask(ctx, deps.KV, taskID),
-			mediacache.PurgeTask(ctx, deps.KV, taskID),
-		)
+		return mediacache.PurgeTask(ctx, deps.KV, taskID)
 	}
 	return svc, nil
 }

@@ -1226,7 +1226,8 @@ func (s *RetrievalService) Search(ctx context.Context, req *RetrievalSearchReque
 				fusionExpr = buildRetrievalFusionExpr(s.docEngine.GetType(), knnTopK, req.VectorSimilarityWeight)
 			}
 
-			// Build source with vector column for ES
+			// Non-Infinity engines need the stored vector for local rerank scoring;
+			// Infinity ranks via SIMILARITY and projects vectors only when requested.
 			searchSrc := make([]string, len(searchRequest.SelectFields))
 			copy(searchSrc, searchRequest.SelectFields)
 			driverType := s.docEngine.GetType()

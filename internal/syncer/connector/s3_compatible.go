@@ -57,7 +57,8 @@ type S3CompatibleConnector struct {
 	downloadObject func(ctx context.Context, key string, sizeThreshold int64) ([]byte, error)
 }
 
-// NewS3CompatibleConnector creates an S3-compatible connector from connector config.
+// NewS3CompatibleConnector creates an S3-compatible connector from
+// Python-compatible config.
 func NewS3CompatibleConnector(config map[string]any) (*S3CompatibleConnector, error) {
 	return newS3CompatibleConnector(config, s3CompatibleSource)
 }
@@ -256,8 +257,12 @@ func (c *S3CompatibleConnector) sourceID(key string) string {
 	return s3SourceID(c.source, c.bucketName, key)
 }
 
-func (c *S3CompatibleConnector) sourceDocument(sourceID string, object s3Object) (SourceDocument, bool) {
-	return newS3SourceDocument(sourceID, object, c.prefix, c.allowImages, nil)
+func (c *S3CompatibleConnector) keyPrefix() string {
+	return c.prefix
+}
+
+func (c *S3CompatibleConnector) sourceDocument(sourceID string, object s3Object, semanticName string) (SourceDocument, bool) {
+	return newS3SourceDocument(sourceID, object, semanticName, c.allowImages, nil)
 }
 
 func validateS3CompatibleAddressingStyle(addressingStyle string) error {

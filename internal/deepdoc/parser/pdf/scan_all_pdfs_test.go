@@ -59,7 +59,7 @@ func TestScanAllPDFs(t *testing.T) {
 		eng := mustOpenEngine(t, name)
 		cfg := pdf.DefaultParserConfig()
 		p := NewParser(cfg)
-		result, err := p.ParseRaw(t.Context(), eng, client)
+		result, err := p.ParseRawViaPageClient(t.Context(), eng, client)
 		eng.Close()
 		if err != nil {
 			fmt.Printf("  ❌ ERROR: %v\n", err)

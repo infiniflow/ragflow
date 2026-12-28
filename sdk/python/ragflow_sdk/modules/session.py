@@ -104,10 +104,16 @@ class Session(Base):
             raise Exception(f"Unknown session type: {self.__session_type}")
 
         if stream:
-            for line in res.iter_lines(decode_unicode=True):
-                if not line:
+            # SSE is UTF-8 by spec (HTML5 §9.2.1), but requests decodes with the
+            # response encoding, which falls back to ISO-8859-1 when the
+            # Content-Type omits a charset parameter. Decode the raw bytes here
+            # instead: requests would also split an already-decoded stream on
+            # Unicode line boundaries such as U+0085 inside a JSON string, which
+            # cuts one event into fragments that fail to parse and are dropped.
+            for raw_line in res.iter_lines(decode_unicode=False):
+                if not raw_line:
                     continue  # Skip empty lines
-                line = line.strip()
+                line = raw_line.decode("utf-8", errors="replace").strip()
                 if line.startswith("data:"):
                     content = line[len("data:") :].strip()
                     if content == "[DONE]":

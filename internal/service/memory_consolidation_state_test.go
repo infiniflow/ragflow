@@ -63,7 +63,7 @@ func seedExtractTask(t *testing.T, db *gorm.DB, taskID, memoryID string, state e
 // the endless pass: a memory whose extraction is still queued must not get a
 // consolidation task, because that pass would read a row set that is about to
 // change and be owed another one for as long as the extraction lasts. The row
-// is parked instead, and the poller leaves parked rows alone.
+// is parked instead, and a later scan can recover it when extraction ends.
 func TestReconcileParksConsolidationWhileExtractionRuns(t *testing.T) {
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
@@ -76,7 +76,7 @@ func TestReconcileParksConsolidationWhileExtractionRuns(t *testing.T) {
 	backdateConsolidationState(t, db, "mem-1", now.Add(-time.Hour))
 	seedExtractTask(t, db, "extract-1", "mem-1", entity.MemoryTaskStatePending)
 
-	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
 		t.Fatalf("ReconcileMemoryConsolidations: %v", err)
 	}
@@ -98,12 +98,9 @@ func TestReconcileParksConsolidationWhileExtractionRuns(t *testing.T) {
 		Update("state", entity.MemoryTaskStateCompleted).Error; err != nil {
 		t.Fatalf("finish extract task: %v", err)
 	}
-	if _, err := stateDAO.Promote(t.Context(), db, "mem-1", now); err != nil {
-		t.Fatalf("Promote: %v", err)
-	}
 	backdateConsolidationState(t, db, "mem-1", now.Add(-time.Hour))
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
-		t.Fatalf("ReconcileMemoryConsolidations after promote: %v", err)
+		t.Fatalf("ReconcileMemoryConsolidations after extraction: %v", err)
 	}
 	if err := db.Where("kind = ?", entity.MemoryTaskKindConsolidate).Find(&tasks).Error; err != nil {
 		t.Fatalf("reload consolidation tasks: %v", err)
@@ -125,7 +122,7 @@ func TestReconcileBacksOffAFailedPass(t *testing.T) {
 	if err := stateDAO.Request(t.Context(), db, "mem-1", now.Add(-time.Hour)); err != nil {
 		t.Fatalf("Request: %v", err)
 	}
-	if err := stateDAO.MarkFailed(t.Context(), db, "mem-1", "upstream 429", now.Add(-10*time.Second)); err != nil {
+	if err := stateDAO.Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationFailed, LastError: "upstream 429"}, now.Add(-10*time.Second)); err != nil {
 		t.Fatalf("MarkFailed: %v", err)
 	}
 	// Five failures put the next attempt eight minutes out, which is the range
@@ -137,7 +134,7 @@ func TestReconcileBacksOffAFailedPass(t *testing.T) {
 	}
 	backdateConsolidationState(t, db, "mem-1", now.Add(-6*time.Minute))
 
-	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
 	if err := svc.ReconcileMemoryConsolidations(t.Context(), 10); err != nil {
 		t.Fatalf("ReconcileMemoryConsolidations: %v", err)
 	}
@@ -176,7 +173,7 @@ func TestReconcileRetiresAnExhaustedPass(t *testing.T) {
 	if err := db.Model(&entity.MemoryConsolidation{}).Where("memory_id = ?", "mem-1").
 		Updates(map[string]interface{}{
 			"status":        entity.MemoryConsolidationFailed,
-			"attempt_count": memoryConsolidationMaxAttempts,
+			"attempt_count": memoryTaskMaxAttempts,
 			"last_error":    "merge prompt kept failing",
 		}).Error; err != nil {
 		t.Fatalf("seed exhausted row: %v", err)
@@ -214,10 +211,10 @@ func TestReconcileRetiresAnExhaustedPass(t *testing.T) {
 	}
 }
 
-// TestPromoteResetsTheRetryBudget pins the recovery path: new extraction is new
+// TestNewFactsResetTheRetryBudget pins the recovery path: new extraction is new
 // input, so the row goes back to pending with a fresh budget instead of
 // staying retired or inheriting the old attempt count.
-func TestPromoteResetsTheRetryBudget(t *testing.T) {
+func TestNewFactsResetTheRetryBudget(t *testing.T) {
 	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	pinMemoryNow(t, now)
 	db := setupConsolidationTestDB(t)
@@ -229,15 +226,16 @@ func TestPromoteResetsTheRetryBudget(t *testing.T) {
 	if err := db.Model(&entity.MemoryConsolidation{}).Where("memory_id = ?", "mem-1").
 		Updates(map[string]interface{}{
 			"status":        entity.MemoryConsolidationExhausted,
-			"attempt_count": memoryConsolidationMaxAttempts,
+			"attempt_count": memoryTaskMaxAttempts,
 			"last_error":    "gave up",
 		}).Error; err != nil {
 		t.Fatalf("seed exhausted row: %v", err)
 	}
 
-	promoted, err := stateDAO.Promote(t.Context(), db, "mem-1", now)
-	if err != nil || !promoted {
-		t.Fatalf("Promote = %v, %v", promoted, err)
+	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
+	seedStoredRecovery(t, db, "new-facts", true)
+	if _, err := svc.HandleSaveToMemoryTask(t.Context(), "new-facts", "w"); err != nil {
+		t.Fatal(err)
 	}
 	state := consolidationState(t, db, "mem-1")
 	if state.Status != entity.MemoryConsolidationPending {
@@ -267,7 +265,7 @@ func TestMarkConsolidatedClearsTheRetryBudget(t *testing.T) {
 		Update("attempt_count", 3).Error; err != nil {
 		t.Fatalf("set attempt count: %v", err)
 	}
-	if err := stateDAO.MarkConsolidated(t.Context(), db, "mem-1", now); err != nil {
+	if err := stateDAO.Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationIdle}, now); err != nil {
 		t.Fatalf("MarkConsolidated: %v", err)
 	}
 	if state := consolidationState(t, db, "mem-1"); state.AttemptCount != 0 {

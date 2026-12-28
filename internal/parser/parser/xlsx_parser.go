@@ -20,25 +20,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/xuri/excelize/v2"
 )
 
 type XLSXParser struct {
-	textOnly                       bool
-	ParseMethod                    string
-	TCADPAPIServer                 string
-	TCADPAPIKey                    string
-	TCADPTableResultType           string
-	TCADPMarkdownImageResponseType string
+	textOnly bool
 }
 
 func NewXLSXParser(_ string) (*XLSXParser, error) {
-	return &XLSXParser{
-		TCADPTableResultType:           "1",
-		TCADPMarkdownImageResponseType: "1",
-	}, nil
+	return &XLSXParser{}, nil
 }
 
 func (p *XLSXParser) String() string {
@@ -49,56 +40,12 @@ func (p *XLSXParser) ConfigureFromSetup(setup map[string]any) {
 	if p == nil || setup == nil {
 		return
 	}
-	if v, ok := setup["parse_method"].(string); ok && v != "" {
-		p.ParseMethod = v
-	}
 	deprecatedChunkRows(setup, p.String())
-	if v, ok := setup["tcadp_apiserver"].(string); ok && v != "" {
-		p.TCADPAPIServer = v
-	}
-	if v, ok := setup["tcadp_api_key"].(string); ok {
-		p.TCADPAPIKey = v
-	}
-	if v, ok := setup["table_result_type"].(string); ok && v != "" {
-		p.TCADPTableResultType = v
-	}
-	if v, ok := setup["markdown_image_response_type"].(string); ok && v != "" {
-		p.TCADPMarkdownImageResponseType = v
-	}
-}
-
-func normalizeXLSXParseMethod(raw string) string {
-	method := strings.ToLower(strings.TrimSpace(raw))
-	if method == "tcadp parser" || method == "tcadp" {
-		return "tcadp"
-	}
-	// "deepdoc" / "deepdoc parser" is the default spreadsheet parse_method
-	// (see schema.ParserParam.Defaults), and the DSL templates ship "DeepDOC".
-	// Normalize to "" so only "tcadp parser" is special-cased and every other
-	// value routes to the default local spreadsheet parser.
-	if method == "deepdoc" || method == "deepdoc parser" {
-		return ""
-	}
-	return method
 }
 
 func (p *XLSXParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 	if err := checkWPSLicense(ctx, filename); err != nil {
 		return ParseResult{Err: err}
-	}
-	method := normalizeXLSXParseMethod(p.ParseMethod)
-	switch method {
-	case "tcadp":
-		return parseWithTCADP(
-			ctx, filename, data, "XLSX",
-			p.TCADPAPIServer, p.TCADPAPIKey,
-			p.TCADPTableResultType, p.TCADPMarkdownImageResponseType,
-		)
-	case "", "excelize":
-		// Continue with the local Excelize parser.
-	default:
-		// PDF-specific methods like "DeepDOC" / "PaddleOCR" / "MinerU"
-		// are meaningless for XLSX; fall through to the default excelize path.
 	}
 
 	var sink *officeMediaSink
