@@ -568,25 +568,25 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	if err := putWikiActiveStates(ctx, s.deps.Engine, activeStates); err != nil {
 		return nil, s.rollbackIndexWrite(ctx, indexChunks, priorChunkIDs, rollbackIntent, fmt.Errorf("persist Wiki active MAP state: %w", err))
 	}
-	// Retire the previous compiled generation only after the active-MAP state
-	// has been written. A failure in putWikiActiveStates then rolls the new
-	// rows back while the previous generation's compiled rows are still there.
-	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
+	// Publishing the active-MAP state commits the replacement chunk set. Pin
+	// that decision in the durable intent before retiring the previous compiled
+	// generation: if this write fails, that generation is still intact and the
+	// new rows can be rolled back; after it succeeds, replay must keep them.
+	if err := s.markIndexWriteRollbackCommitted(ctx, rollbackIntent); err != nil {
 		return nil, s.rollbackIndexWrite(ctx, indexChunks, priorChunkIDs, rollbackIntent, err)
 	}
-	// Every failure-capable step after the index write has now succeeded. Drop
-	// the durable rollback intent before declaring the rows committed; if that
-	// fails, the next delivery will replay the deletion instead of treating
-	// this attempt as complete.
-	if err := s.finishIndexWriteRollback(ctx, rollbackIntent); err != nil {
-		component.ImageUploadRunFromContext(ctx).DeferSettlement()
+	// The images in these rows are committed; mark them before any later error
+	// returns so settlement keeps uploads referenced by the retained rows.
+	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
+	if err := s.clearIndexWriteRollback(ctx, rollbackIntent); err != nil {
 		return nil, err
 	}
-	// The images in these rows are committed; if a post-write step had failed,
-	// the rollback above removed the rows and the deferred settlement reclaims
-	// the uploads instead of retaining images for chunks that are no longer
-	// indexed.
-	component.ImageUploadRunFromContext(ctx).MarkPublished(indexChunks)
+	// Retiring the previous compiled generation is not transactional. It runs
+	// only after the replacement is committed: if it fails, the new generation
+	// and its images stay in place and the error is returned for retry.
+	if err := s.reconcileDocumentCompiledProducts(ctx, oldCompiledProductIDs, chunks); err != nil {
+		return nil, err
+	}
 	// The active MAP state is the one compile input neither replay can produce:
 	// its engine row is overwritten in place by the next compile, so the version
 	// keeps its own copy. Best effort like the history writes above - the pages

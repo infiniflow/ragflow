@@ -41,16 +41,19 @@ const (
 
 // pendingIndexRollback is the durable record of chunks an attempt is about to
 // write. It lives in the ingestion KV (a required production dependency) and
-// is saved before indexWriter.Write, then cleared only after every
-// failure-capable step after the write has succeeded. If the attempt fails the
-// next delivery replays the delete before it snapshots or writes, instead of
-// treating the failed attempt's rows as part of the previous generation.
+// is saved before indexWriter.Write. If the attempt fails before its replacement
+// is published, the next delivery replays the delete before it snapshots or
+// writes. Once active MAP publication commits the replacement, the record is
+// marked committed before the previous compiled generation is retired; replay
+// then only clears it, so a failed clear or a later retirement error cannot
+// delete the only remaining generation.
 type pendingIndexRollback struct {
 	TenantID       string   `json:"tenant_id"`
 	DatasetID      string   `json:"dataset_id"`
 	DocumentID     string   `json:"document_id"`
 	DatasetVersion int64    `json:"dataset_version,omitempty"`
 	ChunkIDs       []string `json:"chunk_ids"`
+	Committed      bool     `json:"committed,omitempty"`
 }
 
 func (s *PipelineExecutor) pendingIndexRollbackKey() string {
@@ -110,13 +113,23 @@ func (s *PipelineExecutor) loadPendingIndexRollback(ctx context.Context) (*pendi
 // replayPendingIndexRollback finishes a rollback whose delete failed on an
 // earlier delivery. The retry must not write over the failed attempt: until
 // these rows are gone the previous document generation is not known, and a
-// successful retry could complete with both chunk sets searchable.
+// successful retry could complete with both chunk sets searchable. A committed
+// record is different: its rows are the published replacement, so replay only
+// releases the lingering record.
 func (s *PipelineExecutor) replayPendingIndexRollback(ctx context.Context) error {
 	record, err := s.loadPendingIndexRollback(ctx)
 	if err != nil {
 		return fmt.Errorf("load pending chunk rollback: %w", err)
 	}
 	if record == nil {
+		return nil
+	}
+	if record.Committed {
+		clearCtx, clearCancel := context.WithTimeout(context.WithoutCancel(ctx), indexRollbackTimeout)
+		defer clearCancel()
+		if err := s.clearPendingIndexRollback(clearCtx); err != nil {
+			return fmt.Errorf("clear committed pending chunk rollback: %w", err)
+		}
 		return nil
 	}
 	if s.deps == nil || s.deps.Engine == nil {
@@ -212,11 +225,30 @@ func (s *PipelineExecutor) beginIndexWriteRollback(ctx context.Context, written 
 	return record, nil
 }
 
-// finishIndexWriteRollback releases the intent once every failure-capable step
-// after the write has succeeded. A failure to clear it is an error: the next
-// delivery must replay the deletion rather than treat a committed attempt as
-// still pending.
-func (s *PipelineExecutor) finishIndexWriteRollback(ctx context.Context, intent *pendingIndexRollback) error {
+// markIndexWriteRollbackCommitted persists the decision that the rows written
+// by this attempt are the document's published generation. It runs before any
+// previous compiled products are retired: if this write fails, the previous
+// generation is still intact and the caller can roll the new rows back. Once it
+// succeeds, a later failure (including a failed clear) must never replay the
+// deletion of these rows.
+func (s *PipelineExecutor) markIndexWriteRollbackCommitted(ctx context.Context, intent *pendingIndexRollback) error {
+	if intent == nil {
+		return nil
+	}
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexRollbackTimeout)
+	defer cancel()
+	intent.Committed = true
+	if err := s.savePendingIndexRollback(saveCtx, *intent); err != nil {
+		intent.Committed = false
+		return fmt.Errorf("persist committed index write rollback: %w", err)
+	}
+	return nil
+}
+
+// clearIndexWriteRollback releases a committed intent. If the delete fails, the
+// committed record remains and replay only retries that delete; the new rows
+// stay in the index.
+func (s *PipelineExecutor) clearIndexWriteRollback(ctx context.Context, intent *pendingIndexRollback) error {
 	if intent == nil {
 		return nil
 	}

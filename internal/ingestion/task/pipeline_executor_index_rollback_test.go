@@ -430,6 +430,77 @@ func TestPipelineExecutorPriorChunkSnapshotPinsStableOrder(t *testing.T) {
 	}
 }
 
+func TestPipelineExecutorCommittedRollbackReplayKeepsReplacement(t *testing.T) {
+	eng := newRollbackTestEngine()
+	kv := rollbackTestKV(t)
+	oldID := rollbackSeedChunk(eng, "old content")
+	exec := rollbackTestExecutor(t, eng, kv)
+
+	record := pendingIndexRollback{
+		TenantID:   "tenant-1",
+		DatasetID:  "kb-1",
+		DocumentID: "doc-1",
+		ChunkIDs:   []string{oldID},
+		Committed:  true,
+	}
+	if err := exec.savePendingIndexRollback(t.Context(), record); err != nil {
+		t.Fatalf("save committed rollback record: %v", err)
+	}
+	if err := exec.replayPendingIndexRollback(t.Context()); err != nil {
+		t.Fatalf("replay committed rollback: %v", err)
+	}
+	if !rollbackContainsChunk(eng, "old content") {
+		t.Fatal("replay of a committed record deleted the published replacement")
+	}
+	if len(rollbackPendingKeys(t, kv)) != 0 {
+		t.Fatal("replay of a committed record left its pending key behind")
+	}
+}
+
+func TestPipelineExecutorMarkIndexWriteRollbackCommittedPersistsFlag(t *testing.T) {
+	eng := newRollbackTestEngine()
+	kv := rollbackTestKV(t)
+	exec := rollbackTestExecutor(t, eng, kv)
+
+	intent, err := exec.beginIndexWriteRollback(t.Context(), []map[string]any{{"id": "new-chunk"}}, nil)
+	if err != nil {
+		t.Fatalf("beginIndexWriteRollback: %v", err)
+	}
+	if err := exec.markIndexWriteRollbackCommitted(t.Context(), intent); err != nil {
+		t.Fatalf("markIndexWriteRollbackCommitted: %v", err)
+	}
+	persisted, err := exec.loadPendingIndexRollback(t.Context())
+	if err != nil {
+		t.Fatalf("loadPendingIndexRollback: %v", err)
+	}
+	if persisted == nil || !persisted.Committed {
+		t.Fatalf("persisted intent = %#v, want the committed flag", persisted)
+	}
+}
+
+func TestPipelineExecutorReconcileFailureKeepsCommittedReplacement(t *testing.T) {
+	eng := newRollbackTestEngine()
+	kv := rollbackTestKV(t)
+	rollbackSeedChunk(eng, "old content")
+	eng.rows["old-compiled"] = map[string]any{
+		"id": "old-compiled", "doc_id": "doc-1", "kb_id": "kb-1",
+		"compile_kwd": "tree", "available_int": 1,
+	}
+	eng.deleteFailures = 1
+
+	exec := rollbackTestExecutor(t, eng, kv)
+	if _, err := exec.processOutput(t.Context(), rollbackTestOutput("old content", "new chunk"), time.Now()); err == nil ||
+		!strings.Contains(err.Error(), "delete stale document compiler products") {
+		t.Fatalf("processOutput error = %v, want the compiled-product retirement error", err)
+	}
+	if !rollbackContainsChunk(eng, "new chunk") {
+		t.Fatal("a failure retiring old compiled products rolled back the committed replacement")
+	}
+	if len(rollbackPendingKeys(t, kv)) != 0 {
+		t.Fatal("reconcile failure left a pending rollback for a committed replacement")
+	}
+}
+
 func TestPipelineExecutorStopsBeforeWriteWhenPendingRollbackIsUnreadable(t *testing.T) {
 	eng := newRollbackTestEngine()
 	kv := rollbackTestKV(t)
