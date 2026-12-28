@@ -78,6 +78,12 @@ class Session(Base):
             Additional fields forwarded verbatim to the completion endpoint
             (e.g. ``session_id``, ``files``, ``user_id``, ``custom_header``).
             See the HTTP API reference for the full list.
+
+        Raises
+        ------
+        RuntimeError
+            If the server cancels a streaming agent run. Any content already
+            yielded is a partial answer.
         """
         if inputs is not None:
             kwargs["inputs"] = inputs
@@ -131,6 +137,10 @@ class Session(Base):
 
                 event = json_data.get("event", None)
                 if event:
+                    if self.__session_type == "agent" and event == "cancelled":
+                        data = json_data.get("data")
+                        reason = data.get("message") if isinstance(data, dict) else None
+                        raise RuntimeError(reason or "Agent run was cancelled.")
                     if self.__session_type == "agent" and event not in {"message", "message_end", "waiting_for_user"}:
                         continue
                     if self.__session_type == "chat" and event != "message":
