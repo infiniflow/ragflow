@@ -3638,6 +3638,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         editAliasDescription:
           '为该版本设置一个便于识别的别名，方便后续快速查找。',
         outdated: '当前配置的数据管道版本不是最新版本，也不会自动更新。',
+        multipleExtractorsPublishHint:
+          '无法发布：数据管道最多只允许 1 个 Extractor 组件，请仅保留 1 个 Extractor 节点后再发布。',
+        multipleExtractorsVersionHint: '包含多个 Extractor，不可选',
         delete: '删除版本',
         deleteConfirmTitle: '删除该版本？',
         deleteConfirmContent:

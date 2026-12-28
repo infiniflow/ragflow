@@ -130,7 +130,7 @@ export function useDocumentPipelineForm({
     useFetchPipelineVersionList(
       isPipelineMode ? selectedDataFlowId : undefined,
     );
-  const latestVersionId = versions[0]?.id;
+  const latestVersionId = versions.find((version) => !version.disabled)?.id;
   // Outdated = pinned to a non-latest version, shown as a hint bang on the
   // parser select. Gated on Pipeline mode: a BuiltIn selection carries no
   // live version binding, yet a stale pin can sit in the form (the backend

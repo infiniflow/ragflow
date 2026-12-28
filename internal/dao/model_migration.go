@@ -778,7 +778,7 @@ func seedAndMergeTenantModels(ctx context.Context, db *gorm.DB) error {
 							if extra == "" {
 								extra = buildFactoryModelExtra(llm)
 							}
-							status := statusByName[llm.LLMName]
+							status := statusByName[tenantModelStatusKey{providerID, llm.LLMName}]
 							if status == "" {
 								status = "active"
 							}
@@ -1034,18 +1034,24 @@ func loadTenantModelExtraMap(db *gorm.DB) (map[string]string, error) {
 	return result, nil
 }
 
-func loadTenantModelStatusMap(db *gorm.DB) (map[string]string, error) {
+type tenantModelStatusKey struct {
+	providerID string
+	modelName  string
+}
+
+func loadTenantModelStatusMap(db *gorm.DB) (map[tenantModelStatusKey]string, error) {
 	var rows []struct {
-		ModelName string `gorm:"column:model_name"`
-		Status    string `gorm:"column:status"`
+		ProviderID string `gorm:"column:provider_id"`
+		ModelName  string `gorm:"column:model_name"`
+		Status     string `gorm:"column:status"`
 	}
-	if err := db.Raw("SELECT model_name, status FROM tenant_model WHERE status IS NOT NULL AND status != 'unsupported'").Scan(&rows).Error; err != nil {
+	if err := db.Raw("SELECT provider_id, model_name, status FROM tenant_model WHERE status IS NOT NULL AND status != 'unsupported'").Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	result := make(map[string]string, len(rows))
+	result := make(map[tenantModelStatusKey]string, len(rows))
 	for _, row := range rows {
-		if row.ModelName != "" && row.Status != "" {
-			result[row.ModelName] = row.Status
+		if row.ProviderID != "" && row.ModelName != "" && row.Status != "" {
+			result[tenantModelStatusKey{row.ProviderID, row.ModelName}] = row.Status
 		}
 	}
 	return result, nil

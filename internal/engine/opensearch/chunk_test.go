@@ -41,7 +41,7 @@ func makeResponse(n int, startID int, total int64) SearchResponse {
 		ID        string                 `json:"_id"`
 		Index     string                 `json:"_index"`
 		Score     float64                `json:"_score"`
-		Source    map[string]interface{} `json:"_source"`
+		Source    esoscommon.ChunkSource `json:"_source"`
 		Fields    map[string]interface{} `json:"fields"`
 		Highlight map[string]interface{} `json:"highlight,omitempty"`
 		Sort      []interface{}          `json:"sort,omitempty"`
