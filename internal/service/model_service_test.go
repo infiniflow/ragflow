@@ -100,6 +100,24 @@ func TestVerifyOCRModelUsesProviderConnectionVerifier(t *testing.T) {
 	}
 }
 
+// A healthy self-hosted PaddleX service answers the verification probe with
+// a successful result that holds no recognized text; verification must pass.
+func TestVerifyOCRModelAcceptsPaddleOCRLocalWithoutRecognizedText(t *testing.T) {
+	t.Setenv(common.EnvAllowAnyHost, "true")
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /layout-parsing", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"logId":"a1","errorCode":0,"errorMsg":"Success","result":{"layoutParsingResults":[{"prunedResult":{"width":32,"height":32,"parsing_res_list":[]},"markdown":{"text":"","images":{}}}],"dataInfo":{"type":"image","width":32,"height":32}}}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	driver := modelModule.NewPaddleOCRLocalModel(nil, modelModule.URLSuffix{OCR: "layout-parsing"})
+	baseURL := server.URL
+	if err := verifyOCRModel(t.Context(), driver, "PP-StructureV3", &modelModule.APIConfig{BaseURL: &baseURL}); err != nil {
+		t.Fatalf("verifyOCRModel rejected a healthy PaddleOCR.local service: %v", err)
+	}
+}
+
 func TestValidateEmbeddingModel(t *testing.T) {
 	maxDimension := 2048
 	maxBatchSize := 128

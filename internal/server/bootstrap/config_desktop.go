@@ -65,6 +65,7 @@ func GetDesktopEndpoints() DesktopEndpoints {
 // in-process backends. Everything else (database, document engine) is left as
 // configured: the desktop build does not start those itself.
 func ApplyConfigOverrides(cfg *config.Config) {
+	config.ApplyDesktopIngestorDefaults(cfg)
 	if desktopEndpoints == nil {
 		return
 	}

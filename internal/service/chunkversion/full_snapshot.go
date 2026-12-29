@@ -169,6 +169,9 @@ func SnapshotRow(snapshot entity.JSONMap) entity.JSONMap {
 		}
 		row[key] = value
 	}
+	if err := entity.NormalizeChunkExtra(row); err != nil {
+		return nil
+	}
 	return row
 }
 
@@ -252,25 +255,13 @@ var snapshotDerivedFields = map[string]struct{}{
 // ClientSnapshot returns the fields a version panel shows, without producer
 // metadata or derived fields.
 func ClientSnapshot(snapshot entity.JSONMap) entity.JSONMap {
-	row := make(entity.JSONMap, len(snapshot))
-	for key, value := range snapshot {
-		if key == SnapshotMetaKey {
-			continue
+	row := SnapshotRow(snapshot)
+	for key := range row {
+		if _, derived := snapshotDerivedFields[key]; derived || vectorFieldPattern.MatchString(key) {
+			delete(row, key)
 		}
-		if _, derived := snapshotDerivedFields[key]; derived {
-			continue
-		}
-		if vectorFieldPattern.MatchString(key) {
-			continue
-		}
-		if key == "extra" && value != nil {
-			value = types.StripChunkEmbeddingInput(value)
-			if value == nil {
-				continue
-			}
-		}
-		row[key] = value
 	}
+	types.StripChunkEmbeddingInput(row)
 	return row
 }
 

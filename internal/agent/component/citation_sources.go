@@ -43,25 +43,31 @@ const citationMarkerMaxLength = 128
 // a later ] (for example a Markdown link that follows it).
 var citationGroundingMarkerCaptureRe = regexp.MustCompile(`\[ID:\s*([^\[\]]*)\]`)
 
-// limitCitationSources keeps sources in order until the next one would exceed
-// the token budget. Empty sources are skipped. The first valid source is
+// limitCitationSources keeps distinct sources in order until the next one would
+// exceed the token budget. Empty sources are skipped. The first valid source is
 // always kept so a single oversized chunk still gets a grounding attempt.
 func limitCitationSources(sources []prompts.CitationSource, budget int) []prompts.CitationSource {
 	if budget <= 0 {
 		return sources
 	}
 	kept := make([]prompts.CitationSource, 0, len(sources))
+	// Search and canvas hits can overlap, but one ID can have distinct excerpts.
+	seen := make(map[prompts.CitationSource]struct{})
 	used := 0
 	for _, source := range sources {
-		id := strings.TrimSpace(source.ID)
-		if id == "" || strings.TrimSpace(source.Content) == "" {
+		source.ID = strings.TrimSpace(source.ID)
+		if source.ID == "" || strings.TrimSpace(source.Content) == "" {
 			continue
 		}
-		tokens := tokenizer.NumTokensFromString(id) + tokenizer.NumTokensFromString(source.Content)
+		if _, ok := seen[source]; ok {
+			continue
+		}
+		tokens := tokenizer.NumTokensFromString(source.ID) + tokenizer.NumTokensFromString(source.Content)
 		if len(kept) > 0 && used+tokens > budget {
 			break
 		}
-		kept = append(kept, prompts.CitationSource{ID: id, Content: source.Content})
+		seen[source] = struct{}{}
+		kept = append(kept, source)
 		used += tokens
 	}
 	return kept

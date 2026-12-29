@@ -83,9 +83,9 @@ func toChunkMaps(v any) ([]map[string]any, bool) {
 	return out, true
 }
 
-// CloneChunksForIndex copies each row and its mutable flat slices for index
+// CloneChunksForIndex copies rows, nested metadata and mutable slices for index
 // post-processing. Dense vectors are shared read-only: clone the slice before
-// changing any element. Nested values are not recursively copied.
+// changing any element.
 func CloneChunksForIndex(chunks []map[string]any) []map[string]any {
 	if chunks == nil {
 		return nil
@@ -112,7 +112,7 @@ func CloneChunksForIndex(chunks []map[string]any) []map[string]any {
 				copy(sl, val)
 				cp[k] = sl
 			default:
-				cp[k] = v
+				cp[k] = common.DeepCopyValue(v)
 			}
 		}
 		out[i] = cp

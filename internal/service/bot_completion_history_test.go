@@ -32,6 +32,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -42,6 +43,7 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service/historycodec"
 )
 
 func TestBuildChatbotPipelineMessages_Empty(t *testing.T) {
@@ -399,6 +401,7 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 		t.Fatalf("migrate chat: %v", err)
 	}
 	pushServiceDB(t, db)
+	t.Cleanup(chatTitleTasks.Wait)
 
 	prologue := "你好！我是你的AI助手。"
 	if err := db.Create(&entity.Chat{
@@ -450,7 +453,7 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 	// The persisted session must hold exactly the prologue turn —
 	// no empty user message may be written.
 	sessionID := got[0].SessionID
-	row, derr := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, sessionID, "dlg-1")
+	row, derr := NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, dao.DB, sessionID, "dlg-1")
 	if derr != nil || row == nil {
 		t.Fatalf("session not persisted: row=%v err=%v", row, derr)
 	}
@@ -489,7 +492,7 @@ func TestBotService_ChatbotCompletion_NewSessionSkipsLLM(t *testing.T) {
 			t.Fatal(frame.Err)
 		}
 	}
-	row, err = dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, db, sessionID, "dlg-1")
+	row, err = NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, db, sessionID, "dlg-1")
 	if err != nil || botDerefStr(row.Name) != "(embed web) first question" {
 		t.Fatalf("saved session = (%+v, %v), want a prefixed title", row, err)
 	}
@@ -576,21 +579,21 @@ func TestPersistChatbotTurn_AppendsPairAndReference(t *testing.T) {
 		"doc_aggs": []any{},
 	}
 	turn := newChatTurn(sess.ID, "tenant-1", "tenant-1", "msg-p1")
-	if err := svc.persistChatbotQuestion(ctx, sess, "What is Go?", turn, 2); err != nil {
+	if err := svc.persistChatbotQuestion(ctx, sess, "What is Go?", "model", turn, 2); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	questionRow, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
+	questionRow, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || questionRow == nil {
 		t.Fatalf("read pending question: %v", err)
 	}
 	if turns := parseChatbotTurns(questionRow.Message); len(turns) != 2 || turns[1]["role"] != "user" || turns[1]["created_at"] != float64(2) {
 		t.Fatalf("question must be persisted before completion: %+v", turns)
 	}
-	if err := svc.persistChatbotTurn(ctx, turn, "A language.", ref, 3); err != nil {
+	if err := svc.persistChatbotTurn(ctx, turn, []string{}, "A language.", ref, 3); err != nil {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p1", "dlg-p1", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -640,14 +643,14 @@ func TestPersistChatbotTurn_NilReferenceDefaultsToEmpty(t *testing.T) {
 
 	svc := NewBotService(nil)
 	turn := newChatTurn(sess.ID, "tenant-1", "tenant-1", "msg-p2")
-	if err := svc.persistChatbotQuestion(ctx, sess, "q", turn, 2); err != nil {
+	if err := svc.persistChatbotQuestion(ctx, sess, "q", "model", turn, 2); err != nil {
 		t.Fatalf("persist question: %v", err)
 	}
-	if err := svc.persistChatbotTurn(ctx, turn, "a", nil, 3); err != nil {
+	if err := svc.persistChatbotTurn(ctx, turn, []string{}, "a", nil, 3); err != nil {
 		t.Fatalf("persistChatbotTurn: %v", err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p2", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p2", "dlg-p1", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -688,23 +691,23 @@ func TestPersistChatbotTurn_ConcurrentSameSession(t *testing.T) {
 	svc := NewBotService(nil)
 	first := newChatTurn(sess.ID, "tenant-1", "tenant-1", "msg1")
 	second := newChatTurn(sess.ID, "tenant-1", "tenant-1", "msg2")
-	if err := svc.persistChatbotQuestion(ctx, sess, "q1", first, 2); err != nil {
+	if err := svc.persistChatbotQuestion(ctx, sess, "q1", "model", first, 2); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.persistChatbotQuestion(ctx, sess, "q2", second, 2); !errors.Is(err, dao.ErrTurnBusy) {
+	if err := svc.persistChatbotQuestion(ctx, sess, "q2", "model", second, 2); !errors.Is(err, dao.ErrTurnBusy) {
 		t.Fatalf("expected busy, got %v", err)
 	}
-	if err := svc.persistChatbotTurn(ctx, first, "a1", nil, 3); err != nil {
+	if err := svc.persistChatbotTurn(ctx, first, []string{}, "a1", nil, 3); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.persistChatbotQuestion(ctx, sess, "q2", second, 4); err != nil {
+	if err := svc.persistChatbotQuestion(ctx, sess, "q2", "model", second, 4); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.persistChatbotTurn(ctx, second, "a2", nil, 5); err != nil {
+	if err := svc.persistChatbotTurn(ctx, second, []string{}, "a2", nil, 5); err != nil {
 		t.Fatal(err)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p3", "dlg-p1", entity.ConversationHistoryOptions{IncludeReference: true})
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(ctx, dao.DB, "sess-p3", "dlg-p1", historycodec.ConversationHistoryOptions{IncludeReference: true})
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -752,7 +755,7 @@ func seedStreamTurnSession(t *testing.T, id, question, messageID string) *entity
 		t.Fatal(err)
 	}
 	turn := newChatTurn(id, "tenant-1", "tenant-1", messageID)
-	if err := NewBotService(nil).persistChatbotQuestion(t.Context(), sess, question, turn, 1); err != nil {
+	if err := NewBotService(nil).persistChatbotQuestion(t.Context(), sess, question, "model", turn, 1); err != nil {
 		t.Fatal(err)
 	}
 	return turn
@@ -790,10 +793,7 @@ func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s1", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for f := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, f)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 
 	if len(frames) != 4 || !frames[3].Done {
 		t.Fatalf("want 3 frames + done, got %+v", frames)
@@ -812,7 +812,7 @@ func TestStreamChatbotTurn_FinalFrameAndPersistenceUseRawStreamText(t *testing.T
 		t.Errorf("delta frames must forward their own delta: %+v %+v", frames[0], frames[1])
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s1", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s1", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -843,10 +843,7 @@ func TestStreamChatbotTurn_AuthoritativeFinalReplacesStreamedAnswer(t *testing.T
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-authoritative", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for frame := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, frame)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 	if len(frames) != 3 || !frames[2].Done {
 		t.Fatalf("want delta + authoritative final + done, got %+v", frames)
 	}
@@ -854,7 +851,7 @@ func TestStreamChatbotTurn_AuthoritativeFinalReplacesStreamedAnswer(t *testing.T
 		t.Fatalf("authoritative final frame = %+v, want the rewritten answer", frames[1])
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-authoritative", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-authoritative", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -883,10 +880,9 @@ func TestStreamChatbotTurn_ThinkMarkersPersistedAsTags(t *testing.T) {
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s2", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	for range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-	}
+	collectChatbotFrames(t, svc, sess, turn, results)
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s2", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s2", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -916,10 +912,7 @@ func TestStreamChatbotTurn_SingleShotFinalKeepsText(t *testing.T) {
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s3", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for f := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, f)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 	if len(frames) != 2 || !frames[1].Done {
 		t.Fatalf("want final + done, got %+v", frames)
 	}
@@ -927,7 +920,7 @@ func TestStreamChatbotTurn_SingleShotFinalKeepsText(t *testing.T) {
 		t.Errorf("single-shot final must carry the text, got %q", frames[0].Data)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s3", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s3", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -953,10 +946,7 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s4", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for f := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, f)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 	if len(frames) != 2 || !frames[1].Done {
 		t.Fatalf("want final + done, got %+v", frames)
 	}
@@ -964,7 +954,7 @@ func TestStreamChatbotTurn_ErrorKeptOnWireAndNotPersisted(t *testing.T) {
 		t.Errorf("error final must be a failed frame with a precise message, got %+v", frames[0])
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s4", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s4", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -992,10 +982,7 @@ func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s5", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for f := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, f)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 	if len(frames) != 3 || !frames[2].Done {
 		t.Fatalf("want delta + final + done, got %+v", frames)
 	}
@@ -1006,7 +993,7 @@ func TestStreamChatbotTurn_ErrorAfterDeltasKeptOnWire(t *testing.T) {
 		t.Errorf("error final after deltas must be a failed frame with a precise message, got %+v", frames[1])
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s5", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s5", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -1039,10 +1026,7 @@ func TestStreamChatbotTurn_ReasoningFieldForwardedAsStreamText(t *testing.T) {
 	close(results)
 
 	sess := &entity.ChatSession{ID: "sess-s6", DialogID: "dlg-s1", UserID: sptr("tenant-1")}
-	var frames []ChatbotSSEFrame
-	for f := range svc.streamChatbotTurn(t.Context(), sess, turn, results) {
-		frames = append(frames, f)
-	}
+	frames := collectChatbotFrames(t, svc, sess, turn, results)
 	if len(frames) != 6 || !frames[5].Done {
 		t.Fatalf("want think + reasoning + think + delta + final + done, got %+v", frames)
 	}
@@ -1053,7 +1037,7 @@ func TestStreamChatbotTurn_ReasoningFieldForwardedAsStreamText(t *testing.T) {
 		t.Errorf("final frame answer = %q, want empty (deltas already streamed)", frames[4].Data)
 	}
 
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s6", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(t.Context(), dao.DB, "sess-s6", "dlg-s1")
 	if err != nil || row == nil {
 		t.Fatalf("re-read session: row=%v err=%v", row, err)
 	}
@@ -1086,7 +1070,7 @@ func TestStreamChatbotTurn_ContextCancellationUnblocksFullChannel(t *testing.T) 
 	// Cancel context to simulate client disconnect while channel buffer is full
 	cancel()
 
-	frames := svc.streamChatbotTurn(ctx, sess, turn, results)
+	frames := svc.streamChatbotTurn(ctx, sess, turn, []string{}, results)
 
 	// Do NOT drain concurrently. streamChatbotTurn should detect ctx.Done()
 	// and close frames promptly.
@@ -1104,7 +1088,7 @@ func TestStreamChatbotTurn_ContextCancellationUnblocksFullChannel(t *testing.T) 
 
 verified:
 	// The user question is preserved in history; failure/cancellation leaves it intact.
-	row, err := dao.NewChatSessionDAO().GetBySessionIDAndChatID(context.Background(), dao.DB, "sess-cancel-leak", "dlg-s1")
+	row, err := NewChatSessionHistoryStore().GetBySessionIDAndChatID(context.Background(), dao.DB, "sess-cancel-leak", "dlg-s1")
 	if err != nil {
 		t.Fatalf("re-read session: %v", err)
 	}
@@ -1181,4 +1165,83 @@ func TestWriteChatbotFrame_GenericErrorWithoutMessage(t *testing.T) {
 	if got.Code != 500 || got.Message != "an internal error occurred" {
 		t.Errorf("expected generic failure fallback, got %+v", got)
 	}
+}
+
+func TestChatbotTitleAndPrediction(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Summary"})
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(raw), `"model":"model"`) {
+			t.Error("expected chatbot model for title and prediction")
+		}
+		answer := "Translate it into French."
+		if strings.Contains(string(raw), "message_to_title") {
+			answer = "Contract summary"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"`+answer+`"},"finish_reason":"stop"}]}`)
+	})
+	bot := NewBotService(nil)
+	bot.pipeline = s.pipeline
+	frames, _, err := bot.ChatbotCompletion(ctx, "chat", ChatbotCompletionRequest{Question: "\uFEFFSummarize this contract and then translate into French.\uFEFF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var final ChatbotSSEFrame
+	for frame := range frames {
+		if frame.Final {
+			final = frame
+		}
+	}
+	if final.TurnID == "" || final.SessionID == "" {
+		t.Fatal("missing saved chatbot turn")
+	}
+	if _, err := bot.ChatbotPrediction(ctx, "chat", "session", final.TurnID); err == nil {
+		t.Fatal("accepted non-embed session")
+	}
+	if _, err := bot.ChatbotPrediction(ctx, "chat", final.SessionID, "other"); err == nil {
+		t.Fatal("accepted unrelated turn")
+	}
+	waitForChatTitle(t, final.SessionID, "(embed web) Contract summary")
+	if err := dao.DB.Model(&entity.Chat{}).Where("id = ?", "chat").Update("llm_id", "override").Error; err != nil {
+		t.Fatal(err)
+	}
+	prediction, err := bot.ChatbotPrediction(ctx, "chat", final.SessionID, final.TurnID)
+	if err != nil || prediction != "Translate it into French." {
+		t.Fatalf("prediction %q %v", prediction, err)
+	}
+}
+
+func TestChatChannelAutomaticTitle(t *testing.T) {
+	s, ctx := turnTestSession(t, AsyncChatResult{Final: true, Answer: "Done"})
+	configureChatAssistantModel(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"维修报告"},"finish_reason":"stop"}]}`)
+	})
+	const channelName = "Ops (West) Team"
+	q := "\uFEFF整理电站维修记录\uFEFF"
+	session, err := s.GetOrCreateForChannel(ctx, "chat", "support", "room", q, channelName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, channelChatSessionContextKey{}, channelChatSession{sessionID: session.ID, name: channelName})
+	ctx = WithTurnOptions(ctx, TurnOptions{})
+	stream := make(chan string, 16)
+	if _, err := s.ChatCompletions(ctx, "chat", session.ID, nil, q, nil, "", nil, nil, false, true, stream); err != nil {
+		t.Fatal(err)
+	}
+	for len(stream) > 0 {
+		if strings.Contains(<-stream, `"title_pending"`) {
+			t.Fatal("unexpected title hint on channel stream")
+		}
+	}
+	waitForChatTitle(t, session.ID, "(channel: Ops (West) Team) 维修报告")
+}
+
+func collectChatbotFrames(t *testing.T, svc *BotService, session *entity.ChatSession, turn *entity.ChatTurn, results <-chan AsyncChatResult) []ChatbotSSEFrame {
+	var frames []ChatbotSSEFrame
+	for frame := range svc.streamChatbotTurn(t.Context(), session, turn, []string{}, results) {
+		frames = append(frames, frame)
+	}
+	return frames
 }

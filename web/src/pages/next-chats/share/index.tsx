@@ -46,6 +46,7 @@ const ChatContainer = () => {
 
   const {
     handlePressEnter,
+    draft,
     handleInputChange,
     value,
     sendLoading,
@@ -118,6 +119,7 @@ const ChatContainer = () => {
             <div className="w-full md:w-5/6">
               <NextMessageInput
                 isShared
+                {...draft}
                 value={value}
                 disabled={hasError}
                 sendDisabled={sendDisabled}
