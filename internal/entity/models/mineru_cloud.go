@@ -26,7 +26,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 const minerUAgentMaxBytes = 10 << 20
@@ -360,14 +359,9 @@ func minerUCloudErrorText(payload []byte) string {
 		return "HTML error page"
 	}
 	if len(text) > 300 {
-		// Back up to a character boundary: MinerU returns Chinese error
-		// messages, and a cut inside a multi-byte character leaves invalid
-		// UTF-8 in the error shown to the user.
-		end := 300
-		for end > 0 && !utf8.RuneStart(text[end]) {
-			end--
-		}
-		return text[:end]
+		// MinerU returns Chinese error messages: drop the character the cut
+		// splits, so the error shown to the user stays valid UTF-8.
+		return strings.ToValidUTF8(text[:300], "")
 	}
 	return text
 }
