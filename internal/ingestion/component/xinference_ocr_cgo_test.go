@@ -35,13 +35,18 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestTeleOCRUIDUsesEnrolledCapability(t *testing.T) {
-	db := seedImageOCRDB(t, "Xinference", "", "")
-	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-a").Updates(map[string]any{
-		"model_name": "TeleOCR", "model_type": int(entity.ModelTypeImage2Text),
+func setXinferenceVisionUID(t *testing.T, db *gorm.DB, modelID, uid string) {
+	t.Helper()
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", modelID).Updates(map[string]any{
+		"model_name": uid, "model_type": int(entity.ModelTypeImage2Text),
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestTeleOCRUIDUsesEnrolledCapability(t *testing.T) {
+	db := seedImageOCRDB(t, "Xinference", "", "")
+	setXinferenceVisionUID(t, db, "model-a", "TeleOCR")
 	for _, selector := range []string{"model-a", "TeleOCR@a@Xinference"} {
 		if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", selector); err != nil {
 			t.Fatal(err)
@@ -110,9 +115,8 @@ func TestTeleOCRCapabilityLookupError(t *testing.T) {
 	}
 }
 
-func TestTeleOCRSelectedPDFPage(t *testing.T) {
-	withSSRFBypass(t)
-	var calls atomic.Int32
+func teleOCRPageServer(t *testing.T, calls *atomic.Int32) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path != "/v1/images/ocr" || r.FormValue("model") != "local-docs" || r.Header.Get("Authorization") != "Bearer fixture-key-b" {
@@ -131,17 +135,46 @@ func TestTeleOCRSelectedPDFPage(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode("Selected page.")
 	}))
-	defer srv.Close()
-	db := seedImageOCRDB(t, "Xinference", "", srv.URL)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func seedTeleOCRPageDB(t *testing.T, url string) *gorm.DB {
+	t.Helper()
+	db := seedImageOCRDB(t, "Xinference", "", url)
 	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").Update("model_name", "local-docs").Error; err != nil {
 		t.Fatal(err)
 	}
-	// The same UID on a different instance is a vision model, not an OCR endpoint.
-	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-a").Updates(map[string]any{
-		"model_name": "local-docs", "model_type": int(entity.ModelTypeImage2Text),
-	}).Error; err != nil {
+	// The same UID on a different instance is a vision model.
+	setXinferenceVisionUID(t, db, "model-a", "local-docs")
+	return db
+}
+
+func assertTeleOCRSelectedPage(t *testing.T, db *gorm.DB, pdf []byte, selector string, calls *atomic.Int32) {
+	t.Helper()
+	setup := schema.ParserSetup{"parse_method": selector, "pages": []any{[]any{2, 2}}}
+	sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if sel == nil || sel.kind != visionSelectedOCR || sel.provider != "Xinference" {
+		t.Fatalf("selection: %+v", sel)
+	}
+	res, handled, err := runVision(t.Context(), db, "example.pdf", pdf, "tenant-1", setup, sel)
+	if err != nil || res.Err != nil || !handled || calls.Load() != 1 || len(res.JSON) != 1 {
+		t.Fatalf("error=%v parser=%v handled=%v requests=%d items=%d", err, res.Err, handled, calls.Load(), len(res.JSON))
+	}
+	item := res.JSON[0].ToMap()
+	if item["page_number"] != 2 || item["text"] != "Selected page." {
+		t.Fatalf("expected original page number and text, got %v", item)
+	}
+}
+
+func TestTeleOCRSelectedPDFPage(t *testing.T) {
+	withSSRFBypass(t)
+	var calls atomic.Int32
+	srv := teleOCRPageServer(t, &calls)
+	db := seedTeleOCRPageDB(t, srv.URL)
 	if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "local-docs@a@Xinference"); err != nil {
 		t.Fatal(err)
 	} else if got != "" {
@@ -154,22 +187,7 @@ func TestTeleOCRSelectedPDFPage(t *testing.T) {
 	for _, selector := range []string{"model-b", "local-docs@b@Xinference"} {
 		t.Run(selector, func(t *testing.T) {
 			calls.Store(0)
-			setup := schema.ParserSetup{"parse_method": selector, "pages": []any{[]any{2, 2}}}
-			sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if sel == nil || sel.kind != visionSelectedOCR || sel.provider != "Xinference" {
-				t.Fatalf("selection: %+v", sel)
-			}
-			res, handled, err := runVision(t.Context(), db, "example.pdf", pdf, "tenant-1", setup, sel)
-			if err != nil || res.Err != nil || !handled || calls.Load() != 1 || len(res.JSON) != 1 {
-				t.Fatalf("error=%v parser=%v handled=%v requests=%d items=%d", err, res.Err, handled, calls.Load(), len(res.JSON))
-			}
-			item := res.JSON[0].ToMap()
-			if item["page_number"] != 2 || item["text"] != "Selected page." {
-				t.Fatalf("expected original page number and text, got %v", item)
-			}
+			assertTeleOCRSelectedPage(t, db, pdf, selector, &calls)
 		})
 	}
 }

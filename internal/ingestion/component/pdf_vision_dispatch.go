@@ -1817,31 +1817,33 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
+func resolvePDFOCRSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (modelName, instanceName, providerName string) {
+	if strings.Contains(selector, "@") {
+		modelName, instanceName, providerName, err := common.ParseCompositeModelName(selector)
+		if err != nil {
+			return "", "", ""
+		}
+		return modelName, instanceName, providerName
+	}
+	if db == nil || tenantID == "" || selector == "" {
+		return "", "", ""
+	}
+	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+	if err == nil {
+		return "", "", resolved.driver.Name()
+	}
+	// A disabled XiaomiOCR model still identifies its provider. Keep
+	// its reference out of generic VLM dispatch.
+	_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+	if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
+		return "", "", "XiaomiOCR"
+	}
+	return "", "", ""
+}
+
 func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
-	var name, modelName, instanceName string
-	if strings.Contains(selector, "@") {
-		var err error
-		modelName, instanceName, name, err = common.ParseCompositeModelName(selector)
-		if err != nil {
-			return "", nil
-		}
-	} else {
-		if db == nil || tenantID == "" || selector == "" {
-			return "", nil
-		}
-		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
-		if err != nil {
-			// A disabled XiaomiOCR model still identifies its provider. Keep
-			// its reference out of generic VLM dispatch.
-			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-				return "XiaomiOCR", nil
-			}
-			return "", nil
-		}
-		name = resolved.driver.Name()
-	}
+	modelName, instanceName, name := resolvePDFOCRSelector(ctx, db, tenantID, selector)
 	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
 	case "mistral":
 		// Mistral also serves vision models. A UUID was already resolved as OCR.
@@ -1899,6 +1901,10 @@ func isXinferenceOCRDeployment(ctx context.Context, db *gorm.DB, tenantID, provi
 	if len(models) == 0 {
 		return catalogOCR, nil
 	}
+	return classifyXinferenceOCREnrollment(uid, models)
+}
+
+func classifyXinferenceOCREnrollment(uid string, models []*entity.TenantModel) (bool, error) {
 	var disabledOCR, activeVision bool
 	for _, model := range models {
 		caps := entity.ModelType(model.ModelType)

@@ -31,12 +31,18 @@ import (
 	"time"
 )
 
-func TestXinferenceTeleOCR(t *testing.T) {
-	withSSRFBypass(t)
+func xinferenceOCRPNG(t *testing.T) []byte {
+	t.Helper()
 	var src bytes.Buffer
 	if err := png.Encode(&src, image.NewGray(image.Rect(0, 0, 16, 32))); err != nil {
 		t.Fatal(err)
 	}
+	return src.Bytes()
+}
+
+func TestXinferenceTeleOCR(t *testing.T) {
+	withSSRFBypass(t)
+	src := xinferenceOCRPNG(t)
 	const text = "Section 1\n检查结果"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/images/ocr" {
@@ -55,7 +61,7 @@ func TestXinferenceTeleOCR(t *testing.T) {
 		}
 		defer f.Close()
 		data, err := io.ReadAll(f)
-		if err != nil || !bytes.Equal(data, src.Bytes()) {
+		if err != nil || !bytes.Equal(data, src) {
 			t.Errorf("image differs from input, err=%v", err)
 		}
 		_ = json.NewEncoder(w).Encode(text)
@@ -63,18 +69,15 @@ func TestXinferenceTeleOCR(t *testing.T) {
 	defer srv.Close()
 	model := "local-docs"
 	x := newXinferenceForTest(srv.URL + "/v1/")
-	got, err := x.OCRFile(t.Context(), &model, src.Bytes(), nil, &APIConfig{}, nil, nil)
+	got, err := x.OCRFile(t.Context(), &model, src, nil, &APIConfig{}, nil, nil)
 	if err != nil || got == nil || got.Text == nil || *got.Text != text {
 		t.Fatalf("OCRFile=%+v, err=%v", got, err)
 	}
 }
 
-func TestXinferenceOCRErrors(t *testing.T) {
+func TestXinferenceOCRResponseErrors(t *testing.T) {
 	withSSRFBypass(t)
-	var src bytes.Buffer
-	if err := png.Encode(&src, image.NewGray(image.Rect(0, 0, 16, 32))); err != nil {
-		t.Fatal(err)
-	}
+	src := xinferenceOCRPNG(t)
 	model := "TeleOCR"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer key" {
@@ -97,7 +100,7 @@ func TestXinferenceOCRErrors(t *testing.T) {
 	x := newXinferenceForTest(srv.URL)
 	for _, path := range []string{"busy", "wrong", "empty"} {
 		baseURL := srv.URL + "/" + path
-		_, err := x.OCRFile(t.Context(), &model, src.Bytes(), nil, &APIConfig{BaseURL: &baseURL, ApiKey: &key}, nil, nil)
+		_, err := x.OCRFile(t.Context(), &model, src, nil, &APIConfig{BaseURL: &baseURL, ApiKey: &key}, nil, nil)
 		if err == nil {
 			t.Fatalf("%s: expected error", path)
 		}
@@ -108,17 +111,28 @@ func TestXinferenceOCRErrors(t *testing.T) {
 			}
 		}
 	}
-	if _, err := x.OCRFile(t.Context(), &model, src.Bytes(), nil, nil, &OCRConfig{Timeout: time.Nanosecond}, nil); !errors.Is(err, context.DeadlineExceeded) {
+}
+
+func TestXinferenceOCRValidation(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected OCR request to %s", r.URL.Path)
+	}))
+	defer srv.Close()
+	x := newXinferenceForTest(srv.URL)
+	model := "TeleOCR"
+	src := xinferenceOCRPNG(t)
+	if _, err := x.OCRFile(t.Context(), &model, src, nil, nil, &OCRConfig{Timeout: time.Nanosecond}, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected OCR deadline, got %v", err)
 	}
 	if _, err := x.OCRFile(t.Context(), &model, []byte("unsupported"), nil, nil, nil, nil); err == nil {
 		t.Error("accepted non-image input")
 	}
-	if _, err := x.OCRFile(t.Context(), nil, src.Bytes(), nil, nil, nil, nil); err == nil {
+	if _, err := x.OCRFile(t.Context(), nil, src, nil, nil, nil, nil); err == nil {
 		t.Error("accepted missing model")
 	}
 	x.baseModel.URLSuffix.OCR = ""
-	if _, err := x.OCRFile(t.Context(), &model, src.Bytes(), nil, nil, nil, nil); err == nil {
+	if _, err := x.OCRFile(t.Context(), &model, src, nil, nil, nil, nil); err == nil {
 		t.Error("accepted missing OCR endpoint")
 	}
 }
