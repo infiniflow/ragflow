@@ -22,6 +22,8 @@
 //   - HTML table      → table-based Q&A (first two columns)
 //   - JSON            → typed spreadsheet cells first; otherwise text sections
 //     or the HTML-table fallback for parsers that emit table markup.
+//   - Paragraph blocks (PDF/DOCX) with labelled questions and answers and
+//     no delimiter → blocks paired in order.
 //
 // Every Q&A pair becomes a single chunk whose text is
 // "Question: {q}\tAnswer: {a}" (ingestion renames text to
@@ -492,6 +494,91 @@ func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []
 			pairs = append(pairs, p)
 		}
 	}
+	if len(pairs) == 0 && !strictCSV {
+		// A PDF (or DOCX) Q&A document arrives as paragraph blocks: one
+		// labelled question or answer per block, with no delimiter for
+		// extractQAText to split on. Pair those blocks up instead of
+		// silently indexing the document as empty (#23118).
+		pairs = extractQALabelledBlocks(items, references)
+	}
+	return pairs
+}
+
+var (
+	qaQuestionLabelRe = regexp.MustCompile(`(?i)^\s*(?:问题|问|question|q)\s*[:：]\s*`)
+	qaAnswerLabelRe   = regexp.MustCompile(`(?i)^\s*(?:回答|答案|答|answer|a)\s*[:：]\s*`)
+)
+
+// extractQALabelledBlocks pairs labelled question/answer blocks in order.
+// Unlabelled blocks continue the current question or answer; text before
+// the first question and a trailing question with no answer are dropped.
+func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair {
+	var pairs []qaPair
+	var current *qaPair
+	inAnswer := false
+	flush := func() {
+		if current != nil && current.Question != "" && current.Answer != "" {
+			current.RowNum = len(pairs)
+			pairs = append(pairs, *current)
+		}
+		current = nil
+		inAnswer = false
+	}
+	appendText := func(text string) {
+		if current == nil || text == "" {
+			return
+		}
+		if inAnswer {
+			if current.Answer != "" {
+				current.Answer += "\n"
+			}
+			current.Answer += text
+		} else {
+			if current.Question != "" {
+				current.Question += "\n"
+			}
+			current.Question += text
+		}
+	}
+	for i, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
+		if tableDataOf(item) != nil {
+			continue
+		}
+		txt, _ := itemText(item)
+		for _, line := range strings.Split(txt, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if loc := qaQuestionLabelRe.FindStringIndex(line); loc != nil {
+				flush()
+				current = &qaPair{
+					source:       i,
+					Question:     strings.TrimSpace(line[loc[1]:]),
+					Sheet:        item.Sheet,
+					SheetIndex:   item.SheetIndex,
+					Image:        item.Image,
+					MediaRef:     item.MediaRef,
+					PDFPositions: item.PDFPositions,
+					Positions:    item.Positions,
+				}
+				continue
+			}
+			if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
+				if current == nil {
+					continue
+				}
+				inAnswer = true
+				appendText(strings.TrimSpace(line[loc[1]:]))
+				continue
+			}
+			appendText(line)
+		}
+	}
+	flush()
 	return pairs
 }
 
