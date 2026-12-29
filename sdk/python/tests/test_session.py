@@ -14,8 +14,11 @@
 #  limitations under the License.
 #
 
+from io import BytesIO
 from unittest.mock import MagicMock
 
+import pytest
+import requests
 from ragflow_sdk.modules.session import Session
 
 
@@ -180,3 +183,35 @@ def test_chat_stream_still_filters_agent_input_requests():
     messages = list(session.ask("Start", stream=True))
 
     assert [msg.content for msg in messages] == ["Chat reply"]
+
+
+@pytest.mark.parametrize("session_key", ["chat_id", "agent_id"])
+@pytest.mark.parametrize("status, body", [(502, b"<html>Bad Gateway</html>"), (503, b"")])
+def test_ask_stream_reports_http_failure(session_key, status, body):
+    response = requests.Response()
+    response.status_code = status
+    response.raw = BytesIO(body)
+    rag = MockRAG()
+    rag.post = MagicMock(return_value=response)
+    session = Session(rag, {"id": "s", session_key: "fixture"})
+
+    with pytest.raises(requests.HTTPError) as error:
+        list(session.ask("hello", stream=True))
+
+    assert error.value.response is response
+    assert response.raw.closed
+
+
+def test_closing_ask_iterator_closes_unfinished_stream():
+    response = requests.Response()
+    response.status_code = 200
+    response.raw = BytesIO(b'data: {"data":{"answer":"first"}}\n\ndata: {"data":{"answer":"second"}}\n\n')
+    rag = MockRAG()
+    rag.post = MagicMock(return_value=response)
+    session = Session(rag, {"id": "s", "chat_id": "chat"})
+
+    stream = session.ask("hello", stream=True)
+    assert next(stream).content == "first"
+    assert not response.raw.closed
+    stream.close()
+    assert response.raw.closed

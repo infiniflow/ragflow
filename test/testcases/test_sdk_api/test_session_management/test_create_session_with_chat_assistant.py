@@ -14,22 +14,19 @@
 #  limitations under the License.
 #
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 
 import pytest
+import requests
 from ragflow_sdk import RAGFlow
 from ragflow_sdk.modules.session import Session
 
 
-class _DummyStreamResponse:
+class _DummyStreamResponse(requests.Response):
     def __init__(self, lines):
-        self._lines = lines
-
-    def iter_lines(self, decode_unicode=False, chunk_size=512, delimiter=None):
-        del chunk_size, delimiter
-        for line in self._lines:
-            # Mirror requests.Response.iter_lines: bytes by default, decoded
-            # text only when the caller asks for it.
-            yield line if decode_unicode else line.encode("utf-8")
+        super().__init__()
+        self.status_code = 200
+        self.raw = BytesIO("\n".join(lines).encode("utf-8"))
 
 
 class _DummyJsonResponse:
