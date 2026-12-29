@@ -2318,6 +2318,13 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 		out := make([]string, 0, len(x))
 		params := make(map[string]map[string]any)
 		subAgents := make([]SubAgentTool, 0)
+		used := make(map[string]struct{})
+		type duplicateRetrieval struct {
+			index  int
+			name   string
+			params map[string]any
+		}
+		var duplicates []duplicateRetrieval
 		for _, item := range x {
 			switch tool := item.(type) {
 			case string:
@@ -2325,6 +2332,7 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 					continue
 				}
 				out = append(out, tool)
+				used[strings.ToLower(strings.TrimSpace(tool))] = struct{}{}
 			case map[string]any:
 				if subAgent, ok := subAgentToolObject(tool); ok {
 					subAgents = append(subAgents, subAgent)
@@ -2335,10 +2343,29 @@ func agentToolsFrom(inputs map[string]any, name string) ([]string, map[string]ma
 					continue
 				}
 				out = append(out, toolName)
-				if len(toolParams) != 0 {
-					params[strings.ToLower(strings.TrimSpace(toolName))] = toolParams
+				key := strings.ToLower(toolName)
+				component, _ := toolParams["component_name"].(string)
+				function, _ := toolParams["function_name"].(string)
+				if visible := agenttool.RetrievalFunctionName(component, function); visible != "" {
+					_, taken := used[strings.ToLower(visible)]
+					if taken || params[key] != nil {
+						// Preserve the instance before another tool can overwrite its KB settings.
+						duplicates = append(duplicates, duplicateRetrieval{len(out) - 1, visible, toolParams})
+						continue
+					}
+					used[strings.ToLower(visible)] = struct{}{}
 				}
+				used[key] = struct{}{}
+				params[key] = toolParams
 			}
+		}
+		// Reserve explicit names first, including ones later in the Canvas list.
+		for _, dup := range duplicates {
+			alias := uniqueAgentToolName(strings.ToLower(dup.name), used)
+			used[alias] = struct{}{}
+			dup.params["function_name"] = alias
+			out[dup.index] = alias
+			params[alias] = dup.params
 		}
 		return out, params, subAgents, true
 	}

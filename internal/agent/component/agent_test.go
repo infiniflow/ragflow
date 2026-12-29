@@ -1770,6 +1770,65 @@ func TestAgentDisabledTemperatureAndTopP(t *testing.T) {
 	}
 }
 
+type recordingRetrievalService struct {
+	datasetIDs []string
+}
+
+func (s *recordingRetrievalService) Search(_ context.Context, _ *gorm.DB, req agenttool.RetrievalRequest) ([]agenttool.RetrievalChunk, error) {
+	s.datasetIDs = req.DatasetIDs
+	return nil, nil
+}
+
+func TestAgentRetrievalCanvasInstances(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	fake := &recordingRetrievalService{}
+	agenttool.SetRetrievalService(fake)
+	defer agenttool.SetRetrievalService(previous)
+
+	datasets := []string{"faq", "instructions", "other"}
+	for _, tc := range []struct {
+		name      string
+		functions []string
+		want      []string
+	}{
+		{"defaults", []string{"", "", ""}, []string{"search_my_dateset", "search_my_dateset_2", "search_my_dateset_3"}},
+		{"reserved suffix", []string{"", "", "search_my_dateset_2"}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}},
+		{"repeated name", []string{"lookup", "lookup", "lookup"}, []string{"lookup", "lookup_2", "lookup_3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objects []any
+			for i, kb := range datasets {
+				objects = append(objects, map[string]any{
+					"component_name": "Retrieval",
+					"function_name":  tc.functions[i],
+					"params":         map[string]any{"kb_ids": []any{kb}, "retrieval_from": "dataset"},
+				})
+			}
+			p := agentParamFromMap(map[string]any{"tools": objects})
+			tools, err := buildAgentTools(t.Context(), p)
+			if err != nil {
+				t.Fatalf("buildAgentTools: %v (tools %v, params %v)", err, p.Tools, p.ToolParams)
+			}
+			if len(tools) != len(tc.want) {
+				t.Fatalf("got %d tools, want %d", len(tools), len(tc.want))
+			}
+			for i, want := range tc.want {
+				info, err := tools[i].Info(t.Context())
+				if err != nil || info.Name != want {
+					t.Fatalf("tool %d: got %+v, %v, want %s", i, info, err, want)
+				}
+				fake.datasetIDs = nil
+				if _, err := tools[i].(einotool.InvokableTool).InvokableRun(t.Context(), `{"query":"test"}`); err != nil {
+					t.Fatal(err)
+				}
+				if len(fake.datasetIDs) != 1 || fake.datasetIDs[0] != datasets[i] {
+					t.Fatalf("%s searched %v, want %s", want, fake.datasetIDs, datasets[i])
+				}
+			}
+		})
+	}
+}
+
 func TestAgent_MultipleRetrievalToolsUseFunctionName(t *testing.T) {
 	p := AgentParam{
 		Tools: []string{"search_archa_metodika", "search_archa_data"},
