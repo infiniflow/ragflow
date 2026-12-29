@@ -372,7 +372,7 @@ func (c *TokenChunkerComponent) mergeByTokenSize(text string, delimPattern, chil
 			// units. A unit that still exceeds the budget is re-split by the
 			// hard-cap expansion in mergeUnits (sentence boundaries first,
 			// hard token-split fallback), so no chunk ever exceeds the target.
-			parts := sentenceDelimiter.Split(sec, -1)
+			parts := splitBalancedDropped(sec, sentenceDelimiter)
 			hadPart := false
 			for _, part := range parts {
 				// Keep the raw split fragment, including any inter-line
@@ -1319,7 +1319,7 @@ func splitSentencesLossless(text string) []string {
 	if text == "" {
 		return nil
 	}
-	idxs := sentenceDelimiter.FindAllStringIndex(text, -1)
+	idxs := findBalancedSplitIndices(text, sentenceDelimiter)
 	var out []string
 	prev := 0
 	for _, idx := range idxs {
@@ -1677,7 +1677,12 @@ func splitByChildren(chunks []schema.ChunkDoc, sources [][]pdfSourceSpan, patter
 
 // Token folds blank runs into the preceding child, or the first child for a leading run.
 func tokenChildParts(text string, pattern *regexp.Regexp, keepDelim bool) childSplit {
-	matches := pattern.FindAllStringIndex(text, -1)
+	var matches [][]int
+	if keepDelim {
+		matches = findBalancedSplitIndices(text, pattern)
+	} else {
+		matches = pattern.FindAllStringIndex(text, -1)
+	}
 	split := childSplit{parts: make([]childPart, 0, len(matches)+1), dropped: !keepDelim && len(matches) > 0}
 	var leading string
 	add := func(start, end int) {
