@@ -107,11 +107,16 @@ func BuildQueryStringQuery(matchText *types.MatchTextExpr, isSkillIndex, isMemor
 		}
 	}
 
+	query := matchText.MatchingText
+	if !matchText.KeepCase {
+		query = LowerCaseQueryText(matchText.MatchingText)
+	}
+
 	return map[string]interface{}{
 		"query_string": map[string]interface{}{
 			"fields":               fields,
 			"type":                 "best_fields",
-			"query":                LowerCaseQueryText(matchText.MatchingText),
+			"query":                query,
 			"minimum_should_match": minimumShouldMatch,
 			"boost":                boost,
 		},
