@@ -196,6 +196,32 @@ func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	}
 }
 
+func TestWalkRequestsVectorFields(t *testing.T) {
+	server, request := newCapturingServer(t, http.StatusOK,
+		`{"hits":{"hits":[{"_id":"a","_source":{"doc_id":"doc"},"fields":{"q_2_vec":[[1,2]]}}]}}`)
+	engine := newTestEngine(t, server.URL)
+	req := &types.SearchRequest{IndexNames: []string{"ragflow_tenant"}, SelectFields: []string{"doc_id", "q_*_vec"}}
+	var rows []map[string]any
+	if err := engine.Walk(t.Context(), req, func(page []map[string]any) error {
+		rows = append(rows, page...)
+		return types.ErrStopWalk
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	request.mu.Lock()
+	defer request.mu.Unlock()
+	if err := json.Unmarshal([]byte(request.body), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(body["fields"], []any{"q_*_vec"}) {
+		t.Fatalf("fields = %v, want only the vector projection", body["fields"])
+	}
+	if len(rows) != 1 || rows[0]["doc_id"] != "doc" || !reflect.DeepEqual(rows[0]["q_2_vec"], []any{1.0, 2.0}) {
+		t.Fatalf("expected a row with its source and unwrapped vector, got %v", rows)
+	}
+}
+
 // TestWalkMetadataScansWithScrollNotOffset pins the metadata scan on the doc-meta
 // index: SearchMetadata's from/size paging is refused past
 // index.max_result_window, so a caller that must read the whole store has to be
