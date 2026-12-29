@@ -79,8 +79,22 @@ func TestMarkdownParserPreservesInlineHTMLTable(t *testing.T) {
 	requireTableRows(t, res.JSON[1].ToMap(), [][]string{{"Owner", "RET"}})
 }
 
-func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
+func requireMarkdownTable(t *testing.T, md string, want [][]string) {
+	t.Helper()
 	p, _ := NewMarkdownParser(GoMarkdown)
+	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
+	if res.Err != nil || len(res.JSON) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	requireTableRows(t, res.JSON[0].ToMap(), want)
+}
+
+func TestMarkdownParserPadsNarrowSeparator(t *testing.T) {
+	md := "Name | aaa|\\\n---|---\nx | aa`|` | TAIL\n"
+	requireMarkdownTable(t, md, [][]string{{"Name", "aaa", "\\"}, {"x", "aa|", "TAIL"}})
+}
+
+func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
 	for _, tc := range []struct {
 		header string
 		want   []string
@@ -93,33 +107,19 @@ func TestMarkdownParserPreservesWideTableWithEscapedHeader(t *testing.T) {
 	} {
 		t.Run(tc.header, func(t *testing.T) {
 			md := "Name | " + tc.header + "\n---|---\nOwner | team | year | TAIL\n"
-			res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
-			if res.Err != nil || len(res.JSON) != 1 {
-				t.Fatalf("result = %+v", res)
-			}
-			requireTableRows(t, res.JSON[0].ToMap(), [][]string{tc.want, {"Owner", "team", "year", "TAIL"}})
+			requireMarkdownTable(t, md, [][]string{tc.want, {"Owner", "team", "year", "TAIL"}})
 		})
 	}
 }
 
 func TestMarkdownParserPreservesWideTableWithShorterClosingRun(t *testing.T) {
-	p, _ := NewMarkdownParser(GoMarkdown)
 	md := "A | B | C\n---|---|---\na```|b``x|y|z``|TAIL\n"
-	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
-	if res.Err != nil || len(res.JSON) != 1 {
-		t.Fatalf("result = %+v", res)
-	}
-	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", "C", ""}, {"a`|bx", "y", "z``", "TAIL"}})
+	requireMarkdownTable(t, md, [][]string{{"A", "B", "C", ""}, {"a`|bx", "y", "z``", "TAIL"}})
 }
 
 func TestMarkdownParserPreservesWideTableAfterSingleCellRow(t *testing.T) {
-	p, _ := NewMarkdownParser(GoMarkdown)
 	md := "A | B\n---|---\na```x|b``\n1 | 2 | TAIL\n"
-	res := p.ParseWithResult(t.Context(), "table.md", []byte(md))
-	if res.Err != nil || len(res.JSON) != 1 {
-		t.Fatalf("result = %+v", res)
-	}
-	requireTableRows(t, res.JSON[0].ToMap(), [][]string{{"A", "B", ""}, {"a`x|b", "", ""}, {"1", "2", "TAIL"}})
+	requireMarkdownTable(t, md, [][]string{{"A", "B", ""}, {"a`x|b", "", ""}, {"1", "2", "TAIL"}})
 }
 
 func TestMarkdownTableCellsAfterUnmatchedBackticks(t *testing.T) {

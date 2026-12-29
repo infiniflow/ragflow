@@ -451,7 +451,7 @@ func dedentTopLevelTable(data []byte) []byte {
 }
 
 // balanceTableColumns pads the header row and its separator up to the widest row's cell
-// count, and returns the lines unchanged when no row is wider.
+// count, and returns the lines unchanged when both already match.
 //
 // This is a deliberate deviation from GFM, which ignores every cell beyond the header's
 // column count. The corpus is Wikipedia-derived and its rows carry unescaped pipes inside a
@@ -477,7 +477,7 @@ func balanceTableColumns(tableLines []string) []string {
 			widest = n
 		}
 	}
-	if widest <= head {
+	if widest == head && widest == sep {
 		return tableLines
 	}
 
