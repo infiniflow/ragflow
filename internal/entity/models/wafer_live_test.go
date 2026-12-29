@@ -69,5 +69,14 @@ func TestWaferLiveListModels(t *testing.T) {
 	if len(list) == 0 {
 		t.Fatal("no models returned")
 	}
-	t.Logf("models=%s", joinModelNames(list, ","))
+	withLimit := 0
+	for _, item := range list {
+		if item.ContextLength != nil && *item.ContextLength > 0 {
+			withLimit++
+		}
+	}
+	if withLimit == 0 {
+		t.Fatal("no model carried a context length")
+	}
+	t.Logf("models=%s (%d with a context length)", joinModelNames(list, ","), withLimit)
 }

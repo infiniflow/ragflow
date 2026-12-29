@@ -141,3 +141,40 @@ func TestWaferListModelsAndCheckConnection(t *testing.T) {
 		t.Fatalf("CheckConnection: %v", err)
 	}
 }
+
+func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
+	withSSRFBypass(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "GLM-5.3-Flash", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": 196608}},
+				{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
+				{"id": "No-Card"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	list, err := newWaferForTest(srv.URL).ListModels(t.Context(), &APIConfig{ApiKey: &testAPIKey})
+	if err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if joinModelNames(list, ",") != "GLM-5.3-Flash,DeepSeek-V4-Pro,No-Card" {
+		t.Fatalf("models=%v", list)
+	}
+	limit := func(v *int) int {
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	want := [][2]int{{1048576, 196608}, {1048576, 0}, {0, 0}}
+	for i, model := range list {
+		if got := [2]int{limit(model.ContextLength), limit(model.MaxOutput)}; got != want[i] {
+			t.Errorf("%s limits=%v, want %v", model.Name, got, want[i])
+		}
+		if !model.ModelTypesInferred {
+			t.Errorf("%s: types must stay marked as inferred, so the bundled catalog's types apply", model.Name)
+		}
+	}
+}

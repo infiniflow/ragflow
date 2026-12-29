@@ -16,8 +16,27 @@
 
 package models
 
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
 type WaferModel struct {
 	*OpenAIAPICompatibleModel
+}
+
+// waferModelList is the GET /models response. Each entry carries the limits
+// the model is served with under `wafer`.
+type waferModelList struct {
+	Data []struct {
+		ID    string `json:"id"`
+		Wafer struct {
+			ContextLength   *int `json:"context_length"`
+			MaxOutputTokens *int `json:"max_output_tokens"`
+		} `json:"wafer"`
+	} `json:"data"`
 }
 
 func NewWaferModel(baseURL map[string]string, urlSuffix URLSuffix) *WaferModel {
@@ -32,4 +51,54 @@ func (m *WaferModel) Name() string {
 
 func (m *WaferModel) NewInstance(baseURL map[string]string) ModelDriver {
 	return NewWaferModel(baseURL, m.baseModel.URLSuffix)
+}
+
+// ListModels lists the models with the context length and output limit the
+// API reports for each, so a refreshed listing keeps them. Types are inferred
+// from the name and marked as inferred: the bundled catalog's types apply
+// when the listings are merged.
+func (m *WaferModel) ListModels(ctx context.Context, apiConfig *APIConfig) ([]ListModelResponse, error) {
+	base := &m.baseModel
+	if err := base.APIConfigCheck(apiConfig); err != nil {
+		return nil, err
+	}
+
+	url, err := base.EndpointURL(apiConfig, base.URLSuffix.Models)
+	if err != nil {
+		return nil, err
+	}
+
+	body, err := base.doGetRequest(ctx, url, apiConfig, nonStreamCallTimeout)
+	if err != nil {
+		return nil, err
+	}
+
+	var list waferModelList
+	if err = json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	models := make([]ListModelResponse, 0, len(list.Data))
+	for _, item := range list.Data {
+		name := strings.TrimSpace(item.ID)
+		inferred := InferModelTypes(name)
+		if name == "" || len(inferred) == 0 {
+			continue
+		}
+		model := ListModelResponse{Name: name, ModelTypes: inferred, ModelTypesInferred: true}
+		if limit := item.Wafer.ContextLength; limit != nil && *limit > 0 {
+			model.ContextLength = limit
+		}
+		if limit := item.Wafer.MaxOutputTokens; limit != nil && *limit > 0 {
+			model.MaxOutput = limit
+		}
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+// CheckConnection verifies the base URL and key with a model-list call.
+func (m *WaferModel) CheckConnection(ctx context.Context, apiConfig *APIConfig) error {
+	_, err := m.ListModels(ctx, apiConfig)
+	return err
 }
