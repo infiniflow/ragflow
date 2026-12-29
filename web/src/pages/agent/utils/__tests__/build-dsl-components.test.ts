@@ -24,8 +24,52 @@
 // groupChunkTokenCap) so the stored config stays independent of the active
 // method; the backend reads only levels/hierarchy and ignores the rest.
 
-import { Operator } from '../../constant';
+import { NodeHandleId, Operator } from '../../constant';
 import { buildDslComponentsByGraph } from '../../utils';
+
+it('keeps ordered flow edges separate from agent tools, sub-agents and exceptions', () => {
+  const agent = {
+    id: 'Agent:main',
+    position: { x: 0, y: 0 },
+    data: { label: Operator.Agent, name: 'Main', form: { tools: [] } },
+  };
+  const message = {
+    id: 'Message:reply',
+    position: { x: 1, y: 0 },
+    data: { label: Operator.Message, name: 'Reply' },
+  };
+  const components = buildDslComponentsByGraph(
+    [agent, message],
+    [
+      { id: 'in', source: 'Begin:start', target: agent.id },
+      { id: 'tool', source: agent.id, target: 'Tool:lookup' },
+      { id: 'reply', source: agent.id, target: message.id },
+      {
+        id: 'child',
+        source: agent.id,
+        target: 'Agent:child',
+        targetHandle: NodeHandleId.AgentTop,
+      },
+      {
+        id: 'error',
+        source: agent.id,
+        target: 'Message:error',
+        sourceHandle: NodeHandleId.AgentException,
+      },
+      { id: 'next', source: agent.id, target: 'Agent:next' },
+      { id: 'other', source: message.id, target: 'Tool:other' },
+    ],
+    {},
+  );
+
+  expect(components[agent.id].upstream).toEqual(['Begin:start']);
+  expect(components[agent.id].downstream).toEqual([message.id, 'Agent:next']);
+  expect(components[agent.id].obj.params.exception_goto).toEqual([
+    'Message:error',
+  ]);
+  expect(components[message.id].upstream).toEqual([agent.id]);
+  expect(components[message.id].downstream).toEqual(['Tool:other']);
+});
 
 describe('buildDslComponentsByGraph ManualChunker params', () => {
   const manualChunkerNode = {

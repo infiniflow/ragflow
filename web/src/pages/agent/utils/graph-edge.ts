@@ -19,34 +19,32 @@ import { NodeHandleId, Operator } from '../constant';
 
 export const buildComponentDownstreamOrUpstream = (
   edges: Edge[],
-  nodeId: string,
+  node: Node,
   isBuildDownstream = true,
-  nodes: Node[],
 ) => {
+  if (!isBuildDownstream) {
+    return edges
+      .filter((edge) => edge.target === node.id)
+      .map((edge) => edge.source);
+  }
+
+  const isAgent = node.data.label === Operator.Agent;
   return edges
-    .filter((y) => {
-      const node = nodes.find((x) => x.id === nodeId);
-      let isNotUpstreamTool = true;
-      let isNotUpstreamAgent = true;
-      let isNotExceptionGoto = true;
-      if (isBuildDownstream && node?.data.label === Operator.Agent) {
-        isNotExceptionGoto = y.sourceHandle !== NodeHandleId.AgentException;
-        // Exclude the tool operator downstream of the agent operator
-        isNotUpstreamTool = !y.target.startsWith(Operator.Tool);
-        // Exclude the agent operator downstream of the agent operator
-        isNotUpstreamAgent = !(
-          y.target.startsWith(Operator.Agent) &&
-          y.targetHandle === NodeHandleId.AgentTop
-        );
-      }
+    .filter((edge) => {
+      if (edge.source !== node.id) return false;
+      if (!isAgent) return true;
+
+      // Agent tools, sub-agents and exception routes are serialized separately.
       return (
-        y[isBuildDownstream ? 'source' : 'target'] === nodeId &&
-        isNotUpstreamTool &&
-        isNotUpstreamAgent &&
-        isNotExceptionGoto
+        edge.sourceHandle !== NodeHandleId.AgentException &&
+        !edge.target.startsWith(Operator.Tool) &&
+        !(
+          edge.target.startsWith(Operator.Agent) &&
+          edge.targetHandle === NodeHandleId.AgentTop
+        )
       );
     })
-    .map((y) => y[isBuildDownstream ? 'target' : 'source']);
+    .map((edge) => edge.target);
 };
 
 export function filterTargetsBySourceHandleId(edges: Edge[], handleId: string) {
