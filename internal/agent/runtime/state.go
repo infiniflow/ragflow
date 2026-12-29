@@ -1101,7 +1101,15 @@ func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 	if len(incoming) == 0 {
 		return dst
 	}
-	merged := entity.DecodeChunkImageRefs(dst)
+	// Earlier retrieval snapshots still share the original chunk map.
+	updated := maps.Clone(dst)
+	updated[entity.ChunkImageRefsKey] = MergeImageRefs(entity.DecodeChunkImageRefs(dst), incoming)
+	return updated
+}
+
+// MergeImageRefs updates merged in place, keeping first-seen image order
+// and the best positive rank for each image across retrievals.
+func MergeImageRefs(merged, incoming []entity.ChunkImageRef) []entity.ChunkImageRef {
 	positions := make(map[string]int, len(merged))
 	for i, ref := range merged {
 		positions[ref.ImageID] = i
@@ -1116,10 +1124,7 @@ func mergeRetrievalImageReferences(dst, src map[string]any) map[string]any {
 		positions[ref.ImageID] = len(merged)
 		merged = append(merged, ref)
 	}
-	// Earlier retrieval snapshots still share the original chunk map.
-	updated := maps.Clone(dst)
-	updated[entity.ChunkImageRefsKey] = merged
-	return updated
+	return merged
 }
 
 func retrievalReferenceID(chunk map[string]any) (string, bool) {
