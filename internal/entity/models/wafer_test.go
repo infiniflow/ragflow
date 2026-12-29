@@ -182,7 +182,8 @@ func TestWaferListModelsReadsEachModelsLimits(t *testing.T) {
 
 // A live entry that omits a limit keeps the one the bundled catalog sets, so a
 // refreshed listing never drops a limit the catalog knows. A limit the API
-// reports still wins, and an id outside the catalog stays without one.
+// reports still wins, including one that differs from the catalog's, and an id
+// outside the catalog stays without one.
 func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 	withSSRFBypass(t)
 	dir, restore := setupProviderTestDir(t, "wafer.json")
@@ -197,6 +198,7 @@ func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 				{"id": "GLM-5.3-Flash"},
 				{"id": "Qwen3.8-27B", "wafer": map[string]any{"context_length": 131072}},
 				{"id": "DeepSeek-V4-Pro", "wafer": map[string]any{"context_length": 1048576, "max_output_tokens": nil}},
+				{"id": "Kimi-K3", "wafer": map[string]any{"context_length": 262144, "max_output_tokens": 8192}},
 				{"id": "No-Card"},
 			},
 		})
@@ -207,7 +209,7 @@ func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListModels: %v", err)
 	}
-	if joinModelNames(list, ",") != "GLM-5.3-Flash,Qwen3.8-27B,DeepSeek-V4-Pro,No-Card" {
+	if joinModelNames(list, ",") != "GLM-5.3-Flash,Qwen3.8-27B,DeepSeek-V4-Pro,Kimi-K3,No-Card" {
 		t.Fatalf("models=%v", list)
 	}
 	limit := func(v *int) int {
@@ -216,7 +218,7 @@ func TestWaferListModelsFallsBackToTheCatalogLimits(t *testing.T) {
 		}
 		return *v
 	}
-	want := [][2]int{{1048576, 196608}, {131072, 120000}, {1048576, 0}, {0, 0}}
+	want := [][2]int{{1048576, 196608}, {131072, 120000}, {1048576, 0}, {262144, 8192}, {0, 0}}
 	for i, model := range list {
 		if got := [2]int{limit(model.ContextLength), limit(model.MaxOutput)}; got != want[i] {
 			t.Errorf("%s limits=%v, want %v", model.Name, got, want[i])

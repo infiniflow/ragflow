@@ -302,6 +302,36 @@ func TestMergeProviderModelsKeepsCatalogTypesOverInferredTypes(t *testing.T) {
 	}
 }
 
+// A live entry whose types are inferred keeps both of its limits through the
+// merge, next to the catalog's types and legacy max_tokens. This is the row a
+// driver yields when it fills a limit the live listing omits from the catalog.
+func TestMergeProviderModelsKeepsRemoteLimitsOfAnInferredEntry(t *testing.T) {
+	contextLength, maxOutput := 1048576, 196608
+	static := []map[string]interface{}{
+		{"name": "limited-chat", "model_types": []string{"chat", "vision"}, "context_length": 1048576, "max_output": 196608},
+	}
+	remote := []map[string]interface{}{
+		{
+			"name": "limited-chat", "model_types": []string{"chat"}, "model_types_inferred": true,
+			"context_length": &contextLength, "max_output": &maxOutput, "max_tokens": contextLength,
+		},
+	}
+
+	model := indexProviderModels(t, mergeProviderModels(static, remote))["limited-chat"]
+	if got, ok := model["context_length"].(*int); !ok || got == nil || *got != 1048576 {
+		t.Errorf("context_length = %v, want 1048576", model["context_length"])
+	}
+	if got, ok := model["max_output"].(*int); !ok || got == nil || *got != 196608 {
+		t.Errorf("max_output = %v, want 196608", model["max_output"])
+	}
+	if model["max_tokens"] != 1048576 {
+		t.Errorf("legacy max_tokens = %v, want catalog context length 1048576", model["max_tokens"])
+	}
+	if types := providerModelMapTypes(model); !reflect.DeepEqual(types, []string{"chat", "vision"}) {
+		t.Errorf("model_types = %v, want catalog [chat vision]", types)
+	}
+}
+
 func TestMergeProviderModelsKeepsDeclaredRemoteChat(t *testing.T) {
 	// Bedrock-style drivers declare ["chat"] for text-only models; the catalog's
 	// vision must not be copied onto them.
