@@ -941,6 +941,11 @@ func (s *PipelineExecutor) loadDocumentIndexState(ctx context.Context) (document
 	if s == nil || s.taskCtx == nil || s.deps == nil || s.deps.Engine == nil {
 		return state, nil
 	}
+	// An interrupted run may have submitted batches without refreshing. Missing
+	// those IDs here would let compensation delete them as new rows.
+	if err := chunkversion.RefreshImageOwners(ctx, s.deps.Engine, s.indexWriter.baseName); err != nil {
+		return state, fmt.Errorf("refresh before document index scan: %w", err)
+	}
 	state.ids = make(map[string]struct{})
 	started := time.Now()
 	finish := agentruntime.TrackIO(ctx, "Indexer", "Search existing document rows", "")

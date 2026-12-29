@@ -28,6 +28,7 @@ import (
 
 	"github.com/cenkalti/backoff/v5"
 	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
 
 	"ragflow/internal/common"
 	"ragflow/internal/engine/kvrocks"
@@ -61,13 +62,13 @@ func encodeEmbedding(vector []float64) []byte {
 	return data
 }
 
-func decodeEmbedding(value string) ([]float64, error) {
+func decodeEmbedding(value string, expectedDim int) ([]float64, error) {
 	if len(value) < 16 || !strings.HasPrefix(value, embeddingFormat) {
 		return nil, fmt.Errorf("invalid cached embedding header")
 	}
 	data := []byte(value)
 	dim := int(binary.LittleEndian.Uint32(data[4:]))
-	if dim != (len(data)-8)/8 || len(data)%8 != 0 {
+	if dim != (len(data)-8)/8 || len(data)%8 != 0 || (expectedDim > 0 && dim != expectedDim) {
 		return nil, fmt.Errorf("invalid cached embedding size")
 	}
 	vector := make([]float64, dim)
@@ -124,19 +125,25 @@ func (refs *IndexEmbeddings) has(i int) bool {
 }
 
 // Retry only cache I/O. A failed SET must never repeat the model request.
-func retryEmbeddingCache(ctx context.Context, op func() error) error {
+func retryEmbeddingCache(ctx context.Context, command string, op func() error) error {
+	retries := 0
 	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		if err := ctx.Err(); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, op()
-	}, backoff.WithMaxTries(3), backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)))
+	}, backoff.WithMaxTries(3), backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)),
+		backoff.WithNotify(func(_ error, delay time.Duration) {
+			retries++
+			common.WarnCtx(ctx, "Retrying embedding cache operation",
+				zap.String("command", command), zap.Int("retry", retries), zap.Duration("delay", delay))
+		}))
 	return err
 }
 
 // Exec drains the pipeline even on failure. Queue fresh commands on each try.
-func (refs *IndexEmbeddings) pipeline(ctx context.Context, queue func(redis.Pipeliner)) error {
-	return retryEmbeddingCache(ctx, func() error {
+func (refs *IndexEmbeddings) pipeline(ctx context.Context, command string, queue func(redis.Pipeliner)) error {
+	return retryEmbeddingCache(ctx, command, func() error {
 		pipe := refs.client.GetClient().Pipeline()
 		queue(pipe)
 		_, err := pipe.Exec(ctx)
@@ -148,7 +155,7 @@ func (refs *IndexEmbeddings) pipeline(ctx context.Context, queue func(redis.Pipe
 // entries in their last hour so a long run can still read them at index time.
 func (refs *IndexEmbeddings) probe(ctx context.Context, inputs []embeddingInput) error {
 	ttls := make([]*redis.DurationCmd, len(inputs))
-	err := refs.pipeline(ctx, func(pipe redis.Pipeliner) {
+	err := refs.pipeline(ctx, "TTL", func(pipe redis.Pipeliner) {
 		for i, input := range inputs {
 			if input.key != "" {
 				ttls[i] = pipe.TTL(ctx, input.key)
@@ -172,7 +179,7 @@ func (refs *IndexEmbeddings) probe(ctx context.Context, inputs []embeddingInput)
 	if len(renewals) == 0 {
 		return nil
 	}
-	err = refs.pipeline(ctx, func(pipe redis.Pipeliner) {
+	err = refs.pipeline(ctx, "EXPIRE", func(pipe redis.Pipeliner) {
 		for i := range renewals {
 			renewals[i] = pipe.Expire(ctx, inputs[i].key, chunkcache.TTL)
 		}
@@ -189,7 +196,7 @@ func (refs *IndexEmbeddings) probe(ctx context.Context, inputs []embeddingInput)
 }
 
 func (refs *IndexEmbeddings) save(ctx context.Context, inputs []embeddingInput, results []EmbeddingResult) error {
-	err := refs.pipeline(ctx, func(pipe redis.Pipeliner) {
+	err := refs.pipeline(ctx, "SET", func(pipe redis.Pipeliner) {
 		for i, input := range inputs {
 			if input.key != "" {
 				pipe.Set(ctx, input.key, encodeEmbedding(results[i].Vector), chunkcache.TTL)
@@ -225,7 +232,7 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 		return nil, nil
 	}
 	var values []any
-	err := retryEmbeddingCache(ctx, func() error {
+	err := retryEmbeddingCache(ctx, "MGET", func() error {
 		var err error
 		values, err = refs.client.GetClient().MGet(ctx, keys...).Result()
 		if err == nil && len(values) != len(keys) {
@@ -237,15 +244,20 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 		return nil, fmt.Errorf("load embedding batch: %w", err)
 	}
 	missing := unique[:0]
+	invalid := 0
 	for i, input := range unique {
 		raw, _ := values[i].(string)
-		vector, err := decodeEmbedding(raw)
-		if err != nil || (refs.title != nil && len(vector) != len(refs.title)) {
+		vector, err := decodeEmbedding(raw, len(refs.title))
+		if err != nil {
+			if values[i] != nil {
+				invalid++
+			}
 			missing = append(missing, input)
 			continue
 		}
 		vectors[input.key] = vector
 	}
+	before := refs.recoveryTokens
 	for batch := range slices.Chunk(missing, refs.batchSize) {
 		results, tokens, err := encodeEmbeddingBatch(ctx, refs.embedder, batch, refs.title)
 		if err != nil {
@@ -258,6 +270,10 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 		for i, input := range batch {
 			vectors[input.key] = slices.Clone(results[i].Vector)
 		}
+	}
+	if len(missing) > 0 {
+		common.InfoCtx(ctx, "Repaired cached embeddings", zap.Int("missing", len(missing)-invalid),
+			zap.Int("invalid", invalid), zap.Int("tokens", refs.recoveryTokens-before))
 	}
 	// Weight only after saving the raw content, once per distinct key.
 	if refs.title != nil {

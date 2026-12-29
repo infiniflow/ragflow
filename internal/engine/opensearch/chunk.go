@@ -139,6 +139,13 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 	return e.insertChunks(ctx, chunks, baseName, datasetID, language, "wait_for")
 }
 
+// Walk scans a filter-only request with a scroll cursor, independent of the result window.
+func (e *Engine) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
+	return esoscommon.WalkChunks(ctx, e.client.Perform, req, buildBoolQueryFromCondition, visit)
+}
+
+var _ types.RowWalker = (*Engine)(nil)
+
 func (e *Engine) RefreshChunkIndex(ctx context.Context, index string) error {
 	return esoscommon.RefreshChunkIndex(ctx, e.client.Perform, index)
 }

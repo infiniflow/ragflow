@@ -460,6 +460,7 @@ func TestRefreshChunkIndex(t *testing.T) {
 		{404, `{"error":{"type":"index_not_found_exception"}}`, true},
 		{404, `{}`, false},
 		{200, `{"_shards":{"failed":1}}`, false},
+		{200, `{"_shards":{}}`, false},
 		{200, `{}`, false},
 		{503, `{"_shards":{"failed":0}}`, false},
 	} {

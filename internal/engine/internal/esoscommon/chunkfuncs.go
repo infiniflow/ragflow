@@ -1380,8 +1380,11 @@ func TokenizeMemoryMessageContent(content string) string {
 	return fine
 }
 
-// RefreshChunkIndex makes earlier no-refresh bulk writes visible before
-// recovery searches or deletes their owners.
+type shardStatus struct {
+	Failed *int `json:"failed"`
+}
+
+// RefreshChunkIndex makes pending bulk writes visible to snapshots and cleanup.
 func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.Response, error), index string) error {
 	if index == "" {
 		return fmt.Errorf("missing chunk index")
@@ -1396,10 +1399,8 @@ func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.R
 	}
 	defer res.Body.Close()
 	var result struct {
-		Shards *struct {
-			Failed int `json:"failed"`
-		} `json:"_shards"`
-		Error struct {
+		Shards shardStatus `json:"_shards"`
+		Error  struct {
 			Type string `json:"type"`
 		} `json:"error"`
 	}
@@ -1409,8 +1410,37 @@ func RefreshChunkIndex(ctx context.Context, perform func(*http.Request) (*http.R
 	if res.StatusCode == http.StatusNotFound && result.Error.Type == "index_not_found_exception" {
 		return nil
 	}
-	if res.StatusCode != http.StatusOK || result.Shards == nil || result.Shards.Failed != 0 {
+	if res.StatusCode != http.StatusOK || result.Shards.Failed == nil || *result.Shards.Failed != 0 {
 		return fmt.Errorf("incomplete refresh of chunk index %s (HTTP %d)", index, res.StatusCode)
 	}
 	return nil
+}
+
+// IsIndexNotFoundBody reports whether a 404 search error body carries an
+// index_not_found_exception (as opposed to an unrelated 404).
+func IsIndexNotFoundBody(body []byte) bool {
+	var failure struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &failure) == nil && failure.Error.Type == "index_not_found_exception"
+}
+
+// MergeHitFields copies values Elasticsearch returns only under the hit's
+// `fields` projection (dense_vector on ES 9.x, where _source drops them) into
+// the chunk. _source wins on duplicate keys, and the extra array level around
+// a vector value ([[v1, v2, ...]]) is unwrapped.
+func MergeHitFields(chunk, fields map[string]interface{}) {
+	for name, value := range fields {
+		if _, ok := chunk[name]; ok {
+			continue
+		}
+		if values, ok := value.([]interface{}); ok && len(values) == 1 {
+			if _, nested := values[0].([]interface{}); nested {
+				value = values[0]
+			}
+		}
+		chunk[name] = value
+	}
 }

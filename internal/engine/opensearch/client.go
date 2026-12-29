@@ -385,7 +385,7 @@ func (e *Engine) decodeSearch(ctx context.Context, indices []string, body io.Rea
 	if err != nil {
 		return fmt.Errorf("failed to read search response: %w", err)
 	}
-	if resp.StatusCode == http.StatusNotFound && isIndexNotFoundBody(respBody) {
+	if resp.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(respBody) {
 		return &indexNotFoundError{index: strings.Join(indices, ",")}
 	}
 	if resp.StatusCode >= 400 {

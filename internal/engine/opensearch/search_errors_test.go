@@ -55,6 +55,40 @@ func searchErrorResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestWalkRejectsPartialOpenSearchPage(t *testing.T) {
+	var visits, requests int
+	eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		requests++
+		switch requests {
+		case 1:
+			if r.URL.Path != "/chunks/_search" || r.URL.Query().Get("scroll") == "" || r.URL.Query().Get("allow_partial_search_results") != "false" {
+				t.Fatalf("expected a complete scroll, got %s", r.URL)
+			}
+			return searchErrorResponse(200, `{"_scroll_id":"s1","timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"old"}]}}`), nil
+		case 2:
+			if r.URL.Path != "/_search/scroll" {
+				t.Fatalf("expected scroll continuation, got %s", r.URL)
+			}
+			return searchErrorResponse(200, `{"_scroll_id":"s2","timed_out":false,"_shards":{"failed":1},"hits":{"hits":[{"_id":"partial"}]}}`), nil
+		default:
+			if r.Method != http.MethodDelete {
+				t.Fatalf("expected cursor cleanup, got %s", r.Method)
+			}
+			return searchErrorResponse(200, `{"succeeded":true}`), nil
+		}
+	})
+	err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"chunks"}}, func(rows []map[string]any) error {
+		if len(rows) != 1 || rows[0]["id"] != "old" {
+			t.Fatalf("unexpected rows %v", rows)
+		}
+		visits++
+		return nil
+	})
+	if err == nil || visits != 1 || requests != 3 {
+		t.Fatalf("visits=%d requests=%d err=%v", visits, requests, err)
+	}
+}
+
 // TestSearchPropagatesIndexErrors forbids returning apparently complete results after any requested index fails.
 func TestSearchPropagatesIndexErrors(t *testing.T) {
 	for _, test := range []struct {

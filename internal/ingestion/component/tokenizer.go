@@ -557,7 +557,7 @@ func (r *chunkEmbeddingRun) lookup(ctx context.Context, inputs []embeddingInput)
 			misses = append(misses, input)
 			continue
 		}
-		vector, err := decodeEmbedding(raw)
+		vector, err := decodeEmbedding(raw, len(r.title))
 		if err != nil {
 			misses = append(misses, input)
 			continue

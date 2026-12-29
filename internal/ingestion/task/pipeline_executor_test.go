@@ -981,15 +981,25 @@ func TestPipelineExecutor_ProcessOutputMaterializesParentChunk(t *testing.T) {
 
 type previousIndexEngine struct {
 	engine.DocEngine
-	refreshed bool
+	refreshes  int
+	refreshErr error
+	searchErr  error
+	failOffset int
 }
 
 func (e *previousIndexEngine) RefreshChunkIndex(context.Context, string) error {
-	e.refreshed = true
-	return nil
+	e.refreshes++
+	return e.refreshErr
 }
 
-func (*previousIndexEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+func (e *previousIndexEngine) Search(_ context.Context, req *enginetypes.SearchRequest) (*enginetypes.SearchResult, error) {
+	// A previous worker stopped after a bulk write with refresh disabled.
+	if e.refreshes == 0 {
+		return &enginetypes.SearchResult{}, nil
+	}
+	if e.searchErr != nil && req.Offset == e.failOffset {
+		return nil, e.searchErr
+	}
 	rows := []map[string]any{{"id": "source"}}
 	if req.IncludeUnavailable {
 		rows = append(rows, map[string]any{"id": "parent"}, map[string]any{"id": "wiki", "compile_kwd": "wiki_page"})
@@ -1010,8 +1020,8 @@ func TestPipelineExecutorKeepsExistingIDsOnFailedReparse(t *testing.T) {
 		}
 		return nil, nil
 	}).WithDeleteChunksFunc(func(_ context.Context, filter map[string]any, _, _ string) (int64, error) {
-		if !previous.refreshed || filter["doc_id"] != svc.taskCtx.Doc.ID || filter["kb_id"] != svc.taskCtx.Doc.KbID {
-			t.Fatalf("unrefreshed or unscoped cleanup: refreshed=%v filter=%v", previous.refreshed, filter)
+		if previous.refreshes != 2 || filter["doc_id"] != svc.taskCtx.Doc.ID || filter["kb_id"] != svc.taskCtx.Doc.KbID {
+			t.Errorf("want refresh before scan and cleanup: refreshes=%d filter=%v", previous.refreshes, filter)
 		}
 		deleted = append(deleted, filter["id"].([]string)...)
 		return int64(len(deleted)), nil
@@ -1023,6 +1033,33 @@ func TestPipelineExecutorKeepsExistingIDsOnFailedReparse(t *testing.T) {
 	}}, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "partial insert") || !slices.Equal(deleted, []string{"new"}) {
 		t.Fatalf("deleted %v, error %v", deleted, err)
+	}
+}
+
+func TestPipelineExecutorStopsOnIncompleteIndexSnapshot(t *testing.T) {
+	failure := errors.New("snapshot unavailable")
+	for name, previous := range map[string]*previousIndexEngine{
+		"refresh":    {refreshErr: failure},
+		"first page": {searchErr: failure},
+		"later page": {searchErr: failure, failOffset: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := mustNewPipelineExecutor(t, makeTaskCtx(), "flow", 2)
+			svc.deps.Engine = previous
+			svc.WithInsertFunc(func(context.Context, []map[string]any, string, string) ([]string, error) {
+				t.Fatal("inserted with an incomplete snapshot")
+				return nil, nil
+			}).WithDeleteChunksFunc(func(context.Context, map[string]any, string, string) (int64, error) {
+				t.Fatal("compensated without a write")
+				return 0, nil
+			})
+			_, err := svc.processOutput(t.Context(), map[string]any{
+				"chunks": []map[string]any{{"id": "source", "text": "replacement"}},
+			}, time.Now())
+			if !errors.Is(err, failure) {
+				t.Fatalf("expected snapshot failure, got %v", err)
+			}
+		})
 	}
 }
 

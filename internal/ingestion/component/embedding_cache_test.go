@@ -53,13 +53,33 @@ func TestEmbeddingCachePacksMissesAcrossProbeWindows(t *testing.T) {
 	}
 }
 
+func TestEmbeddingCacheRepairsWrongDimensionInline(t *testing.T) {
+	comp, model := withStubEmbedder(t, 2)
+	cache := newMemCacheStore()
+	key := chunkcache.Key("emb:v2", "embd-test", "a", "body")
+	chunkcache.Set(t.Context(), cache, key, string(encodeEmbedding([]float64{1})))
+	for range 2 {
+		chunks := []schema.ChunkDoc{{ID: "a", Text: "body"}}
+		out, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.md", chunks, cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(vecOf(t, out[0], "q_2_vec")) != 2 {
+			t.Fatal("missing repaired vector")
+		}
+	}
+	if len(model.callInputs) != 3 || !slices.Equal(model.callInputs[1], []string{"body"}) {
+		t.Fatalf("want two title calls and one body repair, got %v", model.callInputs)
+	}
+}
+
 func TestEmbeddingCachePreservesFloat64(t *testing.T) {
 	want := []float64{math.Pi, math.Copysign(0, -1), math.SmallestNonzeroFloat64, -0.005}
 	data := encodeEmbedding(want)
 	if len(data) != 8+8*len(want) {
 		t.Fatalf("encoded length %d", len(data))
 	}
-	got, err := decodeEmbedding(string(data))
+	got, err := decodeEmbedding(string(data), len(want))
 	if err != nil || len(got) != len(want) {
 		t.Fatalf("decode %v: %v", got, err)
 	}
@@ -73,7 +93,7 @@ func TestEmbeddingCachePreservesFloat64(t *testing.T) {
 func TestEmbeddingCacheRejectsInvalidVectors(t *testing.T) {
 	data := encodeEmbedding([]float64{1, 2})
 	for _, raw := range []string{"", "[1,-0.25]", "EMB2" + string(data[4:]), string(data[:16]), string(data[:23]), string(encodeEmbedding([]float64{math.Inf(1)}))} {
-		if _, err := decodeEmbedding(raw); err == nil {
+		if _, err := decodeEmbedding(raw, 0); err == nil {
 			t.Errorf("accepted %q", raw)
 		}
 	}

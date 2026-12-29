@@ -1274,17 +1274,8 @@ func (e *Engine) searchOneIndex(ctx context.Context, indexName string, payload [
 		if readErr != nil {
 			return nil, 0, fmt.Errorf("read elasticsearch error response: %w", readErr)
 		}
-		if res.StatusCode == http.StatusNotFound {
-			var failure struct {
-				Error struct {
-					Type string `json:"type"`
-				} `json:"error"`
-			}
-			// A tenant without indexed documents has no physical index yet.
-			// Preserve that empty result without hiding unrelated 404 errors.
-			if json.Unmarshal(bodyBytes, &failure) == nil && failure.Error.Type == "index_not_found_exception" {
-				return nil, 0, nil
-			}
+		if res.StatusCode == http.StatusNotFound && esoscommon.IsIndexNotFoundBody(bodyBytes) {
+			return nil, 0, nil
 		}
 		common.Warn("Elasticsearch error response", zap.String("index", indexName), zap.String("body", string(bodyBytes)))
 		return nil, 0, fmt.Errorf("elasticsearch error response: %s", string(bodyBytes))
@@ -1437,7 +1428,7 @@ func searchAfterPaginate(
 			if chunk == nil {
 				chunk = map[string]interface{}{}
 			}
-			mergeHitFields(chunk, hit.Fields)
+			esoscommon.MergeHitFields(chunk, hit.Fields)
 			chunk["_score"] = hit.Score
 			chunk["_id"] = hit.ID
 			chunk["id"] = hit.ID // shim id to _id
@@ -2352,7 +2343,7 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		if chunks[i] == nil {
 			chunks[i] = make(map[string]interface{})
 		}
-		mergeHitFields(chunks[i], hit.Fields)
+		esoscommon.MergeHitFields(chunks[i], hit.Fields)
 		chunks[i]["_score"] = hit.Score
 		chunks[i]["_id"] = hit.ID
 		chunks[i]["id"] = hit.ID // shim id to _id
@@ -2362,22 +2353,4 @@ func convertESResponse(esResp *SearchResponse, vectorFieldName string) []map[str
 		}
 	}
 	return chunks
-}
-
-// mergeHitFields copies values Elasticsearch returns only under the hit's
-// `fields` projection (dense_vector on ES 9.x, where _source drops them) into
-// the chunk. _source wins on duplicate keys, and the extra array level around
-// a vector value ([[v1, v2, ...]]) is unwrapped.
-func mergeHitFields(chunk, fields map[string]interface{}) {
-	for name, value := range fields {
-		if _, ok := chunk[name]; ok {
-			continue
-		}
-		if values, ok := value.([]interface{}); ok && len(values) == 1 {
-			if _, nested := values[0].([]interface{}); nested {
-				value = values[0]
-			}
-		}
-		chunk[name] = value
-	}
 }
