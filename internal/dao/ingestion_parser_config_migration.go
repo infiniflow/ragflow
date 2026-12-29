@@ -40,7 +40,11 @@ import (
 )
 
 // This version records both the flat-key conversion and the dataset cleanup.
-const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev1"
+// The conversion needs a version of its own: databases that already recorded
+// v1.0.0-rc2.dev1 when it only covered the dataset cleanup would otherwise skip
+// this step forever and never get their parser configs converted. Both passes
+// are idempotent, so re-running the cleanup here is harmless.
+const ingestionParserConfigTargetVersion = "v1.0.0-rc2.dev2"
 
 // Python v0.27.2 stored component settings at the parser_config root. Convert
 // them to Go's component-scoped shape before the API discards unscoped keys.
