@@ -108,6 +108,8 @@ func TestSelectedPDFOCRProvider(t *testing.T) {
 		{"MiniCPM-OCR-1.0@MiniCPM-OCR", "MiniCPM-OCR"},
 		{"ndi-parse-low@default@Nace", "Nace"},
 		{"ndi-parse-high@Nace", "Nace"},
+		{"TeleOCR@local@Xinference", "Xinference"},
+		{"qwen-vl@Xinference", ""},
 		{"PaddleOCR-VL-1.6@default@PaddleOCR", ""},
 		{"SeerRay-Lab/Xiaomi-OCR-0@local@XiaomiOCR", "XiaomiOCR"},
 		{"SeerRay-Lab/Xiaomi-OCR-0@XiaomiOCR", "XiaomiOCR"},

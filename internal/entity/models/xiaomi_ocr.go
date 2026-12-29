@@ -85,7 +85,7 @@ func (m *xiaomiOCRModel) OCRFile(ctx context.Context, model *string, content []b
 	}
 	var result *OCRFileResponse
 	if ocrMIMEType(content) == "application/pdf" {
-		result, err = xiaomiOCRPDF(ctx, content, options, recognize)
+		result, err = recognizePDFPages(ctx, "XiaomiOCR", content, options, recognize)
 	} else {
 		if len(content) == 0 {
 			return nil, fmt.Errorf("XiaomiOCR requires image or PDF bytes")

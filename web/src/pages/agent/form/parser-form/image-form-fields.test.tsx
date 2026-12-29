@@ -253,6 +253,24 @@ describe('image OCR model tree', () => {
     expect(screen.queryByText('SILICONFLOW')).not.toBeInTheDocument();
   });
 
+  it('saves the selected TeleOCR deployment on Xinference', () => {
+    setModels([
+      addedModel({
+        model_id: 'doc-ocr',
+        name: 'TeleOCR',
+        provider_name: 'Xinference',
+        instance_name: 'Local documents',
+      }),
+    ]);
+    render(<ParserImageForm />);
+    fireEvent.click(screen.getByTestId('image-ocr-model'));
+    fireEvent.click(screen.getByText('Local documents'));
+
+    expect(screen.getByTestId('saved-values')).toHaveTextContent(
+      '"parse_method":"paddleocr","layout_recognizer":"doc-ocr"',
+    );
+  });
+
   it('derives paddleocr + model id when an external instance is selected', () => {
     setModels(ocrModels);
     render(<ParserImageForm />);
