@@ -162,7 +162,10 @@ export function resolveLayoutRecognizeValue({
   }
   const method = fieldValue.toLowerCase();
   if (method === deepDocLower) {
-    if (typeof watchedInstanceID === 'string' && watchedInstanceID.trim() !== '') {
+    if (
+      typeof watchedInstanceID === 'string' &&
+      watchedInstanceID.trim() !== ''
+    ) {
       return nodeIDForInstance(allAddedModels, watchedInstanceID);
     }
     if (allAddedModels.some((model) => model.model_id === deepDocLower)) {

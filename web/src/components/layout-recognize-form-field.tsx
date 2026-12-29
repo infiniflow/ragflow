@@ -122,9 +122,7 @@ export function LayoutRecognizeFormField({
           ParseDocumentType.TCADPParser,
           ParseDocumentType.MonkeyOCRv2,
         ]
-          .filter(
-            (x) => !(hasInstanceField && x === ParseDocumentType.DeepDOC),
-          )
+          .filter((x) => !(hasInstanceField && x === ParseDocumentType.DeepDOC))
           .map((x) => ({
             label: x === ParseDocumentType.PlainText ? t(camelCase(x)) : x,
             value: x,
