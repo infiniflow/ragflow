@@ -1338,3 +1338,51 @@ func TestSlackConnectorOpenSyncDecodesOnlySlackEntities(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackChannelRegexMatchesTheWholeName(t *testing.T) {
+	all := []slackChannel{
+		{ID: "C1", Name: "general"},
+		{ID: "C2", Name: "random"},
+		{ID: "C3", Name: "general-private-hr"},
+		{ID: "C4", Name: "devrandom"},
+		{ID: "C5", Name: "devops-secrets"},
+		{ID: "C6", Name: "eng-api"},
+		{ID: "C7", Name: "ops-oncall"},
+	}
+	names := func(channels []slackChannel) []string {
+		out := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			out = append(out, channel.Name)
+		}
+		return out
+	}
+	cases := []struct {
+		name     string
+		patterns []string
+		want     []string
+	}{
+		{"top-level alternation", []string{"general|random"}, []string{"general", "random"}},
+		{"alternation with wildcards", []string{"eng-.*|ops-.*"}, []string{"eng-api", "ops-oncall"}},
+		{"overlapping patterns list a channel once", []string{"gen.*", "general"}, []string{"general", "general-private-hr"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := filterSlackChannels(all, tc.patterns, true)
+			if err != nil {
+				t.Fatalf("filterSlackChannels: %v", err)
+			}
+			if strings.Join(names(got), ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("filterSlackChannels(%q) = %v, want %v", tc.patterns, names(got), tc.want)
+			}
+			for _, channel := range all {
+				wantSelected := false
+				for _, name := range tc.want {
+					wantSelected = wantSelected || name == channel.Name
+				}
+				if got := slackChannelSelected(channel, tc.patterns, true); got != wantSelected {
+					t.Fatalf("slackChannelSelected(%q, %q) = %v, want %v", channel.Name, tc.patterns, got, wantSelected)
+				}
+			}
+		})
+	}
+}
