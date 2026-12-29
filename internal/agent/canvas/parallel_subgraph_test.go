@@ -264,7 +264,7 @@ func TestParallelCloneFailureStopsItemBeforeInvocation(t *testing.T) {
 	c := &Canvas{Components: map[string]CanvasComponent{
 		"Message:body": {Obj: CanvasComponentObj{ComponentName: "Message", Params: map[string]any{"content": []any{"done"}}}},
 	}}
-	sub, err := buildParallelItemWorkflow(t.Context(), c, "parallel", map[string]bool{"Message:body": true})
+	sub, err := buildParallelItemWorkflow(t.Context(), c, "parallel", map[string]bool{"Message:body": true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

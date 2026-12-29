@@ -916,6 +916,32 @@ func (s *CanvasState) SetRetrievalChunks(chunks []map[string]any) {
 	delete(s.Retrieval, "agentic_search_excerpts")
 }
 
+// SaveParallelRetrieval keeps the exported node's own hits across item
+// interrupts. The aggregate can already contain another excerpt of the same ID.
+func (s *CanvasState) SaveParallelRetrieval(id string, chunks, docs []map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byNode, _ := s.Retrieval["parallel_outputs"].(map[string]any)
+	if byNode == nil {
+		byNode = make(map[string]any)
+		s.Retrieval["parallel_outputs"] = byNode
+	}
+	byNode[id] = map[string]any{"chunks": copyRetrievalList(chunks), "doc_aggs": copyRetrievalList(docs)}
+}
+
+// ParallelRetrievals returns exported sources in node ID order, independent
+// of the order in which sibling Retrieval nodes finished.
+func (s *CanvasState) ParallelRetrievals() []any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	byNode, _ := s.Retrieval["parallel_outputs"].(map[string]any)
+	var refs []any
+	for _, id := range slices.Sorted(maps.Keys(byNode)) {
+		refs = append(refs, byNode[id])
+	}
+	return refs
+}
+
 // SetRetrievalReferences records the chunks and document aggregates emitted by
 // a canvas search component.
 func (s *CanvasState) SetRetrievalReferences(chunks, docAggs []map[string]any) {

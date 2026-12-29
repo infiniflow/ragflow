@@ -93,6 +93,8 @@ type deferredNodeRegistry struct {
 // ComponentExecutionOptions carries compile-time graph decisions into a
 // component invocation without leaking internal flags into DSL parameters.
 type ComponentExecutionOptions struct {
+	// ParallelRetrievalID is set only on a Retrieval whose full output leaves the item.
+	ParallelRetrievalID        string
 	DeferAgentToMessage        bool
 	ShareAgentResult           bool
 	DeferLLMToMessage          bool

@@ -244,14 +244,19 @@ func (r *RetrievalTool) InvokableRun(ctx context.Context, argumentsInJSON string
 		formalizedContent = args.EmptyResponse
 	}
 	out := retrievalResult{FormalizedContent: formalizedContent, Chunks: payload}
+	result, err := stubJSONWithErr(out)
 	// Record chunks into canvas state so the Agent's post-stream
 	// citation grounding call can read them. The recording is
 	// best-effort — when the canvas state is not
 	// attached (e.g. unit tests), we skip silently.
 	if state, sErr := runtime.GetStateFromContext(ctx); sErr == nil && state != nil && len(chunks) > 0 && args.RetrievalFrom == "dataset" {
-		state.SetRetrievalReferences(referenceChunksFromRetrieval(chunks), referenceDocAggsFromRetrieval(chunks))
+		refs := referenceChunksFromRetrieval(chunks)
+		docs := referenceDocAggsFromRetrieval(chunks)
+		state.SetRetrievalReferences(refs, docs)
+		if id := runtime.ComponentExecutionOptionsFromContext(ctx).ParallelRetrievalID; id != "" && err == nil {
+			state.SaveParallelRetrieval(id, refs, docs)
+		}
 	}
-	result, err := stubJSONWithErr(out)
 	if err != nil {
 		return "", err
 	}
