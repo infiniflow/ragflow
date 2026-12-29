@@ -18,59 +18,29 @@
 
 package models
 
-import (
-	"context"
-	"os"
-	"testing"
-
-	"ragflow/internal/common"
-)
+import "testing"
 
 func newWaferLiveForTest(t *testing.T) (*WaferModel, *APIConfig) {
 	t.Helper()
-	apiKey := os.Getenv("WAFER_API_KEY")
-	if apiKey == "" {
-		t.Skip("WAFER_API_KEY is not set")
-	}
+	apiConfig := liveAPIConfig(t, "WAFER_API_KEY")
 	return NewWaferModel(
 		map[string]string{"default": "https://pass.wafer.ai/v1"},
 		URLSuffix{Chat: "chat/completions", Models: "models"},
-	), &APIConfig{ApiKey: &apiKey}
+	), apiConfig
 }
 
 func TestWaferLiveChat(t *testing.T) {
 	model, apiConfig := newWaferLiveForTest(t)
-
-	usage := &common.ModelUsage{}
-	resp, err := model.ChatWithMessages(
-		context.Background(),
-		"DeepSeek-V4.1-Flash",
-		[]Message{{Role: "user", Content: "Reply with exactly one word: ok"}},
-		apiConfig,
-		nil,
-		usage,
-	)
-	if err != nil {
-		t.Fatalf("ChatWithMessages: %v", err)
-	}
-	if resp.Answer == nil || *resp.Answer == "" {
-		t.Fatal("empty answer")
-	}
-	t.Logf("answer=%q usage=%+v", *resp.Answer, usage)
+	requireLiveChat(t, model, apiConfig, "DeepSeek-V4.1-Flash")
 }
 
+// Every model the live API lists reports the context length it is served
+// with; the listing must carry at least one.
 func TestWaferLiveListModels(t *testing.T) {
 	model, apiConfig := newWaferLiveForTest(t)
 
-	list, err := model.ListModels(context.Background(), apiConfig)
-	if err != nil {
-		t.Fatalf("ListModels: %v", err)
-	}
-	if len(list) == 0 {
-		t.Fatal("no models returned")
-	}
 	withLimit := 0
-	for _, item := range list {
+	for _, item := range requireLiveModels(t, model, apiConfig) {
 		if item.ContextLength != nil && *item.ContextLength > 0 {
 			withLimit++
 		}
@@ -78,5 +48,5 @@ func TestWaferLiveListModels(t *testing.T) {
 	if withLimit == 0 {
 		t.Fatal("no model carried a context length")
 	}
-	t.Logf("models=%s (%d with a context length)", joinModelNames(list, ","), withLimit)
+	t.Logf("%d model(s) with a context length", withLimit)
 }
