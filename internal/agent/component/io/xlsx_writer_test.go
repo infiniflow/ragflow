@@ -17,6 +17,7 @@
 package io
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -232,5 +233,74 @@ func TestWriteXLSX_SheetNameCollisionCaseInsensitive(t *testing.T) {
 	}
 	if v, err := f.GetCellValue("report_1", "B2"); err != nil || v != "4" {
 		t.Errorf("report_1 B2 = %q (%v), want 4", v, err)
+	}
+}
+
+func TestWriteXLSX_CellsStayInTheirColumn(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    [][]string
+	}{
+		{
+			name:    "empty corner cell",
+			content: "| | Q1 | Q2 |\n|---|---|---|\n| Sales | 10 | 20 |\n",
+			want:    [][]string{{"", "Q1", "Q2"}, {"Sales", "10", "20"}},
+		},
+		{
+			name:    "empty cells in rows",
+			content: "| Name | Email | Phone |\n|---|---|---|\n| Ada | | 555 |\n|| bo@x.io ||\n| | | |\n| Cy | cy@x.io | 777 |\n",
+			want:    [][]string{{"Name", "Email", "Phone"}, {"Ada", "", "555"}, {"", "bo@x.io"}, nil, {"Cy", "cy@x.io", "777"}},
+		},
+		{
+			name:    "escaped pipe is part of the cell",
+			content: "| Expression | Meaning |\n|---|---|\n| a \\| b | or |\n| c \\| | ends with a pipe |\n",
+			want:    [][]string{{"Expression", "Meaning"}, {"a | b", "or"}, {"c |", "ends with a pipe"}},
+		},
+		{
+			name:    "row without a closing pipe",
+			content: "| A | B | C |\n|---|---|---|\n| 1 | | 3\n",
+			want:    [][]string{{"A", "B", "C"}, {"1", "", "3"}},
+		},
+		{
+			name:    "row of dashes is data",
+			content: "| A | B |\n|-|:-:|\n| - | - |\n| 1 | 2 |\n",
+			want:    [][]string{{"A", "B"}, {"-", "-"}, {"1", "2"}},
+		},
+		{
+			name:    "separator with empty cells",
+			content: "|| A | B |\n||---|---|\n|| 1 | 2 |\n|---|---||\n|| 3 | 4 |\n",
+			want:    [][]string{{"", "A", "B"}, {"", "1", "2"}, {"", "3", "4"}},
+		},
+		{
+			name:    "short separators around the header",
+			content: "|--|--|\n| A | B |\n|--|--|\n| 1 | 2 |\n",
+			want:    [][]string{{"A", "B"}, {"1", "2"}},
+		},
+		{
+			name:    "separators around and between rows",
+			content: "|---|---|\n| A | B |\n|:---|---:|\n| 1 | 2 |\n|---|---|\n| 3 | 4 |\n|---|---|\n",
+			want:    [][]string{{"A", "B"}, {"1", "2"}, {"3", "4"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload, err := WriteXLSX(tt.content, XLSXOptions{})
+			if err != nil {
+				t.Fatalf("WriteXLSX: %v", err)
+			}
+			f, err := excelize.OpenReader(strings.NewReader(string(payload)))
+			if err != nil {
+				t.Fatalf("open workbook: %v", err)
+			}
+			defer f.Close()
+			got, err := f.GetRows(f.GetSheetList()[0])
+			if err != nil {
+				t.Fatalf("read rows: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("rows = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
