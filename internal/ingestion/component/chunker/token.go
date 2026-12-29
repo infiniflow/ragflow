@@ -460,14 +460,9 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 					continue
 				}
 				src := items[i]
-				// Primary delimiters in code are literal. Only non-custom mode
-				// enforces the token cap via mergeUnitsWithSources.
-				pattern := delimPattern
-				if src.Layout == "code" {
-					pattern = nil
-				}
+				pattern := itemDelimiterPattern(src, delimPattern)
 				perItem[i] = chunkFromItem(src, pattern, !customDelim)
-				if customDelim && pattern != nil && itemDocType(src) == "text" {
+				if customDelim && itemDocType(src) == "text" {
 					dropFigureDelimiters(&src, src.Text, pattern)
 				}
 				splitFigures(src, perItem[i])
@@ -542,6 +537,19 @@ func (c *TokenChunkerComponent) invokeJSONPayload(ctx context.Context, db *gorm.
 // JSON-payload internals
 // ---------------------------------------------------------------------------
 
+// Primary delimiters in code are literal. Only non-custom mode
+// enforces the token cap via mergeUnitsWithSources.
+func itemDelimiterPattern(src schema.ChunkDoc, pattern *regexp.Regexp) *regexp.Regexp {
+	if src.Layout == "code" {
+		return nil
+	}
+	return pattern
+}
+
+func isProseItem(item schema.ChunkDoc) bool {
+	return itemDocType(item) == "text" && tableDataOf(item) == nil && item.Layout != "code"
+}
+
 // Parser item boundaries separate paragraphs. Custom delimiters separate chunks.
 func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.ChunkDoc, pattern *regexp.Regexp, maxDelimiterBytes int) []schema.ChunkDoc {
 	var out []schema.ChunkDoc
@@ -561,7 +569,7 @@ func mergeCustomDelimiterItems(items []schema.ChunkDoc, perItem [][]schema.Chunk
 	}
 	for i, pieces := range perItem {
 		// Keep code out of the prose buffer and cross-item delimiter matches.
-		if itemDocType(items[i]) != "text" || tableDataOf(items[i]) != nil || items[i].Layout == "code" {
+		if !isProseItem(items[i]) {
 			flush()
 			out = append(out, pieces...)
 			continue
