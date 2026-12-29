@@ -101,6 +101,16 @@ func TestDehyphenateNoMergeDifferentColumn(t *testing.T) {
 	}
 }
 
+func TestDehyphenateNoMergeSideBySideLines(t *testing.T) {
+	// Two page columns can share a ColID; the next box is then a neighbour.
+	right := mkHyphenBox("top-5 err.", 112, 1, 1)
+	right.X0, right.X1 = 320, 370
+	out := Dehyphenate([]pdf.TextBox{mkHyphenBox("(B) projec-", 100, 1, 1), right})
+	if len(out) != 2 || out[0].Text != "(B) projec-" {
+		t.Errorf("expected 2 boxes (no horizontal overlap), got %+v", out)
+	}
+}
+
 func TestDehyphenateNoMergeDifferentPage(t *testing.T) {
 	in := []pdf.TextBox{
 		mkHyphenBox("pre\ufffd", 100, 1, 1),

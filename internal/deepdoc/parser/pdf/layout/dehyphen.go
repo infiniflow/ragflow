@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	pdf "ragflow/internal/deepdoc/parser/pdf/type"
+	util "ragflow/internal/deepdoc/parser/pdf/util"
 )
 
 // garbageHyphenRE removes U+FFFD (replacement char) and U+00AD (soft hyphen)
@@ -89,6 +90,10 @@ func canDehyphenate(prev, curr pdf.TextBox) bool {
 		return false
 	}
 	if !startsWithWordContinuation(curr.Text) {
+		return false
+	}
+	// Same threshold as shouldMergeBoxes: ColID alone can span two page columns.
+	if util.OverlapX(&prev, &curr) < 0.3 {
 		return false
 	}
 	return linesAreVerticallyAdjacent(prev, curr)
