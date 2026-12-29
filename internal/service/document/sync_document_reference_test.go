@@ -215,7 +215,7 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 		t.Fatalf("upsert nested: %v", err)
 	}
 
-	root, err := svc.ListSourceDirectories(t.Context(), kb.ID, "")
+	root, err := svc.ListSourceDirectories(t.Context(), kb.ID, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestListSourceDirectoriesFollowsLocator(t *testing.T) {
 		t.Fatalf("root folders = %+v, want one folder with 2 documents", root)
 	}
 
-	nested, err := svc.ListSourceDirectories(t.Context(), kb.ID, "2024")
+	nested, err := svc.ListSourceDirectories(t.Context(), kb.ID, "2024", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

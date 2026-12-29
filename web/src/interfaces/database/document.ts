@@ -102,4 +102,5 @@ export type IDocumentInfoFilter = {
   run_status: Record<string, number>;
   suffix: Record<string, number>;
   metadata: Record<string, Record<string, number>>;
+  permission?: Array<{ id: string; count: number }>;
 };

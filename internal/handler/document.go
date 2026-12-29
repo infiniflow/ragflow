@@ -61,7 +61,7 @@ type documentServiceIface interface {
 	ListDocuments(ctx context.Context, page, pageSize int) ([]*document.DocumentResponse, int64, error)
 	ListDocumentsByDatasetID(ctx context.Context, kbID, keywords string, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
 	ListDocumentsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions, page, pageSize int) ([]*entity.DocumentListItem, int64, error)
-	ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]document.SourceDirectory, error)
+	ListSourceDirectories(ctx context.Context, kbID, parentPath string, accessScope *permission.QueryScope) ([]document.SourceDirectory, error)
 	ListDocumentIDsByDatasetIDWithOptions(ctx context.Context, opts dao.DocumentListOptions) ([]string, error)
 	GetDocumentFiltersByDatasetID(ctx context.Context, opts dao.DocumentListOptions) (map[string]interface{}, int64, error)
 	FilterDocumentIDsByMetadataCondition(ctx context.Context, datasetID string, condition map[string]interface{}) ([]string, common.ErrorCode, error)
@@ -647,11 +647,12 @@ func (h *DocumentHandler) ResyncDataset(c *gin.Context) {
 func (h *DocumentHandler) ListDatasetDirectories(c *gin.Context) {
 	datasetID := c.Param("dataset_id")
 	ctx := c.Request.Context()
-	if _, err := documentReadAccessScope(ctx, datasetID); err != nil {
+	accessScope, err := documentReadAccessScope(ctx, datasetID)
+	if err != nil {
 		respondPermissionError(c, err, false)
 		return
 	}
-	folders, err := h.documentService.ListSourceDirectories(ctx, datasetID, c.Query("parent_path"))
+	folders, err := h.documentService.ListSourceDirectories(ctx, datasetID, c.Query("parent_path"), &accessScope)
 	if err != nil {
 		common.RespondError(c, common.CodeServerError, "failed to list source folders: "+err.Error())
 		return
@@ -678,7 +679,12 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	accessScope, err := documentReadAccessScope(ctx, datasetID)
+	permissionFilter, err := parsePermissionFilter(c)
+	if err != nil {
+		common.RespondError(c, common.CodeArgumentError, err.Error())
+		return
+	}
+	accessScope, err := documentReadAccessScopeWithPermissionFilter(ctx, datasetID, permissionFilter)
 	if err != nil {
 		respondPermissionError(c, err, false)
 		return
@@ -803,15 +809,20 @@ func (h *DocumentHandler) ListDocuments(c *gin.Context) {
 }
 
 func documentReadAccessScope(ctx context.Context, datasetID string) (permission.QueryScope, error) {
+	return documentReadAccessScopeWithPermissionFilter(ctx, datasetID, 0)
+}
+
+func documentReadAccessScopeWithPermissionFilter(ctx context.Context, datasetID string, permissionFilter int32) (permission.QueryScope, error) {
 	checker := permission.NewDatabaseChecker(dao.DB)
 	datasetRef := permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: datasetID}
 	if err := checker.CheckResource(ctx, datasetRef, permission.OperationRead); err != nil {
 		return permission.QueryScope{}, err
 	}
 	return checker.QueryScope(ctx, permission.ScopeQuery{
-		Kind:      permission.ResourceKindDocument,
-		Parent:    datasetRef,
-		Operation: permission.OperationRead,
+		Kind:             permission.ResourceKindDocument,
+		Parent:           datasetRef,
+		Operation:        permission.OperationRead,
+		PermissionFilter: permissionFilter,
 	})
 }
 

@@ -198,8 +198,8 @@ type SourceDirectory struct {
 // ListSourceDirectories returns the folders directly under parentPath, with the
 // number of documents in each subtree, so the dataset page can browse the source
 // structure the same way the file page does.
-func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string) ([]SourceDirectory, error) {
-	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID)
+func (s *DocumentService) ListSourceDirectories(ctx context.Context, kbID, parentPath string, accessScope *permission.QueryScope) ([]SourceDirectory, error) {
+	counts, err := s.documentDAO.ListSourceDirectoryCounts(ctx, dao.DB, kbID, accessScope)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,54 @@ func (s *DocumentService) GetDocumentFiltersByDatasetID(ctx context.Context, opt
 		return nil, 0, err
 	}
 	filters["metadata"] = metadataFilter
+	if permission.ResourcePermissionFilterEnabled() {
+		permissionFilters, err := s.documentPermissionFilterCounts(ctx, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		filters["permission"] = permissionFilters
+	}
 	return filters, total, nil
+}
+
+type documentPermissionFilter struct {
+	ID    string `json:"id"`
+	Count int64  `json:"count"`
+}
+
+func (s *DocumentService) documentPermissionFilterCounts(ctx context.Context, opts dao.DocumentListOptions) ([]documentPermissionFilter, error) {
+	filters := make([]documentPermissionFilter, 0, 4)
+	checker := permission.NewDatabaseChecker(dao.DB)
+	cachedCtx := permission.WithRequestCache(ctx)
+	query := permission.ScopeQuery{
+		Kind:      permission.ResourceKindDocument,
+		Parent:    permission.ResourceRef{Kind: permission.ResourceKindDataset, ID: opts.KbID},
+		Operation: permission.OperationRead,
+	}
+	for _, option := range []struct {
+		id         string
+		permission int32
+	}{
+		{"read", permission.ResourcePermissionRead},
+		{"write", permission.ResourcePermissionWrite},
+		{"manage", permission.ResourcePermissionManage},
+		{"owner", permission.ResourcePermissionOwner},
+	} {
+		filterQuery := query
+		filterQuery.PermissionFilter = option.permission
+		accessScope, err := checker.QueryScope(cachedCtx, filterQuery)
+		if err != nil {
+			return nil, err
+		}
+		filterOpts := opts
+		filterOpts.AccessScope = &accessScope
+		count, err := s.documentDAO.CountByKBIDWithOptions(cachedCtx, dao.DB, filterOpts)
+		if err != nil {
+			return nil, err
+		}
+		filters = append(filters, documentPermissionFilter{ID: option.id, Count: count})
+	}
+	return filters, nil
 }
 
 func (s *DocumentService) getDocumentMetadataFilter(ctx context.Context, kbID string, docIDs []string) (map[string]interface{}, error) {

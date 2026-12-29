@@ -584,6 +584,9 @@ func (d *DatasetService) DeleteDatasetTx(ctx context.Context, db *gorm.DB, kb *e
 	datasetNameID := datasetNameAndID(kb)
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := deleteKnowledgebasePermissionConfigEE(ctx, tx, kb.ID); err != nil {
+			return fmt.Errorf("delete knowledgebase permission config for %s: %w", kb.ID, err)
+		}
 		// Match the run-identity paths: lock documents before ingestion tasks.
 		// Project only the columns the external cleanup needs.
 		var documents []entity.Document
