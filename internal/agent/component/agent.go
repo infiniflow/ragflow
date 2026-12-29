@@ -2087,13 +2087,13 @@ func mergeAgentParam(base AgentParam, inputs map[string]any) AgentParam {
 		p.VisualFilesVar = v
 	}
 	overrides, _ := nestedMapFrom(inputs, "tool_params")
+	if len(overrides) > 0 {
+		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
+	}
 	if tools, params, subAgents, ok := agentToolsFrom(inputs, "tools", overrides); ok {
 		p.Tools = tools
 		p.SubAgents = subAgents
 		p.ToolParams = mergeToolParams(p.ToolParams, params)
-	}
-	if len(overrides) > 0 {
-		p.ToolParams = mergeToolParams(p.ToolParams, overrides)
 	}
 	if v, ok := boolFrom(inputs, "optimize_multi_turn"); ok {
 		p.OptimizeMultiTurn = v
@@ -2324,19 +2324,14 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 		// with the default advertised by another retrieval instance.
 		reserved := make(map[string]struct{})
 		advertised := make(map[string]struct{})
-		// A string tool owns its node-level lookup key even when a Canvas
-		// object precedes it. The final tool_params merge replaces that key.
-		configured := make(map[string]map[string]any)
-		if len(overrides) > 0 {
-			normalized := mergeToolParams(nil, overrides)
-			for _, item := range x {
-				if name, ok := item.(string); ok {
-					key := strings.ToLower(strings.TrimSpace(name))
-					if cfg := normalized[key]; cfg != nil {
-						configured[key] = cfg
-						reserved[key] = struct{}{}
-					}
-				}
+		// A string entry owns its node-level settings even if an inline
+		// object with the same lookup key appears first.
+		normalized := mergeToolParams(nil, overrides)
+		stringsWithParams := make(map[string]bool)
+		for _, item := range x {
+			if name, ok := item.(string); ok {
+				key := strings.ToLower(strings.TrimSpace(name))
+				stringsWithParams[key] = normalized[key] != nil
 			}
 		}
 		type duplicateRetrieval struct {
@@ -2354,7 +2349,7 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 					continue
 				}
 				toolName, component = tool, tool
-				if cfg := configured[strings.ToLower(strings.TrimSpace(tool))]; cfg != nil {
+				if cfg := normalized[strings.ToLower(strings.TrimSpace(tool))]; cfg != nil {
 					toolParams = cloneMap(cfg)
 					if c, ok := stringFrom(cfg, "component_name"); ok && c != "" {
 						component = c
@@ -2380,10 +2375,18 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 			}
 			out = append(out, toolName)
 			key := strings.ToLower(strings.TrimSpace(toolName))
+			if _, object := item.(map[string]any); object && normalized[key] != nil && !stringsWithParams[key] && params[key] == nil {
+				if agenttool.RetrievalFunctionName(component, function) != "" {
+					maps.Copy(toolParams, normalized[key])
+					function, _ = stringFrom(toolParams, "function_name")
+				} else {
+					// Keep the existing whole-map override for non-retrieval tools.
+					toolParams = normalized[key]
+				}
+			}
 			if visible := strings.ToLower(agenttool.RetrievalFunctionName(component, function)); visible != "" {
 				_, taken := advertised[visible]
-				_, object := item.(map[string]any)
-				if taken || params[key] != nil || (object && configured[key] != nil) {
+				if taken || params[key] != nil {
 					if toolParams == nil {
 						toolParams = map[string]any{"component_name": component}
 					}
@@ -2402,6 +2405,7 @@ func agentToolsFrom(inputs map[string]any, name string, overrides map[string]map
 		for _, dup := range duplicates {
 			alias := uniqueAgentToolName(dup.name, reserved)
 			reserved[alias] = struct{}{}
+			maps.Copy(dup.params, normalized[alias])
 			dup.params["function_name"] = alias
 			out[dup.index] = alias
 			params[alias] = dup.params

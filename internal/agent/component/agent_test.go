@@ -1867,25 +1867,36 @@ func TestAgentRetrievalMixedCanvasNames(t *testing.T) {
 }
 
 func TestAgentRetrievalConfiguredNames(t *testing.T) {
+	previous := agenttool.GetRetrievalService()
+	fake := &recordingRetrievalService{}
+	agenttool.SetRetrievalService(fake)
+	defer agenttool.SetRetrievalService(previous)
 	retrieval := map[string]any{"component_name": "Retrieval", "params": map[string]any{"kb_ids": []any{"faq"}}}
 	child := map[string]any{"component_name": "Agent", "function_name": "search_my_dateset_2"}
+	named := map[string]any{"retrieval": map[string]any{"function_name": "lookup_instructions", "kb_ids": []any{"instructions"}}}
+	override := map[string]any{"kb_ids": []any{"instructions"}}
+	other := map[string]any{"component_name": "search_my_dataset", "params": map[string]any{"kb_ids": []any{"inline"}}}
 	for _, tc := range []struct {
-		items    []any
-		names    []string
-		datasets []string
+		items     []any
+		overrides map[string]any
+		names     []string
+		datasets  []string
 	}{
-		{[]any{retrieval, "retrieval"}, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
-		{[]any{"retrieval", retrieval}, []string{"lookup_instructions", "search_my_dateset"}, []string{"instructions", "faq"}},
-		{[]any{retrieval, retrieval, child}, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "faq"}},
+		{[]any{retrieval, "retrieval"}, named, []string{"search_my_dateset", "lookup_instructions"}, []string{"faq", "instructions"}},
+		{[]any{"retrieval", retrieval}, named, []string{"lookup_instructions", "search_my_dateset"}, []string{"instructions", "faq"}},
+		{[]any{retrieval, retrieval, child}, nil, []string{"search_my_dateset", "search_my_dateset_3", "search_my_dateset_2"}, []string{"faq", "faq"}},
+		{[]any{retrieval, retrieval}, map[string]any{"search_my_dateset_2": override}, []string{"search_my_dateset", "search_my_dateset_2"}, []string{"faq", "instructions"}},
+		{[]any{retrieval, other}, map[string]any{
+			"retrieval":         map[string]any{"function_name": "lookup_first", "kb_ids": []any{"first"}},
+			"search_my_dataset": map[string]any{"function_name": "lookup_second", "kb_ids": []any{"second"}},
+		}, []string{"lookup_first", "lookup_second"}, []string{"first", "second"}},
+		{[]any{retrieval, "retrieval"}, map[string]any{"retrieval": override}, []string{"search_my_dateset", "search_my_dateset_2"}, []string{"faq", "instructions"}},
 	} {
-		inputs := map[string]any{"tools": tc.items}
-		if len(tc.items) == 2 {
-			inputs["tool_params"] = map[string]any{"retrieval": map[string]any{"function_name": "lookup_instructions", "kb_ids": []any{"instructions"}}}
-		}
-		p := agentParamFromMap(inputs)
+		p := agentParamFromMap(map[string]any{"tools": tc.items, "tool_params": tc.overrides})
 		tools, err := buildAgentTools(t.Context(), p)
 		if err != nil || len(tools) != len(tc.names) {
-			t.Fatalf("build tools %v: %v, count %d", tc.names, err, len(tools))
+			t.Errorf("build tools %v: %v, count %d", tc.names, err, len(tools))
+			continue
 		}
 		for i, tool := range tools {
 			info, err := tool.Info(t.Context())
@@ -1893,7 +1904,11 @@ func TestAgentRetrievalConfiguredNames(t *testing.T) {
 				t.Errorf("tool %d: got %+v, %v, want %s", i, info, err, tc.names[i])
 			}
 			if i < len(tc.datasets) {
-				ids, _ := p.ToolParams[strings.ToLower(p.Tools[i])]["kb_ids"].([]any)
+				fake.datasetIDs = nil
+				if _, err := tool.(einotool.InvokableTool).InvokableRun(t.Context(), `{"query":"test"}`); err != nil {
+					t.Fatal(err)
+				}
+				ids := fake.datasetIDs
 				if len(ids) != 1 || ids[0] != tc.datasets[i] {
 					t.Errorf("tool %d: got %v want %s", i, ids, tc.datasets[i])
 				}
