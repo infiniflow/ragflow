@@ -78,48 +78,60 @@ func updateConversationHistory(ctx context.Context, db *gorm.DB, table, id strin
 		}
 	}
 	if update.DeleteMessageID != "" {
-		question, err := dao.FindConversationMessage(ctx, db, table, id, update.DeleteMessageID, "user", false)
-		if err != nil {
-			return err
-		}
-		positions := []int{question.Position}
-		answer, err := dao.ConversationMessageAt(ctx, db, table, id, update.DeleteMessageID, "assistant", question.Position+1)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if err == nil {
-			positions = append(positions, answer.Position)
-		}
-		if table == conversationMessageTable {
-			turn, err := dao.LockChatTurnAtPosition(db, id, question.Position)
-			if err != nil {
-				return err
-			}
-			if turn != nil {
-				if err := dao.DeleteChatTurnOperations(db, turn.ID); err != nil {
-					return err
-				}
-				if err := dao.UpdateChatTurn(db, turn.ID, map[string]interface{}{"phase": "deleted", "position": -1, "saved": false}); err != nil {
-					return err
-				}
-			}
-		}
-		return dao.DeleteConversationMessages(ctx, db, table, id, update.DeleteMessageID, positions)
+		return deleteConversationHistoryMessage(ctx, db, table, id, update.DeleteMessageID)
 	}
 	if update.FeedbackMessageID != "" {
-		message, err := dao.FindConversationMessage(ctx, db, table, id, update.FeedbackMessageID, "assistant", false)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		patch, err := update.Feedback(message.Metadata)
-		if err != nil {
-			return err
-		}
-		return dao.UpdateConversationMessage(ctx, db, table, id, update.FeedbackMessageID, "assistant", message.Position, patch)
+		return updateConversationHistoryFeedback(ctx, db, table, id, update)
 	}
+	return insertConversationHistoryMessage(ctx, db, table, id, update)
+}
+
+func deleteConversationHistoryMessage(ctx context.Context, db *gorm.DB, table, id, messageID string) error {
+	question, err := dao.FindConversationMessage(ctx, db, table, id, messageID, "user", false)
+	if err != nil {
+		return err
+	}
+	positions := []int{question.Position}
+	answer, err := dao.ConversationMessageAt(ctx, db, table, id, messageID, "assistant", question.Position+1)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err == nil {
+		positions = append(positions, answer.Position)
+	}
+	if table == conversationMessageTable {
+		turn, err := dao.LockChatTurnAtPosition(db, id, question.Position)
+		if err != nil {
+			return err
+		}
+		if turn != nil {
+			if err := dao.DeleteChatTurnOperations(db, turn.ID); err != nil {
+				return err
+			}
+			if err := dao.UpdateChatTurn(db, turn.ID, map[string]interface{}{"phase": "deleted", "position": -1, "saved": false}); err != nil {
+				return err
+			}
+		}
+	}
+	return dao.DeleteConversationMessages(ctx, db, table, id, messageID, positions)
+}
+
+func updateConversationHistoryFeedback(ctx context.Context, db *gorm.DB, table, id string, update ConversationHistoryUpdate) error {
+	message, err := dao.FindConversationMessage(ctx, db, table, id, update.FeedbackMessageID, "assistant", false)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	patch, err := update.Feedback(message.Metadata)
+	if err != nil {
+		return err
+	}
+	return dao.UpdateConversationMessage(ctx, db, table, id, update.FeedbackMessageID, "assistant", message.Position, patch)
+}
+
+func insertConversationHistoryMessage(ctx context.Context, db *gorm.DB, table, id string, update ConversationHistoryUpdate) error {
 	if update.Message == nil {
 		return nil
 	}
@@ -161,14 +173,8 @@ func claimChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistoryU
 	if active != 0 {
 		return dao.ErrTurnBusy
 	}
-	if update.CheckConfig != nil {
-		dialog, lockedConfig, err := dao.LockChatTurnDialog(db, turn.SessionID)
-		if err != nil {
-			return err
-		}
-		if err := update.CheckConfig(lockedConfig, dialog); err != nil {
-			return err
-		}
+	if err := checkChatTurnConfig(db, update); err != nil {
+		return err
 	}
 	turn.Generation, err = dao.NextChatTurnGeneration(db, turn.SessionID)
 	if err != nil {
@@ -200,6 +206,17 @@ func claimChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistoryU
 		update.Replay(rows)
 	}
 	return nil
+}
+
+func checkChatTurnConfig(db *gorm.DB, update ConversationHistoryUpdate) error {
+	if update.CheckConfig == nil {
+		return nil
+	}
+	dialog, lockedConfig, err := dao.LockChatTurnDialog(db, update.Turn.SessionID)
+	if err != nil {
+		return err
+	}
+	return update.CheckConfig(lockedConfig, dialog)
 }
 
 func finishChatTurn(ctx context.Context, db *gorm.DB, update ConversationHistoryUpdate) error {

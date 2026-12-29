@@ -103,7 +103,13 @@ func historyMutation(update ConversationHistoryUpdate) transaction.ConversationH
 			*update.Replay = inputs
 		}
 	}
-	mutation.Feedback = func(metadataJSON string) (map[string]interface{}, error) {
+	mutation.Feedback = historyFeedbackCallback(update)
+	mutation.Finish = historyFinishCallback(update)
+	return mutation
+}
+
+func historyFeedbackCallback(update ConversationHistoryUpdate) func(string) (map[string]interface{}, error) {
+	return func(metadataJSON string) (map[string]interface{}, error) {
 		patch := update.Feedback
 		metadata := make(map[string]json.RawMessage)
 		if metadataJSON != "" {
@@ -133,7 +139,10 @@ func historyMutation(update ConversationHistoryUpdate) transaction.ConversationH
 		patch["metadata"] = string(raw)
 		return patch, nil
 	}
-	mutation.Finish = func(metadataJSON string) (string, error) {
+}
+
+func historyFinishCallback(update ConversationHistoryUpdate) func(string) (string, error) {
+	return func(metadataJSON string) (string, error) {
 		turn := update.Turn
 		var meta map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(metadataJSON), &meta); err != nil {
@@ -152,5 +161,4 @@ func historyMutation(update ConversationHistoryUpdate) transaction.ConversationH
 		}
 		return string(metadata), nil
 	}
-	return mutation
 }

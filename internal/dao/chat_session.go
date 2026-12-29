@@ -95,20 +95,10 @@ func (dao *ChatSessionDAO) Create(ctx context.Context, db *gorm.DB, conv *entity
 
 // UpdateByID updates a chat session by ID
 func (dao *ChatSessionDAO) UpdateByID(ctx context.Context, db *gorm.DB, id string, updates map[string]interface{}) error {
-	if updates == nil {
-		updates = make(map[string]interface{})
+	updates, err := prepareSessionUpdate(updates)
+	if err != nil {
+		return err
 	}
-
-	for key := range updates {
-		switch key {
-		case "message", "Message", "messages", "Messages", "reference", "Reference":
-			return errors.New("does not support")
-		}
-	}
-
-	now := time.Now().Local()
-	updates["update_time"] = now.UnixMilli()
-	updates["update_date"] = now.Truncate(time.Second)
 
 	tx := db.WithContext(ctx)
 
@@ -351,4 +341,23 @@ func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, p
 	}
 
 	return total, sessions, nil
+}
+
+func prepareSessionUpdate(updates map[string]interface{}) (map[string]interface{}, error) {
+	if updates == nil {
+		updates = make(map[string]interface{})
+	}
+
+	for key := range updates {
+		switch key {
+		case "message", "Message", "messages", "Messages", "reference", "Reference":
+			return nil, errors.New("does not support")
+		}
+	}
+
+	now := time.Now().Local()
+	updates["update_time"] = now.UnixMilli()
+	updates["update_date"] = now.Truncate(time.Second)
+
+	return updates, nil
 }
