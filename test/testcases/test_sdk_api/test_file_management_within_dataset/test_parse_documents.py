@@ -16,6 +16,7 @@
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from unittest.mock import Mock
 
 import pytest
 from ragflow_sdk.modules.dataset import DataSet
@@ -166,6 +167,61 @@ class TestDocumentsParse:
         _assert_completed(rows, document_ids)
 
 
+@pytest.mark.p2
+def test_parse_documents_polls_only_pending_ids_in_batches(monkeypatch):
+    rag = Mock()
+    rag.post.return_value.json.return_value = {"code": 0}
+    dataset = DataSet(rag, {"id": "dataset"})
+    ids = [f"doc-{n}" for n in range(205)]
+    batches = []
+    sleeps = []
+
+    def get(_path, params):
+        selected = params.get("ids") or [params["id"]]
+        batches.append(selected)
+        rows = []
+        for doc_id in reversed(selected):
+            status = "RUNNING" if doc_id == ids[0] and not sleeps else "COMPLETED"
+            rows.append({"id": doc_id, "ingestion_status": status, "chunk_count": int(doc_id[4:])})
+        return Mock(json=lambda: {"code": 0, "data": {"docs": rows, "total": len(rows)}})
+
+    rag.get.side_effect = get
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    finished = dataset.parse_documents(ids + [ids[0]])
+    assert sorted(finished) == sorted((doc_id, "DONE", n, 0) for n, doc_id in enumerate(ids))
+    assert [len(batch) for batch in batches] == [100, 100, 5, 1]
+    assert batches[-1] == [ids[0]]
+    assert len(sleeps) == 1
+
+
+@pytest.mark.p2
+@pytest.mark.parametrize("missing", [False, True])
+def test_parse_documents_checks_ids_displaced_by_repeated_rows(missing):
+    # A document linked to multiple files can fill the first page on its own.
+    rag = Mock()
+    rag.post.return_value.json.return_value = {"code": 0}
+
+    def get(_path, params):
+        if params.get("id") == "two":
+            rows = [] if missing else [{"id": "two", "ingestion_status": "FAILED"}]
+            return Mock(json=lambda: {"code": 0, "data": {"docs": rows, "total": len(rows)}})
+        rows = [{"id": "one", "ingestion_status": "COMPLETED"} for _ in range(params["page_size"])]
+        return Mock(json=lambda: {"code": 0, "data": {"docs": rows, "total": 1000}})
+
+    rag.get.side_effect = get
+    dataset = DataSet(rag, {"id": "dataset"})
+    if missing:
+        with pytest.raises(RuntimeError, match="Document two not found"):
+            dataset.parse_documents(["one", "two"])
+    else:
+        assert sorted(dataset.parse_documents(["one", "two"])) == [("one", "DONE", 0, 0), ("two", "FAIL", 0, 0)]
+    assert rag.get.call_count == 2
+    first, second = rag.get.call_args_list
+    assert set(first.args[1].get("ids", [])) == {"one", "two"}
+    assert second.args[1]["id"] == "two"
+
+
 def test_get_documents_status_handles_terminal_and_progress_paths(monkeypatch):
     dataset = DataSet(None, {"id": "dataset-1"})
     states = {
@@ -176,10 +232,13 @@ def test_get_documents_status_handles_terminal_and_progress_paths(monkeypatch):
     }
     calls = []
 
-    def _list_documents(id=None, **_kwargs):
-        calls.append(id)
-        run, progress = states[id]
-        return [Document(None, {"id": id, "run": run, "progress": progress, "chunk_count": 2, "token_count": 4})]
+    def _list_documents(id=None, ids=None, **_kwargs):
+        rows = []
+        for doc_id in ids or [id]:
+            calls.append(doc_id)
+            run, progress = states[doc_id]
+            rows.append(Document(None, {"id": doc_id, "run": run, "progress": progress, "chunk_count": 2, "token_count": 4}))
+        return rows
 
     monkeypatch.setattr(dataset, "list_documents", _list_documents)
     monkeypatch.setattr("time.sleep", lambda *_args: pytest.fail("terminal documents must not be polled again"))
@@ -270,8 +329,8 @@ def _interrupt_with_statuses(monkeypatch, statuses):
             statuses[doc_id] = "STOPPED"
         return _Response({"code": 0})
 
-    def _list_documents(id=None, **_kwargs):
-        return [Document(None, {"id": id, "ingestion_status": statuses[id], "chunk_count": 1, "token_count": 2})]
+    def _list_documents(id=None, ids=None, **_kwargs):
+        return [Document(None, {"id": doc_id, "ingestion_status": statuses[doc_id], "chunk_count": 1, "token_count": 2}) for doc_id in ids or [id]]
 
     def _sleep(_seconds):
         if interrupts:
