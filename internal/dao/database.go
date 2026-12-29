@@ -874,6 +874,7 @@ func autoMigrateModels() []interface{} {
 		&entity.IngestionTask{},
 		&entity.IngestionTaskLog{},
 		&entity.KnowledgeCompileDataset{},
+		&entity.KnowledgeCompileWriteLock{},
 		&entity.KnowledgeCompileBacklog{},
 		&entity.KnowledgeCompileInflight{},
 		&entity.WikiDocumentDirty{},

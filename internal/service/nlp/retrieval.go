@@ -1427,7 +1427,7 @@ func (s *RetrievalService) GetVector(ctx context.Context, txt string, embModel *
 	// Voyage query / Jina retrieval.query / NVIDIA query). Embedding the search
 	// text as a document would place the query vector in the wrong space for
 	// those providers.
-	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil)
+	embeddings, err := embModel.Embed(ctx, models.EmbedRequest{Texts: []string{txt}, Query: true}, embeddingConfig, nil, models.ModelCallTaskRetrievalEmbedding)
 	if err != nil {
 		return nil, fmt.Errorf("%w: query embedding failed: %w", ErrEmbeddingModelSide, err)
 	}

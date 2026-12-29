@@ -1596,7 +1596,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 			case "chat", "vlm", "vision", "image2text":
 				msg := []modelModule.Message{{Role: "user", Content: "Hi"}}
 				chatModel := modelModule.NewChatModel(driver, &modelName, apiConfig)
-				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil)
+				_, err = chatModel.ChatWithMessages(ctx, msg, nil, nil, modelModule.ModelCallTaskModelVerification)
 			case "embedding":
 				// Provider discovery can return models without catalog limits. Apply
 				// the strict validator whenever the model has the metadata required
@@ -1614,7 +1614,7 @@ func verifyProviderModel(ctx context.Context, driver modelModule.ModelDriver, pr
 						maxTokens = *model.MaxTokens
 					}
 					embeddingModel := modelModule.NewEmbeddingModel(driver, &modelName, apiConfig, maxTokens)
-					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil)
+					_, err = embeddingModel.Embed(ctx, modelModule.EmbedRequest{Texts: []string{"test"}}, nil, nil, modelModule.ModelCallTaskModelVerification)
 				}
 			case "rerank":
 				rerankRequest := modelModule.RerankRequest{

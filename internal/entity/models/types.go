@@ -412,11 +412,14 @@ type ChatConfig struct {
 	// (`response_format: {"type": "json_object"}`). Knowledge compilation sets
 	// it so a prose reply does not fail JSON parsing. nil leaves the request
 	// without response_format, as the provider default.
-	JSONMode        *bool
-	Tools           interface{}               `json:"tools,omitempty"`
-	ToolChoice      *string                   `json:"tool_choice,omitempty"`
-	ToolChoiceValue any                       `json:"-"`
-	ToolCallsResult *[]map[string]interface{} `json:"-"`
+	JSONMode *bool
+	// JSONResponseMode records whether a JSON reply may be an object or array.
+	// It is consumed by model-cache validation and does not alter driver options.
+	JSONResponseMode JSONResponseMode          `json:"-"`
+	Tools            interface{}               `json:"tools,omitempty"`
+	ToolChoice       *string                   `json:"tool_choice,omitempty"`
+	ToolChoiceValue  any                       `json:"-"`
+	ToolCallsResult  *[]map[string]interface{} `json:"-"`
 	// UsageResult receives the token usage extracted from the final
 	// streaming chunk when stream_options.include_usage is true.
 	// The ChatStreamlyWithSender driver writes to this pointer (if
@@ -1016,7 +1019,7 @@ func (m *ChatModel) Info() *ModelInfo {
 }
 
 // ChatWithMessages sends a non-streaming chat request through the model wrapper.
-func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage) (*ChatResponse, error) {
+func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, tasks ...ModelCallTask) (*ChatResponse, error) {
 	if m == nil || m.ModelDriver == nil {
 		return nil, errors.New("chat model: driver is nil")
 	}
@@ -1028,11 +1031,35 @@ func (m *ChatModel) ChatWithMessages(ctx context.Context, messages []Message, co
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage))
+	modelUsage := usageFor(m.info, usage)
+	cache := modelCacheForTask(resolveModelCallTask(tasks))
+	if cache == nil || !cache.Enabled() {
+		return m.ModelDriver.ChatWithMessages(ctx, modelName, messages, m.APIConfig, config, modelUsage)
+	}
+	clearProviderUsage(modelUsage)
+	scope := chatModelCacheScope("chat", modelName, m.ModelDriver, m.APIConfig, m.info, m.ModelID)
+	driverMessages := cloneMessages(messages)
+	driverConfig := cloneChatConfig(config)
+	driverAPIConfig := cloneAPIConfig(m.APIConfig)
+	driverUsage := cloneModelUsage(modelUsage)
+	response, cacheHit, loaded, err := cache.doChat(ctx, scope, messages, config, func(loadCtx context.Context) (*ChatResponse, *ChatConfig, *common.ModelUsage, error) {
+		response, err := m.ModelDriver.ChatWithMessages(loadCtx, modelName, driverMessages, driverAPIConfig, driverConfig, driverUsage)
+		return response, driverConfig, driverUsage, err
+	})
+	if loaded != nil {
+		copyChatConfigOutputs(config, loaded.config)
+		if modelUsage != nil && loaded.usage != nil {
+			*modelUsage = *loaded.usage
+		}
+	}
+	if cacheHit {
+		clearProviderUsage(modelUsage)
+	}
+	return response, err
 }
 
 // ChatStreamlyWithSender streams chat deltas through sender.
-func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error) error {
+func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Message, config *ChatConfig, usage *common.ModelUsage, sender func(*string, *string) error, tasks ...ModelCallTask) error {
 	if m == nil || m.ModelDriver == nil {
 		return errors.New("chat model: driver is nil")
 	}
@@ -1044,7 +1071,20 @@ func (m *ChatModel) ChatStreamlyWithSender(ctx context.Context, messages []Messa
 	if m.ModelName != nil {
 		modelName = *m.ModelName
 	}
-	return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, usageFor(m.info, usage), sender)
+	modelUsage := usageFor(m.info, usage)
+	cache := modelCacheForTask(resolveModelCallTask(tasks))
+	if cache == nil || !cache.Enabled() {
+		return m.ModelDriver.ChatStreamlyWithSender(ctx, modelName, messages, m.APIConfig, config, modelUsage, sender)
+	}
+	clearProviderUsage(modelUsage)
+	scope := chatModelCacheScope("chat-stream", modelName, m.ModelDriver, m.APIConfig, m.info, m.ModelID)
+	cacheHit, err := cache.doChatStream(ctx, scope, messages, config, sender, func(loadCtx context.Context, streamSender func(*string, *string) error) error {
+		return m.ModelDriver.ChatStreamlyWithSender(loadCtx, modelName, messages, m.APIConfig, config, modelUsage, streamSender)
+	})
+	if cacheHit {
+		clearProviderUsage(modelUsage)
+	}
+	return err
 }
 
 func (m *ChatModel) withDefaults(config *ChatConfig) *ChatConfig {

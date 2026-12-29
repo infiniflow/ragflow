@@ -1678,7 +1678,7 @@ func buildAgentChatModel(ctx context.Context, p AgentParam) (*models.EinoChatMod
 		Temperature: p.Temperature,
 		Thinking:    new(p.Thinking == "enabled"),
 	}
-	return models.NewEinoChatModel(cm, chatCfg), nil
+	return models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow), nil
 }
 
 // artifactEntry is the shape of a single tool-returned artifact

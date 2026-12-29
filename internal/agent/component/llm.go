@@ -231,38 +231,15 @@ func (e *einoChatInvoker) Invoke(ctx context.Context, db *gorm.DB, req ChatInvok
 	apiKey := req.APIKey
 	cfg := &models.APIConfig{ApiKey: &apiKey}
 	cm := models.NewChatModel(d, &modelName, cfg)
-
-	chatCfg := &models.ChatConfig{
-		Temperature: req.Temperature,
-		TopP:        req.TopP,
-		MaxTokens:   req.MaxTokens,
-	}
-	chatCfg.Thinking = new(req.Thinking == "enabled")
-	wrapper := models.NewEinoChatModel(cm, chatCfg)
-	einoMsgs := toEinoMessages(req.Messages)
-	infos, choice := toolOptions(req.Tools, req.ToolChoice)
-	if len(infos) > 0 {
-		withTools, err := wrapper.WithTools(infos)
-		if err != nil {
-			return nil, err
-		}
-		wrapper = withTools.(*models.EinoChatModel).WithToolChoice(choice)
-	}
-	out, err := wrapper.Generate(ctx, einoMsgs)
+	wrapper, err := buildChatWrapper(cm, req)
 	if err != nil {
 		return nil, err
 	}
-	resp := &ChatInvokeResponse{
-		Content:  out.Content,
-		Thinking: out.ReasoningContent,
-		Model:    modelName,
-		Stopped:  true,
-		Usage:    usageFromMessage(out),
+	out, err := wrapper.Generate(ctx, toEinoMessages(req.Messages), models.WithModelCallTask(models.ModelCallTaskAgentWorkflow))
+	if err != nil {
+		return nil, err
 	}
-	if calls := nativeToolCalls(out.ToolCalls); len(calls) > 0 {
-		resp.ToolCalls = calls
-	}
-	return resp, nil
+	return chatInvokeResponse(modelName, out), nil
 }
 
 // usageFromMessage copies the call's own token split - which the model attaches to the
@@ -395,7 +372,7 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 	chatCfg := &models.ChatConfig{Temperature: req.Temperature, TopP: req.TopP, MaxTokens: req.MaxTokens}
 	chatCfg.Thinking = new(req.Thinking == "enabled")
 
-	wrapper := models.NewEinoChatModel(cm, chatCfg)
+	wrapper := models.NewEinoChatModel(cm, chatCfg).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow)
 	if infos, choice := toolOptions(req.Tools, req.ToolChoice); len(infos) > 0 {
 		withTools, err := wrapper.WithTools(infos)
 		if err != nil {
@@ -417,7 +394,7 @@ func (e *einoChatInvoker) Stream(ctx context.Context, _ *gorm.DB, req ChatInvoke
 // index: the first delta seeds the entry, and later deltas append to the
 // arguments string. The full list is committed once the stream ends.
 func streamEinoChat(ctx context.Context, wrapper *models.EinoChatModel, msgs []*schema.Message, cm *models.ChatModel, modelName string, onDelta func(delta string, isThink bool) error) (*ChatInvokeResponse, error) {
-	sr, err := wrapper.Stream(ctx, msgs)
+	sr, err := wrapper.Stream(ctx, msgs, models.WithModelCallTask(models.ModelCallTaskAgentWorkflow))
 	if err != nil {
 		return nil, err
 	}
@@ -535,22 +512,44 @@ func (c *resolvedModelInvoker) resolvedChatWrapper(modelName string, req ChatInv
 	if cm.ModelName == nil || *cm.ModelName != modelName {
 		cm = models.NewChatModelWithInfo(cm.ModelDriver, &modelName, cm.APIConfig, cm.Info(), cm.ModelID)
 	}
-	chatCfg := &models.ChatConfig{
+	wrapper, err := buildChatWrapper(cm, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	return wrapper, cm, nil
+}
+
+func buildChatWrapper(model *models.ChatModel, req ChatInvokeRequest) (*models.EinoChatModel, error) {
+	chatConfig := &models.ChatConfig{
 		Temperature: req.Temperature,
 		TopP:        req.TopP,
 		MaxTokens:   req.MaxTokens,
+		Thinking:    new(req.Thinking == "enabled"),
 	}
-	chatCfg.Thinking = new(req.Thinking == "enabled")
-	wrapper := models.NewEinoChatModel(cm, chatCfg)
-	infos, choice := toolOptions(req.Tools, req.ToolChoice)
-	if len(infos) > 0 {
-		withTools, err := wrapper.WithTools(infos)
-		if err != nil {
-			return nil, nil, err
-		}
-		wrapper = withTools.(*models.EinoChatModel).WithToolChoice(choice)
+	wrapper := models.NewEinoChatModel(model, chatConfig).WithDefaultCallTask(models.ModelCallTaskAgentWorkflow)
+	toolInfos, choice := toolOptions(req.Tools, req.ToolChoice)
+	if len(toolInfos) == 0 {
+		return wrapper, nil
 	}
-	return wrapper, cm, nil
+	withTools, err := wrapper.WithTools(toolInfos)
+	if err != nil {
+		return nil, err
+	}
+	return withTools.(*models.EinoChatModel).WithToolChoice(choice), nil
+}
+
+func chatInvokeResponse(modelName string, message *schema.Message) *ChatInvokeResponse {
+	response := &ChatInvokeResponse{
+		Content:  message.Content,
+		Thinking: message.ReasoningContent,
+		Model:    modelName,
+		Stopped:  true,
+		Usage:    usageFromMessage(message),
+	}
+	if calls := nativeToolCalls(message.ToolCalls); len(calls) > 0 {
+		response.ToolCalls = calls
+	}
+	return response
 }
 
 // modelFor returns the model to call: the request's override when set, else the
@@ -575,21 +574,11 @@ func (c *resolvedModelInvoker) Invoke(ctx context.Context, db *gorm.DB, req Chat
 	if err != nil {
 		return nil, err
 	}
-	out, err := wrapper.Generate(ctx, toEinoMessages(req.Messages))
+	out, err := wrapper.Generate(ctx, toEinoMessages(req.Messages), models.WithModelCallTask(models.ModelCallTaskAgentWorkflow))
 	if err != nil {
 		return nil, err
 	}
-	resp := &ChatInvokeResponse{
-		Content:  out.Content,
-		Thinking: out.ReasoningContent,
-		Model:    modelName,
-		Stopped:  true,
-		Usage:    usageFromMessage(out),
-	}
-	if calls := nativeToolCalls(out.ToolCalls); len(calls) > 0 {
-		resp.ToolCalls = calls
-	}
-	return resp, nil
+	return chatInvokeResponse(modelName, out), nil
 }
 
 // Stream satisfies chat.StreamingInvoker, the seam
