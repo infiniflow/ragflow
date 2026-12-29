@@ -15,7 +15,11 @@
  */
 
 import { listUsers } from '@/services/admin-service';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { AdminUserKeys, useAdminUsers } from './use-admin-users';
 
@@ -45,6 +49,8 @@ function renderUsers() {
   });
   return { client, result };
 }
+
+afterEach(() => onlineManager.setOnline(true));
 
 beforeEach(() => {
   fetchUsers
@@ -182,4 +188,27 @@ it('keeps the total after a failed page but not after a failed search', async ()
   act(() => result.current.changeFilters({ status: 'inactive' }));
   await waitFor(() => expect(result.current.isError).toBe(true));
   expect(result.current.total).toBe(0);
+});
+
+it('does not show the total of the previous filters while a request is pending', async () => {
+  const { result } = renderUsers();
+  await waitFor(() => expect(result.current.total).toBe(47));
+  fetchUsers.mockImplementation(() => new Promise(() => {}));
+  act(() => result.current.changePage(2, 10));
+  expect(result.current.total).toBe(47);
+  act(() => result.current.changeFilters({ status: 'inactive' }));
+  expect(result.current.total).toBe(0);
+});
+
+it('keeps the requested page while the refresh is paused offline', async () => {
+  const { client, result } = renderUsers();
+  await waitFor(() => expect(result.current.total).toBe(47));
+  const params = { ...result.current.params, page: 5 };
+  client.setQueryData(AdminUserKeys.page(params), response(40).data);
+  act(() => onlineManager.setOnline(false));
+  act(() => result.current.changePage(5, 10));
+  expect(result.current.params.page).toBe(5);
+  act(() => onlineManager.setOnline(true));
+  await waitFor(() => expect(result.current.users?.[0].id).toBe('5'));
+  expect(result.current.params.page).toBe(5);
 });

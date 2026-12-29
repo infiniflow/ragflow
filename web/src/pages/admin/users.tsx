@@ -487,6 +487,11 @@ function AdminUserManagement() {
           </CardHeader>
 
           <CardContent>
+            {isError && (
+              <p role="alert" className="mb-4 text-sm text-state-error">
+                {t('admin.usersLoadFailed')}
+              </p>
+            )}
             <Table aria-busy={isLoading}>
               <colgroup>
                 <col width="*" />
@@ -504,7 +509,7 @@ function AdminUserManagement() {
               <DataTableContent
                 table={table}
                 loading={isLoading && !users}
-                emptyContent={isError ? t('admin.usersLoadFailed') : undefined}
+                emptyContent={isError ? null : undefined}
                 columnsLength={columnDefs.length}
                 rowClassName="group/row"
               />

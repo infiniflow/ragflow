@@ -16,7 +16,7 @@
 
 import type { ListUsersParams } from '@/interfaces/request/admin';
 import { listUsers } from '@/services/admin-service';
-import { hashKey, keepPreviousData, useQuery } from '@tanstack/react-query';
+import { hashKey, useQuery } from '@tanstack/react-query';
 import { useDebounceFn } from 'ahooks';
 import { useState } from 'react';
 
@@ -42,16 +42,13 @@ export function useAdminUsers() {
       return data;
     },
     retry: false,
-    placeholderData: keepPreviousData,
   });
 
-  // Keep the count when a page fails to load, but only for the same filters.
-  const { page: _page, page_size: _pageSize, ...filters } = params;
-  const filterKey = hashKey([filters]);
+  // Keep the count while a page loads or fails, but only for the same filters.
+  const filterKey = hashKey([{ ...params, page: 0, page_size: 0 }]);
   const [lastCount, setLastCount] = useState({ filterKey, total: 0 });
   if (
     query.data &&
-    !query.isPlaceholderData &&
     (lastCount.filterKey !== filterKey || lastCount.total !== query.data.total)
   ) {
     setLastCount({ filterKey, total: query.data.total });
@@ -64,8 +61,7 @@ export function useAdminUsers() {
   const lastPage = Math.max(1, Math.ceil(total / params.page_size));
   if (
     query.isSuccess &&
-    !query.isFetching &&
-    !query.isPlaceholderData &&
+    query.fetchStatus === 'idle' &&
     params.page > lastPage
   ) {
     setParams({ ...params, page: lastPage });
@@ -99,7 +95,7 @@ export function useAdminUsers() {
     changeFilters,
     resetFilters,
     search,
-    users: query.isPlaceholderData ? undefined : query.data?.data,
+    users: query.data?.data,
     isLoading: query.isFetching,
     isError: query.isError,
   };

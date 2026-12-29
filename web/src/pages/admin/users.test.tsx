@@ -54,15 +54,15 @@ jest.mock('@/components/ui/ragflow-pagination', () => ({
 const fetchUsers = jest.mocked(listUsers);
 
 function renderPage() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity } },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } })
-      }
-    >
+    <QueryClientProvider client={client}>
       <AdminUserManagement />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 beforeEach(() => {
@@ -101,4 +101,17 @@ it('shows an error and keeps the pager when a page fails to load', async () => {
   fireEvent.click(screen.getByText('total 47'));
   expect(await screen.findByText('admin.usersLoadFailed')).toBeInTheDocument();
   expect(screen.getByText('total 47')).toBeInTheDocument();
+});
+
+it('shows an error but keeps the rows when a refresh fails', async () => {
+  const client = renderPage();
+  await screen.findByText('ada@example.com');
+  fetchUsers.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => {
+    await client.invalidateQueries();
+  });
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'admin.usersLoadFailed',
+  );
+  expect(screen.getByText('ada@example.com')).toBeInTheDocument();
 });
