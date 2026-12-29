@@ -33,7 +33,8 @@ import (
 	"ragflow/internal/server/config"
 )
 
-func TestStructureMergeElasticsearch(t *testing.T) {
+func createStructureTestIndex(t *testing.T, index, kb string) *elasticsearch.Engine {
+	t.Helper()
 	if common.GetEnv(common.EnvESTest) != "1" || common.GetEnv(common.EnvESHost) == "" {
 		t.Skip("set ES_TEST=1 and ES_HOST to run against a test cluster")
 	}
@@ -46,20 +47,51 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer eng.Close()
-	tenant := fmt.Sprintf("mergecheck%d", time.Now().UnixNano())
-	index, kb := "ragflow_"+tenant, "kbmerge"
+	t.Cleanup(func() { _ = eng.Close() })
 	if exists, err := eng.ChunkStoreExists(ctx, index, kb); err != nil || exists {
 		t.Fatal("test index unavailable", err)
 	}
 	if err := eng.CreateChunkStore(ctx, index, kb, 4, "naive", "English"); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := eng.DropChunkStore(context.Background(), index, kb); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	return eng
+}
+
+func checkMergedGraph(t *testing.T, rows []map[string]any, desc string, count int, vector []float32) {
+	t.Helper()
+	if len(rows) != 3 {
+		t.Fatalf("got %d rows", len(rows))
+	}
+	relations := 0
+	for _, r := range rows {
+		if structureRowType(r) == "relation" {
+			relations++
+			if r["prop_kwd"] != "knows" || r["from_type_kwd"] != "Person" || r["to_type_kwd"] != "Company" {
+				t.Errorf("lost property or endpoint class: %v", r)
+			}
+		}
+		m, _ := kccommon.MetaInt(r, "mention_count_int")
+		v, _ := kccommon.VectorFromChunkMap(r, 4)
+		if structureRowPayload(r)["description"] != desc || int(m) != count || !slices.Equal(v, vector) ||
+			!slices.Equal(firstStringSlice(r["source_chunk_ids"]), strings.Split(desc, "\n")) {
+			t.Errorf("unexpected row %v, want %q %d %v", r, desc, count, vector)
+		}
+	}
+	if relations != 1 {
+		t.Fatalf("expected one directed relation, got %d", relations)
+	}
+}
+
+func TestStructureMergeElasticsearch(t *testing.T) {
+	ctx := t.Context()
+	tenant := fmt.Sprintf("mergecheck%d", time.Now().UnixNano())
+	index, kb := "ragflow_"+tenant, "kbmerge"
+	eng := createStructureTestIndex(t, index, kb)
 	reader := engineReader{eng: eng}
 	writer := engineWriter{eng: eng}
 	merge := func(doc, desc string, count int, v []float64) {
@@ -103,46 +135,22 @@ func TestStructureMergeElasticsearch(t *testing.T) {
 		}
 		return res.Chunks
 	}
-	check := func(desc string, count int, first float32) {
-		t.Helper()
-		rows := graphRows()
-		if len(rows) != 3 {
-			t.Fatalf("got %d rows", len(rows))
-		}
-		relations := 0
-		for _, r := range rows {
-			if structureRowType(r) == "relation" {
-				relations++
-				if r["prop_kwd"] != "knows" || r["from_type_kwd"] != "Person" || r["to_type_kwd"] != "Company" {
-					t.Errorf("lost property or endpoint class: %v", r)
-				}
-			}
-			m, _ := kccommon.MetaInt(r, "mention_count_int")
-			v, _ := kccommon.VectorFromChunkMap(r, 4)
-			if structureRowPayload(r)["description"] != desc || int(m) != count || len(v) != 4 || v[0] != first ||
-				!slices.Equal(firstStringSlice(r["source_chunk_ids"]), strings.Split(desc, "\n")) {
-				t.Errorf("unexpected row %v, want %s %d %g", r, desc, count, first)
-			}
-		}
-		if relations != 1 {
-			t.Fatalf("expected one directed relation, got %d", relations)
-		}
-	}
+
 	merge("doc1", "first", 2, []float64{1, 0, 0, 0})
 	merge("doc2", "second", 3, []float64{0, 1, 0, 0})
-	check("first\nsecond", 5, 0.5)
+	checkMergedGraph(t, graphRows(), "first\nsecond", 5, []float32{0.5, 0.5, 0, 0})
 	merge("doc1", "first", 2, []float64{1, 0, 0, 0})
-	check("first\nsecond", 5, 0.5)
+	checkMergedGraph(t, graphRows(), "first\nsecond", 5, []float32{0.5, 0.5, 0, 0})
 	merge("doc1", "updated", 4, []float64{0, 1, 0, 0})
-	check("updated\nsecond", 7, 0)
+	checkMergedGraph(t, graphRows(), "updated\nsecond", 7, []float32{0, 1, 0, 0})
 	if err := writer.StripMergedSources(ctx, tenant, kb, []string{"doc1"}); err != nil {
 		t.Fatal(err)
 	}
-	check("updated\nsecond", 7, 0)
+	checkMergedGraph(t, graphRows(), "updated\nsecond", 7, []float32{0, 1, 0, 0})
 	if err := writer.MergeStructure(ctx, tenant, kb, nil, map[string][]string{"doc1": nil}); err != nil {
 		t.Fatal(err)
 	}
-	check("second", 3, 0)
+	checkMergedGraph(t, graphRows(), "second", 3, []float32{0, 1, 0, 0})
 	if err := writer.StripMergedSources(ctx, tenant, kb, []string{"doc2"}); err != nil {
 		t.Fatal(err)
 	}

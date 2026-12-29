@@ -619,23 +619,123 @@ func filterWikiPageCandidates(candidates []kccommon.Product) []kccommon.Product 
 	return filtered
 }
 
-// processBatch applies out-of-order / tombstone handling, then recomputes and
-// writes the dataset-level merged products for the claimed closed batch. It
-// returns an error if any reader/dedup/writer step fails so the caller can
-// leave the batch for reclamation instead of acking dropped work.
+// Coalesce the ordered log by document. A Wiki refresh can follow a graph
+// compile in the same claim, so keep every variant since the last retraction.
+func coalesceBatchEntries(entries []BacklogEntry, supportsStructure bool) (map[string]BacklogEntry, map[string][]string) {
+	latest := make(map[string]BacklogEntry, len(entries))
+	replaced := make(map[string][]string)
+	for _, entry := range entries {
+		if entry.DocID == "" {
+			continue
+		}
+		switch EventType(entry.EventType) {
+		case EventTypeDeleted, EventTypeDisabled:
+			// A later completion may omit the previous graph. Retain that
+			// retirement only where a graph can exist or was explicitly named.
+			if supportsStructure || hasStructureVariant(entry.Variants) {
+				replaced[entry.DocID] = nil
+			}
+		case EventTypeCompleted, EventTypeEnabled:
+			previous := latest[entry.DocID]
+			if prev := EventType(previous.EventType); prev == EventTypeCompleted || prev == EventTypeEnabled {
+				if len(previous.Variants) == 0 || len(entry.Variants) == 0 {
+					entry.Variants = nil // An unscoped event covers every variant.
+				} else {
+					entry.Variants = common.AppendUnique(slices.Clip(previous.Variants), entry.Variants)
+				}
+			}
+		}
+		latest[entry.DocID] = entry
+	}
+	return latest, replaced
+}
+
+type batchDocuments struct {
+	completed          []BacklogEntry
+	deleted, retracted []string
+	clearTombs         []string
+	replaced           map[string][]string
+}
+
+func (c *Consumer) classifyBatchDocuments(kb string, entries []BacklogEntry, supportsStructure bool) batchDocuments {
+	latest, replaced := coalesceBatchEntries(entries, supportsStructure)
+	docs := batchDocuments{replaced: replaced}
+	ids := slices.Sorted(maps.Keys(latest))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.tombs == nil {
+		c.tombs = map[string]map[string]uint64{}
+	}
+	for _, id := range ids {
+		entry := latest[id]
+		event := EventType(entry.EventType)
+		switch event {
+		case EventTypeDeleted, EventTypeDisabled:
+			// A terminal retraction drops all contributions. Only deletion
+			// also discards the document products needed for re-enabling.
+			docs.retracted = append(docs.retracted, id)
+			docs.replaced[id] = nil
+			if event == EventTypeDeleted {
+				if c.tombs[kb] == nil {
+					c.tombs[kb] = map[string]uint64{}
+				}
+				c.tombs[kb][id] = 1
+				docs.deleted = append(docs.deleted, id)
+			}
+		case EventTypeCompleted, EventTypeEnabled:
+			docs.completed = append(docs.completed, entry)
+			// Re-ingestion clears the earlier deletion only after success.
+			if _, deleted := c.tombs[kb][id]; deleted && event == EventTypeCompleted {
+				docs.clearTombs = append(docs.clearTombs, id)
+			}
+		}
+	}
+	return docs
+}
+
+// Select non-Wiki inputs and record which old contributions they replace.
+// Replacing a variant also retires names and edges absent from its new output.
+func (docs batchDocuments) selectProducts(productsByDoc map[string][]kccommon.Product, supportsStructure bool) ([]kccommon.Product, bool) {
+	wikiOnly := len(docs.completed) > 0
+	var incoming []kccommon.Product
+	for _, entry := range docs.completed {
+		variants := entry.Variants
+		if len(variants) != 1 || variants[0] != string(kccommon.VariantWiki) {
+			wikiOnly = false
+		}
+		replaceStructure := (len(variants) == 0 && supportsStructure) || hasStructureVariant(variants)
+		for _, product := range productsForVariants(productsByDoc[entry.DocID], variants) {
+			switch product.Variant {
+			case kccommon.VariantWiki:
+				continue
+			case kccommon.VariantStructure, kccommon.VariantMindmap:
+				replaceStructure = true
+			}
+			incoming = append(incoming, product)
+		}
+		if _, retractedEarlier := docs.replaced[entry.DocID]; !retractedEarlier && replaceStructure {
+			docs.replaced[entry.DocID] = variants
+		}
+	}
+	return incoming, wikiOnly
+}
+
+// Preserve a graph failure when a subsequent shared Wiki rewrite also fails.
+func joinStructureError(batchErr *error, structureErr error) {
+	if !errors.Is(*batchErr, structureErr) {
+		*batchErr = errors.Join(structureErr, *batchErr)
+	}
+}
+
+// processBatch recomputes the dataset-level products for a closed batch.
+// Return failures to the caller so it retries the claim instead of acking it.
 func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, entries []BacklogEntry, taskTypes []string) (batchErr error) {
 	// Every page this batch writes or retracts belongs to one regeneration, and a
 	// reader restoring the version it leaves must get all of them together: the
 	// accumulator collects them across the writer calls below and the deferred
 	// flush records a single dataset version once the batch is done.
-	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb, func(writeCtx context.Context, fn func() error) error {
-		return c.withWriteLock(writeCtx, kb, token, fn)
-	})
-	defer func() {
-		if err := flushArtifactVersion(); err != nil {
-			batchErr = errors.Join(batchErr, fmt.Errorf("record structure removals: %w", err))
-		}
-	}()
+	ctx, flushArtifactVersion := withArtifactVersionBatch(ctx, kb)
+	defer flushArtifactVersion()
 	cacheBefore := llmcache.Snapshot()
 	defer func() {
 		delta := llmcache.Snapshot().Sub(cacheBefore)
@@ -656,77 +756,15 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		zap.String("tenant_id", tenant),
 		zap.Int("entries", len(entries)))
 	supportsStructure := c.writer.SupportsDatasetStructure()
-	c.mu.Lock()
-	if c.tombs == nil {
-		c.tombs = map[string]map[string]uint64{}
-	}
-	tomb := c.tombs[kb]
-	var completed []BacklogEntry
-	var deleted []string
-	var disabled []BacklogEntry
-	// Per-document tombstone clears are staged locally and committed only after
-	// the write/delete paths below return without error, so a failed batch
-	// leaves c.tombs untouched and can be retried on reclaim.
-	var pendingTombClear []string
-	// The last event determines the document's state. Keep all variants
-	// completed or re-enabled since its last retraction. A separate Wiki
-	// refresh can follow a graph compile in the same claim.
-	type docState struct {
-		winEvent EventType
-		variants []string
-	}
-	byDoc := make(map[string]docState, len(entries))
-	replaced := make(map[string][]string)
-	for _, e := range entries {
-		et := EventType(e.EventType)
-		switch et {
-		case EventTypeDeleted, EventTypeDisabled:
-			// A later completion may omit the previous graph. Retain that
-			// retirement only where a graph can exist or was explicitly named.
-			if supportsStructure || hasStructureVariant(e.Variants) {
-				replaced[e.DocID] = nil
-			}
-		case EventTypeCompleted, EventTypeEnabled:
-			prev := byDoc[e.DocID]
-			if prev.winEvent == EventTypeCompleted || prev.winEvent == EventTypeEnabled {
-				if len(prev.variants) == 0 || len(e.Variants) == 0 {
-					e.Variants = nil // An unscoped event covers every variant.
-				} else {
-					e.Variants = common.AppendUnique(slices.Clip(prev.variants), e.Variants)
-				}
-			}
+	docs := c.classifyBatchDocuments(kb, entries, supportsStructure)
+	finish := func(message string) {
+		c.mu.Lock()
+		for _, id := range docs.clearTombs {
+			delete(c.tombs[kb], id)
 		}
-		byDoc[e.DocID] = docState{winEvent: et, variants: e.Variants}
+		c.mu.Unlock()
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", message)
 	}
-	for docID, st := range byDoc {
-		switch st.winEvent {
-		case EventTypeDeleted:
-			// Record the tombstone for this batch's deletion so a stale
-			// completion is skipped. The tombstone is committed immediately
-			// (deletions are not rolled back on a failed batch because
-			// re-running the delete is idempotent).
-			if tomb == nil {
-				tomb = map[string]uint64{}
-				c.tombs[kb] = tomb
-			}
-			tomb[docID] = 1
-			deleted = append(deleted, docID)
-		case EventTypeDisabled:
-			disabled = append(disabled, BacklogEntry{DocID: docID, EventType: string(EventTypeDisabled), Variants: st.variants})
-		case EventTypeCompleted:
-			// A re-ingest after an earlier deletion: clear the prior
-			// tombstone (deferred until the batch succeeds).
-			if _, hadTomb := tomb[docID]; hadTomb {
-				pendingTombClear = append(pendingTombClear, docID)
-			}
-			completed = append(completed, BacklogEntry{DocID: docID, EventType: string(EventTypeCompleted), Variants: st.variants})
-		case EventTypeEnabled:
-			completed = append(completed, BacklogEntry{DocID: docID, EventType: string(EventTypeEnabled), Variants: st.variants})
-		}
-	}
-	// Sort for deterministic iteration in the delete/load passes below.
-	sort.Strings(deleted)
-	c.mu.Unlock()
 
 	// Per-entry detail (each claim carries a frozen, closed batch of doc events;
 	// log them on a single line so a batch can be reconstructed from the ingestor
@@ -738,59 +776,23 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 
 	common.Info("knowledge_compile: batch merge start",
 		zap.String("dataset_id", kb),
-		zap.Int("completed_docs", len(completed)),
-		zap.Int("deleted_docs", len(deleted)),
-		zap.Int("disabled_docs", len(disabled)),
+		zap.Int("completed_docs", len(docs.completed)),
+		zap.Int("deleted_docs", len(docs.deleted)),
+		zap.Int("disabled_docs", len(docs.retracted)-len(docs.deleted)),
 		zap.Strings("entries", entryDetails))
 
-	if len(deleted) == 0 && len(disabled) == 0 && len(completed) == 0 {
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "No document products require merging")
+	if len(docs.retracted) == 0 && len(docs.completed) == 0 {
+		finish("No document products require merging")
 		return nil
 	}
-	retractedDocIDs := append([]string(nil), deleted...)
-	for _, entry := range disabled {
-		retractedDocIDs = append(retractedDocIDs, entry.DocID)
-	}
-	retractedDocIDs = common.DeduplicateSorted(retractedDocIDs)
-	// Terminal retractions always run the full cleanup.
-	for _, docID := range retractedDocIDs {
-		replaced[docID] = nil
-	}
-	wikiDiff, err := c.prepareWikiContributionDiff(ctx, tenant, kb, completed, retractedDocIDs)
+	wikiDiff, err := c.prepareWikiContributionDiff(ctx, tenant, kb, docs.completed, docs.retracted)
 	if err != nil {
 		return err
 	}
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.10, "comparing_knowledge_contributions",
 		fmt.Sprintf("Comparing knowledge contributions: %d affected page(s)", len(wikiDiff.affectedKeys)))
-	wikiOnly := len(completed) > 0
-
-	// A completed variant replaces all of that document's previous contributions,
-	// including names or edges absent from its new output. An empty variant list
-	// covers all variants. Deleted and disabled documents contribute no products.
-	var incoming []kccommon.Product
-	for _, entry := range completed {
-		variants := entry.Variants
-		if len(variants) != 1 || variants[0] != string(kccommon.VariantWiki) {
-			wikiOnly = false
-		}
-		// Unscoped completions can retire an old graph even when the new
-		// output is empty, but only on engines that can store graph rows.
-		replaceStructure := (len(variants) == 0 && supportsStructure) || hasStructureVariant(variants)
-		for _, product := range productsForVariants(wikiDiff.productsByDoc[entry.DocID], variants) {
-			switch product.Variant {
-			case kccommon.VariantWiki:
-				continue
-			case kccommon.VariantStructure, kccommon.VariantMindmap:
-				replaceStructure = true
-			}
-			incoming = append(incoming, product)
-		}
-		if _, retractedEarlier := replaced[entry.DocID]; !retractedEarlier && replaceStructure {
-			replaced[entry.DocID] = variants
-		}
-	}
-
-	unchangedWikiOnly := len(retractedDocIDs) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0
+	incoming, wikiOnly := docs.selectProducts(wikiDiff.productsByDoc, supportsStructure)
+	unchangedWikiOnly := len(docs.retracted) == 0 && wikiOnly && len(wikiDiff.affectedKeys) == 0
 	// A legacy dataset may know a document's page identities only through the
 	// current merged rows. Preserve the recovered baseline under the claim's
 	// write lock before deleting or rewriting those rows. A failed batch can
@@ -813,23 +815,23 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	}
 
 	// Disabled documents retain their compiled rows for re-enabling.
-	if len(deleted) > 0 {
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(deleted)))
+	if len(docs.deleted) > 0 {
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.12, "deleting", fmt.Sprintf("Deleting products for %d document(s)", len(docs.deleted)))
 		if err := c.withWriteLock(ctx, kb, token, func() error {
-			return c.writer.DeleteDocLevelForDocs(ctx, tenant, kb, deleted)
+			return c.writer.DeleteDocLevelForDocs(ctx, tenant, kb, docs.deleted)
 		}); err != nil {
 			return err
 		}
 	}
 	// Retract Wiki sources, graph rows with no surviving source and navigation
 	// entries before a read failure can interrupt reconstruction of shared rows.
-	if len(retractedDocIDs) > 0 {
+	if len(docs.retracted) > 0 {
 		if err := c.withWriteLock(ctx, kb, token, func() error {
-			return c.writer.StripMergedSources(ctx, tenant, kb, retractedDocIDs)
+			return c.writer.StripMergedSources(ctx, tenant, kb, docs.retracted)
 		}); err != nil {
 			return err
 		}
-		if err := c.removeNavLocked(ctx, tenant, kb, token, retractedDocIDs); err != nil {
+		if err := c.removeNavLocked(ctx, tenant, kb, token, docs.retracted); err != nil {
 			if errors.Is(err, errClaimSuperseded) {
 				common.Info("knowledge_compile: batch stale before navigation removal, aborting (rewrite barrier)",
 					zap.String("dataset_id", kb))
@@ -838,44 +840,28 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 	}
 	var structureErr error
-	if len(replaced) > 0 {
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(replaced)))
+	if len(docs.replaced) > 0 {
+		c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.28, "merging_structure", fmt.Sprintf("Updating structure for %d document(s)", len(docs.replaced)))
 		if err := c.withWriteLock(ctx, kb, token, func() error {
-			structureErr = c.writer.MergeStructure(ctx, tenant, kb, incoming, replaced)
+			structureErr = c.writer.MergeStructure(ctx, tenant, kb, incoming, docs.replaced)
 			return structureErr
 		}); err != nil {
 			if structureErr == nil || len(wikiDiff.affectedKeys) == 0 || ctx.Err() != nil || errors.Is(err, errClaimSuperseded) {
 				return err
 			}
-			// A shared Wiki page still needs its body regenerated after source
-			// stripping. Finish that work and preserve both failures for retry.
-			defer func() {
-				if !errors.Is(batchErr, structureErr) {
-					batchErr = errors.Join(structureErr, batchErr)
-				}
-			}()
+			// Finish rewriting shared Wiki pages after stripping their sources.
+			defer joinStructureError(&batchErr, structureErr)
 		}
 	}
 	if unchangedWikiOnly {
-		c.mu.Lock()
-		for _, docID := range pendingTombClear {
-			delete(c.tombs[kb], docID)
-		}
-		c.mu.Unlock()
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "No dataset Wiki pages require updating")
+		finish("No dataset Wiki pages require updating")
 		return nil
 	}
-
-	if len(completed) == 0 && len(wikiDiff.affectedKeys) == 0 {
-		if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
+	if len(docs.completed) == 0 && len(wikiDiff.affectedKeys) == 0 {
+		if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, docs.retracted); err != nil {
 			return err
 		}
-		c.mu.Lock()
-		for _, docID := range pendingTombClear {
-			delete(c.tombs[kb], docID)
-		}
-		c.mu.Unlock()
-		c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", "Document availability changes applied")
+		finish("Document availability changes applied")
 		return nil
 	}
 	deduper, err := c.factory(ctx, tenant)
@@ -913,7 +899,7 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 	// Graph, Timeline, and Mindmap products have no navigation projection.
 	navIn := navInputFromProducts(kb, incoming)
 	c.reportProgress(ctx, tenant, kb, token, taskTypes, 0.40, "merging_navigation", fmt.Sprintf("Merging navigation products: %d", len(navIn)))
-	if docsWithoutNav := completedDocsWithoutNavInput(completed, navIn); len(docsWithoutNav) > 0 {
+	if docsWithoutNav := completedDocsWithoutNavInput(docs.completed, navIn); len(docsWithoutNav) > 0 {
 		if err := c.removeNavLocked(ctx, tenant, kb, token, docsWithoutNav); err != nil {
 			return err
 		}
@@ -1243,27 +1229,19 @@ func (c *Consumer) processBatch(ctx context.Context, tenant, kb, token string, e
 		}
 		return err
 	}
-	if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, retractedDocIDs); err != nil {
+	if err := c.commitWikiContributions(ctx, tenant, kb, wikiDiff.currentByDoc, docs.retracted); err != nil {
 		return err
 	}
 	if structureErr != nil {
 		return structureErr
 	}
 
-	// All merge and delete paths succeeded: commit the staged tombstone
-	// clears. These are only now persisted so a failed batch leaves c.tombs
-	// untouched and a later reclaim can retry.
-	c.mu.Lock()
-	for _, docID := range pendingTombClear {
-		delete(c.tombs[kb], docID)
-	}
-	c.mu.Unlock()
 	common.Info("knowledge_compile: batch merge complete",
 		zap.String("dataset_id", kb),
-		zap.Int("completed_docs", len(completed)),
-		zap.Int("deleted_docs", len(deleted)),
+		zap.Int("completed_docs", len(docs.completed)),
+		zap.Int("deleted_docs", len(docs.deleted)),
 		zap.Int("merged_rows_written", len(mergedFinal)))
-	c.reportProgress(ctx, tenant, kb, token, taskTypes, 1, "completed", fmt.Sprintf("Knowledge compilation completed: %d merged products", len(mergedFinal)))
+	finish(fmt.Sprintf("Knowledge compilation completed: %d merged products", len(mergedFinal)))
 	c.maybePruneWikiMapState(ctx, tenant, kb)
 	return nil
 }
@@ -1973,6 +1951,24 @@ func (e structureEntities) resolve(key, name, typ string) (string, string, bool)
 	return classes[""].name, typ, true
 }
 
+func (e structureEntities) resolveProduct(p kccommon.Product) (structureBucket, bool) {
+	b, ok := structureProductBucket(p)
+	if !ok {
+		return structureBucket{}, false
+	}
+	if b.FromEntity == "" {
+		_, b.Type, ok = e.resolve(b.entityKey(b.Name), b.Name, b.Type)
+		return b, ok
+	}
+	b.FromEntity, b.FromType, ok = e.resolve(b.entityKey(b.FromEntity), b.FromEntity, b.FromType)
+	if !ok {
+		return structureBucket{}, false
+	}
+	b.ToEntity, b.ToType, ok = e.resolve(b.entityKey(b.ToEntity), b.ToEntity, b.ToType)
+	b.Name = b.FromEntity + " -> " + b.ToEntity
+	return b, ok
+}
+
 // structureBuckets folds current document products in a stable order, independent
 // of batch delivery and engine scan order. A relation can reference an unchanged
 // entity from an earlier batch.
@@ -1995,22 +1991,9 @@ func structureBuckets(products []kccommon.Product, entities structureEntities) [
 	var buckets []structureBucket
 	var descriptions [][]string
 	for _, p := range products {
-		b, ok := structureProductBucket(p)
+		b, ok := entities.resolveProduct(p)
 		if !ok {
 			continue
-		}
-		if b.FromEntity == "" {
-			_, b.Type, _ = entities.resolve(b.entityKey(b.Name), b.Name, b.Type)
-		} else {
-			b.FromEntity, b.FromType, ok = entities.resolve(b.entityKey(b.FromEntity), b.FromEntity, b.FromType)
-			if !ok {
-				continue
-			}
-			b.ToEntity, b.ToType, ok = entities.resolve(b.entityKey(b.ToEntity), b.ToEntity, b.ToType)
-			if !ok {
-				continue
-			}
-			b.Name = b.FromEntity + " -> " + b.ToEntity
 		}
 		key := b.key()
 		idx, found := index[key]

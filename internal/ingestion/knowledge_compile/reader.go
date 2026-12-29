@@ -504,6 +504,40 @@ func structureKeyword(row, payload map[string]any, column, field string) string 
 	return common.FirstNonEmpty(common.FirstEngineString(row[column]), common.FirstEngineString(payload[field]))
 }
 
+func decodeStructurePayload(content, id, variant string) map[string]any {
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(content), &payload); err != nil {
+		if strings.HasPrefix(strings.TrimSpace(content), "{") {
+			common.Warn("knowledge_compile: failed to decode structure payload",
+				zap.String("row_id", id), zap.String("compile_kwd", variant), zap.Error(err))
+		}
+		return nil
+	}
+	return payload
+}
+
+func restoreRelationMetadata(c, payload, meta map[string]any) {
+	if v := structureKeyword(c, payload, "from_entity_kwd", "from"); v != "" {
+		meta["from"] = v
+		meta["kind"] = "relation"
+	}
+	if v := structureKeyword(c, payload, "to_entity_kwd", "to"); v != "" {
+		meta["to"] = v
+		meta["kind"] = "relation"
+	}
+	if kccommon.MetaString(meta, "kind") == "relation" {
+		if v := structureKeyword(c, payload, "prop_kwd", "type"); v != "" {
+			meta["relation_type"] = v
+		}
+		if v := structureKeyword(c, payload, "from_type_kwd", "from_type"); v != "" {
+			meta["from_type"] = v
+		}
+		if v := structureKeyword(c, payload, "to_type_kwd", "to_type"); v != "" {
+			meta["to_type"] = v
+		}
+	}
+}
+
 // productFromChunkMap reconstructs a kccommon.Product from a stored compiled
 // chunk document. It reads the payload from content_with_weight and the
 // embedding from the q_<dim>_vec column.
@@ -543,17 +577,9 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 		if c["available_int"] != nil && !merged {
 			return kccommon.Product{}, false
 		}
-		if err := json.Unmarshal([]byte(content), &payload); err != nil {
-			if strings.HasPrefix(strings.TrimSpace(content), "{") {
-				common.Warn("knowledge_compile: failed to decode structure payload",
-					zap.String("row_id", id), zap.String("compile_kwd", variant), zap.Error(err))
-			}
-			payload = nil
-		}
+		payload = decodeStructurePayload(content, id, variant)
 	}
-	if v := asString(c["compile_kwd"]); v != "" {
-		meta["compile_kwd"] = v
-	}
+	meta["compile_kwd"] = variant
 	if v := structureKeyword(c, payload, "name_kwd", "name"); v != "" {
 		name := v
 		for _, key := range []string{"name", "text", "term", "title"} {
@@ -583,25 +609,7 @@ func productFromChunkMap(c map[string]interface{}, tenant string, expect kccommo
 	if action := common.ParseActionContract(c["contract"]); !action.IsEmpty() {
 		meta["contract"] = action
 	}
-	if v := structureKeyword(c, payload, "from_entity_kwd", "from"); v != "" {
-		meta["from"] = v
-		meta["kind"] = "relation"
-	}
-	if v := structureKeyword(c, payload, "to_entity_kwd", "to"); v != "" {
-		meta["to"] = v
-		meta["kind"] = "relation"
-	}
-	if kccommon.MetaString(meta, "kind") == "relation" {
-		if v := structureKeyword(c, payload, "prop_kwd", "type"); v != "" {
-			meta["relation_type"] = v
-		}
-		if v := structureKeyword(c, payload, "from_type_kwd", "from_type"); v != "" {
-			meta["from_type"] = v
-		}
-		if v := structureKeyword(c, payload, "to_type_kwd", "to_type"); v != "" {
-			meta["to_type"] = v
-		}
-	}
+	restoreRelationMetadata(c, payload, meta)
 	if v, ok := kccommon.MetaInt(c, "mention_count_int"); ok {
 		meta["mention_count"] = v
 	}

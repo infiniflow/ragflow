@@ -70,38 +70,21 @@ func TestMetaString(t *testing.T) {
 // TestMetaInt covers numeric values from document engines and JSON.
 func TestMetaInt(t *testing.T) {
 	m := map[string]any{
-		"i32": int32(6),
-		"i64": int64(7),
-		"i":   int(8),
-		"f":   float64(9.0),
-		"s":   "42",
-		"bad": "abc",
-		"non": true,
+		"i32": int32(6), "i64": int64(7), "i": int(8),
+		"f": float64(9), "s": "42", "bad": "abc", "non": true,
 	}
-	if v, ok := MetaInt(m, "i32"); v != 6 || !ok {
-		t.Fatalf("MetaInt(i32) = %d,%v want 6,true", v, ok)
-	}
-	if v, ok := MetaInt(m, "i64"); v != 7 || !ok {
-		t.Fatalf("MetaInt(i64) = %d,%v want 7,true", v, ok)
-	}
-	if v, ok := MetaInt(m, "i"); v != 8 || !ok {
-		t.Fatalf("MetaInt(i) = %d,%v want 8,true", v, ok)
-	}
-	if v, ok := MetaInt(m, "f"); v != 9 || !ok {
-		t.Fatalf("MetaInt(f) = %d,%v want 9,true", v, ok)
-	}
-	// Adversarial: numeric string boxed value must still parse.
-	if v, ok := MetaInt(m, "s"); v != 42 || !ok {
-		t.Fatalf("MetaInt(s) = %d,%v want 42,true", v, ok)
-	}
-	if v, ok := MetaInt(m, "bad"); v != 0 || ok {
-		t.Fatalf("MetaInt(bad) = %d,%v want 0,false", v, ok)
-	}
-	if v, ok := MetaInt(m, "non"); v != 0 || ok {
-		t.Fatalf("MetaInt(non-numeric) = %d,%v want 0,false", v, ok)
-	}
-	if v, ok := MetaInt(m, "missing"); v != 0 || ok {
-		t.Fatalf("MetaInt(missing) = %d,%v want 0,false", v, ok)
+	for _, tc := range []struct {
+		key   string
+		value int64
+		ok    bool
+	}{
+		{"i32", 6, true}, {"i64", 7, true}, {"i", 8, true},
+		{"f", 9, true}, {"s", 42, true}, {"bad", 0, false},
+		{"non", 0, false}, {"missing", 0, false},
+	} {
+		if got, ok := MetaInt(m, tc.key); got != tc.value || ok != tc.ok {
+			t.Errorf("MetaInt(%q) = %d, %t, want %d, %t", tc.key, got, ok, tc.value, tc.ok)
+		}
 	}
 }
 

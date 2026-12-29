@@ -22,12 +22,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-
 	"ragflow/internal/entity"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/testutil"
 )
 
 func TestReaderRestoresOntologyIdentity(t *testing.T) {
@@ -59,10 +55,7 @@ func TestReaderRestoresOntologyIdentity(t *testing.T) {
 }
 
 func TestWikiReadersFilterDisabledDocuments(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{Logger: testutil.NewDBLogger()})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
+	db := openCompileTestDB(t)
 	if err := db.AutoMigrate(&entity.Document{}); err != nil {
 		t.Fatalf("migrate documents: %v", err)
 	}

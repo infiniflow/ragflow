@@ -15,12 +15,9 @@ constraint. Duplicate events are retained. A non-unique index on
 is stored as JSON arrays in `variants` and `task_types`.
 
 Publish, claim, acknowledgment, and recovery lock the parent dataset row and
-change queue rows in the same transaction. A failed merge returns its batch
-to the front of the backlog so a later enable or completion for the same
-document still wins on retry. Queue positions are signed and can reach zero
-or become negative when prepending a batch. Cancellation and expired lease
-recovery append inflight events after the existing backlog. The dataset lease
-and claim token control worker ownership. NATS only wakes workers.
+change queue rows in the same transaction. Positions preserve append order;
+recovery appends inflight events after the existing backlog. The dataset lease
+and claim token continue to control worker ownership. NATS only wakes workers.
 
 For an existing database, stop all services that publish or consume compilation
 events, then run `bin/ragflow_server --migrate` before restarting them. The
@@ -71,3 +68,20 @@ outside the alternative branches.
 Rebuild cleanup selects navigation by role and merged structure rows by dataset
 scope. It must not delete all rows sharing a compilation kind, since document
 inputs and dataset outputs now use the same canonical value.
+
+## Incremental graph merges
+
+For each affected entity or directed relation, the writer uses the dataset
+row's `source_doc_ids` to find earlier contributors. It reads the surviving
+document products and combines them with the new products in document and
+row ID order. Recompiling a document replaces its previous contribution.
+Replaying the same batch therefore keeps the same description, mention
+count, vector mean and source references.
+
+Entity identity includes the compilation kind, template, normalized name
+and class. Relations also distinguish direction, property and endpoint
+classes. A class change can affect edges from other documents, so the
+writer revisits incident edges even when the current batch has no relations.
+
+Existing dataset rows are recomputed when a merge touches them. A dataset
+rebuild refreshes all rows from the stored document products.

@@ -93,8 +93,7 @@ func TestProcessBatchStripsWikiSourcesBeforeStructureFailure(t *testing.T) {
 		"compile_kwd": "wiki", "type_kwd": "wiki_page",
 		"source_doc_ids": []string{"deleted", "disabled", "active"},
 	}}}
-	consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{}), WithWriter(engineWriter{eng: eng}),
-		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	consumer := newStructureTestConsumer(eng, nil)
 	events := []BacklogEntry{
 		{DocID: "disabled", EventType: string(EventTypeDisabled), Variants: []string{"wiki", "structure"}},
 		{DocID: "deleted", EventType: string(EventTypeDeleted), Variants: []string{"wiki", "structure"}},
@@ -214,19 +213,25 @@ func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
 	if row := scheduler.rows["kb"]; row.progress == 1 || row.currentPhase == "completed" {
 		t.Fatal("claim reported completion while graph still needs retry")
 	}
+	assertSurvivingWikiPage(t, reader, store, live.Content)
+	// Only the graph needs another attempt.
+	eng.contributorErr = nil
+	reader.err = wikiErr
+	if err := run(); err != nil {
+		t.Fatalf("graph retry: %v", err)
+	}
+}
+
+func assertSurvivingWikiPage(t *testing.T, reader *survivingWikiReader, store *memoryWikiContributionStore, wantContent string) {
+	t.Helper()
+	ctx := t.Context()
 	pages, err := reader.LoadMergedWikiPages(ctx, "tenant", "kb")
-	if err != nil || len(pages) != 1 || pages[0].Content != live.Content ||
+	if err != nil || len(pages) != 1 || pages[0].Content != wantContent ||
 		!slices.Equal(kccommon.MetaStringSlice(pages[0].Meta, "source_doc_ids"), []string{"doc-2"}) ||
 		!slices.Equal(kccommon.MetaStringSlice(pages[0].Meta, "source_chunk_ids"), []string{"kept"}) {
 		t.Fatalf("expected only the surviving Wiki contribution, got %+v, err %v", pages, err)
 	}
 	if _, exists, err := store.Get(ctx, "tenant", "kb", "doc-1"); err != nil || exists {
 		t.Fatalf("retracted Wiki contribution still present: exists=%v, err=%v", exists, err)
-	}
-	// Only the graph needs another attempt.
-	eng.contributorErr = nil
-	reader.err = wikiErr
-	if err := run(); err != nil {
-		t.Fatalf("graph retry: %v", err)
 	}
 }

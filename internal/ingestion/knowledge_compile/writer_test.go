@@ -282,21 +282,22 @@ func TestProductFromChunkMapRestoresWikiFields(t *testing.T) {
 	}
 }
 
+func storedEngineEntity(id, class string) map[string]any {
+	return map[string]any{
+		"id": id, "compile_kwd": "hypergraph",
+		"compilation_template_ids": []string{"tpl1"}, "compilation_template_kind_kwd": "knowledge_graph",
+		"type_kwd": "entity", "name_kwd": "Engine", "entity_type_kwd": class,
+		"content_with_weight": fmt.Sprintf(`{"name":"Engine","type":%q,"description":"existing"}`, class),
+	}
+}
+
 func TestWriteMergedStructureMigratesTypeScopedEntityID(t *testing.T) {
 	oldID := "dataset_structure_old_type_identity"
-	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{
-			"id":                            oldID,
-			"compile_kwd":                   "hypergraph",
-			"compilation_template_ids":      []string{"tpl1"},
-			"compilation_template_kind_kwd": "knowledge_graph",
-			"type_kwd":                      "entity",
-			"name_kwd":                      "Engine",
-			"entity_type_kwd":               "other",
-			"content_with_weight":           `{"name":"Engine","type":"other","description":"existing"}`,
-			"source_doc_ids":                []string{"d1"},
-			"source_chunk_ids":              []string{"c1"},
-		},
+	old := storedEngineEntity(oldID, "other")
+	old["source_doc_ids"] = []string{"d1"}
+	old["source_chunk_ids"] = []string{"c1"}
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		old,
 		{"id": "old", "scope_kwd": "doc", "doc_id": "d1", "compile_kwd": "graph", "compilation_template_ids": []string{"tpl1"},
 			"type_kwd": "entity", "name_kwd": "engine", "entity_type_kwd": "other", "content_with_weight": "existing", "source_chunk_ids": []string{"c1"}},
 	}}
@@ -406,6 +407,28 @@ func TestWriteMergedStructureKeepsClassesApart(t *testing.T) {
 	check(map[string][]string{"component": {"d1", "d2"}})
 }
 
+func requireMergedAction(t *testing.T, rows []map[string]any, id string) common.ActionContract {
+	t.Helper()
+	for _, row := range rows {
+		if row["id"] != id {
+			continue
+		}
+		if !slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d3"}) {
+			t.Fatalf("unexpected contributors: %v", row["source_doc_ids"])
+		}
+		if row["review_status_kwd"] != "accepted" || row["review_by_kwd"] != "editor" || row["review_at_flt"] != 42.0 || row["review_note"] != "corrected" {
+			t.Fatalf("lost review on the same action: %v", row)
+		}
+		got := common.ParseActionContract(row["contract"])
+		if got.Value("failure_policy") != nil || !slices.Contains(firstStringSlice(row["contract_missing_kwd"]), "failure_policy") {
+			t.Fatalf("retracted d2 still supplies failure policy: %v", row)
+		}
+		return got
+	}
+	t.Fatalf("missing action %s", id)
+	return common.ActionContract{}
+}
+
 func TestMergeStructureKeepsManualContractUntilFreshEvidence(t *testing.T) {
 	// The operator corrected d1's authorization after d1 and d2 were folded.
 	old := common.NewActionContract()
@@ -431,24 +454,7 @@ func TestMergeStructureKeepsManualContractUntilFreshEvidence(t *testing.T) {
 		if err := w.MergeStructure(t.Context(), "t1", "kb1", []kccommon.Product{p}, replaced); err != nil {
 			t.Fatal(err)
 		}
-		for _, row := range eng.searchChunks {
-			if row["id"] != id {
-				continue
-			}
-			if !slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d3"}) {
-				t.Fatalf("unexpected contributors: %v", row["source_doc_ids"])
-			}
-			if row["review_status_kwd"] != "accepted" || row["review_by_kwd"] != "editor" || row["review_at_flt"] != 42.0 || row["review_note"] != "corrected" {
-				t.Fatalf("lost review on the same action: %v", row)
-			}
-			got := common.ParseActionContract(row["contract"])
-			if got.Value("failure_policy") != nil || !slices.Contains(firstStringSlice(row["contract_missing_kwd"]), "failure_policy") {
-				t.Fatalf("retracted d2 still supplies failure policy: %v", row)
-			}
-			return got
-		}
-		t.Fatalf("missing action %s", id)
-		return common.ActionContract{}
+		return requireMergedAction(t, eng.searchChunks, id)
 	}
 
 	next := common.NewActionContract()
@@ -608,18 +614,8 @@ func TestWriteMergedStructurePreservesDistinctRelationTypes(t *testing.T) {
 }
 
 func TestWriteMergedStructureDoesNotDeleteForInvalidBucket(t *testing.T) {
-	oldID := "dataset_structure_old"
-	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{
-			"id":                            oldID,
-			"compile_kwd":                   "hypergraph",
-			"compilation_template_ids":      []string{"tpl1"},
-			"compilation_template_kind_kwd": "knowledge_graph",
-			"type_kwd":                      "entity",
-			"name_kwd":                      "Engine",
-			"entity_type_kwd":               "component",
-			"content_with_weight":           `{"name":"Engine","type":"component","description":"existing"}`,
-		},
+	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+		storedEngineEntity("dataset_structure_old", "component"),
 	}}
 	w := engineWriter{eng: eng}
 	err := w.MergeStructure(context.Background(), "t1", "kb1", []kccommon.Product{{
@@ -830,42 +826,38 @@ func TestDeleteMergedForVariant_WikiPlusNavCoversNavRows(t *testing.T) {
 	}
 }
 
-// TestMergeStructure_RemovesGhostOnly covers G3: structure dataset rows
-// whose source docs are ALL deleted are ghosts and removed; rows that still have
-// a surviving source doc are kept.
-func TestMergeStructure_RemovesGhostOnly(t *testing.T) {
-	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{"id": "row_ghost", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "ghost", "source_doc_ids": []any{"d1", "d2"}}, // all deleted -> ghost
-		{"id": datasetLevelStructureID("t1", "kb1", "graph", structureBucket{Name: "a", CompileKwd: "graph"}), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
-		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"}, // d3 survives -> keep
-	}}
-	w := engineWriter{eng: eng}
-	if err := w.MergeStructure(context.Background(), "t1", "kb1", nil, map[string][]string{"d1": nil, "d2": nil}); err != nil {
-		t.Fatalf("MergeStructure: %v", err)
-	}
-	if eng.lastDeleteCond == nil {
-		t.Fatal("DeleteChunks not called")
-	}
-	ids, ok := eng.lastDeleteCond["id"].([]string)
-	if !ok || len(ids) != 1 || ids[0] != "row_ghost" {
-		t.Fatalf("ghost ids = %v, want [row_ghost]", eng.lastDeleteCond["id"])
-	}
-}
-
-// TestMergeStructure_NoGhostsNoDelete covers G3: when every structure row
-// still has a surviving source doc, no delete is issued.
-func TestMergeStructure_NoGhostsNoDelete(t *testing.T) {
-	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]interface{}{
-		{"id": datasetLevelStructureID("t1", "kb1", "graph", structureBucket{Name: "a", CompileKwd: "graph"}), "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
-		{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"},
-	}}
-	before := len(eng.deleteConds)
-	w := engineWriter{eng: eng}
-	if err := w.MergeStructure(context.Background(), "t1", "kb1", nil, map[string][]string{"d1": nil}); err != nil {
-		t.Fatalf("MergeStructure: %v", err)
-	}
-	if len(eng.deleteConds) != before {
-		t.Fatalf("no ghost should mean no delete, got %d deletes", len(eng.deleteConds)-before)
+func TestMergeStructureOnlyRemovesOrphans(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		includeOrphan bool
+		wantDeleted   []string
+	}{
+		{name: "every row has a survivor"},
+		{name: "one orphan", includeOrphan: true, wantDeleted: []string{"orphan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := datasetLevelStructureID("t1", "kb1", "graph", structureBucket{Name: "a", CompileKwd: "graph"})
+			eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{
+				{"id": id, "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "source_doc_ids": []any{"d1", "d3"}},
+				{"id": "a3", "doc_id": "d3", "scope_kwd": "doc", "type_kwd": "entity", "name_kwd": "a", "compile_kwd": "graph", "content_with_weight": "survives"},
+			}}
+			if tc.includeOrphan {
+				eng.searchChunks = append(eng.searchChunks, map[string]any{
+					"id": "orphan", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "ghost", "source_doc_ids": []any{"d1", "d2"},
+				})
+			}
+			w := engineWriter{eng: eng}
+			if err := w.MergeStructure(t.Context(), "t1", "kb1", nil, map[string][]string{"d1": nil, "d2": nil}); err != nil {
+				t.Fatal(err)
+			}
+			var removed []string
+			for _, filter := range eng.deleteConds {
+				removed = append(removed, firstStringSlice(filter["id"])...)
+			}
+			if !slices.Equal(removed, tc.wantDeleted) || len(eng.deleteConds) != len(tc.wantDeleted) {
+				t.Fatalf("delete filters = %v, want only %v", eng.deleteConds, tc.wantDeleted)
+			}
+		})
 	}
 }
 
@@ -1012,15 +1004,19 @@ func TestIncrementalStructureMerge(t *testing.T) {
 	}
 	a := document("d1", "first", 2, []float64{1, 0})
 	b := document("d2", "second", 3, []float64{0, 1})
+	checkBoth := func() {
+		t.Helper()
+		check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	}
 	merge(b, a)
-	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	checkBoth()
 	merge(a)
 	eng.searchChunks = append(eng.insertedChunks, a...)
 	merge(b)
-	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	checkBoth()
 	eng.searchChunks = append(append(eng.insertedChunks, a...), b...)
 	merge(a)
-	check("first\nsecond", 5, []float64{0.5, 0.5}, []string{"first", "second"}, []string{"d1", "d2"})
+	checkBoth()
 	eng.searchChunks = append(append(eng.insertedChunks, a...), b...)
 	updated := document("d1", "changed", 1, []float64{0, 1})
 	merge(updated)
@@ -1253,9 +1249,7 @@ func TestProcessBatchUnscopedStructureSupport(t *testing.T) {
 					"id": "old", "type_kwd": "entity", "scope_kwd": "dataset", "compile_kwd": "graph", "name_kwd": "A", "source_doc_ids": []string{"doc"},
 				}}
 			}
-			consumer := NewConsumer(NewFakeScheduler(), WithReader(&fakeReader{products: tc.products}), WithWriter(engineWriter{eng: eng}),
-				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
-				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			consumer := newStructureTestConsumer(eng, tc.products)
 			err := consumer.processBatch(t.Context(), "tenant", "kb", "", tc.events, nil)
 			if tc.wantUnsupported {
 				if err == nil || !strings.Contains(err.Error(), "dataset structure graph unsupported") {

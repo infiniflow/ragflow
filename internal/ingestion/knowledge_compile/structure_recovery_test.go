@@ -21,20 +21,29 @@ import (
 	"slices"
 	"testing"
 
+	"ragflow/internal/testutil"
+
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
+func openCompileTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := "file:" + t.Name() + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: testutil.NewDBLogger()})
+	if err != nil {
+		t.Fatalf("open in-memory compilation database: %v", err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatalf("access compilation database pool: %v", err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	return db
+}
+
 func TestStructureRecoveryRequiresCompletedDocuments(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
+	db := openCompileTestDB(t)
 	if err := db.Exec(`
 		CREATE TABLE document (id TEXT PRIMARY KEY, kb_id TEXT, status TEXT, chunk_num INTEGER, restored_version INTEGER);
 		CREATE TABLE ingestion_task (id TEXT PRIMARY KEY, dataset_id TEXT, document_id TEXT, status TEXT, create_time INTEGER);

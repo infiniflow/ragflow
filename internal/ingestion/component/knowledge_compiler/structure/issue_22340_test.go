@@ -240,6 +240,11 @@ func TestIssue22340_EndToEndRelationExtraction(t *testing.T) {
 		t.Errorf("relation 0 relation_type: got %v, want repairs", relationRows[0].Meta["relation_type"])
 	}
 
+	assertRelationEndpoints(t, entityRows, relationRows)
+}
+
+func assertRelationEndpoints(t *testing.T, entityRows, relationRows []common.Product) {
+	t.Helper()
 	names := make(map[string]bool)
 	for _, row := range entityRows {
 		names[common.MetaString(row.Meta, "name")] = true

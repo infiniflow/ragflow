@@ -18,13 +18,12 @@ package knowledge_compile
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"ragflow/internal/engine"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
-	"ragflow/internal/service/nav"
 )
 
 type fakeWriter struct {
@@ -248,69 +247,40 @@ func TestStructureBucketsFilterOrphanRelations(t *testing.T) {
 	}
 }
 
-// TestMergeStructureDataset_RelationsNotDropped covers review issue 3: structure
-// relation products (kind=relation with from/to, no name) must be folded into a
-// dataset-level relation bucket instead of being silently dropped.
-func TestMergeStructureDataset_RelationsNotDropped(t *testing.T) {
-	products := []kccommon.Product{
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity A",
-			Meta: map[string]any{"kind": "entity", "name": "A"}},
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity B",
-			Meta: map[string]any{"kind": "entity", "name": "B"}},
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "rel desc",
-			Meta: map[string]any{"kind": "relation", "from": "A", "to": "B", "source_chunk_ids": []string{"c1"}}},
-		{Variant: kccommon.VariantStructure, DocID: "d2", Content: "rel desc 2",
-			Meta: map[string]any{"kind": "relation", "from": "A", "to": "B", "source_chunk_ids": []string{"c2"}}},
-	}
-	buckets := structureBuckets(products, nil)
-	if len(buckets) != 3 {
-		t.Fatalf("want 2 entity buckets and 1 relation bucket, got %d", len(buckets))
-	}
-	var b *structureBucket
-	for i := range buckets {
-		if buckets[i].Type == "relation" {
-			b = &buckets[i]
-			break
-		}
-	}
-	if b == nil {
-		t.Fatalf("missing relation bucket: %+v", buckets)
-	}
-	if b.Type != "relation" || b.FromEntity != "A" || b.ToEntity != "B" {
-		t.Errorf("relation bucket = %+v, want Type=relation From=A To=B", b)
-	}
-	if len(b.SourceDocIDs) != 2 {
-		t.Errorf("relation source doc union = %v, want [d1 d2]", b.SourceDocIDs)
-	}
-}
-
-func TestMergeStructureDataset_NormalizesRelationIdentity(t *testing.T) {
-	products := []kccommon.Product{
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity A",
-			Meta: map[string]any{"kind": "entity", "name": "A"}},
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "entity B",
-			Meta: map[string]any{"kind": "entity", "name": "B"}},
-		{Variant: kccommon.VariantStructure, DocID: "d1", Content: "first",
-			Meta: map[string]any{"kind": "relation", "from": " A  ", "to": " B ", "relation_type": " Related  ", "source_chunk_ids": []string{"c1"}}},
-		{Variant: kccommon.VariantStructure, DocID: "d2", Content: "second",
-			Meta: map[string]any{"kind": "relation", "from": "a", "to": "b", "relation_type": "related", "source_chunk_ids": []string{"c2"}}},
-	}
-	buckets := structureBuckets(products, nil)
-	if len(buckets) != 3 {
-		t.Fatalf("normalized relation identity should produce two entity buckets and one relation bucket, got %d: %v", len(buckets), buckets)
-	}
-	var relationBucket *structureBucket
-	for i := range buckets {
-		if buckets[i].Type == "relation" {
-			relationBucket = &buckets[i]
-			break
-		}
-	}
-	if relationBucket == nil {
-		t.Fatalf("missing relation bucket: %+v", buckets)
-	}
-	if got := len(relationBucket.SourceDocIDs); got != 2 {
-		t.Fatalf("relation source docs = %v, want two docs", buckets[0].SourceDocIDs)
+// A relation can have endpoints but no name. Both documents must contribute
+// to one directed edge even if they use different spelling or omit the type.
+func TestStructureBucketsMergeRelations(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second map[string]any
+	}{
+		{"implicit type",
+			map[string]any{"from": "A", "to": "B"},
+			map[string]any{"from": "A", "to": "B"}},
+		{"normalized identity",
+			map[string]any{"from": " A  ", "to": " B ", "relation_type": " Related  "},
+			map[string]any{"from": "a", "to": "b", "relation_type": "related"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.first["kind"], tc.second["kind"] = "relation", "relation"
+			tc.first["source_chunk_ids"], tc.second["source_chunk_ids"] = []string{"c1"}, []string{"c2"}
+			products := []kccommon.Product{
+				{Variant: kccommon.VariantStructure, DocID: "d1", Meta: map[string]any{"kind": "entity", "name": "A"}},
+				{Variant: kccommon.VariantStructure, DocID: "d1", Meta: map[string]any{"kind": "entity", "name": "B"}},
+				{Variant: kccommon.VariantStructure, DocID: "d1", Content: "first", Meta: tc.first},
+				{Variant: kccommon.VariantStructure, DocID: "d2", Content: "second", Meta: tc.second},
+			}
+			buckets := structureBuckets(products, nil)
+			i := slices.IndexFunc(buckets, func(b structureBucket) bool { return b.Type == "relation" })
+			if len(buckets) != 3 || i < 0 {
+				t.Fatalf("want two entities and one relation, got %+v", buckets)
+			}
+			edge := buckets[i]
+			if edge.FromEntity != "A" || edge.ToEntity != "B" || edge.Description != "first\nsecond" ||
+				!slices.Equal(edge.SourceDocIDs, []string{"d1", "d2"}) || !slices.Equal(edge.SourceChunkIDs, []string{"c1", "c2"}) {
+				t.Fatalf("expected merged edge A to B, got %+v", edge)
+			}
+		})
 	}
 }
 
@@ -758,15 +728,19 @@ func TestProductFromChunkMap_PreservesStructurePayloadFieldsThroughMerge(t *test
 	}
 }
 
+func newStructureTestConsumer(eng engine.DocEngine, products []kccommon.Product) *Consumer {
+	return NewConsumer(NewFakeScheduler(),
+		WithReader(&fakeReader{products: products}),
+		WithWriter(engineWriter{eng: eng}),
+		WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
+		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+}
+
 func TestReparseRetiresPreviousGraphWhenNewOutputIsWikiOnly(t *testing.T) {
 	eng := &fakeEngine{engineType: "infinity", searchChunks: []map[string]any{{
 		"id": "old-entity", "compile_kwd": "graph", "type_kwd": "entity", "name_kwd": "a", "scope_kwd": "dataset", "source_doc_ids": []string{"doc"},
 	}}}
-	consumer := NewConsumer(NewFakeScheduler(),
-		WithReader(&fakeReader{}),
-		WithWriter(engineWriter{eng: eng}),
-		WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
-		withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+	consumer := newStructureTestConsumer(eng, nil)
 	wiki := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"wiki"}}
 	if err := consumer.processBatch(t.Context(), "t1", "kb1", "", []BacklogEntry{wiki}, nil); err != nil {
 		t.Fatal(err)
@@ -787,9 +761,7 @@ func TestReparseRetiresPreviousGraphWhenNewOutputIsWikiOnly(t *testing.T) {
 }
 
 func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
-	previous := nav.GetNavService()
-	nav.SetNavService(&recordingNavService{})
-	t.Cleanup(func() { nav.SetNavService(previous) })
+	installRecordingNav(t)
 
 	graph := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"structure"}}
 	wiki := BacklogEntry{DocID: "doc", EventType: string(EventTypeCompleted), Variants: []string{"wiki"}}
@@ -813,13 +785,10 @@ func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eng := &fakeEngine{engineType: "infinity"}
-			reader := &fakeReader{products: []kccommon.Product{
+			consumer := newStructureTestConsumer(eng, []kccommon.Product{
 				{DocID: "doc", Variant: kccommon.VariantStructure, Kind: "graph", Content: "new graph", Meta: map[string]any{"kind": "entity", "name": "A"}},
 				{DocID: "doc", Variant: kccommon.VariantMindmap, Kind: "mind_map", Content: "map", Meta: map[string]any{"kind": "entity", "name": "B"}},
-			}}
-			consumer := NewConsumer(NewFakeScheduler(), WithReader(reader), WithWriter(engineWriter{eng: eng}),
-				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
-				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
+			})
 			if err := consumer.processBatch(t.Context(), "t1", "kb1", "", tc.events, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -838,69 +807,6 @@ func TestProcessBatchKeepsVariantsSinceLastRetraction(t *testing.T) {
 			})
 			if deletedDoc != (tc.events[len(tc.events)-1].EventType == string(EventTypeDeleted)) {
 				t.Fatalf("unexpected document deletion filters: %v", eng.deleteConds)
-			}
-		})
-	}
-}
-
-// An enable arriving while the disabled document's graph is being rebuilt
-// must still win when the contributor read fails and the batch is retried.
-func TestGraphRetryPreservesNewerEnable(t *testing.T) {
-	installRecordingNav(t)
-	for name, scheduler := range map[string]interface {
-		Publisher
-		Claimer
-	}{
-		"sql":    newSQLTestScheduler(t),
-		"memory": NewFakeScheduler(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			eng := &structureStore{contributorErr: errors.New("contributor read failed"), fakeEngine: &fakeEngine{engineType: "elasticsearch", searchChunks: []map[string]any{
-				{"id": "old", "scope_kwd": "dataset", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "source_doc_ids": []string{"d1", "d2"}},
-				{"id": "one", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d1", "available_int": 1, "mention_count_int": 2, "content_with_weight": "first"},
-				{"id": "two", "scope_kwd": "doc", "type_kwd": "entity", "compile_kwd": "graph", "name_kwd": "a", "doc_id": "d2", "available_int": 1, "mention_count_int": 3, "content_with_weight": "second"},
-			}}}
-			consumer := NewConsumer(scheduler, WithReader(engineReader{eng: eng}), WithWriter(engineWriter{eng: eng}),
-				WithDeduperFactory(func(context.Context, string) (Deduper, error) { return NewNoopDeduper(), nil }),
-				withWikiContributionStore(&memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}))
-			consumer.claimRetryBackoff = 0
-			publish := func(event EventType) {
-				t.Helper()
-				if err := scheduler.Publish(ctx, "tenant", "kb", "d1", string(event), []string{"structure"}, nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			claim := func() ClaimResult {
-				t.Helper()
-				batch, ok, err := scheduler.Claim(ctx, "kb")
-				if err != nil || !ok {
-					t.Fatalf("claim ok=%v, err=%v", ok, err)
-				}
-				return batch
-			}
-			// Both events precede the new enable. The retry must preserve
-			// duplicates even when the queued enable is at position one.
-			publish(EventTypeDisabled)
-			publish(EventTypeDisabled)
-			first := claim()
-			publish(EventTypeEnabled)
-			consumer.processClaim(ctx, first)
-			eng.contributorErr = nil
-			retry := claim()
-			if len(retry.Entries) != 3 {
-				t.Fatalf("missing events on retry: %v", retry.Entries)
-			}
-			consumer.processClaim(ctx, retry)
-			if _, ok, err := scheduler.Claim(ctx, "kb"); err != nil || ok {
-				t.Fatalf("retry did not drain the batch: acquired=%v err=%v", ok, err)
-			}
-			if !slices.ContainsFunc(eng.searchChunks, func(row map[string]any) bool {
-				return row["scope_kwd"] == "dataset" && row["mention_count_int"] == 5 &&
-					structureRowPayload(row)["description"] == "first\nsecond" &&
-					slices.Equal(firstStringSlice(row["source_doc_ids"]), []string{"d1", "d2"})
-			}) {
-				t.Fatalf("retry %v lost graph contributions: %v", retry.Entries, eng.searchChunks)
 			}
 		})
 	}
