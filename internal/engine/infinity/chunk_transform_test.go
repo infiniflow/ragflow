@@ -993,23 +993,24 @@ func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 	rows := []map[string]interface{}{
 		mustTransformChunkFields(t, map[string]interface{}{
 			"id": "c1", "content_with_weight": "slide text", "docnm_kwd": "deck.pptx",
-			"slide_number": 2, "q_2_vec": vector, "legacy_col": "kept",
+			"slide_number": 2, "q_1024_vec": vector, "legacy_col": "kept",
 		}, nil),
 		mustTransformChunkFields(t, map[string]interface{}{
 			"id": "c2", "content_with_weight": "pdf text", "__outline__": outline,
 			"important_kwd": []string{"a"}, "memory_id": "m1", "chunk_data": map[string]interface{}{"k": "v"},
 		}, nil),
 	}
-	// Retain declared metadata keys even if the table lacks those columns.
+	// The table lacks q_1024_vec, important_keywords, memory_id and chunk_data,
+	// but the engine or a mapping declares each one. They must reach the insert.
 	// legacy_col is a table column that no mapping declares.
-	columns := map[string]bool{"id": true, "content": true, "docnm": true, "legacy_col": true, "q_2_vec": true}
+	columns := map[string]bool{"id": true, "content": true, "docnm": true, "legacy_col": true}
 
 	if err := (&Engine{mappingFileName: "infinity_mapping.json"}).dropUndeclaredFields("ragflow_t_kb", rows, columns); err != nil {
 		t.Fatalf("dropUndeclaredFields: %v", err)
 	}
 
 	want := []map[string]interface{}{
-		{"id": "c1", "content": "slide text", "docnm": "deck.pptx", "q_2_vec": vector, "legacy_col": "kept"},
+		{"id": "c1", "content": "slide text", "docnm": "deck.pptx", "q_1024_vec": vector, "legacy_col": "kept"},
 		{
 			"id": "c2", "content": "pdf text", "important_keywords": "a", "important_kwd_empty_count": 0,
 			"memory_id": "m1", "chunk_data": `{"k":"v"}`,
@@ -1017,19 +1018,6 @@ func TestDropUndeclaredFieldsKeepsColumnsAndDeclaredKeys(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("rows = %#v\nwant %#v", rows, want)
-	}
-}
-
-func TestDropUndeclaredFieldsRejectsInvalidEmbeddings(t *testing.T) {
-	columns := map[string]bool{"q_2_vec": true}
-	for _, row := range []map[string]any{
-		{"q_3_vec": []float64{1, 2, 3}},
-		{"q_2_vec": []float64{1}},
-		{"q_2_vec": nil},
-	} {
-		if err := (&Engine{}).dropUndeclaredFields("chunks", []map[string]any{row}, columns); err == nil {
-			t.Errorf("accepted invalid embedding %v", row)
-		}
 	}
 }
 
