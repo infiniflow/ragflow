@@ -143,6 +143,8 @@ class Session(Base):
                 json_data = json.loads(content)
             except json.JSONDecodeError:
                 continue  # Skip lines that are not valid JSON
+            if not isinstance(json_data, dict):
+                continue  # Skip valid JSON that is not an event object
 
             if json_data.get("code", 0) != 0:
                 raise Exception(json_data.get("message", "Unknown API error"))  # noqa: TRY002
