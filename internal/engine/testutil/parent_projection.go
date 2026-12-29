@@ -41,7 +41,11 @@ func ParentFields(vector bool) []string {
 func ParentColumnRows(fields []string) *sqlmock.Rows {
 	rows := sqlmock.NewRows([]string{"column_name", "data_type", "column_default", "is_nullable"})
 	for _, field := range fields {
-		rows.AddRow(field, "text", nil, "YES")
+		dataType := "text"
+		if field == "available_int" || field == "chunk_order_int" {
+			dataType = "integer"
+		}
+		rows.AddRow(field, dataType, nil, "YES")
 	}
 	return rows
 }
