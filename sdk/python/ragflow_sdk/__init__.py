@@ -25,14 +25,14 @@ except ImportError:
 
 import importlib.metadata
 
-from .modules.agent import Agent
-from .modules.chat import Chat
-from .modules.chunk import Chunk
-from .modules.dataset import DataSet
-from .modules.document import Document
-from .modules.memory import Memory
-from .modules.session import Session
 from .ragflow import RAGFlow
+from .modules.dataset import DataSet
+from .modules.chat import Chat
+from .modules.session import Session
+from .modules.document import Document
+from .modules.chunk import Chunk
+from .modules.agent import Agent
+from .modules.memory import Memory
 
 try:
     __version__ = importlib.metadata.version("ragflow-sdk")
@@ -41,4 +41,4 @@ except importlib.metadata.PackageNotFoundError:
     # (e.g. the SDK's own test suite) has no package metadata to read.
     __version__ = "unknown"
 
-__all__ = ["Agent", "Chat", "Chunk", "DataSet", "Document", "Memory", "RAGFlow", "Session"]
+__all__ = ["RAGFlow", "DataSet", "Chat", "Session", "Document", "Chunk", "Agent", "Memory"]
