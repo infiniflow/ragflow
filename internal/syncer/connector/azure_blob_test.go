@@ -236,6 +236,12 @@ func TestAzureBlobStorageConnectorOpenSyncDefersListing(t *testing.T) {
 	}
 }
 
+func TestAzureBlobAcceptsTSVWithoutImages(t *testing.T) {
+	if !azureBlobSupportedExtension("docs/report.TSV", false) {
+		t.Fatal("TSV should be accepted without enabling image sync")
+	}
+}
+
 func TestAzureBlobStorageConnectorFiltersImagesUnlessAllowed(t *testing.T) {
 	config := map[string]any{
 		"auth_mode":   "account_key",

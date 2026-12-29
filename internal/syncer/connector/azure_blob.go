@@ -59,6 +59,7 @@ var azureBlobTextExtensions = map[string]struct{}{
 	".txt":  {},
 	".md":   {},
 	".csv":  {},
+	".tsv":  {},
 	".html": {},
 	".htm":  {},
 	".json": {},
