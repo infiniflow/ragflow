@@ -196,6 +196,20 @@ func TestEmbedChunks_ZeroTitleWeightRejectsEmptyContentVector(t *testing.T) {
 	}
 }
 
+func TestEmbedChunks_RejectsEmptyEncodedTitle(t *testing.T) {
+	comp, stub := withStubEmbedder(t, 2)
+	comp.param.FilenameEmbdWeight = 0.1
+	stub.resultsByCall = []embeddingCallResult{{vectors: [][]float64{nil}}}
+	store := newMemCacheStore()
+	chunks := []schema.ChunkDoc{chunkWithID("c1", "alpha")}
+	if _, _, err := comp.embedChunks(t.Context(), "tenant", "kb", false, "doc.pdf", chunks, store); err == nil {
+		t.Fatal("empty title vector must not be treated as a skipped title")
+	}
+	if len(chunks[0].Fields) != 0 || store.countEmbKeys() != 0 {
+		t.Fatal("failed merge must not attach or cache a vector")
+	}
+}
+
 func TestEmbedChunks_CacheKeyScopedByChunkAndEmbdID(t *testing.T) {
 	embdID := "embd-a"
 	comp, stub := withStubEmbedderEmbdID(t, 4, &embdID)

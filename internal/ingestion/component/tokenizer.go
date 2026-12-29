@@ -500,22 +500,48 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		return nil, 0, fmt.Errorf("tokenizer: embedding requested but encoder resolution returned nil")
 	}
 
-	// store may be nil (no redis configured / unit test); cache lookups then
-	// degrade to a no-op and every chunk is embedded normally.
-
-	// resolved[i] holds the content embedding vector for chunks[i] once known:
-	// either served from the per-chunk cache (isHit) or produced by the batch
-	// Encode below. nil means the chunk produced no embeddable text. trunc is the
-	// exact text fed to the model, carried so the Set-side key matches the
-	// Get-side key (the key includes the embedded text, not just the chunk id).
-	type resolvedVec struct {
-		content []float64
-		isHit   bool
-		trunc   string
+	input := enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: c.param.FilenameEmbdWeight}
+	batch := prepareChunkEmbeddings(ctx, embedder, chunks, input.Fields, embdID, store)
+	// An all-skipped batch needs no title request. An all-cached batch still needs
+	// its vectors attached and, for nonzero weights, blended with the title.
+	if len(batch.texts) == 0 && batch.cacheHits == 0 {
+		return chunks, 0, nil
 	}
-	resolved := make([]*resolvedVec, len(chunks))
+
+	title, err := embedChunkTitle(ctx, embedder, name, input.TitleWeight)
+	if err != nil {
+		return nil, 0, err
+	}
+	tokenCount, err := batch.encodeMissing(ctx, embedder)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := batch.attach(ctx, chunks, input, title, embdID, store); err != nil {
+		return nil, 0, err
+	}
+	if title != nil {
+		tokenCount += title.TokenCount
+	}
+	return chunks, tokenCount, nil
+}
+
+type resolvedChunkVector struct {
+	content []float64
+	isHit   bool
+	trunc   string // Exact input used for both the cache lookup and backfill.
+}
+
+type chunkEmbeddingBatch struct {
+	resolved  []*resolvedChunkVector // Indexed by chunk; nil for skipped chunks after encoding.
+	texts     []string               // Only cache misses go to the embedder.
+	indices   []int                  // Maps each text to its original chunk.
+	cacheHits int
+}
+
+func prepareChunkEmbeddings(ctx context.Context, embedder Embedder, chunks []schema.ChunkDoc, fields []string, embdID string, store chunkcache.Store) chunkEmbeddingBatch {
+	resolved := make([]*resolvedChunkVector, len(chunks))
 	texts := make([]string, 0, len(chunks))
-	pairs := make([]int, 0, len(chunks))
+	indices := make([]int, 0, len(chunks))
 	// cacheHits counts the chunks served from the per-chunk embedding cache;
 	// they are already-resolved work, so the progress fraction starts from them.
 	cacheHits := 0
@@ -528,7 +554,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 	// text for non-empty input.
 	emptyAfterTrim := 0
 	for i, ck := range chunks {
-		raw := concatFields(ck, c.param.Fields)
+		raw := concatFields(ck, fields)
 		// parity: strip table-structure tags
 		// before the emptiness check and embed the stripped text, so an
 		// empty-table chunk contributes nothing to the batch.
@@ -548,7 +574,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		// Per-chunk embedding cache: identical (dataset embd_id, chunk, embedded
 		// text) triples reuse the previous content vector, skipping the embed
 		// round-trip on resume. The key includes the text that is actually
-		// embedded — after field selection (c.param.Fields) and truncation — not
+		// embedded — after field selection (fields) and truncation — not
 		// just the chunk id. A tokenizer-config or model change alters the
 		// embedded input; reusing the prior vector for that case would serve a
 		// stale embedding for up to the cache TTL. embdID must be non-empty or
@@ -572,21 +598,21 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			if cached, hit := chunkcache.Get(ctx, store, chunkcache.Key("emb", embdID, chunkID, trunc)); hit {
 				var vec []float64
 				if err := json.Unmarshal([]byte(cached), &vec); err == nil && len(vec) > 0 {
-					resolved[i] = &resolvedVec{content: vec, isHit: true, trunc: trunc}
+					resolved[i] = &resolvedChunkVector{content: vec, isHit: true, trunc: trunc}
 					cacheHits++
 					continue
 				}
 			}
 		}
 		texts = append(texts, trunc)
-		pairs = append(pairs, i)
+		indices = append(indices, i)
 	}
-	// Both warnings sit outside the early return on purpose: a mixed batch can
+	// Report both warnings before returning: a mixed batch can
 	// embed some chunks and drop others, and the dropped ones must still be
 	// reported. Each reports how many chunks it covers, not the batch size.
 	if fieldsResolvedNoText > 0 {
 		common.Warn("Tokenizer: configured fields produced no text for some chunks; they were skipped",
-			zap.Strings("fields", c.param.Fields),
+			zap.Strings("fields", fields),
 			zap.Int("chunks", fieldsResolvedNoText),
 			zap.Int("total_chunks", len(chunks)))
 	}
@@ -595,54 +621,40 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			zap.Int("chunks", emptyAfterTrim),
 			zap.Int("total_chunks", len(chunks)))
 	}
-	if len(texts) == 0 && cacheHits == 0 {
-		// Nothing to embed and nothing to serve from cache: return before the
-		// title encode, exactly like `if not texts: return` — an
-		// all-skipped batch must not burn a title embedding. (When the cache
-		// serves every chunk the flow continues so those vectors attach.)
-		return chunks, 0, nil
-	}
+	return chunkEmbeddingBatch{resolved: resolved, texts: texts, indices: indices, cacheHits: cacheHits}
+}
 
-	trimmedName := strings.TrimSpace(name)
-	titleWeight := c.param.FilenameEmbdWeight
-	var (
-		titleVec    []float64
-		tokenCount  int
-		hasTitleVec bool
-	)
-	// go_intentional (A3): when the upstream name is empty we skip title
-	// weighting entirely (hasTitleVec stays false, so the merged vector is the
-	// content vector alone). From the end-user perspective an empty title must
-	// not contribute the filename embedding weight; the DSL instead
-	// computes 0.1*emb(""), injecting an undefined bias into every chunk. Go's
-	// skip is the correct behavior (go_intentional). Do NOT "align" this to
-	// the DSL.
-	if trimmedName == "" {
+// A nil result means the title was skipped. An encoded but empty vector must
+// still reach mergeEmbeddingVectors for validation.
+func embedChunkTitle(ctx context.Context, embedder Embedder, name string, weight float64) (*EmbeddingResult, error) {
+	if strings.TrimSpace(name) == "" {
 		common.Warn("Tokenizer: empty name provided from upstream, embedding will skip title weighting")
-	} else if titleWeight != 0 {
-		// Encode the raw name verbatim (no TrimSpace) so the embedding matches
-		// the upstream tokenizer contract, which passes the name through without
-		// trimming. The empty-name guard above still uses TrimSpace to match the
-		// upstream empty-name check.
-		finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
-		titleResults, err := embedder.Encode(ctx, []string{name})
-		finish()
-		if err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: encode title: %w", err)
-		}
-		if len(titleResults) != 1 {
-			return nil, 0, fmt.Errorf("tokenizer: encode title returned %d vectors for 1 chunk", len(titleResults))
-		}
-		titleVec = titleResults[0].Vector
-		tokenCount = titleResults[0].TokenCount
-		hasTitleVec = true
+		return nil, nil
 	}
+	if weight == 0 {
+		return nil, nil
+	}
+	// Only the blank check trims whitespace. Encode the original name verbatim.
+	finish := runtime.TrackIO(ctx, "Tokenizer", "Embedding title", "chunks=1")
+	results, err := embedder.Encode(ctx, []string{name})
+	finish()
+	if err != nil {
+		return nil, fmt.Errorf("tokenizer: encode title: %w", err)
+	}
+	if len(results) != 1 {
+		return nil, fmt.Errorf("tokenizer: encode title returned %d vectors for 1 chunk", len(results))
+	}
+	return &results[0], nil
+}
 
+func (b *chunkEmbeddingBatch) encodeMissing(ctx context.Context, embedder Embedder) (int, error) {
+	texts := b.texts
+	tokenCount := 0
 	batchSize := embedder.BatchSize()
 	if batchSize <= 0 {
-		return nil, 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
+		return 0, fmt.Errorf("tokenizer: embedder reported non-positive batch size %d", batchSize)
 	}
-	embedTotal := cacheHits + len(texts)
+	embedTotal := b.cacheHits + len(texts)
 	// One counter drives both the document fraction and the chunk:embed detail.
 	// It establishes 0/embedTotal before the first (slow) encode and pins the
 	// terminal position via Finish, replacing the special-case all-cached branch.
@@ -658,36 +670,37 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		batchResults, err := embedder.Encode(ctx, texts[start:end])
 		finish()
 		if err != nil {
-			return nil, 0, fmt.Errorf("tokenizer: encode: %w", err)
+			return 0, fmt.Errorf("tokenizer: encode: %w", err)
 		}
 		if len(batchResults) != end-start {
-			return nil, 0, fmt.Errorf("tokenizer: encode returned %d vectors for %d chunks", len(batchResults), end-start)
+			return 0, fmt.Errorf("tokenizer: encode returned %d vectors for %d chunks", len(batchResults), end-start)
 		}
 		for j, result := range batchResults {
 			i := start + j
-			resolved[pairs[i]] = &resolvedVec{content: result.Vector, trunc: texts[i]}
+			b.resolved[b.indices[i]] = &resolvedChunkVector{content: result.Vector, trunc: texts[i]}
 			tokenCount += result.TokenCount
 		}
-		embedCounter.Report(uint32(cacheHits+end), uint32(embedTotal))
+		embedCounter.Report(uint32(b.cacheHits+end), uint32(embedTotal))
 	}
 	embedCounter.Finish()
+	return tokenCount, nil
+}
 
-	input := enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: titleWeight}
-	for i, re := range resolved {
+func (b *chunkEmbeddingBatch) attach(ctx context.Context, chunks []schema.ChunkDoc, input enginetypes.ChunkEmbeddingInput, title *EmbeddingResult, embdID string, store chunkcache.Store) error {
+	for i, re := range b.resolved {
 		if re == nil {
 			continue
 		}
-		resolved[i] = nil
-		var merged []float64
-		if hasTitleVec {
-			merged, err = mergeEmbeddingVectors(titleVec, re.content, titleWeight)
+		b.resolved[i] = nil
+		merged := re.content
+		if title != nil {
+			var err error
+			merged, err = mergeEmbeddingVectors(title.Vector, re.content, input.TitleWeight)
 			if err != nil {
-				return nil, 0, fmt.Errorf("tokenizer: merge vectors: %w", err)
+				return fmt.Errorf("tokenizer: merge vectors: %w", err)
 			}
-		} else if len(re.content) > 0 {
-			merged = re.content
-		} else {
-			return nil, 0, fmt.Errorf("tokenizer: empty embedding vector")
+		} else if len(merged) == 0 {
+			return fmt.Errorf("tokenizer: empty embedding vector")
 		}
 		chunks[i].SetField(common.VectorColumnName(len(merged)), merged)
 		chunks[i].Extra = enginetypes.MergeChunkEmbeddingInput(chunks[i].Extra, input)
@@ -706,7 +719,7 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 			}
 		}
 	}
-	return chunks, tokenCount, nil
+	return nil
 }
 
 // truncateForEmbedding keeps the first `limit` cl100k tokens of text so it fits
