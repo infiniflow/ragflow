@@ -19,6 +19,7 @@ package esoscommon
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"ragflow/internal/engine/types"
@@ -49,82 +50,41 @@ func (f *fakeScroll) close(_ context.Context, scrollID string) {
 	f.closedFor = append(f.closedFor, scrollID)
 }
 
-func fetchRows(ids ...string) []map[string]interface{} {
-	out := make([]map[string]interface{}, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, map[string]interface{}{"id": id})
-	}
-	return out
-}
-
-func collect(t *testing.T, pages *[][]map[string]interface{}) func([]map[string]interface{}) error {
+func (f *fakeScroll) walk(t *testing.T) (int, error) {
 	t.Helper()
-	return func(page []map[string]interface{}) error {
-		*pages = append(*pages, page)
+	pages := 0
+	err := scrollPaginate(t.Context(), f.fetch, f.close, func([]map[string]any) error {
+		pages++
 		return nil
-	}
+	})
+	return pages, err
 }
 
-// TestScrollPaginateWalksEveryPageUntilEmpty is the point of the contract: the
-// walk ends when the engine returns an empty page, not when an offset reaches a
-// window, so the number of rows is not bounded by index.max_result_window.
 func TestScrollPaginateWalksEveryPageUntilEmpty(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a", "b"), scrollID: "s1"},
-		{rows: fetchRows("c", "d"), scrollID: "s2"},
-		{rows: nil, scrollID: "s2"},
+		{rows: []map[string]any{{"id": "a"}, {"id": "b"}}, scrollID: "s1"},
+		{rows: []map[string]any{{"id": "c"}}, scrollID: "s2"},
+		{scrollID: "s2"},
 	}}
-	var pages [][]map[string]interface{}
-
-	if err := scrollPaginate(context.Background(), fake.fetch, fake.close, collect(t, &pages)); err != nil {
-		t.Fatalf("scrollPaginate: %v", err)
-	}
-	if len(pages) != 2 {
-		t.Fatalf("pages handed over = %d, want 2", len(pages))
-	}
-	// The first request opens the walk, the rest follow the cursor the previous
-	// page returned.
-	wantAsked := []string{"", "s1", "s2"}
-	if len(fake.askedFor) != len(wantAsked) {
-		t.Fatalf("requests = %v, want %v", fake.askedFor, wantAsked)
-	}
-	for i := range wantAsked {
-		if fake.askedFor[i] != wantAsked[i] {
-			t.Fatalf("requests = %v, want %v", fake.askedFor, wantAsked)
-		}
-	}
-	if len(fake.closedFor) != 1 || fake.closedFor[0] != "s2" {
-		t.Fatalf("closed = %v, want the last cursor once", fake.closedFor)
-	}
-}
-
-// TestScrollPaginateHandsOverOnePageAtATime is why the streaming shape exists: a
-// caller aggregating over a set of any size only ever holds one page.
-func TestScrollPaginateHandsOverOnePageAtATime(t *testing.T) {
-	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a", "b"), scrollID: "s1"},
-		{rows: fetchRows("c"), scrollID: "s2"},
-		{rows: nil, scrollID: "s2"},
-	}}
-	seen, maxPage := 0, 0
-	visit := func(page []map[string]interface{}) error {
-		seen++
-		if len(page) > maxPage {
-			maxPage = len(page)
-		}
-		// The point of the contract: a page arrives before the next request is
-		// made, so the walk never materializes the whole set.
-		if len(fake.askedFor) != seen {
-			t.Fatalf("page %d arrived after %d requests, want one at a time", seen, len(fake.askedFor))
+	var sizes []int
+	err := scrollPaginate(t.Context(), fake.fetch, fake.close, func(page []map[string]any) error {
+		sizes = append(sizes, len(page))
+		if len(fake.askedFor) != len(sizes) {
+			t.Fatalf("page %d arrived after %d requests, want one at a time", len(sizes), len(fake.askedFor))
 		}
 		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if err := scrollPaginate(context.Background(), fake.fetch, fake.close, visit); err != nil {
-		t.Fatalf("scrollPaginate: %v", err)
+	if !slices.Equal(sizes, []int{2, 1}) {
+		t.Fatalf("page sizes = %v, want [2 1]", sizes)
 	}
-	if seen != 2 || maxPage != 2 {
-		t.Fatalf("pages = %d, largest = %d, want 2 and 2", seen, maxPage)
+	if !slices.Equal(fake.askedFor, []string{"", "s1", "s2"}) {
+		t.Fatalf("unexpected cursor sequence %v", fake.askedFor)
+	}
+	if !slices.Equal(fake.closedFor, []string{"s2"}) {
+		t.Fatalf("closed = %v, want the last cursor once", fake.closedFor)
 	}
 }
 
@@ -133,12 +93,10 @@ func TestScrollPaginateHandsOverOnePageAtATime(t *testing.T) {
 func TestScrollPaginateClearsCursorOnFailure(t *testing.T) {
 	boom := errors.New("scroll exploded")
 	fake := &fakeScroll{errAt: 1, err: boom, pages: []scrollPage{
-		{rows: fetchRows("a"), scrollID: "s1"},
+		{rows: []map[string]any{{"id": "a"}}, scrollID: "s1"},
 		{},
 	}}
-	var pages [][]map[string]interface{}
-
-	err := scrollPaginate(context.Background(), fake.fetch, fake.close, collect(t, &pages))
+	_, err := fake.walk(t)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want %v", err, boom)
 	}
@@ -152,8 +110,8 @@ func TestScrollPaginateClearsCursorOnFailure(t *testing.T) {
 // cursor.
 func TestScrollPaginateStopsEarly(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{
-		{rows: fetchRows("a"), scrollID: "s1"},
-		{rows: fetchRows("b"), scrollID: "s2"},
+		{rows: []map[string]any{{"id": "a"}}, scrollID: "s1"},
+		{rows: []map[string]any{{"id": "b"}}, scrollID: "s2"},
 		{rows: nil, scrollID: "s2"},
 	}}
 	calls := 0
@@ -162,7 +120,7 @@ func TestScrollPaginateStopsEarly(t *testing.T) {
 		return types.ErrStopWalk
 	}
 
-	if err := scrollPaginate(context.Background(), fake.fetch, fake.close, visit); err != nil {
+	if err := scrollPaginate(t.Context(), fake.fetch, fake.close, visit); err != nil {
 		t.Fatalf("scrollPaginate: %v", err)
 	}
 	if calls != 1 || fake.calls != 1 {
@@ -177,12 +135,11 @@ func TestScrollPaginateStopsEarly(t *testing.T) {
 // engine may not hand out a cursor at all, and there is nothing to clear.
 func TestScrollPaginateEmptyFirstPageClosesNothing(t *testing.T) {
 	fake := &fakeScroll{errAt: -1, pages: []scrollPage{{rows: nil}}}
-	var pages [][]map[string]interface{}
-
-	if err := scrollPaginate(context.Background(), fake.fetch, fake.close, collect(t, &pages)); err != nil {
+	pages, err := fake.walk(t)
+	if err != nil {
 		t.Fatalf("scrollPaginate: %v", err)
 	}
-	if len(pages) != 0 {
+	if pages != 0 {
 		t.Fatalf("pages = %v, want none", pages)
 	}
 	if len(fake.closedFor) != 0 {

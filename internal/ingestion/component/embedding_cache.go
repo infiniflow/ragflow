@@ -209,23 +209,10 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 		}
 		vectors[input.key] = vector
 	}
-	before := refs.recoveryTokens
-	for batch := range slices.Chunk(missing, refs.batchSize) {
-		results, tokens, err := encodeEmbeddingBatch(ctx, refs.embedder, batch, refs.title)
-		if err != nil {
-			return nil, fmt.Errorf("repair embedding batch: %w", err)
-		}
-		refs.recoveryTokens += tokens
-		if err := refs.save(ctx, batch, results); err != nil {
+	if len(missing) > 0 {
+		if err := refs.repairVectors(ctx, missing, vectors, invalid); err != nil {
 			return nil, err
 		}
-		for i, input := range batch {
-			vectors[input.key] = slices.Clone(results[i].Vector)
-		}
-	}
-	if len(missing) > 0 {
-		common.InfoCtx(ctx, "Repaired cached embeddings", zap.Int("missing", len(missing)-invalid),
-			zap.Int("invalid", invalid), zap.Int("tokens", refs.recoveryTokens-before))
 	}
 	// Weight only after saving the raw content, once per distinct key.
 	if refs.title != nil {
@@ -236,6 +223,26 @@ func (refs *IndexEmbeddings) loadVectors(ctx context.Context, inputs []embedding
 		}
 	}
 	return vectors, nil
+}
+
+func (refs *IndexEmbeddings) repairVectors(ctx context.Context, missing []embeddingInput, vectors map[string][]float64, invalid int) error {
+	before := refs.recoveryTokens
+	for batch := range slices.Chunk(missing, refs.batchSize) {
+		results, tokens, err := encodeEmbeddingBatch(ctx, refs.embedder, batch, refs.title)
+		if err != nil {
+			return fmt.Errorf("repair embedding batch: %w", err)
+		}
+		refs.recoveryTokens += tokens
+		if err := refs.save(ctx, batch, results); err != nil {
+			return err
+		}
+		for i, input := range batch {
+			vectors[input.key] = slices.Clone(results[i].Vector)
+		}
+	}
+	common.InfoCtx(ctx, "Repaired cached embeddings", zap.Int("missing", len(missing)-invalid),
+		zap.Int("invalid", invalid), zap.Int("tokens", refs.recoveryTokens-before))
+	return nil
 }
 
 // LoadBatch materializes only the rows that need a cached vector. Shallow

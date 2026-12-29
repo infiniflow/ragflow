@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"ragflow/internal/agent/canvas"
 )
 
 // ExtractPayload extracts the terminal component's output from a pipeline run
@@ -62,76 +64,57 @@ func TerminalComponentIDs(raw []byte) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("unmarshal canvas dsl: %w", err)
 	}
-	ids, _, err := resolveTerminals(root)
-	return ids, err
+	rawComponents, ok := root["components"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("canvas dsl missing components map")
+	}
+	components := make(map[string]canvas.CanvasComponent, len(rawComponents))
+	for id, raw := range rawComponents {
+		comp, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("component %q has invalid type %T", id, raw)
+		}
+		components[id] = canvas.DecodeComponent(comp)
+	}
+	ids, _ := resolveTerminals(components)
+	return ids, nil
 }
 
-// resolveTerminals uses the same reachable graph for payload selection and
-// deciding whether an intermediate Tokenizer needs its vectors inline.
-func resolveTerminals(root map[string]any) ([]string, bool, error) {
-	components, ok := root["components"].(map[string]any)
-	if !ok {
-		return nil, false, fmt.Errorf("canvas dsl missing components map")
-	}
-	roots := make([]string, 0, 2)
-	for id, rawComp := range components {
-		comp, ok := rawComp.(map[string]any)
-		if !ok {
-			return nil, false, fmt.Errorf("component %q has invalid type %T", id, rawComp)
-		}
-		// File starts a document pipeline and MemoryMessage starts a memory
-		// pipeline; Begin is the agent canvas entry. All three have no
-		// upstream, so the reachability walk has to start at each of them.
-		switch componentName(comp) {
+// resolveTerminals follows the same edges as the canvas runtime for both
+// payload selection and deciding whether a Tokenizer can defer its vectors.
+func resolveTerminals(components map[string]canvas.CanvasComponent) ([]string, bool) {
+	var queue []string
+	for id, comp := range components {
+		switch strings.ToLower(comp.Obj.ComponentName) {
 		case "file", "begin", "memorymessage":
-			roots = append(roots, id)
+			queue = append(queue, id)
 		}
 	}
-	// Minimal/raw DSLs used by older callers may omit component metadata. Keep
-	// their historical sink scan rather than inventing an entry point.
-	if len(roots) == 0 {
-		roots = make([]string, 0, len(components))
+	// A graph without an explicit entry is scanned for all sinks.
+	if len(queue) == 0 {
 		for id := range components {
-			roots = append(roots, id)
+			queue = append(queue, id)
 		}
 	}
 
 	var terminals, tokenizers []string
 	visited := make(map[string]bool, len(components))
-	for queue := roots; len(queue) > 0; {
+	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
-		comp, ok := components[id].(map[string]any)
+		comp, ok := components[id]
 		if !ok || visited[id] {
 			continue
 		}
 		visited[id] = true
-		if componentName(comp) == "tokenizer" {
+		if strings.EqualFold(comp.Obj.ComponentName, "Tokenizer") {
 			tokenizers = append(tokenizers, id)
 		}
-		downstream, ok := comp["downstream"].([]any)
-		if comp["downstream"] == nil || (ok && len(downstream) == 0) {
+		if len(comp.Downstream) == 0 {
 			terminals = append(terminals, id)
 		}
-		for _, child := range downstream {
-			if childID, ok := child.(string); ok {
-				queue = append(queue, childID)
-			}
-		}
+		queue = append(queue, comp.Downstream...)
 	}
 	sort.Strings(terminals)
-	terminalTokenizer := len(terminals) == 1 && len(tokenizers) == 1 && terminals[0] == tokenizers[0]
-	return terminals, terminalTokenizer, nil
-}
-
-func componentName(comp map[string]any) string {
-	if obj, ok := comp["obj"].(map[string]any); ok {
-		if name, ok := obj["component_name"].(string); ok {
-			return strings.ToLower(name)
-		}
-	}
-	if name, ok := comp["name"].(string); ok {
-		return strings.ToLower(name)
-	}
-	return ""
+	return terminals, len(terminals) == 1 && len(tokenizers) == 1 && terminals[0] == tokenizers[0]
 }

@@ -140,13 +140,14 @@ func NewPipelineFromDSL(dsl []byte, taskID string, opts ...PipelineOption) (*Pip
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: decode canvas DSL: %w", err)
 	}
+	// Canvas skips non-object nodes. A pipeline must reject a partial graph.
+	if raw, _ := canvasDSL["components"].(map[string]any); len(raw) != len(cnv.Components) {
+		return nil, errors.New("pipeline: invalid component in canvas DSL")
+	}
 	if err := ValidatePipeline(cnv); err != nil {
 		return nil, err
 	}
-	terminalIDs, terminalTokenizer, err := resolveTerminals(canvasDSL)
-	if err != nil {
-		return nil, err
-	}
+	terminalIDs, terminalTokenizer := resolveTerminals(cnv.Components)
 	p := &Pipeline{
 		terminalIDs:       terminalIDs,
 		terminalTokenizer: terminalTokenizer,

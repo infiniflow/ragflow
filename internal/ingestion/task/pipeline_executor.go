@@ -531,11 +531,7 @@ func (s *PipelineExecutor) processOutput(ctx context.Context, pipelineOutput map
 	finishIndexWrite := agentruntime.TrackIO(ctx, "Indexer", "Write chunks", fmt.Sprintf("count=%d", len(indexChunks)))
 	submitted, indexWriteErr := s.indexWriter.Write(ctx, indexChunks)
 	finishIndexWrite()
-	indexMessage := fmt.Sprintf("Write chunks | count=%d elapsed=%s", len(indexChunks), time.Since(indexWriteStart).Round(time.Millisecond))
-	if indexWriteErr != nil {
-		indexMessage += " error=" + kccommon.CompactError(indexWriteErr)
-	}
-	agentruntime.ReportIOProgress(ctx, "Indexer", indexMessage)
+	reportIndexStep(ctx, indexWriteStart, fmt.Sprintf("Write chunks | count=%d", len(indexChunks)), indexWriteErr)
 	if indexWriteErr != nil {
 		if cleanupErr := s.compensateFailedIndexWrite(ctx, indexChunks[:submitted], previous.ids); cleanupErr != nil {
 			component.ImageUploadRunFromContext(ctx).DeferSettlement()
@@ -643,6 +639,14 @@ func (s *PipelineExecutor) purgeRunState(ctx context.Context) {
 	}
 }
 
+func reportIndexStep(ctx context.Context, started time.Time, message string, err error) {
+	message += " elapsed=" + time.Since(started).Round(time.Millisecond).String()
+	if err != nil {
+		message += " error=" + kccommon.CompactError(err)
+	}
+	agentruntime.ReportIOProgress(ctx, "Indexer", message)
+}
+
 func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunks []map[string]any, existing map[string]struct{}) error {
 	if s.deleteChunksFunc == nil || len(chunks) == 0 {
 		return nil
@@ -674,11 +678,7 @@ func (s *PipelineExecutor) compensateFailedIndexWrite(ctx context.Context, chunk
 		s.taskCtx.Doc.KbID,
 	)
 	finish()
-	message := fmt.Sprintf("Delete partial write | count=%d elapsed=%s", len(ids), time.Since(started).Round(time.Millisecond))
-	if err != nil {
-		message += " error=" + kccommon.CompactError(err)
-	}
-	agentruntime.ReportIOProgress(ctx, "Indexer", message)
+	reportIndexStep(ctx, started, fmt.Sprintf("Delete partial write | count=%d", len(ids)), err)
 	if err != nil {
 		return err
 	}
@@ -802,6 +802,11 @@ func docNameValue(name *string) string {
 		return ""
 	}
 	return *name
+}
+
+// countOriginalChunkIDs counts source chunks for previews without indexing.
+func countOriginalChunkIDs(chunks []map[string]any) int {
+	return len(originalChunkIDs(chunks))
 }
 
 // originalChunkIDs lists unique source IDs in first-seen order. Identical
@@ -964,11 +969,7 @@ func (s *PipelineExecutor) loadDocumentIndexState(ctx context.Context) (document
 		return nil
 	})
 	finish()
-	message := fmt.Sprintf("Search existing document rows | hits=%d elapsed=%s", len(state.ids), time.Since(started).Round(time.Millisecond))
-	if err != nil {
-		message += " error=" + kccommon.CompactError(err)
-	}
-	agentruntime.ReportIOProgress(ctx, "Indexer", message)
+	reportIndexStep(ctx, started, fmt.Sprintf("Search existing document rows | hits=%d", len(state.ids)), err)
 	if err != nil {
 		return state, fmt.Errorf("load document index state: %w", err)
 	}
@@ -1606,22 +1607,10 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 	if err != nil {
 		return nil, dsl, fmt.Errorf("compile pipeline dsl: %w", err)
 	}
-	inputs := map[string]any{}
-	if s.taskCtx.Doc.ID != "" {
-		inputs["doc_id"] = s.taskCtx.Doc.ID
-	}
-	inputs["tenant_id"] = s.taskCtx.Tenant.ID
-	inputs["kb_id"] = s.taskCtx.KB.ID
 	if embeddingModel := knowledgeCompilerEmbeddingModelForDataset(&s.taskCtx.KB); embeddingModel != "" {
 		ctx = knowledgecompiler.WithDatasetEmbeddingModel(ctx, embeddingModel)
 	}
-	if s.taskCtx.KB.Language != nil {
-		inputs["lang"] = *s.taskCtx.KB.Language
-	}
-
-	if s.taskCtx.File != nil {
-		inputs["file"] = s.taskCtx.File
-	}
+	inputs := s.pipelineInputs()
 	parserConfig = s.preparePreviewInputs(dsl, inputs, parserConfig)
 
 	// Component params from Doc.ParserConfig — including the tenant LLM id
@@ -1643,6 +1632,21 @@ func (s *PipelineExecutor) runPipelineWithDSL(ctx context.Context, dsl string) (
 		return nil, dsl, err
 	}
 	return payload, logDSL, nil
+}
+
+func (s *PipelineExecutor) pipelineInputs() map[string]any {
+	task := s.taskCtx
+	inputs := map[string]any{"tenant_id": task.Tenant.ID, "kb_id": task.KB.ID}
+	if task.Doc.ID != "" {
+		inputs["doc_id"] = task.Doc.ID
+	}
+	if task.KB.Language != nil {
+		inputs["lang"] = *task.KB.Language
+	}
+	if task.File != nil {
+		inputs["file"] = task.File
+	}
+	return inputs
 }
 
 // buildLogDSL keeps operation logs definition-only, excluding component outputs.

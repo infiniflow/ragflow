@@ -1460,6 +1460,9 @@ func TestOriginalChunkIDs(t *testing.T) {
 	if ids := originalChunkIDs(chunks); !slices.Equal(ids, []string{"b", "a", "c"}) {
 		t.Fatalf("expected unique source IDs in first-seen order, got %v", ids)
 	}
+	if n := countOriginalChunkIDs(chunks); n != 3 {
+		t.Fatalf("preview counted %d source chunks, want 3", n)
+	}
 }
 
 // TestWrittenChunkIDsCoversEveryRowTheRunWrote pins the set the history

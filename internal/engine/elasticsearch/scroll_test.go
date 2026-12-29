@@ -28,8 +28,44 @@ import (
 	"ragflow/internal/engine/types"
 )
 
-func TestWalkRejectsIncompleteScroll(t *testing.T) {
+func walkIncompleteScroll(t *testing.T, page string, status int, body string) (int, string, error) {
+	t.Helper()
 	const first = `{"_scroll_id":"c1","timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"old"}]}}`
+	var closed string
+	eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodDelete {
+			var clear struct {
+				IDs []string `json:"scroll_id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&clear); err != nil || len(clear.IDs) != 1 {
+				t.Errorf("invalid clear scroll request: %v", err)
+			} else {
+				closed = clear.IDs[0]
+			}
+			return searchErrorResponse(200, `{"succeeded":true}`), nil
+		}
+		if r.URL.Path == "/chunks/_search" {
+			if r.URL.Query().Get("allow_partial_search_results") != "false" {
+				t.Error("partial search results must be disabled")
+			}
+			if page == "next" {
+				return searchErrorResponse(200, first), nil
+			}
+		}
+		return searchErrorResponse(status, body), nil
+	})
+	visits := 0
+	err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"chunks"}}, func(rows []map[string]any) error {
+		if len(rows) != 1 || rows[0]["id"] != "old" || visits != 0 {
+			t.Fatalf("unexpected rows %v", rows)
+		}
+		visits++
+		return nil
+	})
+	return visits, closed, err
+}
+
+func TestWalkRejectsIncompleteScroll(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -47,37 +83,7 @@ func TestWalkRejectsIncompleteScroll(t *testing.T) {
 	} {
 		for _, page := range []string{"first", "next"} {
 			t.Run(page+"/"+tc.name, func(t *testing.T) {
-				var closed string
-				eng := newSearchErrorEngine(t, func(r *http.Request) (*http.Response, error) {
-					if r.Method == http.MethodDelete {
-						var clear struct {
-							IDs []string `json:"scroll_id"`
-						}
-						if err := json.NewDecoder(r.Body).Decode(&clear); err != nil || len(clear.IDs) != 1 {
-							t.Errorf("invalid clear scroll request: %v", err)
-						} else {
-							closed = clear.IDs[0]
-						}
-						return searchErrorResponse(200, `{"succeeded":true}`), nil
-					}
-					if r.URL.Path == "/chunks/_search" {
-						if r.URL.Query().Get("allow_partial_search_results") != "false" {
-							t.Error("partial search results must be disabled")
-						}
-						if page == "next" {
-							return searchErrorResponse(200, first), nil
-						}
-					}
-					return searchErrorResponse(tc.status, tc.body), nil
-				})
-				visits := 0
-				err := eng.Walk(t.Context(), &types.SearchRequest{IndexNames: []string{"chunks"}}, func(rows []map[string]any) error {
-					if len(rows) != 1 || rows[0]["id"] != "old" || visits != 0 {
-						t.Fatalf("unexpected rows %v", rows)
-					}
-					visits++
-					return nil
-				})
+				visits, closed, err := walkIncompleteScroll(t, page, tc.status, tc.body)
 				empty := page == "first" && tc.name == "missing index"
 				if (err == nil) != empty {
 					t.Errorf("expected empty=%t, got %v", empty, err)

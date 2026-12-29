@@ -40,10 +40,17 @@ type scrollPage struct {
 
 type performRequest func(*http.Request) (*http.Response, error)
 
-// WalkChunks reads a filter-only snapshot. The cursor fixes the result set
-// across pages, even when the logical ID cannot be sorted on.
-func WalkChunks(ctx context.Context, perform performRequest, req *types.SearchRequest,
-	buildQuery func(map[string]any, []string, bool, bool) map[string]any, visit func([]map[string]any) error) error {
+// ChunkWalker uses the engine's transport and filter dialect for cursor scans.
+type ChunkWalker struct {
+	Perform    performRequest
+	BuildQuery func(map[string]any, []string, bool, bool) map[string]any
+}
+
+var _ types.RowWalker = ChunkWalker{}
+
+// Walk reads a filter-only snapshot across pages, even when the logical ID
+// cannot be sorted on.
+func (w ChunkWalker) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
 	if req == nil || visit == nil || len(req.IndexNames) == 0 {
 		return fmt.Errorf("walk requires a request, index names and a visitor")
 	}
@@ -51,8 +58,8 @@ func WalkChunks(ctx context.Context, perform performRequest, req *types.SearchRe
 		return fmt.Errorf("walk requires a filter-only request")
 	}
 	skill, memory := classifyIndexRoles(req.IndexNames)
-	query := buildQuery(req.Filter, req.KbIDs, skill, memory)
-	return Scroll(ctx, perform, req.IndexNames, query, req.SelectFields, visit)
+	query := w.BuildQuery(req.Filter, req.KbIDs, skill, memory)
+	return Scroll(ctx, w.Perform, req.IndexNames, query, req.SelectFields, visit)
 }
 
 // Scroll visits one page at a time and clears the last cursor even on failure.

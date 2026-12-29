@@ -436,9 +436,12 @@ func TestTokenizerComponent_NewTokenizerComponent_BadParam(t *testing.T) {
 }
 
 func TestValidateTokenizerOutputs_FullTextMissingReturnsError(t *testing.T) {
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: "alpha"}}, []string{"full_text"}, []string{"text"}, "", nil)
-	if err == nil || !strings.Contains(err.Error(), "missing full_text tokens") {
-		t.Fatalf("err = %v, want missing full_text tokens", err)
+	// A punctuation-only chunk can leave both token fields empty.
+	for _, text := range []string{"alpha", ")"} {
+		_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{{Text: text}}, []string{"full_text"}, []string{"text"}, "", nil)
+		if err == nil || !strings.Contains(err.Error(), "missing full_text tokens") {
+			t.Fatalf("text %q: err = %v, want missing full_text tokens", text, err)
+		}
 	}
 }
 
@@ -504,22 +507,6 @@ func TestExportAndClearTokenizerChunks_FirstValidationError(t *testing.T) {
 				t.Fatalf("got rows %v, err %v", rows, err)
 			}
 		})
-	}
-}
-
-func TestValidateTokenizerOutputs_SymbolOnlyContentLtksIsEmptyFails(t *testing.T) {
-	// Simulates a chunk whose Text is a symbol/punctuation character that
-	// the C++ RAGAnalyzer tokenizer cannot produce tokens for (e.g. "·", ")", "(").
-	// After tokenizeChunks runs, ContentLtks and ContentSmLtks remain empty,
-	// and exportAndClearTokenizerChunks must detect this as a failure.
-	ck := schema.ChunkDoc{
-		Text:          ")",
-		ContentLtks:   "",
-		ContentSmLtks: "",
-	}
-	_, err := exportAndClearTokenizerChunks([]schema.ChunkDoc{ck}, []string{"full_text"}, []string{"text"}, "", nil)
-	if err == nil || !strings.Contains(err.Error(), "missing full_text tokens") {
-		t.Fatalf("err = %v, want missing full_text tokens", err)
 	}
 }
 

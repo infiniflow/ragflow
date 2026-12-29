@@ -186,6 +186,36 @@ func TestTerminalTokenizer(t *testing.T) {
 	}
 }
 
+func TestPipelineUsesDecodedDownstream(t *testing.T) {
+	dsl := []byte(`{"components":{
+		"begin":{"obj":{"component_name":"Begin"},"downstream":["token"]},
+		"token":{"obj":{"component_name":"Tokenizer","downstream":["consumer"]}},
+		"consumer":{"obj":{"component_name":"Extractor"}}
+	}}`)
+	ids, err := TerminalComponentIDs(dsl)
+	if err != nil || len(ids) != 1 || ids[0] != "consumer" {
+		t.Fatalf("terminal IDs = %v, err = %v", ids, err)
+	}
+	pipe, err := NewPipelineFromDSL(dsl, "task-nested-downstream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pipe.HasTerminalTokenizer() {
+		t.Fatal("Tokenizer must keep vectors for the downstream consumer")
+	}
+	payload, err := pipe.ExtractPayload(map[string]any{"consumer": map[string]any{"text": "result"}})
+	if err != nil || payload["text"] != "result" {
+		t.Fatalf("consumer payload = %v, err = %v", payload, err)
+	}
+}
+
+func TestPipelineRejectsMalformedComponent(t *testing.T) {
+	dsl := []byte(`{"components":{"begin":{"name":"Begin"},"bad":42}}`)
+	if _, err := NewPipelineFromDSL(dsl, "task-malformed"); err == nil {
+		t.Fatal("expected an invalid component to fail pipeline construction")
+	}
+}
+
 func TestNewPipelineFromDSLUnwrapsTemplateDSL(t *testing.T) {
 	pipe, err := NewPipelineFromDSL([]byte(`{
 		"id": "template-1",

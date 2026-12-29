@@ -24,13 +24,6 @@ import (
 	"ragflow/internal/engine/types"
 )
 
-// Walk scans a filter-only request with a scroll cursor, independent of the result window.
-func (e *Engine) Walk(ctx context.Context, req *types.SearchRequest, visit func([]map[string]any) error) error {
-	return esoscommon.WalkChunks(ctx, e.client.Perform, req, buildBoolQueryFromCondition, visit)
-}
-
-var _ types.RowWalker = (*Engine)(nil)
-
 // WalkMetadata scrolls through every row of one tenant's document-metadata
 // index, scoped to kbIDs. Scroll avoids the from/size result window that
 // SearchMetadata hits on large stores; a missing index yields an empty walk.

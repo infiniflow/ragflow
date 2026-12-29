@@ -108,8 +108,70 @@ func newEmbeddingPipeline(t *testing.T, bulkSize int) (*PipelineExecutor, *minir
 	return svc, store, model
 }
 
+func runEmbeddingPipeline(t *testing.T, svc *PipelineExecutor, model *indexTestEmbedder, wantInputs ...string) map[string]any {
+	t.Helper()
+	model.inputs, model.batches = nil, nil
+	out, _, err := svc.runPipelineWithDSL(t.Context(), embeddingTestDSL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(model.inputs, wantInputs) || indexdoc.GetEmbeddingTokenConsumption(out) != len(wantInputs) {
+		t.Fatalf("model inputs %v, want %v, tokens %v", model.inputs, wantInputs, out["embedding_token_consumption"])
+	}
+	rows := indexdoc.NormalizeChunks(out)
+	if len(rows) != 4 {
+		t.Fatalf("got %d rows", len(rows))
+	}
+	for i, row := range rows {
+		if _, ok := row["q_2_vec"]; ok {
+			t.Fatalf("row %d retained vector before indexing", i)
+		}
+	}
+	return out
+}
+
+func checkEmbeddingBatch(t *testing.T, rows []map[string]any, want ...[]float64) {
+	t.Helper()
+	if len(rows) != len(want) {
+		t.Fatalf("batch size %d, want %d", len(rows), len(want))
+	}
+	for i, vector := range want {
+		got, ok := rows[i]["q_2_vec"].([]float64)
+		if vector == nil && rows[i]["q_2_vec"] == nil {
+			continue
+		}
+		if !ok || !slices.Equal(got, vector) {
+			t.Fatalf("row %d vector %v, want %v", i, rows[i]["q_2_vec"], vector)
+		}
+	}
+}
+
 func TestTerminalTokenizerIndexesCachedEmbeddingsByBatch(t *testing.T) {
-	ctx := t.Context()
+	svc, store, model := newEmbeddingPipeline(t, 2)
+	out := runEmbeddingPipeline(t, svc, model, "doc.pdf", "alpha", "bravo", "charlie")
+	calls := 0
+	svc.WithInsertFunc(func(_ context.Context, rows []map[string]any, _, _ string) ([]string, error) {
+		calls++
+		if calls <= 2 {
+			checkEmbeddingBatch(t, rows, []float64{1, 5}, nil)
+		} else {
+			checkEmbeddingBatch(t, rows, []float64{7, 5}, []float64{4, 2})
+		}
+		if calls == 1 {
+			store.Del(chunkcache.Key("emb:v2", "model", "a", "alpha"))
+			return nil, errors.New("retry insert")
+		}
+		return nil, nil
+	})
+	if _, err := svc.processOutput(t.Context(), out, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 || len(model.inputs) != 4 {
+		t.Fatalf("insert attempts %d, model inputs %v", calls, model.inputs)
+	}
+}
+
+func TestTerminalTokenizerRenewsCachedVectors(t *testing.T) {
 	svc, store, model := newEmbeddingPipeline(t, 2)
 	oldKey := chunkcache.Key("emb", "model", "a", "alpha")
 	keyA := chunkcache.Key("emb:v2", "model", "a", "alpha")
@@ -118,28 +180,7 @@ func TestTerminalTokenizerIndexesCachedEmbeddingsByBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.SetTTL(oldKey, time.Minute)
-	run := func(wantInputs []string) map[string]any {
-		t.Helper()
-		model.inputs = nil
-		out, _, err := svc.runPipelineWithDSL(ctx, embeddingTestDSL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(model.inputs, wantInputs) || indexdoc.GetEmbeddingTokenConsumption(out) != len(wantInputs) {
-			t.Fatalf("model inputs %v, tokens %v", model.inputs, out["embedding_token_consumption"])
-		}
-		rows := indexdoc.NormalizeChunks(out)
-		if len(rows) != 4 {
-			t.Fatalf("got %d rows", len(rows))
-		}
-		for i, row := range rows {
-			if _, ok := row["q_2_vec"]; ok {
-				t.Fatalf("row %d retained vector before indexing", i)
-			}
-		}
-		return out
-	}
-	out := run([]string{"doc.pdf", "alpha", "bravo", "charlie"})
+	runEmbeddingPipeline(t, svc, model, "doc.pdf", "alpha", "bravo", "charlie")
 	if old, err := store.Get(oldKey); err != nil || old != "[99,99]" || store.TTL(oldKey) != time.Minute {
 		t.Fatalf("unexpected change to old cache: value=%q ttl=%v err=%v", old, store.TTL(oldKey), err)
 	}
@@ -147,41 +188,15 @@ func TestTerminalTokenizerIndexesCachedEmbeddingsByBatch(t *testing.T) {
 	if err != nil || len(raw) != 24 || store.TTL(keyB) != chunkcache.TTL {
 		t.Fatalf("cached body size=%d ttl=%v err=%v", len(raw), store.TTL(keyB), err)
 	}
-	calls := 0
-	svc.WithInsertFunc(func(_ context.Context, rows []map[string]any, _, _ string) ([]string, error) {
-		calls++
-		if len(rows) != 2 {
-			t.Fatalf("batch size %d", len(rows))
-		}
-		if calls <= 2 {
-			if !slices.Equal(rows[0]["q_2_vec"].([]float64), []float64{1, 5}) || rows[1]["q_2_vec"] != nil {
-				t.Fatalf("first batch %v", rows)
-			}
-			if calls == 1 {
-				store.Del(keyA)
-				return nil, errors.New("retry insert")
-			}
-		} else {
-			if !slices.Equal(rows[0]["q_2_vec"].([]float64), []float64{7, 5}) || !slices.Equal(rows[1]["q_2_vec"].([]float64), []float64{4, 2}) {
-				t.Fatalf("last batch %v", rows)
-			}
-		}
-		return nil, nil
-	})
-	if _, err := svc.processOutput(ctx, out, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 3 {
-		t.Fatalf("got %d insert attempts", calls)
-	}
+	store.Del(keyA)
 	store.SetTTL(keyB, time.Minute)
-	run([]string{"doc.pdf", "alpha"})
+	runEmbeddingPipeline(t, svc, model, "doc.pdf", "alpha")
 	if store.TTL(keyB) != chunkcache.TTL {
 		t.Fatal("nearly expired vector was not renewed")
 	}
-	rows := indexdoc.NormalizeChunks(run([]string{"doc.pdf"}))
+	rows := indexdoc.NormalizeChunks(runEmbeddingPipeline(t, svc, model, "doc.pdf"))
 	rows = append(rows, map[string]any{"id": "parent"})
-	batch, err := svc.indexWriter.embeddings.LoadBatch(ctx, 2, rows[2:])
+	batch, err := svc.indexWriter.embeddings.LoadBatch(t.Context(), 2, rows[2:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,24 +208,15 @@ func TestTerminalTokenizerIndexesCachedEmbeddingsByBatch(t *testing.T) {
 	}
 }
 
+func runWithWarmEmbeddingCache(t *testing.T, svc *PipelineExecutor, model *indexTestEmbedder) map[string]any {
+	t.Helper()
+	runEmbeddingPipeline(t, svc, model, "doc.pdf", "alpha", "bravo", "charlie")
+	return runEmbeddingPipeline(t, svc, model, "doc.pdf")
+}
+
 func TestTerminalTokenizerRepairsOnlyBadVectors(t *testing.T) {
-	ctx := t.Context()
 	svc, store, model := newEmbeddingPipeline(t, 8)
-	run := func() map[string]any {
-		t.Helper()
-		model.inputs, model.batches = nil, nil
-		out, _, err := svc.runPipelineWithDSL(ctx, embeddingTestDSL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	run()
-	out := run()
-	if !slices.Equal(model.inputs, []string{"doc.pdf"}) {
-		t.Fatal(model.inputs)
-	}
-	keyA := chunkcache.Key("emb:v2", "model", "a", "alpha")
+	out := runWithWarmEmbeddingCache(t, svc, model)
 	keyB := chunkcache.Key("emb:v2", "model", "b", "bravo")
 	keyC := chunkcache.Key("emb:v2", "model", "c", "charlie")
 	original, err := store.Get(keyB)
@@ -226,17 +232,13 @@ func TestTerminalTokenizerRepairsOnlyBadVectors(t *testing.T) {
 	calls := 0
 	svc.WithInsertFunc(func(_ context.Context, rows []map[string]any, _, _ string) ([]string, error) {
 		calls++
-		for i, want := range [][]float64{{1, 5}, nil, {7, 5}, {4, 2}} {
-			if got, _ := rows[i]["q_2_vec"].([]float64); !slices.Equal(got, want) {
-				t.Fatalf("row %d vector %v want %v", i, got, want)
-			}
-		}
+		checkEmbeddingBatch(t, rows, []float64{1, 5}, nil, []float64{7, 5}, []float64{4, 2})
 		if calls == 1 {
 			return nil, errors.New("retry insert")
 		}
 		return nil, nil
 	})
-	result, err := svc.processOutput(ctx, out, time.Now())
+	result, err := svc.processOutput(t.Context(), out, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,17 +248,25 @@ func TestTerminalTokenizerRepairsOnlyBadVectors(t *testing.T) {
 	if b, _ := store.Get(keyB); b != original || store.TTL(keyB) != chunkcache.TTL || store.TTL(keyC) != chunkcache.TTL {
 		t.Fatal("repair must cache raw content with expiry")
 	}
-	out = run()
-	if !slices.Equal(model.inputs, []string{"doc.pdf"}) {
-		t.Fatal(model.inputs)
-	}
+}
+
+func TestTerminalTokenizerRepairsRespectModelBatchSize(t *testing.T) {
+	svc, store, model := newEmbeddingPipeline(t, 8)
+	out := runWithWarmEmbeddingCache(t, svc, model)
+	keyA := chunkcache.Key("emb:v2", "model", "a", "alpha")
+	keyB := chunkcache.Key("emb:v2", "model", "b", "bravo")
+	keyC := chunkcache.Key("emb:v2", "model", "c", "charlie")
 	store.Del(keyA)
 	for _, key := range []string{keyB, keyC} {
 		if err := store.Set(key, "broken"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	result, err = svc.processOutput(ctx, out, time.Now())
+	svc.WithInsertFunc(func(_ context.Context, rows []map[string]any, _, _ string) ([]string, error) {
+		checkEmbeddingBatch(t, rows, []float64{1, 5}, nil, []float64{7, 5}, []float64{4, 2})
+		return nil, nil
+	})
+	result, err := svc.processOutput(t.Context(), out, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
