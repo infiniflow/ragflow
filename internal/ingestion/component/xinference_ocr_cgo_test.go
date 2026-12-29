@@ -98,6 +98,32 @@ func TestTeleOCRDisabledEnrollment(t *testing.T) {
 	}
 }
 
+func TestTeleOCRModelIDLookupError(t *testing.T) {
+	db := seedImageOCRDB(t, "Xinference", "", "")
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-b").
+		Update("model_type", int(entity.ModelTypeOCR|entity.ModelTypeImage2Text)).Error; err != nil {
+		t.Fatal(err)
+	}
+	lookupErr := errors.New("temporary tenant model lookup failure")
+	var failed atomic.Bool
+	if err := db.Callback().Query().Before("gorm:query").Register("fail_model_once", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*entity.TenantModel); ok && !failed.Swap(true) {
+			tx.AddError(lookupErr)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	setup := schema.ParserSetup{"parse_method": "model-b"}
+	if sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup); !errors.Is(err, lookupErr) || sel != nil {
+		t.Fatalf("selection=%+v error=%v, want original lookup error", sel, err)
+	}
+	sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
+	if err != nil || sel == nil || sel.kind != visionSelectedOCR || sel.provider != "Xinference" {
+		t.Fatalf("retry selection=%+v error=%v", sel, err)
+	}
+}
+
 func TestTeleOCRCapabilityLookupError(t *testing.T) {
 	db := seedImageOCRDB(t, "Xinference", "", "")
 	lookupErr := errors.New("enrollment lookup failed")

@@ -1817,36 +1817,43 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func resolvePDFOCRSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (modelName, instanceName, providerName string) {
+func resolvePDFOCRSelector(ctx context.Context, db *gorm.DB, tenantID, selector string) (modelName, instanceName, providerName string, err error) {
 	if strings.Contains(selector, "@") {
-		modelName, instanceName, providerName, err := common.ParseCompositeModelName(selector)
-		if err != nil {
-			return "", "", ""
-		}
-		return modelName, instanceName, providerName
+		return common.ParseCompositeModelName(selector)
 	}
 	if db == nil || tenantID == "" || selector == "" {
-		return "", "", ""
+		return "", "", "", nil
 	}
-	resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
-	if err == nil {
-		return "", "", resolved.driver.Name()
+	if _, group := common.ParseGroupModelRef(selector); group {
+		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
+		if err != nil {
+			return "", "", "", nil
+		}
+		return "", "", resolved.driver.Name(), nil
 	}
-	// A disabled XiaomiOCR model still identifies its provider. Keep
-	// its reference out of generic VLM dispatch.
-	_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
-	if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-		return "", "", "XiaomiOCR"
+
+	// For a UUID, distinguish a successful non-OCR lookup from a failed one.
+	// Dispatch validates the active model and instance before using credentials.
+	model, provider, err := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", "", "", fmt.Errorf("look up PDF model %q: %w", selector, err)
 	}
-	return "", "", ""
+	// Keep legacy XiaomiOCR references out of generic VLM dispatch.
+	if !entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) && !strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
+		return "", "", "", nil
+	}
+	return "", "", provider.ProviderName, nil
 }
 
 func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
-	modelName, instanceName, name := resolvePDFOCRSelector(ctx, db, tenantID, selector)
+	modelName, instanceName, name, err := resolvePDFOCRSelector(ctx, db, tenantID, selector)
+	if err != nil {
+		return "", err
+	}
 	switch strings.ToLower(modelModule.CatalogProviderName(name)) {
 	case "mistral":
-		// Mistral also serves vision models. A UUID was already resolved as OCR.
+		// Mistral also serves vision models. A UUID already passed the OCR capability check.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
 			return "", nil
 		}
