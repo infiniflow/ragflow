@@ -29,7 +29,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"ragflow/internal/agent/canvas"
-	"ragflow/internal/dao"
 	"ragflow/internal/entity"
 	"ragflow/internal/permission"
 )
@@ -106,7 +105,7 @@ func TestPrepareChatChannelCompletionKeepsChatHistory(t *testing.T) {
 		t.Fatalf("second turn: %q %v", sameID, err)
 	}
 	var session entity.ChatSession
-	loaded, err := dao.NewChatSessionDAO().GetByID(ctx, db, sessionID)
+	loaded, err := NewChatSessionHistoryStore().GetByID(ctx, db, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1701,6 +1701,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      octenApiKeyTip:
+        'When Octen is selected, its web search highlights supplement dataset retrieval.',
+      octenApiKeyMessage: 'Please enter your Octen API Key',
       olostepApiKeyTip:
         'When Olostep is selected, its web results supplement dataset retrieval.',
       olostepApiKeyMessage: 'Please enter your Olostep API Key',

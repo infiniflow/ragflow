@@ -152,6 +152,18 @@ var retrievalRegistryKeys = map[string]struct{}{
 	"search_my_dateset": {},
 }
 
+// RetrievalFunctionName returns the model-facing name of a Canvas retrieval
+// tool, including its historical default, or "" for other components.
+func RetrievalFunctionName(component, function string) string {
+	if _, ok := retrievalRegistryKeys[normalizeToolName(component)]; !ok {
+		return ""
+	}
+	if strings.TrimSpace(function) == "" {
+		return retrievalToolName
+	}
+	return function
+}
+
 // BuildByName resolves a tool name into an Eino BaseTool.
 func BuildByName(name string, params map[string]any) (einotool.BaseTool, error) {
 	key := normalizeToolName(name)

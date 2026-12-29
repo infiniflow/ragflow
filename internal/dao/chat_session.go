@@ -33,20 +33,18 @@ import (
 type ChatSessionDAO struct{}
 
 type ListAgentSessionsParams struct {
-	AgentID        string
-	Page           int
-	PageSize       int
-	OrderBy        string
-	Desc           bool
-	SessionID      string
-	UserID         string
-	TenantID       string
-	NoHistory      bool
-	HistoryOptions entity.ConversationHistoryOptions
-	Keywords       string
-	FromDate       *time.Time
-	ToDate         *time.Time
-	ExpUserID      string
+	AgentID   string
+	Page      int
+	PageSize  int
+	OrderBy   string
+	Desc      bool
+	SessionID string
+	UserID    string
+	TenantID  string
+	Keywords  string
+	FromDate  *time.Time
+	ToDate    *time.Time
+	ExpUserID string
 }
 
 // NewChatSessionDAO create chat session DAO
@@ -55,34 +53,20 @@ func NewChatSessionDAO() *ChatSessionDAO {
 }
 
 // GetByID gets chat session by ID
-func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := entity.ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
+func (dao *ChatSessionDAO) GetByID(ctx context.Context, db *gorm.DB, id string) (*entity.ChatSession, error) {
 	var conv entity.ChatSession
 	err := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Take(&conv, "id = ?", id).Error
 	if err != nil {
-		return nil, err
-	}
-	if err = hydrateChatSessions(ctx, db, []*entity.ChatSession{&conv}, historyOptions); err != nil {
 		return nil, err
 	}
 	return &conv, nil
 }
 
 // GetBySessionIDAndChatID gets a chat session by session ID and chat ID.
-func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string, options ...entity.ConversationHistoryOptions) (*entity.ChatSession, error) {
-	historyOptions := entity.ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
+func (dao *ChatSessionDAO) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, sessionID, chatID string) (*entity.ChatSession, error) {
 	var conv entity.ChatSession
 	err := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Where("id = ? AND dialog_id = ?", sessionID, chatID).First(&conv).Error
 	if err != nil {
-		return nil, err
-	}
-	if err = hydrateChatSessions(ctx, db, []*entity.ChatSession{&conv}, historyOptions); err != nil {
 		return nil, err
 	}
 	return &conv, nil
@@ -136,7 +120,7 @@ func (dao *ChatSessionDAO) DeleteByID(ctx context.Context, db *gorm.DB, id strin
 }
 
 // ListByResourceIDs lists sessions for a chat, optionally restricted to sessionIDs.
-func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int, options ...entity.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
+func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, sessionIDs []string, sessionID, name, sessionUserID string, terms []OrderTerm, page, pageSize int) ([]*entity.ChatSession, int64, error) {
 	if sessionIDs != nil && len(sessionIDs) == 0 {
 		return []*entity.ChatSession{}, 0, nil
 	}
@@ -171,15 +155,6 @@ func (dao *ChatSessionDAO) ListByResourceIDs(ctx context.Context, db *gorm.DB, c
 	err := query.Find(&chatSessions).Error
 	if err != nil {
 		return nil, 0, err
-	}
-	historyOptions := entity.ConversationHistoryOptions{}
-	if len(options) > 0 {
-		historyOptions = options[0]
-	}
-	if !historyOptions.NoHistory {
-		if err = hydrateChatSessions(ctx, db, chatSessions, historyOptions); err != nil {
-			return nil, 0, err
-		}
 	}
 	return chatSessions, total, nil
 }
@@ -333,11 +308,6 @@ func (dao *ChatSessionDAO) ListAgentSessions(ctx context.Context, db *gorm.DB, p
 		Find(&sessions).Error
 	if err != nil {
 		return 0, nil, err
-	}
-	if !params.NoHistory {
-		if err = hydrateAPIConversations(ctx, db, sessions, params.HistoryOptions); err != nil {
-			return 0, nil, err
-		}
 	}
 
 	return total, sessions, nil

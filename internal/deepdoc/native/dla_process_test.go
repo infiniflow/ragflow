@@ -18,7 +18,9 @@
 
 package native
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestDlaLetterboxChannelOrder verifies the DLA preprocessing feeds the layout
 // model pixels in RGB order (channel 0 = red), matching the Python reference
