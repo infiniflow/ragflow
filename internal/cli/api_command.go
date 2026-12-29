@@ -1965,14 +1965,9 @@ func (c *CLI) EmbedUserTextCommand(commandCount int, cmd *Command) (ResponseIf, 
 		return nil, fmt.Errorf("texts not provided")
 	}
 
-	dimension, ok := cmd.Params["dimension"].(int)
-	if !ok {
-		dimension = 0
-	}
-
-	payload := map[string]interface{}{
-		"texts":     texts,
-		"dimension": dimension,
+	payload := map[string]interface{}{"texts": texts}
+	if dimension, ok := cmd.Params["dimension"].(int); ok {
+		payload["dimension"] = dimension
 	}
 	if modelID == "" {
 		payload["provider_name"] = providerName

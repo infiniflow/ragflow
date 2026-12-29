@@ -299,3 +299,43 @@ func TestGetDatasetIDByNameRejectsAmbiguousNames(t *testing.T) {
 		t.Fatalf("err = %v, want it to report both matches", err)
 	}
 }
+
+func TestEmbedUserTextDimension(t *testing.T) {
+	const command = "embed text 'hello' with 'bge-m3@default@OpenAI-API-Compatible'"
+	for _, tc := range []struct {
+		clause string
+		want   string
+	}{
+		{"", ""},
+		{" dimension 1024", "1024"},
+	} {
+		cmd, err := NewParser(command + tc.clause + ";").Parse(APIMode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := newTestHTTPClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var payload map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+			}
+			if got := string(payload["dimension"]); got != tc.want {
+				t.Errorf("clause %q sent dimension %q, want %q", tc.clause, got, tc.want)
+			}
+			_, _ = fmt.Fprint(w, `{"code":0,"data":[]}`)
+		}))
+		client.LoginToken = new("token")
+		c := &CLI{
+			Config: &CommandLineConfig{
+				CLIMode:         APIMode,
+				APIClientConfig: &APIModeConfig{CurrentAPIServer: "test"},
+			},
+			APIServerClientMap: map[string]*HTTPClient{"test": client},
+		}
+		if _, err := c.EmbedUserTextCommand(1, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewParser(command + " dimension 0;").Parse(APIMode); err == nil {
+		t.Fatal("expected an error for dimension 0")
+	}
+}

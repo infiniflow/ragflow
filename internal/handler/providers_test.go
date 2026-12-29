@@ -525,3 +525,89 @@ func TestProviderHandlerAlterModelUpdatesStatus(t *testing.T) {
 		t.Fatalf("status = %q, want inactive", got.Status)
 	}
 }
+
+func TestEmbedTextCustomModelDimensions(t *testing.T) {
+	db := setupProviderHandlerTestDB(t)
+	useProviderHandlerTestDB(t, db)
+	seedProviderHandlerModel(t, db)
+	if err := testsupport.PrepareEnterprisePermissionFixture(db, "tenant-1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		select {
+		case calls <- request:
+		default:
+			t.Error("unexpected extra embedding call")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.5,0.7],"index":0}]}`))
+	}))
+	defer server.Close()
+
+	const provider = "OpenAI-API-Compatible"
+	if err := db.Model(&entity.TenantModelProvider{}).Where("id = ?", "provider-1").Update("provider_name", provider).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModelInstance{}).Where("id = ?", "instance-1").Update("extra", `{"base_url":"`+server.URL+`/v1"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-1").Updates(map[string]any{"model_name": "custom-embedding", "model_type": int(entity.ModelTypeEmbedding)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	handler := NewProviderHandler(nil, service.NewModelProviderService(), service.NewModelCallService())
+
+	for _, tc := range []struct {
+		name      string
+		dimension *int
+		wantCode  common.ErrorCode
+	}{
+		{"native", nil, common.CodeSuccess},
+		{"explicit", new(2), common.CodeSuccess},
+		{"zero", new(0), common.CodeBadRequest},
+		{"negative", new(-1), common.CodeBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{
+				"provider_name": provider, "instance_name": "default",
+				"model_name": "custom-embedding", "texts": []string{"hello"},
+			}
+			if tc.dimension != nil {
+				body["dimension"] = *tc.dimension
+			}
+			ctx, recorder := newProviderHandlerRequest(t, body)
+			ctx.Request.Method = http.MethodPost
+			ctx.Request.URL.Path = "/api/v1/embeddings"
+			handler.EmbedText(ctx)
+			var response struct {
+				Code common.ErrorCode
+				Data []modelModule.EmbeddingData
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response.Code != tc.wantCode {
+				t.Fatalf("response: %s", recorder.Body)
+			}
+			if tc.wantCode != common.CodeSuccess {
+				if len(calls) != 0 {
+					t.Fatal("provider called for invalid dimension")
+				}
+				return
+			}
+			if len(response.Data) != 1 || !reflect.DeepEqual(response.Data[0].Embedding, []float64{0.5, 0.7}) {
+				t.Fatalf("unexpected embedding: %v", response.Data)
+			}
+			if len(calls) != 1 {
+				t.Fatal("expected one embedding request")
+			}
+			sent := <-calls
+			dim, present := sent["dimensions"]
+			if present != (tc.dimension != nil) || (present && dim != float64(*tc.dimension)) {
+				t.Fatalf("unexpected provider payload: %v", sent)
+			}
+		})
+	}
+}

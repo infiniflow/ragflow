@@ -100,6 +100,29 @@ func TestVerifyOCRModelUsesProviderConnectionVerifier(t *testing.T) {
 	}
 }
 
+func TestEmbeddingRequestLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		model                modelModule.Model
+		dimension, batchSize int
+		wantError            bool
+	}{
+		{"native with known limits", modelModule.Model{MaxDimension: new(512), Dimensions: []int{256, 512}}, 0, 1, false},
+		{"batch max without dimension", modelModule.Model{MaxBatchSize: new(1)}, 0, 2, true},
+		{"dimension max without batch max", modelModule.Model{MaxDimension: new(512)}, 1024, 1, true},
+		{"listed dimensions only", modelModule.Model{Dimensions: []int{256, 512}}, 128, 1, true},
+		{"empty input", modelModule.Model{}, 0, 0, true},
+		{"negative dimension", modelModule.Model{}, -1, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateEmbeddingRequest(&tc.model, tc.dimension, tc.batchSize)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("expected error: %v, got %v", tc.wantError, err)
+			}
+		})
+	}
+}
+
 func TestValidateEmbeddingModel(t *testing.T) {
 	maxDimension := 2048
 	maxBatchSize := 128

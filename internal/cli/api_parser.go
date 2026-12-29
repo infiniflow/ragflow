@@ -3805,6 +3805,9 @@ textLoop:
 		if err != nil {
 			return nil, err
 		}
+		if dimension <= 0 {
+			return nil, fmt.Errorf("expected positive integer after DIMENSION")
+		}
 		p.nextToken()
 	}
 
