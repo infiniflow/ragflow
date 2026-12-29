@@ -41,12 +41,7 @@ func (s *checkpointSearch) Search(_ context.Context, _ *gorm.DB, req runtime.Ret
 	}}, nil
 }
 
-func TestResumePreservesRetrievalReferences(t *testing.T) {
-	previous := runtime.GetRetrievalService()
-	search := &checkpointSearch{}
-	runtime.SetRetrievalService(search)
-	t.Cleanup(func() { runtime.SetRetrievalService(previous) })
-
+func retrievalResumeCanvas() *Canvas {
 	retrieval := func(query string) CanvasComponentObj {
 		return CanvasComponentObj{ComponentName: "Retrieval", Params: map[string]any{
 			"retrieval_from": "dataset", "kb_ids": []any{"kb"}, "query": query,
@@ -55,7 +50,7 @@ func TestResumePreservesRetrievalReferences(t *testing.T) {
 	input := CanvasComponentObj{ComponentName: "UserFillUp", Params: map[string]any{
 		"inputs": map[string]any{"value": map[string]any{"type": "line"}},
 	}}
-	c := &Canvas{Components: map[string]CanvasComponent{
+	return &Canvas{Components: map[string]CanvasComponent{
 		"first":   {Obj: retrieval("rail"), Downstream: []string{"ask"}},
 		"ask":     {Obj: input, Upstream: []string{"first"}, Downstream: []string{"second"}},
 		"second":  {Obj: retrieval("air"), Upstream: []string{"ask"}, Downstream: []string{"confirm"}},
@@ -64,9 +59,32 @@ func TestResumePreservesRetrievalReferences(t *testing.T) {
 			"method": "merge", "script": "{{first@formalized_content}}:{{confirm@value}}", "delimiters": []any{"|"},
 		}}, Upstream: []string{"confirm"}},
 	}}
+}
+
+func assertRetrievalSources(t *testing.T, state *CanvasState, step int, queries []string) {
+	t.Helper()
+	chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
+	if len(chunks) != len(queries) || len(docs) != len(queries) {
+		t.Errorf("step %d: want %d chunks and documents, got %v", step, len(queries), state.GetRetrievalReference())
+		return
+	}
+	for i, query := range queries {
+		if chunks[i]["id"] != "chunk-"+query || chunks[i]["content"] != "evidence-"+query || docs["doc-"+query]["doc_name"] != query {
+			t.Errorf("step %d: missing source for %s: %v", step, query, state.GetRetrievalReference())
+		}
+	}
+}
+
+func TestResumePreservesRetrievalReferences(t *testing.T) {
+	previous := runtime.GetRetrievalService()
+	search := &checkpointSearch{}
+	runtime.SetRetrievalService(search)
+	t.Cleanup(func() { runtime.SetRetrievalService(previous) })
+
+	c := retrievalResumeCanvas()
 	store, _ := newTestStore(t, time.Minute)
 	var interruptID string
-	for step := range 3 {
+	for step, want := range [][]string{{"rail"}, {"rail", "air"}, {"rail", "air"}} {
 		state := NewCanvasState("run", "session")
 		ctx := WithState(t.Context(), state)
 		if step > 0 {
@@ -92,20 +110,10 @@ func TestResumePreservesRetrievalReferences(t *testing.T) {
 				t.Fatalf("unexpected resumed result: %v", result)
 			}
 		}
-		want := min(step+1, 2)
-		if calls := search.calls.Load(); int(calls) != want {
-			t.Fatalf("step %d: got %d searches, want %d", step, calls, want)
+		if calls := search.calls.Load(); int(calls) != len(want) {
+			t.Fatalf("step %d: got %d searches, want %d", step, calls, len(want))
 		}
-		chunks, docs := state.GetRetrievalChunks(), state.GetRetrievalDocAggs()
-		if len(chunks) != want || len(docs) != want {
-			t.Errorf("step %d: want %d chunks and documents, got %v", step, want, state.GetRetrievalReference())
-			continue
-		}
-		for i, query := range []string{"rail", "air"}[:want] {
-			if chunks[i]["id"] != "chunk-"+query || chunks[i]["content"] != "evidence-"+query || docs["doc-"+query]["doc_name"] != query {
-				t.Errorf("step %d: missing source for %s: %v", step, query, state.GetRetrievalReference())
-			}
-		}
+		assertRetrievalSources(t, state, step, want)
 	}
 }
 
