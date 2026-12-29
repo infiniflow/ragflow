@@ -590,7 +590,7 @@ export default {
       metadata: {
         fields: '字段',
         selectFiles: '已选择 {{count}} 个文件',
-        fieldNameInvalid: '字段名称只能包含字母或下划线。',
+        fieldNameInvalid: '字段名称只能包含字母、中文或下划线。',
         builtIn: '内置解析模板',
         generation: '生成',
         toMetadataSettingTip: '在配置中设置自动元数据',
@@ -1582,6 +1582,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       keirolabsApiKeyMessage: '请输入你的 Keirolabs API Key',
       linkupApiKeyTip: '选择 Linkup 后，将使用其搜索结果补充知识库检索。',
       linkupApiKeyMessage: '请输入你的 Linkup API Key',
+      olostepApiKeyTip: '选择 Olostep 后，将使用其搜索结果补充知识库检索。',
+      olostepApiKeyMessage: '请输入你的 Olostep API Key',
       parallelApiKeyTip: '选择 Parallel 后，将使用其搜索摘录补充知识库检索。',
       parallelApiKeyMessage: '请输入你的 Parallel API Key',
       perplexityApiKeyTip:

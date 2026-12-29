@@ -636,6 +636,7 @@ func TestResolveWebSearchProviderSelectsKeyedProviders(t *testing.T) {
 		{provider: "specstream", apiKeyName: "specstream_api_key", apiKey: "specstream-test"},
 		{provider: "tapline", apiKeyName: "tapline_api_key", apiKey: "tapline-test"},
 		{provider: "keirolabs", apiKeyName: "keirolabs_api_key", apiKey: "keirolabs-test"},
+		{provider: "olostep", apiKeyName: "olostep_api_key", apiKey: "olostep-test"},
 	}
 
 	for _, tc := range cases {
@@ -1242,6 +1243,68 @@ func TestDecodeKeirolabsWebSearchResultsAcceptsMissingResults(t *testing.T) {
 	}
 	if len(results) != 0 {
 		t.Fatalf("results = %#v, want empty", results)
+	}
+}
+
+func TestRetrieveOlostepWebSearch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		body    string
+		wantHit bool
+		wantErr string
+	}{
+		"links": {status: http.StatusOK, wantHit: true, body: `{"id": "search_123", "result": {"links": [
+			{"url": "https://example.com/empty", "title": "No description", "description": " \t\n"},
+			{"url": "https://example.com/ragflow", "title": "RAGFlow", "description": "An open-source RAG engine."}
+		]}}`},
+		"no result":     {status: http.StatusOK, body: `{}`},
+		"no links":      {status: http.StatusOK, body: `{"result":{}}`},
+		"empty links":   {status: http.StatusOK, body: `{"result":{"links":[]}}`},
+		"error status":  {status: http.StatusUnauthorized, body: `{"error":"Invalid API key"}`, wantErr: "olostep: status 401"},
+		"null response": {status: http.StatusOK, body: `null`, wantErr: "olostep: response must be an object"},
+		"null result":   {status: http.StatusOK, body: `{"result":null}`, wantErr: "olostep: response must be an object"},
+		"array result":  {status: http.StatusOK, body: `{"result":[]}`, wantErr: "olostep: decode response"},
+		"null links":    {status: http.StatusOK, body: `{"result":{"links":null}}`, wantErr: "olostep: response field links must be an array"},
+		"object links":  {status: http.StatusOK, body: `{"result":{"links":{}}}`, wantErr: "olostep: response field links must be an array"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, _ := startWebSearchStub(t, tc.status, tc.body)
+			payload, err := retrieveOlostepWebSearch(t.Context(), server.Client(), server.URL, "olostep-test", "ragflow")
+			if tc.wantErr != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
+					t.Fatalf("error = %v, want prefix %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("retrieve Olostep web search: %v", err)
+			}
+			if tc.wantHit {
+				assertWebSearchChunk(t, payload, "olostep-https://example.com/ragflow", "RAGFlow", "An open-source RAG engine.")
+			} else if chunks := payload["chunks"].([]map[string]interface{}); len(chunks) != 0 {
+				t.Fatalf("chunks = %#v, want none", chunks)
+			}
+		})
+	}
+}
+
+func TestPostWebSearchJSONSendsBearerKeyAndPayload(t *testing.T) {
+	var body, contentType, authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body, contentType, authorization = r.Method+" "+string(raw), r.Header.Get("Content-Type"), r.Header.Get("Authorization")
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := retrieveOlostepWebSearch(t.Context(), server.Client(), server.URL, "olostep-test", "What is RAGFlow?")
+	if err == nil || !strings.HasPrefix(err.Error(), "olostep: decode response") {
+		t.Fatalf("error = %v, want a decode error for the empty response", err)
+	}
+	if want := fmt.Sprintf(`POST {"limit":%d,"query":"What is RAGFlow?"}`, webSearchResultCount); body != want {
+		t.Errorf("request = %s, want %s", body, want)
+	}
+	if contentType != "application/json" || authorization != "Bearer olostep-test" {
+		t.Errorf("Content-Type = %q, Authorization = %q", contentType, authorization)
 	}
 }
 

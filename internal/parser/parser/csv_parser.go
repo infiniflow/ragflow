@@ -71,7 +71,9 @@ func (p *CSVParser) ConfigureFromSetup(setup map[string]any) {
 func (p *CSVParser) ParseWithResult(ctx context.Context, filename string, data []byte) ParseResult {
 
 	decoded, encName := charset.DecodeToUTF8(data, "text/csv")
-	text := string(decoded)
+	// encoding/csv only ends a record at LF or CRLF; a bare CR (the CSV a Mac
+	// writes) would join every row into one.
+	text := normalizeTextNewlines(string(decoded))
 	if strings.TrimSpace(text) == "" {
 		return ParseResult{
 			File: map[string]any{
