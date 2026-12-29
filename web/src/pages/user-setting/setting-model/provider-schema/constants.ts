@@ -70,6 +70,7 @@ export const LIST_MODEL_PROVIDERS = new Set<string>([
   LLMFactory.Infer,
   LLMFactory.AMDTokenLab,
   LLMFactory.BF16,
+  LLMFactory.Nodecode,
 
   // LLMFactory.HuggingFace,
   // LLMFactory.GoogleCloud,

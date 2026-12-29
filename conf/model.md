@@ -200,6 +200,7 @@ The following providers are **aggregators** — they host models from multiple u
 | **Lunomi** | Zero-data-retention OpenAI- and Anthropic-compatible inference API for uncensored open-weight models with 1M context and automatic prefix caching |
 | **Morse** | Private, OpenAI-compatible inference: 80+ open-weight models at a privacy tier chosen per request (Private, TEE or E2EE), from an open-source, attestable enclave |
 | **N1N** | Multi-provider aggregator |
+| **Nodecode** | OpenAI-compatible API for Cyber v1, an abliterated DeepSeek V4.1 Flash 1214: 1M context, zero data retention |
 | **Novita** | Open-source model hosting |
 | **Obscurify.ai** | Privacy-focused OpenAI-compatible API, 200+ models |
 | **onomeo** | OpenAI-compatible gateway for Claude, GPT, DeepSeek and other models |
