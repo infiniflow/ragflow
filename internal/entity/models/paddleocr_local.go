@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"image"
 	"image/draw"
@@ -157,26 +156,12 @@ func (p *PaddleOCRLocalModel) newOCRRequest(ctx context.Context, content []byte,
 		return nil, err
 	}
 
-	jsonData, err := json.Marshal(map[string]interface{}{
+	return p.baseModel.newJSONPostRequest(ctx, url, apiConfig, map[string]any{
 		"file":                      base64.StdEncoding.EncodeToString(content),
 		"fileType":                  paddleOCRDetectFileType(content, fileURL),
 		"useDocOrientationClassify": false,
 		"useDocUnwarping":           false,
 	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal local PaddleOCR request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if auth := BearerAuth(apiConfig); auth != "" {
-		req.Header.Set("Authorization", auth)
-	}
-	return req, nil
 }
 
 // VerifyOCRConnection sends a blank probe image to the configured OCR

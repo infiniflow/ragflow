@@ -48,17 +48,21 @@ type paddleOCRPrunedResult struct {
 	RecBoxes []json.RawMessage `json:"rec_boxes"`
 }
 
+type paddleOCRLayoutPage struct {
+	Markdown struct {
+		Text string `json:"text"`
+	} `json:"markdown"`
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
+type paddleOCRTextPage struct {
+	PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
+}
+
 type paddleOCRResult struct {
-	LayoutParsingResults []struct {
-		Markdown struct {
-			Text string `json:"text"`
-		} `json:"markdown"`
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"layoutParsingResults"`
-	OcrResults []struct {
-		PrunedResult paddleOCRPrunedResult `json:"prunedResult"`
-	} `json:"ocrResults"`
-	DataInfo struct {
+	LayoutParsingResults []paddleOCRLayoutPage `json:"layoutParsingResults"`
+	OcrResults           []paddleOCRTextPage   `json:"ocrResults"`
+	DataInfo             struct {
 		Pages []struct {
 			Width  float64 `json:"width"`
 			Height float64 `json:"height"`
@@ -190,8 +194,8 @@ type paddleOCRProbeEntry struct {
 	ErrorCode int    `json:"errorCode"`
 	ErrorMsg  string `json:"errorMsg"`
 	Result    struct {
-		LayoutParsingResults []*struct{} `json:"layoutParsingResults"`
-		OcrResults           []*struct{} `json:"ocrResults"`
+		LayoutParsingResults []*paddleOCRLayoutPage `json:"layoutParsingResults"`
+		OcrResults           []*paddleOCRTextPage   `json:"ocrResults"`
 	} `json:"result"`
 }
 
@@ -209,11 +213,11 @@ func verifyPaddleOCRProbeBody(body []byte) error {
 		if entry.ErrorCode != 0 {
 			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): errorCode %d: %s", i+1, entry.LogID, entry.ErrorCode, entry.ErrorMsg)
 		}
-		pages := slices.Concat(entry.Result.LayoutParsingResults, entry.Result.OcrResults)
-		if len(pages) == 0 {
+		layouts, texts := entry.Result.LayoutParsingResults, entry.Result.OcrResults
+		if len(layouts)+len(texts) == 0 {
 			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains no pages", i+1, entry.LogID)
 		}
-		if slices.Contains(pages, nil) {
+		if slices.Contains(layouts, nil) || slices.Contains(texts, nil) {
 			return fmt.Errorf("paddleocr result: entry %d (log_id=%q): contains a null page", i+1, entry.LogID)
 		}
 	}

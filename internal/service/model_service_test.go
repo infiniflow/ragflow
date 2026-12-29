@@ -104,14 +104,11 @@ func TestVerifyOCRModelUsesProviderConnectionVerifier(t *testing.T) {
 // a successful result that holds no recognized text; verification must pass.
 func TestVerifyOCRModelAcceptsPaddleOCRLocalWithoutRecognizedText(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/layout-parsing" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /layout-parsing", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"logId":"a1","errorCode":0,"errorMsg":"Success","result":{"layoutParsingResults":[{"prunedResult":{"width":32,"height":32,"parsing_res_list":[]},"markdown":{"text":"","images":{}}}],"dataInfo":{"type":"image","width":32,"height":32}}}`))
-	}))
+	})
+	server := httptest.NewServer(mux)
 	defer server.Close()
 
 	driver := modelModule.NewPaddleOCRLocalModel(nil, modelModule.URLSuffix{OCR: "layout-parsing"})
