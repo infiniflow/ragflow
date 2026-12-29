@@ -26,11 +26,11 @@ import (
 
 // reanchorChunkImages preserves an anchor relative to an unchanged, unique
 // line. An edited or ambiguous line places its image after the new text.
-func reanchorChunkImages(existing, update map[string]any) {
+func reanchorChunkImages(existing, update map[string]any) error {
 	before, after := chunkStoredContent(existing), chunkStoredContent(update)
 	refs := entity.StoredChunkImageRefs(existing)
 	if len(refs) == 0 || before == after {
-		return
+		return nil
 	}
 
 	newOffsets := make(map[string]int)
@@ -65,5 +65,5 @@ func reanchorChunkImages(existing, update map[string]any) {
 	}
 	slices.SortStableFunc(refs, func(a, b entity.ChunkImageRef) int { return a.TextOffset - b.TextOffset })
 	update["extra"] = existing["extra"]
-	entity.SetChunkImageRefs(update, refs)
+	return entity.SetChunkImageRefs(update, refs)
 }

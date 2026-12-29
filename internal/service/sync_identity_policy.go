@@ -20,6 +20,8 @@ import (
 	"context"
 
 	"gorm.io/gorm"
+
+	syncerconnector "ragflow/internal/syncer/connector"
 )
 
 // SyncIdentityPolicy reconciles a source's durable identities before publication.
@@ -44,4 +46,14 @@ func WithSyncIdentityPolicy(ctx context.Context, policy SyncIdentityPolicy) cont
 func SyncIdentityPolicyFromContext(ctx context.Context) SyncIdentityPolicy {
 	policy, _ := ctx.Value(syncIdentityPolicyKey{}).(SyncIdentityPolicy)
 	return policy
+}
+
+// UnchangedSkipper is an optional policy capability: when implemented and
+// CanSkipUnchanged returns true, SyncRunner may return DocumentActionSkipped
+// without invoking the document sink (useful for large local trees where an
+// unchanged file should not cost several SQLite maintenance queries per scan).
+// Policies that do not implement it keep the previous behaviour of always
+// calling the sink.
+type UnchangedSkipper interface {
+	CanSkipUnchanged(sourceDocument syncerconnector.SourceDocument, resolved ResolvedDocumentID) bool
 }

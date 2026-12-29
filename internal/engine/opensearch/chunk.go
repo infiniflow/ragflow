@@ -18,7 +18,6 @@ package opensearch
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -275,9 +274,6 @@ func (e *Engine) insertChunks(ctx context.Context, chunks []map[string]interface
 		if !isMemoryIndex && docCopy["available_int"] == nil {
 			docCopy["available_int"] = 1
 		}
-		if raw, ok := esoscommon.FormatOrderedTagFeas(docCopy["tag_feas"]); ok {
-			docCopy["tag_feas"] = raw
-		}
 		if err := jsonIterator.NewEncoder(&buf).Encode(docCopy); err != nil {
 			return nil, fmt.Errorf("failed to encode document: %w", err)
 		}
@@ -331,13 +327,14 @@ func (e *Engine) UpdateChunks(ctx context.Context, condition map[string]interfac
 	// Add kb_id to condition
 	condition["kb_id"] = datasetID
 
-	// Case 1: Single document update (when condition["id"] is a string)
-	if chunkID, ok := condition["id"].(string); ok {
-		return e.updateSingleChunk(ctx, fullIndexName, chunkID, newValue)
+	doc, err := esoscommon.CopyChunkFields(newValue)
+	if err != nil {
+		return err
 	}
-
-	// Case 2: Multi-document update via UpdateByQuery
-	return e.updateChunksByQuery(ctx, fullIndexName, condition, newValue)
+	if chunkID, ok := condition["id"].(string); ok {
+		return e.updateSingleChunk(ctx, fullIndexName, chunkID, doc)
+	}
+	return e.updateChunksByQuery(ctx, fullIndexName, condition, doc)
 }
 
 // AdjustChunkPagerank atomically adjusts pagerank_fea and clamps it to
@@ -433,7 +430,7 @@ func (e *Engine) updateSingleMemoryMessage(ctx context.Context, indexName, messa
 }
 
 // updateSingleChunk handles single document update
-func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID string, newValue map[string]interface{}) error {
+func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID string, doc map[string]interface{}) error {
 	common.Debug("OpenSearchConnection.updateSingleChunk called", zap.String("indexName", indexName), zap.String("chunkID", chunkID))
 
 	// First find the document by id field to get the actual _id
@@ -473,84 +470,14 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 		return fmt.Errorf("%w: %s", types.ErrDocumentNotFound, chunkID)
 	}
 
-	doc, err := esoscommon.CopyChunkFields(newValue)
-	if err != nil {
-		return err
-	}
 	delete(doc, "id")
 
-	removeValue, _ := doc["remove"]
-	delete(doc, "remove")
-	removeField, _ := removeValue.(string)
-	removeDict, _ := removeValue.(map[string]interface{})
-
-	// Remove *_feas fields
-	var feasFields []string
-	for k := range doc {
-		if strings.HasSuffix(k, "feas") {
-			feasFields = append(feasFields, k)
-		}
-	}
-	for _, k := range feasFields {
-		scriptBody := map[string]interface{}{
-			"script": map[string]interface{}{
-				"source": fmt.Sprintf("ctx._source.remove(\"%s\");", k),
-			},
-		}
-		body, _ = json.Marshal(scriptBody)
-		_, err := e.doUpdate(ctx, indexName, actualID, bytes.NewReader(body), "", nil)
-		if err != nil {
-			return err
-		}
-	}
-
-	// Remove specific field if removeField is set
-	if removeField != "" {
-		scriptBody := map[string]interface{}{
-			"script": map[string]interface{}{
-				"source": fmt.Sprintf("ctx._source.remove('%s');", removeField),
-			},
-		}
-		body, _ = json.Marshal(scriptBody)
-		_, err := e.doUpdate(ctx, indexName, actualID, bytes.NewReader(body), "", nil)
-		if err != nil {
-			return err
-		}
-	}
-
-	// Remove specific values from array fields (removeDict)
-	if removeDict != nil {
-		scripts := []string{}
-		params := make(map[string]interface{})
-		for kk, vv := range removeDict {
-			scripts = append(scripts,
-				fmt.Sprintf("if (ctx._source.containsKey('%s') && ctx._source.%s != null) { int i = ctx._source.%s.indexOf(params.p_%s); if (i >= 0) { ctx._source.%s.remove(i); }}",
-					kk, kk, kk, kk, kk))
-			params[fmt.Sprintf("p_%s", kk)] = vv
-		}
-		if scripts != nil {
-			scriptBody := map[string]interface{}{
-				"script": map[string]interface{}{
-					"source": strings.Join(scripts, ""),
-					"params": params,
-				},
-			}
-			body, _ = json.Marshal(scriptBody)
-			_, err := e.doUpdate(ctx, indexName, actualID, bytes.NewReader(body), "", nil)
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	// Update document fields if any remain
 	if len(doc) > 0 {
-		if raw, ok := esoscommon.FormatOrderedTagFeas(doc["tag_feas"]); ok {
-			doc["tag_feas"] = raw
+		body, err := esoscommon.ChunkUpdate(doc, nil)
+		if err != nil {
+			return fmt.Errorf("encode chunk update: %w", err)
 		}
-		updateBody := map[string]interface{}{"doc": doc}
-		body, _ := json.Marshal(updateBody)
-		_, err := e.doUpdate(ctx, indexName, actualID, bytes.NewReader(body), "wait_for", nil)
+		_, err = e.doUpdate(ctx, indexName, actualID, bytes.NewReader(body), "wait_for", nil)
 		if err != nil {
 			return err
 		}
@@ -559,13 +486,6 @@ func (e *Engine) updateSingleChunk(ctx context.Context, indexName, chunkID strin
 	common.Debug("OpenSearchConnection.updateSingleChunk completed", zap.String("indexName", indexName), zap.String("chunkID", chunkID))
 	return nil
 }
-
-// conditionTermsList normalizes a condition or new-value field into the value
-// list a `terms` query / stored array field needs. Callers hand over either
-// []interface{} (decoded JSON payloads) or a typed slice such as []string
-// (internal callers, e.g. the document availability switch). A typed slice the
-// builder does not recognize silently drops the field, which turns a bounded
-// update/delete by query into an unfiltered one over the whole index.
 
 // mustNotExistsClauses renders field and existence exclusions.
 //
@@ -666,91 +586,8 @@ func (e *Engine) updateChunksByQuery(ctx context.Context, indexName string, cond
 	}
 	boolQuery := map[string]interface{}{"bool": boolClauses}
 
-	// Build painless scripts from newValue
-	var scripts []string
-	params := make(map[string]interface{})
-
-	for k, v := range newValue {
-		if k == "remove" {
-			if removeStr, ok := v.(string); ok {
-				scripts = append(scripts, fmt.Sprintf("ctx._source.remove('%s');", removeStr))
-				continue
-			}
-			if removeDict, ok := v.(map[string]interface{}); ok {
-				for kk, vv := range removeDict {
-					scripts = append(scripts,
-						fmt.Sprintf("if (ctx._source.containsKey('%s') && ctx._source.%s != null) { int i = ctx._source.%s.indexOf(params.p_%s); if (i >= 0) { ctx._source.%s.remove(i); }}",
-							kk, kk, kk, kk, kk))
-					params[fmt.Sprintf("p_%s", kk)] = vv
-				}
-			}
-			continue
-		}
-		if k == "add" {
-			if addDict, ok := v.(map[string]interface{}); ok {
-				for kk, vv := range addDict {
-					vvStr, ok := vv.(string)
-					if ok {
-						vvStr = strings.TrimSpace(vvStr)
-						scripts = append(scripts, fmt.Sprintf("ctx._source.%s.add(params.pp_%s);", kk, kk))
-						params[fmt.Sprintf("pp_%s", kk)] = vvStr
-					}
-				}
-			}
-			continue
-		}
-		if (k == "" || v == nil) && k != "available_int" {
-			continue
-		}
-
-		if items, ok := esoscommon.ConditionTermsList(v); ok {
-			params[fmt.Sprintf("pp_%s", k)] = items
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=params.pp_%s;", k, k))
-			continue
-		}
-		switch val := v.(type) {
-		case string:
-			// Sanitize: replace ' \n \r with space
-			sanitized := esoscommon.SanitizeString(val)
-			params[fmt.Sprintf("pp_%s", k)] = sanitized
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=params.pp_%s;", k, k))
-		case int, int8, int16, int32, int64, float32, float64:
-			scripts = append(scripts, fmt.Sprintf("ctx._source.%s=%v;", k, val))
-		}
-	}
-
-	scriptSource := strings.Join(scripts, "")
-	if scriptSource == "" {
-		return fmt.Errorf("no supported update fields for update by query")
-	}
-
-	// Build update by query body
-	updateBody := map[string]interface{}{
-		"query": boolQuery,
-		"script": map[string]interface{}{
-			"source": scriptSource,
-			"params": params,
-		},
-	}
-
-	bodyBytes, err := json.Marshal(updateBody)
-	if err != nil {
-		return fmt.Errorf("failed to marshal update body: %w", err)
-	}
-
-	// Execute update by query with refresh=true, slices=5, conflicts="proceed"
-	_, err = e.doUpdateByQuery(ctx, []string{indexName}, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return err
-	}
-	common.Debug("OpenSearchConnection.updateChunksByQuery completed", zap.String("indexName", indexName))
-	return nil
+	return esoscommon.UpdateChunksByQuery(ctx, e.client.Perform, indexName, boolQuery, newValue)
 }
-
-// copyFields creates a shallow copy of a map
-
-// formatOrderedTagFeas formats tag_feas as json.RawMessage with keys ordered
-// strictly descending by score, preventing jsoniter map-key randomized output.
 
 // DeleteChunks deletes chunks from a dataset index by condition and refreshes.
 func (e *Engine) DeleteChunks(ctx context.Context, condition map[string]interface{}, indexName string, datasetID string) (int64, error) {
@@ -807,7 +644,7 @@ type SearchResponse struct {
 			ID        string                 `json:"_id"`
 			Index     string                 `json:"_index"`
 			Score     float64                `json:"_score"`
-			Source    map[string]interface{} `json:"_source"`
+			Source    esoscommon.ChunkSource `json:"_source"`
 			Fields    map[string]interface{} `json:"fields"` // ES 9.x stores dense_vector here
 			Highlight map[string]interface{} `json:"highlight,omitempty"`
 			// Sort is populated when the request body specifies a `sort`
@@ -2020,31 +1857,15 @@ func (e *Engine) searchChunkInDataset(ctx context.Context, baseName, chunkID, da
 		return nil, false, fmt.Errorf("failed to marshal search request: %w", err)
 	}
 
-	searchResult, err := e.doSearch(ctx, []string{baseName}, bytes.NewReader(body), nil)
-	if err != nil {
-		return nil, false, fmt.Errorf("search failed: %w", err)
+	var result SearchResponse
+	if err := e.decodeSearch(ctx, []string{baseName}, bytes.NewReader(body), nil, &result); err != nil {
+		return nil, false, fmt.Errorf("search for chunk: %w", err)
 	}
-
-	hits, ok := searchResult["hits"].(map[string]interface{})
-	if !ok {
+	if len(result.Hits.Hits) == 0 {
 		return nil, false, nil
 	}
-
-	hitList, ok := hits["hits"].([]interface{})
-	if !ok || len(hitList) == 0 {
-		return nil, false, nil
-	}
-
-	firstHit, ok := hitList[0].(map[string]interface{})
-	if !ok {
-		return nil, false, nil
-	}
-
-	source, ok := firstHit["_source"].(map[string]interface{})
-	if !ok {
-		return nil, false, nil
-	}
-	return source, true, nil
+	source := result.Hits.Hits[0].Source
+	return source, source != nil, nil
 }
 
 func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) (interface{}, error) {
@@ -2087,197 +1908,6 @@ func (e *Engine) getMemoryMessage(ctx context.Context, indexName, docID string) 
 	message["id"] = docID
 	esoscommon.NormalizeMemoryMessageChunks([]map[string]interface{}{message})
 	return message, nil
-}
-
-// GetFields extracts the requested fields from OpenSearch search response chunks
-//
-// Unlike Infinity, OpenSearch does NOT use convertSelectFields before querying.
-// The original requested field names ARE the database column names:
-//   - "content_with_weight" is stored and returned as "content_with_weight"
-//   - No field name mapping is needed in GetFields
-func (e *Engine) GetFields(chunks []map[string]interface{}, fields []string) map[string]map[string]interface{} {
-	common.Info("GetFields called", zap.Int("chunkCount", len(chunks)), zap.Strings("fields", fields))
-	result := make(map[string]map[string]interface{})
-
-	if len(fields) == 0 || len(chunks) == 0 {
-		return result
-	}
-
-	// Build field set for lookup
-	fieldSet := make(map[string]bool)
-	for _, f := range fields {
-		fieldSet[f] = true
-	}
-
-	for _, chunk := range chunks {
-		docID, ok := esoscommon.ChunkID(chunk)
-		if !ok {
-			continue
-		}
-		if id, ok := chunk["id"].(string); !ok || id == "" {
-			chunk["id"] = docID
-		}
-
-		m := make(map[string]interface{})
-		for field := range fieldSet {
-			val := chunk[field]
-
-			if val == nil {
-				continue
-			}
-
-			if mapVal, ok := val.(map[string]interface{}); ok {
-				// Nested objects (tag_feas is a "rank_features" object) cannot
-				// take the string conversion below: "%v" renders map[k:v], which
-				// no rank-feature parser accepts. JSON is the string form the
-				// reranker parses.
-				if raw, err := json.Marshal(mapVal); err == nil {
-					m[field] = string(raw)
-					continue
-				}
-			}
-
-			if listVal, ok := val.([]interface{}); ok {
-				if len(listVal) == 1 {
-					if _, isArray := listVal[0].([]interface{}); !isArray {
-						val = listVal[0]
-					}
-				}
-			}
-
-			if _, ok = val.([]interface{}); ok {
-				m[field] = val
-				continue
-			}
-
-			if field == "available_int" {
-				if _, ok = val.(int); ok {
-					m[field] = val
-					continue
-				}
-				if _, ok = val.(float64); ok {
-					m[field] = val
-					continue
-				}
-			}
-
-			if _, ok = val.(string); !ok {
-				val = fmt.Sprintf("%v", val)
-			}
-			m[field] = val
-		}
-
-		if len(m) > 0 {
-			result[docID] = m
-		}
-	}
-
-	common.Info("GetFields result", zap.Int("resultCount", len(result)), zap.Strings("keys", func() []string {
-		keys := make([]string, 0, len(result))
-		for k := range result {
-			keys = append(keys, k)
-		}
-		return keys
-	}()))
-	return result
-}
-
-// GetAggregation aggregates chunk values by field name
-// Input: [{"docnm_kwd": "docA"}, {"docnm_kwd": "docA"}, {"docnm_kwd": "docB"}]
-// Returns: [{"key": "docA", "count": 2}, {"key": "docB", "count": 1}]
-func (e *Engine) GetAggregation(chunks []map[string]interface{}, fieldName string) []map[string]interface{} {
-	if len(chunks) == 0 || fieldName == "" {
-		return []map[string]interface{}{}
-	}
-
-	tagCounts := make(map[string]int)
-	for _, chunk := range chunks {
-		value, ok := chunk[fieldName]
-		if !ok || value == nil {
-			continue
-		}
-
-		if valueStr, ok := value.(string); ok {
-			if valueStr == "" {
-				continue
-			}
-			separator := ","
-			if fieldName == "tag_kwd" && strings.Contains(valueStr, "###") {
-				separator = "###"
-			}
-			for tag := range strings.SplitSeq(valueStr, separator) {
-				esoscommon.CountAggregationTag(tagCounts, tag)
-			}
-			continue
-		}
-
-		if valueList, ok := value.([]interface{}); ok {
-			for _, item := range valueList {
-				if itemStr, ok := item.(string); ok {
-					esoscommon.CountAggregationTag(tagCounts, itemStr)
-				}
-			}
-		}
-	}
-
-	if len(tagCounts) == 0 {
-		return []map[string]interface{}{}
-	}
-
-	tags := make([]string, 0, len(tagCounts))
-	for tag := range tagCounts {
-		tags = append(tags, tag)
-	}
-	slices.SortFunc(tags, func(a, b string) int {
-		if byCount := cmp.Compare(tagCounts[b], tagCounts[a]); byCount != 0 {
-			return byCount
-		}
-		return cmp.Compare(a, b)
-	})
-
-	result := make([]map[string]interface{}, len(tags))
-	for i, tag := range tags {
-		result[i] = map[string]interface{}{"key": tag, "count": tagCounts[tag]}
-	}
-
-	return result
-}
-
-// GetChunkIDs extracts chunk IDs from ES search response chunks.
-// Uses _id field (composite: {doc_id}_{kb_id}_{chunk_id}).
-func (e *Engine) GetChunkIDs(chunks []map[string]interface{}) []string {
-	ids := make([]string, 0, len(chunks))
-	for _, chunk := range chunks {
-		if id, ok := esoscommon.ChunkID(chunk); ok {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-// GetHighlight returns highlighted text for matching keywords
-func (e *Engine) GetHighlight(chunks []map[string]interface{}, keywords []string, fieldName string) map[string]string {
-	result := make(map[string]string)
-	pattern := esoscommon.CompileHighlightPattern(keywords)
-
-	for _, chunk := range chunks {
-		docID, ok := esoscommon.ChunkID(chunk)
-		if !ok {
-			continue
-		}
-
-		txt, ok := chunk[fieldName].(string)
-		if !ok {
-			continue
-		}
-		if pattern != nil {
-			txt = pattern.ReplaceAllStringFunc(txt, func(match string) string {
-				return "<em>" + match + "</em>"
-			})
-		}
-		result[docID] = txt
-	}
-	return result
 }
 
 // DropChunkStore deletes a chunk index
@@ -2458,19 +2088,7 @@ func loadOSMapping() (map[string]interface{}, error) {
 	}
 
 	if err != nil {
-		// Fallback to a minimal inline mapping. It has no knn_vector dynamic
-		// templates, so it is only usable for pure-text indices.
-		return map[string]interface{}{
-			"settings": map[string]interface{}{
-				"number_of_shards":   1,
-				"number_of_replicas": 0,
-			},
-			"mappings": map[string]interface{}{
-				"properties": map[string]interface{}{
-					"tag_feas": map[string]interface{}{"type": "rank_features"},
-				},
-			},
-		}, nil
+		return esoscommon.DefaultChunkMapping(), nil
 	}
 
 	var mapping map[string]interface{}

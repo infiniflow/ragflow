@@ -397,11 +397,19 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 	}
 	grouped := make([]schema.ChunkDoc, 0, len(units))
 	var current *schema.ChunkDoc
+	var paragraphs []string
+	var nextParagraphOffset int
 	flush := func() {
 		if current == nil {
 			return
 		}
+		// Records have no token cap. Join once; the prefix split that follows
+		// counts tokens on the final text, after removing delimiters.
+		current.Text = strings.Join(paragraphs, "\n")
+		current.TKNums = nil
 		grouped = append(grouped, *current)
+		paragraphs = paragraphs[:0]
+		nextParagraphOffset = 0
 		current = nil
 	}
 	for _, unit := range units {
@@ -418,14 +426,17 @@ func groupDOCXUnitsByRecordBoundary(units []schema.ChunkDoc, recordPrefixes []st
 		text := cloneChunkDoc(unit)
 		text.DocType = "text"
 		clearStructuralLayout(&text)
-		if docxTextStartsRecordBoundary(text.Text, recordPrefixes) {
+		if docxTextStartsRecordBoundary(text.Text, recordPrefixes) || current != nil && chunkExtraConflicts(*current, text) {
 			flush()
 		}
 		if current == nil {
 			current = &text
-			continue
+		} else {
+			current.Figures = appendShiftedFigures(current.Figures, text.Figures, nextParagraphOffset)
+			mergeGeneralPositionsAndMetadata(current, text)
 		}
-		mergeGeneralChunk(current, text, "\n")
+		paragraphs = append(paragraphs, text.Text)
+		nextParagraphOffset += visibleLength(text.Text) + 1 // Include the joining newline.
 	}
 	flush()
 	return grouped, true
@@ -459,7 +470,7 @@ func mergeDOCXUnits(units []schema.ChunkDoc, target int) []schema.ChunkDoc {
 			continue
 		}
 
-		if previousText < 0 || intValue(merged[previousText].TKNums) >= target {
+		if previousText < 0 || intValue(merged[previousText].TKNums) >= target || chunkExtraConflicts(merged[previousText], unit) {
 			merged = append(merged, cloneChunkDoc(unit))
 			previousText = len(merged) - 1
 			continue
@@ -612,6 +623,10 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 	current := -1
 	currentTokens := 0
 	for index, unit := range parts.chunks {
+		if current >= 0 && chunkExtraConflicts(merged[current], unit) {
+			current = -1
+			currentTokens = 0
+		}
 		startsBlock := parts.blockStarts[index]
 		previousShortHeading := index > 0 && parts.shortHeadings[index-1]
 		joinSep := ""
@@ -627,24 +642,7 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 					currentTokens = 0
 					continue
 				}
-				table := cloneChunkDoc(unit)
-				heading := merged[current]
-				if heading.Text != "" && table.Text != "" {
-					table.Text = heading.Text + joinSep + table.Text
-				} else {
-					table.Text = heading.Text + table.Text
-				}
-				if len(table.Figures)+len(heading.Figures) > 0 {
-					table.Figures = appendShiftedFigures(heading.Figures, table.Figures, visibleLength(table.Text)-visibleLength(unit.Text))
-				}
-				table.TKNums = intPtr(currentTokens + generalUnitTokens(unit))
-				table.PDFPositions = mergeGeneralPositions(heading.PDFPositions, table.PDFPositions)
-				table.Positions = mergeGeneralPositions(heading.Positions, table.Positions)
-				mergeGeneralMetadata(&table, heading)
-				table.Image = mergedImage
-				table.DocType = "table"
-				table.ContextAbove = stripTextLinesFromMediaContextAbove(table.ContextAbove, heading.Text)
-				merged[current] = table
+				merged[current] = mergeMarkdownTable(merged[current], unit, joinSep, mergedImage, currentTokens)
 				current = -1
 				currentTokens = 0
 				continue
@@ -727,6 +725,26 @@ func mergeMarkdownUnits(parts markdownSplit, target int, overlapPct float64) []s
 		previous.TKNums = intPtr(currentTokens)
 	}
 	return merged
+}
+
+func mergeMarkdownTable(heading, unit schema.ChunkDoc, joinSep, mergedImage string, currentTokens int) schema.ChunkDoc {
+	table := cloneChunkDoc(unit)
+	if heading.Text != "" && table.Text != "" {
+		table.Text = heading.Text + joinSep + table.Text
+	} else {
+		table.Text = heading.Text + table.Text
+	}
+	if len(table.Figures)+len(heading.Figures) > 0 {
+		table.Figures = appendShiftedFigures(heading.Figures, table.Figures, visibleLength(table.Text)-visibleLength(unit.Text))
+	}
+	table.TKNums = intPtr(currentTokens + generalUnitTokens(unit))
+	table.PDFPositions = mergeGeneralPositions(heading.PDFPositions, table.PDFPositions)
+	table.Positions = mergeGeneralPositions(heading.Positions, table.Positions)
+	mergeGeneralMetadata(&table, heading)
+	table.Image = mergedImage
+	table.DocType = "table"
+	table.ContextAbove = stripTextLinesFromMediaContextAbove(table.ContextAbove, heading.Text)
+	return table
 }
 
 func isShortMarkdownHeading(unit schema.ChunkDoc) bool {
@@ -986,7 +1004,7 @@ func mergeGeneralUnitsWithSources(units []schema.ChunkDoc, sources [][]pdfSource
 			current = -1
 			continue
 		}
-		if current < 0 || float64(intValue(merged[current].TKNums)) > threshold {
+		if current < 0 || chunkMergeBlocked(merged[current], unit, threshold) {
 			merged = append(merged, cloneChunkDoc(unit))
 			if tracked {
 				mergedSources = append(mergedSources, sources[index])
@@ -1033,6 +1051,10 @@ func mergeGeneralChunk(dst *schema.ChunkDoc, src schema.ChunkDoc, joinSep string
 	}
 	dst.Text += src.Text
 	dst.TKNums = intPtr(intValue(dst.TKNums) + generalUnitTokens(src))
+	mergeGeneralPositionsAndMetadata(dst, src)
+}
+
+func mergeGeneralPositionsAndMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
 	dst.PDFPositions = mergeGeneralPositions(dst.PDFPositions, src.PDFPositions)
 	dst.Positions = mergeGeneralPositions(dst.Positions, src.Positions)
 	mergeGeneralMetadata(dst, src)
