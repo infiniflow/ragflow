@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/testutil/tokenizertest"
 )
 
 func wikiContributionTestProduct(slug, content string, chunkIDs ...string) kccommon.Product {
@@ -177,7 +178,7 @@ func (r *survivingWikiReader) LoadDocumentWikiPagesBySlugs(context.Context, stri
 
 func TestProcessBatchRewritesSharedWikiAfterGraphReadFailure(t *testing.T) {
 	installRecordingNav(t)
-	initWikiTokenizer(t)
+	tokenizertest.Init(t)
 	ctx := t.Context()
 	// The merged page is the only record of doc-1's contribution before retraction.
 	store := &memoryWikiContributionStore{items: map[string]wikiDocumentContribution{}}

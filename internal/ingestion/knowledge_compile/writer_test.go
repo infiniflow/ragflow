@@ -30,6 +30,7 @@ import (
 	"ragflow/internal/engine"
 	"ragflow/internal/engine/types"
 	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
+	"ragflow/internal/testutil/tokenizertest"
 	"ragflow/internal/tokenizer"
 )
 
@@ -90,18 +91,8 @@ func (e *wikiLinkUpdateEngine) UpdateChunks(_ context.Context, condition, values
 	return nil
 }
 
-func initWikiTokenizer(t *testing.T) {
-	t.Helper()
-	if !tokenizer.IsInitialized() {
-		if err := tokenizer.Init(&tokenizer.PoolConfig{MinSize: 1, MaxSize: 2}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(tokenizer.Close)
-	}
-}
-
 func TestRemoveMergedWikiLinksToDeletedPages(t *testing.T) {
-	initWikiTokenizer(t)
+	tokenizertest.Init(t)
 	engine := &wikiLinkUpdateEngine{
 		rows: []map[string]any{{
 			"id":                   "page-alpha",

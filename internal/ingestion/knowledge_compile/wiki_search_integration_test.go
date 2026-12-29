@@ -38,6 +38,7 @@ import (
 	"ragflow/internal/service/datasetartifact"
 	"ragflow/internal/service/nlp"
 	"ragflow/internal/service/wikisearch"
+	"ragflow/internal/testutil/tokenizertest"
 	"ragflow/internal/tokenizer"
 )
 
@@ -75,7 +76,7 @@ func TestMergedWikiPageLexicalSearchOpenSearch(t *testing.T) {
 
 func testMergedWikiPageLexicalSearch(t *testing.T, docEngine engine.DocEngine) {
 	t.Helper()
-	initWikiTokenizer(t)
+	tokenizertest.Init(t)
 	if err := nlp.InitQueryBuilderFromTokenizer(common.ResourceDir()); err != nil {
 		t.Fatal(err)
 	}
