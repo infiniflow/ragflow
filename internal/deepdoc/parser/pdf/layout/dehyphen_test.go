@@ -180,6 +180,43 @@ func TestDehyphenateLineBreakASCIIHyphenWithSpace(t *testing.T) {
 	}
 }
 
+func TestDehyphenateConsecutiveHyphenatedLines(t *testing.T) {
+	// Consecutive hyphenated line breaks must all be repaired, not joined in
+	// pairs: "the extrac- / tion of sepa- / ration units" is one sentence
+	// whose second broken word stayed split before the fix.
+	for _, marker := range []string{"-", "�", "­"} {
+		in := []pdf.TextBox{
+			mkHyphenBox("the extrac"+marker, 100, 1, 1),
+			mkHyphenBox("tion of sepa"+marker, 112, 1, 1),
+			mkHyphenBox("ration units", 124, 1, 1),
+		}
+		out := Dehyphenate(in)
+		if len(out) != 1 {
+			t.Fatalf("marker %q: expected 1 box, got %d: %+v", marker, len(out), out)
+		}
+		if out[0].Text != "the extraction of separation units" {
+			t.Errorf("marker %q: got %q", marker, out[0].Text)
+		}
+	}
+}
+
+func TestDehyphenateConsecutiveRunsStopAtSentenceStart(t *testing.T) {
+	// A multi-line hyphenated run stops when a line no longer continues the
+	// word (uppercase start): the run joins lines 1-2 only, line 3 stays.
+	in := []pdf.TextBox{
+		mkHyphenBox("pre�", 100, 1, 1),
+		mkHyphenBox("cipita�", 112, 1, 1),
+		mkHyphenBox("The next line", 124, 1, 1),
+	}
+	out := Dehyphenate(in)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 boxes (run ends at uppercase), got %d: %+v", len(out), out)
+	}
+	if out[0].Text != "precipita" {
+		t.Errorf("unexpected first box: %q", out[0].Text)
+	}
+}
+
 func TestDehyphenateWholePageAssembly(t *testing.T) {
 	// Two independent hyphenated breaks plus an unrelated line.
 	in := []pdf.TextBox{
