@@ -1819,7 +1819,8 @@ export default {
       dataSourceOptionApiKeyHeader: 'APIキー（ヘッダー）',
       dataSourceOptionBearerToken: 'Bearerトークン',
       dataSourceOptionBasicAuth: 'Basic認証',
-      dataSourceOptionOAuth2ClientCredentials: 'OAuth 2.0 クライアントクレデンシャル',
+      dataSourceOptionOAuth2ClientCredentials:
+        'OAuth 2.0 クライアントクレデンシャル',
       dataSourceOptionClientAuthBody: 'リクエストボディに認証情報を含める',
       dataSourceOptionClientAuthBasic: 'HTTP Basic',
       dataSourceOptionPage: 'ページ',
@@ -1843,21 +1844,34 @@ export default {
       dataSourceOptionWorkspace: 'ワークスペース',
       dataSourceValidationFieldRequired: '{{label}}は必須です',
       dataSourceValidationMinOne: '{{label}}は1以上でなければなりません',
-      dataSourceConfluenceEverythingTip: 'この選択では、指定した認証情報でアクセスできるすべてのページがインデックスされます。',
-      dataSourceS3AssumeRoleTip: '認証情報は不要です。環境のデフォルトロールを使用します。',
+      dataSourceConfluenceEverythingTip:
+        'この選択では、指定した認証情報でアクセスできるすべてのページがインデックスされます。',
+      dataSourceS3AssumeRoleTip:
+        '認証情報は不要です。環境のデフォルトロールを使用します。',
       dataSourceS3RoleArnTip: 'ロールは実行環境によって引き受けられます。',
       dataSourceS3RegionRequired: 'アクセスキー使用時はリージョンが必須です',
-      dataSourceAzureAccountNameRequired: 'アカウントキー認証ではアカウント名が必須です',
-      dataSourceAzureAccountKeyRequired: 'アカウントキー認証ではアカウントキーが必須です',
-      dataSourceAzureConnectionStringRequired: '接続文字列認証では接続文字列が必須です',
-      dataSourceAzureContainerUrlRequired: 'SASトークン認証ではコンテナURLが必須です',
-      dataSourceAzureSasTokenRequired: 'SASトークン認証ではSASトークンが必須です',
-      dataSourceAzureContainerNameRequired: 'この認証モードではコンテナ名が必須です',
-      dataSourceBigqueryDatasetIdRequired: 'カスタムSQLクエリを使わない場合はデータセットIDが必須です',
-      dataSourceBigqueryTableIdRequired: 'カスタムSQLクエリを使わない場合はテーブルIDが必須です',
-      dataSourceBigqueryQueryRequired: 'SQLクエリを指定するか、データセットIDとテーブルIDの両方を指定してください',
-      dataSourceSalesforceInstanceUrlInvalid: '有効なSalesforceドメイン（https://...salesforce.com）を入力してください',
-      dataSourceSalesforceApiVersionInvalid: 'APIバージョンは v59.0 のような形式で入力してください',
+      dataSourceAzureAccountNameRequired:
+        'アカウントキー認証ではアカウント名が必須です',
+      dataSourceAzureAccountKeyRequired:
+        'アカウントキー認証ではアカウントキーが必須です',
+      dataSourceAzureConnectionStringRequired:
+        '接続文字列認証では接続文字列が必須です',
+      dataSourceAzureContainerUrlRequired:
+        'SASトークン認証ではコンテナURLが必須です',
+      dataSourceAzureSasTokenRequired:
+        'SASトークン認証ではSASトークンが必須です',
+      dataSourceAzureContainerNameRequired:
+        'この認証モードではコンテナ名が必須です',
+      dataSourceBigqueryDatasetIdRequired:
+        'カスタムSQLクエリを使わない場合はデータセットIDが必須です',
+      dataSourceBigqueryTableIdRequired:
+        'カスタムSQLクエリを使わない場合はテーブルIDが必須です',
+      dataSourceBigqueryQueryRequired:
+        'SQLクエリを指定するか、データセットIDとテーブルIDの両方を指定してください',
+      dataSourceSalesforceInstanceUrlInvalid:
+        '有効なSalesforceドメイン（https://...salesforce.com）を入力してください',
+      dataSourceSalesforceApiVersionInvalid:
+        'APIバージョンは v59.0 のような形式で入力してください',
       dataSourcePruneFreq: 'プルーン頻度',
       dataSourceRefreshFreq: '更新頻度',
       dataSourceTimeoutSecs: 'タイムアウト（秒）',
@@ -2717,24 +2731,32 @@ export default {
       scoredSwitchOutputConfidence: 'モデルが返す場合の信頼度。',
       scoredSwitchOutputRaw: '切り詰められたモデルの応答。',
       scoredSwitchYesNo: 'はい／いいえの質問',
-      scoredSwitchYesNoTip: 'モデルは答えが「はい」である確率を0から1で返します。ブランチは追加されません。',
+      scoredSwitchYesNoTip:
+        'モデルは答えが「はい」である確率を0から1で返します。ブランチは追加されません。',
       scoredSwitchLevels: '順序付きレベル',
-      scoredSwitchLevelsTip: 'モデルはレベルの中の位置を返します。2つのレベルの間になることもあります。ブランチは追加されません。',
+      scoredSwitchLevelsTip:
+        'モデルはレベルの中の位置を返します。2つのレベルの間になることもあります。ブランチは追加されません。',
       scoredSwitchBox: '画像内検索',
-      scoredSwitchBoxTip: '1つのターゲットの4辺を、それぞれ0から1の割合で返します。ブランチは追加されません。',
+      scoredSwitchBoxTip:
+        '1つのターゲットの4辺を、それぞれ0から1の割合で返します。ブランチは追加されません。',
       scoredSwitchAddQuestion: '質問を追加',
       scoredSwitchQuestionInstructions: '質問',
       scoredSwitchLevelName: 'レベル名',
       scoredSwitchAddLevel: 'レベルを追加',
       scoredSwitchTrueMeans: '「はい」の意味',
       scoredSwitchFalseMeans: '「いいえ」の意味',
-      scoredSwitchOutputAnswers: '質問名またはフィールド名をキーとする回答。選択ブランチはルートの選択によってのみ駆動されます。はい／いいえの回答は0から1の確率です。順序付きレベルの回答はレベル上の位置です。ボックスは {top, bottom, left, right} で、各値は0から1です。テキスト、日付、時刻、日時、期間、数値の回答には value、guess、span、p_null、confidence が含まれます。入力から判断できない場合、value は null です。リストの回答には value と spans が含まれます。推定には value、mean、median、p10、p90、p_below、p_above が含まれます。予測はステップごとに推定を1つ追加します。',
-      scoredSwitchOutputUsage: 'モデルが報告する場合の state_tokens、image_tokens、schema_tokens、input_tokens、output_tokens、passes。',
-      scoredSwitchOutputStateText: 'リクエストされた場合に、文字スパンが参照するテキスト。',
+      scoredSwitchOutputAnswers:
+        '質問名またはフィールド名をキーとする回答。選択ブランチはルートの選択によってのみ駆動されます。はい／いいえの回答は0から1の確率です。順序付きレベルの回答はレベル上の位置です。ボックスは {top, bottom, left, right} で、各値は0から1です。テキスト、日付、時刻、日時、期間、数値の回答には value、guess、span、p_null、confidence が含まれます。入力から判断できない場合、value は null です。リストの回答には value と spans が含まれます。推定には value、mean、median、p10、p90、p_below、p_above が含まれます。予測はステップごとに推定を1つ追加します。',
+      scoredSwitchOutputUsage:
+        'モデルが報告する場合の state_tokens、image_tokens、schema_tokens、input_tokens、output_tokens、passes。',
+      scoredSwitchOutputStateText:
+        'リクエストされた場合に、文字スパンが参照するテキスト。',
       scoredSwitchImage: '画像',
-      scoredSwitchImageTip: '任意の画像変数。PNG、JPEG、WebP のバイトがケースと一緒に送られます。テキストのみを送る場合は空欄にしてください。',
+      scoredSwitchImageTip:
+        '任意の画像変数。PNG、JPEG、WebP のバイトがケースと一緒に送られます。テキストのみを送る場合は空欄にしてください。',
       scoredSwitchInstructions: '指示',
-      scoredSwitchInstructionsTip: '選択肢と一緒に送られる質問。空欄の場合はデフォルトの選択質問を使用します。',
+      scoredSwitchInstructionsTip:
+        '選択肢と一緒に送られる質問。空欄の場合はデフォルトの選択質問を使用します。',
       scoredSwitchAddOption: '選択肢を追加',
       scoredSwitchEscalate: 'エスカレーション',
       scoredSwitchOptionMinimum: '選択肢を2つ以上追加してください',
@@ -2767,12 +2789,14 @@ export default {
       scoredSwitchScaleLinear: '線形',
       scoredSwitchScaleLog: '対数',
       scoredSwitchReferenceDate: '基準日',
-      scoredSwitchReferenceDateTip: '年が書かれていない日付の基準となる任意のISO日付。',
+      scoredSwitchReferenceDateTip:
+        '年が書かれていない日付の基準となる任意のISO日付。',
       scoredSwitchQuantiles: '分位点を含める',
       scoredSwitchQuantilesTip: '推定に99個のパーセンタイルを追加します。',
       scoredSwitchStateText: 'ソーステキストを返す',
       scoredSwitchStateTextTip: '文字スパンが参照するテキストを返します。',
-      scoredSwitchFieldImageTip: '埋め込み画像は最大4枚（PNG、JPEG、WebP）。リモートアドレスは使えません。テキストのみを送る場合は空欄にしてください。',
+      scoredSwitchFieldImageTip:
+        '埋め込み画像は最大4枚（PNG、JPEG、WebP）。リモートアドレスは使えません。テキストのみを送る場合は空欄にしてください。',
       scoredSwitchUnit_seconds: '秒',
       scoredSwitchUnit_minutes: '分',
       scoredSwitchUnit_hours: '時間',
@@ -3608,7 +3632,8 @@ export default {
       datacircleSortTip:
         'Scoreは最適なプランを先に表示します。Priceは1,000件あたりの価格が最も低いものを先に表示します。Providerは名前順です。エージェントツールとしては、エージェントが呼び出しごとに順序を変更できます。',
       youComSearch: 'You.com',
-      youComSearchDescription: 'You.com 独自のインデックスを使うWeb検索コンポーネント。各結果には単一のスニペットではなく、ページから抽出された文章が含まれます。デフォルトではAPIキーなしで動作します（キーレスの無料枠）。キーを追加するとレート制限が緩和されます。',
+      youComSearchDescription:
+        'You.com 独自のインデックスを使うWeb検索コンポーネント。各結果には単一のスニペットではなく、ページから抽出された文章が含まれます。デフォルトではAPIキーなしで動作します（キーレスの無料枠）。キーを追加するとレート制限が緩和されます。',
       youComFreshness: '新しさ',
       youComFreshnessTip: '公開時期で結果を絞り込みます。',
       youComFreshnessAny: '期間指定なし',
