@@ -371,6 +371,7 @@ export const useUpdateKnowledge = (shouldFetchList = false) => {
     }) => {
       const kbId = params?.kb_id || knowledgeBaseId;
       const {
+        name,
         embedding_model,
         chunk_method,
         pipeline_id,
