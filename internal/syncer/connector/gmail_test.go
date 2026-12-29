@@ -518,3 +518,30 @@ func syncSingleGmailDocument(t *testing.T, connector Connector) SourceDocument {
 	}
 	return batch.Documents[0]
 }
+
+func TestIsGoogleRateLimitedRecognizesEveryRateLimitReason(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"too many requests", googleHTTPError{status: http.StatusTooManyRequests}, true},
+		{"rate limit exceeded", googleHTTPError{status: http.StatusForbidden, body: `{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}`}, true},
+		{"daily limit exceeded", googleHTTPError{status: http.StatusForbidden, body: `{"error":{"errors":[{"reason":"dailyLimitExceeded"}],"code":403}}`}, true},
+		{"sharing rate limit exceeded", googleHTTPError{status: http.StatusForbidden, body: `{"error":{"errors":[{"reason":"sharingRateLimitExceeded"}]}}`}, true},
+		{"resource exhausted status", googleHTTPError{status: http.StatusForbidden, body: `{"error":{"status":"RESOURCE_EXHAUSTED"}}`}, true},
+		{"permission denied", googleHTTPError{status: http.StatusForbidden, body: `{"error":{"errors":[{"reason":"forbidden"}]}}`}, false},
+		{"not found", googleHTTPError{status: http.StatusNotFound, body: `{"error":{"errors":[{"reason":"notFound"}]}}`}, false},
+		{"not a google error", errors.New("boom"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isGoogleRateLimited(tc.err); got != tc.want {
+				t.Fatalf("isGoogleRateLimited = %v, want %v", got, tc.want)
+			}
+			if tc.want && isGooglePermissionDeniedOrNotFound(tc.err) {
+				t.Fatalf("a rate-limited error must not be treated as permission denied")
+			}
+		})
+	}
+}
