@@ -188,11 +188,7 @@ func TestGiteeBalanceRejectsMalformedBalanceWithoutPanicking(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-
+			server := newStaticBodyServer(t, tc.body)
 			model := NewGiteeModel(map[string]string{"default": server.URL}, URLSuffix{Balance: "balance"})
 			var callErr error
 			var panicValue any

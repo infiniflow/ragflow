@@ -557,6 +557,7 @@ func TestGetScopesChunkLookupToDocumentDataset(t *testing.T) {
 		"docnm_kwd":           "doc.txt",
 		"content_with_weight": "invoice body",
 		"content_ltks":        []string{"invoice", "body"},
+		"extra":               map[string]any{"annotation": "keep", "embedding_input": map[string]any{"title": "internal"}},
 		"available_int":       0,
 	}}
 	svc := &ChunkService{
@@ -597,6 +598,9 @@ func TestGetScopesChunkLookupToDocumentDataset(t *testing.T) {
 	}
 	if got := resp.Chunk["available_int"]; got != 0 {
 		t.Fatalf("available_int = %v, want stored availability 0", got)
+	}
+	if extra, ok := resp.Chunk["extra"].(map[string]any); !ok || len(extra) != 1 || extra["annotation"] != "keep" {
+		t.Fatalf("public extra = %#v", resp.Chunk["extra"])
 	}
 	if engine.chunk["available_int"] != 0 {
 		t.Fatal("stored availability should remain unchanged")
@@ -2033,10 +2037,10 @@ func TestRemoveChunksParentScope(t *testing.T) {
 			eng := &familyDeleteEngine{rows: []map[string]any{
 				{"id": "p", "doc_id": "doc-1", "available_int": 0, "chunk_order_int": common.ParentChunkOrderBase, "content_with_weight": "first\nsecond (edited)"},
 				{"id": "direct", "doc_id": "doc-1", "chunk_order_int": 2},
-				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "figure", "doc_id": "doc-1", "mom_id": "direct", "extra": map[string]any{"source_image_id": "kb-1-figure"}},
 				{"id": "group", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 5, "available_int": 0},
 				{"id": "body", "doc_id": "doc-1", "mom_id": "group"},
-				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": `{"source_image_id":"kb-1-figure"}`},
+				{"id": "desc", "doc_id": "doc-1", "mom_id": "group", "extra": map[string]any{"source_image_id": "kb-1-figure"}},
 				{"id": "owner", "doc_id": "doc-1", "chunk_order_int": common.ParentChunkOrderBase + 2, "available_int": 0},
 				{"id": "only", "doc_id": "doc-1", "mom_id": "owner"},
 				{"id": unnumbered, "doc_id": "doc-1", "available_int": 0, "content_with_weight": "unmarked"},

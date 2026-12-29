@@ -69,6 +69,7 @@ export enum WebSearchProvider {
   Firecrawl = 'firecrawl',
   Keirolabs = 'keirolabs',
   Linkup = 'linkup',
+  Olostep = 'olostep',
   Parallel = 'parallel',
   Perplexity = 'perplexity',
   Querit = 'querit',
@@ -76,6 +77,7 @@ export enum WebSearchProvider {
   SearchApi = 'searchapi',
   Serply = 'serply',
   SpecStream = 'specstream',
+  Tapline = 'tapline',
   Tavily = 'tavily',
   YouCom = 'youcom',
 }

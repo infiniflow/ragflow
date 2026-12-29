@@ -45,9 +45,9 @@ func TestChunkDocUnmarshalTableField(t *testing.T) {
 	if len(cd.TableData.CellTexts()) != 2 || cd.TableData.CellTexts()[1][0] != "Alice" {
 		t.Fatalf("CellTexts = %v, unexpected", cd.TableData.CellTexts())
 	}
-	// The "table" key must NOT also land in Extra (no double storage).
-	if _, ok := cd.Extra["table"]; ok {
-		t.Fatalf("table key leaked into Extra: %v", cd.Extra)
+	// The "table" key must NOT also land in Fields (no double storage).
+	if _, ok := cd.Fields["table"]; ok {
+		t.Fatalf("table key leaked into Fields: %v", cd.Fields)
 	}
 }
 
@@ -81,7 +81,7 @@ func TestChunkDocNoTableFieldUnaffected(t *testing.T) {
 	if cd.TableData != nil {
 		t.Fatalf("TableData = %v, want nil", cd.TableData)
 	}
-	if _, ok := cd.Extra["custom"]; !ok {
-		t.Fatalf("Extra lost unrelated key: %v", cd.Extra)
+	if _, ok := cd.Fields["custom"]; !ok {
+		t.Fatalf("Fields lost unrelated key: %v", cd.Fields)
 	}
 }
