@@ -106,21 +106,9 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 	if ocrMIMEType(content) == "application/pdf" {
 		result, err = m.recognizePDF(ctx, content, options, recognize)
 	} else {
-		if len(content) == 0 {
-			return nil, m.inputError(fmt.Errorf("%s requires image or PDF bytes", m.provider))
-		}
-		size, _, decodeErr := image.DecodeConfig(bytes.NewReader(content))
+		page, decodeErr := m.decodeImage(content)
 		if decodeErr != nil {
-			return nil, m.inputError(fmt.Errorf("%s image: %w", m.provider, decodeErr))
-		}
-		// Decode only after bounding the source raster, even when the encoded upload is small.
-		const maxSourcePixels = 40_000_000
-		if size.Width <= 0 || size.Height <= 0 || size.Width > maxSourcePixels/size.Height {
-			return nil, m.inputError(fmt.Errorf("%s image dimensions exceed the raster limit: %dx%d", m.provider, size.Width, size.Height))
-		}
-		page, _, decodeErr := image.Decode(bytes.NewReader(content))
-		if decodeErr != nil {
-			return nil, m.inputError(fmt.Errorf("%s image: %w", m.provider, decodeErr))
+			return nil, m.inputError(decodeErr)
 		}
 		var text string
 		text, err = recognize(page)
@@ -136,6 +124,26 @@ func (m *pageOCRModel) OCRFile(ctx context.Context, model *string, content []byt
 		return nil, err
 	}
 	return result, nil
+}
+
+func (m *pageOCRModel) decodeImage(content []byte) (image.Image, error) {
+	if len(content) == 0 {
+		return nil, fmt.Errorf("%s requires image or PDF bytes", m.provider)
+	}
+	size, _, err := image.DecodeConfig(bytes.NewReader(content))
+	if err != nil {
+		return nil, fmt.Errorf("%s image: %w", m.provider, err)
+	}
+	// Decode only after bounding the source raster, even when the encoded upload is small.
+	const maxSourcePixels = 40_000_000
+	if size.Width <= 0 || size.Height <= 0 || size.Width > maxSourcePixels/size.Height {
+		return nil, fmt.Errorf("%s image dimensions exceed the raster limit: %dx%d", m.provider, size.Width, size.Height)
+	}
+	page, _, err := image.Decode(bytes.NewReader(content))
+	if err != nil {
+		return nil, fmt.Errorf("%s image: %w", m.provider, err)
+	}
+	return page, nil
 }
 
 func pageOCRImageURL(src image.Image) (string, error) {

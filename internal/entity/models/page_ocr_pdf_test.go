@@ -31,6 +31,62 @@ import (
 	"ragflow/internal/common"
 )
 
+type ovisOCR3UsageCase struct {
+	name    string
+	failAt  int32
+	reply   string
+	wantErr string
+	usage   *common.ModelUsage
+	billed  int
+}
+
+func (tc ovisOCR3UsageCase) servePages(t *testing.T, success string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if page := calls.Add(1); tc.failAt != 0 && page != tc.failAt {
+			fmt.Fprint(w, success)
+		} else if tc.reply == "" {
+			http.Error(w, "failed", http.StatusServiceUnavailable)
+		} else {
+			fmt.Fprint(w, tc.reply)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, calls
+}
+
+func (tc ovisOCR3UsageCase) checkResult(t *testing.T, result *OCRFileResponse, err error, calls int32) {
+	t.Helper()
+	if tc.failAt == 0 {
+		if err != nil || result == nil || len(result.Pages) != 3 {
+			t.Fatalf("expected all pages, got %v", err)
+		}
+		return
+	}
+	if result != nil || err == nil || !strings.Contains(err.Error(), tc.wantErr) || calls != tc.failAt {
+		t.Fatalf("expected the original page error and no partial result at page %d, got %d calls and error %v", tc.failAt, calls, err)
+	}
+	var status *APIStatusError
+	if tc.reply == "" && (!errors.As(err, &status) || status.Status != http.StatusServiceUnavailable) {
+		t.Fatalf("lost HTTP status: %v", err)
+	}
+}
+
+func (tc ovisOCR3UsageCase) checkUsage(t *testing.T, writes int) {
+	t.Helper()
+	wantWrites := 0
+	if tc.billed > 0 {
+		wantWrites = 1
+	}
+	if writes != wantWrites {
+		t.Errorf("usage writes = %d, want %d", writes, wantWrites)
+	}
+	if u := tc.usage; u != nil && (u.InputTokens != 7*tc.billed || u.OutputTokens != 3*tc.billed || u.TotalTokens != 10*tc.billed) {
+		t.Errorf("got %d/%d/%d tokens for %d billed pages", u.InputTokens, u.OutputTokens, u.TotalTokens, tc.billed)
+	}
+}
+
 func TestOvisOCR3PDFUsage(t *testing.T) {
 	// Three blank pages with different sizes.
 	pdf, err := os.ReadFile("../../deepdoc/parser/pdf/pdfium/testdata/page_sizes.pdf")
@@ -42,14 +98,7 @@ func TestOvisOCR3PDFUsage(t *testing.T) {
 	const truncated = `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}],` + tokens + `}`
 	const missing = `{"choices":[{"message":{"content":null}}],` + tokens + `}`
 	model := "ATH-MaaS/OvisOCR3"
-	for _, tc := range []struct {
-		name    string
-		failAt  int32
-		reply   string
-		wantErr string
-		usage   *common.ModelUsage
-		billed  int
-	}{
+	for _, tc := range []ovisOCR3UsageCase{
 		{"all pages", 0, ok, "", &common.ModelUsage{}, 3},
 		{"last page unavailable", 3, "", "503", &common.ModelUsage{}, 2},
 		{"first page unavailable", 1, "", "503", &common.ModelUsage{}, 0},
@@ -62,17 +111,7 @@ func TestOvisOCR3PDFUsage(t *testing.T) {
 		{"no usage returned", 0, `{"choices":[{"message":{"content":""}}]}`, "", &common.ModelUsage{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if page := calls.Add(1); tc.failAt != 0 && page != tc.failAt {
-					fmt.Fprint(w, ok)
-				} else if tc.reply == "" {
-					http.Error(w, "failed", http.StatusServiceUnavailable)
-				} else {
-					fmt.Fprint(w, tc.reply)
-				}
-			}))
-			defer server.Close()
+			server, calls := tc.servePages(t, ok)
 			driver := newOvisOCR3Model(nil, URLSuffix{Chat: "chat/completions"})
 			driver.baseModel.httpClient = server.Client()
 			var writes int
@@ -83,27 +122,8 @@ func TestOvisOCR3PDFUsage(t *testing.T) {
 			}
 			cfg := &APIConfig{BaseURL: &server.URL}
 			result, err := driver.OCRFile(t.Context(), &model, pdf, nil, cfg, nil, tc.usage)
-			if tc.failAt != 0 {
-				if result != nil || err == nil || !strings.Contains(err.Error(), tc.wantErr) || calls.Load() != tc.failAt {
-					t.Fatalf("expected the original page error and no partial result, got %v", err)
-				}
-				var status *APIStatusError
-				if tc.reply == "" && (!errors.As(err, &status) || status.Status != http.StatusServiceUnavailable) {
-					t.Fatalf("lost HTTP status: %v", err)
-				}
-			} else if err != nil || result == nil || len(result.Pages) != 3 {
-				t.Fatalf("expected all pages, got %v", err)
-			}
-			wantWrites := 0
-			if tc.billed > 0 {
-				wantWrites = 1
-			}
-			if writes != wantWrites {
-				t.Errorf("usage writes = %d, want %d", writes, wantWrites)
-			}
-			if u := tc.usage; u != nil && (u.InputTokens != 7*tc.billed || u.OutputTokens != 3*tc.billed || u.TotalTokens != 10*tc.billed) {
-				t.Errorf("got %d/%d/%d tokens for %d billed pages", u.InputTokens, u.OutputTokens, u.TotalTokens, tc.billed)
-			}
+			tc.checkResult(t, result, err, calls.Load())
+			tc.checkUsage(t, writes)
 		})
 	}
 }

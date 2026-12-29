@@ -28,6 +28,7 @@ import (
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+	"ragflow/internal/parser/parser"
 	"ragflow/internal/utility"
 )
 
@@ -53,24 +54,29 @@ func TestOvisOCR3PDFSelectedPage(t *testing.T) {
 		if !handled || err != nil || res.Err != nil {
 			t.Fatalf("ref %s: handled=%v err=%v result=%v", ref, handled, err, res.Err)
 		}
-		var heading, table bool
-		for _, item := range res.JSON {
-			fields := item.ToMap()
-			if fields["page_number"] != 2 {
-				t.Errorf("unexpected source page: %v", fields)
-			}
-			text, _ := fields["text"].(string)
-			heading = heading || strings.Contains(text, "Invoice")
-			if td, ok := fields["table"].(*entity.TableData); ok && td != nil {
-				table = td.Page == 2 && len(td.Grid) == 2 && len(td.Grid[1]) == 1 && td.Grid[1][0].Text == "12"
-			}
-		}
-		if !heading || !table || res.File["page_count"] != 3 {
-			t.Errorf("unexpected parsed output: %v %v", res.JSON, res.File)
-		}
+		checkOvisOCR3Invoice(t, res)
 	}
 	if calls.Load() != 2 {
 		t.Errorf("sent %d pages, want one per selector", calls.Load())
+	}
+}
+
+func checkOvisOCR3Invoice(t *testing.T, res parser.ParseResult) {
+	t.Helper()
+	var heading, table bool
+	for _, item := range res.JSON {
+		fields := item.ToMap()
+		if fields["page_number"] != 2 {
+			t.Errorf("unexpected source page: %v", fields)
+		}
+		text, _ := fields["text"].(string)
+		heading = heading || strings.Contains(text, "Invoice")
+		if td, ok := fields["table"].(*entity.TableData); ok && td != nil {
+			table = td.Page == 2 && len(td.Grid) == 2 && len(td.Grid[1]) == 1 && td.Grid[1][0].Text == "12"
+		}
+	}
+	if !heading || !table || res.File["page_count"] != 3 {
+		t.Errorf("unexpected parsed output: %v %v", res.JSON, res.File)
 	}
 }
 

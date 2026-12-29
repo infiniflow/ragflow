@@ -29,11 +29,23 @@ func NewModelFactory() *ModelFactory {
 	return &ModelFactory{}
 }
 
+func newLocalOCRDriver(provider string, urls map[string]string, suffix URLSuffix) ModelDriver {
+	switch provider {
+	case "deepdoc":
+		return NewDeepDocModel(urls, suffix)
+	case "xiaomiocr":
+		return newXiaomiOCRModel(urls, suffix)
+	case "ovisocr3":
+		return newOvisOCR3Model(urls, suffix)
+	}
+	return nil
+}
+
 // CreateModelDriver creates a ModelDriver for the given provider and model
 func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string]string, urlSuffix URLSuffix) (ModelDriver, error) {
 	providerLower := strings.ToLower(providerName)
-	if providerLower == "deepdoc" {
-		return NewDeepDocModel(baseURL, urlSuffix), nil
+	if driver := newLocalOCRDriver(providerLower, baseURL, urlSuffix); driver != nil {
+		return driver, nil
 	}
 	switch providerLower {
 	case "anthropic":
@@ -165,10 +177,6 @@ func (f *ModelFactory) CreateModelDriver(providerName string, baseURL map[string
 		return NewAI302Model(baseURL, urlSuffix), nil
 	case "mineru":
 		return NewMinerLocalUModel(baseURL, urlSuffix), nil
-	case "xiaomiocr":
-		return newXiaomiOCRModel(baseURL, urlSuffix), nil
-	case "ovisocr3":
-		return newOvisOCR3Model(baseURL, urlSuffix), nil
 	case "monkeyocrv2":
 		return NewMonkeyOCRv2Model(baseURL, urlSuffix), nil
 	case "monkeyocr":

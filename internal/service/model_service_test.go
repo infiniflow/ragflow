@@ -318,6 +318,32 @@ func TestVerifyProviderModelNamesUnverifiableTypes(t *testing.T) {
 	}
 }
 
+func serveOvisOCR3Completion(t *testing.T, w http.ResponseWriter, r *http.Request, alias string) {
+	t.Helper()
+	var req struct {
+		Model    string
+		Messages []struct{ Content []struct{ Type, Text string } }
+		Template map[string]bool `json:"chat_template_kwargs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		t.Error(err)
+		return
+	}
+	thinking, set := req.Template["enable_thinking"]
+	if r.Method != http.MethodPost || req.Model != alias || !set || thinking {
+		t.Error("expected a POST for the selected alias with thinking disabled")
+	}
+	if len(req.Messages) != 1 || len(req.Messages[0].Content) != 2 || req.Messages[0].Content[0].Type != "image_url" ||
+		!strings.Contains(req.Messages[0].Content[1].Text, "Markdown") {
+		t.Error("expected an image followed by the OvisOCR3 Markdown prompt")
+	}
+	if r.Header.Get("Authorization") != "Bearer test-key" {
+		http.Error(w, "denied", http.StatusForbidden)
+		return
+	}
+	fmt.Fprint(w, `{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}`)
+}
+
 // A successful /models lookup does not imply the selected model can run.
 func TestVerifyProviderModelWithOvisOCR3(t *testing.T) {
 	t.Setenv(common.EnvAllowAnyHost, "true")
@@ -328,26 +354,7 @@ func TestVerifyProviderModelWithOvisOCR3(t *testing.T) {
 		case "/v1/models":
 			fmt.Fprint(w, `{"data":[{"id":"custom-ocr"}]}`)
 		case "/v1/chat/completions":
-			var req struct {
-				Model    string
-				Messages []struct{ Content []struct{ Type, Text string } }
-				Template map[string]bool `json:"chat_template_kwargs"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
-				return
-			}
-			thinking, set := req.Template["enable_thinking"]
-			if r.Method != http.MethodPost || req.Model != alias || !set || thinking || len(req.Messages) != 1 ||
-				len(req.Messages[0].Content) != 2 || req.Messages[0].Content[0].Type != "image_url" ||
-				!strings.Contains(req.Messages[0].Content[1].Text, "Markdown") {
-				t.Error("expected an image followed by the OvisOCR3 Markdown prompt for the selected alias")
-			}
-			if r.Header.Get("Authorization") != "Bearer test-key" {
-				http.Error(w, "denied", http.StatusForbidden)
-				return
-			}
-			fmt.Fprint(w, `{"choices":[{"message":{"content":"test"},"finish_reason":"stop"}]}`)
+			serveOvisOCR3Completion(t, w, r, alias)
 		default:
 			http.NotFound(w, r)
 		}

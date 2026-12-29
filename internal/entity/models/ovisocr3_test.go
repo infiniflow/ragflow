@@ -119,12 +119,17 @@ func TestOvisOCR3NestedTableTail(t *testing.T) {
 	}
 }
 
-func TestOvisOCR3TailDiagnostics(t *testing.T) {
-	core, logs := observer.New(zap.DebugLevel)
+func observePageOCRLogs(t *testing.T) *observer.ObservedLogs {
+	t.Helper()
 	previous := common.Logger
-	common.Logger = zap.New(core)
 	t.Cleanup(func() { common.Logger = previous })
+	core, logs := observer.New(zap.DebugLevel)
+	common.Logger = zap.New(core)
+	return logs
+}
 
+func TestOvisOCR3TailDiagnostics(t *testing.T) {
+	logs := observePageOCRLogs(t)
 	prefix := strings.Repeat("甲乙丙丁", 2000) + "\n"
 	if got := ovisOCR3Markdown(prefix + strings.Repeat(".", 100)); got != prefix+"." {
 		t.Fatal("expected dot leader to match the existing collapse threshold")
@@ -148,9 +153,9 @@ func ovisOCR3TestPNG(t *testing.T) []byte {
 	return input.Bytes()
 }
 
-func TestOvisOCR3PageRedirects(t *testing.T) {
+func ovisOCR3RedirectServer(t *testing.T, forwarded *atomic.Int32) string {
+	t.Helper()
 	const answer = `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`
-	var forwarded atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if !bytes.Contains(body, []byte("data:image/png;base64,")) {
@@ -159,7 +164,8 @@ func TestOvisOCR3PageRedirects(t *testing.T) {
 		forwarded.Add(1)
 		_, _ = io.WriteString(w, answer)
 	}))
-	defer other.Close()
+	t.Cleanup(other.Close)
+	destination := other.URL + "/?token=private-location"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/same":
@@ -173,22 +179,27 @@ func TestOvisOCR3PageRedirects(t *testing.T) {
 		case "/chain":
 			http.Redirect(w, r, "/away", http.StatusPermanentRedirect)
 		case "/away":
-			http.Redirect(w, r, other.URL+"/?token=private-location", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, destination, http.StatusTemporaryRedirect)
 		case "/permanent":
-			http.Redirect(w, r, other.URL+"/?token=private-location", http.StatusPermanentRedirect)
+			http.Redirect(w, r, destination, http.StatusPermanentRedirect)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server.URL
+}
 
+func TestOvisOCR3PageRedirects(t *testing.T) {
+	var forwarded atomic.Int32
+	baseURL := ovisOCR3RedirectServer(t, &forwarded)
 	input := ovisOCR3TestPNG(t)
 	model, key := "ATH-MaaS/OvisOCR3", "test-key"
 	for _, path := range []string{"same", "away", "permanent", "chain"} {
 		driver := newOvisOCR3Model(nil, URLSuffix{Chat: path})
 		for _, instance := range []ModelDriver{driver, driver.NewInstance(nil)} {
 			for _, credential := range []*string{nil, &key} {
-				cfg := &APIConfig{BaseURL: &server.URL, ApiKey: credential}
+				cfg := &APIConfig{BaseURL: &baseURL, ApiKey: credential}
 				res, err := instance.OCRFile(t.Context(), &model, input, nil, cfg, nil, nil)
 				if path == "same" {
 					if err != nil || res == nil || res.Text == nil || *res.Text != "ok" {
@@ -209,10 +220,7 @@ func TestOvisOCR3PageRedirects(t *testing.T) {
 
 func TestPageOCRDebugLogsExcludeDocument(t *testing.T) {
 	t.Setenv(common.EnvLLMDebug, "true")
-	core, logs := observer.New(zap.WarnLevel)
-	previous := common.Logger
-	common.Logger = zap.New(core)
-	t.Cleanup(func() { common.Logger = previous })
+	logs := observePageOCRLogs(t)
 
 	input := ovisOCR3TestPNG(t)
 	const transcript = "synthetic-ocr-transcript"
