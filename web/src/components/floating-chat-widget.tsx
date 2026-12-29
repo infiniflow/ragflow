@@ -189,6 +189,7 @@ const FloatingChatWidget = () => {
     sharedId: conversationId,
     locale,
     from,
+    thinkingLevel,
   } = useGetSharedChatSearchParams();
 
   const isFromAgent = from === SharedFrom.Agent;
@@ -652,7 +653,10 @@ const FloatingChatWidget = () => {
 
     // Wait for state to update, then send
     setTimeout(() => {
-      handlePressEnter({ enableThinking: '0', enableInternet: false });
+      handlePressEnter({
+        enableThinking: thinkingLevel ?? '0',
+        enableInternet: false,
+      });
       // Clear our local input after sending
       setInputValue('');
     }, 50);
@@ -663,6 +667,7 @@ const FloatingChatWidget = () => {
     isInitialLoading,
     handleInputChange,
     handlePressEnter,
+    thinkingLevel,
   ]);
 
   const handleKeyPress = useCallback(

@@ -48,6 +48,8 @@ type InputOverrides = {
   isUploading?: boolean;
   showUploadIcon?: boolean;
   showReasoning?: boolean;
+  isShared?: boolean;
+  initialThinkingLevel?: string;
   showInternet?: boolean;
 };
 
@@ -99,6 +101,26 @@ afterEach(() => {
 });
 
 describe('NextMessageInput', () => {
+  it('keeps a shared thinking override local to the composer', () => {
+    mockThinkingLevel = '5';
+    renderInput({
+      isShared: true,
+      initialThinkingLevel: '0',
+      showReasoning: true,
+    });
+    const send = screen.getByTestId('chat-detail-send');
+    fireEvent.click(send);
+    expect(mockOnPressEnter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableThinking: '0' }),
+    );
+    fireEvent.click(screen.getByTestId('chat-detail-thinking-toggle'));
+    fireEvent.click(screen.getByText('chat.thinkingLevelAgentic'));
+    fireEvent.click(send);
+    expect(mockOnPressEnter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableThinking: '5' }),
+    );
+    expect(mockSetThinkingLevel).not.toHaveBeenCalled();
+  });
   it('targets the queued head without submitting the draft or its IME input', () => {
     const onSendQueued = jest.fn();
     renderInput({ sendLoading: true, allowQueue: true, onSendQueued });

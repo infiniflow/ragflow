@@ -16,6 +16,8 @@
 
 import { NextMessageInputOnPressEnterParameter } from '@/components/message-input/next';
 import message from '@/components/ui/message';
+import { extraThinkingLevels } from '@/ee/hooks/use-thinking-levels';
+import { ThinkingMode } from '@/hooks/use-thinking-level';
 import { MessageType, SharedFrom } from '@/constants/chat';
 import {
   useHandleMessageInputChange,
@@ -41,6 +43,17 @@ export const useSendButtonDisabled = (value: string) => {
   return trim(value) === '';
 };
 
+function parseThinkingLevel(value?: string | null) {
+  if (
+    value === ThinkingMode.Naive ||
+    value === ThinkingMode.Agentic ||
+    (value && extraThinkingLevels.has(value) && Number.isFinite(Number(value)))
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
 export const useGetSharedChatSearchParams = () => {
   const [searchParams] = useSearchParams();
   // useSearchParams returns a new object each render. Key the memo on the
@@ -58,6 +71,10 @@ export const useGetSharedChatSearchParams = () => {
   );
   return {
     from: searchParams.get('from') as SharedFrom,
+    thinkingLevel:
+      searchParams.get('from') === SharedFrom.Chat
+        ? parseThinkingLevel(searchParams.get('reasoning'))
+        : undefined,
     sharedId: searchParams.get('shared_id'),
     locale: searchParams.get('locale'),
     theme: searchParams.get('theme'),
@@ -103,7 +120,9 @@ export const useSendSharedMessage = () => {
         quote: true,
         question: msg.content,
         session_id: get(derivedMessages, '0.session_id'),
-        reasoning: Number(enableThinking),
+        reasoning: Number(
+          parseThinkingLevel(enableThinking) ?? ThinkingMode.Naive,
+        ),
         internet: enableInternet,
         ...(chatInfo?.llm_id ? { model_name: chatInfo.llm_id } : {}),
       });

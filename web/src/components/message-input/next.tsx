@@ -78,6 +78,7 @@ interface NextMessageInputProps {
   conversationId?: string;
   uploadMethod?: string;
   isShared?: boolean;
+  initialThinkingLevel?: string;
   /** Hide the attach action and the whole file-upload surface (dropzone, list). */
   showFileUpload?: boolean;
   showUploadIcon?: boolean;
@@ -119,6 +120,8 @@ export function NextMessageInput({
   stopOutputMessage,
   onPressEnter,
   removeFile,
+  isShared,
+  initialThinkingLevel,
   showReasoning = false,
   showInternet = false,
 }: NextMessageInputProps) {
@@ -139,7 +142,11 @@ export function NextMessageInput({
     null,
   );
 
-  const enableThinking = useThinkingLevel();
+  const personalThinking = useThinkingLevel();
+  const [sharedThinking, setSharedThinking] = useState(initialThinkingLevel);
+  const enableThinking = isShared
+    ? (sharedThinking ?? personalThinking)
+    : personalThinking;
   const [enableInternet, setEnableInternet] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -208,11 +215,16 @@ export function NextMessageInput({
     { label: t('chat.thinkingLevelNone'), value: '0' },
   ];
 
-  const handleThinkingChange = useCallback((value: string) => {
-    // Storage sanitizes anything outside the accepted set on read, so the
-    // selector's own option values pass through unchanged here.
-    setThinkingLevel(value as ThinkingMode);
-  }, []);
+  const handleThinkingChange = useCallback(
+    (value: string) => {
+      if (isShared) {
+        setSharedThinking(value);
+      } else {
+        setThinkingLevel(value as ThinkingMode);
+      }
+    },
+    [isShared],
+  );
 
   const handleInternetSelect = useCallback(() => {
     setEnableInternet(true);
