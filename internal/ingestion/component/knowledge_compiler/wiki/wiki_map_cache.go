@@ -254,7 +254,7 @@ func (p *wikiPipeline) wikiMapTemplateFingerprint() (string, error) {
 	typeGuidanceLanguage := ""
 	if len(wikiTemplateFields(mapConfig, "entity")) > 0 || len(wikiTemplateFields(mapConfig, "relation")) > 0 {
 		typeGuidanceFormat = "type-description-rule-v1"
-		if normalized := normalizeWikiGuidanceLanguage(p.param.Language); normalized != p.param.Language {
+		if normalized := common.NormalizeGuidanceLanguage(p.param.Language); normalized != p.param.Language {
 			typeGuidanceLanguage = normalized
 		}
 	}

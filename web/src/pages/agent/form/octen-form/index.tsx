@@ -14,38 +14,16 @@
  *  limitations under the License.
  */
 
-import { FormContainer } from '@/components/form-container';
-import { SelectWithSearch } from '@/components/originui/select-with-search';
 import { TopNFormField } from '@/components/top-n-item';
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  useFormField,
-} from '@/components/ui/form';
 import { useTranslate } from '@/hooks/common-hooks';
-import { zodResolver } from '@hookform/resolvers/zod';
-import {
-  type ComponentPropsWithoutRef,
-  type ComponentRef,
-  forwardRef,
-  memo,
-  useMemo,
-} from 'react';
-import { useForm, useFormContext } from 'react-hook-form';
+import { memo, useMemo } from 'react';
 import { z } from 'zod';
 import { OctenTimeRange, initialOctenSearchValues } from '../../constant';
-import { useFormValues } from '../../hooks/use-form-values';
-import { useWatchFormChange } from '../../hooks/use-watch-form-change';
 import { INextOperatorForm } from '../../interface';
-import { buildOutputList } from '../../utils/build-output-list';
+import { withTopNDefault } from '../../utils/top-n-default';
 import { ApiKeyField } from '../components/api-key-field';
-import { FormWrapper } from '../components/form-wrapper';
-import { Output } from '../components/output';
-import { QueryVariable } from '../components/query-variable';
+import { SelectFormField } from '../components/labeled-select';
+import { StandardSearchNodeForm } from '../components/standard-search-node-form';
 
 const OctenTimeRangeLabelKeys: Record<OctenTimeRange, string> = {
   [OctenTimeRange.Any]: 'octenTimeRangeAny',
@@ -54,14 +32,6 @@ const OctenTimeRangeLabelKeys: Record<OctenTimeRange, string> = {
   [OctenTimeRange.Month]: 'octenTimeRangeMonth',
   [OctenTimeRange.Year]: 'octenTimeRangeYear',
 };
-
-const LabeledSelect = forwardRef<
-  ComponentRef<typeof SelectWithSearch>,
-  ComponentPropsWithoutRef<typeof SelectWithSearch>
->(function LabeledSelect(props, ref) {
-  const { formItemId } = useFormField();
-  return <SelectWithSearch {...props} triggerId={formItemId} ref={ref} />;
-});
 
 export function useOctenFormPartialSchema() {
   const { t } = useTranslate('flow');
@@ -83,15 +53,11 @@ export function useOctenFormPartialSchema() {
 export function withOctenTopNDefault<T extends Record<string, any>>(
   values: T,
 ): T {
-  if (values?.top_n !== undefined && values?.top_n !== null) {
-    return values;
-  }
-  return { ...values, top_n: initialOctenSearchValues.top_n };
+  return withTopNDefault(values, initialOctenSearchValues.top_n);
 }
 
 export function OctenWidgets() {
   const { t } = useTranslate('flow');
-  const form = useFormContext();
 
   const timeRangeOptions = useMemo(
     () =>
@@ -105,60 +71,29 @@ export function OctenWidgets() {
   return (
     <>
       <ApiKeyField placeholder={t('octenApiKeyTip')} required></ApiKeyField>
-      <FormField
-        control={form.control}
-        name={'time_range'}
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel tooltip={t('octenTimeRangeTip')}>
-              {t('octenTimeRange')}
-            </FormLabel>
-            <FormControl>
-              <LabeledSelect {...field} options={timeRangeOptions} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
+      <SelectFormField
+        name="time_range"
+        label={t('octenTimeRange')}
+        tooltip={t('octenTimeRangeTip')}
+        options={timeRangeOptions}
       />
       <TopNFormField max={20}></TopNFormField>
     </>
   );
 }
 
-const OctenOutputList = buildOutputList(initialOctenSearchValues.outputs);
-
 function OctenForm({ node }: INextOperatorForm) {
-  const formValues = useFormValues(initialOctenSearchValues, node);
-  const defaultValues = useMemo(
-    () => withOctenTopNDefault(formValues),
-    [formValues],
-  );
   const partialSchema = useOctenFormPartialSchema();
-  const FormSchema = useMemo(
-    () => z.object({ query: z.string(), ...partialSchema }),
-    [partialSchema],
-  );
-
-  const form = useForm<z.infer<typeof FormSchema>>({
-    defaultValues,
-    resolver: zodResolver(FormSchema),
-    mode: 'onChange',
-  });
-
-  useWatchFormChange(node?.id, form);
 
   return (
-    <Form {...form}>
-      <FormWrapper>
-        <FormContainer>
-          <QueryVariable></QueryVariable>
-          <OctenWidgets></OctenWidgets>
-        </FormContainer>
-      </FormWrapper>
-      <div className="p-5">
-        <Output list={OctenOutputList}></Output>
-      </div>
-    </Form>
+    <StandardSearchNodeForm
+      node={node}
+      initialValues={initialOctenSearchValues}
+      partialSchema={partialSchema}
+      validateOnChange
+    >
+      <OctenWidgets></OctenWidgets>
+    </StandardSearchNodeForm>
   );
 }
 

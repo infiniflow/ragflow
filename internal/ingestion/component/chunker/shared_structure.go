@@ -19,11 +19,13 @@ package chunker
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 
+	"ragflow/internal/common"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
 	"ragflow/internal/parser/tableutil"
@@ -92,7 +94,7 @@ func (s childSplit) appendTo(out []schema.ChunkDoc, parent schema.ChunkDoc, sour
 		if s.dropped {
 			visibleEnd += len(gap) + len(selected)
 			offset := visibleEnd - len(strings.TrimLeftFunc(selected, unicode.IsSpace)) - trimmed
-			_ = child.SetExtraValue(schema.ParentOffsetKey, offset)
+			child.SetField(schema.ParentOffsetKey, offset)
 		}
 
 		positioned := false
@@ -208,7 +210,7 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	if err := json.Unmarshal(raw, &input); err != nil || len(input) == 0 {
 		return
 	}
-	outline := make([]map[string]any, 0, len(input))
+	outline := make([]any, 0, len(input))
 	for _, entry := range input {
 		title, _ := entry["title"].(string)
 		if title == "" {
@@ -223,14 +225,7 @@ func attachPDFOutline(chunks []schema.ChunkDoc, file *schema.ChunkerFileMeta) {
 	if len(outline) == 0 {
 		return
 	}
-	encoded, err := json.Marshal(outline)
-	if err != nil {
-		return
-	}
-	if chunks[0].Extra == nil {
-		chunks[0].Extra = make(map[string]json.RawMessage)
-	}
-	chunks[0].Extra["__outline__"] = encoded
+	chunks[0].SetField("__outline__", outline)
 }
 
 type mediaContextJoinMode uint8
@@ -266,8 +261,8 @@ func attachSharedMediaContext(units []schema.ChunkDoc, tableTokens, imageTokens 
 		if budget <= 0 {
 			continue
 		}
-		if _, localImage := units[i].Extra[entity.DOCXCellContextKey]; docType == "image" && localImage {
-			local, _ := units[i].GetExtraString(entity.DOCXCellContextKey)
+		if _, localImage := units[i].Fields[entity.DOCXCellContextKey]; docType == "image" && localImage {
+			local, _ := units[i].StringField(entity.DOCXCellContextKey)
 			units[i].ContextAbove, units[i].ContextBelow = "", ""
 			if local != "" {
 				if snippet := tokenizer.TrimContentToTokenLimit(local, budget); snippet != "" {
@@ -468,7 +463,20 @@ func normalizeGeneralNewlines(text string) string {
 	return strings.ReplaceAll(text, "\r", "\n")
 }
 
+// Distinct metadata belongs to separate chunks. A unit without extra can
+// inherit the other unit's object when their text is joined.
+func chunkExtraConflicts(a, b schema.ChunkDoc) bool {
+	return len(a.Extra) > 0 && len(b.Extra) > 0 && !reflect.DeepEqual(a.Extra, b.Extra)
+}
+
+func inheritChunkExtra(dst *schema.ChunkDoc, src schema.ChunkDoc) {
+	if len(dst.Extra) == 0 && len(src.Extra) > 0 {
+		dst.Extra = common.DeepCopyMap(src.Extra)
+	}
+}
+
 func mergeGeneralMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
+	inheritChunkExtra(dst, src)
 	if dst.Image == "" {
 		dst.Image = src.Image
 	}
@@ -500,12 +508,12 @@ func mergeGeneralMetadata(dst *schema.ChunkDoc, src schema.ChunkDoc) {
 		dst.SheetIndex = src.SheetIndex
 	}
 
-	if dst.Extra == nil && len(src.Extra) > 0 {
-		dst.Extra = make(map[string]json.RawMessage, len(src.Extra))
+	if dst.Fields == nil && len(src.Fields) > 0 {
+		dst.Fields = make(map[string]any, len(src.Fields))
 	}
-	for key, value := range src.Extra {
-		if _, exists := dst.Extra[key]; !exists {
-			dst.Extra[key] = append(json.RawMessage(nil), value...)
+	for key, value := range src.Fields {
+		if _, exists := dst.Fields[key]; !exists {
+			dst.Fields[key] = common.DeepCopyValue(value)
 		}
 	}
 }

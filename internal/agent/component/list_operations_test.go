@@ -454,6 +454,48 @@ func TestListOperations_FilterEqBool(t *testing.T) {
 	}
 }
 
+// TestListOperations_FilterNumbers: a rule matches a number by the digits
+// users see, and still by the %v text it was compared with before. From 2^53 on,
+// only the %v text counts, because the digits could be those of another ID.
+func TestListOperations_FilterNumbers(t *testing.T) {
+	items := []any{float64(1234567), float64(999999), float64(0.00001), 1234567, "1234567", "1.234567e+06", float64(1 << 60)}
+	for _, tc := range []struct {
+		operator, value string
+		want            []any
+	}{
+		{"=", "1234567", []any{float64(1234567), 1234567, "1234567"}},
+		{"=", "1.234567e+06", []any{float64(1234567), "1.234567e+06"}},
+		{"=", "999999", []any{float64(999999)}},
+		{"=", "0.00001", []any{float64(0.00001)}},
+		{"=", "1152921504606847000", []any{}},
+		{"=", "1.152921504606847e+18", []any{float64(1 << 60)}},
+		{"≠", "1234567", []any{float64(999999), float64(0.00001), "1.234567e+06", float64(1 << 60)}},
+		{"contains", "12345", []any{float64(1234567), 1234567, "1234567"}},
+		{"start with", "123", []any{float64(1234567), 1234567, "1234567"}},
+		{"end with", "567", []any{float64(1234567), 1234567, "1234567"}},
+	} {
+		t.Run(tc.operator+" "+tc.value, func(t *testing.T) {
+			c, err := NewListOperationsComponent(map[string]any{
+				"query":      "cpn_0@xs",
+				"operations": "filter",
+				"filter":     map[string]any{"operator": tc.operator, "value": tc.value},
+			})
+			if err != nil {
+				t.Fatalf("NewListOperationsComponent: %v", err)
+			}
+			state := canvas.NewCanvasState("run", "task")
+			state.SetVar("cpn_0", "xs", items)
+			out, err := c.Invoke(canvas.WithState(t.Context(), state), nil, nil)
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if !reflect.DeepEqual(out["result"], tc.want) {
+				t.Errorf("result = %#v, want %#v", out["result"], tc.want)
+			}
+		})
+	}
+}
+
 // TestListOperations_UnknownOp_ReturnsError pins Change #1: the
 // defensive default: branch in Invoke() must surface an explicit
 // error for any operation name that bypasses the allowlist. We

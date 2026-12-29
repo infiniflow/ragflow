@@ -108,7 +108,7 @@ func (h *MemoryHandler) CreateMemory(c *gin.Context) {
 		common.RespondError(c, errorCode, err.Error())
 		return
 	}
-	if !billingEnforceApps(c, user.ID) {
+	if !billingEnforceApps(c, activeRequestTenantID(c, user.ID)) {
 		return
 	}
 

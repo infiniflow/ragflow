@@ -125,7 +125,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 						owner = qaFigureRow(rows, *fig.Source)
 					}
 				}
-				if parent, _ := fig.Source.GetExtraString("parent_table_id"); owner < 0 || parent != "" {
+				if parent, _ := fig.Source.StringField("parent_table_id"); owner < 0 || parent != "" {
 					if fig.Leading {
 						docs = append(docs, *fig.Source)
 					} else {
@@ -136,7 +136,7 @@ func (c *QAChunkerComponent) Invoke(ctx context.Context, db *gorm.DB, inputs map
 				doc := &paired[first+owner]
 				if fig.Leading {
 					doc.Figures = append(doc.Figures, fig)
-				} else if _, inline := fig.Source.Extra["text_offset"]; inline && end-first == 1 {
+				} else if _, inline := fig.Source.Fields["text_offset"]; inline && end-first == 1 {
 					// Anchor in the parsed field, independent of the source separator
 					// and of the localized labels added by qaChunks.
 					pair := pairs[first]

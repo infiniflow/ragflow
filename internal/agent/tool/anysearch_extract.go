@@ -277,12 +277,12 @@ func (e *AnySearchExtractTool) BuildComponentOutputs(envelope map[string]any) ma
 // token budget is checked on the whole block, header included. A page over the
 // budget keeps its title and url when they fit and says its text was left out.
 func renderAnySearchExtract(page map[string]any, maxTokens int) string {
-	pageURL := anySearchText(page["url"])
-	content := anySearchText(page["content"])
+	pageURL := searchReferenceText(page["url"])
+	content := searchReferenceText(page["content"])
 	if pageURL == "" && content == "" {
 		return ""
 	}
-	header := "Title: " + strings.Join(strings.Fields(anySearchText(page["title"])), " ") + "\nURL: " + pageURL
+	header := "Title: " + strings.Join(strings.Fields(searchReferenceText(page["title"])), " ") + "\nURL: " + pageURL
 	truncated, _ := page["truncated"].(bool)
 	if truncated {
 		header += "\nNotice: content may be truncated"

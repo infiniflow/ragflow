@@ -91,6 +91,7 @@ export interface PromptConfig {
   firecrawl_api_key?: string;
   keirolabs_api_key?: string;
   linkup_api_key?: string;
+  olostep_api_key?: string;
   parallel_api_key?: string;
   perplexity_api_key?: string;
   querit_api_key?: string;
@@ -98,6 +99,7 @@ export interface PromptConfig {
   searchapi_api_key?: string;
   serply_api_key?: string;
   specstream_api_key?: string;
+  tapline_api_key?: string;
   tavily_api_key?: string;
   youcom_api_key?: string;
   web_search_provider?: WebSearchProvider;

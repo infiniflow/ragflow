@@ -27,6 +27,12 @@ fix(executor): keep the read timestamp on a resumed task
 """
 
 
+def title_type(title):
+    """Return the semantic type of a PR title, or None when it does not match."""
+    match = TITLE_RE.match(title or "")
+    return match.group("type") if match else None
+
+
 def main():
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if not event_path:

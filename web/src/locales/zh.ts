@@ -477,6 +477,69 @@ export default {
       attachFolderFailed:
         '数据集已创建，但文件夹关联失败；请进入数据集重新添加来源。',
       folderPathRequired: '请先选择本地文件夹',
+      localSource: {
+        recursive: '包含子文件夹',
+        importMode: '导入方式',
+        importReference: '原处索引',
+        importCopy: '复制到知识库',
+        ignorePatterns: '忽略规则',
+        ignorePlaceholder: '用逗号分隔，例如 node_modules, *.tmp',
+        previewTitle: '文件夹预览',
+        previewLoading: '正在预览文件夹…',
+        previewSummary: '待索引 {{count}} 个文件，共 {{size}}',
+        previewSkipped:
+          '跳过 {{count}} 个（二进制 {{binary}}、视频 {{video}}、超限 {{oversized}}、云占位 {{cloud}}）',
+        previewTopDirs: '体积最大的目录',
+        previewUnavailable: '无法预览该文件夹',
+        panelTitle: '本地文件夹源',
+        scanNow: '立即扫描',
+        editSettings: '编辑规则',
+        saveSettings: '保存规则',
+        intervalLabel: '兜底扫描间隔（分钟）',
+        unbind: '移除文件夹源',
+        unbindConfirmTitle: '移除本地文件夹源？',
+        unbindConfirmBody:
+          '将删除本知识库中来自该文件夹的已索引文档并解除绑定，不会删除磁盘上的原文件。',
+        unreachableTitle: '文件夹当前不可访问',
+        unreachableBody:
+          '外置磁盘可能未挂载或路径已移动；已有索引与本地原文件不会被删除，重新挂载后会自动恢复。',
+        replacedTitle: '存储卷已更换',
+        replacedBody:
+          '该路径对应的磁盘卷与建源时不同。确认这是你原来的数据目录（或选择新目录）后再重建索引，避免误扫其他同名盘。',
+        rebuildConfirm: '确认并重建',
+        volumePathLabel: '源文件夹路径',
+        progressAdded: '新增 {{count}}',
+        progressUpdated: '更新 {{count}}',
+        progressSkipped: '跳过 {{count}}',
+        progressFailed: '失败 {{count}}',
+        etaEstimating: '估算中…',
+        etaStalled: '长时间无推进，仍在等待文件完成',
+        etaDone: '已完成',
+        etaRough: '约 {{time}}（粗略估算）',
+        etaGood: '约 {{time}}',
+        waitingOn: '正在处理',
+        progressError: '上次同步出错',
+        skipLedgerTitle: '跳过账本（{{count}}）',
+        skipReason_binary: '二进制',
+        skipReason_video: '视频',
+        skipReason_oversized: '超出大小限制',
+        skipReason_unsupported: '不支持格式',
+        skipReason_cloud_placeholder: 'iCloud 云占位',
+        attachRolledBack:
+          '本地文件夹关联失败，已自动删除刚创建的空数据集：{{reason}}',
+        rebuildTriggered: '已开始重建扫描',
+        scanTriggered: '已开始扫描',
+        shrinkPreviewHint:
+          '新规则将移除 {{count}} 个已索引文档（磁盘文件不动）',
+        removalEstimateUnavailable: '暂时无法估算将移除的已索引文档数',
+        shrinkConfirmBody:
+          '此修改会移除 {{total}} 个已索引文档中的 {{removed}} 个（磁盘文件不会被删除）。确认继续？',
+        shrinkConfirmOk: '确认移除并保存',
+        shrinkCancel: '取消',
+        watcherDegradedTitle: '实时文件监听部分降级',
+        watcherDegradedBody:
+          '部分目录无法挂接实时监听，仍在通过定时兜底扫描收敛。',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -527,7 +590,7 @@ export default {
       metadata: {
         fields: '字段',
         selectFiles: '已选择 {{count}} 个文件',
-        fieldNameInvalid: '字段名称只能包含字母或下划线。',
+        fieldNameInvalid: '字段名称只能包含字母、中文或下划线。',
         builtIn: '内置解析模板',
         generation: '生成',
         toMetadataSettingTip: '在配置中设置自动元数据',
@@ -1401,8 +1464,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         scrollToBottom: '回到底部',
         generating: '正在生成',
         timeline: '问题时间线',
-        timelineSearchPlaceholder: '搜索问题...',
-        timelineNoMatch: '未找到匹配问题',
+        timelineSearchPlaceholder: '搜索问题和回答...',
+        timelineNoMatch: '未找到匹配的问题或回答',
         editMessage: '编辑并重发',
         editMessageHint: 'Enter 发送 · Esc 取消',
         jumpToTop: '回到顶部',
@@ -1511,6 +1574,8 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       keirolabsApiKeyMessage: '请输入你的 Keirolabs API Key',
       linkupApiKeyTip: '选择 Linkup 后，将使用其搜索结果补充知识库检索。',
       linkupApiKeyMessage: '请输入你的 Linkup API Key',
+      olostepApiKeyTip: '选择 Olostep 后，将使用其搜索结果补充知识库检索。',
+      olostepApiKeyMessage: '请输入你的 Olostep API Key',
       parallelApiKeyTip: '选择 Parallel 后，将使用其搜索摘录补充知识库检索。',
       parallelApiKeyMessage: '请输入你的 Parallel API Key',
       perplexityApiKeyTip:
@@ -1531,6 +1596,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       specstreamApiKeyTip:
         '选择 SpecStream 后，将使用 SpecStream 的网络搜索结果补充知识库检索。',
       specstreamApiKeyMessage: '请输入 SpecStream API Key',
+      taplineApiKeyTip:
+        '选择 Tapline 后，将使用 Tapline 的 Brave 网络搜索结果补充知识库检索。',
+      taplineApiKeyMessage: '请输入 Tapline API Key',
       youcomApiKeyTip:
         '可选。You.com 在限速端点上无需 API Key 即可使用；填写 Key 可解除限速。',
       youcomApiKeyMessage: '可选 —— 留空则使用免费额度',
@@ -3635,6 +3703,9 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
         editAliasDescription:
           '为该版本设置一个便于识别的别名，方便后续快速查找。',
         outdated: '当前配置的数据管道版本不是最新版本，也不会自动更新。',
+        multipleExtractorsPublishHint:
+          '无法发布：数据管道最多只允许 1 个 Extractor 组件，请仅保留 1 个 Extractor 节点后再发布。',
+        multipleExtractorsVersionHint: '包含多个 Extractor，不可选',
         delete: '删除版本',
         deleteConfirmTitle: '删除该版本？',
         deleteConfirmContent:
@@ -3911,6 +3982,18 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       searchApiTimePeriodMonth: '过去一月',
       searchApiTimePeriodYear: '过去一年',
       searchApiApiKeyTip: '必填。请在 searchapi.io 申请 API Key。',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        '使用 SerpWiz Search API 进行 Google 网页搜索。每条结果包含标题、URL、描述以及（如已知）发布日期。需要配置 API Key。',
+      serpWizTimePeriod: '时间范围',
+      serpWizTimePeriodTip: '按发布时间筛选搜索结果。',
+      serpWizTimePeriodAny: '不限',
+      serpWizTimePeriodHour: '过去一小时',
+      serpWizTimePeriodDay: '过去一天',
+      serpWizTimePeriodWeek: '过去一周',
+      serpWizTimePeriodMonth: '过去一月',
+      serpWizTimePeriodYear: '过去一年',
+      serpWizApiKeyTip: '必填。请在 serpwiz.com 申请 API Key。',
       exaSearch: 'Exa',
       exaSearchDescription:
         '基于 Exa Search API 的网页搜索组件。每条结果包含标题、URL、高亮片段（与查询最相关的段落），以及（如已知）发布日期。需要配置 API Key。',
@@ -3948,6 +4031,19 @@ NER：使用 spaCy NER 和基于规则的关键词提取来抽取 Entities 和 R
       gainflowFreshnessMonth: '过去一月',
       gainflowFreshnessYear: '过去一年',
       gainflowApiKeyTip: '必填。请在 app.gainflow.ai/api-keys 申请 API Key。',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        '读取 battle.training 公开竞技场 API：排行榜、单个机器人资料、近期比赛或正在进行的比赛。无需 API Key。',
+      battleTrainingOperation: '操作',
+      battleTrainingOperationTip:
+        '选择排行榜、单个机器人、近期比赛或正在进行的比赛。',
+      battleTrainingOperationLadder: '排行榜',
+      battleTrainingOperationBot: '机器人',
+      battleTrainingOperationMatches: '近期比赛',
+      battleTrainingOperationLive: '进行中比赛',
+      battleTrainingBotName: '机器人名称',
+      battleTrainingBotNameTip:
+        '机器人资料必填；近期比赛可选过滤；排行榜和实时比赛忽略。',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         '使用 SpecStream Search API 搜索实时网页，返回带有标题、链接和摘要的搜索结果。需要配置 API Key。',

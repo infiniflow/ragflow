@@ -96,8 +96,8 @@ func TestPrepareChatChannelCompletionKeepsChatHistory(t *testing.T) {
 	if sessionID != channelSessionID("chat", "channel", "external") || permission.UserIDFromContext(prepared) != "owner" {
 		t.Fatalf("session=%s identity=%s", sessionID, permission.UserIDFromContext(prepared))
 	}
-	if err := dao.NewChatSessionDAO().UpdateByID(ctx, db, sessionID, map[string]any{
-		"history_update": dao.ConversationHistoryUpdate{Message: map[string]any{"id": "first", "role": "user", "content": "first"}},
+	if err := NewChatSessionHistoryStore().UpdateByID(ctx, db, sessionID, map[string]any{
+		"history_update": ConversationHistoryUpdate{Message: map[string]any{"id": "first", "role": "user", "content": "first"}},
 	}); err != nil {
 		t.Fatal(err)
 	}

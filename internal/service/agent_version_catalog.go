@@ -24,14 +24,18 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/ingestion/pipeline"
 	"ragflow/internal/permission"
 )
 
-// AgentVersionMetadata describes a saved version without its DSL.
+// AgentVersionMetadata describes a saved version without its DSL. Disabled is
+// set only for invalid versions that are still pinned by a dataset or document
+// and therefore must stay visible as non-selectable rows.
 type AgentVersionMetadata struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Alias string `json:"alias"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Alias    string `json:"alias"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 // AgentVersionCatalogItem groups a canvas's saved version metadata.
@@ -75,15 +79,41 @@ func (s *AgentService) ListVersionCatalog(ctx context.Context, canvasCategory, a
 			Versions: make([]AgentVersionMetadata, 0),
 		})
 	}
-	versions, err := s.versionDAO.ListMetadataByCanvasIDs(ctx, dao.DB, canvasIDs)
+	checkPipelineDSL := canvasCategory == "dataflow_canvas"
+	versions, err := s.versionDAO.ListMetadataByCanvasIDs(ctx, dao.DB, canvasIDs, checkPipelineDSL)
 	if err != nil {
 		return nil, fmt.Errorf("list version catalog versions: %w", err)
 	}
+	// Invalid pipeline versions (e.g. legacy versions with multiple Extractor
+	// components) cannot build parser_config or run. Unreferenced ones are
+	// omitted; ones already pinned by a dataset/document stay visible but
+	// disabled so existing bindings do not render as missing.
+	disabledVersion := map[string]bool{} // invalid version ID -> referenced (so kept but disabled)
+	if checkPipelineDSL {
+		var invalidIDs []string
+		for _, version := range versions {
+			if err := pipeline.ValidatePipelineDSL(version.DSL); err != nil {
+				invalidIDs = append(invalidIDs, version.ID)
+			}
+		}
+		if len(invalidIDs) > 0 {
+			referenced, err := s.versionDAO.ListReferencedVersionIDs(ctx, dao.DB, invalidIDs)
+			if err != nil {
+				return nil, fmt.Errorf("list referenced pipeline versions: %w", err)
+			}
+			for _, id := range invalidIDs {
+				disabledVersion[id] = referenced[id]
+			}
+		}
+	}
 	for _, version := range versions {
+		if keepDisabled, isInvalid := disabledVersion[version.ID]; isInvalid && !keepDisabled {
+			continue
+		}
 		item := &items[indexByID[version.UserCanvasID]]
 		item.Versions = append(item.Versions, AgentVersionMetadata{
 			ID: version.ID, Name: derefString(version.Title),
-			Alias: derefString(version.Alias),
+			Alias: derefString(version.Alias), Disabled: disabledVersion[version.ID],
 		})
 	}
 	return items, nil

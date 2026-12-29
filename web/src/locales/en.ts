@@ -522,6 +522,70 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       attachFolderFailed:
         'The dataset was created but the folder could not be attached; open the dataset and add the source again.',
       folderPathRequired: 'Choose a local folder first',
+      localSource: {
+        recursive: 'Include subfolders',
+        importMode: 'Import mode',
+        importReference: 'Index in place',
+        importCopy: 'Copy into dataset',
+        ignorePatterns: 'Ignore patterns',
+        ignorePlaceholder: 'Comma-separated, e.g. node_modules, *.tmp',
+        previewTitle: 'Folder preview',
+        previewLoading: 'Scanning folder preview…',
+        previewSummary: '{{count}} files to index, {{size}} total',
+        previewSkipped:
+          'Skipped {{count}} (binary {{binary}}, video {{video}}, oversized {{oversized}}, cloud {{cloud}})',
+        previewTopDirs: 'Largest directories',
+        previewUnavailable: 'Could not preview this folder',
+        panelTitle: 'Local folder source',
+        scanNow: 'Scan now',
+        editSettings: 'Edit rules',
+        saveSettings: 'Save rules',
+        intervalLabel: 'Fallback scan interval (minutes)',
+        unbind: 'Remove folder source',
+        unbindConfirmTitle: 'Remove local folder source?',
+        unbindConfirmBody:
+          'This removes indexed documents from this dataset and unbinds the folder. Files on your disk are not deleted.',
+        unreachableTitle: 'Folder is currently unreachable',
+        unreachableBody:
+          'The drive may be unmounted or the path moved. Indexed data and original files are untouched and sync resumes once remounted.',
+        replacedTitle: 'Storage volume changed',
+        replacedBody:
+          'The volume at this path differs from when the source was created. Confirm it is the right folder (or pick a new path) before rebuilding.',
+        rebuildConfirm: 'Confirm & rebuild',
+        volumePathLabel: 'Source folder path',
+        progressAdded: 'Added {{count}}',
+        progressUpdated: 'Updated {{count}}',
+        progressSkipped: 'Skipped {{count}}',
+        progressFailed: 'Failed {{count}}',
+        etaEstimating: 'Estimating…',
+        etaStalled: 'No progress for a while; waiting on slow files',
+        etaDone: 'Done',
+        etaRough: 'About {{time}} (rough estimate)',
+        etaGood: 'About {{time}}',
+        waitingOn: 'Working on',
+        progressError: 'Last sync failed',
+        skipLedgerTitle: 'Skip ledger ({{count}})',
+        skipReason_binary: 'Binary',
+        skipReason_video: 'Video',
+        skipReason_oversized: 'Over size limit',
+        skipReason_unsupported: 'Unsupported type',
+        skipReason_cloud_placeholder: 'iCloud placeholder',
+        attachRolledBack:
+          'Could not attach the folder; the newly created dataset was removed: {{reason}}',
+        rebuildTriggered: 'Rebuild scan started',
+        scanTriggered: 'Scan started',
+        shrinkPreviewHint:
+          'New rules remove {{count}} indexed docs (disk files untouched)',
+        removalEstimateUnavailable:
+          'Removal estimate unavailable right now; rules were not saved',
+        shrinkConfirmBody:
+          'This change removes {{removed}} of {{total}} indexed documents from the dataset. Files on disk are not deleted. Continue?',
+        shrinkConfirmOk: 'Remove & save',
+        shrinkCancel: 'Cancel',
+        watcherDegradedTitle: 'Live file watching partially degraded',
+        watcherDegradedBody:
+          'Some directories could not be watched; periodic fallback scans still keep data converging.',
+      },
     },
     knowledgeDetails: {
       infoFields: {
@@ -575,7 +639,8 @@ Example: A 1 KB message with 1024-dim embedding uses ~9 KB. The 5 MB default lim
       metadata: {
         fields: 'fields',
         selectFiles: 'Selected {{count}} files',
-        fieldNameInvalid: 'Field name can only contain letters or underscores.',
+        fieldNameInvalid:
+          'Field name can only contain letters, Chinese characters or underscores.',
         builtIn: 'Built-in',
         generation: 'Generation',
         toMetadataSetting: 'Generation settings',
@@ -1519,8 +1584,8 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
         scrollToBottom: 'Scroll to bottom',
         generating: 'Generating',
         timeline: 'Timeline',
-        timelineSearchPlaceholder: 'Search questions...',
-        timelineNoMatch: 'No matching questions',
+        timelineSearchPlaceholder: 'Search questions and answers...',
+        timelineNoMatch: 'No matching questions or answers',
         editMessage: 'Edit and resend',
         editMessageHint: 'Enter to send · Esc to cancel',
         jumpToTop: 'Jump to top',
@@ -1636,6 +1701,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       linkupApiKeyTip:
         'When Linkup is selected, its web results supplement dataset retrieval.',
       linkupApiKeyMessage: 'Please enter your Linkup API Key',
+      olostepApiKeyTip:
+        'When Olostep is selected, its web results supplement dataset retrieval.',
+      olostepApiKeyMessage: 'Please enter your Olostep API Key',
       parallelApiKeyTip:
         'When Parallel is selected, its search excerpts supplement dataset retrieval.',
       parallelApiKeyMessage: 'Please enter your Parallel API Key',
@@ -1657,6 +1725,9 @@ This auto-tagging feature enhances retrieval by adding another layer of domain-s
       specstreamApiKeyTip:
         'When SpecStream is selected, its web search results supplement dataset retrieval.',
       specstreamApiKeyMessage: 'Please enter your SpecStream API Key',
+      taplineApiKeyTip:
+        'When Tapline is selected, its Brave web search results supplement dataset retrieval.',
+      taplineApiKeyMessage: 'Please enter your Tapline API Key',
       tavilyApiKeyTip:
         'If an API Key is correctly set here, Tavily-based web searches will be used to supplement dataset retrieval.',
       tavilyApiKeyMessage: 'Please enter your Tavily API Key',
@@ -4398,6 +4469,18 @@ Best for: Documents with flowing, contextually connected content — such as boo
       searchApiTimePeriodMonth: 'Past month',
       searchApiTimePeriodYear: 'Past year',
       searchApiApiKeyTip: 'Required. Create an API Key at searchapi.io.',
+      serpWizSearch: 'SerpWiz',
+      serpWizSearchDescription:
+        'Search Google with the SerpWiz Search API. Each result carries a title, URL, description and, when known, a publication date. Requires an API key.',
+      serpWizTimePeriod: 'Time period',
+      serpWizTimePeriodTip: 'Restrict results by publication time.',
+      serpWizTimePeriodAny: 'Any time',
+      serpWizTimePeriodHour: 'Past hour',
+      serpWizTimePeriodDay: 'Past 24 hours',
+      serpWizTimePeriodWeek: 'Past week',
+      serpWizTimePeriodMonth: 'Past month',
+      serpWizTimePeriodYear: 'Past year',
+      serpWizApiKeyTip: 'Required. Create an API key at serpwiz.com.',
       exaSearch: 'Exa',
       exaSearchDescription:
         'A web search component powered by the Exa Search API. Each result carries a title, URL, highlights (the passages that best match the query) and, when known, a publication date. Requires an API Key.',
@@ -4437,6 +4520,19 @@ Best for: Documents with flowing, contextually connected content — such as boo
       gainflowFreshnessYear: 'Past year',
       gainflowApiKeyTip:
         'Required. Create an API Key at app.gainflow.ai/api-keys.',
+      battleTraining: 'battle.training',
+      battleTrainingDescription:
+        'Read the public battle.training arena API: ladder, bot, recent or live matches. No API Key required.',
+      battleTrainingOperation: 'Operation',
+      battleTrainingOperationTip:
+        'Choose ladder for rankings, bot for one bot, matches for recent matches, or live for matches in progress.',
+      battleTrainingOperationLadder: 'Ladder',
+      battleTrainingOperationBot: 'Bot',
+      battleTrainingOperationMatches: 'Recent matches',
+      battleTrainingOperationLive: 'Live matches',
+      battleTrainingBotName: 'Bot name',
+      battleTrainingBotNameTip:
+        'Required for Bot profile; optional filter for Recent matches; ignored for Ladder and Live.',
       specStreamSearch: 'SpecStream',
       specStreamSearchDescription:
         'Search the live web with the SpecStream Search API and return ranked results with titles, URLs, and snippets. An API Key is required.',
@@ -4970,6 +5066,9 @@ This delimiter is used to split the input text into several text pieces echo of 
           'Give this version a memorable alias so you can find it quickly later.',
         outdated:
           'The configured pipeline version is not the latest and will not be updated automatically.',
+        multipleExtractorsPublishHint:
+          'Cannot publish: a pipeline supports at most 1 Extractor component. Please keep only 1 Extractor node.',
+        multipleExtractorsVersionHint: 'Multiple Extractors, unavailable',
         delete: 'Delete version',
         deleteConfirmTitle: 'Delete this version?',
         deleteConfirmContent:
