@@ -56,7 +56,6 @@ import (
 	"maps"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
@@ -64,6 +63,7 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/entity/models"
+	"ragflow/internal/ingestion/component"
 	"ragflow/internal/permission"
 
 	"gorm.io/gorm"
@@ -157,20 +157,24 @@ func (m MemoryMessage) lastTurnAt() memoryConversationClock {
 	return parseMemoryConversationClock(m.CreatedAt, m.OriginalConversationAt)
 }
 
-const memoryConversationTimePrefix = "Conversation time: "
+func toComponentTranscriptTurns(turns []MemoryTurn) []component.MemoryTranscriptTurn {
+	out := make([]component.MemoryTranscriptTurn, 0, len(turns))
+	for _, turn := range turns {
+		out = append(out, component.MemoryTranscriptTurn{
+			UserInput:              turn.UserInput,
+			AgentResponse:          turn.AgentResponse,
+			CreatedAt:              turn.CreatedAt,
+			OriginalConversationAt: turn.OriginalConversationAt,
+		})
+	}
+	return out
+}
 
 // renderTranscript renders every turn with its own timestamp, the same shape a
 // single turn gets. A turn without a time keeps its text and says nothing about
 // when it happened, so the extractor cannot invent a date for it.
 func renderTranscript(turns []MemoryTurn) string {
-	lines := make([]string, 0, len(turns)*3)
-	for _, turn := range turns {
-		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
-			lines = append(lines, memoryConversationTimePrefix+when)
-		}
-		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
-	}
-	return strings.Join(lines, "\n")
+	return component.RenderMemoryTranscript(toComponentTranscriptTurns(turns))
 }
 
 const (
@@ -180,43 +184,16 @@ const (
 	memoryTranscriptMessageType = "memory_transcript"
 )
 
-// splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks,
-// at line boundaries. A chunk that ends mid-turn costs the reader the turn's
-// referent; only a single line longer than a whole chunk is cut inside itself,
-// and then on a rune boundary so a multi-byte character is never split.
+// splitTranscriptChunks cuts a rendered transcript into retrieval-sized chunks
+// using the same rune/line/sentence boundaries as the MemoryMessage node.
 func splitTranscriptChunks(content string, budget int) []string {
-	content = strings.TrimSpace(content)
-	if content == "" || budget <= 0 {
+	if strings.TrimSpace(content) == "" || budget <= 0 {
 		return nil
 	}
-	if utf8.RuneCountInString(content) <= budget {
-		return []string{content}
-	}
-	var chunks []string
-	var builder strings.Builder
-	var chunkRunes int
-	for _, line := range strings.Split(content, "\n") {
-		lineRunes := utf8.RuneCountInString(line)
-		if chunkRunes > 0 && lineRunes >= budget-chunkRunes {
-			chunks = append(chunks, builder.String())
-			builder.Reset()
-			chunkRunes = 0
-		}
-		for lineRunes > budget {
-			cut := memoryRunePrefixEnd(line, budget)
-			chunks = append(chunks, line[:cut])
-			line = line[cut:]
-			lineRunes -= budget
-		}
-		if chunkRunes > 0 {
-			builder.WriteString("\n")
-			chunkRunes++
-		}
-		builder.WriteString(line)
-		chunkRunes += lineRunes
-	}
-	if builder.Len() > 0 {
-		chunks = append(chunks, builder.String())
+	windows := component.SplitConversationWindows(content, nil, component.MemoryWindowOptions{WindowChars: budget})
+	chunks := make([]string, 0, len(windows))
+	for _, window := range windows {
+		chunks = append(chunks, window.Text)
 	}
 	return chunks
 }

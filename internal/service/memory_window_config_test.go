@@ -76,14 +76,15 @@ func TestSplitMemoryWindowsWithTurnsHonorsTurnCapAndSilenceGap(t *testing.T) {
 		{UserInput: "two", AgentResponse: "ok", CreatedAt: "2026-01-01 10:01:00"},
 		{UserInput: "three", AgentResponse: "ok", CreatedAt: "2026-01-01 10:02:00"},
 	}
-	conversation := renderTranscript(turns)
-	windows := splitMemoryWindowsWithTurns(conversation, turns, component.MemoryWindowOptions{
+	conversation := component.RenderMemoryTranscript(toComponentTranscriptTurns(turns))
+	units := component.BuildMemoryTranscriptUnits(conversation, toComponentTranscriptTurns(turns))
+	windows := component.SplitConversationWindows(conversation, units, component.MemoryWindowOptions{
 		WindowChars: 3000, WindowTurns: 2, WindowGapMinutes: 30,
 	})
 	if len(windows) != 2 {
 		t.Fatalf("turn-cap windows = %d, want 2: %#v", len(windows), windows)
 	}
-	if windows[0] == "" || windows[1] == "" {
+	if windows[0].Text == "" || windows[1].Text == "" {
 		t.Fatalf("empty window in %#v", windows)
 	}
 
@@ -91,14 +92,15 @@ func TestSplitMemoryWindowsWithTurnsHonorsTurnCapAndSilenceGap(t *testing.T) {
 		{UserInput: "early", AgentResponse: "ok", CreatedAt: "2026-01-01 10:00:00"},
 		{UserInput: "late", AgentResponse: "ok", CreatedAt: "2026-01-01 12:00:00"},
 	}
-	gapConversation := renderTranscript(gapped)
-	gapWindows := splitMemoryWindowsWithTurns(gapConversation, gapped, component.MemoryWindowOptions{
+	gapConversation := component.RenderMemoryTranscript(toComponentTranscriptTurns(gapped))
+	gapUnits := component.BuildMemoryTranscriptUnits(gapConversation, toComponentTranscriptTurns(gapped))
+	gapWindows := component.SplitConversationWindows(gapConversation, gapUnits, component.MemoryWindowOptions{
 		WindowChars: 3000, WindowTurns: 30, WindowGapMinutes: 30,
 	})
 	if len(gapWindows) != 2 {
 		t.Fatalf("silence-gap windows = %d, want 2: %#v", len(gapWindows), gapWindows)
 	}
-	if sources := memoryWindowSources("task-1", gapConversation, gapped, gapWindows); len(sources) != 2 {
+	if sources := component.BuildMemoryWindowSources("task-1", gapConversation, gapUnits, gapWindows); len(sources) != 2 {
 		t.Fatalf("sources = %d, want 2: %#v", len(sources), sources)
 	}
 }

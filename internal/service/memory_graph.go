@@ -29,7 +29,6 @@ import (
 
 	"ragflow/internal/common"
 	enginetypes "ragflow/internal/engine/types"
-	"ragflow/internal/ingestion/component"
 )
 
 // The memory graph is three networks written next to the fact rows they describe:
@@ -205,40 +204,6 @@ func memoryEntitiesFromItems(items []extractedMemory, resolver *memoryEntityReso
 		out = append(out, *byKey[key])
 	}
 	return out
-}
-
-// splitMemoryWindows cuts one conversation into the char-budget chunks the
-// extractor runs over, preferring turn and sentence boundaries within the
-// UTF-8 rune budget. It has no turn metadata; the extractor uses
-// splitMemoryWindowsWithTurns so turn caps and silence gaps also apply.
-func splitMemoryWindows(conversation string, budget int) []string {
-	if strings.TrimSpace(conversation) == "" || budget <= 0 {
-		return nil
-	}
-	return splitMemoryWindowsWithTurns(conversation, nil, component.MemoryWindowOptions{WindowChars: budget})
-}
-
-func splitMemoryWindowsWithTurns(conversation string, turns []MemoryTurn, opts component.MemoryWindowOptions) []string {
-	if strings.TrimSpace(conversation) == "" {
-		return nil
-	}
-	windows := component.SplitConversationWindows(conversation, memoryTurnWindowUnits(conversation, turns), opts)
-	out := make([]string, 0, len(windows))
-	for _, window := range windows {
-		out = append(out, window.Text)
-	}
-	return out
-}
-
-// memoryRunePrefixEnd returns the byte offset after the first budget runes.
-func memoryRunePrefixEnd(text string, budget int) int {
-	for offset := range text {
-		if budget == 0 {
-			return offset
-		}
-		budget--
-	}
-	return len(text)
 }
 
 // memoryCosine is the similarity the semantic links are drawn at.

@@ -47,7 +47,6 @@ import (
 	"ragflow/internal/engine/kvrocks"
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component"
-	kccommon "ragflow/internal/ingestion/component/knowledge_compiler/common"
 	"ragflow/internal/permission"
 
 	"go.uber.org/zap"
@@ -185,93 +184,18 @@ type memoryFactSource struct {
 
 type memoryTurnSpan struct{ start, end, number int }
 
-// memoryTurnWindowUnits maps each rendered turn to its byte span in the
-// conversation so the shared window splitter can cap turns, break long
-// silences, and keep every window an exact substring of conversation.
-func memoryTurnWindowUnits(conversation string, turns []MemoryTurn) []component.MemoryWindowUnit {
-	units := make([]component.MemoryWindowUnit, 0, len(turns))
-	position := 0
-	for i, turn := range turns {
-		text := renderTranscript([]MemoryTurn{turn})
-		end := position + len(text)
-		if end > len(conversation) {
-			break
-		}
-		unit := component.MemoryWindowUnit{Start: position, End: end}
-		if clock := parseMemoryConversationClock(turn.CreatedAt, turn.OriginalConversationAt); clock.valid {
-			unit.At, unit.HasTimestamp = clock.at, true
-		}
-		units = append(units, unit)
-		position = end
-		if i < len(turns)-1 {
-			position++
-		}
+func memoryFactSourceFromInfo(info component.MemoryWindowSourceInfo) memoryFactSource {
+	source := memoryFactSource{
+		WindowID:    info.WindowID,
+		StartByte:   info.StartByte,
+		EndByte:     info.EndByte,
+		TurnNumbers: info.TurnNumbers,
+		windowText:  info.WindowText,
 	}
-	return units
-}
-
-func memoryWindowSources(taskID, conversation string, turns []MemoryTurn, windows []string) map[string]memoryFactSource {
-	spans := make([]memoryTurnSpan, 0, len(turns))
-	pos := 0
-	for i, turn := range turns {
-		text := renderTranscript([]MemoryTurn{turn})
-		spans = append(spans, memoryTurnSpan{pos, pos + len(text), i + 1})
-		pos += len(text) + 1
+	for _, span := range info.TurnSpans {
+		source.turnSpans = append(source.turnSpans, memoryTurnSpan{start: span.Start, end: span.End, number: span.Number})
 	}
-	sources := make(map[string]memoryFactSource)
-	cursor := 0
-	for i, window := range windows {
-		if cursor > len(conversation) {
-			break
-		}
-		offset := strings.Index(conversation[cursor:], window)
-		if offset < 0 {
-			continue
-		}
-		start := cursor + offset
-		end := start + len(window)
-		id := fmt.Sprintf("%s#%d", taskID, i)
-		source := memoryFactSource{WindowID: id, StartByte: start, EndByte: end, windowText: window}
-		for _, turn := range spans {
-			if turn.start < end && start < turn.end {
-				source.TurnNumbers = append(source.TurnNumbers, turn.number)
-				source.turnSpans = append(source.turnSpans, turn)
-			}
-		}
-		sources[id] = source
-		cursor = end
-	}
-	return sources
-}
-
-// memoryWindowPromptText attaches each client's timestamp to the dialogue from
-// that turn in this window. The source retains its byte offsets into the raw row.
-func memoryWindowPromptText(source memoryFactSource, turns []MemoryTurn) string {
-	var prompt strings.Builder
-	cursor := 0
-	for _, span := range source.turnSpans {
-		turn := turns[span.number-1]
-		stored := strings.TrimSpace(turn.CreatedAt)
-		if turn.OriginalConversationAt == "" || stored == "" {
-			continue
-		}
-		start := max(span.start-source.StartByte, 0)
-		end := min(span.end-source.StartByte, len(source.windowText))
-		dialogueStart := span.start + len(memoryConversationTimePrefix) + len(stored) + len("\n") - source.StartByte
-		prompt.WriteString(source.windowText[cursor:start])
-		if dialogue := max(start, dialogueStart); dialogue < end {
-			prompt.WriteString(memoryConversationTimePrefix)
-			prompt.WriteString(turn.OriginalConversationAt)
-			prompt.WriteByte('\n')
-			prompt.WriteString(source.windowText[dialogue:end])
-		}
-		cursor = end
-	}
-	if cursor == 0 {
-		return source.windowText
-	}
-	prompt.WriteString(source.windowText[cursor:])
-	return strings.TrimSpace(prompt.String())
+	return source
 }
 
 type memoryExtractionCheckpoint struct {
@@ -710,106 +634,26 @@ func (s *MemoryMessageService) storeMemoryTaskExtraction(ctx context.Context, ta
 // customization. Adding or retuning a memory type is a template change, not a
 // change here.
 func (s *MemoryMessageService) extractByLLM(ctx context.Context, mem *CreateMemoryResponse, kinds []string, msg MemoryMessage, task *entity.MemoryTask) ([]extractedMemory, error) {
-	// Every turn carries its own time: that is the reference for relative dates.
-	// Without it the template would have to guess "yesterday" from the model's
-	// clock. A batched session renders as one multi-turn transcript, so a later
-	// turn can refine or contradict an earlier one inside a single extraction.
 	turns := msg.turns()
-	conversation := renderTranscript(turns)
-	// The compiler stamps provenance with the chunk id; the task id identifies
-	// the conversation, and each window adds its own index.
 	taskID := task.TaskID
-
-	// llm_id is authoritative (backfilled to a tenant_model UUID or gp- group
-	// reference); the legacy tenant_llm_id column is no longer read.
 	llmRef := mem.LLMID
 	runCtx := permission.WithTenantID(ctx, mem.TenantID)
 	_ = s.updateTaskProgress(ctx, task, 0.15, "Prepared conversation and models.")
 
-	// The conversation is handed over as windows and each window gets its own
-	// extraction call (the compile stage is told ChunksPerBatch=1). Extraction
-	// volume is what decides whether a specific number, date or name survives:
-	// packing eighty windows into one call makes the model summarise the
-	// conversation instead of extracting it. Duplicates that per-window calls
-	// produce are merged afterwards by the compile stage's LLM-judged dedup and,
-	// across conversations, by consolidation.
-	kind := ""
-	if len(kinds) > 0 {
-		kind = kinds[0]
-	}
-	windows := splitMemoryWindowsWithTurns(conversation, turns, s.memoryWindowOptionsForKind(kind))
-	if len(windows) == 0 {
-		windows = []string{conversation}
-	}
-	windowSources := memoryWindowSources(taskID, conversation, turns, windows)
-	for i := range windows {
-		source := windowSources[fmt.Sprintf("%s#%d", taskID, i)]
-		windows[i] = memoryWindowPromptText(source, turns)
-	}
-	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
-	chunks := memoryConversationChunks(taskID, windows, earlier, memoryScopeContext(mem))
 	clock := msg.lastTurnAt()
 	if !clock.valid {
 		clock.at = memoryNow()
 	}
+	earlier := s.memorySessionContext(ctx, mem, msg, task.SourceID)
 	collected := make([]extractedMemory, 0, len(kinds))
 	for _, kind := range kinds {
-		items, err := s.compileMemoryKind(runCtx, mem, kind, chunks, llmRef, taskID, clock, windowSources)
+		items, err := s.compileMemoryKindViaPipeline(runCtx, mem, kind, llmRef, taskID, clock, turns, earlier)
 		if err != nil {
-			// A model that cannot be resolved (deleted, no access, malformed
-			// provider config) will never resolve on retry: keep it permanent.
-			if errors.Is(err, errModelConfigUnavailable) {
-				return nil, err
-			}
 			return nil, err
 		}
 		collected = append(collected, items...)
 	}
 	return collected, nil
-}
-
-// memoryEarlierContextPrelude marks text the compiler must read but not extract
-// from: the earlier turns of the same session, which are how a later turn's
-// "the same one" or "that approach" becomes a statement with a referent.
-const memoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
-
-// memoryWindowHeader labels one window among several, so a batch the compiler
-// packs from two windows still shows which text is contiguous.
-const memoryWindowHeader = "Conversation window %d/%d:\n"
-
-// memoryScopeHeader labels the memory's own scope. hindsight's retain request
-// carries the same line ahead of the chunk ("Context: ..."), and it is what lets
-// the extractor read "the app" as the bank's subject instead of leaving the
-// reference in the statement for a reader who no longer has the conversation.
-const memoryScopeHeader = "Context: "
-
-// memoryConversationChunks cuts a conversation into the chunks the compiler
-// batches over: one per window, each cut at a turn or sentence boundary, with
-// the session's earlier turns attached to the first as read-only context and the
-// memory's scope carried on every window (hindsight's per-request `Context:`
-// line).
-func memoryConversationChunks(sourceID string, windows []string, earlier, scope string) []kccommon.Chunk {
-	earlier = strings.TrimSpace(earlier)
-	chunks := make([]kccommon.Chunk, 0, len(windows))
-	for i, window := range windows {
-		if window == "" && len(windows) > 1 {
-			continue
-		}
-		if len(chunks) == 0 && earlier != "" {
-			window = memoryEarlierContextPrelude + earlier + "\n\n" + window
-		}
-		if len(windows) > 1 {
-			window = fmt.Sprintf(memoryWindowHeader, i+1, len(windows)) + window
-		}
-		if scope != "" {
-			window = memoryScopeHeader + scope + "\n\n" + window
-		}
-		chunks = append(chunks, kccommon.Chunk{
-			ID:   fmt.Sprintf("%s#%d", sourceID, i),
-			Text: window,
-		})
-	}
-	return chunks
 }
 
 func materializeMemoryExtraction(ctx context.Context, extracted []extractedMemory, reference time.Time, kv *kvrocks.Client) []extractedMemory {

@@ -18,6 +18,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -25,11 +26,8 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
+	"ragflow/internal/ingestion/component/globals"
 )
-
-// MemoryConversationTimePrefix introduces the turn's clock in the rendered
-// transcript both this node and the memory extractor hand to the compiler.
-const MemoryConversationTimePrefix = "Conversation time: "
 
 // MemoryMessageComponent is the message node of a memory pipeline: it takes the
 // conversation the memory task is processing and publishes it as the compile
@@ -39,8 +37,7 @@ const MemoryConversationTimePrefix = "Conversation time: "
 //
 // The window settings follow hindsight's retain chunker (retain_chunk_size =
 // 3000 characters), which is the size its extraction prompt was tuned for. A
-// window ends at a turn, sentence, or line boundary, never mid-rune: a claim
-// that starts in one window and ends in the next has no source text in either.
+// window ends at a turn, sentence, or line boundary, never mid-rune.
 //
 // The component is deliberately not named "Message": the agent canvas already
 // owns that name in the shared component registry, and a second registration
@@ -78,89 +75,85 @@ func NewMemoryMessageComponent(params map[string]any) (runtime.Component, error)
 // Inputs declares what the node reads from the run payload.
 func (c *MemoryMessageComponent) Inputs() map[string]string {
 	return map[string]string{
-		"messages":  "Conversation messages of the memory task, supplied by the run.",
-		"memory_id": "Memory the conversation belongs to, echoed for downstream nodes.",
+		"messages":        "Conversation messages of the memory task, supplied by the run.",
+		"memory_id":       "Memory the conversation belongs to, echoed for downstream nodes.",
+		"task_id":         "Memory task id, used for deterministic window/chunk ids.",
+		"earlier_context": "Optional earlier session context attached to the first chunk.",
+		"scope":           "Optional memory scope attached to every chunk.",
 	}
 }
 
 // Outputs declares the item fields downstream nodes read.
 func (c *MemoryMessageComponent) Outputs() map[string]string {
 	return map[string]string{
-		"chunks":    "Compile units: one per conversation window, each with id + text.",
-		"memory_id": "Memory ID echoed from the run payload.",
+		"chunks":         "Compile units: one per conversation window, each with id + text.",
+		"window_sources": "JSON provenance metadata for every window.",
+		"memory_id":      "Memory ID echoed from the run payload.",
 	}
 }
 
-// memoryMessageEntry is one rendered conversation block (normally one turn)
-// plus its timestamp used by the gap splitter.
-type memoryMessageEntry struct {
-	text         string
-	at           string
-	hasTimestamp bool
-}
-
-// Invoke cuts the conversation into the chunks the compiler batches over.
-func (c *MemoryMessageComponent) Invoke(_ context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
-	entries, err := normalizeMemoryMessageEntries(inputs["messages"])
+// Invoke cuts the conversation into the prompt chunks the compiler consumes
+// and exposes each window's provenance offsets for the extraction worker.
+func (c *MemoryMessageComponent) Invoke(ctx context.Context, _ *gorm.DB, inputs map[string]any) (map[string]any, error) {
+	turns, err := normalizeMemoryTranscriptTurns(inputs["messages"])
 	if err != nil {
-		return nil, err
+		taskID := componentMemoryTaskID(ctx, inputs)
+		if taskID == "" {
+			return nil, err
+		}
+		// A memory task with no usable turns still reaches the compiler as one
+		// empty window, matching the legacy extraction path so model/template
+		// errors surface instead of a message-shape error.
+		turns = nil
 	}
-	chunks := memoryMessageChunks(entries, c.windowOptions())
-	out := map[string]any{"chunks": chunks}
+	taskID := componentMemoryTaskID(ctx, inputs)
+	earlier, _ := inputs["earlier_context"].(string)
+	scope, _ := inputs["scope"].(string)
+
+	conversation := RenderMemoryTranscript(turns)
+	units := BuildMemoryTranscriptUnits(conversation, turns)
+	windows := SplitConversationWindows(conversation, units, c.windowOptions())
+	if len(windows) == 0 && taskID != "" {
+		windows = []MemoryWindow{{Start: 0, End: 0, Text: ""}}
+	}
+	sources := BuildMemoryWindowSources(taskID, conversation, units, windows)
+	promptWindows := make([]string, len(sources))
+	for i, source := range sources {
+		promptWindows[i] = BuildMemoryWindowPromptText(source, turns)
+	}
+	promptChunks := BuildMemoryPromptChunks(taskID, promptWindows, earlier, scope)
+	chunks := make([]map[string]any, 0, len(promptChunks))
+	for _, chunk := range promptChunks {
+		chunks = append(chunks, map[string]any{
+			"id":   chunk.ID,
+			"text": chunk.Text,
+		})
+	}
+	encodedSources, err := json.Marshal(sources)
+	if err != nil {
+		return nil, fmt.Errorf("memory message: encode window sources: %w", err)
+	}
+	out := map[string]any{
+		"chunks":         chunks,
+		"window_sources": string(encodedSources),
+	}
 	if id, ok := inputs["memory_id"].(string); ok && strings.TrimSpace(id) != "" {
 		out["memory_id"] = strings.TrimSpace(id)
 	}
 	return out, nil
 }
 
-// memoryMessageChunks renders the conversation and cuts it into windows. The
-// chunk ids are positional, so a rerun over the same conversation produces the
-// same ids and the compiler's provenance stays stable.
-func memoryMessageChunks(entries []memoryMessageEntry, opts MemoryWindowOptions) []map[string]any {
-	conversation, units := renderMemoryMessageEntries(entries)
-	windows := SplitConversationWindows(conversation, units, opts)
-	chunks := make([]map[string]any, 0, len(windows))
-	for i, window := range windows {
-		text := window.Text
-		if len(windows) > 1 {
-			text = fmt.Sprintf("Conversation window %d/%d:\n%s", i+1, len(windows), text)
-		}
-		chunks = append(chunks, map[string]any{
-			"id":   fmt.Sprintf("memory-window-%d", i),
-			"text": text,
-		})
+func componentMemoryTaskID(ctx context.Context, inputs map[string]any) string {
+	if id, ok := inputs["task_id"].(string); ok && strings.TrimSpace(id) != "" {
+		return strings.TrimSpace(id)
 	}
-	return chunks
+	if id := globals.TaskID(ctx); id != "" {
+		return id
+	}
+	return ""
 }
 
-// renderMemoryMessageEntries joins the rendered blocks with a blank line and
-// keeps each block's byte span so the shared window splitter can cut only at
-// turn boundaries (unless one block alone exceeds the character budget).
-func renderMemoryMessageEntries(entries []memoryMessageEntry) (string, []MemoryWindowUnit) {
-	var builder strings.Builder
-	units := make([]MemoryWindowUnit, 0, len(entries))
-	for _, entry := range entries {
-		text := strings.TrimSpace(entry.text)
-		if text == "" {
-			continue
-		}
-		if builder.Len() > 0 {
-			builder.WriteString("\n\n")
-		}
-		start := builder.Len()
-		builder.WriteString(text)
-		unit := MemoryWindowUnit{Start: start, End: builder.Len()}
-		if entry.hasTimestamp {
-			if at, ok := ParseMemoryWindowTime(entry.at); ok {
-				unit.At, unit.HasTimestamp = at, true
-			}
-		}
-		units = append(units, unit)
-	}
-	return builder.String(), units
-}
-
-func normalizeMemoryMessageEntries(raw any) ([]memoryMessageEntry, error) {
+func normalizeMemoryTranscriptTurns(raw any) ([]MemoryTranscriptTurn, error) {
 	switch value := raw.(type) {
 	case nil:
 		return nil, fmt.Errorf("memory message: inputs missing messages")
@@ -169,93 +162,77 @@ func normalizeMemoryMessageEntries(raw any) ([]memoryMessageEntry, error) {
 		if text == "" {
 			return nil, fmt.Errorf("memory message: inputs missing messages")
 		}
-		return []memoryMessageEntry{{text: "User Input: " + text}}, nil
+		return []MemoryTranscriptTurn{{UserInput: text}}, nil
 	case map[string]any:
-		entry, ok := normalizeMemoryMessageEntry(value)
+		turn, ok := normalizeMemoryTranscriptTurn(value)
 		if !ok {
 			return nil, fmt.Errorf("memory message: message has no content")
 		}
-		return []memoryMessageEntry{entry}, nil
+		return []MemoryTranscriptTurn{turn}, nil
 	case []any:
-		entries := make([]memoryMessageEntry, 0, len(value))
+		turns := make([]MemoryTranscriptTurn, 0, len(value))
 		for _, item := range value {
 			message, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			if entry, ok := normalizeMemoryMessageEntry(message); ok {
-				entries = append(entries, entry)
+			if turn, ok := normalizeMemoryTranscriptTurn(message); ok {
+				turns = append(turns, turn)
 			}
 		}
-		if len(entries) == 0 {
+		if len(turns) == 0 {
 			return nil, fmt.Errorf("memory message: inputs carry no message content")
 		}
-		return entries, nil
+		return turns, nil
 	case []map[string]any:
-		entries := make([]memoryMessageEntry, 0, len(value))
+		turns := make([]MemoryTranscriptTurn, 0, len(value))
 		for _, item := range value {
-			if entry, ok := normalizeMemoryMessageEntry(item); ok {
-				entries = append(entries, entry)
+			if turn, ok := normalizeMemoryTranscriptTurn(item); ok {
+				turns = append(turns, turn)
 			}
 		}
-		if len(entries) == 0 {
+		if len(turns) == 0 {
 			return nil, fmt.Errorf("memory message: inputs carry no message content")
 		}
-		return entries, nil
+		return turns, nil
 	default:
 		return nil, fmt.Errorf("memory message: unsupported messages payload %T", raw)
 	}
 }
 
-// normalizeMemoryMessageEntry renders one message row into the transcript
-// shape the compiler reads. Stored memory rows carry user_input and
-// agent_response separately; chat-style messages carry role and content. Both
-// keep created_at so the splitter can break windows at long silences.
-func normalizeMemoryMessageEntry(raw map[string]any) (memoryMessageEntry, bool) {
+func normalizeMemoryTranscriptTurn(raw map[string]any) (MemoryTranscriptTurn, bool) {
 	createdAt, _ := raw["created_at"].(string)
 	if strings.TrimSpace(createdAt) == "" {
 		createdAt, _ = raw["conversation_at"].(string)
 	}
+	original, _ := raw["original_conversation_at"].(string)
 	createdAt = strings.TrimSpace(createdAt)
+	original = strings.TrimSpace(original)
 
-	content, _ := raw["content"].(string)
-	content = strings.TrimSpace(content)
 	userInput, _ := raw["user_input"].(string)
 	agentResponse, _ := raw["agent_response"].(string)
-	userInput = strings.TrimSpace(userInput)
-	agentResponse = strings.TrimSpace(agentResponse)
-
-	var lines []string
-	if createdAt != "" {
-		lines = append(lines, MemoryConversationTimePrefix+createdAt)
+	if strings.TrimSpace(userInput) != "" || strings.TrimSpace(agentResponse) != "" {
+		return MemoryTranscriptTurn{
+			UserInput:              userInput,
+			AgentResponse:          agentResponse,
+			CreatedAt:              createdAt,
+			OriginalConversationAt: original,
+		}, true
 	}
-	switch {
-	case userInput != "" || agentResponse != "":
-		if userInput != "" {
-			lines = append(lines, "User Input: "+userInput)
-		}
-		if agentResponse != "" {
-			lines = append(lines, "Agent Response: "+agentResponse)
-		}
-	case content != "":
-		role, _ := raw["role"].(string)
-		switch strings.ToLower(strings.TrimSpace(role)) {
-		case "", "user":
-			lines = append(lines, "User Input: "+content)
-		case "assistant", "agent", "ai":
-			lines = append(lines, "Agent Response: "+content)
-		default:
-			lines = append(lines, strings.ToLower(strings.TrimSpace(role))+": "+content)
-		}
+	content, _ := raw["content"].(string)
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return MemoryTranscriptTurn{}, false
 	}
-	if len(lines) == 0 {
-		return memoryMessageEntry{}, false
+	role, _ := raw["role"].(string)
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "", "user":
+		return MemoryTranscriptTurn{UserInput: content, CreatedAt: createdAt, OriginalConversationAt: original}, true
+	case "assistant", "agent", "ai":
+		return MemoryTranscriptTurn{AgentResponse: content, CreatedAt: createdAt, OriginalConversationAt: original}, true
+	default:
+		return MemoryTranscriptTurn{UserInput: strings.ToLower(strings.TrimSpace(role)) + ": " + content, CreatedAt: createdAt, OriginalConversationAt: original}, true
 	}
-	entry := memoryMessageEntry{text: strings.Join(lines, "\n")}
-	if _, ok := ParseMemoryWindowTime(createdAt); ok {
-		entry.at, entry.hasTimestamp = createdAt, true
-	}
-	return entry, true
 }
 
 func init() {

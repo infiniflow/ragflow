@@ -56,7 +56,7 @@ func TestMemoryMessageComponentRendersChunks(t *testing.T) {
 	if chunks[0]["id"] != "memory-window-0" {
 		t.Errorf("chunk id = %v", chunks[0]["id"])
 	}
-	if want := "User Input: I like tea\n\nUser Input: hi\nAgent Response: hello"; chunks[0]["text"] != want {
+	if want := "User Input: I like tea\nAgent Response: \nUser Input: hi\nAgent Response: hello"; chunks[0]["text"] != want {
 		t.Errorf("chunk text = %q, want %q", chunks[0]["text"], want)
 	}
 	if out["memory_id"] != "mem-1" {
@@ -80,7 +80,7 @@ func TestMemoryMessageComponentAcceptsPlainConversation(t *testing.T) {
 	if !ok {
 		t.Fatalf("chunks has type %T", out["chunks"])
 	}
-	if len(chunks) != 1 || chunks[0]["text"] != "User Input: I like tea" {
+	if len(chunks) != 1 || chunks[0]["text"] != "User Input: I like tea\nAgent Response:" {
 		t.Fatalf("chunks = %#v", chunks)
 	}
 }

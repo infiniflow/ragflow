@@ -397,3 +397,191 @@ func memoryWindowBoundaryCut(head string) int {
 	}
 	return 0
 }
+
+// MemoryConversationTimePrefix is the timestamp prefix used in both the
+// rendered transcript and the prompt window text.
+const (
+	MemoryConversationTimePrefix = "Conversation time: "
+	// MemoryEarlierContextPrelude marks earlier turns the compiler must read
+	// but not extract from.
+	MemoryEarlierContextPrelude = "Earlier conversation (context only — do not extract from it):\n"
+	// MemoryWindowHeader labels one window among several.
+	MemoryWindowHeader = "Conversation window %d/%d:\n"
+	// MemoryScopeHeader carries the memory's configured scope on every chunk.
+	MemoryScopeHeader = "Context: "
+)
+
+// MemoryTranscriptTurn is one conversation turn in the shape both the
+// MemoryMessage node and the memory extractor render.
+type MemoryTranscriptTurn struct {
+	UserInput              string
+	AgentResponse          string
+	CreatedAt              string
+	OriginalConversationAt string
+}
+
+// RenderMemoryTranscript renders turns exactly as the extraction prompt
+// expects: each turn's time followed by user/agent lines, turns joined by a
+// single newline.
+func RenderMemoryTranscript(turns []MemoryTranscriptTurn) string {
+	lines := make([]string, 0, len(turns)*3)
+	for _, turn := range turns {
+		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
+			lines = append(lines, MemoryConversationTimePrefix+when)
+		}
+		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// BuildMemoryTranscriptUnits maps each rendered turn to its byte span in the
+// conversation. The parse prefers the original RFC3339 timestamp when known,
+// matching the stored conversation clock.
+func BuildMemoryTranscriptUnits(conversation string, turns []MemoryTranscriptTurn) []MemoryWindowUnit {
+	units := make([]MemoryWindowUnit, 0, len(turns))
+	position := 0
+	for i, turn := range turns {
+		text := RenderMemoryTranscript([]MemoryTranscriptTurn{turn})
+		end := position + len(text)
+		if end > len(conversation) {
+			break
+		}
+		unit := MemoryWindowUnit{Start: position, End: end}
+		if at, ok := ParseMemoryWindowTime(turn.OriginalConversationAt); ok {
+			unit.At, unit.HasTimestamp = at, true
+		} else if at, ok := ParseMemoryWindowTime(turn.CreatedAt); ok {
+			unit.At, unit.HasTimestamp = at, true
+		}
+		units = append(units, unit)
+		position = end
+		if i < len(turns)-1 {
+			position++
+		}
+	}
+	return units
+}
+
+// MemoryWindowTurnSpan is one turn's byte span within the rendered
+// conversation.
+type MemoryWindowTurnSpan struct {
+	Start  int `json:"start"`
+	End    int `json:"end"`
+	Number int `json:"number"`
+}
+
+// MemoryWindowSourceInfo describes one window's provenance in the rendered
+// conversation. It is JSON-serializable so it can travel through the pipeline
+// output map.
+type MemoryWindowSourceInfo struct {
+	WindowID    string                 `json:"window_id"`
+	StartByte   int                    `json:"start_byte"`
+	EndByte     int                    `json:"end_byte"`
+	TurnNumbers []int                  `json:"turn_numbers,omitempty"`
+	WindowText  string                 `json:"window_text"`
+	TurnSpans   []MemoryWindowTurnSpan `json:"turn_spans,omitempty"`
+}
+
+// MemoryWindowID returns the deterministic chunk/window id for a task.
+func MemoryWindowID(taskID string, index int) string {
+	if strings.TrimSpace(taskID) != "" {
+		return fmt.Sprintf("%s#%d", taskID, index)
+	}
+	return fmt.Sprintf("memory-window-%d", index)
+}
+
+// BuildMemoryWindowSources maps each window back to the conversation and turns
+// it covers.
+func BuildMemoryWindowSources(taskID, conversation string, units []MemoryWindowUnit, windows []MemoryWindow) []MemoryWindowSourceInfo {
+	_ = conversation
+	sources := make([]MemoryWindowSourceInfo, 0, len(windows))
+	for i, window := range windows {
+		source := MemoryWindowSourceInfo{
+			WindowID:   MemoryWindowID(taskID, i),
+			StartByte:  window.Start,
+			EndByte:    window.End,
+			WindowText: window.Text,
+		}
+		for index, unit := range units {
+			if unit.Start < window.End && window.Start < unit.End {
+				source.TurnNumbers = append(source.TurnNumbers, index+1)
+				source.TurnSpans = append(source.TurnSpans, MemoryWindowTurnSpan{
+					Start:  unit.Start,
+					End:    unit.End,
+					Number: index + 1,
+				})
+			}
+		}
+		sources = append(sources, source)
+	}
+	return sources
+}
+
+// BuildMemoryWindowPromptText restores each turn's original client timestamp
+// inside the raw window text, keeping the source offsets pointing at the raw
+// conversation.
+func BuildMemoryWindowPromptText(source MemoryWindowSourceInfo, turns []MemoryTranscriptTurn) string {
+	var prompt strings.Builder
+	cursor := 0
+	for _, span := range source.TurnSpans {
+		if span.Number < 1 || span.Number > len(turns) {
+			continue
+		}
+		turn := turns[span.Number-1]
+		stored := strings.TrimSpace(turn.CreatedAt)
+		if turn.OriginalConversationAt == "" || stored == "" {
+			continue
+		}
+		start := max(span.Start-source.StartByte, 0)
+		end := min(span.End-source.StartByte, len(source.WindowText))
+		if start > len(source.WindowText) || end < start || cursor > start {
+			continue
+		}
+		dialogueStart := span.Start + len(MemoryConversationTimePrefix) + len(stored) + len("\n") - source.StartByte
+		prompt.WriteString(source.WindowText[cursor:start])
+		if dialogue := max(start, dialogueStart); dialogue < end {
+			prompt.WriteString(MemoryConversationTimePrefix)
+			prompt.WriteString(turn.OriginalConversationAt)
+			prompt.WriteByte('\n')
+			prompt.WriteString(source.WindowText[dialogue:end])
+		}
+		cursor = end
+	}
+	if cursor == 0 {
+		return source.WindowText
+	}
+	prompt.WriteString(source.WindowText[cursor:])
+	return strings.TrimSpace(prompt.String())
+}
+
+// MemoryPromptChunk is one prompt-ready compile unit.
+type MemoryPromptChunk struct {
+	ID   string
+	Text string
+}
+
+// BuildMemoryPromptChunks decorates window prompt texts with the earlier
+// context (first chunk only), the window header (multi-window runs), and the
+// memory scope (every chunk).
+func BuildMemoryPromptChunks(taskID string, windows []string, earlier, scope string) []MemoryPromptChunk {
+	earlier = strings.TrimSpace(earlier)
+	chunks := make([]MemoryPromptChunk, 0, len(windows))
+	for i, window := range windows {
+		if window == "" && len(windows) > 1 {
+			continue
+		}
+		if len(chunks) == 0 && earlier != "" {
+			window = MemoryEarlierContextPrelude + earlier + "\n\n" + window
+		}
+		if len(windows) > 1 {
+			window = fmt.Sprintf(MemoryWindowHeader, i+1, len(windows)) + window
+		}
+		if scope != "" {
+			window = MemoryScopeHeader + scope + "\n\n" + window
+		}
+		chunks = append(chunks, MemoryPromptChunk{
+			ID:   MemoryWindowID(taskID, i),
+			Text: window,
+		})
+	}
+	return chunks
+}
