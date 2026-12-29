@@ -236,4 +236,18 @@ describe('transformFormToPayload', () => {
       templates: [{ name: 'Lease review', description: 'Lease terms' }],
     });
   });
+
+  it('names a new group of several templates after its first template', () => {
+    const { templates } = transformGroupDetailToForm(
+      groupDetail(['Parties', 'Clauses']),
+    );
+
+    expect(
+      transformFormToPayload({ name: '', description: '', templates }),
+    ).toMatchObject({
+      name: 'Parties',
+      description: 'Parties description',
+      templates: [{ name: 'Parties' }, { name: 'Clauses' }],
+    });
+  });
 });

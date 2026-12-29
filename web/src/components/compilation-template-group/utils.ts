@@ -377,10 +377,13 @@ export const buildGroupUpdatePayload = (
 
 export const transformFormToPayload = (values: FormSchemaType) => {
   // The editor only has template-level name and description fields. A lone
-  // template shares them with its group, as the service does on create; a group
-  // of several templates keeps its own.
+  // template shares them with its group, as the service does on create. A group
+  // of several templates keeps its own, or takes those of its first template
+  // while it has no name yet: the service refuses to create a nameless group.
   const { name, description } =
-    values.templates.length === 1 ? values.templates[0] : values;
+    values.templates.length > 1 && values.name?.trim()
+      ? values
+      : values.templates[0];
   return {
     name: name ?? '',
     description,
