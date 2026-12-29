@@ -37,6 +37,10 @@ import (
 // OpenAIAPIChat class.
 type OpenAIAPICompatibleModel struct {
 	*VllmModel
+	// adaptChatBody, when non-nil, adjusts the chat request body for a provider
+	// whose parameters differ from the shared ones. It runs last, for both
+	// streaming and non-streaming calls.
+	adaptChatBody func(reqBody map[string]any)
 }
 
 // NewOpenAIAPICompatibleModel creates a new OpenAI-API-Compatible model instance
@@ -80,6 +84,20 @@ func (m *OpenAIAPICompatibleModel) ListModels(ctx context.Context, apiConfig *AP
 	return filtered, nil
 }
 
+// chatRequestBody builds the chat completion payload. Streaming requests ask for
+// the token usage in the final chunk.
+func (m *OpenAIAPICompatibleModel) chatRequestBody(cfg *ChatConfig, modelName string, messages []Message, stream bool) map[string]any {
+	reqBody := buildRequestBody(cfg, modelName, messages, stream)
+	if stream {
+		reqBody["stream_options"] = map[string]any{"include_usage": true}
+	}
+	applyVllmCompatibleThinking(reqBody, modelName, cfg)
+	if m.adaptChatBody != nil {
+		m.adaptChatBody(reqBody)
+	}
+	return reqBody
+}
+
 // ChatWithMessages sends multiple messages with roles and returns response
 func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelName string, messages []Message, apiConfig *APIConfig, chatModelConfig *ChatConfig, modelUsage *common.ModelUsage) (*ChatResponse, error) {
 	if err := m.baseModel.APIConfigCheck(apiConfig); err != nil {
@@ -95,9 +113,7 @@ func (m *OpenAIAPICompatibleModel) ChatWithMessages(ctx context.Context, modelNa
 		return nil, err
 	}
 
-	// Build request body
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, false)
-	applyVllmCompatibleThinking(reqBody, modelName, chatModelConfig)
+	reqBody := m.chatRequestBody(chatModelConfig, modelName, messages, false)
 
 	body, err := m.baseModel.doRequest(ctx, url, apiConfig, reqBody, nonStreamCallTimeout)
 	if err != nil {
@@ -125,13 +141,7 @@ func (m *OpenAIAPICompatibleModel) ChatStreamlyWithSender(ctx context.Context, m
 		return err
 	}
 
-	// Build request body with streaming enabled
-	reqBody := buildRequestBody(chatModelConfig, modelName, messages, true)
-	reqBody["stream_options"] = map[string]interface{}{
-		"include_usage": true,
-	}
-
-	applyVllmCompatibleThinking(reqBody, modelName, chatModelConfig)
+	reqBody := m.chatRequestBody(chatModelConfig, modelName, messages, true)
 
 	return m.baseModel.doStreamRequest(ctx, url, apiConfig, reqBody, streamCallTimeout, func(body io.ReadCloser) error {
 		return HandleStreamingResponse(body, modelUsage, chatModelConfig, OpenAIParserConfig, sender)
