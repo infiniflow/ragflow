@@ -68,6 +68,11 @@ type docxIRElement struct {
 	Rows    []docxIRRow      `json:"rows"`    // table rows
 	Ordered bool             `json:"ordered"` // true=numbered list, false=bullet list (for "list" type)
 	Items   []docxIRListItem `json:"items"`   // list items (for "list" type)
+	ID      json.RawMessage  `json:"id"`      // number of a "footnote" or "endnote"
+	Marker  string           `json:"marker"`  // mark of a note, or "Comment (author)"
+
+	// Notes follow the text of a title or label. Set by inlineNotes.
+	Notes string `json:"inline_notes"`
 }
 
 // contentRuns decodes Content as flat text runs (paragraph/heading type).
@@ -106,11 +111,12 @@ type docxIRList struct {
 }
 
 type docxIRRun struct {
-	Type      string          `json:"type"` // "text", "line_break", "image"
+	Type      string          `json:"type"` // "text", "line_break", "image", "footnote_ref", "endnote_ref"
 	Text      string          `json:"text"`
 	Hyperlink string          `json:"hyperlink"`
 	Data      []byte          `json:"data"`    // raw image bytes for inline image runs
 	Content   []docxIRElement `json:"content"` // nested elements (used in table cells)
+	NoteID    json.RawMessage `json:"note_id"` // number of the note a reference points to
 }
 
 type docxIRRow struct {
@@ -588,6 +594,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 	if err := json.Unmarshal([]byte(irJSON), &ir); err != nil {
 		return nil
 	}
+	ir.inlineNotes()
 	var tocFieldEntries map[docxTOCEntryKey]int
 	if options.removeTOC {
 		tocFieldEntries = ir.unambiguousTOCFieldEntries(options.docxData)
@@ -628,6 +635,9 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 					headings = pushDOCXHeading(headings, level, docxElementText(el, "\n"))
 				}
 				sections = appendDOCXParagraphSections(sections, el, el.Type == "heading", sink)
+				if n := len(sections); n > 0 && el.Notes != "" {
+					sections[n-1][docxNotesKey] = el.Notes
+				}
 
 			case "image":
 				sections = appendDOCXImageSection(sections, el.Data, sink, nil)
@@ -696,7 +706,7 @@ func buildDOCXJSONSectionsCore(irJSON string, sink *officeMediaSink, options doc
 		filterBodyTOC(len(sections))
 	}
 
-	return sections
+	return placeDOCXNotes(sections)
 }
 
 // appendOfficeTableSections emits a table and its embedded images together.
