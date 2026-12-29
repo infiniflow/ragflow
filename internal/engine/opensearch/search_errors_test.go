@@ -83,6 +83,50 @@ func TestSearchPropagatesIndexErrors(t *testing.T) {
 	}
 }
 
+func TestSearchRejectsIncompleteShardResponses(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{
+			name: "complete with skipped shard",
+			body: `{"timed_out":false,"_shards":{"total":2,"successful":2,"skipped":1,"failed":0},"hits":{"total":{"value":1},"hits":[{"_id":"one","_source":{"id":"one"}}]}}`,
+		},
+		{
+			name:    "timed out with hits",
+			body:    `{"timed_out":true,"_shards":{"total":1,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":1},"hits":[{"_id":"late","_source":{"id":"late"}}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "failed shard",
+			body:    `{"timed_out":false,"_shards":{"total":2,"successful":1,"skipped":0,"failed":1},"hits":{"total":{"value":1},"hits":[{"_id":"one","_source":{"id":"one"}}]}}`,
+			wantErr: true,
+		},
+		{
+			name:    "missing shard result",
+			body:    `{"timed_out":false,"_shards":{"total":2,"successful":1,"skipped":0,"failed":0},"hits":{"total":{"value":1},"hits":[{"_id":"one","_source":{"id":"one"}}]}}`,
+			wantErr: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine := newSearchErrorEngine(t, func(*http.Request) (*http.Response, error) {
+				return searchErrorResponse(200, test.body), nil
+			})
+			result, err := engine.Search(t.Context(), &types.SearchRequest{IndexNames: []string{"chunks"}, Limit: 10})
+			if test.wantErr {
+				if err == nil || result != nil || !strings.Contains(err.Error(), "search incomplete") {
+					t.Fatalf("result=%+v err=%v, want an incomplete-search error and no partial result", result, err)
+				}
+				return
+			}
+			if err != nil || result == nil || len(result.Chunks) != 1 || result.Total != 1 {
+				t.Fatalf("result=%+v err=%v, want the complete response", result, err)
+			}
+		})
+	}
+}
+
 // TestSearchPreservesTransportError lets callers distinguish transport failures through errors.Is.
 func TestSearchPreservesTransportError(t *testing.T) {
 	controlled := errors.New("controlled transport failure")
