@@ -72,24 +72,14 @@ func (s *APIConversationHistoryStore) UpdateHistory(ctx context.Context, db *gor
 }
 
 func (s *ChatSessionHistoryStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error) {
-	row, err := s.ChatSessionDAO.GetByID(ctx, db, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := hydrateChatSessions(ctx, db, []*entity.ChatSession{row}, historyReadOptions(options)); err != nil {
-		return nil, err
-	}
-	return row, nil
+	return readChatSession(ctx, db, historyReadOptions(options), func() (*entity.ChatSession, error) {
+		return s.ChatSessionDAO.GetByID(ctx, db, id)
+	})
 }
 func (s *ChatSessionHistoryStore) GetBySessionIDAndChatID(ctx context.Context, db *gorm.DB, id, chatID string, options ...historycodec.ConversationHistoryOptions) (*entity.ChatSession, error) {
-	row, err := s.ChatSessionDAO.GetBySessionIDAndChatID(ctx, db, id, chatID)
-	if err != nil {
-		return nil, err
-	}
-	if err := hydrateChatSessions(ctx, db, []*entity.ChatSession{row}, historyReadOptions(options)); err != nil {
-		return nil, err
-	}
-	return row, nil
+	return readChatSession(ctx, db, historyReadOptions(options), func() (*entity.ChatSession, error) {
+		return s.ChatSessionDAO.GetBySessionIDAndChatID(ctx, db, id, chatID)
+	})
 }
 
 func (s *ChatSessionHistoryStore) ListByResourceIDs(ctx context.Context, db *gorm.DB, chatID string, ids []string, id, name, userID string, terms []dao.OrderTerm, page, size int, options ...historycodec.ConversationHistoryOptions) ([]*entity.ChatSession, int64, error) {
@@ -129,21 +119,33 @@ func historyReadOptions(options []historycodec.ConversationHistoryOptions) histo
 }
 
 func (s *APIConversationHistoryStore) GetBySessionID(ctx context.Context, db *gorm.DB, id, agentID string, options ...historycodec.ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	row, err := s.API4ConversationDAO.GetMetadataBySessionID(ctx, db, id, agentID)
-	if err != nil || row == nil {
-		return row, err
+	return readAPIConversation(ctx, db, historyReadOptions(options), func() (*entity.API4Conversation, error) {
+		return s.API4ConversationDAO.GetMetadataBySessionID(ctx, db, id, agentID)
+	})
+}
+func (s *APIConversationHistoryStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.API4Conversation, error) {
+	return readAPIConversation(ctx, db, historyReadOptions(options), func() (*entity.API4Conversation, error) {
+		return s.API4ConversationDAO.GetByID(ctx, db, id)
+	})
+}
+
+func readChatSession(ctx context.Context, db *gorm.DB, options historycodec.ConversationHistoryOptions, read func() (*entity.ChatSession, error)) (*entity.ChatSession, error) {
+	row, err := read()
+	if err != nil {
+		return nil, err
 	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{row}, historyReadOptions(options)); err != nil {
+	if err := hydrateChatSessions(ctx, db, []*entity.ChatSession{row}, options); err != nil {
 		return nil, err
 	}
 	return row, nil
 }
-func (s *APIConversationHistoryStore) GetByID(ctx context.Context, db *gorm.DB, id string, options ...historycodec.ConversationHistoryOptions) (*entity.API4Conversation, error) {
-	row, err := s.API4ConversationDAO.GetByID(ctx, db, id)
+
+func readAPIConversation(ctx context.Context, db *gorm.DB, options historycodec.ConversationHistoryOptions, read func() (*entity.API4Conversation, error)) (*entity.API4Conversation, error) {
+	row, err := read()
 	if err != nil || row == nil {
 		return row, err
 	}
-	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{row}, historyReadOptions(options)); err != nil {
+	if err := hydrateAPIConversations(ctx, db, []*entity.API4Conversation{row}, options); err != nil {
 		return nil, err
 	}
 	return row, nil

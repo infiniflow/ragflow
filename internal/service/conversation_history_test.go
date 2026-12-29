@@ -30,11 +30,7 @@ import (
 func TestMessageReferencePersistenceAndProjection(t *testing.T) {
 	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
 		t.Run(table, func(t *testing.T) {
-			db := setupServiceTestDB(t)
-			parent := "conversation"
-			if table == apiConversationMessageTable {
-				parent = "api_4_conversation"
-			}
+			db, parent := setupHistoryTable(t, table)
 			if err := db.Table(parent).Create(map[string]interface{}{"id": "session", "dialog_id": "dialog", "user_id": "user"}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -107,16 +103,8 @@ func assertHistoryProjection(t *testing.T, db *gorm.DB, table string, options hi
 func TestFlattenedMessagePersistence(t *testing.T) {
 	for _, table := range []string{conversationMessageTable, apiConversationMessageTable} {
 		t.Run(table, func(t *testing.T) {
-			db := setupServiceTestDB(t)
-			parent := "conversation"
-			if table == apiConversationMessageTable {
-				parent = "api_4_conversation"
-			}
-			values := map[string]interface{}{"id": "session-1", "dialog_id": "dialog-1"}
-			if parent == "api_4_conversation" {
-				values["user_id"] = "user-1"
-			}
-			if err := db.Table(parent).Create(values).Error; err != nil {
+			db, parent := setupHistoryTable(t, table)
+			if err := db.Table(parent).Create(map[string]interface{}{"id": "session-1", "dialog_id": "dialog-1", "user_id": "user-1"}).Error; err != nil {
 				t.Fatal(err)
 			}
 			raw := json.RawMessage(`[{"id":"turn-1","role":"assistant","content":"searchable content","thumbup":false,"feedback":"bad","created_at":123.25,"attachment":"file-1","prompt":"system prompt","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506},{"id":"turn-2","role":"assistant","content":"agentic answer","usage":{"prompt_tokens":896,"completion_tokens":71,"total_tokens":967},"elapsed_ms":4168.774506}]`)
@@ -180,4 +168,14 @@ func assertHistoryRoundTrip(t *testing.T, db *gorm.DB, table string, raw json.Ra
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("loaded history = %s, want %s", histories["session-1"], raw)
 	}
+}
+
+func setupHistoryTable(t *testing.T, table string) (*gorm.DB, string) {
+	t.Helper()
+	db := setupServiceTestDB(t)
+	parent := "conversation"
+	if table == apiConversationMessageTable {
+		parent = "api_4_conversation"
+	}
+	return db, parent
 }
