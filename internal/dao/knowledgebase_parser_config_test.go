@@ -153,8 +153,10 @@ func TestMigrateKnowledgebaseParserConfigToleratesMalformedPayload(t *testing.T)
 	if _, ok := config["graphrag"]; ok {
 		t.Fatalf("graphrag survived the migration: %#v", config)
 	}
-	if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
-		t.Fatalf("database version = %q, want %q", got, ingestionParserConfigTargetVersion)
+	// kb1 could not be parsed, so the step leaves its own version unset and the
+	// next start retries rather than recording completion over an unconverted row.
+	if got := ingestionConfigVersion(t, db); got != "" {
+		t.Fatalf("version = %q, want it unset while a payload stays unconverted", got)
 	}
 }
 
@@ -170,7 +172,7 @@ func TestMigrateKnowledgebaseParserConfigWithoutTable(t *testing.T) {
 	if err := migrateIngestionParserConfigs(t.Context(), db); err != nil {
 		t.Fatalf("migrateIngestionParserConfigs: %v", err)
 	}
-	if got := databaseVersion(t, db); got != "" {
-		t.Fatalf("database version = %q, want it left unset", got)
+	if got := ingestionConfigVersion(t, db); got != "" {
+		t.Fatalf("ingestion config version = %q, want it left unset", got)
 	}
 }
