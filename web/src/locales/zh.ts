@@ -5226,6 +5226,7 @@ Tokenizer 会根据所选方式将内容存储为对应的数据结构。`,
 
       createTime: '创建时间',
       lastLoginTime: '最后登录时间',
+      sortDirection: '排序方向',
       lastUpdateTime: '最后更新时间',
 
       isAnonymous: '是否匿名',

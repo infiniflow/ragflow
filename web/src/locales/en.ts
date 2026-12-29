@@ -5865,6 +5865,7 @@ Important structured information may include: names, dates, locations, events, k
 
       createTime: 'Create time',
       lastLoginTime: 'Last login time',
+      sortDirection: 'Sort direction',
       lastUpdateTime: 'Last update time',
 
       isAnonymous: 'Is anonymous',
