@@ -26,7 +26,7 @@ import (
 
 // DeviceConfig is the runtime device policy for DeepDoc inference. The default
 // build always uses the zero value (CPU). An edition that supports accelerators
-// fills it from RAGFLOW_DEEPDOC_DEVICE / --deepdoc-device via its own device_seam file.
+// is derived from the build-time device via its own device_seam file.
 type DeviceConfig struct {
 	UseGPU        bool
 	DeviceID      int

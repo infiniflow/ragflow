@@ -18,13 +18,35 @@ For example, `v000042_add_index.go` registers ID 42. The largest registered
 ID becomes `appDatabaseVersion`.
 
 An enterprise migration uses `vNNNNNN_description_ee.go` with the `ee` build tag
-and a matching `vNNNNNN_description_ee_stub.go` with `!ee`. Each edition
-registers that ID once.
+and a matching `vNNNNNN_description_ee_stub.go` with `!ee` in OSS. The no-op
+reserves the same ID without applying the schema change. Each build registers
+that ID once. Reserve IDs in OSS before allocating subsequent migrations so
+synchronization cannot reuse a number for a different operation.
 
 Keep the schema definitions used by each step local to the migration. Treat
-shipped versions as immutable. Make each step safe to retry because a
-database can commit a schema change before the runner records the version.
+shipped versions as immutable. For an exceptional, explicitly reviewed change
+to migration history, use the `skip-database-migration-check` PR label.
+Make each step safe to retry because a database can commit a schema change
+before the runner records the version.
 A multi-statement data change should use a transaction where supported.
+
+## Rules for large data migrations
+
+- Design for tables with millions of rows. Select only the columns the
+  migration needs, read in bounded batches, and paginate by a stable indexed
+  key where possible. Keep memory use bounded by the batch size.
+- Report progress during long-running steps. Use `progress.FindInBatches`
+  for GORM reads or `progress.TrackRows` for custom loops. Advance the
+  processed count after each batch completes. The migration runner logs
+  progress every 30 seconds, including the table and processed and total row
+  counts when available.
+- Return database write errors so the migration stops and can be retried.
+- Log routine row skips at debug level. Examples include rows that are already
+  migrated, require no changes, or fall outside the migration's scope. Use
+  aggregate counts in progress or completion logs to keep runs over millions
+  of rows readable.
+
+## Examples
 
 The files prefixed `sample_` show common changes. They compile with the
 `migration_examples` build tag and leave the production version unchanged.

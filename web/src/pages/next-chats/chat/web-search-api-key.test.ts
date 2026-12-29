@@ -146,6 +146,25 @@ describe('getWebSearchApiKey', () => {
     expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
   });
 
+  it('uses only the selected Olostep key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Olostep,
+      olostep_api_key: 'olostep-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('olostep-test');
+  });
+
+  it('does not fall back to Tavily when Olostep is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Olostep,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
   it('uses only the selected Perplexity key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.Perplexity,
@@ -197,6 +216,25 @@ describe('getWebSearchApiKey', () => {
   it('does not fall back to Tavily when SpecStream is selected without a key', () => {
     const promptConfig = {
       web_search_provider: WebSearchProvider.SpecStream,
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBeUndefined();
+  });
+
+  it('uses only the selected Tapline key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
+      tapline_api_key: 'tapline-test',
+      tavily_api_key: 'tvly-test',
+    } as PromptConfig;
+
+    expect(getWebSearchApiKey(promptConfig)).toBe('tapline-test');
+  });
+
+  it('does not fall back to Tavily when Tapline is selected without a key', () => {
+    const promptConfig = {
+      web_search_provider: WebSearchProvider.Tapline,
       tavily_api_key: 'tvly-test',
     } as PromptConfig;
 
@@ -382,6 +420,9 @@ describe('provider key field mapping', () => {
     expect(getWebSearchApiKeyField(WebSearchProvider.Keirolabs)).toBe(
       'keirolabs_api_key',
     );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Olostep)).toBe(
+      'olostep_api_key',
+    );
     expect(getWebSearchApiKeyField(WebSearchProvider.Linkup)).toBe(
       'linkup_api_key',
     );
@@ -405,6 +446,9 @@ describe('provider key field mapping', () => {
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.SpecStream)).toBe(
       'specstream_api_key',
+    );
+    expect(getWebSearchApiKeyField(WebSearchProvider.Tapline)).toBe(
+      'tapline_api_key',
     );
     expect(getWebSearchApiKeyField(WebSearchProvider.Tavily)).toBe(
       'tavily_api_key',

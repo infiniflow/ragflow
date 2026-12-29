@@ -59,4 +59,10 @@ describe('formatKindLabel', () => {
     expect(formatKindLabel(t, 'memory_notes')).toBe('Memory Notes');
     expect(formatKindLabel(t, 'memory_facts')).toBe('Memory Facts');
   });
+
+  it('keeps Ontology as the product name even when the locale translates it', () => {
+    const translated = ((key: string) =>
+      key === 'knowledgeCompilation.ontology' ? '本体' : key) as never;
+    expect(formatKindLabel(translated, 'ontology')).toBe('Ontology');
+  });
 });

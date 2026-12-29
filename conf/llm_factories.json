@@ -105,6 +105,15 @@
             ]
         },
         {
+            "name": "Radeon Cloud",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "rank": "50",
+            "url": "https://developer.amd.com.cn/radeon/api/v1",
+            "llm": []
+        },
+        {
             "name": "aimlapi.com",
             "logo": "",
             "tags": "LLM,TEXT EMBEDDING,IMAGE2TEXT",
@@ -3542,6 +3551,14 @@
             "status": "1",
             "llm": [],
             "url": "https://api.inference.crusoecloud.com/v1"
+        },
+        {
+            "name": "MartLLM",
+            "logo": "",
+            "tags": "LLM,IMAGE2TEXT",
+            "status": "1",
+            "llm": [],
+            "url": "https://api.martllm.com/v1"
         },
         {
             "name": "HopBase",

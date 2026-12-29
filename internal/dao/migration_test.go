@@ -80,6 +80,42 @@ func setupOrphanColumnTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestApplyColumnSpecsBatchesNonAdjacentTableColumns pins the one-ALTER-per-table
+// behavior when a table's specs are split apart in the input. modifyColumnTypes
+// lists the knowledgebase datetime specs before appending tenantModelIDColumnSpecs,
+// which is sorted by table and puts dialog's specs between them and
+// knowledgebase.tenant_embd_id. All three knowledgebase columns must still share
+// one ALTER instead of triggering two full-table copies.
+func TestApplyColumnSpecsBatchesNonAdjacentTableColumns(t *testing.T) {
+	db, mock := openMySQLSpecMock(t)
+	specs := []columnSpec{
+		{table: "knowledgebase", column: "raptor_task_finish_at", columnType: "datetime", definition: "datetime", nullable: true},
+		{table: "knowledgebase", column: "mindmap_task_finish_at", columnType: "datetime", definition: "datetime", nullable: true},
+		{table: "dialog", column: "tenant_llm_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+		{table: "knowledgebase", column: "tenant_embd_id", columnType: "varchar(35)", definition: "varchar(35)", nullable: true},
+	}
+
+	expectSchemaLookups(mock, "knowledgebase", "raptor_task_finish_at", "varchar(32)", "YES")
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("knowledgebase", "mindmap_task_finish_at").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("varchar(32)", "YES"))
+	mock.ExpectQuery(`SELECT COLUMN_TYPE AS column_type, IS_NULLABLE AS is_nullable`).
+		WithArgs("knowledgebase", "tenant_embd_id").
+		WillReturnRows(sqlmock.NewRows([]string{"column_type", "is_nullable"}).AddRow("int", "NO"))
+	mock.ExpectExec(`ALTER TABLE knowledgebase MODIFY COLUMN raptor_task_finish_at datetime, MODIFY COLUMN mindmap_task_finish_at datetime, MODIFY COLUMN tenant_embd_id varchar\(35\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	expectSchemaLookups(mock, "dialog", "tenant_llm_id", "int", "NO")
+	mock.ExpectExec(`ALTER TABLE dialog MODIFY COLUMN tenant_llm_id varchar\(35\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	if err := applyColumnSpecs(context.Background(), db, specs); err != nil {
+		t.Fatalf("applyColumnSpecs on non-adjacent columns: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+}
+
 // TestTenantModelIDColumnSpecsMirrorsBackfillFields guards the shared inventory:
 // the type repair and the backfill must cover exactly the same columns, and the
 // order must be stable so consecutive startups log identically.
@@ -164,6 +200,62 @@ func TestTenantModelIDColumnSpecsMirrorsBackfillFields(t *testing.T) {
 	for i := range specs {
 		if !sameColumnSpec(specs[i], again[i]) {
 			t.Fatalf("spec order is not deterministic at index %d: %v then %v", i, specs[i], again[i])
+		}
+	}
+}
+
+func TestPopulateTenantModelIDColumnBatchesUpdates(t *testing.T) {
+	db := setupMigrationVersionTestDB(t, false)
+	if err := db.Exec("CREATE TABLE dialog (id TEXT PRIMARY KEY, tenant_id TEXT, llm_id TEXT, tenant_llm_id TEXT)").Error; err != nil {
+		t.Fatal(err)
+	}
+	const firstModelID = "11111111111111111111111111111111"
+	const secondModelID = "22222222222222222222222222222222"
+	const existingModelID = "33333333333333333333333333333333"
+	if err := db.Exec(`
+		WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < 257)
+		INSERT INTO dialog
+		SELECT 'dialog-' || n, 'tenant-a', 'first@default@provider', NULL FROM ids
+		UNION ALL SELECT 'second', 'tenant-a', 'second@default@provider', 'old'
+		UNION ALL SELECT 'unknown', 'tenant-a', 'unknown@default@provider', 'old'
+		UNION ALL SELECT 'existing', 'tenant-a', 'first@default@provider', ?
+		UNION ALL SELECT 'no-legacy-value', 'tenant-a', '', 'keep'
+	`, existingModelID).Error; err != nil {
+		t.Fatal(err)
+	}
+	updateStatements := 0
+	if err := db.Callback().Update().After("gorm:update").Register("test:count_model_id_updates", func(*gorm.DB) {
+		updateStatements++
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lookup := map[tenantModelLookupKey]string{
+		{"tenant-a", "first", "default", "provider", "chat"}:  firstModelID,
+		{"tenant-a", "second", "default", "provider", "chat"}: secondModelID,
+	}
+	field := tenantModelIDField{"tenant_llm_id", "llm_id", "chat"}
+	updated, err := populateTenantModelIDTable(db.WithContext(t.Context()), "dialog", []tenantModelIDField{field}, lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated != 259 || updateStatements != 2 {
+		t.Fatalf("updated %d rows in %d statements, want 259 rows in 2 statements", updated, updateStatements)
+	}
+
+	var counts []struct {
+		Value string
+		Count int
+	}
+	if err := db.Table("dialog").Select("tenant_llm_id AS value, COUNT(*) AS count").Group("tenant_llm_id").Scan(&counts).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{firstModelID: 257, secondModelID: 1, existingModelID: 1, "": 1, "keep": 1}
+	if len(counts) != len(want) {
+		t.Fatalf("model ID counts = %v, want %v", counts, want)
+	}
+	for _, row := range counts {
+		if row.Count != want[row.Value] {
+			t.Errorf("model ID %q has %d rows, want %d", row.Value, row.Count, want[row.Value])
 		}
 	}
 }

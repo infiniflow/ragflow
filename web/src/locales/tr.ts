@@ -1332,9 +1332,6 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       howUseId: 'Sohbet kimliği nasıl kullanılır?',
       description: 'Asistan açıklaması',
       descriptionPlaceholder: 'Ben bir sohbet asistanıyım.',
-      useKnowledgeGraph: 'Bilgi grafiği kullan',
-      useKnowledgeGraphTip:
-        'Çok adımlı soru-cevap için alım sırasında belirtilen dataset(lerdeki) bilgi grafikleri kullanılsın mı. Etkinleştirildiğinde varlık, ilişki ve topluluk raporu parçaları üzerinde yinelemeli aramalar içererek alım süresini önemli ölçüde artırır.',
       keyword: 'Anahtar kelime analizi',
       keywordTip: `Kullanıcının sorularını analiz etmek, alaka düzeyi hesaplaması sırasında vurgulanacak anahtar kelimeleri çıkarmak için LLM kullanın. Uzun sorgularda iyi çalışır ancak yanıt süresini artırır.`,
       languageTip:
@@ -1370,6 +1367,9 @@ Bu otomatik etiketleme özelliği, mevcut datasete alanına özgü bilgi katman�
       keirolabsApiKeyTip:
         'Keirolabs seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
       keirolabsApiKeyMessage: 'Lütfen Keirolabs API anahtarınızı girin',
+      olostepApiKeyTip:
+        'Olostep seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
+      olostepApiKeyMessage: 'Lütfen Olostep API anahtarınızı girin',
       linkupApiKeyTip:
         'Linkup seçildiğinde, web arama sonuçları dataset alımını tamamlar.',
       linkupApiKeyMessage: 'Lütfen Linkup API anahtarınızı girin',

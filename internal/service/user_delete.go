@@ -156,8 +156,8 @@ func (s UserDeletionService) CleanupUserExternal(ctx context.Context, data *user
 
 func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*userDeletionData, error) {
 	db = db.WithContext(ctx)
-	var tenants []entity.UserTenant
-	if err := db.Where("user_id = ? AND role = ?", userID, "owner").Find(&tenants).Error; err != nil {
+	tenants, err := dao.NewUserTenantDAO().GetOwnerRelationsByUserIDAll(ctx, db, userID)
+	if err != nil {
 		return nil, fmt.Errorf("load owned tenant: %w", err)
 	}
 	if len(tenants) > 1 {
@@ -171,7 +171,7 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 	if data.ownedTenantID != "" {
 		datasetQuery = datasetQuery.Or("tenant_id = ?", data.ownedTenantID)
 	}
-	if err := datasetQuery.Find(&data.datasets).Error; err != nil {
+	if err = datasetQuery.Find(&data.datasets).Error; err != nil {
 		return nil, fmt.Errorf("load datasets: %w", err)
 	}
 	data.datasetNames = make(map[string]string, len(data.datasets))
@@ -179,7 +179,7 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 		data.datasetIDs = append(data.datasetIDs, dataset.ID)
 		data.datasetNames[dataset.ID] = dataset.Name
 	}
-	if err := db.Model(&entity.Document{}).Select("id", "kb_id", "name", "location", "token_num", "chunk_num").Where("created_by = ?", userID).Find(&data.documents).Error; err != nil {
+	if err = db.Model(&entity.Document{}).Select("id", "kb_id", "name", "location", "token_num", "chunk_num").Where("created_by = ?", userID).Find(&data.documents).Error; err != nil {
 		return nil, fmt.Errorf("load documents: %w", err)
 	}
 	seenDocuments := make(map[string]struct{}, len(data.documents))
@@ -222,7 +222,7 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 			for start := 0; start < len(ids); start += 1000 {
 				end := min(start+1000, len(ids))
 				var datasets []entity.Knowledgebase
-				if err := db.Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
+				if err = db.Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
 					return nil, fmt.Errorf("load document tenants: %w", err)
 				}
 				for _, dataset := range datasets {
@@ -239,14 +239,14 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 	if data.ownedTenantID != "" {
 		fileQuery = fileQuery.Or("tenant_id = ?", data.ownedTenantID)
 	}
-	if err := fileQuery.Find(&data.files).Error; err != nil {
+	if err = fileQuery.Find(&data.files).Error; err != nil {
 		return nil, fmt.Errorf("load files: %w", err)
 	}
 	for _, file := range data.files {
 		data.fileIDs = append(data.fileIDs, file.ID)
 	}
 	if data.ownedTenantID != "" {
-		if err := db.Select("id", "tenant_id").Where("tenant_id = ?", data.ownedTenantID).Find(&data.memories).Error; err != nil {
+		if err = db.Select("id", "tenant_id").Where("tenant_id = ?", data.ownedTenantID).Find(&data.memories).Error; err != nil {
 			return nil, fmt.Errorf("load memories: %w", err)
 		}
 	}
@@ -456,7 +456,7 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 		return err
 	}
 	owner := data.ownedTenantID
-	var chatIDs, canvasIDs, conversationIDs, apiConversationIDs []string
+	var chatIDs, canvasIDs, searchIDs, conversationIDs, apiConversationIDs []string
 	var connectorIDs, providerIDs, instanceIDs, modelIDs []string
 	var ingestionTaskIDs, pipelineLogIDs, memoryTaskIDs []string
 	var err error
@@ -470,6 +470,13 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 		if providerIDs, err = selectIDs(&entity.TenantModelProvider{}, "tenant_id = ?", owner); err != nil {
 			return err
 		}
+	}
+	searchQuery := tx.Model(&entity.Search{}).Where("created_by = ?", userID)
+	if owner != "" {
+		searchQuery = searchQuery.Or("tenant_id = ?", owner)
+	}
+	if err = searchQuery.Pluck("id", &searchIDs).Error; err != nil {
+		return err
 	}
 	if canvasIDs, err = selectIDs(&entity.UserCanvas{}, "user_id = ?", userID); err != nil {
 		return err
@@ -723,6 +730,9 @@ func (data *userDeletionData) deleteDatabaseRows(ctx context.Context, tx *gorm.D
 		result.TenantCount = int(count)
 	}
 	if _, err := remove("searches", &entity.Search{}, "created_by = ?", userID); err != nil {
+		return err
+	}
+	if err := deleteUserBotExecutionAccessEE(ctx, tx, chatIDs, canvasIDs, searchIDs); err != nil {
 		return err
 	}
 	invitationCondition := "user_id = ?"

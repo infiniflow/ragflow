@@ -20,6 +20,7 @@ import exaLogo from '@/assets/exa.png';
 import firecrawlLogo from '@/assets/firecrawl.png';
 import keirolabsLogo from '@/assets/keirolabs.png';
 import linkupLogo from '@/assets/linkup.png';
+import olostepLogo from '@/assets/olostep.png';
 import parallelLogo from '@/assets/svg/parallel.svg';
 import perplexityLogo from '@/assets/svg/perplexity.svg';
 import queritLogo from '@/assets/querit.png';
@@ -27,6 +28,7 @@ import search1apiLogo from '@/assets/search1api.png';
 import searchapiLogo from '@/assets/searchapi.png';
 import serplyLogo from '@/assets/serply.png';
 import specstreamLogo from '@/assets/svg/specstream.svg';
+import taplineLogo from '@/assets/svg/tapline.svg';
 import tavilyLogo from '@/assets/svg/tavily.svg';
 import youcomLogo from '@/assets/svg/youcom.svg';
 import { RAGFlowFormItem } from '@/components/ragflow-form';
@@ -76,6 +78,11 @@ const webSearchProviderCatalog = [
     value: WebSearchProvider.Linkup,
   },
   {
+    name: 'Olostep',
+    logo: olostepLogo,
+    value: WebSearchProvider.Olostep,
+  },
+  {
     name: 'Parallel',
     logo: parallelLogo,
     value: WebSearchProvider.Parallel,
@@ -109,6 +116,11 @@ const webSearchProviderCatalog = [
     name: 'SpecStream',
     logo: specstreamLogo,
     value: WebSearchProvider.SpecStream,
+  },
+  {
+    name: 'Tapline',
+    logo: taplineLogo,
+    value: WebSearchProvider.Tapline,
   },
   {
     name: 'Tavily',
@@ -184,6 +196,12 @@ const providerKeyConfig = {
     placeholder: 'linkupApiKeyMessage',
     helpUrl: 'https://app.linkup.so',
   },
+  [WebSearchProvider.Olostep]: {
+    name: 'prompt_config.olostep_api_key',
+    tip: 'olostepApiKeyTip',
+    placeholder: 'olostepApiKeyMessage',
+    helpUrl: 'https://www.olostep.com/dashboard/api-keys',
+  },
   [WebSearchProvider.Parallel]: {
     name: 'prompt_config.parallel_api_key',
     tip: 'parallelApiKeyTip',
@@ -225,6 +243,12 @@ const providerKeyConfig = {
     tip: 'specstreamApiKeyTip',
     placeholder: 'specstreamApiKeyMessage',
     helpUrl: 'https://specstream.ai/search-api',
+  },
+  [WebSearchProvider.Tapline]: {
+    name: 'prompt_config.tapline_api_key',
+    tip: 'taplineApiKeyTip',
+    placeholder: 'taplineApiKeyMessage',
+    helpUrl: 'https://tapline.sh',
   },
   [WebSearchProvider.Tavily]: {
     name: 'prompt_config.tavily_api_key',

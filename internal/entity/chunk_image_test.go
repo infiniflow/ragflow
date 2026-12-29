@@ -17,7 +17,6 @@
 package entity
 
 import (
-	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -27,19 +26,29 @@ func TestChunkImageRefsRoundTrip(t *testing.T) {
 		{ImageID: "kb-image-1", TextOffset: 4, Caption: "图 1", Page: 1},
 		{ImageID: "kb-image-2", TextOffset: 9},
 	}
-	row := map[string]any{"extra": `{"producer":"pdf"}`}
-	SetChunkImageRefs(row, refs)
-	encoded, err := json.Marshal(row["extra"])
+	row := map[string]any{"extra": map[string]any{"producer": "pdf"}}
+	if err := SetChunkImageRefs(row, refs); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := EncodeChunkExtra(row["extra"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []any{row["extra"], string(encoded), encoded, json.RawMessage(encoded)} {
-		record := map[string]any{"extra": value, "img_id": "kb-preview"}
-		if got := StoredChunkImageRefs(record); !reflect.DeepEqual(got, refs) {
-			t.Errorf("stored refs from %T = %#v", value, got)
-		}
-		if got := decodeChunkExtra(value)["producer"]; got != "pdf" {
-			t.Errorf("extra producer = %v", got)
-		}
+	row["extra"] = stored
+	if err := NormalizeChunkExtra(row); err != nil {
+		t.Fatal(err)
+	}
+	if got := StoredChunkImageRefs(row); !reflect.DeepEqual(got, refs) {
+		t.Errorf("stored refs = %#v, want %#v", got, refs)
+	}
+	if got := row["extra"].(map[string]any)["producer"]; got != "pdf" {
+		t.Errorf("extra producer = %v", got)
+	}
+}
+
+func TestSetChunkImageRefsPreservesInvalidExtra(t *testing.T) {
+	row := map[string]any{"extra": "invalid"}
+	if err := SetChunkImageRefs(row, nil); err == nil || row["extra"] != "invalid" {
+		t.Fatalf("extra=%#v err=%v", row["extra"], err)
 	}
 }

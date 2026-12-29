@@ -176,7 +176,12 @@ func (w *completionWriter) fail(err error) (map[string]any, error) {
 		}
 		data = map[string]any{"creation": creation, "error_code": code, "turn_view_version": 1}
 	}
-	w.send(marshalJSONWithSpaces(sseWrapper{Code: 500, Message: err.Error(), Data: data}))
+	responseCode := common.CodeServerError
+	var coded *common.CodedError
+	if errors.As(err, &coded) {
+		responseCode = coded.Code
+	}
+	w.send(marshalJSONWithSpaces(sseWrapper{Code: int(responseCode), Message: err.Error(), Data: data}))
 	return data, err
 }
 
@@ -523,7 +528,7 @@ func (w *completionWriter) event(frame turnFrame) {
 }
 
 func (s *ChatSessionService) saveTurn(ctx context.Context, turn *entity.ChatTurn, message map[string]any, view *turnView) error {
-	update := dao.ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
+	update := ConversationHistoryUpdate{Turn: turn, QuestionID: turn.MessageID, Message: message}
 	if view != nil && len(view.Blocks) > 0 {
 		raw, err := json.Marshal(view)
 		if err != nil {

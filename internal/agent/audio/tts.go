@@ -15,11 +15,10 @@
 //
 
 // Package audio holds the TTS Synthesizer interface and its
-// model-provider-backed implementation. The Python Message
-// component's `auto_play` field selects between `gtts` and
-// `edge-tts`; neither has a pure-Go high-quality option. The
-// production Python TTS layer is HTTP-based (rag/llm/tts_model.py
-// dispatches to Fish / Qwen / OpenAI / StepFun / Xinference / etc.).
+// model-provider-backed implementation. The Message component's
+// `auto_play` field selects an engine hint (`gtts` / `edge-tts`), and
+// the production TTS layer dispatches over HTTP through the per-tenant
+// model provider service.
 //
 // The interface (Synthesizer) is small: one method that takes text
 // + voice hint and returns raw audio bytes (mp3 / pcm / wav
@@ -35,8 +34,8 @@ import (
 	"sync"
 )
 
-// Engine is the TTS engine identifier. Mirrors the Python
-// `auto_play` values: "gtts" / "edge-tts" / empty (no TTS).
+// Engine is the TTS engine identifier from the Message `auto_play`
+// setting: "gtts", "edge-tts", or empty (no TTS).
 type Engine string
 
 const (

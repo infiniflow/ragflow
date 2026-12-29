@@ -1157,11 +1157,6 @@ export default {
       howUseId: 'チャットIDの使い方？',
       description: 'アシスタントの説明',
       descriptionPlaceholder: '例: 履歴書用のチャットアシスタント',
-      useKnowledgeGraph: 'ナレッジグラフを使用',
-
-      useKnowledgeGraphTip:
-        'ナレッジグラフを利用してエンティティや関係をまたいだ検索を行います。マルチホップ質問応答が可能になりますが、検索時間が大幅に増加します。',
-
       keyword: 'キーワード解析',
       keywordTip: `LLMでユーザーの質問を解析し、重要キーワードを抽出して関連性計算で強調します。長文クエリに有効ですが応答速度が遅くなります。`,
 

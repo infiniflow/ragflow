@@ -24,7 +24,7 @@ import (
 
 // TestNoHandWrittenTruncateInJSONChat guards the removal of the unused local
 // truncate helper in jsonchat.go. It was dead code (no production or test
-// caller); the shared utility.TruncateRunes is the single truncation path.
+// caller); the shared common.TruncateRunes is the single truncation path.
 func TestNoHandWrittenTruncateInJSONChat(t *testing.T) {
 	src, err := os.ReadFile("jsonchat.go")
 	if err != nil {

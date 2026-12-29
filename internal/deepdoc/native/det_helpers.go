@@ -36,8 +36,8 @@ func sortPts(p []pt) {
 	})
 }
 
-// sortPtsByX is a STABLE sort by x (mirrors Python sorted(..., key=lambda x: x[0]),
-// which getMiniBoxes relies on for tie-breaking).
+// sortPtsByX is a STABLE sort by x (preserving input order on equal x, which
+// getMiniBoxes relies on for tie-breaking).
 func sortPtsByX(p []pt) {
 	sort.SliceStable(p, func(i, j int) bool {
 		return p[i].X < p[j].X
@@ -52,8 +52,8 @@ func sortPtsByX(p []pt) {
 //     (8-connected LineIterator DDA, see drawLine8) on the integer vertices,
 //     then builds a fixed-point PolyEdge with dx = (pt1c.x - pt0c.x)/(pt1c.y -
 //     pt0c.y) using C++/Go truncation-toward-zero integer division (NOT floor
-//     division — Python's // floors, which is the classic source of a 1px
-//     boundary mismatch on edges with negative slope);
+//     division — floor division causes a 1px boundary mismatch on edges with
+//     negative slope);
 //   - FillEdgeCollection: a scanline fill over the active edges with delta=0,
 //     i.e. pixel columns are fixed_x >> 16 (truncation, matching OpenCV).
 //

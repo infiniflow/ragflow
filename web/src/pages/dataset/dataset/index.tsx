@@ -52,6 +52,7 @@ import { useKnowledgeBaseContext } from '../contexts/knowledge-base-context';
 import { CancelParsingDropdown } from './cancel-parsing-dropdown';
 import { DatasetDirectoryBar } from './dataset-directory-bar';
 import { DatasetTable } from './dataset-table';
+import { LocalSourcePanel } from './local-source-panel';
 import { useBulkOperateDataset } from './use-bulk-operate-dataset';
 import { useCreateEmptyDocument } from './use-create-empty-document';
 import { useSelectDatasetFilters } from './use-select-filters';
@@ -236,6 +237,9 @@ export default function Dataset() {
 
       <CardContent className="px-5 py-0 flex-1 min-h-0 flex flex-col">
         <ShowPrivilegeModalContext.Provider value={{ handShowPrivilegeModal }}>
+          <div className="pt-3">
+            <LocalSourcePanel />
+          </div>
           <DatasetDirectoryBar
             parentPath={parentPath}
             onChange={(path) => {

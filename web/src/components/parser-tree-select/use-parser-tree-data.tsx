@@ -112,6 +112,7 @@ export function useParserTreeData({
             item.id,
             version.id,
           ),
+          disabled: version.disabled,
           // The alias joins the plain-text title so TreeSelect search
           // matches it; `label` renders it as secondary text instead.
           title: version.alias
@@ -125,7 +126,20 @@ export function useParserTreeData({
           data: version.alias
             ? { title: version.name, alias: version.alias }
             : undefined,
-          label: (
+          // Disabled rows use pointer-events-none in TreeSelect, so surface
+          // the reason inline instead of relying on a hover tooltip.
+          label: version.disabled ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <PipelineVersionLabel
+                title={version.name}
+                alias={version.alias}
+                aliasClassName="max-w-40"
+              />
+              <span className="shrink-0 text-xs text-state-warning">
+                {t('flow.version.multipleExtractorsVersionHint')}
+              </span>
+            </span>
+          ) : (
             <PipelineVersionLabel
               title={version.name}
               alias={version.alias}

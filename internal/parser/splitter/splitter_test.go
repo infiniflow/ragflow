@@ -24,6 +24,7 @@ import (
 	doctype "ragflow/internal/deepdoc/parser/type"
 	"ragflow/internal/entity"
 	"ragflow/internal/parser/parser"
+	"ragflow/internal/parser/tableutil"
 )
 
 func TestPlanAdaptiveChapters_BelowThreshold(t *testing.T) {
@@ -341,10 +342,7 @@ func TestPlanAdaptiveChapters_MinPagesRespected(t *testing.T) {
 func TestConcatenateResults_CrossChapterTableStitching(t *testing.T) {
 	// Chapter 1 covers pages 0..9 (pages 1..10 in 1-indexed)
 	// Chapter 2 covers pages 10..19 (pages 11..20 in 1-indexed)
-	plans := []ChapterPlan{
-		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
-		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
-	}
+	plans := chapterBoundaryPlans()
 
 	header := []entity.TableCell{{Text: "Col 1"}, {Text: "Col 2"}}
 	row1 := []entity.TableCell{{Text: "Val A1"}, {Text: "Val A2"}}
@@ -475,11 +473,96 @@ func TestSplitOptions_NormalizeInversionSafe(t *testing.T) {
 	}
 }
 
-func TestConcatenateResults_RejectUnrelatedTables(t *testing.T) {
-	plans := []ChapterPlan{
+// chapterBoundaryPlans returns the two adjacent 10-page chapters used by the
+// table stitching tests.
+func chapterBoundaryPlans() []ChapterPlan {
+	return []ChapterPlan{
 		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
 		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
 	}
+}
+
+// tableItemAt places a parsed table on a chapter-local page.
+func tableItemAt(table *entity.TableData, page int) parser.TableItem {
+	return parser.TableItem{
+		Table: table,
+		Positions: parser.Positions{
+			parser.AbsoluteBox{PageNumber: page, Left: 10, Top: 100, Right: 500, Bottom: 300},
+		},
+	}
+}
+
+// parsedTable parses HTML markup and asserts its header classification.
+func parsedTable(t *testing.T, markup string, wantHeaderRows int, wantRowScoped bool) *entity.TableData {
+	t.Helper()
+	td, err := tableutil.ParseTableHTML(markup)
+	if err != nil {
+		t.Fatalf("ParseTableHTML: %v", err)
+	}
+	if td.HeaderRows != wantHeaderRows || td.RowScopedFirstRow != wantRowScoped {
+		t.Fatalf("headerRows=%d rowScopedFirstRow=%v, want %d/%v",
+			td.HeaderRows, td.RowScopedFirstRow, wantHeaderRows, wantRowScoped)
+	}
+	return td
+}
+
+// concatenateTwoTables stitches two tables across a chapter boundary.
+func concatenateTwoTables(t1, t2 parser.TableItem) []parser.DocItem {
+	res := ConcatenateResults([]parser.ParseResult{
+		{JSON: []parser.DocItem{t1}},
+		{JSON: []parser.DocItem{t2}},
+	}, chapterBoundaryPlans())
+	return res.JSON
+}
+
+// assertStitchedTables checks the table count, each table's HeaderRows, and
+// the concatenated first-column text.
+func assertStitchedTables(t *testing.T, items []parser.DocItem, wantHeaderRows []int, wantFirstCol []string) {
+	t.Helper()
+	if len(items) != len(wantHeaderRows) {
+		t.Fatalf("got %d table items, want %d", len(items), len(wantHeaderRows))
+	}
+	var got []string
+	for i, item := range items {
+		tab, ok := item.(parser.TableItem)
+		if !ok {
+			t.Fatalf("expected TableItem, got %T", item)
+		}
+		if tab.Table.HeaderRows != wantHeaderRows[i] {
+			t.Errorf("table %d HeaderRows = %d, want %d", i, tab.Table.HeaderRows, wantHeaderRows[i])
+		}
+		for _, row := range tab.Table.Grid {
+			got = append(got, row[0].Text)
+		}
+	}
+	if !reflect.DeepEqual(got, wantFirstCol) {
+		t.Errorf("first column data = %v, want %v", got, wantFirstCol)
+	}
+}
+
+// captionCase varies t2's caption for continuation-stitching tests.
+type captionCase struct {
+	name           string
+	caption2       string
+	wantHeaderRows []int
+}
+
+// runCaptionCases stitches t1 with a caption-varied copy of t2 for each case
+// and asserts the resulting tables.
+func runCaptionCases(t *testing.T, cases []captionCase, t1, t2 *entity.TableData, wantFirstCol []string) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tableCopy := *t2
+			tableCopy.Caption = tc.caption2
+			items := concatenateTwoTables(tableItemAt(t1, 10), tableItemAt(&tableCopy, 1))
+			assertStitchedTables(t, items, tc.wantHeaderRows, wantFirstCol)
+		})
+	}
+}
+
+func TestConcatenateResults_RejectUnrelatedTables(t *testing.T) {
+	plans := chapterBoundaryPlans()
 
 	header1 := []entity.TableCell{{Text: "Asset"}, {Text: "Value"}}
 	row1 := []entity.TableCell{{Text: "Cash"}, {Text: "$100"}}
@@ -516,10 +599,7 @@ func TestConcatenateResults_RejectUnrelatedTables(t *testing.T) {
 }
 
 func TestConcatenateResults_MultiPageTableStitching(t *testing.T) {
-	plans := []ChapterPlan{
-		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
-		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
-	}
+	plans := chapterBoundaryPlans()
 
 	header := []entity.TableCell{{Text: "Department"}, {Text: "Budget"}}
 	row1 := []entity.TableCell{{Text: "Engineering"}, {Text: "$10M"}}
@@ -560,10 +640,7 @@ func TestConcatenateResults_MultiPageTableStitching(t *testing.T) {
 }
 
 func TestConcatenateResults_DiscreteImagesPreserved(t *testing.T) {
-	plans := []ChapterPlan{
-		{Index: 0, StartPage: 0, EndPage: 9, PageCount: 10},
-		{Index: 1, StartPage: 10, EndPage: 19, PageCount: 10},
-	}
+	plans := chapterBoundaryPlans()
 
 	img1 := parser.ImageItem{
 		Text: "Figure 1: Architecture",
@@ -591,4 +668,102 @@ func TestConcatenateResults_DiscreteImagesPreserved(t *testing.T) {
 	if outImg1.Extra["data"] != "img1_binary" || outImg2.Extra["data"] != "img2_binary" {
 		t.Fatalf("image payloads were corrupted or dropped: %+v, %+v", outImg1.Extra, outImg2.Extra)
 	}
+}
+
+func TestConcatenateResults_HeaderlessTablePreservesFirstDataRow(t *testing.T) {
+	rowA := []entity.TableCell{{Text: "A"}, {Text: "1"}}
+	rowB := []entity.TableCell{{Text: "B"}, {Text: "2"}}
+	rowC := []entity.TableCell{{Text: "C"}, {Text: "3"}}
+	rowD := []entity.TableCell{{Text: "D"}, {Text: "4"}}
+
+	tests := []struct {
+		name           string
+		caption1       string
+		caption2       string
+		wantHeaderRows []int
+		wantFirstCol   []string
+	}{
+		{
+			name:           "no continuation evidence keeps tables separate",
+			wantHeaderRows: []int{0, 0},
+			wantFirstCol:   []string{"A", "B", "A", "C", "D"},
+		},
+		{
+			name:           "continuation caption stitches without dropping data rows",
+			caption1:       "Financial Summary",
+			caption2:       "Financial Summary (continued)",
+			wantHeaderRows: []int{0},
+			wantFirstCol:   []string{"A", "B", "A", "C", "D"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t1 := tableItemAt(&entity.TableData{Grid: [][]entity.TableCell{rowA, rowB}, Caption: tc.caption1}, 10)
+			t2 := tableItemAt(&entity.TableData{Grid: [][]entity.TableCell{rowA, rowC, rowD}, Caption: tc.caption2}, 1)
+			assertStitchedTables(t, concatenateTwoTables(t1, t2), tc.wantHeaderRows, tc.wantFirstCol)
+		})
+	}
+}
+
+// TestConcatenateResults_MixedHeaderHTMLPreservesRowScopedFirstDataRow covers
+// the mixed-header HTML case: t1 declares a column header A/1, while t2's
+// first row is explicitly row-scoped data whose text also reads A/1. The parser
+// signals this via RowScopedFirstRow so stitchTables must not trim that row as
+// a repeated column header, even when there is continuation evidence.
+func TestConcatenateResults_MixedHeaderHTMLPreservesRowScopedFirstDataRow(t *testing.T) {
+	t1Table := parsedTable(t,
+		`<table><tr><th>A</th><th>1</th></tr><tr><th scope="row">B</th><td>2</td></tr></table>`,
+		1, false)
+	t1Table.Caption = "Financial Summary"
+	t2Table := parsedTable(t,
+		`<table><tr><th scope="row">A</th><td>1</td></tr>`+
+			`<tr><th scope="row">C</th><td>3</td></tr>`+
+			`<tr><th scope="row">D</th><td>4</td></tr></table>`,
+		0, true)
+
+	cases := []captionCase{
+		{name: "header text match without caption keeps tables separate", wantHeaderRows: []int{1, 0}},
+		{name: "header text match with continuation caption stitches without dropping data", caption2: "Financial Summary (continued)", wantHeaderRows: []int{1}},
+	}
+	wantFirstCol := []string{"A", "B", "A", "C", "D"}
+	runCaptionCases(t, cases, t1Table, t2Table, wantFirstCol)
+}
+
+// TestConcatenateResults_MixedScopeFirstRowRepeatedHeaderIsTrimmed covers a
+// first row containing both a row-scoped <th> and a column-header <th>: it is
+// a column header, so a continuation repeating it must still be trimmed.
+func TestConcatenateResults_MixedScopeFirstRowRepeatedHeaderIsTrimmed(t *testing.T) {
+	const markup = `<table><tr><th scope="row">Metric</th><th scope="col">Value</th></tr>` +
+		`<tr><td>%s</td><td>%s</td></tr></table>`
+	t1Table := parsedTable(t, fmt.Sprintf(markup, "Rows", "42"), 1, false)
+	t2Table := parsedTable(t, fmt.Sprintf(markup, "Calls", "7"), 1, false)
+
+	items := concatenateTwoTables(tableItemAt(t1Table, 10), tableItemAt(t2Table, 1))
+	assertStitchedTables(t, items, []int{1}, []string{"Metric", "Rows", "Calls"})
+}
+
+// TestConcatenateResults_FewerContinuationHeadersAvoidsOverTrimming covers a
+// continuation that declares one header row while t1 declares two, with a
+// row-scoped data row in t2 matching t1's second header. Trimming t1's full
+// header run would delete that data row, so the rows must be kept instead.
+func TestConcatenateResults_FewerContinuationHeadersAvoidsOverTrimming(t *testing.T) {
+	t1Table := parsedTable(t,
+		`<table><tr><th>Col A</th><th>Col B</th></tr>`+
+			`<tr><th>Sub A</th><th>Sub B</th></tr>`+
+			`<tr><td>r1c1</td><td>r1c2</td></tr></table>`,
+		2, false)
+	t1Table.Caption = "Financial Summary"
+	t2Table := parsedTable(t,
+		`<table><tr><th scope="col">Col A</th><th scope="col">Col B</th></tr>`+
+			`<tr><th scope="row">Sub A</th><td>Sub B</td></tr>`+
+			`<tr><th scope="row">r2c1</th><td>r2c2</td></tr></table>`,
+		1, false)
+
+	cases := []captionCase{
+		{name: "no caption keeps both tables separate", wantHeaderRows: []int{2, 1}},
+		{name: "continuation caption stitches without trimming", caption2: "Financial Summary (continued)", wantHeaderRows: []int{2}},
+	}
+	wantFirstCol := []string{"Col A", "Sub A", "r1c1", "Col A", "Sub A", "r2c1"}
+	runCaptionCases(t, cases, t1Table, t2Table, wantFirstCol)
 }

@@ -118,7 +118,6 @@ type ChatResponse struct {
 
 // TokenUsage holds token usage split for one LLM call. Consumed by
 // LLMBundle for accurate Langfuse reporting and run aggregation.
-// Mirrors Python's common.token_utils.usage_from_response() split.
 type TokenUsage struct {
 	PromptTokens     int `json:"prompt_tokens"  mapstructure:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"  mapstructure:"completion_tokens"`
@@ -197,6 +196,10 @@ type OCRFileResponse struct {
 	Warnings []string `json:"-"`
 }
 
+// FeatureTools marks a listed model as supporting tool calling. The model
+// settings page reads it from a listing's `features` to set `is_tools`.
+const FeatureTools = "is_tools"
+
 type ListModelResponse struct {
 	Name          string   `json:"name"`
 	ContextLength *int     `json:"context_length"`
@@ -210,6 +213,9 @@ type ListModelResponse struct {
 	MaxDimension       *int           `json:"max_dimension"`  // used by embedding models
 	MaxBatchSize       *int           `json:"max_batch_size"` // used by embedding models
 	Dimensions         []int          `json:"dimensions"`
+	// Features names the capabilities the provider's listing declares, such as
+	// FeatureTools. Empty means the listing does not say.
+	Features []string `json:"features,omitempty"`
 }
 
 type ParseFileResponse struct {
@@ -430,7 +436,7 @@ type EmbedRequest struct {
 	Images [][]byte // for image
 	Urls   []string // for image
 	// Query selects the query-side encoding for providers that embed queries
-	// and documents differently (Python's LLMBundle.encode_queries vs encode):
+	// and documents differently:
 	// Cohere/Bedrock-Cohere input_type=search_query, Voyage input_type=query,
 	// Jina task=retrieval.query, NVIDIA input_type=query, DashScope
 	// text_type=query. Providers without an asymmetric mode ignore it.
@@ -964,8 +970,7 @@ type ToolConfig struct {
 	ToolCallSession ToolCallSession // session that executes tool calls
 	// TerminalTools names tools whose successful result is already the final
 	// answer. When a round executes one of them, the loop stops and returns
-	// that result instead of feeding it back for another model round. Mirrors
-	// Python's chat_mdl.terminal_tools short-circuit (chat_model.py:619-627).
+	// that result instead of feeding it back for another model round.
 	// Empty disables the short-circuit (existing behaviour).
 	TerminalTools map[string]struct{}
 }
@@ -1070,7 +1075,6 @@ func (m *ChatModel) validateMaxOutput(config *ChatConfig) error {
 }
 
 // BindTools registers tools for the ChatModel to call.
-// Mirrors Python's Base.bind_tools() in rag/llm/chat_model.py.
 func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 	// Serialize tools to JSON if it's a list/map.
 	toolsJSON := ""
@@ -1094,8 +1098,7 @@ func (cm *ChatModel) BindTools(session ToolCallSession, tools interface{}) {
 
 // SetTerminalTools marks the named tools as terminal: once one executes
 // successfully, the tool loop stops and returns its result as the final answer
-// rather than re-invoking the model. Mirrors Python
-// `chat_mdl.mdl.terminal_tools = {...}`. Call after BindTools.
+// rather than re-invoking the model. Call after BindTools.
 func (cm *ChatModel) SetTerminalTools(names ...string) {
 	if cm.ToolConfig == nil {
 		return

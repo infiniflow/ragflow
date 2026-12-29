@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	fsconnector "ragflow/internal/syncer/connector/filesystem"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +35,6 @@ import (
 	"ragflow/internal/common"
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
-	"ragflow/internal/localfs"
 	"ragflow/internal/permission"
 	"ragflow/internal/permission/testsupport"
 	"ragflow/internal/service/document"
@@ -95,7 +95,7 @@ func seedLocalSource(t *testing.T, db *gorm.DB, kbID, connectorID, root string) 
 	if err := db.Create(&entity.Connector{
 		ID: connectorID, TenantID: "tenant-1", UserID: "user-1", Name: "notes",
 		Source: "filesystem", InputType: "local", Status: "schedule",
-		RootIdentity: localfs.RootIdentity(root),
+		RootIdentity: fsconnector.RootIdentity(root),
 		SourceState:  "replaced",
 		Config:       entity.ConnectorConfig{"root": root},
 	}).Error; err != nil {
@@ -159,7 +159,7 @@ func TestLocalSourceGetRequiresReadAccess(t *testing.T) {
 	}
 	if allowedBody.Code != int(common.CodeSuccess) ||
 		allowedBody.Data["root"] != root ||
-		allowedBody.Data["root_identity"] != localfs.RootIdentity(root) ||
+		allowedBody.Data["root_identity"] != fsconnector.RootIdentity(root) ||
 		allowedBody.Data["source_state"] != "replaced" {
 		t.Fatalf("authorized read = %s", allowedRecorder.Body.String())
 	}

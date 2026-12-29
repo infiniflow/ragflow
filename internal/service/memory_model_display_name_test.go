@@ -66,7 +66,7 @@ func TestMemoryResponsesResolveAuthoritativeModelIDsToDisplayNames(t *testing.T)
 
 	created, err := svc.CreateMemory(ctx, &CreateMemoryRequest{
 		Name:       "display-name-memory",
-		MemoryType: []string{"raw"},
+		MemoryType: []string{"memory_facts"},
 		EmbdID:     builtinRef,
 		LLMID:      llmRef1,
 	})
@@ -86,6 +86,12 @@ func TestMemoryResponsesResolveAuthoritativeModelIDsToDisplayNames(t *testing.T)
 	}
 	if stored.LLMID != llmRowID1 {
 		t.Fatalf("stored llm_id = %q, want authoritative row id %q", stored.LLMID, llmRowID1)
+	}
+	if stored.Temperature != 0.1 || created.Temperature != 0.1 {
+		t.Fatalf("stored temperature %g, response %g, want 0.1", stored.Temperature, created.Temperature)
+	}
+	if want := int64(dao.MemoryTypeRaw | dao.MemoryTypeFacts); stored.MemoryType != want {
+		t.Fatalf("stored memory type = %d, want %d (raw + facts)", stored.MemoryType, want)
 	}
 	if stored.TenantLLMID == nil || *stored.TenantLLMID != llmRowID1 {
 		t.Fatalf("stored tenant_llm_id = %v, want %q", stored.TenantLLMID, llmRowID1)

@@ -26,6 +26,7 @@ import {
 import { GenerateType, ProcessingType } from '@/constants/knowledge';
 import {
   BookOpenText,
+  Layers,
   ListIndentDecrease,
   ListTree,
   Waypoints,
@@ -38,6 +39,7 @@ enum BaseViewMode {
   Tree = 'tree',
   Graph = 'graph',
   MindMap = 'mindmap',
+  Ontology = 'ontology',
 }
 
 export const ViewMode = { ...BaseViewMode, ...PrivateViewMode };
@@ -54,6 +56,7 @@ export enum LeftPanelTab {
 
 export const StructureKinds = [
   ViewMode.Graph,
+  ViewMode.Ontology,
   ViewMode.MindMap,
   ...PrivateStructureKinds,
 ] as const;
@@ -66,6 +69,7 @@ export const ViewModeLabelKeyMap: Record<ViewMode, string> = {
   [ViewMode.Tree]: 'knowledgeCompilation.navTree',
   [ViewMode.Graph]: 'knowledgeCompilation.graph',
   [ViewMode.MindMap]: 'knowledgeCompilation.structureMindmap',
+  [ViewMode.Ontology]: 'knowledgeCompilation.ontology',
   ...PrivateViewModeLabelKeyMap,
 };
 
@@ -76,6 +80,7 @@ export const ViewModeIconMap: Partial<Record<ViewMode, LucideIcon>> = {
   [ViewMode.Tree]: ListTree,
   [ViewMode.Graph]: Waypoints,
   [ViewMode.MindMap]: ListIndentDecrease,
+  [ViewMode.Ontology]: Layers,
   ...PrivateViewModeIconMap,
 };
 
@@ -100,6 +105,9 @@ export const ViewModeGenerateTypeMap: Record<GenerableViewMode, GenerateType> =
     [ViewMode.Skills]: GenerateType.ToSkills,
     [ViewMode.Graph]: GenerateType.KnowledgeGraph,
     [ViewMode.MindMap]: GenerateType.MindMap,
+    // An ontology template compiles through the graph pipeline, so it shares
+    // the graph trace and the graph generate action.
+    [ViewMode.Ontology]: GenerateType.KnowledgeGraph,
     ...PrivateViewModeGenerateTypeMap,
   };
 
@@ -111,5 +119,6 @@ export const ViewModePresenceKindMap: Partial<Record<ViewMode, string>> = {
   [ViewMode.Tree]: 'tree',
   [ViewMode.Graph]: 'graph',
   [ViewMode.MindMap]: 'mindmap',
+  [ViewMode.Ontology]: 'ontology',
   ...PrivateViewModePresenceKindMap,
 };

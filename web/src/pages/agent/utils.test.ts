@@ -220,7 +220,7 @@ describe('transformParserParams markdown settings', () => {
   });
 });
 
-it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
+it('drops retired parser options when saving a canvas without opening the parser', () => {
   const node = {
     id: 'Parser:test',
     type: 'ragNode',
@@ -231,7 +231,20 @@ it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
       form: {
         setups: [
           { fileFormat: FileType.TextMarkdown, remove_toc: true },
-          { fileFormat: FileType.PDF, remove_toc: true },
+          {
+            fileFormat: FileType.PDF,
+            remove_toc: true,
+            parse_method: 'TCADP Parser',
+            table_result_type: '1',
+          },
+          {
+            fileFormat: FileType.Spreadsheet,
+            parse_method: 'TCADP Parser',
+            tcadp_api_key: 'unused',
+            tcadp_apiserver: 'unused',
+            table_result_type: '1',
+            markdown_image_response_type: '1',
+          },
         ],
       },
     },
@@ -241,12 +254,25 @@ it('drops the saved Markdown TOC switch when saving a parser canvas', () => {
 
   expect(saved.graph?.nodes[0].data.form?.setups).toEqual([
     { fileFormat: FileType.TextMarkdown },
-    { fileFormat: FileType.PDF, remove_toc: true },
+    {
+      fileFormat: FileType.PDF,
+      remove_toc: true,
+      parse_method: 'TCADP Parser',
+      table_result_type: '1',
+    },
+    { fileFormat: FileType.Spreadsheet },
   ]);
   expect(saved.components[node.id].obj.params).toMatchObject({
     markdown: { order_index: 0 },
-    pdf: { remove_toc: true },
+    pdf: {
+      remove_toc: true,
+      parse_method: 'TCADP Parser',
+      table_result_type: '1',
+    },
   });
+  expect(saved.components[node.id].obj.params.spreadsheet).not.toHaveProperty(
+    'parse_method',
+  );
 });
 
 describe('transformParserParams vision settings', () => {

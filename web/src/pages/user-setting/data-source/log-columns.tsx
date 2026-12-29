@@ -43,7 +43,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'update_date',
       header: t('setting.timeStarted'),
-      meta: { headerClassName: 'w-44' },
+      meta: { headerCellClassName: 'w-44' },
       cell: ({ row }) => (
         <div className="flex items-center gap-2 text-text-primary">
           {row.original.update_date
@@ -55,7 +55,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'status',
       header: t('knowledgeDetails.status'),
-      meta: { headerClassName: 'w-28' },
+      meta: { headerCellClassName: 'w-28' },
       cell: ({ row }) => (
         <FileStatusBadge
           status={row.original.status as RunningStatus}
@@ -70,7 +70,7 @@ export const getDataSourceLogsTableColumns = ({
     columns.push({
       id: 'connector_name',
       header: t('knowledgeDetails.datasourceLogs'),
-      meta: { headerClassName: 'w-40' },
+      meta: { headerCellClassName: 'w-40' },
       cell: ({ row }) => (
         <div className="text-text-primary truncate">
           {getSourceName?.(row.original.connector_id) ||
@@ -85,7 +85,7 @@ export const getDataSourceLogsTableColumns = ({
     columns.push({
       accessorKey: 'kb_name',
       header: t('knowledgeDetails.dataset'),
-      meta: { headerClassName: 'w-1/4' },
+      meta: { headerCellClassName: 'w-1/4' },
       cell: ({ row }) => (
         <div
           className="flex items-center gap-2 text-text-primary cursor-pointer"
@@ -106,7 +106,7 @@ export const getDataSourceLogsTableColumns = ({
     {
       accessorKey: 'task_type',
       header: 'Task Type',
-      meta: { headerClassName: 'w-28' },
+      meta: { headerCellClassName: 'w-28' },
       cell: ({ row }) => row.original.task_type || 'sync',
     },
     {

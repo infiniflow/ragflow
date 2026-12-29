@@ -127,7 +127,7 @@ func newTelegramChannelFromConfig(accountID string, cfg map[string]any) (*telegr
 	}
 
 	// APIBaseURL is intentionally optional and is useful for Bot API-compatible
-	// proxies and tests. The Python implementation defaults to api.telegram.org.
+	// proxies and tests; when empty, the client defaults to api.telegram.org.
 	baseURL := firstString(cfg, "api_base_url", "base_url")
 	return newTelegramChannel(telegramAccount{
 		AccountID:  accountID,

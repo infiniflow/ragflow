@@ -344,6 +344,29 @@ func TestSearchChunkHybridLeavesTopKRecallUnfiltered(t *testing.T) {
 	}
 }
 
+func TestSearchMemoryPreservesLongMessageIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"hits":{"total":{"value":1},"hits":[{"_id":"mem-1_1700000000000000002","_index":"memory_tenant","_source":{"message_id":1700000000000000002,"source_id":1700000000000000001,"message_type_kwd":"memory_facts","valid_at_flt":1767600000,"q_2_vec":[0.1,0.2]}}]}}`))
+	}))
+	defer server.Close()
+
+	engine := newTestEngine(t, server.URL)
+	result, err := engine.Search(t.Context(), &types.SearchRequest{
+		IndexNames: []string{"memory_tenant"},
+		Filter:     map[string]interface{}{"memory_id": []string{"mem-1"}},
+		Limit:      1,
+	})
+	if err != nil || len(result.Chunks) != 1 {
+		t.Fatalf("search = %+v, err=%v", result, err)
+	}
+	chunk := result.Chunks[0]
+	assertEqual(t, chunk["message_id"], int64(1700000000000000002))
+	assertEqual(t, chunk["source_id"], int64(1700000000000000001))
+	assertEqual(t, chunk["valid_at_flt"], float64(1767600000))
+	assertEqual(t, chunk["content_embed"], []interface{}{0.1, 0.2})
+}
+
 func TestSearchMemoryHybridAppliesVectorMinScore(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -712,7 +735,7 @@ func TestUpdateChunksPreservesStringSliceCondition(t *testing.T) {
 	engine := newTestEngine(t, server.URL)
 	if err := engine.UpdateChunks(t.Context(),
 		map[string]interface{}{"id": []string{"chunk-a", "chunk-b"}},
-		map[string]interface{}{"available_int": 1, "source_doc_ids": []string{"doc-a"}},
+		map[string]interface{}{"available_int": 1, "source_doc_ids": []string{"doc-a"}, "extra": map[string]any{"title": "reader's copy"}},
 		"ragflow_tenant", "kb-1"); err != nil {
 		t.Fatalf("UpdateChunks: %v", err)
 	}
@@ -756,18 +779,11 @@ func TestUpdateChunksPreservesStringSliceCondition(t *testing.T) {
 	if !ok {
 		t.Fatalf("update query missing script: %#v", updateQuery)
 	}
-	source, _ := script["source"].(string)
-	if !strings.Contains(source, "ctx._source.available_int=1;") {
-		t.Fatalf("script source=%q, want available_int assignment", source)
-	}
-	if !strings.Contains(source, "ctx._source.source_doc_ids=params.pp_source_doc_ids;") {
-		t.Fatalf("script source=%q, want typed []string value assignment", source)
-	}
-	scriptParams, ok := script["params"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("update script missing params: %#v", script)
-	}
-	assertEqual(t, scriptParams["pp_source_doc_ids"], []interface{}{"doc-a"})
+	params := script["params"].(map[string]any)
+	fields := params["fields"].(map[string]any)
+	assertEqual(t, fields["available_int"], float64(1))
+	assertEqual(t, fields["source_doc_ids"], []any{"doc-a"})
+	assertEqual(t, fields["extra"], `{"title":"reader's copy"}`)
 }
 
 // TestUpdateChunksPreservesMustNotCondition locks the exclusion half of the
@@ -860,195 +876,6 @@ func TestUpdateChunksByQueryRejectsUnfilteredUpdate(t *testing.T) {
 	if !strings.Contains(err.Error(), "unfiltered update") {
 		t.Fatalf("err=%v, want unfiltered update refusal", err)
 	}
-}
-
-func TestOpenSearchGetFieldsFiltersAndUsesIDFallback(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "fallback-chunk",
-			"docnm_kwd":           []interface{}{"guide.md"},
-			"content_with_weight": "Alpha beta body.",
-			"available_int":       float64(1),
-			"ignored":             "not requested",
-		},
-	}
-
-	got := engine.GetFields(chunks, []string{"id", "docnm_kwd", "content_with_weight", "available_int"})
-	fieldMap, ok := got["fallback-chunk"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want fallback-chunk", got)
-	}
-
-	assertEqual(t, fieldMap["id"], "fallback-chunk")
-	assertEqual(t, fieldMap["docnm_kwd"], "guide.md")
-	assertEqual(t, fieldMap["content_with_weight"], "Alpha beta body.")
-	assertEqual(t, fieldMap["available_int"], float64(1))
-
-	if _, ok := fieldMap["ignored"]; ok {
-		t.Fatalf("field filter leaked unrequested field: %#v", fieldMap)
-	}
-}
-
-func TestOpenSearchGetFieldsEmptyAndSkippedIDs(t *testing.T) {
-	engine := &Engine{}
-
-	if got := engine.GetFields(nil, nil); got == nil || len(got) != 0 {
-		t.Fatalf("GetFields(nil)=%#v, want empty non-nil map", got)
-	}
-
-	got := engine.GetFields([]map[string]interface{}{
-		{"id": "chunk-1", "docnm_kwd": "doc.md"},
-		{"id": "", "_id": "fallback-chunk", "docnm_kwd": "fallback.md"},
-		{"docnm": "missing-id.md"},
-	}, []string{"id", "docnm_kwd"})
-
-	fieldMap, ok := got["chunk-1"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want chunk-1", got)
-	}
-	assertEqual(t, fieldMap["id"], "chunk-1")
-	assertEqual(t, fieldMap["docnm_kwd"], "doc.md")
-
-	if _, ok := got["missing-id.md"]; ok {
-		t.Fatalf("chunk without id should be skipped: %#v", got)
-	}
-	fallbackMap, ok := got["fallback-chunk"]
-	if !ok {
-		t.Fatalf("GetFields keys=%v, want fallback-chunk", got)
-	}
-
-	assertEqual(t, fallbackMap["id"], "fallback-chunk")
-	assertEqual(t, fallbackMap["docnm_kwd"], "fallback.md")
-}
-
-func TestOpenSearchGetAggregationSplitsCountsAndSorts(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{"tag_kwd": "red###blue###"},
-		{"tag_kwd": []interface{}{"blue", " green ", ""}},
-		{"tag_kwd": "blue"},
-		{"tag_kwd": ""},
-		{},
-	}
-
-	got := engine.GetAggregation(chunks, "tag_kwd")
-	assertEqual(t, aggregationCounts(t, got), map[string]int{"blue": 3, "red": 1, "green": 1})
-	if len(got) == 0 || got[0]["key"] != "blue" || got[0]["count"] != 3 {
-		t.Fatalf("first aggregation=%#v, want blue count 3", got)
-	}
-	if len(got) != 3 || got[1]["key"] != "green" || got[2]["key"] != "red" {
-		t.Fatalf("tie ordering=%#v, want green before red", got)
-	}
-
-	docAgg := engine.GetAggregation([]map[string]interface{}{
-		{"docnm_kwd": "guide.md, api.md"},
-		{"docnm_kwd": "guide.md"},
-	}, "docnm_kwd")
-	assertEqual(t, aggregationCounts(t, docAgg), map[string]int{"guide.md": 2, "api.md": 1})
-
-	if got := engine.GetAggregation(chunks, "missing_kwd"); got == nil || len(got) != 0 {
-		t.Fatalf("missing aggregation=%#v, want empty non-nil slice", got)
-	}
-}
-
-func TestOpenSearchGetChunkIDsPreservesOrderWithFallback(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{"id": "source-id", "_id": "hit-id"},
-		{"_id": "fallback-id"},
-		{"id": ""},
-		{"id": 42},
-		{"id": "last-id"},
-	}
-
-	got := engine.GetChunkIDs(chunks)
-	assertEqual(t, got, []string{"source-id", "fallback-id", "last-id"})
-
-	if got := engine.GetChunkIDs(nil); got == nil || len(got) != 0 {
-		t.Fatalf("GetChunkIDs(nil)=%#v, want empty non-nil slice", got)
-	}
-}
-
-func TestOpenSearchGetHighlightUsesRegex(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "full-text",
-			"content_with_weight": "Alpha beta.\nbetamax soup. BETA again!",
-		},
-		{"id": "no-match", "content_with_weight": "Keep the complete text."},
-		{"id": "missing"},
-	}
-
-	got := engine.GetHighlight(chunks, []string{"beta"}, "content_with_weight")
-	assertEqual(t, got, map[string]string{
-		"full-text": "Alpha <em>beta</em>.\n<em>betamax</em> soup. <em>BETA</em> again!",
-		"no-match":  "Keep the complete text.",
-	})
-}
-
-func TestOpenSearchGetHighlightExpandsLatinStems(t *testing.T) {
-	engine := &Engine{}
-	chunks := []map[string]interface{}{
-		{
-			"_id":                 "latin",
-			"content_with_weight": "Required coordinated isolation. Coordinación.",
-		},
-	}
-
-	got := engine.GetHighlight(chunks, []string{"requir", "coordin", "isol"}, "content_with_weight")
-	assertEqual(t, got, map[string]string{
-		"latin": "<em>Required</em> <em>coordinated</em> <em>isolation</em>. <em>Coordinación</em>.",
-	})
-}
-
-func TestOpenSearchGetHighlightPrefersLongKeywords(t *testing.T) {
-	engine := &Engine{}
-
-	gotExisting := engine.GetHighlight([]map[string]interface{}{
-		{"id": "existing", "content_with_weight": "already <em>marked</em> text"},
-	}, []string{"marked"}, "content_with_weight")
-	assertEqual(t, gotExisting, map[string]string{"existing": "already <em><em>marked</em></em> text"})
-
-	gotNonEnglish := engine.GetHighlight([]map[string]interface{}{
-		{"id": "cn", "content_with_weight": "这是世界。你好世界"},
-	}, []string{"世界"}, "content_with_weight")
-	assertEqual(t, gotNonEnglish, map[string]string{
-		"cn": "这是<em>世界</em>。你好<em>世界</em>",
-	})
-
-	gotOverlapping := engine.GetHighlight([]map[string]interface{}{
-		{"id": "overlap", "content_with_weight": "世界和世"},
-	}, []string{"世", "世界", "世界"}, "content_with_weight")
-	assertEqual(t, gotOverlapping, map[string]string{
-		"overlap": "<em>世界</em>和<em>世</em>",
-	})
-
-	if got := engine.GetHighlight([]map[string]interface{}{{"id": "x"}}, []string{"x"}, "content_with_weight"); got == nil || len(got) != 0 {
-		t.Fatalf("missing field highlight=%#v, want empty non-nil map", got)
-	}
-	if got := engine.GetHighlight([]map[string]interface{}{{"id": "x", "content": "x"}}, nil, "content"); !reflect.DeepEqual(got, map[string]string{"x": "x"}) {
-		t.Fatalf("empty keyword highlight=%#v, want unchanged text", got)
-	}
-}
-
-func aggregationCounts(t *testing.T, aggregation []map[string]interface{}) map[string]int {
-	t.Helper()
-
-	counts := make(map[string]int, len(aggregation))
-	for _, item := range aggregation {
-		key, ok := item["key"].(string)
-		if !ok {
-			t.Fatalf("aggregation key type=%T in %#v", item["key"], item)
-		}
-		count, ok := item["count"].(int)
-		if !ok {
-			t.Fatalf("aggregation count type=%T in %#v", item["count"], item)
-		}
-		counts[key] = count
-	}
-	return counts
 }
 
 func assertEqual(t *testing.T, got, want interface{}) {

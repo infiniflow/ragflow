@@ -66,7 +66,6 @@ type AskDelta struct {
 type AskStreamOptions struct {
 	SearchID               string
 	DocIDs                 []string
-	UseKG                  *bool
 	TopK                   *int
 	RerankCandidatesCount  *int
 	CrossLanguages         []string
@@ -181,7 +180,6 @@ func (s *AskService) run(ctx context.Context, llm StreamingLLM, question string,
 		Datasets:               common.StringSlice(datasetIDs),
 		Question:               question,
 		DocIDs:                 opts.DocIDs,
-		UseKG:                  opts.UseKG,
 		TopK:                   ptrInt(topK),
 		RerankCandidatesCount:  ptrInt(rerankCandidatesCount),
 		CrossLanguages:         opts.CrossLanguages,

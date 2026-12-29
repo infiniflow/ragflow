@@ -33,28 +33,34 @@ import (
 func TestMySQLMigrateColumnPreservesDatetimePrecision(t *testing.T) {
 	for _, precision := range []int{0, 3, 6} {
 		for _, tc := range []struct {
-			name  string
-			model interface{}
-			ddl   string
+			name           string
+			model          interface{}
+			ddl            string
+			storedNullable bool
+			expectDDL      bool
 		}{
 			{"inferred type", &struct {
 				Value *time.Time `gorm:"column:value"`
-			}{}, ""},
+			}{}, "", true, false},
 			{"explicit type", &struct {
 				Value *time.Time `gorm:"column:value;type:datetime"`
-			}{}, ""},
+			}{}, "", true, false},
 			{"explicit precision", &struct {
 				Value *time.Time `gorm:"column:value;precision:6"`
-			}{}, ""},
+			}{}, "", true, false},
+			// GORM 1.31 only reconciles the NOT NULL -> NULL direction; the
+			// reverse is skipped to avoid failing on existing NULL rows. Test
+			// the direction it does migrate so the stored precision is still
+			// checked when nullability changes.
 			{"nullability", &struct {
-				Value *time.Time `gorm:"column:value;not null"`
-			}{}, " NOT NULL"},
+				Value *time.Time `gorm:"column:value"`
+			}{}, "", false, true},
 			{"default", &struct {
 				Value *time.Time `gorm:"column:value;default:'2000-01-01 00:00:00'"`
-			}{}, " DEFAULT '2000-01-01 00:00:00'"},
+			}{}, " DEFAULT '2000-01-01 00:00:00'", true, true},
 			{"comment", &struct {
 				Value *time.Time `gorm:"column:value;comment:clock"`
-			}{}, " COMMENT 'clock'"},
+			}{}, " COMMENT 'clock'", true, true},
 		} {
 			t.Run(fmt.Sprintf("precision_%d/%s", precision, tc.name), func(t *testing.T) {
 				db, mock := openMySQLSpecMock(t)
@@ -76,7 +82,7 @@ func TestMySQLMigrateColumnPreservesDatetimePrecision(t *testing.T) {
 					DataTypeValue:    sql.NullString{String: "datetime", Valid: true},
 					ColumnTypeValue:  sql.NullString{String: storedType, Valid: true},
 					DecimalSizeValue: sql.NullInt64{Int64: int64(precision), Valid: true},
-					NullableValue:    sql.NullBool{Bool: true, Valid: true},
+					NullableValue:    sql.NullBool{Bool: tc.storedNullable, Valid: true},
 					CommentValue:     sql.NullString{Valid: true},
 				}
 				var statements []string
@@ -85,14 +91,14 @@ func TestMySQLMigrateColumnPreservesDatetimePrecision(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if tc.ddl != "" {
+				if tc.expectDDL {
 					ddl := "ALTER TABLE `datetime_probe` MODIFY COLUMN `value` " + storedType + tc.ddl
 					mock.ExpectExec(regexp.QuoteMeta(ddl)).WillReturnResult(sqlmock.NewResult(0, 0))
 				}
 				if err := db.Migrator().MigrateColumn(tc.model, field, column); err != nil {
 					t.Fatalf("MigrateColumn: %v", err)
 				}
-				if tc.ddl == "" && len(statements) != 0 {
+				if !tc.expectDDL && len(statements) != 0 {
 					t.Fatalf("precision-only difference issued SQL: %v", statements)
 				}
 				if field.Precision != originalPrecision {

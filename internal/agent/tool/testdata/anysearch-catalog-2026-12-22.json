@@ -1,0 +1,365 @@
+[
+  {
+    "tag": "academic.citation",
+    "parameters": [
+      "filter",
+      "id",
+      "op",
+      "sort",
+      "type",
+      "year"
+    ]
+  },
+  {
+    "tag": "academic.paper",
+    "parameters": [
+      "authors",
+      "doi",
+      "language",
+      "min_citations",
+      "open_access",
+      "publication_type",
+      "sort",
+      "venue",
+      "year"
+    ]
+  },
+  {
+    "tag": "agriculture.stats",
+    "parameters": [
+      "area",
+      "domain",
+      "element",
+      "item",
+      "partner",
+      "year"
+    ]
+  },
+  {
+    "tag": "business.company",
+    "parameters": [
+      "company_name",
+      "dimension",
+      "keyword",
+      "search_key",
+      "type"
+    ]
+  },
+  {
+    "tag": "business.jobs",
+    "parameters": [
+      "country",
+      "keyword",
+      "location",
+      "salary_min",
+      "type"
+    ]
+  },
+  {
+    "tag": "business.people",
+    "parameters": [
+      "keyword",
+      "location",
+      "person_name",
+      "seniority",
+      "title",
+      "type"
+    ]
+  },
+  {
+    "tag": "code.doc",
+    "parameters": [
+      "library",
+      "precision",
+      "read_id"
+    ]
+  },
+  {
+    "tag": "code.qa",
+    "parameters": [
+      "library",
+      "precision",
+      "read_id"
+    ]
+  },
+  {
+    "tag": "code.snippet",
+    "parameters": [
+      "lang",
+      "path",
+      "precision",
+      "read_id",
+      "regex",
+      "repo"
+    ]
+  },
+  {
+    "tag": "cybersecurity.asset",
+    "parameters": [
+      "target"
+    ]
+  },
+  {
+    "tag": "cybersecurity.malware",
+    "parameters": [
+      "ioc"
+    ]
+  },
+  {
+    "tag": "cybersecurity.threat_intel",
+    "parameters": [
+      "target",
+      "type"
+    ]
+  },
+  {
+    "tag": "cybersecurity.vuln",
+    "parameters": [
+      "type",
+      "value"
+    ]
+  },
+  {
+    "tag": "energy.electricity",
+    "parameters": [
+      "date_end",
+      "date_start",
+      "frequency",
+      "location",
+      "metric",
+      "type"
+    ]
+  },
+  {
+    "tag": "energy.production",
+    "parameters": [
+      "date_end",
+      "date_start",
+      "frequency",
+      "keyword",
+      "location"
+    ]
+  },
+  {
+    "tag": "environment.aqi",
+    "parameters": [
+      "location"
+    ]
+  },
+  {
+    "tag": "film.info",
+    "parameters": [
+      "language"
+    ]
+  },
+  {
+    "tag": "finance.calendar",
+    "parameters": [
+      "currency",
+      "date_range",
+      "event",
+      "event_type",
+      "exchange",
+      "market",
+      "report_period",
+      "symbol",
+      "type"
+    ]
+  },
+  {
+    "tag": "finance.fundamental",
+    "parameters": [
+      "aggregation",
+      "date_range",
+      "document_type",
+      "market",
+      "report_basis",
+      "report_period",
+      "selection",
+      "symbol",
+      "type"
+    ]
+  },
+  {
+    "tag": "finance.macro",
+    "parameters": [
+      "date_range",
+      "market",
+      "measure",
+      "period",
+      "tenor",
+      "type"
+    ]
+  },
+  {
+    "tag": "finance.news",
+    "parameters": [
+      "date_range",
+      "market",
+      "period",
+      "report_period",
+      "symbol",
+      "type"
+    ]
+  },
+  {
+    "tag": "finance.quote",
+    "parameters": [
+      "adjustment",
+      "date_range",
+      "frequency",
+      "market",
+      "nav_type",
+      "operation",
+      "period",
+      "sort",
+      "symbol",
+      "type"
+    ]
+  },
+  {
+    "tag": "finance.screen",
+    "parameters": [
+      "dividend_yield",
+      "exchange",
+      "industry",
+      "market",
+      "market_cap",
+      "page",
+      "pe",
+      "roe",
+      "snapshot_date",
+      "sort",
+      "symbol",
+      "type"
+    ]
+  },
+  {
+    "tag": "gaming.esports",
+    "parameters": [
+      "champion",
+      "count",
+      "division",
+      "game_name",
+      "match_id",
+      "queue",
+      "region",
+      "tier",
+      "type"
+    ]
+  },
+  {
+    "tag": "gaming.store",
+    "parameters": [
+      "language",
+      "region"
+    ]
+  },
+  {
+    "tag": "general.general",
+    "parameters": []
+  },
+  {
+    "tag": "general.realtime",
+    "parameters": []
+  },
+  {
+    "tag": "health.drug",
+    "parameters": [
+      "info",
+      "type"
+    ]
+  },
+  {
+    "tag": "health.stats",
+    "parameters": [
+      "indicator",
+      "location",
+      "sex",
+      "year"
+    ]
+  },
+  {
+    "tag": "health.trial",
+    "parameters": [
+      "location",
+      "phase",
+      "status",
+      "updated_since"
+    ]
+  },
+  {
+    "tag": "ip.patent",
+    "parameters": [
+      "applicant",
+      "cpc",
+      "date_start",
+      "ipc",
+      "keyword",
+      "type"
+    ]
+  },
+  {
+    "tag": "legal.enforcement",
+    "parameters": [
+      "jurisdiction"
+    ]
+  },
+  {
+    "tag": "legal.judicial",
+    "parameters": [
+      "case_type",
+      "document_type",
+      "jurisdiction",
+      "language"
+    ]
+  },
+  {
+    "tag": "legal.legislation",
+    "parameters": [
+      "document_type",
+      "jurisdiction",
+      "language"
+    ]
+  },
+  {
+    "tag": "resource.image",
+    "parameters": [
+      "type"
+    ]
+  },
+  {
+    "tag": "resource.video",
+    "parameters": []
+  },
+  {
+    "tag": "social_media.social_media",
+    "parameters": [
+      "keyword",
+      "type"
+    ]
+  },
+  {
+    "tag": "travel.flight",
+    "parameters": [
+      "adults",
+      "arrival",
+      "cabin_class",
+      "children",
+      "currency",
+      "date",
+      "departure",
+      "infants",
+      "max_stops",
+      "return_date"
+    ]
+  },
+  {
+    "tag": "travel.flight_status",
+    "parameters": [
+      "date",
+      "departure",
+      "flight_number"
+    ]
+  }
+]

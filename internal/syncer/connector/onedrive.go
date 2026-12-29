@@ -44,8 +44,7 @@ const (
 	onedriveMaxJSONResponseSize  = 16 * 1024 * 1024
 )
 
-// onedriveSupportedExtensions mirrors the extension set used by the Python
-// OneDrive connector.
+// onedriveSupportedExtensions lists the file extensions indexed by the OneDrive connector.
 var onedriveSupportedExtensions = map[string]struct{}{
 	".pdf":  {},
 	".docx": {},
@@ -82,7 +81,7 @@ type OneDriveConnector struct {
 	getBytes           func(ctx context.Context, apiURL string) ([]byte, error)
 }
 
-// NewOneDriveConnector creates a OneDrive connector from Python-compatible config.
+// NewOneDriveConnector creates a OneDrive connector from connector config.
 func NewOneDriveConnector(config map[string]any) (*OneDriveConnector, error) {
 	credentials := configAnyMap(config["credentials"])
 	folderPath, err := normalizeOneDriveFolderPath(stringConfig(config["folder_path"]))

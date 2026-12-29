@@ -49,7 +49,7 @@ export function ModelInputs({ snapshot }: { snapshot?: IModelInputSnapshot }) {
             src={snapshot}
             displaySize
             collapseStringsAfterLength={100000000000}
-            className={`${styles.modelInputs} max-h-[400px] overflow-auto break-words bg-muted p-2`}
+            className={`${styles.modelInputs} max-h-[400px] overflow-auto break-words bg-bg-card p-2`}
           />
         </div>
       ) : (

@@ -651,3 +651,27 @@ func TestMinioStorage_TenantID(t *testing.T) {
 	// Cleanup
 	storage.Remove(ctx, bucket, key, tenantID)
 }
+
+func TestMinioStorage_RemoveMany(t *testing.T) {
+	store := newTestMinioStorage(t)
+	ctx := t.Context()
+
+	bucket := "test-bucket"
+	keys := make([]string, 25)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("remove-many-%d-%d.bin", time.Now().UnixNano(), i)
+		if err := store.Put(ctx, bucket, keys[i], []byte("payload")); err != nil {
+			t.Fatalf("Put %s: %v", keys[i], err)
+		}
+	}
+	// Include a missing key and duplicates to verify idempotency against real MinIO.
+	input := append([]string{"", keys[0], "nonexistent-remove-many-key"}, keys...)
+	if err := RemoveMany(ctx, store, bucket, input); err != nil {
+		t.Fatalf("RemoveMany: %v", err)
+	}
+	for _, key := range keys {
+		if store.ObjExist(ctx, bucket, key) {
+			t.Fatalf("key %s still exists after RemoveMany", key)
+		}
+	}
+}
