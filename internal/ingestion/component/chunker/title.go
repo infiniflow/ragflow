@@ -281,18 +281,35 @@ func isLongMixedHanLine(s string) bool {
 }
 
 // hasBodySentencePunct reports whether a regex-matched candidate reads as a
-// declarative or multi-sentence body line rather than a heading. Chinese
-// periods and semicolons mark prose sentences; question and exclamation marks
-// are allowed at the end of a short heading and rejected when further sentence
-// text follows them.
+// declarative or multi-sentence body line rather than a heading. Chinese and
+// ASCII periods/semicolons mark prose sentences (after stripping leading
+// numbering markers so multi-level prefixes like "1.1 " or "1.2.3. " stay
+// headings); question and exclamation marks are allowed at the end of a short
+// heading and rejected when further sentence text follows them.
 func hasBodySentencePunct(s string) bool {
 	if strings.HasPrefix(s, "#") || notTitleException.MatchString(s) {
 		return false
 	}
 	rest := strings.TrimSpace(numberedMarkerRe.ReplaceAllString(s, ""))
-	if strings.ContainsAny(rest, "。；") {
+	if strings.ContainsAny(rest, "。；;") || hasSentencePeriod(rest) {
 		return true
 	}
+	return hasTextAfterExclaimOrQuestion(rest)
+}
+
+func hasSentencePeriod(rest string) bool {
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '.' {
+			continue
+		}
+		if i+1 == len(rest) || rest[i+1] == ' ' || rest[i+1] == '\t' {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTextAfterExclaimOrQuestion(rest string) bool {
 	seenTermPunct := false
 	for _, r := range rest {
 		if !seenTermPunct {
@@ -309,9 +326,10 @@ func hasBodySentencePunct(s string) bool {
 }
 
 // numberedMarkerRe matches a numbering prefix followed by whitespace: "(1) ",
-// "（一）", "1. ", "一、", "第三章 ". The whitespace after such a marker is
-// structural, not word separation, so headingTooLong must look past it.
-var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六七八九十百]{1,3}[\)）]|[0-9]{1,3}[\.、．\)）]|[零一二三四五六七八九十百]{1,4}[、.．]|第[零一二三四五六七八九十百0-9]+[章节])[ \t\x{3000}]+`)
+// "（一）", "1. ", "1.1 ", "1.2.3. ", "一、", "第三章 ". The whitespace after such
+// a marker is structural, not word separation, so headingTooLong and
+// hasBodySentencePunct must look past it.
+var numberedMarkerRe = regexp.MustCompile(`^(?:[\(（][0-9零一二三四五六七八九十百]{1,3}[\)）]|[0-9]{1,3}(?:\.[0-9]{1,3})+[\.、．\)）]?|[0-9]{1,3}[\.、．\)）]|[零一二三四五六七八九十百]{1,4}[、.．]|第[零一二三四五六七八九十百0-9]+[章节])[ \t\x{3000}]+`)
 
 // headingTooLong reports whether a line is too long to be a heading. A numbered
 // body paragraph that happens to start like a heading — "(1)社区口腔健康教育：
