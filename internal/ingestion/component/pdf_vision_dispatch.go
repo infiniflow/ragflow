@@ -191,7 +191,10 @@ func dispatchPDFBackend(ctx context.Context, db *gorm.DB, filename string, binar
 		}
 		// A soft backend (SoMark) with no tenant instance falls through.
 	}
-	vision := resolveVisionBackend(ctx, db, tenantID, setup)
+	vision, err := resolveVisionBackend(ctx, db, tenantID, setup)
+	if err != nil {
+		return parser.ParseResult{}, true, err
+	}
 	if vision == nil {
 		return parser.ParseResult{}, false, nil
 	}
@@ -1814,18 +1817,18 @@ func paddleOCRRequestTimeout(setup schema.ParserSetup, apiConfig *modelModule.AP
 // A composite selector carries the provider. A UUID must be resolved in its tenant.
 var selectedPDFOCRProvider = defaultSelectedPDFOCRProvider
 
-func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) string {
+func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
 	var name, modelName, instanceName string
 	if strings.Contains(selector, "@") {
 		var err error
 		modelName, instanceName, name, err = common.ParseCompositeModelName(selector)
 		if err != nil {
-			return ""
+			return "", nil
 		}
 	} else {
 		if db == nil || tenantID == "" || selector == "" {
-			return ""
+			return "", nil
 		}
 		resolved, err := resolveModelConfigByRef(ctx, db, tenantID, entity.ModelTypeOCR, selector)
 		if err != nil {
@@ -1833,9 +1836,9 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 			// its reference out of generic VLM dispatch.
 			_, provider, lookupErr := lookupTenantModelForDispatch(ctx, db, tenantID, selector)
 			if lookupErr == nil && strings.EqualFold(modelModule.CatalogProviderName(provider.ProviderName), "XiaomiOCR") {
-				return "XiaomiOCR"
+				return "XiaomiOCR", nil
 			}
-			return ""
+			return "", nil
 		}
 		name = resolved.driver.Name()
 	}
@@ -1843,53 +1846,77 @@ func defaultSelectedPDFOCRProvider(ctx context.Context, db *gorm.DB, tenantID, s
 	case "mistral":
 		// Mistral also serves vision models. A UUID was already resolved as OCR.
 		if strings.Contains(selector, "@") && !modelModule.IsMistralOCRModelReference(selector) {
-			return ""
+			return "", nil
 		}
-		return "Mistral OCR"
+		return "Mistral OCR", nil
 	case "xinference":
-		if modelName != "" && !isXinferenceOCRDeployment(ctx, db, tenantID, name, instanceName, modelName) {
-			return ""
+		if modelName != "" {
+			ocr, err := isXinferenceOCRDeployment(ctx, db, tenantID, name, instanceName, modelName)
+			if err != nil {
+				return "", fmt.Errorf("Xinference model %q capability lookup: %w", modelName, err)
+			}
+			if !ocr {
+				return "", nil
+			}
 		}
-		return "Xinference"
+		return "Xinference", nil
 	case "minicpm-ocr":
-		return "MiniCPM-OCR"
+		return "MiniCPM-OCR", nil
 	case "xiaomiocr":
-		return "XiaomiOCR"
+		return "XiaomiOCR", nil
 	case "nace":
-		return "Nace"
+		return "Nace", nil
 	default:
-		return ""
+		return "", nil
 	}
 }
 
 // Xinference UIDs are local to an instance. A vision model can even be named
 // TeleOCR, so an enrolled model's capabilities take priority over the catalog.
-func isXinferenceOCRDeployment(ctx context.Context, db *gorm.DB, tenantID, providerName, instanceName, uid string) bool {
+func isXinferenceOCRDeployment(ctx context.Context, db *gorm.DB, tenantID, providerName, instanceName, uid string) (bool, error) {
 	catalogOCR := strings.EqualFold(uid, "TeleOCR")
 	if db == nil || tenantID == "" {
-		return catalogOCR
+		return catalogOCR, nil
 	}
 	provider, err := getTenantModelProviderByName(ctx, db, tenantID, providerName)
 	if err != nil {
-		return false
+		return false, err
 	}
 	instance, err := dao.NewTenantModelInstanceDAO().GetByProviderIDAndInstanceName(ctx, db, provider.ID, instanceName)
-	if err != nil || !strings.EqualFold(instance.Status, "active") {
-		return false
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !strings.EqualFold(instance.Status, "active") {
+		return false, fmt.Errorf("model instance %q is disabled", instanceName)
 	}
 	models, err := dao.NewTenantModelDAO().GetModelsByProviderIDAndInstanceIDAndModelName(ctx, db, provider.ID, instance.ID, uid)
 	if err != nil {
-		return false
+		return false, err
 	}
 	if len(models) == 0 {
-		return catalogOCR
+		return catalogOCR, nil
 	}
+	var disabledOCR, activeVision bool
 	for _, model := range models {
-		if model.Status == "active" && entity.ModelType(model.ModelType).Has(entity.ModelTypeOCR) {
-			return true
+		caps := entity.ModelType(model.ModelType)
+		if caps.Has(entity.ModelTypeOCR) {
+			if model.Status == "active" {
+				return true, nil
+			}
+			disabledOCR = true
+		}
+		if model.Status == "active" && caps.Has(entity.ModelTypeImage2Text) {
+			activeVision = true
 		}
 	}
-	return false
+	// A disabled OCR enrollment must not reach the vision catalog fallback.
+	if disabledOCR && !activeVision {
+		return false, fmt.Errorf("model %q is disabled", uid)
+	}
+	return false, nil
 }
 
 func dispatchSelectedOCRPDF(ctx context.Context, db *gorm.DB, filename string, binary []byte, tenantID, selector, provider string, setup schema.ParserSetup) (parser.ParseResult, error) {

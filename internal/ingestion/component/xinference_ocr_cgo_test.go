@@ -19,15 +19,20 @@
 package component
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"ragflow/internal/entity"
 	"ragflow/internal/ingestion/component/schema"
+
+	"gorm.io/gorm"
 )
 
 func TestTeleOCRUIDUsesEnrolledCapability(t *testing.T) {
@@ -38,13 +43,70 @@ func TestTeleOCRUIDUsesEnrolledCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, selector := range []string{"model-a", "TeleOCR@a@Xinference"} {
-		if got := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", selector); got != "" {
+		if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", selector); err != nil {
+			t.Fatal(err)
+		} else if got != "" {
 			t.Errorf("vision-only model %q routed to %q", selector, got)
 		}
 	}
 	// Instance b has no enrollment for this UID, so the catalog still applies.
-	if got := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "TeleOCR@b@Xinference"); got != "Xinference" {
+	if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "TeleOCR@b@Xinference"); err != nil {
+		t.Fatal(err)
+	} else if got != "Xinference" {
 		t.Errorf("unregistered TeleOCR resolved to %q", got)
+	}
+	if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "TeleOCR@missing@Xinference"); err != nil || got != "" {
+		t.Errorf("unknown instance: got %q, err=%v", got, err)
+	}
+}
+
+func TestTeleOCRDisabledEnrollment(t *testing.T) {
+	withSSRFBypass(t)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	db := seedImageOCRDB(t, "Xinference", srv.URL, "")
+	if err := db.Model(&entity.TenantModel{}).Where("id = ?", "model-a").Updates(map[string]any{
+		"model_name": "TeleOCR", "status": "inactive",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	setup := schema.ParserSetup{"parse_method": "TeleOCR@a@Xinference"}
+	_, handled, err := dispatchPDFBackend(t.Context(), db, "example.pdf", makeTestPDF(1), "tenant-1", setup)
+	if !handled || err == nil || !strings.Contains(err.Error(), "disabled") || calls.Load() != 0 {
+		t.Fatalf("handled=%v error=%v requests=%d", handled, err, calls.Load())
+	}
+
+	// A separately enrolled vision capability can still serve the same UID.
+	if err := db.Create(&entity.TenantModel{
+		ID: "vision-a", ProviderID: "provider", InstanceID: "instance-a",
+		ModelName: "TeleOCR", ModelType: int(entity.ModelTypeImage2Text), Status: "active",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
+	if err != nil || sel == nil || sel.kind != visionGeneric {
+		t.Fatalf("active vision enrollment: selection=%+v error=%v", sel, err)
+	}
+}
+
+func TestTeleOCRCapabilityLookupError(t *testing.T) {
+	db := seedImageOCRDB(t, "Xinference", "", "")
+	lookupErr := errors.New("enrollment lookup failed")
+	if err := db.Callback().Query().Before("gorm:query").Register("fail_enrollment", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]*entity.TenantModel); ok {
+			tx.AddError(lookupErr)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setup := schema.ParserSetup{"parse_method": "local-docs@b@Xinference"}
+	_, handled, err := dispatchPDFBackend(t.Context(), db, "example.pdf", makeTestPDF(1), "tenant-1", setup)
+	if !handled || !errors.Is(err, lookupErr) {
+		t.Fatalf("handled=%v error=%v, want original lookup error", handled, err)
 	}
 }
 
@@ -62,8 +124,10 @@ func TestTeleOCRSelectedPDFPage(t *testing.T) {
 			return
 		}
 		defer f.Close()
-		if _, err := png.DecodeConfig(f); err != nil {
+		if img, err := png.DecodeConfig(f); err != nil {
 			t.Errorf("page is not a PNG: %v", err)
+		} else if img.Width <= img.Height {
+			t.Errorf("expected landscape page 2, got %dx%d", img.Width, img.Height)
 		}
 		_ = json.NewEncoder(w).Encode("Selected page.")
 	}))
@@ -78,18 +142,27 @@ func TestTeleOCRSelectedPDFPage(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "local-docs@a@Xinference"); got != "" {
+	if got, err := defaultSelectedPDFOCRProvider(t.Context(), db, "tenant-1", "local-docs@a@Xinference"); err != nil {
+		t.Fatal(err)
+	} else if got != "" {
 		t.Fatalf("vision model routed to %q", got)
 	}
+	// Make just the second page landscape, keeping the PDF offsets intact.
+	pdf := bytes.Replace(makeTestPDF(3),
+		[]byte("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"),
+		[]byte("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612]"), 1)
 	for _, selector := range []string{"model-b", "local-docs@b@Xinference"} {
 		t.Run(selector, func(t *testing.T) {
 			calls.Store(0)
 			setup := schema.ParserSetup{"parse_method": selector, "pages": []any{[]any{2, 2}}}
-			sel := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
+			sel, err := resolveVisionBackend(t.Context(), db, "tenant-1", setup)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if sel == nil || sel.kind != visionSelectedOCR || sel.provider != "Xinference" {
 				t.Fatalf("selection: %+v", sel)
 			}
-			res, handled, err := runVision(t.Context(), db, "example.pdf", makeTestPDF(3), "tenant-1", setup, sel)
+			res, handled, err := runVision(t.Context(), db, "example.pdf", pdf, "tenant-1", setup, sel)
 			if err != nil || res.Err != nil || !handled || calls.Load() != 1 || len(res.JSON) != 1 {
 				t.Fatalf("error=%v parser=%v handled=%v requests=%d items=%d", err, res.Err, handled, calls.Load(), len(res.JSON))
 			}

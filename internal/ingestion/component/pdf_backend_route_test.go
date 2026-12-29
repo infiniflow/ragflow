@@ -244,7 +244,10 @@ func TestResolveVisionBackendKinds(t *testing.T) {
 				ocr[tc.method] = tc.provider
 			}
 			installGoldenSeams(t, cap, allUUIDs(), ocr)
-			sel := resolveVisionBackend(t.Context(), nil, tc.tenant, schema.ParserSetup{keyParseMethod: tc.method})
+			sel, err := resolveVisionBackend(t.Context(), nil, tc.tenant, schema.ParserSetup{keyParseMethod: tc.method})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if sel == nil {
 				if tc.want != visionNone {
 					t.Fatalf("kind = none, want %v", tc.want)
