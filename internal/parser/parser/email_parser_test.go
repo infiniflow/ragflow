@@ -24,6 +24,7 @@ import (
 	"mime/multipart"
 	"net/textproto"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +235,58 @@ func TestEmailParser_EmlParsesAttachmentsWithEncodedNames(t *testing.T) {
 		if !strings.Contains(joined, want+" attachment text.") {
 			t.Errorf("%s attachment was not parsed; items: %q", want, texts)
 		}
+	}
+}
+
+// A file must be read whatever way its sender described it: Apple Mail marks
+// attached documents "inline", some senders write no disposition, and others
+// write a filename the mime package rejects.
+func TestEmailParser_EmlReadsFilesWithUnusualDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []string
+	}{
+		{"inline", []string{`Content-Type: text/markdown; name="report.md"`, `Content-Disposition: inline; filename=report.md`}},
+		{"no disposition", []string{`Content-Type: application/octet-stream; name="report.md"`}},
+		{"unquoted name with a space", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; name=upload; filename=my report.md`}},
+		{"raw UTF-8 name", []string{`Content-Type: application/octet-stream`, `Content-Disposition: attachment; filename=отчёт.md; size=12`}},
+		{"unquoted name with quotes in it", []string{`Content-Type: text/plain`, `Content-Disposition: attachment; filename=Quarterly "Sales" notes.txt`}},
+		{"no disposition, unquoted name with a space", []string{`Content-Type: application/octet-stream; name=my report.md`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{
+				"From: sender@test.com",
+				"Content-Type: multipart/mixed; boundary=parts",
+				"",
+				"--parts",
+				"Content-Type: text/plain",
+				"",
+				"See the report.",
+				"--parts",
+			}
+			lines = append(lines, tc.headers...)
+			lines = append(lines, "", "Revenue grew.", "--parts",
+				"Content-Type: image/png; name=logo.png",
+				"Content-Disposition: inline; filename=logo.png",
+				"",
+				"not text",
+				"--parts--", "")
+
+			p := NewEmailParser()
+			p.ConfigureFromSetup(map[string]any{"fields": []string{"body", "attachments"}})
+			res := p.ParseWithResult(t.Context(), "message.eml", []byte(strings.Join(lines, "\r\n")))
+			if res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			var texts []string
+			for _, item := range res.JSON {
+				text, _ := item.ToMap()["text"].(string)
+				texts = append(texts, text)
+			}
+			if want := []string{"See the report.", "Revenue grew."}; !slices.Equal(texts, want) {
+				t.Fatalf("texts = %q, want %q", texts, want)
+			}
+		})
 	}
 }
 
@@ -540,6 +593,11 @@ Content-Type: text/plain
 Content-Disposition: attachment; filename=notes.txt
 
 Text attachment
+--parts
+Content-Type: text/plain
+Content-Disposition: attachment; filename=my notes.txt
+
+Attachment with an unquoted name
 --parts
 Content-Type: text/html
 Content-Disposition: attachment; filename=notes.html
