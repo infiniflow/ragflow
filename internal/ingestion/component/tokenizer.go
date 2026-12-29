@@ -32,7 +32,6 @@ import (
 
 	"ragflow/internal/agent/runtime"
 	"ragflow/internal/common"
-	enginetypes "ragflow/internal/engine/types"
 	"ragflow/internal/ingestion/chunkcache"
 	"ragflow/internal/ingestion/component/globals"
 	"ragflow/internal/ingestion/component/progress"
@@ -462,7 +461,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 		refs.weight = weight
 	}
 	run := chunkEmbeddingRun{embedder: embedder, chunks: chunks, store: store, refs: refs, title: titleVec, weight: weight}
-	metadata := enginetypes.ChunkEmbeddingInput{Title: name, Fields: c.param.Fields, TitleWeight: weight}
 	total := uint32(len(positions))
 	counter := progress.NewCounter(ctx, progress.UnitChunkEmbed, total, progress.Window{Span: 1})
 	var completed uint32
@@ -493,7 +491,6 @@ func (c *TokenizerComponent) embedChunks(ctx context.Context, tenantID, targetID
 				input.key = chunkcache.Key("emb:v2", embdID, ck.ID, trimmed)
 			}
 			inputs = append(inputs, input)
-			ck.Extra = enginetypes.MergeChunkEmbeddingInput(ck.Extra, metadata)
 		}
 		misses, err := run.lookup(ctx, inputs)
 		if err != nil {
