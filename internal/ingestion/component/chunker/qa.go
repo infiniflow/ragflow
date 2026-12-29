@@ -442,6 +442,16 @@ func detectDelimiter(text string) string {
 func extractQAJSON(items []schema.ChunkDoc, fileType string, references bool) []qaPair {
 	var pairs []qaPair
 	strictCSV := strings.EqualFold(fileType, "csv")
+	if !strictCSV && hasLabelledQABlocks(items, references) {
+		// Labelled blocks win over delimiter splitting: a comma inside a
+		// labelled question is punctuation, not a CSV delimiter, and
+		// splitting on it loses the real answer block. Tab-delimited
+		// rows are excluded by hasLabelledQABlocks, so they keep the
+		// delimiter path below.
+		if labelled := extractQALabelledBlocks(items, references); len(labelled) > 0 {
+			return labelled
+		}
+	}
 	for i, item := range items {
 		if references && isDocumentFigure(item) {
 			continue
@@ -509,36 +519,98 @@ var (
 	qaAnswerLabelRe   = regexp.MustCompile(`(?i)^\s*(?:回答|答案|答|answer|a)\s*[:：]\s*`)
 )
 
+// hasLabelledQABlocks reports whether the items hold both a
+// question-labelled and an answer-labelled line and no tab anywhere.
+// A tab means delimiter rows, which keep the delimiter path even when
+// their fields carry the labels themselves.
+func hasLabelledQABlocks(items []schema.ChunkDoc, references bool) bool {
+	question, answer := false, false
+	for _, item := range items {
+		if references && isDocumentFigure(item) {
+			continue
+		}
+		if tableDataOf(item) != nil {
+			return false
+		}
+		txt, _ := itemText(item)
+		if strings.Contains(txt, "\t") {
+			return false
+		}
+		for _, line := range strings.Split(txt, "\n") {
+			line = strings.TrimSpace(line)
+			if qaQuestionLabelRe.MatchString(line) {
+				question = true
+			} else if qaAnswerLabelRe.MatchString(line) {
+				answer = true
+			}
+		}
+	}
+	return question && answer
+}
+
+// mergePositionRows appends the position rows of add to existing, so a
+// chunk built from several blocks cites every contributing block, not
+// just the question's.
+func mergePositionRows(existing, add json.RawMessage) json.RawMessage {
+	if len(add) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		return add
+	}
+	var rows, extra []json.RawMessage
+	if json.Unmarshal(existing, &rows) != nil || json.Unmarshal(add, &extra) != nil {
+		return existing
+	}
+	merged, err := json.Marshal(append(rows, extra...))
+	if err != nil {
+		return existing
+	}
+	return merged
+}
+
 // extractQALabelledBlocks pairs labelled question/answer blocks in order.
 // Unlabelled blocks continue the current question or answer; text before
 // the first question and a trailing question with no answer are dropped.
 func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair {
 	var pairs []qaPair
 	var current *qaPair
+	var question, answer strings.Builder
 	inAnswer := false
+	lastItem := -1
 	flush := func() {
-		if current != nil && current.Question != "" && current.Answer != "" {
+		if current != nil && question.Len() > 0 && answer.Len() > 0 {
+			current.Question = question.String()
+			current.Answer = answer.String()
 			current.RowNum = len(pairs)
 			pairs = append(pairs, *current)
 		}
 		current = nil
+		question.Reset()
+		answer.Reset()
 		inAnswer = false
+		lastItem = -1
 	}
-	appendText := func(text string) {
-		if current == nil || text == "" {
+	appendText := func(text string, item schema.ChunkDoc, itemIndex int) {
+		if current == nil {
 			return
 		}
-		if inAnswer {
-			if current.Answer != "" {
-				current.Answer += "\n"
-			}
-			current.Answer += text
-		} else {
-			if current.Question != "" {
-				current.Question += "\n"
-			}
-			current.Question += text
+		if itemIndex != lastItem {
+			current.PDFPositions = mergePositionRows(current.PDFPositions, item.PDFPositions)
+			current.Positions = mergePositionRows(current.Positions, item.Positions)
+			lastItem = itemIndex
 		}
+		if text == "" {
+			return
+		}
+		field := &question
+		if inAnswer {
+			field = &answer
+		}
+		if field.Len() > 0 {
+			field.WriteString("\n")
+		}
+		field.WriteString(text)
 	}
 	for i, item := range items {
 		if references && isDocumentFigure(item) {
@@ -556,15 +628,13 @@ func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair 
 			if loc := qaQuestionLabelRe.FindStringIndex(line); loc != nil {
 				flush()
 				current = &qaPair{
-					source:       i,
-					Question:     strings.TrimSpace(line[loc[1]:]),
-					Sheet:        item.Sheet,
-					SheetIndex:   item.SheetIndex,
-					Image:        item.Image,
-					MediaRef:     item.MediaRef,
-					PDFPositions: item.PDFPositions,
-					Positions:    item.Positions,
+					source:     i,
+					Sheet:      item.Sheet,
+					SheetIndex: item.SheetIndex,
+					Image:      item.Image,
+					MediaRef:   item.MediaRef,
 				}
+				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
 				continue
 			}
 			if loc := qaAnswerLabelRe.FindStringIndex(line); loc != nil {
@@ -572,10 +642,10 @@ func extractQALabelledBlocks(items []schema.ChunkDoc, references bool) []qaPair 
 					continue
 				}
 				inAnswer = true
-				appendText(strings.TrimSpace(line[loc[1]:]))
+				appendText(strings.TrimSpace(line[loc[1]:]), item, i)
 				continue
 			}
-			appendText(line)
+			appendText(line, item, i)
 		}
 	}
 	flush()

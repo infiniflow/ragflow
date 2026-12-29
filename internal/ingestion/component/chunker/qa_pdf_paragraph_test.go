@@ -87,3 +87,79 @@ func TestQAChunker_LabelledLinesInOneBlock(t *testing.T) {
 		t.Fatalf("chunk = %q", got)
 	}
 }
+
+// A comma inside a labelled question is punctuation, not a CSV delimiter:
+// the labelled blocks must win over comma splitting, or the question is cut
+// at the comma and the answer block is dropped. The chunk also carries the
+// positions of the question, answer and continuation blocks, not just the
+// question's.
+func TestQAChunker_LabelledBlocksWithComma(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":      "qa.pdf",
+		"file_type": "pdf",
+		"json": []map[string]any{
+			{"text": "Question: What is RAG, and why?", "doc_type_kwd": "text",
+				"_pdf_positions": [][]int{{1, 10, 110, 20, 40}}, "positions": [][]int{{1, 10, 110, 20, 40}}},
+			{"text": "Answer: Retrieval-augmented generation, with citations.", "doc_type_kwd": "text",
+				"_pdf_positions": [][]int{{1, 10, 110, 50, 70}}, "positions": [][]int{{1, 10, 110, 50, 70}}},
+			{"text": "It grounds answers, too.", "doc_type_kwd": "text",
+				"_pdf_positions": [][]int{{2, 10, 110, 20, 40}}, "positions": [][]int{{2, 10, 110, 20, 40}}},
+		},
+	}
+	out, err := comp.Invoke(t.Context(), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 1 {
+		t.Fatalf("expected 1 chunk, got %d: %v", len(chunks), chunks)
+	}
+	want := "Question: What is RAG, and why?\tAnswer: Retrieval-augmented generation, with citations.\nIt grounds answers, too."
+	if got, _ := chunks[0]["text"].(string); got != want {
+		t.Fatalf("chunk = %q, want %q", got, want)
+	}
+	for _, key := range []string{"_pdf_positions", "positions"} {
+		rows, _ := chunks[0][key].([]any)
+		if len(rows) != 3 {
+			t.Fatalf("%s = %v, want 3 rows (question, answer, continuation)", key, chunks[0][key])
+		}
+	}
+}
+
+// Tab-delimited rows keep working, including rows whose fields carry the
+// labels themselves: a labelled line with a TAB is a delimiter row, not a
+// labelled block pair.
+func TestQAChunker_TabDelimitedRowsStillPair(t *testing.T) {
+	comp, err := NewQAChunker(map[string]any{"lang": "english"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]any{
+		"name":      "qa.txt",
+		"file_type": "txt",
+		"json": []map[string]any{
+			{"text": "Question: What is RAG, and why?\tAnswer: Retrieval-augmented generation.\nWhat is a chunk, then?\tA slice of a document.", "doc_type_kwd": "text"},
+		},
+	}
+	out, err := comp.Invoke(t.Context(), nil, inputs)
+	if err != nil {
+		t.Fatalf("Invoke failed: %v", err)
+	}
+	chunks, _ := schema.ChunkCarrierToMaps(out["chunks"])
+	if len(chunks) != 2 {
+		t.Fatalf("expected 2 chunks, got %d: %v", len(chunks), chunks)
+	}
+	want := []string{
+		"Question: What is RAG, and why?\tAnswer: Retrieval-augmented generation.",
+		"Question: What is a chunk, then?\tAnswer: A slice of a document.",
+	}
+	for i, w := range want {
+		if got, _ := chunks[i]["text"].(string); got != w {
+			t.Fatalf("chunk %d = %q, want %q", i, got, w)
+		}
+	}
+}
