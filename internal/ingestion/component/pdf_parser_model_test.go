@@ -296,6 +296,36 @@ func TestTenantPDFParserModelSelection(t *testing.T) {
 	}
 }
 
+type invalidPDFSelection struct {
+	name   string
+	mutate func(*gorm.DB) error
+	tenant string
+}
+
+func (tc invalidPDFSelection) check(t *testing.T, provider, form string, monkey bool) {
+	t.Helper()
+	db, ref, requests := tenantPDFParserFixture(t, provider)
+	if tc.mutate != nil {
+		if err := tc.mutate(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if form == "id" {
+		ref = "model-b"
+	}
+	setup := schema.ParserSetup{keyParseMethod: ref}
+	if monkey {
+		setup = schema.ParserSetup{keyParseMethod: strings.ToLower(provider), keyLayoutRecognizer: ref}
+	}
+	_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), tc.tenant, setup)
+	if !handled || err == nil {
+		t.Fatalf("bad selection did not fail: handled=%v err=%v", handled, err)
+	}
+	if len(requests) != 0 {
+		t.Fatal("invalid selection sent a parser request")
+	}
+}
+
 // TestTenantPDFParserRejectsInvalidSelection checks real stored records; a bad
 // explicit selection must fail without an HTTP request or a different model.
 func TestTenantPDFParserRejectsInvalidSelection(t *testing.T) {
@@ -308,11 +338,7 @@ func TestTenantPDFParserRejectsInvalidSelection(t *testing.T) {
 	t.Setenv(common.EnvMonkeyOCRAPIServer, fallback.URL)
 	for _, provider := range []string{"SoMark", "OpenDataLoader", "MonkeyOCR", "MonkeyOCRv2"} {
 		monkey := provider == "MonkeyOCR" || provider == "MonkeyOCRv2"
-		for _, tc := range []struct {
-			name   string
-			mutate func(*gorm.DB) error
-			tenant string
-		}{
+		for _, tc := range []invalidPDFSelection{
 			{"wrong-tenant", nil, "tenant-2"},
 			{"missing-tenant", nil, ""},
 			{"missing-model", func(db *gorm.DB) error {
@@ -360,26 +386,7 @@ func TestTenantPDFParserRejectsInvalidSelection(t *testing.T) {
 			}
 			for _, form := range []string{"id", "composite"} {
 				t.Run(provider+"/"+tc.name+"/"+form, func(t *testing.T) {
-					db, ref, requests := tenantPDFParserFixture(t, provider)
-					if tc.mutate != nil {
-						if err := tc.mutate(db); err != nil {
-							t.Fatal(err)
-						}
-					}
-					if form == "id" {
-						ref = "model-b"
-					}
-					setup := schema.ParserSetup{keyParseMethod: ref}
-					if monkey {
-						setup = schema.ParserSetup{keyParseMethod: strings.ToLower(provider), keyLayoutRecognizer: ref}
-					}
-					_, handled, err := dispatchSinglePDF(t.Context(), db, "sample.pdf", []byte("pdf"), tc.tenant, setup)
-					if !handled || err == nil {
-						t.Fatalf("bad selection did not fail: handled=%v err=%v", handled, err)
-					}
-					if len(requests) != 0 {
-						t.Fatal("invalid selection sent a parser request")
-					}
+					tc.check(t, provider, form, monkey)
 				})
 			}
 		}
