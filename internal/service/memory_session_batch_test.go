@@ -46,9 +46,10 @@ func TestTaskInputCarriesASessionBatch(t *testing.T) {
 			},
 		},
 	}
-	msg, err := memoryMessageFromTaskInput(input)
+	row := buildRawMessage(7, "mem-1", MemoryMessage{AgentID: "a", Turns: decodeMemoryTurnsFromInput(input["turns"])})
+	msg, err := NewMemoryService(nil, &recoveryStore{source: row}).readRawMemoryMessage(t.Context(), "tenant", "mem-1", 7)
 	if err != nil {
-		t.Fatalf("memoryMessageFromTaskInput: %v", err)
+		t.Fatalf("read raw batch: %v", err)
 	}
 	if len(msg.Turns) != 2 {
 		t.Fatalf("turns = %d, want 2", len(msg.Turns))
@@ -150,7 +151,8 @@ func TestSingleTurnMessagesPayloadKeepsItsTurn(t *testing.T) {
 			{UserInput: "where should I go?", AgentResponse: "Lisbon.", CreatedAt: at},
 		},
 	}
-	_, task := buildMemoryTaskRecords(7, "mem-1", msg)
+	task := &entity.MemoryTask{MemoryID: "mem-1", SourceID: 7}
+	task.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 7, msg, "hash", false, 3000)
 	raw, ok := task.Input["turns"]
 	if !ok {
 		t.Fatal("single-turn messages payload was not encoded as turns")
@@ -159,11 +161,11 @@ func TestSingleTurnMessagesPayloadKeepsItsTurn(t *testing.T) {
 	if !ok || len(encoded) != 1 {
 		t.Fatalf("turns = %#v, want one encoded turn", raw)
 	}
-	decoded, err := memoryMessageFromTaskInput(task.Input)
+	write, err := decodeMemoryRawWrite(task)
 	if err != nil {
 		t.Fatalf("decode task input: %v", err)
 	}
-	if got := renderTranscript(decoded.turns()); !strings.Contains(got, "Lisbon.") {
+	if got := renderTranscript(write.Message.turns()); !strings.Contains(got, "Lisbon.") {
 		t.Fatalf("transcript lost the turn: %q", got)
 	}
 }

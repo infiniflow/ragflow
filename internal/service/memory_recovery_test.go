@@ -39,33 +39,6 @@ import (
 	"ragflow/internal/server/config"
 )
 
-func TestMemoryRecoveryBlocksExtractionUntilRawSave(t *testing.T) {
-	db := setupConsolidationTestDB(t)
-	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
-	pub := &recordingTaskPublisher{}
-	svc.taskPublisher = pub
-	svc.saveMessages = func(ctx context.Context, _ *CreateMemoryResponse, _ []map[string]any) error {
-		var task entity.MemoryTask
-		if err := db.Take(&task).Error; err != nil {
-			t.Fatal(err)
-		}
-		if n, err := svc.memoryTaskDAO.CountOutstanding(ctx, db, task.MemoryID); err != nil || n != 1 {
-			t.Fatalf("outstanding %d, err %v", n, err)
-		}
-		if err := svc.ReconcileMemoryTasks(ctx, 100); err != nil || len(pub.messages) != 0 {
-			t.Errorf("wake-ups during raw save %v, err %v", pub.messages, err)
-		}
-		if _, acquired, err := svc.memoryTaskDAO.Claim(ctx, db, task.TaskID, "early", memoryNow(), memoryTaskLeaseTTL, memoryTaskMaxAttempts); err != nil || acquired {
-			t.Errorf("claimed before raw save %v, err %v", acquired, err)
-		}
-		return nil
-	}
-	res, err := svc.queueSaveToMemoryTask(t.Context(), []string{"mem-1"}, MemoryMessage{AgentID: "a"})
-	if err != nil || len(res.Failed) > 0 || len(pub.messages) != 1 {
-		t.Fatalf("save %+v, err %v, wake-ups %v", res, err, pub.messages)
-	}
-}
-
 func TestMemoryRecoveryStoredHandsOff(t *testing.T) {
 	db := setupConsolidationTestDB(t)
 	svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{}))
@@ -124,106 +97,8 @@ func (e *recoveryStore) Search(ctx context.Context, req *enginetypes.SearchReque
 	return &enginetypes.SearchResult{Total: e.counts[key]}, nil
 }
 
-func TestMemoryRecoveryChecksAbandonedSource(t *testing.T) {
-	const sourceID int64 = 9007199254740993
-	for _, tc := range []struct {
-		name    string
-		readErr error
-		other   bool
-		want    entity.MemoryTaskState
-	}{
-		{"saved", nil, false, entity.MemoryTaskStatePending},
-		{"wrong source", nil, true, entity.MemoryTaskStateFailed},
-		{"missing", enginetypes.ErrDocumentNotFound, false, entity.MemoryTaskStateFailed},
-		{"read timeout", context.DeadlineExceeded, false, entity.MemoryTaskStatePreparing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := setupConsolidationTestDB(t)
-			msg := MemoryMessage{AgentID: "agent-1"}
-			task, record := buildMemoryTaskRecords(sourceID, "mem-1", msg)
-			expired := memoryNow().Add(-time.Minute)
-			record.LeaseExpiresAt = &expired
-			store := &recoveryStore{source: buildRawMessage(sourceID, "mem-1", msg), readErr: tc.readErr}
-			if tc.other {
-				store.source["message_id"] = sourceID - 1
-			}
-			svc := NewMemoryMessageService(NewMemoryService(db, store))
-			pub := &recordingTaskPublisher{}
-			svc.taskPublisher = pub
-			if err := svc.insertMemoryTask(t.Context(), task, record); err != nil {
-				t.Fatal(err)
-			}
-			if d, err := svc.HandleSaveToMemoryTask(t.Context(), task.ID, "early"); err != nil || d != MemoryTaskLeaveUnsettled {
-				t.Fatalf("early claim %v, %v", d, err)
-			}
-			err := svc.ReconcileMemoryTasks(t.Context(), 1)
-			if (err != nil) != (tc.want == entity.MemoryTaskStatePreparing) {
-				t.Fatalf("scan %v", err)
-			}
-			if store.index != "memory_tenant-1" || store.key != "mem-1_9007199254740993" || len(store.datasets) != 1 || store.datasets[0] != "mem-1" {
-				t.Fatalf("wrong read %s %s %v", store.index, store.key, store.datasets)
-			}
-			saved, err := svc.memoryTaskDAO.GetByID(t.Context(), db, task.ID)
-			if err != nil || saved.State != tc.want || saved.AttemptCount != 0 || (len(pub.messages) == 1) != (tc.want == entity.MemoryTaskStatePending) {
-				t.Fatalf("state %+v, publications %v, err %v", saved, pub.messages, err)
-			}
-			if ok, err := svc.memoryTaskDAO.Activate(t.Context(), db, record.TaskID, record.LeaseOwner, memoryNow()); err != nil || ok {
-				t.Fatalf("stale writer activated %v, %v", ok, err)
-			}
-		})
-	}
-}
-
-func TestMemoryRecoveryLegacyPendingChecksSource(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		prepared     bool
-		sourceExists bool
-		readErr      error
-		want         entity.MemoryTaskState
-	}{
-		{name: "confirmed by preparation", prepared: true, want: entity.MemoryTaskStateCompleted},
-		{name: "legacy source exists", sourceExists: true, want: entity.MemoryTaskStateCompleted},
-		{name: "legacy source missing", want: entity.MemoryTaskStateFailed},
-		{name: "legacy source read failed", readErr: context.DeadlineExceeded, want: entity.MemoryTaskStatePending},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := setupConsolidationTestDB(t)
-			if err := db.Model(&entity.Memory{}).Where("id = ?", "mem-1").Update("memory_type", dao.MemoryTypeRaw).Error; err != nil {
-				t.Fatal(err)
-			}
-			const id int64 = 9007199254740993
-			msg := MemoryMessage{AgentID: "a", UserInput: "A source."}
-			task, pending := buildMemoryTaskRecords(id, "mem-1", msg)
-			pending.State, pending.LeaseOwner, pending.LeaseExpiresAt = entity.MemoryTaskStatePending, "", nil
-			if !tc.prepared {
-				delete(pending.Input, memorySourcePreparationKey)
-			}
-			store := &recoveryStore{readErr: tc.readErr}
-			if tc.sourceExists {
-				store.source = buildRawMessage(id, "mem-1", msg)
-			}
-			svc := NewMemoryMessageService(NewMemoryService(db, store))
-			if err := svc.insertMemoryTask(t.Context(), task, pending); err != nil {
-				t.Fatal(err)
-			}
-			d, runErr := svc.HandleSaveToMemoryTask(t.Context(), task.ID, "worker")
-			if d != MemoryTaskAcknowledge || (runErr == nil) != (tc.want == entity.MemoryTaskStateCompleted) {
-				t.Fatalf("execution %v %v", d, runErr)
-			}
-			if tc.prepared && store.key != "" || !tc.prepared && store.key != "mem-1_9007199254740993" {
-				t.Fatalf("unexpected source read %q", store.key)
-			}
-			got, err := svc.memoryTaskDAO.GetByID(t.Context(), db, task.ID)
-			if err != nil || got.State != tc.want || (got.NextRetryAt != nil) != (tc.readErr != nil) {
-				t.Fatalf("task %+v %v", got, err)
-			}
-		})
-	}
-}
-
 func TestMemoryRecoveryLastExtractionWakesWaitingFacts(t *testing.T) {
-	for _, last := range []string{"empty", "permanent", "exhausted", "saved", "raw failure"} {
+	for _, last := range []string{"empty", "permanent", "exhausted", "saved"} {
 		t.Run(last, func(t *testing.T) {
 			db := setupConsolidationTestDB(t)
 			svc := NewMemoryMessageService(NewMemoryService(db, &consolidationDocEngine{rows: consolidationTestRows(1)}))
@@ -238,11 +113,6 @@ func TestMemoryRecoveryLastExtractionWakesWaitingFacts(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-			case "raw failure":
-				if err := dao.NewMemoryConsolidationDAO().Save(t.Context(), db, &entity.MemoryConsolidation{MemoryID: "mem-1", Status: entity.MemoryConsolidationIdle}, memoryNow()); err != nil {
-					t.Fatal(err)
-				}
-				seedExtractTask(t, db, "last", "mem-1", entity.MemoryTaskStatePreparing)
 			default:
 				seedStoredRecovery(t, db, "last", last == "saved")
 			}
@@ -255,19 +125,7 @@ func TestMemoryRecoveryLastExtractionWakesWaitingFacts(t *testing.T) {
 			if state := consolidationState(t, db, "mem-1"); state == nil || state.Status != entity.MemoryConsolidationWaiting || len(pub.messages) != 0 {
 				t.Fatalf("waiting state %+v, publications %v", state, pub.messages)
 			}
-			if last == "raw failure" {
-				expiry := memoryNow().Add(time.Minute)
-				if err := db.Model(&entity.MemoryTask{}).Where("task_id = ?", "last").Updates(map[string]any{"lease_owner": "writer", "lease_expires_at": expiry}).Error; err != nil {
-					t.Fatal(err)
-				}
-				work, err := svc.memoryTaskDAO.GetByID(t.Context(), db, "last")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := svc.prepareMemorySource(t.Context(), work, func(context.Context) error { return errors.New("unavailable") }); err == nil {
-					t.Fatal("missing write failure")
-				}
-			} else {
+			{
 				d, err := svc.HandleSaveToMemoryTask(t.Context(), "last", "w2")
 				if d != MemoryTaskAcknowledge || (err != nil) != (last == "permanent" || last == "exhausted") {
 					t.Fatalf("finish %v, %v", d, err)
@@ -537,14 +395,19 @@ func TestMemoryRecoveryStatus(t *testing.T) {
 	store.source = buildRawMessage(42, "mem-owned", MemoryMessage{AgentID: "agent"})
 	store.source["message_id"] = int32(42)
 	seedExtractTask(t, dao.DB, "failed", "mem-owned", entity.MemoryTaskStateFailed)
+	store.counts["raw"] = 1
 	store.counts[memoryTranscriptMessageType] = 1
 	check(false, 0)
 	store.counts[memoryTranscriptMessageType] = 0
-	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "success", MemoryID: "mem-owned", SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted}).Error; err != nil {
+	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "success", Kind: entity.MemoryTaskKindRaw, MemoryID: "mem-owned", SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted}).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(true, 0)
 	if err := dao.DB.Model(&entity.Memory{}).Where("id = ?", "mem-owned").Update("memory_type", dao.MemoryTypeRaw|dao.MemoryTypeFacts).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(false, 0)
+	if err := dao.DB.Create(&entity.MemoryTask{TaskID: "facts", MemoryID: "mem-owned", Kind: entity.MemoryTaskKindExtract, SourceID: 42, Input: entity.JSONMap{}, State: entity.MemoryTaskStateCompleted}).Error; err != nil {
 		t.Fatal(err)
 	}
 	check(true, 0)
@@ -703,28 +566,6 @@ func TestMemoryRecoveryRetriesOnlyUnstampedRows(t *testing.T) {
 	}
 }
 
-func TestMemoryRecoveryRawFailureAfterDisconnect(t *testing.T) {
-	db := setupConsolidationTestDB(t)
-	svc := NewMemoryMessageService(NewMemoryService(db, nil))
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	svc.saveMessages = func(context.Context, *CreateMemoryResponse, []map[string]any) error {
-		cancel()
-		return errors.New("raw insert failed")
-	}
-	res, err := svc.queueSaveToMemoryTask(ctx, []string{"mem-1"}, MemoryMessage{AgentID: "agent"})
-	if err != nil || len(res.Failed) != 1 {
-		t.Fatalf("result %+v err %v", res, err)
-	}
-	var record entity.MemoryTask
-	if err := db.Take(&record).Error; err != nil || record.State != entity.MemoryTaskStateFailed || record.AttemptCount != 0 || !strings.Contains(record.LastError, "raw insert failed") {
-		t.Fatalf("outcome %+v %v", record, err)
-	}
-	if state := consolidationState(t, db, "mem-1"); state != nil {
-		t.Fatalf("empty pass %+v", state)
-	}
-}
-
 func TestMemoryRecoveryRejectedRequestStopsEarly(t *testing.T) {
 	db := setupConsolidationTestDB(t)
 	store := &consolidationDocEngine{rows: consolidationTestRows(3)}
@@ -761,7 +602,7 @@ func TestMemoryRecoveryFindsOlderLiveCompletedSource(t *testing.T) {
 			doc["forget_at"] = "2026-12-01 00:00:00"
 		}
 		store.sources[fmt.Sprintf("mem-owned_%d", i)] = doc
-		if err := dao.DB.Create(&entity.MemoryTask{TaskID: fmt.Sprintf("extract-%02d", i), MemoryID: "mem-owned", SourceID: i,
+		if err := dao.DB.Create(&entity.MemoryTask{TaskID: fmt.Sprintf("raw-%02d", i), Kind: entity.MemoryTaskKindRaw, MemoryID: "mem-owned", SourceID: i,
 			State: entity.MemoryTaskStateCompleted, Input: entity.JSONMap{}}).Error; err != nil {
 			t.Fatal(err)
 		}

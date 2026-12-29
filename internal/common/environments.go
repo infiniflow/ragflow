@@ -654,9 +654,13 @@ const (
 	// EnvMemoryIngestMaxBatchChars caps the combined length of user inputs and agent
 	// responses per request. Defaults to 768000 Unicode code points.
 	EnvMemoryIngestMaxBatchChars = "RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS"
-	// EnvMemoryIngestWindowChars limits each extraction window and transcript chunk
-	// to 3000 Unicode code points by default.
+	// EnvMemoryIngestWindowChars limits each extraction window to 3000 Unicode
+	// code points by default. Transcript chunks use
+	// EnvMemoryIngestTranscriptWindowChars instead.
 	EnvMemoryIngestWindowChars = "RAGFLOW_MEMORY_INGEST_WINDOW_CHARS"
+	// EnvMemoryIngestTranscriptWindowChars limits each transcript chunk to 3000
+	// Unicode code points by default.
+	EnvMemoryIngestTranscriptWindowChars = "RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS"
 	// EnvMemoryIngestEarlierContextChars caps prior conversation context at 6000
 	// Unicode code points by default. Set to zero to skip the lookup.
 	EnvMemoryIngestEarlierContextChars = "RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS"

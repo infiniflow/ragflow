@@ -55,7 +55,7 @@ func TestParseMemoryConfigDefaults(t *testing.T) {
 	}
 	wantIngest := MemoryIngestConfig{
 		MaxMemoryIDs: 16, MaxBatchTurns: 200, MaxBatchChars: 768000,
-		WindowChars: 3000, EarlierContextChars: 6000,
+		WindowChars: 3000, TranscriptWindowChars: 3000, EarlierContextChars: 6000,
 	}
 	if got := cfg.GetMemoryConfig().Ingest; got != wantIngest {
 		t.Fatalf("ingest defaults = %+v, want %+v", got, wantIngest)
@@ -107,9 +107,10 @@ func TestParseMemoryIngestConfigEnv(t *testing.T) {
 	t.Setenv(common.EnvMemoryIngestMaxBatchTurns, "20")
 	t.Setenv(common.EnvMemoryIngestMaxBatchChars, "800")
 	t.Setenv(common.EnvMemoryIngestWindowChars, "100")
+	t.Setenv(common.EnvMemoryIngestTranscriptWindowChars, "1500")
 	t.Setenv(common.EnvMemoryIngestEarlierContextChars, "400")
 	want := MemoryIngestConfig{
-		MaxMemoryIDs: 2, MaxBatchTurns: 20, MaxBatchChars: 800, WindowChars: 100, EarlierContextChars: 400,
+		MaxMemoryIDs: 2, MaxBatchTurns: 20, MaxBatchChars: 800, WindowChars: 100, TranscriptWindowChars: 1500, EarlierContextChars: 400,
 	}
 	if err := cfg.ParseMemoryConfig(); err != nil || cfg.GetMemoryConfig().Ingest != want {
 		t.Fatalf("env ingest config = %+v, err = %v", cfg.GetMemoryConfig().Ingest, err)
@@ -193,6 +194,10 @@ func TestParseMemoryRejectsInvalidEnv(t *testing.T) {
 		{common.EnvMemoryIngestWindowChars, "0"},
 		{common.EnvMemoryIngestWindowChars, "many"},
 		{common.EnvMemoryIngestWindowChars, ""},
+		{common.EnvMemoryIngestTranscriptWindowChars, "0"},
+		{common.EnvMemoryIngestTranscriptWindowChars, "-1"},
+		{common.EnvMemoryIngestTranscriptWindowChars, "many"},
+		{common.EnvMemoryIngestTranscriptWindowChars, ""},
 		{common.EnvMemoryIngestEarlierContextChars, "-1"},
 		{common.EnvMemoryIngestEarlierContextChars, "0.5"},
 		{common.EnvMemoryRetrievalArmCandidateCap, "0"},

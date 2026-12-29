@@ -686,18 +686,26 @@ func (h *MemoryHandler) AddMessage(c *gin.Context) {
 		Turns:                  turns,
 	}
 
-	ok, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg)
+	res, message, err := h.memoryService.AddMessage(c.Request.Context(), []string(reqBody.MemoryIDs), msg, c.GetHeader("Idempotency-Key"))
 	var limitErr *service.MemoryIngestLimitError
 	if errors.As(err, &limitErr) {
 		common.RespondError(c, common.CodeArgumentError, limitErr.Error())
 		return
 	}
-	if err != nil || !ok {
+	if err != nil || res == nil {
 		common.RespondError(c, common.CodeServerError, "Some messages failed to add. Detail:"+message)
 		return
 	}
-
-	common.RespondSuccess(c, nil, message)
+	data := gin.H{"tasks": res.Tasks}
+	if len(res.Failed)+len(res.NotFound) > 0 {
+		status, code := http.StatusOK, common.CodeServerError
+		if res.Conflict {
+			status, code = http.StatusConflict, common.CodeConflict
+		}
+		common.Respond(c, status, code, data, "Some messages failed to add. Detail:"+message)
+		return
+	}
+	common.Respond(c, http.StatusAccepted, common.CodeSuccess, data, message)
 }
 
 // ForgetMessage handles DELETE request for forgetting messages.

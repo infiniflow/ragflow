@@ -71,7 +71,7 @@ func (d *MemoryTaskDAO) WithMemoryLock(ctx context.Context, db *gorm.DB, memoryI
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var memory entity.Memory
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "tenant_id").Where("id = ?", memoryID).Take(&memory).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "tenant_id", "memory_type").Where("id = ?", memoryID).Take(&memory).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fn(tx, nil)
 		}
@@ -125,11 +125,15 @@ func (d *MemoryTaskDAO) CountOutstanding(ctx context.Context, db *gorm.DB, memor
 }
 
 // CompletedSourcePage returns a bounded batch of distinct successful source
-// IDs. The cursor advances even when a newer document has been forgotten.
-func (d *MemoryTaskDAO) CompletedSourcePage(ctx context.Context, db *gorm.DB, memoryID string, before int64, limit int) ([]int64, error) {
+// IDs for one task kind. The cursor advances even when a newer document has
+// been forgotten.
+func (d *MemoryTaskDAO) CompletedSourcePage(ctx context.Context, db *gorm.DB, memoryID, kind string, before int64, limit int) ([]int64, error) {
+	if memoryID == "" || kind == "" {
+		return nil, errors.New("memory task: memory id and kind are required")
+	}
 	var ids []int64
 	query := db.WithContext(ctx).Model(&entity.MemoryTask{}).
-		Where("memory_id = ? AND kind = ? AND state = ? AND source_id > 0", memoryID, entity.MemoryTaskKindExtract, entity.MemoryTaskStateCompleted)
+		Where("memory_id = ? AND kind = ? AND state = ? AND source_id > 0", memoryID, kind, entity.MemoryTaskStateCompleted)
 	if before > 0 {
 		query = query.Where("source_id < ?", before)
 	}
@@ -181,7 +185,7 @@ func (d *MemoryTaskDAO) Claim(ctx context.Context, db *gorm.DB, taskID, owner st
 		if err := query.Where("task_id = ?", taskID).First(&task).Error; err != nil {
 			return err
 		}
-		if !isRunnableMemoryTaskState(task.State) ||
+		if !isRunnableMemoryTaskState(task.Kind, task.State) ||
 			(task.NextRetryAt != nil && task.NextRetryAt.After(now)) ||
 			(task.LeaseExpiresAt != nil && task.LeaseExpiresAt.After(now)) {
 			return nil
@@ -315,22 +319,6 @@ func (d *MemoryTaskDAO) MarkFailed(ctx context.Context, db *gorm.DB, taskID, own
 	return updated, nil
 }
 
-// TakePreparation leases an abandoned source write for verification only.
-// Neither the writer nor the verifier consumes an extraction attempt.
-func (d *MemoryTaskDAO) TakePreparation(ctx context.Context, db *gorm.DB, taskID, owner string, now time.Time, ttl time.Duration) (bool, error) {
-	result := db.WithContext(ctx).Model(&entity.MemoryTask{}).
-		Where("task_id = ? AND state = ?", taskID, entity.MemoryTaskStatePreparing).
-		Where("lease_expires_at IS NULL OR lease_expires_at <= ?", now).
-		Updates(map[string]any{"lease_owner": owner, "lease_expires_at": now.Add(ttl)})
-	return result.RowsAffected == 1, result.Error
-}
-
-// Activate makes the source visible to workers after its write is confirmed.
-func (d *MemoryTaskDAO) Activate(ctx context.Context, db *gorm.DB, taskID, owner string, now time.Time) (bool, error) {
-	return d.transition(ctx, db, taskID, owner, now, entity.MemoryTaskStatePreparing, entity.MemoryTaskStatePending,
-		map[string]any{"lease_owner": "", "lease_expires_at": nil})
-}
-
 // ErrMemoryTaskLeaseLost means that an update cannot be committed by this worker.
 var ErrMemoryTaskLeaseLost = errors.New("memory task lease is no longer owned by this worker")
 
@@ -382,21 +370,30 @@ func (d *MemoryTaskDAO) SetConsolidationInput(ctx context.Context, db *gorm.DB, 
 		Update("input", task.Input).Error
 }
 
-// Complete atomically advances a leased task and its UI projection. Only
-// extraction has an intermediate stored checkpoint.
+// Complete atomically advances a leased task and its UI projection. Raw tasks
+// finish from preparing and retain only their request_hash; extraction has an
+// intermediate stored checkpoint; consolidation finishes from pending.
 func (d *MemoryTaskDAO) Complete(ctx context.Context, db *gorm.DB, task *entity.MemoryTask, owner, progressMsg string, now time.Time) (bool, error) {
 	if db == nil || task == nil || task.TaskID == "" || owner == "" {
 		return false, errors.New("memory task: database, task and lease owner are required")
 	}
 	from := entity.MemoryTaskStateStored
-	if task.Kind == entity.MemoryTaskKindConsolidate {
+	updates := map[string]any{
+		"next_retry_at": nil, "lease_owner": "", "lease_expires_at": nil, "last_error": "",
+	}
+	switch task.Kind {
+	case entity.MemoryTaskKindConsolidate:
 		from = entity.MemoryTaskStatePending
+	case entity.MemoryTaskKindRaw:
+		from = entity.MemoryTaskStatePreparing
+		updates["input"] = entity.JSONMap{"request_hash": task.Input["request_hash"]}
+	case entity.MemoryTaskKindExtract:
+	default:
+		return false, errors.New("memory task: unknown kind " + task.Kind)
 	}
 	var completed bool
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		updated, err := d.transition(ctx, tx, task.TaskID, owner, now, from, entity.MemoryTaskStateCompleted, map[string]any{
-			"next_retry_at": nil, "lease_owner": "", "lease_expires_at": nil, "last_error": "",
-		})
+		updated, err := d.transition(ctx, tx, task.TaskID, owner, now, from, entity.MemoryTaskStateCompleted, updates)
 		if err != nil || !updated {
 			return err
 		}
@@ -408,7 +405,7 @@ func (d *MemoryTaskDAO) Complete(ctx context.Context, db *gorm.DB, task *entity.
 	return completed && err == nil, err
 }
 
-// ListDue shares one bounded scan between abandoned preparations and runnable tasks.
+// ListDue scans runnable tasks across all three kinds.
 func (d *MemoryTaskDAO) ListDue(ctx context.Context, db *gorm.DB, now time.Time, limit int) ([]*entity.MemoryTask, error) {
 	if db == nil {
 		return nil, errors.New("memory task: nil database")
@@ -418,8 +415,13 @@ func (d *MemoryTaskDAO) ListDue(ctx context.Context, db *gorm.DB, now time.Time,
 	}
 
 	var tasks []*entity.MemoryTask
-	err := db.WithContext(ctx).Select("task_id", "memory_id", "state", "source_id").
-		Where("state IN ?", activeMemoryTaskStates).
+	err := db.WithContext(ctx).Select("task_id", "memory_id", "kind", "state", "source_id").
+		Where("(kind = ? AND state = ?) OR ((kind = ? OR kind IS NULL OR kind = '') AND state IN ?) OR (kind = ? AND state = ?)",
+			entity.MemoryTaskKindRaw, entity.MemoryTaskStatePreparing,
+			entity.MemoryTaskKindExtract, []entity.MemoryTaskState{
+				entity.MemoryTaskStatePending, entity.MemoryTaskStateExtracted, entity.MemoryTaskStateStored,
+			},
+			entity.MemoryTaskKindConsolidate, entity.MemoryTaskStatePending).
 		Where("next_retry_at IS NULL OR next_retry_at <= ?", now).
 		Where("lease_expires_at IS NULL OR lease_expires_at <= ?", now).
 		Order("next_retry_at ASC, create_time ASC, task_id ASC").
@@ -454,9 +456,20 @@ func (d *MemoryTaskDAO) DeleteByMemoryID(ctx context.Context, db *gorm.DB, memor
 	return db.WithContext(ctx).Where("memory_id = ?", memoryID).Delete(&entity.MemoryTask{}).Error
 }
 
-// isRunnableMemoryTaskState reports whether a task can still be executed.
-func isRunnableMemoryTaskState(state entity.MemoryTaskState) bool {
-	return state == entity.MemoryTaskStatePending ||
-		state == entity.MemoryTaskStateExtracted ||
-		state == entity.MemoryTaskStateStored
+// isRunnableMemoryTaskState reports whether a task of this kind can be claimed
+// in this state. Raw tasks prepare once; extraction resumes from checkpoints;
+// consolidation has no intermediate state.
+func isRunnableMemoryTaskState(kind string, state entity.MemoryTaskState) bool {
+	switch kind {
+	case entity.MemoryTaskKindRaw:
+		return state == entity.MemoryTaskStatePreparing
+	case entity.MemoryTaskKindExtract, "":
+		return state == entity.MemoryTaskStatePending ||
+			state == entity.MemoryTaskStateExtracted ||
+			state == entity.MemoryTaskStateStored
+	case entity.MemoryTaskKindConsolidate:
+		return state == entity.MemoryTaskStatePending
+	default:
+		return false
+	}
 }

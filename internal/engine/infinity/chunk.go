@@ -617,6 +617,9 @@ func (e *Engine) InsertChunks(ctx context.Context, chunks []map[string]interface
 		common.Debug(fmt.Sprintf("Deleting existing rows with filter: %s", filter))
 		delResp, delErr := table.Delete(filter)
 		if delErr != nil {
+			if isMemoryIndexName(baseName) {
+				return nil, fmt.Errorf("delete existing memory rows: %w", delErr)
+			}
 			common.Warn(fmt.Sprintf("Failed to delete existing rows: %v", delErr))
 		} else {
 			common.Info(fmt.Sprintf("Deleted %d existing rows", delResp.DeletedRows))

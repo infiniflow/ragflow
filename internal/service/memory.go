@@ -1423,17 +1423,17 @@ func (s *MemoryService) validateMemoryIngestLimits(memoryIDs []string, msg Memor
 // AddMessage filters inaccessible memories and queues the raw message for
 // memory extraction. msg.UserID is the attribution stored on the message and
 // may differ for API-token callers.
-func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
+func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage, key string) (*QueueSaveResult, string, error) {
 	requestedMemoryIDs := common.Deduplicate(splitFilterValues(memoryIDs))
 	if err := s.validateMemoryIngestLimits(requestedMemoryIDs, msg); err != nil {
-		return false, err.Error(), err
+		return nil, err.Error(), err
 	}
 	memories, err := s.filterAccessibleMemories(ctx, requestedMemoryIDs)
 	if err != nil {
-		return false, err.Error(), err
+		return nil, err.Error(), err
 	}
 	if len(memories) == 0 {
-		return false, "Memory not found.", nil
+		return nil, "Memory not found.", nil
 	}
 
 	accessibleMemoryIDs := make([]string, 0, len(memories))
@@ -1444,9 +1444,9 @@ func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg 
 	}
 	missingMemoryIDs := missingRequestedMemoryIDs(requestedMemoryIDs, accessibleMemoryIDs)
 
-	res, err := NewMemoryMessageService(s).queueSaveToMemoryTask(ctx, accessibleMemoryIDs, msg)
+	res, err := NewMemoryMessageService(s).queueSaveToMemoryTask(ctx, accessibleMemoryIDs, msg, key)
 	if err != nil {
-		return false, err.Error(), err
+		return nil, err.Error(), err
 	}
 
 	if len(missingMemoryIDs) > 0 {
@@ -1457,38 +1457,14 @@ func (s *MemoryService) AddMessage(ctx context.Context, memoryIDs []string, msg 
 	}
 	errorMsg := memorySaveErrorMessage(res)
 	if errorMsg != "" {
-		return false, errorMsg, nil
+		return res, errorMsg, nil
 	}
-	return true, "All add to task.", nil
+	return res, "All add to task.", nil
 }
 
 func (s *MemoryService) saveAgentMessage(ctx context.Context, memoryIDs []string, msg MemoryMessage) (bool, string, error) {
-	memoryIDs = common.Deduplicate(splitFilterValues(memoryIDs))
-	if err := s.validateMemoryIngestLimits(memoryIDs, msg); err != nil {
-		return false, err.Error(), err
-	}
-	memories, err := s.filterAccessibleMemories(ctx, memoryIDs)
-	if err != nil {
-		return false, err.Error(), err
-	}
-	if len(memories) == 0 {
-		return false, "Memory not found.", nil
-	}
-	accessibleIDs := make([]string, 0, len(memories))
-	for _, memory := range memories {
-		if memory != nil {
-			accessibleIDs = append(accessibleIDs, memory.ID)
-		}
-	}
-	res, err := NewMemoryMessageService(s).queueSaveToMemoryTask(ctx, accessibleIDs, msg)
-	if err != nil {
-		return false, err.Error(), err
-	}
-	errorMsg := memorySaveErrorMessage(res)
-	if errorMsg != "" {
-		return false, errorMsg, nil
-	}
-	return true, "All add to task.", nil
+	res, detail, err := s.AddMessage(ctx, memoryIDs, msg, "")
+	return err == nil && res != nil && len(res.Failed) == 0 && len(res.NotFound) == 0, detail, err
 }
 
 func missingRequestedMemoryIDs(requestedMemoryIDs, accessibleMemoryIDs []string) []string {
@@ -1614,6 +1590,10 @@ func (s *MemoryService) GetMessageContent(ctx context.Context, memoryID string, 
 	message, ok := res.(map[string]interface{})
 	if !ok {
 		return nil, fmt.Errorf("unexpected message content type %T", res)
+	}
+	if message["message_type"] == "raw" {
+		message = maps.Clone(message)
+		delete(message, "meta")
 	}
 	return common.ConvertFloatsToPyFormat(message).(map[string]interface{}), nil
 }
@@ -3063,6 +3043,7 @@ func (s *MemoryService) memoryMessageAgentNames(messages []map[string]interface{
 
 func (s *MemoryService) memoryMessageTasks(memoryID string) (map[string]map[string]interface{}, error) {
 	var tasks []struct {
+		SourceID    int64   `gorm:"column:source_id"`
 		ID          string  `gorm:"column:id"`
 		DocID       string  `gorm:"column:doc_id"`
 		FromPage    int64   `gorm:"column:from_page"`
@@ -3073,9 +3054,10 @@ func (s *MemoryService) memoryMessageTasks(memoryID string) (map[string]map[stri
 		CreateTime  *int64  `gorm:"column:create_time"`
 	}
 	if err := s.db.Model(&entity.Task{}).
-		Select("id, doc_id, from_page, progress, progress_msg, digest, chunk_ids, create_time").
-		Where("doc_id IN ?", []string{memoryID}).
-		Order("create_time ASC").
+		Select("task.id, task.doc_id, task.from_page, task.progress, task.progress_msg, task.digest, task.chunk_ids, task.create_time, mt.source_id").
+		Joins("JOIN memory_task mt ON mt.task_id = task.id AND mt.memory_id = task.doc_id").
+		Where("task.doc_id = ? AND mt.kind IN ?", memoryID, []string{entity.MemoryTaskKindRaw, entity.MemoryTaskKindExtract}).
+		Order("CASE WHEN mt.kind = 'extract' THEN 1 ELSE 0 END, task.id").
 		Scan(&tasks).Error; err != nil {
 		return nil, err
 	}
@@ -3086,7 +3068,7 @@ func (s *MemoryService) memoryMessageTasks(memoryID string) (map[string]map[stri
 			continue
 		}
 		digest := strings.TrimSpace(*task.Digest)
-		if digest == "" {
+		if digest != fmt.Sprint(task.SourceID) {
 			continue
 		}
 		var progressMsg interface{}

@@ -1045,7 +1045,7 @@ func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	if err := db.Create(&entity.MemoryTask{
 		TaskID:   "task-invalid",
 		MemoryID: "memory-1",
-		SourceID: 42,
+		SourceID: 0,
 		Input:    entity.JSONMap{},
 		State:    entity.MemoryTaskStatePending,
 	}).Error; err != nil {
@@ -1068,7 +1068,7 @@ func TestHandleSaveToMemoryTaskMarksInvalidInputFailed(t *testing.T) {
 	if err = db.First(&task, "id = ?", "task-invalid").Error; err != nil {
 		t.Fatalf("load generic task: %v", err)
 	}
-	if task.Progress != -1 || task.ProgressMsg == nil || !strings.Contains(*task.ProgressMsg, "agent_id is required") {
+	if task.Progress != -1 || task.ProgressMsg == nil || !strings.Contains(*task.ProgressMsg, "invalid source id") {
 		t.Fatalf("generic task progress/message = %v/%v, want terminal input error", task.Progress, task.ProgressMsg)
 	}
 }

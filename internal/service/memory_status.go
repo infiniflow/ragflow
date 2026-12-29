@@ -34,6 +34,7 @@ var memoryStatusRows = []struct {
 	messageType string
 	label       string
 }{
+	{"raw", "raw"},
 	{"memory_facts", "facts"},
 	{memoryTranscriptMessageType, "transcript"},
 	{memoryTopicsMessageType, "topics"},
@@ -63,7 +64,7 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 		}
 		rows[family.label] = count
 		// Transcript chunks can survive a failed raw write.
-		if family.messageType != memoryTranscriptMessageType && count > 0 {
+		if family.messageType != memoryTranscriptMessageType && family.messageType != "raw" && count > 0 {
 			hasOutput = true
 		}
 	}
@@ -96,7 +97,11 @@ func (s *MemoryService) GetMemoryStatus(ctx context.Context, memoryID string) (m
 // this memory, so a memory whose completed sources were all forgotten or
 // disabled still settles instead of staying settled=false forever.
 func (s *MemoryService) hasCompletedMemorySource(ctx context.Context, memory *entity.Memory, tasks *dao.MemoryTaskDAO) (bool, error) {
-	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, 0, 1)
+	kind := entity.MemoryTaskKindExtract
+	if memory.MemoryType == dao.MemoryTypeRaw {
+		kind = entity.MemoryTaskKindRaw
+	}
+	sources, err := tasks.CompletedSourcePage(ctx, s.db, memory.ID, kind, 0, 1)
 	if err != nil {
 		return false, err
 	}

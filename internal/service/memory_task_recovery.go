@@ -400,109 +400,12 @@ func (s *MemoryMessageService) recordMemoryFailure(ctx context.Context, task *en
 		return "", states.Save(ctx, tx, &entity.MemoryConsolidation{MemoryID: task.MemoryID, Status: status, OwnerTaskID: task.TaskID,
 			AttemptCount: task.AttemptCount, LastError: reason}, memoryNow())
 	})
-	if err == nil && !consolidating {
+	if err == nil && memoryTaskKind(task) == entity.MemoryTaskKindExtract {
 		s.wakeWaitingConsolidation(ctx, task.MemoryID)
 	}
 	return err
 }
 
-// prepareMemorySource keeps a slow synchronous write out of the worker queue.
-// Persist the outcome even if the caller disconnected during the write.
-func (s *MemoryMessageService) prepareMemorySource(ctx context.Context, task *entity.MemoryTask, write func(context.Context) error) error {
-	runCtx, stop, _ := s.startMemoryLease(ctx, task, task.LeaseOwner)
-	defer stop()
-	if err := memoryTaskContextError(runCtx); err != nil {
-		return err
-	}
-	writeErr := write(runCtx)
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), memoryTaskFailureWriteTimeout)
-	defer cancel()
-	if writeErr != nil {
-		failure := fmt.Errorf("store raw memory message: %w", writeErr)
-		return errors.Join(failure, s.recordMemoryFailure(persistCtx, task, task.LeaseOwner, failure.Error(), true))
-	}
-	return s.activateMemorySource(persistCtx, task)
-}
-
-func (s *MemoryMessageService) activateMemorySource(ctx context.Context, task *entity.MemoryTask) error {
-	return s.memoryTaskDAO.WithOwnedTask(ctx, s.memories.db, task.TaskID, task.LeaseOwner, memoryNow, func(tx *gorm.DB, _ *entity.MemoryTask) error {
-		ok, err := s.memoryTaskDAO.Activate(ctx, tx, task.TaskID, task.LeaseOwner, memoryNow())
-		if err != nil {
-			return fmt.Errorf("memory: activate extraction: %w", err)
-		}
-		if !ok {
-			return dao.ErrMemoryTaskLeaseLost
-		}
-		return nil
-	})
-}
-
-// recoverMemorySource reads only abandoned writes. A transient read error
-// leaves the verification lease to expire without consuming a worker attempt.
-func (s *MemoryMessageService) recoverMemorySource(ctx context.Context, task *entity.MemoryTask, tenants map[string]string) (bool, error) {
-	task.LeaseOwner = newUUIDString()
-	ok, err := s.memoryTaskDAO.TakePreparation(ctx, s.memories.db, task.TaskID, task.LeaseOwner, memoryNow(), memoryTaskLeaseTTL)
-	if err != nil || !ok {
-		return false, err
-	}
-	tenantID := tenants[task.MemoryID]
-	if tenantID == "" {
-		mem, err := s.memoryConfigFn(ctx, task.MemoryID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, s.recordMemoryFailure(ctx, task, task.LeaseOwner, "memory: source memory deleted", true)
-		}
-		if err != nil {
-			return false, err
-		}
-		if mem == nil || mem.TenantID == "" {
-			return false, errors.New("memory: missing source tenant")
-		}
-		tenantID = mem.TenantID
-		tenants[task.MemoryID] = tenantID
-	}
-	found, err := s.memories.hasMemorySource(ctx, tenantID, task.MemoryID, task.SourceID)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return false, s.recordMemoryFailure(ctx, task, task.LeaseOwner, "memory: raw message missing after interrupted write", true)
-	}
-	if err := s.activateMemorySource(ctx, task); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// verifyLegacyMemorySource protects tasks queued before preparing existed.
-func (s *MemoryMessageService) verifyLegacyMemorySource(ctx context.Context, task *entity.MemoryTask) error {
-	memory, err := s.memories.memoryDAO.GetByIDWithContext(ctx, s.memories.db, task.MemoryID)
-	if err != nil {
-		return classifyMemoryTaskDependencyError(err)
-	}
-	found, err := s.memories.hasMemorySource(ctx, memory.TenantID, task.MemoryID, task.SourceID)
-	if err != nil {
-		return fmt.Errorf("memory: check legacy task %s source: %w", task.TaskID, err)
-	}
-	if !found {
-		return fmt.Errorf("%w: raw source %d missing for task %s", errPermanentMemoryTask, task.SourceID, task.TaskID)
-	}
-	return nil
-}
-
-// hasMemorySource uses a real-time document read. Keep the source ID as an
-// integer all the way to the document key, including nanosecond fallback IDs.
-func (s *MemoryService) hasMemorySource(ctx context.Context, tenantID, memoryID string, id int64) (bool, error) {
-	row, err := s.getMemoryDocument(ctx, tenantID, memoryID, id)
-	if err != nil || row == nil {
-		return false, err
-	}
-	status := memoryStringParam(row["status"])
-	return row["message_type"] == "raw" && memoryStringParam(row["forget_at"]) == "" &&
-		(status == "1" || status == "true"), nil
-}
-
-// getMemoryDocument reads by the exact composite key used on writes. The
-// fields also have to match before this row can confirm a durable checkpoint.
 func (s *MemoryService) getMemoryDocument(ctx context.Context, tenantID, memoryID string, id int64) (map[string]any, error) {
 	if id <= 0 {
 		return nil, nil
@@ -522,11 +425,14 @@ func (s *MemoryService) getMemoryDocument(ctx context.Context, tenantID, memoryI
 	if !ok {
 		return nil, fmt.Errorf("unexpected memory document %T", result)
 	}
-	if key := memoryStringParam(row["id"]); key != "" && key != docID {
+	if row == nil {
 		return nil, nil
 	}
+	if key := memoryStringParam(row["id"]); key != "" && key != docID {
+		return nil, fmt.Errorf("%w: unexpected document key for %s", errPermanentMemoryTask, docID)
+	}
 	if memoryStringParam(row["memory_id"]) != memoryID || memoryInt64Param(row["message_id"]) != id {
-		return nil, nil
+		return nil, fmt.Errorf("%w: wrong memory or message id for %s", errPermanentMemoryTask, docID)
 	}
 	return row, nil
 }

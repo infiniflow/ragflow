@@ -22,7 +22,6 @@
 package service
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +38,7 @@ import (
 // a clear error rather than panicking.
 func TestQueueSaveToMemoryTask_NilService(t *testing.T) {
 	var s *MemoryMessageService
-	_, err := s.queueSaveToMemoryTask(t.Context(), []string{"m1"}, MemoryMessage{AgentID: "a1"})
+	_, err := s.queueSaveToMemoryTask(t.Context(), []string{"m1"}, MemoryMessage{AgentID: "a1"}, "")
 	if err == nil {
 		t.Fatal("expected error from nil service")
 	}
@@ -52,7 +51,7 @@ func TestQueueSaveToMemoryTask_NilService(t *testing.T) {
 // short-circuits to an empty result with no error.
 func TestQueueSaveToMemoryTask_EmptyMemoryList(t *testing.T) {
 	s := &MemoryMessageService{memories: nil} // no lookups happen
-	res, err := s.queueSaveToMemoryTask(t.Context(), nil, MemoryMessage{AgentID: "a1"})
+	res, err := s.queueSaveToMemoryTask(t.Context(), nil, MemoryMessage{AgentID: "a1"}, "")
 	if err != nil {
 		t.Fatalf("QueueSaveToMemoryTask: %v", err)
 	}
@@ -66,7 +65,7 @@ func TestQueueSaveToMemoryTask_EmptyMemoryList(t *testing.T) {
 // up front.
 func TestQueueSaveToMemoryTask_MissingAgentID(t *testing.T) {
 	s := &MemoryMessageService{}
-	_, err := s.queueSaveToMemoryTask(t.Context(), []string{"m1"}, MemoryMessage{})
+	_, err := s.queueSaveToMemoryTask(t.Context(), []string{"m1"}, MemoryMessage{}, "")
 	if err == nil {
 		t.Fatal("expected error for missing AgentID")
 	}
@@ -85,7 +84,7 @@ func TestQueueSaveToMemoryTaskClassifiesMemoryLookupErrors(t *testing.T) {
 
 		res, err := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get())).queueSaveToMemoryTask(
 			t.Context(), []string{"missing-memory"}, MemoryMessage{AgentID: "agent-1"},
-		)
+			"")
 		if err != nil {
 			t.Fatalf("QueueSaveToMemoryTask: %v", err)
 		}
@@ -101,7 +100,7 @@ func TestQueueSaveToMemoryTaskClassifiesMemoryLookupErrors(t *testing.T) {
 
 		res, err := NewMemoryMessageService(NewMemoryService(dao.DB, engine.Get())).queueSaveToMemoryTask(
 			t.Context(), []string{"memory-1"}, MemoryMessage{AgentID: "agent-1"},
-		)
+			"")
 		if err != nil {
 			t.Fatalf("QueueSaveToMemoryTask: %v", err)
 		}
@@ -109,58 +108,6 @@ func TestQueueSaveToMemoryTaskClassifiesMemoryLookupErrors(t *testing.T) {
 			t.Fatalf("result = %+v, want database lookup failure in Failed only", res)
 		}
 	})
-}
-
-// TestQueueSaveToMemoryTaskMarksDurableTaskFailedWhenRawStorageFails verifies
-// task state exists before raw storage and records a visible terminal outcome
-// when that storage cannot start.
-func TestQueueSaveToMemoryTaskMarksDurableTaskFailedWhenRawStorageFails(t *testing.T) {
-	db := testutil.SetupTestDB(t, &entity.User{}, &entity.Memory{}, &entity.Task{}, &entity.MemoryTask{}, &entity.MemoryConsolidation{})
-	cleanup := testutil.ReplaceDBForTest(t, db)
-	defer cleanup()
-
-	if err := db.Create(&entity.Memory{
-		ID:               "memory-1",
-		Name:             "memory",
-		TenantID:         "tenant-1",
-		MemoryType:       1,
-		StorageType:      "table",
-		Permissions:      "me",
-		ForgettingPolicy: "FIFO",
-	}).Error; err != nil {
-		t.Fatalf("create memory: %v", err)
-	}
-	memorySvc := NewMemoryService(dao.DB, engine.Get())
-	memorySvc.docEngine = nil
-	svc := NewMemoryMessageService(memorySvc)
-	publisher := &recordingTaskPublisher{}
-	svc.taskPublisher = publisher
-
-	res, err := svc.queueSaveToMemoryTask(t.Context(), []string{"memory-1"}, MemoryMessage{AgentID: "agent-1"})
-	if err != nil {
-		t.Fatalf("QueueSaveToMemoryTask: %v", err)
-	}
-	if len(res.Failed) != 1 || !strings.Contains(res.Failed[0].FailMsg, "message store is not initialized") {
-		t.Fatalf("result = %+v, want raw-storage failure", res)
-	}
-	if len(publisher.messages) != 0 {
-		t.Fatalf("published messages = %d, want none after raw-storage failure", len(publisher.messages))
-	}
-
-	var memoryTask entity.MemoryTask
-	if err = db.First(&memoryTask).Error; err != nil {
-		t.Fatalf("load memory task: %v", err)
-	}
-	if memoryTask.State != entity.MemoryTaskStateFailed || !strings.Contains(memoryTask.LastError, "message store is not initialized") {
-		t.Fatalf("memory task state/error = %q/%q, want failed raw-storage error", memoryTask.State, memoryTask.LastError)
-	}
-	var task entity.Task
-	if err = db.First(&task, "id = ?", memoryTask.TaskID).Error; err != nil {
-		t.Fatalf("load generic task: %v", err)
-	}
-	if task.Progress != -1 || task.ProgressMsg == nil || !strings.Contains(*task.ProgressMsg, "message store is not initialized") {
-		t.Fatalf("generic task progress/message = %v/%v, want visible raw-storage failure", task.Progress, task.ProgressMsg)
-	}
 }
 
 // TestBuildRawMessage_ValidAtServerLocal: valid_at is stamped as a
@@ -203,7 +150,7 @@ func TestBuildRawAndTranscriptMessagesIgnoreYearZeroAnchor(t *testing.T) {
 	if got := raw["valid_at"]; got != "2026-08-20 10:05:00" {
 		t.Fatalf("raw valid_at = %v, want fallback now", got)
 	}
-	transcripts := buildTranscriptMessages(t.Context(), nil, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
+	transcripts := testTranscriptMessages(t, 42, "mem-1", msg, config.DefaultMemoryIngestConfig().WindowChars)
 	if len(transcripts) == 0 || transcripts[0]["valid_at"] != "2026-08-20 10:05:00" {
 		t.Fatalf("transcript valid_at = %v, want fallback now", transcripts)
 	}
@@ -261,7 +208,8 @@ func TestBuildRawMessage_EnvelopeShape(t *testing.T) {
 // record carry the same identity and the worker input is persisted in the DB.
 func TestBuildMemoryTaskRecordsShape(t *testing.T) {
 	msg := MemoryMessage{UserID: "u1", AgentID: "a1", SessionID: "s1", UserInput: "hi", AgentResponse: "hello"}
-	task, memoryTask := buildMemoryTaskRecords(99, "mem-1", msg)
+	task, memoryTask := newMemoryTaskPair(newUUIDString(), "mem-1", 99, memoryNow())
+	memoryTask.Input, _, _ = new(MemoryMessageService).buildMemoryRawTaskInput(t.Context(), "mem-1", 99, msg, "hash", false, 3000)
 	if task.TaskType != "memory" {
 		t.Errorf("task_type = %v, want \"memory\"", task.TaskType)
 	}
@@ -283,7 +231,7 @@ func TestBuildMemoryTaskRecordsShape(t *testing.T) {
 	if memoryTask.TaskID != task.ID || memoryTask.MemoryID != "mem-1" || memoryTask.SourceID != 99 {
 		t.Fatalf("memory task identity = %+v, want task %s/mem-1/99", memoryTask, task.ID)
 	}
-	if memoryTask.State != entity.MemoryTaskStatePreparing || memoryTask.Input["agent_response"] != "hello" {
+	if decodeMemoryTurnsFromInput(memoryTask.Input["turns"])[0].AgentResponse != "hello" {
 		t.Fatalf("memory task execution data = %+v", memoryTask)
 	}
 }
@@ -304,8 +252,7 @@ func TestMemoryTaskKeepsLiveClockDuringRollback(t *testing.T) {
 
 	msg := MemoryMessage{AgentID: "a1", SessionID: "s1", UserInput: "hello", AgentResponse: "hi"}
 	raw := buildRawMessage(42, "mem-1", msg)
-	_, task := buildMemoryTaskRecords(42, "mem-1", msg)
-	decoded, err := memoryMessageFromTaskInput(task.Input)
+	decoded, err := NewMemoryService(nil, &recoveryStore{source: raw}).readRawMemoryMessage(t.Context(), "tenant", "mem-1", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +333,7 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 			CreatedAt:     "2024-04-05T10:00:00",
 		})
 	}
-	rows := buildTranscriptMessages(t.Context(), nil, 99, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns}, budget)
+	rows := testTranscriptMessages(t, 99, "mem-1", MemoryMessage{SessionID: "s1", Turns: turns}, budget)
 	if len(rows) < 2 {
 		t.Fatalf("transcript rows = %d, want more than one chunk", len(rows))
 	}
@@ -409,7 +356,7 @@ func TestBuildTranscriptMessagesStoresChunks(t *testing.T) {
 	// reads only `memory_transcript`, so a session that wrote none was invisible
 	// to every question about it (measured on LoComo conv-26: four of nineteen
 	// sessions had no row, and they were the early ones a question needed).
-	short := buildTranscriptMessages(t.Context(), nil, 100, "mem-1", MemoryMessage{
+	short := testTranscriptMessages(t, 100, "mem-1", MemoryMessage{
 		SessionID: "s1",
 		Turns:     []MemoryTurn{{UserInput: "hi", AgentResponse: "hello"}},
 	}, budget)
@@ -443,28 +390,36 @@ func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
 			cfg := config.DefaultMemoryIngestConfig()
 			cfg.WriteTranscript = tc.enabled
 			cfg.WriteTopics = tc.enabled
-			cfg.WindowChars = 16
+			cfg.TranscriptWindowChars = 16
 			svc := NewMemoryMessageService(NewMemoryService(db, nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
 			svc.taskPublisher = &recordingTaskPublisher{}
-			var saved []map[string]any
-			svc.saveMessages = func(_ context.Context, _ *CreateMemoryResponse, messages []map[string]any) error {
-				saved = append(saved, messages...)
-				return nil
-			}
 			msg := MemoryMessage{AgentID: "agent-1", SessionID: "s", UserInput: strings.Repeat("字", 30), AgentResponse: "好"}
-			res, err := svc.queueSaveToMemoryTask(t.Context(), []string{"mem-1"}, msg)
+			res, err := svc.queueSaveToMemoryTask(t.Context(), []string{"mem-1"}, msg, "")
 			if err != nil || len(res.Failed) > 0 || len(res.NotFound) > 0 {
 				t.Fatalf("queueSaveToMemoryTask = %+v, %v", res, err)
 			}
+			task, err := svc.memoryTaskDAO.GetByID(t.Context(), db, res.Tasks[0].TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write, err := decodeMemoryRawWrite(task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			docs, err := svc.plannedRawDocuments("mem-1", write)
+			if err != nil {
+				t.Fatal(err)
+			}
 			raw, chunks := 0, 0
-			for _, row := range saved {
+			for _, doc := range docs {
+				row := doc.Row
 				switch row["message_type"] {
 				case "raw":
 					raw++
 				case memoryTranscriptMessageType:
 					chunks++
 					content := row["content"].(string)
-					if !utf8.ValidString(content) || utf8.RuneCountInString(content) > cfg.WindowChars {
+					if !utf8.ValidString(content) || utf8.RuneCountInString(content) > cfg.TranscriptWindowChars {
 						t.Fatalf("invalid transcript chunk %q", content)
 					}
 				default:
@@ -476,4 +431,33 @@ func TestQueueSaveToMemoryTaskTranscriptSetting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func buildRawMessage(id int64, memoryID string, msg MemoryMessage) map[string]any {
+	msg, at := freezeMemoryMessageReference(msg)
+	rendered := renderMemoryRawContent(msg.turns())
+	meta, err := encodeMemoryRawMeta(rendered.Turns, at)
+	if err != nil {
+		panic(err)
+	}
+	return buildRawMessageFromRendered(id, memoryID, msg, rendered, meta, at.Format(memoryTimeLayout))
+}
+func testTranscriptMessages(t *testing.T, id int64, memoryID string, msg MemoryMessage, budget int) []map[string]any {
+	t.Helper()
+	svc := new(MemoryMessageService)
+	msg, at := freezeMemoryMessageReference(msg)
+	_, plan, err := svc.buildMemoryRawTaskInput(t.Context(), memoryID, id, msg, "hash", true, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.referenceAt = at
+	docs, err := svc.plannedRawDocuments(memoryID, &memoryRawWrite{Message: msg, Plan: plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	for _, doc := range docs[1:] {
+		rows = append(rows, doc.Row)
+	}
+	return rows
 }

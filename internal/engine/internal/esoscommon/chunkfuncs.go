@@ -705,8 +705,9 @@ func MemoryMessageExtraProperties() map[string]interface{} {
 	}
 	return map[string]interface{}{
 		"meta": map[string]interface{}{
-			"type":  "keyword",
-			"index": false,
+			"doc_values": false, // Long turn offsets are read only from _source.
+			"type":       "keyword",
+			"index":      false,
 		},
 		"fact_type_kwd": map[string]interface{}{
 			"type": "keyword",

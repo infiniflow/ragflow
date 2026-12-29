@@ -119,15 +119,3 @@ func (s *MemoryMessageService) memoryWindowOptionsForKind(kind string) component
 	}
 	return resolveMemoryWindowOptions(kind, ingest)
 }
-
-func (s *MemoryMessageService) memoryWindowOptionsForMemory(mem *CreateMemoryResponse) component.MemoryWindowOptions {
-	if mem == nil {
-		return s.memoryWindowOptionsForKind("")
-	}
-	kinds := resolveMemoryCompileKinds(mem.MemoryType)
-	kind := ""
-	if len(kinds) > 0 {
-		kind = kinds[0]
-	}
-	return s.memoryWindowOptionsForKind(kind)
-}

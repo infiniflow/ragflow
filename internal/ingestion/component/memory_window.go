@@ -424,14 +424,32 @@ type MemoryTranscriptTurn struct {
 // expects: each turn's time followed by user/agent lines, turns joined by a
 // single newline.
 func RenderMemoryTranscript(turns []MemoryTranscriptTurn) string {
-	lines := make([]string, 0, len(turns)*3)
+	var b strings.Builder
 	for _, turn := range turns {
-		if when := strings.TrimSpace(turn.CreatedAt); when != "" {
-			lines = append(lines, MemoryConversationTimePrefix+when)
-		}
-		lines = append(lines, "User Input: "+turn.UserInput, "Agent Response: "+turn.AgentResponse)
+		AppendMemoryTranscriptTurn(&b, turn)
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
+}
+
+// AppendMemoryTranscriptTurn returns the half-open UTF-8 byte ranges of the
+// question and answer in the complete transcript, excluding role labels.
+func AppendMemoryTranscriptTurn(b *strings.Builder, turn MemoryTranscriptTurn) (userStart, userEnd, answerStart, answerEnd int) {
+	if b.Len() > 0 {
+		b.WriteByte('\n')
+	}
+	if when := strings.TrimSpace(turn.CreatedAt); when != "" {
+		b.WriteString(MemoryConversationTimePrefix)
+		b.WriteString(when)
+		b.WriteByte('\n')
+	}
+	b.WriteString("User Input: ")
+	userStart = b.Len()
+	b.WriteString(turn.UserInput)
+	userEnd = b.Len()
+	b.WriteString("\nAgent Response: ")
+	answerStart = b.Len()
+	b.WriteString(turn.AgentResponse)
+	return userStart, userEnd, answerStart, b.Len()
 }
 
 // BuildMemoryTranscriptUnits maps each rendered turn to its byte span in the

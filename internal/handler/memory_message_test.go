@@ -390,8 +390,8 @@ func TestAddMessageIngestLimits(t *testing.T) {
 		{"too many turns", `"memory_id":"a","messages":[{"user_input":"问"},{"user_input":"问"},{"user_input":"问"}]`, common.CodeArgumentError, "max_batch_turns"},
 		{"too many runes in the batch", `"memory_id":"a","messages":[{"user_input":"问问","agent_response":"🙂"},{"user_input":"问","agent_response":"答"}]`, common.CodeArgumentError, "max_batch_chars"},
 		{"too many runes in a single turn", `"memory_id":"a","user_input":"问🙂问","agent_response":"答答"`, common.CodeArgumentError, "max_batch_chars"},
-		{"at the caps with repeated IDs", `"memory_id":["a, a"," a "],"messages":[{"user_input":"问🙂"},{"agent_response":"答答"}]`, common.CodeServerError, "message store is not initialized"},
-		{"single turn at the rune cap", `"memory_id":"a","user_input":"问🙂","agent_response":"答答"`, common.CodeServerError, "message store is not initialized"},
+		{"at the caps with repeated IDs", `"memory_id":["a, a"," a "],"messages":[{"user_input":"问🙂"},{"agent_response":"答答"}]`, common.CodeSuccess, "All add to task."},
+		{"single turn at the rune cap", `"memory_id":"a","user_input":"问🙂","agent_response":"答答"`, common.CodeSuccess, "All add to task."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"agent_id":"agent-1","session_id":"session-1",` + tc.body + "}"
@@ -403,14 +403,11 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			if resp["code"] != float64(tc.code) || !strings.Contains(fmt.Sprint(resp["message"]), tc.detail) {
 				t.Fatalf("response = %s, want code %d and %s", recorder.Body, tc.code, tc.detail)
 			}
-			// Requests within the caps reach the queue. The nil document store
-			// then fails the raw write, leaving the task available to count.
-			if tc.code == common.CodeServerError {
+			if tc.code == common.CodeSuccess {
+				if recorder.Code != http.StatusAccepted || !strings.Contains(recorder.Body.String(), `"state":"preparing"`) {
+					t.Fatal(recorder.Body)
+				}
 				queued++
-			}
-			var failed int64
-			if err := db.Model(&entity.MemoryTask{}).Where("state = ? AND attempt_count = 0", entity.MemoryTaskStateFailed).Count(&failed).Error; err != nil || failed != queued {
-				t.Fatalf("failed raw writes %d, want %d: %v", failed, queued, err)
 			}
 			for _, model := range []any{&entity.Task{}, &entity.MemoryTask{}} {
 				var count int64
@@ -420,6 +417,24 @@ func TestAddMessageIngestLimits(t *testing.T) {
 			}
 		})
 	}
+	var first string
+	for i, input := range []string{"问", "问", "改"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/messages", strings.NewReader(`{"memory_id":"a","agent_id":"a","session_id":"s","user_input":"`+input+`","agent_response":"答"}`))
+		req.Header.Set("Idempotency-Key", "import")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(permission.WithIdentity(t.Context(), "user-1", "tenant-1")))
+		if i == 2 {
+			if rec.Code != http.StatusConflict || decodeBody(t, rec)["code"] != float64(common.CodeConflict) {
+				t.Fatalf("expected HTTP and business code 409, got HTTP %d: %s", rec.Code, rec.Body)
+			}
+			continue
+		}
+		if rec.Code != 202 || (i == 1 && first != rec.Body.String()) {
+			t.Fatal(rec.Body)
+		}
+		first = rec.Body.String()
+	}
+
 }
 
 type consolidationResetStore struct {

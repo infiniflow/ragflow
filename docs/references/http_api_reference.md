@@ -6307,7 +6307,9 @@ Failure
 
 **POST** `/api/v1/messages`
 
-Queue one turn or a batch of turns for the specified memories.
+Submit one turn or an ordered batch. Each authorized target receives an independent raw write task. HTTP 202 confirms durable acceptance. Search results may still be empty. Poll `GET /api/v1/memories/{memory_id}/status` for readiness.
+
+The optional `Idempotency-Key` header is scoped to the authenticated tenant, caller and target memory. Repeating the same input returns the original raw task and current state while the task is retained. Changing the input returns HTTP 409. Without a key, each submission starts a new batch. Targets commit independently. On partial failure, inspect the error message and `data.tasks` for accepted targets. Retry with the same key.
 
 #### Request
 
@@ -6395,7 +6397,8 @@ Each extraction request carries the original RFC 3339 timestamps of the turns wh
 | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_TURNS` | `200` | Maximum turns per request, including one for a single turn |
 | `RAGFLOW_MEMORY_INGEST_MAX_BATCH_CHARS` | `768000` | Maximum total length of the turns' `user_input` and `agent_response` |
 | `RAGFLOW_MEMORY_ANSWER_MAX_CONTEXT_TOKENS` | `16384` | Answer context budget in tokens (minimum 8) |
-| `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Size limit for raw dialogue windows and transcript chunks |
+| `RAGFLOW_MEMORY_INGEST_WINDOW_CHARS` | `3000` | Facts extraction window budget |
+| `RAGFLOW_MEMORY_INGEST_TRANSCRIPT_WINDOW_CHARS` | `3000` | Transcript chunk budget frozen at acceptance. Set both variables explicitly to keep a shared custom budget after upgrade. Raw-only memories never write chunks. |
 | `RAGFLOW_MEMORY_INGEST_EARLIER_CONTEXT_CHARS` | `6000` | Size limit for prior conversation context. `0` disables the lookup. |
 | `RAGFLOW_MEMORY_CONSOLIDATION_BATCH_SIZE` | `200` | Maximum source rows loaded per consolidation pass |
 | `RAGFLOW_MEMORY_CONSOLIDATION_MERGE_BATCH_SIZE` | `12` | Maximum source rows in one merge request, at most `batch_size` |
@@ -6418,7 +6421,8 @@ Success
 ```json
 {
     "code": 0,
-    "message": "All add to task."
+    "message": "All add to task.",
+    "data": {"tasks": [{"memory_id": "m01", "task_id": "69302f91c79f4c4bb950b888d02df325", "state": "preparing"}]}
 }
 ```
 
@@ -6803,7 +6807,7 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
     "code": 0,
     "data": {
         "memory_id": "6c8983badede11f083f184ba59bc53c7",
-        "rows": {"facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
+        "rows": {"raw": 60, "facts": 1140, "transcript": 181, "topics": 63, "observations": 819},
         "tasks": {"outstanding": 0},
         "consolidation": {"status": "idle", "attempt_count": 0, "failed_rows": 0, "last_error": "", "consolidated_at": "2026-11-28 10:00:00"},
         "settled": true
@@ -6812,10 +6816,10 @@ Reports whether a memory has finished ingesting, without returning its rows. Pol
 }
 ```
 
-- `rows`: `object`. Live row counts per family: extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
+- `rows`: `object`. Live row counts include enabled, unforgotten parent `raw` rows, extracted `facts`, the `transcript` channel, the `topics` channel, and merged `observations`.
 - `tasks.outstanding` counts unfinished extraction and consolidation tasks, including raw writes in progress and retries.
 - `consolidation.status` is one of `idle`, `pending`, `running`, `waiting`, `failed` or `exhausted`. Use `POST /api/v1/memories/{memory_id}/consolidate` to restart an exhausted pass. Use `POST /api/v1/memories/{memory_id}/consolidation/reset` to retry the isolated rows counted by `failed_rows`.
-- `settled` is true when no tasks are outstanding, consolidation is idle, and either ingestion has produced output (excluding standalone transcript chunks) or an extraction task has completed (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
+- `settled` is true when no tasks are outstanding, consolidation is idle, and either derived output exists (excluding raw and transcript rows) or a task has completed for the configured mode (raw write for raw-only memories, extraction otherwise) (even if all completed source `raw` messages were later forgotten or disabled). A raw-only memory or a successful extraction with zero facts can settle. Check `rows.facts` for fact availability. An unused memory or a memory with only failed writes remains unsettled. Isolated rows alone do not prevent readiness. If required counters or state cannot be read, the endpoint returns an error.
 
 ### Retrieve Memory Facts
 

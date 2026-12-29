@@ -139,16 +139,8 @@ func TestMemoryExtractionUsesClientClockAndTemperature(t *testing.T) {
 			if !strings.Contains(raw, component.MemoryConversationTimePrefix+wantLocal) || strings.Contains(raw, latest) || stored["valid_at"] != wantLocal || stored["mentioned_at"] != wantLocal {
 				t.Fatalf("raw row = %+v, want server-local timestamps", stored)
 			}
-			projection, task := buildMemoryTaskRecords(rawID, "mem-1", msg)
-			input, err := json.Marshal(task.Input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var roundTrip entity.JSONMap
-			if err := json.Unmarshal(input, &roundTrip); err != nil {
-				t.Fatal(err)
-			}
-			decoded, err := memoryMessageFromTaskInput(roundTrip)
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", rawID, memoryNow())
+			decoded, err := NewMemoryService(nil, &recoveryStore{source: stored}).readRawMemoryMessage(t.Context(), "tenant", "mem-1", rawID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,7 +271,7 @@ func TestMemoryExtractionCarriesEachTurnsClockInItsModelRequests(t *testing.T) {
 			cfg := config.DefaultMemoryIngestConfig()
 			cfg.WindowChars = budget
 			svc := NewMemoryMessageService(NewMemoryService(setupConsolidationTestDB(t), nil, WithMemoryConfig(config.MemoryConfig{Ingest: cfg})))
-			projection, task := buildMemoryTaskRecords(42, "mem-1", msg)
+			projection, task := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
 			if err := svc.insertMemoryTask(t.Context(), projection, task); err != nil {
 				t.Fatal(err)
 			}

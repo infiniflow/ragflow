@@ -733,7 +733,8 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 		AgentResponse: "hello",
 	}
 
-	ok, detail, err := svc.AddMessage(t.Context(), []string{"mem-owned"}, msg)
+	res, detail, err := svc.AddMessage(t.Context(), []string{"mem-owned"}, msg, "")
+	ok := res != nil
 	if ok || !errors.Is(err, permission.ErrUnauthenticated) {
 		t.Fatalf("AddMessage with empty current user = (%v, %q, %v), want unauthenticated error", ok, detail, err)
 	}
@@ -750,14 +751,11 @@ func TestSaveAgentMessageChecksMemoryAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saveAgentMessage as owner: %v", err)
 	}
-	if ok {
-		t.Fatal("saveAgentMessage as owner unexpectedly succeeded without a message store")
-	}
-	if !strings.Contains(detail, "message store is not initialized") {
-		t.Fatalf("saveAgentMessage as owner detail = %q, want message-store failure after memory lookup", detail)
+	if !ok {
+		t.Fatal(detail)
 	}
 	var work entity.MemoryTask
-	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStateFailed || work.AttemptCount != 0 {
+	if err := dao.DB.Where("memory_id = ?", "mem-owned").Take(&work).Error; err != nil || work.State != entity.MemoryTaskStatePreparing || work.AttemptCount != 0 {
 		t.Fatalf("failed raw write %+v %v", work, err)
 	}
 }

@@ -219,7 +219,8 @@ func TestMemoryExtractionTopicSetting(t *testing.T) {
 				return nil
 			}
 			msg := MemoryMessage{AgentID: "agent-1", SessionID: "session-1", UserInput: "plan the export", AgentResponse: "draft it"}
-			task, record := buildMemoryTaskRecords(42, "mem-1", msg)
+			svc.memories.docEngine = &recoveryStore{source: buildRawMessage(42, "mem-1", msg)}
+			task, record := newMemoryTaskPair(newUUIDString(), "mem-1", 42, memoryNow())
 			record.State = entity.MemoryTaskStateExtracted
 			record.LeaseOwner, record.LeaseExpiresAt = "", nil
 			record.Extraction = entity.JSONSlice{}

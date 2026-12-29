@@ -14,22 +14,6 @@
 //  limitations under the License.
 //
 
-// memory_extractor.go — async memory extraction worker.
-//
-// The worker covers the memory path:
-//
-//	handle_task (task_type == "memory")
-//	handle_save_to_memory_task / save_extracted_to_memory_only / extract_by_llm
-//
-// queueSaveToMemoryTask persists the raw message and publishes a
-// task_type="memory" TaskMessage on the NATS tasks.RAGFLOW subject. The
-// Ingestor's shared consumer + worker pool dispatches it by TaskType to
-// HandleSaveToMemoryTask (see internal/ingestion/service/handleAndExecute and
-// executeMemoryTaskWithHeartbeat), which runs LLM extraction for the non-raw memory types
-// configured on the memory and persists the extracted messages with source_id
-// pointing at the raw message so listMemoryMessages can aggregate them under
-// `extract`. Publishing over NATS instead of a Redis stream keeps the worker
-// path isolated and removes cross-consumer contention.
 package service
 
 import (
@@ -260,8 +244,14 @@ func (s *MemoryMessageService) runClaimedMemoryTask(ctx context.Context, task *e
 	if s.resumeTask != nil {
 		resumeTask = s.resumeTask
 	}
-	if memoryTaskKind(task) == entity.MemoryTaskKindConsolidate {
+	switch memoryTaskKind(task) {
+	case entity.MemoryTaskKindRaw:
+		resumeTask = s.resumeRawMemoryTask
+	case entity.MemoryTaskKindExtract:
+	case entity.MemoryTaskKindConsolidate:
 		resumeTask = s.resumeConsolidationTask
+	default:
+		return MemoryTaskLeaveUnsettled, errors.New("unknown memory task kind")
 	}
 	err := func() (err error) {
 		defer func() {
@@ -433,10 +423,16 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 		if inputLoaded {
 			return nil
 		}
-		var err error
-		msg, err = memoryMessageFromTaskInput(task.Input)
+		if task.SourceID <= 0 {
+			return fmt.Errorf("%w: invalid source id", errPermanentMemoryTask)
+		}
+		mem, err := s.memoryConfigFn(ctx, task.MemoryID)
 		if err != nil {
-			return fmt.Errorf("%w: decode task %s input: %v", errPermanentMemoryTask, task.TaskID, err)
+			return classifyMemoryTaskDependencyError(err)
+		}
+		msg, err = s.memories.readRawMemoryMessage(ctx, mem.TenantID, task.MemoryID, task.SourceID)
+		if err != nil {
+			return err
 		}
 		inputLoaded = true
 		return nil
@@ -450,12 +446,6 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 		case entity.MemoryTaskStatePending:
 			if err := loadInput(); err != nil {
 				return err
-			}
-			prepared, _ := task.Input[memorySourcePreparationKey].(bool)
-			if !prepared {
-				if err := s.verifyLegacyMemorySource(ctx, task); err != nil {
-					return err
-				}
 			}
 			extraction, extractErr := s.extractMemoryTask(ctx, task, msg)
 			if extractErr != nil {
@@ -477,8 +467,10 @@ func (s *MemoryMessageService) resumeMemoryTask(ctx context.Context, task *entit
 			_ = s.updateTaskProgress(ctx, task, 0.5, fmt.Sprintf("Extracted %d messages from raw dialogue.", len(extraction)))
 
 		case entity.MemoryTaskStateExtracted:
-			if err := loadInput(); err != nil {
-				return err
+			if len(task.Extraction) > 0 || s.memories.effectiveIngestConfig().WriteTopics {
+				if err := loadInput(); err != nil {
+					return err
+				}
 			}
 			// Python raises when the extraction cannot be embedded, so the
 			// task fails (and retries while attempts remain) instead of
@@ -751,64 +743,6 @@ func decodeMemoryExtraction(encoded entity.JSONSlice) ([]extractedMemory, error)
 	return extracted, nil
 }
 
-// memoryMessageFromTaskInput reads the dialogue persisted with the durable task.
-func memoryMessageFromTaskInput(input entity.JSONMap) (MemoryMessage, error) {
-	msg := MemoryMessage{
-		UserID:                 stringFromJSONMap(input, "user_id"),
-		AgentID:                stringFromJSONMap(input, "agent_id"),
-		SessionID:              stringFromJSONMap(input, "session_id"),
-		UserInput:              stringFromJSONMap(input, "user_input"),
-		AgentResponse:          stringFromJSONMap(input, "agent_response"),
-		CreatedAt:              stringFromJSONMap(input, "conversation_at"),
-		OriginalConversationAt: stringFromJSONMap(input, "original_conversation_at"),
-		Turns:                  turnsFromTaskInput(input["turns"]),
-	}
-	if msg.AgentID == "" {
-		return MemoryMessage{}, errors.New("agent_id is required")
-	}
-	if epoch := memoryInt64Param(input["conversation_at_unix"]); epoch != 0 {
-		msg.anchorAt = time.Unix(epoch, 0).In(time.Local)
-	}
-	if clock := msg.lastTurnAt(); clock.valid {
-		msg.CreatedAt = clock.at.In(time.Local).Format(memoryTimeLayout)
-		msg.OriginalConversationAt = clock.original
-	}
-	return msg, nil
-}
-
-// turnsFromTaskInput decodes the optional session batch carried by a task. The
-// value arrives either as the decoded JSON form ([]any of map[string]any) or as
-// the typed form a test builds, so both are accepted.
-func turnsFromTaskInput(value any) []MemoryTurn {
-	var raw []map[string]any
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case []map[string]any:
-		raw = typed
-	case []any:
-		raw = make([]map[string]any, 0, len(typed))
-		for _, item := range typed {
-			if turn, ok := item.(map[string]any); ok {
-				raw = append(raw, turn)
-			}
-		}
-	default:
-		return nil
-	}
-	turns := make([]MemoryTurn, 0, len(raw))
-	for _, turn := range raw {
-		turns = append(turns, MemoryTurn{
-			UserInput:              stringFromJSONMap(turn, "user_input"),
-			AgentResponse:          stringFromJSONMap(turn, "agent_response"),
-			CreatedAt:              stringFromJSONMap(turn, "conversation_at"),
-			OriginalConversationAt: stringFromJSONMap(turn, "original_conversation_at"),
-		})
-	}
-	return turns
-}
-
-// stringFromJSONMap returns the named string value or an empty string.
 func stringFromJSONMap(values entity.JSONMap, key string) string {
 	value, _ := values[key].(string)
 	return value
