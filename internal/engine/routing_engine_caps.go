@@ -54,19 +54,10 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 		}
 		return WalkRows(ctx, r.primary, req, visit)
 	}
-	stopped := false
-	wrapped := func(page []map[string]interface{}) error {
-		if stopped {
-			return types.ErrStopWalk
-		}
-		err := visit(page)
-		if errors.Is(err, types.ErrStopWalk) {
-			stopped = true
-		}
-		return err
-	}
+	stop := &walkStop{}
+	wrapped := stop.wrap(visit)
 	for _, route := range routes {
-		if stopped {
+		if stop.stopped {
 			return nil
 		}
 		impl := route.engine
@@ -80,7 +71,7 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 		} else {
 			walkErr = WalkRows(ctx, impl, &scoped, wrapped)
 		}
-		if errors.Is(walkErr, types.ErrStopWalk) || stopped {
+		if stop.done(walkErr) {
 			return nil
 		}
 		if walkErr != nil {
@@ -90,24 +81,36 @@ func (r *RoutingEngine) Walk(ctx context.Context, req *types.SearchRequest, visi
 	return nil
 }
 
+type walkStop struct {
+	stopped bool
+}
+
+func (s *walkStop) wrap(visit func(page []map[string]interface{}) error) func(page []map[string]interface{}) error {
+	return func(page []map[string]interface{}) error {
+		if s.stopped {
+			return types.ErrStopWalk
+		}
+		err := visit(page)
+		if errors.Is(err, types.ErrStopWalk) {
+			s.stopped = true
+		}
+		return err
+	}
+}
+
+func (s *walkStop) done(err error) bool {
+	return s.stopped || errors.Is(err, types.ErrStopWalk)
+}
+
 func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs []string, visit func(rows []map[string]interface{}) error) error {
 	routes, err := r.metadataRoutes(ctx, kbIDs)
 	if err != nil {
 		return err
 	}
-	stopped := false
-	wrapped := func(rows []map[string]interface{}) error {
-		if stopped {
-			return types.ErrStopWalk
-		}
-		err := visit(rows)
-		if errors.Is(err, types.ErrStopWalk) {
-			stopped = true
-		}
-		return err
-	}
+	stop := &walkStop{}
+	wrapped := stop.wrap(visit)
 	for _, route := range routes {
-		if stopped {
+		if stop.stopped {
 			return nil
 		}
 		impl, scoped := route.engine, route.kbIDs
@@ -117,7 +120,7 @@ func (r *RoutingEngine) WalkMetadata(ctx context.Context, tenantID string, kbIDs
 		} else {
 			walkErr = walkMetadataBySearch(ctx, impl, tenantID, scoped, wrapped)
 		}
-		if errors.Is(walkErr, types.ErrStopWalk) || stopped {
+		if stop.done(walkErr) {
 			return nil
 		}
 		if walkErr != nil {

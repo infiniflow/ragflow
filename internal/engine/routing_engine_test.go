@@ -56,6 +56,38 @@ func (s *stubDocEngine) DropMetadataStore(context.Context, string) error { retur
 func (s *stubDocEngine) MetadataStoreExists(context.Context, string) (bool, error) {
 	return false, nil
 }
+
+type metadataEngine struct {
+	stubDocEngine
+	creates int
+	exists  int
+}
+
+func (s *metadataEngine) CreateMetadataStore(context.Context, string) error {
+	s.creates++
+	return nil
+}
+
+func (s *metadataEngine) MetadataStoreExists(context.Context, string) (bool, error) {
+	s.exists++
+	return true, nil
+}
+
+func TestRoutingEngineTenantMetadataStoreStaysOnPrimary(t *testing.T) {
+	primary := &metadataEngine{stubDocEngine: stubDocEngine{name: "primary"}}
+	grouped := &metadataEngine{stubDocEngine: stubDocEngine{name: "ictihat"}}
+	routing := NewRoutingEngine(primary, map[string]DocEngine{"ictihat": grouped}, nil)
+	if err := routing.CreateMetadataStore(context.Background(), "t"); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := routing.MetadataStoreExists(context.Background(), "t")
+	if err != nil || !ok {
+		t.Fatalf("primary metadata store = %v, %v", ok, err)
+	}
+	if primary.creates != 1 || primary.exists != 1 || grouped.creates != 0 || grouped.exists != 0 {
+		t.Fatalf("metadata calls primary=%d/%d group=%d/%d", primary.creates, primary.exists, grouped.creates, grouped.exists)
+	}
+}
 func (s *stubDocEngine) SearchMetadata(context.Context, *types.SearchMetadataRequest) (*types.SearchMetadataResult, error) {
 	return &types.SearchMetadataResult{}, nil
 }

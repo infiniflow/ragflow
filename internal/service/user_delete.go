@@ -215,38 +215,8 @@ func loadUserDeletionData(ctx context.Context, db *gorm.DB, userID string) (*use
 	for _, document := range data.documents {
 		data.documentIDs = append(data.documentIDs, document.ID)
 	}
-	data.docTenants = make(map[string]string)
-	if len(data.documents) > 0 {
-		deletingDatasets := make(map[string]struct{}, len(data.datasetIDs))
-		for _, id := range data.datasetIDs {
-			deletingDatasets[id] = struct{}{}
-		}
-		remainingDatasetIDs := make(map[string]struct{})
-		for _, document := range data.documents {
-			if _, deleting := deletingDatasets[document.KbID]; !deleting {
-				remainingDatasetIDs[document.KbID] = struct{}{}
-			}
-		}
-		if len(remainingDatasetIDs) > 0 {
-			ids := make([]string, 0, len(remainingDatasetIDs))
-			for id := range remainingDatasetIDs {
-				ids = append(ids, id)
-			}
-			for start := 0; start < len(ids); start += 1000 {
-				end := min(start+1000, len(ids))
-				var datasets []entity.Knowledgebase
-				if err = db.Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
-					return nil, fmt.Errorf("load document tenants: %w", err)
-				}
-				for _, dataset := range datasets {
-					data.docTenants[dataset.ID] = dataset.TenantID
-					data.datasetNames[dataset.ID] = dataset.Name
-				}
-			}
-			if len(data.docTenants) != len(ids) {
-				return nil, fmt.Errorf("some documents refer to missing datasets")
-			}
-		}
+	if err = data.loadRemainingDocTenants(ctx, db); err != nil {
+		return nil, err
 	}
 	fileQuery := db.Model(&entity.File{}).Select("id", "parent_id", "tenant_id", "name", "location", "type", "source_type").Where("created_by = ?", userID)
 	if data.ownedTenantID != "" {
@@ -527,6 +497,10 @@ func (data *userDeletionData) reloadDeletionSnapshot(ctx context.Context, tx *go
 }
 
 func (data *userDeletionData) refreshDocTenants(ctx context.Context, tx *gorm.DB) error {
+	return data.loadRemainingDocTenants(ctx, tx)
+}
+
+func (data *userDeletionData) loadRemainingDocTenants(ctx context.Context, db *gorm.DB) error {
 	data.docTenants = make(map[string]string)
 	if len(data.documents) == 0 {
 		return nil
@@ -552,12 +526,9 @@ func (data *userDeletionData) refreshDocTenants(ctx context.Context, tx *gorm.DB
 		data.datasetNames = map[string]string{}
 	}
 	for start := 0; start < len(ids); start += 1000 {
-		end := start + 1000
-		if end > len(ids) {
-			end = len(ids)
-		}
+		end := min(start+1000, len(ids))
 		var datasets []entity.Knowledgebase
-		if err := tx.WithContext(ctx).Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
+		if err := db.WithContext(ctx).Select("id", "tenant_id", "name").Where("id IN ?", ids[start:end]).Find(&datasets).Error; err != nil {
 			return fmt.Errorf("load document tenants: %w", err)
 		}
 		for _, dataset := range datasets {

@@ -333,13 +333,9 @@ func (r *RoutingEngine) ChunkStoreExists(ctx context.Context, baseName, datasetI
 }
 
 func (r *RoutingEngine) CreateMetadataStore(ctx context.Context, tenantID string) error {
-	var first error
-	for _, impl := range r.allEngines() {
-		if err := impl.CreateMetadataStore(ctx, tenantID); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
+	// Tenant creation happens before any dataset chooses a group. The group's
+	// store is created later by the dataset metadata path.
+	return r.primary.CreateMetadataStore(ctx, tenantID)
 }
 
 func (r *RoutingEngine) InsertMetadata(ctx context.Context, metadata []map[string]interface{}, tenantID string) ([]string, error) {
@@ -416,20 +412,7 @@ func (r *RoutingEngine) DropMetadataStore(ctx context.Context, tenantID string) 
 }
 
 func (r *RoutingEngine) MetadataStoreExists(ctx context.Context, tenantID string) (bool, error) {
-	engines := r.allEngines()
-	if len(engines) == 0 {
-		return false, nil
-	}
-	for _, impl := range engines {
-		ok, err := impl.MetadataStoreExists(ctx, tenantID)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			return false, nil
-		}
-	}
-	return true, nil
+	return r.primary.MetadataStoreExists(ctx, tenantID)
 }
 
 func cloneFilterWithKBIDs(filter map[string]interface{}, kbIDs []string) map[string]interface{} {
