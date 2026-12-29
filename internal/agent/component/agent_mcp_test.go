@@ -59,8 +59,14 @@ func TestAgentMCPModelDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	pushComponentDB(t, db)
+	// Both servers below are loopback, so the guard is told to accept a private
+	// host and the resolver stub reports the address the connection is made to.
+	// A stub that reports a public address while the connection goes to loopback
+	// describes a name that was rebound, which a transport that validates at
+	// dial time refuses.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup := common.LookupHost
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 	t.Cleanup(func() { common.LookupHost = lookup })
 	var dispatched atomic.Bool
 	const authToken = "ragflow-secret"
@@ -268,9 +274,15 @@ func checkSavedRetrieval(t *testing.T, transport string) {
 	}
 	pushComponentDB(t, db)
 	addAgentMCPPermissionFixtures(t, db)
+	// The model endpoint this test builds is a loopback server, so name that
+	// loopback address in the resolver stub and let the guard accept a private
+	// host, the same way TestAgentMCPModelDispatch does. A stub that reports a
+	// public address while the connection goes to loopback describes a name that
+	// was rebound, which a transport that validates at dial time refuses.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup, pinned := common.LookupHost, utility.PinnedHTTPClient
 	t.Cleanup(func() { common.LookupHost, utility.PinnedHTTPClient = lookup, pinned })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 
 	calls := make(chan mcp.RetrievalRequest, 3)
 	var deny atomic.Bool
@@ -429,9 +441,12 @@ func TestAgentMCPRetrievalDiscovery(t *testing.T) {
 		t.Fatalf("unexpected header protection: %v", err)
 	}
 
+	// The discovery server below is loopback, so the stub reports the address
+	// the connection is made to, and the guard is told to accept a private host.
+	t.Setenv(common.EnvAllowAnyHost, "1")
 	lookup := common.LookupHost
 	t.Cleanup(func() { common.LookupHost = lookup })
-	common.LookupHost = func(string) ([]string, error) { return []string{"8.8.8.8"}, nil }
+	common.LookupHost = func(string) ([]string, error) { return []string{"127.0.0.1"}, nil }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string
