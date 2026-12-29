@@ -609,17 +609,21 @@ type loopConditionSpec struct {
 func evalOneLoopCondition(state *CanvasState, loopID string, spec loopConditionSpec) (bool, error) {
 	// Resolve the right-hand side value.
 	var rhs any
-	if spec.InputMode == "variable" {
+	switch spec.InputMode {
+	case "variable":
+		if isNilOp(spec.Operator) {
+			break
+		}
 		ref, _ := spec.Value.(string)
 		v, err := state.GetVar(ref)
 		if err != nil {
 			return false, fmt.Errorf("loop %q: condition rhs ref %q: %w", loopID, ref, err)
 		}
 		rhs = v
-	} else if spec.InputMode != "constant" {
-		return false, fmt.Errorf("loop %q: invalid input mode %q", loopID, spec.InputMode)
-	} else {
+	case "constant":
 		rhs = spec.Value
+	default:
+		return false, fmt.Errorf("loop %q: invalid input mode %q", loopID, spec.InputMode)
 	}
 	// Resolve the variable being tested. The DSL stores either a bare
 	// variable name (loop variable) or a full cpn_id@param ref. For
@@ -711,18 +715,18 @@ func evalBoolOp(b bool, op string, value any) (bool, error) {
 	case "is not":
 		vb, _ := value.(bool)
 		return b != vb, nil
-	case "empty":
-		// mirrors `var is None` for booleans
-		return b == false && value == nil, nil
-	case "not empty":
-		return b == true || value != nil, nil
+	case "empty", "not empty":
+		return op == "not empty", nil
 	}
 	return false, fmt.Errorf("invalid operator: %s (bool variable)", op)
 }
 
 func evalNumberOp(n float64, op string, value any) (bool, error) {
+	if isNilOp(op) {
+		return op == "not empty", nil
+	}
 	cmp, ok := common.ToFloat(value)
-	if !ok && !isNilOp(op) {
+	if !ok {
 		return false, fmt.Errorf("invalid operator: %s (number variable, non-numeric value)", op)
 	}
 	switch op {
@@ -738,10 +742,6 @@ func evalNumberOp(n float64, op string, value any) (bool, error) {
 		return n >= cmp, nil
 	case "≤":
 		return n <= cmp, nil
-	case "empty":
-		return value == nil, nil
-	case "not empty":
-		return value != nil, nil
 	}
 	return false, fmt.Errorf("invalid operator: %s (number variable)", op)
 }

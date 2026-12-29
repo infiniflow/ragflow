@@ -147,6 +147,35 @@ func TestLoop_DoWhileCounter(t *testing.T) {
 	}
 }
 
+func TestLoop_UnaryTermination(t *testing.T) {
+	for _, tc := range []struct {
+		operator string
+		want     float64
+	}{
+		{"empty", 4},
+		{"not empty", 1},
+	} {
+		t.Run(tc.operator, func(t *testing.T) {
+			graph := counterLoopDSL(1, 3, 4)
+			params := graph.Components["loop"].Obj.Params
+			params["loop_variables"] = append(params["loop_variables"].([]any), map[string]any{
+				"variable": "answer", "type": "string", "input_mode": "constant", "value": "ready",
+			})
+			params["loop_termination_condition"] = []any{map[string]any{
+				"variable": "loop@answer", "operator": tc.operator, "value": "",
+			}}
+			state, err := runLoopCanvas(t, graph)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := state.GetVar("loop@counter")
+			if err != nil || got != tc.want {
+				t.Fatalf("counter = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestLoop_MaxCount proves that maximum_loop_count caps iterations
 // when the termination condition never fires. The condition asks for
 // counter >= 100 but maximum_loop_count is 5; the loop must stop at

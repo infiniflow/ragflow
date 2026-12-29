@@ -20,7 +20,7 @@ import { filterAllUpstreamNodeIds, getNodeOutputs } from '@/utils/canvas-util';
 import { Edge } from '@xyflow/react';
 import isEmpty from 'lodash/isEmpty';
 import isPlainObject from 'lodash/isPlainObject';
-import { BeginId, VariableRegex } from '../../constant';
+import { BeginId, LoopUnaryOperators, VariableRegex } from '../../constant';
 import { CanvasIssue, CanvasIssueType, IssueTarget } from './types';
 
 // Node ids are `${operator}:${humanId()}` (e.g. `Agent:HipSignsRhyme`); legacy
@@ -208,6 +208,23 @@ export function collectNodeReferenceIssues(
     const { tools, mcp, ...ownForm } = form;
     strictTexts = collectFormStrings(ownForm, skippedKeys);
     relaxedTexts = collectStrings({ tools, mcp });
+  } else if (
+    label === Operator.Loop &&
+    Array.isArray(form.loop_termination_condition)
+  ) {
+    // Saved unary conditions may retain a comparison value hidden by the editor.
+    strictTexts = collectFormStrings(
+      {
+        ...form,
+        loop_termination_condition: form.loop_termination_condition.map(
+          (row) =>
+            LoopUnaryOperators.includes(row?.operator)
+              ? { ...row, value: undefined }
+              : row,
+        ),
+      },
+      skippedKeys,
+    );
   } else {
     strictTexts = collectFormStrings(form, skippedKeys);
   }
