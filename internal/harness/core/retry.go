@@ -377,6 +377,9 @@ func (r *typedRetryModelWrapper[M]) streamWithShouldRetry(ctx context.Context, i
 		chunk, streamErr := stream.Recv()
 		if streamErr != nil && streamErr != io.EOF {
 			stream.Close()
+			if errors.Is(streamErr, ErrStreamCanceled) {
+				return nil, streamErr
+			}
 			retryCtx := &TypedRetryContext[M]{
 				RetryAttempt: attempt + 1, InputMessages: currentInput, Err: streamErr,
 			}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -928,5 +929,84 @@ func TestStreamReader_ConcurrentSendCloseNoPanic(t *testing.T) {
 		if _, err := sr.Recv(); err != nil {
 			break
 		}
+	}
+}
+
+func TestStreamReader_DrainsQueuedFrameAndErrorOnClose(t *testing.T) {
+	termErr := errors.New("terminal stream error")
+	for i := 0; i < 2000; i++ {
+		sr := schema.NewStreamReader[*schema.Message]()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			sr.Send(&schema.Message{Content: "partial"}, nil)
+			sr.Send(nil, termErr)
+			sr.Close()
+		}()
+
+		var sawPartial, sawTermErr bool
+		for {
+			msg, err := sr.Recv()
+			if err == io.EOF {
+				break
+			}
+			if errors.Is(err, termErr) {
+				sawTermErr = true
+				continue
+			}
+			if err != nil {
+				t.Fatalf("iter %d: unexpected err = %v", i, err)
+			}
+			if msg != nil && msg.Content == "partial" {
+				sawPartial = true
+			}
+		}
+		<-done
+		if !sawPartial || !sawTermErr {
+			t.Fatalf("iter %d: sawPartial=%v sawTermErr=%v, want both true", i, sawPartial, sawTermErr)
+		}
+	}
+}
+
+type firstFrameErrModel struct {
+	err   error
+	calls int32
+}
+
+func (m *firstFrameErrModel) Generate(_ context.Context, _ []Message, _ ...modelOption) (Message, error) {
+	atomic.AddInt32(&m.calls, 1)
+	return nil, m.err
+}
+
+func (m *firstFrameErrModel) Stream(_ context.Context, _ []Message, _ ...modelOption) (*schema.StreamReader[Message], error) {
+	atomic.AddInt32(&m.calls, 1)
+	sr := schema.NewStreamReader[Message]()
+	sr.Send(nil, m.err)
+	sr.Close()
+	return sr, nil
+}
+
+func (m *firstFrameErrModel) BindTools(_ []*schema.ToolInfo) error { return nil }
+
+func TestRetry_StreamWithShouldRetry_FirstFrameErrStreamCanceled(t *testing.T) {
+	base := &firstFrameErrModel{err: ErrStreamCanceled}
+	var shouldRetryCalled int32
+	wrapped := WithModelRetry(base, &ModelRetryConfig{
+		MaxRetries: 1,
+		ShouldRetry: func(_ context.Context, _ *RetryContext) *RetryDecision {
+			atomic.AddInt32(&shouldRetryCalled, 1)
+			return &RetryDecision{Retry: true, RewriteError: errors.New("rewritten")}
+		},
+		BackoffFunc: func(_ context.Context, _ int) time.Duration { return 0 },
+	})
+
+	if _, err := wrapped.Stream(t.Context(), []*schema.Message{{Content: "hi"}}); !errors.Is(err, ErrStreamCanceled) {
+		t.Fatalf("Stream err = %v, want ErrStreamCanceled", err)
+	}
+	if got := atomic.LoadInt32(&base.calls); got != 1 {
+		t.Fatalf("Stream calls = %d, want 1", got)
+	}
+	if got := atomic.LoadInt32(&shouldRetryCalled); got != 0 {
+		t.Fatalf("ShouldRetry calls = %d, want 0", got)
 	}
 }

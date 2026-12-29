@@ -203,8 +203,18 @@ func (sr *StreamReader[M]) Recv() (M, error) {
 		}
 		return frame.Data, frame.Err
 	case <-sr.done:
-		var zero M
-		return zero, io.EOF
+		// Drain buffered frames queued before Close so a ready done signal cannot drop a terminal frame or error.
+		select {
+		case frame, ok := <-sr.ch:
+			if !ok {
+				var zero M
+				return zero, io.EOF
+			}
+			return frame.Data, frame.Err
+		default:
+			var zero M
+			return zero, io.EOF
+		}
 	}
 }
 
