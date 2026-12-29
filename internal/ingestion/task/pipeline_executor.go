@@ -43,6 +43,7 @@ import (
 	"ragflow/internal/ingestion/mediacache"
 	pipelinepkg "ragflow/internal/ingestion/pipeline"
 	indexdoc "ragflow/internal/ingestion/task/indexdoc"
+	"ragflow/internal/service"
 	"ragflow/internal/service/chunkversion"
 	"ragflow/internal/service/datasetversion"
 
@@ -1289,11 +1290,8 @@ type PipelineLogInput struct {
 // outcome without the run row that owns it.
 var ErrMissingRunIdentity = errors.New("pipeline log id is required")
 
-// ErrPipelineVersionMissing is the single multi-version Missing sentinel. It is
-// defined once in the dao package (dao.ErrPipelineVersionMissing) and re-exported
-// here so the service and task layers share one identity instead of duplicating
-// sentinels across packages.
-var ErrPipelineVersionMissing = dao.ErrPipelineVersionMissing
+// ErrPipelineVersionMissing identifies an unavailable canvas version.
+var ErrPipelineVersionMissing = service.ErrPipelineVersionMissing
 
 // RecordPipelineLog persists a pipeline operation log without requiring
 // executor setup. Callers should pass the status in Status.
@@ -1520,7 +1518,7 @@ func (s *PipelineExecutor) loadDSLFromCanvas(ctx context.Context, canvasID strin
 		// version; an empty pin resolves the latest published version. A missing
 		// or mis-owned version returns ErrPipelineVersionMissing so the parse
 		// task fails and the file enters an unparseable Missing state.
-		raw, resolvedVersionID, verr := dao.LoadCanvasVersionDSL(ctx, s.deps.DB, canvasID, s.taskCtx.PipelineVersionID)
+		raw, resolvedVersionID, verr := service.LoadCanvasVersionDSL(ctx, s.deps.DB, canvasID, s.taskCtx.PipelineVersionID)
 		if verr != nil {
 			return "", "", verr
 		}
