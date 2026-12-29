@@ -214,7 +214,7 @@ var agentRunner = runEinoReActAgent
 // runEinoReActAgent creates an eino react agent and runs it against the
 // model built from p.
 func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, error) {
-	chatModel, err := buildAgentChatModel(ctx, p)
+	chatModel, err := buildRoundLimitedModel(ctx, p)
 	if err != nil {
 		return nil, fmt.Errorf("build model: %w", err)
 	}
@@ -233,36 +233,26 @@ func runEinoReActAgent(ctx context.Context, p AgentParam) (*schema.Message, erro
 	// the final model response, so max_rounds=1 can complete a tool call and
 	// produce its answer instead of failing with "exceeds max steps".
 	maxSteps := p.MaxRounds*2 + 1
-	contextLength := chat.EffectiveContextLength(p.contextLength)
-	outputTokens := min(1024, contextLength/4)
-	if p.MaxTokens != nil && *p.MaxTokens > 0 {
-		outputTokens = *p.MaxTokens
-	}
 	if hasCodeExecTool(p.Tools) {
 		// CodeExec user-code failures return a non-zero tool result, allowing
 		// one repair attempt without changing other agents' step budget.
 		maxSteps += 2
 	}
 
-	var toolCallingModel model.ToolCallingChatModel = &roundLimitedChatModel{
-		ToolCallingChatModel: chatModel,
-		modelName:            p.ModelID,
-		remaining:            maxSteps / 2,
-		maxRetries:           p.MaxRetries,
-		initialDelay:         p.DelayAfterError,
-		contextLength:        contextLength,
-		outputTokens:         outputTokens,
-	}
+	chatModel.remaining = maxSteps / 2
+	var toolCallingModel model.ToolCallingChatModel = chatModel
 	if p.modelGroup != nil {
 		// gp- group reference: wrap the round limiter with failover so a
 		// retryably failing member is flipped inactive and the next active
 		// member is retried with a freshly resolved chat model. The wrapper
 		// sits outside the limiter so the per-member retry budget (and the
 		// round budget) stays intact per member.
-		toolCallingModel = newGroupFailoverChatModel(toolCallingModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL string) (model.ToolCallingChatModel, error) {
+		toolCallingModel = newGroupFailoverChatModel(chatModel, p.memberModelID, *p.modelGroup, func(ctx context.Context, driver, modelName, apiKey, baseURL, memberID string) (*roundLimitedChatModel, error) {
 			member := p
 			member.ModelID, member.Driver, member.APIKey, member.BaseURL = modelName, driver, apiKey, baseURL
-			return buildAgentChatModel(ctx, member)
+			member.memberModelID = memberID
+			member.resolveContextLength(ctx, p.modelGroup.db, p.modelGroup.tenantID, p.modelGroup.modelRef)
+			return buildRoundLimitedModel(ctx, member)
 		})
 	}
 
@@ -359,6 +349,14 @@ type roundLimitedChatModel struct {
 }
 
 func (m *roundLimitedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	bound, err := m.bindTools(tools)
+	if err != nil {
+		return nil, err
+	}
+	return bound, nil
+}
+
+func (m *roundLimitedChatModel) bindTools(tools []*schema.ToolInfo) (*roundLimitedChatModel, error) {
 	bound, err := m.ToolCallingChatModel.WithTools(tools)
 	if err != nil {
 		return nil, err
@@ -379,21 +377,41 @@ func (m *roundLimitedChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolC
 	}, nil
 }
 
-// withSwappedModel returns a copy carrying a new underlying member model
-// while preserving round accounting and retry configuration. Group failover
-// uses it to rebind a freshly resolved member without resetting the
-// tool-call budget the limiter has already spent.
-func (m *roundLimitedChatModel) withSwappedModel(inner model.ToolCallingChatModel, modelName string) *roundLimitedChatModel {
+func (p *AgentParam) resolveContextLength(ctx context.Context, db *gorm.DB, tenantID, modelRef string) {
+	if p.memberModelID != "" {
+		modelRef = p.memberModelID
+	}
+	p.contextLength = modelcontext.ResolveModelContentLength(ctx, db, tenantID, modelRef, p.Driver, p.ModelID)
+	if p.contextLength <= 0 {
+		common.Warn("agent: content_length not resolved, falling back to 8192", zap.String("model_ref", modelRef), zap.String("driver", p.Driver), zap.String("model_name", p.ModelID))
+	}
+}
+
+func buildRoundLimitedModel(ctx context.Context, p AgentParam) (*roundLimitedChatModel, error) {
+	window := chat.EffectiveContextLength(p.contextLength)
+	reserve := min(1024, window/4)
+	if p.MaxTokens != nil && *p.MaxTokens > 0 {
+		reserve = *p.MaxTokens
+		// An estimated window must not override a custom model's generation limit.
+		if p.contextLength <= 0 {
+			reserve = min(reserve, window/2)
+		} else if reserve >= chat.ContextFitBudget(window) {
+			reserve = window / 2
+			p.MaxTokens = &reserve
+		}
+	}
+	inner, err := buildAgentChatModel(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	return &roundLimitedChatModel{
 		ToolCallingChatModel: inner,
-		modelName:            modelName,
-		remaining:            m.remaining,
-		maxRetries:           m.maxRetries,
-		initialDelay:         m.initialDelay,
-		contextLength:        m.contextLength,
-		outputTokens:         m.outputTokens,
-		toolSchemaTokens:     m.toolSchemaTokens,
-	}
+		modelName:            p.ModelID,
+		maxRetries:           p.MaxRetries,
+		initialDelay:         p.DelayAfterError,
+		contextLength:        window,
+		outputTokens:         reserve,
+	}, nil
 }
 
 func (m *roundLimitedChatModel) roundOptions(opts []model.Option) []model.Option {
@@ -406,7 +424,7 @@ func (m *roundLimitedChatModel) roundOptions(opts []model.Option) []model.Option
 
 func (m *roundLimitedChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	input = m.roundInput(input)
-	input, fitErr := m.fitAnySearchInput(input)
+	input, fitErr := m.fitModelInput(input)
 	if fitErr != nil {
 		return nil, fitErr
 	}
@@ -426,7 +444,7 @@ func (m *roundLimitedChatModel) Generate(ctx context.Context, input []*schema.Me
 
 func (m *roundLimitedChatModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
 	input = m.roundInput(input)
-	input, fitErr := m.fitAnySearchInput(input)
+	input, fitErr := m.fitModelInput(input)
 	if fitErr != nil {
 		return nil, fitErr
 	}
@@ -573,13 +591,24 @@ func retryChatModelStream(ctx context.Context, inner model.ToolCallingChatModel,
 	return reader, nil
 }
 
+const toolBudgetExhaustedInstruction = "The configured tool-call budget is exhausted. Do not call any more tools. Produce your final answer using the evidence already collected. State any missing evidence or uncertainty; do not claim that unperformed searches were completed."
+
 func (m *roundLimitedChatModel) roundInput(input []*schema.Message) []*schema.Message {
 	if m.remaining > 0 {
 		return input
 	}
-	final := make([]*schema.Message, 0, len(input)+1)
-	final = append(final, input...)
-	return append(final, schema.SystemMessage("The configured tool-call budget is exhausted. Do not call any more tools. Produce your final answer using the evidence already collected. State any missing evidence or uncertainty; do not claim that unperformed searches were completed."))
+	if len(input) == 0 || input[0] == nil || input[0].Role != schema.System {
+		return append([]*schema.Message{schema.SystemMessage(toolBudgetExhaustedInstruction)}, input...)
+	}
+	final := append([]*schema.Message(nil), input...)
+	system := *input[0]
+	if strings.TrimSpace(system.Content) == "" {
+		system.Content = toolBudgetExhaustedInstruction
+	} else {
+		system.Content += "\n\n" + toolBudgetExhaustedInstruction
+	}
+	final[0] = &system
+	return final
 }
 
 // scanAllStreamForToolCall consumes the whole model response, then branches
@@ -1396,7 +1425,7 @@ func (c *AgentComponent) invokeNow(ctx context.Context, db *gorm.DB, inputs map[
 			baseURL:  preURL,
 		}
 	}
-	p.contextLength = modelcontext.ResolveModelContentLength(ctx, db, tenantID, originalModelID, p.Driver, p.ModelID)
+	p.resolveContextLength(ctx, db, tenantID, originalModelID)
 	p.visualFiles, err = resolveAgentVisualFiles(state, p.VisualFilesVar)
 	if err != nil {
 		return nil, fmt.Errorf("Agent: resolve visual_files_var: %w", err)
