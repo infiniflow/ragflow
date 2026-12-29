@@ -502,8 +502,21 @@ func TestMigrateIngestionParserConfigsSkipsInvalidRows(t *testing.T) {
 			if len(entries) != 1 || entries[0].Level != zap.DebugLevel || !strings.Contains(fmt.Sprint(entries[0].ContextMap()["error"]), tc.reason) {
 				t.Errorf("expected a debug log for knowledgebase.b containing %q, got %v", tc.reason, entries)
 			}
-			if got := ingestionConfigVersion(t, db); got != ingestionParserConfigTargetVersion {
-				t.Errorf("version = %q; want %q", got, ingestionParserConfigTargetVersion)
+			// A row that could not be converted leaves this step's version unset so
+			// the next start retries it; the step must not claim completion.
+			if got := ingestionConfigVersion(t, db); got != "" {
+				t.Errorf("version = %q; want it unset after a skipped row", got)
+			}
+			warnings := logs.FilterLevelExact(zap.WarnLevel).All()
+			if len(warnings) != 1 {
+				t.Fatalf("warnings = %d; want one warning naming the unconverted row", len(warnings))
+			}
+			fields := warnings[0].ContextMap()
+			if got, want := fields["rows"], int64(1); got != want {
+				t.Errorf("rows = %v; want %v", got, want)
+			}
+			if got := fmt.Sprint(fields["row_ids"]); !strings.Contains(got, "b") {
+				t.Errorf("row_ids = %q; want it to name row b", got)
 			}
 		})
 	}
@@ -839,6 +852,9 @@ func TestMigrateIngestionParserConfigsCleansDatasetAfterConversionError(t *testi
 	if want := decodeIngestionConfig(t, raw); !reflect.DeepEqual(document, want) {
 		t.Fatalf("document config = %v, want %v", document, want)
 	}
+	if got := ingestionConfigVersion(t, db); got != "" {
+		t.Fatalf("version = %q; want it unset while rows remain unconverted", got)
+	}
 }
 
 func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
@@ -879,7 +895,10 @@ func TestMigrateIngestionParserConfigsUpdateError(t *testing.T) {
 				}
 			}
 			if got := databaseVersion(t, db); got != "" {
-				t.Fatalf("failed migration advanced version to %q", got)
+				t.Fatalf("failed migration advanced the shared version to %q", got)
+			}
+			if got := ingestionConfigVersion(t, db); got != "" {
+				t.Fatalf("failed migration advanced the ingestion config version to %q", got)
 			}
 		})
 	}

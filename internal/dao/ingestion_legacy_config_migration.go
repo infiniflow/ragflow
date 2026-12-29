@@ -65,7 +65,7 @@ func migrateIngestionLegacyConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, true)
+		count, _, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, true)
 		if err != nil {
 			return fmt.Errorf("migrate %s legacy ingestion config: %w", target.table, err)
 		}

@@ -263,6 +263,10 @@ type ingestionConfigConversion struct {
 const ingestionConfigUpdateBatchBytes = 512 * 1024
 const ingestionConfigCacheBytes = 16 * 1024 * 1024
 
+// ingestionConfigRowIDLogLimit bounds how many unconverted row IDs one warning
+// line carries.
+const ingestionConfigRowIDLogLimit = 20
+
 func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 	version, err := getDatabaseMigrationVersion(ctx, db, ingestionParserConfigVersionMarker)
 	if err != nil {
@@ -272,6 +276,7 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 		return nil
 	}
 	found := false
+	var skipped []string
 	for _, target := range []struct {
 		table string
 		model any
@@ -282,14 +287,30 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 			continue
 		}
 		found = true
-		count, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
+		count, skippedRows, err := migrateIngestionParserConfigRows(ctx, db, target.model, target.table, false)
 		if err != nil {
 			return fmt.Errorf("migrate %s parser configs: %w", target.table, err)
 		}
+		skipped = append(skipped, skippedRows...)
 		common.Info("Migrated Python parser configs", zap.String("table", target.table),
 			zap.String("version", ingestionParserConfigTargetVersion), zap.Int("rows", count))
 	}
 	if !found {
+		return nil
+	}
+	if len(skipped) > 0 {
+		// A row this step could not convert stays as it is, so the version must
+		// not be recorded: the next start retries the whole pass, which is
+		// idempotent for the rows that already converted. Startup is not failed
+		// over it, so a row that stays malformed is retried on every start.
+		sample := skipped
+		if len(sample) > ingestionConfigRowIDLogLimit {
+			sample = sample[:ingestionConfigRowIDLogLimit]
+		}
+		common.Warn("Ingestion parser config conversion left rows unconverted; version not recorded so the next start retries",
+			zap.Int("rows", len(skipped)),
+			zap.Int("row_ids_shown", len(sample)),
+			zap.Strings("row_ids", sample))
 		return nil
 	}
 	return setDatabaseMigrationVersionForMarker(ctx, db, ingestionParserConfigVersionMarker, ingestionParserConfigTargetVersion)
@@ -297,9 +318,10 @@ func migrateIngestionParserConfigs(ctx context.Context, db *gorm.DB) error {
 
 // migrateIngestionParserConfigRows converts flat keys and removes retired
 // dataset sections in the initial pass. The later pass also normalizes nodes.
-func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, error) {
+func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model any, table string, normalizeNodes bool) (int, []string, error) {
 	cleanDatasetConfig := table == "knowledgebase" && !normalizeNodes
 	count := 0
+	var skipped []string
 	// Most documents reuse a small set of configurations. Cache successful
 	// conversions across pages, bounded by both input and output size.
 	cache := make(map[ingestionConfigCacheKey]ingestionConfigConversion)
@@ -328,12 +350,14 @@ func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model an
 					if !ok {
 						if strings.TrimSpace(*row.ParserConfig) != "" {
 							logRow.logSkipped(errors.New("invalid parser_config JSON object"))
+							skipped = append(skipped, row.ID)
 						}
 						continue
 					}
 					changed, err := row.convertParserConfig(config, logRow, normalizeNodes)
 					if err != nil {
 						logRow.logSkipped(err)
+						skipped = append(skipped, row.ID)
 						if !cleanDatasetConfig {
 							continue
 						}
@@ -386,7 +410,7 @@ func migrateIngestionParserConfigRows(ctx context.Context, db *gorm.DB, model an
 		}
 		return err
 	})
-	return count, result.Error
+	return count, skipped, result.Error
 }
 
 func updateIngestionConfigs(tx *gorm.DB, model any, column string, updates []ingestionConfigUpdate) (int64, error) {
