@@ -332,6 +332,11 @@ describe('angle brackets in assistant text (#23551)', () => {
     ['&gt; not a quote', '&gt; not a quote'],
     ['line\n> not a quote', 'line\n&gt; not a quote'],
     ['<!-- note -->Visible', 'Visible'],
+    ['<main>Content</main>', '<main>Content</main>'],
+    ['<article>Body</article>', '<article>Body</article>'],
+    ['<nav>Menu</nav>', '<nav>Menu</nav>'],
+    ['<footer>End</footer>', '<footer>End</footer>'],
+    ['  > indented quote', '  &gt; indented quote'],
     [
       '<a href="https://example.com" title="a<b">link</a>',
       '<a href="https://example.com" title="a<b">link</a>',

@@ -207,15 +207,23 @@ const GT_MARKER = '\u27E8GT\u27E9';
 const AUTOLINK_LT_MARKER = '\u27E8AL\u27E9';
 const AUTOLINK_GT_MARKER = '\u27E8AG\u27E9';
 
-// Tags an answer may contain on purpose: the wrappers of the chat pipeline
-// and the HTML the assistant renderers allow (see markdown-rehype-plugins.ts).
+// Tags an answer may contain on purpose: the wrappers of the chat pipeline,
+// the HTML the assistant renderers allow (see markdown-rehype-plugins.ts),
+// and the rest of DOMPurify's default allowed HTML elements. DOMPurify keeps
+// those elements, so escaping them here would show the tags as literal text
+// instead of the output they had before this helper started filtering tags.
 const RenderedTagNames = new Set(
   (
     'think retrieving section details summary ' +
     'a abbr b bdi bdo blockquote br caption cite code col colgroup dd del dfn ' +
     'div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img input ins kbd ' +
     'li mark ol p picture pre q rp rt ruby s samp small source span strike ' +
-    'strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr'
+    'strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr ' +
+    'acronym address area article aside audio big blink body button canvas ' +
+    'center content data datalist decorator dialog dir element fieldset font ' +
+    'footer form head header hgroup html label legend main map marquee menu ' +
+    'menuitem meter nav nobr optgroup option output progress search select ' +
+    'shadow slot spacer style template textarea track video'
   ).split(' '),
 );
 
@@ -266,16 +274,30 @@ export function escapeUnmatchedAngleBrackets(content: string): string {
     }
   });
 
-  const escapeText = (start: number, end: number) =>
-    content
-      .slice(start, end)
-      .replace(/<(?=[a-zA-Z/!?])|>/g, (bracket, offset: number) => {
-        if (bracket === '<') return LT_MARKER;
-        const lineStart = content.lastIndexOf('\n', start + offset - 1) + 1;
-        return /^[ \t]*$/.test(content.slice(lineStart, start + offset))
-          ? GT_MARKER
-          : bracket;
-      });
+  const escapeText = (start: number, end: number) => {
+    // Scan forward once. Searching backward for the previous newline at every
+    // '>' is quadratic on a long line.
+    let lineStart = start === 0 ? 0 : content.lastIndexOf('\n', start - 1) + 1;
+    let escaped = '';
+    for (let i = start; i < end; i++) {
+      const ch = content[i];
+      if (ch === '\n') {
+        escaped += ch;
+        lineStart = i + 1;
+        continue;
+      }
+      if (ch === '<' && /[a-zA-Z/!?]/.test(content[i + 1] ?? '')) {
+        escaped += LT_MARKER;
+        continue;
+      }
+      if (ch === '>' && /^[ \t]*$/.test(content.slice(lineStart, i))) {
+        escaped += GT_MARKER;
+        continue;
+      }
+      escaped += ch;
+    }
+    return escaped;
+  };
 
   let result = '';
   let lastIndex = 0;
