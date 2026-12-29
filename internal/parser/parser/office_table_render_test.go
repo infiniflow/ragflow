@@ -1980,6 +1980,24 @@ func TestDetectHeaderRow_WideSheetStyledMajorityUsesFullNonEmptyCount(t *testing
 	}
 }
 
+// TestDetectHeaderRow_NarrowRowStyledTieDoesNotOverrideRow1 ensures a sparse
+// narrow data row with only a 50% styled tie (1 of 2 non-empty cells bold)
+// is not deferred as a narrow header candidate over an unstyled row-1 header.
+func TestDetectHeaderRow_NarrowRowStyledTieDoesNotOverrideRow1(t *testing.T) {
+	res := parseBuiltXLSX(t, "narrow-tie.xlsx", func(f *excelize.File) {
+		bold := mustNewStyle(t, f, &excelize.Style{Font: &excelize.Font{Bold: true}})
+		writeUniformRows(t, f, 1, 1, []string{"ColA", "ColB", "ColC", "ColD", "ColE", "ColF"})
+		mustSetCell(t, f, "Sheet1", "A2", "Row2Label")
+		mustSetCell(t, f, "Sheet1", "F2", "Row2Note")
+		mustSetCellStyle(t, f, "Sheet1", "A2", "A2", bold)
+		writeUniformRows(t, f, 3, 10, []string{"v1", "v2", "v3", "v4", "v5", "v6"})
+	})
+
+	if got := spreadsheetHeaderText(res); got != "ColA; ColB; ColC; ColD; ColE; ColF" {
+		t.Fatalf("header text = %q, want unstyled row-1 header kept", got)
+	}
+}
+
 // TestDetectHeaderRow_TitledSparseHeaderNotReplacedByData ensures a titled
 // sheet with a single unstyled sparse header row (partially blank labels) is
 // not replaced by the first unstyled text data row underneath.
