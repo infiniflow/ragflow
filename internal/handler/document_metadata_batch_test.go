@@ -17,6 +17,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 
 	"ragflow/internal/dao"
 	"ragflow/internal/entity"
+	"ragflow/internal/service"
 	"ragflow/internal/service/dataset"
 )
 
@@ -171,9 +173,16 @@ func TestListDocumentsHandlerBatchMetadataErrorStillEmitsEmptyFields(t *testing.
 	}
 }
 
-// TestListDocumentsHandlerBatchExcludesFilteredDocs is adversarial: the
-// create_time filter runs before metadata reads, so a filtered-out document
-// must not be included in the batch query.
+type documentBatchLookup struct {
+	*fakeDocumentService
+	runIDs []string
+}
+
+func (f *documentBatchLookup) LatestIngestionEventsByPipelineLogIDs(_ context.Context, ids []string) (map[string]*service.IngestionEventItem, error) {
+	f.runIDs = append(f.runIDs, ids...)
+	return map[string]*service.IngestionEventItem{"kept": {ID: 42}}, nil
+}
+
 func TestListDocumentsHandlerBatchExcludesFilteredDocs(t *testing.T) {
 	db := setupHandlerAccessDB(t)
 	orig := dao.DB
@@ -183,14 +192,17 @@ func TestListDocumentsHandlerBatchExcludesFilteredDocs(t *testing.T) {
 	oldDoc := batchMetaDocs(1, 50)[0]
 	newDoc := batchMetaDocs(1, 300)[0]
 	newDoc.ID = "doc-kept"
-	fake := &fakeDocumentService{
-		documentList:      []*entity.DocumentListItem{oldDoc, newDoc},
-		documentListTotal: 2,
+	oldRun, newRun := "old", "kept"
+	oldDoc.PipelineLogID, newDoc.PipelineLogID = &oldRun, &newRun
+	// A document joined to two files appears twice on a page.
+	fake := &documentBatchLookup{fakeDocumentService: &fakeDocumentService{
+		documentList:      []*entity.DocumentListItem{oldDoc, newDoc, newDoc},
+		documentListTotal: 3,
 		metadataByIDsResult: map[string]map[string]interface{}{
 			"doc-1":    {"author": "old"},
 			"doc-kept": {"author": "kept"},
 		},
-	}
+	}}
 	h := &DocumentHandler{documentService: fake, datasetService: dataset.NewDatasetService()}
 	c, w := setupHandlerAccessContext("GET", "/api/v1/datasets/ds-1/documents?create_time_from=200", "")
 	c.Params = gin.Params{{Key: "dataset_id", Value: "ds-1"}}
@@ -199,6 +211,18 @@ func TestListDocumentsHandlerBatchExcludesFilteredDocs(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 	if !reflect.DeepEqual(fake.metadataByIDsDocIDs, []string{"doc-kept"}) {
-		t.Fatalf("metadata docIDs = %v, want [doc-kept] (filtered doc must be excluded)", fake.metadataByIDsDocIDs)
+		t.Errorf("metadata docIDs = %v, want [doc-kept]", fake.metadataByIDsDocIDs)
+	}
+	if !reflect.DeepEqual(fake.runIDs, []string{"kept"}) {
+		t.Errorf("event runIDs = %v, want [kept]", fake.runIDs)
+	}
+	docs := listDocsResponse(t, w)
+	if len(docs) != 2 {
+		t.Fatalf("got %d rows, want both file links", len(docs))
+	}
+	for _, doc := range docs {
+		if doc["latest_ingestion_event"] == nil || doc["meta_fields"].(map[string]interface{})["author"] != "kept" {
+			t.Errorf("missing event or metadata on linked row: %#v", doc)
+		}
 	}
 }
