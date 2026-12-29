@@ -122,7 +122,7 @@ func BenchmarkConversationHistoryOperations(b *testing.B) {
 					}
 					stats.enabled = true
 					if operation == "search_miss" {
-						total, sessions, err := NewChatSessionHistoryStore().ListAgentSessions(b.Context(), db, dao.ListAgentSessionsParams{AgentID: conversation.DialogID, Keywords: "absent-keyword", NoHistory: true})
+						total, sessions, err := NewChatSessionHistoryStore().ListAgentSessions(b.Context(), db, ListAgentSessionsParams{ListAgentSessionsParams: dao.ListAgentSessionsParams{AgentID: conversation.DialogID, Keywords: "absent-keyword"}, NoHistory: true})
 						if err != nil || total != 0 || len(sessions) != 0 {
 							b.Fatalf("search miss: total=%d, sessions=%d, err=%v", total, len(sessions), err)
 						}

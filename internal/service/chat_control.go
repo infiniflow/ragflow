@@ -37,6 +37,7 @@ import (
 	"ragflow/internal/entity"
 	"ragflow/internal/observability"
 	"ragflow/internal/permission"
+	"ragflow/internal/service/historycodec"
 )
 
 var errTurnHidden = errors.New("turn not found")
@@ -134,7 +135,7 @@ func (s *ChatSessionService) TurnView(ctx context.Context, chatID, sessionID, id
 	if !ValidTurnID(id) {
 		return nil, errTurnHidden
 	}
-	session, code, err := s.GetSession(ctx, chatID, sessionID, entity.ConversationHistoryOptions{NoHistory: true})
+	session, code, err := s.GetSession(ctx, chatID, sessionID, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || code != common.CodeSuccess || session == nil {
 		return nil, errTurnHidden
 	}
@@ -175,7 +176,7 @@ func (s *ChatSessionService) authorizeTurn(ctx context.Context, chatID, sessionI
 	if err != nil {
 		return nil, errTurnHidden
 	}
-	session, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, chatID, entity.ConversationHistoryOptions{NoHistory: true})
+	session, err := s.chatSessionDAO.GetBySessionIDAndChatID(ctx, dao.DB, sessionID, chatID, historycodec.ConversationHistoryOptions{NoHistory: true})
 	if err != nil || session.Source != entity.ChatSessionSourceNormal || authorizeChatSessionConversation(ctx, chatID, chat.TenantID, session, s.permissionChecker) != nil {
 		return nil, errTurnHidden
 	}

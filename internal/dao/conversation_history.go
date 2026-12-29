@@ -18,7 +18,6 @@ package dao
 
 import (
 	"context"
-	"encoding/json"
 
 	"gorm.io/gorm"
 
@@ -61,8 +60,16 @@ func messageValues(fields entity.ConversationMessageFields) map[string]interface
 	}
 }
 
+// ConversationHistoryProjection selects optional persisted message columns.
+type ConversationHistoryProjection struct {
+	Reference bool
+	Prompt    bool
+	Usage     bool
+	ElapsedMs bool
+}
+
 // ReadConversationHistory fetches ordered typed rows using the requested SQL projection.
-func ReadConversationHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs []string, options entity.ConversationHistoryOptions) ([]entity.ConversationMessage, error) {
+func ReadConversationHistory(ctx context.Context, db *gorm.DB, table string, conversationIDs []string, options ConversationHistoryProjection) ([]entity.ConversationMessage, error) {
 	result := []entity.ConversationMessage{}
 	if len(conversationIDs) == 0 {
 		return result, nil
@@ -70,8 +77,8 @@ func ReadConversationHistory(ctx context.Context, db *gorm.DB, table string, con
 	query := db.WithContext(ctx).Session(&gorm.Session{QueryFields: true}).Table(table).Where("conversation_id IN ?", conversationIDs).Order("conversation_id, position")
 	omitted := []string{"turn_view"}
 	for column, include := range map[string]bool{
-		"reference": options.IncludeReference, "prompt": options.IncludePrompt,
-		"usage": options.IncludeUsage, "elapsed_ms": options.IncludeElapsedMs,
+		"reference": options.Reference, "prompt": options.Prompt,
+		"usage": options.Usage, "elapsed_ms": options.ElapsedMs,
 	} {
 		if !include {
 			omitted = append(omitted, column)
@@ -139,48 +146,6 @@ func UpdateConversationMessage(ctx context.Context, db *gorm.DB, table, conversa
 // DeleteConversationMessages deletes only the addressed exchange positions.
 func DeleteConversationMessages(ctx context.Context, db *gorm.DB, table, conversationID, messageID string, positions []int) error {
 	return db.WithContext(ctx).Table(table).Where("conversation_id = ? AND message_id = ? AND position IN ?", conversationID, messageID, positions).Delete(map[string]interface{}{}).Error
-}
-
-// loadHistory excludes answer details unless the caller needs them for display.
-func loadHistory(ctx context.Context, db *gorm.DB, table string, ids []string, options entity.ConversationHistoryOptions) (map[string]json.RawMessage, error) {
-	rows, err := ReadConversationHistory(ctx, db, table, ids, options)
-	if err != nil {
-		return nil, err
-	}
-	return entity.AssembleConversationHistory(ids, rows, options)
-}
-
-func hydrateChatSessions(ctx context.Context, db *gorm.DB, sessions []*entity.ChatSession, options entity.ConversationHistoryOptions) error {
-	if options.NoHistory {
-		return nil
-	}
-	ids := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		ids = append(ids, session.ID)
-	}
-	messages, err := loadHistory(ctx, db, conversationMessageTable, ids, options)
-	if err != nil {
-		return err
-	}
-	for _, session := range sessions {
-		session.Message = messages[session.ID]
-	}
-	return nil
-}
-
-func hydrateAPIConversations(ctx context.Context, db *gorm.DB, sessions []*entity.API4Conversation, options entity.ConversationHistoryOptions) error {
-	ids := make([]string, 0, len(sessions))
-	for _, session := range sessions {
-		ids = append(ids, session.ID)
-	}
-	messages, err := loadHistory(ctx, db, apiConversationMessageTable, ids, options)
-	if err != nil {
-		return err
-	}
-	for _, session := range sessions {
-		session.Message = messages[session.ID]
-	}
-	return nil
 }
 
 func deleteHistory(ctx context.Context, db *gorm.DB, tables []string, conversationIDs []string) error {
